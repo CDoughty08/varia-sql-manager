@@ -75,7 +75,7 @@ internal static class RemoteWinFormsChecks
                 ["sessionId"] = "sess-s0",
                 ["targetKind"] = "task",
                 ["targetBand"] = "16.0",
-                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable />")),
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" />")),
                 ["taskName"] = "CustomTask",
                 ["stream"] = true
             }, ctx).GetAwaiter().GetResult();
@@ -93,7 +93,7 @@ internal static class RemoteWinFormsChecks
                 ["sessionId"] = "sess-s0-nostream",
                 ["targetKind"] = "task",
                 ["targetBand"] = "16.0",
-                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable />")),
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" />")),
                 ["taskName"] = "CustomTask",
                 ["stream"] = false
             }, ctx).GetAwaiter().GetResult();
@@ -377,7 +377,7 @@ internal static class RemoteWinFormsChecks
         // End-to-end duplex pipe handoff (OK round-trip with mutated XML + Cancel round-trip).
         var okPipeName = "varia-test-rwf-ok-" + Guid.NewGuid().ToString("N");
         var okOutcome = RunMockPipeServerAndClient(okPipeName, "session_valid_token_0001", accept: true);
-        check(okOutcome.ExitCode == 0 && okOutcome.Changed && !okOutcome.Cancelled && okOutcome.UpdatedXml == "<DTS:Executable><!-- edited-remoteapp --></DTS:Executable>", "Tier 2B Named Pipe OK round-trip returned mutated XML");
+        check(okOutcome.ExitCode == 0 && okOutcome.Changed && !okOutcome.Cancelled && okOutcome.UpdatedXml == "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><!-- edited-remoteapp --></DTS:Executable>", "Tier 2B Named Pipe OK round-trip returned mutated XML");
 
         var cancelPipeName = "varia-test-rwf-cancel-" + Guid.NewGuid().ToString("N");
         var cancelOutcome = RunMockPipeServerAndClient(cancelPipeName, "session_valid_token_0002", accept: false);
@@ -401,7 +401,7 @@ internal static class RemoteWinFormsChecks
                 ["sessionId"] = sessionId,
                 ["targetKind"] = "task",
                 ["targetBand"] = "16.0",
-                ["packageXml"] = "<DTS:Executable></DTS:Executable>",
+                ["packageXml"] = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"></DTS:Executable>",
                 ["taskName"] = "CustomTask"
             }, sensitive: true);
             await HostProgram.WriteLengthPrefixedAsync(server, job, CancellationToken.None).ConfigureAwait(false);

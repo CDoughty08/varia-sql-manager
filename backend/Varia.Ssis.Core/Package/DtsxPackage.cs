@@ -383,7 +383,7 @@ public static class DtsxSerializer
         return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(root));
     }
 
-    private static DtsxPackage ParseDocument(XDocument doc)
+    internal static DtsxPackage ParseDocument(XDocument doc)
     {
         var root = doc.Root;
         if (root is null || root.Name != SsisNamespaces.Dts + "Executable")

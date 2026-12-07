@@ -85,6 +85,7 @@ public sealed class LookupOperator : IPipelineOperator
         var noMatchBehavior = context.GetIntProperty("NoMatchBehavior", noMatchOut is not null ? NoMatchRedirectToNoMatch : NoMatchFailOrError);
         var sqlCommand = context.GetProperty("SqlCommand") ?? string.Empty;
         var sqlCommandParam = context.GetProperty("SqlCommandParam") ?? string.Empty;
+        var parameterMapRaw = context.GetProperty("ParameterMap");
 
         var matchSchema = matchOut?.Schema ?? input.Schema;
         var noMatchSchema = noMatchOut?.Schema ?? input.Schema;
@@ -96,6 +97,8 @@ public sealed class LookupOperator : IPipelineOperator
 
         var joinKeys = ExtractJoinKeys(context, input.Schema);
         var copyCols = ExtractCopyColumns(context, matchSchema);
+        // P1-54: Honor ParameterMap (#lineageId;#lineageId;) for NoCache / PartialCache positional parameter binding.
+        var paramOrdinals = ResolveParameterOrdinals(parameterMapRaw, input.Schema, joinKeys);
 
         var primaryInputDef = context.Component.Inputs.FirstOrDefault();
         var matchOutDef = context.Component.Outputs.FirstOrDefault(o =>
@@ -116,149 +119,272 @@ public sealed class LookupOperator : IPipelineOperator
             Dictionary<OrdinalKey, Dictionary<string, object?>?>? partialCache = null;
             const int MaxPartialCacheEntries = 50_000;
 
+            DbCommand? preparedLookupCmd = null;
+            DbParameter[]? preparedLookupParams = null;
+
             if (cacheType == CacheFull)
             {
                 fullCache = await LoadFullCacheAsync(conn, sqlCommand, joinKeys, cancellationToken).ConfigureAwait(false);
             }
-            else if (cacheType == CachePartial)
+            else
             {
-                partialCache = new Dictionary<OrdinalKey, Dictionary<string, object?>?>();
+                if (cacheType == CachePartial)
+                {
+                    partialCache = new Dictionary<OrdinalKey, Dictionary<string, object?>?>();
+                }
+
+                // P1-54: Pre-rewrite SqlCommandParam ONCE outside the row loop and reuse a prepared DbCommand + parameters.
+                var querySql = !string.IsNullOrWhiteSpace(sqlCommandParam)
+                    ? sqlCommandParam
+                    : BuildParamLookupSql(sqlCommand, joinKeys);
+                var rewritten = TsqlParameterRewriter.RewritePositionalParameters(querySql);
+
+                preparedLookupCmd = conn.CreateCommand();
+                preparedLookupCmd.CommandText = rewritten.RewrittenSql;
+                var paramCount = Math.Min(paramOrdinals.Length, rewritten.ParameterNames.Count);
+                preparedLookupParams = new DbParameter[paramCount];
+                for (var i = 0; i < paramCount; i++)
+                {
+                    var p = preparedLookupCmd.CreateParameter();
+                    p.ParameterName = rewritten.ParameterNames[i];
+                    preparedLookupCmd.Parameters.Add(p);
+                    preparedLookupParams[i] = p;
+                }
             }
 
-            var batchCap = context.ComputeBatchCapacity(matchSchema);
-            var matchBatch = matchOut is not null ? new PipelineBatch(matchSchema, batchCap) : null;
-            var noMatchBatch = noMatchOut is not null ? new PipelineBatch(noMatchSchema, batchCap) : null;
-            var errBatch = errorOut is not null ? new PipelineBatch(errSchema, Math.Min(batchCap, 2_048)) : null;
-
-            long matchedCount = 0;
-
-            await foreach (var inBatch in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                for (var r = 0; r < inBatch.RowCount; r++)
-                {
-                    var keyVals = new object?[joinKeys.Count];
-                    var hasNullKey = false;
-                    for (var k = 0; k < joinKeys.Count; k++)
-                    {
-                        var ord = joinKeys[k].InputOrdinal;
-                        var v = ord >= 0 && !inBatch.Columns[ord].IsNull(r)
-                            ? inBatch.Columns[ord].GetValueAsObject(r)
-                            : null;
-                        if (v is null) hasNullKey = true;
-                        keyVals[k] = v;
-                    }
+                var batchCap = context.ComputeBatchCapacity(matchSchema);
+                var matchBatch = matchOut is not null ? new PipelineBatch(matchSchema, batchCap) : null;
+                var noMatchBatch = noMatchOut is not null ? new PipelineBatch(noMatchSchema, batchCap) : null;
+                var errBatch = errorOut is not null ? new PipelineBatch(errSchema, Math.Min(batchCap, 2_048)) : null;
 
-                    Dictionary<string, object?>? refRow = null;
-                    if (!hasNullKey)
+                var convertedCopyVals = new object?[copyCols.Count];
+                var hasCopyVal = new bool[copyCols.Count];
+                var keyCount = cacheType == CacheFull ? joinKeys.Count : paramOrdinals.Length;
+
+                long matchedCount = 0;
+
+                await foreach (var inBatch in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    for (var r = 0; r < inBatch.RowCount; r++)
                     {
-                        if (cacheType == CacheFull)
+                        var keyVals = new object?[keyCount];
+                        var hasNullKey = false;
+                        for (var k = 0; k < keyCount; k++)
                         {
-                            fullCache!.TryGetValue(new OrdinalKey(keyVals), out refRow);
+                            var ord = cacheType == CacheFull ? joinKeys[k].InputOrdinal : paramOrdinals[k];
+                            var v = ord >= 0 && ord < inBatch.Columns.Length && !inBatch.Columns[ord].IsNull(r)
+                                ? inBatch.Columns[ord].GetValueAsObject(r)
+                                : null;
+                            if (v is null) hasNullKey = true;
+                            keyVals[k] = v;
                         }
-                        else
+
+                        Dictionary<string, object?>? refRow = null;
+                        if (!hasNullKey)
                         {
-                            var cacheKey = cacheType == CachePartial ? new OrdinalKey(keyVals) : null;
-                            if (cacheKey is not null && partialCache!.TryGetValue(cacheKey, out var cached))
+                            if (cacheType == CacheFull)
                             {
-                                refRow = cached;
+                                fullCache!.TryGetValue(new OrdinalKey(keyVals), out refRow);
                             }
                             else
                             {
-                                refRow = await QueryReferenceRowAsync(conn, sqlCommand, sqlCommandParam, joinKeys, keyVals, cancellationToken).ConfigureAwait(false);
-                                if (cacheKey is not null && partialCache!.Count < MaxPartialCacheEntries)
+                                var cacheKey = cacheType == CachePartial ? new OrdinalKey(keyVals) : null;
+                                if (cacheKey is not null && partialCache!.TryGetValue(cacheKey, out var cached))
                                 {
-                                    partialCache[cacheKey] = refRow;
+                                    refRow = cached;
+                                }
+                                else
+                                {
+                                    refRow = await QueryReferenceRowPreparedAsync(
+                                        preparedLookupCmd!,
+                                        preparedLookupParams!,
+                                        keyVals,
+                                        cancellationToken).ConfigureAwait(false);
+                                    if (cacheKey is not null && partialCache!.Count < MaxPartialCacheEntries)
+                                    {
+                                        partialCache[cacheKey] = refRow;
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    if (refRow is not null)
-                    {
-                        matchedCount++;
-                        if (matchBatch is not null && matchOut is not null)
+                        if (refRow is not null)
                         {
-                            var dstRow = matchBatch.AppendRowCopy(inBatch, r, matchBaseMap);
+                            // P1-54: Convert all output reference columns BEFORE appending to matchBatch and route
+                            // conversion / truncation failures through ErrorDispositionEngine.
+                            var redirected = false;
+                            var redirectErrCode = 0;
+                            var redirectErrCol = 0;
+
                             for (var c = 0; c < copyCols.Count; c++)
                             {
                                 var cc = copyCols[c];
-                                if (refRow.TryGetValue(cc.ReferenceColumnName, out var rv))
+                                if (!refRow.TryGetValue(cc.ReferenceColumnName, out var rv))
                                 {
-                                    var conv = PipelineTypeConverter.ConvertValue(rv, matchSchema[cc.OutputOrdinal].DataType);
-                                    matchBatch.SetCellValueAndUpdateEstimate(cc.OutputOrdinal, dstRow, conv.Succeeded ? conv.Value : rv);
+                                    hasCopyVal[c] = false;
+                                    convertedCopyVals[c] = null;
+                                    continue;
+                                }
+
+                                hasCopyVal[c] = true;
+                                var targetCol = matchSchema[cc.OutputOrdinal];
+                                var conv = PipelineTypeConverter.ConvertValue(rv, targetCol.DataType);
+                                if (!conv.Succeeded)
+                                {
+                                    var colErrDisp = targetCol.ErrorRowDisposition != PipelineErrorDisposition.NotUsed
+                                        ? targetCol.ErrorRowDisposition
+                                        : errDisp;
+                                    var decision = ErrorDispositionEngine.Evaluate(
+                                        colErrDisp,
+                                        isTruncation: false,
+                                        conv.ErrorCode,
+                                        targetCol.NumericLineageId,
+                                        context.Component.Name,
+                                        conv.ErrorMessage ?? $"Lookup output column '{targetCol.Name}' conversion failed.",
+                                        hasErrorOutput: errorOut is not null);
+                                    if (decision.Action == ErrorRowAction.RedirectToError)
+                                    {
+                                        redirected = true;
+                                        redirectErrCode = decision.ErrorCode;
+                                        redirectErrCol = decision.ErrorColumn;
+                                        break;
+                                    }
+                                    convertedCopyVals[c] = null;
+                                }
+                                else if (conv.Truncated)
+                                {
+                                    var colTruncDisp = targetCol.TruncationRowDisposition != PipelineErrorDisposition.NotUsed
+                                        ? targetCol.TruncationRowDisposition
+                                        : errDisp;
+                                    var decision = ErrorDispositionEngine.Evaluate(
+                                        colTruncDisp,
+                                        isTruncation: true,
+                                        ErrorDispositionEngine.TruncationErrorCode,
+                                        targetCol.NumericLineageId,
+                                        context.Component.Name,
+                                        $"Lookup output column '{targetCol.Name}' value truncated to {targetCol.DataType.ToSsisString()}.",
+                                        hasErrorOutput: errorOut is not null);
+                                    if (decision.Action == ErrorRowAction.RedirectToError)
+                                    {
+                                        redirected = true;
+                                        redirectErrCode = decision.ErrorCode;
+                                        redirectErrCol = decision.ErrorColumn;
+                                        break;
+                                    }
+                                    convertedCopyVals[c] = conv.Value;
+                                }
+                                else
+                                {
+                                    convertedCopyVals[c] = conv.Value;
                                 }
                             }
-                            if (matchBatch.IsFull)
-                            {
-                                await matchOut.WriteBatchAsync(matchBatch, cancellationToken).ConfigureAwait(false);
-                                matchBatch = new PipelineBatch(matchSchema, batchCap);
-                            }
-                        }
-                    }
-                    else if (noMatchBehavior == NoMatchRedirectToNoMatch && noMatchOut is not null && noMatchBatch is not null)
-                    {
-                        noMatchBatch.AppendRowCopy(inBatch, r, noMatchMap);
-                        if (noMatchBatch.IsFull)
-                        {
-                            await noMatchOut.WriteBatchAsync(noMatchBatch, cancellationToken).ConfigureAwait(false);
-                            noMatchBatch = new PipelineBatch(noMatchSchema, batchCap);
-                        }
-                    }
-                    else
-                    {
-                        var decision = ErrorDispositionEngine.Evaluate(
-                            errDisp,
-                            isTruncation: false,
-                            ErrorDispositionEngine.LookupNoMatchErrorCode,
-                            errorColumnLineageId: 0,
-                            context.Component.Name,
-                            "Row yielded no match during Lookup.",
-                            hasErrorOutput: errorOut is not null);
 
-                        if (decision.Action == ErrorRowAction.RedirectToError && errorOut is not null && errBatch is not null && errMap is not null)
-                        {
-                            ErrorDispositionEngine.AppendErrorRow(errBatch, inBatch, r, errMap, decision.ErrorCode, decision.ErrorColumn);
-                            if (errBatch.IsFull)
+                            if (redirected)
                             {
-                                await errorOut.WriteBatchAsync(errBatch, cancellationToken).ConfigureAwait(false);
-                                errBatch = new PipelineBatch(errSchema, Math.Min(batchCap, 2_048));
+                                if (errorOut is not null && errBatch is not null && errMap is not null)
+                                {
+                                    ErrorDispositionEngine.AppendErrorRow(errBatch, inBatch, r, errMap, redirectErrCode, redirectErrCol);
+                                    if (errBatch.IsFull)
+                                    {
+                                        await errorOut.WriteBatchAsync(errBatch, cancellationToken).ConfigureAwait(false);
+                                        errBatch = new PipelineBatch(errSchema, Math.Min(batchCap, 2_048));
+                                    }
+                                }
+                                continue;
+                            }
+
+                            matchedCount++;
+                            if (matchBatch is not null && matchOut is not null)
+                            {
+                                var dstRow = matchBatch.AppendRowCopy(inBatch, r, matchBaseMap);
+                                for (var c = 0; c < copyCols.Count; c++)
+                                {
+                                    if (hasCopyVal[c])
+                                    {
+                                        matchBatch.SetCellValueAndUpdateEstimate(copyCols[c].OutputOrdinal, dstRow, convertedCopyVals[c]);
+                                    }
+                                }
+                                if (matchBatch.IsFull)
+                                {
+                                    await matchOut.WriteBatchAsync(matchBatch, cancellationToken).ConfigureAwait(false);
+                                    matchBatch = new PipelineBatch(matchSchema, batchCap);
+                                }
                             }
                         }
-                        else if (decision.Action == ErrorRowAction.IgnoreAndNull && matchBatch is not null && matchOut is not null)
+                        else if (noMatchBehavior == NoMatchRedirectToNoMatch && noMatchOut is not null && noMatchBatch is not null)
                         {
-                            var dstRow = matchBatch.AppendRowCopy(inBatch, r, matchBaseMap);
-                            for (var c = 0; c < copyCols.Count; c++)
+                            noMatchBatch.AppendRowCopy(inBatch, r, noMatchMap);
+                            if (noMatchBatch.IsFull)
                             {
-                                matchBatch.Columns[copyCols[c].OutputOrdinal].SetNull(dstRow);
+                                await noMatchOut.WriteBatchAsync(noMatchBatch, cancellationToken).ConfigureAwait(false);
+                                noMatchBatch = new PipelineBatch(noMatchSchema, batchCap);
                             }
-                            if (matchBatch.IsFull)
+                        }
+                        else
+                        {
+                            var decision = ErrorDispositionEngine.Evaluate(
+                                errDisp,
+                                isTruncation: false,
+                                ErrorDispositionEngine.LookupNoMatchErrorCode,
+                                errorColumnLineageId: 0,
+                                context.Component.Name,
+                                "Row yielded no match during Lookup.",
+                                hasErrorOutput: errorOut is not null);
+
+                            if (decision.Action == ErrorRowAction.RedirectToError && errorOut is not null && errBatch is not null && errMap is not null)
                             {
-                                await matchOut.WriteBatchAsync(matchBatch, cancellationToken).ConfigureAwait(false);
-                                matchBatch = new PipelineBatch(matchSchema, batchCap);
+                                ErrorDispositionEngine.AppendErrorRow(errBatch, inBatch, r, errMap, decision.ErrorCode, decision.ErrorColumn);
+                                if (errBatch.IsFull)
+                                {
+                                    await errorOut.WriteBatchAsync(errBatch, cancellationToken).ConfigureAwait(false);
+                                    errBatch = new PipelineBatch(errSchema, Math.Min(batchCap, 2_048));
+                                }
+                            }
+                            else if (decision.Action == ErrorRowAction.IgnoreAndNull && matchBatch is not null && matchOut is not null)
+                            {
+                                var dstRow = matchBatch.AppendRowCopy(inBatch, r, matchBaseMap);
+                                for (var c = 0; c < copyCols.Count; c++)
+                                {
+                                    matchBatch.Columns[copyCols[c].OutputOrdinal].SetNull(dstRow);
+                                }
+                                if (matchBatch.IsFull)
+                                {
+                                    await matchOut.WriteBatchAsync(matchBatch, cancellationToken).ConfigureAwait(false);
+                                    matchBatch = new PipelineBatch(matchSchema, batchCap);
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            if (matchOut is not null && matchBatch is not null)
-            {
-                matchBatch.EndOfRowset = true;
-                await matchOut.WriteBatchAsync(matchBatch, cancellationToken).ConfigureAwait(false);
-            }
-            if (noMatchOut is not null && noMatchBatch is not null)
-            {
-                noMatchBatch.EndOfRowset = true;
-                await noMatchOut.WriteBatchAsync(noMatchBatch, cancellationToken).ConfigureAwait(false);
-            }
-            if (errorOut is not null && errBatch is not null && errBatch.RowCount > 0)
-            {
-                errBatch.EndOfRowset = true;
-                await errorOut.WriteBatchAsync(errBatch, cancellationToken).ConfigureAwait(false);
-            }
+                if (matchOut is not null && matchBatch is not null)
+                {
+                    matchBatch.EndOfRowset = true;
+                    await matchOut.WriteBatchAsync(matchBatch, cancellationToken).ConfigureAwait(false);
+                }
+                if (noMatchOut is not null && noMatchBatch is not null)
+                {
+                    noMatchBatch.EndOfRowset = true;
+                    await noMatchOut.WriteBatchAsync(noMatchBatch, cancellationToken).ConfigureAwait(false);
+                }
+                if (errorOut is not null && errBatch is not null && errBatch.RowCount > 0)
+                {
+                    errBatch.EndOfRowset = true;
+                    await errorOut.WriteBatchAsync(errBatch, cancellationToken).ConfigureAwait(false);
+                }
 
-            return matchedCount;
+                return matchedCount;
+            }
+            finally
+            {
+                if (preparedLookupCmd is not null)
+                {
+                    await preparedLookupCmd.DisposeAsync().ConfigureAwait(false);
+                }
+            }
         }
         finally
         {
@@ -301,29 +427,15 @@ public sealed class LookupOperator : IPipelineOperator
         return map;
     }
 
-    private static async Task<Dictionary<string, object?>?> QueryReferenceRowAsync(
-        DbConnection conn,
-        string sqlCommand,
-        string sqlCommandParam,
-        IReadOnlyList<JoinKeyBinding> joinKeys,
+    private static async Task<Dictionary<string, object?>?> QueryReferenceRowPreparedAsync(
+        DbCommand cmd,
+        DbParameter[] parameters,
         object?[] keyVals,
         CancellationToken ct)
     {
-        var querySql = !string.IsNullOrWhiteSpace(sqlCommandParam)
-            ? sqlCommandParam
-            : BuildParamLookupSql(sqlCommand, joinKeys);
-
-        var rewritten = TsqlParameterRewriter.RewritePositionalParameters(querySql);
-
-        await using var cmd = conn.CreateCommand();
-        cmd.CommandText = rewritten.RewrittenSql;
-
-        for (var i = 0; i < joinKeys.Count && i < rewritten.ParameterNames.Count; i++)
+        for (var i = 0; i < parameters.Length && i < keyVals.Length; i++)
         {
-            var p = cmd.CreateParameter();
-            p.ParameterName = rewritten.ParameterNames[i];
-            OleDbDestinationOperator.BindParameterValue(p, keyVals[i]);
-            cmd.Parameters.Add(p);
+            OleDbDestinationOperator.BindParameterValue(parameters[i], keyVals[i]);
         }
 
         await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SingleRow, ct).ConfigureAwait(false);
@@ -338,6 +450,39 @@ public sealed class LookupOperator : IPipelineOperator
             row[reader.GetName(i)] = ReadReaderValue(reader, i);
         }
         return row;
+    }
+
+    private static int[] ResolveParameterOrdinals(
+        string? parameterMapRaw,
+        PipelineSchema inputSchema,
+        IReadOnlyList<JoinKeyBinding> joinKeys)
+    {
+        if (!string.IsNullOrWhiteSpace(parameterMapRaw))
+        {
+            var tokens = parameterMapRaw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var resolved = new List<int>(tokens.Length);
+            foreach (var raw in tokens)
+            {
+                var token = raw.Trim().Trim('"');
+                if (token.StartsWith('#')) token = token[1..];
+                if (token.Length == 0) continue;
+                if (inputSchema.TryResolveOrdinal(token, token, out var ord))
+                {
+                    resolved.Add(ord);
+                }
+            }
+            if (resolved.Count > 0)
+            {
+                return [.. resolved];
+            }
+        }
+
+        var fallback = new int[joinKeys.Count];
+        for (var i = 0; i < joinKeys.Count; i++)
+        {
+            fallback[i] = joinKeys[i].InputOrdinal;
+        }
+        return fallback;
     }
 
     private static object? ReadReaderValue(DbDataReader reader, int ordinal)

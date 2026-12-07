@@ -271,7 +271,8 @@ public sealed class OleDbSourceOperator : IPipelineOperator
         try
         {
             await using var cmd = conn.CreateCommand();
-            if (commandTimeout > 0) cmd.CommandTimeout = commandTimeout;
+            // P1-54: Honor CommandTimeout == 0 (infinite timeout in SSIS / ADO.NET).
+            if (commandTimeout >= 0) cmd.CommandTimeout = commandTimeout;
 
             var rewritten = TsqlParameterRewriter.RewritePositionalParameters(sql);
             cmd.CommandText = rewritten.RewrittenSql;
@@ -340,24 +341,51 @@ public sealed class OleDbSourceOperator : IPipelineOperator
         if (string.IsNullOrWhiteSpace(mappingRaw) || paramNames.Count == 0) return;
 
         // SSIS ParameterMapping format: `"Parameter0:Input",{GUID};"Parameter1:Input",User::MinId;`
+        // P1-54: Parse explicit parameter ordinals (e.g. "Parameter1:Input" -> index 1) and resolve
+        // both variable names and DTSID GUIDs via SsisVariableScope's normalized DtsId index.
         var entries = mappingRaw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        for (var i = 0; i < entries.Length && i < paramNames.Count; i++)
+        var bound = new Dictionary<int, object?>();
+        for (var i = 0; i < entries.Length; i++)
         {
             var comma = entries[i].IndexOf(',');
             if (comma < 0 || comma + 1 >= entries[i].Length) continue;
+            var left = entries[i][..comma].Trim().Trim('"');
             var varRef = entries[i][(comma + 1)..].Trim().Trim('"');
             if (string.IsNullOrWhiteSpace(varRef)) continue;
+
+            var ordinal = TryParseParameterOrdinal(left, fallbackOrdinal: i);
+            if (ordinal < 0 || ordinal >= paramNames.Count) continue;
 
             object? val = null;
             if (context.TaskContext.RuntimeState.TryGetVariableValue(context.TaskContext.Scope, varRef, out var resolved))
             {
                 val = resolved;
             }
+            bound[ordinal] = val;
+        }
 
+        for (var ordinal = 0; ordinal < paramNames.Count; ordinal++)
+        {
+            if (!bound.TryGetValue(ordinal, out var val)) continue;
             var p = cmd.CreateParameter();
-            p.ParameterName = paramNames[i];
+            p.ParameterName = paramNames[ordinal];
             p.Value = val ?? DBNull.Value;
             cmd.Parameters.Add(p);
         }
+    }
+
+    private static int TryParseParameterOrdinal(string paramSpec, int fallbackOrdinal)
+    {
+        if (string.IsNullOrWhiteSpace(paramSpec)) return fallbackOrdinal;
+        var colon = paramSpec.IndexOf(':');
+        var namePart = (colon >= 0 ? paramSpec[..colon] : paramSpec).Trim();
+        if (namePart.StartsWith("@", StringComparison.Ordinal)) namePart = namePart[1..];
+        if (namePart.StartsWith("Parameter", StringComparison.OrdinalIgnoreCase))
+        {
+            namePart = namePart["Parameter".Length..];
+        }
+        return int.TryParse(namePart, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed) && parsed >= 0
+            ? parsed
+            : fallbackOrdinal;
     }
 }

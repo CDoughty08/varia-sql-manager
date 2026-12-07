@@ -161,6 +161,7 @@ export interface SsisOpenInSqlWorkbenchInput {
   readonly scope: SsisConnectionScope
   readonly packageId?: string
   readonly connectionManagerId: string
+  readonly initialSql?: string
   readonly requestId?: string
 }
 
@@ -177,6 +178,7 @@ export interface SsisSqlWorkbenchBridgePlan {
   readonly matchedProfileName?: string
   readonly hasSavedPassword: boolean
   readonly options: Omit<ConnectionOptions, 'password'>
+  readonly initialSql?: string
 }
 
 // ============================================================================

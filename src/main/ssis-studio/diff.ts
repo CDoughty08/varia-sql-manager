@@ -20,7 +20,15 @@ import {
   type SsisPrDiffResolution,
   type SsisSemanticDiffResultDto
 } from '../../shared/ssis-studio/diff.ts'
-import { canonicalizeWorkspaceRoot, nativeRealpath, resolveContainedPath } from '../ssis-workspace-registry'
+import {
+  canonicalizeWorkspaceRoot,
+  isRootedSyntax,
+  nativeRealpath,
+  resolveContainedPath,
+  SsisPathViolationError,
+  validateRawPathSyntax,
+  verifyNoUnsafeSymlinksBeforeRealpath
+} from '../ssis-workspace-registry'
 import {
   GitDiffRunner,
   inferSsisDiffFileKind,
@@ -307,7 +315,13 @@ export class SsisDiffService {
       chosenPath = picked.filePaths[0]!
     }
 
+    validateRawPathSyntax(chosenPath, true)
+    if (!isRootedSyntax(chosenPath)) {
+      throw new SsisPathViolationError('Selected file path must be fully qualified.')
+    }
+    await verifyNoUnsafeSymlinksBeforeRealpath(chosenPath, {})
     const real = await nativeRealpath(chosenPath)
+    validateRawPathSyntax(real, true)
     const info = await fsStat(real)
     if (!info.isFile()) throw new Error('Selected path is not a regular file.')
     if (info.size > ssisDiffLimits.maxBlobBytes) {

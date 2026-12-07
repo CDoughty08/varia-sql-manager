@@ -128,7 +128,9 @@ export function registerSsisStudioRemoteHostsIpc(deps: SsisStudioRemoteHostsIpcD
   register('varia:ssis-studio-remote-hosts-test', async arg => {
     const { hostId } = ssisRemoteHostIdSchema.parse(arg)
     const res = await registry.testHost(hostId)
-    router.clearCapabilityCache(remoteTargetIdForHost(hostId))
+    const targetId = remoteTargetIdForHost(hostId)
+    router.clearCapabilityCache(targetId)
+    router.clearCapabilityCache(hybridTargetIdForRemote(targetId))
     await router.notifyTargetsChanged()
     return res
   }, 'Could not test remote SSIS execution host.')
@@ -137,6 +139,7 @@ export function registerSsisStudioRemoteHostsIpc(deps: SsisStudioRemoteHostsIpcD
     const { hostId } = ssisRemoteHostIdSchema.parse(arg)
     const profile = await registry.probeCapabilities(hostId)
     router.clearCapabilityCache(profile.targetId)
+    router.clearCapabilityCache(hybridTargetIdForRemote(profile.targetId))
     await router.notifyTargetsChanged()
     return profile
   }, 'Could not re-probe remote SSIS execution host capabilities.')
@@ -151,6 +154,16 @@ export function registerSsisStudioRemoteHostsIpc(deps: SsisStudioRemoteHostsIpcD
   register('varia:ssis-studio-remote-hosts-remove', async arg => {
     const { hostId } = ssisRemoteHostIdSchema.parse(arg)
     const targetId = remoteTargetIdForHost(hostId)
+    const hybridId = hybridTargetIdForRemote(targetId)
+    const hybridProvider = router.getProvider(hybridId)
+    if (hybridProvider) {
+      if (hybridProvider instanceof HybridExecutionCoordinator) {
+        await hybridProvider.disposeRemote().catch(() => {})
+      } else {
+        await hybridProvider.stop?.().catch(() => {})
+      }
+      router.unregister(hybridId)
+    }
     const provider = router.getProvider(targetId)
     if (provider) {
       await provider.stop?.().catch(() => {})

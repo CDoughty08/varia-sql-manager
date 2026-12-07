@@ -9,6 +9,71 @@ export interface SsisHostSpawnSpec {
   readonly requires?: string
 }
 
+const ssisHostEnvAllowlist = new Set([
+  'PATH',
+  'SYSTEMROOT',
+  'WINDIR',
+  'COMSPEC',
+  'SYSTEMDRIVE',
+  'PATHEXT',
+  'OS',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'HOME',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'LOCALAPPDATA',
+  'APPDATA',
+  'PUBLIC',
+  'ALLUSERSPROFILE',
+  'PROGRAMDATA',
+  'USERDOMAIN',
+  'USERDOMAIN_ROAMINGPROFILE',
+  'USERNAME',
+  'COMPUTERNAME',
+  'LOGONSERVER',
+  'PROGRAMFILES',
+  'PROGRAMFILES(X86)',
+  'PROGRAMW6432',
+  'COMMONPROGRAMFILES',
+  'COMMONPROGRAMFILES(X86)',
+  'COMMONPROGRAMW6432',
+  'NUMBER_OF_PROCESSORS',
+  'PROCESSOR_ARCHITECTURE',
+  'PROCESSOR_IDENTIFIER',
+  'PROCESSOR_LEVEL',
+  'PROCESSOR_REVISION',
+  'DOTNET_ROOT',
+  'DOTNET_ROOT_X64',
+  'DOTNET_ROOT_ARM64',
+  'NLS_LANG',
+  'ORACLE_HOME',
+  'TNS_ADMIN',
+  'ODBCINI',
+  'ODBCSYSINI',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'VARIA_SSIS_TARGET_BAND'
+])
+
+/**
+ * Scrubs Electron Main's environment before spawning `Varia.SsisHost.exe` (which executes user scripts,
+ * Execute Process tasks, and 3rd-party COM extensions), retaining only required Windows/.NET/SSIS/SSPI
+ * runtime variables and stripping cloud/SQL/Varia credentials and profiler/runtime injection hooks.
+ */
+export function scrubSsisHostEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const scrubbed: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue
+    if (!ssisHostEnvAllowlist.has(key.toUpperCase())) continue
+    scrubbed[key] = value
+  }
+  return scrubbed
+}
+
 /**
  * Resolves how main launches the Windows-only .NET Framework 4.8 x64 Varia.SsisHost.exe sidecar.
  * Returns undefined on non-Windows platforms so SsisHostSupervisor degrades cleanly to `{ supported: false, reason: 'windows-only' }`.
@@ -24,9 +89,10 @@ export function ssisHostSpawnSpec(options: {
   env?: NodeJS.ProcessEnv
 }): SsisHostSpawnSpec | undefined {
   if (options.platform !== 'win32') return undefined
+  const env = scrubSsisHostEnv(options.env ?? process.env)
   if (options.packaged) {
     const command = join(options.resourcesPath, 'ssis-host', 'Varia.SsisHost.exe')
-    return { command, args: [], cwd: options.resourcesPath, env: options.env, packaged: true, requires: command }
+    return { command, args: [], cwd: options.resourcesPath, env, packaged: true, requires: command }
   }
   const fake = options.smokeTest ? options.env?.VARIA_TEST_SSIS_HOST : undefined
   if (fake) {
@@ -37,10 +103,10 @@ export function ssisHostSpawnSpec(options: {
       command: node,
       args: ['--disable-warning=ExperimentalWarning', join(options.root, 'tests/fixtures/ssis-host-mock.mjs'), mode, ...(argument === undefined ? [] : [argument])],
       cwd: options.root,
-      env: options.env,
+      env,
       packaged: false
     }
   }
   const exe = join(options.root, 'backend/Varia.SsisHost/bin', options.smokeTest ? 'Release' : 'Debug', 'net48/Varia.SsisHost.exe')
-  return { command: exe, args: [], cwd: options.root, env: options.env, packaged: false, requires: exe }
+  return { command: exe, args: [], cwd: options.root, env, packaged: false, requires: exe }
 }

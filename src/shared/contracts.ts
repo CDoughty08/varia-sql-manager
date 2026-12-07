@@ -217,6 +217,7 @@ import type {
 } from './ssis-studio/graph.ts'
 import type {
   ScriptLangState,
+  SsisScriptBuildCancelInput,
   SsisScriptBuildTierAInput,
   SsisScriptBuildTierBInput,
   SsisScriptCloseInput,
@@ -1859,6 +1860,7 @@ export interface SsisStudioApi {
   closeScriptSession?(input: SsisScriptCloseInput): Promise<ApiResult<{ sessionId: string; closed: boolean }>>
   buildScriptTierA?(input: SsisScriptBuildTierAInput): Promise<ApiResult<SsisScriptTierABuildOutcome>>
   buildScriptTierB?(input: SsisScriptBuildTierBInput): Promise<ApiResult<SsisScriptTierABuildOutcome>>
+  cancelScriptBuild?(input: SsisScriptBuildCancelInput): Promise<ApiResult<{ readonly buildId: string; readonly cancelled: boolean }>>
   setScriptTier?(input: SsisScriptSetTierInput): Promise<ApiResult<SsisScriptEditorSession>>
   listSharedScripts?(): Promise<ApiResult<SsisSharedScriptIndexResult>>
   scanScriptContract?(input: SsisScriptScanContractInput): Promise<ApiResult<SsisScriptScanContractView>>

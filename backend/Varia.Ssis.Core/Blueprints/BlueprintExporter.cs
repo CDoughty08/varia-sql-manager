@@ -26,25 +26,6 @@ public static partial class BlueprintExporter
 {
     private static readonly XName FragmentRootName = "VariaBlueprintFragment";
 
-    private static readonly HashSet<string> ExtraSensitiveKeyNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Password",
-        "Pwd",
-        "Access Token",
-        "AccessToken",
-        "SharedAccessKey",
-        "SharedAccessSignature",
-        "AccountKey",
-        "ClientSecret",
-        "Client Secret",
-        "User Secret",
-        "UserSecret",
-        "ApiKey",
-        "Api Key",
-        "Token",
-        "Secret",
-    };
-
     [GeneratedRegex(@"@\[(\$Project|\$Package|User)::([A-Za-z_][A-Za-z0-9_]*)\]|(\$Project|\$Package|User)::([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])", RegexOptions.IgnoreCase)]
     private static partial Regex ParamOrVarRefRegex();
 
@@ -477,24 +458,22 @@ public static partial class BlueprintExporter
         var toRemove = new List<XAttribute>();
         foreach (var attr in el.Attributes())
         {
+            if (attr.IsNamespaceDeclaration)
+            {
+                continue;
+            }
+
             var local = attr.Name.LocalName;
-            if (local.Equals("Salt", StringComparison.OrdinalIgnoreCase)
-                || local.Equals("IV", StringComparison.OrdinalIgnoreCase)
-                || local.Equals("Password", StringComparison.OrdinalIgnoreCase)
-                || local.Equals("Pwd", StringComparison.OrdinalIgnoreCase)
-                || local.Equals("ClientSecret", StringComparison.OrdinalIgnoreCase)
-                || local.Equals("AccountKey", StringComparison.OrdinalIgnoreCase)
-                || local.Equals("AccessToken", StringComparison.OrdinalIgnoreCase)
-                || local.Equals("ApiKey", StringComparison.OrdinalIgnoreCase))
+            if (ConnectionStringSanitizer.IsSensitivePropertyName(local))
             {
                 toRemove.Add(attr);
                 continue;
             }
 
             if (local.Contains("ConnectionString", StringComparison.OrdinalIgnoreCase)
-                || LooksLikeConnectionStringWithSecret(attr.Value))
+                || ConnectionStringSanitizer.LooksLikeConnectionStringWithSecret(attr.Value))
             {
-                attr.Value = StripAllSecretKeys(attr.Value);
+                attr.Value = ConnectionStringSanitizer.StripSensitiveKeys(attr.Value);
             }
         }
 
@@ -509,178 +488,23 @@ public static partial class BlueprintExporter
         {
             if (el.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase))
             {
-                var propName = el.Attribute("name")?.Value ?? string.Empty;
-                if (ExtraSensitiveKeyNames.Contains(propName)
-                    || propName.Contains("Password", StringComparison.OrdinalIgnoreCase)
-                    || propName.Contains("Secret", StringComparison.OrdinalIgnoreCase)
-                    || propName.Contains("ApiKey", StringComparison.OrdinalIgnoreCase)
-                    || propName.Contains("AccessToken", StringComparison.OrdinalIgnoreCase))
+                var propName = el.Attributes()
+                    .FirstOrDefault(a => a.Name.LocalName.Equals("Name", StringComparison.OrdinalIgnoreCase))
+                    ?.Value ?? string.Empty;
+                if (ConnectionStringSanitizer.IsSensitivePropertyName(propName))
                 {
                     el.Value = string.Empty;
                 }
-                else if (LooksLikeConnectionStringWithSecret(el.Value))
+                else if (ConnectionStringSanitizer.LooksLikeConnectionStringWithSecret(el.Value))
                 {
-                    el.Value = StripAllSecretKeys(el.Value);
+                    el.Value = ConnectionStringSanitizer.StripSensitiveKeys(el.Value);
                 }
             }
-            else if (LooksLikeConnectionStringWithSecret(el.Value))
+            else if (ConnectionStringSanitizer.LooksLikeConnectionStringWithSecret(el.Value))
             {
-                el.Value = StripAllSecretKeys(el.Value);
+                el.Value = ConnectionStringSanitizer.StripSensitiveKeys(el.Value);
             }
         }
-    }
-
-    private static bool LooksLikeConnectionStringWithSecret(string value)
-    {
-        if (string.IsNullOrEmpty(value) || !value.Contains('='))
-        {
-            return false;
-        }
-        foreach (var segment in SplitConnectionStringSegments(value))
-        {
-            if (TryExtractConnectionStringKey(segment, out var key) && IsSensitiveConnectionKey(key))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static string StripAllSecretKeys(string value)
-    {
-        if (string.IsNullOrEmpty(value)) return string.Empty;
-        var segments = SplitConnectionStringSegments(value);
-        var kept = new List<string>(segments.Count);
-        foreach (var segment in segments)
-        {
-            var trimmed = segment.Trim();
-            if (trimmed.Length == 0) continue;
-            if (TryExtractConnectionStringKey(trimmed, out var key) && IsSensitiveConnectionKey(key))
-            {
-                continue;
-            }
-            kept.Add(segment);
-        }
-        if (kept.Count == 0) return string.Empty;
-        var hadTrailing = value.TrimEnd().EndsWith(';');
-        var joined = string.Join(';', kept);
-        var sanitized = ConnectionStringSanitizer.StripSensitiveKeys(joined);
-        if (sanitized.Length == 0) return string.Empty;
-        return hadTrailing && !sanitized.EndsWith(';') ? sanitized + ";" : sanitized;
-    }
-
-    private static bool IsSensitiveConnectionKey(string key) =>
-        ExtraSensitiveKeyNames.Contains(key);
-
-    private static List<string> SplitConnectionStringSegments(string value)
-    {
-        var segments = new List<string>();
-        var start = 0;
-        var inSingle = false;
-        var inDouble = false;
-
-        for (var i = 0; i < value.Length; i++)
-        {
-            var ch = value[i];
-            if (inSingle)
-            {
-                if (ch == '\'')
-                {
-                    if (i + 1 < value.Length && value[i + 1] == '\'')
-                    {
-                        i++; // escaped single quote ''
-                    }
-                    else
-                    {
-                        inSingle = false;
-                    }
-                }
-            }
-            else if (inDouble)
-            {
-                if (ch == '"')
-                {
-                    if (i + 1 < value.Length && value[i + 1] == '"')
-                    {
-                        i++; // escaped double quote ""
-                    }
-                    else
-                    {
-                        inDouble = false;
-                    }
-                }
-            }
-            else if (ch == '\'')
-            {
-                inSingle = true;
-            }
-            else if (ch == '"')
-            {
-                inDouble = true;
-            }
-            else if (ch == ';')
-            {
-                segments.Add(value[start..i]);
-                start = i + 1;
-            }
-        }
-
-        if (start < value.Length)
-        {
-            segments.Add(value[start..]);
-        }
-
-        return segments;
-    }
-
-    private static bool TryExtractConnectionStringKey(string segment, out string key)
-    {
-        var inSingle = false;
-        var inDouble = false;
-        for (var i = 0; i < segment.Length; i++)
-        {
-            var ch = segment[i];
-            if (inSingle)
-            {
-                if (ch == '\'')
-                {
-                    if (i + 1 < segment.Length && segment[i + 1] == '\'') i++;
-                    else inSingle = false;
-                }
-            }
-            else if (inDouble)
-            {
-                if (ch == '"')
-                {
-                    if (i + 1 < segment.Length && segment[i + 1] == '"') i++;
-                    else inDouble = false;
-                }
-            }
-            else if (ch == '\'')
-            {
-                inSingle = true;
-            }
-            else if (ch == '"')
-            {
-                inDouble = true;
-            }
-            else if (ch == '=')
-            {
-                var rawKey = segment[..i].Trim();
-                if (rawKey.Length >= 2 && ((rawKey[0] == '"' && rawKey[^1] == '"') || (rawKey[0] == '\'' && rawKey[^1] == '\'')))
-                {
-                    rawKey = rawKey[1..^1].Trim();
-                }
-                if (rawKey.Length > 0)
-                {
-                    key = rawKey;
-                    return true;
-                }
-                break;
-            }
-        }
-        key = string.Empty;
-        return false;
     }
 
     private static void StripSensitiveAndBinariesDeep(DtsxExecutable exec)
@@ -694,9 +518,9 @@ public static partial class BlueprintExporter
                 v.Iv = null;
                 v.RawEncryptedElement = null;
             }
-            else if (!string.IsNullOrEmpty(v.Value) && LooksLikeConnectionStringWithSecret(v.Value))
+            else if (!string.IsNullOrEmpty(v.Value) && ConnectionStringSanitizer.LooksLikeConnectionStringWithSecret(v.Value))
             {
-                v.Value = StripAllSecretKeys(v.Value);
+                v.Value = ConnectionStringSanitizer.StripSensitiveKeys(v.Value);
             }
             DtsxDataFlowPipeline.StripSensitiveList(v.UnknownElements);
         }

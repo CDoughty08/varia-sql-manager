@@ -1,4 +1,5 @@
-import { gzipSync } from 'node:zlib'
+import { promisify } from 'node:util'
+import { gzip } from 'node:zlib'
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
@@ -16,6 +17,7 @@ import type { WinFormsModalCoordinator } from '../ssis-host/winforms-modal'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisStudioSessionService } from './session'
 
+const gzipAsync = promisify(gzip)
 const GZIP_APPLY_THRESHOLD_BYTES = 1_500_000
 
 export class SsisUntrustedWorkspaceError extends Error {
@@ -118,7 +120,7 @@ export class SsisWinFormsService {
         let gzBytes: Buffer | undefined
         try {
           const useGzip = xmlBytes.byteLength > GZIP_APPLY_THRESHOLD_BYTES
-          gzBytes = useGzip ? gzipSync(xmlBytes) : undefined
+          gzBytes = useGzip ? await gzipAsync(xmlBytes) : undefined
           const applyRes = await this.deps.session.invokeBackend('ssisStudio.applyPackageXml', {
             ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
             ...(target.projectKey ? { projectKey: target.projectKey } : {}),

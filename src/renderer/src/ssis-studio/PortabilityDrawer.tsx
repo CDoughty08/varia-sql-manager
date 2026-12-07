@@ -15,6 +15,7 @@ import {
 } from '../../../shared/ssis-studio/portability'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
+import { trapFocus } from '../trap-focus'
 import MonacoDiffField from './MonacoDiffField'
 
 export interface PortabilityDrawerProps {
@@ -206,11 +207,21 @@ export default function PortabilityDrawer({
     return [...set].sort((a, b) => a.localeCompare(b))
   }, [effectiveFindings])
 
+  const effectiveCategoryFilter = categoryFilter === 'all' || categories.includes(categoryFilter)
+    ? categoryFilter
+    : 'all'
+
+  useEffect(() => {
+    if (categoryFilter !== 'all' && !categories.includes(categoryFilter)) {
+      setCategoryFilter('all')
+    }
+  }, [categories, categoryFilter])
+
   const filteredFindings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return effectiveFindings.filter(({ finding: f, effectiveTier }) => {
       if (tierFilter !== 'all' && effectiveTier !== tierFilter) return false
-      if (categoryFilter !== 'all' && f.category !== categoryFilter) return false
+      if (effectiveCategoryFilter !== 'all' && f.category !== effectiveCategoryFilter) return false
       if (!q) return true
       return f.ruleCode.toLowerCase().includes(q)
         || f.title.toLowerCase().includes(q)
@@ -218,8 +229,10 @@ export default function PortabilityDrawer({
         || f.nodeName.toLowerCase().includes(q)
         || (f.providerOrComponent?.toLowerCase().includes(q) ?? false)
         || f.category.toLowerCase().includes(q)
+        || f.surface.toLowerCase().includes(q)
+        || surfaceLabel(f.surface).toLowerCase().includes(q)
     })
-  }, [effectiveFindings, tierFilter, categoryFilter, searchQuery])
+  }, [effectiveFindings, tierFilter, effectiveCategoryFilter, searchQuery])
 
   const handleOpenMigration = async (sourcePath: string, finding?: SsisPortabilityFinding) => {
     if (!onPreviewTierBMigration) return
@@ -524,7 +537,7 @@ export default function PortabilityDrawer({
           <select
             className="ssis-port-category-select"
             aria-label="Filter by portability category"
-            value={categoryFilter}
+            value={effectiveCategoryFilter}
             onChange={e => setCategoryFilter(e.target.value)}
           >
             <option value="all">All Categories</option>
@@ -617,13 +630,6 @@ export default function PortabilityDrawer({
       className="ssis-port-migration-backdrop"
       role="presentation"
       onClick={e => { if (e.target === e.currentTarget && !migrationApplying) setMigrationPreview(null) }}
-      onKeyDown={e => {
-        if (e.key === 'Escape' && !migrationApplying) {
-          e.preventDefault()
-          e.stopPropagation()
-          setMigrationPreview(null)
-        }
-      }}
     >
       <div
         ref={migrationModalRef}
@@ -633,6 +639,14 @@ export default function PortabilityDrawer({
         aria-modal="true"
         aria-label="Tier A to Tier B Script Migration Preview"
         data-testid="ssis-tierb-migration-modal"
+        onKeyDown={e => {
+          trapFocus(e)
+          if (e.key === 'Escape' && !migrationApplying) {
+            e.preventDefault()
+            e.stopPropagation()
+            setMigrationPreview(null)
+          }
+        }}
       >
         <div className="ssis-port-mig-hdr">
           <div className="ssis-port-mig-title">

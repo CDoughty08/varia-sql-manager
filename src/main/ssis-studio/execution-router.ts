@@ -350,11 +350,73 @@ export class SsisExecutionRouter {
 }
 
 /**
+ * Creates a run-scoped execution transport pinned strictly to a single concrete `ISsisExecutionProvider`
+ * instance so mid-run target switches never reroute `stageSnapshot`, `runExecution`, `resume`, `stop`,
+ * `controlDataViewer`, `cancel`, `abortStage`, or fallback `restart` to a different provider.
+ */
+export function createPinnedExecutionTransport(provider: ISsisExecutionProvider) {
+  return {
+    get supported(): boolean {
+      return provider.supported
+    },
+    get targetId(): string {
+      return provider.targetId
+    },
+    async probe(targetBand?: SsisHostTargetBand): Promise<SsisHostProbeResult> {
+      if (!provider.probe) return { supported: false, reason: 'windows-only' }
+      return provider.probe(targetBand)
+    },
+    stageSnapshot(
+      bytes: Uint8Array,
+      options: { kind: 'package' | 'project'; targetBand?: SsisHostTargetBand; chunkBytes?: number }
+    ): Promise<{ stageId: string; generation: number; bytes: number; sha256: string }> {
+      if (!provider.stageSnapshot) throw new Error(`${provider.label} does not support chunked staging.`)
+      return provider.stageSnapshot(bytes, options)
+    },
+    async abortStage(stageId: string, options?: SsisHostRequestOptions): Promise<void> {
+      if (provider.abortStage) await provider.abortStage(stageId, options)
+    },
+    runExecution(params: SsisHostMethods['ssisHost.exec.run']['params'], options?: SsisHostRequestOptions) {
+      return provider.runExecution(params, options)
+    },
+    resumeExecution(params: SsisHostMethods['ssisHost.exec.resume']['params'], options?: SsisHostRequestOptions) {
+      return provider.resumeExecution(params, options)
+    },
+    stopExecution(params: SsisHostMethods['ssisHost.exec.stop']['params'], options?: SsisHostRequestOptions) {
+      return provider.stopExecution(params, options)
+    },
+    controlDataViewer(params: SsisHostMethods['ssisHost.exec.viewerControl']['params'], options?: SsisHostRequestOptions) {
+      if (!provider.controlDataViewer) {
+        return Promise.resolve({ runId: params.runId, viewerId: params.viewerId, action: params.action, applied: false, found: false, state: 'detached' })
+      }
+      return provider.controlDataViewer(params, options)
+    },
+    cancel(generation: number, id: number, reason: CancelReason): void {
+      provider.cancel?.(generation, id, reason)
+    },
+    ...(typeof provider.restart === 'function'
+      ? {
+          async restart(): Promise<void> {
+            await provider.restart!()
+          }
+        }
+      : {}),
+    async stop(): Promise<void> {
+      await provider.stop?.()
+    }
+  }
+}
+
+const MAX_PINNED_STAGES = 64
+
+/**
  * Dynamic transport adapter over `SsisExecutionRouter` so `SsisHostExecutionClient`, `SsisHostValidateClient`,
  * `SsisHostMetadataClient`, `SsisHostExtensionsClient`, and `SsisConnectionsService` seamlessly dispatch to
- * whichever provider (`localWindows` or `remoteWindows`) is currently selected — including on Linux and macOS!
+ * whichever provider (`localWindows`, `localCrossPlatform`, `remoteWindows`, or `hybridSplit`) is currently selected.
  */
 export function createRoutedSsisHostTransport(router: SsisExecutionRouter) {
+  const stagedProviders = new Map<string, ISsisExecutionProvider>()
+
   const active = (): ISsisExecutionProvider => {
     const provider = router.resolveExecutableProvider()
     if (!provider) {
@@ -364,29 +426,69 @@ export function createRoutedSsisHostTransport(router: SsisExecutionRouter) {
     return provider
   }
 
+  const rememberStage = (stageId: string, provider: ISsisExecutionProvider): void => {
+    stagedProviders.set(stageId, provider)
+    if (stagedProviders.size > MAX_PINNED_STAGES) {
+      const oldest = stagedProviders.keys().next().value
+      if (oldest !== undefined) stagedProviders.delete(oldest)
+    }
+  }
+
+  const getStageProvider = (stageId: string | undefined): ISsisExecutionProvider | undefined => {
+    if (!stageId) return undefined
+    return stagedProviders.get(stageId)
+  }
+
+  const takeStageProvider = (stageId: string | undefined): ISsisExecutionProvider | undefined => {
+    if (!stageId) return undefined
+    const provider = stagedProviders.get(stageId)
+    stagedProviders.delete(stageId)
+    return provider
+  }
+
   return {
     get supported(): boolean {
       return Boolean(router.resolveExecutableProvider())
+    },
+    get activeTargetId(): string | undefined {
+      return router.resolveExecutableProvider()?.targetId
+    },
+    get supportsMetadataRefresh(): boolean {
+      return typeof router.resolveExecutableProvider()?.refreshMetadata === 'function'
+    },
+    get supportsListExtensions(): boolean {
+      return typeof router.resolveExecutableProvider()?.listExtensions === 'function'
+    },
+    resolveExecutionTransport(targetId?: string) {
+      const provider = targetId
+        ? router.getProvider(targetId)
+        : router.resolveExecutableProvider()
+      return provider && provider.supported ? createPinnedExecutionTransport(provider) : undefined
     },
     async probe(targetBand?: SsisHostTargetBand): Promise<SsisHostProbeResult> {
       const p = router.resolveExecutableProvider()
       if (!p || !p.probe) return { supported: false, reason: 'windows-only' }
       return p.probe(targetBand)
     },
-    stageSnapshot(
+    async stageSnapshot(
       bytes: Uint8Array,
       options: { kind: 'package' | 'project'; targetBand?: SsisHostTargetBand; chunkBytes?: number }
     ): Promise<{ stageId: string; generation: number; bytes: number; sha256: string }> {
       const p = active()
       if (!p.stageSnapshot) throw new Error(`${p.label} does not support chunked staging.`)
-      return p.stageSnapshot(bytes, options)
+      const staged = await p.stageSnapshot(bytes, options)
+      rememberStage(staged.stageId, p)
+      return staged
     },
-    abortStage(stageId: string, options?: SsisHostRequestOptions): Promise<unknown> {
-      const p = router.resolveExecutableProvider()
-      return p?.abortStage ? p.abortStage(stageId, options) : Promise.resolve()
+    async abortStage(stageId: string, options?: SsisHostRequestOptions): Promise<void> {
+      const p = takeStageProvider(stageId) ?? router.resolveExecutableProvider()
+      if (p?.abortStage) await p.abortStage(stageId, options)
     },
-    runExecution(params: SsisHostMethods['ssisHost.exec.run']['params'], options?: SsisHostRequestOptions) {
-      return active().runExecution(params, options)
+    async runExecution(params: SsisHostMethods['ssisHost.exec.run']['params'], options?: SsisHostRequestOptions) {
+      const p = getStageProvider(params.stageId) ?? active()
+      const res = await p.runExecution(params, options)
+      if (params.stageId) stagedProviders.delete(params.stageId)
+      return res
     },
     resumeExecution(params: SsisHostMethods['ssisHost.exec.resume']['params'], options?: SsisHostRequestOptions) {
       return active().resumeExecution(params, options)
@@ -401,24 +503,43 @@ export function createRoutedSsisHostTransport(router: SsisExecutionRouter) {
       }
       return p.controlDataViewer(params, options)
     },
-    validatePackage(params: SsisHostMethods['ssisHost.exec.validate']['params'], options?: SsisHostRequestOptions) {
-      return active().validatePackage(params, options)
+    async validatePackage(params: SsisHostMethods['ssisHost.exec.validate']['params'], options?: SsisHostRequestOptions) {
+      const p = getStageProvider(params.stageId) ?? active()
+      const res = await p.validatePackage(params, options)
+      if (params.stageId) stagedProviders.delete(params.stageId)
+      return res
     },
     testConnection(params: SsisHostMethods['ssisHost.connection.test']['params'], options?: SsisHostRequestOptions) {
       const p = active()
       if (!p.testConnection) throw new Error(`${p.label} does not support remote connection testing.`)
       return p.testConnection(params, options)
     },
-    request<M extends SsisHostMethod>(
+    async request<M extends SsisHostMethod>(
       method: M,
       params: SsisHostMethods[M]['params'],
       options?: SsisHostRequestOptions
     ): Promise<SsisHostMethods[M]['result']> {
-      const p = active()
-      if (method === 'ssisHost.metadata.refresh') {
-        if (!p.refreshMetadata) throw new Error(`${p.label} does not support metadata refresh.`)
-        return p.refreshMetadata(params as SsisHostMethods['ssisHost.metadata.refresh']['params'], options) as Promise<SsisHostMethods[M]['result']>
+      if (method === 'ssisHost.stage.abort') {
+        const { stageId } = params as SsisHostMethods['ssisHost.stage.abort']['params']
+        const p = takeStageProvider(stageId) ?? router.resolveExecutableProvider()
+        if (p?.abortStage) {
+          const res = await p.abortStage(stageId, options)
+          if (res && typeof res === 'object' && 'aborted' in res) {
+            return res as SsisHostMethods[M]['result']
+          }
+          return { stageId, aborted: true } as SsisHostMethods[M]['result']
+        }
+        return { stageId, aborted: false } as SsisHostMethods[M]['result']
       }
+      if (method === 'ssisHost.metadata.refresh') {
+        const refreshParams = params as SsisHostMethods['ssisHost.metadata.refresh']['params']
+        const p = getStageProvider(refreshParams.stageId) ?? active()
+        if (!p.refreshMetadata) throw new Error(`${p.label} does not support metadata refresh.`)
+        const res = await p.refreshMetadata(refreshParams, options) as SsisHostMethods[M]['result']
+        if (refreshParams.stageId) stagedProviders.delete(refreshParams.stageId)
+        return res
+      }
+      const p = active()
       if (method === 'ssisHost.extensions.list') {
         if (!p.listExtensions) throw new Error(`${p.label} does not support extension discovery.`)
         return p.listExtensions(params as SsisHostMethods['ssisHost.extensions.list']['params'], options) as Promise<SsisHostMethods[M]['result']>
@@ -441,9 +562,13 @@ export function createRoutedSsisHostTransport(router: SsisExecutionRouter) {
       router.resolveExecutableProvider()?.cancel?.(generation, id, reason)
     },
     async restart(): Promise<void> {
-      await router.resolveExecutableProvider()?.restart?.()
+      const p = router.resolveExecutableProvider()
+      if (!p) return
+      if (typeof p.restart === 'function') await p.restart()
+      else await p.stop?.()
     },
     async stop(): Promise<void> {
+      stagedProviders.clear()
       await Promise.allSettled(router.listProviders().map(p => p.stop?.()))
     }
   }

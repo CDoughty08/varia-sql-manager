@@ -106,9 +106,14 @@ public static class SsisPackageLinter
         "Initial Catalog", "Database",
     };
 
-    private static readonly HashSet<string> ParameterizedConnExprProps = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> ServerExprProps = new(StringComparer.OrdinalIgnoreCase)
     {
-        "ConnectionString", "ServerName", "DataSource", "InitialCatalog", "Database",
+        "ServerName", "DataSource", "Server",
+    };
+
+    private static readonly HashSet<string> DatabaseExprProps = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "InitialCatalog", "Database",
     };
 
     public static SsisLintResult Lint(DtsxPackage package, SsisLintContext? context = null)
@@ -337,14 +342,29 @@ public static class SsisPackageLinter
                 var (kind, _, _) = DataFlowComponentCatalog.Classify(comp);
                 if (kind is not ("OleDbSource" or "AdoNetSource")) continue;
 
-                var sql = DataFlowComponentCatalog.GetPropertyValue(comp, "SqlCommand");
                 var accessMode = DataFlowComponentCatalog.GetPropertyValue(comp, "AccessMode")?.Trim();
-                if (string.IsNullOrWhiteSpace(sql) && (accessMode == "3" || !string.IsNullOrWhiteSpace(DataFlowComponentCatalog.GetPropertyValue(comp, "SqlCommandVariable"))))
+                // AccessMode 0 (OpenRowset/TableOrViewName) and 1 (OpenRowsetVariable) do not execute SqlCommand.
+                if (accessMode is "0" or "1") continue;
+
+                string? sql = null;
+                if (accessMode == "3")
                 {
                     var varName = DataFlowComponentCatalog.GetPropertyValue(comp, "SqlCommandVariable")?.Trim();
                     if (!string.IsNullOrWhiteSpace(varName) && nonSensitiveVars.TryGetValue(NormalizeVariableKey(varName), out var varSql))
                     {
                         sql = varSql;
+                    }
+                }
+                else
+                {
+                    sql = DataFlowComponentCatalog.GetPropertyValue(comp, "SqlCommand");
+                    if (string.IsNullOrWhiteSpace(sql))
+                    {
+                        var varName = DataFlowComponentCatalog.GetPropertyValue(comp, "SqlCommandVariable")?.Trim();
+                        if (!string.IsNullOrWhiteSpace(varName) && nonSensitiveVars.TryGetValue(NormalizeVariableKey(varName), out var varSql))
+                        {
+                            sql = varSql;
+                        }
                     }
                 }
 
@@ -605,17 +625,24 @@ public static class SsisPackageLinter
             var key = ResolveConnNodeId(conn);
             if (!seen.Add(key)) continue;
 
-            // If ConnectionString, ServerName, DataSource, or InitialCatalog is driven by an expression, consider it parameterized.
-            var isParameterized = conn.PropertyExpressions.Any(e =>
-                !string.IsNullOrWhiteSpace(e.Expression)
-                && ParameterizedConnExprProps.Contains(e.Name.Trim()));
-            if (isParameterized) continue;
+            var exprNames = new HashSet<string>(
+                conn.PropertyExpressions
+                    .Where(e => !string.IsNullOrWhiteSpace(e.Expression))
+                    .Select(e => e.Name.Trim()),
+                StringComparer.OrdinalIgnoreCase);
+
+            // Only a ConnectionString expression parameterizes the entire connection string.
+            if (exprNames.Contains("ConnectionString")) continue;
+
+            var serverParameterized = exprNames.Any(ServerExprProps.Contains);
+            var databaseParameterized = exprNames.Any(DatabaseExprProps.Contains);
+            if (serverParameterized && databaseParameterized) continue;
 
             if (string.IsNullOrWhiteSpace(conn.ConnectionString)) continue;
 
             // Always sanitize first so secrets are never inspected or surfaced.
             var sanitized = ConnectionStringSanitizer.StripSensitiveKeys(conn.ConnectionString);
-            var hardcodedKeys = FindHardcodedServerDatabaseKeys(sanitized);
+            var hardcodedKeys = FindHardcodedServerDatabaseKeys(sanitized, skipServer: serverParameterized, skipDatabase: databaseParameterized);
             if (hardcodedKeys.Count > 0)
             {
                 emit(
@@ -689,7 +716,7 @@ public static class SsisPackageLinter
             if (df is null) continue;
             var taskId = ResolveExecNodeId(entry.Executable);
 
-            var lineage = DataFlowLineageEngine.Analyze(df);
+            var lineage = DataFlowLineageEngine.Analyze(df, includeTraces: false);
             foreach (var diag in lineage.Diagnostics)
             {
                 var natural = diag.Severity == DataFlowDiagnosticSeverity.Error
@@ -930,8 +957,10 @@ public static class SsisPackageLinter
                     || string.Equals(cacheType, "Full", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(cacheType, "FullCache", StringComparison.OrdinalIgnoreCase);
 
+                var connectionType = DataFlowComponentCatalog.GetPropertyValue(comp, "ConnectionType")?.Trim();
+                var usesCacheConnection = connectionType == "1";
                 var sql = DataFlowComponentCatalog.GetPropertyValue(comp, "SqlCommand");
-                if (isFullCache && !string.IsNullOrWhiteSpace(sql) && ContainsSelectStar(sql!))
+                if (isFullCache && !usesCacheConnection && !string.IsNullOrWhiteSpace(sql) && ContainsSelectStar(sql!))
                 {
                     emit(
                         "SSIS011",
@@ -1003,12 +1032,37 @@ public static class SsisPackageLinter
         var stripped = StripSqlCommentsAndStringLiterals(sql);
         try
         {
-            return SelectStarRegex.IsMatch(stripped);
+            foreach (Match m in SelectStarRegex.Matches(stripped))
+            {
+                if (!IsInsideExistsSubquery(stripped, m.Index))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
         catch (RegexMatchTimeoutException)
         {
             return false;
         }
+    }
+
+    private static bool IsInsideExistsSubquery(string sql, int selectIndex)
+    {
+        var i = selectIndex - 1;
+        while (i >= 0 && char.IsWhiteSpace(sql[i])) i--;
+        if (i < 0 || sql[i] != '(') return false;
+        i--;
+        while (i >= 0 && char.IsWhiteSpace(sql[i])) i--;
+        const string existsKeyword = "EXISTS";
+        var end = i + 1;
+        var start = end - existsKeyword.Length;
+        if (start < 0) return false;
+        if (!sql.AsSpan(start, existsKeyword.Length).Equals(existsKeyword.AsSpan(), StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return start == 0 || !IsIdentChar(sql[start - 1]);
     }
 
     private static string StripSqlCommentsAndStringLiterals(string sql)
@@ -1262,18 +1316,40 @@ public static class SsisPackageLinter
         {
             if (!string.IsNullOrWhiteSpace(pc.Expression)) texts.Add(pc.Expression!);
         }
+        foreach (var unknown in package.UnknownElements)
+        {
+            CollectSafeXmlTexts(unknown, texts);
+        }
         CollectExecutableReferenceTexts(package.Executables, texts, 0);
-        foreach (var eh in package.EventHandlers)
+        CollectEventHandlerReferenceTexts(package.EventHandlers, texts, 1);
+    }
+
+    private static void CollectEventHandlerReferenceTexts(IReadOnlyList<DtsxEventHandler> eventHandlers, List<string> texts, int depth)
+    {
+        if (depth > MaxWalkDepth) return;
+        foreach (var eh in eventHandlers)
         {
             foreach (var pe in eh.PropertyExpressions)
             {
                 if (!string.IsNullOrWhiteSpace(pe.Expression)) texts.Add(pe.Expression);
             }
+            foreach (var v in eh.Variables)
+            {
+                if (!v.Sensitive && !string.IsNullOrWhiteSpace(v.Expression)) texts.Add(v.Expression!);
+            }
             foreach (var pc in eh.PrecedenceConstraints)
             {
                 if (!string.IsNullOrWhiteSpace(pc.Expression)) texts.Add(pc.Expression!);
             }
-            CollectExecutableReferenceTexts(eh.Executables, texts, 1);
+            foreach (var (_, val) in eh.UnknownAttributes)
+            {
+                if (!string.IsNullOrWhiteSpace(val)) texts.Add(val);
+            }
+            foreach (var unknown in eh.UnknownElements)
+            {
+                CollectSafeXmlTexts(unknown, texts);
+            }
+            CollectExecutableReferenceTexts(eh.Executables, texts, depth);
         }
     }
 
@@ -1327,6 +1403,7 @@ public static class SsisPackageLinter
                     }
                     foreach (var input in comp.Inputs)
                     {
+                        foreach (var u in input.UnknownElements) CollectSafeXmlTexts(u, texts);
                         foreach (var col in input.InputColumns)
                         {
                             foreach (var u in col.UnknownElements) CollectSafeXmlTexts(u, texts);
@@ -1334,19 +1411,18 @@ public static class SsisPackageLinter
                     }
                     foreach (var output in comp.Outputs)
                     {
+                        foreach (var u in output.UnknownElements) CollectSafeXmlTexts(u, texts);
                         foreach (var col in output.OutputColumns)
                         {
                             foreach (var u in col.UnknownElements) CollectSafeXmlTexts(u, texts);
                         }
                     }
+                    foreach (var u in comp.UnknownElements) CollectSafeXmlTexts(u, texts);
                 }
             }
 
             CollectExecutableReferenceTexts(exec.Executables, texts, depth + 1);
-            foreach (var eh in exec.EventHandlers)
-            {
-                CollectExecutableReferenceTexts(eh.Executables, texts, depth + 1);
-            }
+            CollectEventHandlerReferenceTexts(exec.EventHandlers, texts, depth + 1);
         }
     }
 
@@ -1471,6 +1547,20 @@ public static class SsisPackageLinter
             }
         }
 
+        // Check <DTS:LogProviders> and other package-level unknown elements (e.g. DTS:ConfigString referencing a connection by name or GUID).
+        foreach (var unknown in package.UnknownElements)
+        {
+            foreach (var el in unknown.DescendantsAndSelf())
+            {
+                if (!el.Name.LocalName.Equals("LogProvider", StringComparison.OrdinalIgnoreCase)) continue;
+                var configStr = el.Attributes().FirstOrDefault(a => a.Name.LocalName.Equals("ConfigString", StringComparison.OrdinalIgnoreCase))?.Value;
+                if (!string.IsNullOrWhiteSpace(configStr) && TokenMatchesConnection(configStr, conn))
+                {
+                    return true;
+                }
+            }
+        }
+
         // Also check corpus for GUID or RefId references (e.g. logging providers / custom tasks).
         var normGuid = !string.IsNullOrWhiteSpace(conn.DtsId) ? NormalizeGuid(conn.DtsId) : null;
         foreach (var text in corpus)
@@ -1484,20 +1574,21 @@ public static class SsisPackageLinter
         return false;
     }
 
-    private static List<string> FindHardcodedServerDatabaseKeys(string sanitizedConnectionString)
+    private static List<string> FindHardcodedServerDatabaseKeys(
+        string sanitizedConnectionString,
+        bool skipServer = false,
+        bool skipDatabase = false)
     {
         var found = new List<string>();
-        var segments = sanitizedConnectionString.Split(';', StringSplitOptions.RemoveEmptyEntries);
-        foreach (var seg in segments)
+        foreach (var seg in ConnectionStringSanitizer.SplitSegments(sanitizedConnectionString))
         {
-            var eq = seg.IndexOf('=');
-            if (eq <= 0 || eq >= seg.Length - 1) continue;
-            var key = seg[..eq].Trim();
-            var value = seg[(eq + 1)..].Trim().Trim('"', '\'');
+            if (!ConnectionStringSanitizer.TryParseSegment(seg, out var key, out var rawVal, out _)) continue;
+            var value = ConnectionStringSanitizer.UnquoteValue(rawVal);
             if (string.IsNullOrWhiteSpace(value)) continue;
             if (value.StartsWith("@[", StringComparison.Ordinal)) continue;
 
-            if (ServerConnKeys.Contains(key) || DatabaseConnKeys.Contains(key))
+            if ((!skipServer && ServerConnKeys.Contains(key))
+                || (!skipDatabase && DatabaseConnKeys.Contains(key)))
             {
                 if (!found.Contains(key, StringComparer.OrdinalIgnoreCase))
                 {

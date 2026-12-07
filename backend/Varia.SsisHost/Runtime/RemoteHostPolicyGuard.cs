@@ -691,7 +691,9 @@ internal static class RemoteHostPolicyGuard
                         ValidateConnectionManagerForPolicy(creationName, rawConnStr!, policy);
                     }
 
-                    // H3: Inspect literal PropertyExpression values targeting ConnectionString on file-like managers.
+                    // H3 + P0-06: Inspect PropertyExpression values targeting ConnectionString on file-like managers.
+                    // Fail closed on un-evaluable/dynamic expressions when AllowedRoots is active.
+                    var isFileLike = IsFileLikeConnectionManager(creationName, rawConnStr);
                     var propExprs = cm.SelectNodes(".//*[local-name()='PropertyExpression']");
                     if (propExprs is not null)
                     {
@@ -699,15 +701,25 @@ internal static class RemoteHostPolicyGuard
                         {
                             var propName = GetAttributeLocal(expr, "Name");
                             if (!string.Equals(propName, "ConnectionString", StringComparison.OrdinalIgnoreCase)) continue;
-                            var literal = TryExtractSimpleStringLiteral(expr.InnerText);
+                            var exprText = expr.InnerText;
+                            if (string.IsNullOrWhiteSpace(exprText)) continue;
+                            var literal = TryExtractSimpleStringLiteral(exprText);
                             if (!string.IsNullOrWhiteSpace(literal))
+                            {
                                 ValidateConnectionManagerForPolicy(creationName, literal!, policy);
+                            }
+                            else if (isFileLike)
+                            {
+                                throw new RequestException(
+                                    "POLICY_PATH_DENIED",
+                                    "Dynamic or un-evaluable ConnectionString expressions on file-backed connection managers are blocked when remote host allowedRoots policy is active.");
+                            }
                         }
                     }
                 }
             }
 
-            // H3: Inspect FileSystemData literal source/destination paths.
+            // H3 + P0-06: Inspect FileSystemData literal source/destination paths AND FileSystemTask PropertyExpressions.
             var fsNodes = doc.SelectNodes("//*[local-name()='FileSystemData']");
             if (fsNodes is not null)
             {
@@ -720,12 +732,53 @@ internal static class RemoteHostPolicyGuard
                         // Skip GUIDs / ConnectionManager names / Variable references; enforce literal filesystem paths.
                         if (LooksLikeFileSystemPath(val!))
                         {
-                            if (!TryValidateContainedPath(val!, policy.AllowedRoots, out _, out var reason))
+                            if (!TryValidatePolicyFilePath(val!, policy, out _, out var errCode, out var reason))
                             {
                                 throw new RequestException(
-                                    "POLICY_PATH_DENIED",
+                                    errCode ?? "POLICY_PATH_DENIED",
                                     $"File System Task path denied by remote host allowedRoots policy: {reason}");
                             }
+                        }
+                    }
+                }
+            }
+
+            // P0-06: Inspect PropertyExpression elements on FileSystemTask executables for dynamic/external path expressions.
+            var execNodes = doc.SelectNodes("//*[local-name()='Executable']");
+            if (execNodes is not null)
+            {
+                foreach (XmlNode exec in execNodes)
+                {
+                    var creationName = GetAttributeLocal(exec, "CreationName");
+                    var execType = GetAttributeLocal(exec, "ExecutableType");
+                    var hasFsData = exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='FileSystemData']") is not null;
+                    if (!hasFsData && !IsFileSystemTaskTypeName(creationName) && !IsFileSystemTaskTypeName(execType))
+                        continue;
+
+                    var propExprs = exec.SelectNodes("./*[local-name()='PropertyExpression']");
+                    if (propExprs is null) continue;
+                    foreach (XmlNode expr in propExprs)
+                    {
+                        var propName = GetAttributeLocal(expr, "Name");
+                        if (!IsFileSystemPathPropertyName(propName)) continue;
+                        var exprText = expr.InnerText;
+                        if (string.IsNullOrWhiteSpace(exprText)) continue;
+                        var literal = TryExtractSimpleStringLiteral(exprText);
+                        if (!string.IsNullOrWhiteSpace(literal))
+                        {
+                            if (LooksLikeFileSystemPath(literal!)
+                                && !TryValidatePolicyFilePath(literal!, policy, out _, out var errCode, out var reason))
+                            {
+                                throw new RequestException(
+                                    errCode ?? "POLICY_PATH_DENIED",
+                                    $"File System Task '{propName}' expression path denied by remote host allowedRoots policy: {reason}");
+                            }
+                        }
+                        else
+                        {
+                            throw new RequestException(
+                                "POLICY_PATH_DENIED",
+                                $"Dynamic or un-evaluable File System Task '{propName}' expression is blocked when remote host allowedRoots policy is active.");
                         }
                     }
                 }
@@ -816,40 +869,175 @@ internal static class RemoteHostPolicyGuard
                     var connStr = TryGetProperty(cm, "ConnectionString")?.ToString();
                     if (!string.IsNullOrWhiteSpace(connStr))
                         ValidateConnectionManagerForPolicy(creationName, connStr!, policy);
+
+                    var connExpr = TryGetDtsExpression(cm, "ConnectionString");
+                    if (!string.IsNullOrWhiteSpace(connExpr))
+                    {
+                        var literal = TryExtractSimpleStringLiteral(connExpr);
+                        if (!string.IsNullOrWhiteSpace(literal))
+                        {
+                            ValidateConnectionManagerForPolicy(creationName, literal!, policy);
+                        }
+                        else if (IsFileLikeConnectionManager(creationName, connStr))
+                        {
+                            throw new RequestException(
+                                "POLICY_PATH_DENIED",
+                                "Dynamic or un-evaluable ConnectionString expressions on file-backed connection managers are blocked when remote host allowedRoots policy is active.");
+                        }
+                    }
                 }
             }
         }
 
-        if (!policy.AllowExecuteProcess)
+        if (!policy.AllowExecuteProcess || policy.AllowedRoots.Count > 0)
         {
-            CheckExecutablesRecursive(loadedPackage, depth: 0);
+            CheckExecutablesRecursive(loadedPackage, policy, depth: 0);
         }
     }
 
-    private static void CheckExecutablesRecursive(object container, int depth)
+    private static void CheckExecutablesRecursive(object container, RemoteHostPolicyOptions policy, int depth)
     {
-        if (depth > 32) return;
-        var executables = TryGetProperty(container, "Executables") as IEnumerable;
-        if (executables is null) return;
-
-        foreach (var exec in executables)
+        if (depth > 32)
         {
-            if (exec is null) continue;
-            var creationName = TryGetProperty(exec, "CreationName")?.ToString();
-            var innerObj = TryGetProperty(exec, "InnerObject");
-            var innerTypeName = innerObj?.GetType().FullName;
-            var execTypeName = exec.GetType().FullName;
+            throw new RequestException(
+                "POLICY_TASK_DENIED",
+                "Package container/event-handler nesting depth exceeded the remote host security policy limit (32).");
+        }
 
-            if (IsExecuteProcessTypeName(creationName)
-                || IsExecuteProcessTypeName(innerTypeName)
-                || IsExecuteProcessTypeName(execTypeName))
+        var executables = TryGetProperty(container, "Executables") as IEnumerable;
+        if (executables is not null)
+        {
+            foreach (var exec in executables)
+            {
+                if (exec is null) continue;
+                var creationName = TryGetProperty(exec, "CreationName")?.ToString();
+                var innerObj = TryGetProperty(exec, "InnerObject");
+                var innerTypeName = innerObj?.GetType().FullName;
+                var execTypeName = exec.GetType().FullName;
+
+                if (!policy.AllowExecuteProcess
+                    && (IsExecuteProcessTypeName(creationName)
+                        || IsExecuteProcessTypeName(innerTypeName)
+                        || IsExecuteProcessTypeName(execTypeName)))
+                {
+                    throw new RequestException(
+                        "POLICY_TASK_DENIED",
+                        "Execute Process Task is disabled by remote host policy (allowExecuteProcess=false).");
+                }
+
+                if (policy.AllowedRoots.Count > 0
+                    && (IsFileSystemTaskTypeName(creationName)
+                        || IsFileSystemTaskTypeName(innerTypeName)
+                        || IsFileSystemTaskTypeName(execTypeName)))
+                {
+                    ValidateManagedFileSystemTaskForPolicy(exec, innerObj, policy);
+                }
+
+                CheckExecutablesRecursive(exec, policy, depth + 1);
+            }
+        }
+
+        // P0-06: Also recurse into EventHandlers (OnError, OnPreExecute, OnPostExecute, etc.) so tasks
+        // placed inside package/container event handlers cannot bypass ExecuteProcess or AllowedRoots policy.
+        var eventHandlers = TryGetProperty(container, "EventHandlers") as IEnumerable;
+        if (eventHandlers is not null)
+        {
+            foreach (var eh in eventHandlers)
+            {
+                if (eh is null) continue;
+                CheckExecutablesRecursive(eh, policy, depth + 1);
+            }
+        }
+    }
+
+    private static void ValidateManagedFileSystemTaskForPolicy(object exec, object? innerObj, RemoteHostPolicyOptions policy)
+    {
+        var targets = innerObj is not null ? new[] { innerObj, exec } : new[] { exec };
+        var pathProps = new[] { "Source", "Destination", "TaskSourcePath", "TaskDestinationPath" };
+
+        for (var t = 0; t < targets.Length; t++)
+        {
+            var target = targets[t];
+            for (var i = 0; i < pathProps.Length; i++)
+            {
+                var propName = pathProps[i];
+                var val = TryGetProperty(target, propName)?.ToString();
+                if (!string.IsNullOrWhiteSpace(val) && LooksLikeFileSystemPath(val!))
+                {
+                    if (!TryValidatePolicyFilePath(val!, policy, out _, out var errCode, out var reason))
+                    {
+                        throw new RequestException(
+                            errCode ?? "POLICY_PATH_DENIED",
+                            $"Decrypted File System Task '{propName}' path denied by remote host allowedRoots policy: {reason}");
+                    }
+                }
+            }
+        }
+
+        for (var i = 0; i < pathProps.Length; i++)
+        {
+            var propName = pathProps[i];
+            var expr = TryGetDtsExpression(exec, propName);
+            if (string.IsNullOrWhiteSpace(expr)) continue;
+            var literal = TryExtractSimpleStringLiteral(expr);
+            if (!string.IsNullOrWhiteSpace(literal))
+            {
+                if (LooksLikeFileSystemPath(literal!)
+                    && !TryValidatePolicyFilePath(literal!, policy, out _, out var errCode, out var reason))
+                {
+                    throw new RequestException(
+                        errCode ?? "POLICY_PATH_DENIED",
+                        $"Decrypted File System Task '{propName}' expression path denied by remote host allowedRoots policy: {reason}");
+                }
+            }
+            else
             {
                 throw new RequestException(
-                    "POLICY_TASK_DENIED",
-                    "Execute Process Task is disabled by remote host policy (allowExecuteProcess=false).");
+                    "POLICY_PATH_DENIED",
+                    $"Dynamic or un-evaluable File System Task '{propName}' expression is blocked when remote host allowedRoots policy is active.");
             }
+        }
+    }
 
-            CheckExecutablesRecursive(exec, depth + 1);
+    private static bool IsFileLikeConnectionManager(string creationName, string? rawConnStr)
+    {
+        var upper = (creationName ?? string.Empty).Trim().ToUpperInvariant();
+        if (upper == "FILE" || upper == "FLATFILE" || upper == "MULTIFILE" || upper == "EXCEL"
+            || upper.StartsWith("FILE:", StringComparison.Ordinal)
+            || upper.StartsWith("FLATFILE:", StringComparison.Ordinal)
+            || upper.StartsWith("MULTIFILE:", StringComparison.Ordinal)
+            || upper.StartsWith("EXCEL:", StringComparison.Ordinal))
+        {
+            return true;
+        }
+        return !string.IsNullOrWhiteSpace(rawConnStr) && IsFileBackedOleDbProvider(upper, rawConnStr!);
+    }
+
+    private static bool IsFileSystemTaskTypeName(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        return value!.IndexOf("FileSystemTask", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    private static bool IsFileSystemPathPropertyName(string? propName)
+    {
+        if (string.IsNullOrWhiteSpace(propName)) return false;
+        return string.Equals(propName, "Source", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(propName, "Destination", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(propName, "TaskSourcePath", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(propName, "TaskDestinationPath", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? TryGetDtsExpression(object target, string propertyName)
+    {
+        try
+        {
+            var method = target.GetType().GetMethod("GetExpression", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(string) }, null);
+            return method?.Invoke(target, new object[] { propertyName }) as string;
+        }
+        catch
+        {
+            return null;
         }
     }
 

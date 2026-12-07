@@ -23,6 +23,7 @@ public sealed class SsisSolutionProject
     public string? FolderPath { get; set; }
     public List<string> RawInnerLines { get; init; } = [];
     public Dictionary<string, string> ExtraAttributes { get; init; } = new(StringComparer.Ordinal);
+    public List<XNode> ChildNodes { get; init; } = [];
 
     public bool IsSsisProject =>
         RelativePath.EndsWith(".dtproj", StringComparison.OrdinalIgnoreCase)
@@ -32,12 +33,20 @@ public sealed class SsisSolutionProject
     internal static string NormalizeGuid(string guid) => guid.Trim().Trim('{', '}').ToUpperInvariant();
 }
 
+public sealed class SsisSolutionFolder
+{
+    public required string Name { get; set; }
+    public Dictionary<string, string> ExtraAttributes { get; init; } = new(StringComparer.Ordinal);
+    public List<XNode> ExtraNodes { get; init; } = [];
+}
+
 public sealed class SsisSolution
 {
     public SsisSolutionFormat Format { get; set; } = SsisSolutionFormat.Sln;
     public string FormatVersion { get; set; } = "12.00";
     public List<string> HeaderLines { get; init; } = [];
     public List<SsisSolutionProject> Projects { get; init; } = [];
+    public List<SsisSolutionFolder> Folders { get; init; } = [];
     public List<string> GlobalLines { get; init; } = [];
     public List<XNode> UnknownSlnxNodes { get; init; } = [];
 
@@ -276,17 +285,35 @@ public static partial class SsisSolutionSerializer
                 else if (element.Name.LocalName.Equals("Folder", StringComparison.Ordinal))
                 {
                     var folderName = element.Attribute("Name")?.Value ?? string.Empty;
-                    foreach (var child in element.Elements())
+                    var folder = new SsisSolutionFolder { Name = folderName };
+                    foreach (var attr in element.Attributes())
                     {
-                        if (child.Name.LocalName.Equals("Project", StringComparison.Ordinal))
+                        if (!attr.IsNamespaceDeclaration && !attr.Name.LocalName.Equals("Name", StringComparison.Ordinal))
                         {
-                            solution.Projects.Add(ParseSlnxProject(child, folderName));
-                        }
-                        else
-                        {
-                            solution.UnknownSlnxNodes.Add(new XElement(child));
+                            folder.ExtraAttributes[attr.Name.LocalName] = attr.Value;
                         }
                     }
+
+                    foreach (var childNode in element.Nodes())
+                    {
+                        if (childNode is XElement child)
+                        {
+                            if (child.Name.LocalName.Equals("Project", StringComparison.Ordinal))
+                            {
+                                solution.Projects.Add(ParseSlnxProject(child, folderName));
+                            }
+                            else
+                            {
+                                folder.ExtraNodes.Add(new XElement(child));
+                            }
+                        }
+                        else if (childNode is XComment childComment)
+                        {
+                            folder.ExtraNodes.Add(new XComment(childComment));
+                        }
+                    }
+
+                    solution.Folders.Add(folder);
                 }
                 else
                 {
@@ -313,14 +340,42 @@ public static partial class SsisSolutionSerializer
             root.Add(BuildSlnxProjectElement(project));
         }
 
-        var folders = solution.Projects
+        var projectsByFolder = solution.Projects
             .Where(p => !string.IsNullOrEmpty(p.FolderPath))
-            .GroupBy(p => p.FolderPath!, StringComparer.Ordinal);
+            .GroupBy(p => p.FolderPath!, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
 
-        foreach (var folderGroup in folders)
+        var emittedFolders = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var folder in solution.Folders)
         {
-            var folderElement = new XElement("Folder", new XAttribute("Name", folderGroup.Key));
-            foreach (var project in folderGroup)
+            emittedFolders.Add(folder.Name);
+            var folderElement = new XElement("Folder", new XAttribute("Name", folder.Name));
+            foreach (var (attrKey, attrVal) in folder.ExtraAttributes.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            {
+                folderElement.Add(new XAttribute(attrKey, attrVal));
+            }
+            if (projectsByFolder.TryGetValue(folder.Name, out var folderProjects))
+            {
+                foreach (var project in folderProjects)
+                {
+                    folderElement.Add(BuildSlnxProjectElement(project));
+                }
+            }
+            foreach (var extraNode in folder.ExtraNodes)
+            {
+                folderElement.Add(CloneNode(extraNode));
+            }
+            root.Add(folderElement);
+        }
+
+        foreach (var (folderName, folderProjects) in projectsByFolder)
+        {
+            if (emittedFolders.Contains(folderName))
+            {
+                continue;
+            }
+            var folderElement = new XElement("Folder", new XAttribute("Name", folderName));
+            foreach (var project in folderProjects)
             {
                 folderElement.Add(BuildSlnxProjectElement(project));
             }
@@ -369,6 +424,14 @@ public static partial class SsisSolutionSerializer
             project.ExtraAttributes[attr.Name.LocalName] = attr.Value;
         }
 
+        foreach (var childNode in element.Nodes())
+        {
+            if (childNode is XElement or XComment)
+            {
+                project.ChildNodes.Add(CloneNode(childNode));
+            }
+        }
+
         return project;
     }
 
@@ -386,6 +449,10 @@ public static partial class SsisSolutionSerializer
         foreach (var (key, value) in project.ExtraAttributes.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
             el.Add(new XAttribute(key, value));
+        }
+        foreach (var child in project.ChildNodes)
+        {
+            el.Add(CloneNode(child));
         }
         return el;
     }

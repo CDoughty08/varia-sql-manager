@@ -36,6 +36,7 @@ export default function Minimap({
 }: SsisMinimapProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const draggingRef = useRef(false)
+  const dragMappingRef = useRef<{ readonly scale: number; readonly offsetX: number; readonly offsetY: number } | null>(null)
   const activeBounds = dataFlowScene ? dataFlowScene.bounds : (scene?.bounds ?? { x: 0, y: 0, width: 640, height: 360 })
 
   // Compute world-to-minimap transform covering both scene bounds and active viewport
@@ -75,13 +76,15 @@ export default function Minimap({
     ctx.fillStyle = colors.canvas
     ctx.fillRect(0, 0, MINIMAP_W, MINIMAP_H)
 
-    const { scale, offsetX, offsetY, view } = computeMapping()
+    const { scale, offsetX, offsetY, view } = dragMappingRef.current
+      ? { ...dragMappingRef.current, view: viewport(camera, Math.max(1, viewportWidth), Math.max(1, viewportHeight)) }
+      : computeMapping()
     const toX = (wx: number) => wx * scale + offsetX
     const toY = (wy: number) => wy * scale + offsetY
 
     if (dataFlowScene) {
       const lineageSets = buildLineageHighlightSets(activeLineage ?? null)
-      // Draw Data Flow paths
+      // Draw Data Flow paths (stroke corridor-routed samples cleanly, P2-08)
       ctx.lineWidth = 1.1
       for (const edge of dataFlowScene.paths) {
         const lit = lineageSets ? lineageSets.paths.has(edge.id) : false
@@ -89,12 +92,19 @@ export default function Minimap({
         ctx.globalAlpha = lineageSets && !lit ? 0.18 : 0.85
         ctx.setLineDash(edge.path.isErrorOutput ? [3, 2] : [])
         ctx.beginPath()
-        ctx.moveTo(toX(edge.p0.x), toY(edge.p0.y))
-        ctx.bezierCurveTo(
-          toX(edge.cp1.x), toY(edge.cp1.y),
-          toX(edge.cp2.x), toY(edge.cp2.y),
-          toX(edge.p3.x), toY(edge.p3.y)
-        )
+        if (edge.routedViaSamples && edge.samples.length >= 2) {
+          ctx.moveTo(toX(edge.samples[0]!.x), toY(edge.samples[0]!.y))
+          for (let i = 1; i < edge.samples.length; i++) {
+            ctx.lineTo(toX(edge.samples[i]!.x), toY(edge.samples[i]!.y))
+          }
+        } else {
+          ctx.moveTo(toX(edge.p0.x), toY(edge.p0.y))
+          ctx.bezierCurveTo(
+            toX(edge.cp1.x), toY(edge.cp1.y),
+            toX(edge.cp2.x), toY(edge.cp2.y),
+            toX(edge.p3.x), toY(edge.p3.y)
+          )
+        }
         ctx.stroke()
       }
       ctx.setLineDash([])
@@ -185,7 +195,7 @@ export default function Minimap({
     ctx.strokeRect(vx + 0.5, vy + 0.5, Math.max(2, vw - 1), Math.max(2, vh - 1))
 
     ctx.restore()
-  })
+  }, [scene, dataFlowScene, activeLineage, camera, viewportWidth, viewportHeight, selectedNodes, colors])
 
   const panToClientPoint = (clientX: number, clientY: number) => {
     const el = canvasRef.current
@@ -193,7 +203,7 @@ export default function Minimap({
     const rect = el.getBoundingClientRect()
     const mx = clientX - rect.left
     const my = clientY - rect.top
-    const { scale, offsetX, offsetY } = computeMapping()
+    const { scale, offsetX, offsetY } = dragMappingRef.current ?? computeMapping()
     if (scale <= 0) return
     const worldX = (mx - offsetX) / scale
     const worldY = (my - offsetY) / scale
@@ -217,6 +227,8 @@ export default function Minimap({
         if (event.button !== 0) return
         event.preventDefault()
         draggingRef.current = true
+        const frozen = computeMapping()
+        dragMappingRef.current = { scale: frozen.scale, offsetX: frozen.offsetX, offsetY: frozen.offsetY }
         event.currentTarget.setPointerCapture(event.pointerId)
         panToClientPoint(event.clientX, event.clientY)
       }}
@@ -226,11 +238,19 @@ export default function Minimap({
       }}
       onPointerUp={event => {
         draggingRef.current = false
+        dragMappingRef.current = null
         if (event.currentTarget.hasPointerCapture(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId)
         }
       }}
-      onPointerCancel={() => { draggingRef.current = false }}
+      onPointerCancel={() => {
+        draggingRef.current = false
+        dragMappingRef.current = null
+      }}
+      onLostPointerCapture={() => {
+        draggingRef.current = false
+        dragMappingRef.current = null
+      }}
     />
   </div>
 }

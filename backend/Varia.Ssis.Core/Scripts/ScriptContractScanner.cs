@@ -705,6 +705,33 @@ public static class ScriptContractScanner
         while (i < n)
         {
             var ch = source[i];
+            // Verbatim string literals: @"...", $@"...", @$"..." (where "" escapes a quote and \ is literal)
+            var isVerbatim = (ch == '@' && i + 1 < n && source[i + 1] == '"')
+                || (ch == '$' && i + 2 < n && source[i + 1] == '@' && source[i + 2] == '"')
+                || (ch == '@' && i + 2 < n && source[i + 1] == '$' && source[i + 2] == '"');
+            if (isVerbatim)
+            {
+                var prefixLen = ch == '@' && source[i + 1] == '"' ? 2 : 3;
+                sb.Append(source, i, prefixLen);
+                i += prefixLen;
+                while (i < n)
+                {
+                    var cur = source[i];
+                    sb.Append(cur);
+                    i++;
+                    if (cur == '"')
+                    {
+                        if (i < n && source[i] == '"')
+                        {
+                            sb.Append('"');
+                            i++;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                continue;
+            }
             if (ch == '"' || ch == '\'')
             {
                 var quote = ch;

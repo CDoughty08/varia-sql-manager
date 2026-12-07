@@ -332,6 +332,7 @@ internal static class Program
                 return 2;
             }
 
+            var packagePassword = jobMap.TryGetValue("packagePassword", out var pp) ? pp as string : null;
             var request = new WinFormsOpenRequest(
                 sessionId,
                 targetKind!,
@@ -341,11 +342,17 @@ internal static class Program
                 jobMap.TryGetValue("taskRefId", out var tref) ? tref as string : null,
                 jobMap.TryGetValue("taskName", out var tname) ? tname as string : null,
                 jobMap.TryGetValue("componentId", out var cid) ? cid as string : null,
-                jobMap.TryGetValue("componentName", out var cname) ? cname as string : null);
+                jobMap.TryGetValue("componentName", out var cname) ? cname as string : null,
+                packagePassword);
 
             WinFormsOpenOutcome outcome;
             try
             {
+                // P0-06 + P1-55: Enforce encryption fail-closed and remote-host policy before opening WinForms UI.
+                var effectivePolicy = RemoteHostPolicyOptions.FromEnvironment();
+                Handlers.MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml!, packagePassword);
+                RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml!, effectivePolicy);
+
                 if (customRunner is not null)
                 {
                     outcome = await customRunner(request, ct).ConfigureAwait(false);
@@ -358,7 +365,7 @@ internal static class Program
                     var emitter = new DynamicAdapterEmitter();
                     var tracker = new WinFormsModalTracker();
                     var focus = new Win32WindowFocus();
-                    var runner = new WinFormsEditorRunner(loader, emitter, sta, tracker, focus);
+                    var runner = new WinFormsEditorRunner(loader, emitter, sta, tracker, focus, effectivePolicy);
                     outcome = await runner.RunAsync(request, ct).ConfigureAwait(false);
                 }
             }

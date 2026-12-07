@@ -86,6 +86,20 @@ public sealed class PipelineBatch
         RowCount = rowCount;
     }
 
+    /// <summary>Overwrites an existing scratch row in-place with zero heap allocations.</summary>
+    public void OverwriteRowCopy(int dstRow, PipelineBatch source, int srcRow)
+    {
+        var count = Math.Min(Columns.Length, source.Columns.Length);
+        for (var c = 0; c < count; c++)
+        {
+            Columns[c].CopyCellFrom(dstRow, source.Columns[c], srcRow);
+        }
+        if (RowCount <= dstRow)
+        {
+            RowCount = dstRow + 1;
+        }
+    }
+
     /// <summary>Zero-boxing row copy from <paramref name="source"/> matching columns by ordinal or lineage/name map.</summary>
     public int AppendRowCopy(PipelineBatch source, int srcRow, int[]? sourceToDestColMap = null)
     {

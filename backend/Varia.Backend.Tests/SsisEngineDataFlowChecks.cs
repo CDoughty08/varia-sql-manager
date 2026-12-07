@@ -1634,6 +1634,7 @@ internal static class SsisEngineDataFlowChecks
 
         var res = await new SsisEngineExecutor().ExecutePackageAsync(pkg, new SsisExecutionOptions
         {
+            WorkspaceTrusted = true,
             TierBScriptComponentAssemblyResolver = comp => comp.Name switch
             {
                 "ScriptSrc" => srcDll,
@@ -1983,6 +1984,7 @@ internal static class SsisEngineDataFlowChecks
             };
             var asyncRes = await new SsisEngineExecutor().ExecutePackageAsync(asyncPkg, new SsisExecutionOptions
             {
+                WorkspaceTrusted = true,
                 TierBScriptComponentAssemblyResolver = _ => asyncDll,
             });
             check(asyncRes.Succeeded && Equals(asyncRes.FinalVariables["User::AsyncOutRows"], 6),
@@ -2719,6 +2721,7 @@ internal static class SsisEngineDataFlowChecks
             };
             var multiOutRes = await new SsisEngineExecutor().ExecutePackageAsync(multiOutPkg, new SsisExecutionOptions
             {
+                WorkspaceTrusted = true,
                 TierBScriptComponentAssemblyResolver = _ => multiOutDll,
             });
             check(multiOutRes.Succeeded
@@ -2768,6 +2771,7 @@ internal static class SsisEngineDataFlowChecks
             };
             var errNoOutRes = await new SsisEngineExecutor().ExecutePackageAsync(errNoOutPkg, new SsisExecutionOptions
             {
+                WorkspaceTrusted = true,
                 TierBScriptComponentAssemblyResolver = _ => errNoOutDll,
             });
             check(!errNoOutRes.Succeeded && errNoOutRes.Events.Any(e => e.Message.Contains("no error output is connected", StringComparison.OrdinalIgnoreCase)),

@@ -21,6 +21,7 @@ public sealed class SsisProjectParameter
     public string? Value { get; set; }
     public bool Sensitive { get; set; }
     public bool Required { get; set; }
+    public bool IncludeInDebugDump { get; set; }
     public string Description { get; set; } = string.Empty;
     public string CreationName { get; set; } = string.Empty;
     public string? Salt { get; set; }
@@ -98,7 +99,7 @@ public static class ProjectParamsSerializer
             propsEl.Add(BuildProperty("ID", param.Id));
             propsEl.Add(BuildProperty("CreationName", param.CreationName));
             propsEl.Add(BuildProperty("Description", param.Description));
-            propsEl.Add(BuildProperty("IncludeInDebugDump", "0"));
+            propsEl.Add(BuildProperty("IncludeInDebugDump", param.IncludeInDebugDump ? "1" : "0"));
             propsEl.Add(BuildProperty("Required", param.Required ? "1" : "0"));
             propsEl.Add(BuildProperty("Sensitive", param.Sensitive ? "1" : "0"));
 
@@ -181,7 +182,7 @@ public static class ProjectParamsSerializer
         new XAttribute(SsisNamespaces.Ssis + "Name", name),
         value);
 
-    private static ProjectParamsDocument ParseDocument(XDocument doc)
+    internal static ProjectParamsDocument ParseDocument(XDocument doc)
     {
         var root = doc.Root;
         if (root is null || !root.Name.LocalName.Equals("Parameters", StringComparison.Ordinal))
@@ -224,6 +225,7 @@ public static class ProjectParamsSerializer
                             param.Description = prop.Value;
                             break;
                         case "IncludeInDebugDump":
+                            param.IncludeInDebugDump = ParseBool(prop.Value);
                             break;
                         case "Required":
                             param.Required = ParseBool(prop.Value);

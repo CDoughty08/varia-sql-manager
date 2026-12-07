@@ -157,8 +157,15 @@ internal static class SsisExpressionFunctions
         }
         var hex = args[0].RawValue switch
         {
-            ulong u => u.ToString("X", CultureInfo.InvariantCulture),
-            _ => Convert.ToInt64(args[0].RawValue, CultureInfo.InvariantCulture).ToString("X", CultureInfo.InvariantCulture)
+            sbyte v => unchecked((byte)v).ToString("X", CultureInfo.InvariantCulture),
+            byte v => v.ToString("X", CultureInfo.InvariantCulture),
+            short v => unchecked((ushort)v).ToString("X", CultureInfo.InvariantCulture),
+            ushort v => v.ToString("X", CultureInfo.InvariantCulture),
+            int v => unchecked((uint)v).ToString("X", CultureInfo.InvariantCulture),
+            uint v => v.ToString("X", CultureInfo.InvariantCulture),
+            long v => unchecked((ulong)v).ToString("X", CultureInfo.InvariantCulture),
+            ulong v => v.ToString("X", CultureInfo.InvariantCulture),
+            _ => Convert.ToUInt64(args[0].RawValue, CultureInfo.InvariantCulture).ToString("X", CultureInfo.InvariantCulture)
         };
         return SsisValue.FromString(hex);
     }
@@ -398,15 +405,15 @@ internal static class SsisExpressionFunctions
             DateTime? next = part!.Trim().ToLowerInvariant() switch
             {
                 "yy" or "yyyy" or "year" => d.AddYears(n),
-                "qq" or "q" or "quarter" => d.AddMonths(n * 3),
+                "qq" or "q" or "quarter" => d.AddMonths(checked(n * 3)),
                 "mm" or "m" or "month" => d.AddMonths(n),
                 "dy" or "y" or "dayofyear" or "dd" or "d" or "day" or "dw" or "weekday" => d.AddDays(n),
-                "wk" or "ww" or "week" => d.AddDays(n * 7),
+                "wk" or "ww" or "week" => d.AddDays((double)n * 7.0),
                 "hh" or "hour" => d.AddHours(n),
                 "mi" or "n" or "minute" => d.AddMinutes(n),
                 "ss" or "s" or "second" => d.AddSeconds(n),
                 "ms" or "millisecond" => d.AddMilliseconds(n),
-                "mcs" or "microsecond" => d.AddTicks(n * 10L),
+                "mcs" or "microsecond" => d.AddTicks(checked((long)n * 10L)),
                 "ns" or "nanosecond" => d.AddTicks(n / 100L),
                 _ => null
             };
@@ -417,7 +424,7 @@ internal static class SsisExpressionFunctions
             }
             return SsisValue.FromDateTime(next.Value, SsisDataType.DbTimestamp);
         }
-        catch (ArgumentOutOfRangeException)
+        catch (Exception ex) when (ex is ArgumentOutOfRangeException or OverflowException)
         {
             state.AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "DATEADD result is outside the valid DateTime range.", call);
             return null;
@@ -440,11 +447,11 @@ internal static class SsisExpressionFunctions
         {
             diff = part!.Trim().ToLowerInvariant() switch
             {
-                "yy" or "yyyy" or "year" => e.Year - s.Year,
-                "qq" or "q" or "quarter" => ((e.Year - s.Year) * 4) + (((e.Month - 1) / 3) - ((s.Month - 1) / 3)),
-                "mm" or "m" or "month" => ((e.Year - s.Year) * 12) + (e.Month - s.Month),
+                "yy" or "yyyy" or "year" => (long)e.Year - s.Year,
+                "qq" or "q" or "quarter" => (((long)e.Year - s.Year) * 4L) + (((e.Month - 1) / 3) - ((s.Month - 1) / 3)),
+                "mm" or "m" or "month" => (((long)e.Year - s.Year) * 12L) + (e.Month - s.Month),
                 "dy" or "y" or "dayofyear" or "dd" or "d" or "day" or "dw" or "weekday" => (long)(e.Date - s.Date).TotalDays,
-                "wk" or "ww" or "week" => (long)(e.Date.AddDays(-(int)e.DayOfWeek) - s.Date.AddDays(-(int)s.DayOfWeek)).TotalDays / 7,
+                "wk" or "ww" or "week" => ComputeCalendarWeekDiff(s, e),
                 "hh" or "hour" => (long)(new DateTime(e.Year, e.Month, e.Day, e.Hour, 0, 0) - new DateTime(s.Year, s.Month, s.Day, s.Hour, 0, 0)).TotalHours,
                 "mi" or "n" or "minute" => (long)(new DateTime(e.Year, e.Month, e.Day, e.Hour, e.Minute, 0) - new DateTime(s.Year, s.Month, s.Day, s.Hour, s.Minute, 0)).TotalMinutes,
                 "ss" or "s" or "second" => (long)(new DateTime(e.Year, e.Month, e.Day, e.Hour, e.Minute, e.Second) - new DateTime(s.Year, s.Month, s.Day, s.Hour, s.Minute, s.Second)).TotalSeconds,
@@ -454,7 +461,7 @@ internal static class SsisExpressionFunctions
                 _ => null
             };
         }
-        catch (OverflowException)
+        catch (Exception ex) when (ex is OverflowException or ArgumentOutOfRangeException)
         {
             state.AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "DATEDIFF result overflows DT_I4.", call);
             return null;
@@ -587,34 +594,92 @@ internal static class SsisExpressionFunctions
         if (args[0].IsNull || args[1].IsNull) return SsisValue.Null(args[0].DataType);
 
         var digits = length!.Value;
-        if (args[0].DataType.IsDecimalLike)
+        try
         {
-            if (args[0].RawValue is SqlDecimal sd)
+            if (args[0].DataType.IsDecimalLike)
             {
-                var rounded = SqlDecimal.Round(sd, digits);
-                var nextScale = digits >= 0 ? Math.Min(digits, 38) : 0;
-                var nextType = args[0].DataType with { Scale = nextScale };
-                return new SsisValue(nextType, rounded);
+                if (args[0].RawValue is SqlDecimal sd)
+                {
+                    if (digits < -38)
+                    {
+                        var zeroType = args[0].DataType with { Scale = 0 };
+                        return new SsisValue(zeroType, new SqlDecimal(0m));
+                    }
+                    var clampedSqlDigits = Math.Clamp(digits, -38, 38);
+                    var rounded = SqlDecimal.Round(sd, clampedSqlDigits);
+                    var nextScale = clampedSqlDigits >= 0 ? clampedSqlDigits : 0;
+                    var nextType = args[0].DataType with { Scale = nextScale };
+                    return new SsisValue(nextType, rounded);
+                }
+
+                var m = Convert.ToDecimal(args[0].RawValue, CultureInfo.InvariantCulture);
+                if (digits >= 0)
+                {
+                    var targetScale = Math.Min(digits, 28);
+                    var nextType = args[0].DataType with { Scale = targetScale };
+                    return new SsisValue(nextType, Math.Round(m, targetScale, MidpointRounding.AwayFromZero));
+                }
+
+                var negDigits = -(long)digits;
+                var zeroScaleType = args[0].DataType with { Scale = 0 };
+                if (negDigits > 28)
+                {
+                    return new SsisValue(zeroScaleType, 0m);
+                }
+                var factor = DecimalPow10((int)negDigits);
+                return new SsisValue(zeroScaleType, checked(Math.Round(m / factor, 0, MidpointRounding.AwayFromZero) * factor));
             }
-            var m = Convert.ToDecimal(args[0].RawValue, CultureInfo.InvariantCulture);
+
+            var d = ToDouble(args[0]);
             if (digits >= 0)
             {
-                var targetScale = Math.Min(digits, 28);
-                var nextType = args[0].DataType with { Scale = targetScale };
-                return new SsisValue(nextType, Math.Round(m, targetScale, MidpointRounding.AwayFromZero));
+                var roundedDouble = Math.Round(d, Math.Min(digits, 15), MidpointRounding.AwayFromZero);
+                if (!double.IsFinite(roundedDouble))
+                {
+                    state.AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "ROUND result overflowed DT_R8.", call);
+                    return null;
+                }
+                return SsisValue.FromR8(roundedDouble);
             }
-            var factor = (decimal)Math.Pow(10, Math.Min(-digits, 15));
-            var zeroScaleType = args[0].DataType with { Scale = 0 };
-            return new SsisValue(zeroScaleType, Math.Round(m / factor, 0, MidpointRounding.AwayFromZero) * factor);
-        }
 
-        var d = ToDouble(args[0]);
-        if (digits >= 0)
-        {
-            return SsisValue.FromR8(Math.Round(d, Math.Min(digits, 15), MidpointRounding.AwayFromZero));
+            var negD = -(long)digits;
+            if (negD > 308)
+            {
+                return SsisValue.FromR8(0.0);
+            }
+            var dFactor = Math.Pow(10.0, (double)negD);
+            var scaled = Math.Round(d / dFactor, 0, MidpointRounding.AwayFromZero) * dFactor;
+            if (!double.IsFinite(scaled))
+            {
+                state.AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "ROUND result overflowed DT_R8.", call);
+                return null;
+            }
+            return SsisValue.FromR8(scaled);
         }
-        var dFactor = Math.Pow(10, Math.Min(-digits, 15));
-        return SsisValue.FromR8(Math.Round(d / dFactor, 0, MidpointRounding.AwayFromZero) * dFactor);
+        catch (Exception ex) when (ex is OverflowException or SqlTruncateException or SqlTypeException or DivideByZeroException)
+        {
+            state.AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "ROUND result overflowed.", call);
+            return null;
+        }
+    }
+
+    private static long ComputeCalendarWeekDiff(DateTime start, DateTime end)
+    {
+        var startDays = (long)(start.Date - DateTime.MinValue).Days;
+        var endDays = (long)(end.Date - DateTime.MinValue).Days;
+        var startWeekAnchor = startDays - (int)start.DayOfWeek;
+        var endWeekAnchor = endDays - (int)end.DayOfWeek;
+        return (endWeekAnchor - startWeekAnchor) / 7L;
+    }
+
+    private static decimal DecimalPow10(int exp)
+    {
+        var result = 1m;
+        for (var i = 0; i < exp; i++)
+        {
+            result *= 10m;
+        }
+        return result;
     }
 
     private static SsisValue? EvalSign(SsisFunctionCallNode call, List<SsisValue> args, SsisExpressionEngine.EvaluatorState state)

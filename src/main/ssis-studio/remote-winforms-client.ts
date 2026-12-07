@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { gzipSync } from 'node:zlib'
+import { promisify } from 'node:util'
+import { gzip } from 'node:zlib'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
 import {
@@ -23,6 +24,7 @@ import type { ISsisExecutionProvider, SsisExecutionRouter } from './execution-ro
 import type { RemoteHostRegistry } from './remote-hosts'
 import type { SsisStudioSessionService } from './session'
 
+const gzipAsync = promisify(gzip)
 const INLINE_THRESHOLD_BYTES = 1_500_000
 const GZIP_APPLY_THRESHOLD_BYTES = 1_500_000
 const DEFAULT_RDP_GRACE_UNLINK_MS = 30_000
@@ -297,7 +299,7 @@ export class RemoteWinFormsClient {
       let gzBytes: Buffer | undefined
       try {
         const useGzip = outBytes.byteLength > GZIP_APPLY_THRESHOLD_BYTES
-        gzBytes = useGzip ? gzipSync(outBytes) : undefined
+        gzBytes = useGzip ? await gzipAsync(outBytes) : undefined
         const persisted = await this.deps.session.invokeBackend('ssisStudio.applyPackageXml', {
           ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
           ...(target.projectKey ? { projectKey: target.projectKey } : {}),
@@ -479,6 +481,22 @@ export class RemoteWinFormsClient {
     let tempRdp: HardenedTempRdpHandle | undefined
     let graceTimer: ReturnType<typeof setTimeout> | undefined
     let allocatedSessionId = input.sessionId ?? randomUUID()
+    let closedEmitted = false
+
+    const emitSessionClosedOnce = (payload: {
+      readonly changed: boolean
+      readonly cancelled: boolean
+      readonly dialogResult: string
+      readonly error?: string
+    }): void => {
+      if (closedEmitted) return
+      closedEmitted = true
+      this.emit({
+        type: 'winforms.sessionClosed',
+        sessionId: input.sessionId ?? allocatedSessionId,
+        ...payload
+      })
+    }
 
     try {
       const allocated = await this.deps.registry.createRemoteAppSession(hostId, {
@@ -585,9 +603,7 @@ export class RemoteWinFormsClient {
       } catch (err) {
         awaitPromise.catch(() => {})
         const finalErr = capturedSpawnError ?? (err instanceof Error ? err : new Error(String(err)))
-        this.emit({
-          type: 'winforms.sessionClosed',
-          sessionId: input.sessionId ?? allocated.sessionId,
+        emitSessionClosedOnce({
           changed: false,
           cancelled: false,
           dialogResult: 'Error',
@@ -600,9 +616,7 @@ export class RemoteWinFormsClient {
         executableCount = await applyUpdatedXml(outcome.updatedXml)
       }
 
-      this.emit({
-        type: 'winforms.sessionClosed',
-        sessionId: input.sessionId ?? allocated.sessionId,
+      emitSessionClosedOnce({
         changed: outcome.changed,
         cancelled: outcome.cancelled,
         dialogResult: outcome.dialogResult
@@ -627,9 +641,7 @@ export class RemoteWinFormsClient {
         await tempRdp.cleanup()
       }
       const message = error instanceof Error ? error.message : 'RDS RemoteApp WinForms session failed.'
-      this.emit({
-        type: 'winforms.sessionClosed',
-        sessionId: input.sessionId ?? allocatedSessionId,
+      emitSessionClosedOnce({
         changed: false,
         cancelled: true,
         dialogResult: 'Error',
@@ -684,18 +696,20 @@ export class RemoteWinFormsClient {
     }
     if (active.mode === 'rdp-remoteapp') {
       active.abortController?.abort()
+      try { active.rdpProcess?.kill?.() } catch { /* ignore */ }
       await active.cleanupTemp?.()
       return { cancelled: true }
     }
     return { cancelled: false }
   }
 
-  /** Unlinks every remaining `.rdp` temp directory and aborts active sessions on app `will-quit`. */
+  /** Unlinks every remaining `.rdp` temp directory, kills spawned RDP clients, and aborts active sessions on reset/`will-quit`. */
   async cleanupAll(): Promise<void> {
     for (const timer of this.graceTimers) clearTimeout(timer)
     this.graceTimers.clear()
     for (const active of new Set(this.activeSessions.values())) {
       try { active.abortController?.abort() } catch { /* ignore */ }
+      try { active.rdpProcess?.kill?.() } catch { /* ignore */ }
       if (active.mode === 'embedded-stream' && active.provider?.cancel && active.generation !== undefined && active.requestId !== undefined) {
         try { active.provider.cancel(active.generation, active.requestId, 4) } catch { /* ignore */ }
       }

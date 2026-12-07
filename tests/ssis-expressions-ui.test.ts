@@ -453,4 +453,135 @@ describe('ExpressionEditorModal', () => {
     act(() => { applyBtn.click() })
     expect(onApply).toHaveBeenCalledWith(ta.value)
   })
+
+  it('formats and inserts Data Flow columns as [Name] and supports keyboard Enter/Space and focus tips (P0-10 & P2-09)', async () => {
+    vi.useFakeTimers()
+    const evalMock = vi.fn(async (): Promise<SsisEvaluateExpressionResult> => ({
+      valid: true,
+      resultType: 'DT_R8',
+      resultValue: '42',
+      isNull: false,
+      tokens: [],
+      diagnostics: [],
+      referencedVariables: []
+    }))
+    const host = mount(createElement(ExpressionEditorModal, {
+      request: {
+        projectId: 'proj-1',
+        propertyName: 'DerivedColumn1',
+        targetLabel: 'Derived Column',
+        initialExpression: '',
+        variables: [
+          { scope: 'Column', name: 'GrossAmt', dataType: 'DT_NUMERIC', valuePreview: '12.50' },
+          { scope: 'User', name: 'TaxRate', dataType: 'DT_R8', valuePreview: '0.08' }
+        ]
+      },
+      evaluate: evalMock,
+      onApply: vi.fn(),
+      onCancel: vi.fn()
+    }))
+
+    const items = [...host.querySelectorAll<HTMLButtonElement>('.ssis-expr-ref-item')]
+    const colBtn = items.find(b => b.querySelector('code')?.textContent === '[GrossAmt]')
+    const badColBtn = items.find(b => b.querySelector('code')?.textContent === '@[Column::GrossAmt]')
+    const varBtn = items.find(b => b.querySelector('code')?.textContent === '@[User::TaxRate]')
+    expect(colBtn).toBeTruthy()
+    expect(badColBtn).toBeUndefined()
+    expect(varBtn).toBeTruthy()
+
+    // Focus updates footer tip for variable/column items
+    act(() => { colBtn!.focus() })
+    expect(host.querySelector('.ssis-expr-tip')?.textContent).toContain('[GrossAmt] (DT_NUMERIC) = 12.50')
+
+    // Double-click inserts [GrossAmt] and focuses the textarea synchronously so immediate Space typing goes to the editor
+    act(() => { colBtn!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
+    const ta = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="SSIS Expression Input"]')!
+    expect(ta.value).toBe('[GrossAmt]')
+    expect(document.activeElement).toBe(ta)
+
+    // Keyboard Enter and Space insert snippets in picker
+    act(() => { varBtn!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    expect(ta.value).toContain('@[User::TaxRate]')
+    const fnBtn = items.find(b => b.querySelector('code')?.textContent === 'TRIM')!
+    act(() => { fnBtn.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })) })
+    expect(ta.value).toContain('TRIM()')
+  })
+
+  it('delays spinner, gates underlines to evaluatedExpression, parses DT_BOOL 1/-1, and ignores post-unmount evals (P2-09)', async () => {
+    vi.useFakeTimers()
+    let resolvePending: ((res: SsisEvaluateExpressionResult) => void) | null = null
+    const evalMock = vi.fn((input: SsisEvaluateExpressionInput) => new Promise<SsisEvaluateExpressionResult>(resolve => {
+      if (input.expression === 'BAD') {
+        resolve({
+          valid: false,
+          resultType: '',
+          resultValue: null,
+          isNull: false,
+          tokens: [],
+          diagnostics: [{ code: 'EXPR001', severity: 'error', message: 'Syntax error', start: 0, length: 3 }],
+          referencedVariables: [
+            { token: '@[User::FlagOne]', namespace: 'User', name: 'FlagOne', isColumn: false, dataType: 'DT_BOOL', sensitive: false, resolvedValue: '1', isOverride: false },
+            { token: '@[User::FlagNeg]', namespace: 'User', name: 'FlagNeg', isColumn: false, dataType: 'DT_BOOL', sensitive: false, resolvedValue: '-1', isOverride: false }
+          ]
+        })
+      } else {
+        resolvePending = resolve
+      }
+    }))
+
+    const host = mount(createElement(ExpressionEditorModal, {
+      request: { projectId: 'proj-1', propertyName: 'Expression', targetLabel: 'Expr', initialExpression: 'BAD' },
+      evaluate: evalMock,
+      onApply: vi.fn(),
+      onCancel: vi.fn()
+    }))
+
+    // No spinner immediately on mount
+    expect(host.querySelector('.ssis-expr-eval-spinner')).toBeNull()
+
+    // Fast eval resolves at 110ms -> error underline applied & no spinner flashed
+    await act(async () => {
+      vi.advanceTimersByTime(120)
+      await Promise.resolve()
+    })
+    expect(host.querySelector('.ssis-expr-eval-spinner')).toBeNull()
+    expect(host.querySelector('.is-diag-error')).not.toBeNull()
+
+    // DT_BOOL "1" and "-1" both render as True
+    const flagOne = host.querySelector<HTMLSelectElement>('select[aria-label="Test override for @[User::FlagOne]"]')!
+    const flagNeg = host.querySelector<HTMLSelectElement>('select[aria-label="Test override for @[User::FlagNeg]"]')!
+    expect(flagOne.value).toBe('True')
+    expect(flagNeg.value).toBe('True')
+
+    // Typing clears stale underlines immediately (evaluatedExpression !== expression) and does not show spinner yet
+    const ta = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="SSIS Expression Input"]')!
+    act(() => { setInputValue(ta, 'BAD + 1') })
+    expect(host.querySelector('.is-diag-error')).toBeNull()
+    expect(host.querySelector('.ssis-expr-eval-spinner')).toBeNull()
+
+    // Pending eval past 250ms shows delayed spinner
+    await act(async () => {
+      vi.advanceTimersByTime(260)
+      await Promise.resolve()
+    })
+    expect(host.querySelector('.ssis-expr-eval-spinner')).not.toBeNull()
+    expect(resolvePending).not.toBeNull()
+
+    // Unmount before pending eval resolves: resolving afterwards must not throw or warn
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    for (const fn of cleanups.splice(0)) fn()
+    await act(async () => {
+      resolvePending!({
+        valid: true,
+        resultType: 'DT_I4',
+        resultValue: '1',
+        isNull: false,
+        tokens: [],
+        diagnostics: [],
+        referencedVariables: []
+      })
+      await Promise.resolve()
+    })
+    expect(errorSpy).not.toHaveBeenCalled()
+  })
 })
