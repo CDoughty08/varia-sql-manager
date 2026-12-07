@@ -485,6 +485,23 @@ describe('registering a recovered query\'s file', () => {
     expect(await records()).toEqual([])
   })
 
+  it('keeps non-expired records tracked in listed and offered after purge() runs (H6)', async () => {
+    const now = Date.now()
+    const writer = new RecoveryStore(folder, { now: () => new Date(now) })
+    const recent = query(), expired = query()
+    await writer.write(recent, 1)
+    await writer.write(expired, 1)
+    await utimes(join(folder, expired.id + '.json'), new Date(now - 10 * day), new Date(now - 10 * day))
+    const reader = new RecoveryStore(folder, { now: () => new Date(now) })
+    const listed = await reader.list(2)
+    expect(listed.map(entry => entry.id).sort()).toEqual([recent.id, expired.id].sort())
+    await reader.purge(Promise.resolve(7))
+    // Non-expired record stays offered and can still be taken without re-listing.
+    expect((await reader.take(recent.id, 2)).text).toBe('SELECT 1')
+    // Expired record was deleted and evicted from offered.
+    await expect(reader.take(expired.id, 2)).rejects.toThrow('no longer offered')
+  })
+
   it('drains all in-flight mapBounded workers and stops claiming new items before rejecting on error', async () => {
     const claimed: number[] = []
     let releaseSlow!: () => void

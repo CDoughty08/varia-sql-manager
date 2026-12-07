@@ -144,6 +144,8 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
   private dialogPending: { readonly at: number; readonly kind: DialogWindowKind }[] = []
   /** Native modal dialogs currently parented on a tracked popout (by window id), guarding it from closing underneath them. */
   private readonly dialogOwners = new Map<number, number>()
+  /** Popouts detached by `closeAll()` while parenting an open native modal dialog; destroyed as soon as their dialog settles. */
+  private readonly retiringDialogs = new Map<number, W>()
   /** Until when a child window that closed may still be torn down natively, and the work held until then (`settled`). */
   private quietUntil = 0
   private held?: () => void
@@ -289,6 +291,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     window.on('closed', () => {
       this.windows.delete(window.id)
       this.dialogOwners.delete(window.id)
+      this.retiringDialogs.delete(window.id)
       this.options.changed(this.windows.size)
       this.quietUntil = this.now() + teardownMs
     })
@@ -361,8 +364,16 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
       if (released) return
       released = true
       const next = (this.dialogOwners.get(id) ?? 1) - 1
-      if (next <= 0) this.dialogOwners.delete(id)
-      else this.dialogOwners.set(id, next)
+      if (next <= 0) {
+        this.dialogOwners.delete(id)
+        const retiring = this.retiringDialogs.get(id)
+        if (retiring) {
+          this.retiringDialogs.delete(id)
+          if (!retiring.isDestroyed()) retiring.destroy()
+        }
+      } else {
+        this.dialogOwners.set(id, next)
+      }
     }
   }
   /** Whether `window` currently has an open native dialog attached. */
@@ -467,12 +478,22 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     else item.window.maximize?.()
     return { maximized: typeof item.window.isMaximized === 'function' ? Boolean(item.window.isMaximized()) : !wasMaximized }
   }
-  /** The page that owns them is going (reload, crash, close): its popouts go at once, without asking. */
+  /** The page that owns them is going (reload, crash, close): its popouts go at once, without asking.
+   *  A popout currently parenting an open native modal dialog is detached and destroyed as soon as that dialog settles,
+   *  so Electron never destroys a parent HWND/NSWindow underneath an active OS modal dialog. */
   closeAll(): void {
     const had = this.windows.size > 0
-    for (const { window } of [...this.windows.values()]) if (!window.isDestroyed()) window.destroy()
+    for (const { window } of [...this.windows.values()]) {
+      if (window.isDestroyed()) { this.dialogOwners.delete(window.id); continue }
+      if (this.hasAttachedDialog(window)) {
+        this.retiringDialogs.set(window.id, window)
+      } else {
+        this.dialogOwners.delete(window.id)
+        window.destroy()
+      }
+    }
     this.windows.clear()
-    this.dialogOwners.clear()
+    for (const id of [...this.dialogOwners.keys()]) if (!this.retiringDialogs.has(id)) this.dialogOwners.delete(id)
     this.panelPending = []
     this.editorPending = []
     this.dialogPending = []

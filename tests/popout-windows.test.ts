@@ -750,14 +750,35 @@ describe('editor popout windows', () => {
     expect(panel.window.destroy).toHaveBeenCalledTimes(1)
   })
 
-  it('aborts queued/open dialogs before closing popouts in resetRendererState and restores a minimized dialog parent', () => {
+  it('closes context menus and aborts dialogs before closing popouts, defers destroying dialog-parenting popouts, and races pageDialog against parent close (H6)', () => {
     const source = readFileSync('src/main/index.ts', 'utf8')
     const resetFn = source.slice(source.indexOf('function resetRendererState'), source.indexOf('function pageDialog'))
+    expect(resetFn.indexOf('contextMenus.close()')).toBeGreaterThan(-1)
     expect(resetFn.indexOf('oneDialog.reset()')).toBeGreaterThan(-1)
+    expect(resetFn.indexOf('popouts.closeAll()')).toBeGreaterThan(resetFn.indexOf('contextMenus.close()'))
     expect(resetFn.indexOf('popouts.closeAll()')).toBeGreaterThan(resetFn.indexOf('oneDialog.reset()'))
     const dialogFn = source.slice(source.indexOf('function pageDialog'), source.indexOf('async function askReadOnly'))
     expect(dialogFn).toContain('popouts.dialogParent(')
     expect(dialogFn).toContain('if (parent.isMinimized()) parent.restore()')
     expect(dialogFn).toContain('popouts.attachDialog(parent)')
+    expect(dialogFn).toContain("parent.once('closed', onClosed)")
+
+    // Popout parenting an open native modal dialog is detached by closeAll() and destroyed once its dialog releases.
+    const { popouts, changed } = registry()
+    const plain = fakeWindow(10), busy = fakeWindow(11)
+    const busyName = `varia-editor-${crypto.randomUUID()}`
+    popouts.adopt(plain.window)
+    popouts.adopt(busy.window, busyName)
+    const release = popouts.attachDialog(busy.window)
+    popouts.closeAll()
+    expect(plain.window.destroy).toHaveBeenCalledTimes(1)
+    expect(busy.window.destroy).not.toHaveBeenCalled()
+    expect(popouts.size).toBe(0)
+    expect(popouts.byName(busyName)).toBeUndefined()
+    expect(changed).toHaveBeenLastCalledWith(0)
+    // Once the native modal dialog settles, the detached popout is destroyed cleanly.
+    release()
+    expect(busy.window.destroy).toHaveBeenCalledTimes(1)
+    expect(popouts.hasAttachedDialog(busy.window)).toBe(false)
   })
 })
