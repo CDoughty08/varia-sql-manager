@@ -115,11 +115,12 @@ function GenericExecutableGrid({
   const q = search.trim().toLowerCase()
 
   const standardKeys = useMemo(() => new Set(standardExecutableAttributes.map(a => a.key)), [])
+  const standardKeysLower = useMemo(() => new Set(standardExecutableAttributes.map(a => a.key.toLowerCase())), [])
   const customAttrs = useMemo(
     () => Object.entries(attributes)
-      .filter(([k]) => !standardKeys.has(k) && !isReservedExecutableAttrKey(k))
+      .filter(([k]) => !standardKeys.has(k) && !standardKeysLower.has(k.toLowerCase()) && !isReservedExecutableAttrKey(k))
       .sort(([a], [b]) => a.localeCompare(b)),
-    [attributes, standardKeys]
+    [attributes, standardKeys, standardKeysLower]
   )
 
   const filteredStandard = useMemo(
@@ -169,6 +170,26 @@ function GenericExecutableGrid({
     }
     if (!xmlNamePattern.test(k)) {
       setAttrError(`'${k}' is not a valid XML attribute name (use letters, digits, _, ., -, or optional DTS: prefix).`)
+      return
+    }
+    const lower = k.toLowerCase()
+    const normalizeDts = (name: string) => {
+      const n = name.trim().toLowerCase()
+      return n.startsWith('dts:') ? n.slice(4) : n
+    }
+    const canonicalLocal = normalizeDts(k)
+    const collidesStandard = standardExecutableAttributes.some(a =>
+      a.key.toLowerCase() === lower || normalizeDts(a.key) === canonicalLocal
+    )
+    if (collidesStandard) {
+      setAttrError(`'${k}' is already managed as a standard attribute above.`)
+      return
+    }
+    const existingDuplicate = Object.keys(attributes).find(existingKey =>
+      existingKey.toLowerCase() === lower || normalizeDts(existingKey) === canonicalLocal
+    )
+    if (existingDuplicate) {
+      setAttrError(`Attribute '${existingDuplicate}' already exists (attribute names cannot differ only by case or DTS: prefix).`)
       return
     }
     setAttrError('')

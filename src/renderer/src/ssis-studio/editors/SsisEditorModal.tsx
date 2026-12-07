@@ -81,7 +81,7 @@ export default function SsisEditorModal({
     (target.kind === 'executable' || target.kind === 'component') ? !!target.forceGeneric : false
   )
   const [dirty, setDirty] = useState(false)
-  const [pendingAction, setPendingAction] = useState<'close' | 'toggleView' | null>(null)
+  const [pendingAction, setPendingAction] = useState<'close' | 'toggleView' | 'openWinForms' | null>(null)
   const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -126,12 +126,26 @@ export default function SsisEditorModal({
     setShowPropertyGrid(v => !v)
   }
 
+  const requestOpenWinForms = () => {
+    if (!onOpenWinForms) return
+    if (dirty) {
+      setPendingAction('openWinForms')
+      return
+    }
+    forceClose()
+    onOpenWinForms()
+  }
+
   const confirmPendingAction = () => {
     const action = pendingAction
     setPendingAction(null)
     setDirty(false)
     if (action === 'toggleView') {
       setShowPropertyGrid(v => !v)
+    } else if (action === 'openWinForms') {
+      onClose()
+      returnFocusTo(returnFocus)
+      onOpenWinForms?.()
     } else if (action === 'close') {
       onClose()
       returnFocusTo(returnFocus)
@@ -218,14 +232,20 @@ export default function SsisEditorModal({
         <span>
           {pendingAction === 'toggleView'
             ? 'You have unsaved changes. Switching views will discard them.'
-            : 'You have unsaved changes. Closing this editor will discard them.'}
+            : pendingAction === 'openWinForms'
+              ? 'You have unsaved changes. Switching to the Native SSIS Editor (WinForms) will discard them.'
+              : 'You have unsaved changes. Closing this editor will discard them.'}
         </span>
         <div className="ssis-ed-spacer" />
         <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setPendingAction(null)}>
           Keep Editing
         </button>
         <button type="button" className="ui-button primary" onClick={confirmPendingAction}>
-          {pendingAction === 'toggleView' ? 'Discard & Switch' : 'Discard & Close'}
+          {pendingAction === 'toggleView'
+            ? 'Discard & Switch'
+            : pendingAction === 'openWinForms'
+              ? 'Discard & Open WinForms'
+              : 'Discard & Close'}
         </button>
       </div>}
 
@@ -250,7 +270,7 @@ export default function SsisEditorModal({
         onDirtyChange={markDirty}
         onApply={updated => { target.onApply(updated); forceClose() }}
         onCancel={requestClose}
-        onOpenWinForms={onOpenWinForms ? () => { forceClose(); onOpenWinForms() } : undefined}
+        onOpenWinForms={onOpenWinForms ? requestOpenWinForms : undefined}
         winFormsDisabledReason={winFormsDisabledReason}
       /> : route.editor === 'executeSql' ? <ExecuteSqlEditor
         key={targetKey}
@@ -262,7 +282,7 @@ export default function SsisEditorModal({
         onApply={updated => { target.onApply(updated); forceClose() }}
         onCancel={requestClose}
         onOpenInSqlWorkbench={onOpenInSqlWorkbench}
-        onOpenWinForms={onOpenWinForms ? () => { forceClose(); onOpenWinForms() } : undefined}
+        onOpenWinForms={onOpenWinForms ? requestOpenWinForms : undefined}
         winFormsDisabledReason={winFormsDisabledReason}
       /> : route.editor === 'forLoop' ? <ForLoopEditor
         key={targetKey}

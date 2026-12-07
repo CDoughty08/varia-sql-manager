@@ -101,7 +101,7 @@ export default function ConnectionManagersTray({
           title={trusted ? 'Test all active connection managers' : 'Trust workspace folder to test connections'}
           onClick={onTestAll}
         >
-          <Icon name={trusted ? 'check' : 'lock'} />
+          <Icon name={testingIds.size > 0 ? 'loading' : trusted ? 'check' : 'lock'} spin={testingIds.size > 0} />
           <span>Test All</span>
         </button>
         <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" onClick={onOpenStudioTab}>

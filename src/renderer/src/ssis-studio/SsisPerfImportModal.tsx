@@ -7,7 +7,9 @@ import {
   type SsisPerfRunSummaryView,
   type SsisPerfSnapshot
 } from '../../../shared/ssis-studio/perf'
+import { focusToReturn, returnFocusTo } from '../core/focus'
 import Icon from '../Icon'
+import { trapFocus } from '../trap-focus'
 
 export interface SsisPerfServerOption {
   readonly id: string
@@ -87,6 +89,7 @@ export default function SsisPerfImportModal({
   const [importing, setImporting] = useState(false)
   const [error, setError] = useState('')
   const dialogRef = useRef<HTMLDivElement | null>(null)
+  const returnFocusRef = useRef<HTMLElement | null>(null)
   const onListCatalogRef = useRef(onListCatalog)
   onListCatalogRef.current = onListCatalog
   const wasOpenRef = useRef(false)
@@ -214,8 +217,14 @@ export default function SsisPerfImportModal({
   }
 
   useEffect(() => {
-    if (!open) return
-    dialogRef.current?.focus()
+    if (open) {
+      returnFocusRef.current = focusToReturn()
+      dialogRef.current?.focus()
+    } else if (returnFocusRef.current) {
+      const target = returnFocusRef.current
+      returnFocusRef.current = null
+      returnFocusTo(target)
+    }
   }, [open])
 
   const handleImport = async (execIdOverride?: number) => {
@@ -244,16 +253,17 @@ export default function SsisPerfImportModal({
 
   const guardedClose = () => { if (!importing) onClose() }
 
-  return <div className="ssis-modal-backdrop" role="presentation" onClick={guardedClose}>
+  return <div className="modal-backdrop ssis-modal-backdrop" role="presentation" onClick={guardedClose}>
     <div
       ref={dialogRef}
       tabIndex={-1}
-      className="ssis-modal ssis-perf-import-modal"
+      className="connection-modal ssis-modal ssis-perf-import-modal"
       role="dialog"
       aria-modal="true"
       aria-label="Import SSISDB Execution Run"
       onClick={event => event.stopPropagation()}
       onKeyDown={event => {
+        trapFocus(event)
         if (event.key === 'Escape' && !importing) {
           event.preventDefault()
           event.stopPropagation()
@@ -261,17 +271,17 @@ export default function SsisPerfImportModal({
         }
       }}
     >
-      <div className="ssis-modal-header">
-        <div className="ssis-modal-title">
-          <Icon name="history" />
-          <span>Import SSISDB Execution Run</span>
+      <div className="connection-heading">
+        <div className="ssis-modal-heading-group">
+          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="history" /></span>
+          <h2>Import SSISDB Execution Run</h2>
         </div>
         <button type="button" className="ui-button icon-button" aria-label="Close Import SSISDB Run" disabled={importing} onClick={guardedClose}>
           <Icon name="close" />
         </button>
       </div>
 
-      <div className="ssis-modal-body ssis-perf-import-body">
+      <div className="connection-scroll ssis-modal-body ssis-perf-import-body">
         {connections.length === 0 ? <div className="ssis-perf-empty-state" role="status">
           <Icon name="server" />
           <div>
@@ -410,7 +420,8 @@ export default function SsisPerfImportModal({
         </>}
       </div>
 
-      <div className="ssis-modal-footer">
+      <div className="connection-footer dialog-footer">
+        <div className="dialog-footer-spacer" />
         <button type="button" className="ui-button" data-control-variant="secondary" disabled={importing} onClick={guardedClose}>
           Cancel
         </button>

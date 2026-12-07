@@ -7,10 +7,14 @@ import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../.
 import {
   applyLookupConfig,
   formatDfConnectionManagerId,
+  formatSsisDataTypeOptionLabel,
+  isCanonicalLineageId,
   lookupCacheModes,
   lookupConnectionTypes,
   lookupNoMatchBehaviors,
+  normalizeDerivedColumnFacets,
   parseLookupConfig,
+  ssisDataTypeFacetMeta,
   ssisDataTypes,
   type LookupCacheMode,
   type LookupConfig,
@@ -31,6 +35,8 @@ export interface LookupEditorProps {
   readonly onDirtyChange?: (dirty: boolean) => void
 }
 
+type FacetField = 'length' | 'precision' | 'scale' | 'codePage'
+
 export default function LookupEditor({
   component,
   upstreamColumns,
@@ -41,6 +47,60 @@ export default function LookupEditor({
 }: LookupEditorProps) {
   const [tab, setTab] = useState<'general' | 'connection' | 'columns'>('general')
   const [config, setConfig] = useState<LookupConfig>(() => parseLookupConfig(component))
+  const [facetDrafts, setFacetDrafts] = useState<Readonly<Record<string, string>>>({})
+
+  const facetKey = (rowId: string, field: FacetField) => `${rowId}:${field}`
+
+  const clearRowFacetDrafts = (rowId: string) => {
+    setFacetDrafts(prev => {
+      const next = { ...prev }
+      delete next[facetKey(rowId, 'length')]
+      delete next[facetKey(rowId, 'precision')]
+      delete next[facetKey(rowId, 'scale')]
+      delete next[facetKey(rowId, 'codePage')]
+      return next
+    })
+  }
+
+  const getFacetText = (row: LookupOutputMapping, field: FacetField): string => {
+    const key = facetKey(row.id, field)
+    if (key in facetDrafts) return facetDrafts[key]!
+    return row[field] !== undefined ? String(row[field]) : ''
+  }
+
+  const handleFacetChange = (row: LookupOutputMapping, field: FacetField, raw: string, min: number, max: number) => {
+    const key = facetKey(row.id, field)
+    setFacetDrafts(prev => ({ ...prev, [key]: raw }))
+    const trimmed = raw.trim()
+    if (trimmed === '') {
+      if (field !== 'codePage') updateOutput(row.id, { [field]: undefined })
+      return
+    }
+    const parsed = Number.parseInt(trimmed, 10)
+    if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+      updateOutput(row.id, { [field]: parsed })
+    }
+  }
+
+  const handleFacetBlur = (row: LookupOutputMapping, field: FacetField, min: number, max: number, emptyDefault?: number) => {
+    const key = facetKey(row.id, field)
+    const raw = facetDrafts[key]
+    if (raw === undefined) return
+    const trimmed = raw.trim()
+    let nextVal: number | undefined
+    if (trimmed === '') {
+      nextVal = emptyDefault
+    } else {
+      const parsed = Number.parseInt(trimmed, 10)
+      nextVal = Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : (row[field] ?? emptyDefault)
+    }
+    updateOutput(row.id, { [field]: nextVal })
+    setFacetDrafts(prev => {
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+  }
 
   const matchedConnection = useMemo(() => {
     const ref = config.connectionManagerRef.trim().toLowerCase()
@@ -100,6 +160,7 @@ export default function LookupEditor({
 
   const removeOutput = (id: string) => {
     onDirtyChange?.(true)
+    clearRowFacetDrafts(id)
     setConfig(prev => ({ ...prev, outputs: prev.outputs.filter(o => o.id !== id) }))
   }
 
@@ -187,7 +248,8 @@ export default function LookupEditor({
               {lookupNoMatchBehaviors.map(b => <option key={b} value={b}>
                 {b === 'FailComponent' ? 'Fail component'
                   : b === 'IgnoreFailure' ? 'Ignore failure'
-                    : 'Redirect rows to no match output'}
+                    : b === 'RedirectRowsToErrorOutput' ? 'Redirect rows to error output'
+                      : 'Redirect rows to no match output'}
               </option>)}
             </select>
           </label>
@@ -319,8 +381,15 @@ export default function LookupEditor({
                     type="text"
                     className="ui-field ssis-ed-mono"
                     aria-label="Join input column"
+                    title={isCanonicalLineageId(j.inputColumnLineageId, j.inputColumnName) ? `Preserved lineage ID: ${j.inputColumnLineageId}` : undefined}
                     value={j.inputColumnName}
-                    onChange={event => updateJoin(j.id, { inputColumnName: event.target.value, inputColumnLineageId: event.target.value })}
+                    onChange={event => {
+                      const nextName = event.target.value
+                      const keepLineage = isCanonicalLineageId(j.inputColumnLineageId, j.inputColumnName)
+                      updateJoin(j.id, keepLineage
+                        ? { inputColumnName: nextName }
+                        : { inputColumnName: nextName, inputColumnLineageId: nextName })
+                    }}
                   />}
                 </td>
                 <td className="ssis-ed-arrow-cell" aria-hidden="true">
@@ -364,13 +433,18 @@ export default function LookupEditor({
                 <th>Lookup Operation</th>
                 <th>Output Alias</th>
                 <th>Data Type</th>
+                <th>Len / Prec / Scale / CP</th>
                 <th aria-label="Actions" />
               </tr>
             </thead>
             <tbody>
               {config.outputs.length === 0 ? <tr>
-                <td colSpan={5} className="ssis-ed-empty-cell">No lookup output columns configured.</td>
-              </tr> : config.outputs.map(o => <tr key={o.id}>
+                <td colSpan={6} className="ssis-ed-empty-cell">No lookup output columns configured.</td>
+              </tr> : config.outputs.map(o => {
+                const dtMeta = ssisDataTypeFacetMeta(o.dataType)
+                const hasKnownType = ssisDataTypes.some(d => d.code === o.dataType)
+                const maxLen = dtMeta.maxLength ?? 4000
+                return <tr key={o.id}>
                 <td>
                   <input
                     type="text"
@@ -429,11 +503,16 @@ export default function LookupEditor({
                     type="text"
                     className="ui-field ssis-ed-mono"
                     aria-label="Lookup output alias"
+                    title={o.mode === 'replace' && isCanonicalLineageId(o.replaceColumnLineageId, o.outputAlias) ? `Preserved lineage ID: ${o.replaceColumnLineageId}` : undefined}
                     value={o.outputAlias}
-                    onChange={event => updateOutput(o.id, {
-                      outputAlias: event.target.value,
-                      ...(o.mode === 'replace' ? { replaceColumnLineageId: event.target.value } : {})
-                    })}
+                    onChange={event => {
+                      const nextAlias = event.target.value
+                      const keepLineage = o.mode === 'replace' && isCanonicalLineageId(o.replaceColumnLineageId, o.outputAlias)
+                      updateOutput(o.id, {
+                        outputAlias: nextAlias,
+                        ...(o.mode === 'replace' && !keepLineage ? { replaceColumnLineageId: nextAlias } : {})
+                      })
+                    }}
                   />}
                 </td>
                 <td>
@@ -441,17 +520,84 @@ export default function LookupEditor({
                     className="ui-field ssis-ed-type-select"
                     aria-label="Lookup output data type"
                     value={o.dataType}
-                    onChange={event => updateOutput(o.id, { dataType: event.target.value })}
+                    onChange={event => {
+                      const nextType = event.target.value
+                      clearRowFacetDrafts(o.id)
+                      const nextMeta = ssisDataTypeFacetMeta(nextType)
+                      const facets = normalizeDerivedColumnFacets(nextType, o, true)
+                      const clampedLength = facets.length !== undefined && nextMeta.maxLength !== undefined
+                        ? Math.min(nextMeta.maxLength, facets.length)
+                        : facets.length
+                      updateOutput(o.id, {
+                        dataType: nextType,
+                        length: clampedLength,
+                        precision: facets.precision,
+                        scale: facets.scale,
+                        codePage: facets.codePage
+                      })
+                    }}
                   >
                     {ssisDataTypes.map(dt => <option key={dt.code} value={dt.code}>{dt.label}</option>)}
+                    {!hasKnownType && o.dataType && <option value={o.dataType}>{formatSsisDataTypeOptionLabel(o.dataType)}</option>}
                   </select>
+                </td>
+                <td>
+                  <div className="ssis-ed-type-nums">
+                    {dtMeta.hasLength && <input
+                      type="text"
+                      inputMode="numeric"
+                      className="ui-field ssis-ed-num-sm"
+                      aria-label="Lookup column length"
+                      title={`Length (0-${maxLen})`}
+                      placeholder="Len"
+                      value={getFacetText(o, 'length')}
+                      onChange={e => handleFacetChange(o, 'length', e.target.value, 0, maxLen)}
+                      onBlur={() => handleFacetBlur(o, 'length', 0, maxLen)}
+                    />}
+                    {dtMeta.hasPrecision && <input
+                      type="text"
+                      inputMode="numeric"
+                      className="ui-field ssis-ed-num-sm"
+                      aria-label="Lookup column precision"
+                      title="Precision"
+                      placeholder="Prec"
+                      value={getFacetText(o, 'precision')}
+                      onChange={e => handleFacetChange(o, 'precision', e.target.value, 1, 38)}
+                      onBlur={() => handleFacetBlur(o, 'precision', 1, 38)}
+                    />}
+                    {dtMeta.hasScale && <input
+                      type="text"
+                      inputMode="numeric"
+                      className="ui-field ssis-ed-num-sm"
+                      aria-label="Lookup column scale"
+                      title="Scale"
+                      placeholder="Scale"
+                      value={getFacetText(o, 'scale')}
+                      onChange={e => handleFacetChange(o, 'scale', e.target.value, 0, 38)}
+                      onBlur={() => handleFacetBlur(o, 'scale', 0, 38)}
+                    />}
+                    {dtMeta.hasCodePage && <input
+                      type="text"
+                      inputMode="numeric"
+                      className="ui-field ssis-ed-num-sm"
+                      aria-label="Lookup column code page"
+                      title="Code Page"
+                      placeholder="1252"
+                      value={getFacetText(o, 'codePage')}
+                      onChange={e => handleFacetChange(o, 'codePage', e.target.value, 0, 65001)}
+                      onBlur={() => handleFacetBlur(o, 'codePage', 0, 65001, 1252)}
+                    />}
+                    {!dtMeta.hasLength && !dtMeta.hasPrecision && !dtMeta.hasScale && !dtMeta.hasCodePage && (
+                      <span className="ssis-ed-muted">—</span>
+                    )}
+                  </div>
                 </td>
                 <td className="ssis-ed-actions-cell">
                   <button type="button" className="ui-button icon-button" aria-label="Remove lookup output column" onClick={() => removeOutput(o.id)}>
                     <Icon name="trash" />
                   </button>
                 </td>
-              </tr>)}
+              </tr>})}
             </tbody>
           </table>
         </div>

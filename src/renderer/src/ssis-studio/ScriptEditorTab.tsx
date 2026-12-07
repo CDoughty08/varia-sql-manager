@@ -25,6 +25,7 @@ import { useWorkbench } from '../core/WorkbenchContext'
 import { typeScale } from '../../../shared/theme/metrics'
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
+import { settingsDocumentOptions } from '../services/documents'
 import ScriptBindingInspector from './ScriptBindingInspector'
 
 export type ScriptEditorApi = Pick<
@@ -829,11 +830,12 @@ export default function ScriptEditorTab({
   const attachContentListener = useCallback((key: string, file: SsisScriptEditorFile, model: Monaco.editor.ITextModel) => {
     contentListenersRef.current.get(key)?.dispose()
     contentListenersRef.current.delete(key)
-    if (!file.readOnly && file.language === 'csharp') {
+    if (!file.readOnly) {
       const disposable = model.onDidChangeContent(() => {
         const text = model.getValue()
         const isDirty = text !== (savedTextRef.current.get(key) ?? '')
         markFileDirtyStateRef.current(key, isDirty)
+        if (file.language !== 'csharp') return
         const existingTimer = debounceTimersRef.current.get(key)
         if (existingTimer !== undefined) clearTimeout(existingTimer)
         if (!isDirty && syncedTextRef.current.get(key) === text) return
@@ -846,16 +848,26 @@ export default function ScriptEditorTab({
     }
   }, [])
 
+  const applyModelSettings = useCallback((model: Monaco.editor.ITextModel) => {
+    const settingsService = workbench.settings
+    if (!settingsService || model.isDisposed?.() || typeof model.updateOptions !== 'function') return
+    model.updateOptions(settingsDocumentOptions(() => settingsService.getSnapshot().values).modelOptions())
+  }, [workbench.settings])
+
   // Mount Monaco C# editor, create per-file models, wire Roslyn providers & F12 Go-to-Definition.
   useEffect(() => {
     const container = containerRef.current
     if (!container) return
     const monaco = workbench.monaco
+    const editorOptionsService = workbench.editorOptions
+    const settingsService = workbench.settings
     const curSession = sessionRef.current
 
-    const overflow = container.ownerDocument.createElement('div')
+    const ownerDoc = container.ownerDocument
+    const ownerWin = ownerDoc.defaultView
+    const overflow = ownerDoc.createElement('div')
     overflow.className = 'monaco-editor editor-overflow-widgets'
-    container.ownerDocument.body.appendChild(overflow)
+    ownerDoc.body.appendChild(overflow)
 
     mountedRef.current = true
     const initialModels = new Map<string, Monaco.editor.ITextModel>()
@@ -871,11 +883,16 @@ export default function ScriptEditorTab({
       const existing = monaco.editor.getModel(uri)
       const model = existing ?? monaco.editor.createModel(file.content, file.language, uri)
       if (existing && existing.getValue() !== file.content) existing.setValue(file.content)
+      applyModelSettings(model)
       initialModels.set(key, model)
       initialSaved.set(key, file.content)
       initialSynced.set(key, file.content)
       attachContentListener(key, file, model)
     }
+
+    const unsubSettings = settingsService?.subscribe?.(() => {
+      for (const model of modelsRef.current.values()) applyModelSettings(model)
+    })
 
     modelsRef.current = initialModels
     savedTextRef.current = initialSaved
@@ -885,18 +902,20 @@ export default function ScriptEditorTab({
     const startKey = startFile ? scriptFileKey(startFile.projectId, startFile.relativePath) : ''
     const startModel = initialModels.get(startKey) ?? null
 
+    const baseEditorOptions = editorOptionsService?.monacoOptions
+      ? editorOptionsService.monacoOptions()
+      : { fontSize: typeScale.md.size, lineHeight: typeScale.md.line, minimap: { enabled: false } }
+
     const instance = monaco.editor.create(container, {
+      ...baseEditorOptions,
       model: startModel,
       theme: 'varia',
       overflowWidgetsDomNode: overflow,
       fixedOverflowWidgets: true,
       fontFamily: editorFontFamily,
-      fontSize: typeScale.md.size,
-      lineHeight: typeScale.md.line,
       automaticLayout: true,
-      minimap: { enabled: false },
       scrollBeyondLastLine: false,
-      contextmenu: false,
+      contextmenu: true,
       selectionClipboard: false,
       glyphMargin: true,
       readOnly: startFile?.readOnly ?? false,
@@ -904,6 +923,33 @@ export default function ScriptEditorTab({
       ariaLabel: `C# script editor: ${curSession.scriptName}`
     })
     editorRef.current = instance
+
+    const optionsBinding = editorOptionsService?.bindEditor?.(instance)
+    const unsubEditorOptions = !optionsBinding && editorOptionsService?.subscribe
+      ? editorOptionsService.subscribe(() => {
+          const active = fileByKeyRef.current.get(activeKeyRef.current)
+          instance.updateOptions({
+            ...editorOptionsService.monacoOptions(),
+            fontFamily: editorFontFamily,
+            scrollBeyondLastLine: false,
+            contextmenu: true,
+            glyphMargin: true,
+            readOnly: active?.readOnly ?? false
+          })
+        })
+      : undefined
+
+    const MutationObs = ownerWin?.MutationObserver ?? globalThis.MutationObserver
+    const syncOverflowClasses = () => {
+      overflow.className = `${instance.getDomNode?.()?.className ?? 'monaco-editor'} editor-overflow-widgets`
+    }
+    let classObserver: MutationObserver | undefined
+    if (typeof MutationObs === 'function') {
+      classObserver = new MutationObs(syncOverflowClasses)
+      const view = instance.getDomNode?.()
+      if (view) classObserver.observe(view, { attributes: true, attributeFilter: ['class'] })
+    }
+    syncOverflowClasses()
 
     const cursorListener = instance.onDidChangeCursorPosition(ev => {
       setCursorPos({ line: ev.position.lineNumber, column: ev.position.column })
@@ -913,6 +959,8 @@ export default function ScriptEditorTab({
       id: `varia.ssis.script.gotoDefinition.${curSession.sessionId}`,
       label: 'Go to Definition (Roslyn)',
       keybindings: [monaco.KeyCode.F12],
+      contextMenuGroupId: 'navigation',
+      contextMenuOrder: 1.5,
       run: () => { void handleGoToDefinitionRef.current() }
     })
 
@@ -920,6 +968,8 @@ export default function ScriptEditorTab({
       id: `varia.ssis.script.save.${curSession.sessionId}`,
       label: 'Save Script File',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
+      contextMenuGroupId: '1_modification',
+      contextMenuOrder: 1.9,
       run: () => { void handleSaveActiveRef.current() }
     })
 
@@ -1052,6 +1102,10 @@ export default function ScriptEditorTab({
       for (const timer of debounceTimersRef.current.values()) clearTimeout(timer)
       debounceTimersRef.current.clear()
       fileOpChainRef.current.clear()
+      unsubSettings?.()
+      optionsBinding?.dispose()
+      unsubEditorOptions?.()
+      classObserver?.disconnect()
       completionProvider.dispose()
       hoverProvider.dispose()
       f12Action.dispose()
@@ -1072,7 +1126,7 @@ export default function ScriptEditorTab({
       modelsRef.current.clear()
       overflow.remove()
     }
-  }, [session.sessionId, workbench.monaco, attachContentListener])
+  }, [session.sessionId, workbench.monaco, workbench.editorOptions, workbench.settings, attachContentListener, applyModelSettings])
 
   // Reconcile Monaco models when session.files changes within the same sessionId.
   useEffect(() => {
@@ -1122,6 +1176,7 @@ export default function ScriptEditorTab({
         const existing = monaco.editor.getModel(uri)
         model = existing ?? monaco.editor.createModel(file.content, file.language, uri)
         if (existing && existing.getValue() !== file.content) existing.setValue(file.content)
+        applyModelSettings(model)
         modelsRef.current.set(key, model)
         savedTextRef.current.set(key, file.content)
         syncedTextRef.current.set(key, file.content)
@@ -1139,7 +1194,7 @@ export default function ScriptEditorTab({
     if (!nextKeys.has(activeKeyRef.current) && defaultFile) {
       setActiveKey(scriptFileKey(defaultFile.projectId, defaultFile.relativePath))
     }
-  }, [session.sessionId, session.files, workbench.monaco, attachContentListener, defaultFile])
+  }, [session.sessionId, session.files, workbench.monaco, attachContentListener, applyModelSettings, defaultFile])
 
   // Sync active file model & read-only mode when user switches files in the left tree.
   useEffect(() => {
@@ -1414,7 +1469,7 @@ export default function ScriptEditorTab({
           </span>}
           <span className="ssis-script-crumb-spacer" />
           <span className="ssis-script-crumb-meta">
-            Ln {cursorPos.line}, Col {cursorPos.column} · C# · {session.tier === 'tierB'
+            Ln {cursorPos.line}, Col {cursorPos.column} · {activeFile?.language === 'json' ? 'JSON' : 'C#'} · {session.tier === 'tierB'
               ? `${tierBTargetFramework}${runtimeDeployment === 'selfContained' ? ' · win-x64 self-contained' : ''} · 10k batch`
               : defaultTierATargetFramework}
           </span>
@@ -1520,24 +1575,26 @@ export default function ScriptEditorTab({
         </div>
       </div>
 
-      {inspectorOpen && <ScriptBindingInspector
-        scriptName={session.scriptName}
-        sourcePath={session.sourcePath}
-        kind={session.kind}
-        isLinked={effectiveIsLinked}
-        trusted={session.trusted}
-        usageSummary={effectiveUsageSummary}
-        usages={effectiveUsages}
-        contractScan={contractScan}
-        loading={contractLoading}
-        saving={savingBindings}
-        detaching={detaching}
-        canEditBindings={canEditBindings}
-        canDetach={canDetach}
-        onSaveBindings={handleSaveBindings}
-        onDetach={handleDetachToLocal}
-        onOpenPackage={handleJumpUsagePackage}
-      />}
+      <div className="ssis-script-inspector-slot" hidden={!inspectorOpen}>
+        <ScriptBindingInspector
+          scriptName={session.scriptName}
+          sourcePath={session.sourcePath}
+          kind={session.kind}
+          isLinked={effectiveIsLinked}
+          trusted={session.trusted}
+          usageSummary={effectiveUsageSummary}
+          usages={effectiveUsages}
+          contractScan={contractScan}
+          loading={contractLoading}
+          saving={savingBindings}
+          detaching={detaching}
+          canEditBindings={canEditBindings}
+          canDetach={canDetach}
+          onSaveBindings={handleSaveBindings}
+          onDetach={handleDetachToLocal}
+          onOpenPackage={handleJumpUsagePackage}
+        />
+      </div>
     </div>
   </section>
 }

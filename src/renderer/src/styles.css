@@ -464,6 +464,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Only the widgets take input; the document-level host never covers the panels underneath it. Keep it below toasts,
    popovers, docking guides, dialogs, the palette, and menus. Monaco owns widget sizing and viewport placement. */
 .editor-overflow-widgets.monaco-editor { position: fixed; inset: 0; z-index: 12000; background: transparent; pointer-events: none; }
+.editor-overflow-widgets.monaco-editor.ssis-modal-overflow-widgets { z-index: 20200; }
 .editor-overflow-widgets > div > * { pointer-events: auto; }
 /* A bookmark in the indicator (glyph) margin: Edit › Bookmarks. */
 .monaco-editor .varia-bookmark { color: var(--varia-editorBookmark-foreground); }
@@ -6577,6 +6578,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 
 .ssis-script-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 224px minmax(0, 1fr); }
 .ssis-script-split.has-inspector { grid-template-columns: 224px minmax(0, 1fr) 304px; }
+.ssis-script-inspector-slot { display: contents; }
+.ssis-script-inspector-slot[hidden] { display: none; }
 .ssis-linked-pill { gap: 5px; font-weight: 600; }
 
 /* PR 6A: Declared Binding Contract Inspector & Shared Scripts Solution Explorer (Calm Pro) */
@@ -6739,7 +6742,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-footer-dot { opacity: 0.45; }
 
 /* Re-Imagined Calm Pro SSIS Expression Editor Modal */
-.ssis-expr-backdrop { z-index: 900; }
+.ssis-expr-backdrop { z-index: 21000; }
 .ssis-expr-modal { width: min(880px, calc(100vw - 32px)); max-height: calc(100vh - 36px); display: flex; flex-direction: column; overflow: hidden; }
 .ssis-expr-header { flex: none; }
 .ssis-expr-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--varia-space-3); padding: var(--varia-space-3) var(--varia-space-4); }
@@ -7103,8 +7106,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-prop-footer-note { display: inline-flex; align-items: center; gap: 6px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .ssis-prop-footer-actions { display: inline-flex; align-items: center; gap: var(--varia-space-2); }
 
-/* PR 3C-1 & PR 3C-4: Native Calm Pro SSIS Control Flow & Data Flow Editors (strictly var(--varia-*) tokens; z-index < ExpressionEditorModal 900) */
-.ssis-editor-backdrop { z-index: 800; }
+/* PR 3C-1 & PR 3C-4: Native Calm Pro SSIS Control Flow & Data Flow Editors (strictly var(--varia-*) tokens; same primary modal layer as .modal-backdrop 20000, below ExpressionEditorModal 21000 and MenuService 30000) */
+.ssis-editor-backdrop { z-index: 20000; }
 .ssis-editor-modal { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 40px); display: flex; flex-direction: column; overflow: hidden; }
 .ssis-editor-modal.is-wide { width: min(1060px, calc(100vw - 32px)); }
 .ssis-editor-header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
@@ -11165,12 +11168,12 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .ssis-port-migration-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 980;
+  z-index: 20500;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: var(--varia-widget-shadow);
+  background: var(--varia-dialog-backdropBackground);
 }
 .ssis-port-migration-modal {
   width: min(1040px, calc(100vw - 48px));
@@ -11993,6 +11996,39 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
   font-size: var(--varia-size-xs);
   color: var(--varia-descriptionForeground);
   line-height: 1.3;
+}
+.ssis-ext-empty-filter {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--varia-space-2);
+  padding: var(--varia-space-4);
+  text-align: center;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  border: 1px dashed var(--varia-panel-border);
+  border-radius: var(--varia-radius-sm);
+  background: var(--varia-sideBar-background);
+}
+.ssis-rhost-secret-row {
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+}
+.ssis-rhost-secret-row .ui-field {
+  flex: 1;
+  min-width: 0;
+}
+.ssis-bp-col-manual {
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  width: 100%;
+}
+.ssis-bp-col-manual .ui-field {
+  flex: 1;
+  min-width: 0;
 }
 
 /* PR 8B-3 — Tier 2 Remote WinForms Escape Hatch Modal (2A PNG-Tile Stream & 2B RDS RemoteApp) */
