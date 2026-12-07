@@ -131,12 +131,13 @@ export default function PortabilityDrawer({
     setMigrationNotice('')
   }, [packageId])
 
-  // Clear modal, pending loading indicator, errors, and notices when drawer closes.
+  // Clear modal, pending loading/apply state, errors, and notices when drawer closes.
   useEffect(() => {
     if (!open) {
       migrationReqSeqRef.current++
       setMigrationPreview(null)
       setMigrationLoadingPath(null)
+      setMigrationApplying(false)
       setMigrationError('')
       setMigrationNotice('')
     }
@@ -506,6 +507,7 @@ export default function PortabilityDrawer({
               const isBusy = isMigrate && !!action.scriptSourcePath && migrationLoadingPath === action.scriptSourcePath
               const disabled = (isMigrate && (!onPreviewTierBMigration || !projectId || !action.scriptSourcePath))
                 || (action.kind === 'switchTarget' && !onSelectTarget)
+                || (action.kind === 'openPlugins' && !onOpenPlugins)
                 || isBusy
               return <button
                 key={`${action.kind}-${idx}`}
@@ -561,6 +563,7 @@ export default function PortabilityDrawer({
             const rem = finding.remediation
             const canMigrate = rem?.kind === 'migrateTierB' && !!rem.scriptSourcePath && !!onPreviewTierBMigration && !!projectId
             const canSwitch = rem?.kind === 'switchTarget' && !!onSelectTarget
+            const canOpenPlugins = rem?.kind === 'openPlugins' && !!onOpenPlugins
             const isMigratingThis = canMigrate && migrationLoadingPath === rem?.scriptSourcePath
             const canJump = !!(finding.nodeId || finding.dataFlowTaskId || isConnectionSurface(finding.surface) || finding.nodeName)
 
@@ -617,6 +620,17 @@ export default function PortabilityDrawer({
                   onClick={() => handleRemediationClick(rem, finding)}
                 >
                   <Icon name="arrow-swap" />
+                  <span>{rem.label}</span>
+                </button>}
+
+                {canOpenPlugins && rem && <button
+                  type="button"
+                  className="ui-button ssis-port-mini-btn"
+                  data-control-variant="secondary"
+                  data-testid="ssis-port-open-plugins-btn"
+                  onClick={() => handleRemediationClick(rem, finding)}
+                >
+                  <Icon name="tools" />
                   <span>{rem.label}</span>
                 </button>}
               </div>

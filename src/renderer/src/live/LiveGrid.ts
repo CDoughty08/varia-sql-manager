@@ -39,7 +39,7 @@ export interface LiveGridView extends Disposable {
 /** What the grid tells its LiveGrid; the shell passes these to GridView's options. */
 export interface LiveGridHooks {
   onViewport(viewport: GridViewport): void
-  onSelection(selection: GridSelection): void
+  onSelection(selection: GridSelection | undefined): void
 }
 export interface LiveGridSnapshot {
   /** The table the grid shows: undefined until the view's first sample of it. */
@@ -491,7 +491,7 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
     this.changed()
     this.updateTracking()
   }
-  private selectionChanged(selection: GridSelection): void {
+  private selectionChanged(selection: GridSelection | undefined): void {
     this.selection = selection
     if (!this.swapping) this.pinned.clear()
     this.changed()

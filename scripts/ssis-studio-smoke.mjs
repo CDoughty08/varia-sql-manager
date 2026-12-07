@@ -595,7 +595,8 @@ try {
   const exprInput = exprDialog.getByLabel('SSIS Expression Input', { exact: true })
   await exprInput.fill('"BATCH_" + (DT_WSTR, 10)@[User::RowThreshold]')
   await expect(exprDialog.getByRole('status')).toContainText('BATCH_500', { timeout: 15_000 })
-  await clickToClose(exprDialog.getByRole('button', { name: 'Cancel', exact: true }))
+  await exprDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await clickToClose(exprDialog.getByRole('button', { name: 'Discard & Close', exact: true }))
   await dialogClosed(exprWin, 'SSIS Expression Editor')
   console.log('SSIS Studio smoke [3/11]: Project.params masking, Scoped Variables & live Expression Editor verified.')
 

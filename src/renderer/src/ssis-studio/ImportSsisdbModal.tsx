@@ -216,6 +216,12 @@ export default function ImportSsisdbModal({
     )
   }, [catalogEntries, catalogSearch])
 
+  const selectedEntryVisible = useMemo(
+    () => Boolean(selectedFolder && selectedProject && filteredCatalogEntries.some(
+      entry => entry.folderName === selectedFolder && entry.projectName === selectedProject
+    )),
+    [filteredCatalogEntries, selectedFolder, selectedProject]
+  )
   const close = useCallback(() => {
     catalogSeqRef.current++
     cancelPendingCatalogLoad()
@@ -268,6 +274,7 @@ export default function ImportSsisdbModal({
       if (!selectedConnection) { setError('Select a live SQL Server connection.'); return }
       if (windowsAuthBlocked) { setError(windowsAuthMessage); return }
       if (!selectedFolder || !selectedProject) { setError('Select a deployed SSISDB project to import.'); return }
+      if (!selectedEntryVisible) { setError('The selected SSISDB project is hidden by the current filter. Select a visible project or clear the filter.'); return }
     } else if (!pickedFile) {
       setError('Select a local .ispac archive file using Browse.')
       return
@@ -320,7 +327,7 @@ export default function ImportSsisdbModal({
     && !!destination
     && (source === 'localIspac'
       ? !!pickedFile
-      : !!selectedConnection && !windowsAuthBlocked && !!selectedFolder && !!selectedProject)
+      : !!selectedConnection && !windowsAuthBlocked && selectedEntryVisible)
 
   const headingTitle = 'Import SSIS Project from SSISDB or .ispac'
 
@@ -400,7 +407,7 @@ export default function ImportSsisdbModal({
                   disabled={busy || !selectedConnection}
                   onClick={() => { if (selectedConnection) void loadCatalog(selectedConnection) }}
                 >
-                  <Icon name="refresh" />
+                  <Icon name={phase === 'catalog' ? 'loading' : 'refresh'} spin={phase === 'catalog'} />
                   <span>Refresh</span>
                 </button>
               </div>
@@ -568,7 +575,7 @@ export default function ImportSsisdbModal({
         </div>
 
         {statusMessage && busy && <div className="ssis-deploy-progress" role="status">
-          <Icon name="sync" />
+          <Icon name="sync" spin />
           <span className="ssis-deploy-progress-text">{statusMessage}</span>
           {activeRequestId && <button
             type="button"

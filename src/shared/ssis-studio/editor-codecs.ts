@@ -603,7 +603,8 @@ export function applyForLoopConfig(
 }
 
 export const forEachEnumeratorKinds = ['File', 'ADO', 'Variable', 'Item', 'Nodelist'] as const
-export type ForEachEnumeratorKind = typeof forEachEnumeratorKinds[number]
+export type ForEachStandardEnumeratorKind = typeof forEachEnumeratorKinds[number]
+export type ForEachEnumeratorKind = ForEachStandardEnumeratorKind | 'Custom'
 
 export const forEachFileRetrieveModes = ['FullyQualified', 'NameAndExtension', 'NameOnly'] as const
 export type ForEachFileRetrieveMode = typeof forEachFileRetrieveModes[number]
@@ -659,7 +660,7 @@ export type ParseForEachLoopResult =
   | { readonly ok: true; readonly config: ForEachLoopConfig }
   | { readonly ok: false; readonly error: string; readonly rawXml: string; readonly config: ForEachLoopConfig }
 
-const enumeratorCreationNames: Readonly<Record<ForEachEnumeratorKind, string>> = {
+const enumeratorCreationNames: Readonly<Record<ForEachStandardEnumeratorKind, string>> = {
   File: 'Microsoft.ForEachFileEnumerator',
   ADO: 'Microsoft.ForEachADOEnumerator',
   Variable: 'Microsoft.ForEachFromVarEnumerator',
@@ -668,12 +669,18 @@ const enumeratorCreationNames: Readonly<Record<ForEachEnumeratorKind, string>> =
 }
 
 function classifyForEachEnumerator(creationName: string): ForEachEnumeratorKind {
-  const lower = creationName.toLowerCase()
-  if (lower.includes('ado')) return 'ADO'
-  if (lower.includes('fromvar') || lower.includes('variable')) return 'Variable'
-  if (lower.includes('item')) return 'Item'
-  if (lower.includes('nodelist')) return 'Nodelist'
-  return 'File'
+  const lower = creationName.trim().toLowerCase()
+  if (!lower) return 'File'
+  // Non-standard enumerators whose names contain "ado" (e.g. ForEachADOSchemaRowsetEnumerator) must stay Custom.
+  if (lower.includes('adoschemarowset') || lower.includes('schemarowset') || lower.includes('smoenumerator')) {
+    return 'Custom'
+  }
+  if (lower === 'file' || lower.includes('foreachfileenumerator') || lower.includes('fileenumerator')) return 'File'
+  if (lower === 'ado' || lower.includes('foreachadoenumerator') || lower.includes('adoenumerator')) return 'ADO'
+  if (lower === 'variable' || lower.includes('fromvar') || lower.includes('foreachvariable')) return 'Variable'
+  if (lower === 'item' || lower.includes('foreachitemenumerator') || lower.includes('itemenumerator')) return 'Item'
+  if (lower === 'nodelist' || lower.includes('nodelist')) return 'Nodelist'
+  return 'Custom'
 }
 
 function parseRetrieveMode(raw: string | undefined): ForEachFileRetrieveMode {
@@ -689,6 +696,7 @@ function serializeRetrieveMode(mode: ForEachFileRetrieveMode): string {
 }
 
 export function defaultForEachCreationName(kind: ForEachEnumeratorKind): string {
+  if (kind === 'Custom') return ''
   return enumeratorCreationNames[kind]
 }
 
@@ -777,73 +785,84 @@ export function parseForEachLoopConfigResult(forEachXml?: string): ParseForEachL
   let nodelistUnknownChildren: XmlElementNode[] = []
 
   if (enumObjData) {
-    const fileProps = enumObjData.children.find(c => localXmlName(c.name) === 'ForEachFileEnumeratorProperties')
-    if (fileProps) {
-      fileEnumeratorAttributes = { ...fileProps.attributes }
-      for (const prop of fileProps.children) {
-        // Real SSDT emits attribute-keyed <FEFEProperty Folder="..." /> / <FEFEProperty FileSpec="..." /> /
-        // <FEFEProperty FileNameRetrievalFormat="0" /> / <FEFEProperty Recurse="-1" /> (no Name/Value attrs).
-        const folderAttr = getAttrByLocal(prop.attributes, 'Folder') ?? getAttrByLocal(prop.attributes, 'Directory')
-        const fileSpecAttr = getAttrByLocal(prop.attributes, 'FileSpec')
-        const retrieveAttr = getAttrByLocal(prop.attributes, 'FileNameRetrievalFormat') ?? getAttrByLocal(prop.attributes, 'FileNameRetrievalType')
-        const recurseAttr = getAttrByLocal(prop.attributes, 'Recurse') ?? getAttrByLocal(prop.attributes, 'TraverseSubfolders')
+    if (enumeratorKind === 'Custom') {
+      preservedEnumeratorObjectData = [...enumObjData.children]
+    } else {
+      const fileProps = enumeratorKind === 'File'
+        ? enumObjData.children.find(c => localXmlName(c.name) === 'ForEachFileEnumeratorProperties')
+        : undefined
+      if (fileProps) {
+        fileEnumeratorAttributes = { ...fileProps.attributes }
+        for (const prop of fileProps.children) {
+          // Real SSDT emits attribute-keyed <FEFEProperty Folder="..." /> / <FEFEProperty FileSpec="..." /> /
+          // <FEFEProperty FileNameRetrievalFormat="0" /> / <FEFEProperty Recurse="-1" /> (no Name/Value attrs).
+          const folderAttr = getAttrByLocal(prop.attributes, 'Folder') ?? getAttrByLocal(prop.attributes, 'Directory')
+          const fileSpecAttr = getAttrByLocal(prop.attributes, 'FileSpec')
+          const retrieveAttr = getAttrByLocal(prop.attributes, 'FileNameRetrievalFormat') ?? getAttrByLocal(prop.attributes, 'FileNameRetrievalType')
+          const recurseAttr = getAttrByLocal(prop.attributes, 'Recurse') ?? getAttrByLocal(prop.attributes, 'TraverseSubfolders')
 
-        let matched = false
-        if (folderAttr !== undefined) { directory = folderAttr; matched = true }
-        if (fileSpecAttr !== undefined) { fileSpec = fileSpecAttr; matched = true }
-        if (retrieveAttr !== undefined) { retrieveFileName = parseRetrieveMode(retrieveAttr); matched = true }
-        if (recurseAttr !== undefined) {
-          const norm = recurseAttr.trim().toLowerCase()
-          traverseSubfolders = norm === '-1' || norm === '1' || norm === 'true'
-          matched = true
-        }
-
-        if (!matched) {
-          const name = getAttrByLocal(prop.attributes, 'Name') ?? localXmlName(prop.name)
-          const val = getAttrByLocal(prop.attributes, 'Value') ?? prop.text
-          if (name === 'Directory' || name === 'Folder') { directory = val; matched = true }
-          else if (name === 'FileSpec') { fileSpec = val; matched = true }
-          else if (name === 'FileNameRetrievalFormat' || name === 'FileNameRetrievalType') { retrieveFileName = parseRetrieveMode(val); matched = true }
-          else if (name === 'Recurse' || name === 'TraverseSubfolders') {
-            const norm = val.trim().toLowerCase()
+          let matched = false
+          if (folderAttr !== undefined) { directory = folderAttr; matched = true }
+          if (fileSpecAttr !== undefined) { fileSpec = fileSpecAttr; matched = true }
+          if (retrieveAttr !== undefined) { retrieveFileName = parseRetrieveMode(retrieveAttr); matched = true }
+          if (recurseAttr !== undefined) {
+            const norm = recurseAttr.trim().toLowerCase()
             traverseSubfolders = norm === '-1' || norm === '1' || norm === 'true'
             matched = true
           }
-        }
-        if (!matched) {
-          unknownFileEnumeratorChildren.push(prop)
+
+          if (!matched) {
+            const name = getAttrByLocal(prop.attributes, 'Name') ?? localXmlName(prop.name)
+            const val = getAttrByLocal(prop.attributes, 'Value') ?? prop.text
+            if (name === 'Directory' || name === 'Folder') { directory = val; matched = true }
+            else if (name === 'FileSpec') { fileSpec = val; matched = true }
+            else if (name === 'FileNameRetrievalFormat' || name === 'FileNameRetrievalType') { retrieveFileName = parseRetrieveMode(val); matched = true }
+            else if (name === 'Recurse' || name === 'TraverseSubfolders') {
+              const norm = val.trim().toLowerCase()
+              traverseSubfolders = norm === '-1' || norm === '1' || norm === 'true'
+              matched = true
+            }
+          }
+          if (!matched) {
+            unknownFileEnumeratorChildren.push(prop)
+          }
         }
       }
+      const adoProps = enumeratorKind === 'ADO'
+        ? enumObjData.children.find(c => localXmlName(c.name) === 'FEEADO')
+        : undefined
+      if (adoProps) {
+        adoSourceVariable = getAttrByLocal(adoProps.attributes, 'VarName') ?? ''
+        const modeRaw = getAttrByLocal(adoProps.attributes, 'EnumType') ?? 'EnumerateRowsInFirstTable'
+        adoEnumerationMode = modeRaw.includes('AllTables') && modeRaw.includes('Rows')
+          ? 'RowsInAllTables'
+          : modeRaw === 'EnumerateAllTables'
+            ? 'AllTables'
+            : 'RowsInFirstTable'
+        adoUnknownAttributes = omitAttrsByLocal(adoProps.attributes, ['VarName', 'EnumType'])
+        adoUnknownChildren = [...adoProps.children]
+      }
+      const varProps = enumeratorKind === 'Variable'
+        ? enumObjData.children.find(c => localXmlName(c.name) === 'FEEFVE')
+        : undefined
+      if (varProps) {
+        fromVariableName = getAttrByLocal(varProps.attributes, 'VariableName') ?? ''
+        varUnknownAttributes = omitAttrsByLocal(varProps.attributes, ['VariableName'])
+        varUnknownChildren = [...varProps.children]
+      }
+      const nlProps = enumeratorKind === 'Nodelist'
+        ? enumObjData.children.find(c => localXmlName(c.name) === 'FEENodeList')
+        : undefined
+      if (nlProps) {
+        nodelistSourceVariable = getAttrByLocal(nlProps.attributes, 'SourceData') ?? ''
+        nodelistXPath = getAttrByLocal(nlProps.attributes, 'OuterXPathString') ?? ''
+        nodelistUnknownAttributes = omitAttrsByLocal(nlProps.attributes, ['SourceData', 'OuterXPathString'])
+        nodelistUnknownChildren = [...nlProps.children]
+      }
+      preservedEnumeratorObjectData = enumObjData.children.filter(c =>
+        c !== fileProps && c !== adoProps && c !== varProps && c !== nlProps
+      )
     }
-    const adoProps = enumObjData.children.find(c => localXmlName(c.name) === 'FEEADO')
-    if (adoProps) {
-      adoSourceVariable = getAttrByLocal(adoProps.attributes, 'VarName') ?? ''
-      const modeRaw = getAttrByLocal(adoProps.attributes, 'EnumType') ?? 'EnumerateRowsInFirstTable'
-      adoEnumerationMode = modeRaw.includes('AllTables') && modeRaw.includes('Rows')
-        ? 'RowsInAllTables'
-        : modeRaw === 'EnumerateAllTables'
-          ? 'AllTables'
-          : 'RowsInFirstTable'
-      adoUnknownAttributes = omitAttrsByLocal(adoProps.attributes, ['VarName', 'EnumType'])
-      adoUnknownChildren = [...adoProps.children]
-    }
-    const varProps = enumObjData.children.find(c => localXmlName(c.name) === 'FEEFVE')
-    if (varProps) {
-      fromVariableName = getAttrByLocal(varProps.attributes, 'VariableName') ?? ''
-      varUnknownAttributes = omitAttrsByLocal(varProps.attributes, ['VariableName'])
-      varUnknownChildren = [...varProps.children]
-    }
-    const nlProps = enumObjData.children.find(c => localXmlName(c.name) === 'FEENodeList')
-    if (nlProps) {
-      nodelistSourceVariable = getAttrByLocal(nlProps.attributes, 'SourceData') ?? ''
-      nodelistXPath = getAttrByLocal(nlProps.attributes, 'OuterXPathString') ?? ''
-      nodelistUnknownAttributes = omitAttrsByLocal(nlProps.attributes, ['SourceData', 'OuterXPathString'])
-      nodelistUnknownChildren = [...nlProps.children]
-    }
-    preservedEnumeratorObjectData = enumObjData.children.filter(c => {
-      const l = localXmlName(c.name)
-      return l !== 'ForEachFileEnumeratorProperties' && l !== 'FEEADO' && l !== 'FEEFVE' && l !== 'FEENodeList'
-    })
   }
 
   const variableMappings: ForEachVariableMapping[] = []
@@ -919,7 +938,7 @@ export function serializeForEachLoopConfig(config: ForEachLoopConfig): string {
   if (config.parseError && config.rawForEachXml !== undefined) {
     return config.rawForEachXml
   }
-  const creationName = config.creationName.trim() || enumeratorCreationNames[config.enumeratorKind]
+  const creationName = config.creationName.trim() || (config.enumeratorKind === 'Custom' ? '' : enumeratorCreationNames[config.enumeratorKind])
   const objDataChildren: XmlElementNode[] = []
 
   if (config.enumeratorKind === 'File') {
@@ -1191,6 +1210,39 @@ export const ssisDataTypes: readonly { readonly code: string; readonly label: st
   { code: 'nText', label: 'DT_NTEXT (Unicode Text Stream)' },
   { code: 'text', label: 'DT_TEXT (ANSI Text Stream)', hasCodePage: true }
 ]
+
+export function ssisDataTypeFacetMeta(code: string | undefined): {
+  readonly hasLength?: boolean
+  readonly hasPrecision?: boolean
+  readonly hasScale?: boolean
+  readonly hasCodePage?: boolean
+  readonly maxLength?: number
+} {
+  const dt = (code ?? '').trim()
+  if (dt === 'wstr') return { hasLength: true, maxLength: 4000 }
+  if (dt === 'str') return { hasLength: true, hasCodePage: true, maxLength: 8000 }
+  if (dt === 'bytes') return { hasLength: true, maxLength: 8000 }
+  if (dt === 'text') return { hasCodePage: true }
+  if (dt === 'numeric') return { hasPrecision: true, hasScale: true }
+  if (dt === 'decimal' || dt === 'dbTimeStamp2' || dt === 'dbTimeStampOffset' || dt === 'dbTime2') {
+    return { hasScale: true }
+  }
+  return {}
+}
+
+export function formatSsisDataTypeOptionLabel(code: string): string {
+  const known = ssisDataTypes.find(d => d.code === code)
+  if (known) return known.label
+  const trimmed = code.trim()
+  return trimmed ? `DT_${trimmed.toUpperCase()} (${trimmed})` : 'Unknown'
+}
+
+export function isCanonicalLineageId(lineageId: string | undefined, columnName: string): boolean {
+  const trimmed = (lineageId ?? '').trim()
+  if (!trimmed) return false
+  if (trimmed !== columnName.trim()) return true
+  return /^\d+$/.test(trimmed) || trimmed.includes('.Columns[') || trimmed.includes('\\')
+}
 
 export const ssisErrorDispositions = ['FailComponent', 'IgnoreFailure', 'RedirectRow'] as const
 export type SsisErrorDisposition = typeof ssisErrorDispositions[number]
@@ -1484,11 +1536,23 @@ export function applyDerivedColumnConfig(
     existingOutByName.set(col.name.toLowerCase(), col)
   }
 
+  const existingInByLid = new Map<string, SsisDataFlowColumnDetailDto>()
+  const existingInByName = new Map<string, SsisDataFlowColumnDetailDto>()
+  for (const col of baseIn.inputColumns) {
+    if (col.lineageId) existingInByLid.set(col.lineageId, col)
+    existingInByName.set((col.cachedName || col.name).toLowerCase(), col)
+  }
+
   const addCols: SsisDataFlowColumnDetailDto[] = config.entries
     .filter(e => e.action === 'add' && e.name.trim().length > 0)
     .map(e => {
       const colName = e.name.trim()
-      const existing = (e.lineageId ? existingOutByLid.get(e.lineageId) : undefined)
+      // Guard against leaking an upstream input lineageId into a newly added output column
+      // (e.g. when a Replace entry is switched to Add as new column).
+      const candidateLid = e.lineageId && (!existingInByLid.has(e.lineageId) || existingOutByLid.has(e.lineageId))
+        ? e.lineageId
+        : undefined
+      const existing = (candidateLid ? existingOutByLid.get(candidateLid) : undefined)
         ?? existingOutByName.get(colName.toLowerCase())
       const colRef = existing?.refId || `${outRef}.Columns[${colName}]`
       const dt = e.dataType || 'wstr'
@@ -1503,7 +1567,7 @@ export function applyDerivedColumnConfig(
         id: existing?.id || colRef,
         refId: colRef,
         name: colName,
-        lineageId: e.lineageId || existing?.lineageId || colRef,
+        lineageId: candidateLid || existing?.lineageId || colRef,
         dataType: dt,
         length: facets.length,
         precision: facets.precision,
@@ -1520,13 +1584,6 @@ export function applyDerivedColumnConfig(
       if (facets.codePage === undefined) delete cleaned.codePage
       return cleaned as unknown as SsisDataFlowColumnDetailDto
     })
-
-  const existingInByLid = new Map<string, SsisDataFlowColumnDetailDto>()
-  const existingInByName = new Map<string, SsisDataFlowColumnDetailDto>()
-  for (const col of baseIn.inputColumns) {
-    if (col.lineageId) existingInByLid.set(col.lineageId, col)
-    existingInByName.set((col.cachedName || col.name).toLowerCase(), col)
-  }
 
   const replaceEntries = config.entries.filter(e => e.action === 'replace' && (e.replaceColumnLineageId || e.replaceColumnName))
   const seenReplaceLids = new Set<string>()
@@ -1634,7 +1691,12 @@ export type LookupCacheMode = typeof lookupCacheModes[number]
 export const lookupConnectionTypes = ['OLE DB', 'Cache'] as const
 export type LookupConnectionType = typeof lookupConnectionTypes[number]
 
-export const lookupNoMatchBehaviors = ['FailComponent', 'IgnoreFailure', 'RedirectRowsToNoMatchOutput'] as const
+export const lookupNoMatchBehaviors = [
+  'FailComponent',
+  'IgnoreFailure',
+  'RedirectRowsToErrorOutput',
+  'RedirectRowsToNoMatchOutput'
+] as const
 export type LookupNoMatchBehavior = typeof lookupNoMatchBehaviors[number]
 
 export interface LookupJoinMapping {
@@ -1686,7 +1748,11 @@ export function parseLookupConfig(comp: SsisDataFlowComponentDto): LookupConfig 
   const primaryIn = comp.inputDetails?.[0]
   const noMatchBehavior: LookupNoMatchBehavior = noMatchRaw === '1'
     ? 'RedirectRowsToNoMatchOutput'
-    : (primaryIn?.errorRowDisposition === 'IgnoreFailure' ? 'IgnoreFailure' : 'FailComponent')
+    : primaryIn?.errorRowDisposition === 'IgnoreFailure'
+      ? 'IgnoreFailure'
+      : primaryIn?.errorRowDisposition === 'RedirectRow'
+        ? 'RedirectRowsToErrorOutput'
+        : 'FailComponent'
 
   const sqlCommand = getDfPropVal(comp.properties, 'SqlCommand') || comp.sqlCommand || ''
   const tableMatch = /^\s*select\s+\*\s+from\s+([^\s;]+)\s*;?\s*$/i.exec(sqlCommand)
@@ -1819,6 +1885,53 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
 
   const allKeys = new Set([...joinsByLid.keys(), ...repByLid.keys()])
   const nextInputCols: SsisDataFlowColumnDetailDto[] = []
+  const applyLookupColumnFacets = (
+    existing: SsisDataFlowColumnDetailDto | undefined,
+    dataType: string | undefined,
+    source: { readonly length?: number; readonly precision?: number; readonly scale?: number; readonly codePage?: number }
+  ): DerivedColumnFacets => {
+    const dt = dataType || existing?.dataType
+    if (!dt) return {}
+    const typeChanged = Boolean(dataType && existing?.dataType && dataType !== existing.dataType)
+    if (!typeChanged && existing) {
+      return {
+        ...(source.length !== undefined ? { length: source.length } : existing.length !== undefined ? { length: existing.length } : {}),
+        ...(source.precision !== undefined ? { precision: source.precision } : existing.precision !== undefined ? { precision: existing.precision } : {}),
+        ...(source.scale !== undefined ? { scale: source.scale } : existing.scale !== undefined ? { scale: existing.scale } : {}),
+        ...(source.codePage !== undefined ? { codePage: source.codePage } : existing.codePage !== undefined ? { codePage: existing.codePage } : {})
+      }
+    }
+    return normalizeDerivedColumnFacets(dt, source)
+  }
+
+  const stripUndefinedFacets = (
+    col: SsisDataFlowColumnDetailDto,
+    facets: DerivedColumnFacets
+  ): SsisDataFlowColumnDetailDto => {
+    const next: Record<string, unknown> = {
+      ...col,
+      length: facets.length,
+      precision: facets.precision,
+      scale: facets.scale,
+      codePage: facets.codePage
+    }
+    if (facets.length === undefined) delete next.length
+    if (facets.precision === undefined) delete next.precision
+    if (facets.scale === undefined) delete next.scale
+    if (facets.codePage === undefined) delete next.codePage
+    return next as unknown as SsisDataFlowColumnDetailDto
+  }
+
+  // Preserve read-only pass-through input columns that are neither join keys nor replaced columns.
+  const preservedPassThroughCols = baseIn.inputColumns.filter(col => {
+    const key = col.lineageId || col.cachedName || col.name
+    if (allKeys.has(key)) return false
+    const hasJoin = getDfPropVal(col.properties, 'JoinToReferenceColumn').trim().length > 0
+    const hasCopy = getDfPropVal(col.properties, 'CopyFromReferenceColumn').trim().length > 0
+    return !hasJoin && !hasCopy && col.usageType?.toLowerCase() !== 'readwrite'
+  })
+  nextInputCols.push(...preservedPassThroughCols)
+
   for (const key of allKeys) {
     const joins = joinsByLid.get(key) ?? []
     const rep = repByLid.get(key)
@@ -1833,7 +1946,7 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
       if (j) propUpdates.JoinToReferenceColumn = { value: j.lookupColumnName.trim(), dataType: 'System.String' }
       if (rep) propUpdates.CopyFromReferenceColumn = { value: rep.lookupColumnName.trim(), dataType: 'System.String' }
       const colRef = existing?.refId || `${inRef}.Columns[${colName}]`
-      nextInputCols.push({
+      const baseCol: SsisDataFlowColumnDetailDto = {
         ...(existing ?? {}),
         id: existing?.id || colRef,
         refId: colRef,
@@ -1841,15 +1954,12 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
         cachedName: existing?.cachedName || colName,
         lineageId: key,
         ...(rep?.dataType ? { dataType: rep.dataType } : {}),
-        ...(rep?.length !== undefined ? { length: rep.length } : {}),
-        ...(rep?.precision !== undefined ? { precision: rep.precision } : {}),
-        ...(rep?.scale !== undefined ? { scale: rep.scale } : {}),
-        ...(rep?.codePage !== undefined ? { codePage: rep.codePage } : {}),
         ...(rep?.errorRowDisposition ? { errorRowDisposition: rep.errorRowDisposition } : {}),
         ...(rep?.truncationRowDisposition ? { truncationRowDisposition: rep.truncationRowDisposition } : {}),
         usageType: rep ? 'readWrite' : 'readOnly',
         properties: upsertDfProps(baseProps, propUpdates)
-      })
+      }
+      nextInputCols.push(rep ? stripUndefinedFacets(baseCol, applyLookupColumnFacets(existing, rep.dataType, rep)) : baseCol)
     } else {
       const usedExisting = new Set<SsisDataFlowColumnDetailDto>()
       const matchedByJoin: (SsisDataFlowColumnDetailDto | undefined)[] = joins.map(j => {
@@ -1884,7 +1994,7 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
           colRef = `${inRef}.Columns[${colName}_${suffix}]`
         }
         usedRefs.add(colRef)
-        nextInputCols.push({
+        const baseCol: SsisDataFlowColumnDetailDto = {
           ...(existing ?? {}),
           id: existing?.id && !usedRefs.has(`id:${existing.id}`) ? existing.id : colRef,
           refId: colRef,
@@ -1892,15 +2002,12 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
           cachedName: existing?.cachedName || colName,
           lineageId: key,
           ...(attachRep?.dataType ? { dataType: attachRep.dataType } : {}),
-          ...(attachRep?.length !== undefined ? { length: attachRep.length } : {}),
-          ...(attachRep?.precision !== undefined ? { precision: attachRep.precision } : {}),
-          ...(attachRep?.scale !== undefined ? { scale: attachRep.scale } : {}),
-          ...(attachRep?.codePage !== undefined ? { codePage: attachRep.codePage } : {}),
           ...(attachRep?.errorRowDisposition ? { errorRowDisposition: attachRep.errorRowDisposition } : {}),
           ...(attachRep?.truncationRowDisposition ? { truncationRowDisposition: attachRep.truncationRowDisposition } : {}),
           usageType: attachRep ? 'readWrite' : 'readOnly',
           properties: upsertDfProps(baseProps, propUpdates)
-        })
+        }
+        nextInputCols.push(attachRep ? stripUndefinedFacets(baseCol, applyLookupColumnFacets(existing, attachRep.dataType, attachRep)) : baseCol)
         if (existing?.id) usedRefs.add(`id:${existing.id}`)
       })
     }
@@ -1908,7 +2015,11 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
 
   const nextInputDisposition = config.noMatchBehavior === 'IgnoreFailure'
     ? 'IgnoreFailure'
-    : (baseIn.errorRowDisposition === 'RedirectRow' ? 'RedirectRow' : 'FailComponent')
+    : config.noMatchBehavior === 'RedirectRowsToErrorOutput'
+      ? 'RedirectRow'
+      : config.noMatchBehavior === 'RedirectRowsToNoMatchOutput'
+        ? (baseIn.errorRowDisposition === 'RedirectRow' ? 'RedirectRow' : 'FailComponent')
+        : 'FailComponent'
 
   const updatedIn: SsisDataFlowInputDetailDto = {
     ...baseIn,
@@ -1942,27 +2053,21 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
       const nextColProps = upsertDfProps(existing?.properties, {
         CopyFromReferenceColumn: { value: o.lookupColumnName.trim(), dataType: 'System.String' }
       })
-      const nextLength = o.length !== undefined ? o.length : existing?.length
-      const nextPrecision = o.precision !== undefined ? o.precision : existing?.precision
-      const nextScale = o.scale !== undefined ? o.scale : existing?.scale
-      const nextCodePage = o.codePage !== undefined ? o.codePage : existing?.codePage
+      const nextDataType = o.dataType || existing?.dataType || 'wstr'
+      const facets = applyLookupColumnFacets(existing, nextDataType, o)
       const nextErrDisp = o.errorRowDisposition ?? existing?.errorRowDisposition
       const nextTruncDisp = o.truncationRowDisposition ?? existing?.truncationRowDisposition
-      return {
+      return stripUndefinedFacets({
         ...(existing ?? {}),
         id: o.colId || existing?.id || colRef,
         refId: colRef,
         name: alias,
         lineageId: o.lineageId || existing?.lineageId || colRef,
-        dataType: o.dataType || existing?.dataType || 'wstr',
-        ...(nextLength !== undefined ? { length: nextLength } : {}),
-        ...(nextPrecision !== undefined ? { precision: nextPrecision } : {}),
-        ...(nextScale !== undefined ? { scale: nextScale } : {}),
-        ...(nextCodePage !== undefined ? { codePage: nextCodePage } : {}),
+        dataType: nextDataType,
         ...(nextErrDisp ? { errorRowDisposition: nextErrDisp } : {}),
         ...(nextTruncDisp ? { truncationRowDisposition: nextTruncDisp } : {}),
         properties: nextColProps
-      }
+      }, facets)
     })
 
   const updatedMatchOut: SsisDataFlowOutputDetailDto = {
@@ -1970,16 +2075,39 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
     outputColumns: nextMatchCols
   }
 
+  const nextName = config.name.trim() || comp.name
+  const nextColumns: SsisDataFlowColumnDto[] = [
+    ...comp.columns.filter(c => c.isErrorColumn),
+    ...nextMatchCols.map(c => ({
+      lineageId: c.lineageId || c.name,
+      name: c.name,
+      dataType: c.dataType,
+      ...(c.length !== undefined ? { length: c.length } : {}),
+      ...(c.precision !== undefined ? { precision: c.precision } : {}),
+      ...(c.scale !== undefined ? { scale: c.scale } : {}),
+      ...(c.codePage !== undefined ? { codePage: c.codePage } : {}),
+      formattedType: formatColType(c.dataType, c.length, c.precision, c.scale),
+      componentId: comp.id,
+      componentName: nextName,
+      originComponentId: comp.id,
+      originComponentName: nextName,
+      isErrorColumn: false,
+      isRenamed: false,
+      hasBrokenLineage: false
+    }))
+  ]
+
   return {
     ...comp,
-    name: config.name.trim() || comp.name,
+    name: nextName,
     ...(config.description ? { description: config.description } : { description: undefined }),
     connectionManagerRef: config.connectionManagerRef || undefined,
     sqlCommand: effectiveSql || undefined,
     properties: nextProps,
     connections: nextConns,
     inputDetails: [updatedIn, ...(comp.inputDetails?.slice(1) ?? [])],
-    outputDetails: [updatedMatchOut, ...otherOutputs]
+    outputDetails: [updatedMatchOut, ...otherOutputs],
+    columns: nextColumns
   }
 }
 

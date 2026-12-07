@@ -212,9 +212,33 @@ export default function DeployModal({
   onCancelRequestRef.current = onCancelRequest
   const selectedConnectionIdRef = useRef(selectedConnection?.id)
   selectedConnectionIdRef.current = selectedConnection?.id
+  const phaseRef = useRef(phase)
+  phaseRef.current = phase
+  const lastCatalogConnIdRef = useRef<string | undefined>(undefined)
+  const deferredCatalogReloadRef = useRef(false)
+  const [deferredCatalogTick, setDeferredCatalogTick] = useState(0)
 
-  // Load SSISDB folders & auth preflight whenever target SQL connection changes.
+  // If a target connection change occurred during an in-flight build/export/diff/deploy, reload catalog once idle.
   useEffect(() => {
+    if (phase === 'idle' && deferredCatalogReloadRef.current) {
+      deferredCatalogReloadRef.current = false
+      setDeferredCatalogTick(t => t + 1)
+    }
+  }, [phase])
+
+  // Load SSISDB folders & auth preflight whenever target SQL connection changes (without clobbering in-flight build/diff/deploy).
+  useEffect(() => {
+    const nextConnId = selectedConnection?.id
+    if (lastCatalogConnIdRef.current !== undefined && lastCatalogConnIdRef.current !== nextConnId) {
+      setDeployResult(null)
+    }
+    const inFlightOperation = phaseRef.current !== 'idle' && phaseRef.current !== 'catalog'
+    if (inFlightOperation) {
+      deferredCatalogReloadRef.current = true
+      return
+    }
+    deferredCatalogReloadRef.current = false
+    lastCatalogConnIdRef.current = nextConnId
     setCatalogState(null)
     setCreatingNewFolder(false)
     setCustomProjectMode(false)
@@ -222,8 +246,8 @@ export default function DeployModal({
     setCatalogSearch('')
     if (!selectedConnection) {
       setPhase(current => (current === 'catalog' ? 'idle' : current))
-      setActiveRequestId(null)
-      setStatusMessage('')
+      setActiveRequestId(current => (phaseRef.current === 'catalog' ? null : current))
+      setStatusMessage(current => (phaseRef.current === 'catalog' ? '' : current))
       return
     }
     const reqId = crypto.randomUUID()
@@ -246,15 +270,15 @@ export default function DeployModal({
           return exactOrCaseMatch ? exactOrCaseMatch.name : result.folders[0]!.name
         })
         setActiveRequestId(current => (current === reqId ? null : current))
-        setPhase('idle')
-        setStatusMessage('')
+        setPhase(current => (current === 'catalog' ? 'idle' : current))
+        setStatusMessage(current => (phaseRef.current === 'catalog' ? '' : current))
       })
       .catch(err => {
         settled = true
         if (cancelled || !aliveRef.current) return
         setActiveRequestId(current => (current === reqId ? null : current))
-        setPhase('idle')
-        setStatusMessage('')
+        setPhase(current => (current === 'catalog' ? 'idle' : current))
+        setStatusMessage(current => (phaseRef.current === 'catalog' ? '' : current))
         setError(err instanceof Error ? err.message : 'Could not inspect SSISDB catalog.')
       })
     return () => {
@@ -263,7 +287,7 @@ export default function DeployModal({
         void onCancelRequestRef.current(reqId).catch(() => {})
       }
     }
-  }, [selectedConnection?.id])
+  }, [selectedConnection?.id, deferredCatalogTick])
 
   const busy = phase !== 'idle'
   const localSqlAuth = selectedConnection ? authBadgeOf(selectedConnection).isSqlAuth : false
@@ -383,6 +407,7 @@ export default function DeployModal({
       }
     }
     setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+    setDeployResult(null)
     setError('')
   }, [catalogFolders, targetProjectName])
 
@@ -822,6 +847,7 @@ export default function DeployModal({
                         setFolderName(fallbackNew)
                       }
                       setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+                      setDeployResult(null)
                       setError('')
                       setPendingFocus('newFolder')
                     } else {
@@ -850,6 +876,7 @@ export default function DeployModal({
                     setFolderName(event.target.value)
                     setCreateFolderIfMissing(true)
                     setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+                    setDeployResult(null)
                     setError('')
                   }}
                 />}
@@ -864,6 +891,7 @@ export default function DeployModal({
                 onChange={event => {
                   setFolderName(event.target.value)
                   setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+                  setDeployResult(null)
                   setError('')
                 }}
               />}
@@ -891,12 +919,14 @@ export default function DeployModal({
                         setTargetProjectName(selectedProject?.name ?? targetProjectName)
                       }
                       setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+                      setDeployResult(null)
                       setError('')
                       setPendingFocus('newProject')
                     } else {
                       setCustomProjectMode(false)
                       setTargetProjectName(next)
                       setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+                      setDeployResult(null)
                       setError('')
                     }
                   }}
@@ -921,6 +951,7 @@ export default function DeployModal({
                   onChange={event => {
                     setTargetProjectName(event.target.value)
                     setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+                    setDeployResult(null)
                     setError('')
                   }}
                 />}
@@ -935,6 +966,7 @@ export default function DeployModal({
                 onChange={event => {
                   setTargetProjectName(event.target.value)
                   setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+                  setDeployResult(null)
                   setError('')
                 }}
               />}
@@ -1197,7 +1229,7 @@ export default function DeployModal({
         </div>}
 
         {statusMessage && busy && <div className="ssis-deploy-progress" role="status">
-          <Icon name="sync" />
+          <Icon name="sync" spin />
           <span className="ssis-deploy-progress-text">{statusMessage}</span>
           {activeRequestId && <button
             type="button"

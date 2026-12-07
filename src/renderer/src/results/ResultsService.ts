@@ -1300,7 +1300,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const number = ++run.numbered, ordinal = --this.sampleGroup
     // Two samples of one size read apart by their numbers.
     const named = run.sets.some(other => other.label === label) ? `${label} (${entryNumber({ number })})` : label
-    const entry: ResultSetEntry = { key: this.mint(), ordinal, number, descriptor, handle: this.client.open(descriptor), label: named, sample: true }
+    const handle = this.client.open(descriptor)
+    this.client.applySummary({ resultSets: [descriptor], planSets: [] })
+    const entry: ResultSetEntry = { key: this.mint(), ordinal, number, descriptor, handle, label: named, sample: true }
     const group = run.slots.get(source.key)?.group
     let at = run.sets.indexOf(source) + 1
     // After the source's Pivot and the samples made of it before (each a group of a negative ordinal, with its own Pivot).
@@ -1358,7 +1360,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       ...old.descriptor.statementSlot !== undefined && descriptor.statementSlot === undefined ? { statementSlot: old.descriptor.statementSlot } : {}
     }
     const label = this.entryLabel(run, carried)
-    const entry: ResultSetEntry = { ...old, descriptor: carried, handle: this.client.open(descriptor), ...label === undefined ? {} : { label } }
+    const handle = this.client.open(descriptor)
+    this.client.applySummary({ resultSets: [descriptor], planSets: [] })
+    const entry: ResultSetEntry = { ...old, descriptor: carried, handle, ...label === undefined ? {} : { label } }
     if (run.setsPublished) { run.sets = run.sets.slice(); run.setsPublished = false }
     run.sets[run.sets.indexOf(old)] = entry
     run.entries.set(key, entry)
@@ -1969,8 +1973,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     const turned = transposedView(this.views.get(tabId)?.grids.get(set.key), set.descriptor)
     const view = this.drawnView(run, set.key)
     const available = view ? view.rows : snapshot.rowsAvailable
-    if ((turned ? hasTransposedOverlappingCopyBlocks : hasOverlappingCopyBlocks)(selection, set.descriptor.columns.length, available)) return overlappingSelectionMessage
-    const parts = (turned ? transposedCopyPlan : copyPlan)(selection, set.descriptor.columns.length)
+    const columns = visibleColumnCount(set.descriptor)
+    if ((turned ? hasTransposedOverlappingCopyBlocks : hasOverlappingCopyBlocks)(selection, columns, available)) return overlappingSelectionMessage
+    const parts = (turned ? transposedCopyPlan : copyPlan)(selection, columns)
     if (parts.length === 0) return undefined
     this.cancelRunning(this.copying)
     const jobId = this.newId()

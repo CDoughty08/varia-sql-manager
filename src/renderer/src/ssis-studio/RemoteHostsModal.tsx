@@ -71,7 +71,9 @@ export default function RemoteHostsModal({
   const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
   const [view, setView] = useState<'list' | 'pair'>('list')
-  const [activeHostAction, setActiveHostAction] = useState<string | null>(null)
+  const [activeHostAction, setActiveHostAction] = useState<{ readonly hostId: string; readonly op: 'test' | 'probe' | 'renew' | 'remove' } | null>(null)
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null)
+  const [showPairingUri, setShowPairingUri] = useState(false)
   const [localError, setLocalError] = useState('')
   const [localNotice, setLocalNotice] = useState('')
 
@@ -117,12 +119,20 @@ export default function RemoteHostsModal({
   const close = () => {
     setPairingUri('')
     setToken('')
+    setConfirmRemoveId(null)
+    setShowPairingUri(false)
     onClose()
     returnFocusTo(returnFocus)
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     trapFocus(event)
+    if (event.key === 'Escape' && confirmRemoveId !== null && !isBusy) {
+      event.preventDefault()
+      event.stopPropagation()
+      setConfirmRemoveId(null)
+      return
+    }
     if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !isBusy) {
       event.preventDefault()
       event.stopPropagation()
@@ -130,10 +140,11 @@ export default function RemoteHostsModal({
     }
   }
 
-  const runHostOp = async (hostId: string, fn: () => Promise<void>) => {
+  const runHostOp = async (hostId: string, op: 'test' | 'probe' | 'renew' | 'remove', fn: () => Promise<void>) => {
     setLocalError('')
     setLocalNotice('')
-    setActiveHostAction(hostId)
+    setConfirmRemoveId(null)
+    setActiveHostAction({ hostId, op })
     try {
       await fn()
     } catch (err) {
@@ -160,11 +171,23 @@ export default function RemoteHostsModal({
     }
   }
 
+  const parseStrictPort = (raw: string): number | null => {
+    const trimmed = raw.trim()
+    if (!/^\d+$/.test(trimmed)) return null
+    const value = Number(trimmed)
+    return Number.isInteger(value) && value >= 1 && value <= 65535 ? value : null
+  }
+
+  const parsedManualPort = parseStrictPort(port)
+  const parsedManualSshPort = parseStrictPort(sshPort)
+  const manualPortInvalid = manualMode && parsedManualPort === null
+  const sshPortInvalid = transport === 'ssh-tunnel' && parsedManualSshPort === null
+
   const isBusy = busy || pairing || refreshing || activeHostAction !== null
   const hasValidPairTarget = !manualMode
     ? parsedUriPreview.ok
-    : (host.trim().length > 0 && fingerprint.trim().length > 0 && token.trim().length > 0)
-  const hasValidSsh = transport !== 'ssh-tunnel' || sshHost.trim().length > 0
+    : (host.trim().length > 0 && parsedManualPort !== null && fingerprint.trim().length > 0 && token.trim().length > 0)
+  const hasValidSsh = transport !== 'ssh-tunnel' || (sshHost.trim().length > 0 && parsedManualSshPort !== null)
   const canSubmitPair = !isBusy && snapshot.secretStorageAvailable && hasValidPairTarget && hasValidSsh
 
   const handlePairSubmit = async () => {
@@ -175,8 +198,14 @@ export default function RemoteHostsModal({
       setLocalError('OS credential storage is unavailable. Cannot store client private key safely.')
       return
     }
-    const parsedPort = Number(port)
-    const parsedSshPort = Number(sshPort)
+    if (manualMode && parsedManualPort === null) {
+      setLocalError('Remote host port must be an integer between 1 and 65535.')
+      return
+    }
+    if (transport === 'ssh-tunnel' && parsedManualSshPort === null) {
+      setLocalError('SSH port must be an integer between 1 and 65535.')
+      return
+    }
     const input: SsisRemoteHostPairInput = {
       ...(label.trim() ? { label: label.trim() } : {}),
       transport,
@@ -184,14 +213,14 @@ export default function RemoteHostsModal({
         ? { pairingUri: pairingUri.trim() }
         : {
             host: host.trim(),
-            port: Number.isInteger(parsedPort) ? parsedPort : 47921,
+            port: parsedManualPort!,
             serverFingerprintSha256: fingerprint.trim(),
             token: token.trim()
           }),
       ...(transport === 'ssh-tunnel' ? {
         ssh: {
           sshHost: sshHost.trim(),
-          sshPort: Number.isInteger(parsedSshPort) ? parsedSshPort : 22,
+          sshPort: parsedManualSshPort!,
           ...(sshUser.trim() ? { sshUser: sshUser.trim() } : {}),
           ...(sshIdentityFile.trim() ? { identityFile: sshIdentityFile.trim() } : {}),
           ...(sshKnownHostsFile.trim() ? { knownHostsFile: sshKnownHostsFile.trim() } : {})
@@ -285,7 +314,11 @@ export default function RemoteHostsModal({
           </div> : <div className="ssis-rhosts-list" role="list" aria-label="Paired remote execution hosts">
             {snapshot.hosts.map(item => {
               const st = statusMeta(item.status)
-              const working = activeHostAction === item.id
+              const testing = activeHostAction?.hostId === item.id && activeHostAction.op === 'test'
+              const probing = activeHostAction?.hostId === item.id && activeHostAction.op === 'probe'
+              const renewing = activeHostAction?.hostId === item.id && activeHostAction.op === 'renew'
+              const removing = activeHostAction?.hostId === item.id && activeHostAction.op === 'remove'
+              const confirmingRemove = confirmRemoveId === item.id
               const modeLabel = item.capabilities?.mode === 'windowsService' ? 'Windows Service (Session 0)' : 'User-Session'
               const osLabel = item.capabilities ? `${item.capabilities.os} ${item.capabilities.arch}` : 'windows x64'
               return <div key={item.id} className="ssis-rhosts-card" role="listitem" data-testid={`ssis-remote-host-${item.id}`}>
@@ -329,14 +362,14 @@ export default function RemoteHostsModal({
                     data-control-variant="secondary"
                     data-control-size="dense"
                     disabled={isBusy}
-                    onClick={() => void runHostOp(item.id, async () => {
+                    onClick={() => void runHostOp(item.id, 'test', async () => {
                       const res = await onTest(item.id)
                       if (!mountedRef.current) return
                       if (res.ok) setLocalNotice(res.message)
                       else setLocalError(res.message)
                     })}
                   >
-                    <Icon name={working ? 'loading' : 'plug'} spin={working} />
+                    <Icon name={testing ? 'loading' : 'plug'} spin={testing} />
                     <span>Test Connection</span>
                   </button>
                   <button
@@ -345,13 +378,13 @@ export default function RemoteHostsModal({
                     data-control-variant="secondary"
                     data-control-size="dense"
                     disabled={isBusy}
-                    onClick={() => void runHostOp(item.id, async () => {
+                    onClick={() => void runHostOp(item.id, 'probe', async () => {
                       const updated = await onProbe(item.id)
                       if (!mountedRef.current) return
                       setLocalNotice(`Re-probed capabilities on ${updated.label} (${bandLabel(updated.capabilities?.highestSsisBand)}).`)
                     })}
                   >
-                    <Icon name="refresh" />
+                    <Icon name={probing ? 'loading' : 'refresh'} spin={probing} />
                     <span>Re-Probe Capabilities</span>
                   </button>
                   <button
@@ -360,30 +393,53 @@ export default function RemoteHostsModal({
                     data-control-variant="secondary"
                     data-control-size="dense"
                     disabled={isBusy}
-                    onClick={() => void runHostOp(item.id, async () => {
+                    onClick={() => void runHostOp(item.id, 'renew', async () => {
                       const updated = await onRenew(item.id)
                       if (!mountedRef.current) return
                       setLocalNotice(`Renewed mTLS client certificate for ${updated.label} (valid until ${formatExpiry(updated.certExpiresAtUtc)}).`)
                     })}
                   >
-                    <Icon name="key" />
+                    <Icon name={renewing ? 'loading' : 'key'} spin={renewing} />
                     <span>Renew Cert</span>
                   </button>
-                  <button
+                  {confirmingRemove ? <>
+                    <button
+                      type="button"
+                      className="ui-button primary ssis-rhosts-remove-btn"
+                      data-control-size="dense"
+                      disabled={isBusy}
+                      data-testid={`ssis-remote-host-confirm-remove-${item.id}`}
+                      onClick={() => void runHostOp(item.id, 'remove', async () => {
+                        await onRemove(item.id)
+                        if (!mountedRef.current) return
+                        setLocalNotice(`Removed remote host "${item.label}" and deleted its local key.`)
+                      })}
+                    >
+                      <Icon name={removing ? 'loading' : 'trash'} spin={removing} />
+                      <span>Confirm Remove</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ui-button"
+                      data-control-variant="secondary"
+                      data-control-size="dense"
+                      disabled={isBusy}
+                      onClick={() => setConfirmRemoveId(null)}
+                    >
+                      Cancel
+                    </button>
+                  </> : <button
                     type="button"
                     className="ui-button ssis-rhosts-remove-btn"
                     data-control-variant="secondary"
                     data-control-size="dense"
                     disabled={isBusy}
-                    onClick={() => void runHostOp(item.id, async () => {
-                      await onRemove(item.id)
-                      if (!mountedRef.current) return
-                      setLocalNotice(`Removed remote host "${item.label}" and deleted its local key.`)
-                    })}
+                    data-testid={`ssis-remote-host-remove-${item.id}`}
+                    onClick={() => setConfirmRemoveId(item.id)}
                   >
-                    <Icon name="trash" />
+                    <Icon name={removing ? 'loading' : 'trash'} spin={removing} />
                     <span>Remove</span>
-                  </button>
+                  </button>}
                 </div>
               </div>
             })}
@@ -440,15 +496,31 @@ export default function RemoteHostsModal({
 
           {!manualMode ? <div className="ssis-rhost-field">
             <label htmlFor="ssis-pair-uri">Single-Use Pairing URI (from Windows host Tools › Options › Remote Execution Host)</label>
-            <input
-              id="ssis-pair-uri"
-              type="text"
-              className="ui-field"
-              placeholder="varia-pair://10.0.1.25:47921?fp=...&token=..."
-              value={pairingUri}
-              disabled={isBusy}
-              onChange={e => setPairingUri(e.target.value)}
-            />
+            <div className="ssis-rhost-secret-row">
+              <input
+                id="ssis-pair-uri"
+                type={showPairingUri ? 'text' : 'password'}
+                className="ui-field"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="varia-pair://10.0.1.25:47921?fp=...&token=..."
+                value={pairingUri}
+                disabled={isBusy}
+                onChange={e => setPairingUri(e.target.value)}
+              />
+              <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                data-control-size="dense"
+                disabled={isBusy}
+                aria-pressed={showPairingUri}
+                onClick={() => setShowPairingUri(v => !v)}
+              >
+                <Icon name={showPairingUri ? 'lock' : 'eye'} />
+                <span>{showPairingUri ? 'Hide' : 'Show'}</span>
+              </button>
+            </div>
             {pairingUri.trim() && (parsedUriPreview.ok ? <div className="ssis-rhosts-uri-preview is-ok">
               <Icon name="verified" />
               <span>Host <code>{parsedUriPreview.parsed.host}:{parsedUriPreview.parsed.port}</code> · Pin <code>{parsedUriPreview.parsed.serverFingerprintSha256.slice(0, 16).toUpperCase()}...</code></span>
@@ -463,15 +535,16 @@ export default function RemoteHostsModal({
             </label>
             <label className="ssis-rhost-field">
               <span>Port</span>
-              <input type="number" className="ui-field" min={1} max={65535} value={port} disabled={isBusy} onChange={e => setPort(e.target.value)} />
+              <input type="number" className="ui-field" min={1} max={65535} step={1} value={port} disabled={isBusy} aria-invalid={manualPortInvalid} onChange={e => setPort(e.target.value)} />
+              {manualPortInvalid && <span className="ssis-rhosts-uri-preview is-err" role="alert">Port must be an integer between 1 and 65535.</span>}
             </label>
             <label className="ssis-rhost-field ssis-rhost-field-wide">
               <span>Server SHA-256 Fingerprint (64 hex chars)</span>
-              <input type="text" className="ui-field" placeholder="SHA-256 fingerprint" value={fingerprint} disabled={isBusy} onChange={e => setFingerprint(e.target.value)} />
+              <input type="text" className="ui-field" autoComplete="off" spellCheck={false} placeholder="SHA-256 fingerprint" value={fingerprint} disabled={isBusy} onChange={e => setFingerprint(e.target.value)} />
             </label>
             <label className="ssis-rhost-field ssis-rhost-field-wide">
               <span>Single-Use Pairing Token</span>
-              <input type="password" className="ui-field" placeholder="Paste single-use token" value={token} disabled={isBusy} onChange={e => setToken(e.target.value)} />
+              <input type="password" className="ui-field" autoComplete="off" spellCheck={false} placeholder="Paste single-use token" value={token} disabled={isBusy} onChange={e => setToken(e.target.value)} />
             </label>
           </div>}
 
@@ -484,7 +557,8 @@ export default function RemoteHostsModal({
               </label>
               <label className="ssis-rhost-field">
                 <span>SSH Port</span>
-                <input type="number" className="ui-field" min={1} max={65535} value={sshPort} disabled={isBusy} onChange={e => setSshPort(e.target.value)} />
+                <input type="number" className="ui-field" min={1} max={65535} step={1} value={sshPort} disabled={isBusy} aria-invalid={sshPortInvalid} onChange={e => setSshPort(e.target.value)} />
+                {sshPortInvalid && <span className="ssis-rhosts-uri-preview is-err" role="alert">SSH port must be an integer between 1 and 65535.</span>}
               </label>
               <label className="ssis-rhost-field">
                 <span>SSH Username</span>

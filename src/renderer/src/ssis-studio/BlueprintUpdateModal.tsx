@@ -14,15 +14,21 @@ import type {
   SsisBlueprintReapplyResult
 } from '../../../shared/ssis-studio/blueprints'
 import type { SsisConnectionManagerView } from '../../../shared/ssis-studio/connections'
+import type { SsisDataFlowGraphDto } from '../../../shared/ssis-studio/dataflow'
 import type { SsisSemanticDiffItemDto, SsisSemanticDiffPropertyDto } from '../../../shared/ssis-studio/diff'
 import { formatDfConnectionManagerId } from '../../../shared/ssis-studio/editor-codecs'
+import type { SsisExecutableDto } from '../../../shared/ssis-studio/graph'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
+import type { UpstreamColumnOption } from './BlueprintInstantiateModal'
 
 export interface BlueprintUpdateModalProps {
   readonly initialFilter?: SsisBlueprintCheckUpdatesInput
   readonly connectionsByProject?: Readonly<Record<string, readonly SsisConnectionManagerView[]>>
+  readonly upstreamColumnsByPackage?: Readonly<Record<string, readonly UpstreamColumnOption[]>>
+  readonly upstreamColumns?: readonly UpstreamColumnOption[]
   readonly onCheckUpdates: (input?: SsisBlueprintCheckUpdatesInput) => Promise<SsisBlueprintCheckUpdatesResult>
   readonly onPreviewReapply: (input: SsisBlueprintPreviewReapplyInput) => Promise<SsisBlueprintPreviewReapplyResult>
   readonly onReapply: (input: SsisBlueprintReapplyInput) => Promise<SsisBlueprintReapplyResult>
@@ -31,6 +37,8 @@ export interface BlueprintUpdateModalProps {
 }
 
 const emptyConnectionsMap: Readonly<Record<string, readonly SsisConnectionManagerView[]>> = {}
+const emptyUpstreamColumnsMap: Readonly<Record<string, readonly UpstreamColumnOption[]>> = {}
+const emptyUpstreamColumns: readonly UpstreamColumnOption[] = []
 const PREVIEW_DEBOUNCE_MS = 250
 
 function instanceKey(inst: Pick<SsisBlueprintInstanceUpdateView, 'packageId' | 'instanceId'>): string {
@@ -57,6 +65,97 @@ function sortInstances(items: readonly SsisBlueprintInstanceUpdateView[]): reado
 function buildConnectionRefId(conn: SsisConnectionManagerView): string {
   const scopePrefix = conn.scope === 'project' ? 'Project' : 'Package'
   return `${scopePrefix}.ConnectionManagers[${conn.name}]`
+}
+
+function collectDataFlowTaskIds(executables: readonly SsisExecutableDto[]): readonly string[] {
+  const seen = new Set<string>()
+  const ids: string[] = []
+  const walk = (list: readonly SsisExecutableDto[]) => {
+    for (const exec of list) {
+      if ((exec.hasDataFlow || exec.kind === 'DataFlow') && exec.id && !seen.has(exec.id)) {
+        seen.add(exec.id)
+        ids.push(exec.id)
+      }
+      if (exec.executables?.length) walk(exec.executables)
+      for (const eh of exec.eventHandlers ?? []) {
+        if (eh.executables?.length) walk(eh.executables)
+      }
+    }
+  }
+  walk(executables)
+  return ids
+}
+
+function extractUpstreamColumnsFromDataFlows(
+  dataFlows: readonly SsisDataFlowGraphDto[],
+  memberIds: readonly string[]
+): readonly UpstreamColumnOption[] {
+  if (dataFlows.length === 0) return emptyUpstreamColumns
+  const memberSet = new Set(memberIds.filter(Boolean))
+  const matchedFlows = memberSet.size > 0
+    ? dataFlows.filter(df => df.components.some(c => memberSet.has(c.id) || memberSet.has(c.refId)))
+    : []
+  const targetFlows = matchedFlows.length > 0 ? matchedFlows : dataFlows
+
+  const collectFromComponents = (includeMembers: boolean): UpstreamColumnOption[] => {
+    const seen = new Set<string>()
+    const out: UpstreamColumnOption[] = []
+    for (const df of targetFlows) {
+      for (const comp of df.components) {
+        const isMember = memberSet.has(comp.id) || memberSet.has(comp.refId)
+        if (!includeMembers && isMember) continue
+        const primaryOutput = comp.outputs?.find(o => !o.isErrorOut) ?? comp.outputs?.[0]
+        const defaultOutputId = primaryOutput?.id ?? `${comp.id}:out`
+        const defaultOutputName = primaryOutput?.name ?? 'Output'
+        for (const col of comp.columns ?? []) {
+          if (col.isErrorColumn || !col.lineageId || seen.has(col.lineageId)) continue
+          seen.add(col.lineageId)
+          out.push({
+            key: `${comp.id}:${defaultOutputId}:${col.lineageId}`,
+            componentId: col.componentId || comp.id,
+            componentName: col.componentName || col.originComponentName || comp.name,
+            outputId: defaultOutputId,
+            outputName: defaultOutputName,
+            lineageId: col.lineageId,
+            columnName: col.name,
+            dataType: col.formattedType || col.dataType,
+            length: col.length,
+            precision: col.precision,
+            scale: col.scale,
+            codePage: col.codePage
+          })
+        }
+        for (const output of comp.outputDetails ?? []) {
+          if (output.isErrorOut) continue
+          for (const col of output.outputColumns ?? []) {
+            if (!col.lineageId || seen.has(col.lineageId)) continue
+            seen.add(col.lineageId)
+            out.push({
+              key: `${comp.id}:${output.id}:${col.lineageId}`,
+              componentId: comp.id,
+              componentName: comp.name,
+              outputId: output.id,
+              outputName: output.name,
+              lineageId: col.lineageId,
+              columnName: col.name,
+              dataType: col.dataType,
+              length: col.length,
+              precision: col.precision,
+              scale: col.scale,
+              codePage: col.codePage
+            })
+          }
+        }
+      }
+    }
+    return out
+  }
+
+  const nonMemberCols = collectFromComponents(false)
+  const result = nonMemberCols.length > 0 ? nonMemberCols : collectFromComponents(true)
+  return result.sort((a, b) =>
+    a.componentName.localeCompare(b.componentName) || a.columnName.localeCompare(b.columnName)
+  )
 }
 
 function visibleSlotEntries(bindings: Readonly<Record<string, string>>): readonly { readonly kind: string; readonly slot: string; readonly target: string }[] {
@@ -154,6 +253,8 @@ function DiffItemCard({ item }: { readonly item: SsisSemanticDiffItemDto }) {
 export default function BlueprintUpdateModal({
   initialFilter,
   connectionsByProject = emptyConnectionsMap,
+  upstreamColumnsByPackage = emptyUpstreamColumnsMap,
+  upstreamColumns = emptyUpstreamColumns,
   onCheckUpdates,
   onPreviewReapply,
   onReapply,
@@ -164,6 +265,8 @@ export default function BlueprintUpdateModal({
   const [instances, setInstances] = useState<readonly SsisBlueprintInstanceUpdateView[]>([])
   const [loadingList, setLoadingList] = useState(true)
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [refreshGen, setRefreshGen] = useState(0)
+  const [manualColSlots, setManualColSlots] = useState<Record<string, boolean>>({})
   const [preview, setPreview] = useState<SsisBlueprintPreviewReapplyResult | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewPending, setPreviewPending] = useState(false)
@@ -180,6 +283,9 @@ export default function BlueprintUpdateModal({
   const [overridesForKey, setOverridesForKey] = useState<string | null>(null)
 
   const [returnFocus] = useState(focusToReturn)
+  const workbench = useOptionalWorkbench()
+  const [autoDataFlowsByPackage, setAutoDataFlowsByPackage] = useState<Readonly<Record<string, readonly SsisDataFlowGraphDto[]>>>({})
+  const autoDataFlowsCacheRef = useRef<Map<string, readonly SsisDataFlowGraphDto[]>>(new Map())
   const dialogRef = useRef<HTMLDivElement | null>(null)
   const aliveRef = useRef(true)
   const loadSeqRef = useRef(0)
@@ -205,6 +311,10 @@ export default function BlueprintUpdateModal({
       if (!aliveRef.current || seq !== loadSeqRef.current) return
       const sorted = sortInstances(res.instances)
       setInstances(sorted)
+      lastPreviewedKeyRef.current = null
+      autoDataFlowsCacheRef.current.clear()
+      setAutoDataFlowsByPackage(prev => (Object.keys(prev).length === 0 ? prev : {}))
+      setRefreshGen(g => g + 1)
       setSelectedKey(prev => {
         const candidate = preserveSelectedKey !== undefined ? preserveSelectedKey : prev
         if (candidate && sorted.some(item => instanceKey(item) === candidate)) return candidate
@@ -235,6 +345,7 @@ export default function BlueprintUpdateModal({
     setParamOverrides(prev => (Object.keys(prev).length === 0 ? prev : {}))
     setVarOverrides(prev => (Object.keys(prev).length === 0 ? prev : {}))
     setColOverrides(prev => (Object.keys(prev).length === 0 ? prev : {}))
+    setManualColSlots(prev => (Object.keys(prev).length === 0 ? prev : {}))
     setOverridesForKey(selectedKey)
     setPreview(null)
     setPreviewError('')
@@ -256,6 +367,75 @@ export default function BlueprintUpdateModal({
     () => new Map(availableConnections.map(c => [c.id, c])),
     [availableConnections]
   )
+
+  const selectedPackageId = selectedInstance?.packageId ?? ''
+  const selectedMissingInputColumnCount = selectedInstance?.missingRequiredSlots.inputColumns.length ?? 0
+  const hasExplicitUpstreamColumns = Boolean(
+    (selectedPackageId && (upstreamColumnsByPackage[selectedPackageId]?.length ?? 0) > 0)
+    || upstreamColumns.length > 0
+  )
+
+  // Auto-load Data Flow upstream columns from SsisStudioService when caller props do not supply them (e.g. Shell.tsx).
+  useEffect(() => {
+    if (
+      !selectedInstance
+      || selectedInstance.kind !== 'dataFlow'
+      || selectedMissingInputColumnCount === 0
+      || hasExplicitUpstreamColumns
+    ) {
+      return
+    }
+    const ssisStudio = workbench?.ssisStudio
+    if (!ssisStudio || typeof ssisStudio.loadPackageGraph !== 'function' || typeof ssisStudio.loadDataFlow !== 'function') {
+      return
+    }
+    const pkgId = selectedInstance.packageId
+    const cached = autoDataFlowsCacheRef.current.get(pkgId)
+    if (cached) {
+      setAutoDataFlowsByPackage(prev => (prev[pkgId] === cached ? prev : { ...prev, [pkgId]: cached }))
+      return
+    }
+    let cancelled = false
+    void (async () => {
+      try {
+        const graph = await ssisStudio.loadPackageGraph(pkgId)
+        if (cancelled || !aliveRef.current) return
+        const taskIds = collectDataFlowTaskIds(graph.executables ?? [])
+        if (taskIds.length === 0) {
+          autoDataFlowsCacheRef.current.set(pkgId, [])
+          setAutoDataFlowsByPackage(prev => ({ ...prev, [pkgId]: [] }))
+          return
+        }
+        const settled = await Promise.allSettled(
+          taskIds.map(taskId => ssisStudio.loadDataFlow({ packageId: pkgId, taskId }))
+        )
+        if (cancelled || !aliveRef.current) return
+        const loadedFlows: SsisDataFlowGraphDto[] = []
+        for (const res of settled) {
+          if (res.status === 'fulfilled' && res.value) loadedFlows.push(res.value)
+        }
+        autoDataFlowsCacheRef.current.set(pkgId, loadedFlows)
+        setAutoDataFlowsByPackage(prev => ({ ...prev, [pkgId]: loadedFlows }))
+      } catch {
+        // Fall back silently to manual lineageId input when package/data-flow metadata cannot be loaded.
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [hasExplicitUpstreamColumns, refreshGen, selectedInstance, selectedMissingInputColumnCount, workbench])
+
+  const availableUpstreamColumns = useMemo<readonly UpstreamColumnOption[]>(() => {
+    if (!selectedInstance) return []
+    const byPkg = upstreamColumnsByPackage[selectedInstance.packageId]
+    if (byPkg && byPkg.length > 0) return byPkg
+    if (upstreamColumns.length > 0) return upstreamColumns
+    const autoFlows = autoDataFlowsByPackage[selectedInstance.packageId]
+    if (autoFlows && autoFlows.length > 0) {
+      return extractUpstreamColumnsFromDataFlows(autoFlows, selectedInstance.memberIds)
+    }
+    return emptyUpstreamColumns
+  }, [autoDataFlowsByPackage, selectedInstance, upstreamColumns, upstreamColumnsByPackage])
 
   const selectedKind = selectedInstance?.kind
 
@@ -315,10 +495,11 @@ export default function BlueprintUpdateModal({
       return
     }
     const instKey = instanceKey(selectedInstance)
+    const previewIdentity = `${instKey}@${selectedInstance.installedVersion}->${selectedInstance.latestVersion ?? ''}#${refreshGen}`
     // Wait for Effect 1 to reset previous instance's overrides before previewing the newly selected instance.
     if (overridesForKey !== instKey) return
-    const isInitialForInstance = lastPreviewedKeyRef.current !== instKey
-    lastPreviewedKeyRef.current = instKey
+    const isInitialForInstance = lastPreviewedKeyRef.current !== previewIdentity
+    lastPreviewedKeyRef.current = previewIdentity
 
     const runPreview = () => {
       const seq = ++previewSeqRef.current
@@ -353,7 +534,7 @@ export default function BlueprintUpdateModal({
       clearTimeout(timer)
       previewSeqRef.current++
     }
-  }, [overridePayloadKey, overridesForKey, selectedInstance?.instanceId, selectedInstance?.packageId, selectedInstance?.status])
+  }, [overridePayloadKey, overridesForKey, refreshGen, selectedInstance?.installedVersion, selectedInstance?.instanceId, selectedInstance?.latestVersion, selectedInstance?.packageId, selectedInstance?.status])
 
   const outdatedInstances = useMemo(
     () => instances.filter(i => i.status === 'updateAvailable'),
@@ -788,6 +969,14 @@ export default function BlueprintUpdateModal({
                     })}
                     {requiredNewSlots.inputColumns.map(slot => {
                       const isStillMissing = stillMissingColNames.has(slot.name.toLowerCase())
+                      const currentBinding = colOverrides[slot.name]
+                      const matchedOption = currentBinding
+                        ? availableUpstreamColumns.find(opt =>
+                            opt.lineageId === currentBinding.lineageId
+                            && (!currentBinding.upstreamComponentId || opt.componentId === currentBinding.upstreamComponentId)
+                          )
+                        : undefined
+                      const useManual = availableUpstreamColumns.length === 0 || Boolean(manualColSlots[slot.name])
                       return (
                         <div key={`new-col:${slot.name}`} className="ssis-bp-slot-row">
                           <div className="ssis-bp-slot-label">
@@ -797,30 +986,84 @@ export default function BlueprintUpdateModal({
                               ? <span className="ssis-binding-req">req</span>
                               : <span className="ssis-bp-update-pill is-uptodate">Bound</span>}
                           </div>
-                          <input
-                            type="text"
-                            className="ui-field"
-                            aria-label={`Bind new input column slot ${slot.name}`}
-                            placeholder="Upstream output column lineageId"
-                            value={colOverrides[slot.name]?.lineageId ?? ''}
-                            disabled={busyApply}
-                            onChange={ev => {
-                              const lid = ev.target.value
-                              setColOverrides(prev => {
-                                const next = { ...prev }
-                                if (!lid) { delete next[slot.name] }
-                                else {
-                                  next[slot.name] = {
-                                    upstreamComponentId: '',
-                                    upstreamOutputId: '',
-                                    lineageId: lid,
-                                    columnName: slot.name
-                                  }
+                          {availableUpstreamColumns.length > 0 && !useManual ? (
+                            <select
+                              className="ui-field"
+                              aria-label={`Bind new input column slot ${slot.name}`}
+                              value={matchedOption?.key ?? ''}
+                              disabled={busyApply}
+                              onChange={ev => {
+                                const val = ev.target.value
+                                if (val === '__manual__') {
+                                  setManualColSlots(prev => ({ ...prev, [slot.name]: true }))
+                                  return
                                 }
-                                return next
-                              })
-                            }}
-                          />
+                                const chosen = availableUpstreamColumns.find(opt => opt.key === val)
+                                setColOverrides(prev => {
+                                  const next = { ...prev }
+                                  if (!chosen) {
+                                    delete next[slot.name]
+                                  } else {
+                                    next[slot.name] = {
+                                      upstreamComponentId: chosen.componentId,
+                                      upstreamOutputId: chosen.outputId,
+                                      lineageId: chosen.lineageId,
+                                      columnName: chosen.columnName,
+                                      ...(chosen.dataType ? { dataType: chosen.dataType } : {})
+                                    }
+                                  }
+                                  return next
+                                })
+                              }}
+                            >
+                              <option value="">-- Select upstream column --</option>
+                              {availableUpstreamColumns.map(opt => (
+                                <option key={opt.key} value={opt.key}>
+                                  {opt.componentName}.{opt.columnName}{opt.dataType ? ` (${opt.dataType})` : ''}
+                                </option>
+                              ))}
+                              <option value="__manual__">Enter lineageId manually…</option>
+                            </select>
+                          ) : (
+                            <div className="ssis-bp-col-manual">
+                              <input
+                                type="text"
+                                className="ui-field"
+                                aria-label={`Bind new input column slot ${slot.name}`}
+                                placeholder="Upstream output column lineageId"
+                                value={currentBinding?.lineageId ?? ''}
+                                disabled={busyApply}
+                                onChange={ev => {
+                                  const lid = ev.target.value
+                                  setColOverrides(prev => {
+                                    const next = { ...prev }
+                                    if (!lid) { delete next[slot.name] }
+                                    else {
+                                      next[slot.name] = {
+                                        upstreamComponentId: '',
+                                        upstreamOutputId: '',
+                                        lineageId: lid,
+                                        columnName: slot.name
+                                      }
+                                    }
+                                    return next
+                                  })
+                                }}
+                              />
+                              {availableUpstreamColumns.length > 0 && (
+                                <button
+                                  type="button"
+                                  className="ui-button"
+                                  data-control-variant="secondary"
+                                  data-control-size="dense"
+                                  disabled={busyApply}
+                                  onClick={() => setManualColSlots(prev => ({ ...prev, [slot.name]: false }))}
+                                >
+                                  Pick Column
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       )
                     })}
@@ -929,7 +1172,6 @@ export default function BlueprintUpdateModal({
             <button
               type="button"
               className="ui-button primary"
-              data-control-variant="primary"
               disabled={
                 busyApply
                 || previewLoading
