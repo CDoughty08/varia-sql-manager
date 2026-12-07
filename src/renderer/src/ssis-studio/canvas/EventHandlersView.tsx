@@ -11,7 +11,7 @@ import {
 import type { SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
 import Icon from '../../Icon'
 import type { Camera } from '../../plans/geometry'
-import { listEventHandlerTargets, type Point } from './ControlFlowGraph'
+import { listEventHandlerTargets, type DragReparentTarget, type Point } from './ControlFlowGraph'
 import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
 
 export interface EventHandlersViewProps {
@@ -35,7 +35,7 @@ export interface EventHandlersViewProps {
   readonly onSelectNodes: (ids: ReadonlySet<string>) => void
   readonly onSelectConstraint: (id: string | null) => void
   readonly onToggleContainerCollapse: (containerId: string) => void
-  readonly onCommitDrag: (dx: number, dy: number) => void
+  readonly onCommitDrag: (dx: number, dy: number, reparentTarget?: DragReparentTarget) => void
   readonly onConnect: (fromNodeId: string, toNodeId: string) => void
   readonly onDropToolboxItem: (kind: SsisExecutableKind, position: Point, parentContainerId: string | null) => void
   readonly onDropExtensionTask?: (extension: SsisExtensionTaskView, position: Point, parentContainerId: string | null) => void

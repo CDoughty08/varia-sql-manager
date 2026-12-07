@@ -1,6 +1,6 @@
 // Calm Pro Data Flow Component Toolbox sidebar (Sources, Transforms, Destinations,
 // plus dynamically discovered Installed Extensions) with drag-and-drop & click insertion (PR 3B + PR 3C-5).
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ssisDataFlowToolbox,
   type SsisDataFlowComponentKind,
@@ -85,6 +85,23 @@ export default function DataFlowToolbox({
   const [filter, setFilter] = useState('')
   const [collapsed, setCollapsed] = useState<Readonly<Record<string, boolean>>>({})
   const [openPopoverKey, setOpenPopoverKey] = useState<string | null>(null)
+  const asideRef = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    if (!openPopoverKey) return
+    const doc = asideRef.current?.ownerDocument ?? document
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target?.closest('.ssis-toolbox-mode-popover') || target?.closest('.ssis-toolbox-lib-mode-btn')) return
+      setOpenPopoverKey(null)
+    }
+    doc.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      doc.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [openPopoverKey])
+
+  const trimmedFilter = filter.trim()
 
   const grouped = useMemo(() => {
     const q = filter.trim().toLowerCase()
@@ -147,12 +164,22 @@ export default function DataFlowToolbox({
     || filteredSharedScripts.length > 0
     || filteredBlueprints.length > 0
   const libraryCount = filteredSharedScripts.length + filteredBlueprints.length
-  const libraryCollapsed = !filter && !!collapsed[SOLUTION_LIBRARY_SECTION_KEY]
+  const libraryCollapsed = !trimmedFilter && !!collapsed[SOLUTION_LIBRARY_SECTION_KEY]
   const showExtensionsSection = onScanExtensions !== undefined || extensions !== undefined
-  const extCollapsed = !filter && !!collapsed[EXTENSIONS_SECTION_KEY]
+  const extCollapsed = !trimmedFilter && !!collapsed[EXTENSIONS_SECTION_KEY]
   const hasAnyMatches = grouped.length > 0 || filteredExtensions.length > 0 || libraryCount > 0
 
-  return <aside className="ssis-toolbox" aria-label="SSIS Data Flow Toolbox">
+  return <aside
+    ref={asideRef}
+    className="ssis-toolbox"
+    aria-label="SSIS Data Flow Toolbox"
+    onKeyDown={event => {
+      if (event.key === 'Escape' && openPopoverKey) {
+        event.stopPropagation()
+        setOpenPopoverKey(null)
+      }
+    }}
+  >
     <div className="ssis-toolbox-header">
       <span className="ssis-toolbox-title">Data Flow Toolbox</span>
       <span className="ssis-toolbox-hint">Drag or click</span>
@@ -180,9 +207,9 @@ export default function DataFlowToolbox({
     </div>
 
     <div className="ssis-toolbox-scroll" role="list" aria-label="Data Flow sources, transforms, and destinations">
-      {!hasAnyMatches && filter && <div className="ssis-toolbox-empty">No matching Data Flow components, library items, or extensions.</div>}
+      {!hasAnyMatches && trimmedFilter && <div className="ssis-toolbox-empty">No matching Data Flow components, library items, or extensions.</div>}
 
-      {showLibrarySection && (!filter || libraryCount > 0) && <section className="ssis-toolbox-section ssis-toolbox-library" aria-label="Solution Library">
+      {showLibrarySection && (!trimmedFilter || libraryCount > 0) && <section className="ssis-toolbox-section ssis-toolbox-library" aria-label="Solution Library">
         <div className="ssis-toolbox-cat-row">
           <button
             type="button"
@@ -347,7 +374,7 @@ export default function DataFlowToolbox({
       </section>}
 
       {grouped.map(group => {
-        const isCollapsed = !filter && !!collapsed[group.category]
+        const isCollapsed = !trimmedFilter && !!collapsed[group.category]
         return <section key={group.category} className="ssis-toolbox-section">
           <button
             type="button"
@@ -392,7 +419,7 @@ export default function DataFlowToolbox({
         </section>
       })}
 
-      {showExtensionsSection && (!filter || filteredExtensions.length > 0) && <section className="ssis-toolbox-section" aria-label="Installed Extensions">
+      {showExtensionsSection && (!trimmedFilter || filteredExtensions.length > 0) && <section className="ssis-toolbox-section" aria-label="Installed Extensions">
         <div className="ssis-toolbox-cat-row">
           <button
             type="button"
@@ -448,7 +475,7 @@ export default function DataFlowToolbox({
           </div>}
 
           {extensions?.installed && filteredExtensions.length === 0 && <div className="ssis-toolbox-ext-note">
-            <span>{filter ? 'No matching installed components.' : 'No additional installed components found.'}</span>
+            <span>{trimmedFilter ? 'No matching installed components.' : 'No additional installed components found.'}</span>
           </div>}
 
           {extensions?.installed && filteredExtensions.map(ext => {

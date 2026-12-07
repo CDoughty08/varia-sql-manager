@@ -78,6 +78,7 @@ export interface DataFlowScene {
   readonly componentById: ReadonlyMap<string, PlacedDataFlowComponent>
   readonly paths: readonly PlacedDataFlowPath[]
   readonly pathById: ReadonlyMap<string, PlacedDataFlowPath>
+  readonly nonErrorOutCountBySource: ReadonlyMap<string, number>
   readonly bounds: Rect
 }
 
@@ -233,7 +234,14 @@ function computeDefaultPositions(
     if (!changed) break
   }
 
-  // Place main-flow nodes column by column
+  // Measure actual card heights (header + column pills) so rows never overlap even on cards with 6+ pills (P2-11).
+  const measuredHeight = new Map<string, number>()
+  for (const comp of components) {
+    const { sectionHeight } = layoutColumnPills(comp.id, comp.columns, 0, 0, DF_CARD_WIDTH)
+    measuredHeight.set(comp.id, DF_CARD_HEADER_HEIGHT + sectionHeight)
+  }
+
+  // Place main-flow nodes column by column using measured heights + clean vertical spacing
   const byLayer = new Map<number, SsisDataFlowComponentDto[]>()
   for (const comp of components) {
     if (errorOnlyTargets.has(comp.id)) continue
@@ -244,25 +252,34 @@ function computeDefaultPositions(
   }
 
   const sortedLayers = [...byLayer.keys()].sort((a, b) => a - b)
-  let maxMainY = 56
+  const rowGapY = 38
+  let maxMainBottom = 56 + DF_CARD_HEADER_HEIGHT
   for (const layer of sortedLayers) {
     const list = byLayer.get(layer)!
-    list.forEach((comp, rowIdx) => {
+    let curY = 56
+    for (const comp of list) {
       const x = 48 + layer * DF_LAYER_GAP_X
-      const y = 56 + rowIdx * DF_ROW_GAP_Y
-      positions.set(comp.id, { x, y })
-      maxMainY = Math.max(maxMainY, y)
-    })
+      const h = measuredHeight.get(comp.id) ?? DF_CARD_HEADER_HEIGHT
+      positions.set(comp.id, { x, y: curY })
+      maxMainBottom = Math.max(maxMainBottom, curY + h)
+      curY += h + rowGapY
+    }
   }
 
-  // Tuck error-only destinations cleanly below their error-emitting component!
+  // Tuck error-only destinations cleanly below their error-emitting component, spreading multiple error
+  // destinations sharing the same emitter/X slot so they never stack on identical coordinates (P2-11).
+  const usedErrorSlots = new Map<number, number>()
   let errorOffsetIdx = 0
   for (const comp of components) {
     if (!errorOnlyTargets.has(comp.id)) continue
     const firstErrIn = (inEdges.get(comp.id) ?? []).find(p => p.isErrorOutput)
     const emitterPos = firstErrIn ? positions.get(firstErrIn.sourceComponentId) : undefined
-    const x = emitterPos ? emitterPos.x : 48 + errorOffsetIdx * DF_LAYER_GAP_X
-    const y = maxMainY + DF_ROW_GAP_Y + 24
+    const baseX = emitterPos ? emitterPos.x : 48 + errorOffsetIdx * DF_LAYER_GAP_X
+    const slotKey = Math.round(baseX / 100)
+    const slotCount = usedErrorSlots.get(slotKey) ?? 0
+    usedErrorSlots.set(slotKey, slotCount + 1)
+    const x = baseX + slotCount * (DF_CARD_WIDTH + 40)
+    const y = maxMainBottom + 56
     positions.set(comp.id, { x, y })
     errorOffsetIdx++
   }
@@ -493,7 +510,16 @@ export function buildDataFlowScene(
     ? { x: minX - 48, y: minY - 48, width: Math.max(320, maxX - minX + 96), height: Math.max(220, maxY - minY + 96) }
     : { x: 0, y: 0, width: 640, height: 360 }
 
-  return { components: placedComponents, componentById, paths: placedPaths, pathById, bounds }
+  // Precompute non-error outgoing path count per source once per scene (eliminates O(E^2) scan in SsisCanvasEngine, P1-33).
+  const nonErrorOutCountBySource = new Map<string, number>()
+  for (const edge of placedPaths) {
+    if (!edge.path.isErrorOutput) {
+      const srcId = edge.path.sourceComponentId
+      nonErrorOutCountBySource.set(srcId, (nonErrorOutCountBySource.get(srcId) ?? 0) + 1)
+    }
+  }
+
+  return { components: placedComponents, componentById, paths: placedPaths, pathById, nonErrorOutCountBySource, bounds }
 }
 
 export function hitTestDataFlowScene(scene: DataFlowScene, worldX: number, worldY: number): DataFlowHitTarget {
@@ -544,7 +570,14 @@ export function hitTestDataFlowScene(scene: DataFlowScene, worldX: number, world
     }
   }
 
-  // 4. Paths (cubic Bézier polyline hit-test)
+  // 4. Paths (midpoint pill box hit-test + cubic Bézier polyline hit-test, P2-11)
+  for (let i = scene.paths.length - 1; i >= 0; i--) {
+    const edge = scene.paths[i]!
+    const pillHalfW = edge.badgeText ? Math.max(38, Math.ceil(edge.badgeText.length * 3.8) + 18) : 34
+    if (Math.abs(worldX - edge.mid.x) <= pillHalfW && Math.abs(worldY - edge.mid.y) <= 13) {
+      return { kind: 'path', pathId: edge.id }
+    }
+  }
   const maxDistSq = DF_HIT_EDGE_DISTANCE * DF_HIT_EDGE_DISTANCE
   let bestPathId: string | null = null
   let bestDistSq = maxDistSq
@@ -633,13 +666,49 @@ export function addDataFlowComponentFromToolbox(
 
   const refId = `${taskRefId}\\${name}`
   const isAsync = kind === 'Aggregate' || kind === 'MergeJoin' || kind === 'Sort' || kind === 'UnionAll'
-  const inputs: SsisDataFlowComponentDto['inputs'] = spec.role === 'Source' ? [] : [{
-    id: `${refId}.Inputs[${spec.label} Input]`,
-    refId: `${refId}.Inputs[${spec.label} Input]`,
-    name: `${spec.label} Input`,
-    isErrorOut: false,
-    columnCount: 0
-  }]
+  const inputs: SsisDataFlowComponentDto['inputs'] = spec.role === 'Source'
+    ? []
+    : kind === 'MergeJoin'
+      ? [
+          {
+            id: `${refId}.Inputs[Merge Join Left Input]`,
+            refId: `${refId}.Inputs[Merge Join Left Input]`,
+            name: 'Merge Join Left Input',
+            isErrorOut: false,
+            columnCount: 0
+          },
+          {
+            id: `${refId}.Inputs[Merge Join Right Input]`,
+            refId: `${refId}.Inputs[Merge Join Right Input]`,
+            name: 'Merge Join Right Input',
+            isErrorOut: false,
+            columnCount: 0
+          }
+        ]
+      : kind === 'UnionAll'
+        ? [
+            {
+              id: `${refId}.Inputs[Union All Input 1]`,
+              refId: `${refId}.Inputs[Union All Input 1]`,
+              name: 'Union All Input 1',
+              isErrorOut: false,
+              columnCount: 0
+            },
+            {
+              id: `${refId}.Inputs[Union All Input 2]`,
+              refId: `${refId}.Inputs[Union All Input 2]`,
+              name: 'Union All Input 2',
+              isErrorOut: false,
+              columnCount: 0
+            }
+          ]
+        : [{
+            id: `${refId}.Inputs[${spec.label} Input]`,
+            refId: `${refId}.Inputs[${spec.label} Input]`,
+            name: `${spec.label} Input`,
+            isErrorOut: false,
+            columnCount: 0
+          }]
   const syncInputId = !isAsync && inputs.length > 0 ? inputs[0]!.refId : undefined
 
   const outputs: SsisDataFlowComponentDto['outputs'][number][] = []
@@ -695,6 +764,7 @@ export function addDataFlowComponentFromToolbox(
   return {
     created,
     state: {
+      ...state,
       components: [...state.components, created],
       paths: state.paths,
       layout: nextLayout
@@ -800,6 +870,7 @@ export function addDataFlowExtensionFromToolbox(
   return {
     created,
     state: {
+      ...state,
       components: [...state.components, created],
       paths: state.paths,
       layout: nextLayout
@@ -819,9 +890,34 @@ export function addDataFlowPath(
   const dst = state.components.find(c => c.id === toCompId || c.refId === toCompId)
   if (!src || !dst) return { state }
 
-  const outEp = src.outputs.find(o => o.isErrorOut === isErrorOutput) ?? src.outputs[0]
-  const inEp = dst.inputs[0]
-  if (!outEp || !inEp) return { state }
+  // P2-11: Strictly match requested output kind (never silently fall back to wrong port via `?? src.outputs[0]`).
+  const outEp = src.outputs.find(o => o.isErrorOut === isErrorOutput)
+  if (!outEp) return { state }
+
+  // P2-11: Support multi-input transforms (MergeJoin, UnionAll, etc.) by picking the first free input,
+  // or auto-expanding UnionAll with a new `Union All Input N` endpoint when all existing inputs are occupied.
+  const occupiedInputIds = new Set(state.paths.map(p => p.endId))
+  let inEp = dst.inputs.find(inp => !occupiedInputIds.has(inp.id))
+  let nextComponents = state.components
+  if (!inEp) {
+    if (dst.kind === 'UnionAll') {
+      const nextNum = dst.inputs.length + 1
+      const dstRef = dst.refId || dst.id
+      const inputName = `Union All Input ${nextNum}`
+      const newInput = {
+        id: `${dstRef}.Inputs[${inputName}]`,
+        refId: `${dstRef}.Inputs[${inputName}]`,
+        name: inputName,
+        isErrorOut: false,
+        columnCount: 0
+      }
+      inEp = newInput
+      nextComponents = state.components.map(c => c.id === dst.id ? { ...c, inputs: [...c.inputs, newInput] } : c)
+    } else if (dst.inputs.length > 0 && dst.kind !== 'MergeJoin') {
+      inEp = dst.inputs[0]
+    }
+  }
+  if (!inEp) return { state }
 
   // Prevent exact duplicate output -> input path
   if (state.paths.some(p => p.startId === outEp.id && p.endId === inEp.id)) return { state }
@@ -848,6 +944,7 @@ export function addDataFlowPath(
     created,
     state: {
       ...state,
+      components: nextComponents,
       paths: [...state.paths, created]
     }
   }
@@ -860,11 +957,14 @@ export function deleteDataFlowSelection(
 ): DataFlowModelState {
   if (componentIds.size === 0 && pathIds.size === 0) return state
   const nextComponents = state.components.filter(c => !componentIds.has(c.id))
-  const nextPaths = state.paths.filter(p =>
-    !pathIds.has(p.id)
-    && !componentIds.has(p.sourceComponentId)
-    && !componentIds.has(p.targetComponentId)
-  )
+  const removedPathIds = new Set<string>(pathIds)
+  const nextPaths = state.paths.filter(p => {
+    const keep = !pathIds.has(p.id)
+      && !componentIds.has(p.sourceComponentId)
+      && !componentIds.has(p.targetComponentId)
+    if (!keep) removedPathIds.add(p.id)
+    return keep
+  })
   const nextNodes: Record<string, SsisNodeGeometryDto> = { ...state.layout.nodes }
   for (const comp of state.components) {
     if (componentIds.has(comp.id)) {
@@ -872,10 +972,35 @@ export function deleteDataFlowSelection(
       delete nextNodes[comp.id]
     }
   }
+  // P1-18: Prune stale traces & diagnostics for deleted components/paths instead of dropping them to undefined.
+  let nextTraces: Record<string, SsisColumnTraceDto> | undefined
+  if (state.tracesByLineageId) {
+    nextTraces = {}
+    for (const [lid, trace] of Object.entries(state.tracesByLineageId)) {
+      if (componentIds.has(trace.originComponentId)) continue
+      const filteredHops = trace.hops.filter(h => !componentIds.has(h.componentId))
+      if (filteredHops.length === 0) continue
+      nextTraces[lid] = {
+        ...trace,
+        upstreamComponentIds: trace.upstreamComponentIds.filter(id => !componentIds.has(id)),
+        downstreamComponentIds: trace.downstreamComponentIds.filter(id => !componentIds.has(id)),
+        highlightedComponentIds: trace.highlightedComponentIds.filter(id => !componentIds.has(id)),
+        highlightedPathIds: trace.highlightedPathIds.filter(id => !removedPathIds.has(id)),
+        errorBranchPathIds: trace.errorBranchPathIds.filter(id => !removedPathIds.has(id)),
+        hops: filteredHops,
+        diagnostics: trace.diagnostics.filter(d => !d.componentId || !componentIds.has(d.componentId))
+      }
+    }
+  }
+  const nextDiagnostics = state.diagnostics
+    ? state.diagnostics.filter(d => !d.componentId || !componentIds.has(d.componentId))
+    : undefined
   return {
     components: nextComponents,
     paths: nextPaths,
-    layout: { ...state.layout, nodes: nextNodes }
+    layout: { ...state.layout, nodes: nextNodes },
+    ...(nextTraces !== undefined ? { tracesByLineageId: nextTraces } : {}),
+    ...(nextDiagnostics !== undefined ? { diagnostics: nextDiagnostics } : {})
   }
 }
 
@@ -891,9 +1016,22 @@ export function renameDataFlowComponent(
   if (state.components.some(c => c.id !== componentId && c.name.toLowerCase() === trimmed.toLowerCase())) {
     return state
   }
+  let nextTraces = state.tracesByLineageId
+  if (state.tracesByLineageId) {
+    const updated: Record<string, SsisColumnTraceDto> = {}
+    for (const [lid, trace] of Object.entries(state.tracesByLineageId)) {
+      updated[lid] = {
+        ...trace,
+        originComponentName: trace.originComponentId === componentId ? trimmed : trace.originComponentName,
+        hops: trace.hops.map(h => (h.componentId === componentId ? { ...h, componentName: trimmed } : h))
+      }
+    }
+    nextTraces = updated
+  }
   return {
     ...state,
-    components: state.components.map(c => c.id === componentId ? { ...c, name: trimmed } : c)
+    components: state.components.map(c => c.id === componentId ? { ...c, name: trimmed } : c),
+    ...(nextTraces !== undefined ? { tracesByLineageId: nextTraces } : {})
   }
 }
 
@@ -922,12 +1060,22 @@ export function replaceDataFlowComponent(
  */
 export function applyPropagationSnapshotToModel(
   state: DataFlowModelState,
-  propagated: Pick<SsisDataFlowGraphDto, 'components' | 'paths' | 'tracesByLineageId' | 'diagnostics'>
+  propagated: Pick<SsisDataFlowGraphDto, 'components' | 'paths' | 'tracesByLineageId' | 'diagnostics'>,
+  addedLayoutNodes?: Readonly<Record<string, SsisNodeGeometryDto>>
 ): DataFlowModelState {
+  const nextLayout: SsisCanvasLayoutDto = addedLayoutNodes && Object.keys(addedLayoutNodes).length > 0
+    ? {
+        ...state.layout,
+        nodes: {
+          ...state.layout.nodes,
+          ...addedLayoutNodes
+        }
+      }
+    : state.layout
   return {
     components: propagated.components,
     paths: propagated.paths,
-    layout: state.layout,
+    layout: nextLayout,
     tracesByLineageId: propagated.tracesByLineageId,
     diagnostics: propagated.diagnostics
   }
@@ -1081,8 +1229,8 @@ export class DataFlowHistory {
     return this.current
   }
 
-  markLogicalSaved(): void { this.savedLogicalVersion = this.logicalRevision }
-  markLayoutSaved(): void { this.savedLayoutVersion = this.layoutRevision }
+  markLogicalSaved(revision?: number): void { this.savedLogicalVersion = revision ?? this.logicalRevision }
+  markLayoutSaved(revision?: number): void { this.savedLayoutVersion = revision ?? this.layoutRevision }
 }
 
 /** Utility: checks whether a lineage trace highlights a given component, path, or column. */

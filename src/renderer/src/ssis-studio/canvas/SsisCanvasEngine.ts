@@ -1,6 +1,6 @@
 // PixiJS WebGL engine for SSIS Studio Control Flow & Event Handlers (PR 3A).
 // Shares WebGL lifecycle, CSP unsafe-eval setup, and crisp text/camera helpers via core/pixi-canvas.ts.
-import { CanvasTextMetrics, Container, Graphics, GraphicsPath, Sprite, TextStyle, Texture, TexturePool } from 'pixi.js'
+import { CanvasTextMetrics, Container, Graphics, GraphicsPath, ImageSource, Sprite, TextStyle, Texture, TexturePool, TilingSprite } from 'pixi.js'
 import type { Platform } from '../../../../shared/commands/keybindings'
 import { iconStroke, svgIcons } from '../../../../shared/icons'
 import { toolboxItemForKind, type SsisExecutableDto } from '../../../../shared/ssis-studio/graph'
@@ -24,19 +24,23 @@ import {
   createCrispLabelPool,
   placeCrispLabel,
   prunePixiTextCache,
+  quantizeTextResolution,
   snapWorldPosition
 } from '../../core/pixi-canvas'
 import { uiFontFamily } from '../../fonts'
 import { pressButton } from '../../grid/selection'
-import { fit, zoomAt, type Camera } from '../../plans/geometry'
+import { fit, intersects, viewport, zoomAt, type Camera, type Rect } from '../../plans/geometry'
 import { LabelPool } from '../../plans/labels'
 import {
   CONTAINER_HEADER_HEIGHT,
   PORT_RADIUS,
+  collectDescendantIds,
   hitTestScene,
   nodesInMarquee,
+  resolveDropTargetContainer,
   type CanvasHitTarget,
   type ControlFlowScene,
+  type DragReparentTarget,
   type PlacedConstraint,
   type PlacedControlFlowNode,
   type Point
@@ -115,25 +119,59 @@ export interface SsisCanvasOptions {
   onSelectNodes(ids: ReadonlySet<string>): void
   onSelectConstraint(id: string | null): void
   onToggleContainerCollapse(containerId: string): void
-  onPreviewDrag(dx: number, dy: number): void
-  onCommitDrag(dx: number, dy: number): void
+  onPreviewDrag?(dx: number, dy: number): void
+  onCommitDrag(dx: number, dy: number, reparentTarget?: DragReparentTarget): void
   onConnect(fromNodeId: string, toNodeId: string): void
   onDoubleClickNode(nodeId: string): void
   onDoubleClickConstraint(constraintId: string): void
   onCameraChanged(camera: Camera, viewportWidth: number, viewportHeight: number, userInitiated: boolean): void
+  onInitialized?(): void
   onFailed(): void
 }
 
 const iconPaths = new Map(Object.entries(svgIcons).map(([key, icon]) => [key, new GraphicsPath(icon.path)]))
 const gridPitch = 18
 const gridDotRadius = 1.15
+const gridTileSize = 36
+const zoomSettleMs = 140
+const minCardTitleWidth = 64
 const dashLen = 6
 const dashGap = 4
+
+function rectContains(outer: Rect, inner: Rect): boolean {
+  return inner.x >= outer.x
+    && inner.y >= outer.y
+    && inner.x + inner.width <= outer.x + outer.width
+    && inner.y + inner.height <= outer.y + outer.height
+}
+
+function edgeBoundsOf(edge: PlacedDataFlowPath): Rect {
+  let minX = Math.min(edge.p0.x, edge.p3.x, edge.mid.x)
+  let minY = Math.min(edge.p0.y, edge.p3.y, edge.mid.y)
+  let maxX = Math.max(edge.p0.x, edge.p3.x, edge.mid.x)
+  let maxY = Math.max(edge.p0.y, edge.p3.y, edge.mid.y)
+  for (const pt of edge.samples) {
+    if (pt.x < minX) minX = pt.x
+    if (pt.y < minY) minY = pt.y
+    if (pt.x > maxX) maxX = pt.x
+    if (pt.y > maxY) maxY = pt.y
+  }
+  return { x: minX - 48, y: minY - 24, width: Math.max(96, maxX - minX + 96), height: Math.max(48, maxY - minY + 48) }
+}
+
+function scaleBandOf(scale: number): number {
+  if (scale < 0.25) return 0
+  if (scale < 0.3) return 1
+  if (scale < 0.35) return 2
+  return 3
+}
 
 export class SsisCanvasEngine {
   private readonly host: PixiCanvasHost
   private readonly world = new Container()
-  private readonly grid = new Graphics()
+  private readonly gridSprite: TilingSprite
+  private gridTexture: Texture = Texture.EMPTY
+  private gridTextureKey = ''
   private readonly containersLayer = new Graphics()
   private readonly edgesLayer = new Graphics()
   private readonly cardsLayer = new Graphics()
@@ -153,7 +191,10 @@ export class SsisCanvasEngine {
   private readonly fitted = new Map<string, string>()
   private readonly pool = createCrispLabelPool(this.labelsLayer, this.styles.sub, 256)
   private readonly iconTextures = new ComponentIconTextureCache({
-    onTextureReady: () => this.invalidate(),
+    onTextureReady: () => {
+      this.sceneDirty = true
+      this.invalidate()
+    },
     onTextureEvicted: evicted => {
       for (const child of this.iconsLayer.children) {
         if (child instanceof Sprite && child.texture === evicted) {
@@ -161,6 +202,7 @@ export class SsisCanvasEngine {
           child.visible = false
         }
       }
+      this.sceneDirty = true
     }
   })
   private readonly iconPool = new LabelPool<Sprite>(() => {
@@ -179,20 +221,40 @@ export class SsisCanvasEngine {
   private camera: Camera
   private cameraRequested: boolean
   private placed = false
+  private disposed = false
+
+  // P1-33: Dirty flags, viewport culling cache, and interactive wheel-zoom text resolution quantization
+  private sceneDirty = true
+  private overlayDirty = true
+  private lastSceneCullRect: Rect | null = null
+  private lastSceneTextRes = 0
+  private lastSceneScaleBand = -1
+  private zoomInteractive = false
+  private zoomSettleTimer: ReturnType<typeof setTimeout> | null = null
 
   private hoveredNodeId: string | null = null
   private hoveredConstraintId: string | null = null
   private hoveredPort: { readonly nodeId: string; readonly port: 'in' | 'out' | 'dataOut' | 'errorOut' } | null = null
   private hoveredPill: { readonly componentId: string; readonly lineageId: string } | null = null
 
-  private panDrag?: { readonly id: number; x: number; y: number; moved: boolean }
-  private nodeDrag?: { readonly id: number; startWorld: Point; lastDx: number; lastDy: number; moved: boolean }
+  private panDrag?: { readonly id: number; readonly isMiddleButton: boolean; x: number; y: number; moved: boolean }
+  private nodeDrag?: {
+    readonly id: number
+    readonly startWorld: Point
+    readonly clickedNodeId: string
+    readonly multiKey: boolean
+    lastDx: number
+    lastDy: number
+    moved: boolean
+    reparentTarget?: DragReparentTarget
+  }
   private marqueeDrag?: { readonly id: number; startWorld: Point; curWorld: Point; additive: boolean }
   private connectDrag?: { readonly id: number; readonly fromNodeId: string; readonly isErrorOutput?: boolean; x: number; y: number; overNodeId: string | null }
 
   constructor(private readonly options: SsisCanvasOptions) {
     this.camera = options.camera ?? { x: 0, y: 0, scale: 1 }
     this.cameraRequested = !!options.camera
+    this.gridSprite = new TilingSprite({ texture: Texture.EMPTY, width: 1, height: 1 })
 
     options.root.addEventListener('wheel', this.onWheel, { passive: false })
     options.root.addEventListener('pointerdown', this.onPointerDown)
@@ -208,7 +270,7 @@ export class SsisCanvasEngine {
       ignoreZeroSize: true,
       onReady: app => {
         this.world.addChild(this.containersLayer, this.edgesLayer, this.cardsLayer, this.iconsLayer, this.labelsLayer, this.overlayLayer)
-        app.stage.addChild(this.grid, this.world)
+        app.stage.addChild(this.gridSprite, this.world)
       },
       onResize: (width, height) => {
         if (!this.placed && width > 1 && height > 1) {
@@ -218,6 +280,13 @@ export class SsisCanvasEngine {
           return false
         }
         this.options.onCameraChanged({ ...this.camera }, width, height, false)
+      },
+      onInitialized: () => {
+        this.options.onInitialized?.()
+      },
+      onSuspend: () => {
+        this.clearZoomSettleTimer()
+        this.zoomInteractive = false
       },
       onDraw: () => this.draw(),
       onFailed: () => this.options.onFailed()
@@ -229,7 +298,30 @@ export class SsisCanvasEngine {
   private get height(): number { return this.host.height }
   private invalidate(): void { this.host.invalidate() }
 
+  private clearZoomSettleTimer(): void {
+    if (this.zoomSettleTimer !== null) {
+      clearTimeout(this.zoomSettleTimer)
+      this.zoomSettleTimer = null
+    }
+  }
+
+  private markZoomInteractive(): void {
+    this.zoomInteractive = true
+    this.clearZoomSettleTimer()
+    this.zoomSettleTimer = setTimeout(() => {
+      this.zoomSettleTimer = null
+      if (this.disposed) return
+      this.zoomInteractive = false
+      this.sceneDirty = true
+      this.invalidate()
+    }, zoomSettleMs)
+  }
+
   // --- Public API ------------------------------------------------------------------------------------------------------
+
+  isReady(): boolean {
+    return this.host.ready && this.placed && !this.disposed
+  }
 
   syncSurface(): void {
     this.host.syncSurface()
@@ -255,6 +347,8 @@ export class SsisCanvasEngine {
     this.options.diffOverlays = diffOverlays
     this.options.heatMapMetrics = heatMapMetrics
     this.options.portabilityTiers = portabilityTiers
+    this.sceneDirty = true
+    this.overlayDirty = true
     this.invalidate()
   }
 
@@ -285,11 +379,15 @@ export class SsisCanvasEngine {
     this.options.dataFlow.heatMapMetrics = heatMapMetrics
     this.options.dataFlow.portabilityTiers = portabilityTiers
     this.options.interactionMode = interactionMode
+    this.sceneDirty = true
+    this.overlayDirty = true
     this.invalidate()
   }
 
   colors(colors: SsisCanvasColors): void {
     this.options.colors = colors
+    this.sceneDirty = true
+    this.overlayDirty = true
     this.invalidate()
   }
 
@@ -368,6 +466,7 @@ export class SsisCanvasEngine {
     const rect = this.options.root.getBoundingClientRect()
     const mult = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.height : 1
     if (gestures.matches('global.wheelZoom', event)) {
+      this.markZoomInteractive()
       this.zoomAbout(event.clientX - rect.left, event.clientY - rect.top, Math.exp(-event.deltaY * mult * 0.0045))
     } else {
       const horizontal = gestures.matches('grid.extendSelection', event)
@@ -406,9 +505,9 @@ export class SsisCanvasEngine {
     this.options.root.focus({ preventScroll: true })
     this.options.root.setPointerCapture(event.pointerId)
 
-    // Middle-button always pans
+    // Middle-button always pans (without clearing selection on stationary click, P2-27)
     if (event.button === 1) {
-      this.panDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
+      this.panDrag = { id: event.pointerId, isMiddleButton: true, x: event.clientX, y: event.clientY, moved: false }
       this.options.root.style.cursor = 'grabbing'
       return
     }
@@ -421,13 +520,14 @@ export class SsisCanvasEngine {
 
     // Explicit Pan mode pans anywhere on the canvas (including over nodes & constraints)
     if (this.options.interactionMode === 'pan') {
-      this.panDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
+      this.panDrag = { id: event.pointerId, isMiddleButton: false, x: event.clientX, y: event.clientY, moved: false }
       this.options.root.style.cursor = 'grabbing'
       return
     }
 
     if (hit.kind === 'port' && hit.port === 'out') {
       this.connectDrag = { id: event.pointerId, fromNodeId: hit.nodeId, x: world.x, y: world.y, overNodeId: null }
+      this.overlayDirty = true
       this.invalidate()
       return
     }
@@ -443,7 +543,7 @@ export class SsisCanvasEngine {
       } else if (!this.options.selectedNodes.has(hit.nodeId)) {
         this.options.onSelectNodes(new Set([hit.nodeId]))
       }
-      this.nodeDrag = { id: event.pointerId, startWorld: world, lastDx: 0, lastDy: 0, moved: false }
+      this.nodeDrag = { id: event.pointerId, startWorld: world, clickedNodeId: hit.nodeId, multiKey, lastDx: 0, lastDy: 0, moved: false }
       return
     }
 
@@ -458,9 +558,10 @@ export class SsisCanvasEngine {
       const gestures = gesturesFor(this.options.platform ?? 'win32')
       const additive = gestures.matches('grid.addToSelection', event) || gestures.matches('grid.extendSelection', event)
       this.marqueeDrag = { id: event.pointerId, startWorld: world, curWorld: world, additive }
+      this.overlayDirty = true
       this.invalidate()
     } else {
-      this.panDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
+      this.panDrag = { id: event.pointerId, isMiddleButton: false, x: event.clientX, y: event.clientY, moved: false }
       this.options.root.style.cursor = 'grabbing'
     }
   }
@@ -486,7 +587,7 @@ export class SsisCanvasEngine {
     this.options.root.setPointerCapture(event.pointerId)
 
     if (event.button === 1 || this.options.interactionMode === 'pan') {
-      this.panDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
+      this.panDrag = { id: event.pointerId, isMiddleButton: event.button === 1, x: event.clientX, y: event.clientY, moved: false }
       this.options.root.style.cursor = 'grabbing'
       return
     }
@@ -506,6 +607,7 @@ export class SsisCanvasEngine {
         y: world.y,
         overNodeId: null
       }
+      this.overlayDirty = true
       this.invalidate()
       return
     }
@@ -521,7 +623,7 @@ export class SsisCanvasEngine {
       } else if (!df.selectedComponents.has(hit.componentId)) {
         df.onSelectComponents(new Set([hit.componentId]))
       }
-      this.nodeDrag = { id: event.pointerId, startWorld: world, lastDx: 0, lastDy: 0, moved: false }
+      this.nodeDrag = { id: event.pointerId, startWorld: world, clickedNodeId: hit.componentId, multiKey, lastDx: 0, lastDy: 0, moved: false }
       return
     }
 
@@ -534,6 +636,7 @@ export class SsisCanvasEngine {
     const gestures = gesturesFor(this.options.platform ?? 'win32')
     const additive = gestures.matches('grid.addToSelection', event) || gestures.matches('grid.extendSelection', event)
     this.marqueeDrag = { id: event.pointerId, startWorld: world, curWorld: world, additive }
+    this.overlayDirty = true
     this.invalidate()
   }
 
@@ -570,6 +673,7 @@ export class SsisCanvasEngine {
         }
       }
       this.connectDrag = { ...this.connectDrag, x: world.x, y: world.y, overNodeId: over }
+      this.overlayDirty = true
       this.invalidate()
       return
     }
@@ -584,7 +688,20 @@ export class SsisCanvasEngine {
       if (this.nodeDrag.moved && (dx !== this.nodeDrag.lastDx || dy !== this.nodeDrag.lastDy)) {
         this.nodeDrag.lastDx = dx
         this.nodeDrag.lastDy = dy
-        this.options.onPreviewDrag(dx, dy)
+        // P1-13 & P1-34: Preview drag translation & SSDT reparent drop target directly on overlayLayer (0 React round-trips!)
+        if (!this.options.dataFlow) {
+          const activeSelection = this.options.selectedNodes.size > 0
+            ? this.options.selectedNodes
+            : new Set([this.nodeDrag.clickedNodeId])
+          this.nodeDrag.reparentTarget = resolveDropTargetContainer(
+            this.options.scene,
+            activeSelection,
+            dx,
+            dy,
+            this.nodeDrag.clickedNodeId
+          )
+        }
+        this.overlayDirty = true
         this.invalidate()
       }
       return
@@ -593,6 +710,7 @@ export class SsisCanvasEngine {
     if (this.marqueeDrag?.id === event.pointerId) {
       const world = this.clientToWorld(event.clientX, event.clientY)
       this.marqueeDrag = { ...this.marqueeDrag, curWorld: world }
+      this.overlayDirty = true
       this.invalidate()
       return
     }
@@ -629,6 +747,7 @@ export class SsisCanvasEngine {
           this.hoveredConstraintId = nextConstraint
           this.hoveredPort = nextPort
           this.hoveredPill = nextPill
+          this.overlayDirty = true
           this.invalidate()
         }
         return
@@ -657,6 +776,7 @@ export class SsisCanvasEngine {
         this.hoveredNodeId = nextNode
         this.hoveredConstraintId = nextConstraint
         this.hoveredPort = nextPort
+        this.overlayDirty = true
         this.invalidate()
       }
     }
@@ -668,10 +788,11 @@ export class SsisCanvasEngine {
     }
 
     if (this.panDrag?.id === event.pointerId) {
-      const moved = this.panDrag.moved
+      const { moved, isMiddleButton } = this.panDrag
       this.panDrag = undefined
       this.options.root.style.cursor = this.options.interactionMode === 'pan' ? 'grab' : ''
-      if (!moved) {
+      // P2-27: Preserve selection when middle-clicking without panning.
+      if (!moved && !isMiddleButton) {
         if (this.options.dataFlow) {
           this.options.dataFlow.onSelectComponents(new Set())
           this.options.dataFlow.onSelectPath(null)
@@ -686,6 +807,7 @@ export class SsisCanvasEngine {
     if (this.connectDrag?.id === event.pointerId) {
       const { fromNodeId, isErrorOutput, overNodeId } = this.connectDrag
       this.connectDrag = undefined
+      this.overlayDirty = true
       this.invalidate()
       if (overNodeId) {
         if (this.options.dataFlow) {
@@ -698,10 +820,20 @@ export class SsisCanvasEngine {
     }
 
     if (this.nodeDrag?.id === event.pointerId) {
-      const { moved, lastDx, lastDy } = this.nodeDrag
+      const { moved, lastDx, lastDy, clickedNodeId, multiKey, reparentTarget } = this.nodeDrag
       this.nodeDrag = undefined
+      this.overlayDirty = true
       if (moved && (lastDx !== 0 || lastDy !== 0)) {
-        this.options.onCommitDrag(lastDx, lastDy)
+        this.options.onCommitDrag(lastDx, lastDy, reparentTarget)
+      } else if (!moved && !multiKey) {
+        // P2-27: Stationary click on one member of a multi-selection narrows selection to that single node.
+        if (this.options.dataFlow) {
+          if (this.options.dataFlow.selectedComponents.size > 1 && this.options.dataFlow.selectedComponents.has(clickedNodeId)) {
+            this.options.dataFlow.onSelectComponents(new Set([clickedNodeId]))
+          }
+        } else if (this.options.selectedNodes.size > 1 && this.options.selectedNodes.has(clickedNodeId)) {
+          this.options.onSelectNodes(new Set([clickedNodeId]))
+        }
       }
       this.invalidate()
       return
@@ -710,6 +842,7 @@ export class SsisCanvasEngine {
     if (this.marqueeDrag?.id === event.pointerId) {
       const { startWorld, curWorld, additive } = this.marqueeDrag
       this.marqueeDrag = undefined
+      this.overlayDirty = true
       const dx = curWorld.x - startWorld.x
       const dy = curWorld.y - startWorld.y
       if (this.options.dataFlow) {
@@ -739,9 +872,11 @@ export class SsisCanvasEngine {
     if (this.connectDrag?.id === event.pointerId) this.connectDrag = undefined
     if (this.nodeDrag?.id === event.pointerId) {
       this.nodeDrag = undefined
-      this.options.onPreviewDrag(0, 0)
     }
     if (this.marqueeDrag?.id === event.pointerId) this.marqueeDrag = undefined
+    // P2-27: Always restore cursor on pointercancel / lostpointercapture so 'grabbing' never sticks.
+    this.options.root.style.cursor = this.options.interactionMode === 'pan' ? 'grab' : ''
+    this.overlayDirty = true
     this.invalidate()
   }
 
@@ -751,6 +886,7 @@ export class SsisCanvasEngine {
       this.hoveredConstraintId = null
       this.hoveredPort = null
       this.hoveredPill = null
+      this.overlayDirty = true
       this.invalidate()
     }
   }
@@ -819,20 +955,49 @@ export class SsisCanvasEngine {
     return clean
   }
 
+  private ensureDotGridTexture(color: string, isDark: boolean): Texture {
+    const key = `${color}:${isDark ? '1' : '0'}`
+    if (this.gridTextureKey === key && this.gridTexture !== Texture.EMPTY) {
+      return this.gridTexture
+    }
+    if (this.gridTexture !== Texture.EMPTY) {
+      this.gridTexture.destroy(true)
+      this.gridTexture = Texture.EMPTY
+    }
+    this.gridTextureKey = key
+    const doc = this.options.root.ownerDocument
+    const tileCanvas = doc.createElement('canvas')
+    tileCanvas.width = gridTileSize
+    tileCanvas.height = gridTileSize
+    const ctx = tileCanvas.getContext?.('2d')
+    if (ctx) {
+      ctx.clearRect(0, 0, gridTileSize, gridTileSize)
+      ctx.fillStyle = color
+      ctx.globalAlpha = isDark ? 0.55 : 0.65
+      ctx.beginPath()
+      ctx.arc(gridTileSize / 2, gridTileSize / 2, gridDotRadius * (gridTileSize / gridPitch), 0, Math.PI * 2)
+      ctx.fill()
+    }
+    const source = new ImageSource({ resource: tileCanvas, addressMode: 'repeat' })
+    this.gridTexture = new Texture({ source })
+    return this.gridTexture
+  }
+
+  // P1-33: O(1) GPU TilingSprite dot grid (replaces 4,500-6,400 Graphics.circle calls per frame!)
   private drawDotGrid(): void {
     const c = this.options.colors
-    this.grid.clear()
     let step = gridPitch * this.camera.scale
     if (!Number.isFinite(step) || step <= 0) return
     while (step < 16) step *= 2
-    const ox = ((this.camera.x % step) + step) % step
-    const oy = ((this.camera.y % step) + step) % step
-    for (let x = ox; x < this.width; x += step) {
-      for (let y = oy; y < this.height; y += step) {
-        this.grid.circle(Math.round(x), Math.round(y), gridDotRadius)
-      }
-    }
-    this.grid.fill({ color: c.dots, alpha: c.isDark ? 0.55 : 0.65 })
+    const tex = this.ensureDotGridTexture(c.dots, c.isDark)
+    if (this.gridSprite.texture !== tex) this.gridSprite.texture = tex
+    this.gridSprite.width = this.width
+    this.gridSprite.height = this.height
+    const scale = step / gridTileSize
+    this.gridSprite.tileScale.set(scale, scale)
+    const ox = ((this.camera.x % step) + step) % step - step / 2
+    const oy = ((this.camera.y % step) + step) % step - step / 2
+    this.gridSprite.tilePosition.set(Math.round(ox), Math.round(oy))
   }
 
   private drawDashedPolyline(g: Graphics, points: readonly Point[], color: string, width: number, alpha: number): void {
@@ -882,70 +1047,282 @@ export class SsisCanvasEngine {
   private draw(): void {
     const c = this.options.colors
     const { scene, selectedNodes, selectedConstraints } = this.options
-    const textResolution = computeTextResolution(this.app.renderer.resolution, this.camera.scale)
+    // P1-33: Quantize label texture resolution during active wheel zoom, settling to exact resolution once zoom stops.
+    const textResolution = this.zoomInteractive
+      ? quantizeTextResolution(this.app.renderer.resolution, this.camera.scale)
+      : computeTextResolution(this.app.renderer.resolution, this.camera.scale)
+    const scaleBand = scaleBandOf(this.camera.scale)
+    const viewRect = viewport(this.camera, this.width, this.height)
 
     this.drawDotGrid()
     snapWorldPosition(this.world, this.camera, this.app.renderer.resolution)
 
-    this.containersLayer.clear()
-    this.edgesLayer.clear()
-    this.cardsLayer.clear()
-    this.overlayLayer.clear()
-    this.pool.begin()
-    this.iconPool.begin()
+    const needsSceneRebuild = this.sceneDirty
+      || textResolution !== this.lastSceneTextRes
+      || scaleBand !== this.lastSceneScaleBand
+      || !this.lastSceneCullRect
+      || !rectContains(this.lastSceneCullRect, viewRect)
 
-    const putLabel = (key: string, text: string, x: number, y: number, style: TextStyle, anchorX = 0, alpha = 1) => {
-      placeCrispLabel(this.pool.get(key), text, x, y, style, textResolution, anchorX, (t, s) => this.measure(t, s), alpha)
+    let poolEvicted = false
+    if (needsSceneRebuild) {
+      const margin = 240 / Math.max(0.25, this.camera.scale)
+      const cullRect: Rect = {
+        x: viewRect.x - margin,
+        y: viewRect.y - margin,
+        width: viewRect.width + margin * 2,
+        height: viewRect.height + margin * 2
+      }
+      this.containersLayer.clear()
+      this.edgesLayer.clear()
+      this.cardsLayer.clear()
+      this.pool.begin()
+      this.iconPool.begin()
+
+      const putLabel = (key: string, text: string, x: number, y: number, style: TextStyle, anchorX = 0, alpha = 1) => {
+        placeCrispLabel(this.pool.get(key), text, x, y, style, textResolution, anchorX, (t, s) => this.measure(t, s), alpha)
+      }
+
+      const putIconSprite = (key: string, texture: Texture, x: number, y: number, size: number, alpha = 1) => {
+        const sprite = this.iconPool.get(key)
+        if (sprite.texture !== texture) sprite.texture = texture
+        sprite.roundPixels = true
+        sprite.position.set(Math.round(x), Math.round(y))
+        sprite.width = Math.round(size)
+        sprite.height = Math.round(size)
+        sprite.alpha = alpha
+        sprite.visible = true
+      }
+
+      if (this.options.dataFlow) {
+        this.drawDataFlowStatic(cullRect, putLabel, putIconSprite)
+      } else {
+        // 1. Containers (back-to-front by depth, viewport-culled)
+        for (const node of scene.nodes) {
+          if (!node.isContainer) continue
+          if (!intersects(node, cullRect)) continue
+          this.drawContainerCard(node, selectedNodes.has(node.id), putLabel)
+        }
+
+        // 2. Precedence Constraints (viewport-culled)
+        for (const edge of scene.constraints) {
+          if (!intersects(edge.bounds, cullRect)) continue
+          this.drawConstraint(edge, selectedConstraints.has(edge.id), putLabel)
+        }
+
+        // 3. Task Cards (viewport-culled)
+        for (const node of scene.nodes) {
+          if (node.isContainer) continue
+          if (!intersects(node, cullRect)) continue
+          this.drawTaskCard(node, selectedNodes.has(node.id), putLabel, putIconSprite)
+        }
+      }
+
+      poolEvicted = this.pool.end() > 0
+      this.iconPool.end()
+      this.lastSceneCullRect = cullRect
+      this.lastSceneTextRes = textResolution
+      this.lastSceneScaleBand = scaleBand
+      this.sceneDirty = false
     }
 
-    const putIconSprite = (key: string, texture: Texture, x: number, y: number, size: number, alpha = 1) => {
-      const sprite = this.iconPool.get(key)
-      if (sprite.texture !== texture) sprite.texture = texture
-      sprite.roundPixels = true
-      sprite.position.set(Math.round(x), Math.round(y))
-      sprite.width = Math.round(size)
-      sprite.height = Math.round(size)
-      sprite.alpha = alpha
-      sprite.visible = true
+    if (this.overlayDirty || needsSceneRebuild) {
+      this.drawOverlay(c)
+      this.overlayDirty = false
     }
+
+    if (poolEvicted) TexturePool.clear(true)
+    this.app.render()
+    prunePixiTextCache(this.app)
+  }
+
+  private drawOverlay(c: SsisCanvasColors): void {
+    const g = this.overlayLayer
+    g.clear()
+    const r = radii.lg.px
 
     if (this.options.dataFlow) {
-      this.drawDataFlow(putLabel, putIconSprite)
+      const df = this.options.dataFlow
+
+      // Hover highlight on Data Flow component, column pill, path, or ports
+      if (this.hoveredNodeId && !this.nodeDrag?.moved) {
+        const comp = df.scene.componentById.get(this.hoveredNodeId)
+        if (comp) {
+          g.roundRect(comp.x, comp.y, comp.width, comp.height, r)
+            .stroke({ color: c.accent, width: 1.75, alpha: 0.9 })
+          if (comp.inputPort) {
+            const inHover = this.hoveredPort?.nodeId === comp.id && this.hoveredPort.port === 'in'
+            g.circle(comp.inputPort.x, comp.inputPort.y, inHover ? DF_PORT_RADIUS + 1.5 : DF_PORT_RADIUS - 0.5)
+              .fill(c.card)
+              .stroke({ color: inHover ? c.accent : c.borderStrong, width: inHover ? 2 : 1.3 })
+          }
+          if (comp.dataOutputPort) {
+            const outHover = this.hoveredPort?.nodeId === comp.id && this.hoveredPort.port === 'dataOut'
+            g.circle(comp.dataOutputPort.x, comp.dataOutputPort.y, outHover ? DF_PORT_RADIUS + 1.5 : DF_PORT_RADIUS - 0.5)
+              .fill(outHover ? c.teal : c.card)
+              .stroke({ color: c.teal, width: outHover ? 2 : 1.5 })
+          }
+          if (comp.errorOutputPort) {
+            const errHover = this.hoveredPort?.nodeId === comp.id && this.hoveredPort.port === 'errorOut'
+            g.circle(comp.errorOutputPort.x, comp.errorOutputPort.y, errHover ? DF_PORT_RADIUS + 1.5 : DF_PORT_RADIUS - 0.8)
+              .fill(errHover ? c.error : c.card)
+              .stroke({ color: c.error, width: errHover ? 2 : 1.4 })
+          }
+        }
+      }
+      if (this.hoveredPort && !this.nodeDrag?.moved) {
+        const comp = df.scene.componentById.get(this.hoveredPort.nodeId)
+        if (comp) {
+          const pt = this.hoveredPort.port === 'in'
+            ? comp.inputPort
+            : this.hoveredPort.port === 'errorOut'
+              ? comp.errorOutputPort
+              : comp.dataOutputPort
+          if (pt) {
+            const tone = this.hoveredPort.port === 'errorOut' ? c.error : this.hoveredPort.port === 'dataOut' ? c.teal : c.accent
+            g.circle(pt.x, pt.y, DF_PORT_RADIUS + 1.5).fill(tone).stroke({ color: c.card, width: 1.5 })
+          }
+        }
+      }
+      if (this.hoveredPill && !this.nodeDrag?.moved) {
+        const comp = df.scene.componentById.get(this.hoveredPill.componentId)
+        const pill = comp?.pills.find(p => (p.isOverflowBadge ? '__overflow__' : p.lineageId) === this.hoveredPill?.lineageId)
+        if (pill) {
+          g.roundRect(pill.rect.x, pill.rect.y, pill.rect.width, pill.rect.height, 4)
+            .stroke({ color: c.accent, width: 1.4, alpha: 0.95 })
+        }
+      }
+      if (this.hoveredConstraintId && !this.nodeDrag?.moved) {
+        const edge = df.scene.pathById.get(this.hoveredConstraintId)
+        if (edge) {
+          const color = edge.path.isErrorOutput ? c.error : c.accent
+          if (edge.routedViaSamples && edge.samples.length >= 2) {
+            g.moveTo(edge.samples[0]!.x, edge.samples[0]!.y)
+            for (let i = 1; i < edge.samples.length; i++) g.lineTo(edge.samples[i]!.x, edge.samples[i]!.y)
+            g.stroke({ color, width: 2.8, alpha: 0.75, cap: 'round', join: 'round' })
+          } else {
+            g.moveTo(edge.p0.x, edge.p0.y)
+              .bezierCurveTo(edge.cp1.x, edge.cp1.y, edge.cp2.x, edge.cp2.y, edge.p3.x, edge.p3.y)
+              .stroke({ color, width: 2.8, alpha: 0.75, cap: 'round' })
+          }
+        }
+      }
+
+      // P1-34: Engine-side drag translation preview for Data Flow components (zero React round-trips!)
+      if (this.nodeDrag?.moved) {
+        const { lastDx, lastDy, clickedNodeId } = this.nodeDrag
+        const movedIds = df.selectedComponents.size > 0 ? df.selectedComponents : new Set([clickedNodeId])
+        for (const id of movedIds) {
+          const comp = df.scene.componentById.get(id)
+          if (!comp) continue
+          g.roundRect(comp.x + lastDx, comp.y + lastDy, comp.width, comp.height, r)
+            .fill({ color: c.accent, alpha: 0.14 })
+            .stroke({ color: c.accent, width: 2, alpha: 0.92 })
+        }
+      }
+
+      // Live connecting wire (Data Output blue/teal vs Error Output red dashed)
+      if (this.connectDrag) {
+        const from = df.scene.componentById.get(this.connectDrag.fromNodeId)
+        if (from) {
+          const isErr = !!this.connectDrag.isErrorOutput
+          const p0 = isErr
+            ? (from.errorOutputPort ?? { x: from.x + from.width / 2, y: from.y + from.height })
+            : (from.dataOutputPort ?? { x: from.x + from.width, y: from.y + DF_CARD_HEADER_HEIGHT / 2 })
+          const p3 = { x: this.connectDrag.x, y: this.connectDrag.y }
+          const wireColor = this.connectDrag.overNodeId ? c.success : (isErr ? c.error : c.teal)
+          if (isErr) {
+            this.drawDashedPolyline(g, [p0, p3], wireColor, 2.2, 0.92)
+          } else {
+            const dx = Math.max(36, Math.abs(p3.x - p0.x) * 0.45)
+            g.moveTo(p0.x, p0.y)
+              .bezierCurveTo(p0.x + dx, p0.y, p3.x - dx, p3.y, p3.x, p3.y)
+              .stroke({ color: wireColor, width: 2.2, alpha: 0.92 })
+          }
+          g.circle(p3.x, p3.y, 4.5).fill(wireColor)
+          if (this.connectDrag.overNodeId) {
+            const target = df.scene.componentById.get(this.connectDrag.overNodeId)
+            if (target) {
+              g.roundRect(target.x - 3, target.y - 3, target.width + 6, target.height + 6, r + 3)
+                .stroke({ color: c.success, width: 2, alpha: 0.85 })
+            }
+          }
+        }
+      }
     } else {
-      // 1. Containers (back-to-front by depth)
-      for (const node of scene.nodes) {
-        if (!node.isContainer) continue
-        this.drawContainerCard(node, selectedNodes.has(node.id), this.hoveredNodeId === node.id, putLabel)
+      const scene = this.options.scene
+
+      // Hover highlight on Control Flow node, constraint, or port
+      if (this.hoveredNodeId && !this.nodeDrag?.moved) {
+        const node = scene.nodeById.get(this.hoveredNodeId)
+        if (node) {
+          g.roundRect(node.x, node.y, node.width, node.height, r)
+            .stroke({ color: c.accent, width: 1.75, alpha: 0.9 })
+          this.drawPorts(g, node, true)
+        }
+      }
+      if (this.hoveredPort && !this.nodeDrag?.moved) {
+        const node = scene.nodeById.get(this.hoveredPort.nodeId)
+        if (node) this.drawPorts(g, node, true)
+      }
+      if (this.hoveredConstraintId && !this.nodeDrag?.moved) {
+        const edge = scene.constraintById.get(this.hoveredConstraintId)
+        if (edge) {
+          const pc = edge.constraint
+          const color = pc.value === 'Failure' ? c.error : pc.value === 'Completion' ? c.blue : c.success
+          g.moveTo(edge.p0.x, edge.p0.y)
+            .bezierCurveTo(edge.cp1.x, edge.cp1.y, edge.cp2.x, edge.cp2.y, edge.p3.x, edge.p3.y)
+            .stroke({ color, width: 2.8, alpha: 0.78, cap: 'round' })
+        }
       }
 
-      // 2. Precedence Constraints
-      for (const edge of scene.constraints) {
-        this.drawConstraint(edge, selectedConstraints.has(edge.id), this.hoveredConstraintId === edge.id, putLabel)
+      // P1-34 + P1-13: Engine-side drag translation preview + SSDT drop-target container highlight (zero React round-trips!)
+      if (this.nodeDrag?.moved) {
+        const { lastDx, lastDy, clickedNodeId, reparentTarget } = this.nodeDrag
+        if (reparentTarget?.targetContainer) {
+          const tc = reparentTarget.targetContainer
+          g.roundRect(tc.x - 3, tc.y - 3, tc.width + 6, tc.height + 6, r + 3)
+            .fill({ color: c.success, alpha: c.isDark ? 0.14 : 0.1 })
+            .stroke({ color: c.success, width: 2.5, alpha: 0.95 })
+        } else if (reparentTarget?.leavingContainer) {
+          const lc = reparentTarget.leavingContainer
+          this.drawDashedRoundRect(g, lc.x - 2, lc.y - 2, lc.width + 4, lc.height + 4, c.warning, 2, 0.85)
+        }
+
+        const baseIds = this.options.selectedNodes.size > 0 ? this.options.selectedNodes : new Set([clickedNodeId])
+        const effectiveIds = new Set<string>(baseIds)
+        for (const id of baseIds) {
+          const placed = scene.nodeById.get(id)
+          if (placed) collectDescendantIds(placed.executable, effectiveIds)
+        }
+        const previewColor = reparentTarget?.targetContainer
+          ? c.success
+          : reparentTarget?.leavingContainer
+            ? c.warning
+            : c.accent
+        for (const id of effectiveIds) {
+          const node = scene.nodeById.get(id)
+          if (!node) continue
+          g.roundRect(node.x + lastDx, node.y + lastDy, node.width, node.height, r)
+            .fill({ color: previewColor, alpha: 0.14 })
+            .stroke({ color: previewColor, width: 2, alpha: 0.92 })
+        }
       }
 
-      // 3. Task Cards
-      for (const node of scene.nodes) {
-        if (node.isContainer) continue
-        this.drawTaskCard(node, selectedNodes.has(node.id), this.hoveredNodeId === node.id, putLabel, putIconSprite)
-      }
-
-      // 4. Live Port Connecting Wire
+      // Live Port Connecting Wire
       if (this.connectDrag) {
         const from = scene.nodeById.get(this.connectDrag.fromNodeId)
         if (from) {
           const p0 = from.outputPort
           const p3 = { x: this.connectDrag.x, y: this.connectDrag.y }
           const bend = Math.max(32, Math.abs(p3.y - p0.y) * 0.45)
-          this.overlayLayer
-            .moveTo(p0.x, p0.y)
+          g.moveTo(p0.x, p0.y)
             .bezierCurveTo(p0.x, p0.y + bend, p3.x, p3.y - bend, p3.x, p3.y)
             .stroke({ color: this.connectDrag.overNodeId ? c.success : c.accent, width: 2.2, alpha: 0.9 })
-          this.overlayLayer.circle(p3.x, p3.y, 4.5).fill(this.connectDrag.overNodeId ? c.success : c.accent)
+          g.circle(p3.x, p3.y, 4.5).fill(this.connectDrag.overNodeId ? c.success : c.accent)
           if (this.connectDrag.overNodeId) {
             const target = scene.nodeById.get(this.connectDrag.overNodeId)
             if (target) {
-              this.overlayLayer
-                .roundRect(target.x - 3, target.y - 3, target.width + 6, target.height + 6, radii.lg.px + 3)
+              g.roundRect(target.x - 3, target.y - 3, target.width + 6, target.height + 6, r + 3)
                 .stroke({ color: c.success, width: 2, alpha: 0.85 })
             }
           }
@@ -953,89 +1330,50 @@ export class SsisCanvasEngine {
       }
     }
 
-    // 5. Marquee Selection Box
+    // Marquee Selection Box
     if (this.marqueeDrag) {
       const x = Math.min(this.marqueeDrag.startWorld.x, this.marqueeDrag.curWorld.x)
       const y = Math.min(this.marqueeDrag.startWorld.y, this.marqueeDrag.curWorld.y)
       const w = Math.abs(this.marqueeDrag.curWorld.x - this.marqueeDrag.startWorld.x)
       const h = Math.abs(this.marqueeDrag.curWorld.y - this.marqueeDrag.startWorld.y)
       if (w > 2 || h > 2) {
-        this.overlayLayer
-          .rect(x, y, w, h)
+        g.rect(x, y, w, h)
           .fill({ color: c.accent, alpha: 0.12 })
           .stroke({ color: c.accent, width: 1.25 / this.camera.scale, alpha: 0.85 })
       }
     }
-
-    const poolEvicted = this.pool.end()
-    this.iconPool.end()
-    if (poolEvicted) TexturePool.clear(true)
-    this.app.render()
-    prunePixiTextCache(this.app)
   }
 
-  private drawDataFlow(
+  private drawDataFlowStatic(
+    cullRect: Rect,
     putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void,
     putIconSprite: (key: string, texture: Texture, x: number, y: number, size: number, alpha?: number) => void
   ): void {
     const df = this.options.dataFlow!
-    const c = this.options.colors
     const lineageSets = buildLineageHighlightSets(df.activeLineage)
 
-    // 1. Data Flow paths (Data Output solid blue/teal vs Error Output red dashed)
+    // 1. Data Flow paths (viewport-culled)
     for (const edge of df.scene.paths) {
+      if (!intersects(edgeBoundsOf(edge), cullRect)) continue
       const selected = df.selectedPaths.has(edge.id)
-      const hovered = this.hoveredConstraintId === edge.id
       const lit = lineageSets ? lineageSets.paths.has(edge.id) : false
       const dimmed = lineageSets !== null && !lit
-      this.drawDataFlowPath(edge, selected, hovered, lit, dimmed, putLabel)
+      this.drawDataFlowPath(edge, selected, lit, dimmed, putLabel)
     }
 
-    // 2. Data Flow component cards with clickable column pills
+    // 2. Data Flow component cards with clickable column pills (viewport-culled)
     for (const comp of df.scene.components) {
+      if (!intersects(comp, cullRect)) continue
       const selected = df.selectedComponents.has(comp.id)
-      const hovered = this.hoveredNodeId === comp.id
       const lit = lineageSets ? lineageSets.components.has(comp.id) : false
       const dimmed = lineageSets !== null && !lit
-      this.drawDataFlowCard(comp, selected, hovered, lit, dimmed, lineageSets?.lineageIds ?? null, df.selectedLineageId, putLabel, putIconSprite)
-    }
-
-    // 3. Live connecting wire (Data Output blue/teal vs Error Output red dashed)
-    if (this.connectDrag) {
-      const from = df.scene.componentById.get(this.connectDrag.fromNodeId)
-      if (from) {
-        const isErr = !!this.connectDrag.isErrorOutput
-        const p0 = isErr
-          ? (from.errorOutputPort ?? { x: from.x + from.width / 2, y: from.y + from.height })
-          : (from.dataOutputPort ?? { x: from.x + from.width, y: from.y + DF_CARD_HEADER_HEIGHT / 2 })
-        const p3 = { x: this.connectDrag.x, y: this.connectDrag.y }
-        const wireColor = this.connectDrag.overNodeId ? c.success : (isErr ? c.error : c.teal)
-        if (isErr) {
-          this.drawDashedPolyline(this.overlayLayer, [p0, p3], wireColor, 2.2, 0.92)
-        } else {
-          const dx = Math.max(36, Math.abs(p3.x - p0.x) * 0.45)
-          this.overlayLayer
-            .moveTo(p0.x, p0.y)
-            .bezierCurveTo(p0.x + dx, p0.y, p3.x - dx, p3.y, p3.x, p3.y)
-            .stroke({ color: wireColor, width: 2.2, alpha: 0.92 })
-        }
-        this.overlayLayer.circle(p3.x, p3.y, 4.5).fill(wireColor)
-        if (this.connectDrag.overNodeId) {
-          const target = df.scene.componentById.get(this.connectDrag.overNodeId)
-          if (target) {
-            this.overlayLayer
-              .roundRect(target.x - 3, target.y - 3, target.width + 6, target.height + 6, radii.lg.px + 3)
-              .stroke({ color: c.success, width: 2, alpha: 0.85 })
-          }
-        }
-      }
+      this.drawDataFlowCard(comp, selected, lit, dimmed, lineageSets?.lineageIds ?? null, df.selectedLineageId, putLabel, putIconSprite)
     }
   }
 
   private drawDataFlowPath(
     edge: PlacedDataFlowPath,
     selected: boolean,
-    hovered: boolean,
     lit: boolean,
     dimmed: boolean,
     putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
@@ -1046,7 +1384,7 @@ export class SsisCanvasEngine {
     const baseColor = isErr ? c.error : c.teal
     const color = selected ? c.accent : lit ? (isErr ? c.error : c.accent) : baseColor
     const alpha = dimmed ? 0.16 : 1
-    const width = lit ? 3.1 : selected ? 2.8 : hovered ? 2.4 : 1.9
+    const width = lit ? 3.1 : selected ? 2.8 : 1.9
 
     const strokeEdge = (strokeWidth: number, strokeAlpha: number) => {
       if (edge.routedViaSamples && edge.samples.length >= 2) {
@@ -1122,20 +1460,12 @@ export class SsisCanvasEngine {
     const df = this.options.dataFlow!
     const fromComp = df.scene.componentById.get(edge.path.sourceComponentId)?.component.name
     const toComp = df.scene.componentById.get(edge.path.targetComponentId)?.component.name
-    // Only allow bare `fromComp` fallback (from OnInformation "wrote N rows") when this component
-    // has a single non-error outgoing path, preventing counts from bleeding onto sibling outputs
-    // of multi-output transforms such as Lookup (Match vs No Match) or Conditional Split.
-    let allowBareSourceFallback = false
-    if (fromComp && !edge.path.isErrorOutput) {
-      let nonErrorOutCount = 0
-      for (const p of df.scene.paths) {
-        if (p.path.sourceComponentId === edge.path.sourceComponentId && !p.path.isErrorOutput) {
-          nonErrorOutCount++
-          if (nonErrorOutCount > 1) break
-        }
-      }
-      allowBareSourceFallback = nonErrorOutCount === 1
-    }
+    // P1-33: O(1) lookup via precomputed nonErrorOutCountBySource (replaces O(E^2) path scan!)
+    const allowBareSourceFallback = !!(
+      fromComp
+      && !edge.path.isErrorOutput
+      && df.scene.nonErrorOutCountBySource.get(edge.path.sourceComponentId) === 1
+    )
     const candidates = [
       edge.id,
       edge.path.refId,
@@ -1392,7 +1722,6 @@ export class SsisCanvasEngine {
   private drawDataFlowCard(
     node: PlacedDataFlowComponent,
     selected: boolean,
-    hovered: boolean,
     lit: boolean,
     dimmed: boolean,
     highlightedLineageIds: ReadonlySet<string> | null,
@@ -1456,9 +1785,7 @@ export class SsisCanvasEngine {
           ? c.error
           : selected || lit
             ? c.accent
-            : hovered
-              ? c.accent
-              : c.borderStrong
+            : c.borderStrong
     if (diffOverlay === 'removed') {
       this.drawDashedRoundRect(g, node.x, node.y, node.width, node.height, borderColor, selected ? 2.2 : 1.8, Math.max(0.75, alpha))
     } else {
@@ -1498,38 +1825,44 @@ export class SsisCanvasEngine {
       }
     }
 
-    // Right badges: diff overlay badge, portability corner badge, diagnostic error count, or role tag
+    // P2-11: Prioritize right-side header badges and cap them so they never collide with the card title.
+    const textX = iconBoxX + 34
+    const minRightLimit = textX + minCardTitleWidth
     let rightLimit = node.x + node.width - 10
     const portTier = this.resolvePortabilityTier(node.id, comp.id, comp.refId, comp.name)
-    if (diffOverlay) {
+    if (diffOverlay && rightLimit - 56 >= minRightLimit) {
       rightLimit = this.drawDiffOverlayBadge(g, `dfdiff:${node.id}`, diffOverlay, rightLimit, node.y + 22, alpha, putLabel)
-    }
-    if (portTier && portTier !== 'nativeCrossPlatform' && !dimmed && this.camera.scale >= 0.35) {
-      rightLimit = this.drawPortabilityBadge(g, `dfport:${node.id}`, portTier, rightLimit, node.y + 22, alpha, putLabel)
     }
     if (node.errorCount > 0) {
       const errText = `! ${node.errorCount}`
       const errStyle = this.styled(this.styles.badge, c.error)
       const bw = Math.ceil(this.measure(errText, errStyle)) + 10
-      rightLimit -= bw
-      g.roundRect(rightLimit, node.y + 14, bw, 17, 4)
-        .fill({ color: c.error, alpha: 0.16 * alpha })
-        .stroke({ color: c.error, width: 1, alpha: 0.65 * alpha })
-      putLabel(`dfe:${node.id}`, errText, rightLimit + bw / 2, node.y + 16, errStyle, 0.5, alpha)
-      rightLimit -= 5
-    } else if (comp.kind === 'DerivedColumn' || comp.kind === 'ConditionalSplit') {
+      if (rightLimit - bw >= minRightLimit) {
+        rightLimit -= bw
+        g.roundRect(rightLimit, node.y + 14, bw, 17, 4)
+          .fill({ color: c.error, alpha: 0.16 * alpha })
+          .stroke({ color: c.error, width: 1, alpha: 0.65 * alpha })
+        putLabel(`dfe:${node.id}`, errText, rightLimit + bw / 2, node.y + 16, errStyle, 0.5, alpha)
+        rightLimit -= 5
+      }
+    }
+    if (portTier && portTier !== 'nativeCrossPlatform' && !dimmed && this.camera.scale >= 0.35 && rightLimit - 38 >= minRightLimit) {
+      rightLimit = this.drawPortabilityBadge(g, `dfport:${node.id}`, portTier, rightLimit, node.y + 22, alpha, putLabel)
+    }
+    if (node.errorCount === 0 && (comp.kind === 'DerivedColumn' || comp.kind === 'ConditionalSplit')) {
       const fxW = 22
-      rightLimit -= fxW
-      g.roundRect(rightLimit, node.y + 14, fxW, 17, 4)
-        .fill({ color: c.accentSurface, alpha })
-        .stroke({ color: c.accent, width: 1, alpha: 0.45 * alpha })
-      putLabel(`dffx:${node.id}`, 'fx', rightLimit + fxW / 2, node.y + 16, this.styled(this.styles.badge, c.textAccent), 0.5, alpha)
-      rightLimit -= 5
+      if (rightLimit - fxW >= minRightLimit) {
+        rightLimit -= fxW
+        g.roundRect(rightLimit, node.y + 14, fxW, 17, 4)
+          .fill({ color: c.accentSurface, alpha })
+          .stroke({ color: c.accent, width: 1, alpha: 0.45 * alpha })
+        putLabel(`dffx:${node.id}`, 'fx', rightLimit + fxW / 2, node.y + 16, this.styled(this.styles.badge, c.textAccent), 0.5, alpha)
+        rightLimit -= 5
+      }
     }
 
     // Title & subtitle (with non-overlapping bottom-right heat badge when heat map is active)
     if (this.camera.scale >= 0.25) {
-      const textX = iconBoxX + 34
       const textMaxW = Math.max(40, rightLimit - textX)
       const titleStyle = this.styled(this.styles.title, c.textStrong)
       const subStyle = this.styled(this.styles.sub, c.muted)
@@ -1551,8 +1884,6 @@ export class SsisCanvasEngine {
       for (const pill of node.pills) {
         const isSelectedPill = !pill.isOverflowBadge && selectedLineageId === pill.lineageId
         const isLitPill = !pill.isOverflowBadge && highlightedLineageIds !== null && highlightedLineageIds.has(pill.lineageId)
-        const hoverId = pill.isOverflowBadge ? '__overflow__' : pill.lineageId
-        const isHoveredPill = this.hoveredPill?.componentId === node.id && this.hoveredPill.lineageId === hoverId
         const pr = pill.rect
 
         const pillFill = pill.hasBrokenLineage
@@ -1563,7 +1894,7 @@ export class SsisCanvasEngine {
         const pillFillAlpha = pill.hasBrokenLineage ? 0.18 * alpha : alpha
         const pillStroke = pill.hasBrokenLineage
           ? c.error
-          : isSelectedPill || isLitPill || isHoveredPill
+          : isSelectedPill || isLitPill
             ? c.accent
             : pill.isErrorColumn
               ? c.error
@@ -1596,31 +1927,27 @@ export class SsisCanvasEngine {
     }
 
     // Ports: Input (left), Data Output (right, blue/teal), Error Output (bottom, red)
-    const emphasize = selected || hovered || !!this.connectDrag
+    const emphasize = selected
     if (node.inputPort && emphasize) {
-      const inHover = this.hoveredPort?.nodeId === node.id && this.hoveredPort.port === 'in'
-      g.circle(node.inputPort.x, node.inputPort.y, inHover ? DF_PORT_RADIUS + 1.5 : DF_PORT_RADIUS - 0.5)
+      g.circle(node.inputPort.x, node.inputPort.y, DF_PORT_RADIUS - 0.5)
         .fill(c.card)
-        .stroke({ color: inHover ? c.accent : c.borderStrong, width: inHover ? 2 : 1.3, alpha })
+        .stroke({ color: c.borderStrong, width: 1.3, alpha })
     }
     if (node.dataOutputPort) {
-      const outHover = this.hoveredPort?.nodeId === node.id && this.hoveredPort.port === 'dataOut'
-      g.circle(node.dataOutputPort.x, node.dataOutputPort.y, outHover ? DF_PORT_RADIUS + 1.5 : DF_PORT_RADIUS - 0.5)
-        .fill(outHover ? c.teal : c.card)
-        .stroke({ color: outHover || emphasize ? c.teal : c.borderStrong, width: outHover ? 2 : 1.4, alpha })
+      g.circle(node.dataOutputPort.x, node.dataOutputPort.y, DF_PORT_RADIUS - 0.5)
+        .fill(c.card)
+        .stroke({ color: emphasize ? c.teal : c.borderStrong, width: 1.4, alpha })
     }
     if (node.errorOutputPort) {
-      const errHover = this.hoveredPort?.nodeId === node.id && this.hoveredPort.port === 'errorOut'
-      g.circle(node.errorOutputPort.x, node.errorOutputPort.y, errHover ? DF_PORT_RADIUS + 1.5 : DF_PORT_RADIUS - 0.8)
-        .fill(errHover ? c.error : c.card)
-        .stroke({ color: errHover || emphasize ? c.error : c.borderStrong, width: errHover ? 2 : 1.3, alpha: 0.9 * alpha })
+      g.circle(node.errorOutputPort.x, node.errorOutputPort.y, DF_PORT_RADIUS - 0.8)
+        .fill(c.card)
+        .stroke({ color: emphasize ? c.error : c.borderStrong, width: 1.3, alpha: 0.9 * alpha })
     }
   }
 
   private drawContainerCard(
     node: PlacedControlFlowNode,
     selected: boolean,
-    hovered: boolean,
     putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
   ): void {
     const c = this.options.colors
@@ -1690,7 +2017,7 @@ export class SsisCanvasEngine {
           ? c.error
           : execStatus === 'succeeded'
             ? c.success
-            : execStatus === 'running' || selected || hovered
+            : execStatus === 'running' || selected
               ? c.accent
               : c.borderStrong
     if (node.executable.disabled || execStatus === 'skipped' || diffOverlay === 'removed') {
@@ -1729,22 +2056,24 @@ export class SsisCanvasEngine {
       }
     }
 
-    // Badges on right of header (diff overlay + live execution status + portability + collapsed child count + fx indicator)
+    // P2-11: Prioritize & budget right-side header badges so they never collide with the container title.
+    const titleLeft = node.x + 32
+    const minRightCursor = titleLeft + minCardTitleWidth
     let rightCursor = (node.collapseButtonRect?.x ?? (node.x + node.width - 10)) - 6
     const portTier = this.resolvePortabilityTier(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
-    if (diffOverlay) {
+    if (diffOverlay && rightCursor - 56 >= minRightCursor) {
       rightCursor = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
     }
-    if (execStatus) {
+    if (execStatus && rightCursor - 44 >= minRightCursor) {
       rightCursor = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
     }
-    if (portTier && portTier !== 'nativeCrossPlatform' && this.camera.scale >= 0.35) {
+    if (portTier && portTier !== 'nativeCrossPlatform' && this.camera.scale >= 0.35 && rightCursor - 38 >= minRightCursor) {
       rightCursor = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
     }
-    if (heatMetric && this.camera.scale >= 0.35) {
+    if (heatMetric && this.camera.scale >= 0.35 && rightCursor - 54 >= minRightCursor) {
       rightCursor = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, rightCursor, node.y + Math.round(hdrH / 2), alpha, false, putLabel)
     }
-    if (node.executable.propertyExpressions.length > 0) {
+    if (node.executable.propertyExpressions.length > 0 && rightCursor - 22 >= minRightCursor) {
       const fxW = 22
       rightCursor -= fxW
       g.roundRect(rightCursor, node.y + Math.round((hdrH - 16) / 2), fxW, 16, 4)
@@ -1758,22 +2087,24 @@ export class SsisCanvasEngine {
       const countText = `${node.descendantCount} ${node.descendantCount === 1 ? 'task' : 'tasks'}`
       const badgeStyle = this.styled(this.styles.badge, c.muted)
       const countW = Math.ceil(this.measure(countText, badgeStyle)) + 10
-      rightCursor -= countW
-      g.roundRect(rightCursor, node.y + Math.round((hdrH - 16) / 2), countW, 16, 8)
-        .fill(c.overlay)
-        .stroke({ color: c.border, width: 1 })
-      putLabel(`cnt:${node.id}`, countText, rightCursor + countW / 2, node.y + Math.round((hdrH - 13) / 2), badgeStyle, 0.5, alpha)
-      rightCursor -= 6
+      if (rightCursor - countW >= minRightCursor) {
+        rightCursor -= countW
+        g.roundRect(rightCursor, node.y + Math.round((hdrH - 16) / 2), countW, 16, 8)
+          .fill(c.overlay)
+          .stroke({ color: c.border, width: 1 })
+        putLabel(`cnt:${node.id}`, countText, rightCursor + countW / 2, node.y + Math.round((hdrH - 13) / 2), badgeStyle, 0.5, alpha)
+        rightCursor -= 6
+      }
     }
 
     // Container Title
     if (this.camera.scale >= 0.25) {
       const titleStyle = this.styled(this.styles.containerTitle, node.executable.disabled ? c.muted : c.textStrong)
-      const titleMaxW = Math.max(40, rightCursor - (node.x + 32))
+      const titleMaxW = Math.max(40, rightCursor - titleLeft)
       putLabel(
         `ct:${node.id}`,
         this.fitText(node.executable.objectName, titleMaxW, titleStyle),
-        node.x + 32,
+        titleLeft,
         node.y + Math.round((hdrH - 16) / 2),
         titleStyle,
         0,
@@ -1782,13 +2113,12 @@ export class SsisCanvasEngine {
     }
 
     // Ports on container (top input, bottom output)
-    this.drawPorts(g, node, selected || hovered)
+    this.drawPorts(g, node, selected)
   }
 
   private drawTaskCard(
     node: PlacedControlFlowNode,
     selected: boolean,
-    hovered: boolean,
     putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void,
     putIconSprite: (key: string, texture: Texture, x: number, y: number, size: number, alpha?: number) => void
   ): void {
@@ -1844,7 +2174,7 @@ export class SsisCanvasEngine {
           ? c.error
           : execStatus === 'succeeded'
             ? c.success
-            : execStatus === 'running' || selected || hovered
+            : execStatus === 'running' || selected
               ? c.accent
               : c.borderStrong
     if (node.executable.disabled || execStatus === 'skipped' || diffOverlay === 'removed') {
@@ -1886,19 +2216,21 @@ export class SsisCanvasEngine {
       }
     }
 
-    // Optional diff overlay badge + live execution status badge + portability corner badge + fx badge on right
+    // P2-11: Prioritize & budget right-side header badges so they never collide with the task title.
+    const textX = iconBoxX + 34
+    const minRightLimit = textX + minCardTitleWidth
     let rightLimit = node.x + node.width - 10
     const portTier = this.resolvePortabilityTier(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
-    if (diffOverlay) {
+    if (diffOverlay && rightLimit - 56 >= minRightLimit) {
       rightLimit = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightLimit, node.y + 22, alpha, putLabel)
     }
-    if (execStatus) {
+    if (execStatus && rightLimit - 42 >= minRightLimit) {
       rightLimit = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightLimit, node.y + 22, alpha, putLabel)
     }
-    if (portTier && portTier !== 'nativeCrossPlatform' && this.camera.scale >= 0.35) {
+    if (portTier && portTier !== 'nativeCrossPlatform' && this.camera.scale >= 0.35 && rightLimit - 38 >= minRightLimit) {
       rightLimit = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightLimit, node.y + 22, alpha, putLabel)
     }
-    if (node.executable.propertyExpressions.length > 0) {
+    if (node.executable.propertyExpressions.length > 0 && rightLimit - 24 >= minRightLimit) {
       const fxW = 24
       rightLimit -= fxW
       g.roundRect(rightLimit, node.y + 14, fxW, 17, 4)
@@ -1909,7 +2241,6 @@ export class SsisCanvasEngine {
     }
 
     if (this.camera.scale >= 0.25) {
-      const textX = iconBoxX + 34
       const textMaxW = Math.max(40, rightLimit - textX)
       const titleStyle = this.styled(this.styles.title, node.executable.disabled ? c.muted : c.textStrong)
       const subStyle = this.styled(this.styles.sub, c.muted)
@@ -1945,7 +2276,7 @@ export class SsisCanvasEngine {
     }
 
     // Input & output ports
-    this.drawPorts(g, node, selected || hovered)
+    this.drawPorts(g, node, selected)
   }
 
   private drawPorts(g: Graphics, node: PlacedControlFlowNode, emphasize: boolean): void {
@@ -1970,7 +2301,6 @@ export class SsisCanvasEngine {
   private drawConstraint(
     edge: PlacedConstraint,
     selected: boolean,
-    hovered: boolean,
     putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
   ): void {
     const c = this.options.colors
@@ -1979,7 +2309,7 @@ export class SsisCanvasEngine {
     const baseColor = pc.value === 'Failure' ? c.error : pc.value === 'Completion' ? c.blue : c.success
     const color = selected ? c.accent : baseColor
     const alpha = pc.disabled ? 0.35 : 1
-    const width = selected ? 2.8 : hovered ? 2.4 : 1.9
+    const width = selected ? 2.8 : 1.9
 
     // Dashed line for OR (LogicalAnd === false) or disabled constraints
     if (!pc.logicalAnd || pc.disabled) {
@@ -2015,6 +2345,9 @@ export class SsisCanvasEngine {
   }
 
   dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.clearZoomSettleTimer()
     const root = this.options.root
     root.removeEventListener('wheel', this.onWheel)
     root.removeEventListener('pointerdown', this.onPointerDown)
@@ -2024,12 +2357,29 @@ export class SsisCanvasEngine {
     root.removeEventListener('lostpointercapture', this.onPointerCancel)
     root.removeEventListener('pointerleave', this.onPointerLeave)
     root.removeEventListener('dblclick', this.onDoubleClick)
+    root.style.cursor = ''
 
     this.pool.dispose()
     this.iconPool.dispose()
     this.iconTextures.dispose()
     this.fitted.clear()
+    if (this.gridTexture !== Texture.EMPTY) {
+      this.gridTexture.destroy(true)
+      this.gridTexture = Texture.EMPTY
+    }
+    const wasReady = this.host.ready
     this.host.dispose()
+    // P2-27: If disposed mid-init before PixiCanvasHost mounted our layers onto app.stage, destroy them explicitly so nothing leaks.
+    if (!wasReady) {
+      try { this.gridSprite.destroy() } catch { /* already destroyed */ }
+      try { this.containersLayer.destroy() } catch { /* already destroyed */ }
+      try { this.edgesLayer.destroy() } catch { /* already destroyed */ }
+      try { this.cardsLayer.destroy() } catch { /* already destroyed */ }
+      try { this.iconsLayer.destroy() } catch { /* already destroyed */ }
+      try { this.labelsLayer.destroy() } catch { /* already destroyed */ }
+      try { this.overlayLayer.destroy() } catch { /* already destroyed */ }
+      try { this.world.destroy() } catch { /* already destroyed */ }
+    }
     for (const style of [...Object.values(this.styles), ...this.toned.values()]) style.destroy()
     this.toned.clear()
   }

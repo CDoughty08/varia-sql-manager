@@ -105,6 +105,7 @@ export default function SchemaPropagationDrawer({
 }: SchemaPropagationDrawerProps) {
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => buildDefaultSelectedChangeIds(plan))
   const [severityFilter, setSeverityFilter] = useState<'all' | SsisSchemaPropagationSeverity>('all')
+  const [confirmHiddenApply, setConfirmHiddenApply] = useState(false)
 
   // Reset default selection whenever the plan identity/change set updates
   const planSignature = useMemo(
@@ -113,6 +114,7 @@ export default function SchemaPropagationDrawer({
   )
   useEffect(() => {
     setSelectedIds(buildDefaultSelectedChangeIds(plan))
+    setConfirmHiddenApply(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [planSignature])
 
@@ -126,6 +128,11 @@ export default function SchemaPropagationDrawer({
     [plan.changes, severityFilter]
   )
 
+  const visibleApplicableChanges = useMemo(
+    () => filteredChanges.filter(c => c.canApply && c.severity !== 'breaking'),
+    [filteredChanges]
+  )
+
   const hopGroups = useMemo(() => groupChangesByHop(filteredChanges), [filteredChanges])
 
   const selectedCount = useMemo(() => {
@@ -136,7 +143,18 @@ export default function SchemaPropagationDrawer({
     return n
   }, [applicableChanges, selectedIds])
 
+  const visibleSelectedCount = useMemo(() => {
+    let n = 0
+    for (const ch of visibleApplicableChanges) {
+      if (selectedIds.has(ch.changeId)) n++
+    }
+    return n
+  }, [visibleApplicableChanges, selectedIds])
+
+  const hiddenSelectedCount = Math.max(0, selectedCount - visibleSelectedCount)
+
   const toggleChange = (changeId: string) => {
+    setConfirmHiddenApply(false)
     setSelectedIds(prev => {
       const next = new Set(prev)
       if (next.has(changeId)) next.delete(changeId)
@@ -148,6 +166,7 @@ export default function SchemaPropagationDrawer({
   const toggleHopGroup = (group: HopGroup) => {
     const hopApplicable = group.changes.filter(c => c.canApply && c.severity !== 'breaking')
     if (hopApplicable.length === 0) return
+    setConfirmHiddenApply(false)
     const allSelected = hopApplicable.every(c => selectedIds.has(c.changeId))
     setSelectedIds(prev => {
       const next = new Set(prev)
@@ -160,15 +179,44 @@ export default function SchemaPropagationDrawer({
   }
 
   const selectSafeOnly = () => {
+    setConfirmHiddenApply(false)
     setSelectedIds(buildDefaultSelectedChangeIds(plan))
   }
 
   const selectAllApplicable = () => {
-    setSelectedIds(new Set(applicableChanges.map(c => c.changeId)))
+    setConfirmHiddenApply(false)
+    const scope = severityFilter === 'all' ? applicableChanges : visibleApplicableChanges
+    setSelectedIds(prev => {
+      if (severityFilter === 'all') return new Set(scope.map(c => c.changeId))
+      const next = new Set(prev)
+      for (const ch of scope) next.add(ch.changeId)
+      return next
+    })
   }
 
   const clearSelection = () => {
-    setSelectedIds(new Set())
+    setConfirmHiddenApply(false)
+    if (severityFilter === 'all') {
+      setSelectedIds(new Set())
+      return
+    }
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      for (const ch of visibleApplicableChanges) next.delete(ch.changeId)
+      return next
+    })
+  }
+
+  const uncheckHiddenSelected = () => {
+    setConfirmHiddenApply(false)
+    const visibleSet = new Set(visibleApplicableChanges.map(c => c.changeId))
+    setSelectedIds(prev => {
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (visibleSet.has(id)) next.add(id)
+      }
+      return next
+    })
   }
 
   const handleApplyClick = () => {
@@ -176,7 +224,22 @@ export default function SchemaPropagationDrawer({
       .filter(c => selectedIds.has(c.changeId))
       .map(c => c.changeId)
     if (orderedIds.length === 0) return
+    // P1-26: Never silently apply hidden filtered-out changes without explicit user confirmation.
+    if (hiddenSelectedCount > 0 && !confirmHiddenApply) {
+      setConfirmHiddenApply(true)
+      return
+    }
+    setConfirmHiddenApply(false)
     onApply(orderedIds)
+  }
+
+  const handleApplyVisibleOnly = () => {
+    const orderedVisibleIds = visibleApplicableChanges
+      .filter(c => selectedIds.has(c.changeId))
+      .map(c => c.changeId)
+    if (orderedVisibleIds.length === 0) return
+    setConfirmHiddenApply(false)
+    onApply(orderedVisibleIds)
   }
 
   return <section
@@ -224,7 +287,7 @@ export default function SchemaPropagationDrawer({
           type="button"
           className={`ssis-prop-filter-btn${severityFilter === 'all' ? ' is-active' : ''}`}
           aria-pressed={severityFilter === 'all'}
-          onClick={() => setSeverityFilter('all')}
+          onClick={() => { setSeverityFilter('all'); setConfirmHiddenApply(false) }}
         >
           All ({plan.totalCount})
         </button>
@@ -232,7 +295,7 @@ export default function SchemaPropagationDrawer({
           type="button"
           className={`ssis-prop-filter-btn${severityFilter === 'safe' ? ' is-active' : ''}`}
           aria-pressed={severityFilter === 'safe'}
-          onClick={() => setSeverityFilter('safe')}
+          onClick={() => { setSeverityFilter('safe'); setConfirmHiddenApply(false) }}
         >
           Safe ({plan.safeCount})
         </button>
@@ -240,7 +303,7 @@ export default function SchemaPropagationDrawer({
           type="button"
           className={`ssis-prop-filter-btn${severityFilter === 'warning' ? ' is-active' : ''}`}
           aria-pressed={severityFilter === 'warning'}
-          onClick={() => setSeverityFilter('warning')}
+          onClick={() => { setSeverityFilter('warning'); setConfirmHiddenApply(false) }}
         >
           Warnings ({plan.warningCount})
         </button>
@@ -248,7 +311,7 @@ export default function SchemaPropagationDrawer({
           type="button"
           className={`ssis-prop-filter-btn${severityFilter === 'breaking' ? ' is-active' : ''}`}
           aria-pressed={severityFilter === 'breaking'}
-          onClick={() => setSeverityFilter('breaking')}
+          onClick={() => { setSeverityFilter('breaking'); setConfirmHiddenApply(false) }}
         >
           Breaking ({plan.breakingCount})
         </button>
@@ -259,13 +322,28 @@ export default function SchemaPropagationDrawer({
           Safe only
         </button>
         <button type="button" className="ssis-lineage-clear-link" onClick={selectAllApplicable}>
-          All applicable ({applicableChanges.length})
+          {severityFilter === 'all' ? `All applicable (${applicableChanges.length})` : `All visible (${visibleApplicableChanges.length})`}
         </button>
         <button type="button" className="ssis-lineage-clear-link" onClick={clearSelection}>
-          None
+          {severityFilter === 'all' ? 'None' : 'Clear visible'}
         </button>
       </div>
     </div>
+
+    {hiddenSelectedCount > 0 && <div className="ssis-prop-alerts" role="status">
+      <div className="ssis-prop-alert-row">
+        <Icon name="warning" />
+        <span>
+          {hiddenSelectedCount} selected {hiddenSelectedCount === 1 ? 'change is' : 'changes are'} hidden by the active severity filter.
+        </span>
+        <button type="button" className="ssis-lineage-clear-link" onClick={() => { setSeverityFilter('all'); setConfirmHiddenApply(false) }}>
+          Show all
+        </button>
+        <button type="button" className="ssis-lineage-clear-link" onClick={uncheckHiddenSelected}>
+          Uncheck hidden
+        </button>
+      </div>
+    </div>}
 
     <div className="ssis-prop-body">
       {hopGroups.length === 0 ? <div className="ssis-lineage-empty">
@@ -346,28 +424,62 @@ export default function SchemaPropagationDrawer({
       <div className="ssis-prop-footer-note">
         <Icon name="history" />
         <span>
-          {selectedCount} of {applicableChanges.length} applicable changes selected · Applies in memory as 1 atomic Undo step (no disk write until Save)
+          {confirmHiddenApply
+            ? `Confirm applying all ${selectedCount} selected changes (including ${hiddenSelectedCount} hidden by filter)?`
+            : hiddenSelectedCount > 0
+              ? `${selectedCount} selected (${hiddenSelectedCount} hidden by filter) · Applies in memory as 1 atomic Undo step`
+              : `${selectedCount} of ${applicableChanges.length} applicable changes selected · Applies in memory as 1 atomic Undo step (no disk write until Save)`}
         </span>
       </div>
       <div className="ssis-prop-footer-actions">
-        <button
-          type="button"
-          className="ui-button"
-          data-control-variant="secondary"
-          disabled={applying}
-          onClick={onClose}
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          className="ui-button primary"
-          disabled={applying || selectedCount === 0}
-          onClick={handleApplyClick}
-        >
-          <Icon name={applying ? 'loading' : 'check'} spin={applying} />
-          <span>{applying ? 'Applying…' : `Apply Selected (${selectedCount})`}</span>
-        </button>
+        {confirmHiddenApply ? <>
+          <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={applying}
+            onClick={() => setConfirmHiddenApply(false)}
+          >
+            Back
+          </button>
+          {visibleSelectedCount > 0 && <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={applying}
+            onClick={handleApplyVisibleOnly}
+          >
+            <span>Apply Visible Only ({visibleSelectedCount})</span>
+          </button>}
+          <button
+            type="button"
+            className="ui-button primary"
+            disabled={applying}
+            onClick={handleApplyClick}
+          >
+            <Icon name={applying ? 'loading' : 'check'} spin={applying} />
+            <span>{applying ? 'Applying…' : `Confirm Apply All (${selectedCount})`}</span>
+          </button>
+        </> : <>
+          <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={applying}
+            onClick={onClose}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="ui-button primary"
+            disabled={applying || selectedCount === 0}
+            onClick={handleApplyClick}
+          >
+            <Icon name={applying ? 'loading' : 'check'} spin={applying} />
+            <span>{applying ? 'Applying…' : hiddenSelectedCount > 0 ? `Apply Selected (${selectedCount}, ${hiddenSelectedCount} hidden)` : `Apply Selected (${selectedCount})`}</span>
+          </button>
+        </>}
       </div>
     </footer>
   </section>

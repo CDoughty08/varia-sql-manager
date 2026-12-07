@@ -1,6 +1,12 @@
 // Lightweight active canvas controller registry & PR 3B Data Flow extension slot (zero import cycles).
 import type { ReactNode } from 'react'
-import type { SsisConstraintValue, SsisExecutableDto, SsisPackageGraphDto } from '../../../../shared/ssis-studio/graph'
+import type {
+  SsisCanvasLayoutDto,
+  SsisConstraintValue,
+  SsisExecutableDto,
+  SsisLayoutSidecarDto,
+  SsisPackageGraphDto
+} from '../../../../shared/ssis-studio/graph'
 import type { SsisNodeHeatMetric } from '../../../../shared/ssis-studio/perf'
 import type { SsisPortabilityTier } from '../../../../shared/ssis-studio/portability'
 
@@ -75,6 +81,15 @@ export interface SsisDataFlowSlotProps {
   readonly dataFlowTasks: readonly SsisExecutableDto[]
   readonly activeTaskId: string | null
   readonly onSelectTask: (taskId: string) => void
+  readonly active?: boolean
+  readonly packageDirty?: boolean
+  readonly onEnsurePackageSaved?: () => Promise<boolean>
+  readonly getAuthoritativeSidecar?: () => SsisLayoutSidecarDto
+  readonly onSidecarLayoutUpdated?: (
+    taskKey: string,
+    taskLayout: SsisCanvasLayoutDto,
+    seededFromDesignTime?: boolean
+  ) => SsisLayoutSidecarDto
   readonly heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
   readonly portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
   readonly focusComponentId?: string | null
