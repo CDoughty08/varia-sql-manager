@@ -1586,7 +1586,7 @@ public sealed class SsisEngineExecutor
                 }
 
                 var content = ReadBoundedIspacEntryText(entry, maxEntryBytes, maxTotalBytes, ref totalReadAcrossArchive);
-                EnsureUnencryptedIspacEntryFailClosed(content, name);
+                EnsureUnencryptedIspacEntryFailClosed(content, name, maxEntryBytes);
 
                 if (isManifest)
                 {
@@ -1671,11 +1671,11 @@ public sealed class SsisEngineExecutor
         return text;
     }
 
-    private static void EnsureUnencryptedIspacEntryFailClosed(string xml, string entryName)
+    private static void EnsureUnencryptedIspacEntryFailClosed(string xml, string entryName, long maxEntryBytes)
     {
         if (string.IsNullOrWhiteSpace(xml)) return;
 
-        var doc = SsisXml.Parse(xml);
+        var doc = SsisXml.Parse(xml, new SsisXmlLimits(MaxCharacters: maxEntryBytes));
         var root = doc.Root;
         if (root is null) return;
 
