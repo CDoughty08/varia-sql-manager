@@ -169,11 +169,15 @@ internal sealed class RemovePluginHandler : ISsisStudioHandler
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioPluginsRemoveArgs>(parameters, json);
+        if (!args.WorkspaceTrusted)
+        {
+            throw new SsisCoreException(
+                PluginErrorCodes.UntrustedWorkspace,
+                "Cannot remove SSIS plugin bundles in Restricted (Untrusted) Mode. Trust the workspace first.");
+        }
         SsisStudioLimits.RequireBounded(args.Id, "id", 64);
         SsisStudioLimits.RequireBounded(args.Version, "version", 64);
-        var workspaceRoot = args.WorkspaceTrusted
-            ? SsisPluginDtoMapper.ValidateOptionalWorkspaceRoot(args.WorkspaceRoot)
-            : null;
+        var workspaceRoot = SsisPluginDtoMapper.ValidateOptionalWorkspaceRoot(args.WorkspaceRoot);
         var store = SsisPluginDtoMapper.CreateStore(args.StoreRoot);
 
         var removed = store.RemovePlugin(args.Id, args.Version, workspaceRoot, args.WorkspaceTrusted);

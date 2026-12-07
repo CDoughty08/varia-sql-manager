@@ -641,7 +641,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
 {
     public string MethodName => "ssisStudio.saveDataFlow";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioSaveDataFlowArgs>(parameters, json);
@@ -661,6 +661,11 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
         if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
+
+        var sidecarPath = args.TaskLayout is not null
+            ? VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg)
+            : null;
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
 
         var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
         if (package.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
@@ -685,12 +690,23 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
             null => package.RawDesignTimeProperties is not null ? DtsxSaveMode.MixedTeam : DtsxSaveMode.CleanGit,
         };
 
-        var xml = DtsxSerializer.Write(package, saveMode);
-        if (SsisProjectInspector.RequiresPassword(package.ProtectionLevel))
+        var requiresPassword = SsisProjectInspector.RequiresPassword(package.ProtectionLevel);
+        var effectivePassword = passwordUsed;
+        if (requiresPassword
+            && string.IsNullOrEmpty(effectivePassword)
+            && !string.IsNullOrWhiteSpace(args.SolutionSessionId)
+            && !string.IsNullOrWhiteSpace(args.ProjectKey)
+            && state.TryGetProjectPassword(args.SolutionSessionId, args.ProjectKey, out var cached))
         {
-            if (string.IsNullOrEmpty(passwordUsed))
-                throw new RequestException(SsisErrorCodes.InvalidPassword, "Password-protected package requires an unlocked project session before saving.");
-            xml = state.PasswordCrypto.EncryptPackageXml(xml, passwordUsed.AsSpan(), package.ProtectionLevel);
+            effectivePassword = cached;
+        }
+        if (requiresPassword && string.IsNullOrEmpty(effectivePassword))
+            throw new RequestException(SsisErrorCodes.InvalidPassword, "Password-protected package requires an unlocked project session before saving.");
+
+        var xml = DtsxSerializer.Write(package, saveMode, stripSensitive: !requiresPassword);
+        if (requiresPassword)
+        {
+            xml = state.PasswordCrypto.EncryptPackageXml(xml, effectivePassword!.AsSpan(), package.ProtectionLevel);
         }
 
         PackageGraphMapper.WriteTextAtomic(canonicalRoot, resolvedPkg, xml);
@@ -712,8 +728,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
                 EventHandlers: []);
             var parsed = PackageGraphMapper.FromLayoutDto(tempDto);
             sidecar.DataFlows[taskRefId] = parsed.DataFlows[taskRefId];
-            var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
-            PackageGraphMapper.WriteSidecarPreservingUnknownSections(canonicalRoot, sidecarPath, sidecar);
+            PackageGraphMapper.WriteSidecarPreservingUnknownSections(canonicalRoot, sidecarPath!, sidecar);
             layoutSaved = true;
         }
 
@@ -724,11 +739,11 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
             VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, resolvedPkg, package, persistIfSeeded: false),
             lineage);
 
-        return Task.FromResult<object>(new SsisStudioSaveDataFlowResult(
+        return new SsisStudioSaveDataFlowResult(
             Saved: true,
             LayoutSaved: layoutSaved,
             ComponentCount: task.DataFlow!.Components.Count,
-            DataFlow: reloaded));
+            DataFlow: reloaded);
     }
 
     internal static List<DataFlowComponentEdit> MapComponentEdits(List<SsisStudioDataFlowComponentEditDto> components)
@@ -1027,18 +1042,18 @@ internal sealed class SsisMetadataRefreshService
         var engineUsed = "none";
         var updatedCount = 0;
         var warnings = new List<string>();
+        List<DataFlowColumnEdit> refreshedEdits;
 
         // Path 1: Apply pre-refreshed columns returned in memory from Windows Varia.SsisHost (ReinitializeMetaData).
         if (args.HostRefreshedColumns is { Count: > 0 })
         {
             if (args.HostRefreshedColumns.Count > SsisDataFlowLimits.MaxColumnsPerComponent)
                 throw new RequestException("INVALID_PARAMS", "Refreshed column list exceeds maximum bound.");
-            var mapped = args.HostRefreshedColumns.Select(c =>
+            refreshedEdits = args.HostRefreshedColumns.Select(c =>
             {
                 SsisStudioLimits.RequireBounded(c.Name, "column.name", SsisDataFlowLimits.MaxNameChars);
                 return new DataFlowColumnEdit(c.LineageId ?? string.Empty, c.Name, c.DataType, c.Length, c.Precision, c.Scale, c.CodePage);
             }).ToList();
-            updatedCount = DataFlowPipelineEditor.ApplyRefreshedColumns(targetComp, mapped, preserveExistingLineageIds: true);
             engineUsed = "ssishost";
         }
         // Path 2: Flat File inference fallback (explicit flatFilePath OR FlatFileSource component).
@@ -1047,15 +1062,14 @@ internal sealed class SsisMetadataRefreshService
             var flatFilePath = args.FlatFilePath;
             if (string.IsNullOrWhiteSpace(flatFilePath))
             {
-                flatFilePath = ResolveFlatFilePathFromPackage(package, targetComp);
+                flatFilePath = ResolveFlatFilePath(package, targetComp, canonicalRoot, resolvedPkg, args);
             }
             if (string.IsNullOrWhiteSpace(flatFilePath))
             {
                 throw new RequestException("INVALID_PARAMS", "Flat File path is required to infer columns for this Flat File Source.");
             }
             var delim = !string.IsNullOrEmpty(args.FlatFileDelimiter) ? args.FlatFileDelimiter[0] : (char?)null;
-            var inferred = SsisFlatFileColumnInferrer.InferFromFile(canonicalRoot, flatFilePath, delim, args.FlatFileHasHeader);
-            updatedCount = DataFlowPipelineEditor.ApplyRefreshedColumns(targetComp, inferred, preserveExistingLineageIds: true);
+            refreshedEdits = SsisFlatFileColumnInferrer.InferFromFile(canonicalRoot, flatFilePath, delim, args.FlatFileHasHeader);
             engineUsed = "flatfile";
         }
         // Path 3: Cross-platform SQL Server sp_describe_first_result_set fallback!
@@ -1110,7 +1124,7 @@ internal sealed class SsisMetadataRefreshService
             }
             else
             {
-                var (rawConnStr, connPassword) = ResolveSqlConnectionString(package, targetComp, canonicalRoot, args);
+                var (rawConnStr, connPassword) = ResolveSqlConnectionString(package, targetComp, canonicalRoot, resolvedPkg, args);
                 var sqlClientConnStr = SsisConnectionSecretHelper.BuildSqlClientConnectionString(rawConnStr, connPassword, timeoutSeconds);
                 try
                 {
@@ -1131,25 +1145,62 @@ internal sealed class SsisMetadataRefreshService
                 }
             }
 
-            var edits = described.Select(MapSqlColumnToSsis).ToList();
-            updatedCount = DataFlowPipelineEditor.ApplyRefreshedColumns(targetComp, edits, preserveExistingLineageIds: true);
+            refreshedEdits = described.Select(MapSqlColumnToSsis).ToList();
             engineUsed = "sp_describe_first_result_set";
         }
 
         // Persist updated package only if caller requested persistToDisk (default false so user keeps Undo/Clean-Git control!).
+        // Acquire per-path file lock and re-load the latest package on disk before applying & saving so concurrent
+        // saves are never clobbered and the lock is never held across a network SQL probe.
         var savedToDisk = false;
         if (args.PersistToDisk == true)
         {
-            var saveMode = package.RawDesignTimeProperties is not null ? DtsxSaveMode.MixedTeam : DtsxSaveMode.CleanGit;
-            var xml = DtsxSerializer.Write(package, saveMode);
-            if (SsisProjectInspector.RequiresPassword(package.ProtectionLevel))
+            using var fileLock = await state.AcquireFileLockAsync(resolvedPkg, token).ConfigureAwait(false);
+            (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(
+                state,
+                canonicalRoot,
+                resolvedPkg,
+                args.SolutionSessionId,
+                args.ProjectKey);
+            if (package.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
             {
-                if (string.IsNullOrEmpty(passwordUsed))
-                    throw new RequestException(SsisErrorCodes.InvalidPassword, "Password-protected package requires an unlocked session.");
-                xml = state.PasswordCrypto.EncryptPackageXml(xml, passwordUsed.AsSpan(), package.ProtectionLevel);
+                throw new RequestException(
+                    "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                    $"Metadata Refresh fails closed on {package.ProtectionLevel} packages.");
+            }
+            task = DataFlowPipelineEditor.FindDataFlowTask(package, args.TaskId)
+                ?? throw new RequestException("NOT_FOUND", $"Data Flow task '{args.TaskId}' was not found.");
+            task.DataFlow ??= new DtsxDataFlowPipeline { Version = "1" };
+            targetComp = LocateTargetComponent(task.DataFlow, args.ComponentId)
+                ?? throw new RequestException("NOT_FOUND", "No Data Flow component was found to refresh metadata.");
+
+            updatedCount = DataFlowPipelineEditor.ApplyRefreshedColumns(targetComp, refreshedEdits, preserveExistingLineageIds: true);
+
+            var requiresPassword = SsisProjectInspector.RequiresPassword(package.ProtectionLevel);
+            var effectivePassword = passwordUsed;
+            if (requiresPassword
+                && string.IsNullOrEmpty(effectivePassword)
+                && !string.IsNullOrWhiteSpace(args.SolutionSessionId)
+                && !string.IsNullOrWhiteSpace(args.ProjectKey)
+                && state.TryGetProjectPassword(args.SolutionSessionId, args.ProjectKey, out var cached))
+            {
+                effectivePassword = cached;
+            }
+            if (requiresPassword && string.IsNullOrEmpty(effectivePassword))
+                throw new RequestException(SsisErrorCodes.InvalidPassword, "Password-protected package requires an unlocked session.");
+
+            var saveMode = package.RawDesignTimeProperties is not null ? DtsxSaveMode.MixedTeam : DtsxSaveMode.CleanGit;
+            var xml = DtsxSerializer.Write(package, saveMode, stripSensitive: !requiresPassword);
+            if (requiresPassword)
+            {
+                xml = state.PasswordCrypto.EncryptPackageXml(xml, effectivePassword!.AsSpan(), package.ProtectionLevel);
             }
             PackageGraphMapper.WriteTextAtomic(canonicalRoot, resolvedPkg, xml);
             savedToDisk = true;
+        }
+        else
+        {
+            updatedCount = DataFlowPipelineEditor.ApplyRefreshedColumns(targetComp, refreshedEdits, preserveExistingLineageIds: true);
         }
 
         var lineage = DataFlowLineageEngine.Analyze(task.DataFlow);
@@ -1203,70 +1254,193 @@ internal sealed class SsisMetadataRefreshService
         return (null, parts[0]);
     }
 
-    private static string? ResolveFlatFilePathFromPackage(DtsxPackage package, DtsxPipelineComponent component)
+    private static DtsxPipelineComponent? LocateTargetComponent(DtsxDataFlowPipeline pipeline, string? componentId)
     {
-        var connRef = component.Connections.FirstOrDefault();
-        if (connRef is null) return null;
-        var matched = package.ConnectionManagers.FirstOrDefault(cm =>
-            (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerId) && cm.DtsId.Equals(connRef.ConnectionManagerId, StringComparison.OrdinalIgnoreCase))
-            || (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerRefId) && connRef.ConnectionManagerRefId.Contains(cm.ObjectName, StringComparison.OrdinalIgnoreCase)));
-        return matched?.ConnectionString?.Trim();
+        if (!string.IsNullOrWhiteSpace(componentId))
+        {
+            var wanted = componentId.Trim();
+            return pipeline.Components.FirstOrDefault(c =>
+                    DataFlowComponentCatalog.ResolveComponentKey(c).Equals(wanted, StringComparison.OrdinalIgnoreCase))
+                ?? pipeline.Components.FirstOrDefault(c =>
+                    !string.IsNullOrWhiteSpace(c.Id) && c.Id.Equals(wanted, StringComparison.OrdinalIgnoreCase))
+                ?? pipeline.Components.FirstOrDefault(c =>
+                    !string.IsNullOrWhiteSpace(c.RefId) && c.RefId.Equals(wanted, StringComparison.OrdinalIgnoreCase))
+                ?? pipeline.Components.FirstOrDefault(c =>
+                    c.Name.Equals(wanted, StringComparison.OrdinalIgnoreCase));
+        }
+
+        return pipeline.Components.FirstOrDefault(c => DataFlowComponentCatalog.Classify(c).Role == DataFlowComponentRole.Source)
+            ?? pipeline.Components.FirstOrDefault();
     }
 
-    private (string ConnectionString, string? Password) ResolveSqlConnectionString(
+    internal static string StripExternalSuffix(string value)
+    {
+        var trimmed = value.Trim();
+        return trimmed.EndsWith(":external", StringComparison.OrdinalIgnoreCase)
+            ? trimmed[..^9].Trim()
+            : trimmed;
+    }
+
+    internal static string? ExtractConnectionManagerNameFromRefId(string? refId)
+    {
+        if (string.IsNullOrWhiteSpace(refId)) return null;
+        var normalized = StripExternalSuffix(refId);
+        const string marker = "ConnectionManagers[";
+        var idx = normalized.LastIndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return null;
+        var start = idx + marker.Length;
+        var end = normalized.IndexOf(']', start);
+        if (end <= start) return null;
+        return normalized[start..end].Trim();
+    }
+
+    internal static bool IsExplicitProjectConnectionRef(DtsxComponentConnection? connRef)
+    {
+        if (connRef is null) return false;
+        if (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerId)
+            && connRef.ConnectionManagerId.Trim().EndsWith(":external", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerRefId))
+        {
+            var trimmed = connRef.ConnectionManagerRefId.Trim();
+            if (trimmed.StartsWith("Project.ConnectionManagers[", StringComparison.OrdinalIgnoreCase)
+                || trimmed.EndsWith(":external", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal static bool MatchesConnectionRef(ConnectionManagerDocument cm, DtsxComponentConnection connRef)
+    {
+        if (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerId) && !string.IsNullOrWhiteSpace(cm.DtsId))
+        {
+            // When both explicit DTSIDs are present, treat GUID equality as authoritative — never let
+            // a same-named connection in another scope hijack a contradicting DTSID.
+            return StripExternalSuffix(cm.DtsId).Equals(
+                StripExternalSuffix(connRef.ConnectionManagerId),
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerRefId))
+        {
+            var normRef = StripExternalSuffix(connRef.ConnectionManagerRefId);
+            if (!string.IsNullOrWhiteSpace(cm.RefId)
+                && StripExternalSuffix(cm.RefId).Equals(normRef, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var parsedName = ExtractConnectionManagerNameFromRefId(normRef);
+            if (!string.IsNullOrWhiteSpace(parsedName))
+            {
+                return !string.IsNullOrWhiteSpace(cm.ObjectName)
+                    && cm.ObjectName.Equals(parsedName, StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (!string.IsNullOrWhiteSpace(cm.ObjectName)
+                && cm.ObjectName.Equals(normRef, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private (ConnectionManagerDocument Matched, bool IsProjectScoped, string? ProjectDir)? ResolveConnectionManager(
         DtsxPackage package,
         DtsxPipelineComponent component,
         string canonicalRoot,
         SsisStudioRefreshMetadataArgs args)
     {
         var connRef = component.Connections.FirstOrDefault();
-        ConnectionManagerDocument? matched = null;
-        if (connRef is not null)
+        var explicitProjectRef = IsExplicitProjectConnectionRef(connRef);
+        string? projectDir = null;
+        string? resolvedDtproj = null;
+        if (!string.IsNullOrWhiteSpace(args.ProjectPath))
         {
-            matched = package.ConnectionManagers.FirstOrDefault(cm =>
-                (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerId) && cm.DtsId.Equals(connRef.ConnectionManagerId, StringComparison.OrdinalIgnoreCase))
-                || (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerRefId) && connRef.ConnectionManagerRefId.Contains(cm.ObjectName, StringComparison.OrdinalIgnoreCase)));
+            resolvedDtproj = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.ProjectPath);
+            var rawDir = Path.GetDirectoryName(resolvedDtproj);
+            if (!string.IsNullOrEmpty(rawDir))
+            {
+                projectDir = SsisPathGuard.CanonicalizeRoot(rawDir);
+            }
         }
 
-        // Also check project .conmgr files if projectPath was supplied
-        if (matched is null && !string.IsNullOrWhiteSpace(args.ProjectPath))
+        if (!explicitProjectRef && connRef is not null)
         {
-            var resolvedDtproj = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.ProjectPath);
-            var projectDir = Path.GetDirectoryName(resolvedDtproj);
-            if (!string.IsNullOrEmpty(projectDir))
+            var pkgMatch = package.ConnectionManagers.FirstOrDefault(cm => MatchesConnectionRef(cm, connRef));
+            if (pkgMatch is not null)
             {
-                var safeDir = SsisPathGuard.CanonicalizeRoot(projectDir);
-                var dtprojDoc = SsisXml.LoadFile(canonicalRoot, resolvedDtproj);
-                var proj = SsisProjectSerializer.Parse(SsisXml.WriteCanonical(dtprojDoc), Path.GetFileNameWithoutExtension(resolvedDtproj));
-                string? projPass = null;
-                if (!string.IsNullOrWhiteSpace(args.SolutionSessionId) && !string.IsNullOrWhiteSpace(args.ProjectKey))
+                return (pkgMatch, false, projectDir);
+            }
+        }
+
+        // Check project .conmgr files (decrypting .dtproj first when EncryptAllWithPassword / encrypted).
+        if (resolvedDtproj is not null && projectDir is not null)
+        {
+            var dtprojDoc = SsisXml.LoadFile(canonicalRoot, resolvedDtproj);
+            var dtprojXml = SsisXml.WriteCanonical(dtprojDoc);
+            string? projPass = null;
+            if (!string.IsNullOrWhiteSpace(args.SolutionSessionId) && !string.IsNullOrWhiteSpace(args.ProjectKey))
+            {
+                state.TryGetProjectPassword(args.SolutionSessionId, args.ProjectKey, out projPass);
+            }
+            if (SsisProjectInspector.HasEncryptedXml(dtprojDoc)
+                && !string.IsNullOrEmpty(projPass)
+                && state.PasswordCrypto is SsisPasswordCryptoProvider provider)
+            {
+                dtprojXml = provider.DecryptDtprojXml(dtprojXml, projPass.AsSpan());
+            }
+            var proj = SsisProjectSerializer.Parse(dtprojXml, Path.GetFileNameWithoutExtension(resolvedDtproj));
+            foreach (var cmEntry in proj.ConnectionManagers)
+            {
+                try
                 {
-                    state.TryGetProjectPassword(args.SolutionSessionId, args.ProjectKey, out projPass);
+                    var cmDoc = SsisConnectionProjectIo.LoadConmgr(state, projectDir, cmEntry.RelativePath, projPass);
+                    if (connRef is null || MatchesConnectionRef(cmDoc, connRef))
+                    {
+                        return (cmDoc, true, projectDir);
+                    }
                 }
-                foreach (var cmEntry in proj.ConnectionManagers)
+                catch
                 {
-                    try
-                    {
-                        var cmDoc = SsisConnectionProjectIo.LoadConmgr(state, safeDir, cmEntry.RelativePath, projPass);
-                        if (connRef is null
-                            || (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerId) && cmDoc.DtsId.Equals(connRef.ConnectionManagerId, StringComparison.OrdinalIgnoreCase))
-                            || (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerRefId) && connRef.ConnectionManagerRefId.Contains(cmDoc.ObjectName, StringComparison.OrdinalIgnoreCase)))
-                        {
-                            matched = cmDoc;
-                            break;
-                        }
-                    }
-                    catch
-                    {
-                        // Continue scanning other connection managers.
-                    }
+                    // Continue scanning other connection managers.
                 }
             }
         }
 
-        if (matched is null)
+        return null;
+    }
+
+    private string? ResolveFlatFilePath(
+        DtsxPackage package,
+        DtsxPipelineComponent component,
+        string canonicalRoot,
+        string resolvedPkg,
+        SsisStudioRefreshMetadataArgs args)
+    {
+        _ = resolvedPkg;
+        var resolved = ResolveConnectionManager(package, component, canonicalRoot, args);
+        return resolved?.Matched.ConnectionString?.Trim();
+    }
+
+    private (string ConnectionString, string? Password) ResolveSqlConnectionString(
+        DtsxPackage package,
+        DtsxPipelineComponent component,
+        string canonicalRoot,
+        string resolvedPkg,
+        SsisStudioRefreshMetadataArgs args)
+    {
+        var resolved = ResolveConnectionManager(package, component, canonicalRoot, args);
+        if (resolved is null)
             throw new RequestException("NOT_FOUND", $"Could not resolve a SQL Server connection manager for component '{component.Name}'. Select a SQL Workbench connection or configure a connection manager.");
 
+        var (matched, isProjectScoped, projectDir) = resolved.Value;
         if (!SsisConnectionSecretHelper.IsSqlServerConnection(matched.CreationName, matched.ConnectionString))
             throw new RequestException("UNSUPPORTED_PROVIDER", $"Connection manager '{matched.ObjectName}' ({matched.CreationName}) is not a SQL Server connection.");
 
@@ -1274,10 +1448,35 @@ internal sealed class SsisMetadataRefreshService
         if (string.IsNullOrEmpty(password) && !string.IsNullOrWhiteSpace(args.SolutionSessionId) && !string.IsNullOrWhiteSpace(args.ProjectKey))
         {
             var key = !string.IsNullOrWhiteSpace(matched.DtsId) ? matched.DtsId : matched.ObjectName;
-            var owner = SsisConnectionSecretHelper.SecretSlotOwnerId("project", key);
-            if (state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", owner, "Password", out var staged))
+            if (isProjectScoped)
             {
-                password = staged;
+                var owner = SsisConnectionSecretHelper.SecretSlotOwnerId("project", key);
+                if (state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", owner, "Password", out var staged))
+                {
+                    password = staged;
+                }
+            }
+            else
+            {
+                var baseDir = projectDir ?? canonicalRoot;
+                var pkgRel = Path.GetRelativePath(baseDir, resolvedPkg).Replace('\\', '/');
+                var pkgOwner = SsisConnectionSecretHelper.SecretSlotOwnerId("package", key, pkgRel);
+                if (state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", pkgOwner, "Password", out var staged))
+                {
+                    password = staged;
+                }
+                else if (projectDir is not null)
+                {
+                    var rootRel = Path.GetRelativePath(canonicalRoot, resolvedPkg).Replace('\\', '/');
+                    if (!rootRel.Equals(pkgRel, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var rootOwner = SsisConnectionSecretHelper.SecretSlotOwnerId("package", key, rootRel);
+                        if (state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", rootOwner, "Password", out var rootStaged))
+                        {
+                            password = rootStaged;
+                        }
+                    }
+                }
             }
         }
 

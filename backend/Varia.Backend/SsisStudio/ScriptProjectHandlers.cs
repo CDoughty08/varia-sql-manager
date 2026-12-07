@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Varia.Ssis.Core;
+using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.Scripts;
 
 namespace Varia.Backend.SsisStudio;
@@ -14,7 +15,7 @@ namespace Varia.Backend.SsisStudio;
 /// Electron Main's <c>ScriptBuildRunner</c> executes builds directly from the staged folder.
 /// </para>
 /// </summary>
-internal sealed class InspectPackageScriptsHandler : ISsisStudioHandler
+internal sealed class InspectPackageScriptsHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
 {
     public string MethodName => "ssisStudio.scripts.inspect";
 
@@ -24,10 +25,12 @@ internal sealed class InspectPackageScriptsHandler : ISsisStudioHandler
         var args = SsisStudioLimits.Deserialize<SsisStudioScriptsInspectArgs>(parameters, json);
         SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
         SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        if (args.SolutionSessionId is not null) SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null) SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
 
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
         var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
-        var package = DtsxSerializer.LoadFile(canonicalRoot, resolvedPkg);
+        var (package, _) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
         var entries = ExternalizedScriptStore.InspectPackageScripts(canonicalRoot, resolvedPkg, package);
 
         var dtos = entries
@@ -59,13 +62,13 @@ internal sealed class InspectPackageScriptsHandler : ISsisStudioHandler
     }
 }
 
-internal sealed class ExtractScriptHandler : ISsisStudioHandler
+internal sealed class ExtractScriptHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     public string MethodName => "ssisStudio.scripts.extract";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioScriptsExtractArgs>(parameters, json);
@@ -76,6 +79,8 @@ internal sealed class ExtractScriptHandler : ISsisStudioHandler
         {
             SsisStudioLimits.RequireBounded(args.SourcePath, "sourcePath", SsisStudioLimits.MaxPathChars);
         }
+        if (args.SolutionSessionId is not null) SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null) SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
 
         var targetVersion = SsisTargetServerVersion.SqlServer2022;
         if (!string.IsNullOrWhiteSpace(args.TargetServerVersion)
@@ -86,7 +91,10 @@ internal sealed class ExtractScriptHandler : ISsisStudioHandler
 
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
         var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
-        var package = DtsxSerializer.LoadFile(canonicalRoot, resolvedPkg);
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
+
+        var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
 
         var stripBinaries = args.StripSourceBinaries ?? true;
         var result = ExternalizedScriptStore.ExtractToExternalFolder(
@@ -100,27 +108,67 @@ internal sealed class ExtractScriptHandler : ISsisStudioHandler
 
         if (result.StrippedSourceBinary && (args.WriteUpdatedPackage ?? false))
         {
-            RequireUnencryptedPackageForWrite(package, "write updated package after extracting script");
-            var saveMode = ResolveSaveMode(package, args.CleanGitMode);
-            var updatedXml = DtsxSerializer.Write(package, saveMode);
-            WriteAtomicUtf8(resolvedPkg, updatedXml);
+            SavePackageWithProtection(
+                state,
+                resolvedPkg,
+                package,
+                passwordUsed,
+                args.SolutionSessionId,
+                args.ProjectKey,
+                args.CleanGitMode,
+                "write updated package after extracting script");
         }
 
-        return Task.FromResult<object>(new SsisStudioScriptsExtractResult(
+        return new SsisStudioScriptsExtractResult(
             result.SourcePath,
             result.VstaProjectName,
             [.. result.WrittenFiles],
-            result.StrippedSourceBinary));
+            result.StrippedSourceBinary);
     }
 
-    internal static void RequireUnencryptedPackageForWrite(DtsxPackage package, string operation)
+    internal static void SavePackageWithProtection(
+        SsisStudioWorkspaceState state,
+        string destPkg,
+        DtsxPackage package,
+        string? passwordUsed,
+        string? solutionSessionId,
+        string? projectKey,
+        bool? cleanGitMode,
+        string operation)
     {
-        if (package.ProtectionLevel != SsisProtectionLevel.DontSaveSensitive)
+        if (package.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
         {
             throw new RequestException(
                 SsisErrorCodes.UnsupportedProtectionLevel,
-                $"Cannot {operation} for package with ProtectionLevel '{package.ProtectionLevel}' without re-encryption support. Switch to DontSaveSensitive or save through an encrypted project build.");
+                $"Cannot {operation} for package with ProtectionLevel '{package.ProtectionLevel}' without DPAPI re-encryption.");
         }
+
+        string? effectivePassword = passwordUsed;
+        var requiresPassword = SsisProjectInspector.RequiresPassword(package.ProtectionLevel);
+        if (requiresPassword)
+        {
+            if (string.IsNullOrEmpty(effectivePassword)
+                && !string.IsNullOrWhiteSpace(solutionSessionId)
+                && !string.IsNullOrWhiteSpace(projectKey)
+                && state.TryGetProjectPassword(solutionSessionId, projectKey, out var cached))
+            {
+                effectivePassword = cached;
+            }
+            if (string.IsNullOrEmpty(effectivePassword))
+            {
+                throw new SsisCoreException(
+                    SsisErrorCodes.InvalidPassword,
+                    $"Cannot {operation} for password-protected package without an unlocked project session.");
+            }
+        }
+
+        var saveMode = ResolveSaveMode(package, cleanGitMode);
+        var updatedXml = DtsxSerializer.Write(package, saveMode, stripSensitive: !requiresPassword);
+        if (requiresPassword)
+        {
+            updatedXml = state.PasswordCrypto.EncryptPackageXml(updatedXml, effectivePassword!.AsSpan(), package.ProtectionLevel);
+        }
+        WriteAtomicUtf8(destPkg, updatedXml);
     }
 
     internal static DtsxSaveMode ResolveSaveMode(DtsxPackage package, bool? cleanGitMode)
@@ -151,7 +199,7 @@ internal sealed class ExtractScriptHandler : ISsisStudioHandler
     }
 }
 
-internal sealed class StageTierAScriptHandler : ISsisStudioHandler
+internal sealed class StageTierAScriptHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
 {
     public string MethodName => "ssisStudio.scripts.stageTierA";
 
@@ -169,6 +217,8 @@ internal sealed class StageTierAScriptHandler : ISsisStudioHandler
         if (args.PreCachedILRepackExePath is not null) SsisStudioLimits.RequireBounded(args.PreCachedILRepackExePath, "preCachedILRepackExePath", SsisStudioLimits.MaxPathChars);
         if (args.VstaProjectNameOverride is not null) SsisStudioLimits.RequireBounded(args.VstaProjectNameOverride, "vstaProjectNameOverride", 128);
         if (args.TargetServerVersionOverride is not null) SsisStudioLimits.RequireBounded(args.TargetServerVersionOverride, "targetServerVersionOverride", 64);
+        if (args.SolutionSessionId is not null) SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null) SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
 
         if (args.NuGetPackageSources is { Count: > 16 })
         {
@@ -204,7 +254,7 @@ internal sealed class StageTierAScriptHandler : ISsisStudioHandler
         if (!string.IsNullOrWhiteSpace(args.PackagePath))
         {
             resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
-            package = DtsxSerializer.LoadFile(canonicalRoot, resolvedPkg);
+            (package, _) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
         }
 
         var refOptions = new SsisReferenceDiscoveryOptions(
@@ -246,11 +296,11 @@ internal sealed class StageTierAScriptHandler : ISsisStudioHandler
     }
 }
 
-internal sealed class FinalizeTierAScriptHandler : ISsisStudioHandler
+internal sealed class FinalizeTierAScriptHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
 {
     public string MethodName => "ssisStudio.scripts.finalizeTierA";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioScriptsFinalizeTierAArgs>(parameters, json);
@@ -263,6 +313,8 @@ internal sealed class FinalizeTierAScriptHandler : ISsisStudioHandler
         if (args.PackagePath is not null) SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
         if (args.OutputPackagePath is not null) SsisStudioLimits.RequireBounded(args.OutputPackagePath, "outputPackagePath", SsisStudioLimits.MaxPathChars);
         if (args.TargetId is not null) SsisStudioLimits.RequireBounded(args.TargetId, "targetId", SsisStudioLimits.MaxNameChars);
+        if (args.SolutionSessionId is not null) SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null) SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
 
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
         var canonicalStagingRoot = SsisPathGuard.CanonicalizeRoot(args.StagingRoot);
@@ -274,27 +326,35 @@ internal sealed class FinalizeTierAScriptHandler : ISsisStudioHandler
         if (!string.IsNullOrWhiteSpace(args.PackagePath) && !string.IsNullOrWhiteSpace(args.TargetId))
         {
             var resolvedSourcePkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
-            var package = DtsxSerializer.LoadFile(canonicalRoot, resolvedSourcePkg);
-            ExtractScriptHandler.RequireUnencryptedPackageForWrite(package, "inject compiled script binary");
-            var (_, sources) = ExternalizedScriptStore.ReadExternalFolder(canonicalRoot, args.SourcePath);
-            ExternalizedScriptStore.InjectCompiledScript(package, args.TargetId, sources, inspection.AssemblyBytes, inspection.AssemblyName);
-
             var destPkg = !string.IsNullOrWhiteSpace(args.OutputPackagePath)
                 ? SsisPathGuard.ResolveContainedPath(canonicalRoot, args.OutputPackagePath)
                 : resolvedSourcePkg;
+            using var fileLock = await state.AcquireFileLocksAsync([resolvedSourcePkg, destPkg], token).ConfigureAwait(false);
+
+            var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedSourcePkg, args.SolutionSessionId, args.ProjectKey);
+            var (_, sources) = ExternalizedScriptStore.ReadExternalFolder(canonicalRoot, args.SourcePath);
+            ExternalizedScriptStore.InjectCompiledScript(package, args.TargetId, sources, inspection.AssemblyBytes, inspection.AssemblyName);
+
             var destDir = Path.GetDirectoryName(destPkg);
             if (!string.IsNullOrEmpty(destDir))
             {
                 var safeDir = SsisPathGuard.ResolveContainedPath(canonicalRoot, destDir);
                 Directory.CreateDirectory(safeDir);
             }
-            var saveMode = ExtractScriptHandler.ResolveSaveMode(package, args.CleanGitMode);
-            ExtractScriptHandler.WriteAtomicUtf8(destPkg, DtsxSerializer.Write(package, saveMode));
+            ExtractScriptHandler.SavePackageWithProtection(
+                state,
+                destPkg,
+                package,
+                passwordUsed,
+                args.SolutionSessionId,
+                args.ProjectKey,
+                args.CleanGitMode,
+                "inject compiled script binary");
             injected = true;
             writtenPackagePath = destPkg;
         }
 
-        return Task.FromResult<object>(new SsisStudioScriptsFinalizeTierAResult(
+        return new SsisStudioScriptsFinalizeTierAResult(
             inspection.AssemblyName,
             inspection.AssemblyBytes.Length,
             [.. inspection.EmbeddedDependencies],
@@ -305,7 +365,7 @@ internal sealed class FinalizeTierAScriptHandler : ISsisStudioHandler
                 w.RelativePath,
                 w.Message)).ToList(),
             injected,
-            writtenPackagePath));
+            writtenPackagePath);
     }
 }
 
@@ -357,7 +417,7 @@ internal sealed class DiscoverScriptRefsHandler : ISsisStudioHandler
     }
 }
 
-internal sealed class StageTierBScriptHandler : ISsisStudioHandler
+internal sealed class StageTierBScriptHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
 {
     public string MethodName => "ssisStudio.scripts.stageTierB";
 
@@ -378,6 +438,8 @@ internal sealed class StageTierBScriptHandler : ISsisStudioHandler
         if (args.RuntimeDeployment is not null) SsisStudioLimits.RequireBounded(args.RuntimeDeployment, "runtimeDeployment", 32);
         if (args.VstaProjectNameOverride is not null) SsisStudioLimits.RequireBounded(args.VstaProjectNameOverride, "vstaProjectNameOverride", 128);
         if (args.TargetServerVersionOverride is not null) SsisStudioLimits.RequireBounded(args.TargetServerVersionOverride, "targetServerVersionOverride", 64);
+        if (args.SolutionSessionId is not null) SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null) SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
 
         if (args.NuGetPackageSources is { Count: > 16 })
         {
@@ -413,7 +475,7 @@ internal sealed class StageTierBScriptHandler : ISsisStudioHandler
         if (!string.IsNullOrWhiteSpace(args.PackagePath))
         {
             resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
-            package = DtsxSerializer.LoadFile(canonicalRoot, resolvedPkg);
+            (package, _) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
         }
 
         var refOptions = new SsisReferenceDiscoveryOptions(
@@ -530,7 +592,10 @@ internal static class ScriptContractDtoMapper
         out bool isComponent,
         out List<string> availableVariables,
         out List<string> availableInputCols,
-        out List<string> availableOutputCols)
+        out List<string> availableOutputCols,
+        SsisStudioWorkspaceState? state = null,
+        string? solutionSessionId = null,
+        string? projectKey = null)
     {
         availableVariables = [];
         availableInputCols = [];
@@ -549,7 +614,7 @@ internal static class ScriptContractDtoMapper
         }
 
         // Safely load sibling Project.params parameter names (strictly names only, never values;
-        // tolerates missing or EncryptAllWithPassword files without failing contract scans).
+        // decrypts when an unlocked session password is available and tolerates missing/locked files).
         var pkgDir = Path.GetDirectoryName(resolvedPkg);
         if (!string.IsNullOrEmpty(pkgDir))
         {
@@ -559,7 +624,18 @@ internal static class ScriptContractDtoMapper
             {
                 try
                 {
-                    var projectParams = ProjectParamsSerializer.LoadFile(canonicalRoot, safeParamsPath);
+                    var paramsDoc = SsisXml.LoadFile(canonicalRoot, safeParamsPath);
+                    var paramsXml = SsisXml.WriteCanonical(paramsDoc);
+                    if (SsisProjectInspector.HasEncryptedXml(paramsDoc)
+                        && state is not null
+                        && state.PasswordCrypto is SsisPasswordCryptoProvider cryptoProvider
+                        && !string.IsNullOrWhiteSpace(solutionSessionId)
+                        && !string.IsNullOrWhiteSpace(projectKey)
+                        && state.TryGetProjectPassword(solutionSessionId, projectKey, out var cachedPw))
+                    {
+                        paramsXml = cryptoProvider.DecryptProjectParamsXml(paramsXml, cachedPw.AsSpan());
+                    }
+                    var projectParams = ProjectParamsSerializer.Parse(paramsXml);
                     foreach (var pp in projectParams.Parameters)
                     {
                         if (!string.IsNullOrWhiteSpace(pp.Name))
@@ -669,7 +745,7 @@ internal sealed class IndexSharedScriptsHandler : ISsisStudioHandler
     }
 }
 
-internal sealed class ScanScriptContractHandler : ISsisStudioHandler
+internal sealed class ScanScriptContractHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
 {
     public string MethodName => "ssisStudio.scripts.scanContract";
 
@@ -681,6 +757,8 @@ internal sealed class ScanScriptContractHandler : ISsisStudioHandler
         SsisStudioLimits.RequireBounded(args.SourcePath, "sourcePath", SsisStudioLimits.MaxPathChars);
         if (args.PackagePath is not null) SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
         if (args.TargetId is not null) SsisStudioLimits.RequireBounded(args.TargetId, "targetId", SsisStudioLimits.MaxNameChars);
+        if (args.SolutionSessionId is not null) SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null) SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
 
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
         var (manifest, sources) = ExternalizedScriptStore.ReadExternalFolder(canonicalRoot, args.SourcePath);
@@ -695,7 +773,7 @@ internal sealed class ScanScriptContractHandler : ISsisStudioHandler
         if (!string.IsNullOrWhiteSpace(args.PackagePath) && !string.IsNullOrWhiteSpace(args.TargetId))
         {
             var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
-            var package = DtsxSerializer.LoadFile(canonicalRoot, resolvedPkg);
+            var (package, _) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
             binding = ExternalizedScriptStore.TryLoadScriptBinding(canonicalRoot, resolvedPkg, package, args.TargetId);
             ScriptContractDtoMapper.CollectAvailableTargets(
                 canonicalRoot,
@@ -705,7 +783,10 @@ internal sealed class ScanScriptContractHandler : ISsisStudioHandler
                 out var isComponent,
                 out availableVariables,
                 out availableInputCols,
-                out availableOutputCols);
+                out availableOutputCols,
+                state,
+                args.SolutionSessionId,
+                args.ProjectKey);
 
             diagnostics.AddRange(ScriptContractScanner.ValidateBindings(
                 scanned.Contract,
@@ -737,11 +818,11 @@ internal sealed class ScanScriptContractHandler : ISsisStudioHandler
     }
 }
 
-internal sealed class UpdateScriptBindingsHandler : ISsisStudioHandler
+internal sealed class UpdateScriptBindingsHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
 {
     public string MethodName => "ssisStudio.scripts.updateBindings";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioScriptsUpdateBindingsArgs>(parameters, json);
@@ -749,13 +830,18 @@ internal sealed class UpdateScriptBindingsHandler : ISsisStudioHandler
         SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
         SsisStudioLimits.RequireBounded(args.TargetId, "targetId", SsisStudioLimits.MaxNameChars);
         if (args.SourcePath is not null) SsisStudioLimits.RequireBounded(args.SourcePath, "sourcePath", SsisStudioLimits.MaxPathChars);
+        if (args.SolutionSessionId is not null) SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null) SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
         ScriptContractDtoMapper.ValidateBindingDictionary(args.VariableBindings, "variableBindings");
         ScriptContractDtoMapper.ValidateBindingDictionary(args.InputColumnBindings, "inputColumnBindings");
         ScriptContractDtoMapper.ValidateBindingDictionary(args.OutputColumnBindings, "outputColumnBindings");
 
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
         var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
-        var package = DtsxSerializer.LoadFile(canonicalRoot, resolvedPkg);
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
+
+        var (package, _) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
 
         var updated = ExternalizedScriptStore.UpdateScriptBindings(
             canonicalRoot,
@@ -781,7 +867,10 @@ internal sealed class UpdateScriptBindingsHandler : ISsisStudioHandler
                 out var isComponent,
                 out var availableVariables,
                 out var availableInputCols,
-                out var availableOutputCols);
+                out var availableOutputCols,
+                state,
+                args.SolutionSessionId,
+                args.ProjectKey);
             var validation = ScriptContractScanner.ValidateBindings(
                 scanned.Contract,
                 updated,
@@ -795,7 +884,7 @@ internal sealed class UpdateScriptBindingsHandler : ISsisStudioHandler
             // Keep updated binding even if external folder is not yet populated.
         }
 
-        return Task.FromResult<object>(new SsisStudioScriptsUpdateBindingsResult(
+        return new SsisStudioScriptsUpdateBindingsResult(
             TargetId: updated.TargetId,
             SourcePath: updated.SourcePath,
             IsLinked: updated.IsLinked == true,
@@ -803,21 +892,23 @@ internal sealed class UpdateScriptBindingsHandler : ISsisStudioHandler
             InputColumnBindings: updated.InputColumnBindings is not null ? new Dictionary<string, string>(updated.InputColumnBindings, StringComparer.Ordinal) : new Dictionary<string, string>(StringComparer.Ordinal),
             OutputColumnBindings: updated.OutputColumnBindings is not null ? new Dictionary<string, string>(updated.OutputColumnBindings, StringComparer.Ordinal) : new Dictionary<string, string>(StringComparer.Ordinal),
             BindingHash: ScriptContractScanner.ComputeBindingHash(updated),
-            Diagnostics: diagnostics));
+            Diagnostics: diagnostics);
     }
 }
 
-internal sealed class DetachScriptHandler : ISsisStudioHandler
+internal sealed class DetachScriptHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
 {
     public string MethodName => "ssisStudio.scripts.detach";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioScriptsDetachArgs>(parameters, json);
         SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
         SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
         SsisStudioLimits.RequireBounded(args.TargetId, "targetId", SsisStudioLimits.MaxNameChars);
+        if (args.SolutionSessionId is not null) SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null) SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
 
         var targetVersion = SsisTargetServerVersion.SqlServer2022;
         if (!string.IsNullOrWhiteSpace(args.TargetServerVersion)
@@ -828,7 +919,10 @@ internal sealed class DetachScriptHandler : ISsisStudioHandler
 
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
         var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
-        var package = DtsxSerializer.LoadFile(canonicalRoot, resolvedPkg);
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
+
+        var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
 
         var result = ExternalizedScriptStore.DetachToLocalCopy(
             canonicalRoot,
@@ -839,15 +933,21 @@ internal sealed class DetachScriptHandler : ISsisStudioHandler
 
         if (args.WriteUpdatedPackage ?? false)
         {
-            ExtractScriptHandler.RequireUnencryptedPackageForWrite(package, "write updated package after detaching shared script");
-            var saveMode = ExtractScriptHandler.ResolveSaveMode(package, args.CleanGitMode);
-            ExtractScriptHandler.WriteAtomicUtf8(resolvedPkg, DtsxSerializer.Write(package, saveMode));
+            ExtractScriptHandler.SavePackageWithProtection(
+                state,
+                resolvedPkg,
+                package,
+                passwordUsed,
+                args.SolutionSessionId,
+                args.ProjectKey,
+                args.CleanGitMode,
+                "write updated package after detaching shared script");
         }
 
-        return Task.FromResult<object>(new SsisStudioScriptsDetachResult(
+        return new SsisStudioScriptsDetachResult(
             result.NewSourcePath,
             result.PreviousSourcePath,
             result.NewVstaProjectName,
-            [.. result.CopiedFiles]));
+            [.. result.CopiedFiles]);
     }
 }

@@ -1757,11 +1757,7 @@ public static class TierBProjectStager
                 throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Shared library '{normalizedRel}' exceeds maximum source file limit.");
             }
             var relInLib = SsisPathGuard.NormalizeRelativeSsisPath(Path.GetRelativePath(canonicalLibDir, csFile));
-            var content = File.ReadAllText(csFile, Encoding.UTF8).Replace("\r\n", "\n");
-            if (content.Length > SsisScriptLimits.MaxSourceFileChars)
-            {
-                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Shared library file '{relInLib}' exceeds maximum file length.");
-            }
+            var content = ExternalizedScriptStore.ReadBoundedUtf8Text(csFile, SsisScriptLimits.MaxSourceFileChars, $"Shared library file '{relInLib}'").Replace("\r\n", "\n");
             totalChars += content.Length;
             if (totalChars > SsisScriptLimits.MaxTotalSourceChars)
             {

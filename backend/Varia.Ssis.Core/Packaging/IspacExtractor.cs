@@ -200,13 +200,14 @@ public static class IspacExtractor
             ProtectionLevel = effectiveLevel,
         };
 
-        // 1. Write Project.params (re-encrypting when CleanGitMode == false on password-protected archives so zero plaintext secrets touch disk).
+        // 1. Write Project.params (strip sensitive values whenever not encrypting on disk so zero plaintext secrets touch disk).
+        var stripSensitiveOnDisk = !preservePasswordEncryption;
         var paramCount = 0;
         if (!string.IsNullOrWhiteSpace(archive.ProjectParamsXml))
         {
             var paramsDoc = ProjectParamsSerializer.Parse(archive.ProjectParamsXml);
             paramCount = paramsDoc.Parameters.Count;
-            var outParamsXml = ProjectParamsSerializer.Write(paramsDoc, stripSensitive: request.CleanGitMode);
+            var outParamsXml = ProjectParamsSerializer.Write(paramsDoc, stripSensitive: stripSensitiveOnDisk);
             if (preservePasswordEncryption)
             {
                 outParamsXml = provider.EncryptProjectParamsXml(outParamsXml, request.Password.AsSpan(), effectiveLevel, SsisCipherAlgorithm.Aes256Cbc);
@@ -219,7 +220,7 @@ public static class IspacExtractor
         foreach (var (connName, connXml) in archive.ConnectionManagers.OrderBy(kvp => kvp.Key, StringComparer.Ordinal))
         {
             var connDoc = ConnectionManagerSerializer.Parse(connXml);
-            var outConnXml = ConnectionManagerSerializer.Write(connDoc, stripSensitive: request.CleanGitMode);
+            var outConnXml = ConnectionManagerSerializer.Write(connDoc, stripSensitive: stripSensitiveOnDisk);
             if (preservePasswordEncryption)
             {
                 outConnXml = provider.EncryptConnectionManagerXml(outConnXml, request.Password.AsSpan(), effectiveLevel, SsisCipherAlgorithm.Aes256Cbc);
@@ -279,7 +280,7 @@ public static class IspacExtractor
             }
 
             var saveMode = request.CleanGitMode ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
-            var outPkgXml = DtsxSerializer.Write(pkg, saveMode, stripSensitive: request.CleanGitMode);
+            var outPkgXml = DtsxSerializer.Write(pkg, saveMode, stripSensitive: stripSensitiveOnDisk);
             if (preservePasswordEncryption)
             {
                 outPkgXml = effectivePkgCrypto.EncryptPackageXml(outPkgXml, request.Password.AsSpan(), effectiveLevel, SsisCipherAlgorithm.Aes256Cbc);

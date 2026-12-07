@@ -26,6 +26,8 @@ public sealed class SsisProjectParameter
     public string CreationName { get; set; } = string.Empty;
     public string? Salt { get; set; }
     public string? Iv { get; set; }
+    public string? Algorithm { get; set; }
+    public Dictionary<XName, string> UnknownValueAttributes { get; init; } = [];
     public XElement? RawEncryptedValueElement { get; set; }
     public List<XElement> UnknownProperties { get; init; } = [];
 
@@ -59,6 +61,8 @@ public sealed class ProjectParamsDocument
                 param.Value = null;
                 param.Salt = null;
                 param.Iv = null;
+                param.Algorithm = null;
+                param.UnknownValueAttributes.Clear();
                 param.RawEncryptedValueElement = null;
             }
             DtsxDataFlowPipeline.StripSensitiveList(param.UnknownProperties);
@@ -115,7 +119,8 @@ public static class ProjectParamsSerializer
             {
                 var hasPayload = param.HasValue
                     || !string.IsNullOrEmpty(param.Salt)
-                    || !string.IsNullOrEmpty(param.Iv);
+                    || !string.IsNullOrEmpty(param.Iv)
+                    || !string.IsNullOrEmpty(param.Algorithm);
                 if (hasPayload)
                 {
                     valueProp.Add(new XAttribute(SsisNamespaces.Ssis + "Sensitive", "1"));
@@ -126,6 +131,17 @@ public static class ProjectParamsSerializer
                     if (!string.IsNullOrEmpty(param.Iv))
                     {
                         valueProp.Add(new XAttribute(SsisNamespaces.Ssis + "IV", param.Iv));
+                    }
+                    if (!string.IsNullOrEmpty(param.Algorithm))
+                    {
+                        valueProp.Add(new XAttribute(SsisNamespaces.Ssis + "Algorithm", param.Algorithm));
+                    }
+                    foreach (var (attrName, attrVal) in param.UnknownValueAttributes.OrderBy(pair => pair.Key.ToString(), StringComparer.Ordinal))
+                    {
+                        if (valueProp.Attribute(attrName) is null)
+                        {
+                            valueProp.Add(new XAttribute(attrName, attrVal));
+                        }
                     }
 
                     if (param.RawEncryptedValueElement is not null)
@@ -138,9 +154,19 @@ public static class ProjectParamsSerializer
                     }
                 }
             }
-            else if (param.Value is not null)
+            else
             {
-                valueProp.Value = param.Value;
+                foreach (var (attrName, attrVal) in param.UnknownValueAttributes.OrderBy(pair => pair.Key.ToString(), StringComparer.Ordinal))
+                {
+                    if (valueProp.Attribute(attrName) is null)
+                    {
+                        valueProp.Add(new XAttribute(attrName, attrVal));
+                    }
+                }
+                if (param.Value is not null)
+                {
+                    valueProp.Value = param.Value;
+                }
             }
 
             propsEl.Add(valueProp);
@@ -246,6 +272,13 @@ public static class ProjectParamsSerializer
                             }
                             param.Salt = prop.Attributes().FirstOrDefault(a => a.Name.LocalName == "Salt")?.Value;
                             param.Iv = prop.Attributes().FirstOrDefault(a => a.Name.LocalName == "IV")?.Value;
+                            param.Algorithm = prop.Attributes().FirstOrDefault(a => a.Name.LocalName == "Algorithm")?.Value;
+                            foreach (var attr in prop.Attributes())
+                            {
+                                if (attr.IsNamespaceDeclaration) continue;
+                                if (attr.Name.LocalName is "Name" or "Sensitive" or "Salt" or "IV" or "Algorithm") continue;
+                                param.UnknownValueAttributes[attr.Name] = attr.Value;
+                            }
                             var nestedEncrypted = prop.Elements().FirstOrDefault();
                             if (nestedEncrypted is not null)
                             {

@@ -69,6 +69,102 @@ public static partial class SsisPathGuard
     }
 
     /// <summary>
+    /// Validates an arbitrary local regular file path (such as a user-picked plugin archive) before any I/O:
+    /// refuses UNC shares, NT/Win32 device paths, drive-relative paths, ADS, parent traversal (<c>..</c>),
+    /// symlink/junction ancestor segments, and non-regular files (directories, devices, reparse points).
+    /// </summary>
+    public static string ValidateLocalRegularFilePath(string filePath)
+    {
+        ValidateRawPathSyntax(filePath, isRoot: true);
+
+        if (!Path.IsPathFullyQualified(filePath))
+        {
+            throw Refused("File path must be fully qualified.");
+        }
+
+        var rootPrefixLen = GetRootPrefixLength(filePath);
+        var rawSegments = filePath[rootPrefixLen..].Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+        foreach (var seg in rawSegments)
+        {
+            if (seg == "..")
+            {
+                throw Refused("File path must not contain parent directory traversal ('..').");
+            }
+            var trimmedEnd = seg.TrimEnd('.', ' ');
+            var dotIdx = trimmedEnd.IndexOf('.');
+            var stem = dotIdx >= 0 ? trimmedEnd[..dotIdx] : trimmedEnd;
+            if (WindowsReservedNames.Contains(stem))
+            {
+                throw Refused($"Windows reserved device name '{stem}' is prohibited.");
+            }
+        }
+
+        if (HasUnsafeLinkChain(filePath))
+        {
+            throw Refused("File path traverses an unsafe symbolic link or reparse point.");
+        }
+
+        var fullPath = Path.GetFullPath(filePath);
+        ValidateRawPathSyntax(fullPath, isRoot: true);
+
+        // Reject symlink/junction ancestors (allowing macOS's standard OS root symlinks /var -> private/var, /tmp -> private/tmp).
+        var root = Path.GetPathRoot(fullPath)
+            ?? throw Refused("File path root could not be resolved.");
+        var parts = fullPath[root.Length..].Split(
+            OperatingSystem.IsWindows() ? ['\\', '/'] : ['/'],
+            StringSplitOptions.RemoveEmptyEntries);
+        var current = root;
+        for (var i = 0; i < parts.Length; i++)
+        {
+            current = Path.Combine(current, parts[i]);
+            var entry = InspectPathEntry(current);
+            var isLeaf = i == parts.Length - 1;
+            if (!entry.Exists)
+            {
+                if (entry.IsReparseOrLink)
+                {
+                    throw Refused("File path contains a dangling symbolic link or reparse point.");
+                }
+                if (isLeaf)
+                {
+                    throw new FileNotFoundException("File not found.", fullPath);
+                }
+                throw new DirectoryNotFoundException($"Directory not found for path '{fullPath}'.");
+            }
+
+            var isBenignMacOsRootLink = !isLeaf
+                && i == 0
+                && OperatingSystem.IsMacOS()
+                && entry.LinkTarget is { } macTarget
+                && (string.Equals(parts[0], "var", StringComparison.Ordinal) && macTarget.TrimStart('/').Equals("private/var", StringComparison.Ordinal)
+                    || string.Equals(parts[0], "tmp", StringComparison.Ordinal) && macTarget.TrimStart('/').Equals("private/tmp", StringComparison.Ordinal));
+
+            if (!isBenignMacOsRootLink)
+            {
+                if (isLeaf && entry.IsReparseOrLink)
+                {
+                    throw Refused("Target file must be a regular local file (not a symbolic link or reparse point).");
+                }
+                if (!isLeaf && entry.LinkTarget is not null)
+                {
+                    throw Refused("Ancestor directory must not be a symbolic link or junction.");
+                }
+            }
+        }
+
+        var attrs = File.GetAttributes(fullPath);
+        if ((attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+        {
+            throw Refused("Target file must be a regular local file.");
+        }
+
+        var canonical = ResolveCanonicalExistingPath(fullPath)
+            ?? throw Refused("File path could not be canonicalized to a local file.");
+        ValidateRawPathSyntax(canonical, isRoot: true);
+        return canonical;
+    }
+
+    /// <summary>
     /// Resolves <paramref name="candidatePath"/> (relative or absolute) and verifies it stays strictly contained
     /// inside <paramref name="rootPath"/> after resolving symlinks, junctions, and reparse points.
     /// </summary>
