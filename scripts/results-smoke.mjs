@@ -3773,6 +3773,7 @@ try {
     await expect.poll(() => errorMessagesText(page)).toContain('Msg 8134, Level 16, State 1, Line 2')
     // Full Messages tab renders all lines including Completion time (the compact 4-line strip virtualizes below its fold).
     await outputTab(/^Messages/).click()
+    await expect(messageLines(page).filter({ hasText: /^Completion time: \d{4}-\d\d-\d\dT/ })).toBeVisible()
     const messages = await messageLines(page).evaluateAll((items, error) => items
       .map(item => ({ top: Number.parseFloat(item.style.top) || 0, kind: item.matches(error) || !!item.querySelector(error) ? 'error' : 'info', text: (item.textContent ?? '').replaceAll('\u00a0', ' ') }))
       .sort((a, b) => a.top - b.top)
