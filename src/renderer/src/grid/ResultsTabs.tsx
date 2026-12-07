@@ -25,13 +25,25 @@ export function revealLeft(scrollLeft: number, viewWidth: number, start: number,
 /** The width of the fade at a strip edge that hides tabs: .rt-strip's mask in styles.css, --varia-space-4. */
 const stripFade = 16
 /** Measures strip geometry in one read pass before writing scrollLeft and `data-clip-*` edge attributes. */
-function measureStripLayout(strip: HTMLElement | null, count: number, reveal: boolean): number {
+function measureStripLayout(strip: HTMLElement | null, count: number, reveal: boolean, overflowButton?: HTMLElement | null): number {
   const row = strip?.parentElement
   if (!strip || !row) return 0
   // Read phase: all geometry reads before any DOM/scroll writes.
   const viewWidth = strip.clientWidth, totalWidth = strip.scrollWidth, scrollLeft = strip.scrollLeft
+  const overflow = overflowButton ?? row.querySelector<HTMLElement>('.rt-overflow')
+  const overflowWidth = overflow ? overflow.offsetWidth : 0
   const tabs = [...strip.querySelectorAll<HTMLElement>('.rt-tab')]
   const boxes = tabs.map(tab => ({ el: tab, left: tab.offsetLeft, width: tab.offsetWidth }))
+  const contentEnd = boxes.reduce((max, box) => Math.max(max, box.left + box.width), 0)
+  const effectiveTotal = Math.max(totalWidth, contentEnd)
+  // Break the +1 overflow hysteresis trap: when `.rt-overflow` is visible and the pane widens enough that every tab
+  // fits within the strip plus the space `.rt-overflow` itself occupies, dismiss the overflow button cleanly.
+  if (overflowWidth > 0 && count > 0 && boxes.length === count && effectiveTotal <= viewWidth + overflowWidth) {
+    if (scrollLeft !== 0) strip.scrollLeft = 0
+    row.toggleAttribute('data-clip-start', false)
+    row.toggleAttribute('data-clip-end', false)
+    return 0
+  }
   let targetScroll = scrollLeft
   if (reveal) {
     const target = boxes.find(item => item.el.hasAttribute('data-selected'))
@@ -361,6 +373,7 @@ export default function ResultsTabs({ tabId, tab }: { tabId: string; tab: TabRes
   }
 
   const stripRef = useRef<HTMLDivElement>(null)
+  const overflowRef = useRef<HTMLButtonElement>(null)
   const [hidden, setHidden] = useState(0)
   const count = useRef(items.length)
   count.current = items.length
@@ -373,7 +386,7 @@ export default function ResultsTabs({ tabId, tab }: { tabId: string; tab: TabRes
   }, [])
   const measureStrip = useCallback((reveal: boolean) => {
     cancelScrollFrame()
-    setHidden(measureStripLayout(stripRef.current, count.current, reveal))
+    setHidden(measureStripLayout(stripRef.current, count.current, reveal, overflowRef.current))
   }, [cancelScrollFrame])
   const onStripScroll = useCallback(() => {
     if (scrollFrame.current) return
@@ -382,7 +395,7 @@ export default function ResultsTabs({ tabId, tab }: { tabId: string; tab: TabRes
       view,
       id: view.requestAnimationFrame(() => {
         scrollFrame.current = undefined
-        setHidden(measureStripLayout(stripRef.current, count.current, false))
+        setHidden(measureStripLayout(stripRef.current, count.current, false, overflowRef.current))
       })
     }
   }, [])
@@ -393,7 +406,8 @@ export default function ResultsTabs({ tabId, tab }: { tabId: string; tab: TabRes
   useEffect(() => {
     const strip = stripRef.current
     if (!strip) return
-    const observer = observeResize(strip, () => measureStrip(true))
+    const targets = strip.parentElement ? [strip, strip.parentElement] : strip
+    const observer = observeResize(targets, () => measureStrip(true))
     return () => observer.dispose()
   }, [!hasActiveView, measureStrip])
 
@@ -427,7 +441,6 @@ export default function ResultsTabs({ tabId, tab }: { tabId: string; tab: TabRes
     const requests = pickerRequests.subscribe(requested => { if (requested === tabId && pickerRequests.take(tabId)) open() })
     return () => requests.dispose()
   }, [tabId])
-  const overflowRef = useRef<HTMLButtonElement>(null)
   const pickerAnchor = () => foldRef.current === 'none' ? rootRef.current : overflowRef.current ?? rootRef.current?.querySelector<HTMLElement>('.rt-results')
   const closePicker = (restore: boolean) => {
     setPicking(false)

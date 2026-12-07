@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from 'react'
+import { memo, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject, type Ref, type RefCallback } from 'react'
 import { type PlanNode, type PlanStatement } from '../../../shared/plans'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { observeIntersection, observeResize, windows } from '../core/windows'
@@ -7,7 +7,7 @@ import type { CanvasColors, HoveredOperator, PlanCanvas } from './PlanCanvas'
 import type { Camera, PlanLayout } from './geometry'
 import { loadPlanSources, type PlanSource, type SourceStatement } from './sources'
 import { PlanHoverCard } from './PlanHoverCard'
-import { allOperatorCosts, batchStatementCostShares, discrepancyLabel, formatCostPercent, formatPlanMetric, rankOperators, rankingValue, type OperatorRanking } from './diagnostics'
+import { allOperatorCosts, batchStatementCostShares, discrepancyLabel, formatCostPercent, formatPlanMetric, rankOperators, rankingValue, type OperatorCostInfo, type OperatorRanking } from './diagnostics'
 import type { QueryPlanState } from './QueryPlansService'
 import { completedPlanView, planTopology, queryPlanStatements } from './live-model'
 import { revealAncestors, rowFlow, visibleOperators, operatorIcon } from './presentation'
@@ -39,6 +39,114 @@ export interface PlanNavigation {
 }
 const message = (error: unknown) => error instanceof Error ? error.message : 'The execution plan could not be opened.'
 const formatZoomPercent = (scale: number) => `${(scale * 100).toLocaleString(undefined, { maximumFractionDigits: scale < 0.01 ? 3 : 0 })}%`
+const outlineRowHeight = 32
+const filterDebounceMs = 120
+
+interface OutlineRowItem { readonly node: PlanNode; readonly statement: number }
+interface OutlineScrollApi { syncScroll(top?: number): void }
+
+/** Isolated virtualized operator outline so scrolling only re-renders this tree when [first, last] changes, never PlanViewer. */
+const PlanOperatorTree = memo(function PlanOperatorTree({
+  shown, selected, branches, collapsed, ranking, operatorCosts, allNodes, statements, marks, labelId,
+  outline, topology, treeRef, outlineScrollRef, revealRef, scrollApiRef, outlineMenu, rowMenu, onChoose, onNavigate, onCopy
+}: {
+  readonly shown: readonly OutlineRowItem[]
+  readonly selected: string
+  readonly branches: ReadonlySet<string>
+  readonly collapsed: ReadonlySet<string>
+  readonly ranking: OperatorRanking
+  readonly operatorCosts: ReadonlyMap<string, OperatorCostInfo>
+  readonly allNodes: ReadonlyMap<string, { readonly node: PlanNode; readonly statement: number }>
+  readonly statements: readonly SourceStatement[]
+  readonly marks?: ReadonlyMap<string, string>
+  readonly labelId: string
+  readonly outline: boolean
+  readonly topology: string
+  readonly treeRef: MutableRefObject<HTMLDivElement | null>
+  readonly outlineScrollRef: MutableRefObject<number>
+  readonly revealRef: MutableRefObject<{ id: string; ancestors: boolean } | undefined>
+  readonly scrollApiRef: MutableRefObject<OutlineScrollApi | undefined>
+  readonly outlineMenu: RefCallback<HTMLElement>
+  readonly rowMenu: RefCallback<HTMLElement>
+  readonly onChoose: (id: string) => void
+  readonly onNavigate: (event: KeyboardEvent<HTMLElement>) => void
+  readonly onCopy: () => void
+}) {
+  const heightRef = useRef(400)
+  const computeRange = useCallback((top: number, height: number): readonly [number, number] => [
+    Math.max(0, Math.floor(top / outlineRowHeight) - 3),
+    Math.ceil((top + height) / outlineRowHeight) + 3
+  ], [])
+  const [range, setRange] = useState<readonly [number, number]>(() => computeRange(outlineScrollRef.current, heightRef.current))
+  const updateRange = useCallback((top: number, height: number) => {
+    const [nextFirst, nextLast] = computeRange(top, height)
+    setRange(prev => prev[0] === nextFirst && prev[1] === nextLast ? prev : [nextFirst, nextLast])
+  }, [computeRange])
+  scrollApiRef.current = {
+    syncScroll: (top?: number) => {
+      const element = treeRef.current
+      if (top !== undefined) {
+        outlineScrollRef.current = top
+        if (element) element.scrollTop = top
+      }
+      const currentTop = top ?? (element?.clientHeight ? element.scrollTop : outlineScrollRef.current)
+      if (element?.clientHeight) heightRef.current = element.clientHeight
+      updateRange(currentTop, heightRef.current)
+    }
+  }
+  useLayoutEffect(() => {
+    const element = treeRef.current
+    if (!element) return
+    // Hidden DOM can report scrollTop = 0. Restore the logical offset only once its viewport is visible.
+    const restore = () => {
+      if (!element.clientHeight) return
+      element.scrollTop = outlineScrollRef.current
+      outlineScrollRef.current = element.scrollTop
+      heightRef.current = element.clientHeight
+      updateRange(element.scrollTop, element.clientHeight)
+    }
+    restore()
+    const observer = observeResize(element, restore)
+    return () => observer.dispose()
+  }, [outline, topology, treeRef, outlineScrollRef, updateRange])
+  useLayoutEffect(() => {
+    const element = treeRef.current
+    const height = element?.clientHeight || heightRef.current
+    const maxTop = Math.max(0, shown.length * outlineRowHeight - height)
+    if (outlineScrollRef.current > maxTop) {
+      outlineScrollRef.current = maxTop
+      if (element && element.clientHeight) element.scrollTop = maxTop
+      updateRange(maxTop, height)
+    }
+  }, [shown.length, treeRef, outlineScrollRef, updateRange])
+  const maxTop = Math.max(0, shown.length * outlineRowHeight - heightRef.current)
+  const effectiveRange = outlineScrollRef.current > maxTop ? computeRange(maxTop, heightRef.current) : range
+  const first = Math.min(shown.length, effectiveRange[0])
+  const last = Math.min(shown.length, Math.max(first, effectiveRange[1]))
+  const visibleRows = shown.slice(first, last)
+  return <div className="plan-operator-tree" ref={element => { treeRef.current = element; if (element) outlineMenu(element) }} data-plan-outline="" role="tree" aria-label="Plan operators" aria-description="Lists all operators, including inputs collapsed in the graph. Selecting an operator reveals its ancestors. Left collapses graph inputs; Right expands them." tabIndex={0} onKeyDown={onNavigate}
+    // Edit › Copy (Electron's copy role) reaches the focused outline as a copy event; Ctrl+C is handled as a key above.
+    onCopy={event => { event.preventDefault(); onCopy() }}
+    // Edit › Copy goes to where a text selection starts, so a selection left in Properties would take the outline's copy.
+    onFocus={event => { const selection = event.currentTarget.ownerDocument.getSelection(); if (selection && !selection.isCollapsed && !event.currentTarget.contains(selection.anchorNode)) selection.removeAllRanges() }} onScroll={event => {
+      // Scrolling a visible outline by hand replaces any reveal still waiting for its row.
+      if (!event.currentTarget.clientHeight) return
+      revealRef.current = undefined
+      outlineScrollRef.current = event.currentTarget.scrollTop
+      heightRef.current = event.currentTarget.clientHeight
+      updateRange(event.currentTarget.scrollTop, event.currentTarget.clientHeight)
+    }}
+    aria-activedescendant={visibleRows.some(match => match.node.id === selected) ? labelId + selected : undefined}>
+    <div style={{ height: shown.length * outlineRowHeight, position: 'relative' }}>{visibleRows.map(({ node }, offset) => {
+      const costPct = operatorCosts.get(node.id)?.statementPct
+      return <div key={node.id} id={labelId + node.id} ref={rowMenu} data-operator={node.id}
+        role="treeitem" aria-selected={selected === node.id} aria-expanded={branches.has(node.id) ? !collapsed.has(node.id) : undefined} aria-level={1} aria-setsize={shown.length} aria-posinset={first + offset + 1}
+        className="plan-operator-item" data-comparison-change={marks?.has(node.id) && marks.get(node.id) !== 'Paired' || undefined} style={{ top: (first + offset) * outlineRowHeight, height: outlineRowHeight }} onClick={() => { onChoose(node.id); treeRef.current?.focus() }} title={[node.physicalOp, node.object, ...costPct !== undefined ? [`Est. cost: ${formatCostPercent(costPct, true)} (optimizer)`] : [], ...node.warnings].filter(Boolean).join(' · ')}>
+        <span className="plan-operator-row"><span className="plan-operator-name"><Icon name={operatorIcon(node.physicalOp, node.logicalOp)} />{node.physicalOp}{collapsed.has(node.id) ? ' · Inputs collapsed' : ''}</span>{ranking !== 'plan' && <><span className="visually-hidden"> · </span><span className="plan-operator-metric">{ranking === 'cost' ? `Est. cost: ${formatCostPercent(costPct, true)}` : ranking === 'rows' ? discrepancyLabel(node) : formatPlanMetric(rankingValue(node, ranking, operatorCosts)) + ' ms'}</span></>}</span><small>{marks?.get(node.id) ? `${marks.get(node.id)} · ` : ''}{node.warnings.length ? 'Warning · ' : ''}{node.object || `Node ${node.nodeId}`}{ranking !== 'cost' && costPct !== undefined ? ` · Est. cost: ${formatCostPercent(costPct, true)}` : ''} · {rowFlow(node, statements[allNodes.get(node.id)!.statement].partial).label}</small>
+      </div>
+    })}</div>
+  </div>
+})
 
 function PlanZoomResetButton({ initial, subscribe, disabled, onReset }: {
   readonly initial: number
@@ -113,6 +221,12 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   const [statement, setStatement] = useState(saved?.statement)
   const [xmlSource, setXmlSource] = useState(saved?.xmlSource)
   const [query, setQuery] = useState(saved?.query ?? '')
+  const [appliedQuery, setAppliedQuery] = useState(saved?.query ?? '')
+  useEffect(() => {
+    if (!query.trim()) { setAppliedQuery(''); return }
+    const timer = setTimeout(() => setAppliedQuery(query), filterDebounceMs)
+    return () => clearTimeout(timer)
+  }, [query])
   const [warningsOnly, setWarningsOnly] = useState(false)
   const [ranking, setRanking] = useState<OperatorRanking>('plan')
   const [compactInspector, setCompactInspector] = useState(false)
@@ -164,9 +278,8 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   }, [])
   const active = visible && onScreen
   const graphActive = active && canvasOnScreen
-  const [scroll, setScroll] = useState(0), [height, setHeight] = useState(400)
-  const outlineScroll = useRef(scroll)
-  outlineScroll.current = scroll
+  const outlineScroll = useRef(0)
+  const outlineScrollApi = useRef<OutlineScrollApi | undefined>(undefined)
   const camera = useRef<Camera | undefined>(saved?.camera)
   const navigationRef = useRef(navigation)
   navigationRef.current = navigation
@@ -296,8 +409,8 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       worker.onmessageerror = idleError
     }
   }, [identity, scope, topology, retry, graphActive, planPreparation])
-  const matches = useMemo(() => findOperators(content.statements, query, warningsOnly), [content.statements, query, warningsOnly])
-  const filterActive = Boolean(query.trim() || warningsOnly)
+  const matches = useMemo(() => findOperators(content.statements, appliedQuery, warningsOnly), [content.statements, appliedQuery, warningsOnly])
+  const filterActive = Boolean(appliedQuery.trim() || warningsOnly)
   useLayoutEffect(() => {
     const target = pendingPillFocus.current
     if (!target) return
@@ -369,20 +482,6 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     if (!value) return
     camera.current = value; notifyZoom(value.scale); canvas.current?.restoreCamera(value)
   }, [navigation?.camera, content.layout])
-  useLayoutEffect(() => {
-    const element = tree.current
-    if (!element) return
-    // Hidden DOM can report scrollTop = 0. Restore the logical offset only once its viewport is visible.
-    const restore = () => {
-      if (!element.clientHeight) return
-      element.scrollTop = outlineScroll.current
-      outlineScroll.current = element.scrollTop
-      setScroll(element.scrollTop); setHeight(element.clientHeight)
-    }
-    restore()
-    const observer = observeResize(element, restore)
-    return () => observer.dispose()
-  }, [outline, topology])
   const operatorCosts = useMemo(() => allOperatorCosts(content.statements), [content.statements])
   const statementShares = useMemo(() => batchStatementCostShares(content.statements), [content.statements])
   const allNodes = useMemo(() => new Map(content.statements.flatMap((entry, s) => entry.nodes.map(node => [node.id, { node, statement: s }] as const))), [content.statements])
@@ -393,8 +492,8 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   const selectedNode = selectedMatch?.node
   const activeStatement = selectedMatch?.statement ?? Math.max(0, content.statements.findIndex(entry => entry.id === statement?.id))
   const current = content.statements[activeStatement]
-  const shown = useMemo(() => rankOperators(query.trim() || warningsOnly ? matches : matches.filter(match => match.statement === activeStatement), ranking, operatorCosts), [matches, query, warningsOnly, activeStatement, ranking, operatorCosts])
-  const rowHeight = 32, first = Math.max(0, Math.floor(scroll / rowHeight) - 3), last = Math.min(shown.length, Math.ceil((scroll + height) / rowHeight) + 3)
+  const shown = useMemo(() => rankOperators(appliedQuery.trim() || warningsOnly ? matches : matches.filter(match => match.statement === activeStatement), ranking, operatorCosts), [matches, appliedQuery, warningsOnly, activeStatement, ranking, operatorCosts])
+  const rowHeight = outlineRowHeight
   const choose = (id: string) => {
     if (!allNodes.has(id)) return
     setShowSql(false)
@@ -416,8 +515,8 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     const index = shown.findIndex(match => match.node.id === id)
     const element = tree.current
     if (element && index >= 0) {
-      if (index * rowHeight < element.scrollTop) element.scrollTop = index * rowHeight
-      else if ((index + 1) * rowHeight > element.scrollTop + element.clientHeight) element.scrollTop = (index + 1) * rowHeight - element.clientHeight
+      if (index * rowHeight < element.scrollTop) outlineScrollApi.current?.syncScroll(index * rowHeight)
+      else if ((index + 1) * rowHeight > element.scrollTop + element.clientHeight) outlineScrollApi.current?.syncScroll((index + 1) * rowHeight - element.clientHeight)
     }
   }
   selection.current = choose
@@ -438,8 +537,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     if (index * rowHeight < element.scrollTop) element.scrollTop = index * rowHeight
     else if ((index + 1) * rowHeight > element.scrollTop + element.clientHeight) element.scrollTop = (index + 1) * rowHeight - element.clientHeight
     else return
-    outlineScroll.current = element.scrollTop
-    setScroll(element.scrollTop)
+    outlineScrollApi.current?.syncScroll(element.scrollTop)
   }, [selected, shown, outline, allNodes, parents, collapsed])
   useEffect(() => {
     if (!xmlNavigation) return
@@ -497,16 +595,16 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     setXmlSource(undefined)
     clearSelection()
     navigationRef.current?.selectStatement?.(id)
-    setScroll(0)
-    if (tree.current) tree.current.scrollTop = 0
+    outlineScrollApi.current?.syncScroll(0)
     canvas.current?.fit(index)
   }
   const clearFilter = () => {
     setQuery('')
+    setAppliedQuery('')
     setWarningsOnly(false)
-    setScroll(0)
-    if (tree.current) tree.current.scrollTop = 0
+    outlineScrollApi.current?.syncScroll(0)
   }
+  const copyOperator = useCallback(() => { void commands.execute('plan.copyOperator', undefined, 'keybinding') }, [commands])
   const preferredSource = xmlSource ?? current?.sourceKey ?? statement?.sourceKey ?? sources[0]?.key
   const selectedSource = sources.find(source => source.key === preferredSource)
   const xmlTarget: PlanXmlTarget | undefined = current?.sourceStatementIndex === undefined || !sources.some(source => source.key === current.sourceKey) ? undefined
@@ -562,32 +660,19 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     {content.notices.map((notice, index) => <div className="plan-notice" role="status" key={index}>{notice}</div>)}
     <div className="plan-body">
       <aside className="plan-outline" aria-label="Plan outline" hidden={!outline} style={{ flexBasis: outlineWidth }}>
-        <input ref={filterInput} type="search" aria-label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={event => { setQuery(event.target.value); setScroll(0); if (tree.current) tree.current.scrollTop = 0 }} />
+        <input ref={filterInput} type="search" aria-label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={event => { setQuery(event.target.value); outlineScrollApi.current?.syncScroll(0) }} />
         <div className="plan-outline-meta">
-          <label className="plan-warning-filter"><input type="checkbox" checked={warningsOnly} onChange={event => { setWarningsOnly(event.target.checked); setScroll(0); if (tree.current) tree.current.scrollTop = 0 }} />Warnings only ({warnings})</label>
-          <span className="plan-outline-summary" role="status">{shown.length} {query.trim() || warningsOnly ? 'matching' : ''} operators{ranking !== 'plan' ? ' available' : ''}</span>
+          <label className="plan-warning-filter"><input type="checkbox" checked={warningsOnly} onChange={event => { setWarningsOnly(event.target.checked); outlineScrollApi.current?.syncScroll(0) }} />Warnings only ({warnings})</label>
+          <span className="plan-outline-summary" role="status">{shown.length} {appliedQuery.trim() || warningsOnly ? 'matching' : ''} operators{ranking !== 'plan' ? ' available' : ''}</span>
         </div>
         <div className="plan-outline-actions">
-          <select className="plan-ranking" aria-label="Operator ranking" aria-description="Descending available values, including measured zero. Estimated cost is an optimizer estimate derived from each operator's subtree cost minus its direct inputs. CPU sums threads; elapsed is the maximum thread in milliseconds. Operator times may overlap. Row discrepancy compares total rows to all estimated executions. Live totals are partial." value={ranking} onChange={event => { setRanking(event.target.value as OperatorRanking); setScroll(0); if (tree.current) tree.current.scrollTop = 0 }}>
+          <select className="plan-ranking" aria-label="Operator ranking" aria-description="Descending available values, including measured zero. Estimated cost is an optimizer estimate derived from each operator's subtree cost minus its direct inputs. CPU sums threads; elapsed is the maximum thread in milliseconds. Operator times may overlap. Row discrepancy compares total rows to all estimated executions. Live totals are partial." value={ranking} onChange={event => { setRanking(event.target.value as OperatorRanking); outlineScrollApi.current?.syncScroll(0) }}>
             <option value="plan">Plan order</option><option value="cost">Estimated cost · optimizer</option><option value="cpu">CPU · summed threads</option><option value="elapsed">Elapsed · max thread</option><option value="rows">Row-estimate discrepancy</option>
           </select></div>
-        <div className="plan-operator-tree" ref={element => { tree.current = element; if (element) outlineMenu(element) }} data-plan-outline="" role="tree" aria-label="Plan operators" aria-description="Lists all operators, including inputs collapsed in the graph. Selecting an operator reveals its ancestors. Left collapses graph inputs; Right expands them." tabIndex={0} onKeyDown={navigate}
-          // Edit › Copy (Electron's copy role) reaches the focused outline as a copy event; Ctrl+C is handled as a key above.
-          onCopy={event => { event.preventDefault(); void commands.execute('plan.copyOperator', undefined, 'keybinding') }}
-          // Edit › Copy goes to where a text selection starts, so a selection left in Properties would take the outline's copy.
-          onFocus={event => { const selection = event.currentTarget.ownerDocument.getSelection(); if (selection && !selection.isCollapsed && !event.currentTarget.contains(selection.anchorNode)) selection.removeAllRanges() }} onScroll={event => {
-          // Scrolling a visible outline by hand replaces any reveal still waiting for its row.
-          if (event.currentTarget.clientHeight) { reveal.current = undefined; outlineScroll.current = event.currentTarget.scrollTop; setScroll(outlineScroll.current) }
-        }}
-          aria-activedescendant={shown.slice(first, last).some(match => match.node.id === selected) ? labelId + selected : undefined}>
-          <div style={{ height: shown.length * rowHeight, position: 'relative' }}>{shown.slice(first, last).map(({ node }, offset) => {
-            const costPct = operatorCosts.get(node.id)?.statementPct
-            return <div key={node.id} id={labelId + node.id} ref={rowMenu} data-operator={node.id}
-            role="treeitem" aria-selected={selected === node.id} aria-expanded={branches.has(node.id) ? !collapsed.has(node.id) : undefined} aria-level={1} aria-setsize={shown.length} aria-posinset={first + offset + 1}
-            className="plan-operator-item" data-comparison-change={marks?.has(node.id) && marks.get(node.id) !== 'Paired' || undefined} style={{ top: (first + offset) * rowHeight, height: rowHeight }} onClick={() => { choose(node.id); tree.current?.focus() }} title={[node.physicalOp, node.object, ...costPct !== undefined ? [`Est. cost: ${formatCostPercent(costPct, true)} (optimizer)`] : [], ...node.warnings].filter(Boolean).join(' · ')}>
-            <span className="plan-operator-row"><span className="plan-operator-name"><Icon name={operatorIcon(node.physicalOp, node.logicalOp)} />{node.physicalOp}{collapsed.has(node.id) ? ' · Inputs collapsed' : ''}</span>{ranking !== 'plan' && <><span className="visually-hidden"> · </span><span className="plan-operator-metric">{ranking === 'cost' ? `Est. cost: ${formatCostPercent(costPct, true)}` : ranking === 'rows' ? discrepancyLabel(node) : formatPlanMetric(rankingValue(node, ranking, operatorCosts)) + ' ms'}</span></>}</span><small>{marks?.get(node.id) ? `${marks.get(node.id)} · ` : ''}{node.warnings.length ? 'Warning · ' : ''}{node.object || `Node ${node.nodeId}`}{ranking !== 'cost' && costPct !== undefined ? ` · Est. cost: ${formatCostPercent(costPct, true)}` : ''} · {rowFlow(node, content.statements[allNodes.get(node.id)!.statement].partial).label}</small>
-          </div> })}</div>
-        </div>
+        <PlanOperatorTree shown={shown} selected={selected} branches={branches} collapsed={collapsed} ranking={ranking}
+          operatorCosts={operatorCosts} allNodes={allNodes} statements={content.statements} marks={marks} labelId={labelId}
+          outline={outline} topology={topology} treeRef={tree} outlineScrollRef={outlineScroll} revealRef={reveal}
+          scrollApiRef={outlineScrollApi} outlineMenu={outlineMenu} rowMenu={rowMenu} onChoose={choose} onNavigate={navigate} onCopy={copyOperator} />
       </aside>
       {outline && <PlanPaneSizer name="outline" value={outlineWidth} minimum={120} defaultWidth={220} resize={setOutlineWidth} commit={value => void settings.choose('queryResults.plan.outlineWidth', value)} />}
       <div className="plan-canvas-shell">
