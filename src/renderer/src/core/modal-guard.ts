@@ -23,12 +23,18 @@ const topModalIn = (doc: Document): HTMLElement | undefined => {
 
 /**
  * Surfaces allowed to receive pointer/keyboard focus while `topModal` is active: the topmost modal itself, context
- * menus in `.menu-layer` (which open over dialog inputs), and `.time-picker` popovers portaled into that modal's backdrop.
+ * menus in `.menu-layer` (which open over dialog inputs), Monaco `.editor-overflow-widgets` when `topModal` hosts a
+ * Monaco editor, and `.time-picker` popovers belonging to `topModal` (in its backdrop or portaled to `body` in a dialog window).
  */
-const allowedInModal = (topModal: HTMLElement, target: Element): boolean =>
-  topModal.contains(target)
-  || !!target.closest('.menu-layer')
-  || (!!target.closest('.time-picker') && !!topModal.closest('.modal-backdrop')?.contains(target))
+const allowedInModal = (topModal: HTMLElement, target: Element): boolean => {
+  if (topModal.contains(target) || target.closest('.menu-layer')) return true
+  if (target.closest('.editor-overflow-widgets')) return !!topModal.querySelector('.monaco-editor')
+  if (target.closest('.time-picker')) {
+    const backdrop = topModal.closest('.modal-backdrop')
+    return backdrop ? backdrop.contains(target) : !!topModal.querySelector('.time-field')
+  }
+  return false
+}
 
 function focusModal(modal: HTMLElement): void {
   if (modal.hasAttribute('tabindex')) {
@@ -100,13 +106,18 @@ export function guardModals(doc: Document, options?: WatchModalsOptions): ModalG
     if (topModal) {
       const app = doc.querySelector('.app')
       const root = isElement(app) ? app : doc.body
-      const modalLayer = topModal.closest<HTMLElement>('.modal-backdrop') ?? topModal
+      const topBackdrop = topModal.closest<HTMLElement>('.modal-backdrop')
+      const modalLayer = topBackdrop ?? topModal
+      const topHasMonaco = !!topModal.querySelector('.monaco-editor')
+      const topHasBodyTimePicker = !topBackdrop && !!topModal.querySelector('.time-field')
       const keepInteractive = (element: HTMLElement) =>
         element === topModal
         || element === modalLayer
         || element.contains(topModal)
         || element.matches('.menu-layer')
         || !!element.querySelector('.menu-layer')
+        || (topHasMonaco && (element.matches('.editor-overflow-widgets') || !!element.querySelector('.editor-overflow-widgets')))
+        || (topHasBodyTimePicker && (element.matches('.time-picker') || !!element.querySelector('.time-picker')))
       if (root) {
         // Inline modal nested inside `root` (e.g. inside `.app` or a dialog window): walk up ancestor siblings so
         // siblings at every nesting level behind the modal stay inert while `.menu-layer` and the modal stay interactive.

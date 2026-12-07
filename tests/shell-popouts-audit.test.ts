@@ -324,6 +324,90 @@ describe('H23 & H24: modal guard in child OS windows and ancestor-sibling inert 
     attachedDlg.dispose()
     expect(outerBody.inert).toBe(false)
   })
+
+  it('H23: guardChildWindowModals keeps body-portaled Monaco .editor-overflow-widgets and .time-picker interactive for their owner modal, and inerts/blocks them behind a nested SubDialog', async () => {
+    const { childDoc, childWin } = makeFakeChildWindow()
+    const dlgRoot = childDoc.createElement('div')
+    dlgRoot.className = 'dialog-window-root'
+    const editorDialog = childDoc.createElement('div')
+    editorDialog.setAttribute('role', 'dialog')
+    editorDialog.setAttribute('aria-modal', 'true')
+    editorDialog.tabIndex = -1
+    const monacoNode = childDoc.createElement('div')
+    monacoNode.className = 'monaco-editor'
+    const timeField = childDoc.createElement('span')
+    timeField.className = 'time-field'
+    editorDialog.append(monacoNode, timeField)
+    dlgRoot.append(editorDialog)
+
+    const overflowWidgets = childDoc.createElement('div')
+    overflowWidgets.className = 'monaco-editor editor-overflow-widgets ssis-modal-overflow-widgets'
+    const suggestItem = childDoc.createElement('button')
+    suggestItem.type = 'button'
+    overflowWidgets.append(suggestItem)
+
+    const timePicker = childDoc.createElement('div')
+    timePicker.className = 'time-picker'
+    const timeOption = childDoc.createElement('button')
+    timeOption.type = 'button'
+    timePicker.append(timeOption)
+
+    childDoc.body.append(dlgRoot, overflowWidgets, timePicker)
+
+    const attached = guardChildWindowModals(childWin)
+    cleanups.push(() => attached.dispose())
+
+    // Active modal hosts `.monaco-editor` and `.time-field` -> both body portals stay interactive.
+    expect(overflowWidgets.inert).toBe(false)
+    expect(timePicker.inert).toBe(false)
+
+    const allowedPointer = new Event('pointerdown', { bubbles: true, cancelable: true })
+    suggestItem.dispatchEvent(allowedPointer)
+    expect(allowedPointer.defaultPrevented).toBe(false)
+
+    const allowedTimePointer = new Event('pointerdown', { bubbles: true, cancelable: true })
+    timeOption.dispatchEvent(allowedTimePointer)
+    expect(allowedTimePointer.defaultPrevented).toBe(false)
+
+    const editorFocusSpy = vi.spyOn(editorDialog, 'focus')
+    suggestItem.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    timeOption.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(editorFocusSpy).not.toHaveBeenCalled()
+
+    // Open a nested SubDialog (without Monaco or TimeField) on top -> overflow widgets, time picker, and outer dialog become inert and blocked.
+    const subBackdrop = childDoc.createElement('div')
+    subBackdrop.className = 'modal-backdrop'
+    const subDialog = childDoc.createElement('div')
+    subDialog.setAttribute('role', 'dialog')
+    subDialog.setAttribute('aria-modal', 'true')
+    subDialog.tabIndex = -1
+    const subOk = childDoc.createElement('button')
+    subOk.type = 'button'
+    subDialog.append(subOk)
+    subBackdrop.append(subDialog)
+    childDoc.body.append(subBackdrop)
+    await Promise.resolve()
+
+    expect(overflowWidgets.inert).toBe(true)
+    expect(timePicker.inert).toBe(true)
+    expect(dlgRoot.inert).toBe(true)
+    expect(subBackdrop.inert).toBe(false)
+
+    const blockedPointer = new Event('pointerdown', { bubbles: true, cancelable: true })
+    suggestItem.dispatchEvent(blockedPointer)
+    expect(blockedPointer.defaultPrevented).toBe(true)
+
+    const subFocusSpy = vi.spyOn(subDialog, 'focus')
+    suggestItem.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    expect(subFocusSpy).toHaveBeenCalled()
+
+    // Closing the nested SubDialog restores interactivity for the underlying Monaco/TimeField modal.
+    subBackdrop.remove()
+    await Promise.resolve()
+    expect(overflowWidgets.inert).toBe(false)
+    expect(timePicker.inert).toBe(false)
+    expect(dlgRoot.inert).toBe(false)
+  })
 })
 
 describe('M15, M16, M23, M26: layout flash, stable CrossEngine slot, SQL Agent CSS tokens, and shell edge cases', () => {
@@ -350,7 +434,10 @@ describe('M15, M16, M23, M26: layout flash, stable CrossEngine slot, SQL Agent C
     expect(view.host.querySelector('.varia-split')?.hasAttribute('data-stacked')).toBe(true)
   })
 
-  it('M16: CrossEngineEditor preserves the exact primarySlotRef DOM node and mounted Monaco child across visibility and Split/File toggles', () => {
+  it('M16: CrossEngineEditor clears primarySlotRef while hidden to prevent premature 0x0 mounts, reuses the exact slot on show and Split/File toggles, and keeps guard/parse strips above the editor slot', () => {
+    vi.useFakeTimers()
+    cleanups.push(() => vi.useRealTimers())
+
     const fx = workbenchFixture({ platform: 'win32' })
     const themeSnap = { active: { type: 'dark' } }
     const theme = { subscribe: () => () => {}, getSnapshot: () => themeSnap, accent: () => undefined }
@@ -375,28 +462,63 @@ describe('M15, M16, M23, M26: layout flash, stable CrossEngine slot, SQL Agent C
     fakeMonacoHost.className = 'editor-host'
     initialSlot.append(fakeMonacoHost)
 
-    // Hide CrossEngineEditor -> same slot node stays intact with Monaco child attached.
+    // Hide CrossEngineEditor -> primarySlotRef clears to null (no premature 0x0 hidden mount on Dockview visibility event)
+    // while the persistent DOM node stays parked with its child intact.
     view.rerender(createElement(WorkbenchProvider, {
       workbench,
       children: createElement(CrossEngineEditor, { tabId: tab.id, visible: false, primarySlotRef: primarySlot })
     }))
-    expect(primarySlot.current).toBe(initialSlot)
+    expect(primarySlot.current).toBeNull()
+    expect(initialSlot.isConnected).toBe(true)
     expect(initialSlot.contains(fakeMonacoHost)).toBe(true)
 
-    // Show again -> still the exact same slot node and Monaco child inside the visible Transact-SQL pane.
+    // Show again -> primarySlotRef points to the exact same persistent slot inside the visible Transact-SQL host.
     view.rerender(createElement(WorkbenchProvider, {
       workbench,
       children: createElement(CrossEngineEditor, { tabId: tab.id, visible: true, primarySlotRef: primarySlot })
     }))
     expect(primarySlot.current).toBe(initialSlot)
     expect(initialSlot.contains(fakeMonacoHost)).toBe(true)
-    expect(view.host.querySelector('[data-cross-dialect="sqlserver"]')?.contains(initialSlot)).toBe(true)
+    expect(view.host.querySelector('[data-cross-dialect="sqlserver"] > .cross-engine-editor-host')?.contains(initialSlot)).toBe(true)
 
-    // Switch Split -> File -> Split: slot node never recreates or drops its Monaco child.
-    act(() => { fx.documents.setCrossView(tab.id, 'file') })
+    // Trigger a read-only violation in Split mode after clean mount -> guard strip must precede the editor slot in DOM order.
+    const primaryModel = fx.documents.getModel(tab.id)! as unknown as { edit(text: string): void }
+    act(() => {
+      primaryModel.edit('DROP TABLE x')
+      vi.advanceTimersByTime(200)
+    })
+    const splitGuard = view.host.querySelector<HTMLElement>('[data-cross-dialect="sqlserver"] .cross-engine-guard-strip')
+    expect(splitGuard).not.toBeNull()
+    expect(Boolean(splitGuard!.compareDocumentPosition(initialSlot) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+
+    // Switch Split -> File cleanly: slot node never recreates or drops its Monaco child.
+    act(() => {
+      primaryModel.edit('SELECT 1')
+      vi.advanceTimersByTime(200)
+      fx.documents.setCrossView(tab.id, 'file')
+    })
     expect(primarySlot.current).toBe(initialSlot)
     expect(initialSlot.contains(fakeMonacoHost)).toBe(true)
-    expect(view.host.querySelector('.cross-engine-file-wrap')?.contains(initialSlot)).toBe(true)
+    expect(view.host.querySelector('.cross-engine-file-wrap > .cross-engine-editor-host')?.contains(initialSlot)).toBe(true)
+
+    // Trigger a read-only violation in File mode -> guard strip precedes the editor slot in DOM order.
+    const fileModel = fx.documents.getModel(tab.id)! as unknown as { edit(text: string): void }
+    act(() => {
+      fileModel.edit('-- #Dialect="sqlserver"\nDROP TABLE x\n-- #Dialect="bigquery"\nSELECT 1')
+      vi.advanceTimersByTime(200)
+    })
+    const fileGuard = view.host.querySelector<HTMLElement>('.cross-engine-file-wrap .cross-engine-guard-strip')
+    expect(fileGuard).not.toBeNull()
+    expect(Boolean(fileGuard!.compareDocumentPosition(initialSlot) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+
+    // Trigger a -- #Dialect parse error in File mode -> warning strip precedes the editor slot in DOM order.
+    act(() => {
+      fileModel.edit('-- #Dialect="sqlserver"\nSELECT 1\n-- #Dialect="sqlserver"\nSELECT 2')
+      vi.advanceTimersByTime(200)
+    })
+    const fileWarning = view.host.querySelector<HTMLElement>('.cross-engine-file-wrap .cross-engine-info-strip.is-warning')
+    expect(fileWarning).not.toBeNull()
+    expect(Boolean(fileWarning!.compareDocumentPosition(initialSlot) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
   })
 
   it('M23: SQL Agent CSS rules use defined theme tokens in both Dark and Light themes', () => {

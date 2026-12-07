@@ -366,14 +366,16 @@ function ShelfControls({ group, shelf, onRefresh }: { readonly group: DockviewGr
     // Dockview's native tab-list listener cancels wheel events before React's delegated handlers can stop them.
     const stop = (event: WheelEvent) => event.stopPropagation()
     popup.addEventListener('wheel', stop, { passive: true })
-    return () => popup.removeEventListener('wheel', stop)
+    return () => {
+      popup.removeEventListener('wheel', stop)
+      popup.hidePopover?.()
+    }
   }, [])
-  // Keep an open overflow popover open across background shelf refreshes; only dismiss when overflow vanishes or unmounts.
+  // Keep an open overflow popover open across background shelf refreshes; only dismiss when overflow vanishes.
   const hasOverflow = shelf.hidden.length > 0
   useLayoutEffect(() => {
     if (!hasOverflow) overflow.current?.hidePopover?.()
   }, [hasOverflow])
-  useLayoutEffect(() => () => { overflow.current?.hidePopover?.() }, [])
   return <div className="query-shelf" data-shelf-controls={shelf.pinned ? 'pinned' : 'unpinned'} data-rows={shelf.rows} style={{ top: `calc(${shelf.top}px - var(--tab-stack-scroll-top, 0px))`, height: shelf.height } as CSSProperties}>
     {shelf.hidden.length > 0 && <button type="button" className="query-shelf-more" aria-label={label} title={`${label}\n${gestures.phrase('documentTabs.rows')} to change stack height`} popoverTarget={id}
       style={{ left: shelf.overflowLeft, top: shelf.overflowTop, width: shelf.cellWidth }} onPointerDown={event => event.stopPropagation()}>… {shelf.hidden.length} more</button>}

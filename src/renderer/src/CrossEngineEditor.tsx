@@ -131,12 +131,12 @@ export default function CrossEngineEditor(props: CrossEngineEditorProps) {
     }
   }, [])
 
-  // Create and park the persistent primary slot once on mount so `primarySlotRef.current` stays stable across renders.
+  // Create and park the persistent primary slot once on mount; leave `primarySlotRef.current` null while hidden so
+  // Dockview's synchronous `onDidVisibilityChange` cannot mount Monaco into a hidden 0×0 slot before React commits.
   useLayoutEffect(() => {
     const park = parkRef.current
     if (!park) return
     const slot = ensureSlot(park.ownerDocument)
-    props.primarySlotRef.current = slot
     if (!slot.parentElement) park.append(slot)
     return () => {
       if (props.primarySlotRef.current === slot) props.primarySlotRef.current = null
@@ -154,9 +154,10 @@ export default function CrossEngineEditor(props: CrossEngineEditorProps) {
   useLayoutEffect(() => {
     if (!props.visible) {
       parkSlot()
+      if (props.primarySlotRef.current === stableSlotRef.current) props.primarySlotRef.current = null
       if (rootRef.current) delete rootRef.current.dataset.crossView
     }
-  }, [props.visible, parkSlot])
+  }, [props.visible, parkSlot, props.primarySlotRef])
 
   return <div className="cross-engine-editor" ref={rootRef} data-tab-id={props.tabId} hidden={!props.visible}>
     <div ref={parkRef} hidden />
@@ -215,8 +216,8 @@ function CrossEngineEditorBody({
   const locked = running || busy
 
   const barRef = useRef<HTMLDivElement>(null)
-  const primaryPaneRef = useRef<HTMLDivElement>(null)
-  const fileWrapRef = useRef<HTMLDivElement>(null)
+  const primaryHostRef = useRef<HTMLDivElement>(null)
+  const fileHostRef = useRef<HTMLDivElement>(null)
   const secondarySlotRef = useRef<HTMLDivElement>(null)
   const secondaryEditorRef = useRef<QueryEditorInstance | null>(null)
   const [containerWidth, setContainerWidth] = useState(0)
@@ -233,10 +234,10 @@ function CrossEngineEditorBody({
     if (node) node.dataset.crossView = crossView
   }, [crossView, rootRef])
 
-  // Move the persistent primary slot element into the active Split or File container without recreating or detaching it.
+  // Move the persistent primary slot element into the dedicated Split or File host without colliding with React siblings.
   useLayoutEffect(() => {
     if (!hasTab) return
-    const target = crossView === 'split' ? primaryPaneRef.current : fileWrapRef.current
+    const target = crossView === 'split' ? primaryHostRef.current : fileHostRef.current
     if (!target) return
     const slot = ensureSlot(target.ownerDocument)
     primarySlotRef.current = slot
@@ -540,7 +541,6 @@ function CrossEngineEditorBody({
     {crossView === 'split' ? (
       <div className="cross-engine-panes" data-layout={stacked ? 'vertical' : 'horizontal'}>
         <div
-          ref={primaryPaneRef}
           className={activePane === 'primary' ? 'cross-engine-pane is-active' : 'cross-engine-pane'}
           data-cross-dialect="sqlserver"
           data-document-id={tabId}
@@ -550,6 +550,7 @@ function CrossEngineEditorBody({
             <span className="cross-engine-dialect-tag">Transact-SQL</span>
           </div>
           {renderGuardStrip('sqlserver', guard.sqlViolations, 'sqlserver')}
+          <div ref={primaryHostRef} className="cross-engine-editor-host" />
         </div>
 
         <div
@@ -566,7 +567,7 @@ function CrossEngineEditorBody({
         </div>
       </div>
     ) : (
-      <div ref={fileWrapRef} className="cross-engine-file-wrap" data-document-id={tabId}>
+      <div className="cross-engine-file-wrap" data-document-id={tabId}>
         <div className="cross-engine-info-strip" role="status">
           <Icon name="info" />
           <span>Switch to Split view for per-dialect IntelliSense and syntax checking.</span>
@@ -577,6 +578,7 @@ function CrossEngineEditorBody({
           <span>{guard.parseError}</span>
         </div>}
         {renderGuardStrip('file', fileViolations, firstFileDialect)}
+        <div ref={fileHostRef} className="cross-engine-editor-host" />
       </div>
     )}
   </>
