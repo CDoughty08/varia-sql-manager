@@ -345,6 +345,12 @@ if (args is [SsisEngineDataFlowChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS engine Data Flow checks.");
     return;
 }
+if (args is [SsisEngineAuditSecurityChecks.Argument])
+{
+    await SsisEngineAuditSecurityChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " SSIS engine audit security checks.");
+    return;
+}
 if (args is [SsisEngineParityLiveChecks.Argument])
 {
     await SsisEngineParityLiveChecks.RunStandaloneAsync(Check);
@@ -975,6 +981,7 @@ if (liveGroup is null)
         ("SsisPortability", () => SsisPortabilityChecks.RunAsync(Check, json)),
         ("SsisEngineControlFlow", () => SsisEngineControlFlowChecks.RunAsync(Check)),
         ("SsisEngineDataFlow", () => SsisEngineDataFlowChecks.RunAsync(Check)),
+        ("SsisEngineAuditSecurity", () => SsisEngineAuditSecurityChecks.RunAsync(Check)),
         ("SsisEngineParity", () => SsisEngineParityLiveChecks.RunOfflineAsync(Check)),
         ("SsisRunner", () => SsisRunnerChecks.RunAsync(Check)),
         ("SsisDtsFacade", () => SsisDtsFacadeChecks.RunAsync(Check, json)),

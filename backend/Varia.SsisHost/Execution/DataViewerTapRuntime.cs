@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -55,7 +56,31 @@ public static class DataViewerTapRuntime
         public string UserComponentTypeName { get; }
     }
 
+    private sealed class BufferAccessors
+    {
+        public BufferAccessors(
+            Func<object, bool>? nextRow,
+            Func<object, bool>? endOfRowset,
+            Func<object, int>? rowCount,
+            Func<object, int, bool>? isNull,
+            Func<object, int, object?>? getCell)
+        {
+            NextRow = nextRow;
+            EndOfRowset = endOfRowset;
+            RowCount = rowCount;
+            IsNull = isNull;
+            GetCell = getCell;
+        }
+
+        public Func<object, bool>? NextRow { get; }
+        public Func<object, bool>? EndOfRowset { get; }
+        public Func<object, int>? RowCount { get; }
+        public Func<object, int, bool>? IsNull { get; }
+        public Func<object, int, object?>? GetCell { get; }
+    }
+
     private static readonly ConcurrentDictionary<Type, TapRuntimeBinding> EmittedByBaseType = new();
+    private static readonly ConcurrentDictionary<Type, BufferAccessors> BufferAccessorsByType = new();
     private static readonly ConcurrentDictionary<string, Assembly> DynamicAssembliesByName = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConditionalWeakTable<object, ActiveTapState> ActiveStates = new();
     private static readonly object EmitGate = new();
@@ -365,18 +390,24 @@ public static class DataViewerTapRuntime
         var session = state.Session;
         if (session.IsDetached) return;
 
-        var bufferType = buffer.GetType();
-        var nextRowMethod = bufferType.GetMethod("NextRow", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
-        var endOfRowset = ReadProp(buffer, "EndOfRowset") is bool eor && eor;
+        // P1-38: Reuse compiled open delegates cached per bufferType (zero per-cell MethodInfo.Invoke / object[] boxing).
+        var accessors = BufferAccessorsByType.GetOrAdd(buffer.GetType(), BuildBufferAccessors);
+        var endOfRowset = accessors.EndOfRowset is not null && accessors.EndOfRowset(buffer);
 
-        // Zero-reflection fast path once sampling has hit the 50k-row or 32-MiB cap:
-        // only count rows without reading cell values or allocating string?[] arrays.
+        // O(1) fast path once sampling has hit the 50k-row or 32-MiB cap:
+        // read RowCount directly when exposed by PipelineBuffer instead of looping NextRow().
         if (session.IsSamplingCapped)
         {
             var counted = 0;
-            if (nextRowMethod is not null)
+            if (accessors.RowCount is not null)
             {
-                while (nextRowMethod.Invoke(buffer, null) is bool hasRow && hasRow)
+                counted = accessors.RowCount(buffer);
+                if (counted < 0) counted = 0;
+            }
+            else if (accessors.NextRow is not null)
+            {
+                var nextRowCapped = accessors.NextRow;
+                while (nextRowCapped(buffer))
                 {
                     if (session.IsDetached) return;
                     counted++;
@@ -386,39 +417,42 @@ public static class DataViewerTapRuntime
             return;
         }
 
-        var isNullMethod = bufferType.GetMethod("IsNull", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(int) }, null);
-        var indexerProp = FindIntIndexer(bufferType);
+        var nextRow = accessors.NextRow;
+        var isNullFn = accessors.IsNull;
+        var getCellFn = accessors.GetCell;
 
         var activeCols = state.ActiveColumns;
         var colCount = activeCols.Count;
-        var rows = new List<string?[]>();
+        var colBufIndices = new int[colCount];
+        for (var c = 0; c < colCount; c++)
+            colBufIndices[c] = activeCols[c].BufferColumnIndex;
 
-        if (nextRowMethod is not null)
+        var initialCap = accessors.RowCount is not null ? Math.Max(0, Math.Min(accessors.RowCount(buffer), 65_536)) : 0;
+        var rows = initialCap > 0 ? new List<string?[]>(initialCap) : new List<string?[]>();
+
+        if (nextRow is not null)
         {
-            while (nextRowMethod.Invoke(buffer, null) is bool hasRow && hasRow)
+            while (nextRow(buffer))
             {
                 if (session.IsDetached) return;
 
                 var cells = new string?[colCount];
                 for (var c = 0; c < colCount; c++)
                 {
-                    var bufIdx = activeCols[c].BufferColumnIndex;
+                    var bufIdx = colBufIndices[c];
                     if (bufIdx < 0)
                     {
                         cells[c] = null;
                         continue;
                     }
 
-                    if (isNullMethod is not null && isNullMethod.Invoke(buffer, new object[] { bufIdx }) is bool isNull && isNull)
+                    if (isNullFn is not null && isNullFn(buffer, bufIdx))
                     {
                         cells[c] = null;
                         continue;
                     }
 
-                    object? rawVal = indexerProp is not null
-                        ? indexerProp.GetValue(buffer, new object[] { bufIdx })
-                        : null;
-
+                    object? rawVal = getCellFn is not null ? getCellFn(buffer, bufIdx) : null;
                     cells[c] = FormatPipelineValue(rawVal);
                 }
                 rows.Add(cells);
@@ -426,6 +460,67 @@ public static class DataViewerTapRuntime
         }
 
         session.OnBufferRows(rows, endOfRowset);
+    }
+
+    private static BufferAccessors BuildBufferAccessors(Type bufferType)
+    {
+        var instanceParam = Expression.Parameter(typeof(object), "buf");
+        var typedInstance = Expression.Convert(instanceParam, bufferType);
+
+        Func<object, bool>? nextRow = null;
+        var nextRowMethod = bufferType.GetMethod("NextRow", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+        if (nextRowMethod is not null && nextRowMethod.ReturnType == typeof(bool))
+        {
+            nextRow = Expression.Lambda<Func<object, bool>>(
+                Expression.Call(typedInstance, nextRowMethod),
+                instanceParam).Compile();
+        }
+
+        Func<object, bool>? endOfRowset = null;
+        var eorProp = bufferType.GetProperty("EndOfRowset", BindingFlags.Public | BindingFlags.Instance);
+        if (eorProp is not null && eorProp.CanRead && eorProp.PropertyType == typeof(bool))
+        {
+            endOfRowset = Expression.Lambda<Func<object, bool>>(
+                Expression.Property(typedInstance, eorProp),
+                instanceParam).Compile();
+        }
+
+        Func<object, int>? rowCount = null;
+        var rowCountProp = bufferType.GetProperty("RowCount", BindingFlags.Public | BindingFlags.Instance);
+        if (rowCountProp is not null && rowCountProp.CanRead && rowCountProp.PropertyType == typeof(int))
+        {
+            rowCount = Expression.Lambda<Func<object, int>>(
+                Expression.Property(typedInstance, rowCountProp),
+                instanceParam).Compile();
+        }
+
+        var idxParam = Expression.Parameter(typeof(int), "idx");
+
+        Func<object, int, bool>? isNull = null;
+        var isNullMethod = bufferType.GetMethod("IsNull", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(int) }, null);
+        if (isNullMethod is not null && isNullMethod.ReturnType == typeof(bool))
+        {
+            isNull = Expression.Lambda<Func<object, int, bool>>(
+                Expression.Call(typedInstance, isNullMethod, idxParam),
+                instanceParam,
+                idxParam).Compile();
+        }
+
+        Func<object, int, object?>? getCell = null;
+        var indexerProp = FindIntIndexer(bufferType);
+        var getter = indexerProp?.GetGetMethod(nonPublic: false);
+        if (getter is not null)
+        {
+            Expression callExpr = Expression.Call(typedInstance, getter, idxParam);
+            if (callExpr.Type != typeof(object))
+                callExpr = Expression.Convert(callExpr, typeof(object));
+            getCell = Expression.Lambda<Func<object, int, object?>>(
+                callExpr,
+                instanceParam,
+                idxParam).Compile();
+        }
+
+        return new BufferAccessors(nextRow, endOfRowset, rowCount, isNull, getCell);
     }
 
     /// <summary>Called by the dynamically emitted PipelineComponent.PostExecute override.</summary>

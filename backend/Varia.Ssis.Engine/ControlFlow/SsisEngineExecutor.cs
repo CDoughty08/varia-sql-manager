@@ -2,6 +2,8 @@ using System.Collections;
 using System.Collections.Concurrent;
 using System.Data;
 using System.Globalization;
+using System.IO.Compression;
+using System.Text;
 using System.Xml.Linq;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
@@ -56,9 +58,7 @@ public sealed class SsisEngineExecutor
         ArgumentException.ThrowIfNullOrWhiteSpace(packageEntryName);
 
         var effectiveOptions = options ?? new SsisExecutionOptions();
-        var decrypted = SsisPasswordCryptoProvider.LargePackageInstance.DecryptIspac(
-            ispacStream,
-            effectiveOptions.PackagePassword ?? string.Empty);
+        var decrypted = DecryptOrReadIspac(ispacStream, effectiveOptions.PackagePassword);
 
         var projectParams = !string.IsNullOrEmpty(decrypted.ProjectParamsXml)
             ? ProjectParamsSerializer.Parse(decrypted.ProjectParamsXml)
@@ -189,6 +189,7 @@ public sealed class SsisEngineExecutor
 
             // Evaluate package-level property expressions dynamically before execution.
             var pkgPropOverrides = state.EvaluatePropertyExpressions(package.PropertyExpressions, state.RootScope);
+            EnsureTransactionOptionSupported(pkgPropOverrides, package.UnknownAttributes, $"Package '{package.ObjectName}'");
             var pkgMaxErrors = ReadMaxErrorCount(pkgPropOverrides, package.UnknownAttributes, defaultValue: 1);
             var maxConcurrent = effectiveOptions.MaxConcurrentExecutablesOverride
                 ?? ReadIntProperty(pkgPropOverrides, package.UnknownAttributes, "MaxConcurrentExecutables", package.MaxConcurrentExecutables ?? -1);
@@ -467,7 +468,7 @@ public sealed class SsisEngineExecutor
         var finalStatus = (failParentTriggered || exceededErrors)
             ? SsisExecutionStatus.Failed
             : SsisExecutionStatus.Succeeded;
-        return new ContainerOutcome(finalStatus, containerErrors, firstError);
+        return new ContainerOutcome(finalStatus, containerErrors, firstError, FailParentTriggered: failParentTriggered);
     }
 
     private async Task<ExecutableOutcome> ExecuteNodeAsync(
@@ -554,10 +555,19 @@ public sealed class SsisEngineExecutor
         string? errorMessage = null;
         long? rowsProcessed = null;
         var preExecuteFired = false;
+        var failedUnsupportedTransaction = false;
 
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            if (IsTransactionOptionRequired(propOverrides, exec.UnknownAttributes))
+            {
+                failedUnsupportedTransaction = true;
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.UnsupportedTask,
+                    $"Executable '{exec.ObjectName}' sets TransactionOption=Required (MSDTC), which is not supported by cross-platform Varia.Ssis.Engine. Execute on a Windows SSIS host or set TransactionOption to Supported/NotSupported.");
+            }
 
             await FireEventHandlersAsync("OnPreExecute", exec.ObjectName, exec.DtsId, 0, string.Empty, childAncestors, state, runners, cancellationToken).ConfigureAwait(false);
             preExecuteFired = true;
@@ -679,11 +689,6 @@ public sealed class SsisEngineExecutor
                     await FireEventHandlersAsync("OnError", exec.ObjectName, exec.DtsId, taskOutcome.ErrorCode ?? -1, errText, childAncestors, state, runners, cancellationToken).ConfigureAwait(false);
                 }
             }
-
-            // Honor ForceExecutionResult if configured (-1=None, 0=Success, 1=Failure, 2=Completion).
-            var forceResult = ReadIntProperty(propOverrides, exec.UnknownAttributes, "ForceExecutionResult", defaultValue: -1);
-            if (forceResult == 0) status = SsisExecutionStatus.Succeeded;
-            else if (forceResult == 1) status = SsisExecutionStatus.Failed;
         }
         catch (OperationCanceledException)
         {
@@ -710,6 +715,23 @@ public sealed class SsisEngineExecutor
                 {
                     state.Telemetry.EmitLog("error", exec.ObjectName, $"OnPostExecute event handler failed: {ex.Message}");
                 }
+            }
+        }
+
+        // Honor ForceExecutionResult post-catch (-1=None, 0=Success, 1=Failure, 2=Completion),
+        // without overriding cancellation or fail-closed TransactionOption=Required errors.
+        if (status != SsisExecutionStatus.Cancelled && !failedUnsupportedTransaction)
+        {
+            var forceResult = ReadForceExecutionResult(propOverrides, exec.UnknownAttributes);
+            if (forceResult == 0)
+            {
+                status = SsisExecutionStatus.Succeeded;
+                errorMessage = null;
+            }
+            else if (forceResult == 1)
+            {
+                status = SsisExecutionStatus.Failed;
+                errorMessage ??= $"Executable '{exec.ObjectName}' forced to Failure via ForceExecutionResult.";
             }
         }
 
@@ -827,9 +849,13 @@ public sealed class SsisEngineExecutor
             {
                 totalErrors += Math.Max(1, iterOutcome.ErrorCount);
                 firstError ??= iterOutcome.ErrorMessage;
-                if (maxErrors > 0 && totalErrors >= maxErrors)
+                if (iterOutcome.FailParentTriggered || (maxErrors > 0 && totalErrors >= maxErrors))
                 {
-                    return new ContainerOutcome(SsisExecutionStatus.Failed, totalErrors, firstError);
+                    return new ContainerOutcome(
+                        SsisExecutionStatus.Failed,
+                        totalErrors,
+                        firstError,
+                        FailParentTriggered: iterOutcome.FailParentTriggered);
                 }
             }
 
@@ -902,9 +928,13 @@ public sealed class SsisEngineExecutor
             {
                 totalErrors += Math.Max(1, iterOutcome.ErrorCount);
                 firstError ??= iterOutcome.ErrorMessage;
-                if (maxErrors > 0 && totalErrors >= maxErrors)
+                if (iterOutcome.FailParentTriggered || (maxErrors > 0 && totalErrors >= maxErrors))
                 {
-                    return new ContainerOutcome(SsisExecutionStatus.Failed, totalErrors, firstError);
+                    return new ContainerOutcome(
+                        SsisExecutionStatus.Failed,
+                        totalErrors,
+                        firstError,
+                        FailParentTriggered: iterOutcome.FailParentTriggered);
                 }
             }
         }
@@ -940,7 +970,7 @@ public sealed class SsisEngineExecutor
         if (creationName.Contains("ForEachFileEnumerator", StringComparison.OrdinalIgnoreCase)
             || creationName.Contains("Foreach File", StringComparison.OrdinalIgnoreCase))
         {
-            return EnumerateFiles(exec, objectData, enumPropOverrides);
+            return EnumerateFiles(exec, objectData, enumPropOverrides, state);
         }
 
         if (creationName.Contains("ForEachItemEnumerator", StringComparison.OrdinalIgnoreCase)
@@ -969,7 +999,8 @@ public sealed class SsisEngineExecutor
     private static List<object?[]> EnumerateFiles(
         DtsxExecutable exec,
         XElement? objectData,
-        Dictionary<string, string> enumPropOverrides)
+        Dictionary<string, string> enumPropOverrides,
+        SsisExecutionRuntimeState state)
     {
         var configEl = objectData?.Descendants().FirstOrDefault(e => e.Name.LocalName == "ForEachFileEnumeratorProperties")
             ?? objectData;
@@ -994,13 +1025,25 @@ public sealed class SsisEngineExecutor
             props[pair.Key] = pair.Value;
         }
 
-        var directory = props.TryGetValue("Folder", out var folderVal) ? folderVal
+        var rawDirectory = props.TryGetValue("Folder", out var folderVal) ? folderVal
             : props.TryGetValue("Directory", out var dirVal) ? dirVal : string.Empty;
         var fileSpec = props.TryGetValue("FileSpec", out var specVal) && !string.IsNullOrWhiteSpace(specVal) ? specVal : "*.*";
         var format = props.TryGetValue("FileNameRetrievalFormat", out var fmtVal) && int.TryParse(fmtVal, out var f) ? f : 0;
         var recurse = props.TryGetValue("Recurse", out var recVal) && (recVal == "1" || recVal == "-1" || recVal.Equals("true", StringComparison.OrdinalIgnoreCase));
 
-        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+        if (string.IsNullOrWhiteSpace(rawDirectory))
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.TaskFailed,
+                $"ForEach File Enumerator on '{exec.ObjectName}': directory is empty.");
+        }
+
+        var directory = state.ResolveSafeEnginePath(
+            rawDirectory,
+            $"ForEach File Enumerator '{exec.ObjectName}'",
+            allowRoot: true);
+
+        if (!Directory.Exists(directory))
         {
             throw new SsisEngineException(
                 SsisEngineErrorCodes.TaskFailed,
@@ -1014,11 +1057,12 @@ public sealed class SsisEngineExecutor
         var rows = new List<object?[]>(files.Length);
         foreach (var file in files)
         {
+            var safeFile = state.ResolveSafeEnginePath(file, $"ForEach File Enumerator '{exec.ObjectName}' file");
             var projected = format switch
             {
-                1 => Path.GetFileName(file),
-                2 => Path.GetFileNameWithoutExtension(file),
-                _ => file,
+                1 => Path.GetFileName(safeFile),
+                2 => Path.GetFileNameWithoutExtension(safeFile),
+                _ => safeFile,
             };
             rows.Add([projected]);
         }
@@ -1337,9 +1381,11 @@ public sealed class SsisEngineExecutor
             return NodeReadiness.Ready;
         }
 
-        // Separate AND constraints (LogicalAnd != false) and OR constraints (LogicalAnd == false).
-        // All AND constraints must be satisfied; if any OR constraints exist, at least one must be satisfied.
+        // SSIS mixed AND/OR precedence semantics:
+        //   (hasAndGroup && allAndSatisfied) || (hasOrGroup && anyOrSatisfied)
+        var hasAndGroup = false;
         var hasOrGroup = false;
+        var andFailed = false;
         var andWaiting = false;
         var orSatisfied = false;
         var orWaiting = false;
@@ -1348,7 +1394,8 @@ public sealed class SsisEngineExecutor
         {
             var c = incomingConstraints[i];
             var isAnd = c.LogicalAnd ?? true;
-            if (!isAnd) hasOrGroup = true;
+            if (isAnd) hasAndGroup = true;
+            else hasOrGroup = true;
 
             var srcIdx = sourceIndices[i];
             if (!outcomes.TryGetValue(srcIdx, out var srcOutcome))
@@ -1363,7 +1410,7 @@ public sealed class SsisEngineExecutor
             {
                 if (!satisfied)
                 {
-                    return NodeReadiness.Unsatisfied;
+                    andFailed = true;
                 }
             }
             else if (satisfied)
@@ -1372,15 +1419,31 @@ public sealed class SsisEngineExecutor
             }
         }
 
-        if (hasOrGroup && !orSatisfied && !orWaiting)
+        var andState = !hasAndGroup
+            ? NodeReadiness.Unsatisfied
+            : andFailed
+                ? NodeReadiness.Unsatisfied
+                : andWaiting
+                    ? NodeReadiness.Waiting
+                    : NodeReadiness.Ready;
+
+        var orState = !hasOrGroup
+            ? NodeReadiness.Unsatisfied
+            : orSatisfied
+                ? NodeReadiness.Ready
+                : orWaiting
+                    ? NodeReadiness.Waiting
+                    : NodeReadiness.Unsatisfied;
+
+        if ((hasAndGroup && andState == NodeReadiness.Ready) || (hasOrGroup && orState == NodeReadiness.Ready))
         {
-            return NodeReadiness.Unsatisfied;
+            return NodeReadiness.Ready;
         }
-        if (andWaiting || (hasOrGroup && !orSatisfied))
+        if ((hasAndGroup && andState == NodeReadiness.Waiting) || (hasOrGroup && orState == NodeReadiness.Waiting))
         {
             return NodeReadiness.Waiting;
         }
-        return NodeReadiness.Ready;
+        return NodeReadiness.Unsatisfied;
     }
 
     private static bool EvaluateConstraint(
@@ -1466,6 +1529,205 @@ public sealed class SsisEngineExecutor
         }
 
         return xml;
+    }
+
+    /// <summary>
+    /// Decrypts a password-protected <c>.ispac</c> archive or reads an unencrypted (<c>DontSaveSensitive</c> /
+    /// <c>ServerStorage</c>) <c>.ispac</c> archive when <paramref name="password"/> is null or empty.
+    /// Fails closed if <paramref name="password"/> is empty and any archive entry contains
+    /// <c>&lt;EncryptedData&gt;</c>, <c>SSIS:Salt</c>, <c>SSIS:IV</c>, or DPAPI UserKey protection markers.
+    /// </summary>
+    public static SsisDecryptedIspac DecryptOrReadIspac(Stream ispacStream, string? password)
+    {
+        ArgumentNullException.ThrowIfNull(ispacStream);
+        if (!string.IsNullOrEmpty(password))
+        {
+            return SsisPasswordCryptoProvider.LargePackageInstance.DecryptIspac(ispacStream, password);
+        }
+
+        const int maxEntries = 512;
+        const long maxEntryBytes = 64L * 1024 * 1024;
+        const long maxTotalBytes = 128L * 1024 * 1024;
+
+        try
+        {
+            using var archive = new ZipArchive(ispacStream, ZipArchiveMode.Read, leaveOpen: true);
+            if (archive.Entries.Count > maxEntries)
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"SSIS .ispac archive exceeds the maximum allowed entry count ({maxEntries}).");
+            }
+
+            string? manifestXml = null;
+            string? projectParamsXml = null;
+            var conmgrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var packages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            long totalReadAcrossArchive = 0;
+
+            foreach (var entry in archive.Entries)
+            {
+                var rawNormalized = entry.FullName.Replace('\\', '/');
+                if (rawNormalized.EndsWith('/')) continue;
+
+                var name = ValidateAndNormalizeUnencryptedIspacEntryName(entry.FullName);
+                if (name.Equals("[Content_Types].xml", StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith("_rels/", StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith("docProps/", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var isManifest = name.Equals("@Project.manifest", StringComparison.OrdinalIgnoreCase);
+                var isParams = name.Equals("Project.params", StringComparison.OrdinalIgnoreCase);
+                var isConmgr = name.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase);
+                var isPackage = name.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase);
+                if (!isManifest && !isParams && !isConmgr && !isPackage)
+                {
+                    continue;
+                }
+
+                var content = ReadBoundedIspacEntryText(entry, maxEntryBytes, maxTotalBytes, ref totalReadAcrossArchive);
+                EnsureUnencryptedIspacEntryFailClosed(content, name, maxEntryBytes);
+
+                if (isManifest)
+                {
+                    if (manifestXml is not null)
+                        throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains duplicate @Project.manifest entries.");
+                    manifestXml = content;
+                }
+                else if (isParams)
+                {
+                    if (projectParamsXml is not null)
+                        throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains duplicate Project.params entries.");
+                    projectParamsXml = content;
+                }
+                else if (isConmgr)
+                {
+                    if (!conmgrs.TryAdd(name, content))
+                        throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains duplicate connection manager entries.");
+                }
+                else if (isPackage)
+                {
+                    if (!packages.TryAdd(name, content))
+                        throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains duplicate package entries.");
+                }
+            }
+
+            if (manifestXml is null)
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive is missing @Project.manifest.");
+            }
+
+            return new SsisDecryptedIspac(manifestXml, projectParamsXml, conmgrs, packages);
+        }
+        catch (InvalidDataException)
+        {
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive is not a valid ZIP package.");
+        }
+    }
+
+    private static string ValidateAndNormalizeUnencryptedIspacEntryName(string rawName)
+    {
+        if (string.IsNullOrWhiteSpace(rawName) || rawName.Length > 260)
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains an invalid entry name.");
+
+        var normalized = rawName.Replace('\\', '/');
+        if (normalized.Contains('\0') || normalized.StartsWith('/') || normalized.Contains(':'))
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains an unsafe entry path.");
+
+        var segments = normalized.Split('/');
+        foreach (var seg in segments)
+        {
+            if (seg == "..")
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains a path traversal segment.");
+        }
+
+        return normalized;
+    }
+
+    private static string ReadBoundedIspacEntryText(
+        ZipArchiveEntry entry,
+        long maxEntryBytes,
+        long maxTotalBytes,
+        ref long totalRead)
+    {
+        using var stream = entry.Open();
+        using var ms = new MemoryStream();
+        var buf = new byte[16 * 1024];
+        long entryRead = 0;
+        int n;
+        while ((n = stream.Read(buf, 0, buf.Length)) > 0)
+        {
+            entryRead += n;
+            totalRead += n;
+            if (entryRead > maxEntryBytes || totalRead > maxTotalBytes)
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive exceeds the maximum uncompressed size limit.");
+            }
+            ms.Write(buf, 0, n);
+        }
+
+        var text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+        if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
+        return text;
+    }
+
+    private static void EnsureUnencryptedIspacEntryFailClosed(string xml, string entryName, long maxEntryBytes)
+    {
+        if (string.IsNullOrWhiteSpace(xml)) return;
+
+        var doc = SsisXml.Parse(xml, new SsisXmlLimits(MaxCharacters: maxEntryBytes));
+        var root = doc.Root;
+        if (root is null) return;
+
+        var protAttr = root.Attributes().FirstOrDefault(a =>
+            a.Name.LocalName.Equals("ProtectionLevel", StringComparison.OrdinalIgnoreCase))?.Value;
+        if (SsisEnumParsing.TryParseProtectionLevel(protAttr, out var prot)
+            && prot is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.UnsupportedProtectionLevel,
+                $"SSIS .ispac entry '{entryName}' uses ProtectionLevel '{prot}' (DPAPI UserKey), which is unsupported.");
+        }
+
+        foreach (var el in doc.Descendants())
+        {
+            if (el.Name.LocalName.Equals("Property", StringComparison.OrdinalIgnoreCase))
+            {
+                var propName = el.Attributes().FirstOrDefault(a =>
+                    a.Name.LocalName.Equals("Name", StringComparison.OrdinalIgnoreCase))?.Value;
+                if (string.Equals(propName, "ProtectionLevel", StringComparison.OrdinalIgnoreCase)
+                    && SsisEnumParsing.TryParseProtectionLevel(el.Value.Trim(), out var elemProt)
+                    && elemProt is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+                {
+                    throw new SsisEngineException(
+                        SsisEngineErrorCodes.UnsupportedProtectionLevel,
+                        $"SSIS .ispac entry '{entryName}' uses ProtectionLevel '{elemProt}' (DPAPI UserKey), which is unsupported.");
+                }
+            }
+
+            var hasSalt = el.Attributes().Any(a => a.Name.LocalName.Equals("Salt", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(a.Value));
+            var hasIv = el.Attributes().Any(a => a.Name.LocalName.Equals("IV", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(a.Value));
+
+            if (el.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!hasSalt && !hasIv && prot is not (SsisProtectionLevel.EncryptSensitiveWithPassword or SsisProtectionLevel.EncryptAllWithPassword))
+                {
+                    throw new SsisEngineException(
+                        SsisEngineErrorCodes.UnsupportedProtectionLevel,
+                        $"SSIS .ispac entry '{entryName}' contains DPAPI UserKey encrypted elements, which are unsupported.");
+                }
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.UnsupportedProtectionLevel,
+                    $"SSIS .ispac entry '{entryName}' is encrypted and requires a password.");
+            }
+
+            if (hasSalt || hasIv)
+            {
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.UnsupportedProtectionLevel,
+                    $"SSIS .ispac entry '{entryName}' contains encrypted metadata (Salt/IV) and requires a password.");
+            }
+        }
     }
 
     private static List<ISsisTaskRunner> BuildTaskRunners(SsisExecutionOptions options)
@@ -1657,6 +1919,51 @@ public sealed class SsisEngineExecutor
         return defaultValue;
     }
 
+    private static void EnsureTransactionOptionSupported(
+        IReadOnlyDictionary<string, SsisValue>? propOverrides,
+        IReadOnlyDictionary<XName, string> unknownAttrs,
+        string targetLabel)
+    {
+        if (IsTransactionOptionRequired(propOverrides, unknownAttrs))
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.UnsupportedTask,
+                $"{targetLabel} sets TransactionOption=Required (MSDTC), which is not supported by cross-platform Varia.Ssis.Engine. Execute on a Windows SSIS host or set TransactionOption to Supported/NotSupported.");
+        }
+    }
+
+    private static bool IsTransactionOptionRequired(
+        IReadOnlyDictionary<string, SsisValue>? propOverrides,
+        IReadOnlyDictionary<XName, string> unknownAttrs)
+    {
+        var raw = ReadStringProperty(propOverrides, unknownAttrs, "TransactionOption");
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var trimmed = raw.Trim();
+        // SSIS DTSTransactionOption: 0 = NotSupported, 1 = Supported, 2 = Required.
+        return trimmed.Equals("Required", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "2", StringComparison.Ordinal);
+    }
+
+    private static int ReadForceExecutionResult(
+        IReadOnlyDictionary<string, SsisValue>? propOverrides,
+        IReadOnlyDictionary<XName, string> unknownAttrs)
+    {
+        var raw = ReadStringProperty(propOverrides, unknownAttrs, "ForceExecutionResult");
+        if (string.IsNullOrWhiteSpace(raw)) return -1;
+        var trimmed = raw.Trim();
+        if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+        {
+            return parsed;
+        }
+        return trimmed.ToUpperInvariant() switch
+        {
+            "SUCCESS" => 0,
+            "FAILURE" => 1,
+            "COMPLETION" => 2,
+            _ => -1,
+        };
+    }
+
     private static string? ReadStringProperty(
         IReadOnlyDictionary<string, SsisValue>? propOverrides,
         IReadOnlyDictionary<XName, string> unknownAttrs,
@@ -1693,7 +2000,8 @@ public sealed class SsisEngineExecutor
     internal sealed record ContainerOutcome(
         SsisExecutionStatus Status,
         int ErrorCount,
-        string? ErrorMessage);
+        string? ErrorMessage,
+        bool FailParentTriggered = false);
 
     private sealed record ExecutableOutcome(
         SsisExecutionStatus Status,

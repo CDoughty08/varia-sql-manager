@@ -334,10 +334,14 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
 
             var colIdx = fields.Count;
             var colSpec = colIdx < spec.Columns.Count ? spec.Columns[colIdx] : null;
-            var isLastConfiguredCol = spec.Columns.Count > 0 && colIdx >= spec.Columns.Count - 1;
-            var colDelim = (!isLastConfiguredCol && colSpec is not null && !string.IsNullOrEmpty(colSpec.ColumnDelimiter))
+            var isLastConfiguredCol = spec.Columns.Count > 0 && colIdx == spec.Columns.Count - 1;
+            var isPastConfiguredCols = spec.Columns.Count > 0 && colIdx >= spec.Columns.Count;
+            var colDelim = (colSpec is not null && !string.IsNullOrEmpty(colSpec.ColumnDelimiter))
                 ? colSpec.ColumnDelimiter
                 : defaultColDelim;
+            var lastColUsesRowDelim = isLastConfiguredCol
+                && (string.IsNullOrEmpty(colSpec?.ColumnDelimiter)
+                    || IsSameRowDelimiter(colSpec!.ColumnDelimiter, rowDelim));
             var colQualified = hasGlobalQualifier && (colSpec?.TextQualified ?? true);
 
             if (colQualified && inQuotes)
@@ -366,7 +370,7 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
                 continue;
             }
 
-            if (!isLastConfiguredCol && scanner.MatchesAt(0, colDelim))
+            if (!isLastConfiguredCol && !isPastConfiguredCols && scanner.MatchesAt(0, colDelim))
             {
                 fields.Add(sb.ToString());
                 sb.Clear();
@@ -386,8 +390,19 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
                 continue;
             }
 
-            // If there are extra columns beyond configured spec columns on a delimited row, still split on defaultColDelim.
-            if (isLastConfiguredCol && colDelim != rowDelim && scanner.MatchesAt(0, defaultColDelim))
+            // P1-54: Only split on column delimiter at the last configured column when its configured delimiter
+            // does NOT match the row delimiter (otherwise unquoted commas inside the last column belong to that column).
+            if (isLastConfiguredCol && !lastColUsesRowDelim && scanner.MatchesAt(0, colDelim))
+            {
+                fields.Add(sb.ToString());
+                sb.Clear();
+                fieldStarted = false;
+                scanner.Advance(colDelim.Length);
+                continue;
+            }
+
+            // If there are extra columns already past the configured spec columns, continue splitting on defaultColDelim.
+            if (isPastConfiguredCols && !IsSameRowDelimiter(defaultColDelim, rowDelim) && scanner.MatchesAt(0, defaultColDelim))
             {
                 fields.Add(sb.ToString());
                 sb.Clear();
@@ -405,6 +420,12 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
             fields.Add(sb.ToString());
             yield return [.. fields];
         }
+    }
+
+    private static bool IsSameRowDelimiter(string candidate, string rowDelim)
+    {
+        if (string.Equals(candidate, rowDelim, StringComparison.Ordinal)) return true;
+        return (candidate is "\r\n" or "\n" or "\r") && (rowDelim is "\r\n" or "\n" or "\r");
     }
 
     private sealed class LookaheadCharScanner

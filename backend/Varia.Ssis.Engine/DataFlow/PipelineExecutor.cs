@@ -129,9 +129,10 @@ public sealed class PipelineExecutor
             list.Add((edge.SrcNode, edge.SrcOut));
         }
 
+        var nextSyntheticLineageId = ComputeNextSyntheticLineageStart(pipeline);
         foreach (var node in topoOrder)
         {
-            ComputeNodeOutputSchemas(node, incomingByInput);
+            ComputeNodeOutputSchemas(node, incomingByInput, ref nextSyntheticLineageId);
         }
 
         // 4. Provision Data Viewer sessions and spill store
@@ -261,10 +262,11 @@ public sealed class PipelineExecutor
                             co.Channel.Complete();
                         }
                     }
-                    catch (OperationCanceledException)
+                    catch (OperationCanceledException oce)
                     {
                         compStatus = "cancelled";
-                        foreach (var co in node.ConnectedOutputs) co.Channel.Complete();
+                        foreach (var s in activeViewerSessions) { try { s.ApplyControl("detach"); } catch { } }
+                        foreach (var co in node.ConnectedOutputs) co.Channel.Complete(oce, cancelled: true);
                         throw;
                     }
                     catch (Exception ex)
@@ -425,9 +427,31 @@ public sealed class PipelineExecutor
         return order;
     }
 
+    private static int ComputeNextSyntheticLineageStart(DtsxDataFlowPipeline pipeline)
+    {
+        var maxNumeric = 4999;
+        foreach (var comp in pipeline.Components)
+        {
+            foreach (var output in comp.Outputs)
+            {
+                foreach (var col in output.OutputColumns)
+                {
+                    if (!string.IsNullOrWhiteSpace(col.LineageId)
+                        && int.TryParse(col.LineageId.Trim(), out var parsed)
+                        && parsed > maxNumeric)
+                    {
+                        maxNumeric = parsed;
+                    }
+                }
+            }
+        }
+        return maxNumeric >= int.MaxValue - 10_000 ? 5000 : maxNumeric + 1;
+    }
+
     private static void ComputeNodeOutputSchemas(
         ComponentNode node,
-        Dictionary<DtsxComponentInput, List<(ComponentNode SrcNode, DtsxComponentOutput SrcOut)>> incomingByInput)
+        Dictionary<DtsxComponentInput, List<(ComponentNode SrcNode, DtsxComponentOutput SrcOut)>> incomingByInput,
+        ref int nextSyntheticLineageId)
     {
         // Resolve primary input schema (first connected input)
         PipelineSchema? primaryInSchema = null;
@@ -456,7 +480,8 @@ public sealed class PipelineExecutor
             {
                 if (node.Role == DataFlowComponentRole.Source && output.OutputColumns.Count > 0)
                 {
-                    var s = PipelineSchema.FromOutputColumns(output.OutputColumns).WithErrorOutputColumns();
+                    var s = PipelineSchema.FromOutputColumns(output.OutputColumns, lineageSeedStart: nextSyntheticLineageId).WithErrorOutputColumns();
+                    nextSyntheticLineageId += Math.Max(1, output.OutputColumns.Count);
                     node.OutputSchemas[outKey] = s;
                 }
                 else if (primaryInSchema is not null)
@@ -465,7 +490,8 @@ public sealed class PipelineExecutor
                 }
                 else if (output.OutputColumns.Count > 0)
                 {
-                    node.OutputSchemas[outKey] = PipelineSchema.FromOutputColumns(output.OutputColumns).WithErrorOutputColumns();
+                    node.OutputSchemas[outKey] = PipelineSchema.FromOutputColumns(output.OutputColumns, lineageSeedStart: nextSyntheticLineageId).WithErrorOutputColumns();
+                    nextSyntheticLineageId += Math.Max(1, output.OutputColumns.Count);
                 }
                 else
                 {
@@ -476,17 +502,20 @@ public sealed class PipelineExecutor
 
             if (node.Role == DataFlowComponentRole.Source)
             {
-                node.OutputSchemas[outKey] = PipelineSchema.FromOutputColumns(output.OutputColumns);
+                node.OutputSchemas[outKey] = PipelineSchema.FromOutputColumns(output.OutputColumns, lineageSeedStart: nextSyntheticLineageId);
+                nextSyntheticLineageId += Math.Max(1, output.OutputColumns.Count);
                 continue;
             }
 
             if (isSync && primaryInSchema is not null)
             {
-                // Synchronous transform: carries upstream input columns + any added output columns
+                // Synchronous transform: carries upstream input columns + any added output columns.
+                // P2-28: Use monotonic synthetic lineageId seed across nodes so chained synchronous transforms never collide.
                 var cols = new List<PipelineColumnDef>(primaryInSchema.Columns);
                 if (output.OutputColumns.Count > 0)
                 {
-                    var added = PipelineSchema.FromOutputColumns(output.OutputColumns, lineageSeedStart: 5000);
+                    var added = PipelineSchema.FromOutputColumns(output.OutputColumns, lineageSeedStart: nextSyntheticLineageId);
+                    nextSyntheticLineageId += Math.Max(1, output.OutputColumns.Count);
                     foreach (var addCol in added.Columns)
                     {
                         // Deduplicate by LineageId only so transforms adding a column with the same name
@@ -504,7 +533,8 @@ public sealed class PipelineExecutor
             // Asynchronous transform (Sort, Aggregate, Union All, Merge, Merge Join, Async Script)
             if (output.OutputColumns.Count > 0)
             {
-                var explicitSchema = PipelineSchema.FromOutputColumns(output.OutputColumns);
+                var explicitSchema = PipelineSchema.FromOutputColumns(output.OutputColumns, lineageSeedStart: nextSyntheticLineageId);
+                nextSyntheticLineageId += Math.Max(1, output.OutputColumns.Count);
                 // If Sort has explicit output columns referencing upstream SortColumnId, preserve source lineage link
                 if (node.Kind == "Sort" && primaryInSchema is not null)
                 {

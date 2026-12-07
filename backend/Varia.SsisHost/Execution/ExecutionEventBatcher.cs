@@ -87,6 +87,7 @@ internal sealed class ExecutionEventBatcher : IDisposable
     public const int DefaultMaxQueueItems = 512;
     public const int DefaultMaxBatchLogs = 32;
     public const int DefaultFlushIntervalMs = 50;
+    public const int MaxUpdatesPerEvent = 512;
     public const int MaxSourceChars = 260;
     public const int MaxMessageChars = 2048;
 
@@ -96,6 +97,7 @@ internal sealed class ExecutionEventBatcher : IDisposable
     private readonly int maxQueueItems;
     private readonly int maxBatchLogs;
     private readonly object gate = new();
+    private readonly object emitGate = new();
     private readonly Queue<ExecutionLogItem> logQueue = new();
     private readonly Dictionary<string, NodeStatusItem> pendingStatuses = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, RowCountItem> pendingRowCounts = new(StringComparer.OrdinalIgnoreCase);
@@ -121,7 +123,10 @@ internal sealed class ExecutionEventBatcher : IDisposable
         this.maxBatchLogs = Math.Max(1, Math.Min(128, maxBatchLogs));
         if (flushIntervalMs > 0)
         {
-            timer = new Timer(_ => Flush(essential: false), null, flushIntervalMs, flushIntervalMs);
+            timer = new Timer(_ =>
+            {
+                try { Flush(essential: false); } catch { }
+            }, null, flushIntervalMs, flushIntervalMs);
         }
     }
 
@@ -228,10 +233,6 @@ internal sealed class ExecutionEventBatcher : IDisposable
         {
             if (disposed) return;
             var effectiveRows = rows < 0 ? 0L : rows;
-            if (pendingRowCounts.TryGetValue(key, out var existing) && existing.Rows > effectiveRows)
-            {
-                effectiveRows = existing.Rows;
-            }
             pendingRowCounts[key] = new RowCountItem(
                 pathId: string.IsNullOrWhiteSpace(pathId) ? null : Clip(pathId!, MaxSourceChars),
                 pathName: string.IsNullOrWhiteSpace(pathName) ? null : Clip(pathName!, MaxSourceChars),
@@ -245,6 +246,14 @@ internal sealed class ExecutionEventBatcher : IDisposable
     /// <summary>Drains up to one bounded batch of statuses, row counts, and logs onto the event channel.</summary>
     public void Flush(bool essential)
     {
+        lock (emitGate)
+        {
+            FlushUnderEmitGate(essential, allowWhenFinalizing: false);
+        }
+    }
+
+    private bool FlushUnderEmitGate(bool essential, bool allowWhenFinalizing)
+    {
         List<NodeStatusItem>? statuses = null;
         List<RowCountItem>? rowCounts = null;
         List<ExecutionLogItem>? logs = null;
@@ -252,6 +261,7 @@ internal sealed class ExecutionEventBatcher : IDisposable
 
         lock (gate)
         {
+            if (disposed && !allowWhenFinalizing) return false;
             if (pendingStatuses.Count > 0)
             {
                 statuses = new List<NodeStatusItem>(pendingStatuses.Values);
@@ -270,57 +280,67 @@ internal sealed class ExecutionEventBatcher : IDisposable
                     logs.Add(logQueue.Dequeue());
             }
             currentDropped = droppedCount;
-            if (statuses is null && rowCounts is null && logs is null) return;
+            if (statuses is null && rowCounts is null && logs is null) return false;
             flushedBatches++;
         }
 
         if (statuses is not null && statuses.Count > 0)
         {
-            var list = new List<object?>(statuses.Count);
-            foreach (var st in statuses)
+            for (var offset = 0; offset < statuses.Count; offset += MaxUpdatesPerEvent)
             {
-                var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+                var count = Math.Min(MaxUpdatesPerEvent, statuses.Count - offset);
+                var list = new List<object?>(count);
+                for (var i = 0; i < count; i++)
                 {
-                    ["status"] = st.Status
-                };
-                if (!string.IsNullOrEmpty(st.ExecutableId)) entry["executableId"] = st.ExecutableId;
-                if (!string.IsNullOrEmpty(st.RefId)) entry["refId"] = st.RefId;
-                if (!string.IsNullOrEmpty(st.Name)) entry["name"] = st.Name;
-                if (st.DurationMs.HasValue) entry["durationMs"] = st.DurationMs.Value;
-                if (st.StartedAtMs.HasValue) entry["startedAtMs"] = st.StartedAtMs.Value;
-                if (st.EndedAtMs.HasValue) entry["endedAtMs"] = st.EndedAtMs.Value;
-                list.Add(entry);
+                    var st = statuses[offset + i];
+                    var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["status"] = st.Status
+                    };
+                    if (!string.IsNullOrEmpty(st.ExecutableId)) entry["executableId"] = st.ExecutableId;
+                    if (!string.IsNullOrEmpty(st.RefId)) entry["refId"] = st.RefId;
+                    if (!string.IsNullOrEmpty(st.Name)) entry["name"] = st.Name;
+                    if (st.DurationMs.HasValue) entry["durationMs"] = st.DurationMs.Value;
+                    if (st.StartedAtMs.HasValue) entry["startedAtMs"] = st.StartedAtMs.Value;
+                    if (st.EndedAtMs.HasValue) entry["endedAtMs"] = st.EndedAtMs.Value;
+                    list.Add(entry);
+                }
+                emit(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["type"] = "execution.nodeStatus",
+                    ["runId"] = runId,
+                    ["updates"] = list
+                }, false);
             }
-            emit(new Dictionary<string, object?>(StringComparer.Ordinal)
-            {
-                ["type"] = "execution.nodeStatus",
-                ["runId"] = runId,
-                ["updates"] = list
-            }, false);
         }
 
         if (rowCounts is not null && rowCounts.Count > 0)
         {
-            var list = new List<object?>(rowCounts.Count);
-            foreach (var rc in rowCounts)
+            for (var offset = 0; offset < rowCounts.Count; offset += MaxUpdatesPerEvent)
             {
-                var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+                var count = Math.Min(MaxUpdatesPerEvent, rowCounts.Count - offset);
+                var list = new List<object?>(count);
+                for (var i = 0; i < count; i++)
                 {
-                    ["rows"] = rc.Rows,
-                    ["active"] = rc.Active
-                };
-                if (!string.IsNullOrEmpty(rc.PathId)) entry["pathId"] = rc.PathId;
-                if (!string.IsNullOrEmpty(rc.PathName)) entry["pathName"] = rc.PathName;
-                if (!string.IsNullOrEmpty(rc.SourceName)) entry["sourceName"] = rc.SourceName;
-                if (!string.IsNullOrEmpty(rc.DestName)) entry["destName"] = rc.DestName;
-                list.Add(entry);
+                    var rc = rowCounts[offset + i];
+                    var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["rows"] = rc.Rows,
+                        ["active"] = rc.Active
+                    };
+                    if (!string.IsNullOrEmpty(rc.PathId)) entry["pathId"] = rc.PathId;
+                    if (!string.IsNullOrEmpty(rc.PathName)) entry["pathName"] = rc.PathName;
+                    if (!string.IsNullOrEmpty(rc.SourceName)) entry["sourceName"] = rc.SourceName;
+                    if (!string.IsNullOrEmpty(rc.DestName)) entry["destName"] = rc.DestName;
+                    list.Add(entry);
+                }
+                emit(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["type"] = "execution.rowCounts",
+                    ["runId"] = runId,
+                    ["updates"] = list
+                }, !essential);
             }
-            emit(new Dictionary<string, object?>(StringComparer.Ordinal)
-            {
-                ["type"] = "execution.rowCounts",
-                ["runId"] = runId,
-                ["updates"] = list
-            }, !essential);
         }
 
         if (logs is not null && logs.Count > 0)
@@ -349,29 +369,38 @@ internal sealed class ExecutionEventBatcher : IDisposable
             if (currentDropped > 0) payload["droppedCount"] = currentDropped;
             emit(payload, !essential);
         }
+
+        return true;
     }
 
     /// <summary>Drains all pending items synchronously before settling the final RPC response.</summary>
     public void FlushFinal()
     {
-        for (var i = 0; i < 64; i++)
+        try { timer?.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+        lock (emitGate)
         {
-            bool hasMore;
             lock (gate)
             {
-                hasMore = pendingStatuses.Count > 0 || pendingRowCounts.Count > 0 || logQueue.Count > 0;
+                if (disposed) return;
+                disposed = true;
             }
-            if (!hasMore) break;
-            Flush(essential: true);
+            for (var i = 0; i < 64; i++)
+            {
+                if (!FlushUnderEmitGate(essential: true, allowWhenFinalizing: true)) break;
+            }
         }
+        try { timer?.Dispose(); } catch { }
     }
 
     public void Dispose()
     {
-        lock (gate)
+        try { timer?.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+        lock (emitGate)
         {
-            if (disposed) return;
-            disposed = true;
+            lock (gate)
+            {
+                disposed = true;
+            }
         }
         try { timer?.Dispose(); } catch { }
     }

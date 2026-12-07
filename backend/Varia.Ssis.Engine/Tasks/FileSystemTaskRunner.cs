@@ -35,15 +35,17 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
         var rawDest = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, fsEl, "Destination", "TaskDestinationPath");
 
         var sourcePath = ResolvePath(context, rawSource, isSourceVar);
-        string ResolveDestination() => ValidatePath(ResolvePath(context, rawDest, isDestVar), "Destination");
+        string ResolveDestination(bool allowRoot = false) => ValidatePath(context, ResolvePath(context, rawDest, isDestVar), "Destination", allowRoot);
 
         switch (operation.Trim().ToLowerInvariant())
         {
             case "copyfile":
             {
-                var src = ValidatePath(sourcePath, "Source");
-                var dst = ResolveDestination();
-                var finalDst = Directory.Exists(dst) ? Path.Combine(dst, Path.GetFileName(src)) : dst;
+                var src = ValidatePath(context, sourcePath, "Source");
+                var dst = ResolveDestination(allowRoot: true);
+                var finalDst = Directory.Exists(dst)
+                    ? ValidatePath(context, Path.Combine(dst, Path.GetFileName(src)), "Destination")
+                    : ValidatePath(context, dst, "Destination");
                 EnsureParentDirectory(finalDst);
                 File.Copy(src, finalDst, overwrite);
                 break;
@@ -51,9 +53,11 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
 
             case "movefile":
             {
-                var src = ValidatePath(sourcePath, "Source");
-                var dst = ResolveDestination();
-                var finalDst = Directory.Exists(dst) ? Path.Combine(dst, Path.GetFileName(src)) : dst;
+                var src = ValidatePath(context, sourcePath, "Source");
+                var dst = ResolveDestination(allowRoot: true);
+                var finalDst = Directory.Exists(dst)
+                    ? ValidatePath(context, Path.Combine(dst, Path.GetFileName(src)), "Destination")
+                    : ValidatePath(context, dst, "Destination");
                 EnsureParentDirectory(finalDst);
                 File.Move(src, finalDst, overwrite);
                 break;
@@ -61,7 +65,7 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
 
             case "renamefile":
             {
-                var src = ValidatePath(sourcePath, "Source");
+                var src = ValidatePath(context, sourcePath, "Source");
                 var dst = ResolveDestination();
                 EnsureParentDirectory(dst);
                 File.Move(src, dst, overwrite);
@@ -70,7 +74,7 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
 
             case "deletefile":
             {
-                var src = ValidatePath(sourcePath, "Source");
+                var src = ValidatePath(context, sourcePath, "Source");
                 if (File.Exists(src))
                 {
                     File.Delete(src);
@@ -80,7 +84,7 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
 
             case "createdirectory":
             {
-                var src = ValidatePath(sourcePath, "Source");
+                var src = ValidatePath(context, sourcePath, "Source");
                 if (!Directory.Exists(src))
                 {
                     Directory.CreateDirectory(src);
@@ -95,7 +99,7 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
 
             case "deletedirectory":
             {
-                var src = ValidatePath(sourcePath, "Source");
+                var src = ValidatePath(context, sourcePath, "Source");
                 if (Directory.Exists(src))
                 {
                     Directory.Delete(src, recursive: true);
@@ -105,18 +109,27 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
 
             case "deletedirectorycontent":
             {
-                var src = ValidatePath(sourcePath, "Source");
+                var src = ValidatePath(context, sourcePath, "Source", allowRoot: true);
                 if (Directory.Exists(src))
                 {
                     foreach (var file in Directory.GetFiles(src))
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        File.Delete(file);
+                        var safeFile = ValidatePath(context, file, "DeleteDirectoryContent file");
+                        File.Delete(safeFile);
                     }
                     foreach (var dir in Directory.GetDirectories(src))
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        Directory.Delete(dir, recursive: true);
+                        var dirInfo = new DirectoryInfo(dir);
+                        if ((dirInfo.Attributes & FileAttributes.ReparsePoint) != 0 || dirInfo.LinkTarget is not null)
+                        {
+                            throw new SsisEngineException(
+                                SsisEngineErrorCodes.PathSecurityError,
+                                $"Refusing to delete symlink or reparse-point directory '{dir}'.");
+                        }
+                        var safeDir = ValidatePath(context, dir, "DeleteDirectoryContent directory");
+                        Directory.Delete(safeDir, recursive: true);
                     }
                 }
                 break;
@@ -124,23 +137,23 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
 
             case "copydirectory":
             {
-                var src = ValidatePath(sourcePath, "Source");
-                var dst = ResolveDestination();
+                var src = ValidatePath(context, sourcePath, "Source", allowRoot: true);
+                var dst = ResolveDestination(allowRoot: true);
                 ValidateNotSelfOrNested(src, dst);
-                CopyDirectoryRecursive(src, dst, overwrite, cancellationToken);
+                CopyDirectoryRecursive(context, src, dst, overwrite, cancellationToken);
                 break;
             }
 
             case "movedirectory":
             {
-                var src = ValidatePath(sourcePath, "Source");
+                var src = ValidatePath(context, sourcePath, "Source");
                 var dst = ResolveDestination();
                 if (!Directory.Exists(src))
                 {
                     return Task.FromResult(SsisTaskExecutionOutcome.Failure($"Source directory '{src}' does not exist."));
                 }
                 ValidateNotSelfOrNested(src, dst);
-                MoveDirectorySafe(src, dst, overwrite, cancellationToken);
+                MoveDirectorySafe(context, src, dst, overwrite, cancellationToken);
                 break;
             }
 
@@ -173,18 +186,8 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
         return raw;
     }
 
-    private static string ValidatePath(string? rawPath, string role)
-    {
-        if (string.IsNullOrWhiteSpace(rawPath))
-        {
-            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"File System Task {role} path is empty.");
-        }
-        if (rawPath.Contains('\0'))
-        {
-            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"File System Task {role} path contains invalid NUL character.");
-        }
-        return Path.GetFullPath(rawPath.Trim());
-    }
+    private static string ValidatePath(SsisTaskExecutionContext context, string? rawPath, string role, bool allowRoot = false) =>
+        context.RuntimeState.ResolveSafeEnginePath(rawPath, $"File System Task {role}", allowRoot);
 
     private static void ValidateNotSelfOrNested(string src, string dst)
     {
@@ -212,7 +215,7 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
         }
     }
 
-    private static void MoveDirectorySafe(string src, string dst, bool overwrite, CancellationToken cancellationToken)
+    private static void MoveDirectorySafe(SsisTaskExecutionContext context, string src, string dst, bool overwrite, CancellationToken cancellationToken)
     {
         if (Directory.Exists(dst) && !overwrite)
         {
@@ -233,7 +236,7 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
             catch (IOException)
             {
                 // Cross-volume move fallback: copy safely, then delete source only after full copy succeeds.
-                CopyDirectoryRecursive(src, dst, overwrite: true, cancellationToken);
+                CopyDirectoryRecursive(context, src, dst, overwrite: true, cancellationToken);
                 Directory.Delete(src, recursive: true);
                 return;
             }
@@ -245,7 +248,7 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
         var stageDir = Path.Combine(parentDir, ".varia-move-" + Guid.NewGuid().ToString("N"));
         try
         {
-            CopyDirectoryRecursive(src, stageDir, overwrite: true, cancellationToken);
+            CopyDirectoryRecursive(context, src, stageDir, overwrite: true, cancellationToken);
             Directory.Delete(dst, recursive: true);
             Directory.Move(stageDir, dst);
             Directory.Delete(src, recursive: true);
@@ -257,7 +260,7 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
         }
     }
 
-    private static void CopyDirectoryRecursive(string sourceDir, string destDir, bool overwrite, CancellationToken cancellationToken)
+    private static void CopyDirectoryRecursive(SsisTaskExecutionContext context, string sourceDir, string destDir, bool overwrite, CancellationToken cancellationToken)
     {
         var srcInfo = new DirectoryInfo(sourceDir);
         if (!srcInfo.Exists)
@@ -275,8 +278,9 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
         foreach (var file in Directory.GetFiles(sourceDir))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var targetFile = Path.Combine(destDir, Path.GetFileName(file));
-            File.Copy(file, targetFile, overwrite);
+            var safeSrcFile = ValidatePath(context, file, "CopyDirectory source file");
+            var targetFile = ValidatePath(context, Path.Combine(destDir, Path.GetFileName(safeSrcFile)), "CopyDirectory destination file");
+            File.Copy(safeSrcFile, targetFile, overwrite);
         }
 
         foreach (var subDir in Directory.GetDirectories(sourceDir))
@@ -289,8 +293,9 @@ public sealed class FileSystemTaskRunner : ISsisTaskRunner
                     SsisEngineErrorCodes.PathSecurityError,
                     $"Refusing to recursively traverse symlink or reparse-point subdirectory '{subDir}'.");
             }
-            var targetSubDir = Path.Combine(destDir, Path.GetFileName(subDir));
-            CopyDirectoryRecursive(subDir, targetSubDir, overwrite, cancellationToken);
+            var safeSubDir = ValidatePath(context, subDir, "CopyDirectory source subdirectory");
+            var targetSubDir = ValidatePath(context, Path.Combine(destDir, Path.GetFileName(safeSubDir)), "CopyDirectory destination subdirectory");
+            CopyDirectoryRecursive(context, safeSubDir, targetSubDir, overwrite, cancellationToken);
         }
     }
 }

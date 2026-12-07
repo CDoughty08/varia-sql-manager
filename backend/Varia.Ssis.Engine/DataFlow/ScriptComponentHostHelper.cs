@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Varia.Ssis.Core;
+using Varia.Ssis.Core.Plugins;
 using Varia.Ssis.Core.Scripts;
 using Varia.Ssis.Engine.Tasks;
 using Varia.Ssis.ScriptSdk;
@@ -23,6 +24,14 @@ internal static class ScriptComponentHostHelper
         ResolveAssemblyAndBindings(PipelineOperatorContext context)
     {
         var comp = context.Component;
+        // P1-37: Enforce WorkspaceTrusted fail-closed before loading or staging any Tier B .NET Script Component.
+        if (!context.TaskContext.RuntimeState.Options.WorkspaceTrusted)
+        {
+            throw new SsisEngineException(
+                PluginErrorCodes.UntrustedWorkspace,
+                $"Tier B .NET Script Component '{comp.Name}' cannot execute in an untrusted workspace. Trust the workspace first.");
+        }
+
         var readOnlyVars = new List<string>();
         var readWriteVars = new List<string>();
 

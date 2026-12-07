@@ -13,6 +13,7 @@ public sealed class SsisRuntimeVariable
 
     public required string Namespace { get; init; }
     public required string Name { get; init; }
+    public string? DtsId { get; init; }
     public SsisDataType DataType { get; set; }
     public object? Value
     {
@@ -40,6 +41,7 @@ public sealed class SsisVariableScope
 {
     private readonly object _gate = new();
     private readonly Dictionary<string, SsisRuntimeVariable> _variables = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SsisRuntimeVariable> _variablesByDtsId = new(StringComparer.OrdinalIgnoreCase);
 
     public SsisVariableScope(string scopeName, SsisVariableScope? parent = null)
     {
@@ -56,7 +58,40 @@ public sealed class SsisVariableScope
         lock (_gate)
         {
             _variables[variable.QualifiedName] = variable;
+            var normalizedId = NormalizeDtsId(variable.DtsId);
+            if (normalizedId is not null)
+            {
+                _variablesByDtsId[normalizedId] = variable;
+            }
         }
+    }
+
+    public bool TryResolveByDtsId(string rawDtsId, out SsisRuntimeVariable? variable)
+    {
+        var normalizedId = NormalizeDtsId(rawDtsId);
+        if (normalizedId is not null)
+        {
+            for (var cur = this; cur is not null; cur = cur.Parent)
+            {
+                lock (cur._gate)
+                {
+                    if (cur._variablesByDtsId.TryGetValue(normalizedId, out variable))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        variable = null;
+        return false;
+    }
+
+    public static string? NormalizeDtsId(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var trimmed = raw.Trim().Trim('{', '}');
+        return Guid.TryParse(trimmed, out var guid) ? guid.ToString("D") : null;
     }
 
     public bool TryGetLocal(string qualifiedName, out SsisRuntimeVariable? variable)
@@ -69,6 +104,10 @@ public sealed class SsisVariableScope
 
     public bool TryResolve(string rawName, out SsisRuntimeVariable? variable)
     {
+        if (TryResolveByDtsId(rawName, out variable))
+        {
+            return true;
+        }
         var (ns, name) = ParseVariableName(rawName);
         return TryResolve(ns, name, out variable);
     }
@@ -204,6 +243,101 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
     public int IncrementPackageErrors() => Interlocked.Increment(ref _packageErrorCount);
     public void MarkPackageFailed() => Interlocked.Exchange(ref _packageFailed, 1);
     public int NextHybridLeafIteration(string nodeId) => _hybridLeafIterations.AddOrUpdate(nodeId, 1, (_, prev) => prev + 1);
+
+    /// <summary>
+    /// Validates and canonicalizes a filesystem path against <see cref="SsisExecutionOptions.BaseDirectory"/>
+    /// and <see cref="SsisExecutionOptions.AllowedFileRoots"/> using symlink-safe <see cref="SsisPathGuard"/>
+    /// containment, unconditionally blocking UNC, NT device paths, drive-relative paths, control characters,
+    /// and NTFS alternate data streams.
+    /// </summary>
+    public string ResolveSafeEnginePath(string? rawPath, string label, bool allowRoot = false) =>
+        ResolveSafeEnginePath(rawPath, Options.BaseDirectory, Options.AllowedFileRoots, label, allowRoot);
+
+    public static string ResolveSafeEnginePath(
+        string? rawPath,
+        string? baseDirectory,
+        IReadOnlyList<string>? allowedFileRoots,
+        string label,
+        bool allowRoot = false)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} path is empty.");
+        }
+
+        var trimmed = rawPath.Trim();
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            if (char.IsControl(trimmed[i]))
+            {
+                throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} path contains illegal control characters.");
+            }
+        }
+
+        // Reject UNC paths (\\, //, \/, /\), NT namespace (\??\, /??/), Windows device paths (\\?\, \\.\),
+        // drive-relative paths (C:foo), and NTFS ADS (: after drive root).
+        if (trimmed.StartsWith("\\\\", StringComparison.Ordinal)
+            || trimmed.StartsWith("//", StringComparison.Ordinal)
+            || trimmed.StartsWith("\\/", StringComparison.Ordinal)
+            || trimmed.StartsWith("/\\", StringComparison.Ordinal)
+            || trimmed.StartsWith("\\??\\", StringComparison.Ordinal)
+            || trimmed.StartsWith("/??/", StringComparison.Ordinal))
+        {
+            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} UNC or device path '{trimmed}' is not permitted.");
+        }
+
+        var colonScanStart = 0;
+        if (trimmed.Length >= 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':')
+        {
+            if (trimmed.Length < 3 || (trimmed[2] != '\\' && trimmed[2] != '/'))
+            {
+                throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} drive-relative path '{trimmed}' is not permitted.");
+            }
+            colonScanStart = 3;
+        }
+
+        if (trimmed.IndexOf(':', colonScanStart) >= 0)
+        {
+            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} path '{trimmed}' contains an illegal ':' (NTFS alternate data stream).");
+        }
+
+        var roots = new List<string>();
+        if (!string.IsNullOrWhiteSpace(baseDirectory)) roots.Add(baseDirectory!);
+        if (allowedFileRoots is not null)
+        {
+            foreach (var r in allowedFileRoots)
+            {
+                if (!string.IsNullOrWhiteSpace(r)) roots.Add(r);
+            }
+        }
+
+        if (roots.Count > 0)
+        {
+            Exception? lastEx = null;
+            foreach (var root in roots)
+            {
+                try
+                {
+                    return SsisPathGuard.ResolveContainedPath(root, trimmed, allowRoot);
+                }
+                catch (SsisCoreException ex)
+                {
+                    lastEx = ex;
+                }
+            }
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.PathSecurityError,
+                $"{label} path '{trimmed}' violates configured root containment.",
+                lastEx);
+        }
+
+        var full = Path.GetFullPath(trimmed);
+        if (full.StartsWith("\\\\", StringComparison.Ordinal))
+        {
+            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} resolved UNC path is not permitted.");
+        }
+        return full;
+    }
 
     public SsisVariableScope CreateChildScope(string name, SsisVariableScope parent, IEnumerable<DtsxVariable>? localVariables)
     {
@@ -535,6 +669,7 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
             {
                 Namespace = "$Project",
                 Name = param.Name,
+                DtsId = param.Id,
                 DataType = dt,
                 Value = value,
                 Sensitive = param.Sensitive,
@@ -562,6 +697,7 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
             {
                 Namespace = "$Package",
                 Name = param.ObjectName,
+                DtsId = param.DtsId,
                 DataType = dt,
                 Value = value,
                 Sensitive = param.Sensitive,
@@ -595,6 +731,7 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
             {
                 Namespace = ns,
                 Name = v.ObjectName,
+                DtsId = v.DtsId,
                 DataType = dt,
                 Value = value,
                 Sensitive = v.Sensitive,
@@ -612,28 +749,61 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
         foreach (var (rawKey, overrideVal) in Options.ParameterOverrides)
         {
             var (ns, name) = SsisVariableScope.ParseVariableName(rawKey);
-            if (!string.IsNullOrEmpty(ns) && RootScope.TryResolve(ns, name, out var existing) && existing is not null)
+            if (string.IsNullOrWhiteSpace(name)) continue;
+
+            // Never allow overriding System::* or non-parameter variables (ReadOnly / EvaluateAsExpression / User::*)
+            // through ParameterOverrides: restrict strictly to $Package:: and $Project:: parameter namespaces.
+            if (!string.IsNullOrEmpty(ns))
             {
-                existing.Value = CoerceForVariable(overrideVal, existing.DataType);
-                if (existing.Sensitive && existing.Value is string s) Telemetry.RegisterSecret(s);
+                if (!string.Equals(ns, "$Package", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(ns, "$Project", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (RootScope.TryResolve(ns, name, out var existing) && existing is not null)
+                {
+                    if (string.Equals(existing.Namespace, "System", StringComparison.OrdinalIgnoreCase)
+                        || existing.EvaluateAsExpression)
+                    {
+                        continue;
+                    }
+                    existing.Value = CoerceForVariable(overrideVal, existing.DataType);
+                    if (existing.Sensitive && existing.Value is string s) Telemetry.RegisterSecret(s);
+                }
+                else
+                {
+                    var inferred = InferDataType(overrideVal);
+                    RootScope.Define(new SsisRuntimeVariable
+                    {
+                        Namespace = ns,
+                        Name = name,
+                        DataType = inferred,
+                        Value = overrideVal,
+                        ReadOnly = true,
+                    });
+                }
+                continue;
             }
-            else if (RootScope.TryResolve("$Package", name, out var pkgParam) && pkgParam is not null)
+
+            if (RootScope.TryResolve("$Package", name, out var pkgParam) && pkgParam is not null)
             {
+                if (pkgParam.EvaluateAsExpression) continue;
                 pkgParam.Value = CoerceForVariable(overrideVal, pkgParam.DataType);
                 if (pkgParam.Sensitive && pkgParam.Value is string s) Telemetry.RegisterSecret(s);
             }
             else if (RootScope.TryResolve("$Project", name, out var projParam) && projParam is not null)
             {
+                if (projParam.EvaluateAsExpression) continue;
                 projParam.Value = CoerceForVariable(overrideVal, projParam.DataType);
                 if (projParam.Sensitive && projParam.Value is string s) Telemetry.RegisterSecret(s);
             }
             else
             {
-                var targetNs = string.IsNullOrEmpty(ns) ? "$Package" : ns;
                 var inferred = InferDataType(overrideVal);
                 RootScope.Define(new SsisRuntimeVariable
                 {
-                    Namespace = targetNs,
+                    Namespace = "$Package",
                     Name = name,
                     DataType = inferred,
                     Value = overrideVal,

@@ -102,7 +102,8 @@ public sealed class ExecuteSqlTaskRunner : ISsisTaskRunner
 
             using var cmd = dbConn.CreateCommand();
             cmd.CommandText = effectiveSql;
-            if (timeout > 0)
+            // In SSIS Execute SQL Task, TimeOut=0 explicitly means infinite timeout (no 30s default).
+            if (timeout >= 0)
             {
                 cmd.CommandTimeout = timeout;
             }
@@ -199,7 +200,9 @@ public sealed class ExecuteSqlTaskRunner : ISsisTaskRunner
             var fileConn = context.RuntimeState.Connections.Resolve(
                 source,
                 expr => context.RuntimeState.EvaluateStringExpression(expr, context.Scope));
-            var path = fileConn.ConnectionString;
+            var path = context.RuntimeState.ResolveSafeEnginePath(
+                fileConn.ConnectionString,
+                $"SQL FileConnection '{fileConn.Name}'");
             if (!File.Exists(path))
             {
                 throw new SsisEngineException(
