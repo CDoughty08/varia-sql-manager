@@ -1,8 +1,8 @@
 import { spawn, type SpawnOptions } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { copyFile, mkdir, open, readFile, rm, rmdir, stat } from 'node:fs/promises'
+import { lstat, mkdir, open, rm, rmdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { writeJsonAtomic } from './json-file'
+import { readRegularFile, writeJsonAtomic } from './json-file'
 import { StagingBusy, type UpdateStaging } from './updater'
 
 /** Where the installed Windows build stages a release, and the helper that unpacks and swaps it. */
@@ -37,11 +37,18 @@ export interface StagingHost {
   readonly spawn?: Spawn
 }
 
-/** A small JSON file, or undefined when it is missing, too large or not an object. */
-async function readMarker(path: string): Promise<Record<string, unknown> | undefined> {
+/** A small JSON file, or undefined when it is missing, a link, too large or not an object. */
+async function readMarker(path: string, parentDir?: string): Promise<Record<string, unknown> | undefined> {
   try {
-    if ((await stat(path)).size > stagingLimits.markerBytes) return undefined
-    const value: unknown = JSON.parse(await readFile(path, 'utf8'))
+    if (parentDir !== undefined) {
+      const parent = await lstat(parentDir)
+      if (!parent.isDirectory() || parent.isSymbolicLink()) return undefined
+    }
+    const link = await lstat(path, { bigint: true })
+    if (!link.isFile() || link.isSymbolicLink() || link.size > BigInt(stagingLimits.markerBytes)) return undefined
+    const bytes = await readRegularFile(path, stagingLimits.markerBytes, { followLinks: false, expect: link })
+    if (!bytes || bytes.length > stagingLimits.markerBytes) return undefined
+    const value: unknown = JSON.parse(bytes.toString('utf8'))
     return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
   } catch { return undefined }
 }
@@ -49,9 +56,13 @@ async function readMarker(path: string): Promise<Record<string, unknown> | undef
 const failedVersion = (value: Record<string, unknown> | undefined) => value && typeof value.version === 'string' && value.version.length <= 64 && versionPattern.test(value.version) ? value.version : undefined
 
 /** Runs the installation's helper to its end; resolves to its exit code (null when it was stopped). */
-function run(paths: StagingPaths, host: StagingHost, args: readonly string[], options: { readonly timeout: number; readonly signal?: AbortSignal }): Promise<number | null> {
+function run(paths: StagingPaths, host: StagingHost, args: readonly string[], options: { readonly timeout: number; readonly signal?: AbortSignal; readonly env?: NodeJS.ProcessEnv }): Promise<number | null> {
   return new Promise((resolve, reject) => {
-    const child = (host.spawn ?? spawn)(paths.helper, args, { stdio: 'ignore', windowsHide: true, timeout: options.timeout, ...(options.signal ? { signal: options.signal } : {}) })
+    const child = (host.spawn ?? spawn)(paths.helper, args, {
+      stdio: 'ignore', windowsHide: true, timeout: options.timeout,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.env ? { env: options.env } : {})
+    })
     child.once('error', reject)
     child.once('exit', code => resolve(code))
   })
@@ -101,52 +112,46 @@ export function helperStaging(paths: StagingPaths, host: StagingHost): UpdateSta
       if (code !== helperExit.done) throw new Error('The update could not be unpacked.')
     },
     // Not the failure's record, the log that says why, nor the journal of a swap the next sign-in is to finish.
+    // Routed through the helper so `IsOwnRoot` / reparse-point checks guard every deletion inside `paths.root`.
     async clear() {
-      for (const name of ['staged.json', 'app', 'app.tmp', 'old', 'Varia.Updater.exe']) await rm(join(paths.root, name), { recursive: true, force: true, maxRetries: 2 }).catch(() => {})
+      await run(paths, host, ['clear', ...where(paths)], { timeout: stagingLimits.askTimeoutMs }).catch(() => {})
     },
     async remove() {
-      // A recovery still registered for the next sign-in would name a helper that is about to be deleted.
-      await run(paths, host, ['forget', ...where(paths)], { timeout: stagingLimits.askTimeoutMs }).catch(() => {})
+      // Routed through the helper so `IsOwnRoot` guards ending recovery and removing the staging tree.
+      await run(paths, host, ['remove', ...where(paths)], { timeout: stagingLimits.askTimeoutMs }).catch(() => {})
       await rm(host.record, { force: true }).catch(() => {})
-      // The marker first, as everywhere: a folder that could only partly be removed is then not a staged release.
-      await rm(join(paths.root, 'staged.json'), { force: true }).catch(() => {})
-      await rm(paths.root, { recursive: true, force: true, maxRetries: 2 })
     },
     // The helper's record of a swap it had to undo carries only the version: nobody has been told yet. A record in a
     // folder somebody else made can at worst send this release to the installer.
     async failure() {
       const own = await readMarker(host.record), ownVersion = failedVersion(own)
-      const helper = failedVersion(await readMarker(join(paths.root, 'failed.json')))
+      const helper = failedVersion(await readMarker(join(paths.root, 'failed.json'), paths.root))
       if (helper && helper !== ownVersion) return { version: helper, reported: false }
       return ownVersion ? { version: ownVersion, reported: own?.reported === true } : undefined
     },
     async markFailed(version, reported) {
       await writeFailure(host, version, reported)
-      await rm(join(paths.root, 'failed.json'), { force: true }).catch(() => {})
+      await run(paths, host, ['clear-failed', ...where(paths)], { timeout: stagingLimits.askTimeoutMs }).catch(() => {})
     }
   }
 }
 
 /**
- * Restart to Update for a staged release, once the app has closed: a copy of the helper outside the installation (which
- * it renames, so it starts in the staging folder too) waits for this process to end, moves the installation aside and
- * the staged folder into its place, starts Varia, and removes the old version. When a file is still in use it puts everything back, starts the old version and
- * leaves `failed.json`, which the next start reports (`UpdateStaging.failure`).
+ * Restart to Update for a staged release, once the app has closed: the installation's helper (`apply`) verifies
+ * `IsOwnRoot` and the staged application, atomically copies itself into the user-owned staging folder, and launches
+ * the detached `swap` process from there before exiting. That eliminates any Node-side copy/spawn TOCTOU window on
+ * `paths.root`. When a file is still in use, `swap` puts everything back, starts the old version and leaves
+ * `failed.json`, which the next start reports (`UpdateStaging.failure`).
  *
  * The attempt is recorded as failed before the helper is started, and nothing afterwards takes that back: the new
- * version ignores a record that is not newer than itself. So a helper that cannot be copied or started (this rejects,
- * and the caller starts Varia again as it is), and one that is ended before it can say anything (by security software,
- * or the power), both leave this release to the installer and are reported at the next start, instead of leaving it
- * "ready" for a restart that fails the same way every time.
+ * version ignores a record that is not newer than itself. So a helper that cannot be started or refuses the folder
+ * (this rejects, and the caller starts Varia again as it is), and one that is ended before it can say anything (by
+ * security software, or the power), both leave this release to the installer and are reported at the next start,
+ * instead of leaving it "ready" for a restart that fails the same way every time.
  */
-export async function applyStaged(paths: StagingPaths, update: { readonly version: string; readonly currentVersion: string; readonly pid: number }, host: StagingHost): Promise<void> {
-  const helper = join(paths.root, 'Varia.Updater.exe')
-  const args = ['swap', '--pid', String(update.pid), ...where(paths), '--exe', paths.exe, '--version', update.version, '--from', update.currentVersion]
+export async function applyStaged(paths: StagingPaths, update: { readonly version: string; readonly currentVersion: string; readonly pid: number; readonly sha512: string }, host: StagingHost): Promise<void> {
+  const args = ['apply', '--pid', String(update.pid), ...where(paths), '--exe', paths.exe, '--version', update.version, '--sha512', update.sha512, '--from', update.currentVersion]
   await writeFailure(host, update.version, false).catch(() => {})
-  await copyFile(paths.helper, helper)
-  await new Promise<void>((resolve, reject) => {
-    const child = (host.spawn ?? spawn)(helper, args, { detached: true, stdio: 'ignore', windowsHide: true, env: host.env, cwd: paths.root })
-    child.once('error', reject)
-    child.once('spawn', () => { child.unref(); resolve() })
-  })
+  const code = await run(paths, host, args, { timeout: stagingLimits.askTimeoutMs, env: host.env })
+  if (code !== helperExit.done) throw new Error('The staged update could not be applied.')
 }

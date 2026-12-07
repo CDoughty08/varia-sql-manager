@@ -121,6 +121,7 @@
 - **Native dialogs in popouts and cleaner file-save errors:** Native prompts and file choosers now attach to the active query or panel popout window (restoring a minimized parent instead of hiding behind it), and file-save permission, lock, read-only, or disk-full failures show plain sentences instead of raw system errors naming temporary files.
 - **Hot exit for oversized unsaved tabs:** Oversized unsaved tabs past the per-document character limit now fall back to the close prompt instead of failing to save the session and blocking window close, and close-time session capture avoids duplicate reads and large temporary memory allocations.
 - **In-place save fallback for hard-linked files and restricted folders:** Saving continues to use atomic temp-file replacement for normal files, and now falls back to a targeted in-place write when saving an existing writable hard-linked file (`nlink > 1`) or when temp-file creation is denied (`EACCES`/`EPERM`) on an existing writable file.
+- **Hardened Windows staged updates, safer window close & popout lifecycle, and faster main-process file I/O:** Staged update cleanup and swap launching now run exclusively through `Varia.Updater.exe`'s user-ownership checks, update fetches validate every HTTPS redirect hop manually, **Restart to Update** no longer hangs when superseded by a newer release, window close preserves AutoRecover copies until session verification completes, non-expired AutoRecover entries stay recoverable across retention purges, popout crash/reload teardown closes native context menus first and defers destroying dialog-parenting popouts so native dialogs cannot deadlock, and repeated saved-password lookups, multi-tab `Ctrl+S` saves, and startup session restores avoid redundant disk I/O.
 
 #### Connections
 
@@ -130,6 +131,7 @@
 - **Request timeout reporting:** Requests whose deadline expires while cancelling now reliably report a timeout error instead of a cancellation.
 - **Locked and expired SQL login errors:** Locked or expired SQL Server login errors now prompt for credentials instead of reporting a network failure.
 - **Interactive Connect waits for active document tasks:** Interactive Connect now waits for an active main-window document task before adopting a newly opened connection and shows connection errors inside the dialog.
+- **Non-blocking database actions, BigQuery isolation, and startup readiness:** Long-running SQL Server database actions (such as Restore Database) and database-list discovery no longer block unrelated connects, disconnects, or window close, BigQuery connections are exempt from SQL Server password-change fencing, and connecting while the backend is still starting reports `BACKEND_UNAVAILABLE` consistently instead of `RESULT_UNAVAILABLE`.
 
 #### Queries
 
@@ -161,6 +163,7 @@
 - **More responsive editor lookups and Search Objects with large indexes:** Saved Search Objects index parts now load in the background so IntelliSense completion and lookups honour their wait limits instead of blocking while reading from disk. Search Objects also skips redundant memory checks while searching large or partially cached indexes, and BigQuery indexing avoids unnecessary memory scans while loading dataset details.
 - **Skip redundant hit row redraws:** Search Objects now skips re-rendering unchanged hit rows while typing or indexing.
 - **Accurate Search Objects matching and recovery:** Fuzzy Match now honours Match Case, defers to `*`/`?` wildcards, and matches 3-part `database.schema.object` and `project.dataset.object` names; Regular Expression searches without a literal `.` now match qualified `schema.object` labels; Whole Word handles leading and trailing dots (such as `.Sales` and `dbo.`); and pending typing timers or failed search requests clear cleanly without leaving the search pane stuck on "Searching…" or stalling All Servers fanout.
+- **Complete on-disk Search Objects results and case-sensitive schema lookups:** On-disk searches now populate SSIS Catalog folder/project metadata and preserve full `Folder.Project.Package.Param` and `Job.Step` labels, keep same-named SSIS objects from different folders or projects distinct, stream oversized saved name tables (> 7.5 MiB) directly instead of skipping them, avoid per-block large-object allocations while reading saved index blocks, and preserve case-variant schema names in autocomplete on case-sensitive databases.
 
 #### Object Explorer
 
@@ -170,6 +173,7 @@
 - **Credential scripting warning:** Scripting a credential with CREATE or DROP and CREATE now shows a warning that SQL Server does not store the secret in catalog views and that SECRET must be supplied before running.
 - **Unreachable servers no longer stall Object Explorer for healthy servers:** Object Explorer now opens backend connections outside the global execution gate with a 15-second connect timeout and guarantees every idle server at least one concurrent slot (up to 16 total) in both the renderer and backend so stalled servers cannot starve healthy ones.
 - **Explorer filters, empty first pages, and Table Properties scripting:** Object Explorer's `Does not contain` Owner filter now preserves objects with a `NULL` owner, folders whose first page is empty with more pages available stay expanded to load page 2, and Table Properties Script delivery no longer fails when an edit supersedes an in-flight preview.
+- **Reliable Object Explorer paging, Restore collision checks, and faster Login Delete scans:** Tables folders now skip past Microsoft-shipped and unlisted internal tables (such as temporal history, graph, filetable, external, and ledger tables) without returning empty pages or phantom cursors, SQL Server Agent Jobs pagination breaks ties on `job_id` so duplicate job names never skip across page boundaries, normal page reads no longer send unnecessary SQL cancel packets, Restore Database checks existing database file ownership by resolved database identity on case-sensitive servers, and Delete Login batches mapped-user scans across databases (up to 16 per round-trip) with per-database fallback.
 
 #### Integration Services
 
@@ -180,6 +184,7 @@
 - **Faster, more reliable Log File Viewer history loading:** Log File Viewer no longer sends extra requests when a history row's message already fits in the grid, and reading full truncated messages without sysadmin now narrows the query to that step and date so older rows load reliably.
 - **Lower idle msdb load and memory use for SQL Server Agent history:** Job history and Job Activity Monitor's Last Run drawer now reuse cached history rows across idle ticks when no job is running and last-run metadata is unchanged (forcing a full re-read every 4th tick, on manual refresh, or on filter changes), and Log File Viewer releases its cached history rows while paused or idle without shortening searchable messages while active.
 - **Immediate Activity Monitor and SQL Server Agent filtering:** Activity Monitor filters, Recent Expensive Queries ranking (across all eligible queries before slicing to the top 200), and Job Activity Monitor view/search filters now recompute immediately in memory without re-querying SQL Server (including while paused); Job Activity Monitor's Between retries tile stays mutually exclusive with Running/Failed/Disabled tiles; Clear filters no longer blur-commits uncommitted filter drafts; and Log File Viewer disables Outcome and Step # in error-log-only mode while debouncing and clamping Step # inputs above 1,000.
+- **Faster Log File Viewer error-log date filtering and reset safety:** Switching Log File Viewer's error-log filter from All dates to a date window now recomputes in memory without re-running `xp_readerrorlog` across archives, and in-flight error-log reads no longer overwrite a cleared cache after reset.
 
 ## [0.10.1] - 2026-12-04
 

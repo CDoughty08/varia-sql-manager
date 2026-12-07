@@ -750,14 +750,62 @@ describe('editor popout windows', () => {
     expect(panel.window.destroy).toHaveBeenCalledTimes(1)
   })
 
-  it('aborts queued/open dialogs before closing popouts in resetRendererState and restores a minimized dialog parent', () => {
+  it('closes context menus and aborts dialogs before closing popouts, defers destroying dialog-parenting popouts, and races pageDialog against parent close (H6)', () => {
     const source = readFileSync('src/main/index.ts', 'utf8')
     const resetFn = source.slice(source.indexOf('function resetRendererState'), source.indexOf('function pageDialog'))
+    expect(resetFn.indexOf('contextMenus.close()')).toBeGreaterThan(-1)
     expect(resetFn.indexOf('oneDialog.reset()')).toBeGreaterThan(-1)
+    expect(resetFn.indexOf('popouts.closeAll()')).toBeGreaterThan(resetFn.indexOf('contextMenus.close()'))
     expect(resetFn.indexOf('popouts.closeAll()')).toBeGreaterThan(resetFn.indexOf('oneDialog.reset()'))
     const dialogFn = source.slice(source.indexOf('function pageDialog'), source.indexOf('async function askReadOnly'))
     expect(dialogFn).toContain('popouts.dialogParent(')
     expect(dialogFn).toContain('if (parent.isMinimized()) parent.restore()')
     expect(dialogFn).toContain('popouts.attachDialog(parent)')
+    expect(dialogFn).toContain("parent.once('closed', onClosed)")
+
+    // Popout parenting an open native modal dialog is detached by closeAll() and destroyed once its dialog releases.
+    const { popouts, changed } = registry()
+    const plain = fakeWindow(10), busy = fakeWindow(11)
+    const busyName = `varia-editor-${crypto.randomUUID()}`
+    popouts.adopt(plain.window)
+    popouts.adopt(busy.window, busyName)
+    const release = popouts.attachDialog(busy.window)
+    popouts.closeAll()
+    expect(plain.window.destroy).toHaveBeenCalledTimes(1)
+    expect(busy.window.destroy).not.toHaveBeenCalled()
+    expect(popouts.size).toBe(0)
+    expect(popouts.byName(busyName)).toBeUndefined()
+    expect(changed).toHaveBeenLastCalledWith(0)
+    // Once the native modal dialog settles, the detached popout is destroyed cleanly.
+    release()
+    expect(busy.window.destroy).toHaveBeenCalledTimes(1)
+    expect(popouts.hasAttachedDialog(busy.window)).toBe(false)
+
+    // Electron throws TypeError('Object has been destroyed') if `.id` is read on a destroyed BrowserWindow.
+    // closeAll(), 'closed', and hasAttachedDialog() must never read `.id` on a destroyed window.
+    const throwingWindow = (numericId: number) => {
+      const fake = fakeWindow(numericId)
+      const strict = Object.create(fake.window) as PopoutWindow
+      Object.defineProperty(strict, 'id', {
+        get: () => {
+          if (fake.window.isDestroyed()) throw new TypeError('Object has been destroyed')
+          return numericId
+        }
+      })
+      return { ...fake, window: strict }
+    }
+    const alreadyGone = throwingWindow(20), stillLive = throwingWindow(21)
+    popouts.adopt(alreadyGone.window)
+    popouts.adopt(stillLive.window)
+    alreadyGone.window.destroy()
+    expect(popouts.hasAttachedDialog(alreadyGone.window)).toBe(false)
+    expect(() => alreadyGone.emit('closed')).not.toThrow()
+    // Re-adopt a window that becomes destroyed without emitting 'closed' before closeAll().
+    const silentGone = throwingWindow(22)
+    popouts.adopt(silentGone.window)
+    silentGone.window.destroy()
+    expect(() => popouts.closeAll()).not.toThrow()
+    expect(stillLive.window.destroy).toHaveBeenCalledTimes(1)
+    expect(popouts.size).toBe(0)
   })
 })

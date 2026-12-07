@@ -7,7 +7,7 @@ import type { ActionExecuteRequest, ActionExecuteResult } from '../shared/action
 import { BackendError } from './backend/errors'
 import { ConnectionReuseCoordinator } from './connection-reuse'
 import { verifiedBigQueryAuthentication, verifiedConnectionAuthentication } from './connection-principal'
-import { admitVerifiedCredentialReference, ConnectionPreparationError, hasPendingCredentialRequests, prepare, rejectCredentialReference, settle, settleReused, type ConnectionRequestDeps, type PreparedRequest, type Settled } from './connection-requests'
+import { admitVerifiedCredentialReference, ConnectionPreparationError, hasPendingSqlCredentialRequests, prepare, rejectCredentialReference, settle, settleReused, type ConnectionRequestDeps, type PreparedRequest, type Settled } from './connection-requests'
 import { validateResult } from './validation'
 
 export interface ConnectionReceiptResult { readonly accepted: boolean; readonly retained: boolean }
@@ -22,6 +22,7 @@ export interface ConnectionOpenDeps extends ConnectionRequestDeps {
 interface Receipt {
   readonly id: string
   readonly epoch: number
+  readonly provider: 'sqlserver' | 'bigquery'
   readonly controller: AbortController
   state: 'pending' | 'delivered' | 'accepted' | 'cancelled'
   handle?: string
@@ -33,6 +34,7 @@ interface Receipt {
 }
 interface Owned {
   info: ConnectionInfo
+  readonly provider: 'sqlserver' | 'bigquery'
   readonly receipts: Set<string>
   initialization?: Promise<ConnectionInfo>
   accepted: boolean
@@ -45,7 +47,7 @@ interface Owned {
   /** The backend took a dataset main could not record (a disconnect raced it): the next turn re-sends its dataset. */
   datasetDrift?: boolean
 }
-interface Mutation { readonly id: string; readonly generation: number; readonly handles: readonly BackendConnectionHandle[]; readonly password?: string }
+interface Mutation { readonly id: string; readonly kind: 'password' | 'database'; readonly generation: number; readonly handles: readonly BackendConnectionHandle[]; readonly password?: string }
 const handleKey = (handle: BackendConnectionHandle) => `${handle.generation}:${handle.id}`
 const cancelled = () => new BackendError('CANCELLED', 'The connection request was cancelled.')
 
@@ -110,12 +112,15 @@ export class ConnectionOpenService {
   private readonly pendingPrunes = new Set<string>()
   private epoch = 0
   private generation = 0
-  private mutation?: Mutation
+  /** Active serialized SQL Server password mutation (`loginProperties`). */
+  private passwordMutation?: Mutation
+  /** Active non-blocking SQL Server database actions reconciled post-hoc in `finishBindingMutation`. */
+  private readonly databaseMutations = new Map<string, Mutation>()
   private mutationSettlements = 0
   private readonly pageTargets = new Set<string>()
   private restoredTargets?: Set<string>
 
-  get mutationPending(): boolean { return !!this.mutation || this.mutationSettlements > 0 }
+  get mutationPending(): boolean { return !!this.passwordMutation || this.mutationSettlements > 0 }
 
   /** Verified BigQuery principal and billing project for a live, unfenced connection handle in the current backend generation. */
   bigQueryHandle(connectionId: string): { readonly principal: string; readonly billingProject: string } | undefined {
@@ -147,7 +152,7 @@ export class ConnectionOpenService {
     const provider = options.provider === 'bigquery' ? 'bigquery' : 'sqlserver'
     try {
       const context = connectContextSchema.parse(contextValue ?? {})
-      receipt = this.begin(context)
+      receipt = this.begin(context, provider)
       const preparing = prepare('connections.connect', options, { ...context, requestId: receipt.id }, this.deps, receipt.controller.signal)
       this.track(receipt, preparing.then(value => { if (receipt!.controller.signal.aborted) value.release?.() }, () => {}))
       prepared = await abortable(preparing, receipt.controller.signal)
@@ -205,7 +210,7 @@ export class ConnectionOpenService {
       const key = handleKey(result.connection)
       let owned = this.handles.get(key)
       if (!owned) {
-        owned = { info: { ...result.connection, targetId: result.targetId }, receipts: new Set(), accepted: false, fenced: false, bindingEventRevision: 0 }
+        owned = { info: { ...result.connection, targetId: result.targetId }, provider, receipts: new Set(), accepted: false, fenced: false, bindingEventRevision: 0 }
         this.handles.set(key, owned)
       }
       const owner = owned
@@ -261,9 +266,10 @@ export class ConnectionOpenService {
   async databases(options: ProviderConnectionOptions, contextValue: unknown, load: (params: unknown, signal: AbortSignal) => Promise<unknown>): Promise<Settled> {
 
     let receipt: Receipt | undefined, prepared: PreparedRequest | undefined, ownsSettlement = false
+    const provider = options.provider === 'bigquery' ? 'bigquery' : 'sqlserver'
     try {
       const context = connectContextSchema.parse(contextValue ?? {})
-      receipt = this.begin(context)
+      receipt = this.begin(context, provider)
       const active = receipt
       const preparing = prepare('connections.databases', options, { ...context, requestId: active.id }, this.deps, active.controller.signal)
       this.track(active, preparing.then(value => { if (active.controller.signal.aborted) value.release?.() }, () => {}))
@@ -295,7 +301,7 @@ export class ConnectionOpenService {
     let receipt: Receipt | undefined, prepared: PreparedRequest | undefined, ownsSettlement = false
     try {
       const context = connectContextSchema.parse(contextValue ?? {})
-      receipt = this.begin(context)
+      receipt = this.begin(context, 'sqlserver')
       const active = receipt
       const preparing = prepare('connections.changePassword', params, { ...context, requestId: active.id }, this.deps, active.controller.signal)
       this.track(active, preparing.then(value => { if (active.controller.signal.aborted) value.release?.() }, () => {}))
@@ -322,8 +328,9 @@ export class ConnectionOpenService {
     }
   }
 
-  private begin(context: ConnectContext): Receipt {
-    if (this.mutationPending) throw new BackendError('BUSY', 'Wait for the connection settings change to finish before connecting.')
+  private begin(context: ConnectContext, provider: 'sqlserver' | 'bigquery'): Receipt {
+    // Only SQL Server connects/credentials participate in SQL Server loginProperties binding mutations; BigQuery is exempt.
+    if (provider !== 'bigquery' && this.mutationPending) throw new BackendError('BUSY', 'Wait for the connection settings change to finish before connecting.')
     const id = context.requestId ?? randomUUID()
     if (this.cancelledIds.delete(id)) throw cancelled()
     if (this.receipts.has(id) || this.draining.has(id)) throw new BackendError('DUPLICATE_REQUEST', 'This connection request already exists.')
@@ -332,7 +339,7 @@ export class ConnectionOpenService {
     this.pruneReceipts()
     let complete!: () => void
     const completed = new Promise<void>(resolve => { complete = resolve })
-    const receipt: Receipt = { id, epoch: this.epoch, controller: new AbortController(), state: 'pending', targetId: context.targetId, work: new Set(), completed, complete, finished: false }
+    const receipt: Receipt = { id, epoch: this.epoch, provider, controller: new AbortController(), state: 'pending', targetId: context.targetId, work: new Set(), completed, complete, finished: false }
     this.receipts.set(id, receipt)
     this.draining.set(id, receipt)
     return receipt
@@ -450,9 +457,12 @@ export class ConnectionOpenService {
   }
 
   async disconnect(connectionId: string): Promise<{ disconnected: boolean; failedAborts?: number }> {
-    if (this.mutationPending) throw new BackendError('BUSY', 'Wait for the connection settings change to finish before disconnecting.')
     const generation = this.deps.generation(), owner = [...this.handles.values()].find(value => value.info.id === connectionId && value.info.generation === generation)
-    if (!owner) return { disconnected: false }
+    if (!owner) {
+      if (this.mutationPending) throw new BackendError('BUSY', 'Wait for the connection settings change to finish before disconnecting.')
+      return { disconnected: false }
+    }
+    if (owner.provider !== 'bigquery' && this.mutationPending) throw new BackendError('BUSY', 'Wait for the connection settings change to finish before disconnecting.')
     if (owner.closing || owner.fenced || !this.reuse.beginDisconnect(owner.info)) throw new Error('This connection is already being disconnected.')
     owner.fenced = true
     const closing = this.deps.close(owner.info)
@@ -527,46 +537,84 @@ export class ConnectionOpenService {
     const password = request.action === 'loginProperties' && request.loginChanges.password ? request.secrets?.password : undefined
     const database = 'target' in request && request.target.kind === 'database' && ['rename', 'delete', 'detach', 'restore', 'restoreFiles'].includes(request.action)
     if (password === undefined && !database) return undefined
-    if (this.mutationPending || hasPendingCredentialRequests(this.deps.savedPasswords) || [...this.handles.values()].some(owner => owner.closing || owner.fenced) || [...this.receipts.values()].some(receipt => receipt.state === 'pending' || receipt.state === 'delivered') || !this.reuse.beginBindingMutation()) throw new BackendError('BUSY', 'Wait for the current connection operation to finish before changing connection settings.')
     const generation = this.deps.generation()
-    if (generation === undefined) { this.reuse.endBindingMutation(); throw new BackendError('BACKEND_UNAVAILABLE', 'The SQL backend is not running.') }
+    if (generation === undefined) throw new BackendError('BACKEND_UNAVAILABLE', 'The SQL backend is not running.')
+    const sqlHandles = [...this.handles.values()]
+      .filter(owner => owner.provider !== 'bigquery' && owner.accepted && owner.info.generation === generation)
+      .map(owner => ({ id: owner.info.id, generation }))
     const id = randomUUID()
-    this.mutation = { id, generation, password, handles: [...this.handles.values()].filter(owner => owner.accepted && owner.info.generation === generation).map(owner => ({ id: owner.info.id, generation })) }
+    if (password === undefined) {
+      // Database actions (rename, delete, detach, restore, restoreFiles) reconcile post-hoc without holding a global
+      // fence across potentially long-running SQL Server execution, while remaining mutually exclusive with an active
+      // password mutation so vault settlement cannot race database rebinding.
+      if (this.mutationPending) {
+        throw new BackendError('BUSY', 'Wait for the current connection operation to finish before changing connection settings.')
+      }
+      this.databaseMutations.set(id, { id, kind: 'database', generation, handles: sqlHandles })
+      return id
+    }
+    if (this.mutationPending || this.databaseMutations.size > 0 || hasPendingSqlCredentialRequests(this.deps.savedPasswords)
+      || [...this.handles.values()].some(owner => owner.provider !== 'bigquery' && (owner.closing || owner.fenced))
+      || [...this.receipts.values()].some(receipt => receipt.provider !== 'bigquery' && (receipt.state === 'pending' || receipt.state === 'delivered'))) {
+      throw new BackendError('BUSY', 'Wait for the current connection operation to finish before changing connection settings.')
+    }
+    this.passwordMutation = { id, kind: 'password', generation, password, handles: sqlHandles }
     return id
   }
 
   async finishBindingMutation(id: string, result?: ActionExecuteResult): Promise<void> {
-    const mutation = this.mutation
-    if (!mutation || mutation.id !== id) return
+    const mutation = this.passwordMutation?.id === id ? this.passwordMutation : this.databaseMutations.get(id)
+    if (!mutation) return
+    if (mutation.kind === 'database') this.databaseMutations.delete(id)
     this.mutationSettlements++
     const changes: ConnectionBindingsChanged['changes'] = [], applied = new Set<string>()
     let warning: string | undefined
+    const isStillValid = () => mutation.kind === 'password' ? this.passwordMutation === mutation : true
+    const collectInvalidationTargets = (): Map<string, BackendConnectionHandle> => {
+      const toInvalidate = new Map<string, BackendConnectionHandle>()
+      for (const handle of mutation.handles) toInvalidate.set(handleKey(handle), handle)
+      // For non-blocking DB actions, also cover any SQL Server handle opened during the action whose outcome is unknown.
+      if (mutation.kind === 'database') {
+        for (const owner of this.handles.values()) {
+          if (owner.provider !== 'bigquery' && owner.info.generation === mutation.generation) {
+            const handle = { id: owner.info.id, generation: mutation.generation }
+            toInvalidate.set(handleKey(handle), handle)
+          }
+        }
+      }
+      return toInvalidate
+    }
     try {
       if (this.deps.generation() !== mutation.generation) return
       // Project all confirmed durable changes before vault I/O: a generation loss must not leave later affected pins
       // claiming the old secret while one replacement write is draining.
       const plans = (result?.bindingChanges ?? []).flatMap(change => {
         const handle = { id: change.connectionId, generation: mutation.generation }, key = handleKey(handle), owner = this.handles.get(key), before = sqlServerBinding(this.reuse.binding(handle))
-        if (!owner?.accepted || !before) return []
-        if (!this.reuse.applyBinding(handle, change, change.passwordChanged ? mutation.password : undefined)) {
+        if (!before) return []
+        if (!owner?.accepted) {
+          this.reuse.invalidateBinding(handle)
+          return []
+        }
+        const passwordChanged = mutation.kind === 'password' && change.passwordChanged === true
+        if (!this.reuse.applyBinding(handle, change, passwordChanged ? mutation.password : undefined)) {
           if (change.bindingRevision > before.bindingRevision) this.reuse.invalidateBinding(handle)
           return []
         }
         applied.add(key)
         const after = sqlServerBinding(this.reuse.binding(handle))!, pin = this.deps.authentication.resolve(before.targetId)
         if (!pin?.expectedPrincipal) { this.reuse.invalidateBinding(handle); return [] }
-        if (change.passwordChanged && pin.credential) rejectCredentialReference(this.deps.savedPasswords, pin.credential, before.options)
-        const authentication = connectionAuthenticationSchema.parse({ principal: pin.expectedPrincipal, credential: change.passwordChanged ? null : pin.credential ?? null })
+        if (passwordChanged && pin.credential) rejectCredentialReference(this.deps.savedPasswords, pin.credential, before.options)
+        const authentication = connectionAuthenticationSchema.parse({ principal: pin.expectedPrincipal, credential: passwordChanged ? null : pin.credential ?? null })
         this.deps.authentication.rebind(before.targetId, before.options, after.options, authentication)
-        return [{ change, handle, key, owner, before, after, principal: pin.expectedPrincipal, previousCredential: pin.credential }]
+        return [{ change, passwordChanged, handle, key, owner, before, after, principal: pin.expectedPrincipal, previousCredential: pin.credential }]
       })
       if (result?.bindingChangesComplete !== true) {
-        for (const handle of mutation.handles) if (!applied.has(handleKey(handle))) this.reuse.invalidateBinding(handle)
+        for (const [key, handle] of collectInvalidationTargets()) if (!applied.has(key)) this.reuse.invalidateBinding(handle)
       }
       for (const plan of plans) {
-        const { change, handle, key, owner, before, after, principal, previousCredential } = plan
+        const { change, passwordChanged, handle, key, owner, before, after, principal, previousCredential } = plan
         let credential = previousCredential
-        if (change.passwordChanged) {
+        if (passwordChanged) {
           credential = undefined
           if (previousCredential) {
             try {
@@ -580,18 +628,18 @@ export class ConnectionOpenService {
         if (!this.deps.authentication.resolve(before.targetId)) continue
         const authentication = connectionAuthenticationSchema.parse({ principal, credential: credential ?? null })
         this.deps.authentication.rebind(before.targetId, after.options, after.options, authentication)
-        if (this.mutation !== mutation || this.deps.generation() !== mutation.generation || this.handles.get(key) !== owner) continue
+        if (!isStillValid() || this.deps.generation() !== mutation.generation || this.handles.get(key) !== owner) continue
         owner.info = Object.freeze({ ...owner.info, database: change.newDatabase ?? owner.info.database, authentication, bindingRevision: change.bindingRevision })
         owner.initialization = Promise.resolve(owner.info)
         changes.push({ targetId: before.targetId, handle, revision: ++owner.bindingEventRevision, options: after.options, authentication })
       }
       if (changes.length) this.deps.bindingsChanged?.(connectionBindingsChangedSchema.parse({ generation: mutation.generation, changes, ...warning ? { warning } : {} }))
     } catch (error) {
-      for (const handle of mutation.handles) this.reuse.invalidateBinding(handle)
+      for (const handle of collectInvalidationTargets().values()) this.reuse.invalidateBinding(handle)
       throw error
     } finally {
       this.mutationSettlements--
-      if (this.mutation === mutation) { this.mutation = undefined; this.reuse.endBindingMutation() }
+      if (this.passwordMutation === mutation) this.passwordMutation = undefined
     }
   }
 
@@ -620,7 +668,8 @@ export class ConnectionOpenService {
     this.cancelledIds.clear()
     if (replaceRenderer) this.pendingPrunes.clear()
     this.handles.clear()
-    this.mutation = undefined
+    this.passwordMutation = undefined
+    this.databaseMutations.clear()
     this.reuse.dispose()
     this.reuse = this.coordinator()
     this.generation = 0

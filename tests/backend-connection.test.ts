@@ -435,4 +435,31 @@ describe('BackendConnection live subscriptions', () => {
     expect(await sent.done).toEqual({ ended: 'sourceEnded', kept: [], ticks: 2, elapsedMs: 1 })
     expect(seqs).toEqual([0, 1, 2])
   })
+  it('clears the close/drain timeout timer immediately when the child process exits before the deadline (M26)', async () => {
+    const active = new Set<number>()
+    let nextId = 1
+    let unrefCount = 0
+    const clock = {
+      now: () => 0,
+      setTimeout: (callback: () => void, _ms: number) => {
+        const id = nextId++
+        active.add(id)
+        void callback
+        return { id, unref: () => { unrefCount++ } }
+      },
+      clearTimeout: (handle: unknown) => {
+        if (handle && typeof handle === 'object' && 'id' in handle) active.delete((handle as { id: number }).id)
+      }
+    }
+    const { spawn, last } = fakeSpawn(backend => {
+      backend.stdin.on('finish', () => { backend.exit(0) })
+    })
+    const connection = new BackendConnection({ command: 'fake', args: [], cwd: process.cwd(), packaged: false }, 1, { spawn, clock })
+    connections.push(connection)
+    await connection.ready
+    expect(last()).toBeDefined()
+    await connection.close(60_000)
+    expect(active.size).toBe(0)
+    expect(unrefCount).toBeGreaterThanOrEqual(1)
+  })
 })

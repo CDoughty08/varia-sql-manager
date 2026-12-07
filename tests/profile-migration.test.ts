@@ -408,5 +408,14 @@ describe('0.9.0 profile migration', () => {
     await migrateProfile(directory)
     expect(await readdir(directory)).toEqual([migrationMarker])
   })
+
+  it('checks profile-migration.json before scanning userData when migration is already complete (P10)', async () => {
+    await writeFile(join(directory, migrationMarker), JSON.stringify({ version: 1, done: ['connections', 'savedPasswords', 'session', 'autoRecover'] }))
+    // Even if an unrelated leftover-looking directory were present after completion, normal startup skips readdir(userData).
+    const probe = join(directory, `${profileFiles.session.current}.migrating-${randomUUID()}`)
+    await mkdir(probe)
+    expect(await migrateProfile(directory)).toEqual({ connections: 'skipped', savedPasswords: 'skipped', session: 'skipped', autoRecover: 'skipped' })
+    expect(await readdir(directory)).toContain(probe.slice(directory.length + 1))
+  })
 })
 
