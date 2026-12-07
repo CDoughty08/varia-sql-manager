@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+using System.Numerics;
 
 namespace Varia.Ssis.Core.DataFlow;
 
@@ -103,11 +103,8 @@ public sealed record DataFlowLineageGraph(
 /// column renames/aliases, data type/length changes, Error Output branches, cycle detection,
 /// and broken/dangling <c>lineageId</c> diagnostics.
 /// </summary>
-public static partial class DataFlowLineageEngine
+public static class DataFlowLineageEngine
 {
-    [GeneratedRegex(@"\[([^\]]+)\]")]
-    private static partial Regex BracketColumnInExpressionRegex();
-
     private sealed class LineageNode
     {
         public required string LineageId { get; init; }
@@ -523,16 +520,18 @@ public static partial class DataFlowLineageEngine
                         var isRenamed = !string.IsNullOrWhiteSpace(upstreamName)
                             && !effectiveName.Equals(upstreamName, StringComparison.OrdinalIgnoreCase);
 
-                        var upstreamType = upCol is not null
-                            ? DataFlowComponentCatalog.FormatDataType(upCol.DataType, upCol.Length, upCol.Precision, upCol.Scale)
-                            : DataFlowComponentCatalog.FormatDataType(inCol.DataType, inCol.Length, inCol.Precision, inCol.Scale);
+                        var (upDt, upLen, upPrec, upScale, _) = upCol is not null
+                            ? DataFlowComponentCatalog.ResolveColumnTypeFacets(upCol)
+                            : DataFlowComponentCatalog.ResolveColumnTypeFacets(inCol);
+                        var upstreamType = DataFlowComponentCatalog.FormatDataType(upDt, upLen, upPrec, upScale);
                         var targetTypeCol = extCol ?? inCol;
+                        var (_, targetLen, _, _, _) = DataFlowComponentCatalog.ResolveColumnTypeFacets(targetTypeCol);
                         var (effDt, effLen, effPrec, effScale, _) = ResolveEffectiveType(targetTypeCol, upCol);
                         var currentType = DataFlowComponentCatalog.FormatDataType(effDt, effLen, effPrec, effScale);
                         var typeChanged = !string.IsNullOrWhiteSpace(upstreamType) && !upstreamType.Equals(currentType, StringComparison.OrdinalIgnoreCase);
 
-                        // Detect narrowing truncation warning (e.g. wstr(200) -> wstr(50))
-                        if (upCol is not null && targetTypeCol.Length is > 0 && upCol.Length is > 0 && targetTypeCol.Length.Value < upCol.Length.Value)
+                        // Detect narrowing truncation warning (e.g. wstr(200) -> wstr(50)), including DTSX2 cachedLength on <inputColumn> (H-16).
+                        if (upCol is not null && targetLen is > 0 && upLen is > 0 && targetLen.Value < upLen.Value)
                         {
                             diagnostics.Add(new DataFlowDiagnostic(
                                 Code: "TYPE_NARROWING",
@@ -594,6 +593,64 @@ public static partial class DataFlowLineageEngine
                                 ExternalColumnName: extCol?.Name,
                                 Note: note));
                         }
+                    }
+                }
+
+                // H-15: Hoist component-level Lookup join keys & Script Component inputs ONCE per component
+                // instead of re-enumerating all inputs inside every output column iteration.
+                List<string>? hoistedLookupJoinKeys = null;
+                List<string>? hoistedScriptInputs = null;
+                if (isFinalPass)
+                {
+                    if (compMeta.Kind == "Lookup")
+                    {
+                        var joinKeySet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        var joinKeyList = new List<string>();
+                        foreach (var inp in comp.Inputs)
+                        {
+                            foreach (var ic in inp.InputColumns)
+                            {
+                                var icLid = ic.LineageId?.Trim();
+                                if (!string.IsNullOrWhiteSpace(icLid)
+                                    && !string.IsNullOrWhiteSpace(DataFlowComponentCatalog.GetElementPropertyValue(ic.UnknownElements, "JoinToReferenceColumn"))
+                                    && joinKeySet.Add(icLid))
+                                {
+                                    joinKeyList.Add(icLid);
+                                }
+                            }
+                        }
+                        if (joinKeyList.Count == 0)
+                        {
+                            foreach (var inp in comp.Inputs)
+                            {
+                                foreach (var ic in inp.InputColumns)
+                                {
+                                    var icLid = ic.LineageId?.Trim();
+                                    if (!string.IsNullOrWhiteSpace(icLid) && joinKeySet.Add(icLid))
+                                    {
+                                        joinKeyList.Add(icLid);
+                                    }
+                                }
+                            }
+                        }
+                        hoistedLookupJoinKeys = joinKeyList;
+                    }
+                    else if (compMeta.Kind == "ScriptComponent" && compMeta.Role == DataFlowComponentRole.Transform)
+                    {
+                        var scriptInSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        var scriptInList = new List<string>();
+                        foreach (var inp in comp.Inputs)
+                        {
+                            foreach (var ic in inp.InputColumns)
+                            {
+                                var icLid = ic.LineageId?.Trim();
+                                if (!string.IsNullOrWhiteSpace(icLid) && scriptInSet.Add(icLid))
+                                {
+                                    scriptInList.Add(icLid);
+                                }
+                            }
+                        }
+                        hoistedScriptInputs = scriptInList;
                     }
                 }
 
@@ -718,27 +775,12 @@ public static partial class DataFlowLineageEngine
                             }
                         }
 
-                        // Lookup enriched column -> link from Lookup join key inputs
-                        if (compMeta.Kind == "Lookup" && !output.IsErrorOut)
+                        // Lookup enriched column -> link from hoisted Lookup join key inputs (H-15)
+                        if (hoistedLookupJoinKeys is { Count: > 0 } && !output.IsErrorOut)
                         {
                             var copyRef = DataFlowComponentCatalog.GetElementPropertyValue(outCol.UnknownElements, "CopyFromReferenceColumn");
-                            var joinKeys = comp.Inputs
-                                .SelectMany(i => i.InputColumns)
-                                .Where(ic => !string.IsNullOrWhiteSpace(ic.LineageId)
-                                    && !string.IsNullOrWhiteSpace(DataFlowComponentCatalog.GetElementPropertyValue(ic.UnknownElements, "JoinToReferenceColumn")))
-                                .Select(ic => ic.LineageId!.Trim())
-                                .Distinct(StringComparer.OrdinalIgnoreCase)
-                                .ToList();
-                            if (joinKeys.Count == 0)
-                            {
-                                joinKeys = comp.Inputs
-                                    .SelectMany(i => i.InputColumns)
-                                    .Where(ic => !string.IsNullOrWhiteSpace(ic.LineageId))
-                                    .Select(ic => ic.LineageId!.Trim())
-                                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                                    .ToList();
-                            }
-                            foreach (var jk in joinKeys)
+                            var note = string.IsNullOrWhiteSpace(copyRef) ? "Lookup enrichment" : $"Lookup -> {copyRef.Trim()}";
+                            foreach (var jk in hoistedLookupJoinKeys)
                             {
                                 derivationLinks.Add(new DerivationLink(
                                     jk,
@@ -746,20 +788,14 @@ public static partial class DataFlowLineageEngine
                                     compMeta.Key,
                                     "transform",
                                     null,
-                                    string.IsNullOrWhiteSpace(copyRef) ? "Lookup enrichment" : $"Lookup -> {copyRef.Trim()}"));
+                                    note));
                             }
                         }
 
-                        // Script Component output column -> link from read inputColumns when transform
-                        if (compMeta.Kind == "ScriptComponent" && compMeta.Role == DataFlowComponentRole.Transform && !output.IsErrorOut)
+                        // Script Component output column -> link from hoisted read inputColumns when transform (H-15)
+                        if (hoistedScriptInputs is { Count: > 0 } && !output.IsErrorOut)
                         {
-                            var scriptInputs = comp.Inputs
-                                .SelectMany(i => i.InputColumns)
-                                .Where(ic => !string.IsNullOrWhiteSpace(ic.LineageId))
-                                .Select(ic => ic.LineageId!.Trim())
-                                .Distinct(StringComparer.OrdinalIgnoreCase)
-                                .ToList();
-                            foreach (var si in scriptInputs)
+                            foreach (var si in hoistedScriptInputs)
                             {
                                 if (!si.Equals(outLid, StringComparison.OrdinalIgnoreCase))
                                 {
@@ -904,25 +940,301 @@ public static partial class DataFlowLineageEngine
         var traces = new Dictionary<string, DataFlowColumnTrace>(StringComparer.OrdinalIgnoreCase);
         if (includeTraces)
         {
-            // 7. Index derivation graph (upstream & downstream edges between lineageIds) and precompute full traces for every lineageId!
-            var upstreamDerivations = new Dictionary<string, List<DerivationLink>>(StringComparer.OrdinalIgnoreCase);
-            var downstreamDerivations = new Dictionary<string, List<DerivationLink>>(StringComparer.OrdinalIgnoreCase);
+            // 7. Index derivation graph, precompute bitset reachability & memoized carrier traces (H-15).
+            var allLineageIdsSet = new HashSet<string>(lineageNodes.Keys, StringComparer.OrdinalIgnoreCase);
+            foreach (var cols in componentColumns.Values)
+            {
+                foreach (var col in cols) allLineageIdsSet.Add(col.LineageId);
+            }
             foreach (var link in derivationLinks)
             {
+                allLineageIdsSet.Add(link.FromLineageId);
+                allLineageIdsSet.Add(link.ToLineageId);
+            }
+
+            var lidCount = allLineageIdsSet.Count;
+            var allLids = new string[lidCount];
+            var lidToIdx = new Dictionary<string, int>(lidCount, StringComparer.OrdinalIgnoreCase);
+            var lidCursor = 0;
+            foreach (var lid in allLineageIdsSet)
+            {
+                allLids[lidCursor] = lid;
+                lidToIdx[lid] = lidCursor;
+                lidCursor++;
+            }
+
+            var upstreamDerivations = new Dictionary<string, List<DerivationLink>>(StringComparer.OrdinalIgnoreCase);
+            var directUpByIdx = new List<int>[lidCount];
+            var directDownByIdx = new List<int>[lidCount];
+            var directBackwardEdgeByIdx = new List<int>[lidCount];
+            var uniqueBackwardEdgeIdx = new Dictionary<(string CompId, string FromLid), int>(TupleIgnoreCaseComparer.Instance);
+            var uniqueBackwardEdges = new List<(string CompId, string FromLid)>();
+            var seenDerivationEdge = new HashSet<(int FromIdx, int ToIdx, string CompId)>(DerivationEdgeKeyComparer.Instance);
+
+            foreach (var link in derivationLinks)
+            {
+                var fromIdx = lidToIdx[link.FromLineageId];
+                var toIdx = lidToIdx[link.ToLineageId];
+                if (!seenDerivationEdge.Add((fromIdx, toIdx, link.ComponentId))) continue;
+
                 if (!upstreamDerivations.TryGetValue(link.ToLineageId, out var uList))
                     upstreamDerivations[link.ToLineageId] = uList = [];
                 uList.Add(link);
 
-                if (!downstreamDerivations.TryGetValue(link.FromLineageId, out var dList))
-                    downstreamDerivations[link.FromLineageId] = dList = [];
-                dList.Add(link);
+                (directUpByIdx[toIdx] ??= []).Add(fromIdx);
+                (directDownByIdx[fromIdx] ??= []).Add(toIdx);
+
+                var edgeKey = (link.ComponentId, link.FromLineageId);
+                if (!uniqueBackwardEdgeIdx.TryGetValue(edgeKey, out var bIdx))
+                {
+                    bIdx = uniqueBackwardEdges.Count;
+                    uniqueBackwardEdgeIdx[edgeKey] = bIdx;
+                    uniqueBackwardEdges.Add(edgeKey);
+                }
+                (directBackwardEdgeByIdx[toIdx] ??= []).Add(bIdx);
             }
 
-            // Collect all known lineageIds (including broken ones referenced on inputColumns so clicking them shows diagnostics!).
-            var allLineageIds = new HashSet<string>(lineageNodes.Keys, StringComparer.OrdinalIgnoreCase);
-            foreach (var cols in componentColumns.Values)
+            // Compute exact transitive upstream & downstream lineage bitsets + backward-carrier edge bitsets via Kahn + fixpoint.
+            var lidWords = (lidCount + 63) >> 6;
+            var backEdgeCount = uniqueBackwardEdges.Count;
+            var backEdgeWords = (backEdgeCount + 63) >> 6;
+
+            var upstreamBits = new ulong[lidCount][];
+            var downstreamBits = new ulong[lidCount][];
+            var upstreamBackEdgeBits = new ulong[lidCount][];
+
+            if (lidCount > 0)
             {
-                foreach (var col in cols) allLineageIds.Add(col.LineageId);
+                // Upstream closure & backward-carrier edge closure: flow from FromIdx -> ToIdx.
+                var upInDegree = new int[lidCount];
+                for (var i = 0; i < lidCount; i++)
+                {
+                    var ups = directUpByIdx[i];
+                    if (ups is not null) upInDegree[i] = ups.Count;
+                }
+                var upWork = new Queue<int>();
+                var inUpWork = new bool[lidCount];
+                for (var i = 0; i < lidCount; i++)
+                {
+                    if (upInDegree[i] == 0)
+                    {
+                        upWork.Enqueue(i);
+                        inUpWork[i] = true;
+                    }
+                }
+                // Initialize direct bits and process topological order first.
+                for (var i = 0; i < lidCount; i++)
+                {
+                    var ups = directUpByIdx[i];
+                    if (ups is { Count: > 0 })
+                    {
+                        var bits = new ulong[lidWords];
+                        foreach (var p in ups) bits[p >> 6] |= 1UL << (p & 63);
+                        upstreamBits[i] = bits;
+                    }
+                    var bEdges = directBackwardEdgeByIdx[i];
+                    if (bEdges is { Count: > 0 })
+                    {
+                        var bBits = new ulong[backEdgeWords];
+                        foreach (var b in bEdges) bBits[b >> 6] |= 1UL << (b & 63);
+                        upstreamBackEdgeBits[i] = bBits;
+                    }
+                }
+
+                var processedUp = 0;
+                while (upWork.Count > 0)
+                {
+                    var cur = upWork.Dequeue();
+                    inUpWork[cur] = false;
+                    processedUp++;
+                    var curUpBits = upstreamBits[cur];
+                    var curBackBits = upstreamBackEdgeBits[cur];
+                    var downs = directDownByIdx[cur];
+                    if (downs is null) continue;
+                    foreach (var next in downs)
+                    {
+                        if (curUpBits is not null)
+                        {
+                            var dst = upstreamBits[next] ??= new ulong[lidWords];
+                            OrBits(dst, curUpBits);
+                        }
+                        if (curBackBits is not null)
+                        {
+                            var dstB = upstreamBackEdgeBits[next] ??= new ulong[backEdgeWords];
+                            OrBits(dstB, curBackBits);
+                        }
+                        if (--upInDegree[next] == 0)
+                        {
+                            upWork.Enqueue(next);
+                            inUpWork[next] = true;
+                        }
+                    }
+                }
+
+                // Cycle fallback: if any nodes had cyclic dependencies, converge via worklist fixpoint.
+                if (processedUp < lidCount)
+                {
+                    for (var i = 0; i < lidCount; i++)
+                    {
+                        if (upInDegree[i] > 0 && !inUpWork[i])
+                        {
+                            upWork.Enqueue(i);
+                            inUpWork[i] = true;
+                        }
+                    }
+                    while (upWork.Count > 0)
+                    {
+                        var cur = upWork.Dequeue();
+                        inUpWork[cur] = false;
+                        var curUpBits = upstreamBits[cur];
+                        var curBackBits = upstreamBackEdgeBits[cur];
+                        var downs = directDownByIdx[cur];
+                        if (downs is null) continue;
+                        foreach (var next in downs)
+                        {
+                            var changed = false;
+                            if (curUpBits is not null)
+                            {
+                                var dst = upstreamBits[next] ??= new ulong[lidWords];
+                                changed |= OrBits(dst, curUpBits);
+                            }
+                            if (curBackBits is not null)
+                            {
+                                var dstB = upstreamBackEdgeBits[next] ??= new ulong[backEdgeWords];
+                                changed |= OrBits(dstB, curBackBits);
+                            }
+                            if (changed && !inUpWork[next])
+                            {
+                                upWork.Enqueue(next);
+                                inUpWork[next] = true;
+                            }
+                        }
+                    }
+                }
+
+                // Downstream closure: flow from ToIdx -> FromIdx.
+                var downInDegree = new int[lidCount];
+                for (var i = 0; i < lidCount; i++)
+                {
+                    var downs = directDownByIdx[i];
+                    if (downs is not null)
+                    {
+                        downInDegree[i] = downs.Count;
+                        var bits = new ulong[lidWords];
+                        foreach (var c in downs) bits[c >> 6] |= 1UL << (c & 63);
+                        downstreamBits[i] = bits;
+                    }
+                }
+                var downWork = new Queue<int>();
+                var inDownWork = new bool[lidCount];
+                for (var i = 0; i < lidCount; i++)
+                {
+                    if (downInDegree[i] == 0)
+                    {
+                        downWork.Enqueue(i);
+                        inDownWork[i] = true;
+                    }
+                }
+                var processedDown = 0;
+                while (downWork.Count > 0)
+                {
+                    var cur = downWork.Dequeue();
+                    inDownWork[cur] = false;
+                    processedDown++;
+                    var curDownBits = downstreamBits[cur];
+                    var ups = directUpByIdx[cur];
+                    if (ups is null) continue;
+                    foreach (var prev in ups)
+                    {
+                        if (curDownBits is not null)
+                        {
+                            var dst = downstreamBits[prev] ??= new ulong[lidWords];
+                            OrBits(dst, curDownBits);
+                        }
+                        if (--downInDegree[prev] == 0)
+                        {
+                            downWork.Enqueue(prev);
+                            inDownWork[prev] = true;
+                        }
+                    }
+                }
+                if (processedDown < lidCount)
+                {
+                    for (var i = 0; i < lidCount; i++)
+                    {
+                        if (downInDegree[i] > 0 && !inDownWork[i])
+                        {
+                            downWork.Enqueue(i);
+                            inDownWork[i] = true;
+                        }
+                    }
+                    while (downWork.Count > 0)
+                    {
+                        var cur = downWork.Dequeue();
+                        inDownWork[cur] = false;
+                        var curDownBits = downstreamBits[cur];
+                        var ups = directUpByIdx[cur];
+                        if (ups is null) continue;
+                        foreach (var prev in ups)
+                        {
+                            if (curDownBits is not null)
+                            {
+                                var dst = downstreamBits[prev] ??= new ulong[lidWords];
+                                if (OrBits(dst, curDownBits) && !inDownWork[prev])
+                                {
+                                    downWork.Enqueue(prev);
+                                    inDownWork[prev] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Precompute memoized backward carrier traces ONCE per unique (compId, fromLid) pair (H-15).
+            var backwardCarrierByEdgeIdx = new CarrierTraceResult[backEdgeCount];
+            for (var b = 0; b < backEdgeCount; b++)
+            {
+                var (targetCompId, carrierLid) = uniqueBackwardEdges[b];
+                backwardCarrierByEdgeIdx[b] = ComputeBackwardCarrier(targetCompId, carrierLid, pathsByTargetComp, carriedSetByPathId);
+            }
+
+            // Precompute memoized forward carrier traces & reusable upstream origin hops ONCE per lineageId (H-15).
+            var forwardCarrierByIdx = new CarrierTraceResult?[lidCount];
+            var upstreamOriginHopByIdx = new DataFlowLineageHop?[lidCount];
+            var formattedTypeByIdx = new string[lidCount];
+            for (var i = 0; i < lidCount; i++)
+            {
+                var lid = allLids[i];
+                if (lineageNodes.TryGetValue(lid, out var node))
+                {
+                    var fmt = DataFlowComponentCatalog.FormatDataType(node.DataType, node.Length, node.Precision, node.Scale);
+                    formattedTypeByIdx[i] = fmt;
+                    forwardCarrierByIdx[i] = ComputeForwardCarrier(node.OriginComponentId, lid, pathsBySourceComp, carriedSetByPathId);
+                    if (componentsByKey.TryGetValue(node.OriginComponentId, out var originComp))
+                    {
+                        upstreamOriginHopByIdx[i] = new DataFlowLineageHop(
+                            ComponentId: originComp.Key,
+                            ComponentName: originComp.Component.Name,
+                            ComponentRole: originComp.Role,
+                            ComponentKind: originComp.Kind,
+                            HopKind: node.IsErrorColumn ? "errorBranch" : (originComp.Role == DataFlowComponentRole.Source ? "origin" : "transform"),
+                            Direction: "upstream",
+                            LineageId: lid,
+                            ColumnName: node.Name,
+                            PreviousColumnName: null,
+                            DataType: fmt,
+                            PreviousDataType: null,
+                            Expression: node.Expression,
+                            IsErrorBranch: node.IsErrorColumn,
+                            ExternalColumnName: node.ExternalColumnName,
+                            Note: node.Note);
+                    }
+                }
+                else
+                {
+                    formattedTypeByIdx[i] = "unknown";
+                }
             }
 
             var compOrder = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -959,19 +1271,33 @@ public static partial class DataFlowLineageEngine
                 }
             }
 
-            foreach (var lid in allLineageIds)
+            // Only build traces for lineageIds present in lineageNodes or componentColumns (exact match to prior allLineageIds).
+            var traceTargets = new HashSet<string>(lineageNodes.Keys, StringComparer.OrdinalIgnoreCase);
+            foreach (var cols in componentColumns.Values)
             {
+                foreach (var col in cols) traceTargets.Add(col.LineageId);
+            }
+
+            foreach (var lid in traceTargets)
+            {
+                var idx = lidToIdx[lid];
                 traces[lid] = BuildTrace(
-                    lid,
+                    idx,
+                    allLids,
+                    upstreamBits[idx],
+                    downstreamBits[idx],
+                    upstreamBackEdgeBits[idx],
+                    uniqueBackwardEdges,
+                    backwardCarrierByEdgeIdx,
+                    forwardCarrierByIdx,
+                    upstreamOriginHopByIdx,
+                    formattedTypeByIdx,
                     lineageNodes,
                     componentsByKey,
                     compOrder,
                     pathById,
                     carriedSetByPathId,
-                    pathsBySourceComp,
-                    pathsByTargetComp,
                     upstreamDerivations,
-                    downstreamDerivations,
                     componentInputHops,
                     diagsByLineageId,
                     diagsByPathId);
@@ -987,67 +1313,208 @@ public static partial class DataFlowLineageEngine
             CycleComponentIds: componentsOrdered.Where(c => cycleComponents.Contains(c.Key)).Select(c => c.Key).ToList());
     }
 
+    private sealed record CarrierTraceResult(
+        string[] PathIds,
+        string[] ErrorPathIds,
+        string[] ReachedCompIds,
+        string[] TouchedCompIds);
+
+    private sealed class TupleIgnoreCaseComparer : IEqualityComparer<(string CompId, string FromLid)>
+    {
+        public static readonly TupleIgnoreCaseComparer Instance = new();
+        public bool Equals((string CompId, string FromLid) x, (string CompId, string FromLid) y) =>
+            StringComparer.OrdinalIgnoreCase.Equals(x.CompId, y.CompId)
+            && StringComparer.OrdinalIgnoreCase.Equals(x.FromLid, y.FromLid);
+        public int GetHashCode((string CompId, string FromLid) obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.CompId),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.FromLid));
+    }
+
+    private sealed class DerivationEdgeKeyComparer : IEqualityComparer<(int FromIdx, int ToIdx, string CompId)>
+    {
+        public static readonly DerivationEdgeKeyComparer Instance = new();
+        public bool Equals((int FromIdx, int ToIdx, string CompId) x, (int FromIdx, int ToIdx, string CompId) y) =>
+            x.FromIdx == y.FromIdx && x.ToIdx == y.ToIdx && StringComparer.OrdinalIgnoreCase.Equals(x.CompId, y.CompId);
+        public int GetHashCode((int FromIdx, int ToIdx, string CompId) obj) =>
+            HashCode.Combine(obj.FromIdx, obj.ToIdx, StringComparer.OrdinalIgnoreCase.GetHashCode(obj.CompId));
+    }
+
+    private readonly record struct HopDedupKey(
+        string ComponentId,
+        string LineageId,
+        string HopKind,
+        string ColumnName,
+        bool IsErrorBranch);
+
+    private sealed class HopDedupKeyComparer : IEqualityComparer<HopDedupKey>
+    {
+        public static readonly HopDedupKeyComparer Instance = new();
+        public bool Equals(HopDedupKey x, HopDedupKey y) =>
+            x.IsErrorBranch == y.IsErrorBranch
+            && StringComparer.OrdinalIgnoreCase.Equals(x.ComponentId, y.ComponentId)
+            && StringComparer.OrdinalIgnoreCase.Equals(x.LineageId, y.LineageId)
+            && StringComparer.OrdinalIgnoreCase.Equals(x.HopKind, y.HopKind)
+            && StringComparer.OrdinalIgnoreCase.Equals(x.ColumnName, y.ColumnName);
+        public int GetHashCode(HopDedupKey obj) =>
+            HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.ComponentId),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.LineageId),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.HopKind),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.ColumnName),
+                obj.IsErrorBranch);
+    }
+
+    private static bool OrBits(ulong[] dst, ulong[] src)
+    {
+        var changed = false;
+        for (var w = 0; w < dst.Length; w++)
+        {
+            var before = dst[w];
+            var after = before | src[w];
+            if (after != before)
+            {
+                dst[w] = after;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private static CarrierTraceResult ComputeBackwardCarrier(
+        string targetCompId,
+        string carrierLid,
+        Dictionary<string, List<DataFlowResolvedPath>> pathsByTargetComp,
+        Dictionary<string, HashSet<string>> carriedSetByPathId)
+    {
+        var pathIds = new List<string>();
+        var errorPathIds = new List<string>();
+        var reachedComps = new List<string>();
+        var touchedComps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visitedComps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { targetCompId };
+        var queue = new Queue<string>();
+        queue.Enqueue(targetCompId);
+        while (queue.Count > 0)
+        {
+            var compId = queue.Dequeue();
+            if (!pathsByTargetComp.TryGetValue(compId, out var inPaths)) continue;
+            foreach (var p in inPaths)
+            {
+                if (!carriedSetByPathId.TryGetValue(p.Id, out var carriedSet) || !carriedSet.Contains(carrierLid)) continue;
+                pathIds.Add(p.Id);
+                if (p.IsErrorOutput) errorPathIds.Add(p.Id);
+                reachedComps.Add(p.SourceComponentId);
+                touchedComps.Add(p.SourceComponentId);
+                touchedComps.Add(p.TargetComponentId);
+                if (visitedComps.Add(p.SourceComponentId))
+                {
+                    queue.Enqueue(p.SourceComponentId);
+                }
+            }
+        }
+        return new CarrierTraceResult(
+            pathIds.Count == 0 ? [] : pathIds.ToArray(),
+            errorPathIds.Count == 0 ? [] : errorPathIds.ToArray(),
+            reachedComps.Count == 0 ? [] : reachedComps.ToArray(),
+            touchedComps.Count == 0 ? [] : touchedComps.ToArray());
+    }
+
+    private static CarrierTraceResult ComputeForwardCarrier(
+        string originCompId,
+        string carrierLid,
+        Dictionary<string, List<DataFlowResolvedPath>> pathsBySourceComp,
+        Dictionary<string, HashSet<string>> carriedSetByPathId)
+    {
+        var pathIds = new List<string>();
+        var errorPathIds = new List<string>();
+        var reachedComps = new List<string>();
+        var touchedComps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { originCompId };
+        var visitedComps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { originCompId };
+        var queue = new Queue<string>();
+        queue.Enqueue(originCompId);
+        while (queue.Count > 0)
+        {
+            var compId = queue.Dequeue();
+            if (!pathsBySourceComp.TryGetValue(compId, out var outPaths)) continue;
+            foreach (var p in outPaths)
+            {
+                if (!carriedSetByPathId.TryGetValue(p.Id, out var carriedSet) || !carriedSet.Contains(carrierLid)) continue;
+                pathIds.Add(p.Id);
+                if (p.IsErrorOutput) errorPathIds.Add(p.Id);
+                reachedComps.Add(p.TargetComponentId);
+                touchedComps.Add(p.SourceComponentId);
+                touchedComps.Add(p.TargetComponentId);
+                if (visitedComps.Add(p.TargetComponentId))
+                {
+                    queue.Enqueue(p.TargetComponentId);
+                }
+            }
+        }
+        return new CarrierTraceResult(
+            pathIds.Count == 0 ? [] : pathIds.ToArray(),
+            errorPathIds.Count == 0 ? [] : errorPathIds.ToArray(),
+            reachedComps.Count == 0 ? [] : reachedComps.ToArray(),
+            touchedComps.ToArray());
+    }
+
     private static DataFlowColumnTrace BuildTrace(
-        string selectedLineageId,
+        int selectedIdx,
+        string[] allLids,
+        ulong[]? upBits,
+        ulong[]? downBits,
+        ulong[]? backEdgeBits,
+        List<(string CompId, string FromLid)> uniqueBackwardEdges,
+        CarrierTraceResult[] backwardCarrierByEdgeIdx,
+        CarrierTraceResult?[] forwardCarrierByIdx,
+        DataFlowLineageHop?[] upstreamOriginHopByIdx,
+        string[] formattedTypeByIdx,
         Dictionary<string, LineageNode> lineageNodes,
         Dictionary<string, ComponentMetadata> componentsByKey,
         Dictionary<string, int> compOrder,
         Dictionary<string, DataFlowResolvedPath> pathById,
         Dictionary<string, HashSet<string>> carriedSetByPathId,
-        Dictionary<string, List<DataFlowResolvedPath>> pathsBySourceComp,
-        Dictionary<string, List<DataFlowResolvedPath>> pathsByTargetComp,
         Dictionary<string, List<DerivationLink>> upstreamDerivations,
-        Dictionary<string, List<DerivationLink>> downstreamDerivations,
         Dictionary<string, List<(string LineageId, DataFlowLineageHop Hop)>> componentInputHops,
         Dictionary<string, List<DataFlowDiagnostic>>? diagsByLineageId,
         Dictionary<string, List<DataFlowDiagnostic>>? diagsByPathId)
     {
-        var upstreamLineageIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var downstreamLineageIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var selectedLineageId = allLids[selectedIdx];
+        var upstreamIndices = new List<int>();
+        var downstreamIndices = new List<int>();
         var allRelatedLineageIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { selectedLineageId };
 
-        // Walk derivation edges upstream (BFS with visited set so cycles terminate safely).
-        var upQueue = new Queue<string>();
-        upQueue.Enqueue(selectedLineageId);
-        while (upQueue.Count > 0)
+        if (upBits is not null)
         {
-            var cur = upQueue.Dequeue();
-            if (upstreamDerivations.TryGetValue(cur, out var links))
+            for (var w = 0; w < upBits.Length; w++)
             {
-                foreach (var link in links)
+                var word = upBits[w];
+                while (word != 0)
                 {
-                    if (upstreamLineageIds.Add(link.FromLineageId))
-                    {
-                        allRelatedLineageIds.Add(link.FromLineageId);
-                        upQueue.Enqueue(link.FromLineageId);
-                    }
+                    var bit = BitOperations.TrailingZeroCount(word);
+                    var idx = (w << 6) + bit;
+                    upstreamIndices.Add(idx);
+                    allRelatedLineageIds.Add(allLids[idx]);
+                    word &= word - 1;
                 }
             }
         }
 
-        // Walk derivation edges downstream (BFS with visited set).
-        var downQueue = new Queue<string>();
-        downQueue.Enqueue(selectedLineageId);
-        while (downQueue.Count > 0)
+        if (downBits is not null)
         {
-            var cur = downQueue.Dequeue();
-            if (downstreamDerivations.TryGetValue(cur, out var links))
+            for (var w = 0; w < downBits.Length; w++)
             {
-                foreach (var link in links)
+                var word = downBits[w];
+                while (word != 0)
                 {
-                    if (downstreamLineageIds.Add(link.ToLineageId))
-                    {
-                        allRelatedLineageIds.Add(link.ToLineageId);
-                        downQueue.Enqueue(link.ToLineageId);
-                    }
+                    var bit = BitOperations.TrailingZeroCount(word);
+                    var idx = (w << 6) + bit;
+                    downstreamIndices.Add(idx);
+                    allRelatedLineageIds.Add(allLids[idx]);
+                    word &= word - 1;
                 }
             }
         }
 
-        // Collect all highlighted paths & components for the related lineage IDs!
-        // Specifically:
-        // - For every upstream lineageId, highlight paths carrying it up to the component that consumed/derived from it.
-        // - For selectedLineageId & downstream lineageIds, highlight all paths carrying them forward.
         var highlightedPathIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var errorBranchPathIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var upstreamCompIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1055,145 +1522,95 @@ public static partial class DataFlowLineageEngine
         var highlightedCompIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         var selectedNode = lineageNodes.GetValueOrDefault(selectedLineageId);
-        if (selectedNode is not null)
+        var selectedOriginCompId = selectedNode?.OriginComponentId;
+        if (selectedOriginCompId is not null)
         {
-            highlightedCompIds.Add(selectedNode.OriginComponentId);
+            highlightedCompIds.Add(selectedOriginCompId);
         }
 
-        // Trace path hops carrying any upstream lineageId backward from derivation targets to origins.
-        void TraceCarrierBackward(string targetCompId, string carrierLid)
+        // Apply memoized backward carrier traces for every unique upstream (compId, fromLid) edge (H-15).
+        if (backEdgeBits is not null)
         {
-            var visitedComps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { targetCompId };
-            var queue = new Queue<string>();
-            queue.Enqueue(targetCompId);
-            while (queue.Count > 0)
+            for (var w = 0; w < backEdgeBits.Length; w++)
             {
-                var compId = queue.Dequeue();
-                if (!pathsByTargetComp.TryGetValue(compId, out var inPaths)) continue;
-                foreach (var p in inPaths)
+                var word = backEdgeBits[w];
+                while (word != 0)
                 {
-                    if (!carriedSetByPathId.TryGetValue(p.Id, out var carriedSet) || !carriedSet.Contains(carrierLid)) continue;
-                    highlightedPathIds.Add(p.Id);
-                    if (p.IsErrorOutput) errorBranchPathIds.Add(p.Id);
-                    if (selectedNode is null || !p.SourceComponentId.Equals(selectedNode.OriginComponentId, StringComparison.OrdinalIgnoreCase))
+                    var bit = BitOperations.TrailingZeroCount(word);
+                    var bIdx = (w << 6) + bit;
+                    var linkCompId = uniqueBackwardEdges[bIdx].CompId;
+                    if (selectedOriginCompId is null || !linkCompId.Equals(selectedOriginCompId, StringComparison.OrdinalIgnoreCase))
                     {
-                        upstreamCompIds.Add(p.SourceComponentId);
+                        upstreamCompIds.Add(linkCompId);
                     }
-                    highlightedCompIds.Add(p.SourceComponentId);
-                    highlightedCompIds.Add(p.TargetComponentId);
-                    if (visitedComps.Add(p.SourceComponentId))
-                    {
-                        queue.Enqueue(p.SourceComponentId);
-                    }
-                }
-            }
-        }
+                    highlightedCompIds.Add(linkCompId);
 
-        // Trace path hops carrying selected or downstream lineageIds forward from their origin components.
-        void TraceCarrierForward(string originCompId, string carrierLid, bool isSelected)
-        {
-            var visitedComps = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { originCompId };
-            var queue = new Queue<string>();
-            queue.Enqueue(originCompId);
-            while (queue.Count > 0)
-            {
-                var compId = queue.Dequeue();
-                if (!pathsBySourceComp.TryGetValue(compId, out var outPaths)) continue;
-                foreach (var p in outPaths)
-                {
-                    if (!carriedSetByPathId.TryGetValue(p.Id, out var carriedSet) || !carriedSet.Contains(carrierLid)) continue;
-                    highlightedPathIds.Add(p.Id);
-                    if (p.IsErrorOutput) errorBranchPathIds.Add(p.Id);
-                    downstreamCompIds.Add(p.TargetComponentId);
-                    highlightedCompIds.Add(p.SourceComponentId);
-                    highlightedCompIds.Add(p.TargetComponentId);
-                    if (visitedComps.Add(p.TargetComponentId))
+                    var carrier = backwardCarrierByEdgeIdx[bIdx];
+                    foreach (var pid in carrier.PathIds) highlightedPathIds.Add(pid);
+                    foreach (var epid in carrier.ErrorPathIds) errorBranchPathIds.Add(epid);
+                    foreach (var srcComp in carrier.ReachedCompIds)
                     {
-                        queue.Enqueue(p.TargetComponentId);
-                    }
-                }
-            }
-            if (!isSelected) downstreamCompIds.Add(originCompId);
-            highlightedCompIds.Add(originCompId);
-        }
-
-        // Walk backward for every upstream derivation link.
-        foreach (var lid in allRelatedLineageIds)
-        {
-            if (upstreamDerivations.TryGetValue(lid, out var links))
-            {
-                foreach (var link in links)
-                {
-                    if (lid.Equals(selectedLineageId, StringComparison.OrdinalIgnoreCase) || upstreamLineageIds.Contains(lid))
-                    {
-                        if (selectedNode is null || !link.ComponentId.Equals(selectedNode.OriginComponentId, StringComparison.OrdinalIgnoreCase))
+                        if (selectedOriginCompId is null || !srcComp.Equals(selectedOriginCompId, StringComparison.OrdinalIgnoreCase))
                         {
-                            upstreamCompIds.Add(link.ComponentId);
+                            upstreamCompIds.Add(srcComp);
                         }
-                        highlightedCompIds.Add(link.ComponentId);
-                        TraceCarrierBackward(link.ComponentId, link.FromLineageId);
                     }
+                    foreach (var tc in carrier.TouchedCompIds) highlightedCompIds.Add(tc);
+                    word &= word - 1;
                 }
             }
         }
 
-        // Walk forward for selected & downstream lineage IDs.
-        if (selectedNode is not null)
+        // Apply memoized forward carrier traces for selected & downstream lineage IDs (H-15).
+        var selForward = forwardCarrierByIdx[selectedIdx];
+        if (selForward is not null)
         {
-            TraceCarrierForward(selectedNode.OriginComponentId, selectedLineageId, isSelected: true);
+            foreach (var pid in selForward.PathIds) highlightedPathIds.Add(pid);
+            foreach (var epid in selForward.ErrorPathIds) errorBranchPathIds.Add(epid);
+            foreach (var dstComp in selForward.ReachedCompIds) downstreamCompIds.Add(dstComp);
+            foreach (var tc in selForward.TouchedCompIds) highlightedCompIds.Add(tc);
         }
-        foreach (var downLid in downstreamLineageIds)
+        foreach (var dIdx in downstreamIndices)
         {
-            if (lineageNodes.TryGetValue(downLid, out var downNode))
+            var downForward = forwardCarrierByIdx[dIdx];
+            if (downForward is null) continue;
+            foreach (var pid in downForward.PathIds) highlightedPathIds.Add(pid);
+            foreach (var epid in downForward.ErrorPathIds) errorBranchPathIds.Add(epid);
+            foreach (var dstComp in downForward.ReachedCompIds) downstreamCompIds.Add(dstComp);
+            foreach (var tc in downForward.TouchedCompIds) highlightedCompIds.Add(tc);
+            if (lineageNodes.TryGetValue(allLids[dIdx], out var downNode))
             {
-                TraceCarrierForward(downNode.OriginComponentId, downLid, isSelected: false);
+                downstreamCompIds.Add(downNode.OriginComponentId);
             }
         }
 
-        // Build ordered, deduplicated hops list.
-        var hops = new List<DataFlowLineageHop>();
-        var hopSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Build ordered, deduplicated hops list using allocation-free HopDedupKey struct.
+        var hops = new List<DataFlowLineageHop>(upstreamIndices.Count + downstreamIndices.Count + 4);
+        var hopSeen = new HashSet<HopDedupKey>(HopDedupKeyComparer.Instance);
         var hopCompIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         void AddHop(DataFlowLineageHop hop)
         {
-            var dedupKey = $"{hop.ComponentId}|{hop.LineageId}|{hop.HopKind}|{hop.ColumnName}|{hop.IsErrorBranch}";
-            if (hopSeen.Add(dedupKey))
+            if (hopSeen.Add(new HopDedupKey(hop.ComponentId, hop.LineageId, hop.HopKind, hop.ColumnName, hop.IsErrorBranch)))
             {
                 hops.Add(hop);
                 hopCompIds.Add(hop.ComponentId);
             }
         }
 
-        // 1. Upstream origin hops
-        foreach (var upLid in upstreamLineageIds)
+        // 1. Upstream origin hops (reuse prebuilt immutable DataFlowLineageHop instances)
+        foreach (var uIdx in upstreamIndices)
         {
-            if (!lineageNodes.TryGetValue(upLid, out var upNode)) continue;
-            if (!componentsByKey.TryGetValue(upNode.OriginComponentId, out var upComp)) continue;
-            AddHop(new DataFlowLineageHop(
-                ComponentId: upComp.Key,
-                ComponentName: upComp.Component.Name,
-                ComponentRole: upComp.Role,
-                ComponentKind: upComp.Kind,
-                HopKind: upNode.IsErrorColumn ? "errorBranch" : (upComp.Role == DataFlowComponentRole.Source ? "origin" : "transform"),
-                Direction: "upstream",
-                LineageId: upLid,
-                ColumnName: upNode.Name,
-                PreviousColumnName: null,
-                DataType: DataFlowComponentCatalog.FormatDataType(upNode.DataType, upNode.Length, upNode.Precision, upNode.Scale),
-                PreviousDataType: null,
-                Expression: upNode.Expression,
-                IsErrorBranch: upNode.IsErrorColumn,
-                ExternalColumnName: upNode.ExternalColumnName,
-                Note: upNode.Note));
+            var prebuilt = upstreamOriginHopByIdx[uIdx];
+            if (prebuilt is not null) AddHop(prebuilt);
         }
 
         // 2. Selected column origin / transform hop
         if (selectedNode is not null && componentsByKey.TryGetValue(selectedNode.OriginComponentId, out var selComp))
         {
-            var firstUp = upstreamDerivations.GetValueOrDefault(selectedLineageId)?.FirstOrDefault();
+            var firstUp = upstreamDerivations.TryGetValue(selectedLineageId, out var selUps) && selUps.Count > 0 ? selUps[0] : null;
             var prevNode = firstUp is not null ? lineageNodes.GetValueOrDefault(firstUp.FromLineageId) : null;
-            var selType = DataFlowComponentCatalog.FormatDataType(selectedNode.DataType, selectedNode.Length, selectedNode.Precision, selectedNode.Scale);
+            var selType = formattedTypeByIdx[selectedIdx];
             var prevType = prevNode is not null
                 ? DataFlowComponentCatalog.FormatDataType(prevNode.DataType, prevNode.Length, prevNode.Precision, prevNode.Scale)
                 : null;
@@ -1226,13 +1643,25 @@ public static partial class DataFlowLineageEngine
         }
 
         // 3. Downstream derived column hops
-        foreach (var downLid in downstreamLineageIds)
+        foreach (var dIdx in downstreamIndices)
         {
+            var downLid = allLids[dIdx];
             if (!lineageNodes.TryGetValue(downLid, out var downNode)) continue;
             if (!componentsByKey.TryGetValue(downNode.OriginComponentId, out var downComp)) continue;
-            var firstUp = upstreamDerivations.GetValueOrDefault(downLid)?.FirstOrDefault(l => allRelatedLineageIds.Contains(l.FromLineageId));
+            DerivationLink? firstUp = null;
+            if (upstreamDerivations.TryGetValue(downLid, out var downUps))
+            {
+                foreach (var l in downUps)
+                {
+                    if (allRelatedLineageIds.Contains(l.FromLineageId))
+                    {
+                        firstUp = l;
+                        break;
+                    }
+                }
+            }
             var prevNode = firstUp is not null ? lineageNodes.GetValueOrDefault(firstUp.FromLineageId) : null;
-            var downType = DataFlowComponentCatalog.FormatDataType(downNode.DataType, downNode.Length, downNode.Precision, downNode.Scale);
+            var downType = formattedTypeByIdx[dIdx];
             var prevType = prevNode is not null
                 ? DataFlowComponentCatalog.FormatDataType(prevNode.DataType, prevNode.Length, prevNode.Precision, prevNode.Scale)
                 : null;
@@ -1259,18 +1688,23 @@ public static partial class DataFlowLineageEngine
         }
 
         // 4. Input / pass-through / destination hops recorded on components for selected & downstream lineageIds
-        foreach (var lid in new[] { selectedLineageId }.Concat(downstreamLineageIds))
+        void AddRecordedInputHops(string targetLid)
         {
-            if (!componentInputHops.TryGetValue(lid, out var recorded)) continue;
+            if (!componentInputHops.TryGetValue(targetLid, out var recorded)) return;
             foreach (var (_, hop) in recorded)
             {
                 highlightedCompIds.Add(hop.ComponentId);
-                if (selectedNode is null || !hop.ComponentId.Equals(selectedNode.OriginComponentId, StringComparison.OrdinalIgnoreCase))
+                if (selectedOriginCompId is null || !hop.ComponentId.Equals(selectedOriginCompId, StringComparison.OrdinalIgnoreCase))
                 {
                     downstreamCompIds.Add(hop.ComponentId);
                 }
                 AddHop(hop);
             }
+        }
+        AddRecordedInputHops(selectedLineageId);
+        foreach (var dIdx in downstreamIndices)
+        {
+            AddRecordedInputHops(allLids[dIdx]);
         }
 
         // Also include pass-through components reached by highlighted paths that didn't explicitly declare an <inputColumn>
@@ -1316,13 +1750,23 @@ public static partial class DataFlowLineageEngine
         }
 
         // Order hops stably by topological pipeline execution order (Source -> Transforms -> Destination).
-        hops = hops
-            .Select((h, idx) => (Hop: h, Order: compOrder.GetValueOrDefault(h.ComponentId, int.MaxValue), Err: h.IsErrorBranch ? 1 : 0, Idx: idx))
-            .OrderBy(x => x.Order)
-            .ThenBy(x => x.Err)
-            .ThenBy(x => x.Idx)
-            .Select(x => x.Hop)
-            .ToList();
+        if (hops.Count > 1)
+        {
+            var keyed = new (DataFlowLineageHop Hop, int Order, int Err, int Idx)[hops.Count];
+            for (var i = 0; i < hops.Count; i++)
+            {
+                var h = hops[i];
+                keyed[i] = (h, compOrder.GetValueOrDefault(h.ComponentId, int.MaxValue), h.IsErrorBranch ? 1 : 0, i);
+            }
+            Array.Sort(keyed, static (a, b) =>
+            {
+                var c = a.Order.CompareTo(b.Order);
+                if (c != 0) return c;
+                c = a.Err.CompareTo(b.Err);
+                return c != 0 ? c : a.Idx.CompareTo(b.Idx);
+            });
+            for (var i = 0; i < keyed.Length; i++) hops[i] = keyed[i].Hop;
+        }
 
         List<DataFlowDiagnostic> relevantDiags;
         if (diagsByLineageId is null && diagsByPathId is null)
@@ -1364,15 +1808,13 @@ public static partial class DataFlowLineageEngine
         var displayColName = selectedNode?.Name
             ?? relevantDiags.FirstOrDefault(d => !string.IsNullOrWhiteSpace(d.ColumnName))?.ColumnName
             ?? selectedLineageId;
-        var displayType = selectedNode is not null
-            ? DataFlowComponentCatalog.FormatDataType(selectedNode.DataType, selectedNode.Length, selectedNode.Precision, selectedNode.Scale)
-            : "unknown";
+        var displayType = formattedTypeByIdx[selectedIdx];
 
         return new DataFlowColumnTrace(
             LineageId: selectedLineageId,
             ColumnName: displayColName,
             FormattedType: displayType,
-            OriginComponentId: selectedNode?.OriginComponentId ?? string.Empty,
+            OriginComponentId: selectedOriginCompId ?? string.Empty,
             OriginComponentName: selectedNode?.OriginComponentName ?? "(unresolved)",
             UpstreamComponentIds: upstreamCompIds.ToList(),
             DownstreamComponentIds: downstreamCompIds.ToList(),
@@ -1388,41 +1830,46 @@ public static partial class DataFlowLineageEngine
         DtsxPipelineColumn target,
         DtsxPipelineColumn? upstream)
     {
-        var hasTargetType = !string.IsNullOrWhiteSpace(target.DataType);
-        var hasUpstreamType = upstream is not null && !string.IsNullOrWhiteSpace(upstream.DataType);
+        var (tDt, tLen, tPrec, tScale, tCp) = DataFlowComponentCatalog.ResolveColumnTypeFacets(target);
+        var (uDt, uLen, uPrec, uScale, uCp) = upstream is not null
+            ? DataFlowComponentCatalog.ResolveColumnTypeFacets(upstream)
+            : (null, null, null, null, null);
+        var hasTargetType = !string.IsNullOrWhiteSpace(tDt);
+        var hasUpstreamType = !string.IsNullOrWhiteSpace(uDt);
         if (hasTargetType && hasUpstreamType
-            && !target.DataType!.Trim().Equals(upstream!.DataType!.Trim(), StringComparison.OrdinalIgnoreCase))
+            && !tDt!.Trim().Equals(uDt!.Trim(), StringComparison.OrdinalIgnoreCase))
         {
             // Type changed: never leak incompatible upstream dimensions (e.g. wstr(100) Length onto i4).
-            return (target.DataType, target.Length, target.Precision, target.Scale, target.CodePage);
+            return (tDt, tLen, tPrec, tScale, tCp);
         }
 
         return (
-            target.DataType ?? upstream?.DataType,
-            target.Length ?? upstream?.Length,
-            target.Precision ?? upstream?.Precision,
-            target.Scale ?? upstream?.Scale,
-            target.CodePage ?? upstream?.CodePage);
+            tDt ?? uDt,
+            tLen ?? uLen,
+            tPrec ?? uPrec,
+            tScale ?? uScale,
+            tCp ?? uCp);
     }
 
     private static (string? DataType, int? Length, int? Precision, int? Scale, int? CodePage) ResolveEffectiveType(
         DtsxPipelineColumn target,
         LineageNode? upstream)
     {
-        var hasTargetType = !string.IsNullOrWhiteSpace(target.DataType);
+        var (tDt, tLen, tPrec, tScale, tCp) = DataFlowComponentCatalog.ResolveColumnTypeFacets(target);
+        var hasTargetType = !string.IsNullOrWhiteSpace(tDt);
         var hasUpstreamType = upstream is not null && !string.IsNullOrWhiteSpace(upstream.DataType);
         if (hasTargetType && hasUpstreamType
-            && !target.DataType!.Trim().Equals(upstream!.DataType!.Trim(), StringComparison.OrdinalIgnoreCase))
+            && !tDt!.Trim().Equals(upstream!.DataType!.Trim(), StringComparison.OrdinalIgnoreCase))
         {
-            return (target.DataType, target.Length, target.Precision, target.Scale, target.CodePage);
+            return (tDt, tLen, tPrec, tScale, tCp);
         }
 
         return (
-            target.DataType ?? upstream?.DataType,
-            target.Length ?? upstream?.Length,
-            target.Precision ?? upstream?.Precision,
-            target.Scale ?? upstream?.Scale,
-            target.CodePage ?? upstream?.CodePage);
+            tDt ?? upstream?.DataType,
+            tLen ?? upstream?.Length,
+            tPrec ?? upstream?.Precision,
+            tScale ?? upstream?.Scale,
+            tCp ?? upstream?.CodePage);
     }
 
     private static List<string> ExtractColumnExpressionDependencies(
@@ -1501,13 +1948,9 @@ public static partial class DataFlowLineageEngine
             return deps.ToList();
         }
 
-        // 2. Match [ColumnName] references in FriendlyExpression (ignoring @[User::Var] / @[$Project::Param] variables)
-        foreach (Match match in BracketColumnInExpressionRegex().Matches(expression))
+        // 2. Match [ColumnName] references in FriendlyExpression outside string literals (ignoring @[User::Var] variables)
+        foreach (var colRef in DataFlowComponentCatalog.ExtractFriendlyExpressionColumnNames(expression))
         {
-            if (match.Index > 0 && expression[match.Index - 1] == '@') continue;
-            var colRef = match.Groups[1].Value.Trim();
-            if (string.IsNullOrWhiteSpace(colRef)) continue;
-
             // Resolve against arriving columns by Name or CachedName
             foreach (var (lid, col) in availableCols)
             {

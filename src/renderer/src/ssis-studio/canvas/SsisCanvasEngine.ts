@@ -1,6 +1,6 @@
 // PixiJS WebGL engine for SSIS Studio Control Flow & Event Handlers (PR 3A).
 // Shares WebGL lifecycle, CSP unsafe-eval setup, and crisp text/camera helpers via core/pixi-canvas.ts.
-import { CanvasTextMetrics, Container, Graphics, GraphicsPath, ImageSource, Sprite, TextStyle, Texture, TexturePool, TilingSprite } from 'pixi.js'
+import { CanvasTextMetrics, Container, Graphics, GraphicsPath, ImageSource, Sprite, TextStyle, Texture, TilingSprite } from 'pixi.js'
 import type { Platform } from '../../../../shared/commands/keybindings'
 import { iconStroke, svgIcons } from '../../../../shared/icons'
 import { toolboxItemForKind, type SsisExecutableDto } from '../../../../shared/ssis-studio/graph'
@@ -41,6 +41,7 @@ import {
   type CanvasHitTarget,
   type ControlFlowScene,
   type DragReparentTarget,
+  type PlacedCanvasAnnotation,
   type PlacedConstraint,
   type PlacedControlFlowNode,
   type Point
@@ -120,7 +121,7 @@ export interface SsisCanvasOptions {
   onSelectConstraint(id: string | null): void
   onToggleContainerCollapse(containerId: string): void
   onPreviewDrag?(dx: number, dy: number): void
-  onCommitDrag(dx: number, dy: number, reparentTarget?: DragReparentTarget): void
+  onCommitDrag(dx: number, dy: number, reparentTarget?: DragReparentTarget, draggedIds?: ReadonlySet<string>): void
   onConnect(fromNodeId: string, toNodeId: string): void
   onDoubleClickNode(nodeId: string): void
   onDoubleClickConstraint(constraintId: string): void
@@ -143,20 +144,6 @@ function rectContains(outer: Rect, inner: Rect): boolean {
     && inner.y >= outer.y
     && inner.x + inner.width <= outer.x + outer.width
     && inner.y + inner.height <= outer.y + outer.height
-}
-
-function edgeBoundsOf(edge: PlacedDataFlowPath): Rect {
-  let minX = Math.min(edge.p0.x, edge.p3.x, edge.mid.x)
-  let minY = Math.min(edge.p0.y, edge.p3.y, edge.mid.y)
-  let maxX = Math.max(edge.p0.x, edge.p3.x, edge.mid.x)
-  let maxY = Math.max(edge.p0.y, edge.p3.y, edge.mid.y)
-  for (const pt of edge.samples) {
-    if (pt.x < minX) minX = pt.x
-    if (pt.y < minY) minY = pt.y
-    if (pt.x > maxX) maxX = pt.x
-    if (pt.y > maxY) maxY = pt.y
-  }
-  return { x: minX - 48, y: minY - 24, width: Math.max(96, maxX - minX + 96), height: Math.max(48, maxY - minY + 48) }
 }
 
 function scaleBandOf(scale: number): number {
@@ -189,6 +176,7 @@ export class SsisCanvasEngine {
   }
   private readonly toned = new Map<string, TextStyle>()
   private readonly fitted = new Map<string, string>()
+  private readonly measured = new Map<string, number>()
   private readonly pool = createCrispLabelPool(this.labelsLayer, this.styles.sub, 256)
   private readonly iconTextures = new ComponentIconTextureCache({
     onTextureReady: () => {
@@ -489,9 +477,9 @@ export class SsisCanvasEngine {
 
     const hit = hitTestScene(this.options.scene, world.x, world.y)
 
-    // Secondary click (right-click / macOS Ctrl+click): select clicked target so MenuService acts on it!
+    // Secondary click (right-click / macOS Ctrl+click): select clicked target (including port/collapseButton, M-15)!
     if (press === 'secondary') {
-      if (hit.kind === 'node') {
+      if (hit.kind === 'node' || hit.kind === 'port' || hit.kind === 'collapseButton') {
         if (!this.options.selectedNodes.has(hit.nodeId)) {
           this.options.onSelectNodes(new Set([hit.nodeId]))
         }
@@ -583,7 +571,7 @@ export class SsisCanvasEngine {
     const hit = hitTestDataFlowScene(df.scene, world.x, world.y)
 
     if (press === 'secondary') {
-      if (hit.kind === 'component' || hit.kind === 'columnPill') {
+      if (hit.kind === 'component' || hit.kind === 'columnPill' || hit.kind === 'port') {
         if (!df.selectedComponents.has(hit.componentId)) {
           df.onSelectComponents(new Set([hit.componentId]))
         }
@@ -840,11 +828,11 @@ export class SsisCanvasEngine {
     }
 
     if (this.nodeDrag?.id === event.pointerId) {
-      const { moved, lastDx, lastDy, clickedNodeId, multiKey, reparentTarget } = this.nodeDrag
+      const { moved, lastDx, lastDy, clickedNodeId, draggedIds, multiKey, reparentTarget } = this.nodeDrag
       this.nodeDrag = undefined
       this.overlayDirty = true
       if (moved && (lastDx !== 0 || lastDy !== 0)) {
-        this.options.onCommitDrag(lastDx, lastDy, reparentTarget)
+        this.options.onCommitDrag(lastDx, lastDy, reparentTarget, draggedIds)
       } else if (!moved && !multiKey) {
         // P2-27: Stationary click on one member of a multi-selection narrows selection to that single node.
         if (this.options.dataFlow) {
@@ -888,12 +876,12 @@ export class SsisCanvasEngine {
   }
 
   private onPointerCancel = (event: PointerEvent) => {
-    if (this.panDrag?.id === event.pointerId) this.panDrag = undefined
-    if (this.connectDrag?.id === event.pointerId) this.connectDrag = undefined
-    if (this.nodeDrag?.id === event.pointerId) {
-      this.nodeDrag = undefined
-    }
-    if (this.marqueeDrag?.id === event.pointerId) this.marqueeDrag = undefined
+    let hadActiveDrag = false
+    if (this.panDrag?.id === event.pointerId) { this.panDrag = undefined; hadActiveDrag = true }
+    if (this.connectDrag?.id === event.pointerId) { this.connectDrag = undefined; hadActiveDrag = true }
+    if (this.nodeDrag?.id === event.pointerId) { this.nodeDrag = undefined; hadActiveDrag = true }
+    if (this.marqueeDrag?.id === event.pointerId) { this.marqueeDrag = undefined; hadActiveDrag = true }
+    if (!hadActiveDrag) return
     // P2-27: Always restore cursor on pointercancel / lostpointercapture so 'grabbing' never sticks.
     this.options.root.style.cursor = this.options.interactionMode === 'pan' ? 'grab' : ''
     this.overlayDirty = true
@@ -950,7 +938,14 @@ export class SsisCanvasEngine {
   }
 
   private measure(text: string, style: TextStyle): number {
-    return CanvasTextMetrics.measureText(text, style).width
+    // M-07: Bounded width cache avoids repeated CanvasTextMetrics.measureText calls across redraws.
+    const key = `${style.fontSize}:${style.fontWeight}:${text}`
+    const cached = this.measured.get(key)
+    if (cached !== undefined) return cached
+    const width = CanvasTextMetrics.measureText(text, style).width
+    if (this.measured.size >= 4096) this.measured.delete(this.measured.keys().next().value!)
+    this.measured.set(key, width)
+    return width
   }
 
   private fitText(text: string, maxWidth: number, style: TextStyle): string {
@@ -975,8 +970,8 @@ export class SsisCanvasEngine {
     return clean
   }
 
-  private ensureDotGridTexture(color: string, isDark: boolean): Texture {
-    const key = `${color}:${isDark ? '1' : '0'}`
+  private ensureDotGridTexture(color: string, isDark: boolean, stepMultiplier: number): Texture {
+    const key = `${color}:${isDark ? '1' : '0'}:${stepMultiplier}`
     if (this.gridTextureKey === key && this.gridTexture !== Texture.EMPTY) {
       return this.gridTexture
     }
@@ -995,7 +990,10 @@ export class SsisCanvasEngine {
       ctx.fillStyle = color
       ctx.globalAlpha = isDark ? 0.55 : 0.65
       ctx.beginPath()
-      ctx.arc(gridTileSize / 2, gridTileSize / 2, gridDotRadius * (gridTileSize / gridPitch), 0, Math.PI * 2)
+      // M-03: Divide baked dot radius by stepMultiplier so doubling grid pitch at zoom thresholds
+      // (0.889, 0.444, ...) keeps screen dot radius continuous with zero 4x area flash.
+      const bakedRadius = (gridDotRadius / stepMultiplier) * (gridTileSize / gridPitch)
+      ctx.arc(gridTileSize / 2, gridTileSize / 2, bakedRadius, 0, Math.PI * 2)
       ctx.fill()
     }
     const source = new ImageSource({ resource: tileCanvas, addressMode: 'repeat' })
@@ -1003,13 +1001,17 @@ export class SsisCanvasEngine {
     return this.gridTexture
   }
 
-  // P1-33: O(1) GPU TilingSprite dot grid (replaces 4,500-6,400 Graphics.circle calls per frame!)
+  // P1-33 & M-03: O(1) GPU TilingSprite dot grid with continuous radius across zoom thresholds & physical-pixel snap.
   private drawDotGrid(): void {
     const c = this.options.colors
     let step = gridPitch * this.camera.scale
     if (!Number.isFinite(step) || step <= 0) return
-    while (step < 16) step *= 2
-    const tex = this.ensureDotGridTexture(c.dots, c.isDark)
+    let mult = 1
+    while (step < 16 && mult < 16) {
+      step *= 2
+      mult *= 2
+    }
+    const tex = this.ensureDotGridTexture(c.dots, c.isDark, mult)
     if (this.gridSprite.texture !== tex) this.gridSprite.texture = tex
     this.gridSprite.width = this.width
     this.gridSprite.height = this.height
@@ -1017,7 +1019,9 @@ export class SsisCanvasEngine {
     this.gridSprite.tileScale.set(scale, scale)
     const ox = ((this.camera.x % step) + step) % step - step / 2
     const oy = ((this.camera.y % step) + step) % step - step / 2
-    this.gridSprite.tilePosition.set(Math.round(ox), Math.round(oy))
+    // Match snapWorldPosition's physical-pixel grid so dot grid never shimmers relative to cards at 125%/150% HiDPI.
+    const res = Math.max(1, this.app.renderer.resolution || 1)
+    this.gridSprite.tilePosition.set(Math.round(ox * res) / res, Math.round(oy * res) / res)
   }
 
   private drawDashedPolyline(g: Graphics, points: readonly Point[], color: string, width: number, alpha: number): void {
@@ -1083,7 +1087,6 @@ export class SsisCanvasEngine {
       || !this.lastSceneCullRect
       || !rectContains(this.lastSceneCullRect, viewRect)
 
-    let poolEvicted = false
     if (needsSceneRebuild) {
       const margin = 240 / Math.max(0.25, this.camera.scale)
       const cullRect: Rect = {
@@ -1116,6 +1119,14 @@ export class SsisCanvasEngine {
       if (this.options.dataFlow) {
         this.drawDataFlowStatic(cullRect, putLabel, putIconSprite)
       } else {
+        // 0. Read-only SSDT <AnnotationLayout> notes (behind containers/edges/tasks, L-01)
+        if (scene.annotations && scene.annotations.length > 0) {
+          for (const ann of scene.annotations) {
+            if (!intersects(ann, cullRect)) continue
+            this.drawAnnotationNote(ann, 'cf', putLabel)
+          }
+        }
+
         // 1. Containers (back-to-front by depth, viewport-culled)
         for (const node of scene.nodes) {
           if (!node.isContainer) continue
@@ -1137,7 +1148,7 @@ export class SsisCanvasEngine {
         }
       }
 
-      poolEvicted = this.pool.end() > 0
+      this.pool.end()
       this.iconPool.end()
       this.lastSceneCullRect = cullRect
       this.lastSceneTextRes = textResolution
@@ -1150,7 +1161,7 @@ export class SsisCanvasEngine {
       this.overlayDirty = false
     }
 
-    if (poolEvicted) TexturePool.clear(true)
+    // M-07: Never call global TexturePool.clear(true) during normal draws (evicts textures of sibling PixiJS canvases).
     this.app.render()
     prunePixiTextCache(this.app)
   }
@@ -1239,10 +1250,17 @@ export class SsisCanvasEngine {
         }
       }
 
-      // Live connecting wire (Data Output blue/teal vs Error Output red dashed)
+      // Live connecting wire (Data Output blue/teal vs Error Output red dashed) + target input ports on overlayLayer (M-23)
       if (this.connectDrag) {
         const from = df.scene.componentById.get(this.connectDrag.fromNodeId)
         if (from) {
+          for (const targetComp of df.scene.components) {
+            if (targetComp.id === from.id || !targetComp.inputPort) continue
+            const isOver = this.connectDrag.overNodeId === targetComp.id
+            g.circle(targetComp.inputPort.x, targetComp.inputPort.y, isOver ? DF_PORT_RADIUS + 2 : DF_PORT_RADIUS)
+              .fill(isOver ? c.success : c.card)
+              .stroke({ color: isOver ? c.success : c.accent, width: isOver ? 2 : 1.5, alpha: 0.95 })
+          }
           const isErr = !!this.connectDrag.isErrorOutput
           const p0 = isErr
             ? (from.errorOutputPort ?? { x: from.x + from.width / 2, y: from.y + from.height })
@@ -1326,10 +1344,17 @@ export class SsisCanvasEngine {
         }
       }
 
-      // Live Port Connecting Wire
+      // Live Port Connecting Wire + valid same-scope target input ports on overlayLayer (M-23)
       if (this.connectDrag) {
         const from = scene.nodeById.get(this.connectDrag.fromNodeId)
         if (from) {
+          for (const targetNode of scene.nodes) {
+            if (targetNode.id === from.id || targetNode.scopeKey !== from.scopeKey) continue
+            const isOver = this.connectDrag.overNodeId === targetNode.id
+            g.circle(targetNode.inputPort.x, targetNode.inputPort.y, isOver ? PORT_RADIUS + 2 : PORT_RADIUS)
+              .fill(isOver ? c.success : c.card)
+              .stroke({ color: isOver ? c.success : c.accent, width: isOver ? 2 : 1.5, alpha: 0.95 })
+          }
           const p0 = from.outputPort
           const p3 = { x: this.connectDrag.x, y: this.connectDrag.y }
           const bend = Math.max(32, Math.abs(p3.y - p0.y) * 0.45)
@@ -1362,6 +1387,62 @@ export class SsisCanvasEngine {
     }
   }
 
+  private drawAnnotationNote(
+    ann: PlacedCanvasAnnotation,
+    prefix: 'cf' | 'df',
+    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
+  ): void {
+    const c = this.options.colors
+    const g = this.containersLayer
+    const r = radii.sm.px
+    // Calm Pro read-only SSDT annotation sticky card (L-01)
+    g.roundRect(ann.x, ann.y, ann.width, ann.height, r)
+      .fill({ color: c.card, alpha: c.isDark ? 0.82 : 0.94 })
+    g.roundRect(ann.x, ann.y, ann.width, ann.height, r)
+      .fill({ color: c.warning, alpha: c.isDark ? 0.1 : 0.12 })
+      .stroke({ color: c.warning, width: 1, alpha: c.isDark ? 0.45 : 0.55 })
+    g.roundRect(ann.x + 1, ann.y + 1, 3, Math.max(6, ann.height - 2), 1.5)
+      .fill({ color: c.warning, alpha: 0.78 })
+
+    if (this.camera.scale < 0.25) return
+    const textStyle = this.styled(this.styles.sub, c.text)
+    const padX = 12
+    const padY = 8
+    const lineH = 15
+    const maxW = Math.max(40, ann.width - padX * 2)
+    const maxLines = Math.max(1, Math.floor((ann.height - padY * 2) / lineH))
+
+    const wrapped: string[] = []
+    for (const para of ann.text.split(/\r?\n/)) {
+      const words = para.trim().split(/\s+/).filter(Boolean)
+      if (words.length === 0) {
+        if (wrapped.length < maxLines) wrapped.push('')
+        continue
+      }
+      let line = words[0]!
+      for (let w = 1; w < words.length; w++) {
+        const next = `${line} ${words[w]!}`
+        if (this.measure(next, textStyle) <= maxW) {
+          line = next
+        } else {
+          wrapped.push(line)
+          line = words[w]!
+          if (wrapped.length >= maxLines) break
+        }
+      }
+      if (wrapped.length < maxLines) wrapped.push(line)
+      if (wrapped.length >= maxLines) break
+    }
+    const visibleLines = wrapped.slice(0, maxLines)
+    for (let i = 0; i < visibleLines.length; i++) {
+      const rawLine = visibleLines[i]!
+      if (!rawLine) continue
+      const isLast = i === visibleLines.length - 1 && wrapped.length > maxLines
+      const rendered = this.fitText(isLast ? `${rawLine}…` : rawLine, maxW, textStyle)
+      putLabel(`ann:${prefix}:${ann.id}:${i}`, rendered, ann.x + padX, ann.y + padY + i * lineH, textStyle, 0, 0.92)
+    }
+  }
+
   private drawDataFlowStatic(
     cullRect: Rect,
     putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void,
@@ -1370,9 +1451,17 @@ export class SsisCanvasEngine {
     const df = this.options.dataFlow!
     const lineageSets = buildLineageHighlightSets(df.activeLineage)
 
-    // 1. Data Flow paths (viewport-culled)
+    // 0. Read-only SSDT <AnnotationLayout> notes (behind paths & component cards, L-01)
+    if (df.scene.annotations && df.scene.annotations.length > 0) {
+      for (const ann of df.scene.annotations) {
+        if (!intersects(ann, cullRect)) continue
+        this.drawAnnotationNote(ann, 'df', putLabel)
+      }
+    }
+
+    // 1. Data Flow paths (viewport-culled via precomputed edge.bounds, M-07)
     for (const edge of df.scene.paths) {
-      if (!intersects(edgeBoundsOf(edge), cullRect)) continue
+      if (!intersects(edge.bounds, cullRect)) continue
       const selected = df.selectedPaths.has(edge.id)
       const lit = lineageSets ? lineageSets.paths.has(edge.id) : false
       const dimmed = lineageSets !== null && !lit
@@ -1521,6 +1610,7 @@ export class SsisCanvasEngine {
     key: string,
     status: SsisNodeExecutionStatus,
     rightX: number,
+    minLeftX: number,
     centerY: number,
     alpha: number,
     putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
@@ -1549,6 +1639,7 @@ export class SsisCanvasEngine {
     const style = this.styled(this.styles.badge, tone)
     const iconSpace = status === 'succeeded' || status === 'failed' || status === 'running' ? 14 : 0
     const bw = Math.ceil(this.measure(label, style)) + 12 + iconSpace
+    if (rightX - bw < minLeftX) return rightX
     const bh = 18
     const bx = rightX - bw
     const by = Math.round(centerY - bh / 2)
@@ -1602,6 +1693,7 @@ export class SsisCanvasEngine {
     key: string,
     overlay: SsisDiffOverlayKind,
     rightX: number,
+    minLeftX: number,
     centerY: number,
     alpha: number,
     putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
@@ -1610,6 +1702,7 @@ export class SsisCanvasEngine {
     const label = overlay === 'added' ? '+ Added' : overlay === 'modified' ? '~ Modified' : '- Removed'
     const style = this.styled(this.styles.badge, tone)
     const bw = Math.ceil(this.measure(label, style)) + 12
+    if (rightX - bw < minLeftX) return rightX
     const bh = 18
     const bx = rightX - bw
     const by = Math.round(centerY - bh / 2)
@@ -1643,6 +1736,7 @@ export class SsisCanvasEngine {
     key: string,
     tier: SsisPortabilityTier,
     rightX: number,
+    minLeftX: number,
     centerY: number,
     alpha: number,
     putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
@@ -1661,6 +1755,7 @@ export class SsisCanvasEngine {
         : '.NET*'
     const style = this.styled(this.styles.badge, tone)
     const bw = Math.ceil(this.measure(label, style)) + 10
+    if (rightX - bw < minLeftX) return rightX
     const bh = 16
     const bx = rightX - bw
     const by = Math.round(centerY - bh / 2)
@@ -1711,6 +1806,7 @@ export class SsisCanvasEngine {
     key: string,
     metric: SsisNodeHeatMetric,
     rightX: number,
+    minLeftX: number,
     centerY: number,
     alpha: number,
     preferThroughput: boolean,
@@ -1721,6 +1817,7 @@ export class SsisCanvasEngine {
     const style = this.styled(this.styles.badge, tone)
     const critDotSpace = metric.isCriticalPath ? 10 : 0
     const bw = Math.ceil(this.measure(label, style)) + 10 + critDotSpace
+    if (rightX - bw < minLeftX) return rightX
     const bh = 16
     const bx = rightX - bw
     const by = Math.round(centerY - bh / 2)
@@ -1843,13 +1940,13 @@ export class SsisCanvasEngine {
       }
     }
 
-    // P2-11: Prioritize right-side header badges and cap them so they never collide with the card title.
+    // P2-11 & M-23: Prioritize right-side header badges using exact measured widths so they never overlap titles/icons.
     const textX = iconBoxX + 34
     const minRightLimit = textX + minCardTitleWidth
     let rightLimit = node.x + node.width - 10
     const portTier = this.resolvePortabilityTier(node.id, comp.id, comp.refId, comp.name)
-    if (diffOverlay && rightLimit - 56 >= minRightLimit) {
-      rightLimit = this.drawDiffOverlayBadge(g, `dfdiff:${node.id}`, diffOverlay, rightLimit, node.y + 22, alpha, putLabel)
+    if (diffOverlay) {
+      rightLimit = this.drawDiffOverlayBadge(g, `dfdiff:${node.id}`, diffOverlay, rightLimit, minRightLimit, node.y + 22, alpha, putLabel)
     }
     if (node.errorCount > 0) {
       const errText = `! ${node.errorCount}`
@@ -1864,8 +1961,8 @@ export class SsisCanvasEngine {
         rightLimit -= 5
       }
     }
-    if (portTier && portTier !== 'nativeCrossPlatform' && !dimmed && this.camera.scale >= 0.35 && rightLimit - 38 >= minRightLimit) {
-      rightLimit = this.drawPortabilityBadge(g, `dfport:${node.id}`, portTier, rightLimit, node.y + 22, alpha, putLabel)
+    if (portTier && portTier !== 'nativeCrossPlatform' && !dimmed && this.camera.scale >= 0.35) {
+      rightLimit = this.drawPortabilityBadge(g, `dfport:${node.id}`, portTier, rightLimit, minRightLimit, node.y + 22, alpha, putLabel)
     }
     if (node.errorCount === 0 && (comp.kind === 'DerivedColumn' || comp.kind === 'ConditionalSplit')) {
       const fxW = 22
@@ -1887,7 +1984,7 @@ export class SsisCanvasEngine {
       putLabel(`dft:${node.id}`, this.fitText(comp.name, textMaxW, titleStyle), textX, node.y + 13, titleStyle, 0, alpha)
       let subRight = node.x + node.width - 10
       if (heatMetric && !dimmed && this.camera.scale >= 0.35) {
-        subRight = this.drawHeatBadge(g, `dfheat:${node.id}`, heatMetric, subRight, node.y + 39, alpha, true, putLabel)
+        subRight = this.drawHeatBadge(g, `dfheat:${node.id}`, heatMetric, subRight, textX + 42, node.y + 39, alpha, true, putLabel)
       }
       const subText = comp.displayLabel + (comp.columns.length > 0 ? ` · ${comp.columns.length} cols` : '')
       putLabel(`dfs:${node.id}`, this.fitText(subText, Math.max(36, subRight - textX), subStyle), textX, node.y + 31, subStyle, 0, alpha)
@@ -2074,22 +2171,22 @@ export class SsisCanvasEngine {
       }
     }
 
-    // P2-11: Prioritize & budget right-side header badges so they never collide with the container title.
+    // P2-11 & M-23: Prioritize & budget right-side header badges using exact measured widths.
     const titleLeft = node.x + 32
     const minRightCursor = titleLeft + minCardTitleWidth
     let rightCursor = (node.collapseButtonRect?.x ?? (node.x + node.width - 10)) - 6
     const portTier = this.resolvePortabilityTier(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
-    if (diffOverlay && rightCursor - 56 >= minRightCursor) {
-      rightCursor = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
+    if (diffOverlay) {
+      rightCursor = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightCursor, minRightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
     }
-    if (execStatus && rightCursor - 44 >= minRightCursor) {
-      rightCursor = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
+    if (execStatus) {
+      rightCursor = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightCursor, minRightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
     }
-    if (portTier && portTier !== 'nativeCrossPlatform' && this.camera.scale >= 0.35 && rightCursor - 38 >= minRightCursor) {
-      rightCursor = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
+    if (portTier && portTier !== 'nativeCrossPlatform' && this.camera.scale >= 0.35) {
+      rightCursor = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightCursor, minRightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
     }
-    if (heatMetric && this.camera.scale >= 0.35 && rightCursor - 54 >= minRightCursor) {
-      rightCursor = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, rightCursor, node.y + Math.round(hdrH / 2), alpha, false, putLabel)
+    if (heatMetric && this.camera.scale >= 0.35) {
+      rightCursor = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, rightCursor, minRightCursor, node.y + Math.round(hdrH / 2), alpha, false, putLabel)
     }
     if (node.executable.propertyExpressions.length > 0 && rightCursor - 22 >= minRightCursor) {
       const fxW = 22
@@ -2234,19 +2331,19 @@ export class SsisCanvasEngine {
       }
     }
 
-    // P2-11: Prioritize & budget right-side header badges so they never collide with the task title.
+    // P2-11 & M-23: Prioritize & budget right-side header badges using exact measured widths.
     const textX = iconBoxX + 34
     const minRightLimit = textX + minCardTitleWidth
     let rightLimit = node.x + node.width - 10
     const portTier = this.resolvePortabilityTier(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
-    if (diffOverlay && rightLimit - 56 >= minRightLimit) {
-      rightLimit = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightLimit, node.y + 22, alpha, putLabel)
+    if (diffOverlay) {
+      rightLimit = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightLimit, minRightLimit, node.y + 22, alpha, putLabel)
     }
-    if (execStatus && rightLimit - 42 >= minRightLimit) {
-      rightLimit = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightLimit, node.y + 22, alpha, putLabel)
+    if (execStatus) {
+      rightLimit = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightLimit, minRightLimit, node.y + 22, alpha, putLabel)
     }
-    if (portTier && portTier !== 'nativeCrossPlatform' && this.camera.scale >= 0.35 && rightLimit - 38 >= minRightLimit) {
-      rightLimit = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightLimit, node.y + 22, alpha, putLabel)
+    if (portTier && portTier !== 'nativeCrossPlatform' && this.camera.scale >= 0.35) {
+      rightLimit = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightLimit, minRightLimit, node.y + 22, alpha, putLabel)
     }
     if (node.executable.propertyExpressions.length > 0 && rightLimit - 24 >= minRightLimit) {
       const fxW = 24
@@ -2275,7 +2372,7 @@ export class SsisCanvasEngine {
 
       let subRight = node.x + node.width - 10
       if (heatMetric && this.camera.scale >= 0.35) {
-        subRight = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, subRight, node.y + 39, alpha, false, putLabel)
+        subRight = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, subRight, textX + 42, node.y + 39, alpha, false, putLabel)
       }
       const subText = node.executable.disabled
         ? `${spec.label} · Disabled`
@@ -2299,8 +2396,8 @@ export class SsisCanvasEngine {
 
   private drawPorts(g: Graphics, node: PlacedControlFlowNode, emphasize: boolean): void {
     const c = this.options.colors
-    const inHover = this.hoveredPort?.nodeId === node.id && this.hoveredPort.port === 'in'
-    const outHover = this.hoveredPort?.nodeId === node.id && this.hoveredPort.port === 'out'
+    const inHover = this.hoveredPort !== null && this.hoveredPort.nodeId === node.id && this.hoveredPort.port === 'in'
+    const outHover = this.hoveredPort !== null && this.hoveredPort.nodeId === node.id && this.hoveredPort.port === 'out'
     const show = emphasize || inHover || outHover || !!this.connectDrag
 
     // Always draw subtle bottom output port handle; show both prominently on hover/select/connect
@@ -2381,6 +2478,7 @@ export class SsisCanvasEngine {
     this.iconPool.dispose()
     this.iconTextures.dispose()
     this.fitted.clear()
+    this.measured.clear()
     if (this.gridTexture !== Texture.EMPTY) {
       this.gridTexture.destroy(true)
       this.gridTexture = Texture.EMPTY

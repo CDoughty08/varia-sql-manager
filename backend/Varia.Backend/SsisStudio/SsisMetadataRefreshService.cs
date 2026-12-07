@@ -551,17 +551,18 @@ internal static class DataFlowDtoMapper
         col.UnknownAttributes.TryGetValue("errorRowDisposition", out var errDisp);
         col.UnknownAttributes.TryGetValue("truncationRowDisposition", out var truncDisp);
         var props = ExtractNestedProperties(col.UnknownElements);
+        var (dataType, length, precision, scale, codePage) = DataFlowComponentCatalog.ResolveColumnTypeFacets(col);
         return new SsisStudioDataFlowColumnDetailDto(
             Name: col.Name,
             Id: string.IsNullOrWhiteSpace(col.Id) ? null : col.Id,
             RefId: string.IsNullOrWhiteSpace(col.RefId) ? null : col.RefId,
             LineageId: col.LineageId,
             CachedName: col.CachedName,
-            DataType: col.DataType,
-            Length: col.Length,
-            Precision: col.Precision,
-            Scale: col.Scale,
-            CodePage: col.CodePage,
+            DataType: dataType,
+            Length: length,
+            Precision: precision,
+            Scale: scale,
+            CodePage: codePage,
             ExternalMetadataColumnId: col.ExternalMetadataColumnId,
             UsageType: col.UsageType,
             ErrorRowDisposition: errDisp,

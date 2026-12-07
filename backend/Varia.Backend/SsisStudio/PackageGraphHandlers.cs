@@ -5,6 +5,7 @@ using System.Xml;
 using System.Xml.Linq;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
+using Varia.Ssis.Core.DataFlow;
 
 namespace Varia.Backend.SsisStudio;
 
@@ -574,6 +575,7 @@ internal static class PackageGraphMapper
                 CreationName = dto.CreationName,
             };
 
+            var oldRefId = existing?.RefId;
             target.DtsId = dtsId;
             target.RefId = refId;
             target.ObjectName = dto.ObjectName;
@@ -584,6 +586,16 @@ internal static class PackageGraphMapper
             target.Description = dto.Description;
             target.Disabled = dto.Disabled;
             target.DelayValidation = dto.DelayValidation;
+
+            // H-10: Keep inner Data Flow pipeline RefId/Id/StartId/EndId/LineageId prefixes in lockstep
+            // with .varia.json when a Data Flow Task or enclosing container is renamed or reparented.
+            if (existing is not null
+                && target.DataFlow is not null
+                && !string.IsNullOrWhiteSpace(oldRefId)
+                && !oldRefId.Equals(refId, StringComparison.OrdinalIgnoreCase))
+            {
+                DataFlowPipelineEditor.CascadeTaskRefIdPrefix(target.DataFlow, oldRefId, refId);
+            }
 
             // Preserve existing DataFlow / RawObjectData / ExtraObjectDataElements / Variables / UnknownAttributes / UnknownElements!
             if (existing is null && ClassifyExecutableKind(dto.CreationName, dto.ExecutableType) == "DataFlow" && target.DataFlow is null)

@@ -348,7 +348,8 @@ describe('SSIS Studio Downstream Schema Propagation (PR 7A)', () => {
 
     expect(history.current.components[0]?.name).toBe('Customer Dest Unsaved')
     expect(history.current.components[0]?.columns[0]?.formattedType).toBe('wstr(200)')
-    expect(history.current.layout).toBe(layout)
+    expect(history.current.layout).toBe(afterUnsavedRename.layout)
+    expect(history.current.layout.nodes['Package\\DFT\\Customer Dest Unsaved']).toEqual(layout.nodes['Package\\DFT\\Dest'])
     expect(history.current.diagnostics).toHaveLength(0)
 
     // 1-click Undo reverts ONLY the propagation while keeping the unsaved rename intact!

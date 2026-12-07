@@ -1,5 +1,5 @@
 // Interactive pan/viewport minimap rendered strictly via HTML5 <canvas> (no inline vector markup, per tests/icons.test.ts).
-import { useEffect, useRef } from 'react'
+import { memo, useCallback, useEffect, useRef } from 'react'
 import { toolboxItemForKind } from '../../../../shared/ssis-studio/graph'
 import type { SsisColumnTraceDto } from '../../../../shared/ssis-studio/dataflow'
 import { viewport, type Camera } from '../../plans/geometry'
@@ -7,13 +7,21 @@ import type { ControlFlowScene } from './ControlFlowGraph'
 import { buildLineageHighlightSets, type DataFlowScene } from './DataFlowGraph'
 import type { SsisCanvasColors } from './SsisCanvasEngine'
 
+/** Lightweight camera/viewport subscription source so pan/zoom redraws Minimap without React re-renders (M-01). */
+export interface MinimapCameraSource {
+  getCamera(): Camera
+  getViewportSize(): { readonly width: number; readonly height: number }
+  subscribe(listener: () => void): () => void
+}
+
 export interface SsisMinimapProps {
   readonly scene?: ControlFlowScene
   readonly dataFlowScene?: DataFlowScene
   readonly activeLineage?: SsisColumnTraceDto | null
-  readonly camera: Camera
-  readonly viewportWidth: number
-  readonly viewportHeight: number
+  readonly camera?: Camera
+  readonly viewportWidth?: number
+  readonly viewportHeight?: number
+  readonly cameraSource?: MinimapCameraSource
   readonly selectedNodes: ReadonlySet<string>
   readonly colors: SsisCanvasColors
   readonly onNavigate: (camera: Camera) => void
@@ -22,14 +30,16 @@ export interface SsisMinimapProps {
 const MINIMAP_W = 172
 const MINIMAP_H = 104
 const PAD = 6
+const DEFAULT_CAMERA: Camera = { x: 0, y: 0, scale: 1 }
 
-export default function Minimap({
+const Minimap = memo(function Minimap({
   scene,
   dataFlowScene,
   activeLineage,
   camera,
   viewportWidth,
   viewportHeight,
+  cameraSource,
   selectedNodes,
   colors,
   onNavigate
@@ -37,11 +47,58 @@ export default function Minimap({
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const draggingRef = useRef(false)
   const dragMappingRef = useRef<{ readonly scale: number; readonly offsetX: number; readonly offsetY: number } | null>(null)
-  const activeBounds = dataFlowScene ? dataFlowScene.bounds : (scene?.bounds ?? { x: 0, y: 0, width: 640, height: 360 })
+  const rafRef = useRef<number | null>(null)
+
+  const latestPropsRef = useRef({
+    scene,
+    dataFlowScene,
+    activeLineage,
+    camera,
+    viewportWidth,
+    viewportHeight,
+    cameraSource,
+    selectedNodes,
+    colors,
+    onNavigate
+  })
+  latestPropsRef.current = {
+    scene,
+    dataFlowScene,
+    activeLineage,
+    camera,
+    viewportWidth,
+    viewportHeight,
+    cameraSource,
+    selectedNodes,
+    colors,
+    onNavigate
+  }
+
+  const getActiveCameraAndViewport = () => {
+    const p = latestPropsRef.current
+    if (p.cameraSource) {
+      const vp = p.cameraSource.getViewportSize()
+      return {
+        cam: p.cameraSource.getCamera(),
+        vpW: Math.max(1, vp.width || 960),
+        vpH: Math.max(1, vp.height || 600)
+      }
+    }
+    return {
+      cam: p.camera ?? DEFAULT_CAMERA,
+      vpW: Math.max(1, p.viewportWidth ?? 960),
+      vpH: Math.max(1, p.viewportHeight ?? 600)
+    }
+  }
 
   // Compute world-to-minimap transform covering both scene bounds and active viewport
   const computeMapping = () => {
-    const view = viewport(camera, Math.max(1, viewportWidth), Math.max(1, viewportHeight))
+    const p = latestPropsRef.current
+    const activeBounds = p.dataFlowScene
+      ? p.dataFlowScene.bounds
+      : (p.scene?.bounds ?? { x: 0, y: 0, width: 640, height: 360 })
+    const { cam, vpW, vpH } = getActiveCameraAndViewport()
+    const view = viewport(cam, vpW, vpH)
     const minX = Math.min(activeBounds.x, view.x)
     const minY = Math.min(activeBounds.y, view.y)
     const maxX = Math.max(activeBounds.x + activeBounds.width, view.x + view.width)
@@ -56,12 +113,13 @@ export default function Minimap({
     return { scale, offsetX, offsetY, view }
   }
 
-  useEffect(() => {
+  const drawNow = useCallback(() => {
     const el = canvasRef.current
     if (!el) return
     const ctx = el.getContext('2d')
     if (!ctx) return
 
+    const p = latestPropsRef.current
     const dpr = window.devicePixelRatio || 1
     if (el.width !== Math.round(MINIMAP_W * dpr) || el.height !== Math.round(MINIMAP_H * dpr)) {
       el.width = Math.round(MINIMAP_W * dpr)
@@ -73,22 +131,22 @@ export default function Minimap({
     ctx.clearRect(0, 0, MINIMAP_W, MINIMAP_H)
 
     // Background fill
-    ctx.fillStyle = colors.canvas
+    ctx.fillStyle = p.colors.canvas
     ctx.fillRect(0, 0, MINIMAP_W, MINIMAP_H)
 
+    const { cam, vpW, vpH } = getActiveCameraAndViewport()
     const { scale, offsetX, offsetY, view } = dragMappingRef.current
-      ? { ...dragMappingRef.current, view: viewport(camera, Math.max(1, viewportWidth), Math.max(1, viewportHeight)) }
+      ? { ...dragMappingRef.current, view: viewport(cam, vpW, vpH) }
       : computeMapping()
     const toX = (wx: number) => wx * scale + offsetX
     const toY = (wy: number) => wy * scale + offsetY
 
-    if (dataFlowScene) {
-      const lineageSets = buildLineageHighlightSets(activeLineage ?? null)
-      // Draw Data Flow paths (stroke corridor-routed samples cleanly, P2-08)
+    if (p.dataFlowScene) {
+      const lineageSets = buildLineageHighlightSets(p.activeLineage ?? null)
       ctx.lineWidth = 1.1
-      for (const edge of dataFlowScene.paths) {
+      for (const edge of p.dataFlowScene.paths) {
         const lit = lineageSets ? lineageSets.paths.has(edge.id) : false
-        ctx.strokeStyle = lit ? colors.accent : edge.path.isErrorOutput ? colors.error : colors.teal
+        ctx.strokeStyle = lit ? p.colors.accent : edge.path.isErrorOutput ? p.colors.error : p.colors.teal
         ctx.globalAlpha = lineageSets && !lit ? 0.18 : 0.85
         ctx.setLineDash(edge.path.isErrorOutput ? [3, 2] : [])
         ctx.beginPath()
@@ -109,45 +167,42 @@ export default function Minimap({
       }
       ctx.setLineDash([])
 
-      // Draw Data Flow component cards
-      for (const comp of dataFlowScene.components) {
+      for (const comp of p.dataFlowScene.components) {
         const lit = lineageSets ? lineageSets.components.has(comp.id) : false
-        ctx.fillStyle = selectedNodes.has(comp.id) || lit
-          ? colors.accent
+        ctx.fillStyle = p.selectedNodes.has(comp.id) || lit
+          ? p.colors.accent
           : comp.component.role === 'Source'
-            ? colors.blue
+            ? p.colors.blue
             : comp.component.role === 'Destination'
-              ? colors.success
-              : colors.purple
+              ? p.colors.success
+              : p.colors.purple
         ctx.globalAlpha = lineageSets && !lit ? 0.25 : 0.88
         ctx.fillRect(toX(comp.x), toY(comp.y), Math.max(3, comp.width * scale), Math.max(2.5, comp.height * scale))
       }
-    } else if (scene) {
-      // Draw containers first
-      for (const node of scene.nodes) {
+    } else if (p.scene) {
+      for (const node of p.scene.nodes) {
         if (!node.isContainer) continue
         const x = toX(node.x)
         const y = toY(node.y)
         const w = Math.max(3, node.width * scale)
-        const h = Math.max(3, node.height * scale)
-        ctx.fillStyle = colors.cardHeader
+        const h = Math.max(2.5, node.height * scale)
+        ctx.fillStyle = p.colors.cardHeader
         ctx.globalAlpha = 0.72
         ctx.fillRect(x, y, w, h)
-        ctx.strokeStyle = selectedNodes.has(node.id) ? colors.accent : colors.borderStrong
+        ctx.strokeStyle = p.selectedNodes.has(node.id) ? p.colors.accent : p.colors.borderStrong
         ctx.lineWidth = 1
         ctx.globalAlpha = 0.9
         ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, w - 1), Math.max(1, h - 1))
       }
 
-      // Draw constraints
       ctx.lineWidth = 1
       ctx.globalAlpha = 0.7
-      for (const edge of scene.constraints) {
+      for (const edge of p.scene.constraints) {
         ctx.strokeStyle = edge.constraint.value === 'Failure'
-          ? colors.error
+          ? p.colors.error
           : edge.constraint.value === 'Completion'
-            ? colors.blue
-            : colors.success
+            ? p.colors.blue
+            : p.colors.success
         ctx.beginPath()
         ctx.moveTo(toX(edge.p0.x), toY(edge.p0.y))
         ctx.bezierCurveTo(
@@ -158,23 +213,22 @@ export default function Minimap({
         ctx.stroke()
       }
 
-      // Draw task nodes
-      for (const node of scene.nodes) {
+      for (const node of p.scene.nodes) {
         if (node.isContainer) continue
         const spec = toolboxItemForKind(node.executable.kind)
-        const fill = selectedNodes.has(node.id)
-          ? colors.accent
+        const fill = p.selectedNodes.has(node.id)
+          ? p.colors.accent
           : spec.accent === 'blue'
-            ? colors.blue
+            ? p.colors.blue
             : spec.accent === 'purple'
-              ? colors.purple
+              ? p.colors.purple
               : spec.accent === 'teal'
-                ? colors.teal
+                ? p.colors.teal
                 : spec.accent === 'warning'
-                  ? colors.warning
+                  ? p.colors.warning
                   : spec.accent === 'success'
-                    ? colors.success
-                    : colors.accent
+                    ? p.colors.success
+                    : p.colors.accent
         ctx.fillStyle = fill
         ctx.globalAlpha = node.executable.disabled ? 0.35 : 0.85
         ctx.fillRect(toX(node.x), toY(node.y), Math.max(3, node.width * scale), Math.max(2.5, node.height * scale))
@@ -186,16 +240,83 @@ export default function Minimap({
     const vy = toY(view.y)
     const vw = Math.max(8, view.width * scale)
     const vh = Math.max(6, view.height * scale)
-    ctx.fillStyle = colors.accent
+    ctx.fillStyle = p.colors.accent
     ctx.globalAlpha = 0.14
     ctx.fillRect(vx, vy, vw, vh)
-    ctx.strokeStyle = colors.accent
+    ctx.strokeStyle = p.colors.accent
     ctx.lineWidth = 1.25
     ctx.globalAlpha = 0.92
     ctx.strokeRect(vx + 0.5, vy + 0.5, Math.max(2, vw - 1), Math.max(2, vh - 1))
 
     ctx.restore()
-  }, [scene, dataFlowScene, activeLineage, camera, viewportWidth, viewportHeight, selectedNodes, colors])
+  }, [])
+
+  const scheduleDraw = useCallback(() => {
+    if (rafRef.current !== null) return
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null
+      drawNow()
+    })
+  }, [drawNow])
+
+  useEffect(() => {
+    drawNow()
+  }, [scene, dataFlowScene, activeLineage, camera, viewportWidth, viewportHeight, selectedNodes, colors, drawNow])
+
+  // M-01: Subscribe to imperative camera updates with rAF coalescing (zero parent React re-renders).
+  useEffect(() => {
+    if (!cameraSource) return
+    const unsubscribe = cameraSource.subscribe(scheduleDraw)
+    drawNow()
+    return () => {
+      unsubscribe()
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current)
+        rafRef.current = null
+      }
+    }
+  }, [cameraSource, scheduleDraw, drawNow])
+
+  // M-05: Listen for display DPR changes (moving window across 100%/150%/200% monitors) so canvas stays sharp.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    let activeMql: MediaQueryList | null = null
+    let disposed = false
+
+    const handleChange = () => {
+      if (disposed) return
+      drawNow()
+      listen()
+    }
+
+    const listen = () => {
+      if (activeMql) {
+        activeMql.removeEventListener('change', handleChange)
+        activeMql = null
+      }
+      const dpr = window.devicePixelRatio || 1
+      const mql = window.matchMedia(`(resolution: ${dpr}dppx)`)
+      activeMql = mql
+      mql.addEventListener('change', handleChange)
+    }
+
+    listen()
+    return () => {
+      disposed = true
+      if (activeMql) {
+        activeMql.removeEventListener('change', handleChange)
+        activeMql = null
+      }
+    }
+  }, [drawNow])
+
+  const endDrag = () => {
+    const hadMapping = dragMappingRef.current !== null
+    draggingRef.current = false
+    dragMappingRef.current = null
+    // M-05: Immediately re-draw with recomputed bounds so the minimap never stays frozen on stale drag transform.
+    if (hadMapping) drawNow()
+  }
 
   const panToClientPoint = (clientX: number, clientY: number) => {
     const el = canvasRef.current
@@ -207,10 +328,11 @@ export default function Minimap({
     if (scale <= 0) return
     const worldX = (mx - offsetX) / scale
     const worldY = (my - offsetY) / scale
-    onNavigate({
-      scale: camera.scale,
-      x: Math.round(viewportWidth / 2 - worldX * camera.scale),
-      y: Math.round(viewportHeight / 2 - worldY * camera.scale)
+    const { cam, vpW, vpH } = getActiveCameraAndViewport()
+    latestPropsRef.current.onNavigate({
+      scale: cam.scale,
+      x: Math.round(vpW / 2 - worldX * cam.scale),
+      y: Math.round(vpH / 2 - worldY * cam.scale)
     })
   }
 
@@ -237,20 +359,19 @@ export default function Minimap({
         panToClientPoint(event.clientX, event.clientY)
       }}
       onPointerUp={event => {
-        draggingRef.current = false
-        dragMappingRef.current = null
         if (event.currentTarget.hasPointerCapture(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId)
         }
+        endDrag()
       }}
       onPointerCancel={() => {
-        draggingRef.current = false
-        dragMappingRef.current = null
+        endDrag()
       }}
       onLostPointerCapture={() => {
-        draggingRef.current = false
-        dragMappingRef.current = null
+        endDrag()
       }}
     />
   </div>
-}
+})
+
+export default Minimap

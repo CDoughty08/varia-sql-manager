@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace Varia.Ssis.Core.DataFlow;
@@ -105,12 +104,6 @@ public static partial class DataFlowSchemaPropagator
     private const int MaxChanges = 2_048;
     private const int MaxChangeIdChars = 256;
     private const int MaxExpressionPreviewChars = 240;
-
-    [GeneratedRegex(@"#\{([^}]+)\}|#(\d+)\b", RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 250)]
-    private static partial Regex LineageRefInExpressionRegex();
-
-    [GeneratedRegex(@"\[([^\]]+)\]", RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 250)]
-    private static partial Regex BracketColumnInExpressionRegex();
 
     private sealed record ColumnTypeSpec(
         string? DataType,
@@ -2373,10 +2366,10 @@ public static partial class DataFlowSchemaPropagator
 
         if (!string.IsNullOrWhiteSpace(rawExpr))
         {
-            foreach (Match m in LineageRefInExpressionRegex().Matches(rawExpr))
+            foreach (var rawRef in DataFlowComponentCatalog.ExtractExpressionLineageIds(rawExpr))
             {
                 checkedAnyRaw = true;
-                var refLid = (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).Trim();
+                var refLid = rawRef.Trim();
                 if (string.IsNullOrWhiteSpace(refLid)) continue;
 
                 if (!arriving.TryGetValue(refLid, out var upCol))
@@ -2451,9 +2444,8 @@ public static partial class DataFlowSchemaPropagator
                 .GroupBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
-            foreach (Match m in BracketColumnInExpressionRegex().Matches(friendlyExpr))
+            foreach (var colRef in DataFlowComponentCatalog.ExtractFriendlyExpressionColumnNames(friendlyExpr))
             {
-                var colRef = m.Groups[1].Value.Trim();
                 if (string.IsNullOrWhiteSpace(colRef) || colRef.Contains("::", StringComparison.Ordinal)) continue;
 
                 if (removedByName.TryGetValue(colRef, out var removedSnap) && !arrivingByName.ContainsKey(colRef))

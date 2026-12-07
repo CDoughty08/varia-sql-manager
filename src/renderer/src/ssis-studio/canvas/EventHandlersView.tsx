@@ -1,6 +1,6 @@
 // Event Handlers sub-tab: executable target picker, event type picker (OnError, etc.),
 // and full reuse of SsisCanvasEngine + ControlFlowGraph + Minimap + Toolbox (PR 3A).
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ssisStandardEventTypes,
   type SsisCanvasLayoutDto,
@@ -27,6 +27,7 @@ export interface EventHandlersViewProps {
   readonly selectedConstraints: ReadonlySet<string>
   readonly interactionMode: 'select' | 'pan'
   readonly showMinimap: boolean
+  readonly active?: boolean
   readonly onSelectTargetId: (targetId: string) => void
   readonly onSelectEventName: (eventName: string) => void
   readonly onCreateHandler: (targetId: string, targetRefId: string, eventName: string) => void
@@ -35,7 +36,7 @@ export interface EventHandlersViewProps {
   readonly onSelectNodes: (ids: ReadonlySet<string>) => void
   readonly onSelectConstraint: (id: string | null) => void
   readonly onToggleContainerCollapse: (containerId: string) => void
-  readonly onCommitDrag: (dx: number, dy: number, reparentTarget?: DragReparentTarget) => void
+  readonly onCommitDrag: (dx: number, dy: number, reparentTarget?: DragReparentTarget, draggedIds?: ReadonlySet<string>) => void
   readonly onConnect: (fromNodeId: string, toNodeId: string) => void
   readonly onDropToolboxItem: (kind: SsisExecutableKind, position: Point, parentContainerId: string | null) => void
   readonly onDropExtensionTask?: (extension: SsisExtensionTaskView, position: Point, parentContainerId: string | null) => void
@@ -61,6 +62,7 @@ export default function EventHandlersView({
   selectedConstraints,
   interactionMode,
   showMinimap,
+  active = true,
   onSelectTargetId,
   onSelectEventName,
   onCreateHandler,
@@ -102,6 +104,11 @@ export default function EventHandlersView({
 
   const handlerScopeKey = activeHandler?.refId || `${activeTarget.targetRefId}.EventHandlers[${selectedEventName}]`
   const handlerLayout = eventHandlerLayouts[handlerScopeKey] ?? (activeHandler ? eventHandlerLayouts[activeHandler.id] : undefined) ?? emptyCanvasLayout
+  // M-02: Once an Event Handler canvas has mounted, keep its PixiJS WebGL context alive across handler dropdown switches.
+  const [canvasEverMounted, setCanvasEverMounted] = useState(!!activeHandler)
+  useEffect(() => {
+    if (activeHandler && !canvasEverMounted) setCanvasEverMounted(true)
+  }, [activeHandler, canvasEverMounted])
 
   return <div className="ssis-eh-view">
     <div className="ssis-eh-bar" role="toolbar" aria-label="Event handler scope">
@@ -156,31 +163,38 @@ export default function EventHandlersView({
       </button>}
     </div>
 
-    {activeHandler ? <ControlFlowCanvasView
-      packageId={packageId}
-      scopeKey={handlerScopeKey}
-      executables={activeHandler.executables}
-      precedenceConstraints={activeHandler.precedenceConstraints}
-      layout={handlerLayout}
-      selectedNodes={selectedNodes}
-      selectedConstraints={selectedConstraints}
-      interactionMode={interactionMode}
-      showMinimap={showMinimap}
-      onInteractionModeChange={onInteractionModeChange}
-      onSelectNodes={onSelectNodes}
-      onSelectConstraint={onSelectConstraint}
-      onToggleContainerCollapse={onToggleContainerCollapse}
-      onCommitDrag={onCommitDrag}
-      onConnect={onConnect}
-      onDropToolboxItem={onDropToolboxItem}
-      onDropExtensionTask={onDropExtensionTask}
-      resolveTaskIcon={resolveTaskIcon}
-      onDoubleClickNode={onDoubleClickNode}
-      onDoubleClickConstraint={onDoubleClickConstraint}
-      onViewportChanged={onViewportChanged}
-      canvasHandleRef={canvasHandleRef}
-      emptyMessage={`Drag tasks from the SSIS Toolbox onto this ${activeHandler.eventName} canvas, or double-click a task to insert.`}
-    /> : <div className="ssis-eh-empty">
+    {(activeHandler || canvasEverMounted) && <div
+      style={activeHandler ? { display: 'flex', flex: 1, minHeight: 0, minWidth: 0, width: '100%', height: '100%' } : { display: 'none' }}
+      hidden={!activeHandler}
+    >
+      <ControlFlowCanvasView
+        packageId={packageId}
+        scopeKey={handlerScopeKey}
+        executables={activeHandler?.executables ?? []}
+        precedenceConstraints={activeHandler?.precedenceConstraints ?? []}
+        layout={handlerLayout}
+        selectedNodes={selectedNodes}
+        selectedConstraints={selectedConstraints}
+        interactionMode={interactionMode}
+        showMinimap={showMinimap}
+        active={active && !!activeHandler}
+        onInteractionModeChange={onInteractionModeChange}
+        onSelectNodes={onSelectNodes}
+        onSelectConstraint={onSelectConstraint}
+        onToggleContainerCollapse={onToggleContainerCollapse}
+        onCommitDrag={onCommitDrag}
+        onConnect={onConnect}
+        onDropToolboxItem={onDropToolboxItem}
+        onDropExtensionTask={onDropExtensionTask}
+        resolveTaskIcon={resolveTaskIcon}
+        onDoubleClickNode={onDoubleClickNode}
+        onDoubleClickConstraint={onDoubleClickConstraint}
+        onViewportChanged={onViewportChanged}
+        canvasHandleRef={canvasHandleRef}
+        emptyMessage={`Drag tasks from the SSIS Toolbox onto this ${activeHandler?.eventName ?? selectedEventName} canvas, or double-click a task to insert.`}
+      />
+    </div>}
+    {!activeHandler && <div className="ssis-eh-empty">
       <div className="ssis-eh-empty-card">
         <div className="ssis-eh-empty-icon" aria-hidden="true">
           <Icon name="zap" />

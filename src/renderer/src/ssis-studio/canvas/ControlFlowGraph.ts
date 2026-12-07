@@ -68,13 +68,49 @@ export interface PlacedConstraint {
   readonly bounds: Rect
 }
 
+export interface PlacedCanvasAnnotation extends Rect {
+  readonly id: string
+  readonly text: string
+}
+
 export interface ControlFlowScene {
   readonly nodes: readonly PlacedControlFlowNode[]
   readonly nodeById: ReadonlyMap<string, PlacedControlFlowNode>
   readonly nodeByRefId: ReadonlyMap<string, PlacedControlFlowNode>
   readonly constraints: readonly PlacedConstraint[]
   readonly constraintById: ReadonlyMap<string, PlacedConstraint>
+  readonly annotations?: readonly PlacedCanvasAnnotation[]
   readonly bounds: Rect
+}
+
+/** Rejects SSIS object names containing characters forbidden in DTS:refId / SSIS ObjectName (C-09). */
+export function isValidSsisObjectName(name: string): boolean {
+  const trimmed = name.trim()
+  if (!trimmed) return false
+  return !/[\\/:*?"<>|[\]\x00-\x1f]/.test(trimmed)
+}
+
+/** Places read-only SSDT `<AnnotationLayout>` notes from sidecar `layout.annotations` (L-01). */
+export function placeCanvasAnnotations(layout: SsisCanvasLayoutDto): readonly PlacedCanvasAnnotation[] {
+  if (!layout.annotations || layout.annotations.length === 0) return []
+  const placed: PlacedCanvasAnnotation[] = []
+  for (let i = 0; i < layout.annotations.length; i++) {
+    const ann = layout.annotations[i]!
+    const text = ann.text?.trim() ?? ''
+    if (!text) continue
+    const width = ann.width >= 80 ? Math.round(ann.width) : Math.min(340, Math.max(160, Math.round(text.length * 6.5) + 28))
+    const lines = Math.max(1, text.split(/\r?\n/).reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / Math.max(16, Math.floor((width - 20) / 6.5)))), 0))
+    const height = ann.height >= 36 ? Math.round(ann.height) : Math.min(260, Math.max(44, lines * 16 + 20))
+    placed.push({
+      id: ann.id || `annotation-${i + 1}`,
+      text,
+      x: Math.round(ann.x),
+      y: Math.round(ann.y),
+      width,
+      height
+    })
+  }
+  return placed
 }
 
 export type CanvasHitTarget =
@@ -357,20 +393,42 @@ export function buildControlFlowScene(
           height: Math.max(CONTAINER_MIN_HEIGHT, geom?.height ?? CONTAINER_MIN_HEIGHT)
         })
       } else {
-        // Compute natural child footprint
-        const childPositions = computeAutoPositions(exec.executables, exec.precedenceConstraints, measuredSizes, 0, 0)
-        let maxR = 0
-        let maxB = 0
-        for (const child of exec.executables) {
-          const pos = childPositions.get(child.id) ?? { x: 0, y: 0 }
-          const sz = measuredSizes.get(child.id) ?? { width: TASK_WIDTH, height: TASK_HEIGHT }
-          maxR = Math.max(maxR, pos.x + sz.width)
-          maxB = Math.max(maxB, pos.y + sz.height)
+        // Compute natural child footprint — skip computeAutoPositions when all children already have saved geometry (M-07).
+        const allChildrenPlaced = exec.executables.every(child => Boolean(findGeometry(child, layout.nodes)))
+        if (allChildrenPlaced) {
+          let minX = Infinity
+          let minY = Infinity
+          let maxR = -Infinity
+          let maxB = -Infinity
+          for (const child of exec.executables) {
+            const g = findGeometry(child, layout.nodes)!
+            const sz = measuredSizes.get(child.id) ?? { width: TASK_WIDTH, height: TASK_HEIGHT }
+            minX = Math.min(minX, g.x)
+            minY = Math.min(minY, g.y)
+            maxR = Math.max(maxR, g.x + sz.width)
+            maxB = Math.max(maxB, g.y + sz.height)
+          }
+          const spanW = Number.isFinite(minX) ? maxR - minX : 0
+          const spanH = Number.isFinite(minY) ? maxB - minY : 0
+          measuredSizes.set(exec.id, {
+            width: Math.max(CONTAINER_MIN_WIDTH, spanW + CONTAINER_PAD_X * 2, geom?.width ?? 0),
+            height: Math.max(CONTAINER_MIN_HEIGHT, spanH + CONTAINER_PAD_TOP + CONTAINER_PAD_BOTTOM, geom?.height ?? 0)
+          })
+        } else {
+          const childPositions = computeAutoPositions(exec.executables, exec.precedenceConstraints, measuredSizes, 0, 0)
+          let maxR = 0
+          let maxB = 0
+          for (const child of exec.executables) {
+            const pos = childPositions.get(child.id) ?? { x: 0, y: 0 }
+            const sz = measuredSizes.get(child.id) ?? { width: TASK_WIDTH, height: TASK_HEIGHT }
+            maxR = Math.max(maxR, pos.x + sz.width)
+            maxB = Math.max(maxB, pos.y + sz.height)
+          }
+          measuredSizes.set(exec.id, {
+            width: Math.max(CONTAINER_MIN_WIDTH, maxR + CONTAINER_PAD_X * 2, geom?.width ?? 0),
+            height: Math.max(CONTAINER_MIN_HEIGHT, maxB + CONTAINER_PAD_TOP + CONTAINER_PAD_BOTTOM, geom?.height ?? 0)
+          })
         }
-        measuredSizes.set(exec.id, {
-          width: Math.max(CONTAINER_MIN_WIDTH, maxR + CONTAINER_PAD_X * 2, geom?.width ?? 0),
-          height: Math.max(CONTAINER_MIN_HEIGHT, maxB + CONTAINER_PAD_TOP + CONTAINER_PAD_BOTTOM, geom?.height ?? 0)
-        })
       }
     }
     void siblingConstraints
@@ -387,14 +445,17 @@ export function buildControlFlowScene(
     originX: number,
     originY: number
   ): PlacedControlFlowNode[] => {
-    const autoPositions = computeAutoPositions(list, scopeConstraints, measuredSizes, originX, originY)
+    const needsAuto = list.some(exec => !findGeometry(exec, layout.nodes))
+    const autoPositions = needsAuto
+      ? computeAutoPositions(list, scopeConstraints, measuredSizes, originX, originY)
+      : undefined
     const scopePlaced: PlacedControlFlowNode[] = []
 
     for (const exec of list) {
       const geom = findGeometry(exec, layout.nodes)
       const isContainer = exec.isContainer || isContainerKind(exec.kind)
       const collapsed = isContainer && (collapsedOverride ? collapsedOverride.has(exec.id) : !!geom?.collapsed)
-      const autoPos = autoPositions.get(exec.id) ?? { x: originX, y: originY }
+      const autoPos = autoPositions?.get(exec.id) ?? { x: originX, y: originY }
       const x = geom ? geom.x : autoPos.x
       const y = geom ? geom.y : autoPos.y
       const measured = measuredSizes.get(exec.id) ?? { width: TASK_WIDTH, height: TASK_HEIGHT }
@@ -502,8 +563,9 @@ export function buildControlFlowScene(
   }
 
   placeScope(executables, constraints, null, rootScopeKey, 0, 64, 56)
+  const placedAnnotations = placeCanvasAnnotations(layout)
 
-  // Compute overall scene bounding box
+  // Compute overall scene bounding box (including read-only SSDT annotations, L-01)
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
   for (const node of placedList) {
     minX = Math.min(minX, node.x)
@@ -517,6 +579,12 @@ export function buildControlFlowScene(
     maxX = Math.max(maxX, edge.bounds.x + edge.bounds.width)
     maxY = Math.max(maxY, edge.bounds.y + edge.bounds.height)
   }
+  for (const ann of placedAnnotations) {
+    minX = Math.min(minX, ann.x)
+    minY = Math.min(minY, ann.y)
+    maxX = Math.max(maxX, ann.x + ann.width)
+    maxY = Math.max(maxY, ann.y + ann.height)
+  }
   const bounds: Rect = Number.isFinite(minX)
     ? { x: minX - 40, y: minY - 40, width: Math.max(320, maxX - minX + 80), height: Math.max(240, maxY - minY + 80) }
     : { x: 0, y: 0, width: 800, height: 500 }
@@ -527,6 +595,7 @@ export function buildControlFlowScene(
     nodeByRefId,
     constraints: placedConstraints,
     constraintById,
+    annotations: placedAnnotations,
     bounds
   }
 }
@@ -551,12 +620,18 @@ function distToSegmentSq(px: number, py: number, a: Point, b: Point): number {
 }
 
 export function hitTestScene(scene: ControlFlowScene, worldX: number, worldY: number): CanvasHitTarget {
-  // Check top-most nodes first (reverse draw order = deepest children before parent containers)
+  // 1. Container collapse buttons (deepest first)
   for (let i = scene.nodes.length - 1; i >= 0; i--) {
     const node = scene.nodes[i]!
     if (node.collapseButtonRect && pointInRect(worldX, worldY, node.collapseButtonRect, 3)) {
       return { kind: 'collapseButton', nodeId: node.id }
     }
+  }
+
+  // 2. Non-container task ports first (deepest first)
+  for (let i = scene.nodes.length - 1; i >= 0; i--) {
+    const node = scene.nodes[i]!
+    if (node.isContainer) continue
     if (Math.hypot(worldX - node.outputPort.x, worldY - node.outputPort.y) <= PORT_RADIUS + 4) {
       return { kind: 'port', nodeId: node.id, port: 'out' }
     }
@@ -565,7 +640,7 @@ export function hitTestScene(scene: ControlFlowScene, worldX: number, worldY: nu
     }
   }
 
-  // Check tasks (non-containers) first, then deepest containers so clicking inside a container hits children cleanly
+  // 3. Task bodies BEFORE parent container ports so child tasks inside containers are never hijacked by enclosing ports (M-23).
   for (let i = scene.nodes.length - 1; i >= 0; i--) {
     const node = scene.nodes[i]!
     if (!node.isContainer && pointInRect(worldX, worldY, node)) {
@@ -573,7 +648,19 @@ export function hitTestScene(scene: ControlFlowScene, worldX: number, worldY: nu
     }
   }
 
-  // Check constraints before outer container background so edges inside containers are clickable!
+  // 4. Container ports (deepest first)
+  for (let i = scene.nodes.length - 1; i >= 0; i--) {
+    const node = scene.nodes[i]!
+    if (!node.isContainer) continue
+    if (Math.hypot(worldX - node.outputPort.x, worldY - node.outputPort.y) <= PORT_RADIUS + 4) {
+      return { kind: 'port', nodeId: node.id, port: 'out' }
+    }
+    if (Math.hypot(worldX - node.inputPort.x, worldY - node.inputPort.y) <= PORT_RADIUS + 4) {
+      return { kind: 'port', nodeId: node.id, port: 'in' }
+    }
+  }
+
+  // 5. Constraints before outer container background so edges inside containers are clickable!
   const hitRadiusSq = 9 * 9
   for (let i = scene.constraints.length - 1; i >= 0; i--) {
     const edge = scene.constraints[i]!
@@ -589,7 +676,7 @@ export function hitTestScene(scene: ControlFlowScene, worldX: number, worldY: nu
     }
   }
 
-  // Finally check containers (deepest first)
+  // 6. Containers (deepest first)
   for (let i = scene.nodes.length - 1; i >= 0; i--) {
     const node = scene.nodes[i]!
     if (node.isContainer && pointInRect(worldX, worldY, node)) {
@@ -1325,20 +1412,37 @@ export function toggleContainerCollapsedLayoutOnly(
   return { ...layout, nodes: nextNodes }
 }
 
-/** Renames an executable and cascades its RefId prefix across descendants, constraints, and layout sidecar keys. */
+/** Explicit collapse/expand layout-only setter (M-15). */
+export function setContainerCollapsedLayoutOnly(
+  executables: readonly SsisExecutableDto[],
+  constraints: readonly SsisPrecedenceConstraintDto[],
+  layout: SsisCanvasLayoutDto,
+  containerId: string,
+  collapsed: boolean,
+  rootScopeKey = 'Package'
+): SsisCanvasLayoutDto {
+  const exec = findExecutableById(executables, containerId)
+  if (!exec || !(exec.isContainer || isContainerKind(exec.kind))) return layout
+  const existing = findGeometry(exec, layout.nodes)
+  if (!!existing?.collapsed === collapsed) return layout
+  return toggleContainerCollapsedLayoutOnly(executables, constraints, layout, containerId, rootScopeKey)
+}
+
+/** Renames an executable and cascades its RefId prefix across descendants, constraints, and layout sidecar keys (C-09). */
 export function renameExecutable(
   state: GraphScopeState,
   nodeId: string,
   newNameRaw: string
 ): GraphScopeState {
   const newName = newNameRaw.trim()
-  if (!newName) return state
+  if (!isValidSsisObjectName(newName)) return state
 
+  let renamed = false
   let oldRefId = ''
   let newRefId = ''
 
   const renamePrefix = (ref: string): string => {
-    if (!oldRefId || !newRefId) return ref
+    if (!oldRefId || !newRefId || oldRefId === newRefId) return ref
     if (ref === oldRefId) return newRefId
     if (ref.startsWith(`${oldRefId}\\`)) return `${newRefId}${ref.slice(oldRefId.length)}`
     if (ref.startsWith(`${oldRefId}.`)) return `${newRefId}${ref.slice(oldRefId.length)}`
@@ -1368,13 +1472,33 @@ export function renameExecutable(
 
   const visit = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => list.map(exec => {
     if (exec.id === nodeId) {
+      if (exec.objectName === newName) return exec
       // Refuse duplicate sibling name so DTS:refId stays unique within the container/package scope.
       const collides = list.some(sibling => sibling.id !== exec.id && sibling.objectName.toLowerCase() === newName.toLowerCase())
       if (collides) return exec
+      renamed = true
       oldRefId = exec.refId
-      const slash = exec.refId.lastIndexOf('\\')
-      newRefId = slash >= 0 ? `${exec.refId.slice(0, slash + 1)}${newName}` : newName
-      return cascadeSubtree({ ...exec, objectName: newName, refId: newRefId })
+      if (oldRefId) {
+        const slash = oldRefId.lastIndexOf('\\')
+        newRefId = slash >= 0 ? `${oldRefId.slice(0, slash + 1)}${newName}` : newName
+      } else {
+        // Legacy SSIS 2008 packages without DTS:refId still rename objectName cleanly (C-09).
+        newRefId = ''
+      }
+      // Cascade prefix ONLY onto descendants, constraints, and eventHandlers — never re-run renamePrefix on newRefId (C-09).
+      return {
+        ...exec,
+        objectName: newName,
+        refId: newRefId,
+        executables: exec.executables.map(cascadeSubtree),
+        precedenceConstraints: updateConstraints(exec.precedenceConstraints),
+        eventHandlers: exec.eventHandlers.map(eh => ({
+          ...eh,
+          refId: renamePrefix(eh.refId),
+          executables: eh.executables.map(cascadeSubtree),
+          precedenceConstraints: updateConstraints(eh.precedenceConstraints)
+        }))
+      }
     }
     if (exec.executables.length > 0) {
       const nextChildren = visit(exec.executables)
@@ -1390,19 +1514,50 @@ export function renameExecutable(
   })
 
   const nextExecutables = visit(state.executables)
-  if (!oldRefId || oldRefId === newRefId) return state
+  if (!renamed) return state
 
-  const nextConstraints = updateConstraints(state.precedenceConstraints)
-  const nextLayoutNodes: Record<string, SsisNodeGeometryDto> = {}
-  for (const [k, geom] of Object.entries(state.layout.nodes)) {
-    nextLayoutNodes[renamePrefix(k)] = geom
+  const nextConstraints = oldRefId && newRefId && oldRefId !== newRefId
+    ? updateConstraints(state.precedenceConstraints)
+    : state.precedenceConstraints
+  let nextLayout = state.layout
+  if (oldRefId && newRefId && oldRefId !== newRefId) {
+    const nextLayoutNodes: Record<string, SsisNodeGeometryDto> = {}
+    for (const [k, geom] of Object.entries(state.layout.nodes)) {
+      nextLayoutNodes[renamePrefix(k)] = geom
+    }
+    nextLayout = { ...state.layout, nodes: nextLayoutNodes }
   }
 
   return {
     executables: nextExecutables,
     precedenceConstraints: nextConstraints,
-    layout: { ...state.layout, nodes: nextLayoutNodes }
+    layout: nextLayout
   }
+}
+
+export function setExecutablesDisabled(
+  state: GraphScopeState,
+  nodeIds: ReadonlySet<string>,
+  disabled: boolean
+): GraphScopeState {
+  if (nodeIds.size === 0) return state
+  let changed = false
+  const applyIn = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] => {
+    let listChanged = false
+    const next = list.map(exec => {
+      const nextChildren = exec.executables.length > 0 ? applyIn(exec.executables) : exec.executables
+      const nextDisabled = nodeIds.has(exec.id) ? disabled : exec.disabled
+      if (nextDisabled !== exec.disabled || nextChildren !== exec.executables) {
+        listChanged = true
+        changed = true
+        return { ...exec, disabled: nextDisabled, executables: nextChildren }
+      }
+      return exec
+    })
+    return listChanged ? next : list
+  }
+  const nextExecutables = applyIn(state.executables)
+  return changed ? { ...state, executables: nextExecutables } : state
 }
 
 export function toggleExecutablesDisabled(
