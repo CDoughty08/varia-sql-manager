@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
+using System.Threading;
 using Varia.SsisHost.Protocol;
 
 namespace Varia.SsisHost.Handlers;
@@ -38,6 +39,8 @@ internal sealed class StageStore : IDisposable
         public bool Committed { get; set; }
         public byte[]? Assembled { get; set; }
         public string? Sha256Hex { get; set; }
+        public int ActiveReaders { get; set; }
+        public bool PendingZero { get; set; }
 
         public void ZeroBuffers()
         {
@@ -65,7 +68,18 @@ internal sealed class StageStore : IDisposable
 
     public StageStore(long maxTotalBytes = MaxTotalBytes)
     {
-        this.maxTotalBytes = maxTotalBytes;
+        var effectiveMax = maxTotalBytes;
+        if (maxTotalBytes == MaxTotalBytes)
+        {
+            var envRaw = Environment.GetEnvironmentVariable("VARIA_SSIS_MAX_STAGED_BYTES");
+            if (!string.IsNullOrWhiteSpace(envRaw)
+                && long.TryParse(envRaw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var envCap)
+                && envCap >= 1024)
+            {
+                effectiveMax = Math.Min(MaxTotalBytes, envCap);
+            }
+        }
+        this.maxTotalBytes = effectiveMax;
     }
 
     public long ReservedBytes
@@ -205,21 +219,67 @@ internal sealed class StageStore : IDisposable
         lock (gate)
         {
             if (!entries.TryGetValue(stageId, out var entry)) return false;
-            entry.ZeroBuffers();
             entries.Remove(stageId);
             reservedBytes -= entry.TotalBytes;
+            entry.PendingZero = true;
+            if (entry.ActiveReaders == 0)
+            {
+                entry.ZeroBuffers();
+            }
             return true;
         }
     }
 
-    /// <summary>Opens a read-only MemoryStream over a committed staged snapshot (for in-memory LoadFromXml/OpenProject).</summary>
+    /// <summary>Opens a read-only MemoryStream over a committed staged snapshot (for in-memory LoadFromXml/OpenProject).
+    /// Active readers pin the underlying buffer against concurrent Abort/Dispose zeroing until the stream is disposed.</summary>
     public MemoryStream OpenCommittedReadOnly(string stageId)
     {
         lock (gate)
         {
-            if (disposed || !entries.TryGetValue(stageId, out var entry) || !entry.Committed || entry.Assembled is null)
+            if (disposed || !entries.TryGetValue(stageId, out var entry) || !entry.Committed || entry.PendingZero || entry.Assembled is null)
                 throw new RequestException("NOT_FOUND", "Committed staged snapshot was not found.");
-            return new MemoryStream(entry.Assembled, writable: false);
+            entry.ActiveReaders++;
+            return new StageLeaseStream(this, entry, entry.Assembled);
+        }
+    }
+
+    private void ReleaseReader(StageEntry entry)
+    {
+        lock (gate)
+        {
+            if (entry.ActiveReaders > 0)
+                entry.ActiveReaders--;
+            if (entry.ActiveReaders == 0 && entry.PendingZero)
+                entry.ZeroBuffers();
+        }
+    }
+
+    private sealed class StageLeaseStream : MemoryStream
+    {
+        private readonly StageStore owner;
+        private readonly StageEntry entry;
+        private int released;
+
+        public StageLeaseStream(StageStore owner, StageEntry entry, byte[] buffer)
+            : base(buffer, writable: false)
+        {
+            this.owner = owner;
+            this.entry = entry;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            try
+            {
+                base.Dispose(disposing);
+            }
+            finally
+            {
+                if (Interlocked.Exchange(ref released, 1) == 0)
+                {
+                    owner.ReleaseReader(entry);
+                }
+            }
         }
     }
 
@@ -239,7 +299,11 @@ internal sealed class StageStore : IDisposable
             if (disposed) return;
             disposed = true;
             foreach (var entry in entries.Values)
-                entry.ZeroBuffers();
+            {
+                entry.PendingZero = true;
+                if (entry.ActiveReaders == 0)
+                    entry.ZeroBuffers();
+            }
             entries.Clear();
             reservedBytes = 0;
         }

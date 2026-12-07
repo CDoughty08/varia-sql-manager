@@ -182,7 +182,7 @@ internal static class RemoteAppSessionChecks
             check(awaitResp.IsSuccessStatusCode, $"POST /v2/winforms/remoteapp/await succeeded (status={(int)awaitResp.StatusCode})");
             var awaitJson = await awaitResp.Content.ReadFromJsonAsync<JsonElement>();
             check(awaitJson.GetProperty("changed").GetBoolean()
-                && awaitJson.GetProperty("updatedXml").GetString() == "<DTS:Executable><!-- remoteapp-saved --></DTS:Executable>",
+                && awaitJson.GetProperty("updatedXml").GetString() == "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><!-- remoteapp-saved --></DTS:Executable>",
                 "Mutated .dtsx XML streamed back over mTLS HTTP/2 /v2/winforms/remoteapp/await");
 
             // 7. Deterministic 60 s expiry check via TestTimeProvider (H6 timer immediately evicts & zeroes expired entry)!
@@ -282,7 +282,7 @@ internal static class RemoteAppSessionChecks
     private static RemoteAppSessionCreateRequest MakeValidCreateReq() => new(
         TargetKind: "task",
         TargetBand: "16.0",
-        PackageXmlBase64: Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable></DTS:Executable>")),
+        PackageXmlBase64: Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"></DTS:Executable>")),
         TaskId: "{11111111-1111-1111-1111-111111111111}",
         TaskRefId: "Package\\CustomTask",
         TaskName: "CustomTask",

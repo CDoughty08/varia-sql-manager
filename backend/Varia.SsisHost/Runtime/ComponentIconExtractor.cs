@@ -39,7 +39,7 @@ internal sealed class IconPayloadBudget
 /// Windows assemblies and native SSIS DLL resources (zero bundled icons, zero compile-time Microsoft.SqlServer.* refs).
 /// Normalizes icons into validated 32x32 PNG data URIs with strict per-icon &amp; total-response budgets and full GDI+ disposal.
 /// </summary>
-internal sealed class ComponentIconExtractor
+internal sealed class ComponentIconExtractor : IDisposable
 {
     public const int TargetIconSize = 32;
     public const int MaxIconPngBytes = 16 * 1024;
@@ -67,15 +67,31 @@ internal sealed class ComponentIconExtractor
 
     private readonly Dictionary<string, Assembly?> assemblyCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string?> resourceDataUrlCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Func<string, Assembly?> assemblyLoader;
+    private readonly Func<string, Assembly?>? customAssemblyLoader;
     private readonly bool allowNativeWin32Extraction;
+    private AppDomain? isolatedDomain;
+    private IsolatedIconWorker? isolatedWorker;
+    private bool isolatedInitFailed;
+    private bool disposed;
 
     public ComponentIconExtractor(
         Func<string, Assembly?>? assemblyLoader = null,
         bool allowNativeWin32Extraction = true)
     {
-        this.assemblyLoader = assemblyLoader ?? DefaultLoadAssembly;
+        customAssemblyLoader = assemblyLoader;
         this.allowNativeWin32Extraction = allowNativeWin32Extraction;
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        isolatedWorker = null;
+        if (isolatedDomain is not null)
+        {
+            try { AppDomain.Unload(isolatedDomain); } catch { }
+            isolatedDomain = null;
+        }
     }
 
     /// <summary>
@@ -105,16 +121,28 @@ internal sealed class ComponentIconExtractor
     private string? ExtractUnbudgeted(object info)
     {
         // 1. Direct Icon / Image property on info object (if exposed and non-null).
+        // Dispose freshly allocated GDI handles returned by ManagedDTS / COM TaskInfo.Icon properties.
         var directIcon = ReadProperty(info, "Icon");
-        if (directIcon is Icon iconObj)
+        var ownsDirectIcon = ShouldDisposeDirectIcon(info);
+        try
         {
-            var encoded = NormalizeIconToDataUrl(iconObj);
-            if (encoded is not null) return encoded;
+            if (directIcon is Icon iconObj)
+            {
+                var encoded = NormalizeIconToDataUrl(iconObj);
+                if (encoded is not null) return encoded;
+            }
+            else if (directIcon is Image imageObj)
+            {
+                var encoded = NormalizeImageToDataUrl(imageObj);
+                if (encoded is not null) return encoded;
+            }
         }
-        else if (directIcon is Image imageObj)
+        finally
         {
-            var encoded = NormalizeImageToDataUrl(imageObj);
-            if (encoded is not null) return encoded;
+            if (ownsDirectIcon && directIcon is IDisposable disposableDirect)
+            {
+                try { disposableDirect.Dispose(); } catch { }
+            }
         }
 
         var iconResource = TrimOrNull(ReadStringProperty(info, "IconResource"));
@@ -159,6 +187,20 @@ internal sealed class ComponentIconExtractor
                     if (cached is not null) return cached;
                 }
             }
+        }
+
+        // 2b. Unloaded managed assemblies: inspect in a disposable isolated AppDomain (ReflectionOnlyLoad)
+        // so arbitrary 3rd-party / UITypeName assemblies are NEVER permanently loaded into the default AppDomain.
+        if (customAssemblyLoader is null)
+        {
+            var isolatedResult = TryExtractViaIsolatedAppDomain(
+                creationName,
+                taskTypeName,
+                iconFile,
+                fileName,
+                uiTypeName,
+                isNumericIconResource ? null : iconResource);
+            if (isolatedResult is not null) return isolatedResult;
         }
 
         // 3. Explicit standalone .ico / .png file path (when IconFile/FileName points directly to a local file).
@@ -266,7 +308,9 @@ internal sealed class ComponentIconExtractor
         Assembly? loaded = null;
         try
         {
-            loaded = assemblyLoader(assemblyName);
+            loaded = customAssemblyLoader is not null
+                ? customAssemblyLoader(assemblyName)
+                : FindAlreadyLoadedAssembly(assemblyName);
         }
         catch
         {
@@ -276,17 +320,22 @@ internal sealed class ComponentIconExtractor
         return loaded;
     }
 
-    private static Assembly? DefaultLoadAssembly(string assemblyName)
+    internal static Assembly? FindAlreadyLoadedAssembly(string assemblyName)
     {
-        // First check already-loaded assemblies (fast path + supports Reflection.Emit dynamic assemblies in tests).
+        var simpleName = assemblyName.Split(',')[0].Trim();
+        Assembly? simpleMatch = null;
         foreach (var existing in AppDomain.CurrentDomain.GetAssemblies())
         {
             try
             {
-                if (string.Equals(existing.FullName, assemblyName, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(existing.GetName().Name, assemblyName, StringComparison.OrdinalIgnoreCase))
-                {
+                if (string.Equals(existing.FullName, assemblyName, StringComparison.OrdinalIgnoreCase))
                     return existing;
+                var existingSimple = existing.GetName().Name;
+                if (simpleMatch is null
+                    && (string.Equals(existingSimple, assemblyName, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(existingSimple, simpleName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    simpleMatch = existing;
                 }
             }
             catch
@@ -294,33 +343,195 @@ internal sealed class ComponentIconExtractor
                 // Ignore dynamic/collectible inspection errors.
             }
         }
+        return simpleMatch;
+    }
 
+    private static bool ShouldDisposeDirectIcon(object info)
+    {
         try
         {
-            return Assembly.Load(assemblyName);
+            if (Marshal.IsComObject(info)) return true;
+        }
+        catch { }
+
+        var ns = info.GetType().Namespace;
+        return ns is not null && ns.StartsWith("Microsoft.SqlServer.Dts", StringComparison.Ordinal);
+    }
+
+    private string? TryExtractViaIsolatedAppDomain(
+        string? creationName,
+        string? taskTypeName,
+        string? iconFile,
+        string? fileName,
+        string? uiTypeName,
+        string? iconResource)
+    {
+        if (disposed || isolatedInitFailed) return null;
+
+        var candidateAssemblies = new List<string>();
+        void AddName(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return;
+            var trimmed = name!.Trim();
+            if (FindAlreadyLoadedAssembly(trimmed) is not null) return;
+            AddUnique(candidateAssemblies, trimmed);
+        }
+
+        AddName(ExtractAssemblyNamePart(creationName));
+        AddName(ExtractAssemblyNamePart(taskTypeName));
+        if (iconFile is not null && !LooksLikeFilePath(iconFile)) AddName(iconFile);
+        if (fileName is not null && !LooksLikeFilePath(fileName)) AddName(fileName);
+        AddName(ExtractAssemblyNamePart(uiTypeName));
+
+        if (candidateAssemblies.Count == 0) return null;
+
+        var cacheKey = "iso|" + (creationName ?? "") + "|" + (taskTypeName ?? "") + "|" + (iconResource ?? "") + "|" + (uiTypeName ?? "");
+        if (resourceDataUrlCache.TryGetValue(cacheKey, out var cached))
+            return cached;
+
+        var worker = EnsureIsolatedWorker();
+        if (worker is null)
+        {
+            resourceDataUrlCache[cacheKey] = null;
+            return null;
+        }
+
+        string? result = null;
+        try
+        {
+            result = worker.TryExtract(
+                candidateAssemblies.ToArray(),
+                ExtractTypeNamePart(creationName),
+                ExtractTypeNamePart(taskTypeName),
+                iconResource);
         }
         catch
         {
-            // Some assemblies are referenced by simple name only (e.g., IconFile = "Microsoft.SqlServer.BulkInsertTask").
-            var simpleName = assemblyName.Split(',')[0].Trim();
-            foreach (var existing in AppDomain.CurrentDomain.GetAssemblies())
+            result = null;
+        }
+
+        resourceDataUrlCache[cacheKey] = result;
+        return result;
+    }
+
+    private IsolatedIconWorker? EnsureIsolatedWorker()
+    {
+        if (isolatedWorker is not null) return isolatedWorker;
+        if (isolatedInitFailed || disposed) return null;
+
+        try
+        {
+            var setup = new AppDomainSetup
             {
-                try
+                ApplicationBase = AppDomain.CurrentDomain.SetupInformation.ApplicationBase
+            };
+            var domain = AppDomain.CreateDomain("Varia.SsisHost.IconInspector." + Guid.NewGuid().ToString("N"), null, setup);
+            try
+            {
+                var worker = (IsolatedIconWorker)domain.CreateInstanceAndUnwrap(
+                    typeof(IsolatedIconWorker).Assembly.FullName!,
+                    typeof(IsolatedIconWorker).FullName!);
+                isolatedDomain = domain;
+                isolatedWorker = worker;
+                return worker;
+            }
+            catch
+            {
+                try { AppDomain.Unload(domain); } catch { }
+                isolatedInitFailed = true;
+                return null;
+            }
+        }
+        catch
+        {
+            isolatedInitFailed = true;
+            return null;
+        }
+    }
+
+    internal sealed class IsolatedIconWorker : MarshalByRefObject
+    {
+        public string? TryExtract(string[] assemblyNames, string? creationTypeName, string? taskTypeName, string? iconResource)
+        {
+            var loaded = new List<Assembly>(assemblyNames.Length);
+            var resources = new List<string>();
+            if (!string.IsNullOrWhiteSpace(iconResource))
+                AddUnique(resources, iconResource!.Trim());
+
+            for (var i = 0; i < assemblyNames.Length; i++)
+            {
+                Assembly? asm = null;
+                try { asm = Assembly.ReflectionOnlyLoad(assemblyNames[i]); }
+                catch { asm = null; }
+                if (asm is null) continue;
+                loaded.Add(asm);
+
+                TryCollectAttributeResources(asm, creationTypeName, resources);
+                TryCollectAttributeResources(asm, taskTypeName, resources);
+            }
+
+            if (resources.Count == 0) return null;
+
+            for (var i = 0; i < loaded.Count; i++)
+            {
+                for (var r = 0; r < resources.Count; r++)
                 {
-                    if (string.Equals(existing.GetName().Name, simpleName, StringComparison.OrdinalIgnoreCase))
-                        return existing;
-                }
-                catch
-                {
-                    // Ignore.
+                    var encoded = TryExtractFromManagedAssembly(loaded[i], resources[r]);
+                    if (encoded is not null) return encoded;
                 }
             }
             return null;
+        }
+
+        private static void TryCollectAttributeResources(Assembly asm, string? typeName, List<string> target)
+        {
+            if (string.IsNullOrWhiteSpace(typeName)) return;
+            try
+            {
+                var type = asm.GetType(typeName!, throwOnError: false, ignoreCase: false);
+                if (type is null) return;
+                foreach (var res in ReadAttributeIconResources(type))
+                {
+                    if (!int.TryParse(res, out _))
+                        AddUnique(target, res);
+                }
+            }
+            catch { }
         }
     }
 
     private static IEnumerable<string> ReadAttributeIconResources(Type type)
     {
+        IList<CustomAttributeData>? attrData = null;
+        try
+        {
+            attrData = CustomAttributeData.GetCustomAttributes(type);
+        }
+        catch
+        {
+            attrData = null;
+        }
+
+        if (attrData is not null)
+        {
+            foreach (var cad in attrData)
+            {
+                string? attrName = null;
+                try { attrName = cad.AttributeType.Name; } catch { continue; }
+                if (!IsDtsAttributeName(attrName)) continue;
+
+                if (cad.NamedArguments is null) continue;
+                foreach (var named in cad.NamedArguments)
+                {
+                    if (!string.Equals(named.MemberName, "IconResource", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var value = TrimOrNull(named.TypedValue.Value as string);
+                    if (value is not null) yield return value;
+                }
+            }
+            yield break;
+        }
+
         object[] attrs;
         try
         {
@@ -334,21 +545,22 @@ internal sealed class ComponentIconExtractor
         foreach (var attr in attrs)
         {
             if (attr is null) continue;
-            var attrName = attr.GetType().Name;
-            var matched = false;
-            foreach (var expected in DtsAttributeNames)
-            {
-                if (string.Equals(attrName, expected, StringComparison.OrdinalIgnoreCase))
-                {
-                    matched = true;
-                    break;
-                }
-            }
-            if (!matched) continue;
+            if (!IsDtsAttributeName(attr.GetType().Name)) continue;
 
             var value = TrimOrNull(ReadStringProperty(attr, "IconResource"));
             if (value is not null) yield return value;
         }
+    }
+
+    private static bool IsDtsAttributeName(string? attrName)
+    {
+        if (string.IsNullOrEmpty(attrName)) return false;
+        foreach (var expected in DtsAttributeNames)
+        {
+            if (string.Equals(attrName, expected, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     internal static string? TryExtractFromManagedAssembly(Assembly assembly, string resourceName)

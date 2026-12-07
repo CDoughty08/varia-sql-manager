@@ -86,7 +86,7 @@ internal sealed class ExtensionInspectHandler : ISsisHostHandler
             if (targetKind != "task" && targetKind != "component")
                 throw new RequestException("INVALID_PARAMS", "Parameter 'targetKind' must be 'task' or 'component'.");
 
-            var targetBand = ParamValidation.OptionalString(parameters, "targetBand", 3, 16) ?? "16.0";
+            var targetBand = ParamValidation.OptionalString(parameters, "targetBand", 3, 16) ?? WindowsManagedDtsLocator.ResolveDefaultBand();
             if (targetBand != "15.0" && targetBand != "16.0" && targetBand != "17.0")
                 throw new RequestException("INVALID_PARAMS", "Parameter 'targetBand' must be '15.0', '16.0', or '17.0'.");
 
@@ -213,7 +213,7 @@ internal sealed class ExtensionApplyHandler : ISsisHostHandler
             if (targetKind != "task" && targetKind != "component")
                 throw new RequestException("INVALID_PARAMS", "Parameter 'targetKind' must be 'task' or 'component'.");
 
-            var targetBand = ParamValidation.OptionalString(parameters, "targetBand", 3, 16) ?? "16.0";
+            var targetBand = ParamValidation.OptionalString(parameters, "targetBand", 3, 16) ?? WindowsManagedDtsLocator.ResolveDefaultBand();
             if (targetBand != "15.0" && targetBand != "16.0" && targetBand != "17.0")
                 throw new RequestException("INVALID_PARAMS", "Parameter 'targetBand' must be '15.0', '16.0', or '17.0'.");
 
@@ -705,11 +705,11 @@ internal static class ExtensionReflectionCore
         string? updatedXml = null;
         if (!hasError && changedCount > 0)
         {
-            using var sw = new StringWriter();
+            using var sw = new Utf8StringWriter();
             var writerSettings = new XmlWriterSettings
             {
                 Indent = true,
-                OmitXmlDeclaration = !packageXml.TrimStart().StartsWith("<?xml", StringComparison.Ordinal),
+                OmitXmlDeclaration = !packageXml.TrimStart().StartsWith("<?xml", StringComparison.OrdinalIgnoreCase),
                 Encoding = new UTF8Encoding(false)
             };
             using (var xw = XmlWriter.Create(sw, writerSettings))
@@ -990,18 +990,16 @@ internal static class ExtensionReflectionCore
             return null;
         }
 
+        object? pkg = null;
         try
         {
             var app = runtimeLoader.CreateInstance(managedDts, "Microsoft.SqlServer.Dts.Runtime.Application");
             using var appDisposable = app as IDisposable;
-            var pkg = runtimeLoader.CreateInstance(managedDts, "Microsoft.SqlServer.Dts.Runtime.Package");
-            using var pkgDisposable = pkg as IDisposable;
-            if (!string.IsNullOrEmpty(packagePassword))
-                pkg.GetType().GetProperty("PackagePassword")?.SetValue(pkg, packagePassword);
 
-            var loadMethod = pkg.GetType().GetMethod("LoadFromXML", new[] { typeof(string), managedDts.GetType("Microsoft.SqlServer.Dts.Runtime.IDTSEvents")! });
-            if (loadMethod is null) return null;
-            loadMethod.Invoke(pkg, new object?[] { packageXml, null });
+            // H-46: Route XML package loading through ManagedDtsPackageLoader.TryLoadFromXml so
+            // Application.TaskInfos/ConnectionInfos cache warming runs before Package.LoadFromXML.
+            pkg = ManagedDtsPackageLoader.TryLoadFromXml(managedDts, app, packageXml, packagePassword, eventsProxy: null);
+            if (pkg is null) return null;
 
             // P0-06: Enforce remote host policy on decrypted ManagedDTS package before reflecting tasks/components.
             RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(pkg, remotePolicy);
@@ -1021,9 +1019,9 @@ internal static class ExtensionReflectionCore
             if (innerObj is null) return null;
 
             var creationName = taskHost.GetType().GetProperty("CreationName")?.GetValue(taskHost)?.ToString();
-            var uiTypeName = innerObj.GetType().GetCustomAttributes(true)
-                .FirstOrDefault(a => a.GetType().Name.Contains("DtsTask"))
-                ?.GetType().GetProperty("UITypeName")?.GetValue(innerObj.GetType().GetCustomAttributes(true).FirstOrDefault(a => a.GetType().Name.Contains("DtsTask")))?.ToString();
+            var dtsTaskAttr = innerObj.GetType().GetCustomAttributes(true)
+                .FirstOrDefault(a => a.GetType().Name.Contains("DtsTask"));
+            var uiTypeName = dtsTaskAttr?.GetType().GetProperty("UITypeName")?.GetValue(dtsTaskAttr)?.ToString();
 
             if (targetKind == "task")
             {
@@ -1047,8 +1045,9 @@ internal static class ExtensionReflectionCore
                 return result;
             }
 
-            // Data Flow component reflection via IDTSComponentMetaData100.CustomPropertyCollection.
-            var compMeta = FindManagedComponentMeta(innerObj, componentId, componentName);
+            // H-46: Data Flow component reflection via DtsPipelineComReflector for real SSIS COM RCWs (System.__ComObject).
+            var wrap = DtsPipelineComReflector.TryLoadPipelineWrap(targetBand);
+            var compMeta = FindManagedComponentMeta(innerObj, componentId, componentName, wrap);
             if (compMeta is null)
             {
                 if (throwOnTargetNotFound)
@@ -1058,24 +1057,24 @@ internal static class ExtensionReflectionCore
 
             var compProps = new List<Dictionary<string, object?>>();
             var compUsesAce = false;
-            var compUiType = compMeta.GetType().GetProperty("UITypeName")?.GetValue(compMeta)?.ToString();
+            var compUiType = DtsPipelineComReflector.ReadProperty(compMeta, "UITypeName", wrap.ComponentMetaData)?.ToString();
             if (DetectAceEditorHint(compUiType, null, null)) compUsesAce = true;
-            var customCollection = compMeta.GetType().GetProperty("CustomPropertyCollection")?.GetValue(compMeta) as IEnumerable;
+            var customCollection = DtsPipelineComReflector.ReadProperty(compMeta, "CustomPropertyCollection", wrap.ComponentMetaData) as IEnumerable;
             var order = 0;
             if (customCollection is not null)
             {
                 foreach (var cp in customCollection)
                 {
+                    if (cp is null) continue;
                     if (compProps.Count >= ExtensionInspectHandler.MaxProperties) break;
-                    var cpType = cp.GetType();
-                    var cpName = cpType.GetProperty("Name")?.GetValue(cp)?.ToString();
+                    var cpName = DtsPipelineComReflector.ReadProperty(cp, "Name", wrap.CustomProperty)?.ToString();
                     if (string.IsNullOrWhiteSpace(cpName)) continue;
-                    var cpDesc = cpType.GetProperty("Description")?.GetValue(cp)?.ToString();
-                    var encReq = cpType.GetProperty("EncryptionRequired")?.GetValue(cp) is bool er && er;
-                    var exprType = cpType.GetProperty("ExpressionType")?.GetValue(cp)?.ToString() ?? string.Empty;
-                    var typeConverterName = cpType.GetProperty("TypeConverter")?.GetValue(cp)?.ToString();
-                    var uiEditorName = cpType.GetProperty("UITypeEditor")?.GetValue(cp)?.ToString();
-                    var rawVal = cpType.GetProperty("Value")?.GetValue(cp);
+                    var cpDesc = DtsPipelineComReflector.ReadProperty(cp, "Description", wrap.CustomProperty)?.ToString();
+                    var encReq = DtsPipelineComReflector.ReadProperty(cp, "EncryptionRequired", wrap.CustomProperty) is bool er && er;
+                    var exprType = DtsPipelineComReflector.ReadProperty(cp, "ExpressionType", wrap.CustomProperty)?.ToString() ?? string.Empty;
+                    var typeConverterName = DtsPipelineComReflector.ReadProperty(cp, "TypeConverter", wrap.CustomProperty)?.ToString();
+                    var uiEditorName = DtsPipelineComReflector.ReadProperty(cp, "UITypeEditor", wrap.CustomProperty)?.ToString();
+                    var rawVal = DtsPipelineComReflector.ReadProperty(cp, "Value", wrap.CustomProperty);
                     var isSensitive = encReq || SensitiveNamePattern.IsMatch(cpName!);
                     if (DetectAceEditorHint(uiEditorName, typeConverterName, cpDesc)) compUsesAce = true;
 
@@ -1122,7 +1121,7 @@ internal static class ExtensionReflectionCore
                 ["categories"] = compCats.Cast<object?>().ToList(),
                 ["properties"] = compProps.Cast<object?>().ToList()
             };
-            var classId = compMeta.GetType().GetProperty("ComponentClassID")?.GetValue(compMeta)?.ToString();
+            var classId = DtsPipelineComReflector.ReadProperty(compMeta, "ComponentClassID", wrap.ComponentMetaData)?.ToString();
             if (!string.IsNullOrWhiteSpace(classId)) compResult["creationName"] = classId;
             if (!string.IsNullOrWhiteSpace(compUiType)) compResult["uiTypeName"] = compUiType;
             if (compUsesAce) compResult["usesAceCodeEditor"] = true;
@@ -1136,6 +1135,10 @@ internal static class ExtensionReflectionCore
         {
             warnings.Add("ManagedDTS runtime reflection unavailable for this extension; fell back to XML reflection (" + ex.GetType().Name + ").");
             return null;
+        }
+        finally
+        {
+            ManagedDtsPackageLoader.ReleasePackageResources(pkg);
         }
     }
 
@@ -1172,12 +1175,11 @@ internal static class ExtensionReflectionCore
             .ToList();
         if (!string.IsNullOrEmpty(packagePassword)) allSecrets.Add(packagePassword!);
 
+        object? pkg = null;
         try
         {
-            var pkg = runtimeLoader.CreateInstance(managedDts, "Microsoft.SqlServer.Dts.Runtime.Package");
-            using var pkgDisposable = pkg as IDisposable;
-            if (!string.IsNullOrEmpty(packagePassword))
-                pkg.GetType().GetProperty("PackagePassword")?.SetValue(pkg, packagePassword);
+            var app = runtimeLoader.CreateInstance(managedDts, "Microsoft.SqlServer.Dts.Runtime.Application");
+            using var appDisposable = app as IDisposable;
 
             var eventsInterface = managedDts.GetType("Microsoft.SqlServer.Dts.Runtime.IDTSEvents", throwOnError: false, ignoreCase: false)
                 ?? managedDts.GetType("MockDts.IDTSEvents", throwOnError: false, ignoreCase: false);
@@ -1186,11 +1188,10 @@ internal static class ExtensionReflectionCore
                 ? ValidationAdapterEmitter.CreateProxy(eventsInterface, collector)
                 : null;
 
-            var loadMethod = eventsInterface is not null
-                ? pkg.GetType().GetMethod("LoadFromXML", new[] { typeof(string), eventsInterface })
-                : null;
-            if (loadMethod is null) return null;
-            loadMethod.Invoke(pkg, new object?[] { packageXml, eventsProxy });
+            // H-46: Route XML package loading through ManagedDtsPackageLoader.TryLoadFromXml so
+            // Application.TaskInfos/ConnectionInfos cache warming runs before Package.LoadFromXML.
+            pkg = ManagedDtsPackageLoader.TryLoadFromXml(managedDts, app, packageXml, packagePassword, eventsProxy);
+            if (pkg is null) return null;
             packageLoaded = true;
 
             // P0-06: Enforce remote host policy on decrypted ManagedDTS package before mutating or validating tasks/components.
@@ -1227,21 +1228,31 @@ internal static class ExtensionReflectionCore
             }
             else
             {
-                var compMeta = FindManagedComponentMeta(innerObj, componentId, componentName ?? string.Empty);
+                // H-46: Use DtsPipelineComReflector for real SSIS COM RCWs (System.__ComObject).
+                var wrap = DtsPipelineComReflector.TryLoadPipelineWrap(targetBand);
+                var compMeta = FindManagedComponentMeta(innerObj, componentId, componentName ?? string.Empty, wrap);
                 if (compMeta is null)
                 {
                     return MakeManagedApplyFailure(
                         new List<Dictionary<string, object?>> { MakeDiag("NOT_FOUND", "error", $"Target Data Flow component '{componentName ?? componentId}' was not found in ManagedDTS pipeline.") },
                         "Target Data Flow component was not found in ManagedDTS pipeline.");
                 }
-                var designTime = compMeta.GetType().GetMethod("Instantiate")?.Invoke(compMeta, null);
+                object? designTime;
+                try
+                {
+                    designTime = DtsPipelineComReflector.InvokeMethod(compMeta, "Instantiate", Type.EmptyTypes, null, wrap.ComponentMetaData);
+                }
+                catch
+                {
+                    designTime = null;
+                }
                 if (designTime is null)
                 {
                     return MakeManagedApplyFailure(
                         new List<Dictionary<string, object?>> { MakeDiag("SSIS_RUNTIME_ERROR", "error", "Could not instantiate ManagedDTS design-time component wrapper.") },
                         "Could not instantiate ManagedDTS design-time component wrapper.");
                 }
-                var setProp = designTime.GetType().GetMethod("SetComponentProperty", new[] { typeof(string), typeof(object) });
+                var setProp = DtsPipelineComReflector.FindMethod(designTime, "SetComponentProperty", new[] { typeof(string), typeof(object) }, wrap.ManagedComponentWrapper);
                 if (setProp is null)
                 {
                     return MakeManagedApplyFailure(
@@ -1250,7 +1261,7 @@ internal static class ExtensionReflectionCore
                 }
 
                 // Include values for any EncryptionRequired component properties in the scrub list.
-                var encryptedPropNames = CollectEncryptionRequiredPropertyNames(compMeta);
+                var encryptedPropNames = CollectEncryptionRequiredPropertyNames(compMeta, wrap);
                 var componentSecrets = new List<string>(allSecrets);
                 foreach (var upd in updates)
                 {
@@ -1283,7 +1294,7 @@ internal static class ExtensionReflectionCore
 
                 if (!diagnostics.Any(d => string.Equals((string?)d["severity"], "error", StringComparison.Ordinal)))
                 {
-                    ValidateManagedComponent(designTime, diagnostics, componentSecrets);
+                    ValidateManagedComponent(designTime, diagnostics, componentSecrets, wrap);
                 }
             }
 
@@ -1337,6 +1348,10 @@ internal static class ExtensionReflectionCore
             }
             return null;
         }
+        finally
+        {
+            ManagedDtsPackageLoader.ReleasePackageResources(pkg);
+        }
     }
 
     private static Dictionary<string, object?> MakeManagedApplyFailure(
@@ -1355,16 +1370,18 @@ internal static class ExtensionReflectionCore
         };
     }
 
-    private static HashSet<string> CollectEncryptionRequiredPropertyNames(object compMeta)
+    private static HashSet<string> CollectEncryptionRequiredPropertyNames(
+        object compMeta,
+        DtsPipelineComReflector.PipelineWrapInterfaces? wrap = null)
     {
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var customProps = compMeta.GetType().GetProperty("CustomPropertyCollection")?.GetValue(compMeta) as IEnumerable;
+        var customProps = DtsPipelineComReflector.ReadProperty(compMeta, "CustomPropertyCollection", wrap?.ComponentMetaData) as IEnumerable;
         if (customProps is null) return names;
         foreach (var cp in customProps)
         {
-            var cpType = cp.GetType();
-            var encrypted = (cpType.GetProperty("EncryptionRequired")?.GetValue(cp) as bool?) ?? false;
-            var name = cpType.GetProperty("Name")?.GetValue(cp)?.ToString();
+            if (cp is null) continue;
+            var encrypted = (DtsPipelineComReflector.ReadProperty(cp, "EncryptionRequired", wrap?.CustomProperty) as bool?) ?? false;
+            var name = DtsPipelineComReflector.ReadProperty(cp, "Name", wrap?.CustomProperty)?.ToString();
             if (encrypted && !string.IsNullOrEmpty(name)) names.Add(name!);
         }
         return names;
@@ -1424,13 +1441,14 @@ internal static class ExtensionReflectionCore
     private static void ValidateManagedComponent(
         object designTime,
         List<Dictionary<string, object?>> diagnostics,
-        IReadOnlyList<string> secrets)
+        IReadOnlyList<string> secrets,
+        DtsPipelineComReflector.PipelineWrapInterfaces? wrap = null)
     {
-        var type = designTime.GetType();
-        var acquire = type.GetMethod("AcquireConnections", new[] { typeof(object) });
-        var reinit = type.GetMethod("ReinitializeMetaData", Type.EmptyTypes);
-        var validate = type.GetMethod("Validate", Type.EmptyTypes);
-        var release = type.GetMethod("ReleaseConnections", Type.EmptyTypes);
+        var wrapperIf = wrap?.ManagedComponentWrapper;
+        var acquire = DtsPipelineComReflector.FindMethod(designTime, "AcquireConnections", new[] { typeof(object) }, wrapperIf);
+        var reinit = DtsPipelineComReflector.FindMethod(designTime, "ReinitializeMetaData", Type.EmptyTypes, wrapperIf);
+        var validate = DtsPipelineComReflector.FindMethod(designTime, "Validate", Type.EmptyTypes, wrapperIf);
+        var release = DtsPipelineComReflector.FindMethod(designTime, "ReleaseConnections", Type.EmptyTypes, wrapperIf);
         var acquired = false;
         try
         {
@@ -1504,16 +1522,20 @@ internal static class ExtensionReflectionCore
         return null;
     }
 
-    private static object? FindManagedComponentMeta(object mainPipe, string? componentId, string componentName)
+    private static object? FindManagedComponentMeta(
+        object mainPipe,
+        string? componentId,
+        string componentName,
+        DtsPipelineComReflector.PipelineWrapInterfaces? wrap = null)
     {
-        var collection = mainPipe.GetType().GetProperty("ComponentMetaDataCollection")?.GetValue(mainPipe) as IEnumerable;
+        var collection = DtsPipelineComReflector.ReadProperty(mainPipe, "ComponentMetaDataCollection", wrap?.MainPipe) as IEnumerable;
         if (collection is null) return null;
         foreach (var comp in collection)
         {
-            var t = comp.GetType();
-            var id = t.GetProperty("IdentificationString")?.GetValue(comp)?.ToString();
-            var numId = t.GetProperty("ID")?.GetValue(comp)?.ToString();
-            var name = t.GetProperty("Name")?.GetValue(comp)?.ToString();
+            if (comp is null) continue;
+            var id = DtsPipelineComReflector.ReadProperty(comp, "IdentificationString", wrap?.ComponentMetaData)?.ToString();
+            var numId = DtsPipelineComReflector.ReadProperty(comp, "ID", wrap?.ComponentMetaData)?.ToString();
+            var name = DtsPipelineComReflector.ReadProperty(comp, "Name", wrap?.ComponentMetaData)?.ToString();
             if ((!string.IsNullOrEmpty(componentId) && (string.Equals(id, componentId, StringComparison.OrdinalIgnoreCase) || string.Equals(numId, componentId, StringComparison.OrdinalIgnoreCase)))
                 || (!string.IsNullOrEmpty(componentName) && string.Equals(name, componentName, StringComparison.OrdinalIgnoreCase)))
             {

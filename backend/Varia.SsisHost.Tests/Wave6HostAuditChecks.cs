@@ -1,0 +1,1152 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.IO.Compression;
+using System.IO.Pipes;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Xml;
+using Varia.SsisHost.Execution;
+using Varia.SsisHost.Handlers;
+using Varia.SsisHost.Protocol;
+using Varia.SsisHost.Runtime;
+using Varia.SsisHost.WinForms;
+using HostProgram = Varia.SsisHost.Program;
+
+namespace Varia.SsisHost.Tests;
+
+public static class Wave6HostAuditChecks
+{
+    public static void Run(Action<bool, string> check)
+    {
+        CheckC13Utf8XmlEncoding(check);
+        CheckC15FailClosedAndTaskPolicy(check);
+        CheckH45HostSecurity(check);
+        CheckH46ComRcwProxies(check);
+        CheckH47WinFormsAndBand(check);
+        CheckM12PerformanceAndGuarantees(check);
+        CheckM43ResourceAndLifecycleFixes(check);
+        CheckM45CreditAndOutboundBackpressure(check);
+    }
+
+    private static bool ContainsOrdinalIgnoreCase(string haystack, string needle) =>
+        haystack.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0;
+
+    private static string? TryRunPolicyCheck(Action action)
+    {
+        try
+        {
+            action();
+            return null;
+        }
+        catch (RequestException ex)
+        {
+            return ex.Code;
+        }
+    }
+
+    private static void CheckC13Utf8XmlEncoding(Action<bool, string> check)
+    {
+        // 1. SubsetPackageMutator emits UTF-8 declaration (never utf-16) and loads cleanly via XmlDocument.Load(Stream).
+        const string samplePkg =
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+            "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"PkgUtf8\">" +
+            "  <DTS:Executables>" +
+            "    <DTS:Executable DTS:DTSID=\"{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}\" DTS:ObjectName=\"TaskA\" DTS:CreationName=\"Microsoft.ExecuteSQLTask\" />" +
+            "    <DTS:Executable DTS:DTSID=\"{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}\" DTS:ObjectName=\"TaskB\" DTS:CreationName=\"Microsoft.ExecuteSQLTask\" />" +
+            "  </DTS:Executables>" +
+            "</DTS:Executable>";
+
+        var subset = SubsetPackageMutator.MutateForSubset(
+            samplePkg,
+            new[] { "{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}" });
+        check(!ContainsOrdinalIgnoreCase(subset.EffectiveXml, "utf-16"), "C-13: SubsetPackageMutator never emits utf-16 declaration");
+        using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(subset.EffectiveXml)))
+        {
+            var doc = new XmlDocument { XmlResolver = null };
+            doc.Load(ms);
+            check(doc.DocumentElement is not null, "C-13: SubsetPackageMutator UTF-8 bytes parse cleanly via XmlDocument.Load(Stream)");
+        }
+
+        // 2. DataViewerTapInjector emits UTF-8 XML inside .ispac archive entries (never utf-16) and parses via XmlDocument.Load(Stream).
+        const string dftPkg =
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+            "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"PkgTap\">" +
+            "  <DTS:Executables>" +
+            "    <DTS:Executable DTS:DTSID=\"{11111111-1111-1111-1111-111111111111}\" DTS:ObjectName=\"DFT\" DTS:CreationName=\"Microsoft.Pipeline\">" +
+            "      <DTS:ObjectData>" +
+            "        <pipeline version=\"1\">" +
+            "          <components>" +
+            "            <component id=\"10\" name=\"Src\" componentClassID=\"Microsoft.OLEDBSource\"><outputs><output id=\"11\" name=\"Out\" /></outputs></component>" +
+            "            <component id=\"20\" name=\"Dst\" componentClassID=\"Microsoft.OLEDBDestination\"><inputs><input id=\"21\" name=\"In\" /></inputs></component>" +
+            "          </components>" +
+            "          <paths><path id=\"30\" name=\"P1\" startId=\"11\" endId=\"21\" /></paths>" +
+            "        </pipeline>" +
+            "      </DTS:ObjectData>" +
+            "    </DTS:Executable>" +
+            "  </DTS:Executables>" +
+            "</DTS:Executable>";
+
+        byte[] ispacBytes;
+        using (var zipMs = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(zipMs, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var entry = zip.CreateEntry("Package.dtsx");
+                using var es = entry.Open();
+                var raw = Encoding.UTF8.GetBytes(dftPkg);
+                es.Write(raw, 0, raw.Length);
+            }
+            ispacBytes = zipMs.ToArray();
+        }
+
+        var (patchedIspacBytes, _) = DataViewerTapInjector.InjectIntoProjectArchive(
+            ispacBytes,
+            ispacBytes.Length,
+            "Package.dtsx",
+            new[] { new DataViewerTapSpec("v1", "11111111-1111-1111-1111-111111111111", "30", "P1") },
+            "Varia.MockTap, MockAsm");
+        using (var verifyZip = new ZipArchive(new MemoryStream(patchedIspacBytes), ZipArchiveMode.Read))
+        {
+            var entry = verifyZip.GetEntry("Package.dtsx")!;
+            using var entryStream = entry.Open();
+            using var rawMs = new MemoryStream();
+            entryStream.CopyTo(rawMs);
+            var text = Encoding.UTF8.GetString(rawMs.ToArray());
+            check(!ContainsOrdinalIgnoreCase(text, "utf-16"), "C-13: DataViewerTapInjector .ispac entry never emits utf-16");
+            rawMs.Position = 0;
+            var doc = new XmlDocument { XmlResolver = null };
+            doc.Load(rawMs);
+            check(doc.DocumentElement is not null, "C-13: DataViewerTapInjector .ispac UTF-8 stream parses via XmlDocument.Load(Stream)");
+        }
+
+        // 3. ExtensionApplyHandler (XML fallback) emits UTF-8 declaration and parses cleanly via XmlDocument.Load(Stream).
+        var applyHandler = new ExtensionApplyHandler(new StageStore(), new RuntimeAssemblyLoader(new MockDtsLocator()));
+        using var ctx = new RequestContext(1, ExtensionApplyHandler.MethodName, 5000);
+        var applyResult = (Dictionary<string, object?>)applyHandler.HandleAsync(
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["trusted"] = true,
+                ["targetKind"] = "task",
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(samplePkg)),
+                ["taskId"] = "{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}",
+                ["updates"] = new List<object?>
+                {
+                    new Dictionary<string, object?>(StringComparer.Ordinal) { ["name"] = "Description", ["value"] = "Updated UTF-8" }
+                }
+            },
+            ctx).GetAwaiter().GetResult();
+        var updatedXml = (string?)applyResult["updatedXml"] ?? string.Empty;
+        check(!ContainsOrdinalIgnoreCase(updatedXml, "utf-16"), "C-13: ExtensionApplyHandler never emits utf-16");
+        using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(updatedXml)))
+        {
+            var doc = new XmlDocument { XmlResolver = null };
+            doc.Load(ms);
+            check(doc.DocumentElement is not null, "C-13: ExtensionApplyHandler UTF-8 bytes parse via XmlDocument.Load(Stream)");
+        }
+    }
+
+    private static void CheckC15FailClosedAndTaskPolicy(Action<bool, string> check)
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "varia-c15-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var localFile = Path.Combine(tempRoot, "input.csv");
+            File.WriteAllText(localFile, "id\n1\n");
+
+            // 1. Option A: Empty AllowedRoots MUST fail closed unless AllowUnrestrictedFilePaths == true.
+            var defaultRemote = new RemoteHostPolicyOptions(
+                remoteHostPolicyActive: true,
+                allowedRoots: Array.Empty<string>(),
+                allowPrivateTargets: false,
+                allowExecuteProcess: false,
+                blockedTargetHosts: Array.Empty<string>(),
+                allowScriptTasks: false,
+                allowUnrestrictedFilePaths: false);
+
+            var okDefault = RemoteHostPolicyGuard.TryValidatePolicyFilePath(localFile, defaultRemote, out _, out var pathCode, out _);
+            check(!okDefault && pathCode == "POLICY_PATH_DENIED", $"C-15: Empty AllowedRoots fails closed with POLICY_PATH_DENIED (got '{pathCode}')");
+
+            // Explicit opt-in allows local paths but still refuses UNC and NT device paths.
+            var unrestricted = new RemoteHostPolicyOptions(
+                remoteHostPolicyActive: true,
+                allowedRoots: Array.Empty<string>(),
+                allowPrivateTargets: false,
+                allowExecuteProcess: false,
+                blockedTargetHosts: Array.Empty<string>(),
+                allowScriptTasks: false,
+                allowUnrestrictedFilePaths: true);
+            check(RemoteHostPolicyGuard.TryValidatePolicyFilePath(localFile, unrestricted, out _, out _, out _),
+                "C-15: AllowUnrestrictedFilePaths=true explicitly opts in for local paths");
+            var okUnc = RemoteHostPolicyGuard.TryValidatePolicyFilePath(@"\\fileserver\share\a.csv", unrestricted, out _, out var uncCode, out _);
+            check(!okUnc && (uncCode == "SSRF_BLOCKED" || uncCode == "POLICY_PATH_DENIED"), $"C-15: AllowUnrestrictedFilePaths=true still refuses UNC paths (got '{uncCode}')");
+
+            // 2. AllowScriptTasks default false blocks both Control Flow ScriptTask and Data Flow ScriptComponentHost.
+            var scriptTaskXml =
+                "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"P\">" +
+                "  <DTS:Executables><DTS:Executable DTS:ObjectName=\"ST\" DTS:CreationName=\"Microsoft.ScriptTask\" /></DTS:Executables>" +
+                "</DTS:Executable>";
+            var stCode = TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(scriptTaskXml, defaultRemote));
+            check(stCode == "POLICY_TASK_DENIED", $"C-15: ScriptTask blocked by default when AllowScriptTasks=false (got '{stCode}')");
+
+            var scriptCompXml =
+                "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"P\">" +
+                "  <DTS:Executables><DTS:Executable DTS:ObjectName=\"DFT\" DTS:CreationName=\"Microsoft.Pipeline\">" +
+                "    <DTS:ObjectData><pipeline><components><component id=\"1\" name=\"SC\" componentClassID=\"Microsoft.ScriptComponentHost\" /></components></pipeline></DTS:ObjectData>" +
+                "  </DTS:Executable></DTS:Executables>" +
+                "</DTS:Executable>";
+            var scCode = TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(scriptCompXml, defaultRemote));
+            check(scCode == "POLICY_TASK_DENIED", $"C-15: Data Flow ScriptComponentHost blocked by default when AllowScriptTasks=false (got '{scCode}')");
+
+            var scriptsAllowed = new RemoteHostPolicyOptions(
+                remoteHostPolicyActive: true,
+                allowedRoots: new[] { tempRoot },
+                allowPrivateTargets: false,
+                allowExecuteProcess: false,
+                blockedTargetHosts: Array.Empty<string>(),
+                allowScriptTasks: true,
+                allowUnrestrictedFilePaths: false);
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(scriptTaskXml, scriptsAllowed)) is null,
+                "C-15: ScriptTask permitted when AllowScriptTasks=true");
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(scriptCompXml, scriptsAllowed)) is null,
+                "C-15: ScriptComponentHost permitted when AllowScriptTasks=true");
+
+            // 3. SSRF / BlockedTargetHosts enforced across ALL connection managers even with empty AllowedRoots!
+            var ssrfPolicy = new RemoteHostPolicyOptions(
+                remoteHostPolicyActive: true,
+                allowedRoots: Array.Empty<string>(),
+                allowPrivateTargets: false,
+                allowExecuteProcess: false,
+                blockedTargetHosts: new[] { "blocked.corp.local" },
+                allowScriptTasks: false,
+                allowUnrestrictedFilePaths: false);
+
+            var connChecks = new (string CreationName, string ConnStr)[]
+            {
+                ("HTTP", "http://169.254.169.254/latest/meta-data/"),
+                ("SMTP", "SmtpServer=127.0.0.1;UseWindowsAuthentication=False"),
+                ("FTP", "ServerName=10.0.0.5;ServerPort=21"),
+                ("OLEDB", "Provider=MSOLEDBSQL;Data Source=blocked.corp.local;Initial Catalog=master"),
+                ("ADO.NET", "Server=192.168.1.50;Database=AppDb"),
+                ("ODBC", "Driver={ODBC Driver 18 for SQL Server};Server=127.0.0.1"),
+                ("MSOLAP", "Provider=MSOLAP;Data Source=10.10.10.10"),
+                ("WMI", "ServerName=\\\\10.0.0.9;Namespace=\\root\\cimv2")
+            };
+            foreach (var (cmType, cmStr) in connChecks)
+            {
+                var errCode = TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateConnectionManagerForPolicy(cmType, cmStr, ssrfPolicy));
+                check(errCode is not null, $"C-15: {cmType} connection manager enforced against SSRF/BlockedTargetHosts with empty AllowedRoots");
+            }
+
+            // 4. All 7 additional tasks inspected/gated under remote policy.
+            var rootedPolicy = new RemoteHostPolicyOptions(
+                remoteHostPolicyActive: true,
+                allowedRoots: new[] { tempRoot },
+                allowPrivateTargets: false,
+                allowExecuteProcess: false,
+                blockedTargetHosts: new[] { "evil.example.com" },
+                allowScriptTasks: false,
+                allowUnrestrictedFilePaths: false);
+
+            var outsidePath = @"C:\Windows\System32\drivers\etc\hosts";
+            var taskPayloads = new (string Label, string Xml)[]
+            {
+                ("ExecutePackageTask", $"<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.ExecutePackageTask\"><DTS:ObjectData><ExecutePackageTask><PackageName>{outsidePath}</PackageName></ExecutePackageTask></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                ("ForEachFileEnumerator", $"<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"STOCK:FOREACHLOOP\"><DTS:ForEachEnumerator DTS:CreationName=\"Microsoft.ForEachFileEnumerator\"><DTS:ObjectData><ForEachFileEnumeratorProperties><FEFEProperty Folder=\"{outsidePath}\" /></ForEachFileEnumeratorProperties></DTS:ObjectData></DTS:ForEachEnumerator></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                ("XMLTask", $"<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.XMLTask\"><DTS:ObjectData><XMLTaskData Source=\"{outsidePath}\" /></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                ("BulkInsertTask", $"<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.BulkInsertTask\"><DTS:ObjectData><BulkInsertTaskData FormatFile=\"{outsidePath}\" /></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                ("FtpTask", $"<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.FtpTask\"><DTS:ObjectData><FtpData LocalPath=\"{outsidePath}\" /></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                ("WebServiceTask", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.WebServiceTask\"><DTS:ObjectData><WSTaskData WSDLFile=\"http://169.254.169.254/wsdl\" /></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                ("WmiDataReaderTask", $"<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.WmiDataReaderTask\"><DTS:ObjectData><WMIDataReaderTaskData Destination=\"{outsidePath}\" /></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>")
+            };
+
+            foreach (var (label, xml) in taskPayloads)
+            {
+                var errCode = TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(xml, rootedPolicy));
+                check(errCode is not null, $"C-15: {label} inspected and gated under remote host policy");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    private static void CheckH45HostSecurity(Action<bool, string> check)
+    {
+        // 1. WinFormsEditorRunner.IsAllowedUiTypeName blocks arbitrary/unregistered assemblies BEFORE Type.GetType.
+        check(!WinFormsEditorRunner.IsAllowedUiTypeName("System.Diagnostics.Process, System", null, null, null),
+            "H-45: Arbitrary System.Diagnostics.Process UITypeName blocked");
+        check(!WinFormsEditorRunner.IsAllowedUiTypeName("Evil.Payload, EvilAssembly", new[] { "Good.Ui, GoodAsm" }, null, null),
+            "H-45: Unregistered third-party UITypeName blocked");
+        check(WinFormsEditorRunner.IsAllowedUiTypeName("Good.Ui, GoodAsm, Version=1.0.0.0", new[] { "Good.Ui, GoodAsm" }, null, null),
+            "H-45: Registered TaskInfos/PipelineComponentInfos UITypeName allowed");
+        check(WinFormsEditorRunner.IsAllowedUiTypeName("Microsoft.DataTransformationServices.Tasks.ExecuteSQLTask.ExecuteSQLTaskUI, Microsoft.DataTransformationServices.Tasks.ExecuteSQLTaskUI, Version=16.0.0.0", null, null, null),
+            "H-45: First-party allowlisted SSIS UI assembly allowed");
+
+        // 2. Tier 2B RDS pipe policy propagation.
+        var pipeJob = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["policy"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["remoteHostPolicyActive"] = true,
+                ["allowedRoots"] = new List<object?> { @"C:\EtlData" },
+                ["allowUnrestrictedFilePaths"] = false,
+                ["allowScriptTasks"] = false,
+                ["allowExecuteProcess"] = false,
+                ["allowPrivateTargets"] = false,
+                ["blockedTargetHosts"] = new List<object?> { "secret.internal" }
+            }
+        };
+        var resolved = HostProgram.ResolvePipeRemotePolicy(pipeJob);
+        check(resolved.RemoteHostPolicyActive && resolved.AllowedRoots.Count == 1 && !resolved.AllowScriptTasks && !resolved.AllowUnrestrictedFilePaths,
+            "H-45: RDS pipe job policy map resolves into active RemoteHostPolicyOptions");
+
+        // 3. Non-SYSTEM Windows Service SID trust (service token group S-1-5-6 / S-1-5-80-* accepted; foreign RDS user rejected).
+        var currentUserSid = "S-1-5-21-1111111111-2222222222-3333333333-1001";
+        var foreignRdsUserSid = "S-1-5-21-1111111111-2222222222-3333333333-1002";
+        var serviceAccountSid = "S-1-5-21-1111111111-2222222222-3333333333-1099";
+        check(HostProgram.IsTrustedPipeServerSid("S-1-5-18", currentUserSid, null), "H-45: SYSTEM pipe server SID trusted");
+        check(HostProgram.IsTrustedPipeServerSid(currentUserSid, currentUserSid, null), "H-45: Same-user pipe server SID trusted");
+        check(HostProgram.IsTrustedPipeServerSid(serviceAccountSid, currentUserSid, null, new[] { "S-1-5-6" }),
+            "H-45: Non-SYSTEM service account with SERVICE group SID (S-1-5-6) trusted");
+        check(HostProgram.IsTrustedPipeServerSid(serviceAccountSid, currentUserSid, null, new[] { "S-1-5-80-1234567890" }),
+            "H-45: Non-SYSTEM virtual service account (NT SERVICE S-1-5-80-*) trusted");
+        check(!HostProgram.IsTrustedPipeServerSid(foreignRdsUserSid, currentUserSid, null, new[] { "S-1-5-32-545" }),
+            "H-45: Foreign non-service RDS user SID rejected");
+    }
+
+    private static void CheckH46ComRcwProxies(Action<bool, string> check)
+    {
+        // Build dynamically emitted DTSPipelineWrap interfaces & explicit-interface COM RCW proxy implementations
+        // where direct proxy.GetType().GetProperty(...) / GetMethod(...) return NULL (just like System.__ComObject).
+        var asmName = new AssemblyName("MockComWrap_" + Guid.NewGuid().ToString("N"));
+        var ab = AssemblyBuilder.DefineDynamicAssembly(asmName, AssemblyBuilderAccess.Run);
+        var mb = ab.DefineDynamicModule(asmName.Name + ".dll");
+
+        var iCustomProp = mb.DefineType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSCustomProperty100", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+        DefineAutoProp(iCustomProp, "Name", typeof(string), setter: false);
+        DefineAutoProp(iCustomProp, "Value", typeof(object), setter: true);
+        var tCustomProp = iCustomProp.CreateType()!;
+
+        var iInputCol = mb.DefineType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSInputColumn100", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+        DefineAutoProp(iInputCol, "Name", typeof(string), setter: false);
+        DefineAutoProp(iInputCol, "LineageID", typeof(int), setter: false);
+        DefineAutoProp(iInputCol, "DataType", typeof(string), setter: false);
+        var tInputCol = iInputCol.CreateType()!;
+
+        var iBufMgr = mb.DefineType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSBufferManager100", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+        iBufMgr.DefineMethod("FindColumnByLineageID", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(int), new[] { typeof(int), typeof(int) });
+        var tBufMgr = iBufMgr.CreateType()!;
+
+        var wrap = new DtsPipelineComReflector.PipelineWrapInterfaces(ab);
+
+        // Explicit-interface proxy for IDTSInputColumn100 (GetType().GetProperty("Name") == null!)
+        var colProxy = EmitExplicitProxy(mb, "ComInputColProxy", tInputCol, new Dictionary<string, object?>
+        {
+            ["Name"] = "OrderAmount",
+            ["LineageID"] = 77,
+            ["DataType"] = "DT_NUMERIC"
+        });
+        check(colProxy.GetType().GetProperty("Name", BindingFlags.Public | BindingFlags.Instance) is null,
+            "H-46: Simulated COM proxy hides direct public properties (requires interface dispatch)");
+
+        var readName = DtsPipelineComReflector.ReadProperty(colProxy, "Name", wrap.InputColumn) as string;
+        var readLineage = DtsPipelineComReflector.ReadProperty(colProxy, "LineageID", wrap.InputColumn) as int?;
+        check(readName == "OrderAmount" && readLineage == 77,
+            "H-46: DtsPipelineComReflector reads explicit-interface properties via wrap interface");
+
+        // Explicit-interface proxy for IDTSBufferManager100.FindColumnByLineageID
+        var bmType = mb.DefineType("ComBufferMgrProxy", TypeAttributes.Public | TypeAttributes.Class, typeof(object), new[] { tBufMgr });
+        bmType.DefineDefaultConstructor(MethodAttributes.Public);
+        var findImpl = bmType.DefineMethod(
+            "Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSBufferManager100.FindColumnByLineageID",
+            MethodAttributes.Private | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.HideBySig | MethodAttributes.NewSlot,
+            typeof(int),
+            new[] { typeof(int), typeof(int) });
+        var il = findImpl.GetILGenerator();
+        il.Emit(OpCodes.Ldc_I4, 5);
+        il.Emit(OpCodes.Ret);
+        bmType.DefineMethodOverride(findImpl, tBufMgr.GetMethod("FindColumnByLineageID")!);
+        var bmProxy = Activator.CreateInstance(bmType.CreateType()!)!;
+        check(bmProxy.GetType().GetMethod("FindColumnByLineageID", BindingFlags.Public | BindingFlags.Instance) is null,
+            "H-46: Simulated COM BufferManager hides direct public methods");
+
+        var bufIdx = DtsPipelineComReflector.InvokeMethod(bmProxy, "FindColumnByLineageID", new[] { typeof(int), typeof(int) }, new object?[] { 1, 77 }, wrap.BufferManager);
+        check(bufIdx is int idx && idx == 5, "H-46: DtsPipelineComReflector invokes FindColumnByLineageID via IDTSBufferManager100 interface");
+
+        // Explicit-interface custom property reading on IDTSCustomProperty100 (also works without explicit hint via GetInterfaces fallback).
+        var propProxy = EmitExplicitProxy(mb, "ComCustomPropProxy", tCustomProp, new Dictionary<string, object?>
+        {
+            ["Name"] = "EndpointUrl",
+            ["Value"] = "https://old.example"
+        });
+        check(DtsPipelineComReflector.ReadProperty(propProxy, "Name", wrap.CustomProperty) as string == "EndpointUrl",
+            "H-46: DtsPipelineComReflector reads IDTSCustomProperty100.Name via interface");
+        check(DtsPipelineComReflector.ReadProperty(propProxy, "Value") as string == "https://old.example",
+            "H-46: DtsPipelineComReflector falls back to GetInterfaces() when explicit hint is omitted");
+    }
+
+    private static void CheckH47WinFormsAndBand(Action<bool, string> check)
+    {
+        // 1. STA cancellation race: cancelling while running work on STA MUST wait until the STA delegate actually completes!
+        using (var sta = new StaDispatcher())
+        {
+            using var entered = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            var completed = 0;
+            using var cts = new CancellationTokenSource();
+
+            var task = sta.InvokeAsync(() =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+                Volatile.Write(ref completed, 1);
+                return 42;
+            }, cts.Token);
+
+            check(entered.Wait(TimeSpan.FromSeconds(3)), "H-47: STA delegate entered running state");
+            cts.Cancel();
+            Thread.Sleep(50);
+            check(!task.IsCompleted && Volatile.Read(ref completed) == 0,
+                "H-47: Cancelling a running STA invocation does NOT prematurely settle while ShowDialog/work is still on STA");
+
+            release.Set();
+            check(task.Wait(TimeSpan.FromSeconds(3)) && Volatile.Read(ref completed) == 1 && task.Result == 42,
+                "H-47: STA invocation settles only AFTER the STA delegate exits cleanly");
+        }
+
+        // 2. RemoteWinFormsStreamSession tile desync recovery on dropped frame!
+        {
+            var tracker = new WinFormsModalTracker();
+            tracker.TryBeginSession("sess-desync");
+            tracker.UpdateHandle("sess-desync", new IntPtr(0x1234));
+            var frames = new List<Dictionary<string, object?>>();
+            var dropCount = 0;
+            using var ctx = new RequestContext(
+                101,
+                WinFormsOpenHandler.MethodName,
+                0,
+                null,
+                (_, val, droppable, _) =>
+                {
+                    if (val is Dictionary<string, object?> d && (string?)d["type"] == "winforms.frame")
+                    {
+                        frames.Add(d);
+                        // Drop the 2nd frame (incremental) to simulate Outbound queue drop!
+                        if (droppable && frames.Count == 2 && Interlocked.Increment(ref dropCount) == 1)
+                            return false;
+                    }
+                    return true;
+                });
+
+            var capture = new AlternatingPixelWindowCapture();
+            using (var session = new RemoteWinFormsStreamSession(
+                "sess-desync",
+                tracker,
+                ctx,
+                desktopProbe: new StaticAvailableProbe(),
+                windowCapture: capture,
+                captureIntervalMs: 16))
+            {
+                session.Start();
+                var deadline = DateTime.UtcNow.AddSeconds(3);
+                while (frames.Count < 3 && DateTime.UtcNow < deadline)
+                    Thread.Sleep(15);
+            }
+            tracker.EndSession("sess-desync");
+            check(frames.Count >= 3, $"H-47: Stream emitted >= 3 frames (got {frames.Count})");
+            check(frames[0]["fullFrame"] is true && frames[1]["fullFrame"] is false && frames[2]["fullFrame"] is true,
+                "H-47: Dropping an incremental tile frame forces the next tick to emit a fullFrame keyframe resync");
+        }
+
+        // 3. Desktop lock pause & automatic recovery on unlock!
+        {
+            var tracker = new WinFormsModalTracker();
+            tracker.TryBeginSession("sess-unlock");
+            tracker.UpdateHandle("sess-unlock", new IntPtr(0x2345));
+            var events = new List<Dictionary<string, object?>>();
+            var lockPhase = 0; // 0=available, 1=locked, 2=unlocked
+
+            using var ctx = new RequestContext(
+                102,
+                WinFormsOpenHandler.MethodName,
+                0,
+                null,
+                (_, val, _, _) =>
+                {
+                    if (val is Dictionary<string, object?> d)
+                    {
+                        lock (events) events.Add(d);
+                    }
+                    return true;
+                });
+
+            var probe = new DelegateDesktopProbe(() =>
+            {
+                var p = Volatile.Read(ref lockPhase);
+                return p == 1
+                    ? new InteractiveDesktopStatus(false, 2, false, true, "Winlogon", "Locked")
+                    : new InteractiveDesktopStatus(true, 2, false, false, "Default", null);
+            });
+
+            using (var session = new RemoteWinFormsStreamSession(
+                "sess-unlock",
+                tracker,
+                ctx,
+                desktopProbe: probe,
+                windowCapture: new AlternatingPixelWindowCapture(),
+                captureIntervalMs: 16))
+            {
+                session.Start();
+                var d1 = DateTime.UtcNow.AddSeconds(2);
+                while (DateTime.UtcNow < d1) { lock (events) { if (events.Any(e => (string?)e["type"] == "winforms.frame")) break; } Thread.Sleep(10); }
+
+                Volatile.Write(ref lockPhase, 1);
+                var d2 = DateTime.UtcNow.AddSeconds(2);
+                while (DateTime.UtcNow < d2) { lock (events) { if (events.Any(e => (string?)e["type"] == "winforms.desktopLocked")) break; } Thread.Sleep(10); }
+                Thread.Sleep(60);
+
+                Volatile.Write(ref lockPhase, 2);
+                var d3 = DateTime.UtcNow.AddSeconds(2);
+                while (DateTime.UtcNow < d3)
+                {
+                    lock (events)
+                    {
+                        var unlockIdx = events.FindIndex(e => (string?)e["type"] == "winforms.desktopUnlocked");
+                        if (unlockIdx >= 0 && events.Skip(unlockIdx + 1).Any(e => (string?)e["type"] == "winforms.frame" && e["fullFrame"] is true))
+                            break;
+                    }
+                    Thread.Sleep(10);
+                }
+            }
+            tracker.EndSession("sess-unlock");
+
+            var unlockIndex = events.FindIndex(e => (string?)e["type"] == "winforms.desktopUnlocked");
+            check(events.Count(e => (string?)e["type"] == "winforms.desktopLocked") == 1, "H-47: desktopLocked emitted exactly once on lock transition");
+            check(unlockIndex >= 0, "H-47: desktopUnlocked emitted on unlock recovery");
+            check(events.Skip(unlockIndex + 1).Any(e => (string?)e["type"] == "winforms.frame" && e["fullFrame"] is true),
+                "H-47: Unlock recovery immediately resumes streaming with fullFrame=true");
+        }
+
+        // 4. Non-client hit-testing, double-click threshold, Alt key lParam, and doubleClick handler kind.
+        var closeCmd = Win32RemoteWinFormsInputInjector.TryMapNonClientMouse("mouseUp", "left", 20 /* HTCLOSE */, 500, 10);
+        check(closeCmd.HasValue && closeCmd.Value.Message == 0x0112 /* WM_SYSCOMMAND */ && closeCmd.Value.WParam == new IntPtr(0xF060 /* SC_CLOSE */),
+            "H-47: HTCLOSE mouseUp maps to WM_SYSCOMMAND SC_CLOSE");
+        var minCmd = Win32RemoteWinFormsInputInjector.TryMapNonClientMouse("mouseUp", "left", 8 /* HTMINBUTTON */, 450, 10);
+        check(minCmd.HasValue && minCmd.Value.Message == 0x0112 && minCmd.Value.WParam == new IntPtr(0xF020),
+            "H-47: HTMINBUTTON mouseUp maps to WM_SYSCOMMAND SC_MINIMIZE");
+        var capDbl = Win32RemoteWinFormsInputInjector.TryMapNonClientMouse("doubleClick", "left", 2 /* HTCAPTION */, 200, 10);
+        check(capDbl.HasValue && capDbl.Value.Message == 0x00A3 /* WM_NCLBUTTONDBLCLK */,
+            "H-47: HTCAPTION doubleClick maps to WM_NCLBUTTONDBLCLK");
+        check(Win32RemoteWinFormsInputInjector.TryMapNonClientMouse("mouseDown", "left", 1 /* HTCLIENT */, 100, 100) is null,
+            "H-47: HTCLIENT falls through to client mouse dispatch");
+        check(Win32RemoteWinFormsInputInjector.IsWithinDoubleClickThreshold(100, 100, 101, 101, 200, 500, 4, 4),
+            "H-47: Rapid nearby clicks recognized as double-click");
+        check(!Win32RemoteWinFormsInputInjector.IsWithinDoubleClickThreshold(100, 100, 150, 100, 200, 500, 4, 4),
+            "H-47: Distant clicks not coalesced into double-click");
+        var altDownLParam = (uint)Win32RemoteWinFormsInputInjector.BuildKeyLParam(isKeyUp: false, alt: true).ToInt64();
+        check((altDownLParam & (1u << 29)) != 0 && (altDownLParam & (1u << 31)) == 0,
+            "H-47: BuildKeyLParam sets Alt context bit 29 on keyDown");
+        var altUpLParam = (uint)Win32RemoteWinFormsInputInjector.BuildKeyLParam(isKeyUp: true, alt: true).ToInt64();
+        check((altUpLParam & (1u << 29)) != 0 && (altUpLParam & (1u << 30)) != 0 && (altUpLParam & (1u << 31)) != 0,
+            "H-47: BuildKeyLParam sets bits 29/30/31 on Alt keyUp");
+
+        var reg = new RemoteWinFormsSessionRegistry();
+        var inputHandler = new WinFormsInputHandler(reg);
+        using (var ictx = new RequestContext(103, WinFormsInputHandler.MethodName, 5000))
+        {
+            var res = (Dictionary<string, object?>)inputHandler.HandleAsync(
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["sessionId"] = "inactive",
+                    ["kind"] = "doubleClick",
+                    ["x"] = 10.0,
+                    ["y"] = 20.0,
+                    ["button"] = "left"
+                },
+                ictx).GetAwaiter().GetResult();
+            check(res["active"] is false, "H-47: WinFormsInputHandler accepts kind='doubleClick'");
+        }
+
+        // 5. ?band= VARIA_SSIS_DEFAULT_BAND honoring.
+        var prevBand = Environment.GetEnvironmentVariable(WindowsManagedDtsLocator.DefaultBandEnvVar);
+        try
+        {
+            Environment.SetEnvironmentVariable(WindowsManagedDtsLocator.DefaultBandEnvVar, "15.0");
+            check(WindowsManagedDtsLocator.ResolveDefaultBand() == "15.0" && WindowsManagedDtsLocator.TryGetConfiguredDefaultBand() == "15.0",
+                "H-47: VARIA_SSIS_DEFAULT_BAND=15.0 honored");
+            Environment.SetEnvironmentVariable(WindowsManagedDtsLocator.DefaultBandEnvVar, "invalid-band");
+            check(WindowsManagedDtsLocator.ResolveDefaultBand() == "16.0" && WindowsManagedDtsLocator.TryGetConfiguredDefaultBand() is null,
+                "H-47: Invalid VARIA_SSIS_DEFAULT_BAND safely falls back to 16.0");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(WindowsManagedDtsLocator.DefaultBandEnvVar, prevBand);
+        }
+    }
+
+    private static void CheckM12PerformanceAndGuarantees(Action<bool, string> check)
+    {
+        // 1. O(1) MsgPack wire-size computation matches MeasureMsgPackSize to the exact byte!
+        var testTileCounts = new[] { 1, 15, 16, 20 };
+        foreach (var count in testTileCounts)
+        {
+            var wireTiles = new List<object?>(count);
+            var totalTileBytes = 0;
+            for (var i = 0; i < count; i++)
+            {
+                var tile = new EncodedTile(i * 64, i * 32, 256, 208, i % 2 == 0 ? "png" : "jpeg", new string('A', 40 + i * 20));
+                var exactTile = RemoteWinFormsTileEncoder.ComputeExactTileMsgPackBytes(tile);
+                var measuredTile = RemoteWinFormsTileEncoder.MeasureMsgPackSize(tile.ToWireMap());
+                check(exactTile == measuredTile, $"M-12: Exact tile wire bytes ({exactTile}) == MeasureMsgPackSize ({measuredTile})");
+                wireTiles.Add(tile.ToWireMap());
+                totalTileBytes += exactTile;
+            }
+            var seq = count == 16 ? 70000L : 42L;
+            var env = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["type"] = "winforms.frame",
+                ["sessionId"] = "sess-m12-exact",
+                ["seq"] = seq,
+                ["fullFrame"] = true,
+                ["width"] = 1280L,
+                ["height"] = 720L,
+                ["dpi"] = 144L,
+                ["dpiScale"] = RemoteWinFormsCoordinateMapper.ScaleForDpi(144),
+                ["virtualOriginX"] = -1920L,
+                ["virtualOriginY"] = -64L,
+                ["tiles"] = wireTiles
+            };
+            var exactEnv = RemoteWinFormsTileEncoder.ComputeExactFrameEnvelopeBytes(
+                "sess-m12-exact", seq, 1280, 720, 144, -1920, -64, count, totalTileBytes);
+            var measuredEnv = RemoteWinFormsTileEncoder.MeasureMsgPackSize(env);
+            check(exactEnv == measuredEnv, $"M-12: Exact envelope bytes ({exactEnv}) == MeasureMsgPackSize ({measuredEnv}) for tileCount={count}");
+        }
+
+        // 2. Tooltip exclusion & popup bounding-box hysteresis stability.
+        check(Win32RemoteWinFormsWindowCapture.IsTooltipClassName("tooltips_class32"), "M-12: Detects Win32 tooltips_class32");
+        check(Win32RemoteWinFormsWindowCapture.IsTooltipClassName("WindowsForms10.tooltips_class32.app.0.141b42a_r7_ad1"), "M-12: Detects WinForms tooltip class");
+        check(!Win32RemoteWinFormsWindowCapture.IsTooltipClassName("ComboLBox"), "M-12: Does not treat ComboLBox dropdown as tooltip");
+
+        var main = new Rectangle(100, 100, 800, 600);
+        var dropdown = new Rectangle(120, 650, 200, 150);
+        Rectangle prevMain = Rectangle.Empty;
+        Rectangle prevStab = Rectangle.Empty;
+        var decay = 0;
+
+        var r1 = Win32RemoteWinFormsWindowCapture.ComputeStabilizedCanvasRect(main, new[] { dropdown }, ref prevMain, ref prevStab, ref decay, hysteresisTicks: 3);
+        check(r1.Height == 700, "M-12: Dropdown expands stabilized canvas height to 700");
+        var r2 = Win32RemoteWinFormsWindowCapture.ComputeStabilizedCanvasRect(main, Array.Empty<Rectangle>(), ref prevMain, ref prevStab, ref decay, hysteresisTicks: 3);
+        check(r2 == r1, "M-12: Hysteresis keeps canvas size stable right after dropdown closes (no jitter)");
+        Win32RemoteWinFormsWindowCapture.ComputeStabilizedCanvasRect(main, Array.Empty<Rectangle>(), ref prevMain, ref prevStab, ref decay, hysteresisTicks: 3);
+        Win32RemoteWinFormsWindowCapture.ComputeStabilizedCanvasRect(main, Array.Empty<Rectangle>(), ref prevMain, ref prevStab, ref decay, hysteresisTicks: 3);
+        var rAfter = Win32RemoteWinFormsWindowCapture.ComputeStabilizedCanvasRect(main, Array.Empty<Rectangle>(), ref prevMain, ref prevStab, ref decay, hysteresisTicks: 3);
+        check(rAfter == main, "M-12: Canvas returns cleanly to main rect after hysteresis window elapses");
+
+        // 3. DataViewerTapRuntime checks pause BEFORE materializing buffer rows, and marks endOfRowset non-droppable!
+        {
+            var sentBatches = new List<(Dictionary<string, object?> Map, bool Droppable)>();
+            var spec = new DataViewerTapSpec("v-m12", "t-m12", "p-m12", "PathM12", startPaused: true);
+            using var runCts = new CancellationTokenSource();
+            var sessions = DataViewerSessionRegistry.RegisterRun(
+                "run-m12",
+                new[] { spec },
+                runCts.Token,
+                (val, droppable, _) =>
+                {
+                    if (val is Dictionary<string, object?> d)
+                        lock (sentBatches) sentBatches.Add((d, droppable));
+                });
+            try
+            {
+                var session = sessions[0];
+                var tap = new FakeTapComponent("v-m12");
+                DataViewerTapRuntime.OnPreExecute(tap);
+                var buf = new CountingFakePipelineBuffer(rowCount: 3, endOfRowset: true);
+
+                var processTask = Task.Run(() => DataViewerTapRuntime.OnProcessInput(tap, 0, buf));
+                Thread.Sleep(60);
+                check(buf.NextRowCalls == 0, $"M-12: Paused DataViewerTap does NOT read/materialize buffer rows before resume (NextRowCalls={buf.NextRowCalls})");
+
+                session.ApplyControl("resume");
+                check(processTask.Wait(TimeSpan.FromSeconds(3)), "M-12: DataViewerTap completed after resume");
+                check(buf.NextRowCalls == 4, $"M-12: Buffer materialized only after resume (NextRowCalls={buf.NextRowCalls})");
+                check(sentBatches.Any(b => b.Map.TryGetValue("endOfRowset", out var eor) && eor is true && !b.Droppable),
+                    "M-12: endOfRowset terminal DataViewer batch is marked droppable=false");
+            }
+            finally
+            {
+                DataViewerSessionRegistry.UnregisterRun("run-m12");
+            }
+        }
+
+        // 4. ExecutionEventBatcher never blocks pipeline thread on sync flush and NEVER drops error/warning batches!
+        {
+            using var sendBlock = new ManualResetEventSlim(false);
+            var received = new List<(Dictionary<string, object?> Map, bool Droppable)>();
+            using var batcher = new ExecutionEventBatcher(
+                "run-m12-batch",
+                (val, droppable) =>
+                {
+                    sendBlock.Wait(TimeSpan.FromSeconds(2));
+                    if (val is Dictionary<string, object?> d)
+                        lock (received) received.Add((d, droppable));
+                });
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            batcher.EnqueueLog("error", "SqlTask", "Critical failure", 0xC001);
+            for (var i = 0; i < ExecutionEventBatcher.DefaultMaxBatchLogs + 5; i++)
+                batcher.EnqueueLog("info", "DataFlow", $"Info burst #{i}", 0);
+            sw.Stop();
+            check(sw.ElapsedMilliseconds < 200, $"M-12: ExecutionEventBatcher.EnqueueLog returned asynchronously without blocking on slow send ({sw.ElapsedMilliseconds} ms)");
+
+            sendBlock.Set();
+            batcher.Flush(essential: true);
+            var errorBatch = received.FirstOrDefault(r =>
+                r.Map.TryGetValue("entries", out var entriesObj)
+                && entriesObj is List<object?> list
+                && list.OfType<Dictionary<string, object?>>().Any(e => (string?)e["level"] == "error"));
+            check(errorBatch.Map is not null && !errorBatch.Droppable,
+                "M-12: ExecutionEventBatcher marks batches containing errors/warnings as non-droppable (droppable=false)");
+        }
+    }
+
+    private static void CheckM43ResourceAndLifecycleFixes(Action<bool, string> check)
+    {
+        // 1. StageStore concurrent Abort/Dispose while OpenCommittedReadOnly stream is active does NOT zero mid-read!
+        {
+            var payload = Encoding.UTF8.GetBytes("Sensitive-Staged-Payload-M43!");
+            var store = new StageStore(maxTotalBytes: 4096);
+            var stageId = store.Begin("package", payload.Length, 1, "16.0");
+            store.AddChunk(stageId, 0, (byte[])payload.Clone());
+            store.Commit(stageId, null);
+            var backingRef = store.PeekAssembledForTest(stageId);
+
+            var stream = store.OpenCommittedReadOnly(stageId);
+            store.Abort(stageId);
+            store.Dispose();
+
+            var readBuf = new byte[payload.Length];
+            var read = stream.Read(readBuf, 0, readBuf.Length);
+            check(read == payload.Length && readBuf.SequenceEqual(payload),
+                "M-43: StageStore preserves committed bytes while an active reader stream is open during Abort/Dispose");
+
+            stream.Dispose();
+            check(backingRef is not null && backingRef.All(b => b == 0),
+                "M-43: StageStore zeroes deferred buffer immediately when last reader stream disposes");
+        }
+
+        // 2. SubsetPackageMutator strips Disable PropertyExpressions in XML (both included & skipped)!
+        {
+            const string exprPkg =
+                "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"PkgExpr\">" +
+                "  <DTS:Executables>" +
+                "    <DTS:Executable DTS:DTSID=\"{11111111-1111-1111-1111-111111111111}\" DTS:ObjectName=\"KeepTask\" DTS:CreationName=\"Microsoft.ExecuteSQLTask\">" +
+                "      <DTS:PropertyExpression DTS:Name=\"Disable\">@[User::SkipMe]</DTS:PropertyExpression>" +
+                "      <DTS:PropertyExpression DTS:Name=\"Description\">\"KeepThis\"</DTS:PropertyExpression>" +
+                "    </DTS:Executable>" +
+                "    <DTS:Executable DTS:DTSID=\"{22222222-2222-2222-2222-222222222222}\" DTS:ObjectName=\"SkipTask\" DTS:CreationName=\"Microsoft.ExecuteSQLTask\">" +
+                "      <DTS:PropertyExpression DTS:Name=\"Disable\">False</DTS:PropertyExpression>" +
+                "    </DTS:Executable>" +
+                "  </DTS:Executables>" +
+                "</DTS:Executable>";
+
+            var mutated = SubsetPackageMutator.MutateForSubset(exprPkg, new[] { "{11111111-1111-1111-1111-111111111111}" });
+            check(!ContainsOrdinalIgnoreCase(mutated.EffectiveXml, "DTS:Name=\"Disable\""),
+                "M-43: SubsetPackageMutator strips Disable PropertyExpressions so runtime evaluation cannot re-enable skipped tasks");
+            check(ContainsOrdinalIgnoreCase(mutated.EffectiveXml, "DTS:Name=\"Description\""),
+                "M-43: SubsetPackageMutator preserves unrelated PropertyExpressions");
+        }
+
+        // 3. ManagedDtsPackageLoader disposes Package instance if LoadFromXML throws mid-load!
+        {
+            var asmName = new AssemblyName("MockFailingDts_" + Guid.NewGuid().ToString("N"));
+            var ab = AssemblyBuilder.DefineDynamicAssembly(asmName, AssemblyBuilderAccess.Run);
+            var mb = ab.DefineDynamicModule(asmName.Name + ".dll");
+
+            var pkgType = mb.DefineType("Microsoft.SqlServer.Dts.Runtime.Package", TypeAttributes.Public | TypeAttributes.Class, typeof(MockDisposableFailingPackage));
+            pkgType.DefineDefaultConstructor(MethodAttributes.Public);
+            pkgType.CreateType();
+
+            MockDisposableFailingPackage.Reset();
+            var threw = false;
+            try
+            {
+                ManagedDtsPackageLoader.TryLoadFromXml(ab, new object(), "<DTS:Executable />", null, null);
+            }
+            catch
+            {
+                threw = true;
+            }
+            check(threw && MockDisposableFailingPackage.DisposeCount == 1,
+                $"M-43: ManagedDtsPackageLoader disposes package resources on failed LoadFromXML (DisposeCount={MockDisposableFailingPackage.DisposeCount})");
+        }
+
+        // 4. ComponentIconExtractor implements IDisposable cleanly and does not pollute default AppDomain with unloaded assemblies.
+        {
+            var loadedBefore = AppDomain.CurrentDomain.GetAssemblies().Length;
+            using var extractor = new ComponentIconExtractor();
+            using var mockBmp = new Bitmap(16, 16, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(mockBmp)) g.Clear(Color.CornflowerBlue);
+            var dataUrl = extractor.TryExtractDataUrl(new MockCallerOwnedIconInfo(mockBmp), new IconPayloadBudget());
+            check(!string.IsNullOrEmpty(dataUrl) && dataUrl!.StartsWith("data:image/png;base64,", StringComparison.Ordinal),
+                "M-43: ComponentIconExtractor extracts icon data URL cleanly");
+            check(mockBmp.Width == 16, "M-43: ComponentIconExtractor preserves caller-owned non-DTS bitmap");
+            check(AppDomain.CurrentDomain.GetAssemblies().Length == loadedBefore,
+                "M-43: ComponentIconExtractor did not load extra assemblies into default AppDomain");
+        }
+    }
+
+    private static void CheckM45CreditAndOutboundBackpressure(Action<bool, string> check)
+    {
+        // 1. FrameKind.Credit honored by ProtocolHost + RequestContext!
+        {
+            using var toHostS = new AnonymousPipeServerStream(PipeDirection.Out);
+            using var toHostC = new AnonymousPipeClientStream(PipeDirection.In, toHostS.ClientSafePipeHandle);
+            using var toMainS = new AnonymousPipeServerStream(PipeDirection.In);
+            using var toMainC = new AnonymousPipeClientStream(PipeDirection.Out, toMainS.ClientSafePipeHandle);
+
+            var creditDispatcher = new CreditTestDispatcher();
+            var exit = -1;
+            var host = new ProtocolHost(
+                toHostC,
+                toMainC,
+                () => creditDispatcher,
+                new HostOptions { Exit = c => exit = c, Diagnostic = _ => { } });
+
+            var hostTask = Task.Run(() => host.Run());
+            var mainReader = new FrameReader(toMainS, FrameDirection.ToMain, ProtocolLimits.ResponseBody);
+
+            var hello = MsgPackWriter.EncodeControl(new Dictionary<string, object?> { ["versions"] = new List<object?> { 2L, 2L }, ["generation"] = 1L });
+            WriteFrame(toHostS, FrameKind.Hello, 0, 0, hello);
+            check(mainReader.Read()?.Header.Kind == FrameKind.Hello, "M-45: Credit test HELLO succeeded");
+
+            var req = MsgPackWriter.EncodeControl(new Dictionary<string, object?>
+            {
+                ["method"] = "test.credit",
+                ["params"] = new Dictionary<string, object?>(),
+                ["credit"] = 65536L
+            });
+            WriteFrame(toHostS, FrameKind.Request, 1, 10000, req);
+
+            check(creditDispatcher.WaitingForCredit.Wait(TimeSpan.FromSeconds(5)), "M-45: Handler reached credit-exhausted wait state");
+            check(creditDispatcher.DroppableRejectedOnZeroCredit, "M-45: Droppable event rejected when credit window exhausted");
+
+            var eventsRead = 0;
+            while (eventsRead < creditDispatcher.InitialEventsSent)
+            {
+                var f = mainReader.Read();
+                if (f.HasValue && f.Value.Header.Kind == FrameKind.Event) eventsRead++;
+            }
+
+            WriteFrame(toHostS, FrameKind.Credit, 1, 65536, Array.Empty<byte>());
+
+            Frame? finalResp = null;
+            var sawReplenishedEvent = false;
+            for (var i = 0; i < 16; i++)
+            {
+                var f = mainReader.Read();
+                if (!f.HasValue) break;
+                if (f.Value.Header.Kind == FrameKind.Event) sawReplenishedEvent = true;
+                if (f.Value.Header.Kind == FrameKind.Response && f.Value.Header.Id == 1)
+                {
+                    finalResp = f;
+                    break;
+                }
+            }
+            check(sawReplenishedEvent && finalResp.HasValue, "M-45: FrameKind.Credit replenished window, unblocked essential event, and delivered response");
+
+            toHostS.Dispose();
+            check(hostTask.Wait(TimeSpan.FromSeconds(5)) && exit == 0, "M-45: ProtocolHost exited cleanly after credit test");
+        }
+
+        // 2. Outbound bounds Bulk and non-droppable Control queues with backpressure instead of unbounded memory growth!
+        {
+            using var gateWrite = new ManualResetEventSlim(false);
+            using var stream = new BlockingWriteStream(gateWrite);
+            var outbound = new Outbound(
+                stream,
+                () => { },
+                maxNonDroppableFrames: 2,
+                maxNonDroppableBytes: 2048,
+                maxBulkFrames: 2,
+                maxBulkBytes: 2048);
+            outbound.Start();
+
+            outbound.Bulk(new byte[1200]);
+            Thread.Sleep(30);
+            outbound.Bulk(new byte[1200]);
+            outbound.Bulk(new byte[1200]);
+
+            var blockedTask = Task.Run(() => outbound.Bulk(new byte[1200]));
+            Thread.Sleep(60);
+            check(!blockedTask.IsCompleted, "M-45: Outbound.Bulk blocks with backpressure when bulk queue reaches bound");
+
+            gateWrite.Set();
+            check(blockedTask.Wait(TimeSpan.FromSeconds(3)) && blockedTask.Result, "M-45: Outbound.Bulk unblocks immediately as writer drains");
+            check(outbound.Complete(TimeSpan.FromSeconds(3)), "M-45: Outbound completes cleanly after backpressure drain");
+        }
+    }
+
+    private static void WriteFrame(Stream s, FrameKind kind, uint id, uint arg, byte[] body)
+    {
+        var frame = Frames.Encode(kind, id, arg, body);
+        s.Write(frame, 0, frame.Length);
+        s.Flush();
+    }
+
+    private static void DefineAutoProp(TypeBuilder tb, string name, Type propType, bool setter)
+    {
+        var getter = tb.DefineMethod("get_" + name, MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual | MethodAttributes.SpecialName, propType, Type.EmptyTypes);
+        var prop = tb.DefineProperty(name, PropertyAttributes.None, propType, Type.EmptyTypes);
+        prop.SetGetMethod(getter);
+        if (setter)
+        {
+            var setMethod = tb.DefineMethod("set_" + name, MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual | MethodAttributes.SpecialName, typeof(void), new[] { propType });
+            prop.SetSetMethod(setMethod);
+        }
+    }
+
+    private static object EmitExplicitProxy(ModuleBuilder mb, string typeName, Type iface, Dictionary<string, object?> initialValues)
+    {
+        var tb = mb.DefineType(typeName, TypeAttributes.Public | TypeAttributes.Class, typeof(object), new[] { iface });
+        var dictField = tb.DefineField("values", typeof(Dictionary<string, object?>), FieldAttributes.Private);
+
+        var ctor = tb.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, new[] { typeof(Dictionary<string, object?>) });
+        var cil = ctor.GetILGenerator();
+        cil.Emit(OpCodes.Ldarg_0);
+        cil.Emit(OpCodes.Call, typeof(object).GetConstructor(Type.EmptyTypes)!);
+        cil.Emit(OpCodes.Ldarg_0);
+        cil.Emit(OpCodes.Ldarg_1);
+        cil.Emit(OpCodes.Stfld, dictField);
+        cil.Emit(OpCodes.Ret);
+
+        var getItem = typeof(Dictionary<string, object?>).GetMethod("get_Item", new[] { typeof(string) })!;
+        var setItem = typeof(Dictionary<string, object?>).GetMethod("set_Item", new[] { typeof(string), typeof(object) })!;
+
+        foreach (var prop in iface.GetProperties())
+        {
+            var g = prop.GetGetMethod();
+            if (g is not null)
+            {
+                var impl = tb.DefineMethod(
+                    iface.FullName + "." + g.Name,
+                    MethodAttributes.Private | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.HideBySig | MethodAttributes.NewSlot | MethodAttributes.SpecialName,
+                    prop.PropertyType,
+                    Type.EmptyTypes);
+                var il = impl.GetILGenerator();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, dictField);
+                il.Emit(OpCodes.Ldstr, prop.Name);
+                il.Emit(OpCodes.Callvirt, getItem);
+                if (prop.PropertyType.IsValueType) il.Emit(OpCodes.Unbox_Any, prop.PropertyType);
+                else if (prop.PropertyType != typeof(object)) il.Emit(OpCodes.Castclass, prop.PropertyType);
+                il.Emit(OpCodes.Ret);
+                tb.DefineMethodOverride(impl, g);
+            }
+            var s = prop.GetSetMethod();
+            if (s is not null)
+            {
+                var impl = tb.DefineMethod(
+                    iface.FullName + "." + s.Name,
+                    MethodAttributes.Private | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.HideBySig | MethodAttributes.NewSlot | MethodAttributes.SpecialName,
+                    typeof(void),
+                    new[] { prop.PropertyType });
+                var il = impl.GetILGenerator();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, dictField);
+                il.Emit(OpCodes.Ldstr, prop.Name);
+                il.Emit(OpCodes.Ldarg_1);
+                if (prop.PropertyType.IsValueType) il.Emit(OpCodes.Box, prop.PropertyType);
+                il.Emit(OpCodes.Callvirt, setItem);
+                il.Emit(OpCodes.Ret);
+                tb.DefineMethodOverride(impl, s);
+            }
+        }
+
+        return Activator.CreateInstance(tb.CreateType()!, initialValues)!;
+    }
+
+    public class MockDisposableFailingPackage : IDisposable
+    {
+        public static int DisposeCount;
+        public static void Reset() => DisposeCount = 0;
+
+        public void LoadFromXML(string xml, object? events) => throw new InvalidOperationException("Simulated ManagedDTS load failure");
+        public void Dispose() => Interlocked.Increment(ref DisposeCount);
+    }
+
+    private sealed class MockCallerOwnedIconInfo
+    {
+        public MockCallerOwnedIconInfo(Bitmap bmp) => Icon = bmp;
+        public Bitmap Icon { get; }
+    }
+
+    private sealed class StaticAvailableProbe : IInteractiveDesktopProbe
+    {
+        public InteractiveDesktopStatus Probe() => new(true, 2, false, false, "Default", null);
+    }
+
+    private sealed class DelegateDesktopProbe : IInteractiveDesktopProbe
+    {
+        private readonly Func<InteractiveDesktopStatus> fn;
+        public DelegateDesktopProbe(Func<InteractiveDesktopStatus> fn) => this.fn = fn;
+        public InteractiveDesktopStatus Probe() => fn();
+    }
+
+    private sealed class AlternatingPixelWindowCapture : IRemoteWinFormsWindowCapture
+    {
+        private int tick;
+        public CapturedWindowFrame? CaptureWindowAndPopups(IntPtr mainHwnd)
+        {
+            var t = Interlocked.Increment(ref tick);
+            var bmp = new Bitmap(64, 64, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(bmp))
+            using (var b = new SolidBrush(Color.FromArgb(255, (t * 41) % 256, 80, 120)))
+            {
+                g.Clear(Color.Black);
+                g.FillRectangle(b, 4, 4, 24, 24);
+            }
+            return new CapturedWindowFrame(bmp, 0, 0, 96);
+        }
+    }
+
+    private sealed class FakeTapComponent
+    {
+        public FakeTapComponent(string viewerId)
+        {
+            ComponentMetaData = new FakeCompMeta(viewerId);
+        }
+
+        public FakeCompMeta ComponentMetaData { get; }
+        public FakeBufMgr BufferManager { get; } = new();
+    }
+
+    private sealed class FakeCompMeta
+    {
+        public FakeCompMeta(string viewerId)
+        {
+            CustomPropertyCollection = new object[]
+            {
+                new FakeProp("TapViewerId", viewerId)
+            };
+            InputCollection = new object[]
+            {
+                new FakeInput()
+            };
+        }
+
+        public object[] CustomPropertyCollection { get; }
+        public object[] InputCollection { get; }
+    }
+
+    private sealed class FakeProp
+    {
+        public FakeProp(string name, object value) { Name = name; Value = value; }
+        public string Name { get; }
+        public object Value { get; }
+    }
+
+    private sealed class FakeInput
+    {
+        public int Buffer => 1;
+        public object[] InputColumnCollection => new object[] { new FakeInCol() };
+    }
+
+    private sealed class FakeInCol
+    {
+        public string Name => "Id";
+        public int LineageID => 10;
+        public string DataType => "DT_I4";
+    }
+
+    private sealed class FakeBufMgr
+    {
+        public int FindColumnByLineageID(int bufferId, int lineageId) => 0;
+    }
+
+    private sealed class CountingFakePipelineBuffer
+    {
+        private readonly int rowCount;
+        private int cursor;
+
+        public CountingFakePipelineBuffer(int rowCount, bool endOfRowset)
+        {
+            this.rowCount = rowCount;
+            EndOfRowset = endOfRowset;
+        }
+
+        public int NextRowCalls { get; private set; }
+        public bool EndOfRowset { get; }
+
+        public bool NextRow()
+        {
+            NextRowCalls++;
+            return cursor++ < rowCount;
+        }
+
+        public bool IsNull(int colIndex) => false;
+        public object this[int colIndex] => cursor;
+    }
+
+    private sealed class CreditTestDispatcher : ISsisHostDispatcher
+    {
+        public ManualResetEventSlim WaitingForCredit { get; } = new(false);
+        public bool DroppableRejectedOnZeroCredit { get; private set; }
+        public int InitialEventsSent { get; private set; }
+
+        public IReadOnlyList<string> Methods => new[] { "test.credit" };
+        public bool IsSensitiveRequest(string method) => false;
+        public bool IsSensitiveResponse(string method) => false;
+
+        public Task<object> DispatchAsync(string method, IReadOnlyDictionary<string, object?> parameters, RequestContext context)
+        {
+            var chunk = new string('X', 20000);
+            var sent = 0;
+            while (context.TrySendEvent(new Dictionary<string, object?> { ["data"] = chunk }, droppable: true))
+            {
+                sent++;
+            }
+            InitialEventsSent = sent;
+            DroppableRejectedOnZeroCredit = sent >= 1 && !context.TrySendEvent(new Dictionary<string, object?> { ["data"] = chunk }, droppable: true);
+
+            WaitingForCredit.Set();
+            var essentialSent = context.TrySendEvent(new Dictionary<string, object?> { ["data"] = chunk, ["essential"] = true }, droppable: false);
+            return Task.FromResult<object>(new Dictionary<string, object?> { ["essentialSent"] = essentialSent });
+        }
+
+        public void CancelAll() { }
+        public void Dispose() => WaitingForCredit.Dispose();
+    }
+
+    private sealed class BlockingWriteStream : Stream
+    {
+        private readonly ManualResetEventSlim allowWrite;
+        public BlockingWriteStream(ManualResetEventSlim allowWrite) => this.allowWrite = allowWrite;
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => 0;
+        public override long Position { get => 0; set { } }
+        public override void Flush() => allowWrite.Wait(TimeSpan.FromSeconds(5));
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => allowWrite.Wait(TimeSpan.FromSeconds(5));
+    }
+
+    private sealed class MockDtsLocator : IManagedDtsLocator
+    {
+        public IReadOnlyList<ManagedDtsBandInfo> ProbeBands() => Array.Empty<ManagedDtsBandInfo>();
+        public Assembly LoadBand(string band) => throw new FileNotFoundException($"Band {band} not installed.");
+    }
+}

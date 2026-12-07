@@ -48,6 +48,7 @@ public static class Program
         RunSuite("Tier B net472 ScriptProxyShim PipeSecurity ACL, Job Object, timeout/exit race & DACL cache", () => SsisScriptProxyWindowsChecks.Run(Check, (act, desc) => CheckThrows<Exception>(act, desc)));
         RunSuite("Cross-project SSIS script reuse matrix host checks (offline contract + opt-in VARIA_TEST_SSIS_MATRIX=1)", () => SsisScriptMatrixHostChecks.Run(Check));
         RunSuite("SSIS Host audit security, lifecycle & perf regression checks (P0-06, P0-07, P1-23, P1-38, P1-55, P2-25)", () => SsisHostAuditSecurityChecks.Run(Check));
+        RunSuite("Wave 6 Host audit checks (C-13, C-15, H-45, H-46, H-47, M-12, M-43, M-45)", () => Wave6HostAuditChecks.Run(Check));
 
         Console.WriteLine($"Varia.SsisHost.Tests: {passed} passed, {failed} failed.");
         return failed == 0 ? 0 : 1;
