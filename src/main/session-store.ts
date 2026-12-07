@@ -341,11 +341,11 @@ export class SessionStore {
    * no write runs alongside this. `session.json` and `previous.json` stay. It waits for the setting, and deletes nothing
    * when settings could not be read.
    */
-  purge(keepDays: Promise<number>): Promise<void> {
+  async purge(keepDays: Promise<number>): Promise<void> {
+    let days: number
+    try { days = await keepDays } catch { return }
+    if (!Number.isSafeInteger(days) || days < 1) return
     return this.serial(async () => {
-      let days: number
-      try { days = await keepDays } catch { return }
-      if (!Number.isSafeInteger(days) || days < 1) return
       let names: string[]
       try { names = await readdir(this.dir) } catch { return }
       const cutoff = (this.options.now?.() ?? new Date()).getTime() - days * dayMs

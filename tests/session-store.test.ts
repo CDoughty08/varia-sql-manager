@@ -372,9 +372,23 @@ describe('the hot exit session store', () => {
     await store.purge(Promise.resolve(1))
   })
 
-  it('purges the folder at startup, by the same retention as AutoRecover', async () => {
+  it('purges the folder at startup after resolving retention outside the serial lock and deferring past session-take', async () => {
     const main = await readFile('src/main/index.ts', 'utf8')
-    expect(main).toContain('void openSession.purge(retentionDays(settings))')
+    expect(main).toContain('const startupRetention = retentionDays(settings).catch(() => undefined)')
+    expect(main).toContain('openSession.purge(Promise.resolve(days))')
+    expect(main).toContain('releaseSessionPurge?.()')
+  })
+
+  it('resolves keepDays before entering SessionStore serial lock so take() does not stall behind slow settings', async () => {
+    const store = new SessionStore(folder)
+    await store.write(tabs, 1)
+    let resolveDays!: (days: number) => void
+    const purgeDone = store.purge(new Promise<number>(resolve => { resolveDays = resolve }))
+    // take() completes immediately without waiting for slow keepDays to resolve.
+    const taken = await store.take(true)
+    expect(taken?.documents).toEqual(tabs.documents)
+    resolveDays(7)
+    await purgeDone
   })
 
   it('validates what the page sends: bounded names, kinds, ids and counts, and text unless a clean file reopens it', () => {

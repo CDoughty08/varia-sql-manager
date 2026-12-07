@@ -1252,4 +1252,25 @@ describe('targeted in-place save fallback', () => {
       await chmod(folder, 0o755).catch(() => {})
     }
   })
+
+  it('caches canonical path identity on registered files so Ctrl+S does not sequentially realpath every other open tab (P4)', async () => {
+    const resolved: string[] = []
+    const store = new SqlFileStore({
+      platform: 'win32',
+      realpath: async candidate => { resolved.push(candidate); return candidate }
+    })
+    const ids: string[] = []
+    for (let i = 0; i < 20; i++) {
+      const file = join(directory, `tab-${i}.sql`)
+      await writeFile(file, `SELECT ${i}`)
+      ids.push((await store.read(file)).id)
+    }
+    // First save populates any uncached identities (at most one realpath for tab-0 which was opened first).
+    await store.save('SELECT 100', ids[0])
+    resolved.length = 0
+    // Subsequent Ctrl+S saves resolve only the saved file itself (1 realpath), never all 19 other open tabs.
+    await store.save('SELECT 101', ids[0])
+    await store.save('SELECT 102', ids[0])
+    expect(resolved).toHaveLength(2)
+  })
 })
