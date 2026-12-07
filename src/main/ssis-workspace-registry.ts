@@ -236,7 +236,7 @@ export async function verifyNoUnsafeSymlinksBeforeRealpath(
   deps: SsisPathGuardDeps = {}
 ): Promise<void> {
   const platform = deps.platform ?? process.platform
-  const pathOps = platform === 'win32' ? win32 : posix
+  const opsFor = (p: string) => (platform === 'win32' && (!p.startsWith('/') || p.includes('\\')) ? win32 : posix)
   const ls = deps.lstat ?? (p => lstat(p))
   const rl = deps.readlink ?? (p => readlink(p))
   if (isUnsafeLinkTarget(absolutePath, platform)) {
@@ -259,6 +259,7 @@ export async function verifyNoUnsafeSymlinksBeforeRealpath(
     const item = queue.shift()!
     const part = item.segment
     if (part === '.') continue
+    const pathOps = opsFor(current)
     if (part === '..') {
       if (!item.fromLink) {
         throw new SsisPathViolationError("Parent directory traversal ('..') is prohibited.")

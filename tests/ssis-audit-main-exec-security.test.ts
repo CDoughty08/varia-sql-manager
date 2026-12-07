@@ -607,6 +607,17 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
       })).rejects.toThrow(SsisPathViolationError)
       expect(realpathSpy).not.toHaveBeenCalled()
 
+      // Preserves POSIX `/` separators when platform: 'win32' inspects a POSIX-rooted path (cross-OS test parity)
+      const posixSmbPath = '/tmp/varia-ssis-reg/External/SmbLink.dtproj'
+      await expect(verifyNoUnsafeSymlinksBeforeRealpath(posixSmbPath, {
+        platform: 'win32',
+        lstat: async p => ({
+          isSymbolicLink: () => p.toLowerCase() === posixSmbPath.toLowerCase(),
+          isDirectory: () => p.toLowerCase() !== posixSmbPath.toLowerCase()
+        }),
+        readlink: async p => (p.toLowerCase() === posixSmbPath.toLowerCase() ? '\\\\attacker\\share\\evil.dtproj' : p)
+      })).rejects.toThrow(SsisPathViolationError)
+
       const gitTmp = await makeTempDir('varia-p1-39-git-')
       await writeFile(join(gitTmp, '.git'), 'gitdir: \\\\evil\\share\\git\n', 'utf8')
       await expect(validateWorkspaceGitEntry(gitTmp)).rejects.toThrow()
