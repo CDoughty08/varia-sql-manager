@@ -80,16 +80,18 @@ public sealed class PluginBundleStore
         }
 
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
-        var fullArchivePath = Path.GetFullPath(archivePath);
-        if (!File.Exists(fullArchivePath))
+        string fullArchivePath;
+        try
         {
-            throw new SsisCoreException(PluginErrorCodes.NotFound, $"Plugin archive '{archivePath}' was not found.");
+            fullArchivePath = SsisPathGuard.ValidateLocalRegularFilePath(archivePath);
         }
-
-        var archiveAttrs = File.GetAttributes(fullArchivePath);
-        if ((archiveAttrs & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            throw new SsisCoreException(PluginErrorCodes.ArchiveViolation, "Plugin archive path must be a regular local file (not a directory or symlink).");
+            throw new SsisCoreException(PluginErrorCodes.NotFound, $"Plugin archive '{archivePath}' was not found.", ex);
+        }
+        catch (SsisCoreException ex) when (ex.Code == SsisErrorCodes.PathViolation)
+        {
+            throw new SsisCoreException(PluginErrorCodes.ArchiveViolation, ex.Message, ex);
         }
 
         var archiveInfo = new FileInfo(fullArchivePath);
@@ -627,10 +629,17 @@ public sealed class PluginBundleStore
 
     /// <summary>
     /// Removes an installed plugin version from <see cref="StoreRoot"/> and unpins it from
-    /// <c>.varia/plugins.lock.json</c> only when <paramref name="workspaceTrusted"/> is true.
+    /// <c>.varia/plugins.lock.json</c>. Refuses execution when <paramref name="workspaceTrusted"/> is false.
     /// </summary>
     public bool RemovePlugin(string id, string version, string? workspaceRoot = null, bool workspaceTrusted = false)
     {
+        if (!workspaceTrusted)
+        {
+            throw new SsisCoreException(
+                PluginErrorCodes.UntrustedWorkspace,
+                "Cannot remove SSIS plugin bundles in Restricted (Untrusted) Mode. Trust the workspace first.");
+        }
+
         PluginManifestValidator.ValidateSlug(id, "id");
         PluginManifestValidator.ValidateSlug(version, "version");
 

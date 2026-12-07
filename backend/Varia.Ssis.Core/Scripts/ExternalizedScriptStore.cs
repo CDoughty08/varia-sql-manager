@@ -609,11 +609,7 @@ public static class ExternalizedScriptStore
                 throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"External script folder exceeds maximum of {SsisScriptLimits.MaxSourceItems} source files.");
             }
             var rel = SsisPathGuard.NormalizeRelativeSsisPath(Path.GetRelativePath(scriptDir, file));
-            var content = File.ReadAllText(file, Encoding.UTF8).Replace("\r\n", "\n");
-            if (content.Length > SsisScriptLimits.MaxSourceFileChars)
-            {
-                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Source file '{rel}' exceeds maximum length.");
-            }
+            var content = ReadBoundedUtf8Text(file, SsisScriptLimits.MaxSourceFileChars, $"Source file '{rel}'").Replace("\r\n", "\n");
             totalChars += content.Length;
             if (totalChars > SsisScriptLimits.MaxTotalSourceChars)
             {
@@ -623,6 +619,61 @@ public static class ExternalizedScriptStore
         }
 
         return (manifest, sources.OrderBy(s => s.RelativePath, StringComparer.Ordinal).ToList());
+    }
+
+    /// <summary>
+    /// Reads a UTF-8 text file with a strict pre-read byte ceiling and bounded streaming character limit
+    /// so an oversized file is refused before allocating unbounded RAM.
+    /// </summary>
+    internal static string ReadBoundedUtf8Text(string filePath, int maxChars, string label)
+    {
+        var info = new FileInfo(filePath);
+        // UTF-8 uses at most 4 bytes per char plus optional 3-byte BOM.
+        var maxBytes = ((long)maxChars * 4L) + 3L;
+        if (info.Length > maxBytes)
+        {
+            throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"{label} exceeds maximum length.");
+        }
+
+        using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var reader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        var sb = new StringBuilder((int)Math.Min(info.Length, maxChars));
+        var buffer = new char[8192];
+        var totalRead = 0;
+        int read;
+        while ((read = reader.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            totalRead += read;
+            if (totalRead > maxChars)
+            {
+                throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"{label} exceeds maximum length.");
+            }
+            sb.Append(buffer, 0, read);
+        }
+
+        return sb.ToString();
+    }
+
+    private static bool IsEditableCodeFile(string relativePath) =>
+        relativePath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+        || relativePath.EndsWith(".vb", StringComparison.OrdinalIgnoreCase);
+
+    private static void MergeInjectedSources(List<SsisScriptSourceItem> existingItems, IReadOnlyList<SsisScriptSourceItem> incomingSources)
+    {
+        var incomingPaths = new HashSet<string>(
+            incomingSources.Select(s => SsisPathGuard.NormalizeRelativeSsisPath(s.RelativePath)),
+            StringComparer.OrdinalIgnoreCase);
+
+        // Preserve non-code VSTA project items (.csproj, .vbproj, .resx, .settings, etc.) so SSDT/VSTA
+        // project loading remains intact while replacing externalized .cs/.vb source files cleanly.
+        var preserved = existingItems
+            .Where(item => !IsEditableCodeFile(item.RelativePath)
+                && !incomingPaths.Contains(SsisPathGuard.NormalizeRelativeSsisPath(item.RelativePath)))
+            .ToList();
+
+        existingItems.Clear();
+        existingItems.AddRange(preserved);
+        existingItems.AddRange(incomingSources);
     }
 
     /// <summary>
@@ -648,8 +699,7 @@ public static class ExternalizedScriptStore
         if (comp is not null)
         {
             var project = ScriptComponentCodec.Read(comp);
-            project.SourceItems.Clear();
-            project.SourceItems.AddRange(sources);
+            MergeInjectedSources(project.SourceItems, sources);
             project.BinaryItems.Clear();
             if (compiledAssemblyBytes is { Length: > 0 })
             {
@@ -669,8 +719,7 @@ public static class ExternalizedScriptStore
         else
         {
             var project = ScriptTaskProjectCodec.Read(exec!);
-            project.ProjectItems.Clear();
-            project.ProjectItems.AddRange(sources);
+            MergeInjectedSources(project.ProjectItems, sources);
             project.BinaryItems.Clear();
             if (compiledAssemblyBytes is { Length: > 0 })
             {

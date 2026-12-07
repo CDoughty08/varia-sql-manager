@@ -392,9 +392,19 @@ public sealed class DtsxDataFlowPipeline
             return stripped;
         }
 
-        if (prop.RawElement is not null)
+        if (prop.RawElement is not null && prop.Value is null)
         {
             var cloned = new XElement(prop.RawElement);
+            // Sync any mutations to modeled properties and unknown attributes onto the preserved child-element wrapper.
+            var nsDecls = cloned.Attributes().Where(a => a.IsNamespaceDeclaration).ToList();
+            cloned.RemoveAttributes();
+            foreach (var ns in nsDecls) cloned.Add(ns);
+            cloned.Add(new XAttribute("name", prop.Name));
+            if (prop.DataType is not null) cloned.Add(new XAttribute("dataType", prop.DataType));
+            if (prop.Description is not null) cloned.Add(new XAttribute("description", prop.Description));
+            if (prop.State is not null) cloned.Add(new XAttribute("state", prop.State));
+            if (prop.IsArray) cloned.Add(new XAttribute("isArray", "true"));
+            WriteUnknownAttributes(cloned, prop.UnknownAttributes);
             if (stripSensitive)
             {
                 ConnectionManagerDocument.StripSensitiveFromElement(cloned);
