@@ -378,7 +378,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     const state = this.get(id)!
     if (!state.draft) { this.patch(id, { phase: 'loading', error: undefined }); void this.start(id); return }
     this.filesRequested.delete(id)
-    this.patch(id, { facts: { ...state.facts, filesFor: undefined, setFiles: {} }, runNotice: undefined })
+    this.patch(id, { facts: { ...state.facts, filesFor: undefined, setFiles: {} }, runNotice: undefined, error: undefined })
     const hasSource = state.draft.source === 'database' ? !!state.draft.database : state.draft.devices.length > 0
     if (hasSource) void this.loadSets(id)
     else void this.readServer(id).then(result => { if (result && result !== 'read') this.patch(id, { error: result }) })

@@ -86,8 +86,14 @@ function PickerDialog({ open, service }: { open: OpenServerFilePicker; service: 
     const top = event.currentTarget.scrollTop
     setView(current => current.top === top ? current : { ...current, top })
   }
-  const first = Math.max(0, Math.floor(view.top / view.rowHeight) - overscan)
-  const last = Math.min(rows.length, Math.ceil((view.top + view.height) / view.rowHeight) + overscan)
+  const maxTop = Math.max(0, rows.length * view.rowHeight - view.height)
+  const effectiveTop = Math.min(view.top, maxTop)
+  useEffect(() => {
+    if (treeRef.current && treeRef.current.scrollTop > maxTop) treeRef.current.scrollTop = maxTop
+    if (view.top > maxTop) setView(current => current.top <= maxTop ? current : { ...current, top: maxTop })
+  }, [view.top, maxTop])
+  const first = Math.min(rows.length, Math.max(0, Math.floor(effectiveTop / view.rowHeight) - overscan))
+  const last = Math.min(rows.length, Math.max(first, Math.ceil((effectiveTop + view.height) / view.rowHeight) + overscan))
   const activeRowIndex = active >= 0 ? items[active].index : -1
   const activeDescendant = activeRowIndex >= first && activeRowIndex < last ? rowId(activeRowIndex) : undefined
 

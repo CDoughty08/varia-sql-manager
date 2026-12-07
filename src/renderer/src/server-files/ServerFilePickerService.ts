@@ -230,7 +230,8 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     const listings = new Map<string, FolderListing>()
     for (const [key, listing] of open.listings) {
       if (open.expanded.has(key) && listing.status === 'ready') {
-        listings.set(key, listing)
+        const { refreshing: _refreshing, ...clean } = listing
+        listings.set(key, clean)
         this.staleKeys.add(key)
       }
     }
@@ -544,7 +545,14 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     this.loads.clear()
     this.loadRequests.clear()
     this.relistEpoch++
-    this.update(open, { disconnected: true, busy: undefined, refreshing: undefined, refreshingSlow: undefined, error: failure('CONNECTION_LOST', pickerMessages.disconnected) })
+    const listings = new Map<string, FolderListing>()
+    for (const [key, listing] of open.listings) {
+      if (listing.status === 'ready' && listing.refreshing) {
+        const { refreshing: _refreshing, ...clean } = listing
+        listings.set(key, clean)
+      } else listings.set(key, listing)
+    }
+    this.update(open, { disconnected: true, busy: undefined, refreshing: undefined, refreshingSlow: undefined, listings, error: failure('CONNECTION_LOST', pickerMessages.disconnected) })
   }
   /** A load no longer wanted (its folder collapsed, or Files of type changed): forgotten, and its request cancelled. */
   private dropLoad(key: string): void {

@@ -547,6 +547,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   const focusRow = useCallback((key: SettingKey) => setFocused(key), [])
   const hoverRow = useCallback((key: SettingKey) => hoverStore.set(key), [hoverStore])
   const leaveRow = useCallback((key: SettingKey) => hoverStore.clear(key), [hoverStore])
+  const focusGridRow = useCallback((key: string) => setFocused(key), [])
+  const hoverGridRow = useCallback((key: string | undefined) => hoverStore.set(key), [hoverStore])
   const change = useCallback((key: SettingKey, text: string) => {
     setDraft(current => setDraftValue(current, key, text))
     setErrors(current => { if (!current.has(key)) return current; const next = new Map(current); next.delete(key); return next })
@@ -564,6 +566,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     setErrors(current => { if (!current.has(key)) return current; const next = new Map(current); next.delete(key); return next })
     setError(''); setAppliedNotice(false); setConfirmClose(false)
   }, [])
+  const changeGridRow = useCallback((key: string, text: string) => change(key as SettingKey, text), [change])
+  const resetGridRow = useCallback((key: string) => resetOneSetting(key as SettingKey), [resetOneSetting])
 
   const commit = async (keepOpen: boolean) => {
     if (saving) return
@@ -673,6 +677,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
 
   const searchQuery = searchResult ? query : ''
   const highlight = (label: string): ReactNode => highlightText(label, searchQuery)
+  const renderGridLabel = useMemo(() => searchQuery ? (label: string) => highlightText(label, searchQuery) : undefined, [searchQuery])
   const unifiedRows = useMemo(() => unifiedEntries.flatMap(entry => entry.settings), [unifiedEntries])
   const showDescription = (showingUnified && unifiedEntries.length > 0) || (!showingUnified && form.page.layout !== 'shortcuts')
 
@@ -773,7 +778,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
               salvaged={shortcutsState.salvaged ? shortcutsState.notice ?? '' : undefined} onChange={next => { setShortcutDraft(next); setError(''); setAppliedNotice(false); setConfirmClose(false) }} />
             : form.page.layout === 'propertyGrid'
               ? <PropertyGrid label={form.page.title} groups={propertyGridGroups} idPrefix="setting-" fieldSize="dense" focused={focused} errors={errors}
-                onFocusRow={key => setFocused(key)} onHoverRow={key => hoverStore.set(key)} onChange={(key, text) => change(key as SettingKey, text)} onResetRow={key => resetOneSetting(key as SettingKey)} renderLabel={highlight} />
+                onFocusRow={focusGridRow} onHoverRow={hoverGridRow} onChange={changeGridRow} onResetRow={resetGridRow} renderLabel={renderGridLabel} />
               : <div className="options-form">
                 {form.provider === 'theme' && (themeState
                   ? <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight} onChange={previewThemePreference} onCommand={runThemeCommand} />

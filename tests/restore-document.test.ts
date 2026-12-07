@@ -412,15 +412,26 @@ describe('Restore Database as a document', () => {
     f.restore.refresh(f.id)
     await settled()
     expect(f.state().facts.server?.destinations.map(d => d.name)).toEqual(['Sales', 'model', 'FreshDb'])
-    // Refresh in Device mode with no devices selected still refreshes server facts.
+    // Refresh in Device mode with no devices selected still refreshes server facts and clears any stale error on success.
+    let failServer = true
+    f.api.describeObject.mockImplementation(async params => {
+      const source = params.restore
+      if (failServer && source?.kind === 'history') return { ok: true, value: { elapsedMs: 1, error: { code: 'SQL_ERROR', message: 'Transient error.' } } as ActionDescribeResult }
+      return { ok: true, value: { elapsedMs: 1, restore: { server: currentServer, historyDatabases: ['Sales'], sets: history, setsTruncated: false } } as ActionDescribeResult }
+    })
     f.restore.updateDraft(f.id, { devices: [] })
     await settled()
+    f.restore.refresh(f.id)
+    await settled()
+    expect(f.state().error?.message).toBe('Transient error.')
+    failServer = false
     currentServer = {
       ...currentServer,
       destinations: [...currentServer.destinations, { name: 'AfterEmpty', id: 10, created: '2026-03-01T00:00:00.000', state: 'ONLINE', recoveryModel: 'FULL', sessions: 0 }]
     }
     f.restore.refresh(f.id)
     await settled()
+    expect(f.state().error).toBeUndefined()
     expect(f.state().facts.server?.destinations.map(d => d.name)).toEqual(['Sales', 'model', 'FreshDb', 'AfterEmpty'])
   })
 })

@@ -209,4 +209,70 @@ describe('Restore output pickers (H3) & ServerFilePicker UI (M6, P13a)', () => {
     act(() => { serverFiles.dispose() })
     fixture.dispose()
   })
+
+  it('clamps virtualized scroll range and paddingTop when rows shrink after scrolling down a large folder (P13a)', async () => {
+    const fixture = workbenchFixture()
+    fixture.connect(connectionInfo('c1'))
+    const manyEntries = Array.from({ length: 2000 }, (_, i) => ({
+      name: `Backup_${String(i).padStart(4, '0')}.bak`,
+      directory: false,
+      sizeBytes: 1024,
+      modified: '2026-10-12T14:03:05'
+    }))
+    const fewEntries = [
+      { name: 'OnlyOne.bak', directory: false, sizeBytes: 1024, modified: '2026-10-12T14:03:05' }
+    ]
+    fixture.api.describeObject.mockImplementation(async params => {
+      if (params.files?.path === undefined) {
+        return { ok: true, value: { elapsedMs: 1, serverFiles: { separator: '\\', roots: [{ path: 'D:\\Backups\\', kind: 'folder', defaults: ['backup'] }], entries: [], truncated: false } } }
+      }
+      return {
+        ok: true,
+        value: { elapsedMs: 1, serverFiles: { separator: '\\', path: 'D:\\Backups\\', roots: [], entries: params.files.allFiles ? fewEntries : manyEntries, truncated: false } }
+      }
+    })
+    const serverFiles = new ServerFilePickerService({ api: fixture.api, connections: fixture.connections })
+    const wb = { serverFiles, platform: 'win32' } as unknown as Workbench
+
+    void serverFiles.pick({ connectionId: 'c1', purpose: 'backup' })
+    await settled()
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(ServerFilePicker) }))
+    })
+
+    // Scroll far down (row ~1500) so view.top >> shrunk list height.
+    const tree = document.querySelector<HTMLElement>('[role="tree"]')!
+    await act(async () => {
+      tree.scrollTop = 33000
+      tree.dispatchEvent(new Event('scroll', { bubbles: false }))
+    })
+    const rowsWrapper = tree.querySelector<HTMLElement>('[role="none"]')!
+    expect(parseInt(rowsWrapper.style.paddingTop, 10)).toBeGreaterThan(20000)
+
+    // Shrink the list via Files of type (from 2,001 rows down to 2 rows) and verify rows remain visible with clamped paddingTop.
+    await act(async () => {
+      serverFiles.setAllFiles(true)
+      await settled()
+    })
+    const itemsAfterShrink = document.querySelectorAll('[role="treeitem"]')
+    expect(itemsAfterShrink.length).toBe(2)
+    expect(parseInt(rowsWrapper.style.paddingTop, 10)).toBe(0)
+    expect(tree.scrollTop).toBe(0)
+
+    // Also verify collapsing a scrolled folder clamps cleanly with no blank tree.
+    await act(async () => {
+      serverFiles.setAllFiles(false)
+      await settled()
+    })
+    await act(async () => {
+      tree.scrollTop = 33000
+      tree.dispatchEvent(new Event('scroll', { bubbles: false }))
+    })
+    await act(async () => { serverFiles.toggle('D:\\Backups\\') })
+    expect(document.querySelectorAll('[role="treeitem"]').length).toBe(1)
+    expect(parseInt(rowsWrapper.style.paddingTop, 10)).toBe(0)
+
+    act(() => { serverFiles.dispose() })
+    fixture.dispose()
+  })
 })
