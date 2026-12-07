@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
@@ -74,6 +75,40 @@ internal sealed partial class ActionService
             if (await reader.NextResultAsync(token))
                 while (await reader.ReadAsync(token)) listed.Add((reader.GetString(0), !reader.IsDBNull(1) && reader.GetBoolean(1), !reader.IsDBNull(2) && reader.GetBoolean(2)));
         }
+        var (users, mapped, databases) = await ScanListedAsync(
+            listed, list, budget, token, project,
+            runBatchAsync: async (batchNames, consumeAsync, ct) =>
+            {
+                await using var command = connection.CreateCommand();
+                command.CommandText = ActionSql.MappedUserBatchCall;
+                command.CommandTimeout = 0;
+                Add(command, "@dbs", SqlDbType.NVarChar, -1, JsonSerializer.Serialize(batchNames));
+                Add(command, "@stmt", SqlDbType.NVarChar, -1, statement);
+                Add(command, "@sid", SqlDbType.VarBinary, 85, sid);
+                Add(command, "@take", SqlDbType.Int, 0, list + 1);
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                await consumeAsync(reader, ct);
+            },
+            scanSingleAsync: (name, readOnly, canDrop, ct) =>
+                ScanSingleDatabaseAsync(connection, name, readOnly, canDrop, sid, statement, list, project, ct, token),
+            canFallback: () => connection.State == ConnectionState.Open,
+            isBatchUnsupported: static error => error is SqlException { Number: 208 });
+        return (users, mapped, databases, Math.Max(0, total - listed.Count));
+    }
+
+    internal static async Task<(List<T> Users, int Mapped, List<ScannedDatabase> Databases)> ScanListedAsync<T, TReader>(
+        IReadOnlyList<(string Name, bool ReadOnly, bool CanDrop)> listed,
+        int list,
+        TimeSpan budget,
+        CancellationToken token,
+        Func<string, bool, bool, TReader, T> project,
+        Func<IReadOnlyList<string>, Func<TReader, CancellationToken, Task>, CancellationToken, Task> runBatchAsync,
+        Func<string, bool, bool, CancellationToken, Task<(bool Read, List<T>? Found)>> scanSingleAsync,
+        Func<bool> canFallback,
+        Func<Exception, bool>? isBatchUnsupported = null,
+        Func<TimeSpan>? elapsed = null)
+        where TReader : DbDataReader
+    {
         var users = new List<T>();
         var databases = new List<ScannedDatabase>(listed.Count);
         var mapped = 0;
@@ -81,7 +116,9 @@ internal sealed partial class ActionService
         // The clock decides whether the next batch is read; the token, which a timer thread cancels some time after the budget
         // passes (on a busy machine, after a quick batch or two even with no budget), only stops a read already running.
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var getElapsed = elapsed ?? (() => System.Diagnostics.Stopwatch.GetElapsedTime(started));
         limit.CancelAfter(budget);
+        var batchSupported = true;
 
         for (var offset = 0; offset < listed.Count; offset += ScanBatchSize)
         {
@@ -90,15 +127,19 @@ internal sealed partial class ActionService
             var readOk = new bool[chunkCount];
             var foundPerDb = new List<T>?[chunkCount];
 
-            if (System.Diagnostics.Stopwatch.GetElapsedTime(started) < budget && !limit.IsCancellationRequested)
+            if (getElapsed() < budget && !limit.IsCancellationRequested)
             {
-                if (chunkCount == 1)
+                if (chunkCount == 1 || !batchSupported)
                 {
-                    var (name, readOnly, canDrop) = listed[offset];
-                    var (ok, found) = await ScanSingleDatabaseAsync(connection, name, readOnly, canDrop, sid, statement, list, project, limit.Token, token);
-                    completed[0] = true;
-                    readOk[0] = ok;
-                    foundPerDb[0] = found;
+                    for (var i = 0; i < chunkCount; i++)
+                    {
+                        if (getElapsed() >= budget || limit.IsCancellationRequested) break;
+                        var (name, readOnly, canDrop) = listed[offset + i];
+                        var (ok, found) = await scanSingleAsync(name, readOnly, canDrop, limit.Token);
+                        completed[i] = true;
+                        readOk[i] = ok;
+                        foundPerDb[i] = found;
+                    }
                 }
                 else
                 {
@@ -107,61 +148,28 @@ internal sealed partial class ActionService
                     var batchAborted = false;
                     try
                     {
-                        await using var command = connection.CreateCommand();
-                        command.CommandText = ActionSql.MappedUserBatchCall;
-                        command.CommandTimeout = 0;
-                        Add(command, "@dbs", SqlDbType.NVarChar, -1, JsonSerializer.Serialize(batchNames));
-                        Add(command, "@stmt", SqlDbType.NVarChar, -1, statement);
-                        Add(command, "@sid", SqlDbType.VarBinary, 85, sid);
-                        Add(command, "@take", SqlDbType.Int, 0, list + 1);
-                        await using var reader = await command.ExecuteReaderAsync(limit.Token);
-                        var expectedIdx = 0;
-                        List<T>? pending = null;
-                        do
-                        {
-                            if (IsBatchSentinel(reader))
-                            {
-                                if (await reader.ReadAsync(limit.Token))
-                                {
-                                    var dbIdx = reader.GetInt32(0);
-                                    var ok = !reader.IsDBNull(1) && reader.GetBoolean(1);
-                                    if (dbIdx >= 0 && dbIdx < chunkCount && !completed[dbIdx])
-                                    {
-                                        completed[dbIdx] = true;
-                                        if (ok && dbIdx == expectedIdx)
-                                        {
-                                            readOk[dbIdx] = true;
-                                            foundPerDb[dbIdx] = pending;
-                                        }
-                                        expectedIdx = dbIdx + 1;
-                                    }
-                                }
-                                pending = null;
-                            }
-                            else if (expectedIdx >= 0 && expectedIdx < chunkCount)
-                            {
-                                var (name, readOnly, canDrop) = listed[offset + expectedIdx];
-                                pending = [];
-                                while (await reader.ReadAsync(limit.Token)) pending.Add(project(name, readOnly, canDrop, reader));
-                            }
-                        }
-                        while (await reader.NextResultAsync(limit.Token));
+                        await runBatchAsync(batchNames, (reader, ct) => ReadBatchResultSetsAsync(reader, listed, offset, chunkCount, completed, readOk, foundPerDb, project, ct), limit.Token);
                     }
                     catch (Exception error) when (!token.IsCancellationRequested && error is SqlException or OperationCanceledException or InvalidOperationException)
                     {
                         batchAborted = true;
+                        var anyCompleted = false;
+                        for (var i = 0; i < chunkCount; i++)
+                            if (completed[i]) { anyCompleted = true; break; }
+                        if (!anyCompleted && isBatchUnsupported is not null && isBatchUnsupported(error))
+                            batchSupported = false;
                     }
 
                     // If a non-catchable error aborted the batch mid-way while budget remains and the connection is still open,
                     // fall back per-database for the remaining entries in this chunk so one failing DB cannot skip its siblings.
-                    if (batchAborted && System.Diagnostics.Stopwatch.GetElapsedTime(started) < budget && !limit.IsCancellationRequested && connection.State == ConnectionState.Open)
+                    if (batchAborted && getElapsed() < budget && !limit.IsCancellationRequested && canFallback())
                     {
                         for (var i = 0; i < chunkCount; i++)
                         {
                             if (completed[i]) continue;
-                            if (System.Diagnostics.Stopwatch.GetElapsedTime(started) >= budget || limit.IsCancellationRequested) break;
+                            if (getElapsed() >= budget || limit.IsCancellationRequested) break;
                             var (name, readOnly, canDrop) = listed[offset + i];
-                            var (ok, found) = await ScanSingleDatabaseAsync(connection, name, readOnly, canDrop, sid, statement, list, project, limit.Token, token);
+                            var (ok, found) = await scanSingleAsync(name, readOnly, canDrop, limit.Token);
                             completed[i] = true;
                             readOk[i] = ok;
                             foundPerDb[i] = found;
@@ -184,10 +192,55 @@ internal sealed partial class ActionService
                 databases.Add(new(name, readOnly, readOk[i]));
             }
         }
-        return (users, mapped, databases, Math.Max(0, total - listed.Count));
+        return (users, mapped, databases);
     }
 
-    private static bool IsBatchSentinel(SqlDataReader reader) =>
+    private static async Task ReadBatchResultSetsAsync<T, TReader>(
+        TReader reader,
+        IReadOnlyList<(string Name, bool ReadOnly, bool CanDrop)> listed,
+        int offset,
+        int chunkCount,
+        bool[] completed,
+        bool[] readOk,
+        List<T>?[] foundPerDb,
+        Func<string, bool, bool, TReader, T> project,
+        CancellationToken token)
+        where TReader : DbDataReader
+    {
+        var expectedIdx = 0;
+        List<T>? pending = null;
+        do
+        {
+            if (IsBatchSentinel(reader))
+            {
+                if (await reader.ReadAsync(token))
+                {
+                    var dbIdx = reader.GetInt32(0);
+                    var ok = !reader.IsDBNull(1) && reader.GetBoolean(1);
+                    if (dbIdx >= 0 && dbIdx < chunkCount && !completed[dbIdx])
+                    {
+                        completed[dbIdx] = true;
+                        if (ok && dbIdx == expectedIdx)
+                        {
+                            readOk[dbIdx] = true;
+                            foundPerDb[dbIdx] = pending;
+                        }
+                        expectedIdx = dbIdx + 1;
+                    }
+                }
+                pending = null;
+            }
+            else if (expectedIdx >= 0 && expectedIdx < chunkCount)
+            {
+                var (name, readOnly, canDrop) = listed[offset + expectedIdx];
+                pending = [];
+                while (await reader.ReadAsync(token)) pending.Add(project(name, readOnly, canDrop, reader));
+            }
+        }
+        while (await reader.NextResultAsync(token));
+    }
+
+    private static bool IsBatchSentinel(DbDataReader reader) =>
         reader.FieldCount == 2
         && string.Equals(reader.GetName(0), "db_index", StringComparison.Ordinal)
         && string.Equals(reader.GetName(1), "ok", StringComparison.Ordinal);

@@ -1115,9 +1115,10 @@ internal sealed class ColdSearchSession
 
             var shapes = resolved.Shapes;
             var nameScratch = ColdSearchSlot.TailNameScratch(slot.Scratch.AsSpan(0, InSlotNamesTempBytes));
+            var checkedCount = 0;
             foreach (var at in u.StreamedNamesBatch!)
             {
-                if ((at & 255) == 0) token.ThrowIfCancellationRequested();
+                if ((checkedCount++ & 255) == 0) token.ThrowIfCancellationRequested();
                 if (!resolved.TryGetEntry(at, out var eData)) continue;
                 var shape = shapes[eData.Shape];
                 var name = resolved.GetName(at);

@@ -986,7 +986,7 @@ internal sealed class StubNamesScanFilter
     public bool FeedBlock(ReadOnlySpan<byte> block, bool isLastBlock)
     {
         var pos = 0;
-        var readShapes = shapes.Length == 0 && (pass == 0 || !usePreFilter);
+        var readShapes = pass == 0 || !usePreFilter;
         while (true)
         {
             switch (phase)
@@ -1022,6 +1022,7 @@ internal sealed class StubNamesScanFilter
                     shapeCount = BinaryPrimitives.ReadInt32LittleEndian(sc);
                     if (shapeCount < 0 || shapeCount > IndexFileLimits.Shapes) return false;
                     if (readShapes) shapes = new ObjectShapes.Shape[shapeCount];
+                    else if (shapeCount != shapes.Length) return false;
                     itemIndex = 0;
                     phase = shapeCount > 0 ? Phase.ShapeKind : Phase.SectionCounts;
                     break;

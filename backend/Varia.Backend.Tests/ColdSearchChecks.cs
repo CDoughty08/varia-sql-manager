@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using Varia.Backend.Protocol;
 using Varia.Backend.Search;
@@ -802,7 +803,71 @@ internal static class ColdSearchChecks
                 $"M12b: > 7.5 MiB stub-only Names pre-filter-bypassed kind-filtered search succeeds without partial (hits={kindCold.Count}, partial={kindPartial})");
         }
 
-        // P9a: Streaming SqliteBlob read safely rejects non-blob / oversized / tampered blocks and reports cold damage without throwing.
+        // M12b (block-boundary split): StubNamesScanFilter keeps reading shapes and SectionCounts/keptShapes across block boundaries,
+        // and rejects mismatched shapeCount on Pass 1.
+        {
+            var budget = new IndexBudget(16 * 1024 * 1024);
+            var pool = new StringPool(budget);
+            var splitUnit = BuildSqlUnit(budget, pool, "SplitShapesDb", b =>
+            {
+                AddObj(b, "table", "tables", "dbo", "v_TableNeedle");
+                AddObj(b, "view", "views", "dbo", "v_ViewNeedle");
+                AddObj(b, "procedure", "storedProcedures", "dbo", "v_ProcNeedle");
+            }, modules: 0);
+            var rawNames = EncodeRawNames(IndexUnit.Of(splitUnit, IndexUnitKind.Database), out var splitSummary);
+
+            // Feed rawNames in 11-byte blocks (splits mid-Shapes, before SectionCounts, mid-SectionCounts, mid-entries).
+            static bool FeedChunked(StubNamesScanFilter filter, byte[] data, int chunkSize)
+            {
+                for (var off = 0; off < data.Length && !filter.Finished; off += chunkSize)
+                {
+                    var len = Math.Min(chunkSize, data.Length - off);
+                    if (!filter.FeedBlock(data.AsSpan(off, len), off + len >= data.Length)) return false;
+                }
+                return true;
+            }
+
+            // (a) Pre-filter ON (Pass 0 + Pass 1) with kind filter ["view"] across 11-byte chunks:
+            var viewOnly = new HashSet<string>(StringComparer.Ordinal) { "view" };
+            var qPre = new SearchQuery("Needle", CaseSensitive: false, WholeWord: false, Regex: false, Names: true, Definitions: false, Kinds: viewOnly, Database: null, Limit: 100);
+            var (pfPre, _) = ColdSearchPreFilter.Create(qPre);
+            var fPre = new StubNamesScanFilter(splitSummary, pfPre, dbNameMatchesPreFilter: false, qPre, hotScannedEntries: 0);
+            var pass0Ok = FeedChunked(fPre, rawNames, 11) && !fPre.Finished;
+            var pass1Ok = FeedChunked(fPre, rawNames, 11) && fPre.Finished;
+            var preBatch = new List<int>();
+            var preCur = 0;
+            fPre.CollectNextBatch(ref preCur, preBatch, 16);
+            check(pfPre.Active && pass0Ok && pass1Ok
+                && fPre.Shapes.Length == 3 && fPre.Shapes.All(s => s.Kind is not null && s.Folder is not null)
+                && preBatch.Count == 1 && preBatch[0] == 1,
+                $"M12b: StubNamesScanFilter handles Shapes/SectionCounts split across blocks with pre-filter ON (p0={pass0Ok}, p1={pass1Ok}, shapes={fPre.Shapes.Length}, cands={preBatch.Count})");
+
+            // (b) Pre-filter OFF (short query "v_") with kind filter ["view"] across 11-byte chunks:
+            var qNoPre = new SearchQuery("v_", CaseSensitive: false, WholeWord: false, Regex: false, Names: true, Definitions: false, Kinds: viewOnly, Database: null, Limit: 100);
+            var (pfNoPre, _) = ColdSearchPreFilter.Create(qNoPre);
+            var fNoPre = new StubNamesScanFilter(splitSummary, pfNoPre, dbNameMatchesPreFilter: false, qNoPre, hotScannedEntries: 0);
+            var noPreOk = FeedChunked(fNoPre, rawNames, 11) && fNoPre.Finished;
+            var noPreBatch = new List<int>();
+            var noPreCur = 0;
+            fNoPre.CollectNextBatch(ref noPreCur, noPreBatch, 16);
+            check(!pfNoPre.Active && noPreOk
+                && fNoPre.Shapes.Length == 3 && fNoPre.Shapes.All(s => s.Kind is not null && s.Folder is not null)
+                && noPreBatch.Count == 1 && noPreBatch[0] == 1,
+                $"M12b: StubNamesScanFilter preserves keptShapes across block splits with pre-filter OFF (ok={noPreOk}, shapes={fNoPre.Shapes.Length}, cands={noPreBatch.Count})");
+
+            // (c) Pass 1 rejects tampered shapeCount != shapes.Length:
+            var fTamper = new StubNamesScanFilter(splitSummary, pfPre, dbNameMatchesPreFilter: false, qPre, hotScannedEntries: 0);
+            var tPass0 = FeedChunked(fTamper, rawNames, 11) && !fTamper.Finished;
+            var tampered = (byte[])rawNames.Clone();
+            // Header layout for Database: u16 unitFlags(2) + text("SplitShapesDb": 1+4+13=18) + headerCounts(12) -> shapeCount at offset 32.
+            var shapeCountOffset = 2 + 1 + 4 + Encoding.UTF8.GetByteCount("SplitShapesDb") + 12;
+            BinaryPrimitives.WriteInt32LittleEndian(tampered.AsSpan(shapeCountOffset, 4), 2);
+            var tPass1Rejected = !FeedChunked(fTamper, tampered, 11);
+            check(tPass0 && tPass1Rejected,
+                $"M12b: StubNamesScanFilter rejects mismatched shapeCount on Pass 1 (p0={tPass0}, rejected={tPass1Rejected})");
+        }
+
+        // P9a: Streaming SqliteBlob read safely rejects non-blob, zero-length, oversized, and length-mismatched blocks without throwing.
         using (var dir = new TempFolder("t5-blob-damage"))
         {
             using var service = new ObjectSearchService(new FreshnessChecks.ProfileHost());
@@ -813,32 +878,115 @@ internal static class ColdSearchChecks
             var connId = Guid.NewGuid().ToString();
             var scope = IndexStoreScope.SqlServer("srv-blob-dmg", "sa", ownDatabase: false)!;
             var conn = service.IndexForChecks(connId, scope);
-            var dmgUnit = BuildSqlUnit(service.Budget, service.Pool, "DmgDb", b =>
+            var dmgTextUnit = BuildSqlUnit(service.Budget, service.Pool, "DmgTextDb", b =>
+                AddObj(b, "procedure", "storedProcedures", "dbo", "DmgTextProc", "CREATE PROC dbo.DmgTextProc AS SELECT 'DmgTextNeedle';"), modules: 1);
+            var dmgZeroUnit = BuildSqlUnit(service.Budget, service.Pool, "DmgZeroDb", b =>
+                AddObj(b, "procedure", "storedProcedures", "dbo", "DmgZeroProc", "CREATE PROC dbo.DmgZeroProc AS SELECT 'DmgZeroNeedle';"), modules: 1);
+            var dmgOverUnit = BuildSqlUnit(service.Budget, service.Pool, "DmgOverDb", b =>
+                AddObj(b, "procedure", "storedProcedures", "dbo", "DmgOverProc", "CREATE PROC dbo.DmgOverProc AS SELECT 'DmgOverNeedle';"), modules: 1);
+            var validBlobUnit = BuildSqlUnit(service.Budget, service.Pool, "ValidBlobDb", b =>
+                AddObj(b, "procedure", "storedProcedures", "dbo", "ValidBlobProc", "CREATE PROC dbo.ValidBlobProc AS SELECT 'ValidBlobNeedle';"), modules: 1);
+            foreach (var u in new[] { dmgTextUnit, dmgZeroUnit, dmgOverUnit, validBlobUnit })
             {
-                AddObj(b, "procedure", "storedProcedures", "dbo", "DmgProc", "CREATE PROC dbo.DmgProc AS SELECT 'DmgNeedle';");
-            }, modules: 1);
-            dmgUnit.Number = service.Store.ReadNumber();
-            conn.Put(dmgUnit);
-            await service.Store.Idle();
-            conn.Evict(dmgUnit, IndexLedgerTier.Definitions);
+                u.Number = service.Store.ReadNumber();
+                conn.Put(u);
+                await service.Store.Idle();
+            }
+            foreach (var u in new[] { dmgTextUnit, dmgZeroUnit, dmgOverUnit, validBlobUnit })
+                conn.Evict(u, IndexLedgerTier.Definitions);
 
-            // Corrupt the stored Definitions block into a TEXT value directly in SQLite to verify typeof(block) == 'blob' check.
+            // Corrupt 3 separate units directly in SQLite (non-blob TEXT, ZEROBLOB(0), ZEROBLOB(> MostSealedBlock)) and exercise IndexDbSlice.ReadBlob directly on the 4th.
             var dbFile = Directory.GetFiles(dir.StorePath, "index-*.db").Single();
             await service.Store.WaitAsync(CancellationToken.None);
+            long validRowId = -1;
+            int validLen = -1;
             using (var rawConn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbFile};Pooling=False"))
             {
                 rawConn.Open();
-                using var cmd = rawConn.CreateCommand();
-                cmd.CommandText = "UPDATE parts SET block = 'not-a-blob' WHERE section = @sec";
-                cmd.Parameters.AddWithValue("@sec", (long)IndexSection.Definitions);
-                cmd.ExecuteNonQuery();
+                var unitRows = new List<(long RowId, int Len)>();
+                using (var q = rawConn.CreateCommand())
+                {
+                    q.CommandText = "SELECT rowid, octet_length(block) FROM parts WHERE section = @sec ORDER BY rowid";
+                    q.Parameters.AddWithValue("@sec", (long)IndexSection.Definitions);
+                    using var r = q.ExecuteReader();
+                    while (r.Read()) unitRows.Add((r.GetInt64(0), (int)r.GetInt64(1)));
+                }
+                check(unitRows.Count == 4, $"P9a setup: found 4 Definitions part rows (got {unitRows.Count})");
+
+                // Direct IndexDbSlice.ReadBlob boundary checks on the valid row before any corruption:
+                validRowId = unitRows[3].RowId;
+                validLen = unitRows[3].Len;
+                var slice = new IndexDb.IndexDbSlice(rawConn, 0);
+                var buf = new byte[validLen + 16];
+                var okRead = slice.ReadBlob("parts", "block", validRowId, validLen, buf);
+                var zeroExpected = slice.ReadBlob("parts", "block", validRowId, 0, buf);
+                var negExpected = slice.ReadBlob("parts", "block", validRowId, -1, buf);
+                var smallDest = slice.ReadBlob("parts", "block", validRowId, validLen, buf.AsSpan(0, Math.Max(0, validLen - 1)));
+                var wrongShort = slice.ReadBlob("parts", "block", validRowId, validLen - 1, buf);
+                var wrongLong = slice.ReadBlob("parts", "block", validRowId, validLen + 1, buf);
+                var missingRow = slice.ReadBlob("parts", "block", 999_999_999L, validLen, buf);
+                check(okRead == validLen && zeroExpected == -1 && negExpected == -1 && smallDest == -1 && wrongShort == -1 && wrongLong == -1 && missingRow == -1,
+                    $"P9a: IndexDbSlice.ReadBlob reads exact length and returns -1 on invalid expectedLength/destination/rowid (ok={okRead}/{validLen})");
+
+                using (var cmd = rawConn.CreateCommand())
+                {
+                    cmd.CommandText = "UPDATE parts SET block = 'not-a-blob' WHERE rowid = @r";
+                    cmd.Parameters.AddWithValue("@r", unitRows[0].RowId);
+                    cmd.ExecuteNonQuery();
+                }
+                using (var cmd = rawConn.CreateCommand())
+                {
+                    cmd.CommandText = "UPDATE parts SET block = ZEROBLOB(0) WHERE rowid = @r";
+                    cmd.Parameters.AddWithValue("@r", unitRows[1].RowId);
+                    cmd.ExecuteNonQuery();
+                }
+                using (var cmd = rawConn.CreateCommand())
+                {
+                    cmd.CommandText = $"UPDATE parts SET block = ZEROBLOB({IndexStore.MostSealedBlock + 8}) WHERE rowid = @r";
+                    cmd.Parameters.AddWithValue("@r", unitRows[2].RowId);
+                    cmd.ExecuteNonQuery();
+                }
             }
 
-            var dmgHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "DmgNeedle", In: "definitions", Database: "DmgDb", Surface: "tab:dmg"), CancellationToken.None);
-            var (dmgCold, _, _, dmgPartial) = await DrainColdAsync(service, connId, dmgHot.Cold!.SearchId);
-            check(dmgPartial && dmgCold.Count == 0,
-                $"P9a: non-blob block in SQLite is safely rejected by ReadBlobIntoScratch and marked partial (partial={dmgPartial}, hits={dmgCold.Count})");
+            var textHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "DmgTextNeedle", In: "definitions", Database: "DmgTextDb", Surface: "tab:dmg-text"), CancellationToken.None);
+            var (textCold, _, _, textPartial) = await DrainColdAsync(service, connId, textHot.Cold!.SearchId);
+            var zeroHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "DmgZeroNeedle", In: "definitions", Database: "DmgZeroDb", Surface: "tab:dmg-zero"), CancellationToken.None);
+            var (zeroCold, _, _, zeroPartial) = await DrainColdAsync(service, connId, zeroHot.Cold!.SearchId);
+            var overHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "DmgOverNeedle", In: "definitions", Database: "DmgOverDb", Surface: "tab:dmg-over"), CancellationToken.None);
+            var (overCold, _, _, overPartial) = await DrainColdAsync(service, connId, overHot.Cold!.SearchId);
+            var validHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "ValidBlobNeedle", In: "definitions", Database: "ValidBlobDb", Surface: "tab:dmg-ok"), CancellationToken.None);
+            var (validCold, _, _, validPartial) = await DrainColdAsync(service, connId, validHot.Cold!.SearchId);
+            check(textPartial && textCold.Count == 0
+                && zeroPartial && zeroCold.Count == 0
+                && overPartial && overCold.Count == 0
+                && !validPartial && validCold.Count == 1,
+                $"P9a: ReadBlobIntoScratch rejects TEXT, ZEROBLOB(0), and oversized blobs as partial without throwing while valid unit succeeds (text={textPartial}, zero={zeroPartial}, over={overPartial}, valid={validCold.Count})");
         }
+    }
+
+    private static byte[] EncodeRawNames(IndexUnit unit, out IndexUnitSummary summary)
+    {
+        var plan = IndexUnitCodec.Prepare(unit, listingBytes: 0);
+        var sink = new RawNamesCollector();
+        summary = IndexUnitCodec.Encode(unit, plan, ReadOnlySpan<byte>.Empty, sink, CancellationToken.None);
+        return sink.ToArray();
+    }
+
+    private sealed class RawNamesCollector : IIndexBlockSink
+    {
+        private readonly MemoryStream raw = new();
+        private readonly byte[] scratch = new byte[IndexUnitCodec.NamesBlockBytes + 1024];
+
+        public void Block(IndexSection section, int number, ReadOnlySpan<byte> payload)
+        {
+            if (section != IndexSection.Names) return;
+            if (!IndexUnitCodec.TryUnframeInto(payload, scratch, out var rawLen, out var inPlace))
+                throw new InvalidOperationException("Failed to unframe Names block in test.");
+            if (inPlace) raw.Write(payload.Slice(5, rawLen));
+            else raw.Write(scratch, 0, rawLen);
+        }
+
+        public byte[] ToArray() => raw.ToArray();
     }
 
     // ---- Helpers ----
