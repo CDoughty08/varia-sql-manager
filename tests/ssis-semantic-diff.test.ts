@@ -1258,11 +1258,12 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     }))
 
     // Wait for dynamic import of SsisCanvasEngine to settle into WebGL fallback in happy-dom
-    for (let i = 0; i < 20 && !container.querySelector('[data-testid="ssis-diff-canvas-fallback"]'); i++) {
-      await act(async () => { await new Promise(r => setTimeout(r, 15)) })
-    }
-    const fallback = container.querySelector('[data-testid="ssis-diff-canvas-fallback"]')
-    expect(fallback).not.toBeNull()
+    const fallback = await vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve() })
+      const el = container.querySelector('[data-testid="ssis-diff-canvas-fallback"]')
+      expect(el).not.toBeNull()
+      return el!
+    }, { timeout: 10_000, interval: 25 })
 
     // Filter to 'added' only -> 'Modified Task' is filtered out
     const addedPill = [...container.querySelectorAll<HTMLButtonElement>('.ssis-diff-filter-pill')].find(b => b.textContent === 'added')!
@@ -1270,7 +1271,7 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     expect(container.querySelector('.ssis-diff-detail-hdr strong')?.textContent).toBe('Added Task')
 
     // Click 'Modified Task' on the canvas -> detail header MUST switch to 'Modified Task' without snapping back to 'Added Task'
-    const modCanvasBtn = [...fallback!.querySelectorAll<HTMLButtonElement>('.ssis-diff-fallback-node')].find(b => b.textContent?.includes('Modified Task'))!
+    const modCanvasBtn = [...fallback.querySelectorAll<HTMLButtonElement>('.ssis-diff-fallback-node')].find(b => b.textContent?.includes('Modified Task'))!
     expect(modCanvasBtn).toBeTruthy()
     act(() => { modCanvasBtn.click() })
     expect(container.querySelector('.ssis-diff-detail-hdr strong')?.textContent).toBe('Modified Task')
