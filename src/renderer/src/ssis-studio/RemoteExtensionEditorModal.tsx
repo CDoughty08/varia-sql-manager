@@ -538,18 +538,20 @@ export default function RemoteExtensionEditorModal({
       </div>
 
       <div className="connection-scroll ssis-modal-body ssis-ext-body">
-        {pendingAction && <div className="ssis-editor-discard-banner" role="alertdialog" aria-label="Unsaved extension property changes">
+        {pendingAction && <div className="ssis-ed-banner warn" role="alertdialog" aria-label="Unsaved extension property changes">
+          <Icon name="warning" />
           <span>
             {pendingAction === 'winforms'
               ? `You have ${dirtyNames.size} unsaved ${dirtyNames.size === 1 ? 'change' : 'changes'}. Discard them and open Native WinForms Editor?`
               : `You have ${dirtyNames.size} unsaved ${dirtyNames.size === 1 ? 'change' : 'changes'}. Discard changes and close?`}
           </span>
-          <div className="ssis-editor-discard-actions">
-            <button type="button" className="ui-button" onClick={() => setPendingAction(null)}>Keep Editing</button>
-            <button type="button" className="ui-button primary" onClick={confirmPendingAction}>
-              {pendingAction === 'winforms' ? 'Discard & Open WinForms' : 'Discard & Close'}
-            </button>
-          </div>
+          <div className="ssis-ed-spacer" />
+          <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setPendingAction(null)}>
+            Keep Editing
+          </button>
+          <button type="button" className="ui-button primary" onClick={confirmPendingAction}>
+            {pendingAction === 'winforms' ? 'Discard & Open WinForms' : 'Discard & Close'}
+          </button>
         </div>}
         {inspect.warnings && inspect.warnings.length > 0 && <div className="ssis-rhost-banner is-info" role="note">
           <Icon name="info" />

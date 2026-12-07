@@ -14,9 +14,12 @@ import type {
   SsisBlueprintReapplyResult
 } from '../../../shared/ssis-studio/blueprints'
 import type { SsisConnectionManagerView } from '../../../shared/ssis-studio/connections'
+import type { SsisDataFlowGraphDto } from '../../../shared/ssis-studio/dataflow'
 import type { SsisSemanticDiffItemDto, SsisSemanticDiffPropertyDto } from '../../../shared/ssis-studio/diff'
 import { formatDfConnectionManagerId } from '../../../shared/ssis-studio/editor-codecs'
+import type { SsisExecutableDto } from '../../../shared/ssis-studio/graph'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
 import type { UpstreamColumnOption } from './BlueprintInstantiateModal'
@@ -62,6 +65,97 @@ function sortInstances(items: readonly SsisBlueprintInstanceUpdateView[]): reado
 function buildConnectionRefId(conn: SsisConnectionManagerView): string {
   const scopePrefix = conn.scope === 'project' ? 'Project' : 'Package'
   return `${scopePrefix}.ConnectionManagers[${conn.name}]`
+}
+
+function collectDataFlowTaskIds(executables: readonly SsisExecutableDto[]): readonly string[] {
+  const seen = new Set<string>()
+  const ids: string[] = []
+  const walk = (list: readonly SsisExecutableDto[]) => {
+    for (const exec of list) {
+      if ((exec.hasDataFlow || exec.kind === 'DataFlow') && exec.id && !seen.has(exec.id)) {
+        seen.add(exec.id)
+        ids.push(exec.id)
+      }
+      if (exec.executables?.length) walk(exec.executables)
+      for (const eh of exec.eventHandlers ?? []) {
+        if (eh.executables?.length) walk(eh.executables)
+      }
+    }
+  }
+  walk(executables)
+  return ids
+}
+
+function extractUpstreamColumnsFromDataFlows(
+  dataFlows: readonly SsisDataFlowGraphDto[],
+  memberIds: readonly string[]
+): readonly UpstreamColumnOption[] {
+  if (dataFlows.length === 0) return emptyUpstreamColumns
+  const memberSet = new Set(memberIds.filter(Boolean))
+  const matchedFlows = memberSet.size > 0
+    ? dataFlows.filter(df => df.components.some(c => memberSet.has(c.id) || memberSet.has(c.refId)))
+    : []
+  const targetFlows = matchedFlows.length > 0 ? matchedFlows : dataFlows
+
+  const collectFromComponents = (includeMembers: boolean): UpstreamColumnOption[] => {
+    const seen = new Set<string>()
+    const out: UpstreamColumnOption[] = []
+    for (const df of targetFlows) {
+      for (const comp of df.components) {
+        const isMember = memberSet.has(comp.id) || memberSet.has(comp.refId)
+        if (!includeMembers && isMember) continue
+        const primaryOutput = comp.outputs?.find(o => !o.isErrorOut) ?? comp.outputs?.[0]
+        const defaultOutputId = primaryOutput?.id ?? `${comp.id}:out`
+        const defaultOutputName = primaryOutput?.name ?? 'Output'
+        for (const col of comp.columns ?? []) {
+          if (col.isErrorColumn || !col.lineageId || seen.has(col.lineageId)) continue
+          seen.add(col.lineageId)
+          out.push({
+            key: `${comp.id}:${defaultOutputId}:${col.lineageId}`,
+            componentId: col.componentId || comp.id,
+            componentName: col.componentName || col.originComponentName || comp.name,
+            outputId: defaultOutputId,
+            outputName: defaultOutputName,
+            lineageId: col.lineageId,
+            columnName: col.name,
+            dataType: col.formattedType || col.dataType,
+            length: col.length,
+            precision: col.precision,
+            scale: col.scale,
+            codePage: col.codePage
+          })
+        }
+        for (const output of comp.outputDetails ?? []) {
+          if (output.isErrorOut) continue
+          for (const col of output.outputColumns ?? []) {
+            if (!col.lineageId || seen.has(col.lineageId)) continue
+            seen.add(col.lineageId)
+            out.push({
+              key: `${comp.id}:${output.id}:${col.lineageId}`,
+              componentId: comp.id,
+              componentName: comp.name,
+              outputId: output.id,
+              outputName: output.name,
+              lineageId: col.lineageId,
+              columnName: col.name,
+              dataType: col.dataType,
+              length: col.length,
+              precision: col.precision,
+              scale: col.scale,
+              codePage: col.codePage
+            })
+          }
+        }
+      }
+    }
+    return out
+  }
+
+  const nonMemberCols = collectFromComponents(false)
+  const result = nonMemberCols.length > 0 ? nonMemberCols : collectFromComponents(true)
+  return result.sort((a, b) =>
+    a.componentName.localeCompare(b.componentName) || a.columnName.localeCompare(b.columnName)
+  )
 }
 
 function visibleSlotEntries(bindings: Readonly<Record<string, string>>): readonly { readonly kind: string; readonly slot: string; readonly target: string }[] {
@@ -189,6 +283,9 @@ export default function BlueprintUpdateModal({
   const [overridesForKey, setOverridesForKey] = useState<string | null>(null)
 
   const [returnFocus] = useState(focusToReturn)
+  const workbench = useOptionalWorkbench()
+  const [autoDataFlowsByPackage, setAutoDataFlowsByPackage] = useState<Readonly<Record<string, readonly SsisDataFlowGraphDto[]>>>({})
+  const autoDataFlowsCacheRef = useRef<Map<string, readonly SsisDataFlowGraphDto[]>>(new Map())
   const dialogRef = useRef<HTMLDivElement | null>(null)
   const aliveRef = useRef(true)
   const loadSeqRef = useRef(0)
@@ -215,6 +312,8 @@ export default function BlueprintUpdateModal({
       const sorted = sortInstances(res.instances)
       setInstances(sorted)
       lastPreviewedKeyRef.current = null
+      autoDataFlowsCacheRef.current.clear()
+      setAutoDataFlowsByPackage(prev => (Object.keys(prev).length === 0 ? prev : {}))
       setRefreshGen(g => g + 1)
       setSelectedKey(prev => {
         const candidate = preserveSelectedKey !== undefined ? preserveSelectedKey : prev
@@ -269,12 +368,74 @@ export default function BlueprintUpdateModal({
     [availableConnections]
   )
 
+  const selectedPackageId = selectedInstance?.packageId ?? ''
+  const selectedMissingInputColumnCount = selectedInstance?.missingRequiredSlots.inputColumns.length ?? 0
+  const hasExplicitUpstreamColumns = Boolean(
+    (selectedPackageId && (upstreamColumnsByPackage[selectedPackageId]?.length ?? 0) > 0)
+    || upstreamColumns.length > 0
+  )
+
+  // Auto-load Data Flow upstream columns from SsisStudioService when caller props do not supply them (e.g. Shell.tsx).
+  useEffect(() => {
+    if (
+      !selectedInstance
+      || selectedInstance.kind !== 'dataFlow'
+      || selectedMissingInputColumnCount === 0
+      || hasExplicitUpstreamColumns
+    ) {
+      return
+    }
+    const ssisStudio = workbench?.ssisStudio
+    if (!ssisStudio || typeof ssisStudio.loadPackageGraph !== 'function' || typeof ssisStudio.loadDataFlow !== 'function') {
+      return
+    }
+    const pkgId = selectedInstance.packageId
+    const cached = autoDataFlowsCacheRef.current.get(pkgId)
+    if (cached) {
+      setAutoDataFlowsByPackage(prev => (prev[pkgId] === cached ? prev : { ...prev, [pkgId]: cached }))
+      return
+    }
+    let cancelled = false
+    void (async () => {
+      try {
+        const graph = await ssisStudio.loadPackageGraph(pkgId)
+        if (cancelled || !aliveRef.current) return
+        const taskIds = collectDataFlowTaskIds(graph.executables ?? [])
+        if (taskIds.length === 0) {
+          autoDataFlowsCacheRef.current.set(pkgId, [])
+          setAutoDataFlowsByPackage(prev => ({ ...prev, [pkgId]: [] }))
+          return
+        }
+        const settled = await Promise.allSettled(
+          taskIds.map(taskId => ssisStudio.loadDataFlow({ packageId: pkgId, taskId }))
+        )
+        if (cancelled || !aliveRef.current) return
+        const loadedFlows: SsisDataFlowGraphDto[] = []
+        for (const res of settled) {
+          if (res.status === 'fulfilled' && res.value) loadedFlows.push(res.value)
+        }
+        autoDataFlowsCacheRef.current.set(pkgId, loadedFlows)
+        setAutoDataFlowsByPackage(prev => ({ ...prev, [pkgId]: loadedFlows }))
+      } catch {
+        // Fall back silently to manual lineageId input when package/data-flow metadata cannot be loaded.
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [hasExplicitUpstreamColumns, refreshGen, selectedInstance, selectedMissingInputColumnCount, workbench])
+
   const availableUpstreamColumns = useMemo<readonly UpstreamColumnOption[]>(() => {
     if (!selectedInstance) return []
     const byPkg = upstreamColumnsByPackage[selectedInstance.packageId]
     if (byPkg && byPkg.length > 0) return byPkg
-    return upstreamColumns
-  }, [selectedInstance, upstreamColumns, upstreamColumnsByPackage])
+    if (upstreamColumns.length > 0) return upstreamColumns
+    const autoFlows = autoDataFlowsByPackage[selectedInstance.packageId]
+    if (autoFlows && autoFlows.length > 0) {
+      return extractUpstreamColumnsFromDataFlows(autoFlows, selectedInstance.memberIds)
+    }
+    return emptyUpstreamColumns
+  }, [autoDataFlowsByPackage, selectedInstance, upstreamColumns, upstreamColumnsByPackage])
 
   const selectedKind = selectedInstance?.kind
 

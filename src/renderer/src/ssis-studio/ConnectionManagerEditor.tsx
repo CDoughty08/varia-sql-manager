@@ -99,14 +99,15 @@ export default function ConnectionManagerEditor({
   const [retainSameConnection, setRetainSameConnection] = useState<boolean>(initialConnection?.retainSameConnection ?? false)
 
   // Structured non-secret fields
-  // In edit mode, preserve omitted TLS/timeout keywords as undefined instead of injecting SQL-Server-specific defaults.
+  // In edit mode, preserve omitted Integrated Security / TLS / timeout keywords instead of injecting SQL-Server defaults.
   const isEdit = mode === 'edit' && Boolean(initialConnection)
+  const initialIntegratedSecurity = isEdit
+    ? (initialFields.integratedSecurity ?? false)
+    : (initialFields.integratedSecurity ?? (initialKind === 'oledb' || initialKind === 'adonet' ? !initialFields.userId : false))
   const [server, setServer] = useState<string>(initialFields.server ?? '')
   const [database, setDatabase] = useState<string>(initialFields.database ?? '')
   const [provider, setProvider] = useState<string>(initialFields.provider ?? (initialKind === 'excel' ? 'Microsoft.ACE.OLEDB.12.0' : 'MSOLEDBSQL.1'))
-  const [integratedSecurity, setIntegratedSecurity] = useState<boolean>(
-    initialFields.integratedSecurity ?? (initialKind === 'oledb' || initialKind === 'adonet' ? !initialFields.userId : false)
-  )
+  const [integratedSecurity, setIntegratedSecurity] = useState<boolean>(initialIntegratedSecurity)
   const [userId, setUserId] = useState<string>(initialFields.userId ?? '')
   const [encrypt, setEncrypt] = useState<boolean | undefined>(isEdit ? initialFields.encrypt : (initialFields.encrypt ?? true))
   const [trustServerCertificate, setTrustServerCertificate] = useState<boolean | undefined>(
@@ -222,7 +223,7 @@ export default function ConnectionManagerEditor({
     server: initialFields.server ?? '',
     database: initialFields.database ?? '',
     provider: initialFields.provider ?? (initialKind === 'excel' ? 'Microsoft.ACE.OLEDB.12.0' : 'MSOLEDBSQL.1'),
-    integratedSecurity: initialFields.integratedSecurity ?? (initialKind === 'oledb' || initialKind === 'adonet' ? !initialFields.userId : false),
+    integratedSecurity: initialIntegratedSecurity,
     userId: initialFields.userId ?? '',
     encrypt: isEdit ? initialFields.encrypt : (initialFields.encrypt ?? true),
     trustServerCertificate: isEdit ? initialFields.trustServerCertificate : (initialFields.trustServerCertificate ?? false),

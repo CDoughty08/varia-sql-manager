@@ -848,6 +848,12 @@ export default function ScriptEditorTab({
     }
   }, [])
 
+  const applyModelSettings = useCallback((model: Monaco.editor.ITextModel) => {
+    const settingsService = workbench.settings
+    if (!settingsService || model.isDisposed?.() || typeof model.updateOptions !== 'function') return
+    model.updateOptions(settingsDocumentOptions(() => settingsService.getSnapshot().values).modelOptions())
+  }, [workbench.settings])
+
   // Mount Monaco C# editor, create per-file models, wire Roslyn providers & F12 Go-to-Definition.
   useEffect(() => {
     const container = containerRef.current
@@ -870,11 +876,6 @@ export default function ScriptEditorTab({
     contentListenersRef.current.clear()
     fileSyncSeqRef.current.clear()
     lastSyncedSeqRef.current.clear()
-
-    const applyModelSettings = (model: Monaco.editor.ITextModel) => {
-      if (!settingsService || model.isDisposed?.() || typeof model.updateOptions !== 'function') return
-      model.updateOptions(settingsDocumentOptions(() => settingsService.getSnapshot().values).modelOptions())
-    }
 
     for (const file of curSession.files) {
       const key = scriptFileKey(file.projectId, file.relativePath)
@@ -1125,7 +1126,7 @@ export default function ScriptEditorTab({
       modelsRef.current.clear()
       overflow.remove()
     }
-  }, [session.sessionId, workbench.monaco, workbench.editorOptions, workbench.settings, attachContentListener])
+  }, [session.sessionId, workbench.monaco, workbench.editorOptions, workbench.settings, attachContentListener, applyModelSettings])
 
   // Reconcile Monaco models when session.files changes within the same sessionId.
   useEffect(() => {
@@ -1175,6 +1176,7 @@ export default function ScriptEditorTab({
         const existing = monaco.editor.getModel(uri)
         model = existing ?? monaco.editor.createModel(file.content, file.language, uri)
         if (existing && existing.getValue() !== file.content) existing.setValue(file.content)
+        applyModelSettings(model)
         modelsRef.current.set(key, model)
         savedTextRef.current.set(key, file.content)
         syncedTextRef.current.set(key, file.content)
@@ -1192,7 +1194,7 @@ export default function ScriptEditorTab({
     if (!nextKeys.has(activeKeyRef.current) && defaultFile) {
       setActiveKey(scriptFileKey(defaultFile.projectId, defaultFile.relativePath))
     }
-  }, [session.sessionId, session.files, workbench.monaco, attachContentListener, defaultFile])
+  }, [session.sessionId, session.files, workbench.monaco, attachContentListener, applyModelSettings, defaultFile])
 
   // Sync active file model & read-only mode when user switches files in the left tree.
   useEffect(() => {

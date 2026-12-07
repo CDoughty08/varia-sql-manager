@@ -27,8 +27,30 @@ interface LocalOverrideState {
   readonly dataType?: string
 }
 
+const MAX_EVAL_OVERRIDES = 128
+
 function formatVariableToken(scope: string, name: string): string {
   return scope === 'Column' ? `[${name}]` : `@[${scope}::${name}]`
+}
+
+function isVariableReferencedInExpression(
+  exprLower: string,
+  scope: string,
+  name: string,
+  tokenLower: string
+): boolean {
+  if (!exprLower) return false
+  if (exprLower.includes(tokenLower)) return true
+  const nameLower = name.toLowerCase()
+  if (!nameLower) return false
+  if (scope === 'Column') {
+    if (exprLower.includes(`[${nameLower}]`)) return true
+    if (/^[a-z_][a-z0-9_]*$/i.test(name)) {
+      return new RegExp(`(?<![a-z0-9_])${nameLower}(?![a-z0-9_])`).test(exprLower)
+    }
+    return false
+  }
+  return exprLower.includes(`@[${nameLower}]`) || exprLower.includes(`@${nameLower}`)
 }
 
 function normalizeSsisOverrideType(rawType: string | undefined): string | undefined {
@@ -128,32 +150,78 @@ export default function ExpressionEditorModal({
     textareaEl?.focus()
   }, [textareaEl])
 
-  // Build IPC overrides payload combining request variables' previews (Data Flow columns & non-package contexts) and user overrides.
+  // Build IPC overrides payload combining user overrides first, then request variables' previews
+  // (prioritizing tokens referenced in the current expression) up to the backend's 128-override cap.
   const ipcOverrides = useMemo<Readonly<Record<string, SsisExpressionOverrideInput>>>(() => {
     const map: Record<string, SsisExpressionOverrideInput> = {}
-    for (const v of request.variables ?? []) {
-      const isColumn = v.scope === 'Column'
-      if (!isColumn && request.packageId) continue
-      const token = formatVariableToken(v.scope, v.name)
-      const normalizedType = normalizeSsisOverrideType(v.dataType)
-      const value = v.valuePreview !== undefined ? v.valuePreview : (isColumn ? defaultColumnSampleValue(normalizedType) : undefined)
-      if (value !== undefined || normalizedType) {
-        map[token] = {
-          ...(value !== undefined ? { value } : {}),
-          isNull: false,
-          ...(normalizedType ? { dataType: normalizedType } : {})
-        }
-      }
-    }
+    let count = 0
     for (const [token, entry] of Object.entries(overrides)) {
+      if (count >= MAX_EVAL_OVERRIDES) break
       map[token] = {
         ...(entry.isNull ? {} : { value: entry.value }),
         isNull: entry.isNull,
         ...(entry.dataType ? { dataType: entry.dataType } : {})
       }
+      count += 1
+    }
+    if (count >= MAX_EVAL_OVERRIDES) return map
+
+    const candidates: Array<{
+      readonly token: string
+      readonly tokenLower: string
+      readonly scope: string
+      readonly name: string
+      readonly payload: SsisExpressionOverrideInput
+    }> = []
+    const seen = new Set<string>(Object.keys(map))
+    for (const v of request.variables ?? []) {
+      const isColumn = v.scope === 'Column'
+      if (!isColumn && request.packageId) continue
+      const token = formatVariableToken(v.scope, v.name)
+      if (seen.has(token)) continue
+      const normalizedType = normalizeSsisOverrideType(v.dataType)
+      const value = v.valuePreview !== undefined ? v.valuePreview : (isColumn ? defaultColumnSampleValue(normalizedType) : undefined)
+      if (value === undefined && !normalizedType) continue
+      seen.add(token)
+      candidates.push({
+        token,
+        tokenLower: token.toLowerCase(),
+        scope: v.scope,
+        name: v.name,
+        payload: {
+          ...(value !== undefined ? { value } : {}),
+          isNull: false,
+          ...(normalizedType ? { dataType: normalizedType } : {})
+        }
+      })
+    }
+
+    if (count + candidates.length <= MAX_EVAL_OVERRIDES) {
+      for (const cand of candidates) {
+        map[cand.token] = cand.payload
+      }
+      return map
+    }
+
+    const exprLower = expression.toLowerCase()
+    const deferred: typeof candidates = []
+    for (const cand of candidates) {
+      if (isVariableReferencedInExpression(exprLower, cand.scope, cand.name, cand.tokenLower)) {
+        if (count < MAX_EVAL_OVERRIDES) {
+          map[cand.token] = cand.payload
+          count += 1
+        }
+      } else {
+        deferred.push(cand)
+      }
+    }
+    for (const cand of deferred) {
+      if (count >= MAX_EVAL_OVERRIDES) break
+      map[cand.token] = cand.payload
+      count += 1
     }
     return map
-  }, [overrides, request.packageId, request.variables])
+  }, [expression, overrides, request.packageId, request.variables])
 
   const ipcOverridesKey = useMemo(() => JSON.stringify(ipcOverrides), [ipcOverrides])
 

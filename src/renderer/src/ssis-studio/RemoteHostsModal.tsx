@@ -127,6 +127,12 @@ export default function RemoteHostsModal({
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     trapFocus(event)
+    if (event.key === 'Escape' && confirmRemoveId !== null && !isBusy) {
+      event.preventDefault()
+      event.stopPropagation()
+      setConfirmRemoveId(null)
+      return
+    }
     if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !isBusy) {
       event.preventDefault()
       event.stopPropagation()

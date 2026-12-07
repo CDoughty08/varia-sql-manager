@@ -130,6 +130,12 @@ export default function PluginManagerModal({
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     trapFocus(event)
+    if (event.key === 'Escape' && confirmRemoveKey !== null && !isBusy) {
+      event.preventDefault()
+      event.stopPropagation()
+      setConfirmRemoveKey(null)
+      return
+    }
     if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !isBusy) {
       event.preventDefault()
       event.stopPropagation()

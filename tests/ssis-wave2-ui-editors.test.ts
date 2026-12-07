@@ -1576,4 +1576,499 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     const removeColBtn = host.querySelector<HTMLButtonElement>('button[aria-label*="Remove"]')!
     expect(removeColBtn.disabled).toBe(false)
   })
+
+  it('H-25 (wide DF): ExpressionEditorModal caps ipcOverrides at 128 and prioritizes referenced columns + user overrides', async () => {
+    vi.useFakeTimers()
+    try {
+      const evaluate = vi.fn(async () => ({
+        valid: true,
+        resultValue: '42',
+        resultType: 'DT_I4',
+        isNull: false,
+        diagnostics: [],
+        tokens: [],
+        referencedVariables: []
+      }))
+      const wideCols = Array.from({ length: 160 }, (_, idx) => ({
+        scope: 'Column' as const,
+        name: `Col_${idx}`,
+        dataType: 'DT_I4',
+        valuePreview: String(idx)
+      }))
+      const { host } = mount(createElement(ExpressionEditorModal, {
+        request: {
+          projectId: 'proj-wide',
+          targetLabel: 'Derived Column',
+          propertyName: 'Expression',
+          initialExpression: '[Col_155] + 1',
+          packageId: 'pkg-wide',
+          variables: wideCols
+        },
+        evaluate,
+        onApply: vi.fn(),
+        onCancel: vi.fn()
+      }))
+      await act(async () => { vi.advanceTimersByTime(300); await Promise.resolve() })
+      expect(evaluate).toHaveBeenCalled()
+      const firstCall = (evaluate.mock.calls.at(-1) as unknown as [{ overrides?: Record<string, unknown> }])[0]
+      const keys = Object.keys(firstCall.overrides ?? {})
+      expect(keys.length).toBeLessThanOrEqual(128)
+      expect(keys).toContain('[Col_155]')
+      expect(firstCall.overrides?.['[Col_155]']).toMatchObject({ value: '155', dataType: 'DT_I4' })
+
+      // Switching expression to reference [Col_159] prioritizes [Col_159] within the 128 cap
+      const textarea = host.querySelector<HTMLTextAreaElement>('textarea')!
+      act(() => { setFieldValue(textarea, '[Col_159] + 2') })
+      await act(async () => { vi.advanceTimersByTime(300); await Promise.resolve() })
+      const secondCall = (evaluate.mock.calls.at(-1) as unknown as [{ overrides?: Record<string, unknown> }])[0]
+      const keys2 = Object.keys(secondCall.overrides ?? {})
+      expect(keys2.length).toBeLessThanOrEqual(128)
+      expect(keys2).toContain('[Col_159]')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('H-23 (Oracle/non-SQL edit): ConnectionManagerEditor does not inject Integrated Security=SSPI when editing a connection without Integrated Security or User ID', async () => {
+    const onSave = vi.fn(async () => {})
+    const { host } = mount(createElement(ConnectionManagerEditor, {
+      mode: 'edit',
+      project: { id: 'p1', name: 'Sales', projectFilePath: 'C:\\Sales.dtproj', packages: [] } as never,
+      trusted: true,
+      isStandalone: false,
+      initialConnection: {
+        id: 'cm-ora',
+        dtsId: '{CM-ORA}',
+        name: 'OracleSrc',
+        scope: 'project',
+        projectId: 'p1',
+        projectName: 'Sales',
+        secretSlotOwnerId: 'project:cm-ora',
+        kind: 'oledb',
+        creationName: 'OLEDB',
+        description: '',
+        delayValidation: false,
+        retainSameConnection: false,
+        hasPassword: false,
+        isSqlServerTarget: false,
+        parsedFields: { server: 'ORCL', provider: 'OraOLEDB.Oracle' },
+        sanitizedConnectionString: 'Provider=OraOLEDB.Oracle;Data Source=ORCL;',
+        propertyExpressions: []
+      } as SsisConnectionManagerView,
+      onSave,
+      onTest: vi.fn(async () => ({ ok: true, message: 'OK', elapsedMs: 5 } as never)),
+      onClose: vi.fn()
+    }))
+    const form = host.querySelector<HTMLFormElement>('form')!
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await Promise.resolve()
+    })
+    expect(onSave).toHaveBeenCalledTimes(1)
+    const saved = (onSave.mock.calls[0] as unknown as [{ connectionString: string }])[0]
+    expect(saved.connectionString).toContain('Provider=OraOLEDB.Oracle')
+    expect(saved.connectionString).toContain('Data Source=ORCL')
+    expect(saved.connectionString).not.toMatch(/Integrated Security\s*=\s*SSPI/i)
+  })
+
+  it('M-17 / M-28 (CSS contract): RemoteExtensionEditorModal uses styled .ssis-ed-banner.warn and styles.css defines it', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/renderer/src/styles.css'), 'utf8')
+    const extSrc = readFileSync(resolve(process.cwd(), 'src/renderer/src/ssis-studio/RemoteExtensionEditorModal.tsx'), 'utf8')
+    expect(css).toMatch(/\.ssis-ed-banner\b/)
+    expect(css).toMatch(/\.ssis-ed-spacer\b/)
+    expect(extSrc).not.toContain('ssis-editor-discard-banner')
+    expect(extSrc).not.toContain('ssis-editor-discard-actions')
+
+    const data: SsisRemoteExtensionInspectResponse = {
+      supported: true,
+      targetId: 'remote:1',
+      targetLabel: 'WIN-BUILD',
+      isRemote: true,
+      remoteWinFormsModes: ['embedded-stream'],
+      inspect: {
+        ok: true,
+        status: 'succeeded',
+        targetKind: 'task',
+        targetName: 'Custom Task',
+        creationName: 'Vendor.CustomTask',
+        reflectionMode: 'managedDts',
+        categories: ['General'],
+        properties: [{
+          name: 'Endpoint',
+          displayName: 'Endpoint',
+          category: 'General',
+          clrType: 'System.String',
+          editorKind: 'text',
+          value: 'https://a.example',
+          readOnly: false,
+          isSensitive: false
+        }]
+      }
+    }
+    const { host } = mount(createElement(RemoteExtensionEditorModal, {
+      data,
+      busy: false,
+      onApply: vi.fn(async () => ({ ok: true, message: 'ok', diagnostics: [] })),
+      onClose: vi.fn()
+    }))
+    const input = host.querySelector<HTMLInputElement>('#ssis-ext-prop-Endpoint')!
+    act(() => { setFieldValue(input, 'https://b.example') })
+    const closeBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Close')!
+    act(() => { closeBtn.click() })
+    const banner = host.querySelector<HTMLElement>('.ssis-ed-banner.warn[role="alertdialog"]')
+    expect(banner).not.toBeNull()
+    expect(banner!.querySelector('.ssis-ed-spacer')).not.toBeNull()
+    const keepBtn = [...banner!.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Keep Editing'))
+    expect(keepBtn?.getAttribute('data-control-variant')).toBe('secondary')
+  })
+
+  it('L-05 (workbench auto-load): BlueprintUpdateModal auto-loads Data Flow upstream columns via workbench.ssisStudio when props omit them', async () => {
+    const inst: SsisBlueprintInstanceUpdateView = {
+      packageId: 'pkg-df-1',
+      packageName: 'LoadSales.dtsx',
+      projectId: 'proj-1',
+      instanceId: 'inst-df-1',
+      blueprintName: 'AuditColumns',
+      kind: 'dataFlow',
+      status: 'updateAvailable',
+      installedVersion: '1.0.0',
+      latestVersion: '2.0.0',
+      hasLocalEdits: false,
+      slotBindings: {},
+      memberIds: ['comp-bp-1'],
+      missingRequiredSlots: {
+        connections: [],
+        parameters: [],
+        variables: [],
+        inputColumns: [{ name: 'CustomerKey', required: true }]
+      }
+    }
+    const previewRes: SsisBlueprintPreviewReapplyResult = {
+      instanceId: 'inst-df-1',
+      blueprintName: 'AuditColumns',
+      kind: 'dataFlow',
+      installedVersion: '1.0.0',
+      latestVersion: '2.0.0',
+      hasLocalEdits: false,
+      canApply: false,
+      warnings: [],
+      missingRequiredSlots: inst.missingRequiredSlots,
+      preservedSlotBindings: {},
+      updatedMemberIds: ['comp-bp-1'],
+      updatedContentHash: 'h-next',
+      updatedInstanceSnapshotHash: 's-next',
+      semanticDiff: {
+        summary: { total: 0, added: 0, removed: 0, modified: 0, controlFlow: 0, dataFlow: 0, variables: 0, parameters: 0, connections: 0, scripts: 0 },
+        items: []
+      } as never
+    }
+    const loadPackageGraph = vi.fn(async () => ({
+      packageId: 'pkg-df-1',
+      executables: [{
+        id: 'task-df-1',
+        refId: 'Package\\DF Load',
+        dtsId: '{DF-1}',
+        objectName: 'DF Load',
+        creationName: 'Microsoft.Pipeline',
+        kind: 'DataFlow',
+        isContainer: false,
+        disabled: false,
+        delayValidation: false,
+        hasDataFlow: true,
+        dataFlowComponentCount: 2,
+        propertyExpressions: [],
+        executables: [],
+        precedenceConstraints: [],
+        eventHandlers: []
+      }]
+    }))
+    const loadDataFlow = vi.fn(async () => ({
+      components: [
+        {
+          id: 'comp-src-1',
+          refId: 'Package\\DF Load\\OLE DB Source',
+          name: 'OLE DB Source',
+          componentClassId: 'Microsoft.OLEDBSource',
+          kind: 'OleDbSource',
+          role: 'Source',
+          displayLabel: 'OLE DB Source',
+          inputs: [],
+          outputs: [{ id: 'out-1', refId: 'out-1', name: 'Output', isErrorOut: false, columnCount: 1 }],
+          columns: [{
+            lineageId: 'Package\\DF Load\\OLE DB Source.Outputs[Out].Columns[CustomerKey]',
+            name: 'CustomerKey',
+            formattedType: 'DT_I4',
+            componentId: 'comp-src-1',
+            componentName: 'OLE DB Source',
+            originComponentId: 'comp-src-1',
+            originComponentName: 'OLE DB Source',
+            isErrorColumn: false,
+            isRenamed: false,
+            hasBrokenLineage: false
+          }]
+        },
+        {
+          id: 'comp-bp-1',
+          refId: 'Package\\DF Load\\Audit Derived',
+          name: 'Audit Derived',
+          componentClassId: 'Microsoft.DerivedColumn',
+          kind: 'DerivedColumn',
+          role: 'Transform',
+          displayLabel: 'Audit Derived',
+          inputs: [],
+          outputs: [],
+          columns: []
+        }
+      ],
+      paths: []
+    }))
+    const mockWorkbench = {
+      ssisStudio: { loadPackageGraph, loadDataFlow }
+    } as never
+
+    const { host } = mount(createElement(WorkbenchProvider, {
+      workbench: mockWorkbench,
+      children: createElement(BlueprintUpdateModal, {
+        onCheckUpdates: vi.fn(async () => ({ instances: [inst] })),
+        onPreviewReapply: vi.fn(async () => previewRes),
+        onReapply: vi.fn(async () => ({}) as never),
+        onClose: vi.fn()
+      })
+    }))
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(loadPackageGraph).toHaveBeenCalledWith('pkg-df-1')
+    expect(loadDataFlow).toHaveBeenCalledWith({ packageId: 'pkg-df-1', taskId: 'task-df-1' })
+    const picker = host.querySelector<HTMLSelectElement>('select[aria-label*="CustomerKey"]')
+    expect(picker).not.toBeNull()
+    const optionTexts = [...picker!.options].map(o => o.textContent ?? '')
+    expect(optionTexts.some(t => t.includes('CustomerKey') && t.includes('OLE DB Source'))).toBe(true)
+  })
+
+  it('H-26 / M-28 (polish): ScriptEditorTab applies model settings to reconciled files; Escape cancels Confirm Remove before closing RemoteHostsModal and PluginManagerModal', async () => {
+    // H-26: Newly reconciled file model receives updateOptions(modelOptions)
+    const createdModels: Array<{ uri: { toString: () => string }; updateOptions: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; isDisposed: () => boolean; getValue: () => string; setValue: (v: string) => void; onDidChangeContent: () => { dispose: () => void } }> = []
+    const modelMap = new Map<string, typeof createdModels[number]>()
+    const mkModel = (content: string, uriStr: string) => {
+      let value = content
+      let disposed = false
+      const m = {
+        uri: { toString: () => uriStr },
+        updateOptions: vi.fn(),
+        dispose: vi.fn(() => { disposed = true }),
+        isDisposed: () => disposed,
+        getValue: () => value,
+        setValue: (v: string) => { value = v },
+        onDidChangeContent: () => ({ dispose: () => {} })
+      }
+      createdModels.push(m)
+      modelMap.set(uriStr, m)
+      return m
+    }
+    const mockWorkbench = {
+      platform: 'win32',
+      monaco: {
+        KeyMod: { CtrlCmd: 2048 },
+        KeyCode: { KeyS: 49, F12: 70 },
+        MarkerSeverity: { Error: 8, Warning: 4, Info: 2 },
+        Uri: { parse: (s: string) => ({ toString: () => s }) },
+        editor: {
+          getModel: (uri: { toString: () => string }) => modelMap.get(uri.toString()) ?? null,
+          createModel: (content: string, _lang: string, uri: { toString: () => string }) => mkModel(content, uri.toString()),
+          setModelMarkers: vi.fn(),
+          create: () => ({
+            getModel: () => createdModels[0] ?? null,
+            setModel: vi.fn(),
+            updateOptions: vi.fn(),
+            addAction: () => ({ dispose: () => {} }),
+            onDidChangeCursorPosition: () => ({ dispose: () => {} }),
+            getDomNode: () => document.createElement('div'),
+            dispose: vi.fn()
+          })
+        },
+        languages: {
+          registerCompletionItemProvider: () => ({ dispose: () => {} }),
+          registerHoverProvider: () => ({ dispose: () => {} })
+        }
+      },
+      settings: {
+        getSnapshot: () => ({
+          values: {
+            'textEditor.transactSql.tabs.tabSize': 2,
+            'textEditor.transactSql.tabs.indentSize': 2,
+            'textEditor.transactSql.tabs.insertSpaces': true
+          }
+        }),
+        subscribe: () => () => {}
+      },
+      editorOptions: {
+        monacoOptions: () => ({}),
+        bindEditor: () => ({ dispose: () => {} }),
+        subscribe: () => () => {}
+      },
+      ssisStudio: { registerDirtyDocument: vi.fn(() => ({ dispose: vi.fn() })) }
+    } as never
+    const scriptApi = {
+      updateScriptDocument: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-reconcile', version: 2, fileCount: 2 } })),
+      saveScriptFile: vi.fn(async () => ({ ok: true as const, value: { saved: true as const, version: 2 } })),
+      scriptDiagnostics: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-reconcile', version: 1, items: [], truncated: false } })),
+      scriptComplete: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-reconcile', version: 1, items: [], isIncomplete: false } })),
+      scriptHover: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-reconcile', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+      scriptDefinition: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-reconcile', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+      buildScriptTierA: vi.fn(),
+      buildScriptTierB: vi.fn(),
+      setScriptTier: vi.fn(),
+      closeScriptSession: vi.fn(),
+      scanScriptContract: vi.fn(),
+      updateScriptBindings: vi.fn(),
+      detachSharedScript: vi.fn()
+    } as never
+    const baseSession: SsisScriptEditorSession = {
+      sessionId: 'sess-reconcile',
+      projectId: 'p1',
+      packageName: 'Pkg.dtsx',
+      scriptName: 'ScriptTask',
+      kind: 'scriptTask',
+      tier: 'tierB',
+      targetServerVersion: 'SQLServer2022',
+      sourcePath: 'scripts/ScriptTask',
+      trusted: true,
+      version: 1,
+      files: [{
+        projectId: 'proj-s',
+        projectName: 'ScriptTask',
+        isSharedLibrary: false,
+        relativePath: 'ScriptMain.cs',
+        displayPath: 'ScriptMain.cs',
+        content: 'class ScriptMain {}',
+        language: 'csharp',
+        readOnly: false
+      }],
+      sharedLibraries: [],
+      referenceCount: 1,
+      referenceNames: []
+    }
+    const scriptMount = mount(createElement(WorkbenchProvider, {
+      workbench: mockWorkbench,
+      children: createElement(ScriptEditorTab, {
+        session: baseSession,
+        api: scriptApi,
+        onClose: vi.fn()
+      })
+    }))
+    expect(createdModels.length).toBe(1)
+    expect(createdModels[0]!.updateOptions).toHaveBeenCalled()
+
+    // Reconcile with a newly added file in the same session -> new model must also receive updateOptions
+    const nextSession: SsisScriptEditorSession = {
+      ...baseSession,
+      version: 2,
+      files: [
+        ...baseSession.files,
+        {
+          projectId: 'proj-s',
+          projectName: 'ScriptTask',
+          isSharedLibrary: false,
+          relativePath: 'Helper.cs',
+          displayPath: 'Helper.cs',
+          content: 'class Helper {}',
+          language: 'csharp',
+          readOnly: false
+        }
+      ]
+    }
+    act(() => {
+      scriptMount.root.render(createElement(WorkbenchProvider, {
+        workbench: mockWorkbench,
+        children: createElement(ScriptEditorTab, {
+          session: nextSession,
+          api: scriptApi,
+          onClose: vi.fn()
+        })
+      }))
+    })
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    expect(createdModels.length).toBe(2)
+    expect(createdModels[1]!.updateOptions).toHaveBeenCalled()
+
+    // M-28: Escape cancels pending Confirm Remove in RemoteHostsModal before closing modal
+    const onCloseHosts = vi.fn()
+    const hostProfile = {
+      id: 'h1',
+      targetId: 'remote:h1',
+      label: 'WIN-SQL',
+      host: '10.0.0.5',
+      port: 47921,
+      transport: 'mtls' as const,
+      serverFingerprintSha256: 'a'.repeat(64),
+      clientThumbprintSha256: 'b'.repeat(64),
+      pairedAtUtc: '2026-01-01T00:00:00Z',
+      certExpiresAtUtc: '2027-01-01T00:00:00Z',
+      status: 'connected' as const
+    }
+    const rhMount = mount(createElement(RemoteHostsModal, {
+      snapshot: { secretStorageAvailable: true, hosts: [hostProfile] } as SsisRemoteHostsSnapshot,
+      busy: false,
+      onRefresh: vi.fn(async () => {}),
+      onPair: vi.fn(async () => hostProfile),
+      onTest: vi.fn(async () => ({ ok: true, hostId: 'h1', latencyMs: 1, status: 'connected' as const, message: 'ok' })),
+      onProbe: vi.fn(async () => hostProfile),
+      onRenew: vi.fn(async () => hostProfile),
+      onRemove: vi.fn(async () => {}),
+      onClose: onCloseHosts
+    }))
+    const rhDialog = rhMount.host.querySelector<HTMLElement>('[role="dialog"]')!
+    act(() => { rhMount.host.querySelector<HTMLButtonElement>('[data-testid="ssis-remote-host-remove-h1"]')!.click() })
+    expect(rhMount.host.querySelector('[data-testid="ssis-remote-host-confirm-remove-h1"]')).not.toBeNull()
+    act(() => { rhDialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(onCloseHosts).not.toHaveBeenCalled()
+    expect(rhMount.host.querySelector('[data-testid="ssis-remote-host-confirm-remove-h1"]')).toBeNull()
+    act(() => { rhDialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(onCloseHosts).toHaveBeenCalledTimes(1)
+
+    // M-28: Escape cancels pending Confirm Remove in PluginManagerModal before closing modal
+    const onClosePlugins = vi.fn()
+    const pluginEntry = {
+      id: 'Acme.Ssis',
+      version: '1.0.0',
+      displayName: 'Acme SSIS',
+      entryAssembly: 'Acme.Ssis.dll',
+      bundleSha256: 'c'.repeat(64),
+      entryAssemblySha256: 'd'.repeat(64),
+      supportedOs: ['any'],
+      creationNames: ['Acme.Task'],
+      installedAtUtc: '2026-01-01T00:00:00Z',
+      integrityStatus: 'verified' as const,
+      signatureStatus: 'valid' as const,
+      pinStatus: 'pinned' as const,
+      ilPortability: { isCrossPlatformCompatible: true, summary: 'Pure IL', findings: [] },
+      externalTools: [],
+      components: []
+    } as never
+    const pmMount = mount(createElement(PluginManagerModal, {
+      snapshot: { storeRoot: 'C:\\plugins', currentOs: 'win32', hasWorkspace: true, workspaceTrusted: true, plugins: [pluginEntry] } as SsisPluginsSnapshot,
+      busy: false,
+      onRefresh: vi.fn(async () => {}),
+      onInstall: vi.fn(async () => null),
+      onPin: vi.fn(async () => pluginEntry),
+      onProbeTools: vi.fn(async () => ({ probed: 0, available: 0 } as never)),
+      onRemove: vi.fn(async () => {}),
+      onClose: onClosePlugins
+    }))
+    const pmDialog = pmMount.host.querySelector<HTMLElement>('[role="dialog"]')!
+    const pmRemove = [...pmMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Remove')!
+    act(() => { pmRemove.click() })
+    expect(pmMount.host.textContent).toContain('Confirm Remove')
+    act(() => { pmDialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(onClosePlugins).not.toHaveBeenCalled()
+    expect(pmMount.host.textContent).not.toContain('Confirm Remove')
+    act(() => { pmDialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(onClosePlugins).toHaveBeenCalledTimes(1)
+  })
 })
