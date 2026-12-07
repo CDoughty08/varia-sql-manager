@@ -204,28 +204,6 @@ public sealed record SsisSolutionSearchResult(
 /// </summary>
 public static class SsisSolutionSearchEngine
 {
-    private static readonly HashSet<string> SecretConnectionKeys = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Password",
-        "Pwd",
-        "AccountKey",
-        "Account Key",
-        "AccessToken",
-        "Access Token",
-        "SharedAccessSignature",
-        "Shared Access Signature",
-        "SharedAccessKey",
-        "Shared Access Key",
-        "ClientSecret",
-        "Client Secret",
-        "UserSecret",
-        "User Secret",
-        "ApiKey",
-        "Api Key",
-        "API_KEY",
-        "Token",
-    };
-
     private static readonly HashSet<string> SqlComponentPropertyNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "SqlCommand",
@@ -275,7 +253,7 @@ public static class SsisSolutionSearchEngine
         SsisSearchLimits.RegexTimeout);
 
     private static readonly Regex InlineConnectionSecretRegex = new(
-        @"(?<key>\b(?:Password|Pwd|AccountKey|Account\s+Key|AccessToken|Access\s+Token|SharedAccessSignature|Shared\s+Access\s+Signature|SharedAccessKey|Shared\s+Access\s+Key|ClientSecret|Client\s+Secret|UserSecret|User\s+Secret|ApiKey|Api\s+Key|API_KEY|Token)\s*=\s*)(?<val>'(?:''|[^'\r\n])*'|\\""(?:\\\\|\\""|[^""\r\n])*\\""|[^;""\r\n]+)",
+        @"(?<key>\b(?:[A-Za-z0-9_ ]*(?:Password|Pwd|Passphrase|SecretKey|Secret_Key|Secret|ApiKey|Api\s+Key|API_KEY|AccessKey|Access\s+Key|AccountKey|Account\s+Key|PrivateKey|Private\s+Key|SharedAccessKey|Shared\s+Access\s+Key|SharedAccessSignature|Shared\s+Access\s+Signature|Token))\s*=\s*)(?<val>\{(?:\}\}|[^}\r\n])*\}|'(?:''|[^'\r\n])*'|\\""(?:\\\\|\\""|[^""\r\n])*\\""|[^;""\r\n]+)",
         RegexOptions.IgnoreCase | RegexOptions.NonBacktracking | RegexOptions.CultureInvariant,
         SsisSearchLimits.RegexTimeout);
 
@@ -297,39 +275,13 @@ public static class SsisSolutionSearchEngine
     }
 
     /// <summary>
-    /// Strips all secret credential key/value pairs from a semicolon-delimited connection string.
-    /// Covers Password, Pwd, AccountKey, AccessToken, SharedAccessSignature, SharedAccessKey, ClientSecret, ApiKey, Token, and space variants.
+    /// Strips all secret credential key/value pairs from a semicolon-delimited connection string using
+    /// the unified brace-aware and quote-aware <see cref="ConnectionStringSanitizer"/>.
     /// </summary>
-    public static string SanitizeConnectionStringForSearch(string? connectionString)
-    {
-        if (string.IsNullOrEmpty(connectionString))
-            return string.Empty;
-
-        var firstPass = ConnectionStringSanitizer.StripSensitiveKeys(connectionString);
-        var kept = new List<string>();
-        foreach (var entry in SplitConnectionSegments(firstPass))
-        {
-            var trimmed = entry.Trim();
-            if (trimmed.Length == 0) continue;
-
-            var eq = trimmed.IndexOf('=');
-            if (eq > 0)
-            {
-                var key = trimmed[..eq].Trim().Trim('"', '\'');
-                if (IsSecretKeyName(key))
-                {
-                    continue;
-                }
-            }
-
-            kept.Add(entry);
-        }
-
-        if (kept.Count == 0) return string.Empty;
-        var hadTrailingSemicolon = firstPass.TrimEnd().EndsWith(';');
-        var joined = string.Join(';', kept);
-        return hadTrailingSemicolon && !joined.EndsWith(';') ? joined + ";" : joined;
-    }
+    public static string SanitizeConnectionStringForSearch(string? connectionString) =>
+        string.IsNullOrEmpty(connectionString)
+            ? string.Empty
+            : ConnectionStringSanitizer.StripSensitiveKeys(connectionString);
 
     /// <summary>Computes a deterministic cache key for a set of project targets and unlocked states.</summary>
     public static string ComputeCacheKey(
@@ -462,14 +414,13 @@ public static class SsisSolutionSearchEngine
             : SsisSearchLimits.RegexTimeout;
 
         Regex? regex = null;
-        if (query.UseRegex || query.WholeWord)
+        if (query.UseRegex)
         {
-            var regexPattern = query.UseRegex ? pattern : $@"\b{Regex.Escape(pattern)}\b";
             var options = RegexOptions.NonBacktracking | RegexOptions.CultureInvariant;
             if (!query.CaseSensitive) options |= RegexOptions.IgnoreCase;
             try
             {
-                regex = new Regex(regexPattern, options, effectiveTimeout);
+                regex = new Regex(pattern, options, effectiveTimeout);
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
             {
@@ -506,6 +457,7 @@ public static class SsisSolutionSearchEngine
                     {
                         token.ThrowIfCancellationRequested();
                         if (m.Length == 0) continue;
+                        if (query.WholeWord && !IsWholeWordMatch(entry.SearchableText, m.Index, m.Length)) continue;
                         if (matches.Count >= maxMatches)
                         {
                             truncated = true;
@@ -519,7 +471,7 @@ public static class SsisSolutionSearchEngine
                 catch (RegexMatchTimeoutException)
                 {
                     timedOut = true;
-                    break;
+                    continue;
                 }
 
                 if (truncated) break;
@@ -533,6 +485,12 @@ public static class SsisSolutionSearchEngine
                     token.ThrowIfCancellationRequested();
                     var idx = entry.SearchableText.IndexOf(pattern, startAt, comparison);
                     if (idx < 0) break;
+
+                    if (query.WholeWord && !IsWholeWordMatch(entry.SearchableText, idx, pattern.Length))
+                    {
+                        startAt = idx + 1;
+                        continue;
+                    }
 
                     if (matches.Count >= maxMatches)
                     {
@@ -624,6 +582,11 @@ public static class SsisSolutionSearchEngine
         {
             foreach (var entry in snapshot.Entries)
             {
+                if (!string.IsNullOrEmpty(query.ProjectKey)
+                    && !entry.ProjectKey.Equals(query.ProjectKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
                 if (entry.DeclarationKind != SsisSymbolKinds.Connection) continue;
                 if (MatchesConnectionIdentity(entry, target))
                 {
@@ -651,6 +614,11 @@ public static class SsisSolutionSearchEngine
         {
             foreach (var entry in snapshot.Entries)
             {
+                if (!string.IsNullOrEmpty(query.ProjectKey)
+                    && !entry.ProjectKey.Equals(query.ProjectKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
                 if (entry.DeclarationKind != SsisSymbolKinds.Component) continue;
                 if (MatchesComponentIdentity(entry, target))
                 {
@@ -1136,66 +1104,41 @@ public static class SsisSolutionSearchEngine
         return (snippet, adjustedStart, adjustedLen);
     }
 
-    private static bool IsSecretKeyName(string? name)
+    private static bool IsWholeWordMatch(string text, int index, int length)
     {
-        if (string.IsNullOrWhiteSpace(name)) return false;
-        var trimmed = name.Trim();
-        return SecretConnectionKeys.Contains(trimmed);
+        if (length <= 0 || index < 0 || index + length > text.Length)
+        {
+            return false;
+        }
+
+        static bool IsWordChar(char ch) =>
+            (ch >= 'A' && ch <= 'Z')
+            || (ch >= 'a' && ch <= 'z')
+            || (ch >= '0' && ch <= '9')
+            || ch == '_';
+
+        var first = text[index];
+        var last = text[index + length - 1];
+        if (index > 0 && IsWordChar(first) && IsWordChar(text[index - 1]))
+        {
+            return false;
+        }
+        var end = index + length;
+        if (end < text.Length && IsWordChar(last) && IsWordChar(text[end]))
+        {
+            return false;
+        }
+        return true;
     }
+
+    private static bool IsSecretKeyName(string? name) =>
+        ConnectionStringSanitizer.IsSensitivePropertyName(name);
 
     private static string NormalizeGuid(string value) =>
         value.Trim().Trim('{', '}').ToUpperInvariant();
 
     private static bool LooksLikeGuid(string value) =>
         Guid.TryParse(value.Trim().Trim('{', '}'), out _);
-
-    private static List<string> SplitConnectionSegments(string input)
-    {
-        var segments = new List<string>();
-        var current = new StringBuilder(input.Length);
-        char? quote = null;
-
-        for (var i = 0; i < input.Length; i++)
-        {
-            var ch = input[i];
-            if (quote is not null)
-            {
-                current.Append(ch);
-                if (ch == quote.Value)
-                {
-                    if (i + 1 < input.Length && input[i + 1] == quote.Value)
-                    {
-                        current.Append(input[++i]);
-                    }
-                    else
-                    {
-                        quote = null;
-                    }
-                }
-            }
-            else if (ch is '"' or '\'')
-            {
-                quote = ch;
-                current.Append(ch);
-            }
-            else if (ch == ';')
-            {
-                segments.Add(current.ToString());
-                current.Clear();
-            }
-            else
-            {
-                current.Append(ch);
-            }
-        }
-
-        if (current.Length > 0)
-        {
-            segments.Add(current.ToString());
-        }
-
-        return segments;
-    }
 
     private sealed class SnapshotBuilder(ISsisPasswordCrypto crypto, int maxEntries, CancellationToken token)
     {
@@ -1270,7 +1213,6 @@ public static class SsisSolutionSearchEngine
             try
             {
                 var dtprojDoc = SsisXml.LoadFile(canonicalRoot, resolvedDtproj);
-                var dtprojXml = SsisXml.WriteCanonical(dtprojDoc);
                 var fallbackName = string.IsNullOrWhiteSpace(source.ProjectName)
                     ? Path.GetFileNameWithoutExtension(resolvedDtproj)
                     : source.ProjectName;
@@ -1282,10 +1224,13 @@ public static class SsisSolutionSearchEngine
                         MarkProjectLocked(fallbackName);
                         return;
                     }
-                    dtprojXml = provider.DecryptDtprojXml(dtprojXml, source.Password.AsSpan());
+                    var dtprojXml = provider.DecryptDtprojXml(SsisXml.WriteCanonical(dtprojDoc), source.Password.AsSpan());
+                    project = SsisProjectSerializer.Parse(dtprojXml, fallbackName);
                 }
-
-                project = SsisProjectSerializer.Parse(dtprojXml, fallbackName);
+                else
+                {
+                    project = SsisProjectSerializer.ParseDocument(dtprojDoc, fallbackName);
+                }
                 var projectDir = Path.GetDirectoryName(resolvedDtproj);
                 if (string.IsNullOrEmpty(projectDir)) return;
                 canonicalProjectDir = SsisPathGuard.CanonicalizeRoot(projectDir);
@@ -1311,18 +1256,32 @@ public static class SsisSolutionSearchEngine
             foreach (var connEntry in project.ConnectionManagers)
             {
                 token.ThrowIfCancellationRequested();
-                IndexProjectConnectionManager(canonicalProjectDir, source.ProjectKey, projectName, connEntry.RelativePath, source.Password);
+                try
+                {
+                    IndexProjectConnectionManager(canonicalProjectDir, source.ProjectKey, projectName, connEntry.RelativePath, source.Password);
+                }
+                catch (SsisCoreException)
+                {
+                    // Skip malformed or path-violating .conmgr entries without aborting the rest of solution search.
+                }
             }
 
             // 3. Project Packages (.dtsx)
             foreach (var pkgEntry in project.Packages)
             {
                 token.ThrowIfCancellationRequested();
-                var rel = SsisPathGuard.NormalizeRelativeSsisPath(pkgEntry.RelativePath);
-                if (!SsisPathGuard.TryResolveContainedPath(canonicalProjectDir, rel, out var resolvedPkg, out _))
-                    continue;
-                if (!File.Exists(resolvedPkg)) continue;
-                IndexPackageFile(canonicalProjectDir, resolvedPkg, rel, source.ProjectKey, projectName, source.Password);
+                try
+                {
+                    var rel = SsisPathGuard.NormalizeRelativeSsisPath(pkgEntry.RelativePath);
+                    if (!SsisPathGuard.TryResolveContainedPath(canonicalProjectDir, rel, out var resolvedPkg, out _))
+                        continue;
+                    if (!File.Exists(resolvedPkg)) continue;
+                    IndexPackageFile(canonicalProjectDir, resolvedPkg, rel, source.ProjectKey, projectName, source.Password);
+                }
+                catch (SsisCoreException)
+                {
+                    // Skip malformed or path-violating .dtsx entries without aborting the rest of solution search.
+                }
             }
 
             // 4. Externalized .cs scripts
@@ -1364,23 +1323,30 @@ public static class SsisSolutionSearchEngine
             try
             {
                 var doc = SsisXml.LoadFile(canonicalProjectDir, paramsPath);
-                var xml = SsisXml.WriteCanonical(doc);
                 var rootEncrypted = doc.Root is not null && HasEncryptionMarker(doc.Root);
+                ProjectParamsDocument parsed;
 
                 if (HasEncryptedXml(doc))
                 {
                     if (!string.IsNullOrEmpty(password) && crypto is SsisPasswordCryptoProvider provider)
                     {
-                        xml = provider.DecryptProjectParamsXml(xml, password.AsSpan());
+                        var xml = provider.DecryptProjectParamsXml(SsisXml.WriteCanonical(doc), password.AsSpan());
+                        parsed = ProjectParamsSerializer.Parse(xml);
                     }
                     else if (rootEncrypted)
                     {
                         MarkProjectLocked(projectName);
                         return;
                     }
+                    else
+                    {
+                        parsed = ProjectParamsSerializer.ParseDocument(doc);
+                    }
                 }
-
-                var parsed = ProjectParamsSerializer.Parse(xml);
+                else
+                {
+                    parsed = ProjectParamsSerializer.ParseDocument(doc);
+                }
                 parsed.StripSensitive();
                 foreach (var param in parsed.Parameters)
                 {
@@ -1441,22 +1407,28 @@ public static class SsisSolutionSearchEngine
             try
             {
                 var doc = SsisXml.LoadFile(canonicalProjectDir, resolvedConn);
-                var xml = SsisXml.WriteCanonical(doc);
+                ConnectionManagerDocument conn;
                 if (HasEncryptedXml(doc))
                 {
                     if (!string.IsNullOrEmpty(password) && crypto is SsisPasswordCryptoProvider provider)
                     {
-                        xml = provider.DecryptConnectionManagerXml(xml, password.AsSpan());
-                        doc = SsisXml.Parse(xml);
+                        var xml = provider.DecryptConnectionManagerXml(SsisXml.WriteCanonical(doc), password.AsSpan());
+                        conn = ConnectionManagerSerializer.Parse(xml);
                     }
                     else if (doc.Root is not null && HasEncryptionMarker(doc.Root))
                     {
                         MarkProjectLocked(projectName);
                         return;
                     }
+                    else
+                    {
+                        conn = ConnectionManagerSerializer.ParseElement(doc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty .conmgr XML document."));
+                    }
                 }
-
-                var conn = ConnectionManagerSerializer.Parse(xml);
+                else
+                {
+                    conn = ConnectionManagerSerializer.ParseElement(doc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty .conmgr XML document."));
+                }
                 conn.StripSensitive();
                 IndexConnectionManager(conn, projectKey, projectName, packageRel: null, packageName: null, scopeLabel: "Project Connection");
             }
@@ -1532,22 +1504,28 @@ public static class SsisSolutionSearchEngine
             try
             {
                 var doc = SsisXml.LoadFile(canonicalRoot, resolvedPkg);
-                var xml = SsisXml.WriteCanonical(doc);
                 var rootEncrypted = doc.Root is not null && HasEncryptionMarker(doc.Root);
                 if (HasEncryptedXml(doc))
                 {
                     if (!string.IsNullOrEmpty(password))
                     {
-                        xml = crypto.DecryptPackageXml(xml, password.AsSpan());
+                        var xml = crypto.DecryptPackageXml(SsisXml.WriteCanonical(doc), password.AsSpan());
+                        pkg = DtsxSerializer.Parse(xml);
                     }
                     else if (rootEncrypted)
                     {
                         MarkProjectLocked(projectName);
                         return;
                     }
+                    else
+                    {
+                        pkg = DtsxSerializer.ParseDocument(doc);
+                    }
                 }
-
-                pkg = DtsxSerializer.Parse(xml);
+                else
+                {
+                    pkg = DtsxSerializer.ParseDocument(doc);
+                }
                 pkg.StripSensitive();
             }
             catch

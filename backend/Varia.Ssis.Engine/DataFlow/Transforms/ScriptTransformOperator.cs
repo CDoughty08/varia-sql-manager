@@ -73,42 +73,68 @@ public sealed class ScriptTransformOperator : IPipelineOperator
                 batchSize: context.ComputeBatchCapacity(outSchema),
                 cancellationToken: cancellationToken);
 
-            var incomingBatches = new List<PipelineBatch>();
-            await foreach (var b in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            // P1-37: Stream input and output batches incrementally through the collectible ALC instead of
+            // materializing entire input + output datasets in RAM, while keeping ALC frame synchronous for GC unload.
+            PipelineBatch? ReadNextBatch()
             {
-                if (b.RowCount > 0) incomingBatches.Add(b);
+                while (true)
+                {
+                    while (input.Reader.TryRead(out var ready))
+                    {
+                        if (ready.RowCount > 0) return ready;
+                    }
+                    if (!input.Reader.WaitToReadAsync(cancellationToken).AsTask().GetAwaiter().GetResult())
+                    {
+                        return null;
+                    }
+                }
             }
 
-            var (rowsOut, batchesByOutputIndex, errBatches) = ExecuteInCollectibleAlc(
-                assemblyPath,
-                context.Component.Name,
-                isSynchronous,
-                nonErrorTargets,
-                errorOut is not null,
-                errorOutputNumericId,
-                errSchema,
-                inScriptSchema,
-                outScriptSchema,
-                incomingBatches,
-                compCtx);
+            void EmitOutputBatch(int targetIdx, PipelineBatch batch)
+            {
+                nonErrorTargets[targetIdx].Channel.WriteBatchAsync(batch, cancellationToken).AsTask().GetAwaiter().GetResult();
+            }
+
+            var errorWritten = false;
+            void EmitErrorBatch(PipelineBatch batch)
+            {
+                errorWritten = true;
+                errorOut!.WriteBatchAsync(batch, cancellationToken).AsTask().GetAwaiter().GetResult();
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var rowsOut = await Task.Run(
+                () => ExecuteInCollectibleAlc(
+                    assemblyPath,
+                    context.Component.Name,
+                    isSynchronous,
+                    nonErrorTargets,
+                    errorOut is not null,
+                    errorOutputNumericId,
+                    errSchema,
+                    inScriptSchema,
+                    outScriptSchema,
+                    ReadNextBatch,
+                    EmitOutputBatch,
+                    EmitErrorBatch,
+                    compCtx),
+                CancellationToken.None).ConfigureAwait(false);
 
             ScriptComponentHostHelper.FlushEventsAndSyncVariables(context, eventSink, variableBag, succeeded: true);
 
-            // Flush all connected outputs (primary, secondary directed outputs, and error output) concurrently
-            // so diamond topologies downstream never deadlock on bounded channel backpressure.
-            var flushTasks = new List<Task>(nonErrorTargets.Count + (errorOut is not null ? 1 : 0));
+            // Emit final EndOfRowset marker on every connected non-error output (and error output if rows were routed).
+            var eosTasks = new List<Task>(nonErrorTargets.Count + (errorOut is not null && errorWritten ? 1 : 0));
             for (var tIdx = 0; tIdx < nonErrorTargets.Count; tIdx++)
             {
                 var target = nonErrorTargets[tIdx];
-                var batches = batchesByOutputIndex[tIdx];
-                flushTasks.Add(FlushChannelBatchesAsync(target.Channel, target.Schema, batches, emitEmptyEos: true, cancellationToken));
+                eosTasks.Add(target.Channel.WriteBatchAsync(new PipelineBatch(target.Schema, 1) { EndOfRowset = true }, cancellationToken).AsTask());
             }
-            if (errorOut is not null && errBatches.Count > 0)
+            if (errorOut is not null && errorWritten)
             {
-                flushTasks.Add(FlushChannelBatchesAsync(errorOut, errSchema, errBatches, emitEmptyEos: false, cancellationToken));
+                eosTasks.Add(errorOut.WriteBatchAsync(new PipelineBatch(errSchema, 1) { EndOfRowset = true }, cancellationToken).AsTask());
             }
 
-            await Task.WhenAll(flushTasks).ConfigureAwait(false);
+            await Task.WhenAll(eosTasks).ConfigureAwait(false);
             return rowsOut;
         }
         catch
@@ -122,29 +148,6 @@ public sealed class ScriptTransformOperator : IPipelineOperator
         finally
         {
             ScriptComponentHostHelper.CleanupTempDir(tempDir);
-        }
-    }
-
-    private static async Task FlushChannelBatchesAsync(
-        PipelineChannel channel,
-        PipelineSchema schema,
-        List<PipelineBatch> batches,
-        bool emitEmptyEos,
-        CancellationToken cancellationToken)
-    {
-        if (batches.Count == 0)
-        {
-            if (emitEmptyEos)
-            {
-                await channel.WriteBatchAsync(new PipelineBatch(schema, 1) { EndOfRowset = true }, cancellationToken).ConfigureAwait(false);
-            }
-            return;
-        }
-
-        for (var i = 0; i < batches.Count; i++)
-        {
-            if (i == batches.Count - 1) batches[i].EndOfRowset = true;
-            await channel.WriteBatchAsync(batches[i], cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -180,7 +183,7 @@ public sealed class ScriptTransformOperator : IPipelineOperator
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static (long RowsOut, List<PipelineBatch>[] BatchesByOutput, List<PipelineBatch> ErrBatches) ExecuteInCollectibleAlc(
+    private static long ExecuteInCollectibleAlc(
         string assemblyPath,
         string componentName,
         bool isSynchronous,
@@ -190,7 +193,9 @@ public sealed class ScriptTransformOperator : IPipelineOperator
         PipelineSchema errSchema,
         IReadOnlyList<SsisColumnSchema> inScriptSchema,
         IReadOnlyList<SsisColumnSchema> outScriptSchema,
-        IReadOnlyList<PipelineBatch> incomingBatches,
+        Func<PipelineBatch?> readNextBatch,
+        Action<int, PipelineBatch> emitOutputBatch,
+        Action<PipelineBatch> emitErrorBatch,
         SsisComponentContext compCtx)
     {
         var (compType, rowType, alc, weakRef) = ScriptComponentHostHelper.LoadComponentType(
@@ -203,9 +208,9 @@ public sealed class ScriptTransformOperator : IPipelineOperator
             var invokeMethod = typeof(ScriptTransformOperator)
                 .GetMethod(nameof(RunTypedTransform), BindingFlags.NonPublic | BindingFlags.Static)!
                 .MakeGenericMethod(rowType);
-            return ((long, List<PipelineBatch>[], List<PipelineBatch>))invokeMethod.Invoke(
+            return (long)invokeMethod.Invoke(
                 null,
-                [compType, componentName, isSynchronous, nonErrorTargets, hasErrorOutput, errorOutputNumericId, errSchema, inScriptSchema, outScriptSchema, incomingBatches, compCtx])!;
+                [compType, componentName, isSynchronous, nonErrorTargets, hasErrorOutput, errorOutputNumericId, errSchema, inScriptSchema, outScriptSchema, readNextBatch, emitOutputBatch, emitErrorBatch, compCtx])!;
         }
         catch (TargetInvocationException tie) when (tie.InnerException is not null)
         {
@@ -219,7 +224,7 @@ public sealed class ScriptTransformOperator : IPipelineOperator
         }
     }
 
-    private static (long RowsOut, List<PipelineBatch>[] BatchesByOutput, List<PipelineBatch> ErrBatches) RunTypedTransform<TRow>(
+    private static long RunTypedTransform<TRow>(
         Type componentType,
         string componentName,
         bool isSynchronous,
@@ -229,7 +234,9 @@ public sealed class ScriptTransformOperator : IPipelineOperator
         PipelineSchema errSchema,
         IReadOnlyList<SsisColumnSchema> inScriptSchema,
         IReadOnlyList<SsisColumnSchema> outScriptSchema,
-        IReadOnlyList<PipelineBatch> incomingBatches,
+        Func<PipelineBatch?> readNextBatch,
+        Action<int, PipelineBatch> emitOutputBatch,
+        Action<PipelineBatch> emitErrorBatch,
         SsisComponentContext compCtx) where TRow : SsisRow, new()
     {
         if (Activator.CreateInstance(componentType) is not VariaTransformComponent<TRow> instance)
@@ -239,17 +246,13 @@ public sealed class ScriptTransformOperator : IPipelineOperator
                 $"Failed to instantiate Tier B VariaTransformComponent '{componentType.FullName}'.");
         }
 
-        var batchesByOutput = new List<PipelineBatch>[nonErrorTargets.Count];
         var targetIndexById = new Dictionary<int, int>();
         for (var i = 0; i < nonErrorTargets.Count; i++)
         {
-            batchesByOutput[i] = [];
             targetIndexById.TryAdd(nonErrorTargets[i].NumericId, i);
             targetIndexById.TryAdd(i + 1, i);
         }
         var primarySchema = nonErrorTargets[0].Schema;
-
-        var errBatches = new List<PipelineBatch>();
         long totalOut = 0;
 
         var asyncBuffer = new VariaOutputBuffer<TRow>(
@@ -259,16 +262,18 @@ public sealed class ScriptTransformOperator : IPipelineOperator
             flushBatch: rows =>
             {
                 if (rows.Count == 0) return;
-                batchesByOutput[0].Add(PipelineBatch.FromScriptRows(primarySchema, rows));
+                compCtx.CancellationToken.ThrowIfCancellationRequested();
+                emitOutputBatch(0, PipelineBatch.FromScriptRows(primarySchema, rows));
                 totalOut += rows.Count;
             });
 
         instance.PreExecute(compCtx);
 
-        for (var i = 0; i < incomingBatches.Count; i++)
+        PipelineBatch? inBatch;
+        while ((inBatch = readNextBatch()) is not null)
         {
             compCtx.CancellationToken.ThrowIfCancellationRequested();
-            var inRows = incomingBatches[i].ProjectToScriptRows<TRow>(inScriptSchema);
+            var inRows = inBatch.ProjectToScriptRows<TRow>(inScriptSchema);
             instance.ProcessBatch(inRows, isSynchronous ? null : asyncBuffer, compCtx);
 
             if (isSynchronous)
@@ -316,7 +321,7 @@ public sealed class ScriptTransformOperator : IPipelineOperator
                     var bucket = routedBuckets[tIdx];
                     if (bucket is not null && bucket.Count > 0)
                     {
-                        batchesByOutput[tIdx].Add(PipelineBatch.FromScriptRows(nonErrorTargets[tIdx].Schema, bucket));
+                        emitOutputBatch(tIdx, PipelineBatch.FromScriptRows(nonErrorTargets[tIdx].Schema, bucket));
                         totalOut += bucket.Count;
                     }
                 }
@@ -332,7 +337,7 @@ public sealed class ScriptTransformOperator : IPipelineOperator
                     {
                         for (var r = 0; r < badRows.Count; r++) eb.Columns[colIdx].SetInt32(r, badRows[r].ErrorColumn);
                     }
-                    errBatches.Add(eb);
+                    emitErrorBatch(eb);
                 }
             }
         }
@@ -342,12 +347,13 @@ public sealed class ScriptTransformOperator : IPipelineOperator
             asyncBuffer.SetEndOfRowset();
             if (asyncBuffer.Count > 0)
             {
-                batchesByOutput[0].Add(PipelineBatch.FromScriptRows(primarySchema, asyncBuffer.Rows));
+                compCtx.CancellationToken.ThrowIfCancellationRequested();
+                emitOutputBatch(0, PipelineBatch.FromScriptRows(primarySchema, asyncBuffer.Rows));
                 totalOut += asyncBuffer.Count;
             }
         }
 
         instance.PostExecute(compCtx);
-        return (totalOut, batchesByOutput, errBatches);
+        return totalOut;
     }
 }

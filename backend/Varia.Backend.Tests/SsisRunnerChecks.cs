@@ -435,7 +435,7 @@ static class SsisRunnerChecks
             JsonElement? viewerCtrlReply = null;
             JsonElement? dfRunReply = null;
 
-            while (dfRunReply is null)
+            while (dfRunReply is null || (sentResumeControl && viewerCtrlReply is null))
             {
                 var f = reader.Read() ?? throw new InvalidOperationException("Unexpected EOF");
                 if (f.Header.Kind == FrameKind.Event)
@@ -506,6 +506,53 @@ static class SsisRunnerChecks
         var valFail = valFailRes.GetProperty("result");
         check(!valFail.GetProperty("ok").GetBoolean() && valFail.GetProperty("errorCount").GetInt32() > 0,
             "ssisHost.exec.validate reports error blockers for Windows-only Excel/ACE package");
+
+        // 12b. Unencrypted .ispac (DontSaveSensitive / ServerStorage) with empty packagePassword succeeds via RPC exec.run & exec.validate
+        byte[] unencIspacBytes;
+        using (var zipMs = new MemoryStream())
+        {
+            using (var zip = new ZipArchive(zipMs, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                void WriteEntry(string name, string text)
+                {
+                    var entry = zip.CreateEntry(name);
+                    using var sw = new StreamWriter(entry.Open(), new UTF8Encoding(false));
+                    sw.Write(text);
+                }
+                WriteEntry("@Project.manifest", """
+                    <?xml version="1.0"?>
+                    <SSIS:Project xmlns:SSIS="www.microsoft.com/SqlServer/SSIS">
+                      <SSIS:Properties>
+                        <SSIS:Property SSIS:Name="ProtectionLevel">DontSaveSensitive</SSIS:Property>
+                      </SSIS:Properties>
+                    </SSIS:Project>
+                    """);
+                WriteEntry("Demo.dtsx", sampleXml);
+            }
+            unencIspacBytes = zipMs.ToArray();
+        }
+        var (projRunRes, _) = SendAndRead(clientToServer, reader, 170, "ssisHost.exec.run", new
+        {
+            trusted = true,
+            runId = "run-unenc-ispac",
+            kind = "project",
+            scope = "package",
+            packageEntryName = "Demo.dtsx",
+            packageXmlBase64 = Convert.ToBase64String(unencIspacBytes),
+            targetBand = "16.0",
+        });
+        check(projRunRes.GetProperty("result").GetProperty("ok").GetBoolean(),
+            "Runner --rpc executes unencrypted .ispac project stream with empty packagePassword");
+        var (projValRes, _) = SendAndRead(clientToServer, reader, 171, "ssisHost.exec.validate", new
+        {
+            trusted = true,
+            kind = "project",
+            packageEntryName = "Demo.dtsx",
+            packageXmlBase64 = Convert.ToBase64String(unencIspacBytes),
+            targetBand = "16.0",
+        });
+        check(projValRes.GetProperty("result").GetProperty("ok").GetBoolean(),
+            "Runner --rpc validates unencrypted .ispac project stream with empty packagePassword");
 
         // 13. ssisHost.connection.test (SSRF metadata block + File containment + secret scrub)
         var (ssrfRes, _) = SendAndRead(clientToServer, reader, 18, "ssisHost.connection.test", new

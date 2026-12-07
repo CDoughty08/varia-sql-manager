@@ -237,6 +237,12 @@ if (args is [SsisCoreChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS core checks.");
     return;
 }
+if (args is [SsisCoreAuditChecks.Argument])
+{
+    await SsisCoreAuditChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " SSIS core audit checks.");
+    return;
+}
 if (args is [SsisCryptoChecks.Argument])
 {
     SsisCryptoChecks.Run(Check);
@@ -343,6 +349,12 @@ if (args is [SsisEngineDataFlowChecks.Argument])
 {
     await SsisEngineDataFlowChecks.RunAsync(Check);
     Console.WriteLine("Passed " + passed + " SSIS engine Data Flow checks.");
+    return;
+}
+if (args is [SsisEngineAuditSecurityChecks.Argument])
+{
+    await SsisEngineAuditSecurityChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " SSIS engine audit security checks.");
     return;
 }
 if (args is [SsisEngineParityLiveChecks.Argument])
@@ -956,6 +968,7 @@ if (liveGroup is null)
         ("ActivityAction", () => ActivityActionChecks.RunAsync(Check, json)),
         ("SsisOperations", Sync(() => SsisOperationsChecks.Run(Check))),
         ("SsisCore", Sync(() => SsisCoreChecks.Run(Check))),
+        ("SsisCoreAudit", () => SsisCoreAuditChecks.RunAsync(Check)),
         ("SsisCrypto", Sync(() => SsisCryptoChecks.Run(Check))),
         ("SsisStudio", () => SsisStudioChecks.RunAsync(Check, json)),
         ("SsisScriptCodec", () => SsisScriptCodecChecks.RunAsync(Check, json)),
@@ -975,6 +988,7 @@ if (liveGroup is null)
         ("SsisPortability", () => SsisPortabilityChecks.RunAsync(Check, json)),
         ("SsisEngineControlFlow", () => SsisEngineControlFlowChecks.RunAsync(Check)),
         ("SsisEngineDataFlow", () => SsisEngineDataFlowChecks.RunAsync(Check)),
+        ("SsisEngineAuditSecurity", () => SsisEngineAuditSecurityChecks.RunAsync(Check)),
         ("SsisEngineParity", () => SsisEngineParityLiveChecks.RunOfflineAsync(Check)),
         ("SsisRunner", () => SsisRunnerChecks.RunAsync(Check)),
         ("SsisDtsFacade", () => SsisDtsFacadeChecks.RunAsync(Check, json)),

@@ -47,6 +47,7 @@ public static class Program
         RunSuite("End-to-end Varia.SsisHost.exe stdio protocol", CheckLiveSidecarProcess);
         RunSuite("Tier B net472 ScriptProxyShim PipeSecurity ACL, Job Object, timeout/exit race & DACL cache", () => SsisScriptProxyWindowsChecks.Run(Check, (act, desc) => CheckThrows<Exception>(act, desc)));
         RunSuite("Cross-project SSIS script reuse matrix host checks (offline contract + opt-in VARIA_TEST_SSIS_MATRIX=1)", () => SsisScriptMatrixHostChecks.Run(Check));
+        RunSuite("SSIS Host audit security, lifecycle & perf regression checks (P0-06, P0-07, P1-23, P1-38, P1-55, P2-25)", () => SsisHostAuditSecurityChecks.Run(Check));
 
         Console.WriteLine($"Varia.SsisHost.Tests: {passed} passed, {failed} failed.");
         return failed == 0 ? 0 : 1;

@@ -640,26 +640,36 @@ public static class WrapperGenerator
             sb.Append("        {\n");
             EmitBindingDictionaryEntries(sb, binding?.OutputColumnBindings);
             sb.Append("        };\n");
+            sb.Append("        private static readonly Dictionary<string, string> OutputConcreteToSlot = BuildReverseMap(OutputColumnMap);\n");
             sb.Append("        private readonly ").Append(targetType).Append(" _impl = new ").Append(targetType).Append("();\n");
             sb.Append("        private SsisComponentContext? _mappedContext;\n\n");
 
             sb.Append("        public override void PreExecute(SsisComponentContext context)\n");
             sb.Append("        {\n");
             sb.Append("            var remappedVars = new RemappedVariableBag(context.Variables, VariableMap);\n");
-            sb.Append("            _mappedContext = new SsisComponentContext(context.ComponentName, remappedVars, context.Events, context.InputColumns, RemapSchema(context.OutputColumns, OutputColumnMap), context.Connections, context.BatchSize, context.CancellationToken);\n");
+            sb.Append("            _mappedContext = new SsisComponentContext(context.ComponentName, remappedVars, context.Events, context.InputColumns, RemapSchema(context.OutputColumns, OutputConcreteToSlot), context.Connections, context.BatchSize, context.CancellationToken);\n");
             sb.Append("            _impl.PreExecute(_mappedContext);\n");
             sb.Append("        }\n\n");
 
             sb.Append("        public override void CreateNewOutputRows(VariaOutputBuffer<SsisRow> outputBuffer, SsisComponentContext context)\n");
             sb.Append("        {\n");
-            sb.Append("            _impl.CreateNewOutputRows(outputBuffer, _mappedContext ?? context);\n");
+            sb.Append("            if (OutputColumnMap.Count == 0)\n");
+            sb.Append("            {\n");
+            sb.Append("                _impl.CreateNewOutputRows(outputBuffer, _mappedContext ?? context);\n");
+            sb.Append("                return;\n");
+            sb.Append("            }\n");
+            sb.Append("            var mappedOutSchema = RemapSchema(outputBuffer.Schema, OutputConcreteToSlot);\n");
+            sb.Append("            var proxyBuffer = new VariaOutputBuffer<SsisRow>(mappedOutSchema, outputBuffer.OutputId, flushBatch: batch => CopyOutputBatch(batch, outputBuffer));\n");
+            sb.Append("            _impl.CreateNewOutputRows(proxyBuffer, _mappedContext ?? context);\n");
+            sb.Append("            proxyBuffer.Flush();\n");
+            sb.Append("            if (proxyBuffer.EndOfRowset && !outputBuffer.EndOfRowset) outputBuffer.SetEndOfRowset();\n");
             sb.Append("        }\n\n");
 
             sb.Append("        public override void PostExecute(SsisComponentContext context)\n");
             sb.Append("        {\n");
             sb.Append("            _impl.PostExecute(_mappedContext ?? context);\n");
             sb.Append("        }\n\n");
-            EmitTierBRemapSchemaHelper(sb);
+            EmitTierBRemapSchemaHelper(sb, includeOutputBatchCopy: true);
             sb.Append("    }\n");
         }
         else if (scanned.EntryKind == ScriptContractEntryKind.TierBDestination)
@@ -675,20 +685,39 @@ public static class WrapperGenerator
             sb.Append("        {\n");
             EmitBindingDictionaryEntries(sb, binding?.InputColumnBindings);
             sb.Append("        };\n");
+            sb.Append("        private static readonly Dictionary<string, string> InputConcreteToSlot = BuildReverseMap(InputColumnMap);\n");
             sb.Append("        private readonly ").Append(targetType).Append(" _impl = new ").Append(targetType).Append("();\n");
-            sb.Append("        private SsisComponentContext? _mappedContext;\n\n");
+            sb.Append("        private SsisComponentContext? _mappedContext;\n");
+            sb.Append("        private IReadOnlyList<SsisColumnSchema>? _cachedRowSchemaKey;\n");
+            sb.Append("        private IReadOnlyList<SsisColumnSchema>? _mappedRowSchema;\n");
+            sb.Append("        private Dictionary<string, int>? _mappedRowNameMap;\n\n");
 
             sb.Append("        public override void PreExecute(SsisComponentContext context)\n");
             sb.Append("        {\n");
             sb.Append("            var remappedVars = new RemappedVariableBag(context.Variables, VariableMap);\n");
-            sb.Append("            _mappedContext = new SsisComponentContext(context.ComponentName, remappedVars, context.Events, RemapSchema(context.InputColumns, InputColumnMap), context.OutputColumns, context.Connections, context.BatchSize, context.CancellationToken);\n");
+            sb.Append("            var mappedInputCols = RemapSchema(context.InputColumns, InputConcreteToSlot);\n");
+            sb.Append("            _cachedRowSchemaKey = context.InputColumns;\n");
+            sb.Append("            _mappedRowSchema = mappedInputCols;\n");
+            sb.Append("            _mappedRowNameMap = BuildNameMap(mappedInputCols);\n");
+            sb.Append("            _mappedContext = new SsisComponentContext(context.ComponentName, remappedVars, context.Events, mappedInputCols, context.OutputColumns, context.Connections, context.BatchSize, context.CancellationToken);\n");
             sb.Append("            _impl.PreExecute(_mappedContext);\n");
             sb.Append("        }\n\n");
 
             sb.Append("        public override void ProcessInputRow(SsisRow row, SsisComponentContext context)\n");
             sb.Append("        {\n");
-            sb.Append("            var mappedSchema = RemapSchema(row.Schema, InputColumnMap);\n");
-            sb.Append("            var proxyRow = new SsisRow(mappedSchema);\n");
+            sb.Append("            if (InputColumnMap.Count == 0)\n");
+            sb.Append("            {\n");
+            sb.Append("                _impl.ProcessInputRow(row, _mappedContext ?? context);\n");
+            sb.Append("                return;\n");
+            sb.Append("            }\n");
+            sb.Append("            if (!ReferenceEquals(row.Schema, _cachedRowSchemaKey) || _mappedRowSchema is null || _mappedRowNameMap is null)\n");
+            sb.Append("            {\n");
+            sb.Append("                _cachedRowSchemaKey = row.Schema;\n");
+            sb.Append("                _mappedRowSchema = RemapSchema(row.Schema, InputConcreteToSlot);\n");
+            sb.Append("                _mappedRowNameMap = BuildNameMap(_mappedRowSchema);\n");
+            sb.Append("            }\n");
+            sb.Append("            var proxyRow = new SsisRow();\n");
+            sb.Append("            proxyRow.Bind(_mappedRowSchema, _mappedRowNameMap);\n");
             sb.Append("            for (var i = 0; i < row.ColumnCount; i++)\n");
             sb.Append("            {\n");
             sb.Append("                if (!row.IsNull(i)) proxyRow[i] = row[i];\n");
@@ -700,7 +729,7 @@ public static class WrapperGenerator
             sb.Append("        {\n");
             sb.Append("            _impl.PostExecute(_mappedContext ?? context);\n");
             sb.Append("        }\n\n");
-            EmitTierBRemapSchemaHelper(sb);
+            EmitTierBRemapSchemaHelper(sb, includeOutputBatchCopy: false);
             sb.Append("    }\n");
         }
         else
@@ -721,50 +750,115 @@ public static class WrapperGenerator
             EmitBindingDictionaryEntries(sb, binding?.OutputColumnBindings);
             sb.Append("        };\n");
             sb.Append("        private readonly ").Append(targetType).Append(" _impl = new ").Append(targetType).Append("();\n");
-            sb.Append("        private SsisComponentContext? _mappedContext;\n\n");
+            sb.Append("        private SsisComponentContext? _mappedContext;\n");
 
             if (scanned.EntryKind == ScriptContractEntryKind.TierBTransform)
             {
+                sb.Append("        private Dictionary<string, string>? _inputConcreteToSlot;\n");
+                sb.Append("        private Dictionary<string, string>? _mergedConcreteToSlot;\n");
+                sb.Append("        private Dictionary<string, string>? _outputConcreteToSlot;\n");
+                sb.Append("        private IReadOnlyList<SsisColumnSchema>? _cachedRowSchemaKey;\n");
+                sb.Append("        private bool _cachedRowSchemaIsAsync;\n");
+                sb.Append("        private IReadOnlyList<SsisColumnSchema>? _mappedRowSchema;\n");
+                sb.Append("        private Dictionary<string, int>? _mappedRowNameMap;\n");
+                sb.Append("        private VariaOutputBuffer<SsisRow>? _cachedConcreteOutputBuffer;\n");
+                sb.Append("        private VariaOutputBuffer<SsisRow>? _proxyOutputBuffer;\n\n");
+
                 sb.Append("        public override void PreExecute(SsisComponentContext context)\n");
                 sb.Append("        {\n");
                 sb.Append("            var remappedVars = new RemappedVariableBag(context.Variables, VariableMap);\n");
-                sb.Append("            _mappedContext = new SsisComponentContext(context.ComponentName, remappedVars, context.Events, RemapSchema(context.InputColumns, InputColumnMap), RemapSchema(context.OutputColumns, OutputColumnMap), context.Connections, context.BatchSize, context.CancellationToken);\n");
+                sb.Append("            _inputConcreteToSlot = BuildReverseMap(InputColumnMap);\n");
+                sb.Append("            _outputConcreteToSlot = BuildReverseMap(OutputColumnMap);\n");
+                sb.Append("            _mergedConcreteToSlot = BuildMergedReverseMap(InputColumnMap, OutputColumnMap);\n");
+                sb.Append("            _cachedRowSchemaKey = null;\n");
+                sb.Append("            _cachedRowSchemaIsAsync = false;\n");
+                sb.Append("            _mappedRowSchema = null;\n");
+                sb.Append("            _mappedRowNameMap = null;\n");
+                sb.Append("            _cachedConcreteOutputBuffer = null;\n");
+                sb.Append("            _proxyOutputBuffer = null;\n");
+                sb.Append("            _mappedContext = new SsisComponentContext(context.ComponentName, remappedVars, context.Events, RemapSchema(context.InputColumns, _inputConcreteToSlot), RemapSchema(context.OutputColumns, _outputConcreteToSlot), context.Connections, context.BatchSize, context.CancellationToken);\n");
                 sb.Append("            _impl.PreExecute(_mappedContext);\n");
                 sb.Append("        }\n\n");
 
                 sb.Append("        public override void ProcessInputRow(SsisRow row, VariaOutputBuffer<SsisRow>? outputBuffer)\n");
                 sb.Append("        {\n");
-                sb.Append("            var mappedSchema = RemapSchema(row.Schema, MergeColumnMaps());\n");
-                sb.Append("            var proxyRow = new SsisRow(mappedSchema);\n");
+                sb.Append("            var isAsync = outputBuffer is not null;\n");
+                sb.Append("            VariaOutputBuffer<SsisRow>? targetOutBuffer = outputBuffer;\n");
+                sb.Append("            if (isAsync && OutputColumnMap.Count > 0)\n");
+                sb.Append("            {\n");
+                sb.Append("                if (!ReferenceEquals(outputBuffer, _cachedConcreteOutputBuffer) || _proxyOutputBuffer is null)\n");
+                sb.Append("                {\n");
+                sb.Append("                    _cachedConcreteOutputBuffer = outputBuffer;\n");
+                sb.Append("                    var outRev = _outputConcreteToSlot ??= BuildReverseMap(OutputColumnMap);\n");
+                sb.Append("                    var mappedOutSchema = RemapSchema(outputBuffer!.Schema, outRev);\n");
+                sb.Append("                    _proxyOutputBuffer = new VariaOutputBuffer<SsisRow>(mappedOutSchema, outputBuffer.OutputId, flushBatch: batch => CopyOutputBatch(batch, outputBuffer));\n");
+                sb.Append("                }\n");
+                sb.Append("                targetOutBuffer = _proxyOutputBuffer;\n");
+                sb.Append("            }\n");
+                sb.Append("            var needsRowRemap = isAsync ? InputColumnMap.Count > 0 : (InputColumnMap.Count > 0 || OutputColumnMap.Count > 0);\n");
+                sb.Append("            if (!needsRowRemap)\n");
+                sb.Append("            {\n");
+                sb.Append("                _impl.ProcessInputRow(row, targetOutBuffer);\n");
+                sb.Append("                if (_proxyOutputBuffer is not null && outputBuffer is not null)\n");
+                sb.Append("                {\n");
+                sb.Append("                    _proxyOutputBuffer.Flush();\n");
+                sb.Append("                    if (_proxyOutputBuffer.EndOfRowset && !outputBuffer.EndOfRowset) outputBuffer.SetEndOfRowset();\n");
+                sb.Append("                }\n");
+                sb.Append("                return;\n");
+                sb.Append("            }\n");
+                sb.Append("            if (!ReferenceEquals(row.Schema, _cachedRowSchemaKey) || _cachedRowSchemaIsAsync != isAsync || _mappedRowSchema is null || _mappedRowNameMap is null)\n");
+                sb.Append("            {\n");
+                sb.Append("                _cachedRowSchemaKey = row.Schema;\n");
+                sb.Append("                _cachedRowSchemaIsAsync = isAsync;\n");
+                sb.Append("                var revMap = isAsync\n");
+                sb.Append("                    ? (_inputConcreteToSlot ??= BuildReverseMap(InputColumnMap))\n");
+                sb.Append("                    : (_mergedConcreteToSlot ??= BuildMergedReverseMap(InputColumnMap, OutputColumnMap));\n");
+                sb.Append("                _mappedRowSchema = RemapSchema(row.Schema, revMap);\n");
+                sb.Append("                _mappedRowNameMap = BuildNameMap(_mappedRowSchema);\n");
+                sb.Append("            }\n");
+                sb.Append("            var proxyRow = new SsisRow();\n");
+                sb.Append("            proxyRow.Bind(_mappedRowSchema, _mappedRowNameMap);\n");
                 sb.Append("            for (var i = 0; i < row.ColumnCount; i++)\n");
                 sb.Append("            {\n");
                 sb.Append("                if (!row.IsNull(i)) proxyRow[i] = row[i];\n");
                 sb.Append("            }\n");
-                sb.Append("            _impl.ProcessInputRow(proxyRow, outputBuffer);\n");
+                sb.Append("            _impl.ProcessInputRow(proxyRow, targetOutBuffer);\n");
                 sb.Append("            for (var i = 0; i < row.ColumnCount; i++)\n");
                 sb.Append("            {\n");
                 sb.Append("                if (proxyRow.IsNull(i)) row.SetNull(i);\n");
                 sb.Append("                else row[i] = proxyRow[i];\n");
                 sb.Append("            }\n");
-                sb.Append("            if (proxyRow.DirectedOutputId != 0) row.DirectRow(proxyRow.DirectedOutputId);\n");
+                sb.Append("            if (proxyRow.DirectedOutputId < 0) row.DirectRowToError(proxyRow.ErrorCode, proxyRow.ErrorColumn, proxyRow.DirectedOutputId);\n");
+                sb.Append("            else if (proxyRow.DirectedOutputId != 0) row.DirectRow(proxyRow.DirectedOutputId);\n");
+                sb.Append("            if (_proxyOutputBuffer is not null && outputBuffer is not null)\n");
+                sb.Append("            {\n");
+                sb.Append("                _proxyOutputBuffer.Flush();\n");
+                sb.Append("                if (_proxyOutputBuffer.EndOfRowset && !outputBuffer.EndOfRowset) outputBuffer.SetEndOfRowset();\n");
+                sb.Append("            }\n");
                 sb.Append("        }\n\n");
 
                 sb.Append("        public override void PostExecute(SsisComponentContext context)\n");
                 sb.Append("        {\n");
+                sb.Append("            if (_proxyOutputBuffer is not null && _cachedConcreteOutputBuffer is not null)\n");
+                sb.Append("            {\n");
+                sb.Append("                _proxyOutputBuffer.Flush();\n");
+                sb.Append("                if (_proxyOutputBuffer.EndOfRowset && !_cachedConcreteOutputBuffer.EndOfRowset) _cachedConcreteOutputBuffer.SetEndOfRowset();\n");
+                sb.Append("            }\n");
                 sb.Append("            _impl.PostExecute(_mappedContext ?? context);\n");
                 sb.Append("        }\n\n");
 
-                sb.Append("        private static Dictionary<string, string> MergeColumnMaps()\n");
+                sb.Append("        private static Dictionary<string, string> BuildMergedReverseMap(Dictionary<string, string> inputMap, Dictionary<string, string> outputMap)\n");
                 sb.Append("        {\n");
-                sb.Append("            var merged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);\n");
-                sb.Append("            foreach (var kv in InputColumnMap) merged[kv.Key] = kv.Value;\n");
-                sb.Append("            foreach (var kv in OutputColumnMap) merged[kv.Key] = kv.Value;\n");
+                sb.Append("            var merged = new Dictionary<string, string>(inputMap.Count + outputMap.Count, StringComparer.OrdinalIgnoreCase);\n");
+                sb.Append("            foreach (var kv in inputMap) merged[kv.Value] = kv.Key;\n");
+                sb.Append("            foreach (var kv in outputMap) merged[kv.Value] = kv.Key;\n");
                 sb.Append("            return merged;\n");
                 sb.Append("        }\n\n");
-                EmitTierBRemapSchemaHelper(sb);
+                EmitTierBRemapSchemaHelper(sb, includeOutputBatchCopy: true);
             }
             else
             {
+                sb.Append("\n");
                 sb.Append("        public override void PreExecute(SsisComponentContext context)\n");
                 sb.Append("        {\n");
                 foreach (var input in scanned.Contract.Inputs)
@@ -828,13 +922,23 @@ public static class WrapperGenerator
         return new GeneratedScriptFile("ContractAdapter.g.cs", sb.ToString());
     }
 
-    private static void EmitTierBRemapSchemaHelper(StringBuilder sb)
+    private static void EmitTierBRemapSchemaHelper(StringBuilder sb, bool includeOutputBatchCopy)
     {
-        sb.Append("        private static IReadOnlyList<SsisColumnSchema> RemapSchema(IReadOnlyList<SsisColumnSchema> source, Dictionary<string, string> slotToConcrete)\n");
+        sb.Append("        private static Dictionary<string, string> BuildReverseMap(Dictionary<string, string> slotToConcrete)\n");
         sb.Append("        {\n");
-        sb.Append("            if (slotToConcrete.Count == 0) return source;\n");
-        sb.Append("            var concreteToSlot = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);\n");
+        sb.Append("            var concreteToSlot = new Dictionary<string, string>(slotToConcrete.Count, StringComparer.OrdinalIgnoreCase);\n");
         sb.Append("            foreach (var kv in slotToConcrete) concreteToSlot[kv.Value] = kv.Key;\n");
+        sb.Append("            return concreteToSlot;\n");
+        sb.Append("        }\n\n");
+        sb.Append("        private static Dictionary<string, int> BuildNameMap(IReadOnlyList<SsisColumnSchema> schema)\n");
+        sb.Append("        {\n");
+        sb.Append("            var map = new Dictionary<string, int>(schema.Count, StringComparer.OrdinalIgnoreCase);\n");
+        sb.Append("            for (var i = 0; i < schema.Count; i++) map[schema[i].Name] = i;\n");
+        sb.Append("            return map;\n");
+        sb.Append("        }\n\n");
+        sb.Append("        private static IReadOnlyList<SsisColumnSchema> RemapSchema(IReadOnlyList<SsisColumnSchema> source, Dictionary<string, string> concreteToSlot)\n");
+        sb.Append("        {\n");
+        sb.Append("            if (concreteToSlot.Count == 0) return source;\n");
         sb.Append("            var list = new List<SsisColumnSchema>(source.Count);\n");
         sb.Append("            for (var i = 0; i < source.Count; i++)\n");
         sb.Append("            {\n");
@@ -846,6 +950,26 @@ public static class WrapperGenerator
         sb.Append("            }\n");
         sb.Append("            return list;\n");
         sb.Append("        }\n");
+        if (includeOutputBatchCopy)
+        {
+            sb.Append("\n");
+            sb.Append("        private static void CopyOutputBatch(IReadOnlyList<SsisRow> batch, VariaOutputBuffer<SsisRow> target)\n");
+            sb.Append("        {\n");
+            sb.Append("            for (var r = 0; r < batch.Count; r++)\n");
+            sb.Append("            {\n");
+            sb.Append("                var src = batch[r];\n");
+            sb.Append("                var dst = target.AddRow();\n");
+            sb.Append("                var count = Math.Min(src.ColumnCount, dst.ColumnCount);\n");
+            sb.Append("                for (var c = 0; c < count; c++)\n");
+            sb.Append("                {\n");
+            sb.Append("                    if (src.IsNull(c)) dst.SetNull(c);\n");
+            sb.Append("                    else dst[c] = src[c];\n");
+            sb.Append("                }\n");
+            sb.Append("                if (src.DirectedOutputId < 0) dst.DirectRowToError(src.ErrorCode, src.ErrorColumn, src.DirectedOutputId);\n");
+            sb.Append("                else if (src.DirectedOutputId != 0) dst.DirectRow(src.DirectedOutputId);\n");
+            sb.Append("            }\n");
+            sb.Append("        }\n");
+        }
     }
 
     private static void EmitBindingDictionaryEntries(StringBuilder sb, SortedDictionary<string, string>? map)
@@ -1518,5 +1642,8 @@ public static class WrapperGenerator
             .Replace("\\", "\\\\", StringComparison.Ordinal)
             .Replace("\"", "\\\"", StringComparison.Ordinal)
             .Replace("\r", "\\r", StringComparison.Ordinal)
-            .Replace("\n", "\\n", StringComparison.Ordinal);
+            .Replace("\n", "\\n", StringComparison.Ordinal)
+            .Replace("\u0085", "\\u0085", StringComparison.Ordinal)
+            .Replace("\u2028", "\\u2028", StringComparison.Ordinal)
+            .Replace("\u2029", "\\u2029", StringComparison.Ordinal);
 }

@@ -48,7 +48,10 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
         _maxBatchLogs = Math.Clamp(maxBatchLogs, 1, 128);
         if (flushIntervalMs > 0)
         {
-            _timer = new Timer(_ => Flush(essential: false), null, flushIntervalMs, flushIntervalMs);
+            _timer = new Timer(_ =>
+            {
+                try { Flush(essential: false); } catch { }
+            }, null, flushIntervalMs, flushIntervalMs);
         }
     }
 
@@ -145,10 +148,6 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
         {
             if (_disposed) return;
             var effectiveRows = Math.Max(0L, item.Rows);
-            if (_pendingRowCounts.TryGetValue(key, out var existing) && existing.Rows > effectiveRows)
-            {
-                effectiveRows = existing.Rows;
-            }
             _pendingRowCounts[key] = new PathRowCountItem(
                 PathId: string.IsNullOrWhiteSpace(item.PathId) ? null : Clip(item.PathId!, MaxSourceChars),
                 PathName: string.IsNullOrWhiteSpace(item.PathName) ? null : Clip(item.PathName!, MaxSourceChars),

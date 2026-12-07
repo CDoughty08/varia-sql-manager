@@ -88,6 +88,24 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
 
     public async Task<object> HandleAsync(IReadOnlyDictionary<string, object?> parameters, RequestContext context)
     {
+        // P1-55: Peek stageId up front so ANY early validation/trust/BUSY error aborts and zeroes the stage.
+        var earlyStageId = parameters.TryGetValue("stageId", out var earlyStageObj) && earlyStageObj is string earlyStageStr
+            ? earlyStageStr.Trim()
+            : null;
+        var stageAborted = false;
+        try
+        {
+            return await HandleCoreAsync(parameters, context, () => stageAborted = true).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (!stageAborted && !string.IsNullOrEmpty(earlyStageId))
+                stageStore.Abort(earlyStageId!);
+        }
+    }
+
+    private async Task<object> HandleCoreAsync(IReadOnlyDictionary<string, object?> parameters, RequestContext context, Action markStageAborted)
+    {
         ParamValidation.EnsureOnlyKeys(
             parameters,
             "trusted",
@@ -201,6 +219,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
 
             var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
 
+            var deferEncryptedSubsetMutation = false;
             if (kind == "package")
             {
                 var packageXml = Encoding.UTF8.GetString(ownedBytes, 0, ownedLength);
@@ -215,9 +234,19 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
 
                 if (scope == "subset")
                 {
-                    var mutated = SubsetPackageMutator.MutateForSubset(packageXml, selectedExecutableIds);
-                    effectiveXml = mutated.EffectiveXml;
-                    skippedIds = mutated.SkippedExecutableIds;
+                    if (IsEncryptAllPackageXml(packageXml))
+                    {
+                        // P1-55: EncryptAllWithPassword wraps the entire package in <EncryptedData>;
+                        // defer subset mutation until after ManagedDTS loads and decrypts in memory.
+                        deferEncryptedSubsetMutation = true;
+                        effectiveXml = packageXml;
+                    }
+                    else
+                    {
+                        var mutated = SubsetPackageMutator.MutateForSubset(packageXml, selectedExecutableIds);
+                        effectiveXml = mutated.EffectiveXml;
+                        skippedIds = mutated.SkippedExecutableIds;
+                    }
                 }
                 else
                 {
@@ -270,6 +299,23 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                     skippedIds: skippedIds,
                     message: "ManagedDTS assembly architecture mismatch: " + ex.Message,
                     code: "SSIS_RUNTIME_MISSING");
+            }
+
+            // 2a. P1-55: Decrypt EncryptAllWithPassword standalone packages in memory BEFORE SubsetPackageMutator
+            //     so subset execution can inspect and mutate the decrypted executable tree.
+            if (deferEncryptedSubsetMutation && kind == "package")
+            {
+                if (string.IsNullOrEmpty(packagePassword))
+                    throw new RequestException("PACKAGE_LOCKED", "Package password is required to run a partial subset of an EncryptAllWithPassword package.");
+
+                var decryptedXml = TryDecryptEncryptAllInMemory(managedDts, effectiveXml!, packagePassword!);
+                if (string.IsNullOrWhiteSpace(decryptedXml))
+                    throw new RequestException("PACKAGE_DECRYPT_FAILED", "Could not decrypt EncryptAllWithPassword package in memory for subset execution.");
+
+                RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(decryptedXml!, effectivePolicy);
+                var mutated = SubsetPackageMutator.MutateForSubset(decryptedXml!, selectedExecutableIds);
+                effectiveXml = mutated.EffectiveXml;
+                skippedIds = mutated.SkippedExecutableIds;
             }
 
             // 2b. If live Data Viewers are attached, emit dynamic PipelineComponent tap, register sessions,
@@ -467,9 +513,25 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             DataViewerSessionRegistry.UnregisterRun(runId);
             if (patchedBytes is not null) SecureBuffer.Zero(patchedBytes);
             if (ownedBytes is not null) SecureBuffer.Zero(ownedBytes);
-            if (hasStage) stageStore.Abort(stageId!);
+            if (hasStage)
+            {
+                stageStore.Abort(stageId!);
+                markStageAborted();
+            }
             registry.Unregister(runId);
         }
+    }
+
+    private static bool IsEncryptAllPackageXml(string xml)
+    {
+        if (string.IsNullOrWhiteSpace(xml)) return false;
+        var trimmed = xml.TrimStart();
+        if (trimmed.StartsWith("<?xml", StringComparison.Ordinal))
+        {
+            var declEnd = trimmed.IndexOf("?>", StringComparison.Ordinal);
+            if (declEnd >= 0) trimmed = trimmed.Substring(declEnd + 2).TrimStart();
+        }
+        return trimmed.StartsWith("<EncryptedData", StringComparison.OrdinalIgnoreCase);
     }
 
     private sealed class ErrorCapturingEventsBridge : IDynamicMethodBridge
@@ -925,6 +987,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             var appType = runtimeLoader.ResolveRequiredType(managedDts, "Microsoft.SqlServer.Dts.Runtime.Application");
             var app = Activator.CreateInstance(appType);
             if (app is null) return null;
+            using var appDisposable = app as IDisposable;
 
             pkg = ManagedDtsPackageLoader.TryLoadFromXml(managedDts, app, encryptedXml, packagePassword, eventsProxy: null);
             if (pkg is null) return null;

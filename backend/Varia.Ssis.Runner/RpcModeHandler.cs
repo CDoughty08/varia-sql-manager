@@ -255,6 +255,7 @@ public sealed class RpcModeHandler : IDisposable
         bool hasStage;
         bool trusted;
         string? workspaceRoot;
+        string? canonicalWorkspaceRoot = null;
         bool requireWorkspacePluginPin;
         Dictionary<string, object?>? variableOverrides;
         Dictionary<string, object?>? parameterOverrides;
@@ -315,6 +316,17 @@ public sealed class RpcModeHandler : IDisposable
             dataViewers = ParseDataViewers(parameters);
             pauseAtStart = OptionalBool(parameters, "pauseAtStart", defaultValue: false);
             workspaceRoot = OptionalString(parameters, "workspaceRoot", 1, 2048)?.Trim();
+            if (!string.IsNullOrWhiteSpace(workspaceRoot))
+            {
+                try
+                {
+                    canonicalWorkspaceRoot = SsisPathGuard.CanonicalizeRoot(workspaceRoot);
+                }
+                catch (SsisCoreException ex)
+                {
+                    throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, $"Invalid workspaceRoot: {ex.Message}", ex);
+                }
+            }
             requireWorkspacePluginPin = OptionalBool(parameters, "requireWorkspacePluginPin", defaultValue: true);
             variableOverrides = ParseRunnerOverrides(parameters, "variableOverrides", allowParameterPrefixes: false);
             parameterOverrides = ParseRunnerOverrides(parameters, "parameterOverrides", allowParameterPrefixes: true);
@@ -397,7 +409,7 @@ public sealed class RpcModeHandler : IDisposable
             {
                 RunnerSubsetMutator.ValidateIspacEncryptionFailClosed(ownedBytes, packageEntryName, packagePassword);
                 using var ms = new MemoryStream(ownedBytes, writable: false);
-                var decrypted = SsisPasswordCryptoProvider.LargePackageInstance.DecryptIspac(ms, packagePassword ?? string.Empty);
+                var decrypted = SsisEngineExecutor.DecryptOrReadIspac(ms, packagePassword);
 
                 projectParams = !string.IsNullOrEmpty(decrypted.ProjectParamsXml)
                     ? ProjectParamsSerializer.Parse(decrypted.ProjectParamsXml)
@@ -499,6 +511,8 @@ public sealed class RpcModeHandler : IDisposable
             {
                 RunId = runId,
                 PackagePassword = packagePassword,
+                BaseDirectory = canonicalWorkspaceRoot,
+                AllowedFileRoots = canonicalWorkspaceRoot is not null ? [canonicalWorkspaceRoot] : null,
                 ProjectParameters = projectParams,
                 ProjectConnections = projectConns,
                 ProjectPackages = projectPackages,
@@ -508,7 +522,7 @@ public sealed class RpcModeHandler : IDisposable
                 DataViewerSpecs = dataViewers.Count > 0 ? dataViewers : null,
                 DataViewerController = dataViewers.Count > 0 ? session.DataViewerController : null,
                 WorkspaceTrusted = trusted,
-                WorkspaceRoot = workspaceRoot,
+                WorkspaceRoot = canonicalWorkspaceRoot,
                 PluginStore = new PluginBundleStore(),
                 RequireWorkspacePluginPin = requireWorkspacePluginPin,
                 HybridRemoteProxy = hybridProxy,
@@ -987,7 +1001,7 @@ public sealed class RpcModeHandler : IDisposable
             {
                 RunnerSubsetMutator.ValidateIspacEncryptionFailClosed(ownedBytes, packageEntryName, packagePassword);
                 using var ms = new MemoryStream(ownedBytes, writable: false);
-                var decrypted = SsisPasswordCryptoProvider.LargePackageInstance.DecryptIspac(ms, packagePassword ?? string.Empty);
+                var decrypted = SsisEngineExecutor.DecryptOrReadIspac(ms, packagePassword);
 
                 var conns = new List<ConnectionManagerDocument>();
                 foreach (var (_, conmgrXml) in decrypted.ConnectionManagers)

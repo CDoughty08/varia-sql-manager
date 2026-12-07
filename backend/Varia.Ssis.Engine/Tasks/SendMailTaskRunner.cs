@@ -66,9 +66,14 @@ public sealed class SendMailTaskRunner : ISsisTaskRunner
         var subject = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, mailEl, "Subject", "Subject") ?? string.Empty;
         var body = await ResolveMessageBodyAsync(context, mailEl, cancellationToken).ConfigureAwait(false);
         var attachmentsRaw = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, mailEl, "FileAttachments", "FileAttachments");
-        var attachments = string.IsNullOrWhiteSpace(attachmentsRaw)
+        var rawAttachments = string.IsNullOrWhiteSpace(attachmentsRaw)
             ? Array.Empty<string>()
             : attachmentsRaw.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var attachments = new string[rawAttachments.Length];
+        for (var i = 0; i < rawAttachments.Length; i++)
+        {
+            attachments[i] = context.RuntimeState.ResolveSafeEnginePath(rawAttachments[i], "Send Mail attachment");
+        }
 
         if (string.IsNullOrWhiteSpace(from) || string.IsNullOrWhiteSpace(to))
         {
@@ -126,7 +131,10 @@ public sealed class SendMailTaskRunner : ISsisTaskRunner
             var fileConn = context.RuntimeState.Connections.Resolve(
                 source,
                 expr => context.RuntimeState.EvaluateStringExpression(expr, context.Scope));
-            return await File.ReadAllTextAsync(fileConn.ConnectionString, cancellationToken).ConfigureAwait(false);
+            var safeBodyPath = context.RuntimeState.ResolveSafeEnginePath(
+                fileConn.ConnectionString,
+                $"Send Mail FileConnection '{fileConn.Name}'");
+            return await File.ReadAllTextAsync(safeBodyPath, cancellationToken).ConfigureAwait(false);
         }
         return source;
     }

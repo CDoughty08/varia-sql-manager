@@ -112,6 +112,24 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
 
     public async Task<object> HandleAsync(IReadOnlyDictionary<string, object?> parameters, RequestContext context)
     {
+        // P1-55: Peek stageId up front so ANY early validation/trust failure aborts and zeroes the stage.
+        var earlyStageId = parameters.TryGetValue("stageId", out var earlyStageObj) && earlyStageObj is string earlyStageStr
+            ? earlyStageStr.Trim()
+            : null;
+        var stageAborted = false;
+        try
+        {
+            return await HandleCoreAsync(parameters, context, () => stageAborted = true).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (!stageAborted && !string.IsNullOrEmpty(earlyStageId))
+                stageStore.Abort(earlyStageId!);
+        }
+    }
+
+    private async Task<object> HandleCoreAsync(IReadOnlyDictionary<string, object?> parameters, RequestContext context, Action markStageAborted)
+    {
         ParamValidation.EnsureOnlyKeys(
             parameters,
             "trusted",
@@ -230,7 +248,11 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         finally
         {
             if (inlineBytes is not null) SecureBuffer.Zero(inlineBytes);
-            if (hasStage) stageStore.Abort(stageId!);
+            if (hasStage)
+            {
+                stageStore.Abort(stageId!);
+                markStageAborted();
+            }
         }
     }
 

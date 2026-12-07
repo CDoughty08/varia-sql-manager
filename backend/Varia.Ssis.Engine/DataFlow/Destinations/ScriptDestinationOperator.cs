@@ -21,12 +21,6 @@ public sealed class ScriptDestinationOperator : IPipelineOperator
         SsisVariableBag? variableBag = null;
         try
         {
-            var batches = new List<PipelineBatch>();
-            await foreach (var batch in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
-            {
-                if (batch.RowCount > 0) batches.Add(batch);
-            }
-
             var (assemblyPath, stagedDir, roVars, rwVars) = ScriptComponentHostHelper.ResolveAssemblyAndBindings(context);
             tempDir = stagedDir;
             variableBag = ScriptComponentHostHelper.BuildVariableBag(context, roVars, rwVars);
@@ -44,7 +38,26 @@ public sealed class ScriptDestinationOperator : IPipelineOperator
                 batchSize: context.ComputeBatchCapacity(input.Schema),
                 cancellationToken: cancellationToken);
 
-            var consumed = ExecuteInCollectibleAlc(assemblyPath, context.Component.Name, inputScriptSchema, batches, compCtx);
+            // P1-37: Stream incoming batches one at a time through the collectible ALC instead of buffering all rows in RAM.
+            PipelineBatch? ReadNextBatch()
+            {
+                while (true)
+                {
+                    while (input.Reader.TryRead(out var ready))
+                    {
+                        if (ready.RowCount > 0) return ready;
+                    }
+                    if (!input.Reader.WaitToReadAsync(cancellationToken).AsTask().GetAwaiter().GetResult())
+                    {
+                        return null;
+                    }
+                }
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var consumed = await Task.Run(
+                () => ExecuteInCollectibleAlc(assemblyPath, context.Component.Name, inputScriptSchema, ReadNextBatch, compCtx),
+                CancellationToken.None).ConfigureAwait(false);
             ScriptComponentHostHelper.FlushEventsAndSyncVariables(context, eventSink, variableBag, succeeded: true);
             return consumed;
         }
@@ -67,7 +80,7 @@ public sealed class ScriptDestinationOperator : IPipelineOperator
         string assemblyPath,
         string componentName,
         IReadOnlyList<SsisColumnSchema> inputScriptSchema,
-        IReadOnlyList<PipelineBatch> batches,
+        Func<PipelineBatch?> readNextBatch,
         SsisComponentContext compCtx)
     {
         var (compType, rowType, alc, weakRef) = ScriptComponentHostHelper.LoadComponentType(
@@ -80,7 +93,7 @@ public sealed class ScriptDestinationOperator : IPipelineOperator
             var invokeMethod = typeof(ScriptDestinationOperator)
                 .GetMethod(nameof(RunTypedDestination), BindingFlags.NonPublic | BindingFlags.Static)!
                 .MakeGenericMethod(rowType);
-            return (long)invokeMethod.Invoke(null, [compType, inputScriptSchema, batches, compCtx])!;
+            return (long)invokeMethod.Invoke(null, [compType, inputScriptSchema, readNextBatch, compCtx])!;
         }
         catch (TargetInvocationException tie) when (tie.InnerException is not null)
         {
@@ -97,7 +110,7 @@ public sealed class ScriptDestinationOperator : IPipelineOperator
     private static long RunTypedDestination<TRow>(
         Type componentType,
         IReadOnlyList<SsisColumnSchema> inputScriptSchema,
-        IReadOnlyList<PipelineBatch> batches,
+        Func<PipelineBatch?> readNextBatch,
         SsisComponentContext compCtx) where TRow : SsisRow, new()
     {
         if (Activator.CreateInstance(componentType) is not VariaDestinationComponent<TRow> instance)
@@ -109,10 +122,11 @@ public sealed class ScriptDestinationOperator : IPipelineOperator
 
         long total = 0;
         instance.PreExecute(compCtx);
-        for (var i = 0; i < batches.Count; i++)
+        PipelineBatch? batch;
+        while ((batch = readNextBatch()) is not null)
         {
             compCtx.CancellationToken.ThrowIfCancellationRequested();
-            var rows = batches[i].ProjectToScriptRows<TRow>(inputScriptSchema);
+            var rows = batch.ProjectToScriptRows<TRow>(inputScriptSchema);
             instance.ProcessBatch(rows, compCtx);
             total += rows.Count;
         }

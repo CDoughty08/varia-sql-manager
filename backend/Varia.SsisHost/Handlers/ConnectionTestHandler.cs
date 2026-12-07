@@ -694,10 +694,10 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
             return null;
         }
 
-        // H1: Validate EVERY occurrence across ALL host synonym keys (defeating duplicate/alias last-wins bypass!).
+        // H1 + P0-07: Validate EVERY occurrence across ALL host synonym keys (including Failover Partner!).
         var serverTargets = RemoteHostPolicyGuard.ExtractAllConnectionStringValues(
             request.ConnectionString,
-            "Data Source", "Server", "ServerName", "Host", "Address", "Addr", "Network Address");
+            "Data Source", "Server", "ServerName", "Host", "Address", "Addr", "Network Address", "Failover Partner", "FailoverPartner");
         if (serverTargets.Count == 0)
         {
             return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, "OLE DB connection target host could not be validated under remote host policy.", Code: "SSRF_BLOCKED");
@@ -886,10 +886,10 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
             validatedAnyTarget = true;
         }
 
-        // H1: Validate EVERY host synonym (including Network Address!).
+        // H1 + P0-07: Validate EVERY host synonym (including Network Address and Failover Partner!).
         var hostVals = RemoteHostPolicyGuard.ExtractAllConnectionStringValues(
             request.ConnectionString,
-            "ServerName", "Server", "Data Source", "Host", "Address", "Addr", "Network Address");
+            "ServerName", "Server", "Data Source", "Host", "Address", "Addr", "Network Address", "Failover Partner", "FailoverPartner");
 
         if (hostVals.Count == 0
             && (request.CreationName.Equals("FTP", StringComparison.OrdinalIgnoreCase)

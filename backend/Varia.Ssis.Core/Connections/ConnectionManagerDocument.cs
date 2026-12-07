@@ -7,18 +7,341 @@ public sealed record SsisPropertyExpression(string Name, string Expression);
 
 public static class ConnectionStringSanitizer
 {
-    private static readonly HashSet<string> SensitiveKeys = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> SensitiveConnectionExactKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         "Password",
         "Pwd",
-        "Access Token",
-        "AccessToken",
-        "SharedAccessKey",
-        "AccountKey",
+        "UserPassword",
+        "ServerPassword",
+        "ProxyPassword",
+        "FtpPassword",
+        "SmtpPassword",
+        "PrivateKeyPassword",
+        "Passphrase",
+        "Secret",
         "ClientSecret",
-        "Client Secret",
-        "User Secret",
+        "UserSecret",
+        "SecretKey",
+        "AccessToken",
+        "BearerToken",
+        "RefreshToken",
+        "AuthToken",
+        "SasToken",
+        "Token",
+        "AccountKey",
+        "AccessKey",
+        "SharedAccessKey",
+        "SharedAccessSignature",
+        "ApiKey",
+        "PrivateKey",
+        "ServiceAccountKey",
+        "ServiceAccountJson",
     };
+
+    private static readonly string[] SensitiveConnectionKeySuffixes =
+    [
+        "password",
+        "pwd",
+        "passphrase",
+        "secret",
+        "secretkey",
+        "token",
+        "apikey",
+        "accesskey",
+        "accountkey",
+        "privatekey",
+        "sharedaccesssignature",
+        "sharedaccesskey",
+        "serviceaccountkey",
+        "serviceaccountjson",
+    ];
+
+    private static readonly HashSet<string> SensitiveMetadataExactNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "EncryptedData",
+        "CipherValue",
+        "Salt",
+        "IV",
+    };
+
+    /// <summary>
+    /// Returns <see langword="true"/> if <paramref name="key"/> names a sensitive credential key in a connection string
+    /// (covering Password, Pwd, AccessToken, AccountKey, ClientSecret, SharedAccessKey, SharedAccessSignature,
+    /// ServerPassword, ProxyPassword, FtpPassword, SmtpPassword, BearerToken, ApiKey, Passphrase, PrivateKey, etc.).
+    /// </summary>
+    public static bool IsSensitiveConnectionKey(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            return false;
+        }
+
+        var trimmed = key.Trim().Trim('"', '\'').Trim();
+        if (trimmed.Length == 0)
+        {
+            return false;
+        }
+
+        if (SensitiveConnectionExactKeys.Contains(trimmed))
+        {
+            return true;
+        }
+
+        var norm = NormalizeKeyAlphanumeric(trimmed);
+        if (norm.Length == 0)
+        {
+            return false;
+        }
+
+        if (SensitiveConnectionExactKeys.Contains(norm))
+        {
+            return true;
+        }
+
+        foreach (var suffix in SensitiveConnectionKeySuffixes)
+        {
+            if (norm.Equals(suffix, StringComparison.Ordinal) || norm.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> if <paramref name="name"/> is a sensitive XML property/attribute/element name
+    /// (all sensitive connection keys plus encryption metadata fields such as <c>Salt</c>, <c>IV</c>,
+    /// <c>EncryptedData</c>, and <c>CipherValue</c>).
+    /// </summary>
+    public static bool IsSensitivePropertyName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return false;
+        }
+
+        var trimmed = name.Trim();
+        return SensitiveMetadataExactNames.Contains(trimmed) || IsSensitiveConnectionKey(trimmed);
+    }
+
+    /// <summary>
+    /// Splits a semicolon-delimited connection string while respecting single quotes (<c>'...'</c> with <c>''</c>),
+    /// double quotes (<c>"..."</c> with <c>""</c>), backslash-escaped double quotes inside SSIS expressions
+    /// (<c>\"...\"</c>), and ODBC/OLE DB brace quoting (<c>{...}</c> with <c>}}</c>).
+    /// Preserves outer-quoted SSIS expressions by only activating value quoting after <c>=</c>.
+    /// </summary>
+    public static List<string> SplitSegments(string input)
+    {
+        var segments = new List<string>();
+        if (string.IsNullOrEmpty(input))
+        {
+            return segments;
+        }
+
+        var start = 0;
+        var seenEquals = false;
+        var atValueStart = false;
+        char quote = '\0';
+        var inBrace = false;
+        var inEscapedDoubleQuote = false;
+
+        for (var i = 0; i < input.Length; i++)
+        {
+            var ch = input[i];
+
+            if (inBrace)
+            {
+                if (ch == '}')
+                {
+                    if (i + 1 < input.Length && input[i + 1] == '}')
+                    {
+                        i++;
+                        continue;
+                    }
+                    inBrace = false;
+                }
+                continue;
+            }
+
+            if (inEscapedDoubleQuote)
+            {
+                if (ch == '\\' && i + 1 < input.Length)
+                {
+                    var next = input[i + 1];
+                    i++;
+                    if (next == '"')
+                    {
+                        inEscapedDoubleQuote = false;
+                    }
+                }
+                continue;
+            }
+
+            if (quote != '\0')
+            {
+                if (ch == quote)
+                {
+                    if (i + 1 < input.Length && input[i + 1] == quote)
+                    {
+                        i++;
+                        continue;
+                    }
+                    quote = '\0';
+                }
+                continue;
+            }
+
+            if (!seenEquals)
+            {
+                if (ch == '=')
+                {
+                    seenEquals = true;
+                    atValueStart = true;
+                }
+                else if (ch == ';')
+                {
+                    segments.Add(input[start..i]);
+                    start = i + 1;
+                }
+                continue;
+            }
+
+            if (atValueStart)
+            {
+                if (char.IsWhiteSpace(ch))
+                {
+                    continue;
+                }
+
+                atValueStart = false;
+                if (ch == '{')
+                {
+                    inBrace = true;
+                    continue;
+                }
+                if (ch is '"' or '\'')
+                {
+                    quote = ch;
+                    continue;
+                }
+                if (ch == '\\' && i + 1 < input.Length && input[i + 1] == '"')
+                {
+                    inEscapedDoubleQuote = true;
+                    i++;
+                    continue;
+                }
+            }
+
+            if (ch == ';')
+            {
+                segments.Add(input[start..i]);
+                start = i + 1;
+                seenEquals = false;
+                atValueStart = false;
+            }
+        }
+
+        if (start < input.Length)
+        {
+            segments.Add(input[start..]);
+        }
+
+        return segments;
+    }
+
+    /// <summary>
+    /// Extracts the normalized key and raw value slice from a single connection-string segment.
+    /// </summary>
+    public static bool TryParseSegment(string segment, out string key, out string rawValue, out int equalsIndex)
+    {
+        equalsIndex = segment.IndexOf('=');
+        if (equalsIndex <= 0)
+        {
+            key = string.Empty;
+            rawValue = string.Empty;
+            return false;
+        }
+
+        var rawKey = segment[..equalsIndex].Trim();
+        if (rawKey.Length >= 2 && ((rawKey[0] == '"' && rawKey[^1] == '"') || (rawKey[0] == '\'' && rawKey[^1] == '\'')))
+        {
+            rawKey = rawKey[1..^1].Trim();
+        }
+        else if (rawKey.Length >= 1 && (rawKey[0] == '"' || rawKey[0] == '\''))
+        {
+            // Outer-quoted SSIS expression prefix such as `"Server=sql-a`
+            rawKey = rawKey[1..].Trim();
+        }
+
+        if (rawKey.Length == 0)
+        {
+            key = string.Empty;
+            rawValue = string.Empty;
+            return false;
+        }
+
+        key = rawKey;
+        rawValue = segment[(equalsIndex + 1)..];
+        return true;
+    }
+
+    /// <summary>
+    /// Unquotes a single connection-string value supporting <c>{...}</c> (<c>}}</c> escape),
+    /// <c>"..."</c> (<c>""</c> escape), and <c>'...'</c> (<c>''</c> escape).
+    /// </summary>
+    public static string UnquoteValue(string rawValue)
+    {
+        var trimmed = rawValue.Trim();
+        if (trimmed.Length >= 2)
+        {
+            if (trimmed[0] == '{' && trimmed[^1] == '}')
+            {
+                return trimmed[1..^1].Replace("}}", "}", StringComparison.Ordinal);
+            }
+            if ((trimmed[0] == '"' && trimmed[^1] == '"') || (trimmed[0] == '\'' && trimmed[^1] == '\''))
+            {
+                var q = trimmed[0];
+                return trimmed[1..^1].Replace(new string(q, 2), q.ToString(), StringComparison.Ordinal);
+            }
+        }
+        return trimmed;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="value"/> contains at least one sensitive connection-string
+    /// key/value segment. When <paramref name="requireMultipleOrSemicolon"/> is true, also requires either a semicolon
+    /// or at least two key=value segments.
+    /// </summary>
+    public static bool LooksLikeConnectionStringWithSecret(string? value, bool requireMultipleOrSemicolon = false)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !value.Contains('=', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var segments = SplitSegments(value);
+        var keyValueCount = 0;
+        var hasSecretKey = false;
+        foreach (var seg in segments)
+        {
+            if (!TryParseSegment(seg, out var key, out _, out _))
+            {
+                continue;
+            }
+            keyValueCount++;
+            if (IsSensitiveConnectionKey(key))
+            {
+                hasSecretKey = true;
+                if (!requireMultipleOrSemicolon)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return hasSecretKey && (!requireMultipleOrSemicolon || keyValueCount >= 2 || value.Contains(';', StringComparison.Ordinal));
+    }
 
     /// <summary>
     /// Removes sensitive credential keys from a semicolon-delimited SSIS connection string while preserving
@@ -40,14 +363,9 @@ public static class ConnectionStringSanitizer
                 continue;
             }
 
-            var eq = trimmed.IndexOf('=');
-            if (eq > 0)
+            if (TryParseSegment(trimmed, out var key, out _, out _) && IsSensitiveConnectionKey(key))
             {
-                var key = trimmed[..eq].Trim();
-                if (SensitiveKeys.Contains(key))
-                {
-                    continue;
-                }
+                continue;
             }
 
             kept.Add(entry);
@@ -63,52 +381,114 @@ public static class ConnectionStringSanitizer
         return hadTrailingSemicolon && !joined.EndsWith(';') ? joined + ";" : joined;
     }
 
-    private static List<string> SplitSegments(string input)
+    /// <summary>
+    /// Redacts sensitive credential values in a connection string in place with <paramref name="redactionMarker"/>,
+    /// preserving all non-sensitive segments and delimiters.
+    /// </summary>
+    public static string RedactSensitiveKeys(string connectionString, string redactionMarker, out bool hadSecret)
     {
-        var segments = new List<string>();
-        var current = new StringBuilder(input.Length);
-        char? quote = null;
-
-        for (var i = 0; i < input.Length; i++)
+        hadSecret = false;
+        if (string.IsNullOrEmpty(connectionString))
         {
-            var ch = input[i];
-            if (quote is not null)
+            return connectionString;
+        }
+
+        var segments = SplitSegments(connectionString);
+        var redacted = new List<string>(segments.Count);
+        foreach (var seg in segments)
+        {
+            if (TryParseSegment(seg, out var key, out _, out var eq) && IsSensitiveConnectionKey(key))
             {
-                current.Append(ch);
-                if (ch == quote.Value)
-                {
-                    if (i + 1 < input.Length && input[i + 1] == quote.Value)
-                    {
-                        current.Append(input[++i]);
-                    }
-                    else
-                    {
-                        quote = null;
-                    }
-                }
-            }
-            else if (ch is '"' or '\'')
-            {
-                quote = ch;
-                current.Append(ch);
-            }
-            else if (ch == ';')
-            {
-                segments.Add(current.ToString());
-                current.Clear();
+                hadSecret = true;
+                var displayKey = seg[..eq].Trim();
+                redacted.Add($"{displayKey}={redactionMarker}");
             }
             else
             {
-                current.Append(ch);
+                redacted.Add(seg);
             }
         }
 
-        if (current.Length > 0)
+        if (!hadSecret)
         {
-            segments.Add(current.ToString());
+            return connectionString;
         }
 
-        return segments;
+        var hadTrailingSemicolon = connectionString.TrimEnd().EndsWith(';');
+        var joined = string.Join(';', redacted);
+        return hadTrailingSemicolon && !joined.EndsWith(';') ? joined + ";" : joined;
+    }
+
+    /// <summary>
+    /// Extracts and strips all sensitive credential key/value pairs from a connection string, returning
+    /// unquoted values alongside the sanitized connection string.
+    /// </summary>
+    public static bool TryExtractAndStripSensitiveKeys(
+        string connectionString,
+        out List<(string Key, string Value)> extractedSecrets,
+        out string sanitizedConnectionString)
+    {
+        extractedSecrets = [];
+        sanitizedConnectionString = connectionString;
+        if (string.IsNullOrEmpty(connectionString))
+        {
+            return false;
+        }
+
+        var foundAny = false;
+        var kept = new List<string>();
+        foreach (var entry in SplitSegments(connectionString))
+        {
+            var trimmed = entry.Trim();
+            if (trimmed.Length == 0)
+            {
+                continue;
+            }
+
+            if (TryParseSegment(trimmed, out var key, out var rawValue, out _) && IsSensitiveConnectionKey(key))
+            {
+                foundAny = true;
+                var unquoted = UnquoteValue(rawValue);
+                if (unquoted.Length > 0)
+                {
+                    extractedSecrets.Add((key, unquoted));
+                }
+                continue;
+            }
+
+            kept.Add(entry);
+        }
+
+        if (!foundAny)
+        {
+            return false;
+        }
+
+        if (kept.Count == 0)
+        {
+            sanitizedConnectionString = string.Empty;
+        }
+        else
+        {
+            var hadTrailingSemicolon = connectionString.TrimEnd().EndsWith(';');
+            var joined = string.Join(';', kept);
+            sanitizedConnectionString = hadTrailingSemicolon && !joined.EndsWith(';') ? joined + ";" : joined;
+        }
+
+        return true;
+    }
+
+    private static string NormalizeKeyAlphanumeric(string value)
+    {
+        var sb = new StringBuilder(value.Length);
+        foreach (var ch in value)
+        {
+            if (char.IsLetterOrDigit(ch))
+            {
+                sb.Append(char.ToLowerInvariant(ch));
+            }
+        }
+        return sb.ToString();
     }
 }
 
@@ -148,7 +528,7 @@ public sealed class ConnectionManagerDocument
 
     internal static void StripSensitiveFromElement(XElement element)
     {
-        // Strip ConnectionString attribute on any nested <DTS:ConnectionManager> elements.
+        // Strip ConnectionString attribute and any sensitive attributes on nested elements.
         foreach (var descendant in element.DescendantsAndSelf())
         {
             var connStrAttr = descendant.Attribute(SsisNamespaces.Dts + "ConnectionString");
@@ -156,12 +536,27 @@ public sealed class ConnectionManagerDocument
             {
                 connStrAttr.Value = ConnectionStringSanitizer.StripSensitiveKeys(connStrAttr.Value);
             }
+
+            var sensitiveAttrs = descendant.Attributes()
+                .Where(a => !a.IsNamespaceDeclaration
+                    && !a.Name.LocalName.Equals("ConnectionString", StringComparison.OrdinalIgnoreCase)
+                    && ConnectionStringSanitizer.IsSensitivePropertyName(a.Name.LocalName))
+                .ToList();
+            foreach (var attr in sensitiveAttrs)
+            {
+                attr.Remove();
+            }
         }
 
-        // Remove <DTS:Password>, <SSIS:Password>, <EncryptedData>, and any element explicitly marked sensitive/encrypted.
+        // Remove <DTS:Password>, <DTS:ServerPassword>, <DTS:ProxyPassword>, <DTS:FtpPassword>, <DTS:SmtpPassword>,
+        // <SSIS:Password>, <EncryptedData>, and any element explicitly marked sensitive/encrypted.
         var toRemove = element.Descendants()
             .Where(d =>
                 d.Name == SsisNamespaces.Dts + "Password"
+                || d.Name == SsisNamespaces.Dts + "ServerPassword"
+                || d.Name == SsisNamespaces.Dts + "ProxyPassword"
+                || d.Name == SsisNamespaces.Dts + "FtpPassword"
+                || d.Name == SsisNamespaces.Dts + "SmtpPassword"
                 || d.Name == SsisNamespaces.Ssis + "Password"
                 || d.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase)
                 || IsSensitiveMarked(d))

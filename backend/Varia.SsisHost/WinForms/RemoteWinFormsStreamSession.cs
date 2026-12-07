@@ -349,16 +349,28 @@ internal sealed class RemoteWinFormsTileEncoder
     private const int EventEnvelopeReserveBytes = 2048;
 
     private static readonly ImageCodecInfo? JpegCodec = FindCodec(ImageFormat.Jpeg);
-    private byte[]? previousPixels;
+    private int[]? previousPixels;
+    private int[]? scratchPixels;
     private int previousWidth;
     private int previousHeight;
+
+    private static void ZeroPixels(int[] buffer)
+    {
+        Array.Clear(buffer, 0, buffer.Length);
+        Thread.MemoryBarrier();
+    }
 
     public void Reset()
     {
         if (previousPixels is not null)
         {
-            SecureBuffer.Zero(previousPixels);
+            ZeroPixels(previousPixels);
             previousPixels = null;
+        }
+        if (scratchPixels is not null)
+        {
+            ZeroPixels(scratchPixels);
+            scratchPixels = null;
         }
         previousWidth = 0;
         previousHeight = 0;
@@ -376,26 +388,35 @@ internal sealed class RemoteWinFormsTileEncoder
         int maxEventBytes = MaxEventBodyBytes)
     {
         if (bitmap is null) throw new ArgumentNullException(nameof(bitmap));
-        var effectiveCap = Math.Max(8192, Math.Min(MaxEventBodyBytes, maxEventBytes));
+        var effectiveCap = Math.Max(512, Math.Min(MaxEventBodyBytes, maxEventBytes));
         var width = bitmap.Width;
         var height = bitmap.Height;
         if (width <= 0 || height <= 0) return Array.Empty<Dictionary<string, object?>>();
 
-        var stride = width * 4;
-        var currentPixels = new byte[stride * height];
+        var requiredPixels = width * height;
+        var expectedByteStride = width * 4;
+        // P2-25: Reuse persistent 32-bit ARGB int[] pixel buffers across frames (0 per-frame 8 MiB heap allocations,
+        // 4x fewer comparisons per scanline with JIT-inlined int[] access on net48).
+        if (scratchPixels is null || scratchPixels.Length != requiredPixels)
+        {
+            if (scratchPixels is not null) ZeroPixels(scratchPixels);
+            scratchPixels = new int[requiredPixels];
+        }
+        var currentPixels = scratchPixels;
+
         var rect = new Rectangle(0, 0, width, height);
         var data = bitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
         try
         {
-            if (data.Stride == stride)
+            if (data.Stride == expectedByteStride)
             {
-                Marshal.Copy(data.Scan0, currentPixels, 0, currentPixels.Length);
+                Marshal.Copy(data.Scan0, currentPixels, 0, requiredPixels);
             }
             else
             {
                 for (var row = 0; row < height; row++)
                 {
-                    Marshal.Copy(IntPtr.Add(data.Scan0, row * data.Stride), currentPixels, row * stride, stride);
+                    Marshal.Copy(IntPtr.Add(data.Scan0, row * data.Stride), currentPixels, row * width, width);
                 }
             }
         }
@@ -404,10 +425,11 @@ internal sealed class RemoteWinFormsTileEncoder
             bitmap.UnlockBits(data);
         }
 
-        var isFullFrame = forceFullFrame
-            || previousPixels is null
-            || previousWidth != width
-            || previousHeight != height;
+        var hadMatchingPrev = previousPixels is not null
+            && previousWidth == width
+            && previousHeight == height
+            && previousPixels.Length == requiredPixels;
+        var isFullFrame = forceFullFrame || !hadMatchingPrev;
 
         var dirtyRects = new List<Rectangle>();
         var step = Math.Max(MinSubdivideSize, Math.Min(512, tileSize));
@@ -417,28 +439,29 @@ internal sealed class RemoteWinFormsTileEncoder
             for (var x = 0; x < width; x += step)
             {
                 var tw = Math.Min(step, width - x);
-                if (isFullFrame || HasTileChanged(previousPixels!, currentPixels, stride, x, y, tw, th))
+                if (isFullFrame || HasTileChanged(previousPixels!, currentPixels, width, x, y, tw, th))
                 {
                     dirtyRects.Add(new Rectangle(x, y, tw, th));
                 }
             }
         }
 
-        if (previousPixels is not null) SecureBuffer.Zero(previousPixels);
-        previousPixels = currentPixels;
-        previousWidth = width;
-        previousHeight = height;
+        if (dirtyRects.Count == 0)
+        {
+            // No pixel changes; keep previousPixels intact and zero sensitive scratch buffer.
+            ZeroPixels(currentPixels);
+            return Array.Empty<Dictionary<string, object?>>();
+        }
 
-        if (dirtyRects.Count == 0) return Array.Empty<Dictionary<string, object?>>();
-
-        var maxSingleTilePayloadBytes = Math.Max(4096, effectiveCap - EventEnvelopeReserveBytes);
+        var maxSingleTilePayloadBytes = Math.Max(512, effectiveCap - EventEnvelopeReserveBytes);
         var encodedTiles = new List<EncodedTile>(dirtyRects.Count);
         for (var i = 0; i < dirtyRects.Count; i++)
         {
             EncodeRegionRecursive(bitmap, dirtyRects[i], maxSingleTilePayloadBytes, encodedTiles);
         }
 
-        return PackTilesIntoBoundedEvents(
+        var droppedRects = new List<Rectangle>();
+        var events = PackTilesIntoBoundedEvents(
             encodedTiles,
             sessionId,
             ref seq,
@@ -448,7 +471,45 @@ internal sealed class RemoteWinFormsTileEncoder
             dpi,
             virtualOriginX,
             virtualOriginY,
-            effectiveCap);
+            effectiveCap,
+            droppedRects);
+
+        // P2-25: If any oversized single tile was dropped, preserve its previous pixels (or mark dirty on
+        // full frame) BEFORE promoting currentPixels -> previousPixels so dropped regions are NEVER left stale!
+        if (droppedRects.Count > 0)
+        {
+            for (var i = 0; i < droppedRects.Count; i++)
+            {
+                var dr = droppedRects[i];
+                if (hadMatchingPrev && previousPixels is not null)
+                {
+                    RestoreRectPixels(previousPixels, currentPixels, width, dr);
+                }
+                else
+                {
+                    var offset = dr.Y * width + dr.X;
+                    if (offset >= 0 && offset < currentPixels.Length)
+                        currentPixels[offset] ^= unchecked((int)0x00FFFFFF);
+                }
+            }
+        }
+
+        // Swap previousPixels <-> scratchPixels (zeroing old previousPixels) to avoid per-frame allocations.
+        var oldPrev = previousPixels;
+        previousPixels = currentPixels;
+        previousWidth = width;
+        previousHeight = height;
+        if (oldPrev is not null)
+        {
+            ZeroPixels(oldPrev);
+            scratchPixels = oldPrev.Length == requiredPixels ? oldPrev : null;
+        }
+        else
+        {
+            scratchPixels = null;
+        }
+
+        return events;
     }
 
     internal static int MeasureMsgPackSize(object value)
@@ -458,15 +519,33 @@ internal sealed class RemoteWinFormsTileEncoder
         return writer.Length;
     }
 
-    private static bool HasTileChanged(byte[] prev, byte[] curr, int stride, int x, int y, int width, int height)
+    private static void RestoreRectPixels(int[] src, int[] dst, int pixelStride, Rectangle rect)
     {
-        var byteWidth = width * 4;
+        for (var row = 0; row < rect.Height; row++)
+        {
+            var offset = (rect.Y + row) * pixelStride + rect.X;
+            if (offset < 0 || offset + rect.Width > dst.Length || offset + rect.Width > src.Length) continue;
+            Array.Copy(src, offset, dst, offset, rect.Width);
+        }
+    }
+
+    private static bool HasTileChanged(int[] prev, int[] curr, int pixelStride, int x, int y, int width, int height)
+    {
         for (var row = 0; row < height; row++)
         {
-            var offset = (y + row) * stride + x * 4;
-            for (var i = 0; i < byteWidth; i++)
+            var offset = (y + row) * pixelStride + x;
+            var i = 0;
+            var limit4 = width - 3;
+            for (; i < limit4; i += 4)
             {
-                if (prev[offset + i] != curr[offset + i]) return true;
+                var p = offset + i;
+                if (((prev[p] ^ curr[p]) | (prev[p + 1] ^ curr[p + 1]) | (prev[p + 2] ^ curr[p + 2]) | (prev[p + 3] ^ curr[p + 3])) != 0)
+                    return true;
+            }
+            for (; i < width; i++)
+            {
+                if (prev[offset + i] != curr[offset + i])
+                    return true;
             }
         }
         return false;
@@ -560,7 +639,8 @@ internal sealed class RemoteWinFormsTileEncoder
         int dpi,
         int virtualOriginX,
         int virtualOriginY,
-        int maxEventBytes)
+        int maxEventBytes,
+        List<Rectangle> droppedRects)
     {
         var events = new List<Dictionary<string, object?>>();
         var batch = new List<object?>();
@@ -581,35 +661,79 @@ internal sealed class RemoteWinFormsTileEncoder
             ["tiles"] = batchTiles
         };
 
-        for (var i = 0; i < tiles.Count; i++)
+        var batchTiles = new List<EncodedTile>();
+
+        // P2-25: Incremental O(T) MsgPack sizing — measure fixed envelope overhead once (+16 bytes margin for
+        // seq varint growth and array16/array32 header), then measure each individual tile ONCE instead of
+        // re-serializing the entire growing batch on every tile (O(T^2)).
+        var baseEnvelopeBytes = MeasureMsgPackSize(BuildEnvelope(new List<object?>(), 9007199254740991L, markFull: true)) + 16;
+        var currentBatchBytes = baseEnvelopeBytes;
+
+        void FlushCurrentBatch(ref long currentSeq)
         {
-            var tileMap = tiles[i].ToWireMap();
-            batch.Add(tileMap);
-            var candidate = BuildEnvelope(batch, seq + 1, isFullFrame && batchNumber == 0);
-            if (MeasureMsgPackSize(candidate) > maxEventBytes)
+            if (batch.Count == 0) return;
+
+            var candidate = BuildEnvelope(new List<object?>(batch), currentSeq + 1, isFullFrame && batchNumber == 0);
+            if (MeasureMsgPackSize(candidate) <= maxEventBytes)
             {
-                if (batch.Count == 1)
-                {
-                    // Single tile already minimal; emit only if strictly <= maxEventBytes.
-                    batch.RemoveAt(0);
-                    continue;
-                }
-                batch.RemoveAt(batch.Count - 1);
-                seq++;
-                events.Add(BuildEnvelope(new List<object?>(batch), seq, isFullFrame && batchNumber == 0));
+                currentSeq++;
+                events.Add(candidate);
                 batchNumber++;
-                batch.Clear();
-                batch.Add(tileMap);
             }
+            else
+            {
+                // Safety fallback if exact header size crossed maxEventBytes: emit individual tiles that fit
+                // and record every actually-dropped tile rect so RestoreRectPixels recovers it on the next frame.
+                for (var b = 0; b < batch.Count; b++)
+                {
+                    var singleEnv = BuildEnvelope(new List<object?>(1) { batch[b] }, currentSeq + 1, isFullFrame && batchNumber == 0);
+                    if (MeasureMsgPackSize(singleEnv) <= maxEventBytes)
+                    {
+                        currentSeq++;
+                        events.Add(singleEnv);
+                        batchNumber++;
+                    }
+                    else
+                    {
+                        var dropped = batchTiles[b];
+                        droppedRects.Add(new Rectangle(dropped.X, dropped.Y, dropped.Width, dropped.Height));
+                    }
+                }
+            }
+
+            batch.Clear();
+            batchTiles.Clear();
+            currentBatchBytes = baseEnvelopeBytes;
         }
 
-        if (batch.Count > 0)
+        for (var i = 0; i < tiles.Count; i++)
         {
-            seq++;
-            var finalEnvelope = BuildEnvelope(new List<object?>(batch), seq, isFullFrame && batchNumber == 0);
-            if (MeasureMsgPackSize(finalEnvelope) <= maxEventBytes)
-                events.Add(finalEnvelope);
+            var tile = tiles[i];
+            var tileMap = tile.ToWireMap();
+            var tileBytes = MeasureMsgPackSize(tileMap);
+
+            if (baseEnvelopeBytes + tileBytes > maxEventBytes)
+            {
+                // Verify exact size for single tile before dropping.
+                var singleEnvelope = BuildEnvelope(new List<object?>(1) { tileMap }, seq + 1, isFullFrame && batchNumber == 0);
+                if (MeasureMsgPackSize(singleEnvelope) > maxEventBytes)
+                {
+                    droppedRects.Add(new Rectangle(tile.X, tile.Y, tile.Width, tile.Height));
+                    continue;
+                }
+            }
+
+            if (batch.Count > 0 && currentBatchBytes + tileBytes > maxEventBytes)
+            {
+                FlushCurrentBatch(ref seq);
+            }
+
+            batch.Add(tileMap);
+            batchTiles.Add(tile);
+            currentBatchBytes += tileBytes;
         }
+
+        FlushCurrentBatch(ref seq);
 
         return events;
     }

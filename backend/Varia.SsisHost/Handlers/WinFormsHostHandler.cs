@@ -32,6 +32,7 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
     private readonly IInteractiveDesktopProbe? desktopProbe;
     private readonly IRemoteWinFormsWindowCapture? windowCapture;
     private readonly IRemoteWinFormsInputInjector? inputInjector;
+    private readonly RemoteHostPolicyOptions? remotePolicy;
 
     public WinFormsOpenHandler(
         StageStore stageStore,
@@ -43,7 +44,8 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
         RemoteWinFormsSessionRegistry? streamRegistry = null,
         IInteractiveDesktopProbe? desktopProbe = null,
         IRemoteWinFormsWindowCapture? windowCapture = null,
-        IRemoteWinFormsInputInjector? inputInjector = null)
+        IRemoteWinFormsInputInjector? inputInjector = null,
+        RemoteHostPolicyOptions? remotePolicy = null)
     {
         this.stageStore = stageStore ?? throw new ArgumentNullException(nameof(stageStore));
         this.runtimeLoader = runtimeLoader ?? throw new ArgumentNullException(nameof(runtimeLoader));
@@ -55,6 +57,7 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
         this.desktopProbe = desktopProbe;
         this.windowCapture = windowCapture;
         this.inputInjector = inputInjector;
+        this.remotePolicy = remotePolicy;
     }
 
     public string Method => MethodName;
@@ -63,198 +66,226 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
 
     public async Task<object> HandleAsync(IReadOnlyDictionary<string, object?> parameters, RequestContext context)
     {
-        ParamValidation.EnsureOnlyKeys(
-            parameters,
-            "sessionId",
-            "targetKind",
-            "targetBand",
-            "stageId",
-            "packageXmlBase64",
-            "taskId",
-            "taskRefId",
-            "taskName",
-            "componentId",
-            "componentName",
-            "stream",
-            "viewportWidth",
-            "viewportHeight",
-            "clientDpiScale");
+        // P1-55: Peek stageId up front so ANY early validation/policy/availability failure aborts and zeroes the stage.
+        var earlyStageId = parameters.TryGetValue("stageId", out var earlyStageObj) && earlyStageObj is string earlyStageStr
+            ? earlyStageStr.Trim()
+            : null;
+        var stageAborted = false;
 
-        context.Token.ThrowIfCancellationRequested();
-
-        var sessionId = ParamValidation.OptionalString(parameters, "sessionId", 1, MaxSessionIdChars) ?? Guid.NewGuid().ToString("D");
-        var targetKind = ParamValidation.RequireString(parameters, "targetKind", 4, 16);
-        if (targetKind != "task" && targetKind != "component")
-            throw new RequestException("INVALID_PARAMS", "Parameter 'targetKind' must be 'task' or 'component'.");
-
-        var targetBand = ParamValidation.RequireString(parameters, "targetBand", 3, 16);
-        if (targetBand != "15.0" && targetBand != "16.0" && targetBand != "17.0")
-            throw new RequestException("INVALID_PARAMS", "Parameter 'targetBand' must be '15.0', '16.0', or '17.0'.");
-
-        var stageId = ParamValidation.OptionalString(parameters, "stageId", 1, 64);
-        var packageXmlBase64 = ParamValidation.OptionalString(parameters, "packageXmlBase64", 1, ((MaxInlineXmlBytes + 2) / 3) * 4 + 4);
-        if ((stageId is null) == (packageXmlBase64 is null))
-            throw new RequestException("INVALID_PARAMS", "Provide exactly one of 'stageId' or 'packageXmlBase64'.");
-
-        var taskId = ParamValidation.OptionalString(parameters, "taskId", 1, MaxIdChars);
-        var taskRefId = ParamValidation.OptionalString(parameters, "taskRefId", 1, MaxRefIdChars);
-        var taskName = ParamValidation.OptionalString(parameters, "taskName", 1, MaxIdChars);
-        if (taskId is null && taskRefId is null && taskName is null)
-            throw new RequestException("INVALID_PARAMS", "At least one of 'taskId', 'taskRefId', or 'taskName' is required.");
-
-        var componentId = ParamValidation.OptionalString(parameters, "componentId", 1, MaxIdChars);
-        var componentName = ParamValidation.OptionalString(parameters, "componentName", 1, MaxIdChars);
-        if (targetKind == "component" && componentId is null && componentName is null)
-            throw new RequestException("INVALID_PARAMS", "Component targets require 'componentId' or 'componentName'.");
-
-        var enableStream = false;
-        if (parameters.TryGetValue("stream", out var streamRaw) && streamRaw is not null)
-        {
-            if (streamRaw is not bool sb)
-                throw new RequestException("INVALID_PARAMS", "Parameter 'stream' must be a boolean.");
-            enableStream = sb;
-        }
-
-        var clientDpiScale = 1.0;
-        if (parameters.TryGetValue("clientDpiScale", out var dpiRaw) && dpiRaw is not null)
-        {
-            if (dpiRaw is double d) clientDpiScale = d;
-            else if (dpiRaw is long l) clientDpiScale = l;
-            else if (dpiRaw is int i) clientDpiScale = i;
-            else throw new RequestException("INVALID_PARAMS", "Parameter 'clientDpiScale' must be a number.");
-            if (double.IsNaN(clientDpiScale) || double.IsInfinity(clientDpiScale) || clientDpiScale < 0.25 || clientDpiScale > 4.0)
-                throw new RequestException("INVALID_PARAMS", "Parameter 'clientDpiScale' must be between 0.25 and 4.0.");
-        }
-
-        if (parameters.TryGetValue("viewportWidth", out var vwRaw) && vwRaw is not null)
-            _ = ParamValidation.RequireInt64(parameters, "viewportWidth", 320, 3840);
-        if (parameters.TryGetValue("viewportHeight", out var vhRaw) && vhRaw is not null)
-            _ = ParamValidation.RequireInt64(parameters, "viewportHeight", 240, 2160);
-
-        // H1: Fail closed BEFORE loading package XML or instantiating WinForms whenever streaming,
-        // running under Varia.SsisRemoteHost policy (even with stream:false), or running in Session 0!
-        var underRemotePolicy = string.Equals(Environment.GetEnvironmentVariable("VARIA_SSIS_REMOTE_HOST_POLICY"), "1", StringComparison.Ordinal);
-        if (enableStream || underRemotePolicy || (desktopProbe ?? WindowsInteractiveDesktopProbe.Instance).Probe().IsSession0)
-        {
-            RemoteWinFormsStreamSession.EnsureInteractiveDesktopOrThrow(desktopProbe);
-        }
-
-        var sta = staProvider();
-        if (sta is null || !sta.IsReady)
-            throw new RequestException("HOST_UNAVAILABLE", "The Windows STA WinForms dispatcher is not ready.");
-
-        string packageXml;
         try
         {
-            if (stageId is not null)
+            ParamValidation.EnsureOnlyKeys(
+                parameters,
+                "sessionId",
+                "targetKind",
+                "targetBand",
+                "stageId",
+                "packageXmlBase64",
+                "packagePassword",
+                "taskId",
+                "taskRefId",
+                "taskName",
+                "componentId",
+                "componentName",
+                "stream",
+                "viewportWidth",
+                "viewportHeight",
+                "clientDpiScale");
+
+            context.Token.ThrowIfCancellationRequested();
+
+            var sessionId = ParamValidation.OptionalString(parameters, "sessionId", 1, MaxSessionIdChars) ?? Guid.NewGuid().ToString("D");
+            var targetKind = ParamValidation.RequireString(parameters, "targetKind", 4, 16);
+            if (targetKind != "task" && targetKind != "component")
+                throw new RequestException("INVALID_PARAMS", "Parameter 'targetKind' must be 'task' or 'component'.");
+
+            var targetBand = ParamValidation.RequireString(parameters, "targetBand", 3, 16);
+            if (targetBand != "15.0" && targetBand != "16.0" && targetBand != "17.0")
+                throw new RequestException("INVALID_PARAMS", "Parameter 'targetBand' must be '15.0', '16.0', or '17.0'.");
+
+            var stageId = ParamValidation.OptionalString(parameters, "stageId", 1, 64)?.Trim();
+            var packageXmlBase64 = ParamValidation.OptionalString(parameters, "packageXmlBase64", 1, ((MaxInlineXmlBytes + 2) / 3) * 4 + 4);
+            var packagePassword = ParamValidation.OptionalString(parameters, "packagePassword", 0, 1024);
+            if ((stageId is null) == (packageXmlBase64 is null))
+                throw new RequestException("INVALID_PARAMS", "Provide exactly one of 'stageId' or 'packageXmlBase64'.");
+
+            var taskId = ParamValidation.OptionalString(parameters, "taskId", 1, MaxIdChars);
+            var taskRefId = ParamValidation.OptionalString(parameters, "taskRefId", 1, MaxRefIdChars);
+            var taskName = ParamValidation.OptionalString(parameters, "taskName", 1, MaxIdChars);
+            if (taskId is null && taskRefId is null && taskName is null)
+                throw new RequestException("INVALID_PARAMS", "At least one of 'taskId', 'taskRefId', or 'taskName' is required.");
+
+            var componentId = ParamValidation.OptionalString(parameters, "componentId", 1, MaxIdChars);
+            var componentName = ParamValidation.OptionalString(parameters, "componentName", 1, MaxIdChars);
+            if (targetKind == "component" && componentId is null && componentName is null)
+                throw new RequestException("INVALID_PARAMS", "Component targets require 'componentId' or 'componentName'.");
+
+            var enableStream = false;
+            if (parameters.TryGetValue("stream", out var streamRaw) && streamRaw is not null)
             {
-                using var stream = stageStore.OpenCommittedReadOnly(stageId);
-                using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-                packageXml = reader.ReadToEnd();
+                if (streamRaw is not bool sb)
+                    throw new RequestException("INVALID_PARAMS", "Parameter 'stream' must be a boolean.");
+                enableStream = sb;
             }
-            else
+
+            var clientDpiScale = 1.0;
+            if (parameters.TryGetValue("clientDpiScale", out var dpiRaw) && dpiRaw is not null)
             {
-                var raw = ParamValidation.DecodeBoundedBase64(packageXmlBase64!, MaxInlineXmlBytes, "packageXmlBase64");
-                try
+                if (dpiRaw is double d) clientDpiScale = d;
+                else if (dpiRaw is long l) clientDpiScale = l;
+                else if (dpiRaw is int i) clientDpiScale = i;
+                else throw new RequestException("INVALID_PARAMS", "Parameter 'clientDpiScale' must be a number.");
+                if (double.IsNaN(clientDpiScale) || double.IsInfinity(clientDpiScale) || clientDpiScale < 0.25 || clientDpiScale > 4.0)
+                    throw new RequestException("INVALID_PARAMS", "Parameter 'clientDpiScale' must be between 0.25 and 4.0.");
+            }
+
+            if (parameters.TryGetValue("viewportWidth", out var vwRaw) && vwRaw is not null)
+                _ = ParamValidation.RequireInt64(parameters, "viewportWidth", 320, 3840);
+            if (parameters.TryGetValue("viewportHeight", out var vhRaw) && vhRaw is not null)
+                _ = ParamValidation.RequireInt64(parameters, "viewportHeight", 240, 2160);
+
+            var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
+
+            // H1: Fail closed BEFORE loading package XML or instantiating WinForms whenever streaming,
+            // running under Varia.SsisRemoteHost policy (even with stream:false), or running in Session 0!
+            var underRemotePolicy = effectivePolicy.RemoteHostPolicyActive
+                || string.Equals(Environment.GetEnvironmentVariable("VARIA_SSIS_REMOTE_HOST_POLICY"), "1", StringComparison.Ordinal);
+            if (enableStream || underRemotePolicy || (desktopProbe ?? WindowsInteractiveDesktopProbe.Instance).Probe().IsSession0)
+            {
+                RemoteWinFormsStreamSession.EnsureInteractiveDesktopOrThrow(desktopProbe);
+            }
+
+            var sta = staProvider();
+            if (sta is null || !sta.IsReady)
+                throw new RequestException("HOST_UNAVAILABLE", "The Windows STA WinForms dispatcher is not ready.");
+
+            string packageXml;
+            try
+            {
+                if (stageId is not null)
                 {
-                    packageXml = Encoding.UTF8.GetString(raw);
+                    using var stream = stageStore.OpenCommittedReadOnly(stageId);
+                    using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                    packageXml = reader.ReadToEnd();
                 }
-                finally
+                else
                 {
-                    SecureBuffer.Zero(raw);
-                }
-            }
-        }
-        finally
-        {
-            // Immediately zero and release staged package XML buffers once loaded into memory.
-            if (stageId is not null)
-                stageStore.Abort(stageId);
-        }
-
-        if (string.IsNullOrWhiteSpace(packageXml))
-            throw new RequestException("INVALID_PARAMS", "Package XML payload must not be empty.");
-
-        var runner = new WinFormsEditorRunner(runtimeLoader, adapterEmitter, sta, modalTracker, windowFocus);
-        RemoteWinFormsStreamSession? streamSession = null;
-        if (enableStream)
-        {
-            // H4: Check modalTracker and atomically claim streamRegistry BEFORE starting capture so a concurrent
-            // winforms.open can never hijack or clear an active Session A!
-            if (modalTracker.IsActive)
-                throw new RequestException("BUSY", "Another native Windows SSIS editor dialog is already open.");
-
-            var candidate = new RemoteWinFormsStreamSession(
-                sessionId,
-                modalTracker,
-                context,
-                clientDpiScale,
-                desktopProbe,
-                windowCapture,
-                inputInjector);
-            if (streamRegistry is not null && !streamRegistry.TryRegister(candidate))
-            {
-                candidate.Dispose();
-                throw new RequestException("BUSY", "Another remote WinForms streaming session is already active.");
-            }
-            streamSession = candidate;
-            streamSession.Start();
-        }
-
-        WinFormsOpenOutcome outcome;
-        try
-        {
-            outcome = await runner.RunAsync(
-                new WinFormsOpenRequest(
-                    sessionId,
-                    targetKind,
-                    targetBand,
-                    packageXml,
-                    taskId,
-                    taskRefId,
-                    taskName,
-                    componentId,
-                    componentName),
-                context.Token).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (streamSession is not null)
-            {
-                streamRegistry?.Unregister(sessionId);
-                streamSession.Dispose();
-                context.SendEvent(
-                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    var raw = ParamValidation.DecodeBoundedBase64(packageXmlBase64!, MaxInlineXmlBytes, "packageXmlBase64");
+                    try
                     {
-                        ["type"] = "winforms.sessionClosed",
-                        ["sessionId"] = sessionId
-                    },
-                    droppable: false,
-                    sensitive: true);
+                        packageXml = Encoding.UTF8.GetString(raw);
+                    }
+                    finally
+                    {
+                        SecureBuffer.Zero(raw);
+                    }
+                }
             }
-        }
+            finally
+            {
+                // Immediately zero and release staged package XML buffers once loaded into memory.
+                if (stageId is not null)
+                {
+                    stageStore.Abort(stageId);
+                    stageAborted = true;
+                }
+            }
 
-        var result = new Dictionary<string, object?>(StringComparer.Ordinal)
-        {
-            ["changed"] = outcome.Changed,
-            ["cancelled"] = outcome.Cancelled,
-            ["dialogResult"] = outcome.DialogResult
-        };
-        if (outcome.UpdatedXml is not null)
-            result["updatedXml"] = outcome.UpdatedXml;
-        if (outcome.Warnings.Count > 0)
-        {
-            var warningList = new List<object?>(outcome.Warnings.Count);
-            for (var i = 0; i < outcome.Warnings.Count; i++) warningList.Add(outcome.Warnings[i]);
-            result["warnings"] = warningList;
+            if (string.IsNullOrWhiteSpace(packageXml))
+                throw new RequestException("INVALID_PARAMS", "Package XML payload must not be empty.");
+
+            // P0-06 + P1-55: Fail closed on UserKey/locked password packages and enforce remote host policy
+            // BEFORE instantiating WinForms editors or starting a remote streaming session.
+            MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
+            RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy);
+
+            var runner = new WinFormsEditorRunner(runtimeLoader, adapterEmitter, sta, modalTracker, windowFocus, effectivePolicy);
+            RemoteWinFormsStreamSession? streamSession = null;
+            if (enableStream)
+            {
+                // H4: Check modalTracker and atomically claim streamRegistry BEFORE starting capture so a concurrent
+                // winforms.open can never hijack or clear an active Session A!
+                if (modalTracker.IsActive)
+                    throw new RequestException("BUSY", "Another native Windows SSIS editor dialog is already open.");
+
+                var candidate = new RemoteWinFormsStreamSession(
+                    sessionId,
+                    modalTracker,
+                    context,
+                    clientDpiScale,
+                    desktopProbe,
+                    windowCapture,
+                    inputInjector);
+                if (streamRegistry is not null && !streamRegistry.TryRegister(candidate))
+                {
+                    candidate.Dispose();
+                    throw new RequestException("BUSY", "Another remote WinForms streaming session is already active.");
+                }
+                streamSession = candidate;
+                streamSession.Start();
+            }
+
+            WinFormsOpenOutcome outcome;
+            try
+            {
+                outcome = await runner.RunAsync(
+                    new WinFormsOpenRequest(
+                        sessionId,
+                        targetKind,
+                        targetBand,
+                        packageXml,
+                        taskId,
+                        taskRefId,
+                        taskName,
+                        componentId,
+                        componentName,
+                        packagePassword),
+                    context.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (streamSession is not null)
+                {
+                    streamRegistry?.Unregister(sessionId);
+                    streamSession.Dispose();
+                    context.SendEvent(
+                        new Dictionary<string, object?>(StringComparer.Ordinal)
+                        {
+                            ["type"] = "winforms.sessionClosed",
+                            ["sessionId"] = sessionId
+                        },
+                        droppable: false,
+                        sensitive: true);
+                }
+            }
+
+            var result = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["changed"] = outcome.Changed,
+                ["cancelled"] = outcome.Cancelled,
+                ["dialogResult"] = outcome.DialogResult
+            };
+            if (outcome.UpdatedXml is not null)
+                result["updatedXml"] = outcome.UpdatedXml;
+            if (outcome.Warnings.Count > 0)
+            {
+                var warningList = new List<object?>(outcome.Warnings.Count);
+                for (var i = 0; i < outcome.Warnings.Count; i++) warningList.Add(outcome.Warnings[i]);
+                result["warnings"] = warningList;
+            }
+            if (outcome.Errors.Count > 0)
+            {
+                var errorList = new List<object?>(outcome.Errors.Count);
+                for (var i = 0; i < outcome.Errors.Count; i++) errorList.Add(outcome.Errors[i]);
+                result["errors"] = errorList;
+            }
+            return result;
         }
-        if (outcome.Errors.Count > 0)
+        finally
         {
-            var errorList = new List<object?>(outcome.Errors.Count);
-            for (var i = 0; i < outcome.Errors.Count; i++) errorList.Add(outcome.Errors[i]);
-            result["errors"] = errorList;
+            if (!stageAborted && !string.IsNullOrEmpty(earlyStageId))
+                stageStore.Abort(earlyStageId!);
         }
-        return result;
     }
 }
 

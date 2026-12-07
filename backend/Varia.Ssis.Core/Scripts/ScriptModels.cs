@@ -239,7 +239,7 @@ public static partial class SsisScriptManifestSerializer
         {
             throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Unsupported proxyDeliveryMode '{manifest.ProxyDeliveryMode}' (expected 'proxyPath' or 'verifiedCache').");
         }
-        if (manifest.ProxyPathParameter is not null && (manifest.ProxyPathParameter.Length == 0 || manifest.ProxyPathParameter.Length > 128 || manifest.ProxyPathParameter.IndexOfAny(['\0', '\r', '\n', '"', '\'']) >= 0))
+        if (manifest.ProxyPathParameter is not null && (manifest.ProxyPathParameter.Length == 0 || manifest.ProxyPathParameter.Length > 128 || manifest.ProxyPathParameter.IndexOfAny(['\0', '\r', '\n', '\u0085', '\u2028', '\u2029', '"', '\'']) >= 0))
         {
             throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Invalid proxyPathParameter name.");
         }
@@ -259,7 +259,7 @@ public static partial class SsisScriptManifestSerializer
         }
         foreach (var v in manifest.ReadOnlyVariables.Concat(manifest.ReadWriteVariables))
         {
-            if (string.IsNullOrWhiteSpace(v) || v.Length > 256 || v.Contains('\0'))
+            if (string.IsNullOrWhiteSpace(v) || v.Length > 256 || v.IndexOfAny(['\0', '\r', '\n', '\u0085', '\u2028', '\u2029']) >= 0)
             {
                 throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Script variable binding name is invalid or exceeds 256 characters.");
             }

@@ -175,7 +175,7 @@ public static class CliModeRunner
                 }
 
                 using var ms = new MemoryStream(ispacBytes, writable: false);
-                var decrypted = SsisPasswordCryptoProvider.LargePackageInstance.DecryptIspac(ms, password ?? string.Empty);
+                var decrypted = SsisEngineExecutor.DecryptOrReadIspac(ms, password);
 
                 projectParams = !string.IsNullOrEmpty(decrypted.ProjectParamsXml)
                     ? ProjectParamsSerializer.Parse(decrypted.ProjectParamsXml)
