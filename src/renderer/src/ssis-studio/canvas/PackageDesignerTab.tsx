@@ -16,7 +16,7 @@ import {
   type SsisPackageGraphDto,
   type SsisPrecedenceConstraintDto
 } from '../../../../shared/ssis-studio/graph'
-import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import type { Camera } from '../../plans/geometry'
 import { isBigQueryConnection, isLiveConnection } from '../../services/connection-availability'
@@ -37,12 +37,14 @@ import {
   moveNodesLayoutOnly,
   rekeySidecarLayoutsOnRename,
   renameExecutable,
+  reparentExecutables,
   replaceConstraintInScope,
   replaceExecutableInScope,
   toggleContainerCollapsedLayoutOnly,
   toggleExecutablesDisabled,
   updatePrecedenceConstraint,
   type ConstraintPatch,
+  type DragReparentTarget,
   type GraphScopeState,
   type PackageDesignerModel,
   type Point
@@ -118,10 +120,22 @@ function findConstraintById(
   return undefined
 }
 
-function collectDataFlowTasks(list: readonly SsisExecutableDto[], out: SsisExecutableDto[] = []): SsisExecutableDto[] {
+function collectDataFlowTasks(
+  list: readonly SsisExecutableDto[],
+  eventHandlers: readonly SsisEventHandlerDto[] = [],
+  out: SsisExecutableDto[] = []
+): SsisExecutableDto[] {
   for (const exec of list) {
     if (exec.hasDataFlow || exec.kind === 'DataFlow') out.push(exec)
-    if (exec.executables.length > 0) collectDataFlowTasks(exec.executables, out)
+    if (exec.executables.length > 0) collectDataFlowTasks(exec.executables, [], out)
+    if (exec.eventHandlers.length > 0) {
+      for (const eh of exec.eventHandlers) {
+        if (eh.executables.length > 0) collectDataFlowTasks(eh.executables, [], out)
+      }
+    }
+  }
+  for (const eh of eventHandlers) {
+    if (eh.executables.length > 0) collectDataFlowTasks(eh.executables, [], out)
   }
   return out
 }
@@ -178,7 +192,28 @@ export default function PackageDesignerTab({
   navigationRequest
 }: PackageDesignerTabProps) {
   const { platform, ssisStudio, connections } = useWorkbench()
-  const studioState = useServiceSnapshot(ssisStudio)
+  const packageReloadSeq = useServiceSelector(ssisStudio, s => s.packageReloadSeqByPackage[packageId] ?? 0)
+  const ownerProject = useServiceSelector(ssisStudio, s => (projectId ? s.workspace.projects.find(p => p.id === projectId) : undefined))
+  const workspaceTrusted = useServiceSelector(ssisStudio, s => s.workspace.trusted)
+  const hostSupported = useServiceSelector(ssisStudio, s => s.workspace.hostState.supported)
+  const solutionId = useServiceSelector(ssisStudio, s => s.workspace.solutionId)
+  const extensions = useServiceSelector(ssisStudio, s => s.extensions)
+  const extensionsTargetKey = useServiceSelector(ssisStudio, s => s.extensionsTargetKey)
+  const extensionsLoading = useServiceSelector(ssisStudio, s => s.extensionsLoading)
+  const extensionsError = useServiceSelector(ssisStudio, s => s.extensionsError)
+  const winFormsSession = useServiceSelector(ssisStudio, s => s.winFormsSession)
+  const execState = useServiceSelector(ssisStudio, s => s.executionsByPackage[packageId])
+  const attachedViewersSlice = useServiceSelector(ssisStudio, s => s.attachedViewersByPackage[packageId])
+  const liveViewersSlice = useServiceSelector(ssisStudio, s => s.liveViewersByPackage[packageId])
+  const diagState = useServiceSelector(ssisStudio, s => s.diagnosticsByPackage[packageId])
+  const executionTargets = useServiceSelector(ssisStudio, s => s.executionTargets)
+  const perfSnapshot = useServiceSelector(ssisStudio, s => s.perfByPackage[packageId] ?? null)
+  const heatMapEnabled = useServiceSelector(ssisStudio, s => s.heatMapEnabledByPackage[packageId] === true)
+  const portabilityEntry = useServiceSelector(ssisStudio, s => s.portabilityByPackage[packageId])
+  const sharedScripts = useServiceSelector(ssisStudio, s => s.sharedScripts)
+  const blueprints = useServiceSelector(ssisStudio, s => s.blueprints)
+  const connectionsByProject = useServiceSelector(ssisStudio, s => s.connectionsByProject)
+  const studioBusy = useServiceSelector(ssisStudio, s => s.busy)
   const allConnections = useServiceSnapshot(connections)
   const sqlServerConnections = useMemo(
     () => allConnections
@@ -199,6 +234,7 @@ export default function PackageDesignerTab({
   const [revisionTick, setRevisionTick] = useState(0)
 
   const [subTab, setSubTab] = useState<PackageSubTab>(initialSubTab)
+  const [dataFlowEverOpened, setDataFlowEverOpened] = useState(initialSubTab === 'dataFlow')
   const [selectedNodes, setSelectedNodes] = useState<ReadonlySet<string>>(() => new Set())
   const [selectedConstraints, setSelectedConstraints] = useState<ReadonlySet<string>>(() => new Set())
   const [interactionMode, setInteractionMode] = useState<'select' | 'pan'>('select')
@@ -215,7 +251,13 @@ export default function PackageDesignerTab({
   const [execNotice, setExecNotice] = useState('')
   const [execActionBusy, setExecActionBusy] = useState(false)
   const [startingExecution, setStartingExecution] = useState(false)
+  const [startingAtMs, setStartingAtMs] = useState<number | null>(null)
   const startingExecutionRef = useRef(false)
+  const launchAbortedRef = useRef(false)
+
+  useEffect(() => {
+    if (subTab === 'dataFlow' && !dataFlowEverOpened) setDataFlowEverOpened(true)
+  }, [subTab, dataFlowEverOpened])
 
   // Event Handlers tab state
   const [ehTargetId, setEhTargetId] = useState('__package__')
@@ -266,7 +308,45 @@ export default function PackageDesignerTab({
   const layoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const portabilityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingLayoutRef = useRef<SsisLayoutSidecarDto | null>(null)
+  const authoritativeLayoutRef = useRef<SsisLayoutSidecarDto | null>(null)
   const mountedRef = useRef(true)
+
+  const getAuthoritativeSidecar = useCallback((): SsisLayoutSidecarDto => {
+    return authoritativeLayoutRef.current ?? historyRef.current?.current.layout ?? {
+      schemaVersion: 1,
+      packageName: graphMeta?.packageName || packageName,
+      seededFromDesignTime: false,
+      controlFlow: emptyCanvasLayout,
+      dataFlows: {},
+      eventHandlers: {}
+    }
+  }, [graphMeta?.packageName, packageName])
+
+  const handleDataFlowSidecarLayoutUpdated = useCallback((
+    taskKey: string,
+    taskLayout: SsisCanvasLayoutDto,
+    seededFromDesignTime?: boolean
+  ): SsisLayoutSidecarDto => {
+    const base = getAuthoritativeSidecar()
+    const merged: SsisLayoutSidecarDto = {
+      ...base,
+      ...(seededFromDesignTime !== undefined ? { seededFromDesignTime } : {}),
+      dataFlows: {
+        ...base.dataFlows,
+        [taskKey]: taskLayout
+      }
+    }
+    authoritativeLayoutRef.current = merged
+    if (historyRef.current) {
+      const curLayout = historyRef.current.current.layout
+      historyRef.current.replaceLayoutInPlace({
+        ...curLayout,
+        ...(seededFromDesignTime !== undefined ? { seededFromDesignTime } : {}),
+        dataFlows: merged.dataFlows
+      })
+    }
+    return merged
+  }, [getAuthoritativeSidecar])
 
   const schedulePortabilityAnalyze = useCallback((targetIdOverride?: string, delayMs = 150) => {
     if (portabilityTimerRef.current) {
@@ -300,9 +380,14 @@ export default function PackageDesignerTab({
         const pending = pendingLayoutRef.current
         pendingLayoutRef.current = null
         if (pending) {
-          void ssisStudio.savePackageLayout({ packageId, layout: pending }).catch(() => {})
+          const auth = authoritativeLayoutRef.current
+          const merged = auth ? { ...pending, dataFlows: auth.dataFlows } : pending
+          void ssisStudio.savePackageLayout({ packageId, layout: merged }).catch(() => {})
         }
       }
+      // P0-13: Detach active Data Viewers and scrub sensitive row buffers when this package tab unmounts.
+      ssisStudio.detachActiveDataViewers(packageId)
+      ssisStudio.scrubDataViewers(packageId)
     }
   }, [packageId, ssisStudio])
 
@@ -316,6 +401,7 @@ export default function PackageDesignerTab({
       eventHandlers: loaded.eventHandlers,
       layout: loaded.layout
     }
+    authoritativeLayoutRef.current = loaded.layout
     historyRef.current = new ControlFlowHistory(nextModel)
     setGraphMeta({
       packageName: loaded.packageName,
@@ -325,13 +411,12 @@ export default function PackageDesignerTab({
       protectionLevel: loaded.protectionLevel
     })
     setModel(nextModel)
-    const dfTasks = collectDataFlowTasks(loaded.executables)
+    const dfTasks = collectDataFlowTasks(loaded.executables, loaded.eventHandlers)
     setActiveDataFlowId(prev => (prev && dfTasks.some(t => t.id === prev) ? prev : (dfTasks[0]?.id ?? null)))
     setRevisionTick(t => t + 1)
   }, [packageId, ssisStudio])
 
   // Reload open package canvas cleanly from disk after an external disk mutation (e.g., opt-in Blueprint Re-apply).
-  const packageReloadSeq = studioState.packageReloadSeqByPackage[packageId] ?? 0
   const lastReloadSeqRef = useRef(packageReloadSeq)
   useEffect(() => {
     if (packageReloadSeq === lastReloadSeqRef.current) return
@@ -352,7 +437,7 @@ export default function PackageDesignerTab({
         setLoadError(error instanceof Error ? error.message : 'Could not reload updated SSIS package.')
       }
     })
-  }, [packageReloadSeq, packageId, reloadPackageGraph, ssisStudio])
+  }, [packageReloadSeq, packageId, reloadPackageGraph, ssisStudio, schedulePortabilityAnalyze])
 
   useEffect(() => {
     let cancelled = false
@@ -366,6 +451,7 @@ export default function PackageDesignerTab({
         eventHandlers: loaded.eventHandlers,
         layout: loaded.layout
       }
+      authoritativeLayoutRef.current = loaded.layout
       historyRef.current = new ControlFlowHistory(initial)
       setGraphMeta({
         packageName: loaded.packageName,
@@ -377,7 +463,7 @@ export default function PackageDesignerTab({
       setModel(initial)
       setSelectedNodes(new Set())
       setSelectedConstraints(new Set())
-      const dfTasks = collectDataFlowTasks(loaded.executables)
+      const dfTasks = collectDataFlowTasks(loaded.executables, loaded.eventHandlers)
       setActiveDataFlowId(dfTasks[0]?.id ?? null)
       setRevisionTick(t => t + 1)
       setLoading(false)
@@ -390,22 +476,30 @@ export default function PackageDesignerTab({
       setLoading(false)
     })
     return () => { cancelled = true }
-  }, [packageId, ssisStudio])
+  }, [packageId, ssisStudio, schedulePortabilityAnalyze])
 
   // Debounced Clean-Git layout-only save (writes strictly to .varia/<Package>.dtsx.varia.json, NEVER touches .dtsx!)
   const scheduleLayoutSave = useCallback((nextLayout: SsisLayoutSidecarDto) => {
+    const auth = authoritativeLayoutRef.current
+    const merged: SsisLayoutSidecarDto = auth
+      ? { ...nextLayout, dataFlows: { ...auth.dataFlows, ...nextLayout.dataFlows } }
+      : nextLayout
+    authoritativeLayoutRef.current = merged
     if (layoutTimerRef.current) clearTimeout(layoutTimerRef.current)
-    pendingLayoutRef.current = nextLayout
+    pendingLayoutRef.current = merged
     layoutTimerRef.current = setTimeout(() => {
       layoutTimerRef.current = null
+      const pending = pendingLayoutRef.current
       pendingLayoutRef.current = null
-      if (!mountedRef.current) return
+      if (!mountedRef.current || !pending) return
+      const latestAuth = authoritativeLayoutRef.current
+      const payload = latestAuth ? { ...pending, dataFlows: latestAuth.dataFlows } : pending
       const savedLayoutRev = historyRef.current?.layoutRevision
       setLayoutSaving(true)
-      void ssisStudio.savePackageLayout({ packageId, layout: nextLayout }).then(() => {
+      void ssisStudio.savePackageLayout({ packageId, layout: payload }).then(() => {
         if (!mountedRef.current) return
-        if (historyRef.current && historyRef.current.layoutRevision === savedLayoutRev) {
-          historyRef.current.markLayoutSaved()
+        if (historyRef.current && savedLayoutRev !== undefined) {
+          historyRef.current.markLayoutSaved(savedLayoutRev)
         }
         setLayoutSaving(false)
         setRevisionTick(t => t + 1)
@@ -426,6 +520,9 @@ export default function PackageDesignerTab({
     }
     pendingLayoutRef.current = null
     const cur = hist.current
+    const latestAuth = authoritativeLayoutRef.current
+    const mergedLayout = latestAuth ? { ...cur.layout, dataFlows: latestAuth.dataFlows } : cur.layout
+    authoritativeLayoutRef.current = mergedLayout
     const savedLogicalRev = hist.logicalRevision
     const savedLayoutRev = hist.layoutRevision
     setSaving(true)
@@ -436,17 +533,15 @@ export default function PackageDesignerTab({
         executables: cur.executables,
         precedenceConstraints: cur.precedenceConstraints,
         eventHandlers: cur.eventHandlers,
-        layout: cur.layout,
-        cleanGitMode: !cur.layout.seededFromDesignTime
+        layout: mergedLayout,
+        cleanGitMode: !mergedLayout.seededFromDesignTime
       })
       if (!mountedRef.current) return true
-      if (hist.logicalRevision === savedLogicalRev) {
-        hist.markLogicalSaved()
+      hist.markLogicalSaved(savedLogicalRev)
+      if (!hist.isLogicalDirty) {
         ssisStudio.markDocumentClean(`pkg:${packageId}`)
       }
-      if (hist.layoutRevision === savedLayoutRev) {
-        hist.markLayoutSaved()
-      }
+      hist.markLayoutSaved(savedLayoutRev)
       setSaving(false)
       setRevisionTick(t => t + 1)
       void ssisStudio.lintPackage(packageId)
@@ -459,7 +554,7 @@ export default function PackageDesignerTab({
       }
       return false
     }
-  }, [packageId, ssisStudio])
+  }, [packageId, ssisStudio, schedulePortabilityAnalyze])
 
   const isLogicalDirty = historyRef.current?.isLogicalDirty ?? false
   const logicalRevision = historyRef.current?.logicalRevision ?? 0
@@ -482,6 +577,7 @@ export default function PackageDesignerTab({
   // Helpers to read/write the currently active scope (Control Flow root vs active Event Handler)
   const activeScope = useMemo((): {
     readonly scopeKey: string
+    readonly handlerId?: string
     readonly state: GraphScopeState
     readonly handlerExists: boolean
   } | null => {
@@ -505,6 +601,7 @@ export default function PackageDesignerTab({
       const layout = model.layout.eventHandlers[scopeKey] ?? (handler ? model.layout.eventHandlers[handler.id] : undefined) ?? emptyCanvasLayout
       return {
         scopeKey,
+        ...(handler ? { handlerId: handler.id } : {}),
         handlerExists: !!handler,
         state: handler
           ? { executables: handler.executables, precedenceConstraints: handler.precedenceConstraints, layout }
@@ -608,8 +705,10 @@ export default function PackageDesignerTab({
     }
 
     if (kind === 'logical') {
+      authoritativeLayoutRef.current = nextModel.layout
       hist.pushLogical(nextModel)
     } else {
+      authoritativeLayoutRef.current = nextModel.layout
       hist.pushLayout(nextModel)
       scheduleLayoutSave(nextModel.layout)
     }
@@ -645,10 +744,19 @@ export default function PackageDesignerTab({
     const beforeLayout = hist.current.layout
     const prev = hist.undo()
     if (!prev) return
+    authoritativeLayoutRef.current = authoritativeLayoutRef.current
+      ? { ...prev.layout, dataFlows: authoritativeLayoutRef.current.dataFlows }
+      : prev.layout
     setModel(prev)
     pruneSelectionAgainst(prev)
     setRevisionTick(t => t + 1)
-    if (hist.isLayoutDirty && prev.layout !== beforeLayout) {
+    if (!hist.isLayoutDirty) {
+      if (layoutTimerRef.current) {
+        clearTimeout(layoutTimerRef.current)
+        layoutTimerRef.current = null
+      }
+      pendingLayoutRef.current = null
+    } else if (prev.layout !== beforeLayout) {
       scheduleLayoutSave(prev.layout)
     }
   }, [scheduleLayoutSave, pruneSelectionAgainst])
@@ -659,10 +767,19 @@ export default function PackageDesignerTab({
     const beforeLayout = hist.current.layout
     const next = hist.redo()
     if (!next) return
+    authoritativeLayoutRef.current = authoritativeLayoutRef.current
+      ? { ...next.layout, dataFlows: authoritativeLayoutRef.current.dataFlows }
+      : next.layout
     setModel(next)
     pruneSelectionAgainst(next)
     setRevisionTick(t => t + 1)
-    if (hist.isLayoutDirty && next.layout !== beforeLayout) {
+    if (!hist.isLayoutDirty) {
+      if (layoutTimerRef.current) {
+        clearTimeout(layoutTimerRef.current)
+        layoutTimerRef.current = null
+      }
+      pendingLayoutRef.current = null
+    } else if (next.layout !== beforeLayout) {
       scheduleLayoutSave(next.layout)
     }
   }, [scheduleLayoutSave, pruneSelectionAgainst])
@@ -739,8 +856,33 @@ export default function PackageDesignerTab({
     handleDropExtensionTask(extension, position, parentId)
   }, [computeNextToolboxInsertTarget, handleDropExtensionTask])
 
-  const handleCommitDrag = useCallback((dx: number, dy: number) => {
+  const handleCommitDrag = useCallback((dx: number, dy: number, reparentTarget?: DragReparentTarget) => {
     if (selectedNodes.size === 0 || (dx === 0 && dy === 0)) return
+    if (reparentTarget?.reparent) {
+      let refIdChanges: readonly { readonly oldRefId: string; readonly newRefId: string }[] = []
+      commitScopeMutation(
+        'logical',
+        (scope, scopeKey) => {
+          const res = reparentExecutables(scope, selectedNodes, reparentTarget.targetContainerId, dx, dy, scopeKey)
+          refIdChanges = res.refIdChanges
+          if (res.reparentedIds.length === 0) {
+            return {
+              ...scope,
+              layout: moveNodesLayoutOnly(scope.executables, scope.precedenceConstraints, scope.layout, selectedNodes, dx, dy, scopeKey)
+            }
+          }
+          return res.state
+        },
+        sidecar => {
+          let next = sidecar
+          for (const ch of refIdChanges) {
+            next = rekeySidecarLayoutsOnRename(next, ch.oldRefId, ch.newRefId)
+          }
+          return next
+        }
+      )
+      return
+    }
     commitScopeMutation('layout', (scope, scopeKey) => ({
       ...scope,
       layout: moveNodesLayoutOnly(scope.executables, scope.precedenceConstraints, scope.layout, selectedNodes, dx, dy, scopeKey)
@@ -893,7 +1035,9 @@ export default function PackageDesignerTab({
     if (subTab === 'controlFlow') {
       nextLayout = { ...cur.layout, controlFlow: { ...cur.layout.controlFlow, viewport: vp } }
     } else if (subTab === 'eventHandlers' && activeScope) {
-      const existing = cur.layout.eventHandlers[activeScope.scopeKey] ?? emptyCanvasLayout
+      const existing = cur.layout.eventHandlers[activeScope.scopeKey]
+        ?? (activeScope.handlerId ? cur.layout.eventHandlers[activeScope.handlerId] : undefined)
+        ?? emptyCanvasLayout
       nextLayout = {
         ...cur.layout,
         eventHandlers: { ...cur.layout.eventHandlers, [activeScope.scopeKey]: { ...existing, viewport: vp } }
@@ -992,12 +1136,8 @@ export default function PackageDesignerTab({
     setRenamingNodeId(null)
   }, [renamingNodeId, renameDraft, commitScopeMutation])
 
-  const ownerProject = useMemo(
-    () => (projectId ? studioState.workspace.projects.find(p => p.id === projectId) : undefined),
-    [projectId, studioState.workspace.projects]
-  )
-  const projectTrusted = ownerProject ? ownerProject.trusted : studioState.workspace.trusted
-  const winFormsSupported = platform === 'win32' && studioState.workspace.hostState.supported
+  const projectTrusted = ownerProject ? ownerProject.trusted : workspaceTrusted
+  const winFormsSupported = platform === 'win32' && hostSupported
 
   // Lazy non-blocking scan of installed SSIS extensions when opening a Package Designer on a Trusted Windows workspace
   // (honors 0 MB Standby idle guarantee when no package designer is open, stays manual in Restricted Mode,
@@ -1014,7 +1154,7 @@ export default function PackageDesignerTab({
   useEffect(() => {
     if (!winFormsSupported || !projectTrusted) return
     if (autoScannedTargetKeyRef.current === expectedExtensionsTargetKey) return
-    if (studioState.extensions !== null && studioState.extensionsTargetKey === expectedExtensionsTargetKey) {
+    if (extensions !== null && extensionsTargetKey === expectedExtensionsTargetKey) {
       autoScannedTargetKeyRef.current = expectedExtensionsTargetKey
       return
     }
@@ -1023,8 +1163,8 @@ export default function PackageDesignerTab({
   }, [
     winFormsSupported,
     projectTrusted,
-    studioState.extensions,
-    studioState.extensionsTargetKey,
+    extensions,
+    extensionsTargetKey,
     expectedExtensionsTargetKey,
     ssisStudio,
     projectId
@@ -1038,8 +1178,8 @@ export default function PackageDesignerTab({
   }, [ssisStudio, projectId])
 
   const extensionIconIndex = useMemo(
-    () => buildExtensionIconIndex(studioState.extensions),
-    [studioState.extensions]
+    () => buildExtensionIconIndex(extensions),
+    [extensions]
   )
   const resolveTaskIcon = useCallback(
     (exec: SsisExecutableDto) => resolveExtensionTaskIcon(extensionIconIndex, exec),
@@ -1049,19 +1189,38 @@ export default function PackageDesignerTab({
     ? 'Native Windows SSIS editors (WinForms IDtsTaskUI) require Windows with Varia.SsisHost.'
     : !projectTrusted
       ? 'This workspace is in Restricted Mode. Trust the folder before opening native Windows SSIS editors.'
-      : studioState.winFormsSession
+      : winFormsSession
         ? 'Another native Windows SSIS editor dialog is currently open.'
         : undefined
 
-  const execState = studioState.executionsByPackage[packageId]
   const execStatus = execState?.status ?? 'idle'
-  const attachedViewers = studioState.attachedViewersByPackage[packageId] ?? []
-  const liveViewers = studioState.liveViewersByPackage[packageId] ?? {}
+  const attachedViewers = useMemo(() => attachedViewersSlice ?? [], [attachedViewersSlice])
+  const closedViewerTombstonesRef = useRef<Set<string>>(new Set())
+  const liveViewers = useMemo(() => {
+    const raw = liveViewersSlice
+    if (!raw) return {}
+    const tombstones = closedViewerTombstonesRef.current
+    if (tombstones.size === 0) return raw
+    let filtered: Record<string, (typeof raw)[string]> | undefined
+    for (const [vid, viewer] of Object.entries(raw)) {
+      if (tombstones.has(`${viewer.runId}:${vid}`)) {
+        if (!filtered) {
+          filtered = {}
+          for (const [k, v] of Object.entries(raw)) {
+            if (k === vid) break
+            filtered[k] = v
+          }
+        }
+      } else if (filtered) {
+        filtered[vid] = viewer
+      }
+    }
+    return filtered ?? raw
+  }, [liveViewersSlice])
   const liveViewerCount = Object.keys(liveViewers).length
   const totalViewerCount = Math.max(attachedViewers.length, liveViewerCount)
-  const diagState = studioState.diagnosticsByPackage[packageId]
 
-  // Automatically surface the Data Viewer panel as soon as live viewer batches stream in.
+  // Automatically surface the Data Viewer panel as soon as live viewer batches stream in (ignoring tombstoned closed viewers).
   const prevLiveViewerCountRef = useRef(0)
   useEffect(() => {
     if (liveViewerCount > 0 && prevLiveViewerCountRef.current === 0) {
@@ -1071,10 +1230,19 @@ export default function PackageDesignerTab({
   }, [liveViewerCount])
 
   const handleCloseDataViewers = useCallback(() => {
+    for (const [vid, viewer] of Object.entries(liveViewersSlice ?? {})) {
+      closedViewerTombstonesRef.current.add(`${viewer.runId}:${vid}`)
+    }
+    if (execState?.runId) {
+      for (const spec of attachedViewers) {
+        closedViewerTombstonesRef.current.add(`${execState.runId}:${spec.viewerId}`)
+      }
+    }
+    prevLiveViewerCountRef.current = 0
     setDataViewerOpen(false)
     ssisStudio.detachActiveDataViewers(packageId)
     ssisStudio.scrubDataViewers(packageId)
-  }, [ssisStudio, packageId])
+  }, [ssisStudio, packageId, liveViewersSlice, execState?.runId, attachedViewers])
   const linterDiagnostics = diagState?.linterDiagnostics ?? []
   const validationDiagnostics = diagState?.validationDiagnostics ?? []
   const problemSummary = useMemo(() => {
@@ -1095,10 +1263,9 @@ export default function PackageDesignerTab({
   }, [linterDiagnostics, validationDiagnostics])
 
   const resolvedExecTarget = useMemo(() => {
-    const targets = studioState.executionTargets
-    if (!targets) return undefined
-    return targets.targets.find(t => t.targetId === targets.resolvedTargetId)
-  }, [studioState.executionTargets])
+    if (!executionTargets) return undefined
+    return executionTargets.targets.find(t => t.targetId === executionTargets.resolvedTargetId)
+  }, [executionTargets])
   const selectedTargetUnavailableReason = resolvedExecTarget && !resolvedExecTarget.available
     ? (resolvedExecTarget.unavailableReason ?? `Selected target '${resolvedExecTarget.label}' is unavailable.`)
     : undefined
@@ -1139,7 +1306,7 @@ export default function PackageDesignerTab({
   const handleJumpToDiagnostic = useCallback((diag: SsisDiagnosticItem) => {
     if (!model) return
     if (diag.surface === 'connections') {
-      if (projectId) ssisStudio.selectNode(`project:${projectId}:connections`)
+      if (projectId) ssisStudio.selectNode(`folder:${projectId}:connections`)
       ssisStudio.openConnectionsTab()
       return
     }
@@ -1190,24 +1357,27 @@ export default function PackageDesignerTab({
     }
   }, [model, projectId, ssisStudio])
 
-  const selectedTargetId = studioState.executionTargets?.selectedTargetId
+  const selectedTargetId = executionTargets?.selectedTargetId
+  const resolvedTargetId = executionTargets?.resolvedTargetId
+  const portabilityTargetWatchKey = selectedTargetId ? `${selectedTargetId}:${resolvedTargetId ?? ''}` : undefined
   const lastPortabilityTargetRef = useRef<string | undefined>(undefined)
   useEffect(() => {
-    if (!model || !selectedTargetId) return
+    if (!model || !portabilityTargetWatchKey) return
     if (lastPortabilityTargetRef.current === undefined) {
-      lastPortabilityTargetRef.current = selectedTargetId
+      lastPortabilityTargetRef.current = portabilityTargetWatchKey
       return
     }
-    if (lastPortabilityTargetRef.current !== selectedTargetId) {
-      lastPortabilityTargetRef.current = selectedTargetId
+    if (lastPortabilityTargetRef.current !== portabilityTargetWatchKey) {
+      lastPortabilityTargetRef.current = portabilityTargetWatchKey
       schedulePortabilityAnalyze(selectedTargetId, 80)
     }
-  }, [model, selectedTargetId, schedulePortabilityAnalyze])
+  }, [model, portabilityTargetWatchKey, selectedTargetId, schedulePortabilityAnalyze])
 
   const handleSelectExecutionTarget = useCallback((targetId: string) => {
     void ssisStudio.selectExecutionTarget(targetId).then(() => {
       if (mountedRef.current) {
-        lastPortabilityTargetRef.current = targetId
+        const latestTargets = ssisStudio.getSnapshot().executionTargets
+        lastPortabilityTargetRef.current = `${targetId}:${latestTargets?.resolvedTargetId ?? ''}`
         schedulePortabilityAnalyze(targetId, 0)
       }
     }).catch(err => {
@@ -1226,7 +1396,7 @@ export default function PackageDesignerTab({
   const handleJumpToPortabilityFinding = useCallback((finding: SsisPortabilityFinding) => {
     if (!model) return
     if (finding.surface === 'connection' || finding.surface === 'connections') {
-      if (projectId) ssisStudio.selectNode(`project:${projectId}:connections`)
+      if (projectId) ssisStudio.selectNode(`folder:${projectId}:connections`)
       ssisStudio.openConnectionsTab()
       return
     }
@@ -1330,8 +1500,6 @@ export default function PackageDesignerTab({
     }
   }, [outputOpen, activeDockTab])
 
-  const perfSnapshot = studioState.perfByPackage[packageId] ?? null
-  const heatMapEnabled = studioState.heatMapEnabledByPackage[packageId] === true
   const activeHeatMapMetrics = heatMapEnabled && perfSnapshot ? perfSnapshot.heatMapByNodeId : undefined
   const perfSourceLabel = perfSnapshot
     ? (perfSnapshot.source === 'ssisdb' && perfSnapshot.executionId !== undefined
@@ -1383,10 +1551,30 @@ export default function PackageDesignerTab({
     }
   }, [model])
 
-  const currentProjectName = useMemo(() => {
-    if (!projectId) return ''
-    return studioState.workspace.projects.find(p => p.id === projectId)?.name ?? ''
-  }, [projectId, studioState.workspace.projects])
+  const currentProjectName = ownerProject?.name ?? ''
+
+  const handleListPerfCatalog = useCallback(async (connId: string) => {
+    const res = await ssisStudio.listCatalog({ connectionId: connId })
+    return res.folders
+  }, [ssisStudio])
+
+  const handleListPerfRuns = useCallback(
+    (input: Parameters<typeof ssisStudio.listPerfRuns>[0]) => ssisStudio.listPerfRuns(input),
+    [ssisStudio]
+  )
+
+  const handleLoadPerfRun = useCallback(
+    (input: Parameters<typeof ssisStudio.loadPerfRun>[0], serverLabel?: string) => ssisStudio.loadPerfRun(input, { serverLabel }),
+    [ssisStudio]
+  )
+
+  const handlePerfImported = useCallback((snapshot: { readonly executionId?: number; readonly matchedNodeCount: number; readonly criticalPathMs: number }) => {
+    setActiveDockTab('timeline')
+    setOutputOpen(true)
+    setExecNotice(`Imported SSISDB execution #${snapshot.executionId} (${snapshot.matchedNodeCount} matched nodes, critical path ${Math.round(snapshot.criticalPathMs)}ms).`)
+  }, [])
+
+  const handleClosePerfImport = useCallback(() => setPerfImportOpen(false), [])
 
   const handleStartExecution = useCallback(async (mode: 'package' | 'selected') => {
     if (!model || !graphMeta || startingExecutionRef.current) return
@@ -1396,12 +1584,14 @@ export default function PackageDesignerTab({
       setSaveError('This SSIS workspace is in Restricted Mode. Trust the workspace folder before running packages locally.')
       return
     }
+    launchAbortedRef.current = false
     startingExecutionRef.current = true
+    setStartingAtMs(Date.now())
     setStartingExecution(true)
     try {
       if (historyRef.current?.isLogicalDirty) {
         const saved = await saveLogicalPackage()
-        if (!saved || !mountedRef.current) return
+        if (!saved || !mountedRef.current || launchAbortedRef.current) return
       }
 
       let scope: 'package' | 'container' | 'subset' = 'package'
@@ -1424,6 +1614,7 @@ export default function PackageDesignerTab({
         }
       }
 
+      if (launchAbortedRef.current) return
       if (activeDockTab !== 'timeline') setActiveDockTab('output')
       setOutputOpen(true)
       const res = await ssisStudio.startLocalExecution({
@@ -1433,6 +1624,12 @@ export default function PackageDesignerTab({
         ...(selectedExecutableIds ? { selectedExecutableIds } : {}),
         pauseAtStart
       }, graphMeta.packageName || packageName)
+      if (launchAbortedRef.current) {
+        if (res.supported && res.runId) {
+          void ssisStudio.stopLocalExecution(res.runId).catch(() => {})
+        }
+        return
+      }
       if (!mountedRef.current) return
       if (!res.supported) {
         setExecNotice(res.message)
@@ -1442,9 +1639,13 @@ export default function PackageDesignerTab({
       setSaveError(error instanceof Error ? error.message : 'Could not start local SSIS execution.')
     } finally {
       startingExecutionRef.current = false
-      if (mountedRef.current) setStartingExecution(false)
+      launchAbortedRef.current = false
+      if (mountedRef.current) {
+        setStartingExecution(false)
+        setStartingAtMs(null)
+      }
     }
-  }, [model, graphMeta, projectTrusted, saveLogicalPackage, selectedNodes, ssisStudio, packageId, packageName, pauseAtStart])
+  }, [model, graphMeta, projectTrusted, saveLogicalPackage, selectedNodes, ssisStudio, packageId, packageName, pauseAtStart, activeDockTab])
 
   const handleResumeExecution = useCallback(async (runId: string) => {
     setExecActionBusy(true)
@@ -1460,6 +1661,12 @@ export default function PackageDesignerTab({
   }, [ssisStudio])
 
   const handleStopExecution = useCallback(async (runId?: string) => {
+    // P1-23: If user clicks Stop during launch before a new runId exists, abort the launch instead of stopping an old completed runId.
+    if (startingExecutionRef.current && !runId) {
+      launchAbortedRef.current = true
+      setExecNotice('Cancelling package launch…')
+      return
+    }
     const id = runId ?? execState?.runId
     if (!id) return
     setExecActionBusy(true)
@@ -1607,10 +1814,9 @@ export default function PackageDesignerTab({
   }, [graphMeta, packageId, ssisStudio, commitScopeMutation, openBindingInspectorForScript])
 
   const handleInsertSharedScriptFromToolbox = useCallback((entry: SsisSharedScriptIndexEntry, mode: SsisLibraryInsertMode) => {
-    const center = canvasHandleRef.current?.getViewportCenterWorld() ?? { x: 140, y: 120 }
-    const count = activeScope?.state.executables.length ?? 0
-    void insertSharedScriptAt(entry, mode, { x: center.x - 114 + (count % 4) * 20, y: center.y - 32 + (count % 4) * 16 }, null)
-  }, [activeScope?.state.executables.length, insertSharedScriptAt])
+    const { position, parentId } = computeNextToolboxInsertTarget()
+    void insertSharedScriptAt(entry, mode, position, parentId)
+  }, [computeNextToolboxInsertTarget, insertSharedScriptAt])
 
   const handleDropSharedScript = useCallback((payload: SsisSharedScriptDragPayload, position: Point, parentContainerId: string | null) => {
     void insertSharedScriptAt({ name: payload.name, sourcePath: payload.sourcePath }, payload.mode, position, parentContainerId)
@@ -1626,7 +1832,7 @@ export default function PackageDesignerTab({
   }, [])
 
   const handleDropBlueprint = useCallback((payload: SsisBlueprintDragPayload, position: Point, parentContainerId: string | null) => {
-    const found = studioState.blueprints.find(bp => bp.name.toLowerCase() === payload.name.toLowerCase() && bp.kind === 'controlFlow')
+    const found = blueprints.find(bp => bp.name.toLowerCase() === payload.name.toLowerCase() && bp.kind === 'controlFlow')
     if (found) {
       openBlueprintInstantiateModal(found, position, parentContainerId)
     } else {
@@ -1639,7 +1845,7 @@ export default function PackageDesignerTab({
         if (mountedRef.current) setSaveError(err instanceof Error ? err.message : 'Could not load blueprint.')
       })
     }
-  }, [studioState.blueprints, ssisStudio, openBlueprintInstantiateModal])
+  }, [blueprints, ssisStudio, openBlueprintInstantiateModal])
 
   const handleOpenSaveBlueprint = useCallback((targetNodeId?: string) => {
     if (!activeScope) return
@@ -1652,7 +1858,7 @@ export default function PackageDesignerTab({
   }, [activeScope, selectedNodes])
 
   const handleOpenInsertBlueprintByName = useCallback((blueprintName?: string) => {
-    const cfBlueprints = studioState.blueprints.filter(bp => bp.kind === 'controlFlow')
+    const cfBlueprints = blueprints.filter(bp => bp.kind === 'controlFlow')
     const chosen = blueprintName
       ? cfBlueprints.find(bp => bp.name.toLowerCase() === blueprintName.toLowerCase())
       : cfBlueprints[0]
@@ -1674,7 +1880,7 @@ export default function PackageDesignerTab({
     } else {
       setWinFormsNotice('No Control Flow blueprints found yet. Right-click tasks or containers and choose "Save as Blueprint…".')
     }
-  }, [studioState.blueprints, openBlueprintInstantiateModal, ssisStudio])
+  }, [blueprints, openBlueprintInstantiateModal, ssisStudio])
 
   const handleCanDetachScript = useCallback((targetNodeId?: string): boolean => {
     if (!activeScope || !projectId) return false
@@ -1682,10 +1888,10 @@ export default function PackageDesignerTab({
     if (!id) return false
     const exec = findExecutableById(activeScope.state.executables, id)
     if (!exec || exec.kind !== 'ScriptTask') return false
-    return studioState.sharedScripts.some(s =>
+    return sharedScripts.some(s =>
       s.usages.some(u => u.isLinked && (u.targetId === exec.id || u.targetId === exec.dtsId || u.targetId === exec.refId))
     )
-  }, [activeScope, projectId, selectedNodes, studioState.sharedScripts])
+  }, [activeScope, projectId, selectedNodes, sharedScripts])
 
   const handleDetachScriptNode = useCallback((targetNodeId?: string) => {
     if (!activeScope || !projectId) return
@@ -1714,7 +1920,9 @@ export default function PackageDesignerTab({
   }, [activeScope, projectId, packageId, selectedNodes, ssisStudio, bindingDrawer, reloadPackageGraph])
 
   // Register active canvas controller for Varia's KeybindingService & MenuService commands
+  // P1-05: Guard with subTab !== 'dataFlow' so the hidden Control Flow controller never hijacks shortcuts from DataFlowView!
   useEffect(() => {
+    if (subTab === 'dataFlow') return
     return registerSsisCanvasController({
       packageId,
       undo: handleUndo,
@@ -1744,6 +1952,8 @@ export default function PackageDesignerTab({
       },
       openEventHandlers: targetNodeId => {
         setSubTab('eventHandlers')
+        setSelectedNodes(new Set())
+        setSelectedConstraints(new Set())
         if (targetNodeId) setEhTargetId(targetNodeId)
         setEhEventName('OnError')
       },
@@ -1762,6 +1972,7 @@ export default function PackageDesignerTab({
       detachScriptToLocalCopy: targetNodeId => handleDetachScriptNode(targetNodeId)
     })
   }, [
+    subTab,
     packageId,
     handleUndo,
     handleRedo,
@@ -1809,7 +2020,7 @@ export default function PackageDesignerTab({
   }, [selectedSingleConstraint, exprDraft, handleUpdateConstraint])
 
   const dataFlowTasks = useMemo(
-    () => (model ? collectDataFlowTasks(model.executables) : []),
+    () => (model ? collectDataFlowTasks(model.executables, model.eventHandlers) : []),
     [model]
   )
   const knownOutputNodes = useMemo(
@@ -1834,11 +2045,11 @@ export default function PackageDesignerTab({
 
   const availableConnections = useMemo(() => {
     const key = projectId ?? packageId
-    const list = studioState.connectionsByProject[key]
-      ?? (studioState.workspace.solutionId ? studioState.connectionsByProject[studioState.workspace.solutionId] : undefined)
+    const list = connectionsByProject[key]
+      ?? (solutionId ? connectionsByProject[solutionId] : undefined)
       ?? []
     return list.filter(c => c.scope === 'project' || !c.packageId || c.packageId === packageId)
-  }, [studioState.connectionsByProject, studioState.workspace.solutionId, projectId, packageId])
+  }, [connectionsByProject, solutionId, projectId, packageId])
 
   const customDataFlowView = getSsisDataFlowView()
 
@@ -1867,15 +2078,17 @@ export default function PackageDesignerTab({
     executables: model.executables,
     precedenceConstraints: model.precedenceConstraints,
     eventHandlers: model.eventHandlers,
-    layout: model.layout
+    layout: authoritativeLayoutRef.current ?? model.layout
   }
 
   void revisionTick
 
+  const isStartingNewRun = startingExecution && (execStatus === 'idle' || execStatus === 'succeeded' || execStatus === 'failed' || execStatus === 'cancelled')
+
   return <div
     className="ssis-package-designer"
-    onFocusCapture={() => activateSsisCanvasController(packageId)}
-    onPointerDownCapture={() => activateSsisCanvasController(packageId)}
+    onFocusCapture={() => { if (subTab !== 'dataFlow') activateSsisCanvasController(packageId) }}
+    onPointerDownCapture={() => { if (subTab !== 'dataFlow') activateSsisCanvasController(packageId) }}
   >
     {/* 36px Calm Pro Package Sub-Tab & Action Toolbar */}
     <div className="ssis-designer-bar" role="toolbar" aria-label={`${graphMeta.packageName} designer toolbar`}>
@@ -1999,9 +2212,9 @@ export default function PackageDesignerTab({
 
     {/* PR 5B + PR 7G Calm Pro Local Execution Bar (Run Package, Run Selected (N), Validate Package, Pause at Start, Stop, Problems, Output dock) */}
     <RunBar
-      status={startingExecution && (execStatus === 'idle' || execStatus === 'succeeded' || execStatus === 'failed' || execStatus === 'cancelled') ? 'starting' : execStatus}
-      startedAtMs={execState?.startedAtMs}
-      elapsedMs={execState?.elapsedMs}
+      status={isStartingNewRun ? 'starting' : execStatus}
+      startedAtMs={isStartingNewRun ? (startingAtMs ?? undefined) : execState?.startedAtMs}
+      elapsedMs={isStartingNewRun ? undefined : execState?.elapsedMs}
       selectedCount={subTab === 'controlFlow' ? selectedNodes.size : 0}
       selectedLabel={subTab === 'controlFlow' && selectedSingleExec ? selectedSingleExec.objectName : undefined}
       pauseAtStart={pauseAtStart}
@@ -2029,9 +2242,9 @@ export default function PackageDesignerTab({
       onStop={() => { void handleStopExecution() }}
       onToggleOutput={handleToggleOutputDock}
       onToggleProblems={handleToggleProblemsDock}
-      executionTargets={studioState.executionTargets}
-      portabilityReport={studioState.portabilityByPackage[packageId]?.report ?? null}
-      portabilityLoading={studioState.portabilityByPackage[packageId]?.loading ?? false}
+      executionTargets={executionTargets}
+      portabilityReport={portabilityEntry?.report ?? null}
+      portabilityLoading={portabilityEntry?.loading ?? false}
       portabilityOpen={portabilityOpen}
       onSelectTarget={handleSelectExecutionTarget}
       onRefreshTargets={handleRefreshExecutionTargets}
@@ -2136,7 +2349,7 @@ export default function PackageDesignerTab({
           type="button"
           className="ui-button"
           data-control-variant="secondary"
-          disabled={!projectTrusted || studioState.busy}
+          disabled={!projectTrusted || studioBusy}
           title={projectTrusted ? 'Inspect and edit custom extension properties with Monaco (Tier 1 headless reflection)' : 'Trust this workspace folder before inspecting extensions'}
           onClick={() => {
             void ssisStudio.openRemoteExtensionEditor({
@@ -2155,7 +2368,7 @@ export default function PackageDesignerTab({
           type="button"
           className="ui-button"
           data-control-variant="secondary"
-          disabled={!winFormsSupported || !projectTrusted || !!studioState.winFormsSession}
+          disabled={!winFormsSupported || !projectTrusted || !!winFormsSession}
           title={winFormsDisabledReason ?? 'Open the native Windows SSIS WinForms editor (IDtsTaskUI) in Varia.SsisHost'}
           onClick={() => { void handleOpenWinFormsEditor(selectedSingleExec.id) }}
         >
@@ -2267,12 +2480,12 @@ export default function PackageDesignerTab({
         onInsertExtension={handleInsertExtensionFromToolbox}
         onInsertSharedScript={subTab === 'controlFlow' ? handleInsertSharedScriptFromToolbox : undefined}
         onInsertBlueprint={subTab === 'controlFlow' ? bp => openBlueprintInstantiateModal(bp) : undefined}
-        sharedScripts={studioState.sharedScripts}
-        blueprints={studioState.blueprints}
+        sharedScripts={sharedScripts}
+        blueprints={blueprints}
         onRefreshLibrary={handleRefreshLibrary}
-        extensions={studioState.extensions}
-        extensionsLoading={studioState.extensionsLoading}
-        extensionsError={studioState.extensionsError}
+        extensions={extensions}
+        extensionsLoading={extensionsLoading}
+        extensionsError={extensionsError}
         onScanExtensions={handleScanExtensions}
       />}
 
@@ -2287,7 +2500,7 @@ export default function PackageDesignerTab({
           selectedConstraints={selectedConstraints}
           nodeExecutionStatuses={execState?.nodeStatuses}
           heatMapMetrics={activeHeatMapMetrics}
-          portabilityTiers={studioState.portabilityByPackage[packageId]?.report?.nodeTiers}
+          portabilityTiers={portabilityEntry?.report?.nodeTiers}
           interactionMode={interactionMode}
           showMinimap={showMinimap}
           onInteractionModeChange={setInteractionMode}
@@ -2338,7 +2551,7 @@ export default function PackageDesignerTab({
           onDropToolboxItem={handleDropToolboxItem}
           onDropExtensionTask={handleDropExtensionTask}
           resolveTaskIcon={resolveTaskIcon}
-          onDoubleClickNode={nodeId => openExecutableEditor(nodeId, { forceModal: true })}
+          onDoubleClickNode={nodeId => openExecutableEditor(nodeId)}
           onDoubleClickConstraint={constraintId => {
             setSelectedNodes(new Set())
             setSelectedConstraints(new Set([constraintId]))
@@ -2348,53 +2561,65 @@ export default function PackageDesignerTab({
           canvasHandleRef={canvasHandleRef}
         />}
 
-        {subTab === 'dataFlow' && (customDataFlowView ? customDataFlowView({
-          packageGraph: fullGraphDto,
-          dataFlowTasks,
-          activeTaskId: activeDataFlowId,
-          onSelectTask: setActiveDataFlowId,
-          heatMapMetrics: activeHeatMapMetrics,
-          portabilityTiers: studioState.portabilityByPackage[packageId]?.report?.nodeTiers,
-          focusComponentId: dfFocusTarget?.componentId ?? null,
-          focusComponentSeq: dfFocusTarget?.seq ?? 0
-        }) : <div className="ssis-eh-empty">
-          <div className="ssis-eh-empty-card">
-            <div className="ssis-eh-empty-icon" aria-hidden="true">
-              <Icon name="ssis-dataflow" />
+        {/* P0-02: Keep DataFlowView mounted once opened so unsaved Data Flow work & Undo history survive sub-tab switches */}
+        {(subTab === 'dataFlow' || dataFlowEverOpened) && <div
+          className="ssis-df-slot-host"
+          style={subTab === 'dataFlow' ? { display: 'flex', flex: 1, minHeight: 0, minWidth: 0, width: '100%', height: '100%' } : { display: 'none' }}
+          hidden={subTab !== 'dataFlow'}
+        >
+          {customDataFlowView ? customDataFlowView({
+            packageGraph: fullGraphDto,
+            dataFlowTasks,
+            activeTaskId: activeDataFlowId,
+            onSelectTask: setActiveDataFlowId,
+            active: subTab === 'dataFlow',
+            packageDirty: isLogicalDirty,
+            onEnsurePackageSaved: saveLogicalPackage,
+            getAuthoritativeSidecar,
+            onSidecarLayoutUpdated: handleDataFlowSidecarLayoutUpdated,
+            heatMapMetrics: activeHeatMapMetrics,
+            portabilityTiers: portabilityEntry?.report?.nodeTiers,
+            focusComponentId: dfFocusTarget?.componentId ?? null,
+            focusComponentSeq: dfFocusTarget?.seq ?? 0
+          }) : <div className="ssis-eh-empty">
+            <div className="ssis-eh-empty-card">
+              <div className="ssis-eh-empty-icon" aria-hidden="true">
+                <Icon name="ssis-dataflow" />
+              </div>
+              <h3>Data Flow Designer Extension Slot</h3>
+              {dataFlowTasks.length > 0 ? <>
+                <label className="ssis-eh-field">
+                  <span>Data Flow Task</span>
+                  <select
+                    aria-label="Data Flow Task"
+                    value={activeDataFlowId ?? dataFlowTasks[0]!.id}
+                    onChange={event => setActiveDataFlowId(event.target.value)}
+                  >
+                    {dataFlowTasks.map(task => <option key={task.id} value={task.id}>
+                      {task.objectName} ({task.dataFlowComponentCount} components)
+                    </option>)}
+                  </select>
+                </label>
+                <p>
+                  The PixiJS Data Flow canvas and interactive Column Lineage engine connect to this extension slot in PR 3B.
+                </p>
+              </> : <p>
+                This package has no Data Flow Tasks yet. Add a <strong>Data Flow Task</strong> from the SSIS Toolbox on the Control Flow tab.
+              </p>}
             </div>
-            <h3>Data Flow Designer Extension Slot</h3>
-            {dataFlowTasks.length > 0 ? <>
-              <label className="ssis-eh-field">
-                <span>Data Flow Task</span>
-                <select
-                  aria-label="Data Flow Task"
-                  value={activeDataFlowId ?? dataFlowTasks[0]!.id}
-                  onChange={event => setActiveDataFlowId(event.target.value)}
-                >
-                  {dataFlowTasks.map(task => <option key={task.id} value={task.id}>
-                    {task.objectName} ({task.dataFlowComponentCount} components)
-                  </option>)}
-                </select>
-              </label>
-              <p>
-                The PixiJS Data Flow canvas and interactive Column Lineage engine connect to this extension slot in PR 3B.
-              </p>
-            </> : <p>
-              This package has no Data Flow Tasks yet. Add a <strong>Data Flow Task</strong> from the SSIS Toolbox on the Control Flow tab.
-            </p>}
-          </div>
-        </div>)}
+          </div>}
+        </div>}
       </div>
 
       <PortabilityDrawer
         open={portabilityOpen}
-        report={studioState.portabilityByPackage[packageId]?.report ?? null}
-        loading={studioState.portabilityByPackage[packageId]?.loading ?? false}
-        error={studioState.portabilityByPackage[packageId]?.error}
+        report={portabilityEntry?.report ?? null}
+        loading={portabilityEntry?.loading ?? false}
+        error={portabilityEntry?.error}
         projectId={effectivePortabilityProjectId}
         packageId={packageId}
         workspaceTrusted={projectTrusted}
-        targets={studioState.executionTargets}
+        targets={executionTargets}
         onReanalyze={() => schedulePortabilityAnalyze(undefined, 0)}
         onSelectTarget={handleSelectExecutionTarget}
         onJumpToNode={handleJumpToPortabilityFinding}
@@ -2469,18 +2694,11 @@ export default function PackageDesignerTab({
       packageName={graphMeta.packageName || packageName}
       defaultProjectName={currentProjectName}
       connections={sqlServerConnections}
-      onListCatalog={async connId => {
-        const res = await ssisStudio.listCatalog({ connectionId: connId })
-        return res.folders
-      }}
-      onListRuns={input => ssisStudio.listPerfRuns(input)}
-      onLoadRun={(input, serverLabel) => ssisStudio.loadPerfRun(input, { serverLabel })}
-      onImported={snapshot => {
-        setActiveDockTab('timeline')
-        setOutputOpen(true)
-        setExecNotice(`Imported SSISDB execution #${snapshot.executionId} (${snapshot.matchedNodeCount} matched nodes, critical path ${Math.round(snapshot.criticalPathMs)}ms).`)
-      }}
-      onClose={() => setPerfImportOpen(false)}
+      onListCatalog={handleListPerfCatalog}
+      onListRuns={handleListPerfRuns}
+      onLoadRun={handleLoadPerfRun}
+      onImported={handlePerfImported}
+      onClose={handleClosePerfImport}
     />}
 
     {editorTarget && <SsisEditorModal
@@ -2489,13 +2707,20 @@ export default function PackageDesignerTab({
       packageId={packageId}
       connections={availableConnections}
       onClose={() => setEditorTarget(null)}
-      onOpenInSqlWorkbench={async conn => {
-        await ssisStudio.openInSqlWorkbench({
+      onOpenInSqlWorkbench={async (conn, initialSql?: string) => {
+        const openFn = ssisStudio.openInSqlWorkbench as (
+          input: Parameters<typeof ssisStudio.openInSqlWorkbench>[0],
+          extraSql?: string
+        ) => ReturnType<typeof ssisStudio.openInSqlWorkbench>
+        const plan = await openFn({
           projectId: conn.projectId,
           scope: conn.scope,
           ...(conn.packageId ? { packageId: conn.packageId } : {}),
           connectionManagerId: conn.id
-        })
+        }, initialSql)
+        if (mountedRef.current && plan) {
+          setEditorTarget(null)
+        }
       }}
       onOpenWinForms={editorTarget.kind === 'executable' && !editorTarget.executable.isContainer
         ? () => { void handleOpenWinFormsEditor(editorTarget.executable.id) }
@@ -2523,9 +2748,9 @@ export default function PackageDesignerTab({
         sourcePath={bindingDrawer.sourcePath}
         kind="scriptTask"
         isLinked={bindingDrawer.isLinked}
-        trusted={studioState.workspace.trusted}
-        usageSummary={studioState.sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usageSummary}
-        usages={studioState.sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usages}
+        trusted={projectTrusted}
+        usageSummary={sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usageSummary}
+        usages={sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usages}
         contractScan={bindingDrawer.scan}
         loading={bindingDrawer.loading}
         saving={bindingDrawer.saving}
@@ -2596,9 +2821,9 @@ export default function PackageDesignerTab({
 
     {instantiateRequest && model && <BlueprintInstantiateModal
       blueprint={instantiateRequest.blueprint}
-      availableBlueprints={studioState.blueprints.filter(bp => bp.kind === 'controlFlow')}
+      availableBlueprints={blueprints.filter(bp => bp.kind === 'controlFlow')}
       onSelectBlueprint={name => {
-        const next = studioState.blueprints.find(bp => bp.name === name && bp.kind === 'controlFlow')
+        const next = blueprints.find(bp => bp.name === name && bp.kind === 'controlFlow')
         if (next) setInstantiateRequest(prev => (prev ? { ...prev, blueprint: next } : null))
       }}
       connections={availableConnections}

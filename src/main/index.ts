@@ -15,7 +15,7 @@ import { SsisRecentStore } from './ssis-recent'
 import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
-import { GitDiffRunner, LocalCrossPlatformExecutionProvider, LocalWindowsExecutionProvider, LocalWindowsRemoteHostManager, RemoteHostRegistry, RemoteWinFormsClient, ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisDiffService, SsisExecutionRouter, SsisExecutionService, SsisExtensionsService, SsisPluginsService, SsisPortabilityService, SsisRemoteExtensionEditorService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, createRoutedSsisHostTransport, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc, syncRemoteHostsToRouter } from './ssis-studio'
+import { GitDiffRunner, HybridExecutionCoordinator, LocalCrossPlatformExecutionProvider, LocalWindowsExecutionProvider, LocalWindowsRemoteHostManager, RemoteHostRegistry, RemoteWinFormsClient, ScriptBuildRunner, SsisConnectionsService, SsisDeployCoordinator, SsisDiagnosticsService, SsisDiffService, SsisExecutionRouter, SsisExecutionService, SsisExtensionsService, SsisPluginsService, SsisPortabilityService, SsisRemoteExtensionEditorService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, createRoutedSsisHostTransport, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc, syncRemoteHostsToRouter } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings, legacyIndexStoreFolder } from './backend/index-store'
@@ -150,6 +150,8 @@ let ssisExecution: SsisExecutionService | undefined
 let ssisScriptBuildRunner: ScriptBuildRunner | undefined
 let gitDiffRunner: GitDiffRunner | undefined
 let ssisDiff: SsisDiffService | undefined
+let ssisDeployCoordinator: SsisDeployCoordinator | undefined
+let ssisHostExtensions: SsisHostExtensionsClient | undefined
 let resultsPort: ResultsPortHost | undefined
 let resultsJobs: ResultsJobHost | undefined
 // Test seams (fake backend, liveness override, __variaTest, the renderer test-mode flag) exist only in unpackaged smoke runs.
@@ -529,14 +531,25 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
 
   void (relaunch ? backend?.restart('reload') : backend?.stop())
   void ssisWinForms?.reset()
+  void ssisRemoteWinFormsClient?.cleanupAll()
   void ssisExecution?.reset()
   void (relaunch ? ssisHost?.reset() : ssisHost?.stop())
   void (relaunch ? ssisRunner?.reset() : ssisRunner?.stop())
   void (relaunch ? scriptLang?.reset() : scriptLang?.stop())
+  for (const provider of ssisExecutionRouterRef?.listProviders() ?? []) {
+    if (provider instanceof HybridExecutionCoordinator) {
+      void provider.disposeRemote()
+    } else if (provider.kind === 'remoteWindows') {
+      void provider.stop?.()
+    }
+  }
+  void ssisRemoteHostRegistry?.tunnels.closeAll()
   ssisScriptEditorHost?.reset()
+  ssisHostExtensions?.clearCache()
   void ssisScriptBuildRunner?.killAll(!relaunch)
   void gitDiffRunner?.killAll()
   ssisDiff?.reset()
+  ssisDeployCoordinator?.clear()
   ssisStudioSession?.reset()
   // Reads still finishing for the old page can only register files in its own store.
   files = new SqlFileStore(fileStoreOptions)
@@ -1269,7 +1282,13 @@ app.whenReady().then(async () => {
     onWorkspaceChanged: snapshot => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-workspace-changed', snapshot) },
     onRecentChanged: items => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-recent-changed', items) },
     onConnectionSecretSet: (projectId, ownerId, value) => ssisConnections?.rememberSessionSecret(projectId, ownerId, value),
-    onProjectSecretsCleared: projectId => projectId ? ssisConnections?.scrubProjectSecrets(projectId) : ssisConnections?.scrubAllSecrets()
+    onProjectSecretsCleared: projectId => projectId ? ssisConnections?.scrubProjectSecrets(projectId) : ssisConnections?.scrubAllSecrets(),
+    onWorkspaceClosed: () => {
+      ssisExecution?.scrubDataViewers()
+      ssisDiff?.reset()
+      ssisDeployCoordinator?.clear()
+      ssisScriptEditorHost?.reset()
+    }
   })
   const winFormsCoordinator = new WinFormsModalCoordinator({
     host: ssisHost,
@@ -1283,6 +1302,7 @@ app.whenReady().then(async () => {
   })
   const ssisExecutionRouter = new SsisExecutionRouter({
     onTargetsChanged: snapshot => {
+      ssisHostExtensions?.clearCache()
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-execution-targets-changed', snapshot)
     }
   })
@@ -1303,6 +1323,7 @@ app.whenReady().then(async () => {
   const remoteHostRegistry = new RemoteHostRegistry({
     filePath: join(app.getPath('userData'), 'ssis-remote-hosts.json'),
     cipher: secretCipher,
+    smokeProfile,
     onHostsChanged: snapshot => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-remote-hosts-changed', snapshot)
     }
@@ -1310,7 +1331,8 @@ app.whenReady().then(async () => {
   ssisRemoteHostRegistry = remoteHostRegistry
   const localRemoteHostManager = new LocalWindowsRemoteHostManager({
     platform: process.platform,
-    stateFilePath: join(app.getPath('userData'), 'ssis-local-remote-host.json')
+    stateFilePath: join(app.getPath('userData'), 'ssis-local-remote-host.json'),
+    smokeProfile
   })
   const ssisRemoteExtensionEditor = new SsisRemoteExtensionEditorService({
     session: ssisStudioSession,
@@ -1357,7 +1379,7 @@ app.whenReady().then(async () => {
     router: ssisExecutionRouter,
     getWindow: () => mainWindow
   })
-  const ssisHostExtensions = new SsisHostExtensionsClient({ host: routedSsisHost })
+  ssisHostExtensions = new SsisHostExtensionsClient({ host: routedSsisHost })
   const ssisExtensions = new SsisExtensionsService({
     client: ssisHostExtensions,
     getWorkspace: () => ssisStudioSession!.getWorkspace()
@@ -1387,7 +1409,17 @@ app.whenReady().then(async () => {
     trust: ssisTrust,
     getWindow: () => mainWindow
   })
-  registerSsisStudioIpc({
+  ssisScriptEditorHost = new SsisScriptEditorHost({
+    scriptLang,
+    registry: ssisRegistry,
+    trust: ssisTrust,
+    buildRunner: ssisScriptBuildRunner,
+    bundledSdkDir: ssisBundledSdkDir,
+    backend: {
+      request: (method, params) => backend.request(method, params)
+    }
+  })
+  const { deployCoordinator } = registerSsisStudioIpc({
     ipcMain,
     trusted,
     getWindow: () => mainWindow,
@@ -1400,6 +1432,7 @@ app.whenReady().then(async () => {
     diff: ssisDiff,
     portability: ssisPortability,
     plugins: ssisPlugins,
+    scriptEditor: ssisScriptEditorHost,
     remoteHosts: {
       registry: remoteHostRegistry,
       router: ssisExecutionRouter,
@@ -1413,16 +1446,7 @@ app.whenReady().then(async () => {
     hostMetadata: ssisHostMetadata,
     providerOfConnection: id => backend.providerOf(id)
   })
-  ssisScriptEditorHost = new SsisScriptEditorHost({
-    scriptLang,
-    registry: ssisRegistry,
-    trust: ssisTrust,
-    buildRunner: ssisScriptBuildRunner,
-    bundledSdkDir: ssisBundledSdkDir,
-    backend: {
-      request: (method, params) => backend.request(method, params)
-    }
-  })
+  ssisDeployCoordinator = deployCoordinator
   registerSsisScriptLangIpc({ ipcMain, trusted, host: ssisScriptEditorHost })
   // Tools › Options › Environment › Network (docs/network.md): each backend use's proxy route, with Automatic resolved by
   // Chromium on a session of its own that follows the system's settings, and the proxy sign-in, which only main reads.
@@ -2333,6 +2357,10 @@ app.on('before-quit', event => {
 // kill): a backend that cannot act on EOF would otherwise outlive the app, holding its sessions and their locks.
 app.on('will-quit', event => {
   if (quitShutdown) { event.preventDefault(); return }
+  ssisExecution?.scrubDataViewers()
+  ssisDiff?.reset()
+  ssisDeployCoordinator?.clear()
+  ssisScriptEditorHost?.reset()
   ssisStudioSession?.dispose()
   // Stop Varia.SsisHost, Varia.Ssis.Runner, Varia.Ssis.ScriptLangHost and any active ScriptBuildRunner child trees unconditionally (even when backendStopped || !backend) before Varia.Updater swaps files.
   quitShutdown = runWillQuitShutdown({
@@ -2345,7 +2373,11 @@ app.on('will-quit', event => {
       : undefined,
     stopRemoteHosts: !remoteHostsStopped && (ssisRemoteHostRegistry || ssisExecutionRouterRef)
       ? () => Promise.allSettled([
-        ...(ssisExecutionRouterRef?.listProviders().filter(p => p.kind === 'remoteWindows').map(p => p.stop?.()) ?? []),
+        ...(ssisExecutionRouterRef?.listProviders().map(p => (
+          p instanceof HybridExecutionCoordinator
+            ? p.disposeRemote()
+            : p.kind === 'remoteWindows' ? p.stop?.() : undefined
+        )) ?? []),
         ssisRemoteHostRegistry?.tunnels.closeAll()
       ]).then(() => {})
       : undefined,

@@ -20,6 +20,7 @@ vi.mock('pixi.js', () => {
     position = { x: 0, y: 0, set(x: number, y: number) { this.x = x; this.y = y } }
     scale = { x: 1, y: 1, set(x: number, y = x) { this.x = x; this.y = y } }
     addChild(...items: unknown[]) { this.children.push(...items) }
+    destroy() {}
   }
   class Graphics extends Container {
     context = this
@@ -52,6 +53,15 @@ vi.mock('pixi.js', () => {
       this.texture = texture
     }
     destroy() {}
+  }
+  class TilingSprite extends Sprite {
+    tilePosition = { x: 0, y: 0, set(x: number, y: number) { this.x = x; this.y = y } }
+    tileScale = { x: 1, y: 1, set(x: number, y = x) { this.x = x; this.y = y } }
+    constructor(opts?: { texture?: unknown; width?: number; height?: number }) {
+      super(opts?.texture)
+      if (opts?.width !== undefined) this.width = opts.width
+      if (opts?.height !== undefined) this.height = opts.height
+    }
   }
   class Texture {
     static EMPTY = new Texture()
@@ -127,6 +137,7 @@ vi.mock('pixi.js', () => {
     GraphicsPath: class {},
     ImageSource,
     Sprite,
+    TilingSprite,
     Text,
     TextStyle,
     Texture,

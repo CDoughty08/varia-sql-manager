@@ -265,5 +265,40 @@ describe('SSIS Cross-Platform Plugins (Phase 8E)', () => {
     expect(selfSignedHtml).toContain('Self-Signed (Unverified Key)')
     expect(selfSignedHtml).not.toContain('Spoofed Microsoft Corp')
     expect(selfSignedHtml).toContain('Blocked (Unverified)')
+
+    // >6 IL findings displays first 6 plus a "+N more" overflow indicator.
+    const manyFindingsPlugin: SsisPluginEntry = {
+      ...samplePlugin,
+      id: 'many-il-findings',
+      ilPortability: {
+        ...samplePlugin.ilPortability,
+        isCrossPlatformCompatible: false,
+        findings: Array.from({ length: 9 }, (_, i) => ({
+          kind: 'pinvoke',
+          severity: 'blocker',
+          symbol: `NativeApi.Call${i + 1}`,
+          message: `Blocked P/Invoke call #${i + 1}`
+        }))
+      }
+    }
+    const overflowHtml = renderToStaticMarkup(createElement(PluginManagerModal, {
+      snapshot: {
+        storeRoot: '/home/user/.varia/ssis-plugins',
+        currentOs: 'linux',
+        workspaceTrusted: true,
+        hasWorkspace: true,
+        plugins: [manyFindingsPlugin]
+      },
+      busy: false,
+      onRefresh: async () => {},
+      onInstall: async () => samplePlugin,
+      onPin: async () => samplePlugin,
+      onRemove: async () => {},
+      onProbeTools: async () => {},
+      onClose: () => {}
+    }))
+    expect(overflowHtml).toContain('NativeApi.Call6')
+    expect(overflowHtml).not.toContain('NativeApi.Call7')
+    expect(overflowHtml).toContain('+3 more')
   })
 })

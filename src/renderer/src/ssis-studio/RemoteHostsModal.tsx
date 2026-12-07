@@ -90,9 +90,16 @@ export default function RemoteHostsModal({
   const [sshIdentityFile, setSshIdentityFile] = useState('')
   const [sshKnownHostsFile, setSshKnownHostsFile] = useState('')
   const [pairing, setPairing] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
 
   const dialogRef = useRef<HTMLDivElement>(null)
+  const mountedRef = useRef(true)
   const [closeBtnEl, setCloseBtnEl] = useState<HTMLButtonElement | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   useEffect(() => {
     closeBtnEl?.focus()
@@ -108,6 +115,8 @@ export default function RemoteHostsModal({
   }, [pairingUri])
 
   const close = () => {
+    setPairingUri('')
+    setToken('')
     onClose()
     returnFocusTo(returnFocus)
   }
@@ -128,13 +137,38 @@ export default function RemoteHostsModal({
     try {
       await fn()
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Remote host operation failed.')
+      if (mountedRef.current) {
+        setLocalError(err instanceof Error ? err.message : 'Remote host operation failed.')
+      }
     } finally {
-      setActiveHostAction(null)
+      if (mountedRef.current) setActiveHostAction(null)
     }
   }
 
+  const handleRefresh = async () => {
+    setLocalError('')
+    setLocalNotice('')
+    setRefreshing(true)
+    try {
+      await onRefresh()
+    } catch (err) {
+      if (mountedRef.current) {
+        setLocalError(err instanceof Error ? err.message : 'Failed to refresh remote execution hosts.')
+      }
+    } finally {
+      if (mountedRef.current) setRefreshing(false)
+    }
+  }
+
+  const isBusy = busy || pairing || refreshing || activeHostAction !== null
+  const hasValidPairTarget = !manualMode
+    ? parsedUriPreview.ok
+    : (host.trim().length > 0 && fingerprint.trim().length > 0 && token.trim().length > 0)
+  const hasValidSsh = transport !== 'ssh-tunnel' || sshHost.trim().length > 0
+  const canSubmitPair = !isBusy && snapshot.secretStorageAvailable && hasValidPairTarget && hasValidSsh
+
   const handlePairSubmit = async () => {
+    if (!canSubmitPair) return
     setLocalError('')
     setLocalNotice('')
     if (!snapshot.secretStorageAvailable) {
@@ -168,19 +202,19 @@ export default function RemoteHostsModal({
     setPairing(true)
     try {
       const created = await onPair(input)
+      if (!mountedRef.current) return
       setLocalNotice(`Paired "${created.label}" (${created.transport === 'ssh-tunnel' ? 'SSH Tunnel + mTLS' : 'Direct mTLS'}). Now available in the Run Bar Target picker.`)
       setPairingUri('')
       setToken('')
       setLabel('')
       setView('list')
     } catch (err) {
+      if (!mountedRef.current) return
       setLocalError(err instanceof Error ? err.message : 'Could not pair with remote execution host.')
     } finally {
-      setPairing(false)
+      if (mountedRef.current) setPairing(false)
     }
   }
-
-  const isBusy = busy || pairing || activeHostAction !== null
 
   return <DialogWindow kind="ssisRemoteHosts" title="SSIS Remote Execution Hosts" onClose={() => { if (!isBusy) close() }}>
     <div
@@ -297,6 +331,7 @@ export default function RemoteHostsModal({
                     disabled={isBusy}
                     onClick={() => void runHostOp(item.id, async () => {
                       const res = await onTest(item.id)
+                      if (!mountedRef.current) return
                       if (res.ok) setLocalNotice(res.message)
                       else setLocalError(res.message)
                     })}
@@ -312,6 +347,7 @@ export default function RemoteHostsModal({
                     disabled={isBusy}
                     onClick={() => void runHostOp(item.id, async () => {
                       const updated = await onProbe(item.id)
+                      if (!mountedRef.current) return
                       setLocalNotice(`Re-probed capabilities on ${updated.label} (${bandLabel(updated.capabilities?.highestSsisBand)}).`)
                     })}
                   >
@@ -326,6 +362,7 @@ export default function RemoteHostsModal({
                     disabled={isBusy}
                     onClick={() => void runHostOp(item.id, async () => {
                       const updated = await onRenew(item.id)
+                      if (!mountedRef.current) return
                       setLocalNotice(`Renewed mTLS client certificate for ${updated.label} (valid until ${formatExpiry(updated.certExpiresAtUtc)}).`)
                     })}
                   >
@@ -340,6 +377,7 @@ export default function RemoteHostsModal({
                     disabled={isBusy}
                     onClick={() => void runHostOp(item.id, async () => {
                       await onRemove(item.id)
+                      if (!mountedRef.current) return
                       setLocalNotice(`Removed remote host "${item.label}" and deleted its local key.`)
                     })}
                   >
@@ -466,15 +504,15 @@ export default function RemoteHostsModal({
       </div>
 
       <DialogFooter
-        leading={view === 'list' ? <button type="button" className="ui-button" data-control-variant="secondary" disabled={isBusy} onClick={() => void onRefresh()}>
-          <Icon name="refresh" />
+        leading={view === 'list' ? <button type="button" className="ui-button" data-control-variant="secondary" disabled={isBusy} onClick={() => void handleRefresh()}>
+          <Icon name={refreshing ? 'loading' : 'refresh'} spin={refreshing} />
           <span>Refresh</span>
         </button> : undefined}
         trailing={<>
           {view === 'pair' && <button
             type="button"
             className="ui-button primary"
-            disabled={isBusy || !snapshot.secretStorageAvailable}
+            disabled={!canSubmitPair}
             data-testid="ssis-remote-hosts-submit-pair"
             onClick={() => void handlePairSubmit()}
           >

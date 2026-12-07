@@ -75,9 +75,26 @@ export function matchLiveSqlWorkbenchConnection(
   const wantDb = target.database?.trim().toLowerCase() ?? ''
   const wantUser = target.userId?.trim().toLowerCase() ?? ''
 
-  let best = candidates[0]!
+  const authMatched = candidates.filter(conn => {
+    if (conn.options.provider === 'bigquery') return false
+    if (target.integratedSecurity === true) {
+      return conn.options.authentication === 'windows'
+    }
+    if (target.integratedSecurity === false) {
+      if (conn.options.authentication !== 'sql') return false
+      if (wantUser) return (conn.options.username?.trim().toLowerCase() ?? '') === wantUser
+      return true
+    }
+    if (wantUser) {
+      return conn.options.authentication === 'sql' && (conn.options.username?.trim().toLowerCase() ?? '') === wantUser
+    }
+    return true
+  })
+  if (authMatched.length === 0) return undefined
+
+  let best = authMatched[0]!
   let bestScore = -1
-  for (const conn of candidates) {
+  for (const conn of authMatched) {
     let score = 0
     if (wantDb && conn.database.trim().toLowerCase() === wantDb) score += 4
     if (conn.options.provider !== 'bigquery') {
@@ -299,6 +316,7 @@ export default function MonacoSqlField({
 
     return () => {
       unregisterSqlModel(model)
+      sqlLanguageService?.reconcile?.()
       if (!model.isDisposed?.()) monacoApi.editor.setModelMarkers?.(model, ssisSqlDiagnosticOwner, [])
       contentSub.dispose()
       resizeObserver?.disconnect()
@@ -347,6 +365,7 @@ export default function MonacoSqlField({
 
     if (!matchedConnectionId) {
       unregisterSqlModel(model)
+      sqlLanguageService?.reconcile?.()
       monacoApi?.editor?.setModelMarkers?.(model, ssisSqlDiagnosticOwner, [])
       return
     }
@@ -357,10 +376,12 @@ export default function MonacoSqlField({
       ...(matchedDatabase ? { database: matchedDatabase } : {}),
       editable: true
     })
+    sqlLanguageService?.reconcile?.()
 
     if (!monacoApi?.editor?.setModelMarkers || !sqlLanguageService?.diagnostics) {
       return () => {
         unregisterSqlModel(model)
+        sqlLanguageService?.reconcile?.()
         if (!model.isDisposed?.()) monacoApi?.editor?.setModelMarkers?.(model, ssisSqlDiagnosticOwner, [])
       }
     }
@@ -368,11 +389,17 @@ export default function MonacoSqlField({
     let disposed = false
     let timer: ReturnType<typeof setTimeout> | undefined
     let controller: AbortController | undefined
+    const readErrorChecking = () =>
+      settingsService?.get
+        ? settingsService.get('textEditor.sql.errorChecking')
+        : (settingsService?.getSnapshot?.().values?.['textEditor.sql.errorChecking'] ?? true)
+    let lastErrorChecking = readErrorChecking()
+    let lastLanguageSnapshot = sqlLanguageService.getSnapshot?.()
 
     const runDiagnostics = () => {
       if (disposed || model.isDisposed?.()) return
       controller?.abort()
-      const enabled = settingsService?.get ? settingsService.get('textEditor.sql.errorChecking') : true
+      const enabled = readErrorChecking()
       if (!enabled || !model.getValue().trim()) {
         monacoApi.editor.setModelMarkers(model, ssisSqlDiagnosticOwner, [])
         return
@@ -402,9 +429,25 @@ export default function MonacoSqlField({
       timer = setTimeout(runDiagnostics, sqlDiagnosticDebounceMs)
     }
 
+    const onSettingsChange = () => {
+      const nextEnabled = readErrorChecking()
+      if (nextEnabled === lastErrorChecking) return
+      lastErrorChecking = nextEnabled
+      schedule()
+    }
+
+    const onLanguageChange = () => {
+      if (sqlLanguageService.getSnapshot) {
+        const nextSnap = sqlLanguageService.getSnapshot()
+        if (nextSnap === lastLanguageSnapshot) return
+        lastLanguageSnapshot = nextSnap
+      }
+      schedule()
+    }
+
     const contentSub = model.onDidChangeContent(schedule)
-    const unsubSettings = settingsService?.subscribe?.(schedule)
-    const unsubLang = sqlLanguageService.subscribe?.(schedule)
+    const unsubSettings = settingsService?.subscribe?.(onSettingsChange)
+    const unsubLang = sqlLanguageService.subscribe?.(onLanguageChange)
     schedule()
 
     return () => {
@@ -415,6 +458,7 @@ export default function MonacoSqlField({
       unsubSettings?.()
       unsubLang?.()
       unregisterSqlModel(model)
+      sqlLanguageService?.reconcile?.()
       if (!model.isDisposed?.()) monacoApi.editor.setModelMarkers(model, ssisSqlDiagnosticOwner, [])
     }
   }, [activeModel, matchedConnectionId, matchedGeneration, matchedDatabase, monacoApi, sqlLanguageService, settingsService])

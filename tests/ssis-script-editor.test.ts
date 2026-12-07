@@ -12,6 +12,7 @@ import { scriptLangLimits } from '../src/shared/ssis-lang-host/methods'
 import { SsisScriptEditorHost } from '../src/main/ssis-studio/script-lang-ipc'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import ScriptEditorTab, { type ScriptEditorApi } from '../src/renderer/src/ssis-studio/ScriptEditorTab'
+import ScriptBindingInspector from '../src/renderer/src/ssis-studio/ScriptBindingInspector'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -21,6 +22,7 @@ function createFakeMonaco() {
     uri: { toString(): string }
     getValue(): string
     setValue(v: string): void
+    getVersionId(): number
     isDisposed(): boolean
     dispose(): void
     onDidChangeContent(cb: () => void): { dispose(): void }
@@ -30,8 +32,8 @@ function createFakeMonaco() {
   const markers = new Map<string, unknown[]>()
   let activeModel: unknown = null
   let currentReadOnly = false
-  let completionProvider: { provideCompletionItems: (model: unknown, position: { lineNumber: number; column: number }, context: { triggerCharacter?: string }) => Promise<unknown> } | null = null
-  let hoverProvider: { provideHover: (model: unknown, position: { lineNumber: number; column: number }) => Promise<unknown> } | null = null
+  let completionProvider: { provideCompletionItems: (model: unknown, position: { lineNumber: number; column: number }, context: { triggerCharacter?: string }, token?: { isCancellationRequested: boolean }) => Promise<unknown> } | null = null
+  let hoverProvider: { provideHover: (model: unknown, position: { lineNumber: number; column: number }, token?: { isCancellationRequested: boolean }) => Promise<unknown> } | null = null
 
   const monaco = {
     MarkerSeverity: { Error: 8, Warning: 4, Info: 2 },
@@ -43,17 +45,27 @@ function createFakeMonaco() {
       getModel: (uri: { toString(): string }) => models.get(uri.toString()) ?? null,
       createModel: (value: string, _lang: string, uri: { toString(): string }) => {
         let text = value
+        let versionId = 1
         let disposed = false
         const listeners: (() => void)[] = []
         const model = {
           uri,
           getValue: () => text,
-          setValue: (v: string) => { text = v; listeners.forEach(fn => fn()) },
+          setValue: (v: string) => { text = v; versionId += 1; listeners.forEach(fn => fn()) },
+          getVersionId: () => versionId,
           isDisposed: () => disposed,
           dispose: () => { disposed = true; models.delete(uri.toString()) },
-          onDidChangeContent: (cb: () => void) => { listeners.push(cb); return { dispose: () => {} } },
+          onDidChangeContent: (cb: () => void) => {
+            listeners.push(cb)
+            return {
+              dispose: () => {
+                const idx = listeners.indexOf(cb)
+                if (idx >= 0) listeners.splice(idx, 1)
+              }
+            }
+          },
           getWordUntilPosition: () => ({ startColumn: 1, endColumn: 1 }),
-          _fireChange: () => { listeners.forEach(fn => fn()) }
+          _fireChange: () => { versionId += 1; listeners.forEach(fn => fn()) }
         }
         models.set(uri.toString(), model)
         return model
@@ -650,6 +662,318 @@ describe('ScriptEditorTab', () => {
       runtimeDeployment: 'selfContained'
     })
     expect(container.textContent).toContain('Runtime: Self-Contained (win-x64)')
+  })
+
+  it('preserves dirty state if edited mid-save, serializes update/save per file, and re-scans contract on save (P0-16 & P1-21)', async () => {
+    vi.useFakeTimers()
+    try {
+      const fake = createFakeMonaco()
+      const dirtyDisposeSpies: ReturnType<typeof vi.fn>[] = []
+      const registerDirtyDocument = vi.fn(() => {
+        const dispose = vi.fn()
+        dirtyDisposeSpies.push(dispose)
+        return { dispose }
+      })
+      const workbench = {
+        monaco: fake.monaco,
+        api: {},
+        ssisStudio: { registerDirtyDocument, setActiveScriptSession: vi.fn() }
+      }
+
+      const callOrder: string[] = []
+      let resolveSave: ((v: { ok: true; value: { saved: true; version: number } }) => void) | null = null
+      let scanCalls = 0
+
+      const api: ScriptEditorApi = {
+        updateScriptDocument: vi.fn(async input => {
+          callOrder.push(`update:${input.content}`)
+          return { ok: true as const, value: { sessionId: 'sess-1', version: 2, fileCount: 3 } }
+        }),
+        saveScriptFile: vi.fn(input => {
+          callOrder.push(`save-start:${input.content}`)
+          return new Promise<{ ok: true; value: { saved: true; version: number } }>(resolve => {
+            resolveSave = res => {
+              callOrder.push(`save-end:${input.content}`)
+              resolve(res)
+            }
+          })
+        }),
+        scriptDiagnostics: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, items: [], truncated: false } })),
+        scriptComplete: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, items: [], isIncomplete: false } })),
+        scriptHover: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+        scriptDefinition: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+        buildScriptTierA: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
+        closeScriptSession: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', closed: true } })),
+        scanScriptContract: vi.fn(async () => {
+          scanCalls += 1
+          return {
+            ok: true as const,
+            value: {
+              isShared: false,
+              kind: 'scriptTask' as const,
+              tier: 'tierA' as const,
+              bindingHash: `hash-${scanCalls}`,
+              contract: {
+                inputs: scanCalls >= 2 ? [{ name: 'BatchDate', clrType: 'string', required: true }] : [],
+                outputs: [],
+                inputColumns: [],
+                outputColumns: []
+              },
+              variableBindings: {},
+              inputColumnBindings: {},
+              outputColumnBindings: {},
+              diagnostics: [],
+              availableVariables: ['User::BatchDate'],
+              availableInputColumns: [],
+              availableOutputColumns: []
+            }
+          }
+        })
+      }
+
+      container = document.createElement('div')
+      document.body.appendChild(container)
+      root = createRoot(container)
+      await act(async () => {
+        root!.render(createElement(WorkbenchProvider, {
+          workbench: workbench as never,
+          children: createElement(ScriptEditorTab, { session: sampleSession(true), api })
+        }))
+      })
+      expect(scanCalls).toBe(1)
+
+      const mainModel = [...fake.models.values()].find(m => m.uri.toString().includes('ScriptMain.cs'))!
+      await act(async () => { mainModel.setValue('v1') })
+
+      // Click Save while v1 is in model
+      const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Save'))!
+      act(() => { saveBtn.click() })
+      await act(async () => { await Promise.resolve() })
+      expect(resolveSave).not.toBeNull()
+
+      // User keeps typing v2 while save(v1) is in flight & debounce timer fires (> 180ms)
+      await act(async () => { mainModel.setValue('v2') })
+      const latestDirtyDispose = dirtyDisposeSpies[dirtyDisposeSpies.length - 1]!
+      await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+
+      // Serialized per-file promise chain: update(v2) must NOT run before save(v1) completes
+      expect(callOrder).toEqual(['save-start:v1'])
+
+      // Now finish save(v1)
+      await act(async () => {
+        resolveSave!({ ok: true, value: { saved: true, version: 2 } })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      // Dirty state stays active (v2 !== v1), dirty guard was NOT disposed, update(v2) ran AFTER save(v1), and contract was re-scanned
+      expect(latestDirtyDispose).not.toHaveBeenCalled()
+      expect(container.textContent).toContain('Save*')
+      expect(callOrder).toEqual(['save-start:v1', 'save-end:v1', 'update:v2'])
+      expect(scanCalls).toBeGreaterThanOrEqual(2)
+      expect(container.textContent).toContain('BatchDate')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('guards dirty edits on detach, syncs setActiveScriptSession, reconciles models on session.files updates, and honors cancellation/version in completions & hovers (P1-21)', async () => {
+    const fake = createFakeMonaco()
+    const confirmClose = vi.fn()
+      .mockResolvedValueOnce({ ok: true as const, value: 'cancel' as const })
+      .mockResolvedValueOnce({ ok: true as const, value: 'save' as const })
+    const setActiveScriptSession = vi.fn()
+    const workbench = {
+      monaco: fake.monaco,
+      ssisStudio: {
+        registerDirtyDocument: vi.fn(() => ({ dispose: vi.fn() })),
+        setActiveScriptSession,
+        refreshSharedScripts: vi.fn()
+      }
+    }
+
+    const linkedSession: SsisScriptEditorSession = {
+      ...sampleSession(true),
+      packageId: 'pkg-1',
+      targetId: 'task-1',
+      isLinked: true,
+      sourcePath: 'shared-scripts/FetchPartnerCsv'
+    }
+    const detachedSession: SsisScriptEditorSession = {
+      ...linkedSession,
+      sessionId: 'sess-detached',
+      isLinked: false,
+      sourcePath: 'scripts/DailyWarehouseLoad/FetchPartnerCsv'
+    }
+
+    let resolveComplete: ((res: { ok: true; value: { sessionId: string; version: number; items: { label: string; kind: string; sortOrder: number }[]; isIncomplete: boolean } }) => void) | null = null
+    const api: ScriptEditorApi = {
+      updateScriptDocument: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 2, fileCount: 3 } })),
+      saveScriptFile: vi.fn(async () => ({ ok: true as const, value: { saved: true as const, version: 2 } })),
+      scriptDiagnostics: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, items: [], truncated: false } })),
+      scriptComplete: vi.fn(() => new Promise<{ ok: true; value: { sessionId: string; version: number; items: { label: string; kind: string; sortOrder: number }[]; isIncomplete: boolean } }>(resolve => { resolveComplete = resolve })),
+      confirmClose,
+      scriptHover: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, found: true, signature: 'void Foo()', startLine: 1, startColumn: 1, endLine: 1, endColumn: 4 } })),
+      scriptDefinition: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+      buildScriptTierA: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
+      closeScriptSession: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', closed: true } })),
+      detachSharedScript: vi.fn(async () => ({
+        ok: true as const,
+        value: {
+          newSourcePath: 'scripts/DailyWarehouseLoad/FetchPartnerCsv',
+          previousSourcePath: 'shared-scripts/FetchPartnerCsv',
+          newVstaProjectName: 'ST_Local',
+          copiedFiles: ['ScriptMain.cs']
+        }
+      })),
+      openScript: vi.fn(async () => ({ ok: true as const, value: detachedSession }))
+    }
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(createElement(WorkbenchProvider, {
+        workbench: workbench as never,
+        children: createElement(ScriptEditorTab, { session: linkedSession, api })
+      }))
+    })
+
+    // 1. CancellationToken & model.getVersionId() checks in completion & hover providers
+    const mainModel = [...fake.models.values()].find(m => m.uri.toString().includes('ScriptMain.cs'))!
+    const cancelledComp = await fake.getCompletionProvider()!.provideCompletionItems(mainModel, { lineNumber: 1, column: 1 }, {}, { isCancellationRequested: true }) as { suggestions: unknown[] }
+    expect(cancelledComp.suggestions).toEqual([])
+    const cancelledHover = await fake.getHoverProvider()!.provideHover(mainModel, { lineNumber: 1, column: 1 }, { isCancellationRequested: true })
+    expect(cancelledHover).toBeNull()
+
+    // Mutating model while scriptComplete is in flight drops stale suggestions via getVersionId()
+    const pendingCompPromise = fake.getCompletionProvider()!.provideCompletionItems(mainModel, { lineNumber: 1, column: 1 }, {}, { isCancellationRequested: false })
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { mainModel.setValue('// changed mid-completion') })
+    resolveComplete!({ ok: true, value: { sessionId: 'sess-1', version: 1, items: [{ label: 'StaleItem', kind: 'method', sortOrder: 1 }], isIncomplete: false } })
+    const staleComp = await pendingCompPromise as { suggestions: unknown[] }
+    expect(staleComp.suggestions).toEqual([])
+
+    // 2. Reconcile Monaco models when session.files updates under the same sessionId
+    const updatedSession: SsisScriptEditorSession = {
+      ...linkedSession,
+      files: [
+        linkedSession.files[0]!,
+        {
+          projectId: 'primary',
+          projectName: 'FetchPartnerCsv',
+          isSharedLibrary: false,
+          relativePath: 'Helper.cs',
+          displayPath: 'scripts/DailyWarehouseLoad/FetchPartnerCsv/Helper.cs',
+          content: 'public static class Helper {}',
+          readOnly: false,
+          language: 'csharp'
+        }
+      ]
+    }
+    await act(async () => {
+      root!.render(createElement(WorkbenchProvider, {
+        workbench: workbench as never,
+        children: createElement(ScriptEditorTab, { session: updatedSession, api })
+      }))
+    })
+    expect([...fake.models.keys()].some(u => u.includes('Helper.cs'))).toBe(true)
+    expect([...fake.models.keys()].some(u => u.includes('TaxCalculator.cs'))).toBe(false)
+    // Dirty ScriptMain.cs preserved its edits
+    expect(mainModel.getValue()).toBe('// changed mid-completion')
+
+    // 3. Detach prompts when dirty: Cancel aborts detach; Save persists and calls setActiveScriptSession(nextSession)
+    const detachBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Detach to Local Copy'))!
+    await act(async () => { detachBtn.click() })
+    expect(confirmClose).toHaveBeenCalledTimes(1)
+    expect(api.detachSharedScript).not.toHaveBeenCalled()
+
+    await act(async () => { detachBtn.click() })
+    expect(confirmClose).toHaveBeenCalledTimes(2)
+    expect(api.saveScriptFile).toHaveBeenCalledTimes(1)
+    expect(api.detachSharedScript).toHaveBeenCalledTimes(1)
+    expect(setActiveScriptSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-detached', isLinked: false }))
+  })
+
+  it('ScriptBindingInspector generates unique useId() datalist IDs and preserves dirty state across concurrent saves (P1-21)', async () => {
+    let resolveSave: ((ok: boolean) => void) | null = null
+    const onSaveBindings = vi.fn(() => new Promise<boolean>(resolve => { resolveSave = resolve }))
+    const scan = {
+      isShared: false,
+      kind: 'scriptTask' as const,
+      tier: 'tierA' as const,
+      bindingHash: 'h1',
+      contract: {
+        inputs: [{ name: 'Region', clrType: 'string', required: true }],
+        outputs: [],
+        inputColumns: [],
+        outputColumns: []
+      },
+      variableBindings: { Region: 'User::OldRegion' },
+      inputColumnBindings: {},
+      outputColumnBindings: {},
+      diagnostics: [],
+      availableVariables: ['User::OldRegion', 'User::NewRegion'],
+      availableInputColumns: [],
+      availableOutputColumns: []
+    }
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(createElement('div', null,
+        createElement(ScriptBindingInspector, {
+          scriptName: 'SameScript',
+          sourcePath: 'scripts/Pkg/TaskA',
+          kind: 'scriptTask',
+          isLinked: false,
+          trusted: true,
+          contractScan: scan,
+          canEditBindings: true,
+          canDetach: false,
+          onSaveBindings
+        }),
+        createElement(ScriptBindingInspector, {
+          scriptName: 'SameScript',
+          sourcePath: 'scripts/Pkg/TaskA',
+          kind: 'scriptTask',
+          isLinked: false,
+          trusted: true,
+          contractScan: scan,
+          canEditBindings: true,
+          canDetach: false
+        })
+      ))
+    })
+
+    // Unique datalist IDs across multiple mounted inspectors with identical scriptName
+    const datalists = [...container.querySelectorAll('datalist')]
+    const ids = datalists.map(d => d.id)
+    expect(new Set(ids).size).toBe(ids.length)
+
+    // Edit input -> Save -> edit again while save is in flight -> dirty remains true when save resolves
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Bind input variable Region"]')!
+    const setVal = (v: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      setter?.call(input, v)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    act(() => { setVal('User::NewRegion') })
+    const saveBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Save Bindings')) as HTMLButtonElement
+    expect(saveBtn.disabled).toBe(false)
+
+    act(() => { saveBtn.click() })
+    expect(resolveSave).not.toBeNull()
+
+    // Newer edit while save is in flight
+    act(() => { setVal('User::NewerRegion') })
+    await act(async () => {
+      resolveSave!(true)
+      await Promise.resolve()
+    })
+    expect(saveBtn.disabled).toBe(false)
+    expect(input.value).toBe('User::NewerRegion')
   })
 })
 

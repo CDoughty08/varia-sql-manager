@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type {
   SsisScriptContract,
   SsisScriptContractDiagnostic,
@@ -57,7 +57,6 @@ function slotDiagnosticMap(diagnostics: readonly SsisScriptContractDiagnostic[])
  * per-package variable and column slot bindings, and the one-click Detach to Local Copy escape hatch.
  */
 export default function ScriptBindingInspector({
-  scriptName,
   sourcePath,
   kind,
   isLinked,
@@ -84,11 +83,31 @@ export default function ScriptBindingInspector({
   const [inColDraft, setInColDraft] = useState<Record<string, string>>({})
   const [outColDraft, setOutColDraft] = useState<Record<string, string>>({})
   const [dirty, setDirty] = useState(false)
+  const dirtyRef = useRef(false)
+  dirtyRef.current = dirty
+  const draftRevRef = useRef(0)
+  const lastSavedRevRef = useRef(0)
+  const lastSourcePathRef = useRef<string | null>(null)
+  const mountedRef = useRef(true)
 
   useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  useEffect(() => {
+    const sourceChanged = lastSourcePathRef.current !== sourcePath
+    lastSourcePathRef.current = sourcePath
+    if (!sourceChanged && dirtyRef.current && draftRevRef.current !== lastSavedRevRef.current) {
+      return
+    }
     setVarDraft({ ...(contractScan?.variableBindings ?? {}) })
     setInColDraft({ ...(contractScan?.inputColumnBindings ?? {}) })
     setOutColDraft({ ...(contractScan?.outputColumnBindings ?? {}) })
+    if (sourceChanged) {
+      draftRevRef.current += 1
+      lastSavedRevRef.current = draftRevRef.current
+    }
     setDirty(false)
   }, [contractScan?.bindingHash, sourcePath])
 
@@ -99,33 +118,42 @@ export default function ScriptBindingInspector({
     || contract.inputColumns.length > 0
     || contract.outputColumns.length > 0
 
-  const varListId = `ssis-vars-${scriptName.replace(/[^A-Za-z0-9_-]/g, '_')}`
-  const inColListId = `ssis-incols-${scriptName.replace(/[^A-Za-z0-9_-]/g, '_')}`
-  const outColListId = `ssis-outcols-${scriptName.replace(/[^A-Za-z0-9_-]/g, '_')}`
+  const baseId = useId()
+  const varListId = `${baseId}-vars`
+  const inColListId = `${baseId}-incols`
+  const outColListId = `${baseId}-outcols`
 
   const updateVar = (slot: string, value: string) => {
+    draftRevRef.current += 1
     setVarDraft(prev => ({ ...prev, [slot]: value }))
     setDirty(true)
   }
 
   const updateInCol = (slot: string, value: string) => {
+    draftRevRef.current += 1
     setInColDraft(prev => ({ ...prev, [slot]: value }))
     setDirty(true)
   }
 
   const updateOutCol = (slot: string, value: string) => {
+    draftRevRef.current += 1
     setOutColDraft(prev => ({ ...prev, [slot]: value }))
     setDirty(true)
   }
 
   const handleSave = () => {
     if (!onSaveBindings || !canEditBindings) return
+    const saveRev = draftRevRef.current
+    lastSavedRevRef.current = saveRev
     void Promise.resolve(onSaveBindings({
       variableBindings: varDraft,
       inputColumnBindings: inColDraft,
       outputColumnBindings: outColDraft
     })).then(saved => {
-      if (saved !== false) setDirty(false)
+      if (!mountedRef.current) return
+      if (saved !== false && draftRevRef.current === saveRev) {
+        setDirty(false)
+      }
     }).catch(() => {})
   }
 

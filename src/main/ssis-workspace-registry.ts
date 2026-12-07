@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { realpath as fsRealpath } from 'node:fs'
 import { lstat, readlink, stat } from 'node:fs/promises'
-import { basename, dirname, extname, isAbsolute, join, parse, resolve, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, parse, posix, resolve, sep, win32 } from 'node:path'
 import { ssisStudioLimits } from '../shared/ssis-studio/contracts.ts'
 import { profilePathsRefused } from './sandbox-guard'
 
@@ -91,16 +91,22 @@ function winRootPrefix(path: string): string {
   return ''
 }
 
-function isRootedSyntax(path: string): boolean {
+export function isRootedSyntax(path: string, platform: NodeJS.Platform = process.platform): boolean {
   if (!path) return false
-  if (path[0] === '/' || path[0] === '\\') return true
-  return path.length >= 3 && /^[A-Za-z]:[\\/]/.test(path)
+  if (platform === 'win32') {
+    if (path[0] === '/' || path[0] === '\\') return true
+    return path.length >= 3 && /^[A-Za-z]:[\\/]/.test(path)
+  }
+  return path[0] === '/'
 }
 
-function rootPrefixLength(path: string): number {
-  if (path.length >= 3 && /^[A-Za-z]:[\\/]/.test(path)) return 3
-  if (path.length >= 1 && (path[0] === '/' || path[0] === '\\')) return 1
-  return 0
+function rootPrefixLength(path: string, platform: NodeJS.Platform = process.platform): number {
+  if (platform === 'win32') {
+    if (path.length >= 3 && /^[A-Za-z]:[\\/]/.test(path)) return 3
+    if (path.length >= 1 && (path[0] === '/' || path[0] === '\\')) return 1
+    return 0
+  }
+  return path.length >= 1 && path[0] === '/' ? 1 : 0
 }
 
 export function validateRawPathSyntax(path: string, isRoot: boolean, platform: NodeJS.Platform = process.platform): void {
@@ -170,12 +176,22 @@ export function validatePathSegment(segment: string): void {
   }
 }
 
-function isUnsafeLinkTarget(target: string, platform: NodeJS.Platform): boolean {
-  if (!target || !target.trim() || target.includes('\0')) return true
-  if (target.startsWith('\\\\') || target.startsWith('//') || target.startsWith('\\??\\') || target.startsWith('/??/')) return true
+export function isUnsafeLinkTarget(target: string, platform: NodeJS.Platform): boolean {
+  if (!target || !target.trim() || /[\x00-\x1f\x7f]/.test(target)) return true
+  if (
+    target.startsWith('\\\\')
+    || target.startsWith('//')
+    || target.startsWith('\\??\\')
+    || target.startsWith('/??/')
+    || target.startsWith('\\/')
+    || target.startsWith('/\\')
+  ) return true
+  if (target.length >= 2 && /^[A-Za-z]:/.test(target) && (target.length === 2 || (target[2] !== '\\' && target[2] !== '/'))) {
+    return true
+  }
   const colonStart = target.length >= 3 && /^[A-Za-z]:[\\/]/.test(target) ? 3 : 0
   if (target.indexOf(':', colonStart) >= 0) return true
-  if (platform === 'win32' && !isRootedSyntax(target)) {
+  if (platform === 'win32' && !isRootedSyntax(target, platform)) {
     const first = target.split(/[\\/]/, 2)[0].toLowerCase()
     if (first === 'globalroot' || first === 'global' || first === 'unc' || first.startsWith('volume{') || first === '?' || first === '??' || first.includes(':')) {
       return true
@@ -210,48 +226,96 @@ function splitRelativeSegments(relative: string): string[] {
 }
 
 /**
- * Walks every existing prefix of an absolute path via `lstat`/`readlink` BEFORE calling `realpath`,
- * refusing any symlink or reparse point whose target is a UNC share, NT device path, ADS, or unsafe target.
- * Prevents outbound SMB/NTLM resolution when canonicalizing external sibling `.dtproj` roots.
+ * Iteratively walks every existing prefix and multi-hop symlink target of an absolute path via
+ * `lstat`/`readlink` BEFORE calling `realpath`, failing closed on any `readlink` error, hop-limit
+ * overflow, or symlink targeting a UNC share, NT/Win32 device path, ADS, or unsafe target.
+ * Prevents outbound SMB/NTLM resolution on Windows when canonicalizing any path.
  */
-async function verifyNoUnsafeSymlinksBeforeRealpath(
+export async function verifyNoUnsafeSymlinksBeforeRealpath(
   absolutePath: string,
-  deps: SsisPathGuardDeps
+  deps: SsisPathGuardDeps = {}
 ): Promise<void> {
   const platform = deps.platform ?? process.platform
+  const opsFor = (p: string) => (platform === 'win32' && (!p.startsWith('/') || p.includes('\\')) ? win32 : posix)
   const ls = deps.lstat ?? (p => lstat(p))
   const rl = deps.readlink ?? (p => readlink(p))
-  const prefixLen = rootPrefixLength(absolutePath)
-  if (prefixLen === 0) return
+  if (isUnsafeLinkTarget(absolutePath, platform)) {
+    throw new SsisPathViolationError('Path points to a prohibited UNC, device, or ADS target.')
+  }
+  const prefixLen = rootPrefixLength(absolutePath, platform)
+  if (prefixLen === 0) {
+    throw new SsisPathViolationError('Path must be fully qualified before canonicalization.')
+  }
+
   let current = absolutePath.slice(0, prefixLen)
-  const parts = absolutePath.slice(prefixLen).split(/[\\/]+/).filter(Boolean)
+  const queue: Array<{ readonly segment: string; readonly fromLink: boolean }> = absolutePath
+    .slice(prefixLen)
+    .split(/[\\/]+/)
+    .filter(Boolean)
+    .map(segment => ({ segment, fromLink: false }))
   let hops = 0
-  for (const part of parts) {
+
+  while (queue.length > 0) {
+    const item = queue.shift()!
+    const part = item.segment
     if (part === '.') continue
-    if (part === '..') throw new SsisPathViolationError("Parent directory traversal ('..') is prohibited.")
-    current = join(current, part)
+    const pathOps = opsFor(current)
+    if (part === '..') {
+      if (!item.fromLink) {
+        throw new SsisPathViolationError("Parent directory traversal ('..') is prohibited.")
+      }
+      const parent = pathOps.dirname(current)
+      current = parent && parent.length >= rootPrefixLength(current, platform) ? parent : current
+      continue
+    }
+
+    const next = pathOps.join(current, part)
     let entry: { isSymbolicLink(): boolean } | undefined
     try {
-      entry = await ls(current)
+      entry = await ls(next)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ENOENT') return
-      throw new SsisPathViolationError('External project path could not be inspected safely.')
+      if (code === 'ENOENT' || code === 'ENOTDIR') return
+      throw new SsisPathViolationError('Path could not be inspected safely before canonicalization.')
     }
+
     if (entry.isSymbolicLink()) {
       hops++
       if (hops > maxSymlinkHops) {
-        throw new SsisPathViolationError('Too many symbolic link hops while inspecting external path.')
+        throw new SsisPathViolationError('Too many symbolic link hops while inspecting path.')
       }
       let target: string
       try {
-        target = await rl(current)
+        target = await rl(next)
       } catch {
         throw new SsisPathViolationError('Symbolic link target could not be read.')
       }
       if (isUnsafeLinkTarget(target, platform)) {
         throw new SsisPathViolationError('Symbolic link points to a prohibited UNC, device, or ADS target.')
       }
+
+      const targetPrefixLen = rootPrefixLength(target, platform)
+      const targetParts = (targetPrefixLen > 0 ? target.slice(targetPrefixLen) : target)
+        .split(/[\\/]+/)
+        .filter(Boolean)
+        .map(segment => ({ segment, fromLink: true }))
+
+      if (targetPrefixLen > 0) {
+        if (platform === 'win32' && targetPrefixLen === 1) {
+          // Preserve current drive prefix (e.g. `D:\`) for Windows root-relative link targets (`\foo\bar`).
+          const curPrefixLen = rootPrefixLength(current, platform)
+          if (curPrefixLen !== 3) {
+            throw new SsisPathViolationError('Drive-relative symbolic link target without a drive root is prohibited.')
+          }
+          current = current.slice(0, 3)
+        } else {
+          current = target.slice(0, targetPrefixLen)
+        }
+      }
+      // Prepend resolved symlink segments ahead of remaining path segments so every hop is inspected iteratively.
+      queue.unshift(...targetParts)
+    } else {
+      current = next
     }
   }
 }
@@ -263,14 +327,16 @@ export async function canonicalizeWorkspaceRoot(rootPath: string, deps: SsisPath
   const st = deps.stat ?? (p => stat(p))
 
   validateRawPathSyntax(rootPath, true, platform)
-  if (!isRootedSyntax(rootPath) && !isAbsolute(rootPath)) {
+  if (!isRootedSyntax(rootPath, platform) && !isAbsolute(rootPath)) {
     throw new SsisPathViolationError('Workspace root path must be fully qualified.')
   }
-  const prefixLen = rootPrefixLength(rootPath)
+  const prefixLen = rootPrefixLength(rootPath, platform)
   const tailParts = rootPath.slice(prefixLen).split(/[\\/]+/).filter(Boolean)
   if (tailParts.includes('..')) {
     throw new SsisPathViolationError("Workspace root path must not contain parent directory traversal ('..').")
   }
+
+  await verifyNoUnsafeSymlinksBeforeRealpath(rootPath, deps)
 
   let canonical: string
   try {
@@ -292,6 +358,90 @@ export async function canonicalizeWorkspaceRoot(rootPath: string, deps: SsisPath
   return trimTrailingSeparator(canonical, platform)
 }
 
+export interface ContainedChildResult {
+  readonly canonicalPath: string
+  readonly isDirectory: boolean
+  readonly isFile: boolean
+  readonly isSymbolicLink: boolean
+  readonly size: number
+}
+
+/**
+ * Fast-path containment check for directory walkers whose `canonicalParentDir` has ALREADY been
+ * canonicalized and verified to reside inside `canonicalRoot`.
+ * - Non-symlink direct children pay a single `lstat` syscall instead of repeating `O(depth)` ancestor
+ *   `canonicalizeWorkspaceRoot` + `lstat` + `realpath` calls per file.
+ * - Symlinks still undergo full iterative hop-by-hop pre-`realpath` validation and containment checks
+ *   (or fail closed immediately when `rejectSymlinks` is true).
+ */
+export async function resolveContainedChild(
+  canonicalRoot: string,
+  canonicalParentDir: string,
+  childName: string,
+  deps: SsisPathGuardDeps = {},
+  options: { readonly rejectSymlinks?: boolean } = {}
+): Promise<ContainedChildResult> {
+  const platform = deps.platform ?? process.platform
+  const pathOps = platform === 'win32' ? win32 : posix
+  if (!childName || childName === '.' || childName.includes('/') || childName.includes('\\')) {
+    throw new SsisPathViolationError('Child entry name must be a single path segment.')
+  }
+  validatePathSegment(childName)
+
+  const trimmedRoot = trimTrailingSeparator(canonicalRoot, platform)
+  const childPath = pathOps.join(canonicalParentDir, childName)
+  const entry = deps.lstat ? await deps.lstat(childPath) : await lstat(childPath)
+  const size = 'size' in entry && typeof (entry as { size?: unknown }).size === 'number'
+    ? (entry as { size: number }).size
+    : 0
+
+  if (!entry.isSymbolicLink()) {
+    if (!isPathContained(trimmedRoot, childPath, false, platform)) {
+      throw new SsisPathViolationError('Child path escapes the workspace root.')
+    }
+    const isFile = 'isFile' in entry && typeof (entry as { isFile?: unknown }).isFile === 'function'
+      ? (entry as { isFile(): boolean }).isFile()
+      : !entry.isDirectory()
+    return {
+      canonicalPath: childPath,
+      isDirectory: entry.isDirectory(),
+      isFile,
+      isSymbolicLink: false,
+      size
+    }
+  }
+
+  if (options.rejectSymlinks) {
+    throw new SsisPathViolationError(`Refusing to follow symbolic link '${childName}' inside workspace.`)
+  }
+
+  await verifyNoUnsafeSymlinksBeforeRealpath(childPath, deps)
+  const rp = deps.realpath ?? nativeRealpath
+  let target: string
+  try {
+    target = trimTrailingSeparator(await rp(childPath), platform)
+  } catch {
+    throw new SsisPathViolationError('Dangling or unreadable symbolic link is prohibited.')
+  }
+  validateRawPathSyntax(target, false, platform)
+  if (!isPathContained(trimmedRoot, target, false, platform)) {
+    throw new SsisPathViolationError('Symbolic link or reparse point escapes the workspace root.')
+  }
+  const tail = target.slice(trimmedRoot.length).replace(/^[\\/]+/, '')
+  if (tail) splitRelativeSegments(tail)
+  const targetInfo = deps.stat ? await deps.stat(target) : await stat(target)
+  const targetSize = 'size' in targetInfo && typeof (targetInfo as { size?: unknown }).size === 'number'
+    ? (targetInfo as { size: number }).size
+    : 0
+  return {
+    canonicalPath: target,
+    isDirectory: targetInfo.isDirectory(),
+    isFile: targetInfo.isFile(),
+    isSymbolicLink: true,
+    size: targetSize
+  }
+}
+
 /** Resolves a candidate path and enforces strict containment within `canonicalRoot` after symlink/reparse resolution. */
 export async function resolveContainedPath(
   rootPath: string,
@@ -302,15 +452,15 @@ export async function resolveContainedPath(
   const platform = deps.platform ?? process.platform
   const rp = deps.realpath ?? nativeRealpath
   const ls = deps.lstat ?? (p => lstat(p))
-  const rl = deps.readlink ?? (p => readlink(p))
   const allowRoot = options.allowRoot ?? false
 
   const canonicalRoot = await canonicalizeWorkspaceRoot(rootPath, deps)
   validateRawPathSyntax(candidatePath, false, platform)
 
   let segments: string[]
-  if (isRootedSyntax(candidatePath)) {
-    const prefixLen = rootPrefixLength(candidatePath)
+  if (isRootedSyntax(candidatePath, platform)) {
+    await verifyNoUnsafeSymlinksBeforeRealpath(candidatePath, deps)
+    const prefixLen = rootPrefixLength(candidatePath, platform)
     const rawRoot = candidatePath.slice(0, prefixLen)
     const rawParts = candidatePath.slice(prefixLen).split(/[\\/]+/).filter(Boolean)
     const cleaned: string[] = []
@@ -385,14 +535,9 @@ export async function resolveContainedPath(
       if (++hops > maxSymlinkHops) {
         throw new SsisPathViolationError('Path exceeds maximum symbolic link resolution depth.')
       }
-      try {
-        const rawTarget = await rl(next)
-        if (isUnsafeLinkTarget(rawTarget, platform)) {
-          throw new SsisPathViolationError('Symbolic link target points to a forbidden device or network path.')
-        }
-      } catch (error) {
-        if (error instanceof SsisPathViolationError) throw error
-      }
+      // Inspect the entire multi-hop symlink chain via lstat/readlink BEFORE calling nativeRealpath
+      // and fail closed on any readlink error so multi-hop links cannot trigger outbound SMB/NTLM auth.
+      await verifyNoUnsafeSymlinksBeforeRealpath(next, deps)
       let target: string
       try {
         target = await rp(next)
@@ -502,7 +647,7 @@ export class SsisWorkspaceRegistry {
     const solutionDir = dirname(solution.canonicalPath)
 
     // First attempt: strictly contained inside solution root.
-    if (!isRootedSyntax(relativePath) && !relativePath.split(/[\\/]+/).includes('..')) {
+    if (!isRootedSyntax(relativePath, this.platform) && !relativePath.split(/[\\/]+/).includes('..')) {
       const resolved = await resolveContainedPath(solution.canonicalRoot, relativePath, this.deps)
       if (!resolved.toLowerCase().endsWith('.dtproj')) {
         throw new SsisPathViolationError('Solution project entry must target a .dtproj file.')
@@ -528,7 +673,7 @@ export class SsisWorkspaceRegistry {
 
     // External sibling `.dtproj` outside the solution directory: walk symlinks BEFORE `realpath`,
     // canonicalize, verify regular-file status, and prompt for explicit authorization.
-    const candidateAbs = isRootedSyntax(relativePath) ? relativePath : resolve(solutionDir, relativePath)
+    const candidateAbs = isRootedSyntax(relativePath, this.platform) ? relativePath : resolve(solutionDir, relativePath)
     validateRawPathSyntax(candidateAbs, true, this.platform)
     const extDir = dirname(candidateAbs)
     const fileName = basename(candidateAbs)
@@ -631,6 +776,12 @@ export class SsisWorkspaceRegistry {
     }
   }
 
+  deleteHandles(ids: Iterable<string>): void {
+    for (const id of ids) {
+      this.handles.delete(id)
+    }
+  }
+
   clearAll(): void {
     this.handles.clear()
     this.folders.clear()
@@ -638,7 +789,7 @@ export class SsisWorkspaceRegistry {
 
   private async registerEntry(kind: 'solution' | 'project' | 'standalone', candidatePath: string): Promise<RegisteredSsisHandle> {
     validateRawPathSyntax(candidatePath, true, this.platform)
-    if (!isRootedSyntax(candidatePath) && !isAbsolute(candidatePath)) {
+    if (!isRootedSyntax(candidatePath, this.platform) && !isAbsolute(candidatePath)) {
       throw new SsisPathViolationError('Selected path must be absolute.')
     }
     const ext = extname(candidatePath).toLowerCase()

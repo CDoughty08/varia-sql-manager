@@ -280,12 +280,22 @@ const FORBIDDEN_SYSTEM_ACCOUNTS = new Set([
   '.\\localsystem'
 ])
 
-/** Rejects leading '-', control chars, double quotes, and trailing backslashes for OpenSSH file options. */
+/** Rejects leading '-', control chars, quotes, trailing backslashes, UNC/device prefixes, and ADS for OpenSSH file options. */
 export function isSafeSshFilePath(raw: string): boolean {
   const trimmed = raw.trim()
   if (!trimmed || trimmed.length > ssisRemoteHostLimits.maxPathChars) return false
   if (trimmed.startsWith('-') || controlChars.test(trimmed)) return false
   if (trimmed.includes('"') || trimmed.endsWith('\\')) return false
+  if (
+    trimmed.startsWith('\\\\')
+    || trimmed.startsWith('//')
+    || trimmed.startsWith('\\??\\')
+    || trimmed.startsWith('/??/')
+    || trimmed.startsWith('\\/')
+    || trimmed.startsWith('/\\')
+  ) return false
+  const colonStart = trimmed.length >= 3 && /^[A-Za-z]:[\\/]/.test(trimmed) ? 3 : 0
+  if (trimmed.indexOf(':', colonStart) >= 0) return false
   return true
 }
 

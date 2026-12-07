@@ -23,6 +23,7 @@ import {
   type GitCommandSpec
 } from '../src/main/ssis-studio'
 import { isValidGitRevspec, ssisDiffLimits, type SsisSemanticDiffResultDto } from '../src/shared/ssis-studio/diff'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import MonacoDiffField from '../src/renderer/src/ssis-studio/MonacoDiffField'
 import SemanticDiffView from '../src/renderer/src/ssis-studio/SemanticDiffView'
 import { emptySsisWorkspace } from '../src/renderer/src/ssis-studio/SsisStudioService'
@@ -1078,5 +1079,274 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     act(() => { codeTabs[0]!.click() })
     expect(fallback.getAttribute('data-language')).toBe('sql')
     expect(inspectBtn.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('guards async compare races, partitions state per mode, resets changeFilter on file change, and scopes langOverrides by relativePath (P1-20, P2-01, P2-19)', async () => {
+    const fileA = { relativePath: 'PkgA.dtsx', fileName: 'PkgA.dtsx', fileKind: 'dtsx' as const, status: 'modified' as const }
+    const fileB = { relativePath: 'PkgB.dtsx', fileName: 'PkgB.dtsx', fileKind: 'dtsx' as const, status: 'modified' as const }
+
+    const makeDiff = (relativePath: string, itemName: string, changeKind: 'added' | 'modified'): SsisSemanticDiffResultDto => ({
+      fileKind: 'dtsx',
+      fileStatus: 'modified',
+      hintsLoaded: false,
+      wasEncrypted: false,
+      locked: false,
+      lockedCode: null,
+      lockedMessage: null,
+      addedCount: changeKind === 'added' ? 1 : 0,
+      modifiedCount: changeKind === 'modified' ? 1 : 0,
+      removedCount: 0,
+      relativePath,
+      beforeLabel: 'HEAD',
+      afterLabel: 'Working Tree',
+      items: [{
+        id: 'exec:shared',
+        category: 'executable',
+        name: itemName,
+        changeKind,
+        objectType: 'ExecuteSQL',
+        parentId: null,
+        canvasNodeId: '{N1}',
+        dataFlowTaskId: null,
+        summary: '1 property',
+        properties: [{
+          path: 'SqlTaskData.SqlStatementSource',
+          label: 'SqlTaskData.SqlStatementSource',
+          changeKind,
+          beforeValue: 'SELECT 1',
+          afterValue: 'SELECT 2',
+          language: 'sql',
+          isSensitive: false,
+          isCodeLike: true
+        }]
+      }],
+      controlFlowCanvas: null,
+      dataFlowCanvases: [],
+      codeDocument: null
+    })
+
+    let resolveA: ((res: SsisSemanticDiffResultDto) => void) | null = null
+    const onCompare = vi.fn(input => {
+      if (input.relativePath === 'PkgA.dtsx') {
+        return new Promise<SsisSemanticDiffResultDto>(resolve => { resolveA = resolve })
+      }
+      return Promise.resolve(makeDiff('PkgB.dtsx', 'TaskInB', 'modified'))
+    })
+
+    const container = mount(createElement(SemanticDiffView, {
+      workspace: { ...emptySsisWorkspace(), kind: 'project', name: 'Orders', trusted: true },
+      initialContext: {
+        isGitRepo: true,
+        trusted: true,
+        gitAvailable: true,
+        ghAvailable: false,
+        currentBranch: 'main',
+        refs: [{ name: 'refs/heads/main', shortName: 'main', kind: 'branch', sha: '0123456789abcdef0123456789abcdef01234567' }],
+        remotes: [],
+        changedFiles: [fileA, fileB]
+      },
+      onCompare
+    }))
+
+    // 1. Async race: click slow PkgA, then fast PkgB; when slow PkgA resolves later, PkgB MUST remain displayed!
+    const fileButtons = [...container.querySelectorAll<HTMLButtonElement>('.ssis-diff-file-row')]
+    expect(fileButtons).toHaveLength(2)
+    act(() => { fileButtons[0]!.click() })
+    await act(async () => {
+      fileButtons[1]!.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(container.textContent).toContain('TaskInB')
+
+    await act(async () => {
+      resolveA!(makeDiff('PkgA.dtsx', 'StaleTaskInA', 'added'))
+      await Promise.resolve()
+    })
+    expect(container.textContent).toContain('TaskInB')
+    expect(container.textContent).not.toContain('StaleTaskInA')
+
+    // 2. Override language on PkgB -> switch to PkgA -> language override MUST NOT leak across relativePath!
+    const langSelect = container.querySelector<HTMLSelectElement>('[data-testid="ssis-diff-language-select"]')!
+    act(() => { setInputValue(langSelect, 'googlesql') })
+    expect(langSelect.value).toBe('googlesql')
+
+    // Set changeFilter to 'added' (hiding TaskInB which is 'modified')
+    const addedPill = [...container.querySelectorAll<HTMLButtonElement>('.ssis-diff-filter-pill')].find(b => b.textContent === 'added')!
+    act(() => { addedPill.click() })
+    expect(container.textContent).toContain('No semantic changes in this view.')
+
+    // Select PkgA now -> resets changeFilter to 'all' AND resets language back to 'sql' (scoped by relativePath)
+    act(() => { fileButtons[0]!.click() })
+    await act(async () => {
+      resolveA!(makeDiff('PkgA.dtsx', 'FreshTaskInA', 'modified'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(container.textContent).toContain('FreshTaskInA')
+    const langSelectAfter = container.querySelector<HTMLSelectElement>('[data-testid="ssis-diff-language-select"]')!
+    expect(langSelectAfter.value).toBe('sql')
+
+    // 3. Mode switch partitions state: switching to Branch vs Branch clears Working Tree diff; switching back restores it
+    const branchTab = [...container.querySelectorAll<HTMLButtonElement>('.ssis-diff-mode-btn')].find(b => b.textContent?.includes('Branch vs Branch'))!
+    act(() => { branchTab.click() })
+    expect(container.textContent).not.toContain('FreshTaskInA')
+    expect(container.textContent).toContain('Select a changed SSIS file')
+
+    const wtTab = [...container.querySelectorAll<HTMLButtonElement>('.ssis-diff-mode-btn')].find(b => b.textContent?.includes('Working Tree'))!
+    act(() => { wtTab.click() })
+    expect(container.textContent).toContain('FreshTaskInA')
+  })
+
+  it('selects a filtered-out canvas node without snapping back to filteredItems[0] (P2-01)', async () => {
+    const diffWithCanvas: SsisSemanticDiffResultDto = {
+      fileKind: 'dtsx',
+      fileStatus: 'modified',
+      hintsLoaded: false,
+      wasEncrypted: false,
+      locked: false,
+      lockedCode: null,
+      lockedMessage: null,
+      addedCount: 1,
+      modifiedCount: 1,
+      removedCount: 0,
+      relativePath: 'CanvasPkg.dtsx',
+      beforeLabel: 'HEAD',
+      afterLabel: 'Working Tree',
+      items: [
+        {
+          id: 'exec:added',
+          category: 'executable',
+          name: 'Added Task',
+          changeKind: 'added',
+          objectType: 'ExecuteSQL',
+          parentId: null,
+          canvasNodeId: '{A1}',
+          dataFlowTaskId: null,
+          summary: 'added',
+          properties: []
+        },
+        {
+          id: 'exec:mod',
+          category: 'executable',
+          name: 'Modified Task',
+          changeKind: 'modified',
+          objectType: 'ExecuteSQL',
+          parentId: null,
+          canvasNodeId: '{M1}',
+          dataFlowTaskId: null,
+          summary: 'modified',
+          properties: []
+        }
+      ],
+      controlFlowCanvas: {
+        nodes: [
+          { id: '{A1}', name: 'Added Task', kind: 'ExecuteSQL', creationName: 'SQL', isContainer: false, parentId: null, disabled: false, diffStatus: 'added' },
+          { id: '{M1}', name: 'Modified Task', kind: 'ExecuteSQL', creationName: 'SQL', isContainer: false, parentId: null, disabled: false, diffStatus: 'modified' }
+        ],
+        edges: [],
+        overlays: { '{A1}': 'added', '{M1}': 'modified' }
+      },
+      dataFlowCanvases: [],
+      codeDocument: null
+    }
+
+    const container = mount(createElement(SemanticDiffView, {
+      workspace: { ...emptySsisWorkspace(), kind: 'project', name: 'Orders', trusted: true },
+      initialContext: { isGitRepo: true, trusted: true, gitAvailable: true, ghAvailable: false, refs: [], remotes: [], changedFiles: [] },
+      initialResult: diffWithCanvas
+    }))
+
+    // Wait for dynamic import of SsisCanvasEngine to settle into WebGL fallback in happy-dom
+    const fallback = await vi.waitFor(async () => {
+      await act(async () => { await Promise.resolve() })
+      const el = container.querySelector('[data-testid="ssis-diff-canvas-fallback"]')
+      expect(el).not.toBeNull()
+      return el!
+    }, { timeout: 10_000, interval: 25 })
+
+    // Filter to 'added' only -> 'Modified Task' is filtered out
+    const addedPill = [...container.querySelectorAll<HTMLButtonElement>('.ssis-diff-filter-pill')].find(b => b.textContent === 'added')!
+    act(() => { addedPill.click() })
+    expect(container.querySelector('.ssis-diff-detail-hdr strong')?.textContent).toBe('Added Task')
+
+    // Click 'Modified Task' on the canvas -> detail header MUST switch to 'Modified Task' without snapping back to 'Added Task'
+    const modCanvasBtn = [...fallback.querySelectorAll<HTMLButtonElement>('.ssis-diff-fallback-node')].find(b => b.textContent?.includes('Modified Task'))!
+    expect(modCanvasBtn).toBeTruthy()
+    act(() => { modCanvasBtn.click() })
+    expect(container.querySelector('.ssis-diff-detail-hdr strong')?.textContent).toBe('Modified Task')
+  })
+
+  it('uses unique useId() datalist IDs in SemanticDiffView and preserves wordWrap & renderSideBySide on options sync in MonacoDiffField (P2-19)', () => {
+    // 1. Two SemanticDiffView instances in branchToBranch mode have distinct datalist IDs
+    const dual = mount(createElement('div', null,
+      createElement(SemanticDiffView, {
+        workspace: { ...emptySsisWorkspace(), kind: 'project', name: 'A', trusted: true },
+        initialTarget: { initialMode: 'branchToBranch' },
+        initialContext: { isGitRepo: true, trusted: true, gitAvailable: true, ghAvailable: false, refs: [], remotes: [], changedFiles: [] }
+      }),
+      createElement(SemanticDiffView, {
+        workspace: { ...emptySsisWorkspace(), kind: 'project', name: 'B', trusted: true },
+        initialTarget: { initialMode: 'branchToBranch' },
+        initialContext: { isGitRepo: true, trusted: true, gitAvailable: true, ghAvailable: false, refs: [], remotes: [], changedFiles: [] }
+      })
+    ))
+    const lists = [...dual.querySelectorAll('datalist')]
+    expect(lists).toHaveLength(2)
+    expect(lists[0]!.id).not.toBe(lists[1]!.id)
+
+    // 2. MonacoDiffField preserves wordWrap='on' and current renderSideBySide when editorOptionsService notifies
+    const listeners: (() => void)[] = []
+    const updateOptionsSpy = vi.fn()
+    const fakeMonaco = {
+      Uri: { parse: (s: string) => ({ toString: () => s }) },
+      editor: {
+        createModel: (v: string) => ({
+          getValue: () => v,
+          setValue: () => {},
+          isDisposed: () => false,
+          dispose: () => {}
+        }),
+        setModelLanguage: vi.fn(),
+        createDiffEditor: vi.fn(() => ({
+          setModel: vi.fn(),
+          updateOptions: updateOptionsSpy,
+          layout: vi.fn(),
+          dispose: vi.fn()
+        }))
+      }
+    }
+    const fakeWorkbench = {
+      monaco: fakeMonaco,
+      editorOptions: {
+        monacoOptions: () => ({ fontSize: 15, wordWrap: 'off' }),
+        subscribe: (cb: () => void) => {
+          listeners.push(cb)
+          return () => {}
+        }
+      }
+    }
+    const fieldHost = mount(createElement(WorkbenchProvider, {
+      workbench: fakeWorkbench as never,
+      children: createElement(MonacoDiffField, {
+        title: 'Query',
+        original: 'SELECT 1',
+        modified: 'SELECT 2',
+        detectedLanguage: 'sql'
+      })
+    }))
+
+    // Toggle to Inline (renderSideBySide = false)
+    const toggleBtn = fieldHost.querySelector<HTMLButtonElement>('.ssis-diff-mode-toggle')!
+    act(() => { toggleBtn.click() })
+    expect(updateOptionsSpy).toHaveBeenLastCalledWith({ renderSideBySide: false })
+
+    // Trigger editorOptionsService update with wordWrap: 'off' -> MonacoDiffField must preserve wordWrap: 'on' and renderSideBySide: false!
+    act(() => { listeners.forEach(fn => fn()) })
+    expect(updateOptionsSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+      fontSize: 15,
+      wordWrap: 'on',
+      renderSideBySide: false
+    }))
   })
 })

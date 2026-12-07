@@ -130,8 +130,10 @@ export default function MonacoDiffField({
             fontFamily: editorFontFamily,
             readOnly: true,
             originalEditable: false,
+            renderSideBySide: sideBySideRef.current,
             minimap: { enabled: false },
             scrollBeyondLastLine: false,
+            wordWrap: 'on',
             contextmenu: false
           })
         })

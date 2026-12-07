@@ -517,7 +517,8 @@ export class SsisConnectionsService {
       trustServerCertificate: !!options.trustServerCertificate,
       ...(matchedProfile ? { matchedProfileId: matchedProfile.id, matchedProfileName: matchedProfile.options.displayName || matchedProfile.options.server } : {}),
       hasSavedPassword,
-      options
+      options,
+      ...(input.initialSql !== undefined ? { initialSql: input.initialSql } : {})
     }
   }
 

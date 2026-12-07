@@ -76,6 +76,8 @@ export interface SsisStudioSessionDeps {
   readonly onRecentChanged?: (items: readonly SsisRecentView[]) => void
   readonly onConnectionSecretSet?: (projectId: string, ownerId: string, value: string) => void
   readonly onProjectSecretsCleared?: (projectId?: string) => void
+  /** Invoked whenever the active workspace is closed, replaced, or reset so sibling services clear cached state. */
+  readonly onWorkspaceClosed?: () => void
 }
 
 interface ActiveProjectRecord {
@@ -139,11 +141,14 @@ function emptyWorkspaceState(): ActiveWorkspaceState {
  *   and re-injects them strictly via `ssisStudio.unlockProject` if `Varia.Backend` restarts.
  * - Connects standby `SsisHostSupervisor` probe/lifecycle on open/close.
  */
+const MAX_CANCELLED_REQUEST_IDS = 1024
+
 export class SsisStudioSessionService {
   private active: ActiveWorkspaceState = emptyWorkspaceState()
   private installedBands: readonly SsisHostTargetBand[] | undefined
   private readonly disposers: (() => void)[] = []
   private readonly inflight = new Map<string, Set<{ generation: number; id: number }>>()
+  private readonly cancelHooks = new Map<string, Set<() => void>>()
   private readonly cancelledIds = new Set<string>()
   private lastBackendGeneration = 0
 
@@ -365,6 +370,7 @@ export class SsisStudioSessionService {
     const sessionId = this.active.solutionSessionId
     this.deps.vault.scrubAllSessions()
     this.deps.onProjectSecretsCleared?.()
+    this.deps.onWorkspaceClosed?.()
     this.deps.registry.clearWorkspaceHandles()
     this.active = emptyWorkspaceState()
 
@@ -513,6 +519,7 @@ export class SsisStudioSessionService {
         const hash = canonicalPathHash(rec.handle.canonicalPath, this.deps.registry.platform)
         if (rec.projectKey === removed.projectKey && hash === removed.pathHash) {
           this.deps.vault.scrubProjectSession(rec.handle.id)
+          this.deps.onProjectSecretsCleared?.(rec.handle.id)
           if (this.active.solutionSessionId) {
             await this.requestBackend('ssisStudio.unloadProject', {
               solutionSessionId: this.active.solutionSessionId,
@@ -543,6 +550,7 @@ export class SsisStudioSessionService {
     for (const rec of this.active.projects.values()) {
       if (rec.summary.vaultUnlocked) {
         this.deps.vault.scrubProjectSession(rec.handle.id)
+        this.deps.onProjectSecretsCleared?.(rec.handle.id)
         if (this.active.solutionSessionId) {
           await this.requestBackend('ssisStudio.unloadProject', {
             solutionSessionId: this.active.solutionSessionId,
@@ -722,6 +730,8 @@ export class SsisStudioSessionService {
       ...prev,
       name: refreshed.name,
       trusted,
+      state: refreshed.locked ? 'locked' : 'loaded',
+      vaultUnlocked: refreshed.locked ? false : prev.vaultUnlocked,
       deploymentModel: refreshed.deploymentModel,
       targetServerVersion: refreshed.targetServerVersion,
       protectionLevel: refreshed.protectionLevel,
@@ -932,20 +942,58 @@ export class SsisStudioSessionService {
     throw new SsisPathViolationError('Package handle is not registered in the active workspace.')
   }
 
+  private markCancelledId(requestId: string): void {
+    this.cancelledIds.add(requestId)
+    if (this.cancelledIds.size > MAX_CANCELLED_REQUEST_IDS) {
+      const oldest = this.cancelledIds.keys().next().value
+      if (oldest !== undefined) this.cancelledIds.delete(oldest)
+    }
+  }
+
+  /** Registers an auxiliary cancel hook (e.g. `ScriptBuildRunner.cancel`) bound to an IPC `requestId`. */
+  registerCancelHook(requestId: string, hook: () => void): () => void {
+    if (this.cancelledIds.has(requestId)) {
+      try { hook() } catch { /* ignore */ }
+      return () => {}
+    }
+    let hooks = this.cancelHooks.get(requestId)
+    if (!hooks) {
+      hooks = new Set()
+      this.cancelHooks.set(requestId, hooks)
+    }
+    hooks.add(hook)
+    return () => {
+      const set = this.cancelHooks.get(requestId)
+      if (!set) return
+      set.delete(hook)
+      if (set.size === 0) this.cancelHooks.delete(requestId)
+    }
+  }
+
+  isRequestCancelled(requestId: string | undefined): boolean {
+    return Boolean(requestId && this.cancelledIds.has(requestId))
+  }
+
   cancel(requestIds: readonly string[]): { readonly cancelled: number } {
     let cancelled = 0
     for (const requestId of requestIds) {
       const entries = this.inflight.get(requestId)
-      if (!entries || entries.size === 0) {
-        this.cancelledIds.add(requestId)
-        continue
+      if (entries && entries.size > 0) {
+        for (const entry of entries) {
+          this.deps.backend.cancel?.(entry.generation, entry.id)
+          cancelled++
+        }
+        this.inflight.delete(requestId)
       }
-      for (const entry of entries) {
-        this.deps.backend.cancel?.(entry.generation, entry.id)
-        cancelled++
+      const hooks = this.cancelHooks.get(requestId)
+      if (hooks && hooks.size > 0) {
+        this.cancelHooks.delete(requestId)
+        for (const hook of hooks) {
+          try { hook() } catch { /* ignore */ }
+          cancelled++
+        }
       }
-      this.inflight.delete(requestId)
-      this.cancelledIds.add(requestId)
+      this.markCancelledId(requestId)
     }
     return { cancelled }
   }
@@ -954,6 +1002,7 @@ export class SsisStudioSessionService {
   reset(): void {
     this.deps.vault.scrubAllSessions()
     this.deps.onProjectSecretsCleared?.()
+    this.deps.onWorkspaceClosed?.()
     this.deps.registry.clearAll()
     for (const entries of this.inflight.values()) {
       for (const entry of entries) {
@@ -961,6 +1010,12 @@ export class SsisStudioSessionService {
       }
     }
     this.inflight.clear()
+    for (const hooks of this.cancelHooks.values()) {
+      for (const hook of hooks) {
+        try { hook() } catch { /* ignore */ }
+      }
+    }
+    this.cancelHooks.clear()
     this.cancelledIds.clear()
     const sessionId = this.active.solutionSessionId
     this.active = emptyWorkspaceState()
@@ -1096,203 +1151,269 @@ export class SsisStudioSessionService {
     }
   }
 
+  private collectWorkspaceHandleIds(state: ActiveWorkspaceState): Set<string> {
+    const ids = new Set<string>()
+    if (state.solutionId) ids.add(state.solutionId)
+    if (state.standalonePackage) ids.add(state.standalonePackage.id)
+    for (const rec of state.projects.values()) {
+      ids.add(rec.handle.id)
+      for (const pkg of rec.summary.packages) ids.add(pkg.id)
+      for (const cm of rec.summary.connectionManagers) ids.add(cm.id)
+      for (const script of rec.summary.externalScripts) ids.add(script.id)
+      for (const layout of rec.summary.variaLayouts) ids.add(layout.id)
+    }
+    return ids
+  }
+
   private async openRegisteredHandle(handle: RegisteredSsisHandle, requestId?: string): Promise<SsisWorkspaceSnapshot> {
-    // Scrub any prior solution session and purge stale workspace handles (preserving the newly registered handle).
+    // Open the new workspace BEFORE destroying the prior session so a failed or cancelled open
+    // leaves the prior workspace, handles, and backend session completely intact.
     const priorSession = this.active.solutionSessionId
-    this.deps.vault.scrubAllSessions()
-    this.deps.registry.clearWorkspaceHandles(new Set([handle.id]))
-    if (priorSession) {
-      await this.requestBackend('ssisStudio.closeSolution', { solutionSessionId: priorSession }).catch(() => {})
+    const priorKind = this.active.kind
+    const priorProjectIds = [...this.active.projects.keys()]
+    const createdHandleIds = new Set<string>([handle.id])
+    const createdProjectIds: string[] = []
+    let newSessionId: string | undefined
+    let committed = false
+
+    const commitNewWorkspace = async (nextActive: ActiveWorkspaceState): Promise<void> => {
+      for (const oldProjId of priorProjectIds) {
+        this.deps.vault.scrubProjectSession(oldProjId)
+      }
+      if (priorKind !== 'none') {
+        this.deps.onProjectSecretsCleared?.()
+        this.deps.onWorkspaceClosed?.()
+      }
+      const keepIds = this.collectWorkspaceHandleIds(nextActive)
+      keepIds.add(handle.id)
+      this.deps.registry.clearWorkspaceHandles(keepIds)
+      this.active = nextActive
+      committed = true
+      if (priorSession) {
+        await this.requestBackend('ssisStudio.closeSolution', { solutionSessionId: priorSession }).catch(() => {})
+      }
     }
 
-    if (handle.kind === 'solution') {
-      const sln = await this.requestBackend('ssisStudio.openSolution', {
-        rootPath: handle.canonicalRoot,
-        solutionPath: handle.canonicalPath
-      }, requestId)
+    try {
+      if (handle.kind === 'solution') {
+        const sln = await this.requestBackend('ssisStudio.openSolution', {
+          rootPath: handle.canonicalRoot,
+          solutionPath: handle.canonicalPath
+        }, requestId)
+        newSessionId = sln.solutionSessionId
 
-      const projects = new Map<string, ActiveProjectRecord>()
-      let startupProjectId: string | undefined
+        const projects = new Map<string, ActiveProjectRecord>()
+        let startupProjectId: string | undefined
 
-      for (const entry of sln.projects) {
-        let projectHandle: RegisteredSsisHandle | null = null
-        try {
-          projectHandle = await this.deps.registry.registerSolutionProject(
-            handle.id,
-            entry.name,
-            entry.relativePath,
-            entry.projectGuid,
-            this.deps.authorizeExternalProject
-          )
-        } catch {
-          // Refused or invalid path entry is skipped safely without crashing solution open.
-          continue
-        }
-        if (!projectHandle) continue
+        for (const entry of sln.projects) {
+          let projectHandle: RegisteredSsisHandle | null = null
+          try {
+            projectHandle = await this.deps.registry.registerSolutionProject(
+              handle.id,
+              entry.name,
+              entry.relativePath,
+              entry.projectGuid,
+              this.deps.authorizeExternalProject
+            )
+          } catch {
+            // Refused or invalid path entry is skipped safely without crashing solution open.
+            continue
+          }
+          if (!projectHandle) continue
+          createdHandleIds.add(projectHandle.id)
+          createdProjectIds.push(projectHandle.id)
 
-        const projectKey = projectHandle.projectKey ?? normalizeProjectKey(entry.projectGuid, projectHandle.canonicalPath, this.deps.registry.platform)
-        const trusted = await this.deps.trust.isTrusted(projectHandle.canonicalRoot)
-        const isStartup = startupProjectId === undefined
-        if (isStartup) startupProjectId = projectHandle.id
+          const projectKey = projectHandle.projectKey ?? normalizeProjectKey(entry.projectGuid, projectHandle.canonicalPath, this.deps.registry.platform)
+          const trusted = await this.deps.trust.isTrusted(projectHandle.canonicalRoot)
+          const isStartup = startupProjectId === undefined
+          if (isStartup) startupProjectId = projectHandle.id
 
-        const placeholder: SsisProjectSummary = {
-          id: projectHandle.id,
-          name: entry.name,
-          projectKey,
-          relativePath: entry.relativePath,
-          isExternal: projectHandle.isExternal,
-          trusted,
-          state: 'unloaded',
-          vaultUnlocked: false,
-          startup: isStartup,
-          deploymentModel: 'Project',
-          targetServerVersion: 'SQLServer2022',
-          protectionLevel: 'DontSaveSensitive',
-          requiresPassword: false,
-          hasProjectParams: false,
-          projectParamCount: 0,
-          sensitiveParamCount: 0,
-          packages: [],
-          connectionManagers: [],
-          externalScripts: [],
-          variaLayouts: []
-        }
+          const placeholder: SsisProjectSummary = {
+            id: projectHandle.id,
+            name: entry.name,
+            projectKey,
+            relativePath: entry.relativePath,
+            isExternal: projectHandle.isExternal,
+            trusted,
+            state: 'unloaded',
+            vaultUnlocked: false,
+            startup: isStartup,
+            deploymentModel: 'Project',
+            targetServerVersion: 'SQLServer2022',
+            protectionLevel: 'DontSaveSensitive',
+            requiresPassword: false,
+            hasProjectParams: false,
+            projectParamCount: 0,
+            sensitiveParamCount: 0,
+            packages: [],
+            connectionManagers: [],
+            externalScripts: [],
+            variaLayouts: []
+          }
 
-        const record: ActiveProjectRecord = {
-          handle: projectHandle,
-          projectKey,
-          relativePath: entry.relativePath,
-          name: entry.name,
-          summary: placeholder
-        }
-        projects.set(projectHandle.id, record)
+          const record: ActiveProjectRecord = {
+            handle: projectHandle,
+            projectKey,
+            relativePath: entry.relativePath,
+            name: entry.name,
+            summary: placeholder
+          }
+          projects.set(projectHandle.id, record)
 
-        try {
-          const opened = await this.requestBackend('ssisStudio.openProject', {
-            solutionSessionId: sln.solutionSessionId,
-            rootPath: projectHandle.canonicalRoot,
-            projectPath: projectHandle.canonicalPath,
-            projectKey
-          }, requestId)
-          await this.applyLoadedProject(record, opened, {
-            allowVaultAutoUnlock: true,
-            solutionSessionId: sln.solutionSessionId,
-            requestId
-          })
-        } catch (error) {
-          record.summary = {
-            ...record.summary,
-            state: 'error',
-            error: error instanceof Error ? error.message : 'Project could not be opened.'
+          try {
+            const opened = await this.requestBackend('ssisStudio.openProject', {
+              solutionSessionId: sln.solutionSessionId,
+              rootPath: projectHandle.canonicalRoot,
+              projectPath: projectHandle.canonicalPath,
+              projectKey
+            }, requestId)
+            await this.applyLoadedProject(record, opened, {
+              allowVaultAutoUnlock: true,
+              solutionSessionId: sln.solutionSessionId,
+              requestId
+            })
+            for (const pkg of record.summary.packages) createdHandleIds.add(pkg.id)
+            for (const cm of record.summary.connectionManagers) createdHandleIds.add(cm.id)
+            for (const s of record.summary.externalScripts) createdHandleIds.add(s.id)
+            for (const l of record.summary.variaLayouts) createdHandleIds.add(l.id)
+          } catch (error) {
+            this.deps.vault.scrubProjectSession(record.handle.id)
+            this.deps.onProjectSecretsCleared?.(record.handle.id)
+            record.summary = {
+              ...record.summary,
+              state: 'error',
+              error: error instanceof Error ? error.message : 'Project could not be opened.'
+            }
           }
         }
+
+        await commitNewWorkspace({
+          kind: 'solution',
+          solutionId: handle.id,
+          solutionSessionId: sln.solutionSessionId,
+          canonicalRoot: handle.canonicalRoot,
+          canonicalPath: handle.canonicalPath,
+          name: sln.name,
+          displayLocation: displayLocationOf(handle.canonicalPath),
+          format: sln.format,
+          startupProjectId,
+          projects
+        })
+
+        const firstVersion = startupProjectId ? projects.get(startupProjectId)?.summary.targetServerVersion : undefined
+        await this.recordRecent(handle.canonicalPath, sln.format, firstVersion, projects.size)
+        return this.emitWorkspaceChanged()
       }
 
-      this.active = {
-        kind: 'solution',
-        solutionId: handle.id,
-        solutionSessionId: sln.solutionSessionId,
-        canonicalRoot: handle.canonicalRoot,
-        canonicalPath: handle.canonicalPath,
-        name: sln.name,
-        displayLocation: displayLocationOf(handle.canonicalPath),
-        format: sln.format,
-        startupProjectId,
-        projects
-      }
+      if (handle.kind === 'project') {
+        const projectKey = handle.projectKey ?? normalizeProjectKey(undefined, handle.canonicalPath, this.deps.registry.platform)
+        const opened = await this.requestBackend('ssisStudio.openProject', {
+          rootPath: handle.canonicalRoot,
+          projectPath: handle.canonicalPath,
+          projectKey
+        }, requestId)
+        newSessionId = opened.solutionSessionId
+        createdProjectIds.push(handle.id)
 
-      const firstVersion = startupProjectId ? projects.get(startupProjectId)?.summary.targetServerVersion : undefined
-      await this.recordRecent(handle.canonicalPath, sln.format, firstVersion, projects.size)
-      return this.emitWorkspaceChanged()
-    }
-
-    if (handle.kind === 'project') {
-      const projectKey = handle.projectKey ?? normalizeProjectKey(undefined, handle.canonicalPath, this.deps.registry.platform)
-      const opened = await this.requestBackend('ssisStudio.openProject', {
-        rootPath: handle.canonicalRoot,
-        projectPath: handle.canonicalPath,
-        projectKey
-      }, requestId)
-      const trusted = await this.deps.trust.isTrusted(handle.canonicalRoot)
-      const record: ActiveProjectRecord = {
-        handle,
-        projectKey,
-        relativePath: basename(handle.canonicalPath),
-        name: opened.name,
-        summary: {
-          id: handle.id,
-          name: opened.name,
+        const trusted = await this.deps.trust.isTrusted(handle.canonicalRoot)
+        const record: ActiveProjectRecord = {
+          handle,
           projectKey,
           relativePath: basename(handle.canonicalPath),
-          isExternal: false,
-          trusted,
-          state: 'unloaded',
-          vaultUnlocked: false,
-          startup: true,
-          deploymentModel: opened.deploymentModel,
-          targetServerVersion: opened.targetServerVersion,
-          protectionLevel: opened.protectionLevel,
-          requiresPassword: opened.requiresPassword,
-          hasProjectParams: opened.hasProjectParams,
-          projectParamCount: opened.projectParamCount,
-          sensitiveParamCount: opened.sensitiveParamCount,
-          packages: [],
-          connectionManagers: [],
-          externalScripts: [],
-          variaLayouts: []
+          name: opened.name,
+          summary: {
+            id: handle.id,
+            name: opened.name,
+            projectKey,
+            relativePath: basename(handle.canonicalPath),
+            isExternal: false,
+            trusted,
+            state: 'unloaded',
+            vaultUnlocked: false,
+            startup: true,
+            deploymentModel: opened.deploymentModel,
+            targetServerVersion: opened.targetServerVersion,
+            protectionLevel: opened.protectionLevel,
+            requiresPassword: opened.requiresPassword,
+            hasProjectParams: opened.hasProjectParams,
+            projectParamCount: opened.projectParamCount,
+            sensitiveParamCount: opened.sensitiveParamCount,
+            packages: [],
+            connectionManagers: [],
+            externalScripts: [],
+            variaLayouts: []
+          }
         }
+
+        await this.applyLoadedProject(record, opened, {
+          allowVaultAutoUnlock: true,
+          solutionSessionId: opened.solutionSessionId,
+          requestId
+        })
+        for (const pkg of record.summary.packages) createdHandleIds.add(pkg.id)
+        for (const cm of record.summary.connectionManagers) createdHandleIds.add(cm.id)
+        for (const s of record.summary.externalScripts) createdHandleIds.add(s.id)
+        for (const l of record.summary.variaLayouts) createdHandleIds.add(l.id)
+
+        const projects = new Map<string, ActiveProjectRecord>([[handle.id, record]])
+        await commitNewWorkspace({
+          kind: 'project',
+          solutionId: handle.id,
+          solutionSessionId: opened.solutionSessionId,
+          canonicalRoot: handle.canonicalRoot,
+          canonicalPath: handle.canonicalPath,
+          name: opened.name,
+          displayLocation: displayLocationOf(handle.canonicalPath),
+          startupProjectId: handle.id,
+          projects
+        })
+
+        await this.recordRecent(handle.canonicalPath, 'dtproj', record.summary.targetServerVersion, 1)
+        return this.emitWorkspaceChanged()
       }
 
-      const projects = new Map<string, ActiveProjectRecord>([[handle.id, record]])
-      this.active = {
-        kind: 'project',
+      // Standalone .dtsx
+      const standalone = await this.requestBackend('ssisStudio.openStandalonePackage', {
+        rootPath: handle.canonicalRoot,
+        packagePath: handle.canonicalPath
+      }, requestId)
+      newSessionId = standalone.solutionSessionId
+      const pkgNode: SsisPackageNode = {
+        id: handle.id,
+        name: standalone.package.name,
+        relativePath: standalone.package.relativePath,
+        entryPoint: true,
+        ...(standalone.package.dtsId ? { dtsId: standalone.package.dtsId } : {}),
+        protectionLevel: standalone.package.protectionLevel,
+        executableCount: standalone.package.executableCount,
+        hasLayoutSidecar: standalone.package.hasLayoutSidecar
+      }
+      await commitNewWorkspace({
+        kind: 'standalone',
         solutionId: handle.id,
-        solutionSessionId: opened.solutionSessionId,
+        solutionSessionId: standalone.solutionSessionId,
         canonicalRoot: handle.canonicalRoot,
         canonicalPath: handle.canonicalPath,
-        name: opened.name,
+        name: standalone.package.name,
         displayLocation: displayLocationOf(handle.canonicalPath),
-        startupProjectId: handle.id,
-        projects
-      }
-
-      await this.applyLoadedProject(record, opened, {
-        allowVaultAutoUnlock: true,
-        solutionSessionId: opened.solutionSessionId,
-        requestId
+        projects: new Map(),
+        standalonePackage: pkgNode
       })
-      await this.recordRecent(handle.canonicalPath, 'dtproj', record.summary.targetServerVersion, 1)
+      await this.recordRecent(handle.canonicalPath, 'dtsx')
       return this.emitWorkspaceChanged()
+    } catch (error) {
+      if (!committed) {
+        // Roll back only pre-commit failures so an already-committed workspace is never corrupted.
+        for (const projId of createdProjectIds) {
+          this.deps.vault.scrubProjectSession(projId)
+        }
+        this.deps.registry.deleteHandles(createdHandleIds)
+        if (newSessionId) {
+          await this.requestBackend('ssisStudio.closeSolution', { solutionSessionId: newSessionId }).catch(() => {})
+        }
+      }
+      throw error
     }
-
-    // Standalone .dtsx
-    const standalone = await this.requestBackend('ssisStudio.openStandalonePackage', {
-      rootPath: handle.canonicalRoot,
-      packagePath: handle.canonicalPath
-    }, requestId)
-    const pkgNode: SsisPackageNode = {
-      id: handle.id,
-      name: standalone.package.name,
-      relativePath: standalone.package.relativePath,
-      entryPoint: true,
-      ...(standalone.package.dtsId ? { dtsId: standalone.package.dtsId } : {}),
-      protectionLevel: standalone.package.protectionLevel,
-      executableCount: standalone.package.executableCount,
-      hasLayoutSidecar: standalone.package.hasLayoutSidecar
-    }
-    this.active = {
-      kind: 'standalone',
-      solutionId: handle.id,
-      solutionSessionId: standalone.solutionSessionId,
-      canonicalRoot: handle.canonicalRoot,
-      canonicalPath: handle.canonicalPath,
-      name: standalone.package.name,
-      displayLocation: displayLocationOf(handle.canonicalPath),
-      projects: new Map(),
-      standalonePackage: pkgNode
-    }
-    await this.recordRecent(handle.canonicalPath, 'dtsx')
-    return this.emitWorkspaceChanged()
   }
 
   private async applyLoadedProject(
