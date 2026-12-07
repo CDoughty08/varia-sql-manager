@@ -321,11 +321,11 @@ internal sealed class AnalyzePortabilityHandler(SsisStudioWorkspaceState state) 
 /// Persists a user-confirmed Tier A → Tier B script migration (<c>varia.script.json</c> + updated <c>.cs</c> files).
 /// Mutates workspace files, so intentionally excluded from <c>ReadOnlySearchSafeMethods</c>.
 /// </summary>
-internal sealed class ApplyTierBMigrationHandler : ISsisStudioHandler
+internal sealed class ApplyTierBMigrationHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
 {
     public string MethodName => "ssisStudio.portability.applyTierBMigration";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioApplyTierBMigrationArgs>(parameters, json);
@@ -334,17 +334,22 @@ internal sealed class ApplyTierBMigrationHandler : ISsisStudioHandler
         if (args.TargetFramework is not null)
             SsisStudioLimits.RequireBounded(args.TargetFramework, "targetFramework", 64);
 
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var scriptDir = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.SourcePath);
+        var manifestLockPath = SsisPathGuard.ResolveContainedPath(scriptDir, SsisScriptManifest.FileName);
+        using var fileLock = await state.AcquireFileLockAsync(manifestLockPath, token).ConfigureAwait(false);
+
         var result = ScriptTierManifestUpdater.ApplyTierBMigration(
-            solutionRoot: args.RootPath,
+            solutionRoot: canonicalRoot,
             sourcePath: args.SourcePath,
             updatedSourceFiles: args.UpdatedSourceFiles,
             targetFrameworkOverride: args.TargetFramework);
 
-        return Task.FromResult<object>(new SsisStudioApplyTierBMigrationResult(
+        return new SsisStudioApplyTierBMigrationResult(
             SourcePath: result.SourcePath,
             PreviousTier: result.PreviousTier,
             NewTier: result.NewTier,
             TargetFramework: result.TargetFramework,
-            UpdatedFiles: [.. result.UpdatedFiles]));
+            UpdatedFiles: [.. result.UpdatedFiles]);
     }
 }

@@ -94,7 +94,7 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
 
     public string MethodName => "ssisStudio.applyPackageXml";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioApplyPackageXmlArgs>(parameters, json);
@@ -114,6 +114,8 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
         var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
         if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
+
+        using var fileLock = await state.AcquireFileLockAsync(resolvedPkg, token).ConfigureAwait(false);
 
         // 1. Inspect existing on-disk package to enforce fail-closed encryption invariants BEFORE accepting edits.
         var existingDoc = SsisXml.LoadFile(canonicalRoot, resolvedPkg);
@@ -199,10 +201,10 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
 
         PackageGraphMapper.WriteTextAtomic(canonicalRoot, resolvedPkg, canonicalXml);
 
-        return Task.FromResult<object>(new SsisStudioApplyPackageXmlResult(
+        return new SsisStudioApplyPackageXmlResult(
             Saved: true,
             ExecutableCount: parsed.Executables.Count,
-            ProtectionLevel: effectiveProtectionLevel.ToString()));
+            ProtectionLevel: effectiveProtectionLevel.ToString());
     }
 
     private static string DecodeBoundedGzipBase64(string base64)

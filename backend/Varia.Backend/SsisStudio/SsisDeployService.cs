@@ -316,6 +316,7 @@ internal sealed class SsisDeployService
             else if (!string.IsNullOrWhiteSpace(args.ProjectPath))
             {
                 // Stage read-only Pre-Deploy Diff strictly in memory so Diff never mutates the workspace (including in Restricted Mode).
+                var compiledScripts = LoadCompiledScriptInputs(canonicalRoot, args.CompiledScripts);
                 var mem = new MemoryStream();
                 var buildWarnings = IspacBuilder.BuildToStream(
                     new IspacBuildRequest(
@@ -324,6 +325,7 @@ internal sealed class SsisDeployService
                         Configuration: string.IsNullOrWhiteSpace(args.Configuration) ? "Development" : args.Configuration.Trim(),
                         Password: sessionPassword,
                         SourcePassword: sessionPassword,
+                        CompiledScripts: compiledScripts,
                         CleanGitStripDesignTime: true),
                     mem,
                     state.PasswordCrypto);
@@ -882,7 +884,7 @@ internal sealed class SsisDeployService
         }
     }
 
-    private static List<IspacCompiledScriptInput>? LoadCompiledScriptInputs(
+    internal static List<IspacCompiledScriptInput>? LoadCompiledScriptInputs(
         string canonicalRoot,
         List<SsisStudioCompiledScriptRefDto>? refs)
     {

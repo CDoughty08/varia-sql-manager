@@ -991,7 +991,7 @@ static class SsisScriptCodecChecks
             }
             check(outputEscaped, "ssisStudio.scripts.finalizeTierA refuses outputDir outside stagingRoot with SSIS_PATH_VIOLATION");
 
-            // Regression #3: writing back an encrypted package (ProtectionLevel != DontSaveSensitive) fails closed!
+            // Regression #3: writing back a locked password-encrypted package or UserKey package fails closed!
             var encryptedPkgPath = Path.Combine(solRoot, "EncryptedPkg.dtsx");
             var encXml = File.ReadAllText(LocateGoldenFixture(), Encoding.UTF8)
                 .Replace("DTS:ProtectionLevel=\"0\"", "DTS:ProtectionLevel=\"2\"", StringComparison.Ordinal);
@@ -1010,11 +1010,35 @@ static class SsisScriptCodecChecks
                     json,
                     CancellationToken.None);
             }
-            catch (RequestException error) when (error.Code == SsisErrorCodes.UnsupportedProtectionLevel)
+            catch (RequestException error) when (error.Code == SsisErrorCodes.InvalidPassword)
             {
                 encRefused = true;
             }
-            check(encRefused, "ssisStudio.scripts.extract fails closed when asked to rewrite an encrypted .dtsx package");
+            check(encRefused, "ssisStudio.scripts.extract fails closed with SSIS_INVALID_PASSWORD when rewriting a locked password-protected .dtsx package");
+
+            var userKeyPkgPath = Path.Combine(solRoot, "UserKeyPkg.dtsx");
+            var userKeyXml = File.ReadAllText(LocateGoldenFixture(), Encoding.UTF8)
+                .Replace("DTS:ProtectionLevel=\"0\"", "DTS:ProtectionLevel=\"1\"", StringComparison.Ordinal);
+            File.WriteAllText(userKeyPkgPath, userKeyXml, Encoding.UTF8);
+            var userKeyRefused = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.scripts.extract",
+                    JsonSerializer.SerializeToElement(new SsisStudioScriptsExtractArgs(
+                        solRoot,
+                        "UserKeyPkg.dtsx",
+                        "{20000001-0000-0000-0000-000000000001}",
+                        StripSourceBinaries: true,
+                        WriteUpdatedPackage: true), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException error) when (error.Code == SsisErrorCodes.UnsupportedProtectionLevel)
+            {
+                userKeyRefused = true;
+            }
+            check(userKeyRefused, "ssisStudio.scripts.extract fails closed with SSIS_UNSUPPORTED_PROTECTION_LEVEL when rewriting a UserKey .dtsx package");
 
             // Source .dtsx remains binary-free while bin/*.dtsx holds the injected binary!
             var sourcePkgAfter = DtsxSerializer.LoadFile(solRoot, pkgRel);

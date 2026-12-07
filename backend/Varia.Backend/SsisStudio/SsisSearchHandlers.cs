@@ -54,12 +54,41 @@ internal static class SsisSearchSnapshotHelper
             SsisStudioLimits.RequireBounded(standalone.RootPath, nameof(standalone.RootPath), SsisStudioLimits.MaxPathChars);
             SsisStudioLimits.RequireBounded(standalone.PackagePath, nameof(standalone.PackagePath), SsisStudioLimits.MaxPathChars);
             SsisStudioLimits.RequireBounded(standalone.PackageName, nameof(standalone.PackageName), SsisStudioLimits.MaxNameChars);
+            if (!string.IsNullOrWhiteSpace(standalone.ProjectKey))
+                SsisStudioLimits.RequireBounded(standalone.ProjectKey, nameof(standalone.ProjectKey), SsisStudioLimits.MaxNameChars);
+
+            string? standalonePw = null;
+            if (!standalone.Locked)
+            {
+                if (!string.IsNullOrWhiteSpace(standalone.ProjectKey)
+                    && state.TryGetProjectPassword(sessionId, standalone.ProjectKey, out var byKey)
+                    && !string.IsNullOrEmpty(byKey))
+                {
+                    standalonePw = byKey;
+                }
+                else if (state.TryGetProjectPassword(sessionId, standalone.PackagePath, out var byPath)
+                    && !string.IsNullOrEmpty(byPath))
+                {
+                    standalonePw = byPath;
+                }
+                else if (SsisPathGuard.TryResolveContainedPath(standalone.RootPath, standalone.PackagePath, out var resolvedStandalone, out _)
+                    && state.TryGetProjectPassword(sessionId, resolvedStandalone, out var byResolved)
+                    && !string.IsNullOrEmpty(byResolved))
+                {
+                    standalonePw = byResolved;
+                }
+                else if (state.TryGetProjectPassword(sessionId, "standalone", out var byDefault)
+                    && !string.IsNullOrEmpty(byDefault))
+                {
+                    standalonePw = byDefault;
+                }
+            }
 
             standaloneSource = new SsisSearchStandaloneSource(
                 standalone.RootPath,
                 standalone.PackagePath,
                 standalone.PackageName,
-                Password: null,
+                Password: standalonePw,
                 standalone.Locked);
         }
 

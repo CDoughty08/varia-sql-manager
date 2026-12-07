@@ -243,6 +243,12 @@ if (args is [SsisCoreAuditChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS core audit checks.");
     return;
 }
+if (args is [SsisWave4AuditChecks.Argument])
+{
+    await SsisWave4AuditChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS Wave 4 audit checks.");
+    return;
+}
 if (args is [SsisCryptoChecks.Argument])
 {
     SsisCryptoChecks.Run(Check);
@@ -969,6 +975,7 @@ if (liveGroup is null)
         ("SsisOperations", Sync(() => SsisOperationsChecks.Run(Check))),
         ("SsisCore", Sync(() => SsisCoreChecks.Run(Check))),
         ("SsisCoreAudit", () => SsisCoreAuditChecks.RunAsync(Check)),
+        ("SsisWave4Audit", () => SsisWave4AuditChecks.RunAsync(Check, json)),
         ("SsisCrypto", Sync(() => SsisCryptoChecks.Run(Check))),
         ("SsisStudio", () => SsisStudioChecks.RunAsync(Check, json)),
         ("SsisScriptCodec", () => SsisScriptCodecChecks.RunAsync(Check, json)),

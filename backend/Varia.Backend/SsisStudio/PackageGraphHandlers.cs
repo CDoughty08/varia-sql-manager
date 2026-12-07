@@ -1134,11 +1134,11 @@ internal sealed class LoadPackageGraphHandler(SsisStudioWorkspaceState state) : 
     }
 }
 
-internal sealed class SavePackageLayoutHandler : ISsisStudioHandler
+internal sealed class SavePackageLayoutHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
 {
     public string MethodName => "ssisStudio.savePackageLayout";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioSavePackageLayoutArgs>(parameters, json);
@@ -1152,10 +1152,11 @@ internal sealed class SavePackageLayoutHandler : ISsisStudioHandler
 
         var sidecar = PackageGraphMapper.FromLayoutDto(args.Layout);
         var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+        using var fileLock = await state.AcquireFileLockAsync(sidecarPath, token).ConfigureAwait(false);
         PackageGraphMapper.WriteSidecarPreservingUnknownSections(canonicalRoot, sidecarPath, sidecar);
 
         // Strictly Clean Git Separation: .dtsx is NEVER touched when saving geometry/pan/zoom/collapse layout!
-        return Task.FromResult<object>(new SsisStudioSavePackageLayoutResult(Saved: true));
+        return new SsisStudioSavePackageLayoutResult(Saved: true);
     }
 }
 
@@ -1163,7 +1164,7 @@ internal sealed class SavePackageGraphHandler(SsisStudioWorkspaceState state) : 
 {
     public string MethodName => "ssisStudio.savePackageGraph";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioSavePackageGraphArgs>(parameters, json);
@@ -1178,6 +1179,11 @@ internal sealed class SavePackageGraphHandler(SsisStudioWorkspaceState state) : 
         var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
         if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
+
+        var sidecarPath = args.Layout is not null
+            ? VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg)
+            : null;
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
 
         var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(
             state,
@@ -1233,14 +1239,13 @@ internal sealed class SavePackageGraphHandler(SsisStudioWorkspaceState state) : 
         if (args.Layout is not null)
         {
             var sidecar = PackageGraphMapper.FromLayoutDto(args.Layout);
-            var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
-            PackageGraphMapper.WriteSidecarPreservingUnknownSections(canonicalRoot, sidecarPath, sidecar);
+            PackageGraphMapper.WriteSidecarPreservingUnknownSections(canonicalRoot, sidecarPath!, sidecar);
             layoutSaved = true;
         }
 
-        return Task.FromResult<object>(new SsisStudioSavePackageGraphResult(
+        return new SsisStudioSavePackageGraphResult(
             Saved: true,
             LayoutSaved: layoutSaved,
-            ExecutableCount: package.Executables.Count));
+            ExecutableCount: package.Executables.Count);
     }
 }
