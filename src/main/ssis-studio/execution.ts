@@ -304,6 +304,10 @@ export class SsisDataViewerBufferStore {
     }
   }
 
+  tombstoneRun(runId: string): void {
+    this.rememberTombstone(this.tombstonedRuns, runId)
+  }
+
   scrub(filter?: SsisDataViewerScrubInput): number {
     if (filter?.runId && filter?.viewerId) {
       this.rememberTombstone(this.tombstonedKeys, `${filter.runId}:${filter.viewerId}`)
@@ -317,7 +321,11 @@ export class SsisDataViewerBufferStore {
       const matchViewer = !filter?.viewerId || buf.viewerId === filter.viewerId
       const matchPkg = !filter?.packageId || buf.packageId === filter.packageId
       if (matchRun && matchViewer && matchPkg) {
-        this.rememberTombstone(this.tombstonedKeys, key)
+        if (filter?.packageId && !filter.viewerId) {
+          this.rememberTombstone(this.tombstonedRuns, buf.runId)
+        } else {
+          this.rememberTombstone(this.tombstonedKeys, key)
+        }
         this.totalBytes = Math.max(0, this.totalBytes - buf.byteSize)
         // Detach array refs rather than mutating in place so concurrent export snapshots stay immutable.
         buf.rows = []
@@ -357,6 +365,17 @@ export class SsisExecutionService {
   }
 
   scrubDataViewers(filter?: SsisDataViewerScrubInput): { readonly scrubbed: number } {
+    // Also tombstone active in-flight runs whose first viewerMeta/viewerBatch has not yet arrived.
+    if (!filter?.viewerId) {
+      const activeRuns = typeof this.deps.client.getActiveRuns === 'function' ? this.deps.client.getActiveRuns() : []
+      for (const run of activeRuns) {
+        const matchPkg = !filter?.packageId || run.packageId === filter.packageId
+        const matchRun = !filter?.runId || run.runId === filter.runId
+        if (matchPkg && matchRun) {
+          this.viewerBuffers.tombstoneRun(run.runId)
+        }
+      }
+    }
     return { scrubbed: this.viewerBuffers.scrub(filter) }
   }
 
@@ -479,6 +498,7 @@ export class SsisExecutionService {
             ...(input.selectedExecutableIds ? { selectedExecutableIds: input.selectedExecutableIds } : {}),
             pauseAtStart: input.pauseAtStart === true,
             workspaceRoot: target.canonicalRoot,
+            ...(activeProvider ? { targetId: activeProvider.targetId } : {}),
             ...(hybridMode ? { hybridMode } : {}),
             ...(hasViewers ? { dataViewers: input.dataViewers } : {})
           })
@@ -508,6 +528,7 @@ export class SsisExecutionService {
       ...(input.selectedExecutableIds ? { selectedExecutableIds: input.selectedExecutableIds } : {}),
       pauseAtStart: input.pauseAtStart === true,
       workspaceRoot: target.canonicalRoot,
+      ...(activeProvider ? { targetId: activeProvider.targetId } : {}),
       ...(hybridMode ? { hybridMode } : {}),
       ...(hasViewers ? { dataViewers: input.dataViewers } : {})
     })

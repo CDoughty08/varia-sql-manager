@@ -22,8 +22,10 @@ import {
 } from '../../shared/ssis-studio/diff.ts'
 import {
   canonicalizeWorkspaceRoot,
+  isRootedSyntax,
   nativeRealpath,
   resolveContainedPath,
+  SsisPathViolationError,
   validateRawPathSyntax,
   verifyNoUnsafeSymlinksBeforeRealpath
 } from '../ssis-workspace-registry'
@@ -314,6 +316,9 @@ export class SsisDiffService {
     }
 
     validateRawPathSyntax(chosenPath, true)
+    if (!isRootedSyntax(chosenPath)) {
+      throw new SsisPathViolationError('Selected file path must be fully qualified.')
+    }
     await verifyNoUnsafeSymlinksBeforeRealpath(chosenPath, {})
     const real = await nativeRealpath(chosenPath)
     validateRawPathSyntax(real, true)

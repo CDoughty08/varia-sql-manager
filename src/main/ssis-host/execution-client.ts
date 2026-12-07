@@ -59,7 +59,7 @@ export interface SsisHostExecutionTransport {
    * Optional router hook returning a run-pinned transport bound strictly to the provider resolved at `start()` time
    * so mid-run target switches never reroute control, cancel, abortStage, or fallback restart to another provider.
    */
-  resolveExecutionTransport?(): SsisHostExecutionTransport | undefined
+  resolveExecutionTransport?(targetId?: string): SsisHostExecutionTransport | undefined
   cancel(generation: number, id: number, reason: CancelReason): void
   restart?(): Promise<void>
   stop(): Promise<void>
@@ -80,6 +80,7 @@ export interface HostExecutionStartParams {
   readonly selectedExecutableIds?: readonly string[]
   readonly pauseAtStart?: boolean
   readonly workspaceRoot?: string
+  readonly targetId?: string
   readonly hybridMode?: {
     readonly remoteHostLabel: string
     readonly remoteTargetNodeIds: readonly string[]
@@ -312,7 +313,7 @@ export class SsisHostExecutionClient {
     }
 
     const rawHost = this.deps.host
-    const host = rawHost?.resolveExecutionTransport ? rawHost.resolveExecutionTransport() : rawHost
+    const host = rawHost?.resolveExecutionTransport ? rawHost.resolveExecutionTransport(params.targetId) : rawHost
     if (!host || !host.supported) {
       return {
         supported: false,

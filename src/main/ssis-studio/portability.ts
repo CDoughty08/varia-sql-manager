@@ -164,6 +164,7 @@ async function collectScriptSourceFiles(
       if (entry.isSymbolicLink()) {
         throw new Error(`Refusing to follow symbolic link '${entry.name}' inside script folder.`)
       }
+      // Skip real `.git`/build dirs before resolveContainedChild so validatePathSegment('.git') never throws on legitimate repos.
       if (skippedFolders.has(entry.name.toLowerCase())) {
         const skipInfo = await lstat(join(dir, entry.name))
         if (skipInfo.isSymbolicLink()) {
@@ -173,7 +174,6 @@ async function collectScriptSourceFiles(
       }
       const child = await resolveContainedChild(canonicalRoot, dir, entry.name, {}, { rejectSymlinks: true })
       if (child.isDirectory) {
-        if (skippedFolders.has(entry.name.toLowerCase())) continue
         await walk(child.canonicalPath, depth + 1)
         continue
       }

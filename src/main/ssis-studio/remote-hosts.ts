@@ -1327,11 +1327,16 @@ export class LocalWindowsRemoteHostManager {
   }
 
   private async loadStateFromDisk(): Promise<void> {
+    if (this.pathsRefused) return
     const read = await readJsonFile(this.stateFilePath, 64 * 1024)
+    if (read.kind === 'invalid') {
+      await quarantine(this.stateFilePath).catch(() => {})
+      return
+    }
     if (read.kind !== 'ok' || !read.value || typeof read.value !== 'object') return
     const raw = read.value as Partial<PersistedLocalRemoteHostState>
     if (raw.version !== 1) return
-    if (!this.pathsRefused && typeof raw.executablePath === 'string' && isValidRemoteHostExecutablePath(raw.executablePath)) {
+    if (typeof raw.executablePath === 'string' && isValidRemoteHostExecutablePath(raw.executablePath)) {
       this.customExePath = raw.executablePath.trim()
     }
     if (typeof raw.enabled === 'boolean') {
@@ -1340,6 +1345,7 @@ export class LocalWindowsRemoteHostManager {
   }
 
   private saveState(): Promise<void> {
+    if (this.pathsRefused) return Promise.resolve()
     const next = this.stateWriteQueue.then(async () => {
       const payload: PersistedLocalRemoteHostState = {
         version: 1,

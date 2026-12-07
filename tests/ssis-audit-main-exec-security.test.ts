@@ -42,6 +42,7 @@ import { materializeProjectStream } from '../src/main/ssis-studio/project-stream
 import { LocalWindowsRemoteHostManager, RemoteHostRegistry } from '../src/main/ssis-studio/remote-hosts'
 import { registerSsisStudioRemoteHostsIpc } from '../src/main/ssis-studio/remote-hosts-ipc'
 import { RemoteWinFormsClient } from '../src/main/ssis-studio/remote-winforms-client'
+import { ScriptBuildRunner } from '../src/main/ssis-studio/script-build-runner'
 import { SsisScriptEditorHost, registerSsisScriptLangIpc } from '../src/main/ssis-studio/script-lang-ipc'
 import { SsisStudioSessionService } from '../src/main/ssis-studio/session'
 import {
@@ -1079,11 +1080,13 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
       } as unknown as HybridLocalProviderLike
 
       const remoteProvider = makeMockProvider('remote:win-1', {
+        runExecution: vi.fn(() => new Promise<Awaited<ReturnType<ISsisExecutionProvider['runExecution']>>>(() => {})),
         stopExecution: remoteStop
       })
 
       const coordinator = new HybridExecutionCoordinator(localProvider, remoteProvider, {
-        remoteStopTimeoutMs: 100
+        remoteStopTimeoutMs: 100,
+        leafShutdownGraceMs: 100
       })
 
       const runPromise = coordinator.runExecution({
@@ -1115,12 +1118,26 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
         }), expect.anything())
       })
 
+      // Now dispatch a VALID hybridLeafRequest so an active remote leaf is running with a hung stopExecution
+      runOnEvent?.({
+        type: 'execution.hybridLeafRequest',
+        runId: 'run-hybrid-1',
+        proxyCallId: 'leaf-live-1',
+        executableId: '{LEAF-1}',
+        executableName: 'Script Task 1',
+        creationName: 'Microsoft.ScriptTask'
+      })
+      await vi.waitFor(() => expect(remoteProvider.runExecution).toHaveBeenCalledTimes(1))
+
+      // Both stopExecution() and runPromise (via cancelAndDrainRemoteLeaves) MUST settle within bounded timeout!
       const t0 = Date.now()
       const stopRes = await coordinator.stopExecution({ runId: 'run-hybrid-1' })
+      await runPromise
+      const elapsed = Date.now() - t0
       expect(stopRes.stopped).toBe(true)
       expect(localStop).toHaveBeenCalledTimes(1)
-      expect(Date.now() - t0).toBeLessThan(2000)
-      await runPromise
+      expect(remoteStop).toHaveBeenCalled()
+      expect(elapsed).toBeLessThan(2000)
     })
   })
 
@@ -1555,6 +1572,412 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
       expect(plan.initialSql).toBe('SELECT TOP 10 * FROM dbo.Orders')
       expect(plan.server).toBe('sql01')
       expect(plan.database).toBe('Analytics')
+    })
+  })
+
+  describe('Round 1 adversarial review regression coverage', () => {
+    it('#1 P0-12: falls back to host.stop() when pinned provider lacks restart(), and pins targetId across start() awaits', async () => {
+      let resolveRunA!: () => void
+      const providerA = makeMockProvider('remote:no-restart', {
+        restart: undefined,
+        runExecution: vi.fn(() => new Promise<Awaited<ReturnType<ISsisExecutionProvider['runExecution']>>>(res => {
+          resolveRunA = () => res({
+            ok: false,
+            status: 'cancelled',
+            elapsedMs: 1,
+            ssisHostPid: 1,
+            errorCount: 0,
+            warningCount: 0,
+            droppedEvents: 0,
+            skippedExecutableIds: [],
+            message: 'Stopped'
+          })
+        })),
+        stopExecution: vi.fn(async () => { throw new Error('stop RPC failed') })
+      })
+      const providerB = makeMockProvider('local:windows')
+      const router = new SsisExecutionRouter()
+      router.register(providerA)
+      router.register(providerB)
+      await router.selectTarget('remote:no-restart')
+
+      const routed = createRoutedSsisHostTransport(router)
+      const client = new SsisHostExecutionClient({ host: routed, stopGraceMs: 20 })
+
+      // SsisExecutionService.start() awaits readPackageXml; switch router to providerB DURING that await!
+      const service = new SsisExecutionService({
+        session: {
+          resolvePackageTarget: () => ({
+            packageId: 'pkg-race',
+            canonicalRoot: '/ws',
+            canonicalPath: '/ws/Pkg.dtsx',
+            targetServerVersion: 'SQLServer2022'
+          }),
+          invokeBackend: vi.fn(async () => {
+            await router.selectTarget('local:windows')
+            return { packageName: 'Pkg', packageXml: '<DTS:Executable/>' }
+          })
+        } as unknown as ConstructorParameters<typeof SsisExecutionService>[0]['session'],
+        trust: { isTrusted: async () => true },
+        client,
+        router,
+        hostSupported: () => true
+      })
+
+      const started = await service.start({ packageId: 'pkg-race', scope: 'package' })
+      expect(started.supported).toBe(true)
+      if (!started.supported) return
+
+      // Even though router switched to providerB during readPackageXml, run MUST dispatch on providerA!
+      expect(providerA.runExecution).toHaveBeenCalledTimes(1)
+      expect(providerB.runExecution).not.toHaveBeenCalled()
+
+      // stop() fallback on providerA (which has no restart()) MUST invoke providerA.stop()!
+      await client.stop(started.runId)
+      resolveRunA()
+      expect(providerA.stop).toHaveBeenCalledTimes(1)
+      expect(providerB.stop).not.toHaveBeenCalled()
+    })
+
+    it('#2 P1-43: routes abortStage to original staging provider when refreshMetadata rejects after a mid-flight target switch', async () => {
+      const abortStageA = vi.fn(async () => ({ stageId: 'stage-A', aborted: true }))
+      const abortStageB = vi.fn(async () => ({ stageId: 'stage-A', aborted: true }))
+      const router = new SsisExecutionRouter()
+
+      const providerA = makeMockProvider('local:windows', {
+        stageSnapshot: vi.fn(async () => ({ stageId: 'stage-A', generation: 1, bytes: 100, sha256: 'a'.repeat(64) })),
+        abortStage: abortStageA,
+        refreshMetadata: vi.fn(async () => {
+          await router.selectTarget('remote:win-B')
+          throw new Error('COM metadata failure')
+        })
+      })
+      const providerB = makeMockProvider('remote:win-B', {
+        abortStage: abortStageB,
+        refreshMetadata: vi.fn()
+      })
+      router.register(providerA)
+      router.register(providerB)
+      await router.selectTarget('local:windows')
+
+      const routed = createRoutedSsisHostTransport(router)
+      const metadataClient = new SsisHostMetadataClient({ host: routed, inlineThresholdBytes: 1 })
+      const tmp = await makeTempDir('varia-p1-43-abort-')
+      const pkgPath = join(tmp, 'Pkg.dtsx')
+      await writeFile(pkgPath, '<DTS:Executable>payload-larger-than-1-byte</DTS:Executable>', 'utf8')
+
+      await expect(metadataClient.refreshMetadata({
+        trusted: true,
+        canonicalPackagePath: pkgPath,
+        taskId: 't1',
+        componentId: 'c1'
+      })).rejects.toThrow('COM metadata failure')
+
+      expect(abortStageA).toHaveBeenCalledWith('stage-A', { generation: 1 })
+      expect(abortStageB).not.toHaveBeenCalled()
+    })
+
+    it('#4 P1-39: fails closed on relative paths, preserves Windows drive on root-relative symlink targets, and trims root in resolveContainedChild', async () => {
+      // Relative paths fail closed in verifyNoUnsafeSymlinksBeforeRealpath & pickLocalFile
+      await expect(verifyNoUnsafeSymlinksBeforeRealpath('relative/link.dtsx', { platform: 'linux' }))
+        .rejects.toThrow(SsisPathViolationError)
+
+      const diff = new SsisDiffService({
+        session: {} as unknown as SsisStudioSessionService,
+        gitRunner: {} as unknown as GitDiffRunner,
+        getWindow: () => null
+      })
+      await expect(diff.pickLocalFile('relative/Package.dtsx')).rejects.toThrow(SsisPathViolationError)
+
+      // Windows root-relative symlink target: D:\work\link -> \other\link2 -> \\evil\share MUST preserve D:\!
+      const seenPaths: string[] = []
+      const links = new Map<string, string>([
+        ['D:\\work\\link', '\\other\\link2'],
+        ['D:\\other\\link2', '\\\\evil\\share\\secret']
+      ])
+      await expect(verifyNoUnsafeSymlinksBeforeRealpath('D:\\work\\link\\Pkg.dtsx', {
+        platform: 'win32',
+        lstat: async p => {
+          seenPaths.push(p)
+          return { isSymbolicLink: () => links.has(p), isDirectory: () => !links.has(p) }
+        },
+        readlink: async p => links.get(p)!
+      })).rejects.toThrow(SsisPathViolationError)
+      expect(seenPaths).toContain('D:\\other\\link2')
+
+      // resolveContainedChild works with platform:'linux' and trailing slash on canonicalRoot
+      const child = await resolveContainedChild('/ws/', '/ws/sub', 'Main.cs', {
+        platform: 'linux',
+        lstat: async () => ({ isSymbolicLink: () => false, isDirectory: () => false })
+      })
+      expect(child.canonicalPath).toBe('/ws/sub/Main.cs')
+    })
+
+    it('#5 P1-41: openRegisteredHandle does not destroy committed workspace if onWorkspaceChanged throws', async () => {
+      const tmp = await makeTempDir('varia-p1-41-commit-')
+      const projA = join(tmp, 'A.dtproj')
+      await writeFile(projA, '<Project/>', 'utf8')
+      const closeSpy = vi.fn(async () => ({ closed: true }))
+      let shouldThrowEmit = true
+
+      const vault = new SsisProjectVault(join(tmp, 'vault.json'), {
+        state: async () => ({ available: true }),
+        encrypt: async s => Buffer.from(s, 'utf8'),
+        decrypt: async b => ({ text: b.toString('utf8'), reEncrypt: false })
+      })
+      const session = new SsisStudioSessionService({
+        backend: {
+          request: vi.fn(async (method: string) => {
+            if (method === 'ssisStudio.openProject') {
+              return {
+                solutionSessionId: 'sol-committed',
+                name: 'A',
+                protectionLevel: 'DontSaveSensitive',
+                requiresPassword: false,
+                locked: false,
+                packages: [],
+                connectionManagers: [],
+                externalScripts: [],
+                variaLayouts: [],
+                parameters: [],
+                configurations: [],
+                warnings: []
+              }
+            }
+            if (method === 'ssisStudio.closeSolution') return closeSpy()
+            return {}
+          }) as unknown as ConstructorParameters<typeof SsisStudioSessionService>[0]['backend']['request'],
+          cancel: vi.fn()
+        },
+        registry: new SsisWorkspaceRegistry(),
+        trust: { isTrusted: async () => true, trust: async () => {}, revoke: async () => {} } as unknown as ConstructorParameters<typeof SsisStudioSessionService>[0]['trust'],
+        vault,
+        recent: {
+          load: async () => {},
+          list: () => [],
+          add: async () => ({ id: 'r1', kind: 'project', name: 'A', displayLocation: 'tmp', pinned: false, lastOpenedAt: new Date().toISOString() }),
+          get: () => undefined,
+          setPinned: async () => null,
+          remove: async () => false,
+          onDidChange: () => () => {}
+        } as unknown as ConstructorParameters<typeof SsisStudioSessionService>[0]['recent'],
+        authorizeExternalProject: async () => false,
+        onWorkspaceChanged: () => {
+          if (shouldThrowEmit) {
+            shouldThrowEmit = false
+            throw new Error('UI listener failed')
+          }
+        }
+      })
+
+      await expect(session.openFromDialogPath(projA)).rejects.toThrow('UI listener failed')
+      expect(closeSpy).not.toHaveBeenCalled()
+      const ws = await session.getWorkspace()
+      expect(ws.kind).toBe('project')
+      expect(ws.name).toBe('A')
+    })
+
+    it('#6 P2-33: cancelling during async trust or staging prevents spawning dotnet and returns BUILD_CANCELLED', async () => {
+      const tmp = await makeTempDir('varia-p2-33-precancel-')
+      const root = await canonicalizeWorkspaceRoot(tmp)
+      const stageDir = join(root, 'stage')
+      await mkdir(stageDir, { recursive: true })
+      const csproj = join(stageDir, 'S.csproj')
+      const nuget = join(stageDir, 'NuGet.config')
+      await writeFile(csproj, '<Project/>', 'utf8')
+      await writeFile(nuget, '<configuration/>', 'utf8')
+
+      let releaseTrust!: (v: boolean) => void
+      const resolveSpawnSpy = vi.fn()
+      const runner = new ScriptBuildRunner({
+        isWorkspaceTrusted: () => new Promise<boolean>(res => { releaseTrust = res }),
+        resolveSpawn: resolveSpawnSpy
+      })
+      const buildId = randomUUID()
+      const runPromise = runner.runTierABuild({
+        buildId,
+        workspaceRoot: root,
+        stagingDir: stageDir,
+        projectFilePath: csproj,
+        nuGetConfigPath: nuget,
+        targetServerVersion: 'SQLServer2022'
+      })
+      const cancelled = await runner.cancel(buildId)
+      expect(cancelled).toBe(true)
+      releaseTrust(true)
+      const outcome = await runPromise
+      expect(outcome.ok).toBe(false)
+      expect(outcome.code).toBe('BUILD_CANCELLED')
+      expect(resolveSpawnSpy).not.toHaveBeenCalled()
+
+      // SsisScriptEditorHost.cancelBuild during stageTierA prevents buildRunner from running
+      const scriptDir = join(root, 'Scripts', 'S1')
+      await mkdir(scriptDir, { recursive: true })
+      await writeFile(join(scriptDir, 'ScriptMain.cs'), 'public class ScriptMain {}', 'utf8')
+      await writeFile(join(root, 'Proj.dtproj'), '<Project/>', 'utf8')
+      const registry = new SsisWorkspaceRegistry()
+      const handle = await registry.registerCreatedHandle('project', root, 'Proj.dtproj')
+      let releaseStage!: () => void
+      const runTierASpy = vi.fn()
+      const editorHost = new SsisScriptEditorHost({
+        scriptLang: {
+          state: { status: 'idle', pid: null, generation: 0, restartCount: 0, lastError: null, sessionCount: 0 } as unknown as ReturnType<SsisScriptEditorHost['getLangHostState']>,
+          request: vi.fn(async () => ({ sessionId: 'sess-cancel', version: 1, referenceCount: 0, referenceNames: [] })) as unknown as ConstructorParameters<typeof SsisScriptEditorHost>[0]['scriptLang']['request']
+        },
+        registry,
+        trust: { isTrusted: async () => true },
+        buildRunner: { runTierABuild: runTierASpy, cancel: vi.fn(async () => false) },
+        backend: {
+          request: vi.fn(async () => {
+            await new Promise<void>(r => { releaseStage = r })
+            return {
+              stagingDir: stageDir,
+              projectFilePath: csproj,
+              nuGetConfigPath: nuget,
+              outputDir: stageDir,
+              vstaProjectName: 'ST_1',
+              missingReferences: []
+            }
+          }) as unknown as NonNullable<ConstructorParameters<typeof SsisScriptEditorHost>[0]['backend']>['request']
+        }
+      })
+      const opened = await editorHost.openScript({ projectId: handle.id, sourcePath: 'Scripts/S1' })
+      const editorBuildId = randomUUID()
+      const editorBuildPromise = editorHost.buildTierA({ sessionId: opened.sessionId, buildId: editorBuildId })
+      await vi.waitFor(() => expect(releaseStage).toBeDefined())
+      const cancelRes = await editorHost.cancelBuild({ buildId: editorBuildId })
+      expect(cancelRes.cancelled).toBe(true)
+      releaseStage()
+      const editorOutcome = await editorBuildPromise
+      expect(editorOutcome.ok).toBe(false)
+      expect(editorOutcome.code).toBe('BUILD_CANCELLED')
+      expect(runTierASpy).not.toHaveBeenCalled()
+    })
+
+    it('#7 P0-13: scrubDataViewers({ packageId }) tombstones active in-flight runs before their first viewer event arrives', () => {
+      const service = new SsisExecutionService({
+        session: {} as unknown as ConstructorParameters<typeof SsisExecutionService>[0]['session'],
+        trust: { isTrusted: async () => true },
+        client: {
+          supported: true,
+          getActiveRuns: () => [{
+            runId: 'run-inflight-1',
+            packageId: 'pkg-unloaded',
+            packageName: 'Pkg',
+            scope: 'package',
+            status: 'running',
+            targetBand: '16.0',
+            startedAt: new Date().toISOString()
+          }],
+          getActiveForPackage: () => null
+        } as unknown as ConstructorParameters<typeof SsisExecutionService>[0]['client']
+      })
+
+      // Unload happens BEFORE any viewerMeta/viewerBatch has arrived for run-inflight-1
+      service.scrubDataViewers({ packageId: 'pkg-unloaded' })
+
+      // Late first events for run-inflight-1 MUST be dropped!
+      service.recordExecutionEvent({
+        type: 'viewerMeta',
+        runId: 'run-inflight-1',
+        packageId: 'pkg-unloaded',
+        viewerId: 'dv-late',
+        taskId: 't1',
+        pathId: 'p1',
+        pathName: 'Path1',
+        iterationIndex: 0,
+        columns: [{ name: 'Secret', lineageId: '1', dataType: 'DT_WSTR' }],
+        optimizedOutCount: 0,
+        columnsTruncated: false,
+        paused: false
+      })
+      service.recordExecutionEvent({
+        type: 'viewerBatch',
+        runId: 'run-inflight-1',
+        packageId: 'pkg-unloaded',
+        viewerId: 'dv-late',
+        seq: 1,
+        iterationIndex: 0,
+        bufferIndex: 0,
+        rows: [['SSN-123']],
+        totalRowsSeen: 1,
+        rowsSampled: 1,
+        truncatedCells: 0,
+        rowsCapped: false,
+        bytesCapped: false,
+        paused: false,
+        endOfRowset: false
+      })
+      expect(service.viewerBuffers.getBuffer('run-inflight-1', 'dv-late')).toBeUndefined()
+    })
+
+    it('#8 P1-40: ssisHostSpawnSpec scrubs process.env by default when options.env is omitted', () => {
+      vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'leaked-secret')
+      try {
+        const spec = ssisHostSpawnSpec({
+          packaged: false,
+          root: 'C:\\repo',
+          resourcesPath: 'C:\\repo\\resources',
+          platform: 'win32',
+          smokeTest: false
+        })
+        expect(spec?.env).toBeDefined()
+        expect(spec?.env?.AWS_SECRET_ACCESS_KEY).toBeUndefined()
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+
+    it('#9 P1-44: LocalWindowsRemoteHostManager quarantines corrupt stateFilePath and skips disk I/O under smokeProfile', async () => {
+      const tmp = await makeTempDir('varia-p1-44-quarantine-')
+      const corruptState = join(tmp, 'local-remote-host.json')
+      await writeFile(corruptState, '{not-valid-json!!!', 'utf8')
+
+      const mgr = new LocalWindowsRemoteHostManager({
+        platform: 'win32',
+        dataDir: tmp,
+        stateFilePath: corruptState,
+        defaultExecutablePaths: []
+      })
+      await mgr.getStatus()
+      const entries = await readdir(tmp)
+      expect(entries).not.toContain('local-remote-host.json')
+      expect(entries.some(f => f.startsWith('local-remote-host.json.invalid-'))).toBe(true)
+
+      // Under smokeProfile, neither reads nor writes stateFilePath
+      const smokeState = join(tmp, 'smoke-state.json')
+      await writeFile(smokeState, JSON.stringify({ version: 1, enabled: true, executablePath: 'C:\\x\\Varia.SsisRemoteHost.exe' }), 'utf8')
+      const smokeMgr = new LocalWindowsRemoteHostManager({
+        platform: 'win32',
+        dataDir: tmp,
+        stateFilePath: smokeState,
+        smokeProfile: tmp,
+        defaultExecutablePaths: []
+      })
+      const smokeStatus = await smokeMgr.getStatus()
+      expect(smokeStatus.executablePath).toBeUndefined()
+    })
+
+    it('#10 P2-28: listSsisBlueprints rethrows when every root fails instead of silently returning []', async () => {
+      const rootA = process.platform === 'win32' ? 'C:\\repo\\A' : '/repo/A'
+      const rootB = process.platform === 'win32' ? 'C:\\repo\\B' : '/repo/B'
+      const session = {
+        getWorkspace: async () => ({
+          kind: 'solution',
+          projects: [
+            { id: 'pA', state: 'loaded', isExternal: false, packages: [] },
+            { id: 'pB', state: 'loaded', isExternal: true, packages: [] }
+          ]
+        }),
+        resolveConnectionProject: (id: string) => ({
+          canonicalRoot: id === 'pA' ? rootA : rootB,
+          canonicalPath: join(id === 'pA' ? rootA : rootB, `${id}.dtproj`),
+          isStandalone: false
+        }),
+        invokeBackend: vi.fn(async () => { throw new Error('Backend offline') })
+      } as unknown as SsisStudioSessionService
+
+      await expect(listSsisBlueprints(session)).rejects.toThrow('Backend offline')
     })
   })
 })

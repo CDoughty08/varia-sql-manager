@@ -64,8 +64,7 @@ const ssisHostEnvAllowlist = new Set([
  * Execute Process tasks, and 3rd-party COM extensions), retaining only required Windows/.NET/SSIS/SSPI
  * runtime variables and stripping cloud/SQL/Varia credentials and profiler/runtime injection hooks.
  */
-export function scrubSsisHostEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv | undefined {
-  if (!env) return undefined
+export function scrubSsisHostEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const scrubbed: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) continue
@@ -90,7 +89,7 @@ export function ssisHostSpawnSpec(options: {
   env?: NodeJS.ProcessEnv
 }): SsisHostSpawnSpec | undefined {
   if (options.platform !== 'win32') return undefined
-  const env = scrubSsisHostEnv(options.env)
+  const env = scrubSsisHostEnv(options.env ?? process.env)
   if (options.packaged) {
     const command = join(options.resourcesPath, 'ssis-host', 'Varia.SsisHost.exe')
     return { command, args: [], cwd: options.resourcesPath, env, packaged: true, requires: command }

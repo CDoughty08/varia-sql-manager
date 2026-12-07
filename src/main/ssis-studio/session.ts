@@ -1174,6 +1174,7 @@ export class SsisStudioSessionService {
     const createdHandleIds = new Set<string>([handle.id])
     const createdProjectIds: string[] = []
     let newSessionId: string | undefined
+    let committed = false
 
     const commitNewWorkspace = async (nextActive: ActiveWorkspaceState): Promise<void> => {
       for (const oldProjId of priorProjectIds) {
@@ -1187,6 +1188,7 @@ export class SsisStudioSessionService {
       keepIds.add(handle.id)
       this.deps.registry.clearWorkspaceHandles(keepIds)
       this.active = nextActive
+      committed = true
       if (priorSession) {
         await this.requestBackend('ssisStudio.closeSolution', { solutionSessionId: priorSession }).catch(() => {})
       }
@@ -1275,6 +1277,8 @@ export class SsisStudioSessionService {
             for (const s of record.summary.externalScripts) createdHandleIds.add(s.id)
             for (const l of record.summary.variaLayouts) createdHandleIds.add(l.id)
           } catch (error) {
+            this.deps.vault.scrubProjectSession(record.handle.id)
+            this.deps.onProjectSecretsCleared?.(record.handle.id)
             record.summary = {
               ...record.summary,
               state: 'error',
@@ -1398,13 +1402,15 @@ export class SsisStudioSessionService {
       await this.recordRecent(handle.canonicalPath, 'dtsx')
       return this.emitWorkspaceChanged()
     } catch (error) {
-      // Roll back only the partially opened workspace; leave any previously active workspace intact.
-      for (const projId of createdProjectIds) {
-        this.deps.vault.scrubProjectSession(projId)
-      }
-      this.deps.registry.deleteHandles(createdHandleIds)
-      if (newSessionId) {
-        await this.requestBackend('ssisStudio.closeSolution', { solutionSessionId: newSessionId }).catch(() => {})
+      if (!committed) {
+        // Roll back only pre-commit failures so an already-committed workspace is never corrupted.
+        for (const projId of createdProjectIds) {
+          this.deps.vault.scrubProjectSession(projId)
+        }
+        this.deps.registry.deleteHandles(createdHandleIds)
+        if (newSessionId) {
+          await this.requestBackend('ssisStudio.closeSolution', { solutionSessionId: newSessionId }).catch(() => {})
+        }
       }
       throw error
     }

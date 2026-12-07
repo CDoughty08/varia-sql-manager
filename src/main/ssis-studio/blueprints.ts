@@ -103,6 +103,8 @@ async function resolveSolutionRoot(session: SsisStudioSessionService): Promise<s
  * Uses `solutionRoot` when the package resides inside the solution tree, and falls back to
  * `target.canonicalRoot` for external sibling `.dtproj` projects so backend containment
  * validation (`SsisPathGuard.ResolveContainedPath(rootPath, packagePath)`) succeeds cleanly.
+ * Note: cross-root instantiation (applying a blueprint stored under `solutionRoot` directly into
+ * an external sibling project) requires separate backend `blueprintRootPath` / `packageRootPath` support.
  */
 async function resolveEffectiveBlueprintRoot(
   session: SsisStudioSessionService,
@@ -123,14 +125,24 @@ export async function listSsisBlueprints(session: SsisStudioSessionService): Pro
   }
   const merged: SsisBlueprintListResult['blueprints'][number][] = []
   const seenNames = new Set<string>()
+  let succeeded = 0
+  let lastError: unknown
   for (const rootPath of roots) {
-    const res = await session.invokeBackend('ssisStudio.blueprints.list', { rootPath }).catch(() => ({ blueprints: [] }))
-    for (const bp of res.blueprints) {
-      const key = bp.name.toLowerCase()
-      if (seenNames.has(key)) continue
-      seenNames.add(key)
-      merged.push(bp)
+    try {
+      const res = await session.invokeBackend('ssisStudio.blueprints.list', { rootPath })
+      succeeded++
+      for (const bp of res.blueprints) {
+        const key = bp.name.toLowerCase()
+        if (seenNames.has(key)) continue
+        seenNames.add(key)
+        merged.push(bp)
+      }
+    } catch (error) {
+      lastError = error
     }
+  }
+  if (succeeded === 0 && lastError !== undefined) {
+    throw lastError
   }
   return { blueprints: merged }
 }
@@ -298,7 +310,7 @@ export async function checkSsisBlueprintUpdates(
     readonly projectKey?: string
     readonly projectPath?: string
   }
-  const packagesByRoot = new Map<string, CheckPackageDescriptor[]>()
+  const packagesByRoot = new Map<string, { readonly rootPath: string; readonly packages: CheckPackageDescriptor[] }>()
   let solutionSessionId: string | undefined
 
   const pushPackage = (pkgId: string, pkgName: string) => {
@@ -317,7 +329,9 @@ export async function checkSsisBlueprintUpdates(
       const effectiveRoot = isPathContained(solutionRoot, target.canonicalPath, false)
         ? solutionRoot
         : target.canonicalRoot
-      const group = packagesByRoot.get(effectiveRoot) ?? []
+      const rootKey = process.platform === 'linux' ? effectiveRoot : effectiveRoot.toLowerCase()
+      const existing = packagesByRoot.get(rootKey)
+      const group = existing?.packages ?? []
       group.push({
         packageId: target.packageId,
         packageName: pkgName,
@@ -326,7 +340,9 @@ export async function checkSsisBlueprintUpdates(
         ...(target.projectKey ? { projectKey: target.projectKey } : {}),
         ...(projectPath ? { projectPath } : {})
       })
-      packagesByRoot.set(effectiveRoot, group)
+      if (!existing) {
+        packagesByRoot.set(rootKey, { rootPath: effectiveRoot, packages: group })
+      }
     } catch {
       // Skip locked or unavailable package handles.
     }
@@ -351,7 +367,7 @@ export async function checkSsisBlueprintUpdates(
   if (packagesByRoot.size === 0) return { instances: [] }
 
   const allInstances: SsisBlueprintCheckUpdatesResult['instances'][number][] = []
-  for (const [rootPath, packages] of packagesByRoot) {
+  for (const { rootPath, packages } of packagesByRoot.values()) {
     const res = await session.invokeBackend('ssisStudio.blueprints.checkUpdates', {
       rootPath,
       packages,

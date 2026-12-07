@@ -554,8 +554,12 @@ export async function killProcessTree(
  * child environment, applies MSBuild hardening flags, enforces bounded output & timeouts, and kills
  * full process trees on cancel or app `will-quit`.
  */
+const MAX_PRE_CANCELLED_BUILDS = 512
+
 export class ScriptBuildRunner {
   private readonly active = new Map<string, ActiveBuild>()
+  private readonly pending = new Set<string>()
+  private readonly preCancelledIds = new Set<string>()
   private readonly platform: NodeJS.Platform
   private readonly dotnetCommand: string
   private readonly posixKillGraceMs: number
@@ -571,16 +575,29 @@ export class ScriptBuildRunner {
     return this.active.size
   }
 
+  private rememberPreCancelled(buildId: string): void {
+    this.preCancelledIds.delete(buildId)
+    this.preCancelledIds.add(buildId)
+    if (this.preCancelledIds.size > MAX_PRE_CANCELLED_BUILDS) {
+      const oldest = this.preCancelledIds.keys().next().value
+      if (oldest !== undefined) this.preCancelledIds.delete(oldest)
+    }
+  }
+
+  private consumePreCancelled(buildId: string): boolean {
+    return this.preCancelledIds.delete(buildId)
+  }
+
   async runTierABuild(rawRequest: SsisScriptBuildRequest): Promise<SsisScriptBuildResult> {
     const startedAt = Date.now()
     const request = ssisScriptBuildRequestSchema.parse(rawRequest)
 
-    if (this.disposed) {
+    if (this.disposed || this.consumePreCancelled(request.buildId)) {
       return {
         ok: false,
         buildId: request.buildId,
         code: 'BUILD_CANCELLED',
-        error: 'Script build runner is shutting down.',
+        error: this.disposed ? 'Script build runner is shutting down.' : 'SSIS script build was cancelled.',
         cancelled: true,
         durationMs: Date.now() - startedAt,
         stdout: '',
@@ -590,216 +607,222 @@ export class ScriptBuildRunner {
       }
     }
 
-    // Hard RCE boundary: untrusted workspaces can NEVER run dotnet restore or dotnet build.
-    let trusted = false
+    this.pending.add(request.buildId)
     try {
-      trusted = await this.options.isWorkspaceTrusted(request.workspaceRoot)
-    } catch {
-      trusted = false
-    }
-    if (!trusted) {
-      return {
-        ok: false,
-        buildId: request.buildId,
-        code: 'WORKSPACE_UNTRUSTED',
-        error: 'Cannot build SSIS scripts in Restricted (Untrusted) Mode. Trust this workspace folder first.',
-        durationMs: Date.now() - startedAt,
-        stdout: '',
-        stderr: '',
-        outputTruncated: false,
-        diagnostics: []
+      // Hard RCE boundary: untrusted workspaces can NEVER run dotnet restore or dotnet build.
+      let trusted = false
+      try {
+        trusted = await this.options.isWorkspaceTrusted(request.workspaceRoot)
+      } catch {
+        trusted = false
       }
-    }
-
-    // Defense-in-depth: ensure staged project & NuGet.config stay strictly contained inside stagingDir.
-    const projectInStage = await isContainedWithinStaging(request.stagingDir, request.projectFilePath, this.platform)
-    const nugetInStage = await isContainedWithinStaging(request.stagingDir, request.nuGetConfigPath, this.platform)
-    if (!projectInStage || !nugetInStage) {
-      return {
-        ok: false,
-        buildId: request.buildId,
-        code: 'BUILD_FAILED',
-        error: 'Staged script project or NuGet.config path escapes the ephemeral staging directory.',
-        durationMs: Date.now() - startedAt,
-        stdout: '',
-        stderr: '',
-        outputTruncated: false,
-        diagnostics: []
+      if (!trusted) {
+        return {
+          ok: false,
+          buildId: request.buildId,
+          code: 'WORKSPACE_UNTRUSTED',
+          error: 'Cannot build SSIS scripts in Restricted (Untrusted) Mode. Trust this workspace folder first.',
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: []
+        }
       }
-    }
 
-    // Re-check disposed AFTER async trust/realpath awaits so a concurrent killAll(true) never leaks a newly spawned build.
-    if (this.disposed) {
-      return {
-        ok: false,
-        buildId: request.buildId,
-        code: 'BUILD_CANCELLED',
-        error: 'Script build runner is shutting down.',
-        cancelled: true,
-        durationMs: Date.now() - startedAt,
-        stdout: '',
-        stderr: '',
-        outputTruncated: false,
-        diagnostics: []
+      // Defense-in-depth: ensure staged project & NuGet.config stay strictly contained inside stagingDir.
+      const projectInStage = await isContainedWithinStaging(request.stagingDir, request.projectFilePath, this.platform)
+      const nugetInStage = await isContainedWithinStaging(request.stagingDir, request.nuGetConfigPath, this.platform)
+      if (!projectInStage || !nugetInStage) {
+        return {
+          ok: false,
+          buildId: request.buildId,
+          code: 'BUILD_FAILED',
+          error: 'Staged script project or NuGet.config path escapes the ephemeral staging directory.',
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: []
+        }
       }
-    }
 
-    if (this.active.has(request.buildId)) {
-      return {
-        ok: false,
-        buildId: request.buildId,
-        code: 'BUILD_FAILED',
-        error: 'A script build with this buildId is already running.',
-        durationMs: Date.now() - startedAt,
-        stdout: '',
-        stderr: '',
-        outputTruncated: false,
-        diagnostics: []
+      // Re-check disposed and pre-start cancel AFTER async trust/realpath awaits so a concurrent cancel or killAll never spawns dotnet.
+      if (this.disposed || this.consumePreCancelled(request.buildId)) {
+        return {
+          ok: false,
+          buildId: request.buildId,
+          code: 'BUILD_CANCELLED',
+          error: this.disposed ? 'Script build runner is shutting down.' : 'SSIS script build was cancelled.',
+          cancelled: true,
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: []
+        }
       }
-    }
 
-    const entry: ActiveBuild = {
-      buildId: request.buildId,
-      child: null,
-      cancelled: false,
-      timedOut: false
-    }
-    this.active.set(request.buildId, entry)
+      if (this.active.has(request.buildId)) {
+        return {
+          ok: false,
+          buildId: request.buildId,
+          code: 'BUILD_FAILED',
+          error: 'A script build with this buildId is already running.',
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: []
+        }
+      }
 
-    const timeoutMs = request.timeoutMs ?? ssisScriptBuildLimits.defaultBuildTimeoutMs
-    const deadlineAt = startedAt + timeoutMs
-    const env = buildScrubbedBuildEnv(this.options.baseEnv ?? process.env, this.platform)
-    const allowCustom = request.allowCustomTargets === true
+      const entry: ActiveBuild = {
+        buildId: request.buildId,
+        child: null,
+        cancelled: false,
+        timedOut: false
+      }
+      this.active.set(request.buildId, entry)
+      this.pending.delete(request.buildId)
 
-    const stdoutChunks: string[] = []
-    const stderrChunks: string[] = []
-    let remainingOutputBytes: number = ssisScriptBuildLimits.maxOutputBytes
-    let truncated = false
-    let finalExitCode: number | null = 0
+      const timeoutMs = request.timeoutMs ?? ssisScriptBuildLimits.defaultBuildTimeoutMs
+      const deadlineAt = startedAt + timeoutMs
+      const env = buildScrubbedBuildEnv(this.options.baseEnv ?? process.env, this.platform)
+      const allowCustom = request.allowCustomTargets === true
 
-    try {
-      const phases: Array<{ name: 'restore' | 'build'; args: string[] }> = []
-      if (!request.skipRestore) {
+      const stdoutChunks: string[] = []
+      const stderrChunks: string[] = []
+      let remainingOutputBytes: number = ssisScriptBuildLimits.maxOutputBytes
+      let truncated = false
+      let finalExitCode: number | null = 0
+
+      try {
+        const phases: Array<{ name: 'restore' | 'build'; args: string[] }> = []
+        if (!request.skipRestore) {
+          phases.push({
+            name: 'restore',
+            args: buildRestoreArgs(request.projectFilePath, request.nuGetConfigPath, allowCustom)
+          })
+        }
         phases.push({
-          name: 'restore',
-          args: buildRestoreArgs(request.projectFilePath, request.nuGetConfigPath, allowCustom)
+          name: 'build',
+          args: buildCompileArgs(request.projectFilePath, allowCustom)
         })
-      }
-      phases.push({
-        name: 'build',
-        args: buildCompileArgs(request.projectFilePath, allowCustom)
-      })
 
-      for (const phase of phases) {
-        if (entry.cancelled || this.disposed) {
-          entry.cancelled = true
-          break
-        }
-        const remainingMs = deadlineAt - Date.now()
-        if (remainingMs <= 0) {
-          entry.timedOut = true
-          break
-        }
+        for (const phase of phases) {
+          if (entry.cancelled || this.disposed) {
+            entry.cancelled = true
+            break
+          }
+          const remainingMs = deadlineAt - Date.now()
+          if (remainingMs <= 0) {
+            entry.timedOut = true
+            break
+          }
 
-        const spec: ScriptBuildCommandSpec = {
-          command: this.dotnetCommand,
-          args: phase.args,
-          cwd: request.stagingDir,
-          env
-        }
-        const outcome = await this.executePhase(entry, phase.name, spec, remainingMs, remainingOutputBytes)
-        if (outcome.stdout) stdoutChunks.push(outcome.stdout)
-        if (outcome.stderr) stderrChunks.push(outcome.stderr)
-        remainingOutputBytes = Math.max(0, remainingOutputBytes - outcome.capturedBytes)
-        if (outcome.truncated) truncated = true
-        finalExitCode = outcome.exitCode
+          const spec: ScriptBuildCommandSpec = {
+            command: this.dotnetCommand,
+            args: phase.args,
+            cwd: request.stagingDir,
+            env
+          }
+          const outcome = await this.executePhase(entry, phase.name, spec, remainingMs, remainingOutputBytes)
+          if (outcome.stdout) stdoutChunks.push(outcome.stdout)
+          if (outcome.stderr) stderrChunks.push(outcome.stderr)
+          remainingOutputBytes = Math.max(0, remainingOutputBytes - outcome.capturedBytes)
+          if (outcome.truncated) truncated = true
+          finalExitCode = outcome.exitCode
 
-        if (outcome.spawnError) {
-          const combinedStdout = stdoutChunks.join('')
-          const combinedStderr = stderrChunks.join('')
-          return {
-            ok: false,
-            buildId: request.buildId,
-            code: 'BUILD_SPAWN_ERROR',
-            error: `Could not launch ${this.dotnetCommand}: ${outcome.spawnError}`,
-            exitCode: outcome.exitCode,
-            durationMs: Date.now() - startedAt,
-            stdout: combinedStdout,
-            stderr: combinedStderr,
-            outputTruncated: truncated,
-            diagnostics: parseMsBuildDiagnostics(`${combinedStdout}\n${combinedStderr}`)
+          if (outcome.spawnError) {
+            const combinedStdout = stdoutChunks.join('')
+            const combinedStderr = stderrChunks.join('')
+            return {
+              ok: false,
+              buildId: request.buildId,
+              code: 'BUILD_SPAWN_ERROR',
+              error: `Could not launch ${this.dotnetCommand}: ${outcome.spawnError}`,
+              exitCode: outcome.exitCode,
+              durationMs: Date.now() - startedAt,
+              stdout: combinedStdout,
+              stderr: combinedStderr,
+              outputTruncated: truncated,
+              diagnostics: parseMsBuildDiagnostics(`${combinedStdout}\n${combinedStderr}`)
+            }
+          }
+
+          if (entry.cancelled || entry.timedOut || outcome.exitCode !== 0) {
+            break
           }
         }
+      } finally {
+        this.active.delete(request.buildId)
+      }
 
-        if (entry.cancelled || entry.timedOut || outcome.exitCode !== 0) {
-          break
+      const stdout = stdoutChunks.join('')
+      const stderr = stderrChunks.join('')
+      const diagnostics = parseMsBuildDiagnostics(`${stdout}\n${stderr}`)
+      const durationMs = Date.now() - startedAt
+
+      if (entry.timedOut) {
+        return {
+          ok: false,
+          buildId: request.buildId,
+          code: 'BUILD_TIMEOUT',
+          error: `SSIS script build exceeded the ${Math.round(timeoutMs / 1000)} s timeout and was terminated.`,
+          exitCode: finalExitCode,
+          timedOut: true,
+          durationMs,
+          stdout,
+          stderr,
+          outputTruncated: truncated,
+          diagnostics
         }
       }
+
+      if (entry.cancelled) {
+        return {
+          ok: false,
+          buildId: request.buildId,
+          code: 'BUILD_CANCELLED',
+          error: 'SSIS script build was cancelled.',
+          exitCode: finalExitCode,
+          cancelled: true,
+          durationMs,
+          stdout,
+          stderr,
+          outputTruncated: truncated,
+          diagnostics
+        }
+      }
+
+      if (finalExitCode !== 0) {
+        return {
+          ok: false,
+          buildId: request.buildId,
+          code: 'BUILD_FAILED',
+          error: `SSIS script build failed with exit code ${finalExitCode ?? 'unknown'}.`,
+          exitCode: finalExitCode,
+          durationMs,
+          stdout,
+          stderr,
+          outputTruncated: truncated,
+          diagnostics
+        }
+      }
+
+      return {
+        ok: true,
+        buildId: request.buildId,
+        exitCode: 0,
+        durationMs,
+        stdout,
+        stderr,
+        outputTruncated: truncated,
+        diagnostics
+      }
     } finally {
-      this.active.delete(request.buildId)
-    }
-
-    const stdout = stdoutChunks.join('')
-    const stderr = stderrChunks.join('')
-    const diagnostics = parseMsBuildDiagnostics(`${stdout}\n${stderr}`)
-    const durationMs = Date.now() - startedAt
-
-    if (entry.timedOut) {
-      return {
-        ok: false,
-        buildId: request.buildId,
-        code: 'BUILD_TIMEOUT',
-        error: `SSIS script build exceeded the ${Math.round(timeoutMs / 1000)} s timeout and was terminated.`,
-        exitCode: finalExitCode,
-        timedOut: true,
-        durationMs,
-        stdout,
-        stderr,
-        outputTruncated: truncated,
-        diagnostics
-      }
-    }
-
-    if (entry.cancelled) {
-      return {
-        ok: false,
-        buildId: request.buildId,
-        code: 'BUILD_CANCELLED',
-        error: 'SSIS script build was cancelled.',
-        exitCode: finalExitCode,
-        cancelled: true,
-        durationMs,
-        stdout,
-        stderr,
-        outputTruncated: truncated,
-        diagnostics
-      }
-    }
-
-    if (finalExitCode !== 0) {
-      return {
-        ok: false,
-        buildId: request.buildId,
-        code: 'BUILD_FAILED',
-        error: `SSIS script build failed with exit code ${finalExitCode ?? 'unknown'}.`,
-        exitCode: finalExitCode,
-        durationMs,
-        stdout,
-        stderr,
-        outputTruncated: truncated,
-        diagnostics
-      }
-    }
-
-    return {
-      ok: true,
-      buildId: request.buildId,
-      exitCode: 0,
-      durationMs,
-      stdout,
-      stderr,
-      outputTruncated: truncated,
-      diagnostics
+      this.pending.delete(request.buildId)
     }
   }
 
@@ -812,12 +835,12 @@ export class ScriptBuildRunner {
     const startedAt = Date.now()
     const request = ssisScriptTierBBuildRequestSchema.parse(rawRequest)
 
-    if (this.disposed) {
+    if (this.disposed || this.consumePreCancelled(request.buildId)) {
       return {
         ok: false,
         buildId: request.buildId,
         code: 'BUILD_CANCELLED',
-        error: 'Script build runner is shutting down.',
+        error: this.disposed ? 'Script build runner is shutting down.' : 'SSIS script build was cancelled.',
         cancelled: true,
         durationMs: Date.now() - startedAt,
         stdout: '',
@@ -827,82 +850,85 @@ export class ScriptBuildRunner {
       }
     }
 
-    let trusted = false
+    this.pending.add(request.buildId)
     try {
-      trusted = await this.options.isWorkspaceTrusted(request.workspaceRoot)
-    } catch {
-      trusted = false
-    }
-    if (!trusted) {
-      return {
-        ok: false,
-        buildId: request.buildId,
-        code: 'WORKSPACE_UNTRUSTED',
-        error: 'Cannot build Tier B SSIS scripts in Restricted (Untrusted) Mode. Trust this workspace folder first.',
-        durationMs: Date.now() - startedAt,
-        stdout: '',
-        stderr: '',
-        outputTruncated: false,
-        diagnostics: []
+      let trusted = false
+      try {
+        trusted = await this.options.isWorkspaceTrusted(request.workspaceRoot)
+      } catch {
+        trusted = false
       }
-    }
-
-    const workerInStage = await isContainedWithinStaging(request.stagingDir, request.workerProjectFilePath, this.platform)
-    const nugetInStage = await isContainedWithinStaging(request.stagingDir, request.nuGetConfigPath, this.platform)
-    const shouldBuildShim = Boolean(request.buildShim && request.shimProjectFilePath)
-    const shimInStage = shouldBuildShim
-      ? await isContainedWithinStaging(request.stagingDir, request.shimProjectFilePath!, this.platform)
-      : true
-    if (!workerInStage || !nugetInStage || !shimInStage) {
-      return {
-        ok: false,
-        buildId: request.buildId,
-        code: 'BUILD_FAILED',
-        error: 'Staged Tier B project or NuGet.config path escapes the ephemeral staging directory.',
-        durationMs: Date.now() - startedAt,
-        stdout: '',
-        stderr: '',
-        outputTruncated: false,
-        diagnostics: []
+      if (!trusted) {
+        return {
+          ok: false,
+          buildId: request.buildId,
+          code: 'WORKSPACE_UNTRUSTED',
+          error: 'Cannot build Tier B SSIS scripts in Restricted (Untrusted) Mode. Trust this workspace folder first.',
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: []
+        }
       }
-    }
 
-    if (this.disposed) {
-      return {
-        ok: false,
-        buildId: request.buildId,
-        code: 'BUILD_CANCELLED',
-        error: 'Script build runner is shutting down.',
-        cancelled: true,
-        durationMs: Date.now() - startedAt,
-        stdout: '',
-        stderr: '',
-        outputTruncated: false,
-        diagnostics: []
+      const workerInStage = await isContainedWithinStaging(request.stagingDir, request.workerProjectFilePath, this.platform)
+      const nugetInStage = await isContainedWithinStaging(request.stagingDir, request.nuGetConfigPath, this.platform)
+      const shouldBuildShim = Boolean(request.buildShim && request.shimProjectFilePath)
+      const shimInStage = shouldBuildShim
+        ? await isContainedWithinStaging(request.stagingDir, request.shimProjectFilePath!, this.platform)
+        : true
+      if (!workerInStage || !nugetInStage || !shimInStage) {
+        return {
+          ok: false,
+          buildId: request.buildId,
+          code: 'BUILD_FAILED',
+          error: 'Staged Tier B project or NuGet.config path escapes the ephemeral staging directory.',
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: []
+        }
       }
-    }
 
-    if (this.active.has(request.buildId)) {
-      return {
-        ok: false,
-        buildId: request.buildId,
-        code: 'BUILD_FAILED',
-        error: 'A script build with this buildId is already running.',
-        durationMs: Date.now() - startedAt,
-        stdout: '',
-        stderr: '',
-        outputTruncated: false,
-        diagnostics: []
+      if (this.disposed || this.consumePreCancelled(request.buildId)) {
+        return {
+          ok: false,
+          buildId: request.buildId,
+          code: 'BUILD_CANCELLED',
+          error: this.disposed ? 'Script build runner is shutting down.' : 'SSIS script build was cancelled.',
+          cancelled: true,
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: []
+        }
       }
-    }
 
-    const entry: ActiveBuild = {
-      buildId: request.buildId,
-      child: null,
-      cancelled: false,
-      timedOut: false
-    }
-    this.active.set(request.buildId, entry)
+      if (this.active.has(request.buildId)) {
+        return {
+          ok: false,
+          buildId: request.buildId,
+          code: 'BUILD_FAILED',
+          error: 'A script build with this buildId is already running.',
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: []
+        }
+      }
+
+      const entry: ActiveBuild = {
+        buildId: request.buildId,
+        child: null,
+        cancelled: false,
+        timedOut: false
+      }
+      this.active.set(request.buildId, entry)
+      this.pending.delete(request.buildId)
 
     const timeoutMs = request.timeoutMs ?? ssisScriptBuildLimits.defaultBuildTimeoutMs
     const deadlineAt = startedAt + timeoutMs
@@ -1066,12 +1092,18 @@ export class ScriptBuildRunner {
       outputTruncated: truncated,
       diagnostics
     }
+    } finally {
+      this.pending.delete(request.buildId)
+    }
   }
 
-  /** Cancels a single running build and terminates its entire child process tree. */
+  /** Cancels a single running or pre-start build and terminates its entire child process tree. */
   async cancel(buildId: string): Promise<boolean> {
     const entry = this.active.get(buildId)
-    if (!entry) return false
+    if (!entry) {
+      this.rememberPreCancelled(buildId)
+      return this.pending.has(buildId)
+    }
     entry.cancelled = true
     if (entry.child) {
       const child = entry.child

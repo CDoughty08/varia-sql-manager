@@ -545,6 +545,7 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   }
   void ssisRemoteHostRegistry?.tunnels.closeAll()
   ssisScriptEditorHost?.reset()
+  ssisHostExtensions?.clearCache()
   void ssisScriptBuildRunner?.killAll(!relaunch)
   void gitDiffRunner?.killAll()
   ssisDiff?.reset()

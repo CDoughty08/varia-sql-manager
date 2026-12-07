@@ -720,9 +720,9 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
   }
 
   private async cancelAndDrainRemoteLeaves(activeRun: ActiveHybridRun, reason: CancelReason): Promise<void> {
+    const remoteStops: Promise<unknown>[] = []
     if (activeRun.activeRemoteLeaves.size > 0) {
       activeRun.stopping = true
-      const remoteStops: Promise<unknown>[] = []
       for (const leaf of activeRun.activeRemoteLeaves.values()) {
         leaf.cancelled = true
         if (leaf.generation !== undefined && leaf.requestId !== undefined) {
@@ -735,7 +735,20 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
           ).catch(() => {})
         )
       }
-      await Promise.allSettled(remoteStops)
+    }
+    if (remoteStops.length > 0) {
+      let stopTimer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          Promise.allSettled(remoteStops),
+          new Promise<void>(resolve => {
+            stopTimer = setTimeout(resolve, this.remoteStopTimeoutMs)
+            stopTimer.unref?.()
+          })
+        ])
+      } finally {
+        if (stopTimer) clearTimeout(stopTimer)
+      }
     }
     if (activeRun.remoteLeafPromises.size > 0) {
       let graceTimer: ReturnType<typeof setTimeout> | undefined
