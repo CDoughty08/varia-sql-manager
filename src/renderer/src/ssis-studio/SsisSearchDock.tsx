@@ -26,6 +26,8 @@ export interface SsisSearchDockProps {
   readonly loading: boolean
   readonly error: string
   readonly result: SsisSolutionSearchResult | null
+  readonly executedQuery?: string
+  readonly executedMode?: 'search' | 'references'
   readonly focusToken: number
   readonly onOptionsChange: (patch: {
     readonly mode?: 'search' | 'references'
@@ -179,6 +181,8 @@ export default function SsisSearchDock({
   loading,
   error,
   result,
+  executedQuery: executedQueryProp,
+  executedMode: executedModeProp,
   focusToken,
   onOptionsChange,
   onRunSearch,
@@ -215,12 +219,15 @@ export default function SsisSearchDock({
   }, [focusToken])
 
   // Ignore stale results from a different mode until a new search completes in the active mode.
-  const activeResult = result && executedMeta.result === result && executedMeta.mode !== mode
+  // Prefer the authoritative executedQuery/executedMode captured at IPC dispatch time when supplied by SsisStudioService.
+  const effectiveExecutedMode = executedModeProp ?? (executedMeta.result === result ? executedMeta.mode : mode)
+  const effectiveExecutedQuery = executedQueryProp !== undefined
+    ? executedQueryProp
+    : (executedMeta.result === result ? executedMeta.query : query)
+  const activeResult = result && effectiveExecutedMode !== mode
     ? null
     : result
-  const executedQuery = activeResult && executedMeta.result === activeResult
-    ? executedMeta.query
-    : query
+  const executedQuery = effectiveExecutedQuery
   const matches = activeResult?.matches ?? emptyMatches
   const groups = useMemo(() => groupMatches(matches), [matches])
   const categorySet = useMemo(() => new Set(categories), [categories])

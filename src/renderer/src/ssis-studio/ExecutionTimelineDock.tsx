@@ -259,8 +259,14 @@ export default function ExecutionTimelineDock({
   const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => new Set())
   const isLive = snapshot?.isLive === true
   const shouldTick = isLive && snapshot?.status !== 'paused'
-  const [liveExtraMs, setLiveExtraMs] = useState(0)
+  // Tie elapsed tick delta to the snapshot reference so new live snapshots render at +0ms on their very first frame.
+  const [liveClock, setLiveClock] = useState<{ readonly snap: SsisPerfSnapshot | null; readonly extraMs: number }>({
+    snap: snapshot,
+    extraMs: 0
+  })
   const anchorMsRef = useRef(Date.now())
+  const snapshotRef = useRef(snapshot)
+  snapshotRef.current = snapshot
 
   const runKey = snapshot ? `${snapshot.source}:${snapshot.runId ?? snapshot.executionId ?? ''}` : ''
   useEffect(() => {
@@ -269,16 +275,16 @@ export default function ExecutionTimelineDock({
 
   useEffect(() => {
     anchorMsRef.current = Date.now()
-    setLiveExtraMs(0)
+    setLiveClock({ snap: snapshot, extraMs: 0 })
   }, [snapshot])
 
   useEffect(() => {
     if (!shouldTick) {
-      setLiveExtraMs(0)
+      setLiveClock({ snap: snapshotRef.current, extraMs: 0 })
       return
     }
     const handle = setInterval(() => {
-      setLiveExtraMs(Math.max(0, Date.now() - anchorMsRef.current))
+      setLiveClock({ snap: snapshotRef.current, extraMs: Math.max(0, Date.now() - anchorMsRef.current) })
     }, 100)
     return () => clearInterval(handle)
   }, [shouldTick])
@@ -309,7 +315,7 @@ export default function ExecutionTimelineDock({
     </div>
   }
 
-  const tickDeltaMs = shouldTick ? liveExtraMs : 0
+  const tickDeltaMs = shouldTick && liveClock.snap === snapshot ? liveClock.extraMs : 0
   const effectiveTotalDurationMs = snapshot.totalDurationMs + tickDeltaMs
   const hasRunningCriticalSpan = isLive && snapshot.spans.some(s => s.status === 'running' && s.isCriticalPath)
   const effectiveCriticalPathMs = hasRunningCriticalSpan

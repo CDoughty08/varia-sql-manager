@@ -282,9 +282,9 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     let listener: ((event: unknown) => void) | undefined
     const detachViewer = vi.fn(async () => ({ ok: true }))
     const scrubDataViewers = vi.fn(async () => ({ ok: true }))
-    const createProject = vi.fn(async () => makeWorkspace({ name: 'Beta', projects: [] }))
-    const forgetProjectPassword = vi.fn(async () => makeWorkspace())
-    const clearVault = vi.fn(async () => makeWorkspace())
+    const createProject = vi.fn(async () => ({ ok: true as const, value: makeWorkspace({ name: 'Beta', projects: [] }) }))
+    const forgetProjectPassword = vi.fn(async () => ({ ok: true as const, value: makeWorkspace() }))
+    const clearVault = vi.fn(async () => ({ ok: true as const, value: makeWorkspace() }))
 
     let confirmDecision: 'save' | 'discard' | 'cancel' = 'cancel'
     const confirmClose = vi.fn(async (_name: string) => ({ ok: true as const, value: confirmDecision }))
@@ -294,7 +294,16 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       ssisStudio: {
         getWorkspace: vi.fn(async () => ({ ok: true as const, value: makeWorkspace() })),
         listRecent: vi.fn(async () => ({ ok: true as const, value: [] })),
-        listVault: vi.fn(async () => ({ ok: true as const, value: { available: true, entries: [] } })),
+        listVault: vi.fn(async () => ({
+          ok: true as const,
+          value: {
+            available: true,
+            entries: [
+              { id: 'v-1', projectKey: 'proj-1', projectName: 'SalesEtl', savedAt: '2026-12-06T00:00:00Z' },
+              { id: 'v-other', projectKey: 'other-sol-proj', projectName: 'OtherSolutionProj', savedAt: '2026-12-06T00:00:00Z' }
+            ]
+          }
+        })),
         listExecutions: vi.fn(async () => ({ ok: true as const, value: [] })),
         listConnections: vi.fn(async () => ({ ok: true as const, value: [] })),
         listSharedScripts: vi.fn(async () => ({ ok: true as const, value: [] })),
@@ -332,7 +341,8 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     expect(confirmClose).toHaveBeenCalledWith('Data Flow 1')
     expect(svc.getSnapshot().openPackages.some(p => p.id === 'pkg-1')).toBe(true)
 
-    // P0-03: createProject (newSolution), forgetProjectPassword, clearVault honor dirty guard
+    // P0-03 & #5b: createProject (newSolution), matching forgetProjectPassword, clearVault honor dirty guard;
+    // unrelated closed-solution vault entry does NOT prompt for active workspace dirty docs.
     await expect(svc.createProject({
       mode: 'newSolution',
       locationId: 'loc-1',
@@ -347,6 +357,40 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     expect(forgetProjectPassword).not.toHaveBeenCalled()
     await svc.clearVault()
     expect(clearVault).not.toHaveBeenCalled()
+
+    // #5b: Forgetting a vault entry from a closed/other solution must NOT prompt for active dirty docs
+    confirmClose.mockClear()
+    forgetProjectPassword.mockResolvedValueOnce({ ok: true as const, value: makeWorkspace() })
+    await svc.forgetProjectPassword('v-other')
+    expect(confirmClose).not.toHaveBeenCalled()
+    expect(forgetProjectPassword).toHaveBeenCalledWith('v-other')
+    forgetProjectPassword.mockClear()
+
+    // #5a: Discarding Doc 1 then Cancelling Doc 2 must keep Doc 1 in dirtyDocuments
+    svc.registerDirtyDocument({ id: 'pkg:pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', revision: 1 }, vi.fn(async () => true))
+    confirmClose
+      .mockResolvedValueOnce({ ok: true as const, value: 'discard' as const })
+      .mockResolvedValueOnce({ ok: true as const, value: 'cancel' as const })
+    expect(await svc.closePackageGuarded('pkg-1')).toBe(false)
+    expect(svc.getSnapshot().dirtyDocuments.some(d => d.id === 'df:pkg-1:dft-1')).toBe(true)
+    expect(svc.getSnapshot().dirtyDocuments.some(d => d.id === 'pkg:pkg-1')).toBe(true)
+    svc.markDocumentClean('pkg:pkg-1')
+
+    // #11 / P2-28: Overlapping runBusy calls keep busy=true until ALL finish
+    let resolveBusy1!: (v: { ok: true; value: ReturnType<typeof makeWorkspace> }) => void
+    let resolveBusy2!: (v: { ok: true; value: ReturnType<typeof makeWorkspace> }) => void
+    forgetProjectPassword
+      .mockImplementationOnce(() => new Promise(r => { resolveBusy1 = r }))
+      .mockImplementationOnce(() => new Promise(r => { resolveBusy2 = r }))
+    const p1 = svc.forgetProjectPassword('v-other')
+    const p2 = svc.forgetProjectPassword('v-other')
+    expect(svc.getSnapshot().busy).toBe(true)
+    resolveBusy1({ ok: true as const, value: makeWorkspace() })
+    await p1
+    expect(svc.getSnapshot().busy).toBe(true)
+    resolveBusy2({ ok: true as const, value: makeWorkspace() })
+    await p2
+    expect(svc.getSnapshot().busy).toBe(false)
 
     // P0-13: closePackage detaches & scrubs viewers AND tombstones late viewerMeta/viewerBatch
     confirmDecision = 'discard'
@@ -412,6 +456,42 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       truncatedCells: 0
     })
     expect(svc.getSnapshot().liveViewersByPackage['pkg-1']).toBeUndefined()
+
+    // #5c: Coalesced log event queued before rAF flush must NOT be dropped when a tombstoned (no-op) viewer event drains it
+    listener?.({
+      type: 'started',
+      runId: 'run-2',
+      packageId: 'pkg-1',
+      packageName: 'LoadSales.dtsx',
+      startedAt: new Date().toISOString(),
+      skippedExecutableIds: []
+    })
+    const publishedSnapshots: number[] = []
+    const unsubPub = svc.subscribe(() => {
+      publishedSnapshots.push(svc.getSnapshot().executionsByPackage['pkg-1']?.logs.length ?? 0)
+    })
+    listener?.({
+      type: 'log',
+      runId: 'run-2',
+      packageId: 'pkg-1',
+      entries: [{ seq: 1, timestamp: '2026-12-06T03:00:00Z', level: 'info', source: 'Task1', message: 'Queued before noop' }]
+    })
+    // Now send a tombstoned viewerBatch from run-1 (no-op event that drains pending coalesced queue)
+    listener?.({
+      type: 'viewerBatch',
+      runId: 'run-1',
+      packageId: 'pkg-1',
+      viewerId: 'dv-1',
+      seq: 3,
+      iterationIndex: 0,
+      bufferIndex: 2,
+      rows: [['ignored']],
+      totalRowsSeen: 3,
+      truncatedCells: 0
+    })
+    unsubPub()
+    expect(publishedSnapshots).toContain(1)
+    expect(svc.getSnapshot().executionsByPackage['pkg-1']?.logs).toHaveLength(1)
 
     // P1-17: Switching to a different solution prunes stale per-project maps
     ;(svc as unknown as { applyWorkspace: (ws: SsisWorkspaceSnapshot) => void }).applyWorkspace(
@@ -557,19 +637,37 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       expect(host.querySelector('[data-ssis-relative-path="SalesEtl/Project.params"]')).toBeTruthy()
       expect(host.querySelector('[data-ssis-relative-path="SharedScripts/CommonHelpers.cs"]')).toBeTruthy()
 
-      // P2-29: Roving tabIndex keyboard navigation
+      // P2-29 & Round 1 #3: Roving tabIndex keyboard navigation is focus-only (no panel activation on arrows),
+      // Enter activates once (no double fire), and collapsing selectedNodeKey keeps a visible tabIndex=0 stop.
+      const selectSpy = vi.fn()
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: fixture as never,
+          children: createElement(SolutionExplorer, { ...makeProps(''), selectedNodeKey: 'pkg:proj-1:pkg-1', onSelectNode: selectSpy })
+        }))
+      })
       const rows = [...host.querySelectorAll<HTMLElement>('.ssis-tree-row[role="treeitem"]')]
       expect(rows.length).toBeGreaterThan(2)
-      rows[0]!.focus()
+      await act(async () => {
+        rows[0]!.focus()
+      })
       await act(async () => {
         rows[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
       })
       expect(document.activeElement).toBe(rows[1])
+      expect(selectSpy).not.toHaveBeenCalled()
 
-      // P1-25: Collapse All hides shared scripts too
+      await act(async () => {
+        rows[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      expect(selectSpy).toHaveBeenCalledTimes(1)
+
+      // P1-25: Collapse All hides shared scripts AND hides selectedNodeKey ('pkg:pkg-1'), yet a visible row still gets tabIndex=0
       const collapseBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Collapse All"]')!
       await act(async () => { collapseBtn.click() })
       expect(host.querySelector('[data-ssis-relative-path="SharedScripts/CommonHelpers.cs"]')).toBeNull()
+      const collapsedTabStops = [...host.querySelectorAll<HTMLElement>('.ssis-tree-row[role="treeitem"][tabindex="0"]')]
+      expect(collapsedTabStops.length).toBe(1)
 
       // P1-25: Filter matches Project.params and shows empty state on zero matches
       await act(async () => {
@@ -592,7 +690,7 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     }
   })
 
-  it('P1-15, P1-16, P2-20: SsisOperationsService refreshes live/dormant handles and cleans openLastRun listeners', () => {
+  it('P1-15, P1-16, P2-20 & Round 1 #4/#11: SsisOperationsService refreshes dormant handles, cleans openLastRun listeners on dispose, and prevents stale async table reads from overwriting newer status', async () => {
     const fixture = workbenchFixture()
     try {
       fixture.api.push(readyBackend())
@@ -605,8 +703,97 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
       fixture.operations.update(docId, filters => ({ ...filters, caller: 'sa' }))
       expect(handle!.refreshes).toBe(before + 1)
 
-      // P1-16: openLastRun cleans up pending listener when disposed before place settles
-      fixture.operations.openLastRun('c1', 'ETL', 'Sales', 'Load.dtsx')
+      // Round 1 #4: Stale async tasks read from Tick 1 must NOT overwrite Tick 2's newer status overlay
+      fixture.api.executionSsis.mockResolvedValueOnce({
+        ok: true,
+        value: {
+          model: {
+            overview: {
+              id: 501, folder: 'ETL', project: 'Sales', package: 'Load.dtsx',
+              executedAs: 'sa', caller: 'sa', use32bit: false, status: 2,
+              created: '2026-12-06T00:00:00Z', started: '2026-12-06T00:00:01Z', now: '2026-12-06T00:00:05Z'
+            },
+            counts: [],
+            messages: [],
+            truncated: false,
+            tasks: [],
+            tasksTruncated: false,
+            parameters: [],
+            runs: []
+          },
+          elapsedMs: 1
+        }
+      })
+      const execDocId = fixture.operations.openExecution('c1', 501)
+      await flush()
+      const execHandle = fixture.live.handles.find(h => h.spec.source === 'ssis.execution') as FakeLiveHandle | undefined
+      expect(execHandle).toBeDefined()
+      let resolveTick1Rows!: (win: { first: number; count: number; colStart: number; colEnd: number; text: string[]; flags: Uint8Array }) => void
+      const deferredTable = {
+        descriptor: { columns: [{ name: 'path' }], rowsAvailable: 1, truncated: false },
+        handle: {
+          getWindow: () => new Promise(r => { resolveTick1Rows = r as typeof resolveTick1Rows })
+        }
+      }
+      execHandle!.tables.set('ssis.execution.live:1', deferredTable as never)
+      // Tick 1: table 1 changed -> starts async readRows while status=2 (running)
+      execHandle!.deliver({
+        type: 'live.tick',
+        seq: 1,
+        sampledAt: 1000,
+        samples: [{
+          probe: 'ssis.execution.live',
+          costMs: 1,
+          effectiveIntervalMs: 1000,
+          status: [{ id: 'status', value: 2 }, { id: 'totalRows', value: 100 }],
+          tables: [{ table: 1, diff: { added: 1, removed: 0, changed: 0 } }]
+        }]
+      } as never)
+      // Tick 2: status=7 (succeeded), NO table changes (takes the !tasksChanged && !flowsChanged && !countsChanged path)
+      execHandle!.tables.delete('ssis.execution.live:1')
+      execHandle!.deliver({
+        type: 'live.tick',
+        seq: 2,
+        sampledAt: 2000,
+        samples: [{
+          probe: 'ssis.execution.live',
+          costMs: 1,
+          effectiveIntervalMs: 1000,
+          status: [{ id: 'status', value: 7 }, { id: 'totalRows', value: 500 }],
+          tables: []
+        }]
+      } as never)
+      expect(fixture.operations.get(execDocId)?.liveExecution?.status).toBe(7)
+      // Now Tick 1's deferred table read resolves -> MUST merge onto Tick 2's status=7 (NOT overwrite with status=2!)
+      resolveTick1Rows({ first: 0, count: 0, colStart: 0, colEnd: 0, text: [], flags: new Uint8Array() })
+      await flush()
+      expect(fixture.operations.get(execDocId)?.liveExecution?.status).toBe(7)
+
+      // P1-16 & Round 1 #11: openLastRun listener is cleaned up on dispose so late package-runs settlement never navigates
+      let resolvePkgRuns!: (value: unknown) => void
+      fixture.api.packageRunsSsis = vi.fn(() => new Promise(r => { resolvePkgRuns = r })) as never
+      fixture.api.executionSsis.mockClear()
+      let unsubscribed = false
+      const origSubscribe = fixture.ssisPlaces.subscribe.bind(fixture.ssisPlaces)
+      const subSpy = vi.spyOn(fixture.ssisPlaces, 'subscribe').mockImplementation(listener => {
+        const unsub = origSubscribe(listener)
+        return () => { unsubscribed = true; unsub() }
+      })
+      const pkgTab = fixture.operations.openLastRun('c1', 'ETL', 'Sales', 'Load.dtsx')
+      expect(fixture.operations.place(pkgTab)?.kind).toBe('package')
+      expect(unsubscribed).toBe(false)
+      fixture.operations.dispose()
+      expect(unsubscribed).toBe(true)
+      subSpy.mockRestore()
+      resolvePkgRuns({
+        ok: true,
+        value: {
+          model: { folder: 'ETL', project: 'Sales', package: 'Load.dtsx', runs: [{ id: 999, status: 7 }], truncated: false, now: '2026-12-06T00:00:00Z' },
+          elapsedMs: 1
+        }
+      })
+      await flush()
+      expect(fixture.api.executionSsis).not.toHaveBeenCalled()
     } finally {
       fixture.dispose()
     }
@@ -1060,10 +1247,13 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     expect(css).toContain('button.ssis-exec-filter-btn.is-active:hover:not(:disabled)')
     expect(css).not.toContain('.ssis-shared-script-row .ssis-inline-pill.is-hover-only { display: none; }')
     expect(css).toContain('.ssis-problems-toolbar { flex: none; display: flex; flex-wrap: wrap;')
+    expect(css).toContain('.ssis-vault-confirm-all')
+    expect(css).toContain('.ssis-vault-confirm-label')
 
     const shellSrc = readFileSync(resolve('src/renderer/src/ssis-studio/Shell.tsx'), 'utf8')
     expect(shellSrc).toContain('key={unlockProject.id}')
     expect(shellSrc).toContain('key={editorKey}')
+    expect(shellSrc).toContain('exprModalStateRef.current')
 
     const appSrc = readFileSync(resolve('src/renderer/src/App.tsx'), 'utf8')
     expect(appSrc).toContain('initialSql')
@@ -1073,5 +1263,219 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     const shellContrib = readFileSync(resolve('src/renderer/src/contributions/shell.ts'), 'utf8')
     expect(shellContrib).toContain('monaco?.editor?.getEditors?.()')
     expect(shellContrib).toContain("workspace.active !== 'sql'")
+  })
+
+  it('Round 1 #1, #2, #7, #8, #9: ProjectParamsTab secret save/discard, ExecutionOutputLog grouped virtualization, SsisStudioService searchExecutedQuery/Mode, ExecutionTimelineDock zero-jump clock, and SsisPerfImportModal packageName reset', async () => {
+    // #1: ProjectParamsTab Save on reload & unmount preserves staged secret; Discard clears staged secret
+    const sensitiveSnap: SsisProjectParamsSnapshot = {
+      projectKey: 'proj-1',
+      protectionLevel: 'EncryptSensitiveWithPassword',
+      requiresPassword: false,
+      locked: false,
+      parameters: [
+        {
+          id: 'sp-1',
+          name: 'ApiKey',
+          dataType: 18,
+          dataTypeName: 'String',
+          sensitive: true,
+          required: true,
+          hasValue: true,
+          value: null,
+          description: ''
+        }
+      ]
+    }
+    const setSecret = vi.fn(async () => true)
+    const saveParams = vi.fn(async () => sensitiveSnap)
+    let latestSave!: () => Promise<boolean>
+    const ppSave = mount(createElement(ProjectParamsTab, {
+      projectId: 'proj-1',
+      projectName: 'SalesEtl',
+      loadParams: vi.fn(async () => sensitiveSnap),
+      saveParams,
+      setSecret,
+      onDirtyChange: (_dirty, save) => { latestSave = save },
+      onConfirmDirtyReload: async () => await latestSave()
+    }))
+    await flush()
+    // Stage a new secret value
+    const editSecretBtn = [...ppSave.host.querySelectorAll('button')].find(b => b.textContent?.includes('Replace'))!
+    await act(async () => { editSecretBtn.click() })
+    const secretInput = ppSave.host.querySelector<HTMLInputElement>('input[aria-label="New secret value for ApiKey"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(secretInput, 'SuperNewSecret!')
+      secretInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const stageBtn = [...ppSave.host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set')!
+    await act(async () => { stageBtn.click() })
+    await flush()
+    expect(setSecret).toHaveBeenCalledWith(expect.objectContaining({ secretName: 'ApiKey', value: 'SuperNewSecret!' }))
+    setSecret.mockClear()
+
+    // Click Reload and choose Save -> secret must NOT be cleared with value: ''
+    const reloadBtn = ppSave.host.querySelector<HTMLButtonElement>('button[aria-label="Reload Project.params"]')!
+    await act(async () => { reloadBtn.click() })
+    await flush()
+    expect(saveParams).toHaveBeenCalledTimes(1)
+    expect(setSecret).not.toHaveBeenCalledWith(expect.objectContaining({ value: '' }))
+
+    // Unmount immediately after Save -> secret must STILL NOT be cleared
+    act(() => { ppSave.root.unmount() })
+    expect(setSecret).not.toHaveBeenCalledWith(expect.objectContaining({ value: '' }))
+
+    // Discard path on reload -> staged secret IS cleared with value: ''
+    const setSecretDiscard = vi.fn(async () => true)
+    const ppDiscard = mount(createElement(ProjectParamsTab, {
+      projectId: 'proj-1',
+      projectName: 'SalesEtl',
+      loadParams: vi.fn(async () => sensitiveSnap),
+      saveParams: vi.fn(async () => sensitiveSnap),
+      setSecret: setSecretDiscard,
+      onConfirmDirtyReload: async () => true
+    }))
+    await flush()
+    const editSecretBtn2 = [...ppDiscard.host.querySelectorAll('button')].find(b => b.textContent?.includes('Replace'))!
+    await act(async () => { editSecretBtn2.click() })
+    const secretInput2 = ppDiscard.host.querySelector<HTMLInputElement>('input[aria-label="New secret value for ApiKey"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(secretInput2, 'WillDiscard!')
+      secretInput2.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const stageBtn2 = [...ppDiscard.host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set')!
+    await act(async () => { stageBtn2.click() })
+    await flush()
+    setSecretDiscard.mockClear()
+    const reloadBtn2 = ppDiscard.host.querySelector<HTMLButtonElement>('button[aria-label="Reload Project.params"]')!
+    await act(async () => { reloadBtn2.click() })
+    await flush()
+    expect(setSecretDiscard).toHaveBeenCalledWith(expect.objectContaining({ secretName: 'ApiKey', value: '' }))
+
+    // #2: ExecutionOutputLog grouped virtualization renders Group 2 row 0 when scrolled down to Group 2
+    const groupedEntries: ExecutionOutputLogEntry[] = []
+    for (let g = 0; g < 3; g++) {
+      for (let r = 0; r < 120; r++) {
+        groupedEntries.push({
+          seq: g * 120 + r + 1,
+          timestamp: '2026-12-06T03:00:00.000Z',
+          level: 'error',
+          source: `Group_${g}`,
+          message: `Group_${g}_row_${r}`
+        })
+      }
+    }
+    const logMounted = mount(createElement(ExecutionOutputLog, {
+      status: 'failed',
+      packageName: 'Pkg',
+      entries: groupedEntries,
+      errorCount: 360,
+      warningCount: 0,
+      droppedCount: 0,
+      onClear: vi.fn()
+    }))
+    const bodyEl = logMounted.host.querySelector<HTMLDivElement>('.ssis-exec-output-body')!
+    Object.defineProperty(bodyEl, 'clientHeight', { configurable: true, value: 240 })
+    Object.defineProperty(bodyEl, 'scrollHeight', { configurable: true, value: 9000 })
+    // Group 0: header(28) + 120*24(2880) = 2908; Group 1: header(28) + 120*24(2880) = 2908; Group 2 starts at 5816
+    bodyEl.scrollTop = 5820
+    await act(async () => {
+      bodyEl.dispatchEvent(new Event('scroll'))
+    })
+    expect(logMounted.host.textContent).toContain('Group_2_row_0')
+    expect(logMounted.host.textContent).not.toContain('Group_0_row_0')
+
+    // #7: SsisStudioService records executedQuery/executedMode from IPC dispatch time, not mutated current state
+    let resolveSearch!: (res: unknown) => void
+    const searchSvc = new SsisStudioService({
+      platform: 'win32',
+      ssisStudio: {
+        getWorkspace: vi.fn(async () => ({ ok: true as const, value: makeWorkspace() })),
+        listRecent: vi.fn(async () => ({ ok: true as const, value: [] })),
+        listVault: vi.fn(async () => ({ ok: true as const, value: { available: true, entries: [] } })),
+        listExecutions: vi.fn(async () => ({ ok: true as const, value: [] })),
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {},
+        searchSolution: vi.fn(() => new Promise(r => { resolveSearch = r })),
+        findAllReferences: vi.fn(async () => ({ ok: true as const, value: { matches: [], totalMatches: 0, truncated: false, filesIndexed: 1, filesTruncated: false, fromCache: false, elapsedMs: 1, timedOut: false, lockedProjectsSkipped: [] } }))
+      }
+    } as never)
+    searchSvc.setSearchOptions({ mode: 'search', query: 'Alpha' })
+    const searchPromise = searchSvc.runSolutionSearch()
+    // Mutate query & mode while IPC is in flight
+    searchSvc.setSearchOptions({ mode: 'references', query: 'Beta' })
+    resolveSearch({
+      ok: true as const,
+      value: { matches: [], totalMatches: 0, truncated: false, filesIndexed: 1, filesTruncated: false, fromCache: false, elapsedMs: 1, timedOut: false, lockedProjectsSkipped: [] }
+    })
+    await searchPromise
+    expect(searchSvc.getSnapshot().searchExecutedQuery).toBe('Alpha')
+    expect(searchSvc.getSnapshot().searchExecutedMode).toBe('search')
+    searchSvc.dispose()
+
+    // #8: ExecutionTimelineDock renders new live snapshot at +0ms on first frame (no 1-frame elapsed jump)
+    vi.useFakeTimers()
+    const baseLiveSnap: SsisPerfSnapshot = {
+      source: 'local',
+      isLive: true,
+      packageId: 'pkg-1',
+      runId: 'run-live-1',
+      packageName: 'Pkg',
+      status: 'running',
+      statusLabel: 'Running',
+      capturedAt: new Date().toISOString(),
+      totalDurationMs: 1000,
+      criticalPathMs: 1000,
+      peakParallelism: 1,
+      totalRowsProcessed: 0,
+      spansTruncated: false,
+      totalSpanCount: 1,
+      matchedNodeCount: 1,
+      unmatchedNodeCount: 0,
+      warnings: [],
+      spans: [],
+      nodeMetrics: [],
+      dataFlowPaths: [],
+      heatMapByNodeId: {}
+    }
+    const tlMounted = mount(createElement(ExecutionTimelineDock, { snapshot: baseLiveSnap }))
+    await act(async () => { vi.advanceTimersByTime(450) })
+    expect(tlMounted.host.textContent).toContain('1.4')
+    // Swap to a new snapshot (totalDurationMs: 2000) -> first frame must show 2.00s, NOT 2.45s
+    const snap2: SsisPerfSnapshot = { ...baseLiveSnap, totalDurationMs: 2000 }
+    act(() => { tlMounted.root.render(createElement(ExecutionTimelineDock, { snapshot: snap2 })) })
+    expect(tlMounted.host.textContent).toContain('2.00s')
+    expect(tlMounted.host.textContent).not.toContain('2.4')
+    vi.useRealTimers()
+
+    // #9: SsisPerfImportModal resets packageName & runs when packageName prop changes while open
+    const modalMounted = mount(createElement(SsisPerfImportModal, {
+      open: true,
+      packageId: 'pkg-1',
+      packageName: 'FirstPkg.dtsx',
+      connections: [{ id: 'c1', label: 'SQL-PROD' }],
+      onListCatalog: vi.fn(async () => [{ folderId: 1, name: 'ETL', projects: [{ projectId: 10, name: 'Sales', objectVersionLsn: 1, packageCount: 1 }] }]),
+      onListRuns: vi.fn(async () => ({ catalogAvailable: true, runs: [], truncated: false })),
+      onLoadRun: vi.fn(),
+      onImported: vi.fn(),
+      onClose: vi.fn()
+    }))
+    await flush()
+    expect(modalMounted.host.querySelector<HTMLInputElement>('input[aria-label="SSISDB package name"]')!.value).toBe('FirstPkg.dtsx')
+    await act(async () => {
+      modalMounted.root.render(createElement(SsisPerfImportModal, {
+        open: true,
+        packageId: 'pkg-2',
+        packageName: 'SecondPkg.dtsx',
+        connections: [{ id: 'c1', label: 'SQL-PROD' }],
+        onListCatalog: vi.fn(async () => []),
+        onListRuns: vi.fn(async () => ({ catalogAvailable: true, runs: [], truncated: false })),
+        onLoadRun: vi.fn(),
+        onImported: vi.fn(),
+        onClose: vi.fn()
+      }))
+    })
+    expect(modalMounted.host.querySelector<HTMLInputElement>('input[aria-label="SSISDB package name"]')!.value).toBe('SecondPkg.dtsx')
   })
 })

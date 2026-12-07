@@ -188,6 +188,7 @@ export default function SolutionExplorer({
     'folder:shared-scripts': true,
     'folder:blueprints': true
   })
+  const [focusedNodeKey, setFocusedNodeKey] = useState<string | null>(null)
   const prevSolutionIdRef = useRef<string | undefined>(workspace.solutionId)
   const query = filter.trim().toLowerCase()
   const hasWorkspace = workspace.kind !== 'none'
@@ -318,6 +319,70 @@ export default function SolutionExplorer({
     })
   }
 
+  const visibleRowKeys = useMemo(() => {
+    const keys: string[] = []
+    if (filteredSharedScripts.length > 0) {
+      const sharedFolderKey = 'folder:shared-scripts'
+      keys.push(sharedFolderKey)
+      if (query ? true : (expanded[sharedFolderKey] ?? true)) {
+        for (const entry of filteredSharedScripts) keys.push(`shared-script:${entry.sourcePath}`)
+      }
+    }
+    if (filteredBlueprints.length > 0 || (!query && blueprints.length > 0)) {
+      const bpFolderKey = 'folder:blueprints'
+      keys.push(bpFolderKey)
+      if (query ? true : (expanded[bpFolderKey] ?? true)) {
+        for (const bp of filteredBlueprints) keys.push(`blueprint:${bp.name}`)
+      }
+    }
+    if (standaloneMatches && workspace.standalonePackage) {
+      keys.push(`pkg:${workspace.standalonePackage.id}`)
+    }
+    for (const { project, filteredPackages, filteredConns, filteredScripts, filteredLayouts, paramsMatches } of filteredProjects) {
+      const projKey = `project:${project.id}`
+      keys.push(projKey)
+      const projExpanded = project.state === 'loaded' && (query ? true : !!expanded[projKey])
+      if (projExpanded) {
+        if (paramsMatches) keys.push(`params:${project.id}`)
+        if (!query || filteredConns.length > 0) {
+          const connKey = `folder:${project.id}:connections`
+          keys.push(connKey)
+          if (query ? filteredConns.length > 0 : !!expanded[connKey]) {
+            for (const conn of filteredConns) keys.push(`conn:${project.id}:${conn.id}`)
+          }
+        }
+        if (!query || filteredPackages.length > 0) {
+          const pkgKey = `folder:${project.id}:packages`
+          keys.push(pkgKey)
+          if (query ? filteredPackages.length > 0 : !!expanded[pkgKey]) {
+            for (const pkg of filteredPackages) keys.push(`pkg:${project.id}:${pkg.id}`)
+          }
+        }
+        if (filteredScripts.length > 0) {
+          const scrKey = `folder:${project.id}:scripts`
+          keys.push(scrKey)
+          if (query ? true : !!expanded[scrKey]) {
+            for (const script of filteredScripts) keys.push(`script:${project.id}:${script.id}`)
+          }
+        }
+        if (filteredLayouts.length > 0) {
+          const layKey = `folder:${project.id}:layouts`
+          keys.push(layKey)
+          if (query ? true : !!expanded[layKey]) {
+            for (const layout of filteredLayouts) keys.push(`layout:${project.id}:${layout.id}`)
+          }
+        }
+      }
+    }
+    return new Set(keys)
+  }, [filteredSharedScripts, filteredBlueprints, blueprints.length, standaloneMatches, workspace.standalonePackage, filteredProjects, expanded, query])
+
+  const activeTabStopKey = useMemo(() => {
+    if (focusedNodeKey && visibleRowKeys.has(focusedNodeKey)) return focusedNodeKey
+    if (selectedNodeKey && visibleRowKeys.has(selectedNodeKey)) return selectedNodeKey
+    return visibleRowKeys.values().next().value ?? null
+  }, [focusedNodeKey, selectedNodeKey, visibleRowKeys])
+
   const handleTreeKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
     const target = event.target instanceof HTMLElement ? event.target : null
     if (!target) return
@@ -332,9 +397,9 @@ export default function SolutionExplorer({
       const clamped = Math.max(0, Math.min(rows.length - 1, nextIndex))
       const nextRow = rows[clamped]
       if (!nextRow) return
-      nextRow.focus()
       const key = nextRow.getAttribute('data-ssis-node-key')
-      if (key) onSelectNode(key)
+      if (key) setFocusedNodeKey(key)
+      nextRow.focus()
     }
     if (event.key === 'ArrowDown') {
       event.preventDefault()
@@ -366,11 +431,9 @@ export default function SolutionExplorer({
       }
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
-      const key = currentRow.getAttribute('data-ssis-node-key')
-      if (key) onSelectNode(key)
       currentRow.click()
     }
-  }, [onSelectNode])
+  }, [])
 
   const lockedProjects = useMemo(
     () => workspace.projects.filter(project => project.state === 'locked'),
@@ -557,12 +620,23 @@ export default function SolutionExplorer({
         </button>
       </div>}
 
-      <div ref={treeMenuRef} className="ssis-tree-scroll" role="tree" aria-label="Solution Explorer tree" onKeyDown={handleTreeKeyDown}>
+      <div
+        ref={treeMenuRef}
+        className="ssis-tree-scroll"
+        role="tree"
+        aria-label="Solution Explorer tree"
+        onKeyDown={handleTreeKeyDown}
+        onFocus={event => {
+          const row = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[role="treeitem"]') : null
+          const key = row?.getAttribute('data-ssis-node-key')
+          if (key) setFocusedNodeKey(key)
+        }}
+      >
         {(() => {
           let assignedTabStop = false
           const tabIndexFor = (key: string): number => {
-            if (selectedNodeKey === key) { assignedTabStop = true; return 0 }
-            if (!selectedNodeKey && !assignedTabStop) { assignedTabStop = true; return 0 }
+            if (activeTabStopKey === key) { assignedTabStop = true; return 0 }
+            if (!activeTabStopKey && !assignedTabStop) { assignedTabStop = true; return 0 }
             return -1
           }
           if (query && !hasAnyVisibleRow) {

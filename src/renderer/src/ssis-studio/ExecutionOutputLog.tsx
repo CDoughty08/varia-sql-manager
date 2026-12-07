@@ -624,6 +624,7 @@ async function copyTextViaBridge(text: string, onCopyText?: (text: string) => Pr
 const SCROLL_PAUSE_THRESHOLD_PX = 24
 const SCROLL_RESUME_THRESHOLD_PX = 8
 const VIRTUAL_ROW_HEIGHT_PX = 24
+const GROUP_HEADER_HEIGHT_PX = 28
 const VIRTUAL_OVERSCAN_ROWS = 20
 const VIRTUALIZE_THRESHOLD_ROWS = 80
 
@@ -1064,127 +1065,142 @@ export default function ExecutionOutputLog({
           ? (summary || (status === 'idle' ? 'Run the package or selected tasks to stream live IDTSEvents and Data Flow row counts here.' : 'Waiting for execution events…'))
           : 'No execution events match the active filter.'}
       </div> : viewMode === 'grouped' ? <div className="ssis-exec-groups" data-testid="ssis-exec-grouped-list">
-        {groups.map(group => {
-          const expanded = isGroupExpanded(group)
-          const meta = groupStatusMeta(group.status)
-          const filteredSubset = group.entries.length < group.totalEntryCount
-          const eventCountText = filteredSubset
-            ? `${group.entries.length}/${group.totalEntryCount} ${group.totalEntryCount === 1 ? 'event' : 'events'}`
-            : `${group.entries.length} ${group.entries.length === 1 ? 'event' : 'events'}`
-          const canJump = !!(onJumpToNode && group.jumpTarget)
+        {(() => {
+          let totalExpandedRows = 0
+          const expandedFlags = groups.map(group => {
+            const exp = isGroupExpanded(group)
+            if (exp) totalExpandedRows += group.entries.length
+            return exp
+          })
+          const virtualizeGrouped = scrollState.height > 0 && totalExpandedRows > VIRTUALIZE_THRESHOLD_ROWS
+          let cursorY = 0
+          return groups.map((group, groupIndex) => {
+            const expanded = expandedFlags[groupIndex]!
+            const entriesTopPx = cursorY + GROUP_HEADER_HEIGHT_PX
+            const entriesHeightPx = expanded ? group.entries.length * VIRTUAL_ROW_HEIGHT_PX : 0
+            cursorY = entriesTopPx + entriesHeightPx
+            const meta = groupStatusMeta(group.status)
+            const filteredSubset = group.entries.length < group.totalEntryCount
+            const eventCountText = filteredSubset
+              ? `${group.entries.length}/${group.totalEntryCount} ${group.totalEntryCount === 1 ? 'event' : 'events'}`
+              : `${group.entries.length} ${group.entries.length === 1 ? 'event' : 'events'}`
+            const canJump = !!(onJumpToNode && group.jumpTarget)
 
-          return <div
-            key={group.key}
-            className={`ssis-exec-group ${meta.cls}${expanded ? ' is-expanded' : ' is-collapsed'}`}
-            data-group-status={group.status}
-          >
-            <div className="ssis-exec-group-header">
-              <button
-                type="button"
-                className="ssis-exec-group-toggle"
-                aria-expanded={expanded}
-                onClick={() => toggleGroup(group)}
-              >
-                <span className="ssis-exec-group-chevron" aria-hidden="true">
-                  <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
-                </span>
-                <span className={`ssis-exec-group-status ${meta.cls}`} title={meta.label} aria-label={meta.label}>
-                  <Icon name={meta.icon} spin={meta.spin} />
-                </span>
-                <span className="ssis-exec-group-name" title={group.label}>{group.label}</span>
-                <span className="ssis-exec-group-badges">
-                  {group.hostOrigin && (hasHybridOrigins || isRemoteHostOrigin(group.hostOrigin)) && <span
-                    className={`ssis-exec-group-pill ${isRemoteHostOrigin(group.hostOrigin) ? 'is-host-remote' : 'is-host-local'}`}
-                    data-testid="ssis-exec-host-origin-badge"
-                    title={isRemoteHostOrigin(group.hostOrigin)
-                      ? `Executed on remote Windows host (${group.hostOrigin})`
-                      : 'Executed locally on cross-platform .NET engine'}
-                  >
-                    {formatHostOriginBadge(group.hostOrigin)}
-                  </span>}
-                  {group.durationMs !== undefined && <span className="ssis-exec-group-pill is-duration" title="Task duration">
-                    {formatPerfDuration(group.durationMs)}
-                  </span>}
-                  {group.rowsProcessed !== undefined && <span className="ssis-exec-group-pill is-rows" title="Rows processed">
-                    {group.rowsProcessed.toLocaleString()} rows
-                  </span>}
-                  {group.executionCount !== undefined && <span className="ssis-exec-group-pill is-iter" title={`${group.executionCount} loop iterations`}>
-                    {group.executionCount} runs
-                  </span>}
-                  {group.errorCount > 0 && <span className="ssis-exec-group-pill is-err">
-                    {group.errorCount} err
-                  </span>}
-                  {group.warningCount > 0 && <span className="ssis-exec-group-pill is-warn">
-                    {group.warningCount} warn
-                  </span>}
-                  <span className="ssis-exec-group-pill is-count">{eventCountText}</span>
-                </span>
-              </button>
-
-              {canJump && group.jumpTarget && <button
-                type="button"
-                className="ui-button icon-button ssis-exec-jump-btn"
-                title={`Jump to ${group.label} on ${group.jumpTarget.surface === 'dataFlow' ? 'Data Flow' : 'Control Flow'} canvas`}
-                aria-label={`Jump to ${group.label} on canvas`}
-                onClick={() => onJumpToNode!(group.jumpTarget!.nodeId, group.jumpTarget!.surface, group.jumpTarget!.dataFlowTaskId)}
-              >
-                <Icon name="references" />
-              </button>}
-            </div>
-
-            {expanded && <div className="ssis-exec-group-entries">
-              {(() => {
-                const useVirtual = scrollState.height > 0 && group.entries.length > VIRTUALIZE_THRESHOLD_ROWS
-                const startIdx = useVirtual
-                  ? Math.max(0, Math.floor(scrollState.top / VIRTUAL_ROW_HEIGHT_PX) - VIRTUAL_OVERSCAN_ROWS)
-                  : 0
-                const visibleSpan = useVirtual
-                  ? Math.ceil(scrollState.height / VIRTUAL_ROW_HEIGHT_PX) + VIRTUAL_OVERSCAN_ROWS * 2
-                  : group.entries.length
-                const endIdx = useVirtual
-                  ? Math.min(group.entries.length, startIdx + visibleSpan)
-                  : group.entries.length
-                const slice = useVirtual ? group.entries.slice(startIdx, endIdx) : group.entries
-                const topPad = useVirtual ? startIdx * VIRTUAL_ROW_HEIGHT_PX : 0
-                const bottomPad = useVirtual ? Math.max(0, (group.entries.length - endIdx) * VIRTUAL_ROW_HEIGHT_PX) : 0
-                return <>
-                  {topPad > 0 && <div className="ssis-exec-virtual-spacer" style={{ height: `${topPad}px` }} aria-hidden="true" />}
-                  {slice.map((entry, offset) => {
-                    const rowKey = baseGrouped.rowKeyByEntry.get(entry) ?? `${entry.hostOrigin ?? ''}:${entry.seq}:${entry.timestamp}:${startIdx + offset}`
-                    const isCopied = copiedRowKey === rowKey
-                    return <div
-                      key={rowKey}
-                      className={`ssis-exec-log-row is-grouped-entry is-${entry.level}`}
+            return <div
+              key={group.key}
+              className={`ssis-exec-group ${meta.cls}${expanded ? ' is-expanded' : ' is-collapsed'}`}
+              data-group-status={group.status}
+            >
+              <div className="ssis-exec-group-header">
+                <button
+                  type="button"
+                  className="ssis-exec-group-toggle"
+                  aria-expanded={expanded}
+                  onClick={() => toggleGroup(group)}
+                >
+                  <span className="ssis-exec-group-chevron" aria-hidden="true">
+                    <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
+                  </span>
+                  <span className={`ssis-exec-group-status ${meta.cls}`} title={meta.label} aria-label={meta.label}>
+                    <Icon name={meta.icon} spin={meta.spin} />
+                  </span>
+                  <span className="ssis-exec-group-name" title={group.label}>{group.label}</span>
+                  <span className="ssis-exec-group-badges">
+                    {group.hostOrigin && (hasHybridOrigins || isRemoteHostOrigin(group.hostOrigin)) && <span
+                      className={`ssis-exec-group-pill ${isRemoteHostOrigin(group.hostOrigin) ? 'is-host-remote' : 'is-host-local'}`}
+                      data-testid="ssis-exec-host-origin-badge"
+                      title={isRemoteHostOrigin(group.hostOrigin)
+                        ? `Executed on remote Windows host (${group.hostOrigin})`
+                        : 'Executed locally on cross-platform .NET engine'}
                     >
-                      <span className="ssis-exec-log-ts">{formatLogTime(entry.timestamp)}</span>
-                      <span className="ssis-exec-log-lvl">{entry.level.toUpperCase()}</span>
-                      <span className="ssis-exec-log-msg">
-                        {entry.hostOrigin && isRemoteHostOrigin(entry.hostOrigin) && <span
-                          className="ssis-exec-log-origin is-remote"
-                          data-testid="ssis-exec-entry-host-origin"
-                        >
-                          {formatHostOriginBadge(entry.hostOrigin)}
-                        </span>}
-                        {entry.message}
-                        {entry.rows !== undefined && <span className="ssis-exec-log-rows">{entry.rows.toLocaleString()} rows</span>}
-                      </span>
-                      <button
-                        type="button"
-                        className={`ui-button icon-button ssis-exec-row-copy${isCopied ? ' is-copied' : ''}`}
-                        title={isCopied ? 'Copied' : 'Copy log entry'}
-                        aria-label={isCopied ? 'Copied log entry' : `Copy log entry from ${entry.source}`}
-                        onClick={() => { void handleCopyRow(entry, rowKey) }}
+                      {formatHostOriginBadge(group.hostOrigin)}
+                    </span>}
+                    {group.durationMs !== undefined && <span className="ssis-exec-group-pill is-duration" title="Task duration">
+                      {formatPerfDuration(group.durationMs)}
+                    </span>}
+                    {group.rowsProcessed !== undefined && <span className="ssis-exec-group-pill is-rows" title="Rows processed">
+                      {group.rowsProcessed.toLocaleString()} rows
+                    </span>}
+                    {group.executionCount !== undefined && <span className="ssis-exec-group-pill is-iter" title={`${group.executionCount} loop iterations`}>
+                      {group.executionCount} runs
+                    </span>}
+                    {group.errorCount > 0 && <span className="ssis-exec-group-pill is-err">
+                      {group.errorCount} err
+                    </span>}
+                    {group.warningCount > 0 && <span className="ssis-exec-group-pill is-warn">
+                      {group.warningCount} warn
+                    </span>}
+                    <span className="ssis-exec-group-pill is-count">{eventCountText}</span>
+                  </span>
+                </button>
+
+                {canJump && group.jumpTarget && <button
+                  type="button"
+                  className="ui-button icon-button ssis-exec-jump-btn"
+                  title={`Jump to ${group.label} on ${group.jumpTarget.surface === 'dataFlow' ? 'Data Flow' : 'Control Flow'} canvas`}
+                  aria-label={`Jump to ${group.label} on canvas`}
+                  onClick={() => onJumpToNode!(group.jumpTarget!.nodeId, group.jumpTarget!.surface, group.jumpTarget!.dataFlowTaskId)}
+                >
+                  <Icon name="references" />
+                </button>}
+              </div>
+
+              {expanded && <div className="ssis-exec-group-entries">
+                {(() => {
+                  const localTop = scrollState.top - entriesTopPx
+                  const localBottom = scrollState.top + scrollState.height - entriesTopPx
+                  const overscanPx = VIRTUAL_OVERSCAN_ROWS * VIRTUAL_ROW_HEIGHT_PX
+                  if (virtualizeGrouped && (localBottom < -overscanPx || localTop > entriesHeightPx + overscanPx)) {
+                    return <div className="ssis-exec-virtual-spacer" style={{ height: `${entriesHeightPx}px` }} aria-hidden="true" />
+                  }
+                  const startIdx = virtualizeGrouped
+                    ? Math.max(0, Math.floor(Math.max(0, localTop) / VIRTUAL_ROW_HEIGHT_PX) - VIRTUAL_OVERSCAN_ROWS)
+                    : 0
+                  const endIdx = virtualizeGrouped
+                    ? Math.min(group.entries.length, Math.ceil(Math.max(0, localBottom) / VIRTUAL_ROW_HEIGHT_PX) + VIRTUAL_OVERSCAN_ROWS)
+                    : group.entries.length
+                  const slice = virtualizeGrouped ? group.entries.slice(startIdx, endIdx) : group.entries
+                  const topPad = virtualizeGrouped ? startIdx * VIRTUAL_ROW_HEIGHT_PX : 0
+                  const bottomPad = virtualizeGrouped ? Math.max(0, (group.entries.length - endIdx) * VIRTUAL_ROW_HEIGHT_PX) : 0
+                  return <>
+                    {topPad > 0 && <div className="ssis-exec-virtual-spacer" style={{ height: `${topPad}px` }} aria-hidden="true" />}
+                    {slice.map((entry, offset) => {
+                      const rowKey = baseGrouped.rowKeyByEntry.get(entry) ?? `${entry.hostOrigin ?? ''}:${entry.seq}:${entry.timestamp}:${startIdx + offset}`
+                      const isCopied = copiedRowKey === rowKey
+                      return <div
+                        key={rowKey}
+                        className={`ssis-exec-log-row is-grouped-entry is-${entry.level}`}
                       >
-                        <Icon name={isCopied ? 'check' : 'copy'} />
-                      </button>
-                    </div>
-                  })}
-                  {bottomPad > 0 && <div className="ssis-exec-virtual-spacer" style={{ height: `${bottomPad}px` }} aria-hidden="true" />}
-                </>
-              })()}
-            </div>}
-          </div>
-        })}
+                        <span className="ssis-exec-log-ts">{formatLogTime(entry.timestamp)}</span>
+                        <span className="ssis-exec-log-lvl">{entry.level.toUpperCase()}</span>
+                        <span className="ssis-exec-log-msg">
+                          {entry.hostOrigin && isRemoteHostOrigin(entry.hostOrigin) && <span
+                            className="ssis-exec-log-origin is-remote"
+                            data-testid="ssis-exec-entry-host-origin"
+                          >
+                            {formatHostOriginBadge(entry.hostOrigin)}
+                          </span>}
+                          {entry.message}
+                          {entry.rows !== undefined && <span className="ssis-exec-log-rows">{entry.rows.toLocaleString()} rows</span>}
+                        </span>
+                        <button
+                          type="button"
+                          className={`ui-button icon-button ssis-exec-row-copy${isCopied ? ' is-copied' : ''}`}
+                          title={isCopied ? 'Copied' : 'Copy log entry'}
+                          aria-label={isCopied ? 'Copied log entry' : `Copy log entry from ${entry.source}`}
+                          onClick={() => { void handleCopyRow(entry, rowKey) }}
+                        >
+                          <Icon name={isCopied ? 'check' : 'copy'} />
+                        </button>
+                      </div>
+                    })}
+                    {bottomPad > 0 && <div className="ssis-exec-virtual-spacer" style={{ height: `${bottomPad}px` }} aria-hidden="true" />}
+                  </>
+                })()}
+              </div>}
+            </div>
+          })
+        })()}
       </div> : <div className="ssis-exec-flat-list" data-testid="ssis-exec-flat-list">
         {(() => {
           const useVirtual = scrollState.height > 0 && visibleEntries.length > VIRTUALIZE_THRESHOLD_ROWS

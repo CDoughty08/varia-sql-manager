@@ -645,6 +645,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       const flowsChanged = Boolean(dataFlowsTable) && (entry.flowsDirty || sample.tables?.some(t => t.table === 2 && (!t.diff || t.diff.added + t.diff.removed + t.diff.changed > 0)) || !overlay.dataFlows)
       const countsChanged = Boolean(countsTable) && (entry.countsDirty || sample.tables?.some(t => t.table === 3 && (!t.diff || t.diff.added + t.diff.removed + t.diff.changed > 0)) || !overlay.counts)
       if (!tasksChanged && !flowsChanged && !countsChanged) {
+        // Advance tickSeq so any in-flight async table read from an earlier tick merges onto this newer status overlay rather than overwriting it.
+        ++entry.tickSeq
         this.patch(id, { liveExecution: overlay })
       } else {
         const tickSeq = ++entry.tickSeq

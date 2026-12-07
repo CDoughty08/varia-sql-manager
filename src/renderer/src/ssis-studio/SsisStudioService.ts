@@ -355,6 +355,8 @@ export interface SsisStudioSnapshot {
   readonly searchLoading: boolean
   readonly searchError: string
   readonly searchResult: SsisSolutionSearchResult | null
+  readonly searchExecutedQuery: string
+  readonly searchExecutedMode: 'search' | 'references'
   readonly searchFocusToken: number
   readonly pendingNavigationTarget: {
     readonly seq: number
@@ -630,6 +632,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       searchLoading: false,
       searchError: '',
       searchResult: null,
+      searchExecutedQuery: '',
+      searchExecutedMode: 'search',
       searchFocusToken: 0,
       pendingNavigationTarget: null,
       envMatrixByProject: {},
@@ -1054,6 +1058,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         searchLoading: false,
         searchError: '',
         searchResult: null,
+        searchExecutedQuery: '',
+        searchExecutedMode: 'search',
         pendingNavigationTarget: null,
         semanticDiffOpen: false,
         semanticDiffTarget: null
@@ -1114,6 +1120,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   private async confirmDirtyDocs(docs: readonly SsisDirtyDocument[]): Promise<boolean> {
+    const discardedIds: string[] = []
     for (const doc of docs) {
       const decision = unwrap(await this.api.confirmClose(doc.name))
       if (this.disposed || decision === 'cancel') return false
@@ -1128,8 +1135,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         if (current && current.doc.revision !== doc.revision) {
           throw new Error(`${doc.name} changed while confirming close. Review the latest changes before closing.`)
         }
-        this.markDocumentClean(doc.id)
+        discardedIds.push(doc.id)
       }
+    }
+    // Only strip discarded docs from dirtyMap once every prompt succeeded (cancelling a later doc keeps earlier docs dirty).
+    for (const id of discardedIds) {
+      this.markDocumentClean(id)
     }
     return true
   }
@@ -1829,7 +1840,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       const matchingProject = vaultEntry
         ? snap.workspace.projects.find(p => p.projectKey === vaultEntry.projectKey || p.name === vaultEntry.projectName)
         : undefined
-      if (!await this.confirmDirty(matchingProject?.id)) return
+      // Only confirm dirty docs for the affected open project (do not prompt for unrelated open workspaces when forgetting a closed solution's vault entry).
+      if (matchingProject && !await this.confirmDirty(matchingProject.id)) return
       const next = unwrap(await ssis.forgetProjectPassword(entryId))
       if (matchingProject) {
         for (const [id, entry] of [...this.dirtyMap.entries()]) {
@@ -2402,12 +2414,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   applyExecutionEvent(event: SsisExecutionEvent): void {
     if (this.disposed) return
+    const committed = this.rawGetSnapshotFn()
     const base = this.drainPendingBase()
     this.shadowSnapshot = null
     this.pendingExecNotify = false
     this.cancelPendingExecFlush()
     const next = this.reduceExecutionEventBatch(base, [event])
-    if (next !== base) this.publish(next)
+    if (next !== committed) this.publish(next)
   }
 
   private reduceExecutionEventBatch(initialSnap: SsisStudioSnapshot, events: readonly SsisExecutionEvent[]): SsisStudioSnapshot {
@@ -3008,7 +3021,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   clearSearchResults(): void {
-    this.patch({ searchResult: null, searchError: '' })
+    this.patch({ searchResult: null, searchExecutedQuery: '', searchError: '' })
   }
 
   async searchSolution(input: SsisSolutionSearchInput): Promise<SsisSolutionSearchResult> {
@@ -3033,7 +3046,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       this.patch({ searchQuery: options.query })
     }
     if (!queryText) {
-      this.patch({ searchResult: null, searchError: '', searchLoading: false })
+      this.patch({ searchResult: null, searchExecutedQuery: '', searchExecutedMode: cur.searchMode, searchError: '', searchLoading: false })
       return
     }
 
@@ -3047,7 +3060,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
     try {
       const snap = this.getSnapshot()
-      const result = snap.searchMode === 'references'
+      const executedMode = snap.searchMode
+      const result = executedMode === 'references'
         ? await this.findAllReferences({
           symbolName: queryText,
           symbolKind: snap.searchSymbolKind,
@@ -3066,7 +3080,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
           requestId
         })
       if (this.disposed || seq !== this.searchSeq) return
-      this.patch({ searchResult: result, searchLoading: false, searchError: '' })
+      this.patch({
+        searchResult: result,
+        searchExecutedQuery: queryText,
+        searchExecutedMode: executedMode,
+        searchLoading: false,
+        searchError: ''
+      })
     } catch (error) {
       if (this.disposed || seq !== this.searchSeq) return
       const message = error instanceof Error ? error.message : 'SSIS solution search failed.'

@@ -818,6 +818,8 @@ function SsisSearchPanel(_props: IDockviewPanelProps) {
   const searchLoading = useServiceSelector(ssisStudio, s => s.searchLoading)
   const searchError = useServiceSelector(ssisStudio, s => s.searchError)
   const searchResult = useServiceSelector(ssisStudio, s => s.searchResult)
+  const searchExecutedQuery = useServiceSelector(ssisStudio, s => s.searchExecutedQuery)
+  const searchExecutedMode = useServiceSelector(ssisStudio, s => s.searchExecutedMode)
   const searchFocusToken = useServiceSelector(ssisStudio, s => s.searchFocusToken)
   return <SsisSearchDock
     mode={searchMode}
@@ -832,6 +834,8 @@ function SsisSearchPanel(_props: IDockviewPanelProps) {
     loading={searchLoading}
     error={searchError}
     result={searchResult}
+    executedQuery={searchExecutedQuery}
+    executedMode={searchExecutedMode}
     focusToken={searchFocusToken}
     onOptionsChange={patch => ssisStudio.setSearchOptions(patch)}
     onRunSearch={options => { void ssisStudio.runSolutionSearch(options) }}
@@ -995,14 +999,26 @@ function SsisStudioModals({ liveConnections }: { readonly liveConnections: Retur
     readonly request: SsisExpressionEditorRequest
     readonly resolve: (result: SsisExpressionEditorResult) => void
   } | null>(null)
+  const exprModalStateRef = useRef(exprModalState)
+  exprModalStateRef.current = exprModalState
 
   // Wire PR 2A's pluggable Expression Editor hook seam so VariablesDock, PR 2C, and PR 3C-1 open our modal cleanly.
-  useEffect(() => registerExpressionEditorHook(request => new Promise<SsisExpressionEditorResult>(resolve => {
-    setExprModalState(prev => {
-      prev?.resolve({ accepted: false, expression: prev.request.initialExpression })
-      return { request, resolve }
-    })
-  })), [])
+  useEffect(() => {
+    const disposeHook = registerExpressionEditorHook(request => new Promise<SsisExpressionEditorResult>(resolve => {
+      setExprModalState(prev => {
+        prev?.resolve({ accepted: false, expression: prev.request.initialExpression })
+        return { request, resolve }
+      })
+    }))
+    return () => {
+      disposeHook()
+      const pending = exprModalStateRef.current
+      if (pending) {
+        exprModalStateRef.current = null
+        pending.resolve({ accepted: false, expression: pending.request.initialExpression })
+      }
+    }
+  }, [])
 
   const unlockProject = unlockModalProjectId
     ? workspace.projects.find(project => project.id === unlockModalProjectId)

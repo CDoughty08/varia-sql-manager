@@ -90,27 +90,37 @@ export default function SsisPerfImportModal({
   const onListCatalogRef = useRef(onListCatalog)
   onListCatalogRef.current = onListCatalog
   const wasOpenRef = useRef(false)
+  const lastPackageNameRef = useRef(packageName)
+  const connectionsRef = useRef(connections)
+  connectionsRef.current = connections
   const runsSeqRef = useRef(0)
   const openRef = useRef(open)
   openRef.current = open
 
-  // Initialize modal state strictly on open: false -> true (or packageName change while open), never wiping runs on background connection list updates (P1-19).
+  // Initialize modal state strictly on open: false -> true or packageName change while open,
+  // never wiping fetched runs on background connection list updates (P1-19).
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current
+    const packageChangedWhileOpen = open && wasOpenRef.current && lastPackageNameRef.current !== packageName
     wasOpenRef.current = open
+    lastPackageNameRef.current = packageName
     if (!open) {
       runsSeqRef.current += 1
       return
     }
-    if (justOpened) {
+    if (justOpened || packageChangedWhileOpen) {
+      runsSeqRef.current += 1
       setPkgName(normalizePackageFileName(packageName))
       setError('')
       setRuns([])
       setRunsLoadedOnce(false)
       setSelectedExecId(null)
-      setConnectionId(prev => (prev && connections.some(c => c.id === prev) ? prev : (connections[0]?.id ?? '')))
+      if (justOpened) {
+        const list = connectionsRef.current
+        setConnectionId(prev => (prev && list.some(c => c.id === prev) ? prev : (list[0]?.id ?? '')))
+      }
     }
-  }, [open, packageName, connections])
+  }, [open, packageName])
 
   // Keep selected connection valid if the connection list changes while open without clearing runs for unchanged connections.
   useEffect(() => {

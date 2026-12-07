@@ -192,7 +192,11 @@ export default function ProjectParamsTab({
         const ok = await onConfirmDirtyReload()
         if (!ok) return
       }
-      discardStagedSecrets(projectId, rowsRef.current)
+      // Only discard staged secrets on the Discard path; if the user chose Save in onConfirmDirtyReload,
+      // handleSave already persisted them and cleared dirtyRef.current synchronously.
+      if (dirtyRef.current) {
+        discardStagedSecrets(projectId, rowsRef.current)
+      }
     }
     await refresh()
   }, [discardStagedSecrets, onConfirmDirtyReload, projectId, refresh])
@@ -225,9 +229,13 @@ export default function ProjectParamsTab({
         protectionLevel,
         parameters: payload
       })
+      const savedRows = saved.parameters.map(toEditableRow)
+      // Synchronously update refs before React commits so immediate reload or tab-close unmount never discards just-saved secrets.
+      dirtyRef.current = false
+      rowsRef.current = savedRows
       setSnapshot(saved)
       setProtectionLevel(saved.protectionLevel)
-      setRows(saved.parameters.map(toEditableRow))
+      setRows(savedRows)
       setDirty(false)
       setDirtyRevision(0)
       setNotice(`Saved ${saved.parameters.length} ${saved.parameters.length === 1 ? 'parameter' : 'parameters'} to Project.params.`)

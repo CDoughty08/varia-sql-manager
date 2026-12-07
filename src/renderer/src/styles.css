@@ -10083,12 +10083,16 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   flex: none;
   pointer-events: none;
 }
-.ssis-vault-confirm {
+.ssis-vault-confirm-all {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+}
+.ssis-vault-confirm-label {
   font-size: var(--varia-size-xs);
   color: var(--varia-warningForeground);
+  font-weight: 500;
 }
 /* P2-07: Preserve active/pressed colors on SSIS Studio pills, tabs, and chips under pointer hover
    (outranks the global button:hover:not(:disabled) (0,2,1) rule without altering SQL Workbench rules). */
