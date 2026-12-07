@@ -2602,10 +2602,13 @@ internal static class IndexSearch
             p is null ? "\u0001" : p.Kind,
             p?.Schema ?? "\u0001",
             p?.Name ?? "\u0001",
+            o.SsisFolder ?? "\u0001",
+            o.SsisProject ?? "\u0001",
             o.Project ?? "\u0001",
             o.Dataset ?? "\u0001",
             o.Table ?? "\u0001",
-            hit.Folder);
+            hit.Folder,
+            hit.Subtype ?? "\u0001");
     }
 
     private static bool QueryAllowsDetailChildren(SearchQuery query)
@@ -3018,7 +3021,8 @@ internal static class IndexSearch
             };
             return new(ssisRef, table.Folder(at), label, range, modified, definition, table.Subtype(at), parent < 0 ? null : table.Folder(parent), Approximate: hit.Approximate ? true : null);
         }
-        var value = new ObjectRefDto(kind, hit.Database, table.Schema(at), table.Name(at), parent < 0 ? null : new ParentRefDto(table.Kind(parent), table.Schema(parent)!, table.Name(parent)));
+        var value = new ObjectRefDto(kind, hit.Database, table.Schema(at), table.Name(at),
+            parent >= 0 && table.Schema(parent) is { } parentSchema ? new ParentRefDto(table.Kind(parent), parentSchema, table.Name(parent)) : null);
         return new(value, table.Folder(at), label, range, modified,
             definition, table.Subtype(at), parent < 0 ? null : table.Folder(parent), via >= 0 ? new ViaRefDto(table.Schema(via)!, table.Name(via), table.Folder(via)) : null, hit.Approximate ? true : null);
     }

@@ -183,6 +183,7 @@ internal sealed class ColdSearchSession
     private const int ScopeChildBatchLimit = 64;
     private const int PerUnitBlockBatchLimit = 8;
     private const int MaxNamesBlocksPerSlice = 8;
+    private const int MaxStreamedNamesResolveBatch = 8_192;
     private const int ScopeChildScanThreshold = 32;
     /// <summary>Temp scratch reserved at the start of <see cref="ColdSearchSlot.Scratch"/> while assembling in-slot stub Names (512 KiB + 128 B).</summary>
     private const int InSlotNamesTempBytes = 512 * 1024 + 128;
@@ -282,6 +283,9 @@ internal sealed class ColdSearchSession
 
         // Multi-slice continuation for stub-only Names resolution (holds ONLY compact cursor + needed entries, never raw streams/blocks!):
         public StubNamesStreamer? NamesStreamer;
+        public StubNamesScanFilter? NamesScanFilter;
+        public List<int>? StreamedNamesBatch;
+        public int StreamedNamesCursor;
         public PendingChildResolution? PendingChild;
         public PendingDefinitionsBlock? PendingDefBlock;
         // Disk shape table for freshly-built units whose hot Names table uses ObjectShapes.Snapshot while disk blocks use compact file.Shapes:
@@ -713,6 +717,9 @@ internal sealed class ColdSearchSession
     private static void ClearUnitPending(ScanUnit u)
     {
         u.NamesStreamer = null;
+        u.NamesScanFilter = null;
+        u.StreamedNamesBatch = null;
+        u.StreamedNamesCursor = 0;
         u.PendingChild = null;
         u.PendingDefBlock = null;
     }
@@ -869,7 +876,6 @@ internal sealed class ColdSearchSession
                 cmd.Parameters.AddWithValue("@generation", scopeChildCursorGen);
                 cmd.Parameters.AddWithValue("@blockNo", scopeChildCursorBlock);
                 cmd.Parameters.AddWithValue("@mostId", (long)IndexStoreKeys.HashBytes);
-                cmd.Parameters.AddWithValue("@most", IndexStore.MostSealedBlock);
                 cmd.Parameters.AddWithValue("@count", (long)ScopeChildBatchLimit);
                 using var reader = cmd.ExecuteReader();
                 var rows = 0;
@@ -912,7 +918,7 @@ internal sealed class ColdSearchSession
                         }
                     }
 
-                    var blobLen = ReadBlobIntoScratch(reader, 3, 4, slot.BufferA);
+                    var blobLen = ReadBlobIntoScratch(dbSlice, "unit_child_names", reader, 3, 4, 6, IndexStore.MostSealedBlock, slot.BufferA);
                     if (blobLen < 0)
                     {
                         store.ReportColdDamage(snapshot.Epoch, snapshot.ScopeId, u.UnitId, u.PinnedGeneration);
@@ -980,10 +986,10 @@ internal sealed class ColdSearchSession
         }
         if (expectedRaw > InSlotNamesFullCapacity)
         {
-            // Healthy unit whose Names section exceeds the 8 MiB slot scratch: never report cold damage!
-            // Mark partial and continue to ChildNames/Definitions (which stream only needed entries).
-            partial = true;
-            return true;
+            // Healthy unit whose Names section exceeds the 8 MiB slot scratch: stream via StubNamesScanFilter + StubNamesStreamer
+            // across slices without retaining any multi-MiB raw stream or marking partial!
+            sliceStubNames = null;
+            return ScanUnitLargeNamesStep(dbSlice, slot, opener, u, ref sliceBytes, budgetLeft, batchHits, ref totalAdded, token);
         }
 
         // Load Names section directly into slot.Scratch[InSlotNamesTempBytes..] (zero heap MemoryStream, dropped at slice end).
@@ -1053,6 +1059,168 @@ internal sealed class ColdSearchSession
         return true;
     }
 
+    private bool ScanUnitLargeNamesStep(IndexDb.IndexDbSlice dbSlice, ColdSearchSlot slot, IndexStoreKeys.Generation.BlockOpener opener, ScanUnit u,
+        ref long sliceBytes, Func<bool> budgetLeft, List<ObjectSearchHit> batchHits, ref int totalAdded, CancellationToken token)
+    {
+        var summary = u.Summary!;
+        u.NamesScanFilter ??= new StubNamesScanFilter(summary, namesPreFilter, u.DbNameMatchesPreFilter, query, u.HotScannedEntries);
+        var filter = u.NamesScanFilter;
+        if (!filter.Finished)
+        {
+            var outcome = AdvanceStubNamesScanFilter(dbSlice, slot, opener, u, filter, ref sliceBytes, token);
+            if (outcome == BlockOutcome.YieldForNames) return false;
+            if (outcome == BlockOutcome.Damaged)
+            {
+                store.ReportColdDamage(snapshot.Epoch, snapshot.ScopeId, u.UnitId, u.PinnedGeneration);
+                u.Skipped = true;
+                partial = true;
+                ClearUnitPending(u);
+                return true;
+            }
+            if (u.Skipped) { ClearUnitPending(u); return true; }
+            u.DiskShapes = filter.Shapes;
+            if (!budgetLeft()) return false;
+        }
+
+        var unitDb = u.Kind is IndexUnitKind.Server or IndexUnitKind.Agent or IndexUnitKind.Ssis ? null : u.Unit.Database;
+        var bq = u.Kind == IndexUnitKind.Dataset;
+
+        while (true)
+        {
+            if (u.NamesStreamer is null)
+            {
+                u.StreamedNamesBatch ??= new List<int>();
+                var count = filter.CollectNextBatch(ref u.StreamedNamesCursor, u.StreamedNamesBatch, MaxStreamedNamesResolveBatch);
+                if (count == 0)
+                {
+                    u.NamesScanFilter = null;
+                    u.StreamedNamesBatch = null;
+                    u.StreamedNamesCursor = 0;
+                    return true;
+                }
+                u.NamesStreamer = new StubNamesStreamer(summary, u.StreamedNamesBatch);
+            }
+
+            var (status, resolved) = AdvanceStubNamesStreamer(dbSlice, slot, opener, u, ref sliceBytes, token);
+            if (status == BlockOutcome.YieldForNames) return false;
+            if (status == BlockOutcome.Damaged)
+            {
+                store.ReportColdDamage(snapshot.Epoch, snapshot.ScopeId, u.UnitId, u.PinnedGeneration);
+                u.Skipped = true;
+                partial = true;
+                ClearUnitPending(u);
+                return true;
+            }
+            if (resolved is null) { ClearUnitPending(u); return true; }
+
+            var shapes = resolved.Shapes;
+            var nameScratch = ColdSearchSlot.TailNameScratch(slot.Scratch.AsSpan(0, InSlotNamesTempBytes));
+            var checkedCount = 0;
+            foreach (var at in u.StreamedNamesBatch!)
+            {
+                if ((checkedCount++ & 255) == 0) token.ThrowIfCancellationRequested();
+                if (!resolved.TryGetEntry(at, out var eData)) continue;
+                var shape = shapes[eData.Shape];
+                var name = resolved.GetName(at);
+                var schema = resolved.GetSchema(at);
+                var isChild = (eData.Flags & ObjectTable.ChildFlag) != 0;
+                var parent = isChild ? eData.Owner : -1;
+                string? parentKind = null, parentSchema = null, parentName = null, parentFolder = null;
+                var viaIdx = isChild ? -1 : eData.Owner;
+                if (parent >= 0 && resolved.TryGetEntry(parent, out var pData))
+                {
+                    var pShape = shapes[pData.Shape];
+                    parentKind = pShape.Kind;
+                    parentSchema = resolved.GetSchema(parent);
+                    parentName = resolved.GetName(parent);
+                    parentFolder = pShape.Folder;
+                    viaIdx = pData.Owner;
+                }
+                var label = BuildLabel(name, schema, parentSchema, parentName);
+                if (!IndexSearch.MatchNameParts(unitDb, name, schema, parentSchema, parentName, label, query, matcher, fuzzy, dotted, nameScratch,
+                    out var rank, out _, out var from, out var span, out var approximate))
+                    continue;
+
+                (u.ColdNamesMatched ??= []).Add(at);
+                ViaRefDto? via = viaIdx >= 0 && resolved.TryGetEntry(viaIdx, out var vData) && resolved.GetSchema(viaIdx) is { } vSchema
+                    ? new ViaRefDto(vSchema, resolved.GetName(viaIdx), shapes[vData.Shape].Folder)
+                    : null;
+                var modified = FormatModified(eData.Modified, eData.OverflowDate);
+                var shards = bq ? eData.Shards : null;
+                var patchKey = u.ScanDefinitions ? new SearchHitKey(u.Unit.Key, u.Stamp, at) : null;
+                var hit = BuildHit(bq, unitDb, shape, name, schema, parentKind, parentSchema, parentName, parentFolder, label,
+                    [from, span], modified, null, via, approximate, null, shards, patchKey, rank == 0);
+                EmitColdHit(u, at, hit, batchHits, ref totalAdded);
+            }
+            u.StreamedNamesBatch.Clear();
+            if (!budgetLeft()) return false;
+        }
+    }
+
+    private BlockOutcome AdvanceStubNamesScanFilter(IndexDb.IndexDbSlice dbSlice, ColdSearchSlot slot,
+        IndexStoreKeys.Generation.BlockOpener opener, ScanUnit u, StubNamesScanFilter filter, ref long sliceBytes, CancellationToken token)
+    {
+        var totalBlocks = u.Summary!.Blocks[(int)IndexSection.Names];
+        if (totalBlocks <= 0) return BlockOutcome.Damaged;
+
+        var readThisSlice = 0;
+        while (!filter.Finished && readThisSlice < MaxNamesBlocksPerSlice)
+        {
+            token.ThrowIfCancellationRequested();
+            if (totalBlocks == 1)
+            {
+                using var cmd = dbSlice.Command(IndexDbSql.SelectNamesBlockStream);
+                cmd.Parameters.AddWithValue("@unit", u.UnitId);
+                cmd.Parameters.AddWithValue("@generation", u.PinnedGeneration);
+                using var reader = cmd.ExecuteReader();
+                if (!reader.Read()) { u.Skipped = true; partial = true; return BlockOutcome.Ok; }
+                var blobLen = ReadBlobIntoScratch(dbSlice, "unit_names", reader, 0, 1, 2, IndexStore.MostSealedNamesBlock, slot.BufferA);
+                if (blobLen < 0) return BlockOutcome.Damaged;
+                sliceBytes += blobLen;
+                BlocksRead++;
+                if (!opener.TryOpenInPlace(IndexSection.Names, 0, slot.BufferA, blobLen, out var plainLen)) return BlockOutcome.Damaged;
+                BytesDecrypted += plainLen;
+                if (!TryUnframeInSlot(slot, plainLen, out var rawOffset, out var rawLen, out _)) return BlockOutcome.Damaged;
+                filter.NextBlock = 1;
+                readThisSlice++;
+                if (!filter.FeedBlock(slot.Scratch.AsSpan(rawOffset, rawLen), isLastBlock: true)) return BlockOutcome.Damaged;
+            }
+            else
+            {
+                var batch = Math.Min(MaxNamesBlocksPerSlice - readThisSlice, totalBlocks - filter.NextBlock);
+                using var cmd = dbSlice.Command(IndexDbSql.SelectPartsStream);
+                cmd.Parameters.AddWithValue("@unit", u.UnitId);
+                cmd.Parameters.AddWithValue("@generation", u.PinnedGeneration);
+                cmd.Parameters.AddWithValue("@section", (long)IndexSection.Names);
+                cmd.Parameters.AddWithValue("@from", (long)filter.NextBlock);
+                cmd.Parameters.AddWithValue("@count", (long)batch);
+                using var reader = cmd.ExecuteReader();
+                var rows = 0;
+                while (reader.Read())
+                {
+                    rows++;
+                    if (!TryReadInt64(reader, 0, out var blockNoLong) || blockNoLong < 0 || blockNoLong > int.MaxValue) return BlockOutcome.Damaged;
+                    var blockNo = (int)blockNoLong;
+                    if (blockNo != filter.NextBlock) { u.Skipped = true; partial = true; return BlockOutcome.Ok; }
+                    var blobLen = ReadBlobIntoScratch(dbSlice, "parts", reader, 1, 2, 3, IndexStore.MostSealedNamesBlock, slot.BufferA);
+                    if (blobLen < 0) return BlockOutcome.Damaged;
+                    sliceBytes += blobLen;
+                    BlocksRead++;
+                    if (!opener.TryOpenInPlace(IndexSection.Names, blockNo, slot.BufferA, blobLen, out var plainLen)) return BlockOutcome.Damaged;
+                    BytesDecrypted += plainLen;
+                    if (!TryUnframeInSlot(slot, plainLen, out var rawOffset, out var rawLen, out _)) return BlockOutcome.Damaged;
+                    var isLast = blockNo == totalBlocks - 1;
+                    filter.NextBlock = blockNo + 1;
+                    readThisSlice++;
+                    if (!filter.FeedBlock(slot.Scratch.AsSpan(rawOffset, rawLen), isLast)) return BlockOutcome.Damaged;
+                    if (filter.Finished || readThisSlice >= MaxNamesBlocksPerSlice) break;
+                }
+                if (rows == 0) { u.Skipped = true; partial = true; return BlockOutcome.Ok; }
+            }
+        }
+        return filter.Finished ? BlockOutcome.Ok : BlockOutcome.YieldForNames;
+    }
+
     // ---- Per-unit Cold ChildNames scanning ----
 
     /// <summary>Tiny cross-slice marker for a ChildNames block waiting on <see cref="StubNamesStreamer"/> (zero raw block bytes retained).</summary>
@@ -1085,12 +1253,11 @@ internal sealed class ColdSearchSession
         while (u.NextBlock < totalBlocks)
         {
             if (!budgetLeft()) return false;
-            using var cmd = dbSlice.Command(IndexDbSql.SelectChildNames);
+            using var cmd = dbSlice.Command(IndexDbSql.SelectChildNamesStream);
             cmd.Parameters.AddWithValue("@unit", u.UnitId);
             cmd.Parameters.AddWithValue("@generation", u.PinnedGeneration);
             cmd.Parameters.AddWithValue("@from", (long)u.NextBlock);
             cmd.Parameters.AddWithValue("@count", (long)PerUnitBlockBatchLimit);
-            cmd.Parameters.AddWithValue("@most", IndexStore.MostSealedBlock);
             using var reader = cmd.ExecuteReader();
             var rows = 0;
             while (reader.Read())
@@ -1111,7 +1278,7 @@ internal sealed class ColdSearchSession
                     partial = true;
                     return true;
                 }
-                var blobLen = ReadBlobIntoScratch(reader, 1, 2, slot.BufferA);
+                var blobLen = ReadBlobIntoScratch(dbSlice, "unit_child_names", reader, 1, 2, 3, IndexStore.MostSealedBlock, slot.BufferA);
                 if (blobLen < 0)
                 {
                     store.ReportColdDamage(snapshot.Epoch, snapshot.ScopeId, u.UnitId, u.PinnedGeneration);
@@ -1168,12 +1335,11 @@ internal sealed class ColdSearchSession
         }
 
         // Re-read this single ChildNames block ONCE now that the compact resolved parent entries are ready.
-        using var cmd = dbSlice.Command(IndexDbSql.SelectChildNames);
+        using var cmd = dbSlice.Command(IndexDbSql.SelectChildNamesStream);
         cmd.Parameters.AddWithValue("@unit", u.UnitId);
         cmd.Parameters.AddWithValue("@generation", u.PinnedGeneration);
         cmd.Parameters.AddWithValue("@from", (long)pending.BlockNo);
         cmd.Parameters.AddWithValue("@count", 1L);
-        cmd.Parameters.AddWithValue("@most", IndexStore.MostSealedBlock);
         using var reader = cmd.ExecuteReader();
         if (!reader.Read() || !TryReadInt64(reader, 0, out var readBlockNo) || readBlockNo != pending.BlockNo)
         {
@@ -1181,7 +1347,7 @@ internal sealed class ColdSearchSession
             partial = true;
             return BlockOutcome.Ok;
         }
-        var blobLen = ReadBlobIntoScratch(reader, 1, 2, slot.BufferA);
+        var blobLen = ReadBlobIntoScratch(dbSlice, "unit_child_names", reader, 1, 2, 3, IndexStore.MostSealedBlock, slot.BufferA);
         if (blobLen < 0) return BlockOutcome.Damaged;
         sliceBytes += blobLen;
         BlocksRead++;
@@ -1531,13 +1697,12 @@ internal sealed class ColdSearchSession
         while (u.NextBlock < totalBlocks)
         {
             if (!budgetLeft()) return false;
-            using var cmd = dbSlice.Command(IndexDbSql.SelectParts);
+            using var cmd = dbSlice.Command(IndexDbSql.SelectPartsStream);
             cmd.Parameters.AddWithValue("@unit", u.UnitId);
             cmd.Parameters.AddWithValue("@generation", u.PinnedGeneration);
             cmd.Parameters.AddWithValue("@section", (long)IndexSection.Definitions);
             cmd.Parameters.AddWithValue("@from", (long)u.NextBlock);
             cmd.Parameters.AddWithValue("@count", (long)PerUnitBlockBatchLimit);
-            cmd.Parameters.AddWithValue("@most", IndexStore.MostSealedBlock);
             using var reader = cmd.ExecuteReader();
             var rows = 0;
             while (reader.Read())
@@ -1559,7 +1724,7 @@ internal sealed class ColdSearchSession
                 }
                 // Drop any prior in-slot stub Names reference because reading this Definitions block reuses slot.Scratch.
                 sliceStubNames = null;
-                var blobLen = ReadBlobIntoScratch(reader, 1, 2, slot.BufferA);
+                var blobLen = ReadBlobIntoScratch(dbSlice, "parts", reader, 1, 2, 3, IndexStore.MostSealedBlock, slot.BufferA);
                 if (blobLen < 0)
                 {
                     store.ReportColdDamage(snapshot.Epoch, snapshot.ScopeId, u.UnitId, u.PinnedGeneration);
@@ -2081,13 +2246,12 @@ internal sealed class ColdSearchSession
         var readLimit = Math.Min(destOffset, (int)IndexStore.MostSealedNamesBlock);
         if (totalBlocks == 1)
         {
-            using var cmd = dbSlice.Command(IndexDbSql.SelectNamesBlock);
+            using var cmd = dbSlice.Command(IndexDbSql.SelectNamesBlockStream);
             cmd.Parameters.AddWithValue("@unit", u.UnitId);
             cmd.Parameters.AddWithValue("@generation", u.PinnedGeneration);
-            cmd.Parameters.AddWithValue("@most", IndexStore.MostSealedNamesBlock);
             using var reader = cmd.ExecuteReader();
             if (!reader.Read()) { u.Skipped = true; partial = true; return null; }
-            var blobLen = ReadBlobIntoScratch(reader, 0, 1, slot.Scratch.AsSpan(0, readLimit));
+            var blobLen = ReadBlobIntoScratch(dbSlice, "unit_names", reader, 0, 1, 2, IndexStore.MostSealedNamesBlock, slot.Scratch.AsSpan(0, readLimit));
             if (blobLen < 0 || !AppendNamesBlock(0, blobLen))
             {
                 store.ReportColdDamage(snapshot.Epoch, snapshot.ScopeId, u.UnitId, u.PinnedGeneration);
@@ -2104,13 +2268,12 @@ internal sealed class ColdSearchSession
             {
                 token.ThrowIfCancellationRequested();
                 var batch = Math.Min(MaxNamesBlocksPerSlice, totalBlocks - nextBlock);
-                using var cmd = dbSlice.Command(IndexDbSql.SelectParts);
+                using var cmd = dbSlice.Command(IndexDbSql.SelectPartsStream);
                 cmd.Parameters.AddWithValue("@unit", u.UnitId);
                 cmd.Parameters.AddWithValue("@generation", u.PinnedGeneration);
                 cmd.Parameters.AddWithValue("@section", (long)IndexSection.Names);
                 cmd.Parameters.AddWithValue("@from", (long)nextBlock);
                 cmd.Parameters.AddWithValue("@count", (long)batch);
-                cmd.Parameters.AddWithValue("@most", IndexStore.MostSealedNamesBlock);
                 using var reader = cmd.ExecuteReader();
                 var rows = 0;
                 while (reader.Read())
@@ -2125,7 +2288,7 @@ internal sealed class ColdSearchSession
                     }
                     var blockNo = (int)blockNoLong;
                     if (blockNo != nextBlock) { u.Skipped = true; partial = true; return null; }
-                    var blobLen = ReadBlobIntoScratch(reader, 1, 2, slot.Scratch.AsSpan(0, readLimit));
+                    var blobLen = ReadBlobIntoScratch(dbSlice, "parts", reader, 1, 2, 3, IndexStore.MostSealedNamesBlock, slot.Scratch.AsSpan(0, readLimit));
                     if (blobLen < 0 || !AppendNamesBlock(blockNo, blobLen))
                     {
                         store.ReportColdDamage(snapshot.Epoch, snapshot.ScopeId, u.UnitId, u.PinnedGeneration);
@@ -2167,13 +2330,12 @@ internal sealed class ColdSearchSession
             token.ThrowIfCancellationRequested();
             if (totalBlocks == 1)
             {
-                using var cmd = dbSlice.Command(IndexDbSql.SelectNamesBlock);
+                using var cmd = dbSlice.Command(IndexDbSql.SelectNamesBlockStream);
                 cmd.Parameters.AddWithValue("@unit", u.UnitId);
                 cmd.Parameters.AddWithValue("@generation", u.PinnedGeneration);
-                cmd.Parameters.AddWithValue("@most", IndexStore.MostSealedNamesBlock);
                 using var reader = cmd.ExecuteReader();
                 if (!reader.Read()) { u.Skipped = true; partial = true; u.NamesStreamer = null; return (BlockOutcome.Ok, null); }
-                var blobLen = ReadBlobIntoScratch(reader, 0, 1, slot.BufferA);
+                var blobLen = ReadBlobIntoScratch(dbSlice, "unit_names", reader, 0, 1, 2, IndexStore.MostSealedNamesBlock, slot.BufferA);
                 if (blobLen < 0) return (BlockOutcome.Damaged, null);
                 sliceBytes += blobLen;
                 BlocksRead++;
@@ -2187,13 +2349,12 @@ internal sealed class ColdSearchSession
             else
             {
                 var batch = Math.Min(MaxNamesBlocksPerSlice - readThisSlice, totalBlocks - streamer.NextBlock);
-                using var cmd = dbSlice.Command(IndexDbSql.SelectParts);
+                using var cmd = dbSlice.Command(IndexDbSql.SelectPartsStream);
                 cmd.Parameters.AddWithValue("@unit", u.UnitId);
                 cmd.Parameters.AddWithValue("@generation", u.PinnedGeneration);
                 cmd.Parameters.AddWithValue("@section", (long)IndexSection.Names);
                 cmd.Parameters.AddWithValue("@from", (long)streamer.NextBlock);
                 cmd.Parameters.AddWithValue("@count", (long)batch);
-                cmd.Parameters.AddWithValue("@most", IndexStore.MostSealedNamesBlock);
                 using var reader = cmd.ExecuteReader();
                 var rows = 0;
                 while (reader.Read())
@@ -2202,7 +2363,7 @@ internal sealed class ColdSearchSession
                     if (!TryReadInt64(reader, 0, out var blockNoLong) || blockNoLong < 0 || blockNoLong > int.MaxValue) return (BlockOutcome.Damaged, null);
                     var blockNo = (int)blockNoLong;
                     if (blockNo != streamer.NextBlock) { u.Skipped = true; partial = true; u.NamesStreamer = null; return (BlockOutcome.Ok, null); }
-                    var blobLen = ReadBlobIntoScratch(reader, 1, 2, slot.BufferA);
+                    var blobLen = ReadBlobIntoScratch(dbSlice, "parts", reader, 1, 2, 3, IndexStore.MostSealedNamesBlock, slot.BufferA);
                     if (blobLen < 0) return (BlockOutcome.Damaged, null);
                     sliceBytes += blobLen;
                     BlocksRead++;
@@ -2266,26 +2427,24 @@ internal sealed class ColdSearchSession
         int blobLen;
         if (totalBlocks == 1)
         {
-            using var cmd = dbSlice.Command(IndexDbSql.SelectNamesBlock);
+            using var cmd = dbSlice.Command(IndexDbSql.SelectNamesBlockStream);
             cmd.Parameters.AddWithValue("@unit", u.UnitId);
             cmd.Parameters.AddWithValue("@generation", u.PinnedGeneration);
-            cmd.Parameters.AddWithValue("@most", IndexStore.MostSealedNamesBlock);
             using var reader = cmd.ExecuteReader();
             if (!reader.Read()) return null;
-            blobLen = ReadBlobIntoScratch(reader, 0, 1, slot.Scratch.AsSpan(0, tempCap));
+            blobLen = ReadBlobIntoScratch(dbSlice, "unit_names", reader, 0, 1, 2, IndexStore.MostSealedNamesBlock, slot.Scratch.AsSpan(0, tempCap));
         }
         else
         {
-            using var cmd = dbSlice.Command(IndexDbSql.SelectParts);
+            using var cmd = dbSlice.Command(IndexDbSql.SelectPartsStream);
             cmd.Parameters.AddWithValue("@unit", u.UnitId);
             cmd.Parameters.AddWithValue("@generation", u.PinnedGeneration);
             cmd.Parameters.AddWithValue("@section", (long)IndexSection.Names);
             cmd.Parameters.AddWithValue("@from", 0L);
             cmd.Parameters.AddWithValue("@count", 1L);
-            cmd.Parameters.AddWithValue("@most", IndexStore.MostSealedNamesBlock);
             using var reader = cmd.ExecuteReader();
             if (!reader.Read() || !TryReadInt64(reader, 0, out var blockNo) || blockNo != 0) return null;
-            blobLen = ReadBlobIntoScratch(reader, 1, 2, slot.Scratch.AsSpan(0, tempCap));
+            blobLen = ReadBlobIntoScratch(dbSlice, "parts", reader, 1, 2, 3, IndexStore.MostSealedNamesBlock, slot.Scratch.AsSpan(0, tempCap));
         }
         if (blobLen < 0) return null;
         sliceBytes += blobLen;
@@ -2374,8 +2533,10 @@ internal sealed class ColdSearchSession
         }
     }
 
-    private static string BuildLabel(string name, string? schema, string? parentSchema, string? parentName) =>
-        schema is not null ? schema + "." + name : parentName is not null ? parentSchema + "." + parentName + "." + name : name;
+    internal static string BuildLabel(string name, string? schema, string? parentSchema, string? parentName) =>
+        parentName is not null
+            ? (parentSchema is not null ? parentSchema + "." : "") + parentName + "." + (schema is not null ? schema + "." : "") + name
+            : schema is not null ? schema + "." + name : name;
 
     private static string? FormatModified(uint value, int at, IReadOnlyDictionary<int, DateTime>? dates) =>
         FormatModified(value, value == uint.MaxValue && dates is not null && dates.TryGetValue(at, out var found) ? found : null);
@@ -2391,7 +2552,7 @@ internal sealed class ColdSearchSession
         return dt?.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
     }
 
-    private static ObjectSearchHit BuildHit(bool bigQuery, string? database, ObjectShapes.Shape shape, string name, string? schema,
+    internal static ObjectSearchHit BuildHit(bool bigQuery, string? database, ObjectShapes.Shape shape, string name, string? schema,
         string? parentKind, string? parentSchema, string? parentName, string? parentFolder, string label,
         int[]? range, string? modified, DefinitionMatch? definition, ViaRefDto? via, bool approximate,
         string? colType, BigQueryShardsDto? shards, SearchHitKey? patchKey, bool exact)
@@ -2404,14 +2565,28 @@ internal sealed class ColdSearchSession
                 : parentName is not null
                     ? new ObjectRefDto(shape.Kind, Name: name, Project: database, Dataset: parentSchema, Table: parentName)
                     : new ObjectRefDto(shape.Kind, Name: name, Project: database, Dataset: schema);
+            via = null;
+        }
+        else if (shape.Kind.StartsWith("ssis", StringComparison.Ordinal))
+        {
+            obj = shape.Kind switch
+            {
+                "ssisFolder" => new ObjectRefDto(shape.Kind, Name: name),
+                "ssisProject" or "ssisEnvironment" => new ObjectRefDto(shape.Kind, Name: name, SsisFolder: schema),
+                "ssisPackage" => new ObjectRefDto(shape.Kind, Name: name, SsisFolder: parentName is not null ? parentSchema : null, SsisProject: parentName),
+                "ssisParameter" => new ObjectRefDto(shape.Kind, Schema: schema, Name: name, SsisFolder: parentName is not null ? parentSchema : null, SsisProject: parentName),
+                "ssisEnvironmentVariable" => new ObjectRefDto(shape.Kind, Schema: parentName, Name: name, SsisFolder: parentName is not null ? parentSchema : null),
+                _ => new ObjectRefDto(shape.Kind, Name: name)
+            };
+            via = null;
         }
         else
         {
             obj = new ObjectRefDto(shape.Kind, database, schema, name,
-                parentName is not null ? new ParentRefDto(parentKind!, parentSchema!, parentName) : null);
+                parentName is not null && parentSchema is not null ? new ParentRefDto(parentKind!, parentSchema, parentName) : null);
         }
         return new ObjectSearchHit(obj, shape.Folder, label, range, modified, definition, shape.Subtype, parentFolder,
-            bigQuery ? null : via, approximate ? true : null, colType, shards, patchKey, exact ? true : null);
+            via, approximate ? true : null, colType, shards, patchKey, exact ? true : null);
     }
 
     private static string DecodeTextBytes(byte form, ReadOnlySpan<byte> bytes) =>
@@ -2428,14 +2603,12 @@ internal sealed class ColdSearchSession
         reader.IsDBNull(column) || !TryReadInt64(reader, lengthColumn, out var len) || len < 0 || len > most || reader.GetFieldType(column) != typeof(byte[])
             ? null : (byte[])reader.GetValue(column);
 
-    private static int ReadBlobIntoScratch(SqliteDataReader reader, int column, int lengthColumn, Span<byte> scratch)
+    private static int ReadBlobIntoScratch(IndexDb.IndexDbSlice dbSlice, string table, SqliteDataReader reader,
+        int rowidColumn, int lengthColumn, int typeColumn, long most, Span<byte> scratch)
     {
-        if (reader.IsDBNull(column) || !TryReadInt64(reader, lengthColumn, out var len) || reader.GetFieldType(column) != typeof(byte[])) return -1;
-        if (len <= 0 || len > scratch.Length) return -1;
-        // Read via GetValue (sqlite3_column_blob) rather than GetBytes/GetStream: computed CASE WHEN columns have no
-        // origin table/column, which crashes Microsoft.Data.Sqlite's incremental blob metadata lookup.
-        if (reader.GetValue(column) is not byte[] bytes || bytes.Length != len) return -1;
-        bytes.CopyTo(scratch);
-        return bytes.Length;
+        if (!TryReadInt64(reader, rowidColumn, out var rowid) || !TryReadInt64(reader, lengthColumn, out var len)) return -1;
+        if (reader.IsDBNull(typeColumn) || !string.Equals(reader.GetString(typeColumn), "blob", StringComparison.Ordinal)) return -1;
+        if (len <= 0 || len > most || len > scratch.Length) return -1;
+        return dbSlice.ReadBlob(table, "block", rowid, (int)len, scratch);
     }
 }

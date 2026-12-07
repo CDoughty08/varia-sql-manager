@@ -197,6 +197,9 @@ internal static class ColdSearchBench
     private static async Task MeasureColdScanAsync(string label, ObjectSearchService service, string connId, ObjectSearchArgs args, bool bypassPreFilter, long diskBytes, long rawBytes)
     {
         service.BypassColdPreFilterForTests = bypassPreFilter;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        var allocBefore = GC.GetTotalAllocatedBytes(precise: true);
+        var gen2Before = GC.CollectionCount(2);
         var watch = Stopwatch.StartNew();
         var hot = service.Search(args, CancellationToken.None);
         var hits = 0;
@@ -214,14 +217,19 @@ internal static class ColdSearchBench
             }
         }
         watch.Stop();
+        var allocMiB = (GC.GetTotalAllocatedBytes(precise: true) - allocBefore) / (double)MiB;
+        var gen2 = GC.CollectionCount(2) - gen2Before;
         service.BypassColdPreFilterForTests = false;
         var sec = Math.Max(0.001, watch.Elapsed.TotalSeconds);
-        Console.WriteLine($"  {label}: {watch.ElapsedMilliseconds,6:N0} ms | hits={hits,3} | batches={batches,3} | partial={partial} | disk={(diskBytes / (double)MiB) / sec,6:F1} MiB/s | rawUTF8={(rawBytes / (double)MiB) / sec,7:F1} MiB/s");
+        Console.WriteLine($"  {label}: {watch.ElapsedMilliseconds,6:N0} ms | hits={hits,3} | batches={batches,3} | partial={partial} | disk={(diskBytes / (double)MiB) / sec,6:F1} MiB/s | rawUTF8={(rawBytes / (double)MiB) / sec,7:F1} MiB/s | alloc={allocMiB,6:F1} MiB | gen2={gen2}");
     }
 
     private static async Task MeasureChildScanAsync(string label, ObjectSearchService service, string connId, ObjectSearchArgs args, bool bypassPreFilter, int units, long diskBytes)
     {
         service.BypassColdPreFilterForTests = bypassPreFilter;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        var allocBefore = GC.GetTotalAllocatedBytes(precise: true);
+        var gen2Before = GC.CollectionCount(2);
         var watch = Stopwatch.StartNew();
         var hot = service.Search(args, CancellationToken.None);
         var hits = 0;
@@ -239,9 +247,11 @@ internal static class ColdSearchBench
             }
         }
         watch.Stop();
+        var allocMiB = (GC.GetTotalAllocatedBytes(precise: true) - allocBefore) / (double)MiB;
+        var gen2 = GC.CollectionCount(2) - gen2Before;
         service.BypassColdPreFilterForTests = false;
         var sec = Math.Max(0.001, watch.Elapsed.TotalSeconds);
-        Console.WriteLine($"  {label}: {watch.ElapsedMilliseconds,6:N0} ms | hits={hits,3} | batches={batches,3} | partial={partial} | {units / sec,7:N0} units/s | disk={(diskBytes / (double)MiB) / sec,6:F1} MiB/s");
+        Console.WriteLine($"  {label}: {watch.ElapsedMilliseconds,6:N0} ms | hits={hits,3} | batches={batches,3} | partial={partial} | {units / sec,7:N0} units/s | disk={(diskBytes / (double)MiB) / sec,6:F1} MiB/s | alloc={allocMiB,6:F1} MiB | gen2={gen2}");
     }
 
     private static string BuildRealisticSqlProc(int dbNum, int procNum, Random rng, bool injectRareNeedle)
