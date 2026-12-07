@@ -19,6 +19,13 @@ public sealed class ExecuteProcessTaskRunner : ISsisTaskRunner
     {
         cancellationToken.ThrowIfCancellationRequested();
 
+        if (!context.RuntimeState.Options.WorkspaceTrusted)
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.UntrustedWorkspace,
+                $"Refusing to execute Execute Process Task '{context.Executable.ObjectName}' in Restricted (Untrusted) Mode. Trust this workspace first.");
+        }
+
         var procEl = context.Executable.RawObjectData?.Descendants()
             .FirstOrDefault(e => e.Name.LocalName.Equals("ExecuteProcessData", StringComparison.OrdinalIgnoreCase));
         if (procEl is null)
@@ -34,8 +41,19 @@ public sealed class ExecuteProcessTaskRunner : ISsisTaskRunner
                 $"Execute Process Task '{context.Executable.ObjectName}' has no Executable configured.");
         }
 
+        var validatedExecutable = ValidateExecutablePath(executable, context);
+
         var arguments = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, procEl, "Arguments") ?? string.Empty;
         var workingDir = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, procEl, "WorkingDirectory");
+        string? validatedWorkingDir = null;
+        if (!string.IsNullOrWhiteSpace(workingDir))
+        {
+            validatedWorkingDir = context.RuntimeState.ResolveSafeEnginePath(
+                workingDir,
+                $"Execute Process Task '{context.Executable.ObjectName}' WorkingDirectory",
+                allowRoot: true);
+        }
+
         var successValue = TaskXmlHelper.ParseInt(TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, procEl, "SuccessValue"), 0);
         var failOnReturnCode = TaskXmlHelper.ParseBool(
             TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, procEl, "FailTaskIfReturnCodeIsNotSuccessValue"),
@@ -47,7 +65,7 @@ public sealed class ExecuteProcessTaskRunner : ISsisTaskRunner
 
         var psi = new ProcessStartInfo
         {
-            FileName = executable,
+            FileName = validatedExecutable,
             Arguments = arguments,
             UseShellExecute = false,
             CreateNoWindow = true,
@@ -55,9 +73,9 @@ public sealed class ExecuteProcessTaskRunner : ISsisTaskRunner
             RedirectStandardError = true,
             RedirectStandardInput = !string.IsNullOrWhiteSpace(stdInVar),
         };
-        if (!string.IsNullOrWhiteSpace(workingDir))
+        if (!string.IsNullOrWhiteSpace(validatedWorkingDir))
         {
-            psi.WorkingDirectory = workingDir;
+            psi.WorkingDirectory = validatedWorkingDir;
         }
 
         using var process = new Process { StartInfo = psi };
@@ -144,6 +162,68 @@ public sealed class ExecuteProcessTaskRunner : ISsisTaskRunner
             return SsisTaskExecutionOutcome.Failure(
                 $"Process '{executable}' exceeded TimeOut ({timeoutSeconds}s) and was terminated.");
         }
+    }
+
+    private static string ValidateExecutablePath(string rawExecutable, SsisTaskExecutionContext context)
+    {
+        var trimmed = rawExecutable.Trim();
+        var label = $"Execute Process Task '{context.Executable.ObjectName}' Executable";
+
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            if (char.IsControl(trimmed[i]))
+            {
+                throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} contains illegal control characters.");
+            }
+        }
+
+        if (trimmed.StartsWith("\\\\", StringComparison.Ordinal)
+            || trimmed.StartsWith("//", StringComparison.Ordinal)
+            || trimmed.StartsWith("\\/", StringComparison.Ordinal)
+            || trimmed.StartsWith("/\\", StringComparison.Ordinal)
+            || trimmed.StartsWith("\\??\\", StringComparison.Ordinal)
+            || trimmed.StartsWith("/??/", StringComparison.Ordinal))
+        {
+            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} UNC or device path '{trimmed}' is not permitted.");
+        }
+
+        var colonScanStart = 0;
+        if (trimmed.Length >= 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':')
+        {
+            if (trimmed.Length < 3 || (trimmed[2] != '\\' && trimmed[2] != '/'))
+            {
+                throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} drive-relative path '{trimmed}' is not permitted.");
+            }
+            colonScanStart = 3;
+        }
+        if (trimmed.IndexOf(':', colonScanStart) >= 0)
+        {
+            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} path '{trimmed}' contains an illegal ':' (NTFS alternate data stream).");
+        }
+
+        var hasDirSep = trimmed.Contains('/') || trimmed.Contains('\\');
+        var isRelativePath = !Path.IsPathRooted(trimmed) && (hasDirSep || trimmed.StartsWith('.'));
+        if (isRelativePath)
+        {
+            return context.RuntimeState.ResolveSafeEnginePath(trimmed, label, allowRoot: false);
+        }
+
+        var hasExplicitAllowedRoots = context.RuntimeState.Options.AllowedFileRoots is { Count: > 0 };
+        var hasAllowedRoots = !string.IsNullOrWhiteSpace(context.RuntimeState.Options.BaseDirectory)
+            || hasExplicitAllowedRoots;
+        if (Path.IsPathRooted(trimmed) && hasAllowedRoots)
+        {
+            return context.RuntimeState.ResolveSafeEnginePath(trimmed, label, allowRoot: false);
+        }
+
+        // C-14: When explicit AllowedFileRoots are configured, fail closed on bare PATH executable names
+        // (e.g. "cmd.exe", "powershell.exe") unless the executable resolves inside AllowedFileRoots.
+        if (!Path.IsPathRooted(trimmed) && hasExplicitAllowedRoots)
+        {
+            return context.RuntimeState.ResolveSafeEnginePath(trimmed, label, allowRoot: false);
+        }
+
+        return trimmed;
     }
 
     private static void TryKillProcessTree(Process process)

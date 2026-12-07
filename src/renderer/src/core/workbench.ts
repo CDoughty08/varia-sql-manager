@@ -15,6 +15,7 @@ import { toPlatform, type Platform } from '../../../shared/commands/keybindings'
 import { platformLineEnding } from '../../../shared/files/encoding'
 import { blockPrimaryPaste } from './primary-selection'
 import { guardNumberWheel } from './number-wheel'
+import { guardModals } from './modal-guard'
 import { DocumentService, settingsDocumentOptions, welcomeQueryText } from '../services/documents'
 import { QueryService } from '../services/queries'
 import { ConnectionService } from '../services/connections'
@@ -399,6 +400,16 @@ function editorCaret(documents: DocumentService, monaco: typeof Monaco) {
   const left = box.left + caret.left, top = box.top + caret.top
   return { left, top, right: left, bottom: top + caret.height }
 }
+/** Guards modal dialogs inside a child OS window (popout or dialog window) and disposes cleanly on detach. */
+export function guardChildWindowModals(target: Window): Disposable {
+  const doc = target.document
+  const dialogRoot = doc.querySelector('.dialog-window-root')
+  const options = doc.body
+    ? { directRoots: [doc.body], ...dialogRoot ? { subtreeRoots: [dialogRoot] } : {} }
+    : undefined
+  return guardModals(doc, options)
+}
+
 export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: ThemeService, settings: SettingsService, shortcuts?: ShortcutsService): Workbench {
   const platform = toPlatform(api.platform)
   // Normally loaded before the workbench (start.tsx), so the first key already follows the user's shortcuts.
@@ -1065,7 +1076,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       void recovery.flush()
     },
     attachWindow: target => {
-      const attached = [windows.add(target), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
+      const attached = [windows.add(target), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
       return { dispose: () => attached.forEach(item => item.dispose()) }
     },
     dispose: () => {

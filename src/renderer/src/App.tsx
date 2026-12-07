@@ -131,7 +131,6 @@ function AppServiceDialogs() {
 function AppTitleBar({ activeWorkspace, ssisEnabled }: { readonly activeWorkspace: string; readonly ssisEnabled: boolean }) {
   const workbench = useWorkbench()
   const { documents, commands } = workbench
-  const classicToolbar = useServiceSelector(workbench.shellOptions, snapshot => snapshot.classicToolbar)
   const activeId = useServiceSelector(documents, snapshot => snapshot.activeId)
   const mainTitleTabId = useServiceSelector(workbench.editorGroups, snapshot => {
     if (!snapshot.groups.some(group => !!group.windowId)) return activeId
@@ -156,15 +155,12 @@ function AppTitleBar({ activeWorkspace, ssisEnabled }: { readonly activeWorkspac
     <button type="button" className="ui-button icon-button" aria-label="Options" title="Options…"
       onClick={() => void commands.execute('preferences.options', undefined, 'toolbar')}><Icon name="settings-gear" /></button>
   </div> : null
-  return <>
-    <TitleBar
-      title={windowTitle}
-      switcher={ssisEnabled ? <WorkspaceSwitcher /> : undefined}
-      center={<CommandCentre />}
-      actions={activeWorkspace === 'ssis' ? ssisHeaderActions : (classicToolbar ? null : <StandardToolbar variant="header" />)}
-    />
-    {activeWorkspace === 'sql' && classicToolbar && <StandardToolbar variant="classic" />}
-  </>
+  return <TitleBar
+    title={windowTitle}
+    switcher={ssisEnabled ? <WorkspaceSwitcher /> : undefined}
+    center={<CommandCentre />}
+    actions={activeWorkspace === 'ssis' ? ssisHeaderActions : <StandardToolbar />}
+  />
 }
 
 function EditorQueryStatusBar({ versions }: { readonly versions?: string }) {
@@ -283,10 +279,12 @@ export default function App() {
   // A close or reload drops the review as Cancel would, rather than be refused while its handoff is open.
   useEffect(() => {
     if (!detailsReview) return
-    return yieldReviewToClose(detailsReview, () => setDetailsReview(current => {
-      if (current === detailsReview) { detailsReviewRef.current = undefined; setDetailsReviewNotice('') }
-      return current === detailsReview ? undefined : current
-    }))
+    return yieldReviewToClose(detailsReview, () => {
+      if (detailsReviewRef.current !== detailsReview) return
+      detailsReviewRef.current = undefined
+      setDetailsReviewNotice('')
+      setDetailsReview(current => current === detailsReview ? undefined : current)
+    })
   }, [detailsReview])
   // The connected server whose Environment dialog is open.
   const [environmentFor, setEnvironmentFor] = useState<string>()
@@ -297,8 +295,7 @@ export default function App() {
   const [connectEngine, setConnectEngine] = useState<ProviderId | undefined>()
   const workspaceRef = useRef<WorkspaceHandle | null>(null)
   // An XML, JSON or plan value opened from the results: no server, database, or results of its own. A table designer,
-  // Database Properties, SSIS properties, an Activity Monitor and Integration Services Operations have a server, but it is their own: none has a query bar,
-  // and the classic toolbar's lists do not change it.
+  // Database Properties, SSIS properties, an Activity Monitor and Integration Services Operations have a server, but it is their own: none has a query bar.
   const isQuery = activeKind === 'sql'
   const queryInSplit = useServiceSelector(workbench.editorGroups, ({ groups }) => groups.length > 1
     && groups.some(group => group.active && isQueryDocument(documents.get(group.active))))

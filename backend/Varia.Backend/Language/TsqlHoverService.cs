@@ -116,6 +116,8 @@ internal static class TsqlHoverService
         }
         else if (parts.Count == 3 && at == 1)
         {
+            AddAllSources(namesAndChildren);
+            Add(ctx.ActiveDatabase, namesAndChildren);
             Add(parts[0], IndexLedgerTier.Names);
         }
         else if (parts.Count >= 2 && at == parts.Count - 1)
@@ -258,8 +260,16 @@ internal static class TsqlHoverService
         }
         else if (parts.Count == 3 && at == 1)
         {
-            if (lookup is not null && FormatSchemaHover(lookup, parts[0], string.IsNullOrEmpty(parts[1]) ? "dbo" : parts[1], loadingDatabases) is { } schH)
-                return schH;
+            // Hovering the middle segment of `schema.table.column` or `db.schema.object`.
+            var matchedSrc = FindSourceByQualifierParts(allSources, parts, caseSensitive, Same);
+            if (matchedSrc is not null) return FormatSourceHover(matchedSrc, lookup, ctx.ActiveDatabase, loadingDatabases);
+            if (lookup is not null)
+            {
+                if (FormatSchemaHover(lookup, parts[0], string.IsNullOrEmpty(parts[1]) ? "dbo" : parts[1], loadingDatabases) is { } schH)
+                    return schH;
+                if (!string.IsNullOrEmpty(ctx.ActiveDatabase) && lookup.ObjectSummary(ctx.ActiveDatabase, parts[0], parts[1]) is { } summary)
+                    return FormatObjectSummaryMarkdown(summary, loadingDatabases);
+            }
         }
         else if (parts.Count >= 2 && at == parts.Count - 1)
         {

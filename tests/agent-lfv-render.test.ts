@@ -478,5 +478,22 @@ describe('LogFileViewer Option A', () => {
     expect(mousedown.defaultPrevented).toBe(true)
     expect(jobsView.fixture.logViewer.get(jobsView.id)?.step).toBeUndefined()
     expect(jobsStep.value).toBe('')
+
+    // M1: clearing TextBox or StepBox to empty commits immediately without waiting 300 ms.
+    const textInput = jobsView.host.querySelector<HTMLInputElement>('input[placeholder="Job, step or message"]')!
+    await act(async () => {
+      jobsView.fixture.logViewer.setText(jobsView.id, 'timeout')
+      jobsView.fixture.logViewer.setStep(jobsView.id, 3)
+    })
+    expect(textInput.value).toBe('timeout')
+    expect(jobsStep.value).toBe('3')
+    await act(async () => {
+      setter.call(textInput, '')
+      textInput.dispatchEvent(new Event('input', { bubbles: true }))
+      setter.call(jobsStep, '')
+      jobsStep.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(jobsView.fixture.logViewer.get(jobsView.id)?.text).toBe('')
+    expect(jobsView.fixture.logViewer.get(jobsView.id)?.step).toBeUndefined()
   })
 })

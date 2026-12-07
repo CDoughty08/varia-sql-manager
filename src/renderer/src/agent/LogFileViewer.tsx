@@ -3,7 +3,7 @@
 // run's rows and the details pane with the whole message, and Delete History's confirmation. Both grids are LiveGridPane (the
 // results grid's GridView, no React per row). LogViewerService keeps every state; this only draws it. AG-5b adds the SQL Server Agent
 // error logs to Select logs, their rows' grid with the selected row's message, and Recycle's confirmation.
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type RefObject } from 'react'
 import { agentHistoryProbe, historyMaxStep, historyOutcomeLabels, historyOutcomes, historyRunKeyText, historyUnitLabels, historyWindows, logViewerTitle, type AgentPurgeUnit, type HistoryOutcome } from '../../../shared/agent/history'
 import { agentBanner } from '../../../shared/agent/jobs'
 import { agentLimits } from '../../../shared/agent/catalog'
@@ -52,6 +52,10 @@ function TextBox({ id, value, clearSeq, onCommit, onDraft }: {
     const timer = window.setTimeout(() => commit.current(draft), 300)
     return () => window.clearTimeout(timer)
   }, [draft, value])
+  const change = (next: string) => {
+    setDraft(next)
+    if (next === '' && value !== '') onCommit('')
+  }
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
     else if (event.key === 'Escape' && draft !== value) { event.preventDefault(); event.stopPropagation(); setDraft(value) }
@@ -60,7 +64,7 @@ function TextBox({ id, value, clearSeq, onCommit, onDraft }: {
   return <span className="activity-filter-box">
     <Icon name="search" />
     <label htmlFor={inputId} className="visually-hidden">Job, step or message contains</label>
-    <input id={inputId} type="search" spellCheck={false} placeholder="Job, step or message" title="Keeps runs whose job name, a step name or a message contains this text; the Agent error logs match their messages" value={draft} maxLength={agentLimits.searchChars} onChange={event => setDraft(event.target.value)} onKeyDown={keyDown}
+    <input id={inputId} type="search" spellCheck={false} placeholder="Job, step or message" title="Keeps runs whose job name, a step name or a message contains this text; the Agent error logs match their messages" value={draft} maxLength={agentLimits.searchChars} onChange={event => change(event.target.value)} onKeyDown={keyDown}
       onBlur={() => { if (draft !== value) onCommit(draft) }} />
   </span>
 }
@@ -93,6 +97,10 @@ function StepBox({ value, clearSeq, disabled, onCommit, onDraft }: {
     const timer = window.setTimeout(() => apply(draft), 300)
     return () => window.clearTimeout(timer)
   }, [draft, committed, disabled])
+  const change = (next: string) => {
+    setDraft(next)
+    if (!disabled && next === '' && committed !== '') apply('')
+  }
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); apply(draft) }
     else if (event.key === 'Escape' && draft !== committed) { event.preventDefault(); event.stopPropagation(); setDraft(committed) }
@@ -100,7 +108,7 @@ function StepBox({ value, clearSeq, disabled, onCommit, onDraft }: {
   return <input type="number" aria-label="Step" min={0} max={historyMaxStep} placeholder="Step #" value={draft} disabled={disabled}
     title={disabled ? 'Step # filters job history only' : `Keep runs with this step number (0 to ${historyMaxStep})`}
     className="property-input agent-mono lfv-step"
-    onChange={event => setDraft(event.target.value)} onKeyDown={keyDown}
+    onChange={event => change(event.target.value)} onKeyDown={keyDown}
     onBlur={() => { if (draft !== committed) apply(draft) }} />
 }
 
@@ -119,8 +127,14 @@ function Sources({ documentId, state, railRef, onFocusCapture, onBlurCapture }: 
   const allBox = useRef<HTMLInputElement>(null)
   useEffect(() => { if (allBox.current) allBox.current.indeterminate = all === 'mixed' }, [all])
   const needle = sourceQuery.trim().toLowerCase()
-  const filteredJobs = needle ? state.jobs.filter(job => job.name.toLowerCase().includes(needle)) : state.jobs
-  const checkedJobCount = state.checked === undefined ? state.jobs.length : state.checked.filter(id => state.jobs.some(job => job.id === id)).length
+  const filteredJobs = useMemo(() => needle ? state.jobs.filter(job => job.name.toLowerCase().includes(needle)) : state.jobs, [needle, state.jobs])
+  const checkedSet = useMemo(() => state.checked === undefined ? undefined : new Set(state.checked.map(id => id.toLowerCase())), [state.checked])
+  const checkedJobCount = useMemo(() => {
+    if (!checkedSet) return state.jobs.length
+    let count = 0
+    for (const job of state.jobs) if (checkedSet.has(job.id.toLowerCase())) count++
+    return count
+  }, [checkedSet, state.jobs])
   const maxRows = state.caps?.maxRows, perJob = state.caps?.perJob
   const searchId = `lfv-${documentId}-sources-search`
   const retentionTitle = (maxRows !== undefined || perJob !== undefined)
@@ -147,7 +161,7 @@ function Sources({ documentId, state, railRef, onFocusCapture, onBlurCapture }: 
       <ul>
         {filteredJobs.map(job => <li key={job.id}>
           <label className="lfv-source" title={job.owner ? `Owner: ${job.owner}` : undefined}>
-            <input type="checkbox" checked={service.isChecked(documentId, job.id)} onChange={() => service.toggleJob(documentId, job.id)} />
+            <input type="checkbox" checked={checkedSet === undefined || checkedSet.has(job.id.toLowerCase())} onChange={() => service.toggleJob(documentId, job.id)} />
             <span>{job.name}</span>
             {job.running && <span className="lfv-running" aria-label="running"><Icon name="loading" /></span>}
           </label>
@@ -176,8 +190,14 @@ function ErrorLogSources({ documentId, state, query }: { readonly documentId: st
   </>
   if (unavailable) return null
   const list = state.errorLogs
-  const checkedLogCount = list?.state === 'ready' ? state.logs.filter(archive => list.logs.some(log => log.archive === archive)).length : 0
-  const filteredLogs = list?.state === 'ready' ? (query ? list.logs.filter(log => errorLogLabel(log).toLowerCase().includes(query)) : list.logs) : []
+  const checkedLogs = useMemo(() => new Set(state.logs), [state.logs])
+  const checkedLogCount = useMemo(() => {
+    if (list?.state !== 'ready') return 0
+    let count = 0
+    for (const log of list.logs) if (checkedLogs.has(log.archive)) count++
+    return count
+  }, [list, checkedLogs])
+  const filteredLogs = useMemo(() => list?.state === 'ready' ? (query ? list.logs.filter(log => errorLogLabel(log).toLowerCase().includes(query)) : list.logs) : [], [list, query])
   return <>
     <div className="lfv-group-hdr">
       <h3 className="agent-eyebrow">Agent Error Logs</h3>
@@ -189,7 +209,7 @@ function ErrorLogSources({ documentId, state, query }: { readonly documentId: st
         <ul aria-label="SQL Server Agent error logs">
           {filteredLogs.map(log => <li key={log.archive}>
             <label className="lfv-source" title={log.bytes !== undefined ? `${formatCount(log.bytes)} bytes` : undefined}>
-              <input type="checkbox" checked={service.isLogChecked(documentId, log.archive)} onChange={() => service.toggleLog(documentId, log.archive)} />
+              <input type="checkbox" checked={checkedLogs.has(log.archive)} onChange={() => service.toggleLog(documentId, log.archive)} />
               <span>{errorLogLabel(log)}</span>
             </label>
           </li>)}
@@ -467,7 +487,7 @@ export default function LogFileViewer({ documentId }: { readonly documentId: str
             {rows === 0 && <EmptyState className="lfv-empty" icon="history"
               title={filtersOn ? 'No runs match the filters' : 'No runs'}
               detail={filtersOn ? 'Clear the filters to see every run in the history.' : 'The checked jobs have no history in this window.'}
-              actions={filtersOn ? [{ label: 'Clear filters', run: () => service.clearFilters(documentId), primary: true }] : []} />}
+              actions={filtersOn ? [{ label: 'Clear filters', run: () => { setClearSeq(seq => seq + 1); service.clearFilters(documentId) }, primary: true }] : []} />}
           </>}
       </div>}
       {logs && <ErrorLogPane documentId={documentId} state={state} />}

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Globalization;
 using System.Text;
@@ -155,19 +156,56 @@ internal static class ResultNames
         };
     }
 
-    /// <summary>Runs a parse and the walks over its tree on a thread with a large stack; the caller may stop waiting (the work
-    /// then finishes by itself).</summary>
-    internal static Task<T> OnParseThreadAsync<T>(Func<T> work)
+    private static readonly Lazy<ParseWorker> Worker = new(() => new ParseWorker("Varia result names"), LazyThreadSafetyMode.ExecutionAndPublication);
+
+    private sealed class ParseWorker
     {
-        var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var thread = new Thread(() =>
+        private readonly BlockingCollection<Action> queue = [];
+        private readonly int threadId;
+
+        public ParseWorker(string name)
         {
-            try { done.SetResult(work()); }
-            catch (Exception error) { done.SetException(error); }
-        }, ParseStackBytes) { IsBackground = true, Name = "Varia result names" };
-        thread.Start();
-        return done.Task;
+            var thread = new Thread(Run, ParseStackBytes) { IsBackground = true, Name = name };
+            threadId = thread.ManagedThreadId;
+            thread.Start();
+        }
+
+        private void Run()
+        {
+            foreach (var work in queue.GetConsumingEnumerable()) work();
+        }
+
+        public Task<T> InvokeAsync<T>(Func<T> work, CancellationToken token)
+        {
+            if (token.IsCancellationRequested) return Task.FromCanceled<T>(token);
+            if (Environment.CurrentManagedThreadId == threadId)
+            {
+                try { return Task.FromResult(work()); }
+                catch (Exception error) { return Task.FromException<T>(error); }
+            }
+            var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            queue.Add(() =>
+            {
+                if (token.IsCancellationRequested) { done.TrySetCanceled(token); return; }
+                try { done.TrySetResult(work()); }
+                catch (Exception error) { done.TrySetException(error); }
+            });
+            return token.CanBeCanceled ? AwaitWithCancellationAsync(done, token) : done.Task;
+        }
+
+        private static async Task<T> AwaitWithCancellationAsync<T>(TaskCompletionSource<T> done, CancellationToken token)
+        {
+            using var registration = token.Register(
+                static (state, ct) => ((TaskCompletionSource<T>)state!).TrySetCanceled(ct),
+                done);
+            return await done.Task.ConfigureAwait(false);
+        }
     }
+
+    /// <summary>Runs a parse and the walks over its tree on a reusable dedicated worker thread with a large stack; the caller
+    /// may stop waiting (if already started, the work finishes by itself).</summary>
+    internal static Task<T> OnParseThreadAsync<T>(Func<T> work, CancellationToken token = default) =>
+        Worker.Value.InvokeAsync(work, token);
 
     private static string Quote(string name) => "\"" + name + "\"";
     private static string Number(int value) => value.ToString("N0", CultureInfo.InvariantCulture);

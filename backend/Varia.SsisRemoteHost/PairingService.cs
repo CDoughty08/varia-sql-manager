@@ -19,7 +19,8 @@ public sealed record PairedClientRecord(
     string Subject,
     string Label,
     DateTimeOffset IssuedAtUtc,
-    DateTimeOffset ExpiresAtUtc);
+    DateTimeOffset ExpiresAtUtc,
+    string? LineageId = null);
 
 public sealed record PairingEnrollOutcome(
     bool Succeeded,
@@ -43,6 +44,9 @@ public sealed class PairingService : IDisposable
     public const int MaxFailedAttempts = 5;
     public const int MaxClientValidityDays = 180;
     public const int RateLimitMaxRequestsPerMinute = 10;
+    public const int MaxRenewalsPerWindow = 3;
+    public static readonly TimeSpan RenewalRateWindow = TimeSpan.FromHours(1);
+    public const int MaxPairedClients = 64;
 
     private static readonly Oid ClientAuthEkuOid = new("1.3.6.1.5.5.7.3.2");
     private static readonly Oid ServerAuthEkuOid = new("1.3.6.1.5.5.7.3.1");
@@ -67,6 +71,7 @@ public sealed class PairingService : IDisposable
     private readonly TimeProvider timeProvider;
 
     private readonly ConcurrentDictionary<string, Queue<DateTimeOffset>> ipRateWindows = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Queue<DateTimeOffset>> clientRenewalWindows = new(StringComparer.OrdinalIgnoreCase);
     private Dictionary<string, PairedClientRecord> pairedClients = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string> revokedThumbprints = new(StringComparer.OrdinalIgnoreCase);
     private bool revocationStoreCorrupt;
@@ -75,6 +80,9 @@ public sealed class PairingService : IDisposable
     private long clientsFileStamp;
     private long revokedFileStamp;
     private long pairingFileStamp;
+
+    /// <summary>Raised synchronously when a client thumbprint is revoked in-process so live streams disconnect immediately.</summary>
+    public event Action<string>? ClientRevoked;
 
     private X509Certificate2 caCertificate;
     private X509Certificate2 serverCertificate;
@@ -250,6 +258,12 @@ public sealed class PairingService : IDisposable
                 return new PairingEnrollOutcome(false, 400, "INVALID_CSR", "PKCS#10 CSR PEM is required.");
             }
 
+            if (pairedClients.Count >= MaxPairedClients)
+            {
+                audit.Record("pairing.failed", "denied", remoteIp: remoteIp, reason: $"Paired client limit ({MaxPairedClients}) reached.");
+                return new PairingEnrollOutcome(false, 429, "CLIENT_LIMIT_REACHED", $"Maximum paired clients ({MaxPairedClients}) reached. Revoke unused clients first.");
+            }
+
             var issued = IssueClientCertificateFromCsr(csrPem, label, validityDays, now, out var errorCode, out var errorMessage);
             if (issued is null)
             {
@@ -265,7 +279,8 @@ public sealed class PairingService : IDisposable
                     issued.Subject,
                     SanitizeLabel(label),
                     now,
-                    issued.NotAfter.ToUniversalTime());
+                    issued.NotAfter.ToUniversalTime(),
+                    LineageId: thumbprint);
 
                 pairedClients[thumbprint] = record;
                 SaveClientsLocked();
@@ -309,6 +324,12 @@ public sealed class PairingService : IDisposable
             return new PairingEnrollOutcome(false, 400, "INVALID_CSR", "PKCS#10 CSR PEM is required.");
 
         var now = timeProvider.GetUtcNow();
+        if (!CheckIpRateLimit(remoteIp, now))
+        {
+            audit.Record("client.renewed", "denied", remoteIp: remoteIp, reason: "Renewal IP rate limit exceeded.");
+            return new PairingEnrollOutcome(false, 429, "RATE_LIMITED", "Too many renewal requests from this address.");
+        }
+
         lock (stateGate)
         {
             ReloadStateFromDiskIfChanged(force: false);
@@ -316,12 +337,21 @@ public sealed class PairingService : IDisposable
             // M6: Re-verify authorization inside stateGate after hot-reload to close TOCTOU window.
             if (revocationStoreCorrupt || clientsStoreCorrupt
                 || revokedThumbprints.Contains(oldThumb)
-                || !pairedClients.ContainsKey(oldThumb))
+                || !pairedClients.TryGetValue(oldThumb, out var oldRecord))
             {
                 audit.Record("client.renewed", "denied", clientThumbprint: oldThumb, remoteIp: remoteIp, reason: "Client certificate revoked or no longer authorized.");
                 return new PairingEnrollOutcome(false, 403, "CLIENT_REVOKED", "Client certificate has been revoked or is no longer authorized.");
             }
-            var existingLabel = pairedClients.TryGetValue(oldThumb, out var oldRecord) ? oldRecord.Label : "renewed-client";
+
+            // H-45: Check per-client-lineage renewal rate limit WITHOUT burning quota before CSR validation succeeds.
+            var lineageId = string.IsNullOrWhiteSpace(oldRecord.LineageId) ? oldThumb : oldRecord.LineageId!;
+            if (!HasClientRenewalQuotaLocked(lineageId, now))
+            {
+                audit.Record("client.renewed", "denied", clientThumbprint: oldThumb, remoteIp: remoteIp, reason: "Per-client renewal rate limit exceeded.");
+                return new PairingEnrollOutcome(false, 429, "RATE_LIMITED", $"Too many certificate renewals for this client (limit {MaxRenewalsPerWindow} per hour).");
+            }
+
+            var existingLabel = oldRecord.Label;
 
             var issued = IssueClientCertificateFromCsr(csrPem, existingLabel, validityDays, now, out var errorCode, out var errorMessage);
             if (issued is null)
@@ -338,10 +368,23 @@ public sealed class PairingService : IDisposable
                     issued.Subject,
                     existingLabel,
                     now,
-                    issued.NotAfter.ToUniversalTime());
+                    issued.NotAfter.ToUniversalTime(),
+                    LineageId: lineageId);
 
+                // H-45: Atomically replace oldThumb with newThumb (1-for-1 rotation) with rollback if disk persistence fails.
+                pairedClients.Remove(oldThumb);
                 pairedClients[newThumb] = record;
-                SaveClientsLocked();
+                try
+                {
+                    SaveClientsLocked();
+                }
+                catch
+                {
+                    pairedClients.Remove(newThumb);
+                    pairedClients[oldThumb] = oldRecord;
+                    throw;
+                }
+                RecordClientRenewalLocked(lineageId, now);
 
                 audit.Record(
                     "client.renewed",
@@ -349,7 +392,7 @@ public sealed class PairingService : IDisposable
                     clientThumbprint: newThumb,
                     clientSubject: record.Subject,
                     remoteIp: remoteIp,
-                    reason: $"Renewed from {oldThumb[..Math.Min(16, oldThumb.Length)]}.");
+                    reason: $"Renewed (replaced) from {oldThumb[..Math.Min(16, oldThumb.Length)]}.");
 
                 return new PairingEnrollOutcome(
                     Succeeded: true,
@@ -362,20 +405,67 @@ public sealed class PairingService : IDisposable
         }
     }
 
+    private bool HasClientRenewalQuotaLocked(string lineageId, DateTimeOffset now)
+    {
+        if (!clientRenewalWindows.TryGetValue(lineageId, out var window))
+            return true;
+        var cutoff = now.Subtract(RenewalRateWindow);
+        while (window.Count > 0 && window.Peek() < cutoff)
+            window.Dequeue();
+        return window.Count < MaxRenewalsPerWindow;
+    }
+
+    private void RecordClientRenewalLocked(string lineageId, DateTimeOffset now)
+    {
+        if (!clientRenewalWindows.TryGetValue(lineageId, out var window))
+        {
+            window = new Queue<DateTimeOffset>();
+            clientRenewalWindows[lineageId] = window;
+        }
+        var cutoff = now.Subtract(RenewalRateWindow);
+        while (window.Count > 0 && window.Peek() < cutoff)
+            window.Dequeue();
+        window.Enqueue(now);
+    }
+
+    public bool IsThumbprintAuthorized(string? thumbprintSha256)
+    {
+        if (string.IsNullOrWhiteSpace(thumbprintSha256)) return false;
+        var normalized = NormalizeThumbprint(thumbprintSha256);
+        if (normalized.Length != 64) return false;
+
+        lock (stateGate)
+        {
+            ReloadStateFromDiskIfChanged(force: false);
+            if (revocationStoreCorrupt || clientsStoreCorrupt)
+                return false;
+            if (revokedThumbprints.Contains(normalized))
+                return false;
+            return pairedClients.ContainsKey(normalized);
+        }
+    }
+
     public bool RevokeClient(string thumbprintSha256)
     {
         var normalized = NormalizeThumbprint(thumbprintSha256);
         if (normalized.Length != 64)
             throw new ArgumentException("Client certificate SHA-256 thumbprint must be 64 hex characters.", nameof(thumbprintSha256));
 
+        bool added;
         lock (stateGate)
         {
             ReloadStateFromDiskIfChanged(force: false);
-            var added = revokedThumbprints.Add(normalized);
+            added = revokedThumbprints.Add(normalized);
+            var removedFromClients = pairedClients.Remove(normalized);
             SaveRevokedLocked();
+            if (removedFromClients)
+                SaveClientsLocked();
             audit.Record("client.revoked", "ok", clientThumbprint: normalized, reason: added ? "Client thumbprint revoked." : "Client thumbprint was already revoked.");
-            return added;
         }
+
+        // H-45: Immediately notify live stream listeners so open /v2/rpc streams disconnect without waiting for poll.
+        try { ClientRevoked?.Invoke(normalized); } catch { }
+        return added;
     }
 
     /// <summary>

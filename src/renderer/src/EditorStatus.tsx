@@ -122,11 +122,9 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
         onClick={event => {
           if (!modalOpen() && !menus?.ownsKeyboard()) {
             const keyboard = event.detail === 0
-            setPopoverOpen(current => {
-              const next = !current
-              setPopoverAutoFocus(next && keyboard)
-              return next
-            })
+            const next = !popoverOpen
+            setPopoverOpen(next)
+            setPopoverAutoFocus(next && keyboard)
           }
         }}>
         <Icon name={sqlChip.icon} /><span>{sqlChip.label}</span>

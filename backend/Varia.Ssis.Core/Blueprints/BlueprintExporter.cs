@@ -443,6 +443,7 @@ public static partial class BlueprintExporter
             .Where(a =>
                 a.Name.LocalName.Equals("Salt", StringComparison.OrdinalIgnoreCase)
                 || a.Name.LocalName.Equals("IV", StringComparison.OrdinalIgnoreCase)
+                || a.Name.LocalName.Equals("Algorithm", StringComparison.OrdinalIgnoreCase)
                 || a.Name.LocalName.Equals("Password", StringComparison.OrdinalIgnoreCase)
                 || (a.Name.LocalName.Equals("state", StringComparison.OrdinalIgnoreCase)
                     && a.Value.Equals("encrypted", StringComparison.OrdinalIgnoreCase)))
@@ -516,6 +517,8 @@ public static partial class BlueprintExporter
                 v.Value = string.Empty;
                 v.Salt = null;
                 v.Iv = null;
+                v.Algorithm = null;
+                v.UnknownValueAttributes.Clear();
                 v.RawEncryptedElement = null;
             }
             else if (!string.IsNullOrEmpty(v.Value) && ConnectionStringSanitizer.LooksLikeConnectionStringWithSecret(v.Value))
@@ -559,6 +562,8 @@ public static partial class BlueprintExporter
                     v.Value = string.Empty;
                     v.Salt = null;
                     v.Iv = null;
+                    v.Algorithm = null;
+                    v.UnknownValueAttributes.Clear();
                     v.RawEncryptedElement = null;
                 }
             }

@@ -13,10 +13,148 @@ namespace Varia.Backend.SsisStudio;
 /// </summary>
 internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCrypto = null) : IDisposable
 {
+    private static readonly StringComparer PathKeyComparer =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+
+    private sealed class RefCountedFileLock
+    {
+        public SemaphoreSlim Semaphore { get; } = new(1, 1);
+        public int RefCount;
+    }
+
+    private sealed class FileLockLease(SsisStudioWorkspaceState owner, string key, RefCountedFileLock entry) : IDisposable
+    {
+        private int disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+            owner.ReleaseFileLock(key, entry, releaseSemaphore: true);
+        }
+    }
+
+    private sealed class MultiFileLockLease(List<IDisposable> leases) : IDisposable
+    {
+        private int disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+            for (var i = leases.Count - 1; i >= 0; i--)
+            {
+                leases[i].Dispose();
+            }
+        }
+    }
+
     private readonly ConcurrentDictionary<string, SolutionSession> sessions = new(StringComparer.Ordinal);
     private readonly Lock gate = new();
+    private readonly Lock fileLocksGate = new();
+    private readonly Dictionary<string, RefCountedFileLock> fileLocks = new(PathKeyComparer);
     internal ISsisPasswordCrypto PasswordCrypto => passwordCrypto ?? SsisPasswordCrypto.Default;
     internal DiffBlobStageStore DiffBlobs { get; } = new();
+
+    /// <summary>
+    /// Acquires an exclusive async lock for a single canonical file path (<c>.dtsx</c>, <c>.dtproj</c>,
+    /// <c>Project.params</c>, <c>.conmgr</c>, <c>.varia.json</c>, etc.) to serialize concurrent read-modify-write handlers.
+    /// </summary>
+    public async Task<IDisposable> AcquireFileLockAsync(string canonicalPath, CancellationToken token)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(canonicalPath);
+        var key = NormalizeLockKey(canonicalPath);
+        RefCountedFileLock entry;
+        lock (fileLocksGate)
+        {
+            if (!fileLocks.TryGetValue(key, out entry!))
+            {
+                entry = new RefCountedFileLock();
+                fileLocks[key] = entry;
+            }
+            entry.RefCount++;
+        }
+
+        try
+        {
+            await entry.Semaphore.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch
+        {
+            ReleaseFileLock(key, entry, releaseSemaphore: false);
+            throw;
+        }
+
+        return new FileLockLease(this, key, entry);
+    }
+
+    /// <summary>
+    /// Acquires exclusive async locks for multiple canonical paths in deterministic sorted order to prevent deadlocks.
+    /// </summary>
+    public async Task<IDisposable> AcquireFileLocksAsync(IEnumerable<string?> canonicalPaths, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(canonicalPaths);
+        var orderedKeys = canonicalPaths
+            .Where(static p => !string.IsNullOrWhiteSpace(p))
+            .Select(static p => NormalizeLockKey(p!))
+            .Distinct(PathKeyComparer)
+            .OrderBy(static k => k, PathKeyComparer)
+            .ToList();
+
+        if (orderedKeys.Count == 0)
+        {
+            return new MultiFileLockLease([]);
+        }
+        if (orderedKeys.Count == 1)
+        {
+            return await AcquireFileLockAsync(orderedKeys[0], token).ConfigureAwait(false);
+        }
+
+        var acquired = new List<IDisposable>(orderedKeys.Count);
+        try
+        {
+            foreach (var key in orderedKeys)
+            {
+                acquired.Add(await AcquireFileLockAsync(key, token).ConfigureAwait(false));
+            }
+            return new MultiFileLockLease(acquired);
+        }
+        catch
+        {
+            for (var i = acquired.Count - 1; i >= 0; i--)
+            {
+                acquired[i].Dispose();
+            }
+            throw;
+        }
+    }
+
+    private static string NormalizeLockKey(string path) =>
+        Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+    private void ReleaseFileLock(string key, RefCountedFileLock entry, bool releaseSemaphore)
+    {
+        if (releaseSemaphore)
+        {
+            entry.Semaphore.Release();
+        }
+
+        var shouldDispose = false;
+        lock (fileLocksGate)
+        {
+            entry.RefCount--;
+            if (entry.RefCount <= 0 && fileLocks.TryGetValue(key, out var current) && ReferenceEquals(current, entry))
+            {
+                fileLocks.Remove(key);
+                shouldDispose = true;
+            }
+        }
+
+        if (shouldDispose)
+        {
+            entry.Semaphore.Dispose();
+        }
+    }
 
     public string CreateOrGetSession(string? sessionId = null)
     {

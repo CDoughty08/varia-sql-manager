@@ -183,7 +183,7 @@ export default function SchedulesDocument({ documentId }: { readonly documentId:
   const { documents } = useServiceSnapshot(service)
   const state = documents[documentId]
   const model = state?.model
-  const rows = useMemo(() => visibleSchedules(model, state?.view ?? 'all', state?.filter ?? ''), [model, state?.view, state?.filter])
+  const rows = useMemo(() => visibleSchedules(model, state?.view ?? 'all', state?.filter ?? '', state?.scheduleJobs), [model, state?.view, state?.filter, state?.scheduleJobs])
   // The Timeline rebuilds its model per filter (up to 40,000 runs): typing goes on at once and the Timeline follows when React has time.
   const timelineFilter = useDeferredValue(state?.filter ?? '')
   const timelineRead = useMemo(() => model && timelineFiltered(model, timelineFilter), [model, timelineFilter])

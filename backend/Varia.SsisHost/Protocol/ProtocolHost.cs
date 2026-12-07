@@ -152,7 +152,7 @@ internal sealed class ProtocolHost
             ["maxFrameBytes"] = ProtocolLimits.RequestBody,
             ["methods"] = methods
         };
-        outbound.Control(Frames.Encode(FrameKind.Hello, 0, 0, MsgPackWriter.EncodeControl(reply)));
+        outbound.Control(Frames.Encode(FrameKind.Hello, 0, 0, MsgPackWriter.EncodeControl(reply)), bypassBackpressure: true);
         Volatile.Write(ref helloSent, true);
         return null;
     }
@@ -178,12 +178,15 @@ internal sealed class ProtocolHost
             case FrameKind.Credit:
                 if (header.Arg < 1 || header.Arg > 16 * 1024 * 1024)
                     return Fatal("PROTOCOL_ERROR", "Invalid CREDIT.", ExitProtocolError, "credit");
+                if (header.Id != 0 && contexts.TryGetValue(header.Id, out var credited))
+                    credited.AddCredit(header.Arg);
                 return null;
             case FrameKind.Ping:
                 if (header.Id != 0)
                     return Fatal("PROTOCOL_ERROR", "PING must have id 0.", ExitProtocolError, "ping id");
-                // Answered immediately on the dedicated MTA reader thread so modal WinForms dialogs never trip the watchdog.
-                outbound.Control(Frames.Encode(FrameKind.Pong, 0, header.Arg, Array.Empty<byte>()));
+                // Answered immediately on the dedicated MTA reader thread via high-priority heartbeat lane
+                // so modal WinForms dialogs or 32 MiB event bursts never starve heartbeats.
+                outbound.Heartbeat(Frames.Encode(FrameKind.Pong, 0, header.Arg, Array.Empty<byte>()));
                 return null;
             default:
                 return Fatal("PROTOCOL_ERROR", "Unexpected " + header.Kind + " frame.", ExitProtocolError, "unexpected " + header.Kind);
@@ -194,7 +197,8 @@ internal sealed class ProtocolHost
     {
         string method;
         int start, length;
-        try { (method, start, length) = Envelope(body); }
+        ulong initialCredit;
+        try { (method, start, length, initialCredit) = Envelope(body); }
         catch (ProtocolException error)
         {
             SecureBuffer.Zero(body);
@@ -217,7 +221,7 @@ internal sealed class ProtocolHost
             Respond(header.Id, Error("BUSY", "The Windows SSIS host is busy. Retry after a running operation finishes."), sensitive: false);
             return null;
         }
-        var context = new RequestContext(header.Id, method, header.Arg, Cancelled, SendEvent);
+        var context = new RequestContext(header.Id, method, header.Arg, Cancelled, SendEvent, initialCredit);
         contexts[header.Id] = context;
         var task = Task.Run(() => HandleAsync(context, body, start, length));
         work[task] = 0;
@@ -225,7 +229,7 @@ internal sealed class ProtocolHost
         return null;
     }
 
-    private static (string Method, int Start, int Length) Envelope(byte[] body)
+    private static (string Method, int Start, int Length, ulong InitialCredit) Envelope(byte[] body)
     {
         var reader = new MsgPackReader(body);
         var count = reader.ReadMapHeader();
@@ -234,6 +238,7 @@ internal sealed class ProtocolHost
         var start = -1;
         var length = 0;
         var hasCredit = false;
+        ulong initialCredit = 0;
         for (var i = 0; i < count; i++)
         {
             var at = reader.Consumed;
@@ -249,7 +254,7 @@ internal sealed class ProtocolHost
                 if (reader.PeekType() != MsgPackType.Map) throw new ProtocolException("ENVELOPE", at);
                 start = reader.Consumed;
                 try { reader.Skip(); }
-                catch (ProtocolException) { return (method ?? "", -1, 0); }
+                catch (ProtocolException) { return (method ?? "", -1, 0, 0); }
                 length = reader.Consumed - start;
             }
             else if (key == "credit" && !hasCredit)
@@ -257,12 +262,13 @@ internal sealed class ProtocolHost
                 var value = reader.ReadUInt64();
                 if (value < 64 * 1024 || value > 16 * 1024 * 1024) throw new ProtocolException("ENVELOPE", at);
                 hasCredit = true;
+                initialCredit = value;
             }
             else throw new ProtocolException("ENVELOPE", at);
         }
         if (method is null || start < 0) throw new ProtocolException("ENVELOPE", 0);
         if (reader.Remaining > 0) throw new ProtocolException("TRAILING", reader.Consumed);
-        return (method, start, length);
+        return (method, start, length, initialCredit);
     }
 
     private async Task HandleAsync(RequestContext context, byte[] body, int start, int length)
@@ -290,9 +296,7 @@ internal sealed class ProtocolHost
 
             var result = await dispatcher.DispatchAsync(context.Method, parameters, context).ConfigureAwait(false);
             var answer = Result(result, sensitiveResponse);
-            if (context.TrySettle())
-                Respond(context.Id, answer, sensitiveResponse);
-            else if (sensitiveResponse)
+            if (!context.TrySettleAndExecute(() => Respond(context.Id, answer, sensitiveResponse)) && sensitiveResponse)
                 SecureBuffer.Zero(answer);
         }
         catch (Exception error)
@@ -352,19 +356,19 @@ internal sealed class ProtocolHost
 
     private void Respond(RequestContext context, byte[] body)
     {
-        if (context.TrySettle()) Respond(context.Id, body, sensitive: false);
+        context.TrySettleAndExecute(() => Respond(context.Id, body, sensitive: false));
     }
 
     private void Respond(uint id, byte[] body, bool sensitive)
     {
         var frame = Frames.Encode(FrameKind.Response, id, 0, body);
         if (sensitive) SecureBuffer.Zero(body);
-        outbound.Control(frame, droppable: false, sensitive: sensitive);
+        outbound.Control(frame, droppable: false, sensitive: sensitive, bypassBackpressure: true);
     }
 
-    private void SendEvent(RequestContext context, object value, bool droppable, bool sensitive)
+    private bool SendEvent(RequestContext context, object value, bool droppable, bool sensitive)
     {
-        if (!Volatile.Read(ref helloSent) || Volatile.Read(ref exitCode) >= 0) return;
+        if (!Volatile.Read(ref helloSent) || Volatile.Read(ref exitCode) >= 0) return false;
         byte[] body;
         try
         {
@@ -374,17 +378,30 @@ internal sealed class ProtocolHost
         }
         catch (InvalidOperationException)
         {
-            return;
+            return false;
         }
         var maxBody = droppable ? ProtocolLimits.EventBody : ProtocolLimits.EssentialEventBody;
         if (body.Length > maxBody)
         {
             if (sensitive) SecureBuffer.Zero(body);
-            return;
+            return false;
         }
         var frame = Frames.Encode(FrameKind.Event, context.Id, 0, body);
         if (sensitive) SecureBuffer.Zero(body);
-        outbound.Control(frame, droppable: droppable, sensitive: sensitive);
+        if (context.HasCreditWindow && !context.TryConsumeCredit(frame.Length, waitForCredit: !droppable))
+        {
+            if (sensitive) SecureBuffer.Zero(frame);
+            return false;
+        }
+        if (!droppable && !outbound.WaitForControlCapacity(frame.Length, context.Token, () => context.IsSettled || context.Reason != CancelReason.None))
+        {
+            if (sensitive) SecureBuffer.Zero(frame);
+            return false;
+        }
+        var enqueued = context.TryExecuteIfUnsettled(() => outbound.Control(frame, droppable: droppable, sensitive: sensitive, bypassBackpressure: !droppable));
+        if (!enqueued && sensitive)
+            SecureBuffer.Zero(frame);
+        return enqueued;
     }
 
     private int Fatal(string code, string message, int exit, string? diagnostic, bool supported = false)
@@ -403,7 +420,7 @@ internal sealed class ProtocolHost
             writer.WriteInt64(ProtocolLimits.Version);
             writer.WriteInt64(ProtocolLimits.Version);
         }
-        outbound.Control(Frames.Encode(FrameKind.GoAway, 0, 0, writer.ToArray()));
+        outbound.Control(Frames.Encode(FrameKind.GoAway, 0, 0, writer.ToArray()), bypassBackpressure: true);
         // Zero any staged sensitive buffers before abnormal exit.
         try { dispatcher?.Dispose(); } catch { }
         return Terminate(exit);

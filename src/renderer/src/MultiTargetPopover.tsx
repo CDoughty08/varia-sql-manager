@@ -36,7 +36,7 @@ const clearPendingOpen = () => {
   pendingOpenCancel = undefined
 }
 
-/** Asks the mounted MultiTargetPopover for `tabId` (preferring the one in `ownerDocument`, e.g. a popout's QueryBar over Main's Classic Toolbar) to open. */
+/** Asks the mounted MultiTargetPopover for `tabId` (preferring the one in `ownerDocument`, e.g. a popout's QueryBar) to open. */
 export function requestMultiTargetPopover(tabId: string, provider?: ProviderId, ownerDocument?: Document): void {
   clearPendingOpen()
   const listeners = [...openRequestListeners]
@@ -285,7 +285,6 @@ interface PopoverRow {
 
 export interface MultiTargetPopoverProps {
   readonly tabId: string
-  readonly variant?: 'bar' | 'classic'
   readonly onActivate?: () => void
   readonly onReconnectTarget?: (target: MultiDocumentTarget, offlineConnectionId?: string) => void
 }
@@ -296,7 +295,7 @@ export interface MultiTargetPopoverProps {
  * includes quick filter when > 8 targets, one-click Reconnect for disconnected targets, and "Apply database to all"
  * when >= 2 enabled SQL Server targets share a matching database name.
  */
-export default function MultiTargetPopover({ tabId, variant = 'bar', onActivate, onReconnectTarget }: MultiTargetPopoverProps) {
+export default function MultiTargetPopover({ tabId, onActivate, onReconnectTarget }: MultiTargetPopoverProps) {
   const workbench = useWorkbench()
   const { documents, connections: connectionService, targets: targetService, databaseList, queries, commands, menus, theme } = workbench
   const docSnapshot = useServiceSnapshot(documents)
@@ -829,7 +828,7 @@ export default function MultiTargetPopover({ tabId, variant = 'bar', onActivate,
     <button
       ref={trigger}
       type="button"
-      className={variant === 'classic' ? 'ui-button multi-target-trigger' : 'ui-button query-bar-action multi-target-trigger'}
+      className="ui-button query-bar-action multi-target-trigger"
       aria-label={`Targets: ${summary.label}`}
       aria-haspopup="dialog"
       aria-expanded={open}

@@ -613,8 +613,8 @@
         },
         "toolbar.labelForeground": {
           "$ref": "#/definitions/value",
-          "description": "(Varia) Labels of the toolbar server and database fields. Default $textTertiary (Dark #a3a9b5, Light #4d5461).",
-          "markdownDescription": "(Varia) Labels of the toolbar server and database fields. Default `$textTertiary` (Dark `#a3a9b5`, Light `#4d5461`)."
+          "description": "(Varia) Not drawn (formerly classic toolbar field labels). Still accepted from themes. Default $textTertiary (Dark #a3a9b5, Light #4d5461).",
+          "markdownDescription": "(Varia) Not drawn (formerly classic toolbar field labels). Still accepted from themes. Default `$textTertiary` (Dark `#a3a9b5`, Light `#4d5461`)."
         },
         "keybindingLabel.foreground": {
           "$ref": "#/definitions/value",

@@ -236,6 +236,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         if (request.Context.ConnectionId is null) return new(false);
         var fingerprint = textFingerprint ?? ComputeFingerprint(request.Text);
         var refreshContext = JsonSerializer.Serialize(request.Context);
+        List<CancellationTokenSource>? toCancel = null;
         lock (gate)
         {
             if (documents.TryGetValue(request.DocumentId, out var current))
@@ -244,9 +245,10 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
                     throw new RequestException("STALE", "The language refresh refers to an older document version.");
                 if (current.AcceptedContextKey is { } context && context != refreshContext)
                     throw new RequestException("STALE", "The language refresh refers to an older connection context.");
-                CancelDocumentLocked(current);
+                CollectDocumentCancelsLocked(current, ref toCancel);
             }
         }
+        CancelAll(toCancel);
         var doc = GetDocument(request.DocumentId);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         using var active = new CancellationTokenSource();
@@ -513,10 +515,20 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         }
     }
 
-    private static void CancelDocumentLocked(Document document)
+    private static void CollectDocumentCancelsLocked(Document document, ref List<CancellationTokenSource>? toCancel)
     {
-        document.Active?.Cancel();
-        foreach (var pending in document.Pending.ToArray()) pending.Cancel();
+        if (document.Active is { } active) (toCancel ??= []).Add(active);
+        foreach (var pending in document.Pending) (toCancel ??= []).Add(pending);
+    }
+
+    private static void CancelAll(List<CancellationTokenSource>? sources)
+    {
+        if (sources is null) return;
+        foreach (var source in sources)
+        {
+            try { source.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
     }
 
     public async Task<LanguageCloseResult> CloseAsync(string id, CancellationToken token)
@@ -524,13 +536,15 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         ValidateId(id);
         Document? document;
         Task<LanguageCloseResult> cleanup;
+        List<CancellationTokenSource>? toCancel = null;
         lock (gate)
         {
             if (!documents.TryGetValue(id, out document)) return new(false);
             document.Closing = true;
-            CancelDocumentLocked(document);
+            CollectDocumentCancelsLocked(document, ref toCancel);
             cleanup = document.CloseTask ??= Task.Run(CloseCoreAsync);
         }
+        CancelAll(toCancel);
         return await cleanup.WaitAsync(token);
 
         async Task<LanguageCloseResult> CloseCoreAsync()
@@ -781,19 +795,23 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
 
     public void Dispose()
     {
+        List<CancellationTokenSource>? toCancel = null;
         lock (gate)
         {
             disposed = true;
-            foreach (var document in documents.Values) CancelDocumentLocked(document);
+            foreach (var document in documents.Values) CollectDocumentCancelsLocked(document, ref toCancel);
             documents.Clear();
         }
+        CancelAll(toCancel);
     }
 
     public void Reset()
     {
+        List<CancellationTokenSource>? toCancel = null;
         lock (gate)
         {
-            foreach (var document in documents.Values) CancelDocumentLocked(document);
+            foreach (var document in documents.Values) CollectDocumentCancelsLocked(document, ref toCancel);
         }
+        CancelAll(toCancel);
     }
 }

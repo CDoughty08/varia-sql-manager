@@ -11,7 +11,7 @@ Varia can run one query across up to 32 SQL Server instances or up to 32 BigQuer
 
 ## Managing targets on a query tab
 
-- **Target picker.** Multi-server tabs replace the single server/database dropdowns in the query bar and classic toolbar with a target summary trigger (for example `3 SQL Servers` with a `2 PROD` tag, announced as `Targets: 3 SQL Servers (2 PROD)`; when any enabled target is disconnected, the trigger surfaces the disconnect count such as `1/3 SQL Servers · 2 disconnected`). Opening it displays the **Query Targets** (or **Cross-Engine Targets**) popover with:
+- **Target picker.** Multi-server tabs replace the single server/database dropdowns in the query bar with a target summary trigger (for example `3 SQL Servers` with a `2 PROD` tag, announced as `Targets: 3 SQL Servers (2 PROD)`; when any enabled target is disconnected, the trigger surfaces the disconnect count such as `1/3 SQL Servers · 2 disconnected`). Opening it displays the **Query Targets** (or **Cross-Engine Targets**) popover with:
   - checkboxes to enable or disable any connected server of the matching engine (or both engines in Cross-Engine tabs),
   - per-server database or default dataset selectors (lazy-loaded with bounded concurrency and locked while executing),
   - **Apply database to all** (or **Apply `<database>` to all** when only one database matches) whenever all enabled live SQL Server targets (two or more) share a database name,

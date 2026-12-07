@@ -103,6 +103,15 @@ export const jobHistoryText = {
 } as const
 
 const live = (connection: LiveConnection | undefined): boolean => !!connection && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected')
+const pinnedKey = (jobs?: readonly HistoryJobRef[]): string => jobs ? jobs.map(job => `${job.jobId}/${job.location ?? ''}`).sort().join('\u001f') : ''
+/** Whether two filter states require a different BigQuery REST listing (scope, range or pinned jobs). */
+function listingChanged(before: JobHistoryFilters, after: JobHistoryFilters): boolean {
+  return before.scope !== after.scope
+    || before.hours !== after.hours
+    || before.custom?.from !== after.custom?.from
+    || before.custom?.to !== after.custom?.to
+    || pinnedKey(before.jobs) !== pinnedKey(after.jobs)
+}
 /** How long Show in Job History waits for its project's connection to go live (the Connect dialog it opened). */
 export const jobHistoryPendingMs = 10 * 60_000
 export const bigQueryProject = (connection: LiveConnection | undefined): string | undefined => connection?.options && 'provider' in connection.options && connection.options.provider === 'bigquery' ? connection.options.project : undefined
@@ -163,6 +172,8 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   private readonly gridStates = new Map<string, LiveGridState>()
   private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void> }>()
   private readonly watches = new Map<string, () => void>()
+  /** Last full sample's status (used to derive held/open accurately on resorted in-memory recompute ticks). */
+  private readonly baseStatuses = new Map<string, JobHistoryStatus>()
   /** What BigQuery refused, per connection (docs/bigquery.md: remembered for the connection). */
   private readonly refusals = new Map<string, JobHistoryRefusals>()
   /** Requests whose answers a document still waits for: a details read or a cancel, dropped when it closes. */
@@ -184,12 +195,12 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const follow = () => { try { this.following() } catch (failure) { onUnexpectedError(failure) } }
     const stopDocuments = options.documents.subscribe(follow), stopConnections = options.connections.subscribe(follow)
     this.stopFollowing = () => { stopDocuments(); stopConnections() }
-    // Show cost as Bytes only: the Cost column is left empty from the next sample.
+    // Show cost as Bytes only: the Cost column is left empty from the next sample (in-memory recompute, zero REST).
     this.stopSettings = options.settings.subscribe(() => {
       const prices = this.pricesSetting()
       if (prices === this.prices) return
       this.prices = prices
-      for (const state of Object.values(this.getSnapshot().documents)) this.sendArgs(state.id)
+      for (const state of Object.values(this.getSnapshot().documents)) this.sendArgs(state.id, false)
     })
   }
 
@@ -259,7 +270,24 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const stopWatch = handle.subscribe(() => this.publishContext())
     const ticks = handle.onTick(({ tick }) => {
       const sample = tick.samples.find(item => item.probe === jobHistoryProbe)
-      if (sample?.status) this.sampled(state.id, sample.status)
+      if (sample?.status) { this.sampled(state.id, sample.status); return }
+      // Resorted in-memory recompute carries tables only (no status per live.tick schema): keep held/open counts current.
+      const rows = sample?.resorted ? sample.tables?.find(table => table.table === 0)?.descriptor.rowsAvailable : undefined
+      const current = rows !== undefined ? this.get(state.id) : undefined
+      if (current?.status && current.expanded.length === 0 && rows !== undefined) {
+        const base = this.baseStatuses.get(state.id) ?? current.status
+        const unfiltered = current.filters.states.length === 0
+          && current.filters.types.length === 0
+          && current.filters.statements.length === 0
+          && !current.filters.varia
+          && !current.text.trim()
+        const onlyOpenStates = current.filters.states.length > 0
+          && current.filters.states.every(item => item === 'running' || item === 'pending')
+        const open = unfiltered ? Math.min(base.open, rows) : onlyOpenStates ? rows : 0
+        if (current.status.held !== rows || current.status.open !== open) {
+          this.patch(state.id, { status: { ...current.status, held: rows, open } })
+        }
+      }
     })
     this.watches.set(state.id, () => { stopWatch(); ticks.dispose() })
     this.publishContext()
@@ -275,6 +303,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     }
     const state = this.get(id)
     if (!state) return
+    this.baseStatuses.set(id, status)
     if (value('allUsersDenied') === 1 && state.filters.scope === 'all' && state.connectionId) {
       this.refuse(state.connectionId, { all: jobHistoryText.allUsersRefused })
       // As a manual switch to My jobs does: another user's expanded script or open details go with All users.
@@ -328,14 +357,15 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
 
   // --- Filters ---------------------------------------------------------------------------------------------------------
 
-  /** New filters: the backend lists again under them (a scope or range change re-lists; pinned jobs read each by id). */
+  /** New filters: scope, range or pinned-job changes refresh from BigQuery; state, type, statement and Varia filters recompute in memory. */
   setFilters(id: string, filters: JobHistoryFilters): void {
     const state = this.get(id)
     if (!state) return
     // Every state, or every type, chosen is no filter at all.
     const next: JobHistoryFilters = { ...filters, states: filters.states.length === jobHistoryStates.length ? [] : filters.states, types: filters.types.length === jobHistoryTypes.length ? [] : filters.types }
+    const needsRefresh = listingChanged(state.filters, next)
     this.patch(id, { filters: next })
-    this.sendArgs(id)
+    this.sendArgs(id, needsRefresh)
   }
   update(id: string, change: (filters: JobHistoryFilters) => JobHistoryFilters): void { const state = this.get(id); if (state) this.setFilters(id, change(state.filters)) }
   /** My jobs or All users; All users stays off once BigQuery refused it on the connection, and says why. */
@@ -349,8 +379,16 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.patch(id, { expanded: [], details: undefined })
     this.setFilters(id, { ...state.filters, scope })
   }
-  /** Clear filters: the default range, every state and type, no statement types, Varia or pinned jobs; the scope and filter box stay. */
-  clearFilters(id: string): void { this.update(id, filters => ({ ...defaultJobHistoryFilters, scope: filters.scope })) }
+  /** Clear filters: the default range, every state and type, no statement types, Varia, pinned jobs or search text; the scope stays. */
+  clearFilters(id: string): void {
+    const state = this.get(id)
+    if (!state) return
+    this.setText(id, '')
+    const reset: JobHistoryFilters = { ...defaultJobHistoryFilters, scope: state.filters.scope }
+    if (JSON.stringify(jobHistoryArgs(reset, state.expanded, this.prices)) !== JSON.stringify(jobHistoryArgs(state.filters, state.expanded, this.prices))) {
+      this.setFilters(id, reset)
+    }
+  }
   /** The filter box: the backend searches job id, user, destination and the SQL preview. */
   setText(id: string, text: string): void {
     const state = this.get(id)
@@ -366,19 +404,21 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const open = state.expanded.some(item => item.jobId === job.jobId)
     const expanded = open ? state.expanded.filter(item => item.jobId !== job.jobId) : [...state.expanded, job].slice(-jobHistoryLimits.expanded)
     this.patch(id, { expanded })
-    this.sendArgs(id)
+    this.sendArgs(id, !open)
   }
   expanded(id: string, jobId: string): boolean { return !!this.get(id)?.expanded.some(item => item.jobId === jobId) }
 
-  private sendArgs(id: string): void {
+  private sendArgs(id: string, needsRefresh: boolean): void {
     const state = this.get(id), handle = this.handles.get(id)
     if (!state || !handle) return
     // Kept by the handle even with no stream open, so a view that subscribes again after a Reconnect sends what the filters say.
-    handle.setArgs(jobHistoryArgs(state.filters, state.expanded, this.prices))
-    if (!this.usable(id)) return
-    // New args sample at once (after them: the view's updates go in order); a view with no open job would otherwise wait
-    // out the source's idle interval before listing anew or reading a script's statements. An ended view starts again.
-    handle.refresh()
+    // Listing or newly expanded script changes carry refresh while usable so an idle view lists at once; filter-only changes
+    // recompute in memory without triggering redundant BigQuery REST calls.
+    const usable = this.usable(id)
+    const status = handle.getSnapshot().status
+    const needsResubscribe = status === 'ended' || status === 'dormant'
+    handle.setArgs(jobHistoryArgs(state.filters, state.expanded, this.prices), usable && needsRefresh && !needsResubscribe ? { refresh: true } : undefined)
+    if (usable && needsResubscribe) handle.refresh()
   }
 
   // --- The grid and its selection ------------------------------------------------------------------------------------------
@@ -655,6 +695,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.attachGrid(id, undefined)
     this.watches.get(id)?.()
     this.watches.delete(id)
+    this.baseStatuses.delete(id)
     this.handles.get(id)?.dispose()
     this.handles.delete(id)
     this.pressed.delete(id)

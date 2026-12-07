@@ -194,9 +194,9 @@ internal static class SealPackingChecks
         var released = Open(store, "released");
         var pin = released.Pin();
         Write(released, 0, BigRows);
-        check(released.Budget.SealPending > 0, "the fixture: pages queued behind a pin");
+        check(released.Budget.SealPending > 0 && released.Budget.SealingCount == 1, "the fixture: pages queued behind a pin");
         store.Release(released.ResultId);
-        check(released.Budget.SealPending == 0, "a release drops the pages queued");
+        check(released.Budget.SealPending == 0 && released.Budget.SealingCount == 0, "a release drops the pages queued and removes the buffer from QueryBudget.sealing");
         pin.Dispose();
         check(store.UsedBytes == 0 && !released.HasPacked, "and the last pin frees every byte, nothing packed: " + store.UsedBytes);
 
@@ -204,13 +204,13 @@ internal static class SealPackingChecks
         // queued pages stay raw, left to the policy.
         var used = Open(store, "used");
         Write(used, 0, BigRows);
-        check(Settled(used) && used.HasPacked, "the fixture: the first pages packed");
+        check(Settled(used) && used.HasPacked && used.Budget.SealingCount == 0, "the fixture: the first pages packed and drained from QueryBudget.sealing");
         var hold = used.Pin();
         Write(used, BigRows, BigRows);
         used.Complete();
         check(used.Budget.SealPending > 0 && used.TryUnpackAll() && used.Unpacks == 1 && !used.HasPacked, "the fixture: more queued, and an operation unpacks the result whole");
         hold.Dispose();
-        check(Settled(used) && !used.HasPacked, "the queued pages of a result an operation unpacked whole are dropped, not packed");
+        check(Settled(used) && !used.HasPacked && used.Budget.SealingCount == 0, "the queued pages of a result an operation unpacked whole are dropped, not packed, and removed from sealing");
 
         // A defect while packing (here the checks' hook throws) drops the queue, leaves the pages raw and readable, and the
         // next result packs as before.
@@ -218,11 +218,11 @@ internal static class SealPackingChecks
         store.SealCompressed = target => { if (ReferenceEquals(target, failing)) throw new InvalidOperationException("The checks' failure."); };
         Write(failing, 0, BigRows / 4);
         failing.Complete();
-        check(Settled(failing) && !failing.HasPacked && Bodies(failing).Length == failing.SealedPages, "a failure while packing at seal drops the queue and leaves every page raw and readable");
+        check(Settled(failing) && failing.Budget.SealingCount == 0 && !failing.HasPacked && Bodies(failing).Length == failing.SealedPages, "a failure while packing at seal drops the queue, clears sealing, and leaves every page raw and readable");
         store.SealCompressed = null;
         var after = Open(store, "after");
         Write(after, 0, BigRows / 4);
-        check(Settled(after) && AllPacked(after), "and the next result packs as before");
+        check(Settled(after) && after.Budget.SealingCount == 0 && AllPacked(after), "and the next result packs as before and clears sealing once drained");
     }
 
     private static void Service(Action<bool, string> check)

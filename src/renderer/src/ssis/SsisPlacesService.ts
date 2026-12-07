@@ -33,6 +33,9 @@ interface PlaceRead<M> {
 export interface SsisRunState extends PlaceRead<SsisExecutionModel> {
   readonly kind: 'execution'
   readonly executionId: number
+  /** The filters the stored `model` was fetched with (`undefined` means unfiltered); used to decide when finished runs filter locally. */
+  readonly fetchedTypes?: readonly number[]
+  readonly fetchedSource?: string
   /** The messages', data flows' and parameters' grid views (scroll, widths, selection, sort), mutated by the grids. */
   readonly grids: { readonly messages: GridViewState; readonly dataFlows: GridViewState; readonly parameters: GridViewState }
 }
@@ -133,7 +136,10 @@ export class SsisPlacesService extends SnapshotStore<SsisPlacesSnapshot> impleme
     if (!current || current.connectionId !== state.connectionId) return
     const model = result.ok ? result.value.model : undefined
     if (model && (current.kind !== 'execution' || (model as SsisExecutionModel).overview.id === current.executionId)) {
-      this.patch(key, { loading: false, model, error: undefined, gone: false, loadedAt: this.now() } as Partial<SsisPlaceState>)
+      const filterMeta = current.kind === 'execution'
+        ? { fetchedTypes: types ? [...types] : undefined, fetchedSource: source }
+        : {}
+      this.patch(key, { loading: false, model, error: undefined, gone: false, loadedAt: this.now(), ...filterMeta } as Partial<SsisPlaceState>)
       return
     }
     const error: SsisPlaceError = result.ok

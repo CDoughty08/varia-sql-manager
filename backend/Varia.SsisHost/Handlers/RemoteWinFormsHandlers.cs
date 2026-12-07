@@ -47,7 +47,7 @@ internal sealed class WinFormsInputHandler : ISsisHostHandler
 
         var sessionId = ParamValidation.RequireString(parameters, "sessionId", 1, WinFormsOpenHandler.MaxSessionIdChars);
         var kind = ParamValidation.RequireString(parameters, "kind", 5, 16);
-        if (kind != "mouseMove" && kind != "mouseDown" && kind != "mouseUp" && kind != "mouseWheel"
+        if (kind != "mouseMove" && kind != "mouseDown" && kind != "mouseUp" && kind != "doubleClick" && kind != "mouseWheel"
             && kind != "keyDown" && kind != "keyUp" && kind != "textInput")
         {
             throw new RequestException("INVALID_PARAMS", "Unsupported WinForms input kind.");

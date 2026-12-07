@@ -139,26 +139,44 @@ public sealed class SendMailTaskRunner : ISsisTaskRunner
         return source;
     }
 
-    private static (string Server, int Port, bool EnableSsl, bool UseWindowsAuth) ParseSmtpConnection(ResolvedSsisConnection conn)
+    internal static (string Server, int Port, bool EnableSsl, bool UseWindowsAuth) ParseSmtpConnection(ResolvedSsisConnection conn)
     {
         var server = string.Empty;
         var port = 25;
         var enableSsl = false;
         var useWinAuth = false;
 
-        foreach (var (k, rawVal) in SsisOleDbToSqlClientTranslator.ParseKeyValuePairs(conn.ConnectionString))
-        {
-            var v = SsisOleDbToSqlClientTranslator.UnquoteValue(rawVal.Trim());
-            if (k.Equals("SmtpServer", StringComparison.OrdinalIgnoreCase)) server = v;
-            else if (k.Equals("Port", StringComparison.OrdinalIgnoreCase) && int.TryParse(v, out var p)) port = p;
-            else if (k.Equals("EnableSsl", StringComparison.OrdinalIgnoreCase)) enableSsl = TaskXmlHelper.ParseBool(v);
-            else if (k.Equals("UseWindowsAuthentication", StringComparison.OrdinalIgnoreCase)) useWinAuth = TaskXmlHelper.ParseBool(v);
-        }
-
-        if (string.IsNullOrWhiteSpace(server) && conn.RawObjectData is not null)
+        if (conn.RawObjectData is not null)
         {
             var inner = conn.RawObjectData.Descendants().FirstOrDefault(e => e.Name.LocalName.Contains("Smtp", StringComparison.OrdinalIgnoreCase));
-            server = TaskXmlHelper.GetAttr(inner, "SmtpServer") ?? server;
+            if (inner is not null)
+            {
+                server = TaskXmlHelper.GetAttr(inner, "SmtpServer") ?? server;
+                if (int.TryParse(TaskXmlHelper.GetAttr(inner, "Port") ?? TaskXmlHelper.GetAttr(inner, "ServerPort"), out var xmlPort)) port = xmlPort;
+                enableSsl = TaskXmlHelper.ParseBool(TaskXmlHelper.GetAttr(inner, "EnableSsl"));
+                useWinAuth = TaskXmlHelper.ParseBool(TaskXmlHelper.GetAttr(inner, "UseWindowsAuthentication"));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(conn.ConnectionString))
+        {
+            var pairs = SsisOleDbToSqlClientTranslator.ParseKeyValuePairs(conn.ConnectionString);
+            if (pairs.Count > 0)
+            {
+                foreach (var (k, rawVal) in pairs)
+                {
+                    var v = SsisOleDbToSqlClientTranslator.UnquoteValue(rawVal.Trim());
+                    if (k.Equals("SmtpServer", StringComparison.OrdinalIgnoreCase)) server = v;
+                    else if ((k.Equals("Port", StringComparison.OrdinalIgnoreCase) || k.Equals("ServerPort", StringComparison.OrdinalIgnoreCase))
+                        && int.TryParse(v, out var p)) port = p;
+                    else if (k.Equals("EnableSsl", StringComparison.OrdinalIgnoreCase)) enableSsl = TaskXmlHelper.ParseBool(v);
+                    else if (k.Equals("UseWindowsAuthentication", StringComparison.OrdinalIgnoreCase)) useWinAuth = TaskXmlHelper.ParseBool(v);
+                }
+            }
+            else
+            {
+                server = conn.ConnectionString.Trim();
+            }
         }
 
         return (server, port, enableSsl, useWinAuth);

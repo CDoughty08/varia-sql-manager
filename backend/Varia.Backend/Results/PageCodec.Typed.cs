@@ -59,7 +59,7 @@ internal static partial class PageCodec
             (kind, a, b) = (TypedMoment, (hasTime ? 1 : 0) | (hasOffset ? 2 : 0), digits);
         else if (TimeShape(sample, out digits)) (kind, a) = (TypedTime, digits);
         else if (sample.Length == 36 && sample[8] == '-') (kind, a) = (TypedGuid, HasLower(data) ? 1 : 0);
-        else if (!DecimalRange(data, offsets, validity, rows, out a, out b)) return -1;
+        else if (!LooksLikeDecimal(sample) || !DecimalRange(data, offsets, validity, rows, out a, out b)) return -1;
         else kind = b == 0 ? TypedInteger : TypedDecimal;
         // Kind and parameters (and the page's least value, when values are kept as their distance from it), then the
         // values' length in a fixed three-byte LEB128, then the values.
@@ -291,6 +291,23 @@ internal static partial class PageCodec
         return text[8] == '.' && digits is >= 1 and <= 7;
     }
 
+    /// <summary>O(1) screen for a decimal's text before scanning the column or renting parse buffers.</summary>
+    private static bool LooksLikeDecimal(ReadOnlySpan<byte> text)
+    {
+        if (text.Length is 0 or > MaxDecimalDigits + 2) return false;
+        var i = text[0] == '-' ? 1 : 0;
+        if (i >= text.Length || (uint)(text[i] - '0') > 9) return false;
+        var dot = -1;
+        for (; i < text.Length; i++)
+        {
+            var b = text[i];
+            if ((uint)(b - '0') <= 9) continue;
+            if (b == '.' && dot < 0) { dot = i; continue; }
+            return false;
+        }
+        return dot != text.Length - 1;
+    }
+
     /// <summary>The fewest and most fraction digits over the column's cells, when every cell is a decimal's text.</summary>
     private static bool DecimalRange(ReadOnlySpan<byte> data, ReadOnlySpan<uint> offsets, ReadOnlySpan<byte> validity, int rows, out int min, out int max)
     {
@@ -299,6 +316,9 @@ internal static partial class PageCodec
         {
             if (!validity.IsEmpty && (validity[row >> 3] & (1 << (row & 7))) == 0) continue;
             var cell = data[(int)offsets[row]..(int)offsets[row + 1]];
+            if (cell.Length is 0 or > MaxDecimalDigits + 2) return false;
+            var c0 = cell[0];
+            if (c0 != '-' && (uint)(c0 - '0') > 9) return false;
             var point = cell.IndexOf((byte)'.');
             var fraction = point < 0 ? 0 : cell.Length - point - 1;
             if (point == 0 || fraction == 0 && point > 0) return false;

@@ -283,12 +283,16 @@ public static class SsisSolutionSearchEngine
             ? string.Empty
             : ConnectionStringSanitizer.StripSensitiveKeys(connectionString);
 
-    /// <summary>Computes a deterministic cache key for a set of project targets and unlocked states.</summary>
+    /// <summary>
+    /// Computes a deterministic cache key for a set of project targets, unlocked states, and on-disk file
+    /// modification timestamps/sizes so external edits (e.g. <c>git pull</c>) invalidate stale snapshots automatically.
+    /// </summary>
     public static string ComputeCacheKey(
         IReadOnlyList<SsisSearchProjectSource> projects,
         SsisSearchStandaloneSource? standalone)
     {
-        var sb = new StringBuilder(256);
+        var sb = new StringBuilder(512);
+        var sharedRootsChecked = new HashSet<string>(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var p in projects.OrderBy(p => p.ProjectKey, StringComparer.OrdinalIgnoreCase))
         {
             sb.Append("P|")
@@ -296,16 +300,205 @@ public static class SsisSolutionSearchEngine
                 .Append(p.ProjectPath).Append('|')
                 .Append(p.Locked ? 'L' : 'U').Append('|')
                 .Append(p.Unloaded ? 'X' : 'A').Append('|')
-                .Append(!string.IsNullOrEmpty(p.Password) ? 'K' : 'N').Append('\n');
+                .Append(!string.IsNullOrEmpty(p.Password) ? 'K' : 'N').Append('|');
+            if (!p.Unloaded)
+            {
+                AppendProjectDiskFingerprint(sb, p.RootPath, p.ProjectPath, sharedRootsChecked);
+            }
+            sb.Append('\n');
         }
         if (standalone is not null)
         {
             sb.Append("S|")
                 .Append(standalone.PackagePath).Append('|')
                 .Append(standalone.Locked ? 'L' : 'U').Append('|')
-                .Append(!string.IsNullOrEmpty(standalone.Password) ? 'K' : 'N').Append('\n');
+                .Append(!string.IsNullOrEmpty(standalone.Password) ? 'K' : 'N').Append('|');
+            AppendStandaloneDiskFingerprint(sb, standalone.RootPath, standalone.PackagePath);
+            sb.Append('\n');
         }
         return sb.ToString();
+    }
+
+    private static void AppendProjectDiskFingerprint(
+        StringBuilder sb,
+        string rootPath,
+        string projectPath,
+        HashSet<string> sharedRootsChecked)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(rootPath) || string.IsNullOrWhiteSpace(projectPath)) return;
+            if (!SsisPathGuard.TryResolveContainedPath(rootPath, projectPath, out var resolvedDtproj, out _)) return;
+            var canonicalRoot = SsisPathGuard.CanonicalizeRoot(rootPath);
+            AppendFileStamp(sb, "dtproj", resolvedDtproj);
+
+            var projDir = Path.GetDirectoryName(resolvedDtproj);
+            if (string.IsNullOrEmpty(projDir) || !Directory.Exists(projDir)) return;
+
+            var paramsPath = Path.Combine(projDir, "Project.params");
+            if (File.Exists(paramsPath) && SsisPathGuard.TryResolveContainedPath(canonicalRoot, paramsPath, out var safeParams, out _))
+            {
+                AppendFileStamp(sb, "params", safeParams);
+            }
+
+            AppendDirectoryStamps(sb, canonicalRoot, projDir, "*.dtsx", maxFiles: 256, recursive: true);
+            AppendDirectoryStamps(sb, canonicalRoot, projDir, "*.conmgr", maxFiles: 256, recursive: false);
+            var variaDir = Path.Combine(projDir, ".varia");
+            if (Directory.Exists(variaDir))
+            {
+                AppendDirectoryStamps(sb, canonicalRoot, variaDir, "*.varia.json", maxFiles: 256, recursive: false);
+            }
+            var scriptsDir = Path.Combine(projDir, "scripts");
+            if (Directory.Exists(scriptsDir))
+            {
+                AppendScriptDirectoryStamps(sb, canonicalRoot, scriptsDir, maxFiles: 512);
+            }
+            if (sharedRootsChecked.Add(canonicalRoot))
+            {
+                var sharedDir = Path.Combine(canonicalRoot, "shared-scripts");
+                if (Directory.Exists(sharedDir))
+                {
+                    AppendScriptDirectoryStamps(sb, canonicalRoot, sharedDir, maxFiles: 512);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is SsisCoreException or IOException or UnauthorizedAccessException)
+        {
+            sb.Append("err;");
+        }
+    }
+
+    private static void AppendStandaloneDiskFingerprint(StringBuilder sb, string rootPath, string packagePath)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(rootPath) || string.IsNullOrWhiteSpace(packagePath)) return;
+            if (!SsisPathGuard.TryResolveContainedPath(rootPath, packagePath, out var resolvedPkg, out _)) return;
+            AppendFileStamp(sb, "pkg", resolvedPkg);
+            var canonicalRoot = SsisPathGuard.CanonicalizeRoot(rootPath);
+            var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+            if (File.Exists(sidecarPath))
+            {
+                AppendFileStamp(sb, "sidecar", sidecarPath);
+            }
+        }
+        catch (Exception ex) when (ex is SsisCoreException or IOException or UnauthorizedAccessException)
+        {
+            sb.Append("err;");
+        }
+    }
+
+    private static void AppendDirectoryStamps(
+        StringBuilder sb,
+        string canonicalRoot,
+        string dir,
+        string pattern,
+        int maxFiles,
+        bool recursive)
+    {
+        var count = 0;
+        var queue = new Queue<(string Path, int Depth)>();
+        queue.Enqueue((dir, 0));
+        while (queue.Count > 0 && count < maxFiles)
+        {
+            var (cur, depth) = queue.Dequeue();
+            IEnumerable<string> files;
+            try { files = Directory.EnumerateFiles(cur, pattern, SearchOption.TopDirectoryOnly); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+
+            foreach (var f in files.OrderBy(static p => p, StringComparer.OrdinalIgnoreCase))
+            {
+                if (count >= maxFiles) break;
+                if (!SsisPathGuard.TryResolveContainedPath(canonicalRoot, f, out var safe, out _)) continue;
+                AppendFileStamp(sb, Path.GetRelativePath(canonicalRoot, safe), safe);
+                count++;
+            }
+
+            if (!recursive || depth >= 4) continue;
+            IEnumerable<string> subs;
+            try { subs = Directory.EnumerateDirectories(cur, "*", SearchOption.TopDirectoryOnly); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+
+            foreach (var sub in subs.OrderBy(static d => d, StringComparer.OrdinalIgnoreCase))
+            {
+                var name = Path.GetFileName(sub);
+                if (name.Equals(".git", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("bin", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("obj", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals(".varia", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (SsisPathGuard.TryResolveContainedPath(canonicalRoot, sub, out var safeSub, out _))
+                {
+                    queue.Enqueue((safeSub, depth + 1));
+                }
+            }
+        }
+    }
+
+    private static void AppendScriptDirectoryStamps(StringBuilder sb, string canonicalRoot, string dir, int maxFiles)
+    {
+        var count = 0;
+        var queue = new Queue<(string Path, int Depth)>();
+        queue.Enqueue((dir, 0));
+        while (queue.Count > 0 && count < maxFiles)
+        {
+            var (cur, depth) = queue.Dequeue();
+            IEnumerable<string> files;
+            try { files = Directory.EnumerateFiles(cur, "*", SearchOption.TopDirectoryOnly); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+
+            foreach (var f in files.OrderBy(static p => p, StringComparer.OrdinalIgnoreCase))
+            {
+                if (count >= maxFiles) break;
+                if (!f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+                    && !f.EndsWith(".vb", StringComparison.OrdinalIgnoreCase)
+                    && !f.EndsWith("varia.script.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (!SsisPathGuard.TryResolveContainedPath(canonicalRoot, f, out var safe, out _)) continue;
+                AppendFileStamp(sb, Path.GetRelativePath(canonicalRoot, safe), safe);
+                count++;
+            }
+
+            if (depth >= 6) continue;
+            IEnumerable<string> subs;
+            try { subs = Directory.EnumerateDirectories(cur, "*", SearchOption.TopDirectoryOnly); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+
+            foreach (var sub in subs.OrderBy(static d => d, StringComparer.OrdinalIgnoreCase))
+            {
+                var name = Path.GetFileName(sub);
+                if (name.Equals(".git", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("bin", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("obj", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (SsisPathGuard.TryResolveContainedPath(canonicalRoot, sub, out var safeSub, out _))
+                {
+                    queue.Enqueue((safeSub, depth + 1));
+                }
+            }
+        }
+    }
+
+    private static void AppendFileStamp(StringBuilder sb, string label, string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists) return;
+            sb.Append(label).Append(':')
+                .Append(info.Length.ToString(CultureInfo.InvariantCulture)).Append(':')
+                .Append(info.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture)).Append(';');
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Ignore unreadable file metadata.
+        }
     }
 
     /// <summary>

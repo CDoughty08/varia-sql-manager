@@ -591,4 +591,68 @@ describe('Job History documents', () => {
     expect(await commands.execute('bigquery.jobHistory', { bigQueryJobs: { connectionId: 'bq1', jobs: [{ jobId: 'job_7', location: 'US' }] } }, 'api')).not.toBe(false)
     expect(service.get(id)?.filters.jobs).toEqual([{ jobId: 'job_7', location: 'US' }])
   })
+  it('H9 + H12: sends refresh only on listing/expand changes, counts search text as an active filter, and clears both filters and text', () => {
+    const { service, handle } = history()
+    const id = service.open('bq1')
+    const h = handle()
+    const setArgs = vi.spyOn(h, 'setArgs')
+
+    // H9: state, type, statement, varia, and collapse changes omit { refresh: true } so the backend recomputes in memory.
+    service.update(id, current => ({ ...current, states: ['failed'] }))
+    expect(setArgs).toHaveBeenLastCalledWith(expect.objectContaining({ states: ['failed'] }), undefined)
+    service.update(id, current => ({ ...current, types: ['query'], statements: ['SELECT'], varia: true }))
+    expect(setArgs).toHaveBeenLastCalledWith(expect.objectContaining({ types: ['query'], statements: ['SELECT'], varia: true }), undefined)
+    // Scope, range, pinned, and newly expanded scripts pass { refresh: true }.
+    service.setScope(id, 'all')
+    expect(setArgs).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'all' }), { refresh: true })
+    service.update(id, current => ({ ...current, hours: 168 }))
+    expect(setArgs).toHaveBeenLastCalledWith(expect.objectContaining({ hours: 168 }), { refresh: true })
+    service.toggleExpanded(id, { jobId: 'script_1', location: 'US' })
+    expect(setArgs).toHaveBeenLastCalledWith(expect.objectContaining({ expand: [{ jobId: 'script_1', location: 'US' }] }), { refresh: true })
+    // Collapsing an expanded script needs no REST refresh.
+    service.toggleExpanded(id, { jobId: 'script_1', location: 'US' })
+    expect(setArgs).toHaveBeenLastCalledWith(expect.not.objectContaining({ expand: expect.anything() }), undefined)
+
+    // H12: active filter count includes non-empty search text, and clearFilters clears both filters and text in one call.
+    expect(jobHistoryActiveFilters(defaultJobHistoryFilters, '')).toBe(0)
+    expect(jobHistoryActiveFilters(defaultJobHistoryFilters, '   ')).toBe(0)
+    expect(jobHistoryActiveFilters(defaultJobHistoryFilters, 'orders')).toBe(1)
+    service.setText(id, 'orders')
+    expect(service.get(id)?.text).toBe('orders')
+    service.clearFilters(id)
+    expect(service.get(id)?.text).toBe('')
+    expect(service.get(id)?.filters.states).toEqual([])
+    expect(service.get(id)?.filters.types).toEqual([])
+    expect(service.get(id)?.filters.statements).toEqual([])
+    expect(service.get(id)?.filters.varia).toBe(false)
+
+    // H9: resorted recompute ticks derive held/open accurately from the last full sample's base status.
+    const emitResorted = (rows: number) => h.deliver({
+      type: 'live.tick', seq: 10, sampledAt: 2000,
+      samples: [{ probe: 'bigquery.jobs.list', costMs: 0, effectiveIntervalMs: 5000, resorted: true, tables: [{ table: 0, revision: 1, descriptor: { rowsAvailable: rows } as never }] }]
+    })
+    h.deliver({
+      type: 'live.tick', seq: 9, sampledAt: 1000,
+      samples: [{ probe: 'bigquery.jobs.list', costMs: 1, effectiveIntervalMs: 5000, status: [{ id: 'held', value: 10 }, { id: 'open', value: 2 }, { id: 'more', value: 0 }, { id: 'loading', value: 0 }, { id: 'unreachable', value: '' }, { id: 'progress', value: 100 }, { id: 'reached', value: 0 }] }]
+    })
+    expect(service.get(id)?.status).toMatchObject({ held: 10, open: 2 })
+    // Failed filter (0 rows): open becomes 0.
+    service.update(id, current => ({ ...current, states: ['failed'] }))
+    emitResorted(0)
+    expect(service.get(id)?.status).toMatchObject({ held: 0, open: 0 })
+    // Done filter (8 rows): never claims running jobs.
+    service.update(id, current => ({ ...current, states: ['done'] }))
+    emitResorted(8)
+    expect(service.get(id)?.status).toMatchObject({ held: 8, open: 0 })
+    // Running filter (2 rows): open matches visible running rows.
+    service.update(id, current => ({ ...current, states: ['running'] }))
+    emitResorted(2)
+    expect(service.get(id)?.status).toMatchObject({ held: 2, open: 2 })
+    // Clearing back to unfiltered restores base.open (2) rather than staying stuck at 0.
+    service.update(id, current => ({ ...current, states: ['failed'] }))
+    emitResorted(0)
+    service.clearFilters(id)
+    emitResorted(10)
+    expect(service.get(id)?.status).toMatchObject({ held: 10, open: 2 })
+  })
 })

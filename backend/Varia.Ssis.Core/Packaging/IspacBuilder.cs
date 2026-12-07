@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using Varia.Ssis.Core.Crypto;
+using Varia.Ssis.Core.Expressions;
 using Varia.Ssis.Core.Scripts;
 
 namespace Varia.Ssis.Core.Packaging;
@@ -609,6 +610,7 @@ public static class IspacBuilder
                         valueEl.Value = p.Value ?? string.Empty;
                     }
 
+                    var manifestTypeCode = SsisDataType.FromDtsxVariableTypeCode(p.DataType).ToProjectParamTypeCode();
                     var paramProps = new XElement(
                         SsisNamespaces.Ssis + "Properties",
                         new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "ID"), p.DtsId ?? string.Empty),
@@ -618,7 +620,7 @@ public static class IspacBuilder
                         new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "Required"), p.Required ? "1" : "0"),
                         new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "Sensitive"), p.Sensitive ? "1" : "0"),
                         valueEl,
-                        new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "DataType"), p.DataType.ToString(CultureInfo.InvariantCulture)));
+                        new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "DataType"), manifestTypeCode.ToString(CultureInfo.InvariantCulture)));
                     pkgParamsEl.Add(new XElement(
                         SsisNamespaces.Ssis + "Parameter",
                         new XAttribute(SsisNamespaces.Ssis + "Name", p.ObjectName),
@@ -837,7 +839,7 @@ public static class IspacBuilder
         SsisCipherAlgorithm algorithm,
         ISsisPasswordCrypto crypto)
     {
-        if (targetLevel == SsisProtectionLevel.DontSaveSensitive)
+        if (targetLevel is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage)
         {
             return ProjectParamsSerializer.Write(doc, stripSensitive: true);
         }
@@ -859,7 +861,7 @@ public static class IspacBuilder
         SsisCipherAlgorithm algorithm,
         ISsisPasswordCrypto crypto)
     {
-        if (targetLevel == SsisProtectionLevel.DontSaveSensitive)
+        if (targetLevel is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage)
         {
             return ConnectionManagerSerializer.Write(doc, stripSensitive: true);
         }
@@ -882,7 +884,7 @@ public static class IspacBuilder
         SsisCipherAlgorithm algorithm,
         ISsisPasswordCrypto crypto)
     {
-        var stripSensitive = targetLevel == SsisProtectionLevel.DontSaveSensitive;
+        var stripSensitive = targetLevel is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage;
         var xml = DtsxSerializer.Write(package, saveMode, stripSensitive: stripSensitive);
         if (targetLevel is SsisProtectionLevel.EncryptSensitiveWithPassword or SsisProtectionLevel.EncryptAllWithPassword)
         {

@@ -146,7 +146,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         var packageXmlBase64 = ParamValidation.OptionalString(parameters, "packageXmlBase64", 1, MaxInlineBase64Chars);
         var packageEntryName = ParamValidation.OptionalString(parameters, "packageEntryName", 1, MaxIdChars)?.Trim();
         var packagePassword = ParamValidation.OptionalString(parameters, "packagePassword", 0, MaxPasswordChars);
-        var targetBand = ParamValidation.OptionalString(parameters, "targetBand", 3, 16) ?? "16.0";
+        var targetBand = ParamValidation.OptionalString(parameters, "targetBand", 3, 16) ?? WindowsManagedDtsLocator.ResolveDefaultBand();
         if (targetBand != "15.0" && targetBand != "16.0" && targetBand != "17.0")
             throw new RequestException("INVALID_PARAMS", "Parameter 'targetBand' must be 15.0, 16.0, or 17.0.");
 
@@ -230,7 +230,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
 
                 // Enforce remote-host AllowedRoots and ExecuteProcessTask policy before loading ManagedDTS.
-                RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy);
+                RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy, allowEncryptedForPostLoadValidation: true);
 
                 if (scope == "subset")
                 {
@@ -260,7 +260,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
 
                 if (effectivePolicy.RemoteHostPolicyActive)
                 {
-                    RemoteHostPolicyGuard.ValidateProjectArchiveForPolicy(ownedBytes, ownedLength, effectivePolicy);
+                    RemoteHostPolicyGuard.ValidateProjectArchiveForPolicy(ownedBytes, ownedLength, effectivePolicy, allowEncryptedForPostLoadValidation: true);
                 }
             }
 
@@ -631,8 +631,11 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                     return ("failed", "ManagedDTS could not load package XML in memory.", "SSIS_RUNTIME_ERROR", null);
             }
 
-            // H3: Post-load / post-decrypt runtime package inspection (catches encrypted packages!).
-            RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(loadedPackage, effectivePolicy);
+            // H3 + C-15: Post-load / post-decrypt runtime package & sibling project inspection (catches encrypted packages and sibling .dtsx!).
+            if (loadedProject is not null)
+                RemoteHostPolicyGuard.ValidateLoadedManagedDtsProject(loadedProject, loadedPackage, effectivePolicy, eventsProxy);
+            else
+                RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(loadedPackage, effectivePolicy);
 
             if (session.IsCancelled)
                 return ("cancelled", "Local SSIS execution was cancelled before start.", null, null);

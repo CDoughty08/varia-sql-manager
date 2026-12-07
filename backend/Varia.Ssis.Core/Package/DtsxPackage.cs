@@ -20,6 +20,8 @@ public sealed class DtsxVariable
     public bool Sensitive { get; set; }
     public string? Salt { get; set; }
     public string? Iv { get; set; }
+    public string? Algorithm { get; set; }
+    public Dictionary<XName, string> UnknownValueAttributes { get; init; } = [];
     public XElement? RawEncryptedElement { get; set; }
     public Dictionary<XName, string> UnknownAttributes { get; init; } = [];
     public List<XElement> UnknownElements { get; init; } = [];
@@ -38,6 +40,8 @@ public sealed class DtsxPackageParameter
     public bool Required { get; set; }
     public string? Salt { get; set; }
     public string? Iv { get; set; }
+    public string? Algorithm { get; set; }
+    public Dictionary<XName, string> UnknownValueAttributes { get; init; } = [];
     public XElement? RawEncryptedElement { get; set; }
     public Dictionary<XName, string> UnknownAttributes { get; init; } = [];
     public List<XElement> UnknownElements { get; init; } = [];
@@ -145,6 +149,8 @@ public sealed class DtsxPackage
                 param.Value = null;
                 param.Salt = null;
                 param.Iv = null;
+                param.Algorithm = null;
+                param.UnknownValueAttributes.Clear();
                 param.RawEncryptedElement = null;
             }
             DtsxDataFlowPipeline.StripSensitiveList(param.UnknownElements);
@@ -180,6 +186,8 @@ public sealed class DtsxPackage
             variable.Value = string.Empty;
             variable.Salt = null;
             variable.Iv = null;
+            variable.Algorithm = null;
+            variable.UnknownValueAttributes.Clear();
             variable.RawEncryptedElement = null;
         }
         else if (variable.RawEncryptedElement is not null)
@@ -260,7 +268,7 @@ public static class DtsxSerializer
     public static string Write(DtsxPackage package, DtsxSaveMode saveMode = DtsxSaveMode.CleanGit, bool? stripSensitive = null)
     {
         ArgumentNullException.ThrowIfNull(package);
-        var shouldStrip = stripSensitive ?? (package.ProtectionLevel == SsisProtectionLevel.DontSaveSensitive);
+        var shouldStrip = stripSensitive ?? (package.ProtectionLevel is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage);
 
         var root = new XElement(
             SsisNamespaces.Dts + "Executable",
@@ -729,8 +737,18 @@ public static class DtsxSerializer
                 {
                     param.Sensitive = true;
                 }
-                param.Salt = child.Attribute(SsisNamespaces.Dts + "Salt")?.Value;
-                param.Iv = child.Attribute(SsisNamespaces.Dts + "IV")?.Value;
+                param.Salt = child.Attribute(SsisNamespaces.Dts + "Salt")?.Value
+                    ?? child.Attributes().FirstOrDefault(a => a.Name.LocalName == "Salt")?.Value;
+                param.Iv = child.Attribute(SsisNamespaces.Dts + "IV")?.Value
+                    ?? child.Attributes().FirstOrDefault(a => a.Name.LocalName == "IV")?.Value;
+                param.Algorithm = child.Attribute(SsisNamespaces.Dts + "Algorithm")?.Value
+                    ?? child.Attributes().FirstOrDefault(a => a.Name.LocalName == "Algorithm")?.Value;
+                foreach (var attr in child.Attributes())
+                {
+                    if (attr.IsNamespaceDeclaration) continue;
+                    if (attr.Name.LocalName is "Name" or "DataType" or "Sensitive" or "Salt" or "IV" or "Algorithm") continue;
+                    param.UnknownValueAttributes[attr.Name] = attr.Value;
+                }
                 var nested = child.Elements().FirstOrDefault();
                 if (nested is not null)
                 {
@@ -781,12 +799,18 @@ public static class DtsxSerializer
             var hasPayload = !string.IsNullOrEmpty(param.Value)
                 || param.RawEncryptedElement is not null
                 || !string.IsNullOrEmpty(param.Salt)
-                || !string.IsNullOrEmpty(param.Iv);
+                || !string.IsNullOrEmpty(param.Iv)
+                || !string.IsNullOrEmpty(param.Algorithm);
             if (hasPayload)
             {
                 valueProp.Add(new XAttribute(SsisNamespaces.Dts + "Sensitive", "1"));
                 if (!string.IsNullOrEmpty(param.Salt)) valueProp.Add(new XAttribute(SsisNamespaces.Dts + "Salt", param.Salt));
                 if (!string.IsNullOrEmpty(param.Iv)) valueProp.Add(new XAttribute(SsisNamespaces.Dts + "IV", param.Iv));
+                if (!string.IsNullOrEmpty(param.Algorithm)) valueProp.Add(new XAttribute(SsisNamespaces.Dts + "Algorithm", param.Algorithm));
+                foreach (var (attrName, attrVal) in param.UnknownValueAttributes.OrderBy(pair => pair.Key.ToString(), StringComparer.Ordinal))
+                {
+                    if (valueProp.Attribute(attrName) is null) valueProp.Add(new XAttribute(attrName, attrVal));
+                }
                 if (param.RawEncryptedElement is not null)
                 {
                     valueProp.Add(new XElement(param.RawEncryptedElement));
@@ -797,9 +821,16 @@ public static class DtsxSerializer
                 }
             }
         }
-        else if (param.Value is not null)
+        else
         {
-            valueProp.Value = param.Value;
+            foreach (var (attrName, attrVal) in param.UnknownValueAttributes.OrderBy(pair => pair.Key.ToString(), StringComparer.Ordinal))
+            {
+                if (valueProp.Attribute(attrName) is null) valueProp.Add(new XAttribute(attrName, attrVal));
+            }
+            if (param.Value is not null)
+            {
+                valueProp.Value = param.Value;
+            }
         }
 
         el.Add(valueProp);
@@ -868,8 +899,18 @@ public static class DtsxSerializer
                     {
                         variable.Sensitive = true;
                     }
-                    variable.Salt = child.Attribute(SsisNamespaces.Dts + "Salt")?.Value;
-                    variable.Iv = child.Attribute(SsisNamespaces.Dts + "IV")?.Value;
+                    variable.Salt = child.Attribute(SsisNamespaces.Dts + "Salt")?.Value
+                        ?? child.Attributes().FirstOrDefault(a => a.Name.LocalName == "Salt")?.Value;
+                    variable.Iv = child.Attribute(SsisNamespaces.Dts + "IV")?.Value
+                        ?? child.Attributes().FirstOrDefault(a => a.Name.LocalName == "IV")?.Value;
+                    variable.Algorithm = child.Attribute(SsisNamespaces.Dts + "Algorithm")?.Value
+                        ?? child.Attributes().FirstOrDefault(a => a.Name.LocalName == "Algorithm")?.Value;
+                    foreach (var attr in child.Attributes())
+                    {
+                        if (attr.IsNamespaceDeclaration) continue;
+                        if (attr.Name.LocalName is "DataType" or "DataSubType" or "Sensitive" or "Salt" or "IV" or "Algorithm") continue;
+                        variable.UnknownValueAttributes[attr.Name] = attr.Value;
+                    }
                     var nestedEncrypted = child.Elements().FirstOrDefault();
                     if (nestedEncrypted is not null)
                     {
@@ -929,12 +970,18 @@ public static class DtsxSerializer
                 var hasPayload = !string.IsNullOrEmpty(v.Value)
                     || v.RawEncryptedElement is not null
                     || !string.IsNullOrEmpty(v.Salt)
-                    || !string.IsNullOrEmpty(v.Iv);
+                    || !string.IsNullOrEmpty(v.Iv)
+                    || !string.IsNullOrEmpty(v.Algorithm);
                 if (hasPayload)
                 {
                     valueEl.Add(new XAttribute(SsisNamespaces.Dts + "Sensitive", "1"));
                     if (!string.IsNullOrEmpty(v.Salt)) valueEl.Add(new XAttribute(SsisNamespaces.Dts + "Salt", v.Salt));
                     if (!string.IsNullOrEmpty(v.Iv)) valueEl.Add(new XAttribute(SsisNamespaces.Dts + "IV", v.Iv));
+                    if (!string.IsNullOrEmpty(v.Algorithm)) valueEl.Add(new XAttribute(SsisNamespaces.Dts + "Algorithm", v.Algorithm));
+                    foreach (var (attrName, attrVal) in v.UnknownValueAttributes.OrderBy(pair => pair.Key.ToString(), StringComparer.Ordinal))
+                    {
+                        if (valueEl.Attribute(attrName) is null) valueEl.Add(new XAttribute(attrName, attrVal));
+                    }
                     if (v.RawEncryptedElement is not null)
                     {
                         valueEl.Add(new XElement(v.RawEncryptedElement));
@@ -947,6 +994,10 @@ public static class DtsxSerializer
             }
             else if (v.RawEncryptedElement is not null)
             {
+                foreach (var (attrName, attrVal) in v.UnknownValueAttributes.OrderBy(pair => pair.Key.ToString(), StringComparer.Ordinal))
+                {
+                    if (valueEl.Attribute(attrName) is null) valueEl.Add(new XAttribute(attrName, attrVal));
+                }
                 var cloned = new XElement(v.RawEncryptedElement);
                 if (stripSensitive)
                 {
@@ -967,6 +1018,10 @@ public static class DtsxSerializer
             }
             else
             {
+                foreach (var (attrName, attrVal) in v.UnknownValueAttributes.OrderBy(pair => pair.Key.ToString(), StringComparer.Ordinal))
+                {
+                    if (valueEl.Attribute(attrName) is null) valueEl.Add(new XAttribute(attrName, attrVal));
+                }
                 valueEl.Value = v.Value;
             }
 

@@ -221,6 +221,23 @@ internal static class SearchNarrowingChecks
         }
         set.Complete();
         check(differences.Count == 0 && narrowedSteps > 40, "while a result loads, a narrowed search finds what a full search finds, reading new rows in full: " + narrowedSteps + " narrowed; " + string.Join(" | ", differences.Take(3)));
+
+        // Parallel CultureMatcher workers lazily initializing narrowsAscii never tear and consistently report Needs.Ascii.
+        var enUs = CultureInfo.GetCultureInfo("en-US").CompareInfo;
+        var matcher = new ResultSearcher.CultureMatcher("needle", enUs, CompareOptions.IgnoreCase, fold: null);
+        var cellBytes = Encoding.UTF8.GetBytes("alpha beta gamma");
+        var parallelRechecks = 0;
+        Parallel.For(0, 64, _ =>
+        {
+            var scratch = new ResultSearcher.Scratch();
+            for (var i = 0; i < 64; i++)
+            {
+                if (!matcher.Matches(cellBytes, scratch, out var recheck) && recheck)
+                    Interlocked.Increment(ref parallelRechecks);
+            }
+        });
+        check(parallelRechecks == 0 && matcher.Needs.HasFlag(SearchNarrowing.Needs.Ascii),
+            $"parallel CultureMatcher ASCII narrowing initializes thread-safely: rechecks={parallelRechecks} needs={matcher.Needs}");
     }
 
     /// <summary>The column filter's value search, typed a key at a time, lists what a fresh list's search lists, and narrows.</summary>

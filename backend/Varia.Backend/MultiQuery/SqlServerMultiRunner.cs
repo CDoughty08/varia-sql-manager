@@ -734,6 +734,7 @@ internal sealed class SqlServerMultiRunner(
                                         }
                                         else
                                         {
+                                            PageBuilder? staging = null;
                                             if (currentSet is not null) currentSet.AutoSeal = true;
                                             try
                                             {
@@ -763,14 +764,29 @@ internal sealed class SqlServerMultiRunner(
                                                         currentSet.Skip(TruncationReason.RowLimit);
                                                         continue;
                                                     }
-                                                    var builder = currentSet.BeginRow(synchronized: true);
-                                                    if (builder is null) continue;
-                                                    skipped = false;
-                                                    int truncatedCells;
-                                                    try { truncatedCells = plan!.ReadRow(reader, builder, warn, token, currentSet.SyncRoot); }
-                                                    catch { currentSet.AbortRow(); throw; }
                                                     var sealedBefore = currentSet.SealedPages;
-                                                    var committed = currentSet.TryCommitRow(truncatedCells, mayWait: true);
+                                                    int truncatedCells;
+                                                    bool committed;
+                                                    if (!plan!.HasLong)
+                                                    {
+                                                        if (!currentSet.CanStoreRow()) continue;
+                                                        skipped = false;
+                                                        staging ??= PageBuilder.CreateStaging(currentSet.ResultId, currentSet.Wires);
+                                                        staging.BeginRow();
+                                                        try { truncatedCells = plan.ReadRow(reader, staging, warn, token); }
+                                                        catch { staging.AbortRow(); throw; }
+                                                        try { committed = currentSet.TryStoreRow(staging, truncatedCells, mayWait: true); }
+                                                        finally { staging.AbortRow(); }
+                                                    }
+                                                    else
+                                                    {
+                                                        var builder = currentSet.BeginRow(synchronized: true, out var lockBuilder);
+                                                        if (builder is null) continue;
+                                                        skipped = false;
+                                                        try { truncatedCells = plan.ReadRow(reader, builder, warn, token, lockBuilder ? currentSet.SyncRoot : null); }
+                                                        catch { currentSet.AbortRow(); throw; }
+                                                        committed = currentSet.TryCommitRow(truncatedCells, mayWait: true);
+                                                    }
                                                     if (!committed && currentSet.RoomWanted > 0)
                                                         committed = await SqlService.WaitAndCommitAsync(service.Results, currentSet, truncatedCells, roomWaited, token).ConfigureAwait(false);
                                                     if (committed && !planRow) storedRows++;
@@ -1443,17 +1459,19 @@ internal sealed class SqlServerMultiRunner(
         return false;
     }
 
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SqlBatch, Lazy<Task<bool>>> ExecuteStatementCache = [];
+
     internal static Task<bool> BatchHasExecuteStatementAsync(SqlBatch batch, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (batch.Sql.Length > ResultNames.MaxParseChars || batch.ParenDepth > ResultNames.MaxParenDepth)
             return Task.FromResult(true);
-        return ResultNames.OnParseThreadAsync(() =>
+        var cached = ExecuteStatementCache.GetValue(batch, static b => new Lazy<Task<bool>>(() => ResultNames.OnParseThreadAsync(() =>
         {
             try
             {
                 var parser = new TSql180Parser(initialQuotedIdentifiers: true);
-                using var reader = new StringReader(batch.Sql);
+                using var reader = new StringReader(b.Sql);
                 var fragment = parser.Parse(reader, out var parseErrors);
                 if (parseErrors.Count > 0 || fragment is null) return true;
                 var finder = new ExecuteStatementFinder();
@@ -1464,7 +1482,8 @@ internal sealed class SqlServerMultiRunner(
             {
                 return true;
             }
-        }).WaitAsync(token);
+        }), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+        return cached.IsCompleted ? cached : cached.WaitAsync(token);
     }
 
     private sealed class ExecuteStatementFinder : TSqlFragmentVisitor

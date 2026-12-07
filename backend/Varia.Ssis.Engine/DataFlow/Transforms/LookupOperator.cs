@@ -26,7 +26,11 @@ public sealed class LookupOperator : IPipelineOperator
     private const int NoMatchRedirectToNoMatch = 1;
 
     private sealed record JoinKeyBinding(int InputOrdinal, string ReferenceColumnName);
-    private sealed record CopyColBinding(int OutputOrdinal, string ReferenceColumnName);
+    private sealed record CopyColBinding(
+        int OutputOrdinal,
+        string ReferenceColumnName,
+        PipelineErrorDisposition ExplicitErrorDisposition,
+        PipelineErrorDisposition ExplicitTruncationDisposition);
 
     private sealed class OrdinalKey : IEquatable<OrdinalKey>
     {
@@ -86,6 +90,7 @@ public sealed class LookupOperator : IPipelineOperator
         var sqlCommand = context.GetProperty("SqlCommand") ?? string.Empty;
         var sqlCommandParam = context.GetProperty("SqlCommandParam") ?? string.Empty;
         var parameterMapRaw = context.GetProperty("ParameterMap");
+        var commandTimeout = context.GetIntProperty("CommandTimeout", 0);
 
         var matchSchema = matchOut?.Schema ?? input.Schema;
         var noMatchSchema = noMatchOut?.Schema ?? input.Schema;
@@ -115,22 +120,31 @@ public sealed class LookupOperator : IPipelineOperator
         var (conn, isRetained, _) = await context.OpenDbConnectionAsync("OleDbConnection", cancellationToken).ConfigureAwait(false);
         try
         {
-            Dictionary<OrdinalKey, Dictionary<string, object?>>? fullCache = null;
-            Dictionary<OrdinalKey, Dictionary<string, object?>?>? partialCache = null;
+            Dictionary<OrdinalKey, object?[]>? fullCache = null;
+            Dictionary<OrdinalKey, object?[]?>? partialCache = null;
             const int MaxPartialCacheEntries = 50_000;
+            var maxFullCacheBytes = Math.Max(64L * 1024, context.SpillMemoryBudgetBytes);
 
             DbCommand? preparedLookupCmd = null;
             DbParameter[]? preparedLookupParams = null;
 
             if (cacheType == CacheFull)
             {
-                fullCache = await LoadFullCacheAsync(conn, sqlCommand, joinKeys, cancellationToken).ConfigureAwait(false);
+                fullCache = await LoadFullCacheAsync(
+                    conn,
+                    sqlCommand,
+                    joinKeys,
+                    copyCols,
+                    commandTimeout,
+                    maxFullCacheBytes,
+                    context.Component.Name,
+                    cancellationToken).ConfigureAwait(false);
             }
             else
             {
                 if (cacheType == CachePartial)
                 {
-                    partialCache = new Dictionary<OrdinalKey, Dictionary<string, object?>?>();
+                    partialCache = new Dictionary<OrdinalKey, object?[]?>();
                 }
 
                 // P1-54: Pre-rewrite SqlCommandParam ONCE outside the row loop and reuse a prepared DbCommand + parameters.
@@ -140,6 +154,7 @@ public sealed class LookupOperator : IPipelineOperator
                 var rewritten = TsqlParameterRewriter.RewritePositionalParameters(querySql);
 
                 preparedLookupCmd = conn.CreateCommand();
+                if (commandTimeout >= 0) preparedLookupCmd.CommandTimeout = commandTimeout;
                 preparedLookupCmd.CommandText = rewritten.RewrittenSql;
                 var paramCount = Math.Min(paramOrdinals.Length, rewritten.ParameterNames.Count);
                 preparedLookupParams = new DbParameter[paramCount];
@@ -162,6 +177,7 @@ public sealed class LookupOperator : IPipelineOperator
                 var convertedCopyVals = new object?[copyCols.Count];
                 var hasCopyVal = new bool[copyCols.Count];
                 var keyCount = cacheType == CacheFull ? joinKeys.Count : paramOrdinals.Length;
+                var probeKeyVals = new object?[keyCount];
 
                 long matchedCount = 0;
 
@@ -170,7 +186,6 @@ public sealed class LookupOperator : IPipelineOperator
                     cancellationToken.ThrowIfCancellationRequested();
                     for (var r = 0; r < inBatch.RowCount; r++)
                     {
-                        var keyVals = new object?[keyCount];
                         var hasNullKey = false;
                         for (var k = 0; k < keyCount; k++)
                         {
@@ -179,20 +194,20 @@ public sealed class LookupOperator : IPipelineOperator
                                 ? inBatch.Columns[ord].GetValueAsObject(r)
                                 : null;
                             if (v is null) hasNullKey = true;
-                            keyVals[k] = v;
+                            probeKeyVals[k] = v;
                         }
 
-                        Dictionary<string, object?>? refRow = null;
+                        object?[]? refRow = null;
                         if (!hasNullKey)
                         {
                             if (cacheType == CacheFull)
                             {
-                                fullCache!.TryGetValue(new OrdinalKey(keyVals), out refRow);
+                                fullCache!.TryGetValue(new OrdinalKey(probeKeyVals), out refRow);
                             }
                             else
                             {
-                                var cacheKey = cacheType == CachePartial ? new OrdinalKey(keyVals) : null;
-                                if (cacheKey is not null && partialCache!.TryGetValue(cacheKey, out var cached))
+                                var probeKey = cacheType == CachePartial ? new OrdinalKey(probeKeyVals) : null;
+                                if (probeKey is not null && partialCache!.TryGetValue(probeKey, out var cached))
                                 {
                                     refRow = cached;
                                 }
@@ -201,11 +216,15 @@ public sealed class LookupOperator : IPipelineOperator
                                     refRow = await QueryReferenceRowPreparedAsync(
                                         preparedLookupCmd!,
                                         preparedLookupParams!,
-                                        keyVals,
+                                        probeKeyVals,
+                                        copyCols,
                                         cancellationToken).ConfigureAwait(false);
-                                    if (cacheKey is not null && partialCache!.Count < MaxPartialCacheEntries)
+                                    if (probeKey is not null && partialCache!.Count < MaxPartialCacheEntries)
                                     {
-                                        partialCache[cacheKey] = refRow;
+                                        // Clone probeKeyVals only when inserting a new entry into PartialCache.
+                                        var storedKeyVals = new object?[keyCount];
+                                        Array.Copy(probeKeyVals, storedKeyVals, keyCount);
+                                        partialCache[new OrdinalKey(storedKeyVals)] = refRow;
                                     }
                                 }
                             }
@@ -222,20 +241,21 @@ public sealed class LookupOperator : IPipelineOperator
                             for (var c = 0; c < copyCols.Count; c++)
                             {
                                 var cc = copyCols[c];
-                                if (!refRow.TryGetValue(cc.ReferenceColumnName, out var rv))
+                                if (c >= refRow.Length || ReferenceEquals(refRow[c], MissingColumnSentinel))
                                 {
                                     hasCopyVal[c] = false;
                                     convertedCopyVals[c] = null;
                                     continue;
                                 }
 
+                                var rv = refRow[c];
                                 hasCopyVal[c] = true;
                                 var targetCol = matchSchema[cc.OutputOrdinal];
                                 var conv = PipelineTypeConverter.ConvertValue(rv, targetCol.DataType);
                                 if (!conv.Succeeded)
                                 {
-                                    var colErrDisp = targetCol.ErrorRowDisposition != PipelineErrorDisposition.NotUsed
-                                        ? targetCol.ErrorRowDisposition
+                                    var colErrDisp = cc.ExplicitErrorDisposition != PipelineErrorDisposition.NotUsed
+                                        ? cc.ExplicitErrorDisposition
                                         : errDisp;
                                     var decision = ErrorDispositionEngine.Evaluate(
                                         colErrDisp,
@@ -256,8 +276,8 @@ public sealed class LookupOperator : IPipelineOperator
                                 }
                                 else if (conv.Truncated)
                                 {
-                                    var colTruncDisp = targetCol.TruncationRowDisposition != PipelineErrorDisposition.NotUsed
-                                        ? targetCol.TruncationRowDisposition
+                                    var colTruncDisp = cc.ExplicitTruncationDisposition != PipelineErrorDisposition.NotUsed
+                                        ? cc.ExplicitTruncationDisposition
                                         : errDisp;
                                     var decision = ErrorDispositionEngine.Evaluate(
                                         colTruncDisp,
@@ -395,42 +415,117 @@ public sealed class LookupOperator : IPipelineOperator
         }
     }
 
-    private static async Task<Dictionary<OrdinalKey, Dictionary<string, object?>>> LoadFullCacheAsync(
+    private static readonly object MissingColumnSentinel = new();
+
+    private static long EstimateValueBytes(object? v) => v switch
+    {
+        null => 8,
+        string s => 24 + (long)s.Length * 2,
+        byte[] b => 24 + b.Length,
+        _ => 24,
+    };
+
+    private static async Task<Dictionary<OrdinalKey, object?[]>> LoadFullCacheAsync(
         DbConnection conn,
         string sqlCommand,
         IReadOnlyList<JoinKeyBinding> joinKeys,
+        IReadOnlyList<CopyColBinding> copyCols,
+        int commandTimeout,
+        long maxCacheBytes,
+        string componentName,
         CancellationToken ct)
     {
-        var map = new Dictionary<OrdinalKey, Dictionary<string, object?>>();
+        var map = new Dictionary<OrdinalKey, object?[]>();
         await using var cmd = conn.CreateCommand();
+        if (commandTimeout >= 0) cmd.CommandTimeout = commandTimeout;
         cmd.CommandText = sqlCommand;
         await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.Default, ct).ConfigureAwait(false);
 
+        // H-43: Resolve ONLY join-key and copied-column reader ordinals ONCE before scanning rows,
+        // avoiding per-row Dictionary allocations and discarding unused reference columns.
+        var readerColByName = new Dictionary<string, int>(reader.FieldCount, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < reader.FieldCount; i++)
+        {
+            readerColByName.TryAdd(reader.GetName(i), i);
+        }
+
+        var joinOrdinals = new int[joinKeys.Count];
+        for (var k = 0; k < joinKeys.Count; k++)
+        {
+            joinOrdinals[k] = readerColByName.TryGetValue(joinKeys[k].ReferenceColumnName, out var ord) ? ord : -1;
+        }
+
+        var copyOrdinals = new int[copyCols.Count];
+        for (var c = 0; c < copyCols.Count; c++)
+        {
+            copyOrdinals[c] = readerColByName.TryGetValue(copyCols[c].ReferenceColumnName, out var ord) ? ord : -1;
+        }
+
+        long estimatedBytes = 0;
+        var emptyCopyRow = Array.Empty<object?>();
+
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
-            var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-            for (var i = 0; i < reader.FieldCount; i++)
-            {
-                row[reader.GetName(i)] = ReadReaderValue(reader, i);
-            }
-
             var keyVals = new object?[joinKeys.Count];
+            long rowBytes = 96 + (joinKeys.Count * 8L);
             for (var k = 0; k < joinKeys.Count; k++)
             {
-                row.TryGetValue(joinKeys[k].ReferenceColumnName, out var kv);
+                var ord = joinOrdinals[k];
+                var kv = ord >= 0 ? ReadReaderValue(reader, ord) : null;
                 keyVals[k] = kv;
+                rowBytes += EstimateValueBytes(kv);
             }
 
-            map.TryAdd(new OrdinalKey(keyVals), row);
+            var key = new OrdinalKey(keyVals);
+            if (map.ContainsKey(key))
+            {
+                continue;
+            }
+
+            object?[] copyVals;
+            if (copyCols.Count == 0)
+            {
+                copyVals = emptyCopyRow;
+            }
+            else
+            {
+                copyVals = new object?[copyCols.Count];
+                rowBytes += 32 + (copyCols.Count * 8L);
+                for (var c = 0; c < copyCols.Count; c++)
+                {
+                    var ord = copyOrdinals[c];
+                    if (ord < 0)
+                    {
+                        copyVals[c] = MissingColumnSentinel;
+                    }
+                    else
+                    {
+                        var cv = ReadReaderValue(reader, ord);
+                        copyVals[c] = cv;
+                        rowBytes += EstimateValueBytes(cv);
+                    }
+                }
+            }
+
+            estimatedBytes += rowBytes;
+            if (estimatedBytes > maxCacheBytes)
+            {
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.MemoryBudgetExceeded,
+                    $"Lookup '{componentName}' FullCache exceeded memory budget ({estimatedBytes} bytes > limit {maxCacheBytes} bytes). Reduce reference query columns/rows or switch to PartialCache/NoCache.");
+            }
+
+            map.Add(key, copyVals);
         }
 
         return map;
     }
 
-    private static async Task<Dictionary<string, object?>?> QueryReferenceRowPreparedAsync(
+    private static async Task<object?[]?> QueryReferenceRowPreparedAsync(
         DbCommand cmd,
         DbParameter[] parameters,
         object?[] keyVals,
+        IReadOnlyList<CopyColBinding> copyCols,
         CancellationToken ct)
     {
         for (var i = 0; i < parameters.Length && i < keyVals.Length; i++)
@@ -444,12 +539,25 @@ public sealed class LookupOperator : IPipelineOperator
             return null;
         }
 
-        var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        if (copyCols.Count == 0)
+        {
+            return Array.Empty<object?>();
+        }
+
+        var readerColByName = new Dictionary<string, int>(reader.FieldCount, StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < reader.FieldCount; i++)
         {
-            row[reader.GetName(i)] = ReadReaderValue(reader, i);
+            readerColByName.TryAdd(reader.GetName(i), i);
         }
-        return row;
+
+        var copyVals = new object?[copyCols.Count];
+        for (var c = 0; c < copyCols.Count; c++)
+        {
+            copyVals[c] = readerColByName.TryGetValue(copyCols[c].ReferenceColumnName, out var ord)
+                ? ReadReaderValue(reader, ord)
+                : MissingColumnSentinel;
+        }
+        return copyVals;
     }
 
     private static int[] ResolveParameterOrdinals(
@@ -498,6 +606,10 @@ public sealed class LookupOperator : IPipelineOperator
     private static string BuildParamLookupSql(string baseSql, IReadOnlyList<JoinKeyBinding> joinKeys)
     {
         var cleanBase = baseSql.Trim().TrimEnd(';').TrimEnd();
+        if (joinKeys.Count == 0)
+        {
+            return $"SELECT * FROM ({cleanBase}) AS [refTable]";
+        }
         var whereClauses = joinKeys.Select(k => $"[refTable].{SqlIdentifierQuoter.QuoteColumn(k.ReferenceColumnName, useDoubleQuotes: false)} = ?");
         return $"SELECT * FROM ({cleanBase}) AS [refTable] WHERE {string.Join(" AND ", whereClauses)}";
     }
@@ -535,7 +647,13 @@ public sealed class LookupOperator : IPipelineOperator
                 if (string.IsNullOrWhiteSpace(refCol)) continue;
                 if (matchSchema.TryResolveOrdinal(oc.LineageId, oc.Name, out var outOrd))
                 {
-                    list.Add(new CopyColBinding(outOrd, refCol.Trim()));
+                    var explicitErr = PipelineTypeConverter.ParseDisposition(
+                        PipelineSchema.GetUnknownAttr(oc, "errorRowDisposition"),
+                        PipelineErrorDisposition.NotUsed);
+                    var explicitTrunc = PipelineTypeConverter.ParseDisposition(
+                        PipelineSchema.GetUnknownAttr(oc, "truncationRowDisposition"),
+                        PipelineErrorDisposition.NotUsed);
+                    list.Add(new CopyColBinding(outOrd, refCol.Trim(), explicitErr, explicitTrunc));
                 }
             }
         }
@@ -550,7 +668,13 @@ public sealed class LookupOperator : IPipelineOperator
                 if (string.IsNullOrWhiteSpace(refCol)) continue;
                 if (matchSchema.TryResolveOrdinal(ic.LineageId, ic.CachedName ?? ic.Name, out var outOrd))
                 {
-                    list.Add(new CopyColBinding(outOrd, refCol.Trim()));
+                    var explicitErr = PipelineTypeConverter.ParseDisposition(
+                        PipelineSchema.GetUnknownAttr(ic, "errorRowDisposition"),
+                        PipelineErrorDisposition.NotUsed);
+                    var explicitTrunc = PipelineTypeConverter.ParseDisposition(
+                        PipelineSchema.GetUnknownAttr(ic, "truncationRowDisposition"),
+                        PipelineErrorDisposition.NotUsed);
+                    list.Add(new CopyColBinding(outOrd, refCol.Trim(), explicitErr, explicitTrunc));
                 }
             }
         }

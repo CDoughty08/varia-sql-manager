@@ -593,8 +593,18 @@ internal static class ResultSearcher
         public override SearchNarrowing.Needs Needs =>
             (Volatile.Read(ref ruledByFold) ? SearchNarrowing.Needs.Fold : 0) | (Volatile.Read(ref ruledByAscii) ? SearchNarrowing.Needs.Ascii : 0);
         private bool ruledByFold, ruledByAscii;
-        private bool? narrowsAscii;
+        // 0 = unknown, 1 = false, 2 = true (written lazily by parallel search workers; int avoids Nullable<bool> tearing).
+        private int narrowsAscii;
         private readonly bool asciiText;
+
+        private bool NarrowsAscii()
+        {
+            var state = Volatile.Read(ref narrowsAscii);
+            if (state != 0) return state == 2;
+            var safe = SearchNarrowing.SafeCulture(info, options);
+            Volatile.Write(ref narrowsAscii, safe ? 2 : 1);
+            return safe;
+        }
 
         /// <summary>A cell it did not match is ruled out for a longer text when its fold lacked this text's fold (the
         /// pre-check, while it runs: a text whose fold holds this one's is then not in it either), or when the cell and the
@@ -618,7 +628,7 @@ internal static class ResultSearcher
                 }
             }
             if (info.IndexOf(chars.IsEmpty && cell.Length > 0 ? scratch.Decode(cell) : chars, text, options) >= 0) return true;
-            if (asciiText && Ascii.IsValid(cell) && (narrowsAscii ??= SearchNarrowing.SafeCulture(info, options)))
+            if (asciiText && Ascii.IsValid(cell) && NarrowsAscii())
             {
                 if (!ruledByAscii) Volatile.Write(ref ruledByAscii, true);
                 return false;

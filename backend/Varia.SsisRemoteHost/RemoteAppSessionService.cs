@@ -1,12 +1,15 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO.Pipes;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Xml;
 using Microsoft.Win32.SafeHandles;
 
 namespace Varia.SsisRemoteHost;
@@ -19,7 +22,8 @@ public sealed record RemoteAppSessionCreateRequest(
     string? TaskRefId,
     string? TaskName,
     string? ComponentId,
-    string? ComponentName);
+    string? ComponentName,
+    string? PackagePassword = null);
 
 public sealed record RemoteAppSessionAwaitRequest(
     string? SessionId,
@@ -66,6 +70,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
 {
     public const string DefaultPipeName = "Varia.SsisRemoteHost.RemoteWinForms";
     public static readonly TimeSpan DefaultSessionTtl = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan DefaultCompletedRetentionTtl = TimeSpan.FromSeconds(120);
     public const int MaxPackageXmlBytes = 16 * 1024 * 1024;
     public const long MaxSessionRequestBytes = 24L * 1024 * 1024;
     public const int MaxActiveSessions = 16;
@@ -82,7 +87,10 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
     private readonly TimeProvider timeProvider;
     private readonly string pipeName;
     private readonly TimeSpan sessionTtl;
+    private readonly TimeSpan completedRetentionTtl;
+    private readonly TimeSpan claimedMaxDuration;
 
+    private readonly object sessionCreateGate = new();
     private readonly ConcurrentDictionary<string, RemoteAppSessionEntry> sessions = new(StringComparer.Ordinal);
     private CancellationTokenSource? pipeLoopCts;
     private Task? pipeLoopTask;
@@ -96,7 +104,8 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         IHostEnvironmentProbe? envProbe = null,
         TimeProvider? timeProvider = null,
         string? pipeName = null,
-        TimeSpan? sessionTtl = null)
+        TimeSpan? sessionTtl = null,
+        TimeSpan? completedRetentionTtl = null)
     {
         this.policy = policy ?? throw new ArgumentNullException(nameof(policy));
         this.audit = audit ?? throw new ArgumentNullException(nameof(audit));
@@ -104,6 +113,8 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.pipeName = string.IsNullOrWhiteSpace(pipeName) ? DefaultPipeName : pipeName.Trim();
         this.sessionTtl = sessionTtl ?? DefaultSessionTtl;
+        this.completedRetentionTtl = completedRetentionTtl ?? DefaultCompletedRetentionTtl;
+        claimedMaxDuration = TimeSpan.FromSeconds(Math.Max(60, policy.MaxRunDurationSeconds));
     }
 
     public string PipeName => pipeName;
@@ -237,10 +248,25 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             return new RemoteAppSessionCreateOutcome(false, 400, "INVALID_PARAMS", "Decoded package XML must be between 1 byte and 16 MiB.");
         }
 
-        if (sessions.Count >= MaxActiveSessions)
+        // H-45: Enforce remote host policy on Tier 2B RDS package XML BEFORE allocating a session!
+        var policyViolation = ValidateRemoteAppPackageXmlPolicy(packageXmlUtf8);
+        if (policyViolation is not null)
         {
             CryptographicOperations.ZeroMemory(packageXmlUtf8);
-            return new RemoteAppSessionCreateOutcome(false, 429, "TOO_MANY_SESSIONS", "Maximum concurrent RemoteApp sessions reached.");
+            var statusCode = policyViolation.Value.Code == "INVALID_PARAMS" ? 400 : 403;
+            audit.Record("remoteapp.create", "denied", clientThumbprint: clientThumbprint, remoteIp: remoteIp, reason: policyViolation.Value.Message);
+            return new RemoteAppSessionCreateOutcome(false, statusCode, policyViolation.Value.Code, policyViolation.Value.Message);
+        }
+
+        byte[]? packagePasswordUtf8 = null;
+        if (!string.IsNullOrEmpty(request.PackagePassword))
+        {
+            if (request.PackagePassword.Length > 4096)
+            {
+                CryptographicOperations.ZeroMemory(packageXmlUtf8);
+                return new RemoteAppSessionCreateOutcome(false, 400, "INVALID_PARAMS", "packagePassword exceeds maximum length.");
+            }
+            packagePasswordUtf8 = Encoding.UTF8.GetBytes(request.PackagePassword);
         }
 
         var sessionId = GenerateOpaqueSessionId();
@@ -255,16 +281,30 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             targetKind,
             targetBand,
             packageXmlUtf8,
+            packagePasswordUtf8,
             request.TaskId,
             request.TaskRefId,
             request.TaskName,
             request.ComponentId,
             request.ComponentName);
 
-        if (!sessions.TryAdd(sessionId, entry))
+        bool reserved;
+        lock (sessionCreateGate)
+        {
+            if (sessions.Count >= MaxActiveSessions)
+            {
+                reserved = false;
+            }
+            else
+            {
+                reserved = sessions.TryAdd(sessionId, entry);
+            }
+        }
+
+        if (!reserved)
         {
             entry.Dispose();
-            return new RemoteAppSessionCreateOutcome(false, 500, "INTERNAL_ERROR", "Could not allocate session.");
+            return new RemoteAppSessionCreateOutcome(false, 429, "TOO_MANY_SESSIONS", "Maximum concurrent RemoteApp sessions reached.");
         }
 
         // H6: Arm deterministic per-session TTL timer so unclaimed sessions fail closed with 410 SESSION_EXPIRED
@@ -429,8 +469,9 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             }
 
             entry.CancelExpiryTimer();
+            entry.ClaimedAtUtc = timeProvider.GetUtcNow();
             claimedEntry = entry;
-            var packageXml = entry.TakeAndZeroPackageXml();
+            var (packageXml, packagePassword) = entry.TakeAndZeroSensitivePayload();
             if (packageXml is null)
             {
                 await WritePipeErrorAsync(pipeStream, "SESSION_ALREADY_CLAIMED", "Session payload was already consumed.", ct).ConfigureAwait(false);
@@ -443,8 +484,10 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                 ["sessionId"] = entry.SessionId,
                 ["targetKind"] = entry.TargetKind,
                 ["targetBand"] = entry.TargetBand,
-                ["packageXml"] = packageXml
+                ["packageXml"] = packageXml,
+                ["policy"] = BuildPipePolicyMap()
             };
+            if (!string.IsNullOrEmpty(packagePassword)) jobPayload["packagePassword"] = packagePassword;
             if (entry.TaskId is not null) jobPayload["taskId"] = entry.TaskId;
             if (entry.TaskRefId is not null) jobPayload["taskRefId"] = entry.TaskRefId;
             if (entry.TaskName is not null) jobPayload["taskName"] = entry.TaskName;
@@ -466,8 +509,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                     Changed: false,
                     Cancelled: true,
                     DialogResult: "Cancel");
-                Interlocked.Exchange(ref entry.State, StateCompleted);
-                entry.Completion.TrySetResult(closedOutcome);
+                CompleteSessionAndScheduleEviction(entry, closedOutcome);
                 return new RemoteAppPipeClaimResult(true, null, null);
             }
 
@@ -478,8 +520,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             if (resMap is null)
             {
                 var errOutcome = new RemoteAppSessionAwaitOutcome(false, 502, "INVALID_RESULT", "Invalid result payload returned from Varia.SsisHost.");
-                Interlocked.Exchange(ref entry.State, StateCompleted);
-                entry.Completion.TrySetResult(errOutcome);
+                CompleteSessionAndScheduleEviction(entry, errOutcome);
                 return new RemoteAppPipeClaimResult(true, "INVALID_RESULT", "Invalid pipe result.");
             }
 
@@ -488,8 +529,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                 var code = resMap.TryGetValue("code", out var c) ? c as string : "BACKEND_ERROR";
                 var msg = resMap.TryGetValue("message", out var m) ? m as string : "RemoteApp WinForms editor failed.";
                 var failOutcome = new RemoteAppSessionAwaitOutcome(false, 502, code, msg);
-                Interlocked.Exchange(ref entry.State, StateCompleted);
-                entry.Completion.TrySetResult(failOutcome);
+                CompleteSessionAndScheduleEviction(entry, failOutcome);
                 return new RemoteAppPipeClaimResult(true, code, msg);
             }
 
@@ -510,16 +550,16 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                 Warnings: warnings,
                 Errors: errors);
 
-            Interlocked.Exchange(ref entry.State, StateCompleted);
-            entry.Completion.TrySetResult(successOutcome);
+            CompleteSessionAndScheduleEviction(entry, successOutcome);
             return new RemoteAppPipeClaimResult(true, null, null);
         }
         catch (Exception ex)
         {
             if (claimedEntry is not null)
             {
-                Interlocked.Exchange(ref claimedEntry.State, StateCompleted);
-                claimedEntry.Completion.TrySetResult(new RemoteAppSessionAwaitOutcome(false, 502, "PIPE_ERROR", $"RemoteApp pipe session failed ({ex.GetType().Name})."));
+                CompleteSessionAndScheduleEviction(
+                    claimedEntry,
+                    new RemoteAppSessionAwaitOutcome(false, 502, "PIPE_ERROR", $"RemoteApp pipe session failed ({ex.GetType().Name})."));
             }
             return new RemoteAppPipeClaimResult(false, "PIPE_ERROR", ex.Message);
         }
@@ -719,17 +759,1350 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr handle);
 
+    private Dictionary<string, object?> BuildPipePolicyMap()
+    {
+        var roots = new List<object?>(policy.AllowedRoots.Count);
+        foreach (var r in policy.AllowedRoots) roots.Add(r);
+        var blocked = new List<object?>(policy.BlockedTargetHosts.Count);
+        foreach (var h in policy.BlockedTargetHosts) blocked.Add(h);
+        return new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["active"] = true,
+            ["allowedRoots"] = roots,
+            ["allowPrivateTargets"] = policy.AllowPrivateTargetHosts,
+            ["allowExecuteProcess"] = policy.AllowExecuteProcess,
+            ["allowScriptTasks"] = policy.AllowScriptTasks,
+            ["allowUnrestrictedFilePaths"] = policy.AllowUnrestrictedFilePaths,
+            ["blockedTargetHosts"] = blocked
+        };
+    }
+
+    internal (string Code, string Message)? ValidateRemoteAppPackageXmlPolicy(
+        byte[] packageXmlUtf8,
+        Func<string, IPAddress[]>? dnsResolver = null)
+    {
+        string xml;
+        try
+        {
+            xml = Encoding.UTF8.GetString(packageXmlUtf8);
+        }
+        catch
+        {
+            return ("INVALID_PARAMS", "Package XML is not valid UTF-8.");
+        }
+
+        if (xml.Length > 0 && xml[0] == '\uFEFF') xml = xml[1..];
+        XmlDocument doc;
+        try
+        {
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                IgnoreComments = true,
+                IgnoreWhitespace = true
+            };
+            using var sr = new StringReader(xml);
+            using var reader = XmlReader.Create(sr, settings);
+            doc = new XmlDocument { XmlResolver = null };
+            doc.Load(reader);
+        }
+        catch (XmlException ex)
+        {
+            return ("INVALID_PARAMS", $"Package XML is malformed: {ex.Message}");
+        }
+
+        var enforceFilePaths = policy.AllowedRoots.Count > 0 || !policy.AllowUnrestrictedFilePaths;
+        var hasNetworkPolicy = !policy.AllowPrivateTargetHosts || policy.BlockedTargetHosts.Count > 0;
+
+        // 1. Gate ExecuteProcessTask and ScriptTask across attributes AND legacy <DTS:Property> elements.
+        if (!policy.AllowExecuteProcess || !policy.AllowScriptTasks)
+        {
+            var execNodes = doc.SelectNodes("//*[@*[local-name()='CreationName' or local-name()='ExecutableType']]");
+            if (execNodes is not null)
+            {
+                foreach (XmlNode node in execNodes)
+                {
+                    var v = CheckGatedExecutableTypes(GetAttrLocalIgnoreCase(node, "CreationName"), GetAttrLocalIgnoreCase(node, "ExecutableType"));
+                    if (v is not null) return v;
+                }
+            }
+
+            var legacyPropNodes = doc.SelectNodes("//*[local-name()='Property' and @*[local-name()='Name']]");
+            if (legacyPropNodes is not null)
+            {
+                foreach (XmlNode prop in legacyPropNodes)
+                {
+                    var propName = GetAttrLocalIgnoreCase(prop, "Name");
+                    if (string.Equals(propName, "CreationName", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(propName, "ExecutableType", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var v = CheckGatedExecutableTypes(prop.InnerText?.Trim(), null);
+                        if (v is not null) return v;
+                    }
+                }
+            }
+        }
+
+        // 2. Gate Data Flow Script Component via componentClassID, UserComponentTypeName, and ScriptLanguage.
+        if (!policy.AllowScriptTasks)
+        {
+            var comps = doc.SelectNodes("//*[local-name()='component']");
+            if (comps is not null)
+            {
+                foreach (XmlNode comp in comps)
+                {
+                    var classId = GetAttrLocalIgnoreCase(comp, "componentClassID") ?? string.Empty;
+                    if (IsScriptComponentTypeName(classId))
+                        return ("POLICY_TASK_DENIED", "Data Flow Script Component is disabled by remote host policy (allowScriptTasks=false).");
+
+                    var props = comp.SelectNodes(".//*[local-name()='property']");
+                    if (props is not null)
+                    {
+                        foreach (XmlNode p in props)
+                        {
+                            var pName = GetAttrLocalIgnoreCase(p, "name");
+                            if (string.Equals(pName, "UserComponentTypeName", StringComparison.OrdinalIgnoreCase)
+                                && IsScriptComponentTypeName(p.InnerText))
+                            {
+                                return ("POLICY_TASK_DENIED", "Data Flow Script Component is disabled by remote host policy (allowScriptTasks=false).");
+                            }
+                            if (string.Equals(pName, "ScriptLanguage", StringComparison.OrdinalIgnoreCase))
+                            {
+                                return ("POLICY_TASK_DENIED", "Data Flow Script Component is disabled by remote host policy (allowScriptTasks=false).");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Enforce SSRF, Excel/OLEDB/ODBC FILEDSN, nested HTTP/FTP/SMTP/WMI/OData elements, ProxyURL,
+        //    legacy <DTS:Property>, and PropertyExpressions across ALL ConnectionManagers.
+        var knownConnectionRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var cmNodes = doc.SelectNodes("//*[local-name()='ConnectionManager']");
+        if (cmNodes is not null)
+        {
+            foreach (XmlNode cm in cmNodes)
+            {
+                if (cm.ParentNode is not null && string.Equals(cm.ParentNode.LocalName, "ObjectData", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                AddKnownRef(knownConnectionRefs, GetAttrOrDtsProp(cm, "ObjectName"));
+                AddKnownRef(knownConnectionRefs, GetAttrOrDtsProp(cm, "DTSID"));
+                AddKnownRef(knownConnectionRefs, GetAttrOrDtsProp(cm, "refId"));
+
+                var cn = (GetAttrOrDtsProp(cm, "CreationName") ?? string.Empty).Trim().ToUpperInvariant();
+                var objectData = cm.SelectSingleNode("./*[local-name()='ObjectData']");
+                var od = objectData?.SelectSingleNode("./*[local-name()='ConnectionManager']");
+                var rawCs = GetAttrOrDtsProp(od, "ConnectionString") ?? GetAttrOrDtsProp(cm, "ConnectionString");
+
+                if (!string.IsNullOrWhiteSpace(rawCs))
+                {
+                    var v = ValidateConnectionStringPolicy(cn, rawCs!, dnsResolver);
+                    if (v is not null) return v;
+                }
+
+                // Inspect direct and nested <HttpConnection>/<FtpConnection>/<SmtpConnection>/<WmiConnection>/<ODataConnection> elements.
+                var nestedViolation = ValidateObjectDataConnectionElements(cn, objectData, od, dnsResolver);
+                if (nestedViolation is not null) return nestedViolation;
+
+                // Inspect PropertyExpressions on ConnectionManagers.
+                var isFileLike = IsFileLikeConnectionManager(cn, rawCs);
+                var propExprs = cm.SelectNodes(".//*[local-name()='PropertyExpression']");
+                if (propExprs is not null)
+                {
+                    foreach (XmlNode expr in propExprs)
+                    {
+                        var propName = GetAttrLocalIgnoreCase(expr, "Name");
+                        if (!IsConnectionEndpointPropertyName(propName)) continue;
+                        var exprText = expr.InnerText;
+                        if (string.IsNullOrWhiteSpace(exprText)) continue;
+                        var literal = TryExtractSimpleStringLiteral(exprText);
+                        if (!string.IsNullOrWhiteSpace(literal))
+                        {
+                            var v = string.Equals(propName, "ConnectionString", StringComparison.OrdinalIgnoreCase)
+                                ? ValidateConnectionStringPolicy(cn, literal!, dnsResolver)
+                                : ValidateEndpointPropertyValue(cn, propName!, literal!, dnsResolver);
+                            if (v is not null) return v;
+                        }
+                        else if (isFileLike && enforceFilePaths)
+                        {
+                            return ("POLICY_PATH_DENIED", $"Dynamic or un-evaluable '{propName}' expression on file-backed connection manager is blocked by host policy.");
+                        }
+                        else if (hasNetworkPolicy)
+                        {
+                            return ("SSRF_BLOCKED", $"Dynamic or un-evaluable '{propName}' expression on connection manager is blocked by host SSRF policy.");
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Enforce all 7 gated task families + FileSystemTask + variable-sourced paths + PropertyExpressions.
+        var taskViolation = ValidateTasksXmlPolicy(doc, knownConnectionRefs, enforceFilePaths, hasNetworkPolicy, dnsResolver);
+        if (taskViolation is not null) return taskViolation;
+
+        return null;
+    }
+
+    private (string Code, string Message)? CheckGatedExecutableTypes(string? creationName, string? execType)
+    {
+        if (!policy.AllowExecuteProcess
+            && ((creationName?.Contains("ExecuteProcess", StringComparison.OrdinalIgnoreCase) ?? false)
+                || (execType?.Contains("ExecuteProcess", StringComparison.OrdinalIgnoreCase) ?? false)))
+        {
+            return ("POLICY_TASK_DENIED", "Execute Process Task is disabled by remote host policy (allowExecuteProcess=false).");
+        }
+        if (!policy.AllowScriptTasks
+            && ((creationName?.Contains("ScriptTask", StringComparison.OrdinalIgnoreCase) ?? false)
+                || (execType?.Contains("ScriptTask", StringComparison.OrdinalIgnoreCase) ?? false)))
+        {
+            return ("POLICY_TASK_DENIED", "Script Task is disabled by remote host policy (allowScriptTasks=false).");
+        }
+        return null;
+    }
+
+    private (string Code, string Message)? ValidateObjectDataConnectionElements(
+        string creationName,
+        XmlNode? objectData,
+        XmlNode? objectDataCm,
+        Func<string, IPAddress[]>? dnsResolver)
+    {
+        var nodes = new List<XmlNode>();
+        if (objectDataCm is not null)
+        {
+            nodes.Add(objectDataCm);
+            CollectConnectionChildren(objectDataCm, nodes);
+        }
+        if (objectData is not null)
+        {
+            CollectConnectionChildren(objectData, nodes);
+        }
+
+        var endpointAttrs = new[]
+        {
+            "ServerURL", "URL", "ProxyURL", "ServiceDocumentUrl", "ServiceUrl", "Endpoint", "BaseUrl",
+            "ServerName", "SmtpServer", "ProxyServer", "Server", "DataSource", "Host", "HostName"
+        };
+        var fileAttrs = new[] { "FileDsn", "SaveFile", "FileName" };
+        var seen = new HashSet<XmlNode>();
+
+        foreach (var node in nodes)
+        {
+            if (!seen.Add(node)) continue;
+            if (!ReferenceEquals(node, objectDataCm))
+            {
+                var nestedCs = GetAttrOrDtsProp(node, "ConnectionString");
+                if (!string.IsNullOrWhiteSpace(nestedCs))
+                {
+                    var v = ValidateConnectionStringPolicy(creationName, nestedCs!, dnsResolver);
+                    if (v is not null) return v;
+                }
+            }
+            foreach (var attrName in endpointAttrs)
+            {
+                var val = GetAttrOrDtsProp(node, attrName);
+                if (!string.IsNullOrWhiteSpace(val))
+                {
+                    var v = ValidateEndpointPropertyValue(creationName, attrName, val!, dnsResolver);
+                    if (v is not null) return v;
+                }
+            }
+            foreach (var attrName in fileAttrs)
+            {
+                var val = GetAttrOrDtsProp(node, attrName);
+                if (!string.IsNullOrWhiteSpace(val))
+                {
+                    var v = ValidatePolicyFilePath(val!, $"{creationName} {attrName}");
+                    if (v is not null) return v;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static void CollectConnectionChildren(XmlNode parent, List<XmlNode> output)
+    {
+        foreach (XmlNode child in parent.ChildNodes)
+        {
+            if (child.NodeType != XmlNodeType.Element) continue;
+            var local = child.LocalName;
+            if (string.Equals(local, "HttpConnection", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(local, "FtpConnection", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(local, "SmtpConnection", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(local, "WmiConnection", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(local, "ODataConnection", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(local, "ConnectionManager", StringComparison.OrdinalIgnoreCase)
+                || local.EndsWith("Connection", StringComparison.OrdinalIgnoreCase))
+            {
+                output.Add(child);
+                CollectConnectionChildren(child, output);
+            }
+        }
+    }
+
+    private (string Code, string Message)? ValidateConnectionStringPolicy(
+        string upperCreationName,
+        string rawCs,
+        Func<string, IPAddress[]>? dnsResolver)
+    {
+        if (upperCreationName == "MULTIFILE" || upperCreationName.StartsWith("MULTIFILE:", StringComparison.Ordinal))
+        {
+            foreach (var p in rawCs.Split('|', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var seg = p.Trim();
+                if (seg.Length == 0) continue;
+                var v = ValidatePolicyFilePath(seg, "MULTIFILE connection");
+                if (v is not null) return v;
+            }
+            return null;
+        }
+
+        if (upperCreationName is "FILE" or "FLATFILE"
+            || upperCreationName.StartsWith("FILE:", StringComparison.Ordinal)
+            || upperCreationName.StartsWith("FLATFILE:", StringComparison.Ordinal))
+        {
+            return ValidatePolicyFilePath(rawCs, $"{upperCreationName} connection");
+        }
+
+        var isFileBacked = IsFileBackedOleDbProvider(upperCreationName, rawCs);
+        if (isFileBacked)
+        {
+            var filePaths = ExtractConnStrValues(rawCs, "Data Source", "DataSource", "DBQ", "File Name", "FileName", "AttachDbFilename", "Initial File Name", "FILEDSN", "SAVEFILE");
+            foreach (var fp in filePaths)
+            {
+                var v = ValidatePolicyFilePath(fp, "File-backed OLE DB/Excel connection");
+                if (v is not null) return v;
+            }
+        }
+        else
+        {
+            var extraFiles = ExtractConnStrValues(rawCs, "DBQ", "File Name", "FileName", "AttachDbFilename", "Initial File Name", "FILEDSN", "SAVEFILE");
+            foreach (var fp in extraFiles)
+            {
+                var v = ValidatePolicyFilePath(fp, $"{upperCreationName} connection file path");
+                if (v is not null) return v;
+            }
+        }
+
+        var trimmed = rawCs.Trim();
+        var isWmi = upperCreationName == "WMI" || upperCreationName.StartsWith("WMI:", StringComparison.Ordinal);
+
+        var urlVals = ExtractConnStrValues(rawCs, "ServerURL", "URL", "Uri", "Endpoint", "BaseUrl", "ServiceUrl", "Service Document Url", "ServiceDocumentUrl", "ProxyURL");
+        foreach (var url in urlVals)
+        {
+            var v = ValidateUrlOrFilePath(url, $"{upperCreationName} connection URL", dnsResolver);
+            if (v is not null) return v;
+        }
+        if (urlVals.Count == 0 && LooksLikeNetworkUri(trimmed))
+        {
+            return ValidateUrlOrFilePath(trimmed, $"{upperCreationName} connection URL", dnsResolver);
+        }
+
+        var hostKeys = isFileBacked
+            ? new[] { "Server", "Address", "Addr", "Network Address", "Host", "HostName", "ServerName", "SmtpServer", "SqlServerName", "Failover Partner", "FailoverPartner", "MirrorServer", "ProxyServer", "ProxyHost" }
+            : new[] { "Data Source", "DataSource", "Server", "Address", "Addr", "Network Address", "Host", "HostName", "ServerName", "SmtpServer", "SqlServerName", "Failover Partner", "FailoverPartner", "MirrorServer", "ProxyServer", "ProxyHost" };
+        var hostVals = ExtractConnStrValues(rawCs, hostKeys);
+        foreach (var rawHost in hostVals)
+        {
+            if (LooksLikeNetworkUri(rawHost))
+            {
+                var v = ValidateUrlOrFilePath(rawHost, $"{upperCreationName} connection endpoint", dnsResolver);
+                if (v is not null) return v;
+                continue;
+            }
+            if (!isWmi && IsUncPath(rawHost) && HasUncShareComponent(rawHost))
+            {
+                var v = ValidatePolicyFilePath(rawHost, $"{upperCreationName} UNC target");
+                if (v is not null) return v;
+            }
+            if (TryExtractNetworkHost(rawHost, out var host))
+            {
+                var v = ValidateTargetHost(host, $"{upperCreationName} connection target", dnsResolver);
+                if (v is not null) return v;
+            }
+        }
+
+        if (hostVals.Count == 0 && urlVals.Count == 0 && !trimmed.Contains('=')
+            && (upperCreationName is "SMTP" or "FTP" or "HTTP" or "MSOLAP"
+                || upperCreationName.StartsWith("SMTP:", StringComparison.Ordinal)
+                || upperCreationName.StartsWith("FTP:", StringComparison.Ordinal)
+                || upperCreationName.StartsWith("HTTP:", StringComparison.Ordinal)
+                || upperCreationName.StartsWith("MSOLAP:", StringComparison.Ordinal)
+                || isWmi))
+        {
+            if (TryExtractNetworkHost(trimmed, out var bareHost))
+            {
+                var v = ValidateTargetHost(bareHost, $"{upperCreationName} connection target", dnsResolver);
+                if (v is not null) return v;
+            }
+        }
+
+        return null;
+    }
+
+    private (string Code, string Message)? ValidateTasksXmlPolicy(
+        XmlDocument doc,
+        HashSet<string> knownConnectionRefs,
+        bool enforceFilePaths,
+        bool hasNetworkPolicy,
+        Func<string, IPAddress[]>? dnsResolver)
+    {
+        var fsNodes = doc.SelectNodes("//*[local-name()='FileSystemData']");
+        if (fsNodes is not null)
+        {
+            foreach (XmlNode fs in fsNodes)
+            {
+                if (IsTruthyFlag(GetChildOrAttrOrDtsProp(fs, "TaskIsSourceVariable"))
+                    || IsTruthyFlag(GetChildOrAttrOrDtsProp(fs, "TaskIsDestinationVariable"))
+                    || IsTruthyFlag(GetChildOrAttrOrDtsProp(fs, "IsSourcePathVariable"))
+                    || IsTruthyFlag(GetChildOrAttrOrDtsProp(fs, "IsDestinationPathVariable")))
+                {
+                    var v = DenyVariablePath("File System Task", enforceFilePaths, hasNetworkPolicy);
+                    if (v is not null) return v;
+                }
+                foreach (var attr in new[] { "TaskSourcePath", "TaskDestinationPath" })
+                {
+                    var val = GetChildOrAttrOrDtsProp(fs, attr);
+                    if (!string.IsNullOrWhiteSpace(val))
+                    {
+                        var v = ValidateTaskPathValue(val!, $"File System Task {attr}", knownConnectionRefs, enforceFilePaths, requireAll: false);
+                        if (v is not null) return v;
+                    }
+                }
+            }
+        }
+
+        var execPkgNodes = doc.SelectNodes("//*[local-name()='ExecutePackageTask']");
+        if (execPkgNodes is not null)
+        {
+            foreach (XmlNode ept in execPkgNodes)
+            {
+                var useProjectRef = string.Equals(GetChildOrAttrOrDtsProp(ept, "UseProjectReference"), "True", StringComparison.OrdinalIgnoreCase);
+                var pkgName = GetChildOrAttrOrDtsProp(ept, "PackageName");
+                var location = GetChildOrAttrOrDtsProp(ept, "Location");
+                if (!string.IsNullOrWhiteSpace(pkgName))
+                {
+                    var trimmed = pkgName!.Trim();
+                    if (useProjectRef)
+                    {
+                        if (LooksLikeFileSystemPath(trimmed) || trimmed.Contains("..") || trimmed.Contains('\\') || trimmed.Contains('/') || trimmed.Contains(':'))
+                            return ("POLICY_PATH_DENIED", $"Execute Package Task project reference '{trimmed}' contains forbidden path traversal.");
+                    }
+                    else if (string.IsNullOrWhiteSpace(location)
+                        || location!.Contains("File", StringComparison.OrdinalIgnoreCase)
+                        || LooksLikeFileSystemPath(trimmed))
+                    {
+                        var v = ValidatePolicyFilePath(trimmed, "Execute Package Task PackageName");
+                        if (v is not null) return v;
+                    }
+                }
+            }
+        }
+
+        var fefeNodes = doc.SelectNodes("//*[local-name()='FEFEProperty']");
+        if (fefeNodes is not null)
+        {
+            foreach (XmlNode fefe in fefeNodes)
+            {
+                var folder = GetAttrLocalIgnoreCase(fefe, "Folder") ?? GetAttrLocalIgnoreCase(fefe, "Directory");
+                if (!string.IsNullOrWhiteSpace(folder))
+                {
+                    var v = ValidatePolicyFilePath(folder!, "ForEach File Enumerator Directory");
+                    if (v is not null) return v;
+                }
+                var fileSpec = GetAttrLocalIgnoreCase(fefe, "FileSpec");
+                if (!string.IsNullOrWhiteSpace(fileSpec))
+                {
+                    var v = ValidateFileSpec(fileSpec!);
+                    if (v is not null) return v;
+                }
+            }
+        }
+
+        var feeNodes = doc.SelectNodes("//*[local-name()='ForEachEnumerator']");
+        if (feeNodes is not null)
+        {
+            foreach (XmlNode fee in feeNodes)
+            {
+                var feeCn = GetAttrOrDtsProp(fee, "CreationName");
+                var isFileEnum = (feeCn?.Contains("ForEachFileEnumerator", StringComparison.OrdinalIgnoreCase) ?? false)
+                    || fee.SelectSingleNode(".//*[local-name()='ForEachFileEnumeratorProperties' or local-name()='FEFEProperty']") is not null;
+                if (!isFileEnum) continue;
+
+                var v = ValidateTaskExpressions(
+                    fee.SelectNodes("./*[local-name()='PropertyExpression']"),
+                    new[] { "Directory", "Folder", "FileSpec" },
+                    "ForEach File Enumerator",
+                    knownConnectionRefs,
+                    enforceFilePaths,
+                    hasNetworkPolicy,
+                    dnsResolver,
+                    requireLiteralFileCheck: true);
+                if (v is not null) return v;
+            }
+        }
+
+        var xmlTaskNodes = doc.SelectNodes("//*[local-name()='XMLTaskData']");
+        if (xmlTaskNodes is not null)
+        {
+            foreach (XmlNode xt in xmlTaskNodes)
+            {
+                if (HasVariableTypeAttr(xt, "SourceType", "DestinationType", "SecondOperandType", "DiffGramDestinationType"))
+                {
+                    var v = DenyVariablePath("XML Task", enforceFilePaths, hasNetworkPolicy);
+                    if (v is not null) return v;
+                }
+                var sourceType = GetChildOrAttrOrDtsProp(xt, "SourceType");
+                var secondType = GetChildOrAttrOrDtsProp(xt, "SecondOperandType");
+                foreach (var attr in new[] { "Source", "Destination", "SecondOperand", "DiffGramDestination" })
+                {
+                    if (attr == "Source" && string.Equals(sourceType, "DirectInput", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (attr == "SecondOperand" && string.Equals(secondType, "DirectInput", StringComparison.OrdinalIgnoreCase)) continue;
+                    var val = GetChildOrAttrOrDtsProp(xt, attr);
+                    if (!string.IsNullOrWhiteSpace(val))
+                    {
+                        var v = ValidateTaskPathValue(val!, $"XML Task {attr}", knownConnectionRefs, enforceFilePaths, requireAll: false);
+                        if (v is not null) return v;
+                    }
+                }
+            }
+        }
+
+        var bulkNodes = doc.SelectNodes("//*[local-name()='BulkInsertTaskData']");
+        if (bulkNodes is not null)
+        {
+            foreach (XmlNode bt in bulkNodes)
+            {
+                foreach (var attr in new[] { "FormatFile", "DataFile", "SourceFile" })
+                {
+                    var val = GetChildOrAttrOrDtsProp(bt, attr);
+                    if (!string.IsNullOrWhiteSpace(val))
+                    {
+                        var v = ValidatePolicyFilePath(val!, $"Bulk Insert Task {attr}");
+                        if (v is not null) return v;
+                    }
+                }
+            }
+        }
+
+        var ftpNodes = doc.SelectNodes("//*[local-name()='FtpData']");
+        if (ftpNodes is not null)
+        {
+            foreach (XmlNode ftp in ftpNodes)
+            {
+                if (IsTruthyFlag(GetChildOrAttrOrDtsProp(ftp, "IsLocalPathVariable")))
+                {
+                    var v = DenyVariablePath("FTP Task LocalPath", enforceFilePaths, hasNetworkPolicy);
+                    if (v is not null) return v;
+                }
+                var localPath = GetChildOrAttrOrDtsProp(ftp, "LocalPath");
+                if (!string.IsNullOrWhiteSpace(localPath))
+                {
+                    var v = ValidateTaskPathValue(localPath!, "FTP Task LocalPath", knownConnectionRefs, enforceFilePaths, requireAll: false);
+                    if (v is not null) return v;
+                }
+                var remotePath = GetChildOrAttrOrDtsProp(ftp, "RemotePath");
+                if (!string.IsNullOrWhiteSpace(remotePath) && IsUncPath(remotePath!))
+                {
+                    var v = ValidatePolicyFilePath(remotePath!, "FTP Task RemotePath");
+                    if (v is not null) return v;
+                }
+            }
+        }
+
+        var wsNodes = doc.SelectNodes("//*[local-name()='WSTaskData']");
+        if (wsNodes is not null)
+        {
+            foreach (XmlNode ws in wsNodes)
+            {
+                if (string.Equals(GetChildOrAttrOrDtsProp(ws, "OutputType"), "Variable", StringComparison.OrdinalIgnoreCase))
+                {
+                    var v = DenyVariablePath("Web Service Task OutputLocation", enforceFilePaths, hasNetworkPolicy);
+                    if (v is not null) return v;
+                }
+                var wsdlFile = GetChildOrAttrOrDtsProp(ws, "WSDLFile");
+                if (!string.IsNullOrWhiteSpace(wsdlFile))
+                {
+                    var v = ValidateUrlOrFilePath(wsdlFile!, "Web Service Task WSDLFile", dnsResolver);
+                    if (v is not null) return v;
+                }
+                var outputLoc = GetChildOrAttrOrDtsProp(ws, "OutputLocation");
+                if (!string.IsNullOrWhiteSpace(outputLoc))
+                {
+                    var v = ValidateTaskPathValue(outputLoc!, "Web Service Task OutputLocation", knownConnectionRefs, enforceFilePaths, requireAll: false);
+                    if (v is not null) return v;
+                }
+            }
+        }
+
+        var wmiNodes = doc.SelectNodes("//*[local-name()='WMIDataReaderTaskData' or local-name()='WMIEventWatcherTaskData']");
+        if (wmiNodes is not null)
+        {
+            foreach (XmlNode wmi in wmiNodes)
+            {
+                var destType = GetChildOrAttrOrDtsProp(wmi, "DestinationType");
+                var queryType = GetChildOrAttrOrDtsProp(wmi, "WqlQuerySourceType");
+                if (string.Equals(destType, "Variable", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(queryType, "Variable", StringComparison.OrdinalIgnoreCase))
+                {
+                    var v = DenyVariablePath("WMI Task", enforceFilePaths, hasNetworkPolicy);
+                    if (v is not null) return v;
+                }
+                if (!string.Equals(destType, "DirectInput", StringComparison.OrdinalIgnoreCase))
+                {
+                    var dest = GetChildOrAttrOrDtsProp(wmi, "Destination");
+                    if (!string.IsNullOrWhiteSpace(dest))
+                    {
+                        var v = ValidateTaskPathValue(dest!, "WMI Task Destination", knownConnectionRefs, enforceFilePaths, requireAll: false);
+                        if (v is not null) return v;
+                    }
+                }
+                if (!string.Equals(queryType, "DirectInput", StringComparison.OrdinalIgnoreCase))
+                {
+                    var query = GetChildOrAttrOrDtsProp(wmi, "WqlQuerySource");
+                    if (!string.IsNullOrWhiteSpace(query))
+                    {
+                        var v = ValidateTaskPathValue(query!, "WMI Task WqlQuerySource", knownConnectionRefs, enforceFilePaths, requireAll: false);
+                        if (v is not null) return v;
+                    }
+                }
+            }
+        }
+
+        var execNodes = doc.SelectNodes("//*[local-name()='Executable']");
+        if (execNodes is not null)
+        {
+            foreach (XmlNode exec in execNodes)
+            {
+                var cn = GetAttrOrDtsProp(exec, "CreationName");
+                var et = GetAttrOrDtsProp(exec, "ExecutableType");
+                var isWmiTask = IsTaskMatch(cn, et, "WmiDataReaderTask") || IsTaskMatch(cn, et, "WmiEventWatcherTask")
+                    || exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='WMIDataReaderTaskData' or local-name()='WMIEventWatcherTaskData']") is not null;
+                if (isWmiTask && !policy.AllowPrivateTargetHosts)
+                {
+                    var wmiData = exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='WMIDataReaderTaskData' or local-name()='WMIEventWatcherTaskData']");
+                    var wmiConnName = GetAttrLocalIgnoreCase(wmiData, "WmiConnectionName");
+                    if (string.IsNullOrWhiteSpace(wmiConnName))
+                        return ("SSRF_BLOCKED", "WMI Data Reader / Event Watcher Task targeting local host is blocked unless allowPrivateTargetHosts=true.");
+                }
+
+                var exprs = exec.SelectNodes("./*[local-name()='PropertyExpression']");
+                if (exprs is null || exprs.Count == 0) continue;
+
+                var checks = new (bool Match, string[] Props, string Label)[]
+                {
+                    (exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='FileSystemData']") is not null || IsTaskMatch(cn, et, "FileSystemTask"),
+                        new[] { "Source", "Destination", "TaskSourcePath", "TaskDestinationPath" }, "File System Task"),
+                    (exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='ExecutePackageTask']") is not null || IsTaskMatch(cn, et, "ExecutePackage"),
+                        new[] { "PackageName", "Connection", "Location" }, "Execute Package Task"),
+                    (exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='XMLTaskData']") is not null || IsTaskMatch(cn, et, "XMLTask"),
+                        new[] { "Source", "Destination", "SecondOperand", "DiffGramDestination" }, "XML Task"),
+                    (exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='BulkInsertTaskData']") is not null || IsTaskMatch(cn, et, "BulkInsertTask"),
+                        new[] { "FormatFile", "DataFile", "SourceConnectionName" }, "Bulk Insert Task"),
+                    (exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='FtpData']") is not null || IsTaskMatch(cn, et, "FtpTask"),
+                        new[] { "LocalPath", "RemotePath", "ConnectionName" }, "FTP Task"),
+                    (exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='WSTaskData']") is not null || IsTaskMatch(cn, et, "WebServiceTask"),
+                        new[] { "WSDLFile", "OutputLocation", "HttpConnectionName" }, "Web Service Task"),
+                    (isWmiTask,
+                        new[] { "Destination", "WqlQuerySource", "WmiConnectionName" }, "WMI Task")
+                };
+
+                foreach (var (match, props, label) in checks)
+                {
+                    if (!match) continue;
+                    var v = ValidateTaskExpressions(exprs, props, label, knownConnectionRefs, enforceFilePaths, hasNetworkPolicy, dnsResolver, requireLiteralFileCheck: false);
+                    if (v is not null) return v;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private (string Code, string Message)? ValidateTaskExpressions(
+        XmlNodeList? propExprs,
+        string[] propNames,
+        string taskLabel,
+        HashSet<string> knownConnectionRefs,
+        bool enforceFilePaths,
+        bool hasNetworkPolicy,
+        Func<string, IPAddress[]>? dnsResolver,
+        bool requireLiteralFileCheck)
+    {
+        if (propExprs is null) return null;
+        foreach (XmlNode expr in propExprs)
+        {
+            var propName = GetAttrLocalIgnoreCase(expr, "Name");
+            if (string.IsNullOrWhiteSpace(propName)) continue;
+            var matched = false;
+            foreach (var p in propNames)
+            {
+                if (string.Equals(propName, p, StringComparison.OrdinalIgnoreCase)) { matched = true; break; }
+            }
+            if (!matched) continue;
+            var exprText = expr.InnerText;
+            if (string.IsNullOrWhiteSpace(exprText)) continue;
+
+            var literal = TryExtractSimpleStringLiteral(exprText);
+            if (!string.IsNullOrWhiteSpace(literal))
+            {
+                if (string.Equals(propName, "FileSpec", StringComparison.OrdinalIgnoreCase))
+                {
+                    var v = ValidateFileSpec(literal!);
+                    if (v is not null) return v;
+                }
+                else if (string.Equals(propName, "WSDLFile", StringComparison.OrdinalIgnoreCase))
+                {
+                    var v = ValidateUrlOrFilePath(literal!, $"{taskLabel} '{propName}' expression", dnsResolver);
+                    if (v is not null) return v;
+                }
+                else if (string.Equals(propName, "RemotePath", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (IsUncPath(literal!))
+                    {
+                        var v = ValidatePolicyFilePath(literal!, $"{taskLabel} '{propName}' expression");
+                        if (v is not null) return v;
+                    }
+                }
+                else if (IsNetworkTaskPropertyName(propName!))
+                {
+                    if (LooksLikeNetworkUri(literal!.Trim()))
+                    {
+                        var v = ValidateUrlOrFilePath(literal!, $"{taskLabel} '{propName}' expression", dnsResolver);
+                        if (v is not null) return v;
+                    }
+                    else if (LooksLikeFileSystemPath(literal!))
+                    {
+                        var v = ValidatePolicyFilePath(literal!, $"{taskLabel} '{propName}' expression");
+                        if (v is not null) return v;
+                    }
+                }
+                else
+                {
+                    var v = ValidateTaskPathValue(literal!, $"{taskLabel} '{propName}' expression", knownConnectionRefs, enforceFilePaths, requireLiteralFileCheck);
+                    if (v is not null) return v;
+                }
+                continue;
+            }
+
+            if (IsNetworkTaskPropertyName(propName!) && hasNetworkPolicy)
+                return ("SSRF_BLOCKED", $"Dynamic or un-evaluable {taskLabel} '{propName}' expression is blocked by host SSRF policy.");
+            if (enforceFilePaths)
+                return ("POLICY_PATH_DENIED", $"Dynamic or un-evaluable {taskLabel} '{propName}' expression is blocked by host file policy.");
+            if (hasNetworkPolicy)
+                return ("SSRF_BLOCKED", $"Dynamic or un-evaluable {taskLabel} '{propName}' expression is blocked by host SSRF policy.");
+        }
+        return null;
+    }
+
+    private (string Code, string Message)? ValidateEndpointPropertyValue(
+        string creationName,
+        string propName,
+        string value,
+        Func<string, IPAddress[]>? dnsResolver)
+    {
+        var trimmed = value.Trim();
+        if (trimmed.Length == 0) return null;
+
+        if (LooksLikeNetworkUri(trimmed))
+            return ValidateUrlOrFilePath(trimmed, $"{creationName} {propName}", dnsResolver);
+
+        var isWmi = creationName == "WMI" || creationName.StartsWith("WMI:", StringComparison.Ordinal);
+        if (!isWmi && (IsUncPath(trimmed) || (trimmed.Length >= 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':')))
+        {
+            var v = ValidatePolicyFilePath(trimmed, $"{creationName} {propName}");
+            if (v is not null) return v;
+            if (trimmed.Length >= 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':')
+                return null;
+        }
+
+        if (TryExtractNetworkHost(trimmed, out var host))
+            return ValidateTargetHost(host, $"{creationName} {propName}", dnsResolver);
+
+        if (string.Equals(propName, "ServerURL", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(propName, "URL", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(propName, "ProxyURL", StringComparison.OrdinalIgnoreCase))
+        {
+            return ValidateUrlOrFilePath(trimmed, $"{creationName} {propName}", dnsResolver);
+        }
+        return null;
+    }
+
+    private (string Code, string Message)? ValidateUrlOrFilePath(string value, string label, Func<string, IPAddress[]>? dnsResolver)
+    {
+        var trimmed = value.Trim();
+        if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("ftp://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("ftps://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("sftp://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) || string.IsNullOrWhiteSpace(uri.Host))
+                return ("SSRF_BLOCKED", $"{label} contains an invalid or unparseable URI.");
+            return ValidateTargetHost(uri.Host, label, dnsResolver);
+        }
+        if (trimmed.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (Uri.TryCreate(trimmed, UriKind.Absolute, out var fileUri) && !string.IsNullOrWhiteSpace(fileUri.LocalPath))
+                return ValidatePolicyFilePath(fileUri.LocalPath, label);
+            return ("POLICY_PATH_DENIED", $"{label} contains an invalid file:// URI.");
+        }
+        return ValidatePolicyFilePath(trimmed, label);
+    }
+
+    private (string Code, string Message)? ValidateTaskPathValue(
+        string val,
+        string label,
+        HashSet<string> knownConnectionRefs,
+        bool enforceFilePaths,
+        bool requireAll)
+    {
+        var trimmed = val.Trim();
+        if (trimmed.Length == 0) return null;
+        if (requireAll || LooksLikeFileSystemPath(trimmed))
+            return ValidatePolicyFilePath(trimmed, label);
+        if (enforceFilePaths && !knownConnectionRefs.Contains(trimmed) && !Guid.TryParse(trimmed, out _))
+            return ValidatePolicyFilePath(trimmed, label);
+        return null;
+    }
+
+    private (string Code, string Message)? ValidatePolicyFilePath(string candidatePath, string label)
+    {
+        var trimmed = (candidatePath ?? string.Empty).Trim();
+        if (IsUncPath(trimmed) && !policy.AllowPrivateTargetHosts)
+            return ("SSRF_BLOCKED", $"{label} UNC network path is blocked unless allowPrivateTargetHosts=true.");
+        if (!policy.TryValidateContainedPath(trimmed, out _, out var reason))
+            return ("POLICY_PATH_DENIED", $"{label} path denied by host policy: {reason}");
+        return null;
+    }
+
+    private (string Code, string Message)? ValidateTargetHost(string host, string label, Func<string, IPAddress[]>? dnsResolver)
+    {
+        var trimmed = (host ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return ("INVALID_CONNECTION", $"{label} target host is empty.");
+        if (trimmed.StartsWith('[') && trimmed.EndsWith(']') && trimmed.Length > 2)
+            trimmed = trimmed[1..^1];
+        if (trimmed.Contains('%'))
+            return ("SSRF_BLOCKED", $"{label} IPv6 zone/scope identifiers are forbidden by host SSRF policy.");
+
+        var lower = trimmed.ToLowerInvariant();
+        foreach (var blocked in policy.BlockedTargetHosts)
+        {
+            if (string.Equals(lower, blocked, StringComparison.OrdinalIgnoreCase)
+                || lower.EndsWith("." + blocked, StringComparison.OrdinalIgnoreCase))
+            {
+                return ("SSRF_BLOCKED", $"{label} target host '{trimmed}' is blocked by host policy.");
+            }
+        }
+
+        IPAddress[] addresses;
+        if (IPAddress.TryParse(trimmed, out var literal))
+        {
+            addresses = [literal];
+        }
+        else if (dnsResolver is not null)
+        {
+            try { addresses = dnsResolver(trimmed); }
+            catch (Exception ex) { return ("DNS_FAILED", $"DNS resolution failed for '{trimmed}': {ex.Message}"); }
+        }
+        else
+        {
+            // Avoid blocking HTTP request thread on arbitrary external DNS if literal host is obviously localhost;
+            // otherwise resolve with Dns.GetHostAddresses.
+            if (string.Equals(lower, "localhost", StringComparison.OrdinalIgnoreCase) || lower.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+            {
+                addresses = [IPAddress.Loopback];
+            }
+            else
+            {
+                try { addresses = Dns.GetHostAddresses(trimmed); }
+                catch (Exception ex) { return ("DNS_FAILED", $"DNS resolution failed for '{trimmed}': {ex.Message}"); }
+            }
+        }
+
+        if (addresses.Length == 0)
+            return ("DNS_FAILED", $"DNS resolution returned no addresses for '{trimmed}'.");
+
+        foreach (var raw in addresses)
+        {
+            if (!IsIpAllowed(raw, out var reason))
+                return ("SSRF_BLOCKED", $"{label} blocked by host SSRF policy: {reason}");
+        }
+        return null;
+    }
+
+    private bool IsIpAllowed(IPAddress raw, out string? reason)
+    {
+        reason = null;
+        if (raw.AddressFamily == AddressFamily.InterNetworkV6 && raw.ScopeId != 0)
+        {
+            reason = "IPv6 addresses with zone/scope IDs are forbidden.";
+            return false;
+        }
+        var ip = raw.AddressFamily == AddressFamily.InterNetworkV6 && raw.IsIPv4MappedToIPv6 ? raw.MapToIPv4() : raw;
+        var ipStr = ip.ToString();
+        foreach (var blocked in policy.BlockedTargetHosts)
+        {
+            if (string.Equals(ipStr, blocked, StringComparison.OrdinalIgnoreCase))
+            {
+                reason = $"Target IP '{ipStr}' is blocked by host policy.";
+                return false;
+            }
+        }
+
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+            return IsIpv4Allowed(ip.GetAddressBytes(), ipStr, out reason);
+
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            var b = ip.GetAddressBytes();
+            if (b.SequenceEqual(AwsIpv6MetadataBytes))
+            {
+                reason = "AWS IPv6 metadata fd00:ec2::254 is blocked.";
+                return false;
+            }
+            if (b.All(x => x == 0) || (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) || b[0] == 0xFF)
+            {
+                reason = $"Reserved/link-local/multicast IPv6 '{ipStr}' is blocked.";
+                return false;
+            }
+            if (TryExtractEmbeddedIpv4(b, out var embedded))
+            {
+                var embeddedIp = new IPAddress(embedded);
+                if (!IsIpv4Allowed(embedded, embeddedIp.ToString(), out var embeddedReason))
+                {
+                    reason = $"IPv6 '{ipStr}' embeds blocked IPv4: {embeddedReason}";
+                    return false;
+                }
+            }
+            if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && b[4] == 0x00 && b[5] == 0x01
+                && !policy.AllowPrivateTargetHosts)
+            {
+                reason = $"Local-use NAT64 IPv6 '{ipStr}' is blocked unless allowPrivateTargetHosts=true.";
+                return false;
+            }
+            if (!policy.AllowPrivateTargetHosts)
+            {
+                var isLoopback = b[15] == 1 && b.Take(15).All(x => x == 0);
+                if (isLoopback || (b[0] & 0xFE) == 0xFC)
+                {
+                    reason = $"Private/loopback IPv6 '{ipStr}' is blocked unless allowPrivateTargetHosts=true.";
+                    return false;
+                }
+            }
+            return true;
+        }
+        reason = "Unsupported IP address family.";
+        return false;
+    }
+
+    private bool IsIpv4Allowed(byte[] b, string label, out string? reason)
+    {
+        reason = null;
+        if ((b[0] == 169 && b[1] == 254) || b[0] == 0 || b[0] >= 224)
+        {
+            reason = $"Link-local/metadata/reserved IP '{label}' is blocked.";
+            return false;
+        }
+        if (!policy.AllowPrivateTargetHosts)
+        {
+            if (b[0] == 127 || b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
+                || (b[0] == 192 && b[1] == 168) || (b[0] == 100 && b[1] >= 64 && b[1] <= 127))
+            {
+                reason = $"Private/loopback IP '{label}' is blocked unless allowPrivateTargetHosts=true.";
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static readonly byte[] AwsIpv6MetadataBytes = IPAddress.Parse("fd00:ec2::254").GetAddressBytes();
+
+    private static bool TryExtractEmbeddedIpv4(byte[] b, out byte[] ipv4)
+    {
+        ipv4 = [];
+        if (b.Length != 16) return false;
+        var isNat64 = b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xFF && b[3] == 0x9B && b.Skip(4).Take(8).All(x => x == 0);
+        var isSiit = b.Take(8).All(x => x == 0) && b[8] == 0xFF && b[9] == 0xFF && b[10] == 0 && b[11] == 0;
+        var isMapped = b.Take(10).All(x => x == 0) && b[10] == 0xFF && b[11] == 0xFF;
+        var isCompat = b.Take(12).All(x => x == 0) && !(b[12] == 0 && b[13] == 0 && b[14] == 0 && (b[15] == 0 || b[15] == 1));
+        if (!isNat64 && !isSiit && !isMapped && !isCompat) return false;
+        ipv4 = [b[12], b[13], b[14], b[15]];
+        return true;
+    }
+
+    private static (string Code, string Message)? DenyVariablePath(string label, bool enforceFilePaths, bool hasNetworkPolicy)
+    {
+        if (enforceFilePaths) return ("POLICY_PATH_DENIED", $"{label} with variable-sourced path is blocked by host file policy.");
+        if (hasNetworkPolicy) return ("SSRF_BLOCKED", $"{label} with variable-sourced path is blocked by host SSRF policy.");
+        return null;
+    }
+
+    private static (string Code, string Message)? ValidateFileSpec(string fileSpec)
+    {
+        var spec = fileSpec.Trim();
+        if (spec.Contains("..") || spec.Contains('\\') || spec.Contains('/') || spec.Contains(':') || RemotePolicyConfig.HasForbiddenPathPrefixOrChars(spec))
+            return ("POLICY_PATH_DENIED", $"ForEach File Enumerator FileSpec '{spec}' contains forbidden traversal or rooted segments.");
+        return null;
+    }
+
+    private static bool IsScriptComponentTypeName(string? val) =>
+        !string.IsNullOrWhiteSpace(val)
+        && (val!.Contains("ScriptComponent", StringComparison.OrdinalIgnoreCase)
+            || val.Contains("4F885D04-B578-47B7-94A0-DE9C7DA25EE2", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsTaskMatch(string? cn, string? et, string token) =>
+        (cn?.Contains(token, StringComparison.OrdinalIgnoreCase) ?? false)
+        || (et?.Contains(token, StringComparison.OrdinalIgnoreCase) ?? false);
+
+    private static bool IsConnectionEndpointPropertyName(string? name) =>
+        !string.IsNullOrWhiteSpace(name)
+        && (name!.Equals("ConnectionString", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("ServerName", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("ServerURL", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("SmtpServer", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("URL", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("ProxyURL", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("ProxyServer", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Service Document Url", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("DataSource", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Server", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsNetworkTaskPropertyName(string propName) =>
+        propName.Equals("WSDLFile", StringComparison.OrdinalIgnoreCase)
+        || propName.Equals("HttpConnectionName", StringComparison.OrdinalIgnoreCase)
+        || propName.Equals("WmiConnectionName", StringComparison.OrdinalIgnoreCase)
+        || propName.Equals("RemotePath", StringComparison.OrdinalIgnoreCase)
+        || propName.Equals("ConnectionName", StringComparison.OrdinalIgnoreCase)
+        || propName.Equals("Connection", StringComparison.OrdinalIgnoreCase)
+        || propName.Equals("SourceConnectionName", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsFileLikeConnectionManager(string upperCn, string? rawCs)
+    {
+        if (upperCn is "FILE" or "FLATFILE" or "MULTIFILE" or "EXCEL"
+            || upperCn.StartsWith("FILE:", StringComparison.Ordinal)
+            || upperCn.StartsWith("FLATFILE:", StringComparison.Ordinal)
+            || upperCn.StartsWith("MULTIFILE:", StringComparison.Ordinal)
+            || upperCn.StartsWith("EXCEL:", StringComparison.Ordinal))
+            return true;
+        return !string.IsNullOrWhiteSpace(rawCs) && IsFileBackedOleDbProvider(upperCn, rawCs!);
+    }
+
+    private static bool IsFileBackedOleDbProvider(string upperCn, string connStr)
+    {
+        if (upperCn == "EXCEL" || upperCn.StartsWith("EXCEL:", StringComparison.Ordinal)) return true;
+        foreach (var provider in ExtractConnStrValues(connStr, "Provider"))
+        {
+            if (provider.Contains("ACE.OLEDB", StringComparison.OrdinalIgnoreCase)
+                || provider.Contains("Jet.OLEDB", StringComparison.OrdinalIgnoreCase)
+                || provider.Contains("VFPOLEDB", StringComparison.OrdinalIgnoreCase)
+                || provider.Contains("SQLite", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return ExtractConnStrValues(connStr, "DBQ", "File Name", "FileName", "AttachDbFilename").Count > 0;
+    }
+
+    private static bool LooksLikeNetworkUri(string value) =>
+        value.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+        || value.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+        || value.StartsWith("ftp://", StringComparison.OrdinalIgnoreCase)
+        || value.StartsWith("ftps://", StringComparison.OrdinalIgnoreCase)
+        || value.StartsWith("sftp://", StringComparison.OrdinalIgnoreCase)
+        || value.StartsWith("file://", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsUncPath(string path) =>
+        !string.IsNullOrEmpty(path) && path.Length >= 2 && !RemotePolicyConfig.HasForbiddenPathPrefixOrChars(path)
+        && (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal));
+
+    private static bool HasUncShareComponent(string uncPath)
+    {
+        if (uncPath.Length <= 3) return false;
+        var rest = uncPath[2..];
+        var sep = rest.IndexOfAny(['\\', '/']);
+        return sep > 0 && sep + 1 < rest.Length;
+    }
+
+    private static bool LooksLikeFileSystemPath(string value)
+    {
+        var trimmed = (value ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return false;
+        if (RemotePolicyConfig.HasForbiddenPathPrefixOrChars(trimmed)) return true;
+        if (trimmed.StartsWith('\\') || trimmed.StartsWith('/')) return true;
+        if (trimmed.Length >= 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':') return true;
+        if (trimmed.Contains('\\') || trimmed.Contains('/')) return true;
+        if (trimmed is "." or ".." || trimmed.Contains("..")) return true;
+        return false;
+    }
+
+    private static bool TryExtractNetworkHost(string rawDataSource, out string host)
+    {
+        host = string.Empty;
+        var value = (rawDataSource ?? string.Empty).Trim().Trim('"', '\'');
+        if (value.Length == 0) return false;
+
+        if (value.StartsWith("lpc:", StringComparison.OrdinalIgnoreCase)
+            || value.StartsWith("np:", StringComparison.OrdinalIgnoreCase)
+            || value.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            if (value.StartsWith("np:", StringComparison.OrdinalIgnoreCase)) value = value[3..];
+            if (value.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                var rest = value[2..];
+                var slash = rest.IndexOf('\\');
+                host = NormalizeLocalAlias(slash > 0 ? rest[..slash] : rest);
+                return host.Length > 0;
+            }
+            if (value.StartsWith("lpc:", StringComparison.OrdinalIgnoreCase))
+            {
+                host = NormalizeLocalAlias(value[4..]);
+                return host.Length > 0;
+            }
+            return false;
+        }
+
+        if (value is "." or @"\.") { host = "127.0.0.1"; return true; }
+        if (value.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase)) value = value[4..];
+        var comma = value.IndexOf(',');
+        if (comma > 0) value = value[..comma];
+        var bs = value.IndexOf('\\');
+        if (bs > 0) value = value[..bs];
+        value = NormalizeLocalAlias(value.Trim());
+        if (value.StartsWith('['))
+        {
+            var close = value.IndexOf(']');
+            if (close > 1) value = value[1..close];
+        }
+        else
+        {
+            var fc = value.IndexOf(':');
+            var lc = value.LastIndexOf(':');
+            if (fc > 0 && fc == lc) value = value[..fc];
+        }
+        host = value.Trim();
+        return host.Length > 0;
+    }
+
+    private static string NormalizeLocalAlias(string s)
+    {
+        var t = (s ?? string.Empty).Trim();
+        return (t is "." or @"\." or @"\\."
+            || t.Equals("(local)", StringComparison.OrdinalIgnoreCase)
+            || t.StartsWith("(localdb)", StringComparison.OrdinalIgnoreCase))
+            ? "127.0.0.1"
+            : t;
+    }
+
+    private static List<string> ExtractConnStrValues(string connStr, params string[] keyNames)
+    {
+        var results = new List<string>();
+        if (string.IsNullOrEmpty(connStr) || keyNames.Length == 0) return results;
+        var current = new StringBuilder(connStr.Length);
+        char? quote = null;
+        var segments = new List<string>();
+        for (var i = 0; i < connStr.Length; i++)
+        {
+            var ch = connStr[i];
+            if (quote is not null)
+            {
+                current.Append(ch);
+                if (ch == quote.Value)
+                {
+                    if (i + 1 < connStr.Length && connStr[i + 1] == quote.Value)
+                        current.Append(connStr[++i]);
+                    else
+                        quote = null;
+                }
+            }
+            else if (ch is '"' or '\'')
+            {
+                quote = ch;
+                current.Append(ch);
+            }
+            else if (ch == ';')
+            {
+                segments.Add(current.ToString());
+                current.Clear();
+            }
+            else
+            {
+                current.Append(ch);
+            }
+        }
+        if (current.Length > 0) segments.Add(current.ToString());
+
+        foreach (var seg in segments)
+        {
+            var trimmed = seg.Trim();
+            var eq = trimmed.IndexOf('=');
+            if (eq <= 0) continue;
+            var key = trimmed[..eq].Trim();
+            foreach (var kn in keyNames)
+            {
+                if (string.Equals(key, kn, StringComparison.OrdinalIgnoreCase))
+                {
+                    var val = trimmed[(eq + 1)..].Trim();
+                    if (val.Length >= 2 && ((val[0] == '"' && val[^1] == '"') || (val[0] == '\'' && val[^1] == '\'')))
+                        val = val[1..^1].Replace($"{val[0]}{val[0]}", val[0].ToString()).Trim();
+                    if (!string.IsNullOrWhiteSpace(val)) results.Add(val);
+                    break;
+                }
+            }
+        }
+        return results;
+    }
+
+    private static string? TryExtractSimpleStringLiteral(string? expr)
+    {
+        if (string.IsNullOrWhiteSpace(expr)) return null;
+        var t = expr!.Trim();
+        if (t.Length >= 2 && t[0] == '"' && t[^1] == '"')
+        {
+            var inner = t[1..^1];
+            if (!inner.Contains('"')) return inner.Replace(@"\\", @"\");
+        }
+        return null;
+    }
+
+    private static bool IsTruthyFlag(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var v = value!.Trim();
+        return v.Equals("True", StringComparison.OrdinalIgnoreCase) || v == "1" || v == "-1";
+    }
+
+    private static bool HasVariableTypeAttr(XmlNode node, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (string.Equals(GetChildOrAttrOrDtsProp(node, name), "Variable", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        if (node.Attributes is not null)
+        {
+            foreach (XmlAttribute attr in node.Attributes)
+            {
+                if (attr.LocalName.EndsWith("Type", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(attr.Value?.Trim(), "Variable", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static void AddKnownRef(HashSet<string> set, string? value)
+    {
+        if (!string.IsNullOrWhiteSpace(value)) set.Add(value!.Trim());
+    }
+
+    private static string? GetAttrLocalIgnoreCase(XmlNode? node, string localName)
+    {
+        if (node?.Attributes is null) return null;
+        foreach (XmlAttribute attr in node.Attributes)
+        {
+            if (string.Equals(attr.LocalName, localName, StringComparison.OrdinalIgnoreCase))
+                return attr.Value;
+        }
+        return null;
+    }
+
+    private static string? GetAttrOrDtsProp(XmlNode? node, string name)
+    {
+        if (node is null) return null;
+        var attr = GetAttrLocalIgnoreCase(node, name);
+        if (!string.IsNullOrWhiteSpace(attr)) return attr;
+        foreach (XmlNode child in node.ChildNodes)
+        {
+            if (!string.Equals(child.LocalName, "Property", StringComparison.OrdinalIgnoreCase)) continue;
+            if (string.Equals(GetAttrLocalIgnoreCase(child, "Name"), name, StringComparison.OrdinalIgnoreCase))
+            {
+                var text = child.InnerText?.Trim();
+                if (!string.IsNullOrWhiteSpace(text)) return text;
+            }
+        }
+        return null;
+    }
+
+    private static string? GetChildOrAttrOrDtsProp(XmlNode? node, string name)
+    {
+        if (node is null) return null;
+        var val = GetAttrOrDtsProp(node, name);
+        if (!string.IsNullOrWhiteSpace(val)) return val;
+        foreach (XmlNode child in node.ChildNodes)
+        {
+            if (string.Equals(child.LocalName, name, StringComparison.OrdinalIgnoreCase))
+            {
+                var text = child.InnerText?.Trim();
+                if (!string.IsNullOrWhiteSpace(text)) return text;
+            }
+        }
+        return null;
+    }
+
+    private void CompleteSessionAndScheduleEviction(RemoteAppSessionEntry entry, RemoteAppSessionAwaitOutcome outcome)
+    {
+        entry.CompletedAtUtc = timeProvider.GetUtcNow();
+        Interlocked.Exchange(ref entry.State, StateCompleted);
+        entry.Completion.TrySetResult(outcome);
+
+        // H-45: Evict completed sessions that are never awaited so the 16 session slots and up to 16 MiB UpdatedXml payloads cannot leak permanently.
+        if (sessions.ContainsKey(entry.SessionId))
+        {
+            var cleanupTimer = timeProvider.CreateTimer(
+                static state =>
+                {
+                    var tuple = ((RemoteAppSessionService Service, string Id, RemoteAppSessionEntry Entry))state!;
+                    tuple.Service.OnCompletedRetentionElapsed(tuple.Id, tuple.Entry);
+                },
+                (this, entry.SessionId, entry),
+                completedRetentionTtl,
+                Timeout.InfiniteTimeSpan);
+            entry.AttachCompletionCleanupTimer(cleanupTimer);
+        }
+    }
+
+    private void OnCompletedRetentionElapsed(string sessionId, RemoteAppSessionEntry entry)
+    {
+        if (sessions.TryRemove(sessionId, out var removed))
+        {
+            audit.Record("remoteapp.session.evicted", "ok", clientThumbprint: removed.ClientThumbprint, reason: "Evicted un-awaited completed RemoteApp session after retention TTL.");
+            removed.Dispose();
+        }
+        else
+        {
+            entry.Dispose();
+        }
+    }
+
     private void PurgeExpiredSessions()
     {
         var now = timeProvider.GetUtcNow();
         foreach (var kv in sessions)
         {
             var entry = kv.Value;
-            if (Volatile.Read(ref entry.State) == StatePending && now >= entry.ExpiresAtUtc)
+            var state = Volatile.Read(ref entry.State);
+            if (state == StatePending && now >= entry.ExpiresAtUtc)
             {
                 if (Interlocked.CompareExchange(ref entry.State, StateExpiredOrCancelled, StatePending) == StatePending)
                 {
                     entry.Completion.TrySetResult(new RemoteAppSessionAwaitOutcome(false, 410, "SESSION_EXPIRED", "RemoteApp session expired."));
+                    RemoveAndDispose(kv.Key, entry);
+                }
+            }
+            else if (state is StateCompleted or StateExpiredOrCancelled
+                && entry.CompletedAtUtc.HasValue
+                && now >= entry.CompletedAtUtc.Value + completedRetentionTtl)
+            {
+                RemoveAndDispose(kv.Key, entry);
+            }
+            else if (state == StateClaimed
+                && entry.ClaimedAtUtc.HasValue
+                && now >= entry.ClaimedAtUtc.Value + claimedMaxDuration)
+            {
+                if (Interlocked.CompareExchange(ref entry.State, StateExpiredOrCancelled, StateClaimed) == StateClaimed)
+                {
+                    entry.Completion.TrySetResult(new RemoteAppSessionAwaitOutcome(false, 408, "TIMEOUT", "RemoteApp session exceeded maximum active duration."));
                     RemoveAndDispose(kv.Key, entry);
                 }
             }
@@ -846,7 +2219,9 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
     {
         private readonly object payloadGate = new();
         private byte[]? packageXmlUtf8;
+        private byte[]? packagePasswordUtf8;
         private ITimer? expiryTimer;
+        private ITimer? completionCleanupTimer;
         private bool entryDisposed;
 
         public RemoteAppSessionEntry(
@@ -857,6 +2232,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             string targetKind,
             string targetBand,
             byte[] packageXmlUtf8,
+            byte[]? packagePasswordUtf8,
             string? taskId,
             string? taskRefId,
             string? taskName,
@@ -870,6 +2246,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             TargetKind = targetKind;
             TargetBand = targetBand;
             this.packageXmlUtf8 = packageXmlUtf8;
+            this.packagePasswordUtf8 = packagePasswordUtf8;
             TaskId = taskId;
             TaskRefId = taskRefId;
             TaskName = taskName;
@@ -881,6 +2258,8 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         public string ClientThumbprint { get; }
         public string ExpectedUserSid { get; }
         public DateTimeOffset ExpiresAtUtc { get; }
+        public DateTimeOffset? ClaimedAtUtc { get; set; }
+        public DateTimeOffset? CompletedAtUtc { get; set; }
         public string TargetKind { get; }
         public string TargetBand { get; }
         public string? TaskId { get; }
@@ -892,20 +2271,25 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         public TaskCompletionSource<RemoteAppSessionAwaitOutcome> Completion { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public string? TakeAndZeroPackageXml()
+        public (string? PackageXml, string? PackagePassword) TakeAndZeroSensitivePayload()
         {
             lock (payloadGate)
             {
-                if (packageXmlUtf8 is null) return null;
-                var bytes = packageXmlUtf8;
+                if (packageXmlUtf8 is null) return (null, null);
+                var xmlBytes = packageXmlUtf8;
+                var pwdBytes = packagePasswordUtf8;
                 packageXmlUtf8 = null;
+                packagePasswordUtf8 = null;
                 try
                 {
-                    return Encoding.UTF8.GetString(bytes);
+                    var xml = Encoding.UTF8.GetString(xmlBytes);
+                    var pwd = pwdBytes is not null ? Encoding.UTF8.GetString(pwdBytes) : null;
+                    return (xml, pwd);
                 }
                 finally
                 {
-                    CryptographicOperations.ZeroMemory(bytes);
+                    CryptographicOperations.ZeroMemory(xmlBytes);
+                    if (pwdBytes is not null) CryptographicOperations.ZeroMemory(pwdBytes);
                 }
             }
         }
@@ -924,6 +2308,20 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             }
         }
 
+        public void AttachCompletionCleanupTimer(ITimer timer)
+        {
+            lock (payloadGate)
+            {
+                if (entryDisposed)
+                {
+                    timer.Dispose();
+                    return;
+                }
+                completionCleanupTimer?.Dispose();
+                completionCleanupTimer = timer;
+            }
+        }
+
         public void CancelExpiryTimer()
         {
             ITimer? toDispose;
@@ -937,19 +2335,28 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
 
         public void Dispose()
         {
-            ITimer? toDispose;
+            ITimer? toDisposeExpiry;
+            ITimer? toDisposeCleanup;
             lock (payloadGate)
             {
                 entryDisposed = true;
-                toDispose = expiryTimer;
+                toDisposeExpiry = expiryTimer;
                 expiryTimer = null;
+                toDisposeCleanup = completionCleanupTimer;
+                completionCleanupTimer = null;
                 if (packageXmlUtf8 is not null)
                 {
                     CryptographicOperations.ZeroMemory(packageXmlUtf8);
                     packageXmlUtf8 = null;
                 }
+                if (packagePasswordUtf8 is not null)
+                {
+                    CryptographicOperations.ZeroMemory(packagePasswordUtf8);
+                    packagePasswordUtf8 = null;
+                }
             }
-            toDispose?.Dispose();
+            toDisposeExpiry?.Dispose();
+            toDisposeCleanup?.Dispose();
         }
     }
 }

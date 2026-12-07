@@ -28,7 +28,8 @@ public sealed record ResolvedSsisConnection(
     bool TranslatedFromOleDb,
     string? OriginalProvider,
     bool RetainSameConnection,
-    XElement? RawObjectData);
+    XElement? RawObjectData,
+    IReadOnlyList<string>? TranslationWarnings = null);
 
 /// <summary>
 /// Cross-platform connection manager factory supporting SQL Server (OLE DB translated &amp; ADO.NET),
@@ -108,11 +109,17 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(def);
 
         var effectiveConnString = def.ConnectionString ?? ExtractFallbackConnectionString(def) ?? string.Empty;
+        var effectiveRetain = def.RetainSameConnection;
 
         if (evaluatePropertyExpression is not null && def.PropertyExpressions.Count > 0)
         {
             string? serverOverride = null;
             string? catalogOverride = null;
+            string? userNameOverride = null;
+            string? passwordOverride = null;
+            string? serverUrlOverride = null;
+            string? serverPortOverride = null;
+            string? smtpServerOverride = null;
             foreach (var expr in def.PropertyExpressions)
             {
                 var evaluated = evaluatePropertyExpression(expr.Expression);
@@ -129,17 +136,79 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
                 {
                     catalogOverride = evaluated;
                 }
+                else if (expr.Name.Equals("UserName", StringComparison.OrdinalIgnoreCase)
+                    || expr.Name.Equals("UserID", StringComparison.OrdinalIgnoreCase)
+                    || expr.Name.Equals("ServerUserName", StringComparison.OrdinalIgnoreCase))
+                {
+                    userNameOverride = evaluated;
+                }
+                else if (expr.Name.Equals("Password", StringComparison.OrdinalIgnoreCase)
+                    || expr.Name.Equals("ServerPassword", StringComparison.OrdinalIgnoreCase))
+                {
+                    passwordOverride = evaluated;
+                }
+                else if (expr.Name.Equals("ServerURL", StringComparison.OrdinalIgnoreCase))
+                {
+                    serverUrlOverride = evaluated;
+                }
+                else if (expr.Name.Equals("ServerPort", StringComparison.OrdinalIgnoreCase))
+                {
+                    serverPortOverride = evaluated;
+                }
+                else if (expr.Name.Equals("SmtpServer", StringComparison.OrdinalIgnoreCase))
+                {
+                    smtpServerOverride = evaluated;
+                }
+                else if (expr.Name.Equals("RetainSameConnection", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (bool.TryParse(evaluated.Trim(), out var parsedRetain))
+                    {
+                        effectiveRetain = parsedRetain;
+                    }
+                    else if (evaluated.Trim() is "1" or "-1")
+                    {
+                        effectiveRetain = true;
+                    }
+                    else if (evaluated.Trim() == "0")
+                    {
+                        effectiveRetain = false;
+                    }
+                }
             }
 
-            if (serverOverride is not null || catalogOverride is not null)
+            var preKind = ClassifyKind(def.CreationName, effectiveConnString);
+            var hasNonUrlOverrides = serverOverride is not null
+                || catalogOverride is not null
+                || userNameOverride is not null
+                || passwordOverride is not null
+                || serverPortOverride is not null
+                || smtpServerOverride is not null;
+
+            if (serverUrlOverride is not null && !hasNonUrlOverrides
+                && preKind == SsisEngineConnectionKind.Http
+                && (!effectiveConnString.Contains('=', StringComparison.Ordinal) || IsBareHttpUrl(effectiveConnString)))
             {
-                effectiveConnString = ApplyServerAndCatalogOverrides(effectiveConnString, serverOverride, catalogOverride);
+                effectiveConnString = serverUrlOverride;
+            }
+            else if (serverUrlOverride is not null || hasNonUrlOverrides)
+            {
+                effectiveConnString = ApplyConnectionPropertyOverrides(
+                    effectiveConnString,
+                    serverOverride,
+                    catalogOverride,
+                    userNameOverride,
+                    passwordOverride,
+                    serverUrlOverride,
+                    serverPortOverride,
+                    smtpServerOverride,
+                    preKind);
             }
         }
 
         var kind = ClassifyKind(def.CreationName, effectiveConnString);
         var translatedFromOleDb = false;
         string? originalProvider = null;
+        IReadOnlyList<string>? translationWarnings = null;
 
         if (kind == SsisEngineConnectionKind.SqlServer && IsOleDbCreationName(def.CreationName))
         {
@@ -147,6 +216,7 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
             effectiveConnString = translated.ConnectionString;
             translatedFromOleDb = translated.IsSqlServerOleDb;
             originalProvider = translated.OriginalProvider;
+            translationWarnings = translated.Warnings;
         }
         else if (kind == SsisEngineConnectionKind.SqlServer && SsisOleDbToSqlClientTranslator.TryExtractProvider(effectiveConnString) is not null)
         {
@@ -154,6 +224,7 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
             effectiveConnString = translated.ConnectionString;
             translatedFromOleDb = translated.IsSqlServerOleDb;
             originalProvider = translated.OriginalProvider;
+            translationWarnings = translated.Warnings;
         }
 
         return new ResolvedSsisConnection(
@@ -164,8 +235,9 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
             ConnectionString: effectiveConnString,
             TranslatedFromOleDb: translatedFromOleDb,
             OriginalProvider: originalProvider,
-            RetainSameConnection: def.RetainSameConnection,
-            RawObjectData: def.RawObjectData);
+            RetainSameConnection: effectiveRetain,
+            RawObjectData: def.RawObjectData,
+            TranslationWarnings: translationWarnings);
     }
 
     public async Task<(DbConnection Connection, bool IsRetained)> AcquireDbConnectionAsync(
@@ -416,16 +488,64 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
         return null;
     }
 
-    private static string ApplyServerAndCatalogOverrides(string connStr, string? server, string? catalog)
+    private static string ApplyConnectionPropertyOverrides(
+        string connStr,
+        string? server,
+        string? catalog,
+        string? userName,
+        string? password,
+        string? serverUrl,
+        string? serverPort,
+        string? smtpServer,
+        SsisEngineConnectionKind kind)
     {
-        var pairs = SsisOleDbToSqlClientTranslator.ParseKeyValuePairs(connStr);
-        var updated = new List<string>(pairs.Count + 2);
+        // Preserve bare non-KV connection strings (e.g. "https://api.example/v1?a=1", "ftp.example:21", "mail.example")
+        // so applying UserName/Password/ServerPort overrides does not wipe out or mangle the target URL or host.
+        var trimmedRaw = connStr.Trim();
+        var isBareHttp = kind == SsisEngineConnectionKind.Http && IsBareHttpUrl(trimmedRaw);
+        var pairs = isBareHttp ? [] : SsisOleDbToSqlClientTranslator.ParseKeyValuePairs(connStr);
+        var updated = new List<string>(pairs.Count + 6);
         var replacedServer = false;
         var replacedCatalog = false;
+        var replacedUser = false;
+        var replacedPassword = false;
+        var replacedUrl = false;
+        var replacedPort = false;
+        var replacedSmtp = false;
+
+        if (pairs.Count == 0 && trimmedRaw.Length > 0)
+        {
+            if (kind == SsisEngineConnectionKind.Http)
+            {
+                updated.Add($"ServerURL={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(serverUrl ?? trimmedRaw)}");
+                replacedUrl = true;
+            }
+            else if (kind == SsisEngineConnectionKind.Ftp)
+            {
+                if (server is null)
+                {
+                    updated.Add($"ServerName={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(trimmedRaw)}");
+                    replacedServer = true;
+                }
+            }
+            else if (kind == SsisEngineConnectionKind.Smtp)
+            {
+                if (smtpServer is null)
+                {
+                    updated.Add($"SmtpServer={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(trimmedRaw)}");
+                    replacedSmtp = true;
+                }
+            }
+            else if (server is null)
+            {
+                updated.Add($"Data Source={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(trimmedRaw)}");
+                replacedServer = true;
+            }
+        }
 
         foreach (var (k, v) in pairs)
         {
-            if (server is not null && (k.Equals("Data Source", StringComparison.OrdinalIgnoreCase) || k.Equals("Server", StringComparison.OrdinalIgnoreCase)))
+            if (server is not null && (k.Equals("Data Source", StringComparison.OrdinalIgnoreCase) || k.Equals("Server", StringComparison.OrdinalIgnoreCase) || k.Equals("ServerName", StringComparison.OrdinalIgnoreCase)))
             {
                 updated.Add($"{k}={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(server)}");
                 replacedServer = true;
@@ -435,15 +555,77 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
                 updated.Add($"{k}={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(catalog)}");
                 replacedCatalog = true;
             }
+            else if (userName is not null && (k.Equals("User ID", StringComparison.OrdinalIgnoreCase) || k.Equals("Uid", StringComparison.OrdinalIgnoreCase) || k.Equals("UserName", StringComparison.OrdinalIgnoreCase) || k.Equals("ServerUserName", StringComparison.OrdinalIgnoreCase)))
+            {
+                updated.Add($"{k}={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(userName)}");
+                replacedUser = true;
+            }
+            else if (password is not null && (k.Equals("Password", StringComparison.OrdinalIgnoreCase) || k.Equals("Pwd", StringComparison.OrdinalIgnoreCase) || k.Equals("ServerPassword", StringComparison.OrdinalIgnoreCase)))
+            {
+                updated.Add($"{k}={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(password)}");
+                replacedPassword = true;
+            }
+            else if (serverUrl is not null && k.Equals("ServerURL", StringComparison.OrdinalIgnoreCase))
+            {
+                updated.Add($"{k}={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(serverUrl)}");
+                replacedUrl = true;
+            }
+            else if (serverPort is not null && (k.Equals("ServerPort", StringComparison.OrdinalIgnoreCase) || k.Equals("Port", StringComparison.OrdinalIgnoreCase)))
+            {
+                updated.Add($"{k}={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(serverPort)}");
+                replacedPort = true;
+            }
+            else if (smtpServer is not null && k.Equals("SmtpServer", StringComparison.OrdinalIgnoreCase))
+            {
+                updated.Add($"{k}={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(smtpServer)}");
+                replacedSmtp = true;
+            }
             else
             {
                 updated.Add($"{k}={v}");
             }
         }
 
-        if (server is not null && !replacedServer) updated.Add($"Data Source={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(server)}");
-        if (catalog is not null && !replacedCatalog) updated.Add($"Initial Catalog={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(catalog)}");
+        if (server is not null && !replacedServer)
+        {
+            var serverKey = kind is SsisEngineConnectionKind.Ftp ? "ServerName" : "Data Source";
+            updated.Add($"{serverKey}={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(server)}");
+        }
+        if (catalog is not null && !replacedCatalog)
+        {
+            updated.Add($"Initial Catalog={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(catalog)}");
+        }
+        if (userName is not null && !replacedUser)
+        {
+            var userKey = kind is SsisEngineConnectionKind.Ftp or SsisEngineConnectionKind.Http ? "ServerUserName" : "User ID";
+            updated.Add($"{userKey}={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(userName)}");
+        }
+        if (password is not null && !replacedPassword)
+        {
+            var pwdKey = kind is SsisEngineConnectionKind.Ftp or SsisEngineConnectionKind.Http ? "ServerPassword" : "Password";
+            updated.Add($"{pwdKey}={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(password)}");
+        }
+        if (serverUrl is not null && !replacedUrl)
+        {
+            updated.Add($"ServerURL={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(serverUrl)}");
+        }
+        if (serverPort is not null && !replacedPort)
+        {
+            updated.Add($"ServerPort={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(serverPort)}");
+        }
+        if (smtpServer is not null && !replacedSmtp)
+        {
+            updated.Add($"SmtpServer={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(smtpServer)}");
+        }
         return string.Join(';', updated);
+    }
+
+    private static bool IsBareHttpUrl(string value)
+    {
+        var t = value.Trim();
+        return (t.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || t.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            && Uri.TryCreate(t, UriKind.Absolute, out _);
     }
 
     private static string NormalizeGuid(string value) =>

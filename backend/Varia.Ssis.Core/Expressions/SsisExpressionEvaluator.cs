@@ -455,16 +455,18 @@ public static class SsisExpressionEngine
                         ushort v => SsisValue.FromI4(-v),
                         uint v => SsisValue.FromI8(-(long)v),
                         ulong v when v <= (ulong)long.MaxValue => SsisValue.FromI8(-(long)v),
+                        ulong v when v == 9_223_372_036_854_775_808UL => SsisValue.FromI8(long.MinValue),
+                        ulong => throw new OverflowException(),
                         float v => new SsisValue(SsisDataType.R4, -v),
                         double v => SsisValue.FromR8(-v),
                         decimal v => new SsisValue(val.DataType, -v),
                         SqlDecimal v => new SsisValue(val.DataType, -v),
-                        _ => null
+                        _ => throw new OverflowException()
                     };
                 }
                 catch (OverflowException)
                 {
-                    AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, "Arithmetic overflow during unary negation.", node);
+                    AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, $"Arithmetic overflow during unary negation of {val.DataType.ToSsisString()}.", node);
                     return null;
                 }
             }
@@ -543,7 +545,8 @@ public static class SsisExpressionEngine
 
         private SsisValue? EvaluateBinary(SsisBinaryNode node)
         {
-            // Short-circuit logical operators first (authentic SSIS left-to-right short-circuit).
+            // Short-circuit logical operators with authentic SSIS 3-valued logic
+            // (FALSE && NULL == FALSE, NULL && FALSE == FALSE, TRUE || NULL == TRUE, NULL || TRUE == TRUE).
             if (node.Operator is "&&" or "||")
             {
                 var left = Evaluate(node.Left);
@@ -554,14 +557,12 @@ public static class SsisExpressionEngine
                     return null;
                 }
 
-                if (left.Value.IsNull)
+                if (!left.Value.IsNull)
                 {
-                    return SsisValue.Null(SsisDataType.Bool);
+                    var leftBool = (bool)left.Value.RawValue!;
+                    if (node.Operator == "&&" && !leftBool) return SsisValue.FromBool(false);
+                    if (node.Operator == "||" && leftBool) return SsisValue.FromBool(true);
                 }
-
-                var leftBool = (bool)left.Value.RawValue!;
-                if (node.Operator == "&&" && !leftBool) return SsisValue.FromBool(false);
-                if (node.Operator == "||" && leftBool) return SsisValue.FromBool(true);
 
                 var right = Evaluate(node.Right);
                 if (right is null) return null;
@@ -571,7 +572,14 @@ public static class SsisExpressionEngine
                     return null;
                 }
                 if (right.Value.IsNull) return SsisValue.Null(SsisDataType.Bool);
-                return SsisValue.FromBool((bool)right.Value.RawValue!);
+                var rightBool = (bool)right.Value.RawValue!;
+                if (left.Value.IsNull)
+                {
+                    if (node.Operator == "&&" && !rightBool) return SsisValue.FromBool(false);
+                    if (node.Operator == "||" && rightBool) return SsisValue.FromBool(true);
+                    return SsisValue.Null(SsisDataType.Bool);
+                }
+                return SsisValue.FromBool(rightBool);
             }
 
             var lv = Evaluate(node.Left);
