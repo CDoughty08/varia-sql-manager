@@ -30,6 +30,10 @@ internal static partial class PageCodec
     /// <summary>The policy thread's own encoder (<see cref="Pack"/> with a quiet callback): one native context, created and
     /// warmed at normal priority, then reset per page, so compressing at a lowered priority allocates nothing.</summary>
     [ThreadStatic] private static ZstandardEncoder? quietEncoder;
+    /// <summary>Bounded lock-free pools of native Zstandard contexts for normal-priority pack/unpack paths, avoiding
+    /// per-frame native ZSTD_CCtx/ZSTD_DCtx creation and teardown without leaking across short-lived threads.</summary>
+    private static readonly ZstandardEncoder?[] EncoderPool = new ZstandardEncoder?[Math.Clamp(Environment.ProcessorCount, 4, 16)];
+    private static readonly ZstandardDecoder?[] DecoderPool = new ZstandardDecoder?[Math.Clamp(Environment.ProcessorCount, 4, 16)];
 
     /// <summary>A page's packed bytes, or null when Zstandard could not pack it (never expected).</summary>
     /// <param name="quiet">Called with true just before the compressor runs and with false just after: the hidden-result
@@ -59,8 +63,23 @@ internal static partial class PageCodec
             int valuesFrame = 0, formFrame;
             if (encoder is null)
             {
-                if (marker == AsTyped && !ZstandardEncoder.TryCompress(values.AsSpan(0, valuesLength), frames, out valuesFrame, Quality, Window)) return null;
-                if (!ZstandardEncoder.TryCompress(source, frames[valuesFrame..], out formFrame, Quality, Window)) return null;
+                var pooled = RentEncoder();
+                var healthy = true;
+                try
+                {
+                    if (marker == AsTyped && !CompressFrame(pooled, values.AsSpan(0, valuesLength), frames, out valuesFrame)) return null;
+                    if (!CompressFrame(pooled, source, frames[valuesFrame..], out formFrame)) return null;
+                }
+                catch
+                {
+                    healthy = false;
+                    throw;
+                }
+                finally
+                {
+                    if (healthy) ReturnEncoder(pooled);
+                    else pooled.Dispose();
+                }
             }
             else
             {
@@ -147,6 +166,72 @@ internal static partial class PageCodec
         return page;
     }
 
+    private static ZstandardEncoder RentEncoder()
+    {
+        for (var i = 0; i < EncoderPool.Length; i++)
+        {
+            if (EncoderPool[i] is not null)
+            {
+                var found = Interlocked.Exchange(ref EncoderPool[i], null);
+                if (found is not null) return found;
+            }
+        }
+        return new ZstandardEncoder(Quality, Window);
+    }
+
+    private static void ReturnEncoder(ZstandardEncoder encoder)
+    {
+        for (var i = 0; i < EncoderPool.Length; i++)
+        {
+            if (EncoderPool[i] is null && Interlocked.CompareExchange(ref EncoderPool[i], encoder, null) is null)
+                return;
+        }
+        encoder.Dispose();
+    }
+
+    private static ZstandardDecoder RentDecoder()
+    {
+        for (var i = 0; i < DecoderPool.Length; i++)
+        {
+            if (DecoderPool[i] is not null)
+            {
+                var found = Interlocked.Exchange(ref DecoderPool[i], null);
+                if (found is not null) return found;
+            }
+        }
+        return new ZstandardDecoder();
+    }
+
+    private static void ReturnDecoder(ZstandardDecoder decoder)
+    {
+        for (var i = 0; i < DecoderPool.Length; i++)
+        {
+            if (DecoderPool[i] is null && Interlocked.CompareExchange(ref DecoderPool[i], decoder, null) is null)
+                return;
+        }
+        decoder.Dispose();
+    }
+
+    private static bool CompressFrame(ZstandardEncoder encoder, ReadOnlySpan<byte> source, Span<byte> destination, out int written)
+    {
+        encoder.Reset();
+        var status = encoder.Compress(source, destination, out var consumed, out written, isFinalBlock: true);
+        return status == OperationStatus.Done && consumed == source.Length;
+    }
+
+    private static bool DecompressFrame(ZstandardDecoder decoder, ReadOnlySpan<byte> source, Span<byte> destination, out int written)
+    {
+        decoder.Reset();
+        if (destination.IsEmpty)
+        {
+            Span<byte> probe = stackalloc byte[1];
+            var emptyStatus = decoder.Decompress(source, probe, out var emptyConsumed, out written);
+            return emptyStatus == OperationStatus.Done && emptyConsumed == source.Length && written == 0;
+        }
+        var status = decoder.Decompress(source, destination, out var consumed, out written);
+        return status == OperationStatus.Done && consumed == source.Length;
+    }
+
     /// <summary>The page packed into <paramref name="packed"/> unpacked into <paramref name="room"/>, which is exactly its
     /// length as sealed: a fused read's own room, reused page after page (ViewSorter.PageRooms).</summary>
     public static void UnpackInto(byte[] packed, Span<byte> room)
@@ -156,24 +241,39 @@ internal static partial class PageCodec
         var formLength = ReadLeb(packed, ref prefix);
         if (formLength > room.Length || (packed[0] == AsSealed && formLength != room.Length)) throw Unreadable();
         var at = room.Length - (int)formLength;
-        if (packed[0] != AsTyped)
-        {
-            if (!ZstandardDecoder.TryDecompress(packed.AsSpan(prefix), room[at..], out var written) || written != formLength) throw Unreadable();
-            if (packed[0] == AsLengths) FromLengths(room, at);
-            return;
-        }
-        // A typed page's values are unpacked first into a room of their own: the form is expanded in place, over bytes the
-        // values' frame would otherwise share.
-        var valuesLength = ReadLeb(packed, ref prefix);
-        var valuesFrame = ReadLeb(packed, ref prefix);
-        if (valuesLength is 0 || valuesLength > room.Length || valuesFrame > packed.Length - prefix) throw Unreadable();
-        var values = ArrayPool<byte>.Shared.Rent((int)valuesLength);
+        var decoder = RentDecoder();
+        var healthy = true;
         try
         {
-            if (!ZstandardDecoder.TryDecompress(packed.AsSpan(prefix, (int)valuesFrame), values.AsSpan(0, (int)valuesLength), out var valuesWritten) || valuesWritten != valuesLength) throw Unreadable();
-            if (!ZstandardDecoder.TryDecompress(packed.AsSpan(prefix + (int)valuesFrame), room[at..], out var written) || written != formLength) throw Unreadable();
-            FromLengths(room, at, values.AsSpan(0, (int)valuesLength));
+            if (packed[0] != AsTyped)
+            {
+                if (!DecompressFrame(decoder, packed.AsSpan(prefix), room[at..], out var written) || written != formLength) throw Unreadable();
+                if (packed[0] == AsLengths) FromLengths(room, at);
+                return;
+            }
+            // A typed page's values are unpacked first into a room of their own: the form is expanded in place, over bytes the
+            // values' frame would otherwise share.
+            var valuesLength = ReadLeb(packed, ref prefix);
+            var valuesFrame = ReadLeb(packed, ref prefix);
+            if (valuesLength is 0 || valuesLength > room.Length || valuesFrame > packed.Length - prefix) throw Unreadable();
+            var values = ArrayPool<byte>.Shared.Rent((int)valuesLength);
+            try
+            {
+                if (!DecompressFrame(decoder, packed.AsSpan(prefix, (int)valuesFrame), values.AsSpan(0, (int)valuesLength), out var valuesWritten) || valuesWritten != valuesLength) throw Unreadable();
+                if (!DecompressFrame(decoder, packed.AsSpan(prefix + (int)valuesFrame), room[at..], out var written) || written != formLength) throw Unreadable();
+                FromLengths(room, at, values.AsSpan(0, (int)valuesLength));
+            }
+            finally { ArrayPool<byte>.Shared.Return(values); }
         }
-        finally { ArrayPool<byte>.Shared.Return(values); }
+        catch (Exception error) when (error is not InvalidDataException)
+        {
+            healthy = false;
+            throw;
+        }
+        finally
+        {
+            if (healthy) ReturnDecoder(decoder);
+            else decoder.Dispose();
+        }
     }
 }

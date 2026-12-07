@@ -142,6 +142,7 @@
 - **Accurate multi-server result alignment and target labels:** Multi-server Combined and Compare views now align result sets by statement order within each batch and iteration instead of arrival order, skipping auto-combine with an explicit warning when a batch errors or returns differing result-set counts across servers. Connections that share a display label are automatically disambiguated in Combined and Messages pills.
 - **Smoother execution plans and query toolbar:** Live and streaming execution plans now update their layout in place without flashing or recreating the canvas, linked plan comparisons pan and zoom smoothly together, and the query bar's elapsed timer updates in isolation (every 100 ms under a minute, every 1 s thereafter).
 - **Instant cached Change Database (`Ctrl+U`) with cancellation:** Change Database now reuses the connection's cached database list immediately instead of triggering an uncancellable round-trip on every open, and coalesces and cancels in-flight loads when dismissed.
+- **Oversized live execution plans and actual plan startup cleanup:** Sampling an oversized live execution plan now cancels the SQL Server command immediately instead of draining the remaining XML payload, and failed actual execution plan startup closes and releases its observer connection right away.
 
 #### Results grids
 
@@ -149,11 +150,13 @@
 - **Results grid streaming and Copy:** Slow SQL Server queries now surface rows on the 20 ms first-page and 200 ms idle intervals even when rows span network packets mid-row. Copying from a sorted or filtered view now rejects selections past the copy size floor immediately, builds view pages once instead of twice, stops at the 64 MiB limit, and honours cancellation.
 - **Faster Copy and Save through scattered sorted views of packed results:** Large scattered sorted-view Copy and Save Results As over packed results now unpack once in parallel when budget allows and otherwise fall back to a bounded-memory block-reordered base-page gather instead of unpacking roughly one page per row.
 - **Smoother Results Grids, Messages, and Execution Plans:** BigQuery remote views, samples, and re-runs now settle immediately from their completed summary without flashing blank or reporting still-loading; multi-block Copy on comparisons and live grids merges aligned whole-row and visible-cell blocks cleanly across hidden suffix columns; clearing a grid selection on swap now notifies Cell Preview and selection subscribers; `GridView` drag scrolling, `ResultsToolbar` search-count updates, `ResultsTabs` `+1` overflow dismissal, `ResultsStack` scrolling, streaming `MessagesView` appends and scroll widgets, and `PlanCanvas`/`PlanViewer` operator filtering and outline scrolling eliminate redundant reflows and re-renders; and initial `rowBytes` requests no longer stall on a generation-0 retry penalty.
+- **Faster result loading, packing, and filtering with safer memory accounting:** Wide result ingestion, page sealing, typed column compression, and text filtering now run with less lock contention and fewer allocations, and concurrent result-set unpacking and demotion keep result memory budgets accurate.
 
 #### Query editor
 
 - **Faster, more accurate T-SQL IntelliSense:** Completion and hover now resolve CTEs, derived tables, and subquery aliases on the last statement before END, ELSE, END TRY, and END CATCH without splitting CASE ... ELSE ... END expressions; superseded completion requests cancel immediately instead of blocking later keystrokes; keyword, date-part, @@ global, and local-variable completions no longer wait while the search index finishes its initial build; large databases rank the top 500 objects without scanning the full catalog into memory; and cross-database suggestions re-query as you type more characters when capped at 50 matches.
 - **Responsive T-SQL completions during background diagnostics:** Background diagnostics now parse on a separate reserved-stack worker thread so diagnostics on other tabs never block foreground completions, hovers, or Go To Definition, and T-SQL language requests reuse the broker's document fingerprint instead of re-hashing the script multiple times.
+- **Hover on three-part `schema.table.column` expressions:** Hovering over the table segment of a three-part `schema.table.column` reference in T-SQL now resolves the table tooltip accurately.
 
 #### Google BigQuery
 
@@ -161,6 +164,7 @@
 - **Re-attached BigQuery ORDER BY queries keep their row order:** Re-attaching to a BigQuery query with a top-level ORDER BY (or unknown SQL text) now reads through a single Storage Read stream during initial load, Load into memory, and Save Results As instead of interleaving up to four streams.
 - **More resilient multi-project BigQuery Coordinated Transaction commits:** Ephemeral BigQuery Coordinated Transaction commits now retry retryable unsent refusals (HTTP 429, `rateLimitExceeded`, and transient pre-send transport errors) across the full commit budget instead of aborting after 3 attempts while peers are committing.
 - **BigQuery properties cancellation and routine parameter filtering:** Superseded or closed BigQuery metadata reads in Search Objects, Peek, and Properties now cancel in-flight requests cleanly, and filtering routine parameters matches implicit `IN` modes and unnamed parameters.
+- **BigQuery derived-view cell limits, first-rows rate-limit retries, and Storage Read retries:** Derived views over windowed BigQuery results now honour configured per-cell character and binary limits, first-rows sampling retries transient HTTP 429 and `rateLimitExceeded` responses with backoff, and BigQuery Storage Read stream recovery honours its configured retry count.
 
 #### Search Objects
 

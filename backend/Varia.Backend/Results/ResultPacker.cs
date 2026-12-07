@@ -51,6 +51,7 @@ internal sealed class ResultPacker : IDisposable
     private readonly AutoResetEvent wake = new(false);
     private Thread? thread;
     private volatile bool stopping;
+    private int disposed;
     private int passes;
     /// <summary>Each result an operation has unpacked: its unpack count when the policy noticed it, and when. An operation's
     /// unpack counts as a use, so a hidden result an unpacking operation (a far-ordered comparison, say) reads again and again is not packed between runs.
@@ -132,7 +133,13 @@ internal sealed class ResultPacker : IDisposable
     public void Poke()
     {
         Interlocked.Increment(ref pokes);
-        if (!stopping) wake.Set();
+        if (!stopping) SignalWake();
+    }
+
+    private void SignalWake()
+    {
+        try { wake.Set(); }
+        catch (ObjectDisposedException) { }
     }
 
     private int pokes;
@@ -275,7 +282,7 @@ internal sealed class ResultPacker : IDisposable
             else roomFor.Add(query);
             roomWanted = true;
         }
-        if (!stopping) wake.Set();
+        if (!stopping) SignalWake();
         return true;
     }
 
@@ -413,14 +420,15 @@ internal sealed class ResultPacker : IDisposable
     /// <summary>Stops packing between pages and ends the thread (the service's disposal). What was packed stays packed.</summary>
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         stopping = true;
         store.Settled = null;
         store.RoomMaker = null;
         // A query waiting for room stops waiting: nothing more will pack for it.
         store.RoomChanged();
-        wake.Set();
+        SignalWake();
         if (thread is { } running) Raise(running);
         // One page takes about a millisecond to pack; the wait only bounds a stuck thread, which is a background one.
-        thread?.Join(TimeSpan.FromSeconds(5));
+        if (thread is null || thread.Join(TimeSpan.FromSeconds(5))) wake.Dispose();
     }
 }
