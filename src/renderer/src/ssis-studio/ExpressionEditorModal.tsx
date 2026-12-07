@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { SsisExpressionEditorRequest } from '../../../shared/ssis-studio/expression-hook'
 import {
   ssisExpressionFunctionCatalog,
@@ -27,6 +27,15 @@ interface LocalOverrideState {
   readonly dataType?: string
 }
 
+function formatVariableToken(scope: string, name: string): string {
+  return scope === 'Column' ? `[${name}]` : `@[${scope}::${name}]`
+}
+
+function parseSsisBoolPreview(raw: string): 'True' | 'False' {
+  const normalized = raw.trim().toLowerCase()
+  return normalized === 'true' || normalized === '1' || normalized === '-1' ? 'True' : 'False'
+}
+
 export default function ExpressionEditorModal({
   request,
   evaluate,
@@ -38,6 +47,7 @@ export default function ExpressionEditorModal({
   const [expression, setExpression] = useState(request.initialExpression)
   const [overrides, setOverrides] = useState<Readonly<Record<string, LocalOverrideState>>>({})
   const [result, setResult] = useState<SsisEvaluateExpressionResult | null>(null)
+  const [evaluatedExpression, setEvaluatedExpression] = useState<string | null>(null)
   const [evaluating, setEvaluating] = useState(false)
   const [evalTransportError, setEvalTransportError] = useState('')
   const [pickerQuery, setPickerQuery] = useState('')
@@ -78,17 +88,21 @@ export default function ExpressionEditorModal({
     return map
   }, [overrides])
 
-  // Live backend evaluation with debounce & stale-sequence protection.
+  // Live backend evaluation with debounce, delayed spinner, & stale-sequence protection.
   useEffect(() => {
     const seq = ++evalSeqRef.current
     if (!expression.trim()) {
       setResult(null)
+      setEvaluatedExpression(null)
       setEvalTransportError('')
       setEvaluating(false)
       return
     }
-    setEvaluating(true)
-    const timer = window.setTimeout(() => {
+    setEvaluating(false)
+    const spinnerTimer = window.setTimeout(() => {
+      if (evalSeqRef.current === seq) setEvaluating(true)
+    }, 250)
+    const debounceTimer = window.setTimeout(() => {
       void evaluate({
         ...(request.projectId ? { projectId: request.projectId } : {}),
         ...(request.packageId ? { packageId: request.packageId } : {}),
@@ -97,16 +111,23 @@ export default function ExpressionEditorModal({
         ...(Object.keys(ipcOverrides).length > 0 ? { overrides: ipcOverrides } : {})
       }).then(res => {
         if (evalSeqRef.current !== seq) return
+        window.clearTimeout(spinnerTimer)
         setResult(res)
+        setEvaluatedExpression(expression)
         setEvalTransportError('')
         setEvaluating(false)
       }, err => {
         if (evalSeqRef.current !== seq) return
+        window.clearTimeout(spinnerTimer)
         setEvalTransportError(err instanceof Error ? err.message : 'Expression evaluation failed.')
         setEvaluating(false)
       })
     }, 110)
-    return () => { window.clearTimeout(timer) }
+    return () => {
+      evalSeqRef.current += 1
+      window.clearTimeout(debounceTimer)
+      window.clearTimeout(spinnerTimer)
+    }
   }, [evaluate, expression, ipcOverrides, request.packageId, request.projectId, request.scopeId])
 
   const highlightSegments = useMemo(() => tokenizeSsisExpressionForHighlight(expression), [expression])
@@ -117,6 +138,8 @@ export default function ExpressionEditorModal({
     const end = el ? el.selectionEnd : expression.length
     const next = expression.slice(0, start) + snippet + expression.slice(end)
     setExpression(next)
+    // Focus synchronously so immediate typing (including Space) goes to the textarea rather than re-triggering the picker button.
+    el?.focus()
     // Position cursor inside empty parens like FUNC() or before first comma like SUBSTRING(, 1, 10)
     const parenIdx = snippet.indexOf('(')
     const cursorOffset = parenIdx >= 0 && (snippet[parenIdx + 1] === ')' || snippet[parenIdx + 1] === ',')
@@ -166,6 +189,7 @@ export default function ExpressionEditorModal({
       v.name.toLowerCase().includes(query)
       || v.scope.toLowerCase().includes(query)
       || v.dataType.toLowerCase().includes(query)
+      || formatVariableToken(v.scope, v.name).toLowerCase().includes(query)
     )
   }, [query, request.variables])
 
@@ -189,9 +213,24 @@ export default function ExpressionEditorModal({
   const warningCount = diagnostics.filter(d => d.severity === 'warning').length
   const referencedVars = result?.referencedVariables ?? []
 
-  // Map diagnostic spans onto highlight segments for crisp error/warning underlines via pure React spans.
-  const errorSpans = useMemo(() => diagnostics.filter(d => d.severity === 'error'), [diagnostics])
-  const warningSpans = useMemo(() => diagnostics.filter(d => d.severity === 'warning'), [diagnostics])
+  // Map diagnostic spans onto highlight segments only when they match the current expression text.
+  const spansMatchExpression = evaluatedExpression === expression
+  const errorSpans = useMemo(
+    () => (spansMatchExpression ? diagnostics.filter(d => d.severity === 'error') : []),
+    [diagnostics, spansMatchExpression]
+  )
+  const warningSpans = useMemo(
+    () => (spansMatchExpression ? diagnostics.filter(d => d.severity === 'warning') : []),
+    [diagnostics, spansMatchExpression]
+  )
+
+  const handlePickerItemKeyDown = useCallback((event: ReactKeyboardEvent<HTMLButtonElement>, snippet: string) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      event.stopPropagation()
+      insertAtCursor(snippet)
+    }
+  }, [insertAtCursor])
 
   const segmentSeverity = (start: number, length: number): 'error' | 'warning' | null => {
     const end = start + length
@@ -342,7 +381,7 @@ export default function ExpressionEditorModal({
                       className="ui-field ssis-grid-select"
                       aria-label={`Test override for ${refItem.token}`}
                       disabled={!!local?.isNull}
-                      value={currentVal.toLowerCase() === 'true' ? 'True' : 'False'}
+                      value={parseSsisBoolPreview(currentVal)}
                       onChange={event => updateOverride(refItem.token, { value: event.target.value, isNull: false }, refItem.dataType)}
                     >
                       <option value="False">False</option>
@@ -417,13 +456,16 @@ export default function ExpressionEditorModal({
             <div className="ssis-expr-ref-list" role="listbox" aria-label="Variables and parameters">
               {filteredVars.length === 0 ? <div className="ssis-expr-ref-empty">No matching variables.</div>
                 : filteredVars.map(v => {
-                  const token = `@[${v.scope}::${v.name}]`
+                  const token = formatVariableToken(v.scope, v.name)
+                  const tip = `${token} (${v.dataType})${v.valuePreview ? ` = ${v.valuePreview}` : ''}`
                   return <button
                     key={token}
                     type="button"
                     className="ssis-expr-ref-item"
-                    title={`${token} (${v.dataType}) — Double-click to insert`}
-                    onMouseEnter={() => setFooterTip(`${token} (${v.dataType})${v.valuePreview ? ` = ${v.valuePreview}` : ''}`)}
+                    title={`${token} (${v.dataType}) — Double-click or press Enter to insert`}
+                    onMouseEnter={() => setFooterTip(tip)}
+                    onFocus={() => setFooterTip(tip)}
+                    onKeyDown={event => handlePickerItemKeyDown(event, token)}
                     onDoubleClick={() => insertAtCursor(token)}
                   >
                     <code>{token}</code>
@@ -448,6 +490,7 @@ export default function ExpressionEditorModal({
                   title={`${fn.signature} — ${fn.description}`}
                   onMouseEnter={() => setFooterTip(`${fn.signature} — ${fn.description}`)}
                   onFocus={() => setFooterTip(`${fn.signature} — ${fn.description}`)}
+                  onKeyDown={event => handlePickerItemKeyDown(event, fn.insertSnippet)}
                   onDoubleClick={() => insertAtCursor(fn.insertSnippet)}
                 >
                   <code>{fn.name}</code>
@@ -471,6 +514,7 @@ export default function ExpressionEditorModal({
                   title={`${cast.snippet} — ${cast.description}`}
                   onMouseEnter={() => setFooterTip(`${cast.snippet} — ${cast.description}`)}
                   onFocus={() => setFooterTip(`${cast.snippet} — ${cast.description}`)}
+                  onKeyDown={event => handlePickerItemKeyDown(event, cast.snippet)}
                   onDoubleClick={() => insertAtCursor(cast.snippet)}
                 >
                   <code>{cast.snippet}</code>

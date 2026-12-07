@@ -91,6 +91,7 @@ export const ssisOpenInSqlWorkbenchSchema = z.object({
   scope: z.enum(ssisConnectionScopes),
   packageId: opaqueId.optional(),
   connectionManagerId: z.string().min(1).max(512),
+  initialSql: z.string().max(1_000_000).optional(),
   requestId: opaqueId.optional()
 }).strict()
   .refine(input => input.scope !== 'package' || input.packageId !== undefined, 'Package id is required for package-scoped connection managers.')

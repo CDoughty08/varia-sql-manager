@@ -6292,8 +6292,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-inline-pill.is-accent:hover:not(:disabled) { background: var(--varia-button-hoverBackground); color: var(--varia-button-foreground); }
 .ssis-inline-pill.is-warn { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
 .ssis-inline-pill.is-neutral { background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); border-color: var(--varia-button-border); }
-.ssis-inline-pill.is-hover-only { opacity: 0; pointer-events: none; background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); border-color: var(--varia-button-border); }
-.ssis-tree-row:hover .ssis-inline-pill.is-hover-only, .ssis-tree-row:focus-within .ssis-inline-pill.is-hover-only, .ssis-tree-row.is-selected .ssis-inline-pill.is-hover-only { opacity: 1; pointer-events: auto; }
+.ssis-inline-pill.is-hover-only { opacity: 0; visibility: hidden; pointer-events: none; background: var(--varia-statusPill-neutralBackground); color: var(--varia-statusPill-neutralForeground); border-color: var(--varia-button-border); }
+.ssis-tree-row:hover .ssis-inline-pill.is-hover-only, .ssis-tree-row:focus-within .ssis-inline-pill.is-hover-only, .ssis-tree-row.is-selected .ssis-inline-pill.is-hover-only { opacity: 1; visibility: visible; pointer-events: auto; }
 
 .ssis-explorer-body { flex: 1; min-height: 0; overflow: auto; padding: var(--varia-space-3); display: flex; flex-direction: column; gap: var(--varia-space-3); }
 .ssis-empty-card { padding: var(--varia-space-3); border-radius: var(--varia-radius-lg); background: var(--varia-tile-background); border: 1px dashed var(--varia-editorWidget-border); display: flex; flex-direction: column; gap: var(--varia-space-2); }
@@ -6612,8 +6612,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-binding-status { display: inline-flex; align-items: center; gap: 5px; color: var(--varia-statusPill-successForeground); }
 .ssis-binding-status.is-error { color: var(--varia-errorForeground); }
 .ssis-shared-scripts-group { border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); padding-bottom: 4px; margin-bottom: 4px; }
-.ssis-shared-script-row .ssis-inline-pill.is-hover-only { display: none; }
-.ssis-shared-script-row:hover .ssis-inline-pill.is-hover-only, .ssis-shared-script-row:focus-within .ssis-inline-pill.is-hover-only { display: inline-flex; }
+.ssis-shared-script-row .ssis-inline-pill.is-hover-only { opacity: 0; visibility: hidden; pointer-events: none; }
+.ssis-shared-script-row:hover .ssis-inline-pill.is-hover-only, .ssis-shared-script-row:focus-within .ssis-inline-pill.is-hover-only, .ssis-shared-script-row.is-selected .ssis-inline-pill.is-hover-only { opacity: 1; visibility: visible; pointer-events: auto; }
 .ssis-tree-ico.is-shared-folder, .ssis-tree-ico.is-shared-script { color: var(--varia-focusBorder); }
 .ssis-tree-pill.is-shared-usage { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
 .ssis-tree-tag.is-linked-tag { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
@@ -7359,7 +7359,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-dock-tab:hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
 .ssis-dock-tab.is-active { background: var(--varia-editor-background); color: var(--varia-foreground); border-color: var(--varia-panel-border); font-weight: 600; }
 .ssis-problems-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.ssis-problems-toolbar { flex: none; display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
+.ssis-problems-toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 10px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); min-width: 0; }
 .ssis-problem-config-pill { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 6px; }
 .ssis-problems-banners { flex: none; display: flex; flex-direction: column; gap: 1px; border-bottom: 1px solid var(--varia-panel-border); }
 .ssis-problem-banner { display: flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: var(--varia-size-xs); }
@@ -7908,11 +7908,16 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   margin-bottom: 4px;
 }
 .ssis-blueprint-row .is-hover-only {
-  display: none;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 .ssis-blueprint-row:hover .is-hover-only,
-.ssis-blueprint-row:focus-within .is-hover-only {
-  display: inline-flex;
+.ssis-blueprint-row:focus-within .is-hover-only,
+.ssis-blueprint-row.is-selected .is-hover-only {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
 }
 .ssis-tree-ico.is-blueprint-folder,
 .ssis-tree-ico.is-blueprint-item {
@@ -8771,8 +8776,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   min-height: 34px;
   border-bottom: 1px solid var(--varia-editorGroup-border);
   background: var(--varia-editorGroupHeader-tabsBackground);
-  flex-wrap: nowrap;
-  overflow: hidden;
+  flex-wrap: wrap;
 }
 .ssis-dv-bar > * { flex-shrink: 0; }
 .ssis-dv-bar > .ssis-bar-spacer { flex: 1 1 0; min-width: 0; }
@@ -10061,13 +10065,84 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-gantt-warning-strip {
   flex: none;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
   padding: 4px 10px;
   background: var(--varia-banner-warningBackground);
   color: var(--varia-banner-warningForeground);
   border-bottom: 1px solid var(--varia-panel-border);
   font-size: var(--varia-size-xs);
+}
+.ssis-gantt-warning-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ssis-exec-virtual-spacer {
+  flex: none;
+  pointer-events: none;
+}
+.ssis-vault-confirm-all {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ssis-vault-confirm-label {
+  font-size: var(--varia-size-xs);
+  color: var(--varia-warningForeground);
+  font-weight: 500;
+}
+/* P2-07: Preserve active/pressed colors on SSIS Studio pills, tabs, and chips under pointer hover
+   (outranks the global button:hover:not(:disabled) (0,2,1) rule without altering SQL Workbench rules). */
+button.ssis-mode-tab.is-active:hover:not(:disabled),
+button.ssis-sub-tab.is-active:hover:not(:disabled),
+button.ssis-hud-btn.is-active:hover:not(:disabled),
+button.ssis-cat-chip.is-active:hover:not(:disabled),
+button.ssis-lineage-item.is-active:hover:not(:disabled),
+button.ssis-prop-filter-btn.is-active:hover:not(:disabled),
+button.ssis-run-btn.is-pressed:hover:not(:disabled),
+button.ssis-exec-mode-btn.is-active:hover:not(:disabled),
+button.ssis-exec-filter-btn.is-active:hover:not(:disabled),
+button.ssis-filter-pill.is-active:hover:not(:disabled),
+button.ssis-search-flag.is-active:hover:not(:disabled),
+button.ssis-search-cat-pill.is-active:hover:not(:disabled),
+button.ssis-diff-mode-btn.is-active:hover:not(:disabled),
+button.ssis-diff-filter-pill.is-active:hover:not(:disabled),
+button.ssis-diff-inspect-btn.is-active:hover:not(:disabled),
+button.ssis-port-count-chip.is-active:hover:not(:disabled) {
+  background: var(--varia-list-activeSelectionBackground);
+  color: var(--varia-list-activeSelectionForeground);
+  transition: none;
+}
+button.ssis-tier-btn.is-active:hover:not(:disabled) {
+  background: var(--varia-button-hoverBackground);
+  color: var(--varia-button-foreground);
+  transition: none;
+}
+button.ssis-exec-follow-btn.is-following:hover:not(:disabled) {
+  background: var(--varia-statusPill-runningBackground);
+  color: var(--varia-statusPill-runningForeground);
+  transition: none;
+}
+button.ssis-dock-tab.is-active:hover:not(:disabled),
+button.ssis-dv-tab.is-active:hover:not(:disabled) {
+  background: var(--varia-editor-background);
+  color: var(--varia-foreground);
+  transition: none;
+}
+button.ssis-doc-tab.is-active:hover:not(:disabled),
+button.ssis-script-bottom-tab.is-active:hover:not(:disabled),
+button.ssis-lineage-tab.is-active:hover:not(:disabled),
+button.ssis-ed-tab.is-active:hover:not(:disabled),
+button.ssis-diff-surface-tab.is-active:hover:not(:disabled),
+button.ssis-diff-code-tab.is-active:hover:not(:disabled),
+button.ssis-port-mig-file-tab.is-active:hover:not(:disabled),
+button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
+  background: transparent;
+  color: var(--varia-settings-headerForeground);
+  transition: none;
 }
 .ssis-gantt-ruler-row {
   flex: none;

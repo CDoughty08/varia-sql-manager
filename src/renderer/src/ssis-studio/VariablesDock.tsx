@@ -24,6 +24,8 @@ export interface VariablesDockProps {
   }) => Promise<SsisPackageVariablesSnapshot>
   readonly evaluateExpression?: (input: SsisEvaluateExpressionInput) => Promise<SsisEvaluateExpressionResult>
   readonly onDirtyChange?: (dirty: boolean, save: () => Promise<boolean>, revision?: number) => void
+  readonly onConfirmDirtyReload?: () => Promise<boolean>
+  readonly onClose?: () => void
 }
 
 interface EditableVariableRow {
@@ -98,7 +100,9 @@ export default function VariablesDock({
   loadVariables,
   saveVariables,
   evaluateExpression,
-  onDirtyChange
+  onDirtyChange,
+  onConfirmDirtyReload,
+  onClose
 }: VariablesDockProps) {
   const [snapshot, setSnapshot] = useState<SsisPackageVariablesSnapshot | null>(null)
   const [rows, setRows] = useState<readonly EditableVariableRow[]>([])
@@ -111,33 +115,62 @@ export default function VariablesDock({
   const [dirtyRevision, setDirtyRevision] = useState(0)
   const [error, setError] = useState('')
   const counterRef = useRef(1)
+  const loadSeqRef = useRef(0)
+  const evalSeqByRowRef = useRef<Map<string, number>>(new Map())
   const activePackageRef = useRef(packageId)
   activePackageRef.current = packageId
+  const loadVariablesRef = useRef(loadVariables)
+  loadVariablesRef.current = loadVariables
+  const saveVariablesRef = useRef(saveVariables)
+  saveVariablesRef.current = saveVariables
+  const evaluateExpressionRef = useRef(evaluateExpression)
+  evaluateExpressionRef.current = evaluateExpression
+  const onDirtyChangeRef = useRef(onDirtyChange)
+  onDirtyChangeRef.current = onDirtyChange
+  const dirtyRef = useRef(dirty)
+  dirtyRef.current = dirty
 
   const markDirty = useCallback(() => {
     setDirty(true)
     setDirtyRevision(rev => rev + 1)
   }, [])
 
+  // Reset scope filter when switching packages so stale scope IDs from Package A never hide all rows of Package B (P1-25).
+  useEffect(() => {
+    setScopeFilter('all')
+    evalSeqByRowRef.current.clear()
+  }, [packageId])
+
   const refresh = useCallback(async () => {
+    const seq = ++loadSeqRef.current
     setLoading(true)
     setError('')
     try {
-      const loaded = await loadVariables(projectId, packageId)
+      const loaded = await loadVariablesRef.current(projectId, packageId)
+      if (seq !== loadSeqRef.current) return
       setSnapshot(loaded)
       setRows(loaded.variables.map(toEditableVariable))
       setDirty(false)
       setDirtyRevision(0)
     } catch (err) {
+      if (seq !== loadSeqRef.current) return
       setError(err instanceof Error ? err.message : 'Could not load package variables.')
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current) setLoading(false)
     }
-  }, [loadVariables, packageId, projectId])
+  }, [packageId, projectId])
 
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  const handleReloadClick = useCallback(async () => {
+    if (dirtyRef.current && onConfirmDirtyReload) {
+      const ok = await onConfirmDirtyReload()
+      if (!ok) return
+    }
+    await refresh()
+  }, [onConfirmDirtyReload, refresh])
 
   const persistRows = useCallback(async (rowsToSave: readonly EditableVariableRow[]): Promise<boolean> => {
     setSaving(true)
@@ -157,7 +190,7 @@ export default function VariablesDock({
         evaluateAsExpression: r.evaluateAsExpression && r.expression.trim().length > 0,
         expression: r.expression
       }))
-      const saved = await saveVariables({
+      const saved = await saveVariablesRef.current({
         ...(projectId ? { projectId } : {}),
         packageId,
         variables: items
@@ -173,15 +206,15 @@ export default function VariablesDock({
     } finally {
       setSaving(false)
     }
-  }, [packageId, projectId, saveVariables])
+  }, [packageId, projectId])
 
   const handleSave = useCallback(() => persistRows(rows), [persistRows, rows])
   const handleSaveRef = useRef(handleSave)
   handleSaveRef.current = handleSave
 
   useEffect(() => {
-    onDirtyChange?.(dirty, () => handleSaveRef.current(), dirtyRevision)
-  }, [dirty, dirtyRevision, onDirtyChange])
+    onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)
+  }, [dirty, dirtyRevision])
 
   const scopes: readonly SsisPackageScopeView[] = snapshot?.scopes ?? []
 
@@ -191,7 +224,7 @@ export default function VariablesDock({
   }
 
   const addVariable = () => {
-    const defaultScope = scopes.find(s => scopeFilter !== 'all' && scopeFilter !== 'kind:package' && scopeFilter !== 'kind:container' && scopeFilter !== 'kind:dataFlow' && s.id === scopeFilter)
+    const defaultScope = scopes.find(s => scopeFilter !== 'all' && !scopeFilter.startsWith('kind:') && s.id === scopeFilter)
       ?? scopes[0]
     if (!defaultScope) return
     const idx = counterRef.current++
@@ -333,16 +366,19 @@ export default function VariablesDock({
     markDirty()
 
     // Live-evaluate preview in memory without persisting unrelated uncommitted variable edits to disk.
-    if (trimmed.length > 0 && evaluateExpression) {
+    const evalFn = evaluateExpressionRef.current
+    if (trimmed.length > 0 && evalFn) {
       const requestedPkg = packageId
+      const evalSeq = (evalSeqByRowRef.current.get(row.localKey) ?? 0) + 1
+      evalSeqByRowRef.current.set(row.localKey, evalSeq)
       try {
-        const evalRes = await evaluateExpression({
+        const evalRes = await evalFn({
           ...(projectId ? { projectId } : {}),
           packageId,
           scopeId: row.scopeId,
           expression: result.expression
         })
-        if (activePackageRef.current !== requestedPkg) return
+        if (activePackageRef.current !== requestedPkg || evalSeqByRowRef.current.get(row.localKey) !== evalSeq) return
         const firstErr = evalRes.diagnostics.find(d => d.severity === 'error')?.message ?? null
         setRows(prev => prev.map(r => r.localKey === row.localKey
           ? {
@@ -352,7 +388,7 @@ export default function VariablesDock({
             }
           : r))
       } catch (err) {
-        if (activePackageRef.current !== requestedPkg) return
+        if (activePackageRef.current !== requestedPkg || evalSeqByRowRef.current.get(row.localKey) !== evalSeq) return
         setRows(prev => prev.map(r => r.localKey === row.localKey
           ? { ...r, evaluationError: err instanceof Error ? err.message : 'Expression evaluation failed.' }
           : r))
@@ -366,11 +402,16 @@ export default function VariablesDock({
       if (scopeFilter === 'kind:package' && row.scopeKind !== 'package') return false
       if (scopeFilter === 'kind:container' && row.scopeKind !== 'container') return false
       if (scopeFilter === 'kind:dataFlow' && row.scopeKind !== 'dataFlow') return false
+      if (scopeFilter === 'kind:task' && row.scopeKind !== 'task') return false
+      if (scopeFilter === 'kind:eventHandler' && row.scopeKind !== 'eventHandler') return false
       if (scopeFilter !== 'all' && !scopeFilter.startsWith('kind:') && row.scopeId !== scopeFilter) return false
       if (!q) return true
+      const qualified = `${row.namespace.toLowerCase()}::${row.name.toLowerCase()}`
       return row.name.toLowerCase().includes(q)
         || row.namespace.toLowerCase().includes(q)
+        || qualified.includes(q)
         || row.scopeName.toLowerCase().includes(q)
+        || (row.value !== null && row.value.toLowerCase().includes(q))
         || row.expression.toLowerCase().includes(q)
         || (row.evaluatedPreview && row.evaluatedPreview.toLowerCase().includes(q))
     })
@@ -379,12 +420,14 @@ export default function VariablesDock({
   const filteredSystemRows = useMemo(() => {
     if (!showSystem || !snapshot) return []
     const q = filter.trim().toLowerCase()
-    return snapshot.systemVariables.filter(v =>
-      !q
-      || v.name.toLowerCase().includes(q)
-      || v.description.toLowerCase().includes(q)
-      || v.previewValue.toLowerCase().includes(q)
-    )
+    return snapshot.systemVariables.filter(v => {
+      if (!q) return true
+      const qualified = `system::${v.name.toLowerCase()}`
+      return v.name.toLowerCase().includes(q)
+        || qualified.includes(q)
+        || v.description.toLowerCase().includes(q)
+        || v.previewValue.toLowerCase().includes(q)
+    })
   }, [filter, showSystem, snapshot])
 
   return <section className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`}>
@@ -408,6 +451,8 @@ export default function VariablesDock({
           <option value="kind:package">Package Scope</option>
           <option value="kind:container">Containers</option>
           <option value="kind:dataFlow">Data Flow</option>
+          <option value="kind:task">Tasks</option>
+          <option value="kind:eventHandler">Event Handlers</option>
           {scopes.map(s => <option key={s.id} value={s.id}>{s.path}</option>)}
         </select>
       </label>
@@ -449,9 +494,12 @@ export default function VariablesDock({
         <Icon name="save" />
         <span>{saving ? 'Saving…' : dirty ? 'Save' : 'Saved'}</span>
       </button>
-      <button type="button" className="ui-button icon-button" title="Reload variables" aria-label="Reload package variables" disabled={loading || saving} onClick={() => { void refresh() }}>
+      <button type="button" className="ui-button icon-button" title="Reload variables" aria-label="Reload package variables" disabled={loading || saving} onClick={() => { void handleReloadClick() }}>
         <Icon name="refresh" />
       </button>
+      {onClose && <button type="button" className="ui-button icon-button" title="Close Variables dock" aria-label="Close Variables" disabled={saving} onClick={onClose}>
+        <Icon name="close" />
+      </button>}
     </div>
 
     {error && <div className="ssis-inline-banner is-error" role="alert">

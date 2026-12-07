@@ -1,4 +1,4 @@
-import { commandAllowsProvider, commandDescriptor, isCommandId, paletteLabel, type CommandId } from '../../../shared/commands/catalog'
+import { commandAllowsProvider, commandAllowsWorkspace, commandDescriptor, isCommandId, paletteLabel, type CommandId } from '../../../shared/commands/catalog'
 import { contextRecord, type ContextKeys } from '../../../shared/commands/context-keys'
 import { explorerNodeProvider } from '../../../shared/providers'
 import { compileWhen, evaluateWhen } from '../../../shared/commands/when'
@@ -65,6 +65,7 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
     if (!handler) return false
     try {
       const { precondition } = commandDescriptor(id), state = this.stateFor(args)
+      if (!commandAllowsWorkspace(id, state.activeWorkspace)) return false
       // A command for another engine than the document's, or than the object or Explorer selection it runs on, is
       // unavailable (`providers`). An Object Explorer node's own engine counts, selected or not: its menu, row buttons,
       // jump menu and toolbars all pass it as the target; a search result's arguments stand its engine in.

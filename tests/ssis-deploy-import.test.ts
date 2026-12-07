@@ -970,4 +970,215 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
     expect(host.textContent).toContain('without installing .NET 10 on the SQL Server host')
     expect(host.textContent).not.toContain('Ensure the target SQL Server / SSIS host has the matching .NET runtime installed')
   })
+
+  it('ImportSsisdbModal allows switching to Local .ispac & closing/Escaping during catalog probe, handles cancelActive failure, filters projects, and excludes non-live connections', async () => {
+    const neverResolving = vi.fn(() => new Promise<SsisDiffDeployView>(() => {}))
+    const onCancelRequest = vi.fn().mockRejectedValueOnce(new Error('Cancel IPC timed out')).mockResolvedValue(undefined)
+    const onClose = vi.fn()
+
+    const disconnectingConn: LiveConnection = {
+      ...winAuthConnection,
+      id: '33333333-3333-4333-8333-333333333333',
+      displayName: 'DISCONNECTING-SQL',
+      lifecycle: { state: 'disconnecting', handle: { id: '33333333-3333-4333-8333-333333333333', generation: 1 }, attemptId: 'att-1' }
+    }
+
+    const host = mount(createElement(ImportSsisdbModal, {
+      connections: [disconnectingConn, sqlAuthConnection],
+      onListCatalog: neverResolving,
+      onPickIspacFile: vi.fn(),
+      onPickFolder: vi.fn(),
+      onImport: vi.fn(),
+      onCancelRequest,
+      onClose
+    }))
+
+    // Non-live disconnecting connection filtered out via isLiveConnection
+    const connSelect = host.querySelector('#ssis-import-conn') as HTMLSelectElement
+    expect([...connSelect.options].map(o => o.value)).toEqual([sqlAuthConnection.id])
+    expect(neverResolving).toHaveBeenCalledTimes(1)
+    const pendingReqId = (neverResolving.mock.calls[0] as unknown as [{ requestId: string }])[0].requestId
+
+    // Clicking Cancel in progress bar wraps cancelActive in try/catch and surfaces error cleanly
+    const progressCancelBtn = host.querySelector('.ssis-deploy-progress button') as HTMLButtonElement
+    expect(progressCancelBtn).toBeTruthy()
+    await act(async () => { progressCancelBtn.click() })
+    expect(host.textContent).toContain('Cancel IPC timed out')
+
+    // Local .ispac tab and footer Cancel are NOT disabled during phase === 'catalog'
+    const localTab = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Local .ispac File')) as HTMLButtonElement
+    expect(localTab.disabled).toBe(false)
+    const footerCancel = host.querySelector('.ssis-deploy-footer button[type="button"]') as HTMLButtonElement
+    expect(footerCancel.disabled).toBe(false)
+
+    // Switching to Local .ispac File cancels pending catalog probe and switches immediately
+    await act(async () => { localTab.click() })
+    expect(onCancelRequest).toHaveBeenCalledWith(pendingReqId)
+    expect(host.querySelector('#ssis-import-file')).toBeTruthy()
+
+    // Switch back to SSISDB (starts a new pending catalog probe), then press Escape -> cancels probe & closes!
+    const ssisdbTab = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('SSISDB Catalog')) as HTMLButtonElement
+    await act(async () => { ssisdbTab.click() })
+    expect(neverResolving).toHaveBeenCalledTimes(2)
+    const secondReqId = (neverResolving.mock.calls[1] as unknown as [{ requestId: string }])[0].requestId
+
+    const form = host.querySelector('form')!
+    await act(async () => {
+      form.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(onCancelRequest).toHaveBeenCalledWith(secondReqId)
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    // Search filter filters SSISDB folders/projects cleanly
+    const onListLoaded = vi.fn().mockResolvedValue({
+      catalogAvailable: true,
+      authMode: 'integrated',
+      engineEdition: 3,
+      windowsAuthBlocked: false,
+      folders: [
+        { folderId: 1, name: 'Finance', projects: [{ projectId: 10, name: 'BillingSync', objectVersionLsn: 1, packageCount: 2 }] },
+        { folderId: 2, name: 'Operations', projects: [{ projectId: 20, name: 'WarehouseEtl', objectVersionLsn: 3, packageCount: 5 }] }
+      ],
+      diff: null,
+      warnings: []
+    } satisfies SsisDiffDeployView)
+    const host2 = mount(createElement(ImportSsisdbModal, {
+      connections: [winAuthConnection],
+      onListCatalog: onListLoaded,
+      onPickIspacFile: vi.fn(),
+      onPickFolder: vi.fn(),
+      onImport: vi.fn(),
+      onCancelRequest: vi.fn().mockResolvedValue(undefined),
+      onClose: vi.fn()
+    }))
+    await act(async () => { await Promise.resolve() })
+    const searchInput = host2.querySelector<HTMLInputElement>('input[aria-label="Filter SSISDB folders and projects"]')!
+    expect(searchInput).toBeTruthy()
+    const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setVal.call(searchInput, 'Warehouse')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(host2.textContent).toContain('/SSISDB/Operations/WarehouseEtl')
+    expect(host2.textContent).not.toContain('/SSISDB/Finance/BillingSync')
+    expect(host2.textContent).toContain('1 of 2 projects')
+  })
+
+  it('DeployModal filters non-live connections, allows folder collapse with filtered counts during search, catches cancelActive errors, and refreshes catalog + clears password after Deploy Only', async () => {
+    const folders = [
+      { folderId: 1, name: 'Staging', projects: [{ projectId: 11, name: 'InventorySync', objectVersionLsn: 12, packageCount: 2 }] },
+      { folderId: 2, name: 'Finance', projects: [{ projectId: 21, name: 'RetailDW', objectVersionLsn: 19, packageCount: 5 }] }
+    ]
+    const onListCatalog = vi.fn()
+      .mockResolvedValueOnce({
+        catalogAvailable: true,
+        authMode: 'integrated',
+        engineEdition: 3,
+        windowsAuthBlocked: false,
+        folders,
+        diff: null,
+        warnings: []
+      } satisfies SsisDiffDeployView)
+      .mockResolvedValueOnce({
+        catalogAvailable: true,
+        authMode: 'integrated',
+        engineEdition: 3,
+        windowsAuthBlocked: false,
+        folders: [
+          ...folders.slice(0, 1),
+          { folderId: 2, name: 'Finance', projects: [{ projectId: 21, name: 'RetailDW', objectVersionLsn: 20, packageCount: 5 }] }
+        ],
+        diff: null,
+        warnings: []
+      } satisfies SsisDiffDeployView)
+
+    const onDeploy = vi.fn().mockResolvedValue({
+      ok: true,
+      folderName: 'Finance',
+      projectName: 'RetailDW',
+      operationId: 9002,
+      folderCreated: false,
+      ispacSizeBytes: 8192,
+      elapsedMs: 55
+    } satisfies SsisDeployProjectView)
+    const onCancelRequest = vi.fn().mockRejectedValue(new Error('Cancel failed cleanly'))
+
+    const disconnectingConn: LiveConnection = {
+      ...sqlAuthConnection,
+      id: '44444444-4444-4444-8444-444444444444',
+      displayName: 'STALE-CONN',
+      lifecycle: { state: 'disconnecting', handle: { id: '44444444-4444-4444-8444-444444444444', generation: 1 }, attemptId: 'att-2' }
+    }
+
+    const host = mount(createElement(DeployModal, {
+      projects: [sampleProject],
+      connections: [disconnectingConn, winAuthConnection],
+      onTrustWorkspace: vi.fn().mockResolvedValue(undefined),
+      onBuild: vi.fn(),
+      onListCatalog,
+      onDiff: vi.fn(() => new Promise<SsisDiffDeployView>(() => {})),
+      onDeploy,
+      onCancelRequest,
+      onClose: vi.fn()
+    }))
+
+    await act(async () => { await Promise.resolve() })
+
+    // Only live connection is listed
+    const connSelect = host.querySelector('#ssis-deploy-conn') as HTMLSelectElement
+    expect([...connSelect.options].map(o => o.value)).toEqual([winAuthConnection.id])
+
+    // Browse Catalog search shows filtered counts AND allows collapsing/expanding folders during search
+    const browseBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Browse Catalog')) as HTMLButtonElement
+    await act(async () => { browseBtn.click() })
+    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter SSISDB folders and projects"]')!
+    const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setVal.call(filterInput, 'Inventory')
+      filterInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(host.textContent).toContain('1 of 2 folders')
+    expect(host.textContent).toContain('1 of 2 projects')
+    expect(host.textContent).toContain('InventorySync')
+
+    const collapseBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Collapse Staging"]')!
+    expect(collapseBtn).toBeTruthy()
+    await act(async () => { collapseBtn.click() })
+    expect(host.querySelector('button[aria-label="Expand Staging"]')).toBeTruthy()
+    expect(host.querySelector('.ssis-deploy-catalog-project')).toBeNull()
+
+    // Close browse panel, set password protection + password, click Deploy Only -> clears password & refreshes catalog!
+    await act(async () => { browseBtn.click() })
+    const protSelect = host.querySelector('#ssis-deploy-protection') as HTMLSelectElement
+    await act(async () => {
+      protSelect.value = 'EncryptSensitiveWithPassword'
+      protSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const pwdInput = host.querySelector<HTMLInputElement>('#ssis-deploy-password')!
+    await act(async () => {
+      setVal.call(pwdInput, 'DeploySecret!99')
+      pwdInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(pwdInput.value).toBe('DeploySecret!99')
+
+    const deployOnlyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Deploy Only')) as HTMLButtonElement
+    await act(async () => {
+      deployOnlyBtn.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(onDeploy).toHaveBeenCalledTimes(1)
+    expect((host.querySelector('#ssis-deploy-password') as HTMLInputElement).value).toBe('')
+    expect(onListCatalog).toHaveBeenCalledTimes(2)
+    expect(host.textContent).toContain('LSN 20')
+
+    // cancelActive catches rejections instead of unhandled promise rejection
+    const diffBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Compare with SSISDB')) as HTMLButtonElement
+    await act(async () => { diffBtn.click() })
+    const cancelOpBtn = host.querySelector('.ssis-deploy-progress button') as HTMLButtonElement
+    expect(cancelOpBtn).toBeTruthy()
+    await act(async () => { cancelOpBtn.click() })
+    expect(onCancelRequest).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('Cancel failed cleanly')
+  })
 })

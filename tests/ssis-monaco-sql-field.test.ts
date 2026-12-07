@@ -203,6 +203,30 @@ describe('matchLiveSqlWorkbenchConnection', () => {
     expect(matchLiveSqlWorkbenchConnection({ server: 'localhost', isSqlServerTarget: true }, [connLost, connBq])).toBeUndefined()
     expect(matchLiveSqlWorkbenchConnection({ server: 'localhost', isSqlServerTarget: false }, [connRetail])).toBeUndefined()
     expect(matchLiveSqlWorkbenchConnection({ server: 'sql-other.corp', isSqlServerTarget: true }, [connRetail])).toBeUndefined()
+
+    // P2-13: enforces authentication mode & SQL username match.
+    const connSqlSa = makeLiveConn({
+      id: 'c-sql-sa',
+      database: 'RetailDW',
+      options: { provider: 'sqlserver', server: 'localhost', database: 'RetailDW', authentication: 'sql', username: 'sa', encrypt: 'mandatory', trustServerCertificate: true }
+    })
+    const connSqlEtl = makeLiveConn({
+      id: 'c-sql-etl',
+      database: 'RetailDW',
+      options: { provider: 'sqlserver', server: 'localhost', database: 'RetailDW', authentication: 'sql', username: 'etl_reader', encrypt: 'mandatory', trustServerCertificate: true }
+    })
+    expect(matchLiveSqlWorkbenchConnection(
+      { server: 'localhost', database: 'RetailDW', integratedSecurity: false, userId: 'etl_reader', isSqlServerTarget: true },
+      [connRetail, connSqlSa]
+    )).toBeUndefined()
+    expect(matchLiveSqlWorkbenchConnection(
+      { server: 'localhost', database: 'RetailDW', integratedSecurity: false, userId: 'etl_reader', isSqlServerTarget: true },
+      [connRetail, connSqlSa, connSqlEtl]
+    )?.connection.id).toBe('c-sql-etl')
+    expect(matchLiveSqlWorkbenchConnection(
+      { server: 'localhost', database: 'RetailDW', integratedSecurity: true, isSqlServerTarget: true },
+      [connSqlSa, connSqlEtl]
+    )).toBeUndefined()
   })
 })
 
@@ -466,5 +490,96 @@ describe('MonacoSqlField', () => {
       await Promise.resolve()
     })
     expect(diagnostics).toHaveBeenCalledTimes(1)
+  })
+
+  it('P2-13: calls sqlLanguageService.reconcile() on register/unregister and diffs errorChecking setting before re-validating', async () => {
+    vi.useFakeTimers()
+    const settingsStore = new FakeSettingsStore({ 'textEditor.sql.errorChecking': true })
+    const editorOptions = new EditorOptionsService(settingsStore as unknown as SettingsService)
+    cleanups.push(() => editorOptions.dispose())
+    const connectionsStore = new FakeConnectionsStore([makeLiveConn({ id: 'live-1', database: 'RetailDW' })])
+    const { monaco } = makeFakeMonaco()
+
+    const diagnostics = vi.fn(async (model: { getVersionId(): number }) => ({ version: model.getVersionId(), items: [] }))
+    const reconcile = vi.fn()
+    const langSnap = { checking: false, documentErrors: new Map(), activities: new Map() }
+    const langListeners = new Set<() => void>()
+    const sqlLanguage = {
+      diagnostics,
+      reconcile,
+      getSnapshot: () => langSnap,
+      subscribe: (fn: () => void) => { langListeners.add(fn); return () => langListeners.delete(fn) }
+    }
+    const workbench = {
+      monaco,
+      editorOptions,
+      settings: settingsStore,
+      connections: connectionsStore,
+      sqlLanguage
+    } as unknown as Workbench
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MonacoSqlField, {
+          ariaLabel: 'Reconcile SQL',
+          value: 'SELECT 1',
+          connection: makeSsisConn(),
+          onChange: vi.fn()
+        })
+      }))
+    })
+    expect(reconcile).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      vi.advanceTimersByTime(600)
+      await Promise.resolve()
+    })
+    expect(diagnostics).toHaveBeenCalledTimes(1)
+
+    // Unrelated setting change (fontSize) must NOT re-trigger diagnostics!
+    act(() => {
+      settingsStore.set({ 'environment.fonts.editorFontSize': 17 })
+    })
+    await act(async () => {
+      vi.advanceTimersByTime(600)
+      await Promise.resolve()
+    })
+    expect(diagnostics).toHaveBeenCalledTimes(1)
+
+    // Same language snapshot reference (foreground busy tick) must NOT re-trigger diagnostics!
+    act(() => {
+      for (const fn of langListeners) fn()
+    })
+    await act(async () => {
+      vi.advanceTimersByTime(600)
+      await Promise.resolve()
+    })
+    expect(diagnostics).toHaveBeenCalledTimes(1)
+
+    // Disabling then re-enabling textEditor.sql.errorChecking DOES re-run diagnostics.
+    act(() => { settingsStore.set({ 'textEditor.sql.errorChecking': false }) })
+    await act(async () => {
+      vi.advanceTimersByTime(600)
+      await Promise.resolve()
+    })
+    expect(diagnostics).toHaveBeenCalledTimes(1)
+
+    act(() => { settingsStore.set({ 'textEditor.sql.errorChecking': true }) })
+    await act(async () => {
+      vi.advanceTimersByTime(600)
+      await Promise.resolve()
+    })
+    expect(diagnostics).toHaveBeenCalledTimes(2)
+
+    // Disconnecting triggers reconcile() after unregisterSqlModel.
+    const callsBeforeDisconnect = reconcile.mock.calls.length
+    act(() => { connectionsStore.set([]) })
+    expect(reconcile.mock.calls.length).toBeGreaterThan(callsBeforeDisconnect)
   })
 })

@@ -1,6 +1,6 @@
 // PR 7E — Semantic SSIS Git Diff View (4-Layer + Symmetric Branch-to-Branch & GitHub/GHE PR Link
 // + PixiJS Canvas Diff Overlay + Embedded Monaco Diff with 1-Click Language Override).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
 import type { SsisDataFlowComponentDto, SsisDataFlowComponentKind, SsisDataFlowPathDto, SsisDataFlowRole } from '../../../shared/ssis-studio/dataflow'
 import type {
@@ -25,7 +25,7 @@ import { useOptionalWorkbench, useServiceSnapshot } from '../core/WorkbenchConte
 import Icon from '../Icon'
 import { buildControlFlowScene } from './canvas/ControlFlowGraph'
 import { buildDataFlowScene } from './canvas/DataFlowGraph'
-import type { SsisCanvasColors, SsisCanvasEngine } from './canvas/SsisCanvasEngine'
+import type { SsisCanvasColors, SsisCanvasEngine, SsisCanvasOptions } from './canvas/SsisCanvasEngine'
 import MonacoDiffField from './MonacoDiffField'
 
 export interface SemanticDiffInitialTarget {
@@ -50,9 +50,16 @@ export interface SemanticDiffViewProps {
   readonly onUnlockProject?: (projectId: string) => void
 }
 
+const fallbackThemeStore = {
+  subscribe: (): (() => void) => () => {},
+  getSnapshot: () => null as { readonly active: ReturnType<typeof resolveBuiltin> } | null
+}
+
 function useDiffCanvasColors(): SsisCanvasColors {
   const workbench = useOptionalWorkbench()
-  const themeState = workbench ? useServiceSnapshot(workbench.theme) : null
+  const themeState = useServiceSnapshot<{ readonly active: ReturnType<typeof resolveBuiltin> } | null>(
+    workbench?.theme ?? fallbackThemeStore
+  )
   const active = themeState?.active ?? resolveBuiltin('dark')
   const c = active.colors
   const isDark = active.type === 'dark'
@@ -197,6 +204,8 @@ function DiffCanvasPreview({ mode, controlFlow, dataFlow, selectedNodeId, onSele
   const colors = useDiffCanvasColors()
   const hostRef = useRef<HTMLDivElement | null>(null)
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
+  const engineOptionsRef = useRef<SsisCanvasOptions | null>(null)
+  const prevModeRef = useRef(mode)
   const [webglFailed, setWebglFailed] = useState(false)
 
   const cfScene = useMemo(() => {
@@ -223,6 +232,50 @@ function DiffCanvasPreview({ mode, controlFlow, dataFlow, selectedNodeId, onSele
   const onSelectRef = useRef(onSelectNode)
   onSelectRef.current = onSelectNode
 
+  const latestRef = useRef({
+    mode,
+    cfScene,
+    dfScene,
+    selectedSet,
+    emptySet,
+    overlays,
+    colors,
+    platform
+  })
+  latestRef.current = { mode, cfScene, dfScene, selectedSet, emptySet, overlays, colors, platform }
+
+  const syncEngineToLatest = useCallback((engine: SsisCanvasEngine, refit: boolean) => {
+    const cur = latestRef.current
+    const opts = engineOptionsRef.current
+    if (!opts) return
+    if (cur.mode === 'dataFlow' && cur.dfScene) {
+      if (!opts.dataFlow) {
+        opts.dataFlow = {
+          scene: cur.dfScene,
+          selectedComponents: cur.selectedSet,
+          selectedPaths: cur.emptySet,
+          activeLineage: null,
+          selectedLineageId: null,
+          diffOverlays: cur.overlays,
+          onSelectComponents: ids => {
+            const first = [...ids][0]
+            if (first) onSelectRef.current(first)
+          },
+          onSelectPath: () => {},
+          onClickColumnPill: () => {},
+          onConnectPath: () => {},
+          onDoubleClickComponent: id => onSelectRef.current(id)
+        }
+      }
+      engine.updateDataFlow(cur.dfScene, cur.selectedSet, cur.emptySet, null, null, 'pan', undefined, undefined, undefined, cur.overlays)
+    } else {
+      opts.dataFlow = undefined
+      engine.update(cur.cfScene, cur.selectedSet, cur.emptySet, 'pan', undefined, undefined, cur.overlays)
+    }
+    engine.colors(cur.colors)
+    if (refit) engine.zoomToFit(false)
+  }, [])
+
   useEffect(() => {
     const container = hostRef.current
     if (!container || webglFailed) return
@@ -230,17 +283,18 @@ function DiffCanvasPreview({ mode, controlFlow, dataFlow, selectedNodeId, onSele
 
     void import('./canvas/SsisCanvasEngine').then(({ SsisCanvasEngine: EngineClass }) => {
       if (cancelled || !hostRef.current) return
-      const engine = new EngineClass({
+      const cur = latestRef.current
+      const options: SsisCanvasOptions = {
         root: container,
-        scene: cfScene,
-        ...(mode === 'dataFlow' && dfScene ? {
+        scene: cur.cfScene,
+        ...(cur.mode === 'dataFlow' && cur.dfScene ? {
           dataFlow: {
-            scene: dfScene,
-            selectedComponents: selectedSet,
-            selectedPaths: emptySet,
+            scene: cur.dfScene,
+            selectedComponents: cur.selectedSet,
+            selectedPaths: cur.emptySet,
             activeLineage: null,
             selectedLineageId: null,
-            diffOverlays: overlays,
+            diffOverlays: cur.overlays,
             onSelectComponents: ids => {
               const first = [...ids][0]
               if (first) onSelectRef.current(first)
@@ -251,12 +305,12 @@ function DiffCanvasPreview({ mode, controlFlow, dataFlow, selectedNodeId, onSele
             onDoubleClickComponent: id => onSelectRef.current(id)
           }
         } : {}),
-        colors,
-        selectedNodes: selectedSet,
-        selectedConstraints: emptySet,
-        diffOverlays: overlays,
+        colors: cur.colors,
+        selectedNodes: cur.selectedSet,
+        selectedConstraints: cur.emptySet,
+        diffOverlays: cur.overlays,
         interactionMode: 'pan',
-        platform,
+        platform: cur.platform,
         onSelectNodes: ids => {
           const first = [...ids][0]
           if (first) onSelectRef.current(first)
@@ -270,8 +324,12 @@ function DiffCanvasPreview({ mode, controlFlow, dataFlow, selectedNodeId, onSele
         onDoubleClickConstraint: () => {},
         onCameraChanged: () => {},
         onFailed: () => setWebglFailed(true)
-      })
+      }
+      engineOptionsRef.current = options
+      const engine = new EngineClass(options)
       engineRef.current = engine
+      prevModeRef.current = cur.mode
+      syncEngineToLatest(engine, false)
     }).catch(() => {
       if (!cancelled) setWebglFailed(true)
     })
@@ -280,20 +338,17 @@ function DiffCanvasPreview({ mode, controlFlow, dataFlow, selectedNodeId, onSele
       cancelled = true
       engineRef.current?.dispose()
       engineRef.current = undefined
+      engineOptionsRef.current = null
     }
-  // Recreate cleanly when switching between Control Flow and Data Flow mode
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, webglFailed])
+  }, [webglFailed, syncEngineToLatest])
 
   useEffect(() => {
     const engine = engineRef.current
     if (!engine) return
-    if (mode === 'dataFlow' && dfScene) {
-      engine.updateDataFlow(dfScene, selectedSet, emptySet, null, null, 'pan', undefined, undefined, undefined, overlays)
-    } else {
-      engine.update(cfScene, selectedSet, emptySet, 'pan', undefined, undefined, overlays)
-    }
-  }, [mode, cfScene, dfScene, selectedSet, emptySet, overlays])
+    const modeChanged = prevModeRef.current !== mode
+    prevModeRef.current = mode
+    syncEngineToLatest(engine, modeChanged)
+  }, [mode, cfScene, dfScene, selectedSet, emptySet, overlays, syncEngineToLatest])
 
   useEffect(() => {
     engineRef.current?.colors(colors)
@@ -544,6 +599,61 @@ export default function SemanticDiffView({
   const [manualMonacoPropPath, setManualMonacoPropPath] = useState<string | null>(null)
   const [canvasSurface, setCanvasSurface] = useState<'controlFlow' | string>('controlFlow')
   const [langOverrides, setLangOverrides] = useState<Readonly<Record<string, SsisDiffLanguage>>>({})
+  const refsListId = useId()
+
+  const mountedRef = useRef(true)
+  const contextSeqRef = useRef(0)
+  const compareSeqRef = useRef(0)
+  const branchSeqRef = useRef(0)
+  const prSeqRef = useRef(0)
+  const pickSeqRef = useRef(0)
+  const modeStateRef = useRef<Partial<Record<SsisDiffMode, {
+    readonly selectedFile: SsisGitChangedFile | null
+    readonly diffResult: SsisSemanticDiffResultDto | null
+    readonly selectedItemId: string | null
+    readonly changeFilter: 'all' | 'added' | 'modified' | 'removed'
+    readonly canvasSurface: 'controlFlow' | string
+  }>>>({})
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      contextSeqRef.current += 1
+      compareSeqRef.current += 1
+      branchSeqRef.current += 1
+      prSeqRef.current += 1
+      pickSeqRef.current += 1
+    }
+  }, [])
+
+  const handleSwitchMode = useCallback((nextMode: SsisDiffMode) => {
+    if (nextMode === mode) return
+    compareSeqRef.current += 1
+    branchSeqRef.current += 1
+    prSeqRef.current += 1
+    modeStateRef.current[mode] = {
+      selectedFile,
+      diffResult,
+      selectedItemId,
+      changeFilter,
+      canvasSurface
+    }
+    const restored = modeStateRef.current[nextMode]
+    setMode(nextMode)
+    setDiffLoading(false)
+    setBranchLoading(false)
+    setPrLoading(false)
+    setError('')
+    setSelectedFile(restored?.selectedFile ?? null)
+    setDiffResult(restored?.diffResult ?? null)
+    setSelectedItemId(restored?.selectedItemId ?? null)
+    setChangeFilter(restored?.changeFilter ?? 'all')
+    setCanvasSurface(restored?.canvasSurface ?? 'controlFlow')
+    setSelectedScalarPath(null)
+    setActiveCodePropPath(null)
+    setManualMonacoPropPath(null)
+  }, [mode, selectedFile, diffResult, selectedItemId, changeFilter, canvasSurface])
 
   const activeProjectId = initialTarget?.projectId
     ?? workspace.projects.find(p => p.startup && p.state === 'loaded')?.id
@@ -575,6 +685,7 @@ export default function SemanticDiffView({
 
   const loadContext = useCallback(async (baseRef?: string) => {
     if (!onGetContext) return
+    const seq = ++contextSeqRef.current
     setContextLoading(true)
     setError('')
     try {
@@ -582,6 +693,7 @@ export default function SemanticDiffView({
         ...(activeProjectId ? { projectId: activeProjectId } : {}),
         ...(baseRef ? { baseRef } : {})
       })
+      if (!mountedRef.current || contextSeqRef.current !== seq) return
       setContext(ctx)
       if (ctx.currentBranch) {
         setBranchHeadRef(prev => (prev === 'HEAD' ? ctx.currentBranch! : prev))
@@ -597,9 +709,10 @@ export default function SemanticDiffView({
         // Keep user on Working Tree only if they explicitly chose it, or suggest Local File smoothly
       }
     } catch (err) {
+      if (!mountedRef.current || contextSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : 'Could not load Git diff status.')
     } finally {
-      setContextLoading(false)
+      if (mountedRef.current && contextSeqRef.current === seq) setContextLoading(false)
     }
   }, [activeProjectId, onGetContext])
 
@@ -629,6 +742,7 @@ export default function SemanticDiffView({
     overrideAfterLabel?: string
   ) => {
     if (!onCompare) return
+    const seq = ++compareSeqRef.current
     const activeMode = overrideMode ?? mode
     setSelectedFile(file)
     setDiffLoading(true)
@@ -668,7 +782,9 @@ export default function SemanticDiffView({
         ...(beforeLabel ? { beforeLabel } : {}),
         ...(afterLabel ? { afterLabel } : {})
       })
+      if (!mountedRef.current || compareSeqRef.current !== seq) return
       setDiffResult(res)
+      setChangeFilter('all')
       setCanvasSurface('controlFlow')
       const firstItem = res.items[0]
       setSelectedItemId(firstItem?.id ?? null)
@@ -676,9 +792,10 @@ export default function SemanticDiffView({
       setActiveCodePropPath(null)
       setManualMonacoPropPath(null)
     } catch (err) {
+      if (!mountedRef.current || compareSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : 'Semantic diff failed.')
     } finally {
-      setDiffLoading(false)
+      if (mountedRef.current && compareSeqRef.current === seq) setDiffLoading(false)
     }
   }, [activeProjectId, branchResult, mode, onCompare, prResolution, useMergeBase, workingBaseRef])
 
@@ -698,6 +815,7 @@ export default function SemanticDiffView({
       if (matching) {
         void runCompareForFile(matching)
       } else if (initialTarget.packageId) {
+        const seq = ++compareSeqRef.current
         setDiffLoading(true)
         void onCompare({
           mode: 'workingTree',
@@ -705,21 +823,27 @@ export default function SemanticDiffView({
           packageId: initialTarget.packageId,
           baseRef: workingBaseRef
         }).then(res => {
+          if (!mountedRef.current || compareSeqRef.current !== seq) return
           setDiffResult(res)
+          setChangeFilter('all')
           setCanvasSurface('controlFlow')
           setSelectedItemId(res.items[0]?.id ?? null)
           setSelectedScalarPath(null)
           setActiveCodePropPath(null)
           setManualMonacoPropPath(null)
         }).catch(err => {
+          if (!mountedRef.current || compareSeqRef.current !== seq) return
           setError(err instanceof Error ? err.message : 'Semantic diff failed.')
-        }).finally(() => setDiffLoading(false))
+        }).finally(() => {
+          if (mountedRef.current && compareSeqRef.current === seq) setDiffLoading(false)
+        })
       }
     }
   }, [context, contextLoading, initialResult, initialTarget, mode, onCompare, runCompareForFile, workingBaseRef])
 
   const handleCompareBranches = async () => {
     if (!onListBranchFiles) return
+    const seq = ++branchSeqRef.current
     setBranchLoading(true)
     setError('')
     try {
@@ -729,6 +853,7 @@ export default function SemanticDiffView({
         headRef: branchHeadRef,
         useMergeBase
       })
+      if (!mountedRef.current || branchSeqRef.current !== seq) return
       setBranchResult(res)
       if (res.changedFiles.length > 0) {
         await runCompareForFile(
@@ -740,19 +865,24 @@ export default function SemanticDiffView({
           `${res.headRef} (${res.headSha.slice(0, 7)})`
         )
       } else {
+        compareSeqRef.current += 1
         setDiffResult(null)
         setSelectedFile(null)
+        setSelectedItemId(null)
+        setChangeFilter('all')
       }
     } catch (err) {
+      if (!mountedRef.current || branchSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : 'Could not compare Git branches.')
     } finally {
-      setBranchLoading(false)
+      if (mountedRef.current && branchSeqRef.current === seq) setBranchLoading(false)
     }
   }
 
   /** Explicit user click ONLY — never auto-fetch on paste! */
   const handleLoadPrDiff = async () => {
     if (!onLoadPr || !prInput.trim()) return
+    const seq = ++prSeqRef.current
     setPrLoading(true)
     setError('')
     try {
@@ -761,6 +891,7 @@ export default function SemanticDiffView({
         prInput: prInput.trim(),
         ...(prBaseOverride.trim() ? { baseRefOverride: prBaseOverride.trim() } : {})
       })
+      if (!mountedRef.current || prSeqRef.current !== seq) return
       setPrResolution(res)
       if (res.changedFiles.length > 0) {
         await runCompareForFile(
@@ -772,43 +903,54 @@ export default function SemanticDiffView({
           `PR #${res.prNumber} (${res.headRef})`
         )
       } else {
+        compareSeqRef.current += 1
         setDiffResult(null)
         setSelectedFile(null)
+        setSelectedItemId(null)
+        setChangeFilter('all')
       }
     } catch (err) {
+      if (!mountedRef.current || prSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : 'Could not load Pull Request diff.')
     } finally {
-      setPrLoading(false)
+      if (mountedRef.current && prSeqRef.current === seq) setPrLoading(false)
     }
   }
 
   const handlePickBefore = async () => {
     if (!onPickLocalFile) return
+    const seq = ++pickSeqRef.current
     setError('')
     try {
       const picked = await onPickLocalFile()
+      if (!mountedRef.current || pickSeqRef.current !== seq) return
       if (picked) setBeforePicked(picked)
     } catch (err) {
+      if (!mountedRef.current || pickSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : 'Could not open baseline file.')
     }
   }
 
   const handlePickAfter = async () => {
     if (!onPickLocalFile) return
+    const seq = ++pickSeqRef.current
     setError('')
     try {
       const picked = await onPickLocalFile()
+      if (!mountedRef.current || pickSeqRef.current !== seq) return
       if (picked) {
         setAfterPicked(picked)
         setLocalTargetPackageKey('')
       }
     } catch (err) {
+      if (!mountedRef.current || pickSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : 'Could not open comparison target file.')
     }
   }
 
   const handleCompareLocalFiles = async () => {
     if (!onCompare || !beforePicked) return
+    const seq = ++compareSeqRef.current
     setDiffLoading(true)
     setError('')
     try {
@@ -821,16 +963,19 @@ export default function SemanticDiffView({
         ...(!afterPicked && pkgTarget ? { projectId: pkgTarget.projectId, packageId: pkgTarget.packageId, afterLabel: pkgTarget.label } : {}),
         fileKind: afterPicked?.fileKind ?? beforePicked.fileKind
       })
+      if (!mountedRef.current || compareSeqRef.current !== seq) return
       setDiffResult(res)
+      setChangeFilter('all')
       setCanvasSurface('controlFlow')
       setSelectedItemId(res.items[0]?.id ?? null)
       setSelectedScalarPath(null)
       setActiveCodePropPath(null)
       setManualMonacoPropPath(null)
     } catch (err) {
+      if (!mountedRef.current || compareSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : 'Local file diff failed.')
     } finally {
-      setDiffLoading(false)
+      if (mountedRef.current && compareSeqRef.current === seq) setDiffLoading(false)
     }
   }
 
@@ -892,9 +1037,12 @@ export default function SemanticDiffView({
     if (!diffResult) return
     const match = diffResult.items.find(item => item.canvasNodeId === nodeId)
     if (match) {
+      if (changeFilter !== 'all' && match.changeKind !== changeFilter) {
+        setChangeFilter('all')
+      }
       selectDiffItem(match)
     }
-  }, [diffResult, selectDiffItem])
+  }, [changeFilter, diffResult, selectDiffItem])
 
   const refOptions = useMemo(() => {
     const names = new Set<string>(['HEAD'])
@@ -902,7 +1050,11 @@ export default function SemanticDiffView({
     return [...names]
   }, [context])
 
-  const propOverrideKey = selectedItem && monacoTargetProp ? `${selectedItem.id}:${monacoTargetProp.path}` : ''
+  const fileOverrideScope = diffResult?.relativePath || selectedFile?.relativePath || ''
+  const scriptOverrideKey = `script:${fileOverrideScope}`
+  const propOverrideKey = selectedItem && monacoTargetProp
+    ? `${fileOverrideScope}::${selectedItem.id}:${monacoTargetProp.path}`
+    : ''
 
   return <div className="ssis-diff-view" data-testid="ssis-semantic-diff-view" aria-label="Semantic SSIS Git Diff">
     <div className="ssis-sdiff-header">
@@ -915,19 +1067,19 @@ export default function SemanticDiffView({
           {diffResult?.wasEncrypted && <span className="ssis-pill warn" title="Sensitive values redacted"><Icon name="lock" />Secrets Redacted</span>}
         </div>
         <div className="ssis-diff-mode-tabs" role="tablist" aria-label="Diff comparison mode">
-          <button type="button" role="tab" aria-selected={mode === 'workingTree'} className={`ssis-diff-mode-btn${mode === 'workingTree' ? ' is-active' : ''}`} onClick={() => setMode('workingTree')}>
+          <button type="button" role="tab" aria-selected={mode === 'workingTree'} className={`ssis-diff-mode-btn${mode === 'workingTree' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('workingTree')}>
             <Icon name="git-compare" />
             <span>Working Tree</span>
           </button>
-          <button type="button" role="tab" aria-selected={mode === 'branchToBranch'} className={`ssis-diff-mode-btn${mode === 'branchToBranch' ? ' is-active' : ''}`} onClick={() => setMode('branchToBranch')}>
+          <button type="button" role="tab" aria-selected={mode === 'branchToBranch'} className={`ssis-diff-mode-btn${mode === 'branchToBranch' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('branchToBranch')}>
             <Icon name="arrow-swap" />
             <span>Branch vs Branch</span>
           </button>
-          <button type="button" role="tab" aria-selected={mode === 'prLink'} className={`ssis-diff-mode-btn${mode === 'prLink' ? ' is-active' : ''}`} onClick={() => setMode('prLink')}>
+          <button type="button" role="tab" aria-selected={mode === 'prLink'} className={`ssis-diff-mode-btn${mode === 'prLink' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('prLink')}>
             <Icon name="link" />
             <span>PR Link</span>
           </button>
-          <button type="button" role="tab" aria-selected={mode === 'localFile'} className={`ssis-diff-mode-btn${mode === 'localFile' ? ' is-active' : ''}`} onClick={() => setMode('localFile')}>
+          <button type="button" role="tab" aria-selected={mode === 'localFile'} className={`ssis-diff-mode-btn${mode === 'localFile' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('localFile')}>
             <Icon name="file-code" />
             <span>Local File</span>
           </button>
@@ -961,7 +1113,7 @@ export default function SemanticDiffView({
             <span>Base</span>
             <input
               type="text"
-              list="ssis-diff-refs-list"
+              list={refsListId}
               aria-label="Base branch or ref"
               value={branchBaseRef}
               onChange={event => setBranchBaseRef(event.target.value)}
@@ -973,14 +1125,14 @@ export default function SemanticDiffView({
             <span>Head</span>
             <input
               type="text"
-              list="ssis-diff-refs-list"
+              list={refsListId}
               aria-label="Head branch or ref"
               value={branchHeadRef}
               onChange={event => setBranchHeadRef(event.target.value)}
               placeholder="feature/my-etl"
             />
           </label>
-          <datalist id="ssis-diff-refs-list">
+          <datalist id={refsListId}>
             {refOptions.map(ref => <option key={ref} value={ref} />)}
           </datalist>
           <label className="ssis-diff-checkbox" title="Compare against git merge-base (three-dot diff)">
@@ -1071,7 +1223,7 @@ export default function SemanticDiffView({
           <Icon name="workspace-trusted" />
           <span>Trust Folder</span>
         </button>}
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setMode('localFile')}>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleSwitchMode('localFile')}>
           <span>Use Local File Diff</span>
         </button>
       </div>}
@@ -1174,11 +1326,11 @@ export default function SemanticDiffView({
               original={diffResult.codeDocument.beforeText}
               modified={diffResult.codeDocument.afterText}
               detectedLanguage={diffResult.codeDocument.language}
-              languageOverride={langOverrides['script:file']}
+              languageOverride={langOverrides[scriptOverrideKey]}
               onLanguageOverrideChange={next => setLangOverrides(prev => {
                 const copy = { ...prev }
-                if (next) copy['script:file'] = next
-                else delete copy['script:file']
+                if (next) copy[scriptOverrideKey] = next
+                else delete copy[scriptOverrideKey]
                 return copy
               })}
               height={460}

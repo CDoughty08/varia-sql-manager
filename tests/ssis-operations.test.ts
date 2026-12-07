@@ -148,8 +148,8 @@ describe('Integration Services Operations documents', () => {
     expect(handle().args).toHaveLength(1)
     service.clearFilters(id)
     expect(handle().args.at(-1)).toEqual({ windowHours: 24, limit: 1000 })
-    // A running view's new args are read at once by the backend (live.update args reads again), so no refresh goes with them.
-    expect(handle().refreshes).toBe(0)
+    // Filter updates pass { refresh: true } so paused or load-guarded views refresh immediately (P1-15).
+    expect(handle().refreshes).toBe(2)
   })
   it('says why an empty window may be empty: names match whole unless Names start with is on', () => {
     expect(emptyDetail(base)).toBe(operationsText.permissions)

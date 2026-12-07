@@ -272,8 +272,7 @@ function ReadProblem({ error, gone, connected, server, context, onRetry, onBack 
 const percent = (fraction: number) => `${(fraction * 100).toFixed(2)}%`
 /** The run's tasks against its time: each bar from its start to its end, the dashed tick at its usual end; a task's name
  *  filters the messages to it. */
-function Timeline({ model, source, onTask }: { readonly model: SsisExecutionModel; readonly source?: string; readonly onTask: (name: string) => void }) {
-  const all = useMemo(() => timeline(model), [model])
+function Timeline({ all, source, onTask }: { readonly all: readonly ReturnType<typeof timeline>[number][]; readonly source?: string; readonly onTask: (name: string) => void }) {
   const [expanded, setExpanded] = useState(false)
   if (all.length === 0) return <p className="ssis-properties-note">The catalog recorded no tasks for this run. Its logging level may be None.</p>
   // The failed, running and chosen tasks always show; the rest up to the cap, in the order they ran.
@@ -534,6 +533,7 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
     }
   }, [model, overlay])
 
+  const taskRows = useMemo(() => effectiveModel ? timeline(effectiveModel) : [], [effectiveModel])
   const isLive = !!execHandle
   const messages = useMemo(() => !isLive && effectiveModel ? messagesTable(effectiveModel.messages) : undefined, [isLive, effectiveModel?.messages])
   const dataFlows = useMemo(() => effectiveModel ? dataFlowsTable(effectiveModel.dataFlows ?? []) : undefined, [effectiveModel?.dataFlows])
@@ -559,7 +559,6 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
   const duration = durationText(executionSeconds(overview))
   const environment = overview.environment ? `${overview.environmentFolder ?? '.'}\\${overview.environment}` : ''
   const errors = sum(effectiveModel, runCountTypes.errors), warnings = sum(effectiveModel, runCountTypes.warnings)
-  const taskRows = timeline(effectiveModel)
   const totalTasks = taskRows.length
   const completedTasks = taskRows.filter(row => row.left !== undefined && !row.running).length
   const flowList = effectiveModel.dataFlows ?? []
@@ -633,6 +632,10 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
   const view = place.view ?? 'messages'
   const errorsOnly = place.types?.length === 1 && place.types[0] === 120
   const message = isLive ? liveMessage : (selected === undefined ? undefined : effectiveModel.messages[selected])
+  const showErrors = () => {
+    operations.setRunView(documentId, undefined)
+    set({ types: [120], source: null })
+  }
   const headerState = isLive
     ? <span className="ssis-run-state-pills"><StatusPill tone={runTone(overview.status)} label={statusLabel(overview.status)} /><LivePill {...probePillStatus(execLive, executionLiveProbe, state.executionIntervalMs)} /></span>
     : readState(read, connected, <StatusPill tone={runTone(overview.status)} label={statusLabel(overview.status)} />)
@@ -650,7 +653,7 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
         <b>{failedAt.length ? `Failed at ${nameList(failedAt)}` : statusLabel(overview.status)}</b>{duration && ` after ${duration}`} · {errors.toLocaleString('en-US')} {errors === 1 ? 'error' : 'errors'}{notRun.length > 0 && ` · ${nameList(notRun)} did not run.`}
         {pinned && <span className="ssis-callout-first" title={pinned.message}><span className="ssis-callout-where">First error · {ssisTime(pinned.time)} · {displayText(pinned.source ?? overview.package)}: </span>{displayText(pinned.message)}</span>}
       </span>
-      {pinned && !errorsOnly && <button type="button" className="ssis-tool" disabled={!connected} onClick={() => set({ types: [120] })}>Show errors</button>}
+      {pinned && (!errorsOnly || !!place.source || view !== 'messages') && <button type="button" className="ssis-tool" disabled={!connected} onClick={showErrors}>Show errors</button>}
     </div>}
     {executionRunning(overview.status) && !isLive && <p className="ssis-properties-note" role="status">{executionText.running}</p>}
     <div className="ssis-run-summary">
@@ -662,7 +665,7 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
       </RunSection>
       <RunSection name="Tasks" className="ssis-run-tasks" expanded={values['integrationServices.runTasksExpanded']} onToggle={() => void settings.toggle('integrationServices.runTasksExpanded')}
         folded={tasksFolded}>
-        <Timeline model={effectiveModel} source={place.source} onTask={name => set({ source: place.source === name ? null : name })} />
+        <Timeline all={taskRows} source={place.source} onTask={name => { operations.setRunView(documentId, undefined); set({ source: place.source === name ? null : name }) }} />
         {effectiveModel.tasksTruncated && <p className="ssis-properties-note">Showing the first {effectiveModel.tasks.length.toLocaleString('en-US')} tasks.</p>}
       </RunSection>
     </div>
@@ -694,7 +697,7 @@ function RunPage({ documentId, state, place }: { readonly documentId: string; re
             : <LocalGrid table={messages!} label="Messages" preset="page" filterable empty={total === 0 ? executionText.noMessages : executionText.noMatch}
                 suggestedName={`Execution ${overview.id}-Messages`} state={read!.grids.messages} onActiveRow={setSelected} />}
         </div>
-        <MessagePane message={message} {...message && message.type !== 120 && pinned && !errorsOnly && connected ? { onShowErrors: () => set({ types: [120] }) } : {}} />
+        <MessagePane message={message} {...message && message.type !== 120 && pinned && (!errorsOnly || !!place.source) && connected ? { onShowErrors: showErrors } : {}} />
       </div>
       <p className="ssis-properties-note ssis-run-note" role="status">
         {isLive

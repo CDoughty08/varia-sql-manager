@@ -233,7 +233,8 @@ export class PixiCanvasHost {
       })
       this._ready = true
       if (this._disposed) {
-        this.app.destroy(true, { children: true })
+        this.app.destroy(true, { children: true, texture: true, textureSource: true })
+        TexturePool.clear(true)
         return
       }
       this.app.canvas.setAttribute('aria-hidden', 'true')

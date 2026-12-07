@@ -438,6 +438,11 @@ export default function PluginManagerModal({
                     <code>{f.symbol}</code>
                     <span>{f.message}</span>
                   </li>)}
+                  {plugin.ilPortability.findings.length > 6 && (
+                    <li className="ssis-plugin-finding is-more">
+                      <span>+{plugin.ilPortability.findings.length - 6} more</span>
+                    </li>
+                  )}
                 </ul>
               </div>}
 

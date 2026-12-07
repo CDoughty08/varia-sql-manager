@@ -27,6 +27,7 @@ import {
   type SsisInsertSharedScriptInput,
   type SsisInsertSharedScriptResult
 } from '../../shared/ssis-studio/blueprints.ts'
+import { isPathContained } from '../ssis-workspace-registry'
 import type { SsisStudioSessionService } from './session'
 
 export interface SsisStudioBlueprintsIpcDeps {
@@ -44,50 +45,120 @@ function asFailure(error: unknown, fallback: string): ApiResult<never> {
 }
 
 /**
- * Resolves the canonical solution root for solution-level `blueprints/<Name>/` storage,
- * preferring the first non-external loaded project (or standalone package root).
+ * Resolves all distinct canonical roots loaded in the current workspace, with the primary
+ * solution root (first non-external loaded project, or standalone package root) listed first,
+ * followed by any external sibling project roots.
  */
-async function resolveSolutionRoot(session: SsisStudioSessionService): Promise<string | null> {
+async function resolveWorkspaceBlueprintRoots(session: SsisStudioSessionService): Promise<string[]> {
   const ws = await session.getWorkspace()
-  if (ws.kind === 'none') return null
+  if (ws.kind === 'none') return []
 
-  let preferredRoot: string | null = null
-  let fallbackRoot: string | null = null
+  const roots: string[] = []
+  const seen = new Set<string>()
+  const addRoot = (root: string, preferFirst = false): void => {
+    const key = process.platform === 'linux' ? root : root.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    if (preferFirst) roots.unshift(root)
+    else roots.push(root)
+  }
 
+  let hasPreferred = false
   for (const proj of ws.projects) {
     if (proj.state !== 'loaded') continue
     try {
       const ctx = session.resolveConnectionProject(proj.id)
-      if (!fallbackRoot) fallbackRoot = ctx.canonicalRoot
-      if (!proj.isExternal && !preferredRoot) preferredRoot = ctx.canonicalRoot
+      if (!proj.isExternal && !hasPreferred) {
+        hasPreferred = true
+        addRoot(ctx.canonicalRoot, true)
+      } else {
+        addRoot(ctx.canonicalRoot)
+      }
     } catch {
       // Skip unavailable projects.
     }
   }
 
-  if (preferredRoot) return preferredRoot
-  if (fallbackRoot) return fallbackRoot
-
-  if (ws.kind === 'standalone' && ws.standalonePackage) {
+  if (roots.length === 0 && ws.kind === 'standalone' && ws.standalonePackage) {
     try {
-      return session.resolvePackageTarget(ws.standalonePackage.id).canonicalRoot
+      addRoot(session.resolvePackageTarget(ws.standalonePackage.id).canonicalRoot)
     } catch {
-      return null
+      return []
     }
   }
-  return null
+  return roots
+}
+
+/**
+ * Resolves the canonical solution root for solution-level `blueprints/<Name>/` storage,
+ * preferring the first non-external loaded project (or standalone package root).
+ */
+async function resolveSolutionRoot(session: SsisStudioSessionService): Promise<string | null> {
+  const roots = await resolveWorkspaceBlueprintRoots(session)
+  return roots[0] ?? null
+}
+
+/**
+ * Picks the backend containment `rootPath` for a package-scoped blueprint operation.
+ * Uses `solutionRoot` when the package resides inside the solution tree, and falls back to
+ * `target.canonicalRoot` for external sibling `.dtproj` projects so backend containment
+ * validation (`SsisPathGuard.ResolveContainedPath(rootPath, packagePath)`) succeeds cleanly.
+ * Note: cross-root instantiation (applying a blueprint stored under `solutionRoot` directly into
+ * an external sibling project) requires separate backend `blueprintRootPath` / `packageRootPath` support.
+ */
+async function resolveEffectiveBlueprintRoot(
+  session: SsisStudioSessionService,
+  target: { readonly canonicalRoot: string; readonly canonicalPath: string }
+): Promise<string> {
+  const solutionRoot = await resolveSolutionRoot(session)
+  if (solutionRoot && isPathContained(solutionRoot, target.canonicalPath, false)) {
+    return solutionRoot
+  }
+  return target.canonicalRoot
 }
 
 export async function listSsisBlueprints(session: SsisStudioSessionService): Promise<SsisBlueprintListResult> {
-  const rootPath = await resolveSolutionRoot(session)
-  if (!rootPath) return { blueprints: [] }
-  return session.invokeBackend('ssisStudio.blueprints.list', { rootPath })
+  const roots = await resolveWorkspaceBlueprintRoots(session)
+  if (roots.length === 0) return { blueprints: [] }
+  if (roots.length === 1) {
+    return session.invokeBackend('ssisStudio.blueprints.list', { rootPath: roots[0] })
+  }
+  const merged: SsisBlueprintListResult['blueprints'][number][] = []
+  const seenNames = new Set<string>()
+  let succeeded = 0
+  let lastError: unknown
+  for (const rootPath of roots) {
+    try {
+      const res = await session.invokeBackend('ssisStudio.blueprints.list', { rootPath })
+      succeeded++
+      for (const bp of res.blueprints) {
+        const key = bp.name.toLowerCase()
+        if (seenNames.has(key)) continue
+        seenNames.add(key)
+        merged.push(bp)
+      }
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (succeeded === 0 && lastError !== undefined) {
+    throw lastError
+  }
+  return { blueprints: merged }
 }
 
 export async function getSsisBlueprint(session: SsisStudioSessionService, name: string): Promise<SsisBlueprintGetResult> {
-  const rootPath = await resolveSolutionRoot(session)
-  if (!rootPath) throw new Error('Open an SSIS solution or project first.')
-  return session.invokeBackend('ssisStudio.blueprints.get', { rootPath, name })
+  const roots = await resolveWorkspaceBlueprintRoots(session)
+  if (roots.length === 0) throw new Error('Open an SSIS solution or project first.')
+  let lastError: unknown
+  for (const rootPath of roots) {
+    try {
+      return await session.invokeBackend('ssisStudio.blueprints.get', { rootPath, name })
+    } catch (error) {
+      lastError = error
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(`Blueprint '${name}' was not found.`)
 }
 
 export async function saveSsisBlueprint(
@@ -95,7 +166,7 @@ export async function saveSsisBlueprint(
   input: SsisBlueprintSaveInput
 ): Promise<SsisBlueprintSaveResult> {
   const target = session.resolvePackageTarget(input.packageId)
-  const solutionRoot = (await resolveSolutionRoot(session)) ?? target.canonicalRoot
+  const effectiveRoot = await resolveEffectiveBlueprintRoot(session, target)
   let projectPath: string | undefined
   if (target.projectId) {
     try {
@@ -107,7 +178,7 @@ export async function saveSsisBlueprint(
   }
 
   return session.invokeBackend('ssisStudio.blueprints.save', {
-    rootPath: solutionRoot,
+    rootPath: effectiveRoot,
     packagePath: target.canonicalPath,
     kind: input.kind,
     name: input.name,
@@ -131,7 +202,7 @@ export async function instantiateSsisBlueprint(
   input: SsisBlueprintInstantiateInput
 ): Promise<SsisBlueprintInstantiateResult> {
   const target = session.resolvePackageTarget(input.packageId)
-  const solutionRoot = (await resolveSolutionRoot(session)) ?? target.canonicalRoot
+  const effectiveRoot = await resolveEffectiveBlueprintRoot(session, target)
   let targetServerVersion: import('../../shared/ssis-studio/contracts.ts').SsisTargetServerVersion | undefined
   if (target.projectId) {
     try {
@@ -142,7 +213,7 @@ export async function instantiateSsisBlueprint(
   }
 
   const result = await session.invokeBackend('ssisStudio.blueprints.instantiate', {
-    rootPath: solutionRoot,
+    rootPath: effectiveRoot,
     packagePath: target.canonicalPath,
     blueprintName: input.blueprintName,
     dropX: input.dropX,
@@ -181,9 +252,15 @@ export async function deleteSsisBlueprint(
   session: SsisStudioSessionService,
   input: SsisBlueprintDeleteInput
 ): Promise<SsisBlueprintDeleteResult> {
-  const rootPath = await resolveSolutionRoot(session)
-  if (!rootPath) throw new Error('Open an SSIS solution or project first.')
-  return session.invokeBackend('ssisStudio.blueprints.delete', { rootPath, name: input.name })
+  const roots = await resolveWorkspaceBlueprintRoots(session)
+  if (roots.length === 0) throw new Error('Open an SSIS solution or project first.')
+  let lastResult: SsisBlueprintDeleteResult | undefined
+  for (const rootPath of roots) {
+    const res = await session.invokeBackend('ssisStudio.blueprints.delete', { rootPath, name: input.name })
+    lastResult = res
+    if (res.deleted) return res
+  }
+  return lastResult ?? { deleted: false }
 }
 
 export async function insertSsisSharedScript(
@@ -191,7 +268,7 @@ export async function insertSsisSharedScript(
   input: SsisInsertSharedScriptInput
 ): Promise<SsisInsertSharedScriptResult> {
   const target = session.resolvePackageTarget(input.packageId)
-  const solutionRoot = (await resolveSolutionRoot(session)) ?? target.canonicalRoot
+  const effectiveRoot = await resolveEffectiveBlueprintRoot(session, target)
   let targetServerVersion: import('../../shared/ssis-studio/contracts.ts').SsisTargetServerVersion | undefined
   if (target.projectId) {
     try {
@@ -202,7 +279,7 @@ export async function insertSsisSharedScript(
   }
 
   return session.invokeBackend('ssisStudio.blueprints.insertSharedScript', {
-    rootPath: solutionRoot,
+    rootPath: effectiveRoot,
     packagePath: target.canonicalPath,
     kind: input.kind,
     sharedSourcePath: input.sharedSourcePath,
@@ -225,14 +302,15 @@ export async function checkSsisBlueprintUpdates(
   const solutionRoot = await resolveSolutionRoot(session)
   if (!solutionRoot) return { instances: [] }
 
-  const packages: {
+  type CheckPackageDescriptor = {
     readonly packageId: string
     readonly packageName: string
     readonly packagePath: string
     readonly projectId?: string
     readonly projectKey?: string
     readonly projectPath?: string
-  }[] = []
+  }
+  const packagesByRoot = new Map<string, { readonly rootPath: string; readonly packages: CheckPackageDescriptor[] }>()
   let solutionSessionId: string | undefined
 
   const pushPackage = (pkgId: string, pkgName: string) => {
@@ -248,7 +326,13 @@ export async function checkSsisBlueprintUpdates(
           // Optional project connections lookup.
         }
       }
-      packages.push({
+      const effectiveRoot = isPathContained(solutionRoot, target.canonicalPath, false)
+        ? solutionRoot
+        : target.canonicalRoot
+      const rootKey = process.platform === 'linux' ? effectiveRoot : effectiveRoot.toLowerCase()
+      const existing = packagesByRoot.get(rootKey)
+      const group = existing?.packages ?? []
+      group.push({
         packageId: target.packageId,
         packageName: pkgName,
         packagePath: target.canonicalPath,
@@ -256,6 +340,9 @@ export async function checkSsisBlueprintUpdates(
         ...(target.projectKey ? { projectKey: target.projectKey } : {}),
         ...(projectPath ? { projectPath } : {})
       })
+      if (!existing) {
+        packagesByRoot.set(rootKey, { rootPath: effectiveRoot, packages: group })
+      }
     } catch {
       // Skip locked or unavailable package handles.
     }
@@ -277,14 +364,19 @@ export async function checkSsisBlueprintUpdates(
     }
   }
 
-  if (packages.length === 0) return { instances: [] }
+  if (packagesByRoot.size === 0) return { instances: [] }
 
-  return session.invokeBackend('ssisStudio.blueprints.checkUpdates', {
-    rootPath: solutionRoot,
-    packages,
-    ...(input?.blueprintName ? { blueprintName: input.blueprintName } : {}),
-    ...(solutionSessionId ? { solutionSessionId } : {})
-  })
+  const allInstances: SsisBlueprintCheckUpdatesResult['instances'][number][] = []
+  for (const { rootPath, packages } of packagesByRoot.values()) {
+    const res = await session.invokeBackend('ssisStudio.blueprints.checkUpdates', {
+      rootPath,
+      packages,
+      ...(input?.blueprintName ? { blueprintName: input.blueprintName } : {}),
+      ...(solutionSessionId ? { solutionSessionId } : {})
+    })
+    allInstances.push(...res.instances)
+  }
+  return { instances: allInstances }
 }
 
 export async function previewSsisBlueprintReapply(
@@ -292,7 +384,7 @@ export async function previewSsisBlueprintReapply(
   input: SsisBlueprintPreviewReapplyInput
 ): Promise<SsisBlueprintPreviewReapplyResult> {
   const target = session.resolvePackageTarget(input.packageId)
-  const solutionRoot = (await resolveSolutionRoot(session)) ?? target.canonicalRoot
+  const effectiveRoot = await resolveEffectiveBlueprintRoot(session, target)
   let projectPath: string | undefined
   let targetServerVersion = target.targetServerVersion
   if (target.projectId) {
@@ -306,7 +398,7 @@ export async function previewSsisBlueprintReapply(
   }
 
   return session.invokeBackend('ssisStudio.blueprints.previewReapply', {
-    rootPath: solutionRoot,
+    rootPath: effectiveRoot,
     packagePath: target.canonicalPath,
     instanceId: input.instanceId,
     ...(projectPath ? { projectPath } : {}),
@@ -326,7 +418,7 @@ export async function reapplySsisBlueprint(
   input: SsisBlueprintReapplyInput
 ): Promise<SsisBlueprintReapplyResult> {
   const target = session.resolvePackageTarget(input.packageId)
-  const solutionRoot = (await resolveSolutionRoot(session)) ?? target.canonicalRoot
+  const effectiveRoot = await resolveEffectiveBlueprintRoot(session, target)
   let projectPath: string | undefined
   let targetServerVersion = target.targetServerVersion
   if (target.projectId) {
@@ -340,7 +432,7 @@ export async function reapplySsisBlueprint(
   }
 
   const result = await session.invokeBackend('ssisStudio.blueprints.reapply', {
-    rootPath: solutionRoot,
+    rootPath: effectiveRoot,
     packagePath: target.canonicalPath,
     instanceId: input.instanceId,
     ...(projectPath ? { projectPath } : {}),

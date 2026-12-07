@@ -23,7 +23,10 @@ export interface DerivedColumnEditorProps {
   readonly packageId: string
   readonly onApply: (updated: SsisDataFlowComponentDto) => void
   readonly onCancel: () => void
+  readonly onDirtyChange?: (dirty: boolean) => void
 }
+
+type FacetField = 'length' | 'precision' | 'scale' | 'codePage'
 
 export default function DerivedColumnEditor({
   component,
@@ -31,7 +34,8 @@ export default function DerivedColumnEditor({
   projectId,
   packageId,
   onApply,
-  onCancel
+  onCancel,
+  onDirtyChange
 }: DerivedColumnEditorProps) {
   const [config, setConfig] = useState<DerivedColumnConfig>(() => {
     const parsed = parseDerivedColumnConfig(component)
@@ -49,6 +53,62 @@ export default function DerivedColumnEditor({
       })
     }
   })
+  const [facetDrafts, setFacetDrafts] = useState<Readonly<Record<string, string>>>({})
+
+  const facetKey = (rowId: string, field: FacetField) => `${rowId}:${field}`
+
+  const clearRowFacetDrafts = (rowId: string) => {
+    setFacetDrafts(prev => {
+      const next = { ...prev }
+      delete next[facetKey(rowId, 'length')]
+      delete next[facetKey(rowId, 'precision')]
+      delete next[facetKey(rowId, 'scale')]
+      delete next[facetKey(rowId, 'codePage')]
+      return next
+    })
+  }
+
+  const getFacetText = (row: DerivedColumnEntry, field: FacetField): string => {
+    const key = facetKey(row.id, field)
+    if (key in facetDrafts) return facetDrafts[key]!
+    return row[field] !== undefined ? String(row[field]) : ''
+  }
+
+  const handleFacetChange = (row: DerivedColumnEntry, field: FacetField, raw: string, min: number, max: number) => {
+    const key = facetKey(row.id, field)
+    setFacetDrafts(prev => ({ ...prev, [key]: raw }))
+    const trimmed = raw.trim()
+    if (trimmed === '') {
+      if (field !== 'codePage') {
+        updateEntry(row.id, { [field]: undefined })
+      }
+      return
+    }
+    const parsed = Number.parseInt(trimmed, 10)
+    if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+      updateEntry(row.id, { [field]: parsed })
+    }
+  }
+
+  const handleFacetBlur = (row: DerivedColumnEntry, field: FacetField, min: number, max: number, emptyDefault?: number) => {
+    const key = facetKey(row.id, field)
+    const raw = facetDrafts[key]
+    if (raw === undefined) return
+    const trimmed = raw.trim()
+    let nextVal: number | undefined
+    if (trimmed === '') {
+      nextVal = emptyDefault
+    } else {
+      const parsed = Number.parseInt(trimmed, 10)
+      nextVal = Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : (row[field] ?? emptyDefault)
+    }
+    updateEntry(row.id, { [field]: nextVal })
+    setFacetDrafts(prev => {
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+  }
 
   const exprVars = useMemo<readonly SsisExpressionVariableRef[]>(
     () => upstreamColumns.map(col => ({
@@ -60,6 +120,7 @@ export default function DerivedColumnEditor({
   )
 
   const addEntry = () => {
+    onDirtyChange?.(true)
     const idx = config.entries.length + 1
     const next: DerivedColumnEntry = {
       id: `dc-${crypto.randomUUID()}`,
@@ -75,6 +136,7 @@ export default function DerivedColumnEditor({
   }
 
   const updateEntry = (id: string, patch: Partial<DerivedColumnEntry>) => {
+    onDirtyChange?.(true)
     setConfig(prev => ({
       ...prev,
       entries: prev.entries.map(row => row.id === id ? { ...row, ...patch } : row)
@@ -82,6 +144,8 @@ export default function DerivedColumnEditor({
   }
 
   const removeEntry = (id: string) => {
+    onDirtyChange?.(true)
+    clearRowFacetDrafts(id)
     setConfig(prev => ({
       ...prev,
       entries: prev.entries.filter(row => row.id !== id)
@@ -255,6 +319,7 @@ export default function DerivedColumnEditor({
                       value={row.dataType}
                       onChange={event => {
                         const nextType = event.target.value
+                        clearRowFacetDrafts(row.id)
                         const facets = normalizeDerivedColumnFacets(nextType, row, true)
                         updateEntry(row.id, {
                           dataType: nextType,
@@ -271,48 +336,48 @@ export default function DerivedColumnEditor({
                   <td>
                     <div className="ssis-ed-type-nums">
                       {dtMeta?.hasLength && <input
-                        type="number"
+                        type="text"
+                        inputMode="numeric"
                         className="ui-field ssis-ed-num-sm"
                         aria-label="Column length"
                         title="Length"
                         placeholder="Len"
-                        min={0}
-                        max={4000}
-                        value={row.length ?? ''}
-                        onChange={e => updateEntry(row.id, { length: e.target.value ? Number.parseInt(e.target.value, 10) : undefined })}
+                        value={getFacetText(row, 'length')}
+                        onChange={e => handleFacetChange(row, 'length', e.target.value, 0, 4000)}
+                        onBlur={() => handleFacetBlur(row, 'length', 0, 4000)}
                       />}
                       {dtMeta?.hasPrecision && <input
-                        type="number"
+                        type="text"
+                        inputMode="numeric"
                         className="ui-field ssis-ed-num-sm"
                         aria-label="Column precision"
                         title="Precision"
                         placeholder="Prec"
-                        min={1}
-                        max={38}
-                        value={row.precision ?? ''}
-                        onChange={e => updateEntry(row.id, { precision: e.target.value ? Number.parseInt(e.target.value, 10) : undefined })}
+                        value={getFacetText(row, 'precision')}
+                        onChange={e => handleFacetChange(row, 'precision', e.target.value, 1, 38)}
+                        onBlur={() => handleFacetBlur(row, 'precision', 1, 38)}
                       />}
                       {dtMeta?.hasScale && <input
-                        type="number"
+                        type="text"
+                        inputMode="numeric"
                         className="ui-field ssis-ed-num-sm"
                         aria-label="Column scale"
                         title="Scale"
                         placeholder="Scale"
-                        min={0}
-                        max={38}
-                        value={row.scale ?? ''}
-                        onChange={e => updateEntry(row.id, { scale: e.target.value ? Number.parseInt(e.target.value, 10) : undefined })}
+                        value={getFacetText(row, 'scale')}
+                        onChange={e => handleFacetChange(row, 'scale', e.target.value, 0, 38)}
+                        onBlur={() => handleFacetBlur(row, 'scale', 0, 38)}
                       />}
                       {dtMeta?.hasCodePage && <input
-                        type="number"
+                        type="text"
+                        inputMode="numeric"
                         className="ui-field ssis-ed-num-sm"
                         aria-label="Column code page"
                         title="Code Page"
                         placeholder="1252"
-                        min={0}
-                        max={65001}
-                        value={row.codePage ?? ''}
-                        onChange={e => updateEntry(row.id, { codePage: e.target.value ? Number.parseInt(e.target.value, 10) : 1252 })}
+                        value={getFacetText(row, 'codePage')}
+                        onChange={e => handleFacetChange(row, 'codePage', e.target.value, 0, 65001)}
+                        onBlur={() => handleFacetBlur(row, 'codePage', 0, 65001, 1252)}
                       />}
                       {!dtMeta?.hasLength && !dtMeta?.hasPrecision && !dtMeta?.hasScale && !dtMeta?.hasCodePage && (
                         <span className="ssis-ed-muted">—</span>

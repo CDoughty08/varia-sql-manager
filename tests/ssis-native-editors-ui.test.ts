@@ -1,0 +1,422 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import type { SsisExecutableDto } from '../src/shared/ssis-studio/graph'
+import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
+import { registerExpressionEditorHook } from '../src/shared/ssis-studio/expression-hook'
+import { registerSqlModel, unregisterSqlModel } from '../src/renderer/src/explorer/peek-editor'
+import { SqlLanguageService } from '../src/renderer/src/languages/SqlLanguageService'
+import { SnapshotStore } from '../src/renderer/src/core/store'
+import SsisEditorModal from '../src/renderer/src/ssis-studio/editors/SsisEditorModal'
+import ExecuteSqlEditor from '../src/renderer/src/ssis-studio/editors/ExecuteSqlEditor'
+import { ForEachLoopEditor } from '../src/renderer/src/ssis-studio/editors/LoopEditors'
+import GenericPropertyGrid from '../src/renderer/src/ssis-studio/editors/GenericPropertyGrid'
+import DerivedColumnEditor from '../src/renderer/src/ssis-studio/editors/DerivedColumnEditor'
+import OleDbEditor from '../src/renderer/src/ssis-studio/editors/OleDbEditor'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const cleanups: (() => void)[] = []
+afterEach(() => {
+  for (const fn of cleanups.splice(0).reverse()) fn()
+  document.body.innerHTML = ''
+  vi.restoreAllMocks()
+})
+
+function mount(element: ReturnType<typeof createElement>) {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+  act(() => { root.render(element) })
+  return {
+    host,
+    rerender: (next: ReturnType<typeof createElement>) => act(() => { root.render(next) })
+  }
+}
+
+function setInputValue(el: HTMLInputElement | HTMLSelectElement, value: string) {
+  const proto = el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+  setter?.call(el, value)
+  el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
+}
+
+function makeExec(overrides: Partial<SsisExecutableDto> = {}): SsisExecutableDto {
+  return {
+    id: '{11111111-1111-1111-1111-111111111111}',
+    refId: 'Package\\Exec1',
+    dtsId: '{11111111-1111-1111-1111-111111111111}',
+    objectName: 'Exec1',
+    creationName: 'Microsoft.ExecuteSQLTask',
+    executableType: 'Microsoft.ExecuteSQLTask',
+    kind: 'ExecuteSql',
+    isContainer: false,
+    disabled: false,
+    delayValidation: false,
+    hasDataFlow: false,
+    dataFlowComponentCount: 0,
+    propertyExpressions: [],
+    executables: [],
+    precedenceConstraints: [],
+    eventHandlers: [],
+    ...overrides
+  }
+}
+
+function makeComponent(overrides: Partial<SsisDataFlowComponentDto> = {}): SsisDataFlowComponentDto {
+  return {
+    id: 'comp-1',
+    refId: 'Package\\DFT\\Comp',
+    name: 'Comp',
+    componentClassId: 'Microsoft.DerivedColumn',
+    kind: 'DerivedColumn',
+    role: 'Transform',
+    displayLabel: 'Derived Column',
+    inputs: [{ id: 'in-1', refId: 'in-1', name: 'Input', isErrorOut: false, columnCount: 0 }],
+    outputs: [{ id: 'out-1', refId: 'out-1', name: 'Output', isErrorOut: false, columnCount: 0 }],
+    columns: [],
+    ...overrides
+  }
+}
+
+describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty confirmation', () => {
+  it('ignores defaultPrevented Escape so dismissing Monaco popups never closes the modal', () => {
+    const onClose = vi.fn()
+    const exec = makeExec()
+    const { host } = mount(createElement(SsisEditorModal, {
+      target: { kind: 'executable', executable: exec, onApply: vi.fn() },
+      packageId: 'pkg-1',
+      connections: [],
+      onClose
+    }))
+
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!
+    // Child handler calls preventDefault() before bubbling (simulating Monaco suggest/find Escape)
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')!
+    input.addEventListener('keydown', e => { if (e.key === 'Escape') e.preventDefault() }, { once: true })
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(onClose).not.toHaveBeenCalled()
+
+    // Non-prevented Escape closes when clean
+    act(() => {
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('re-mounts child editor on target switch and prompts confirmation before switching view or closing when dirty', () => {
+    const onClose = vi.fn()
+    const execA = makeExec({ id: 'exec-a', refId: 'Package\\TaskA', objectName: 'Task A' })
+    const execB = makeExec({ id: 'exec-b', refId: 'Package\\TaskB', objectName: 'Task B' })
+
+    const { host, rerender } = mount(createElement(SsisEditorModal, {
+      target: { kind: 'executable', executable: execA, onApply: vi.fn() },
+      packageId: 'pkg-1',
+      connections: [],
+      onClose
+    }))
+
+    const nameInputA = host.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')!
+    expect(nameInputA.value).toBe('Task A')
+
+    // Changing the unsubmitted "Add property expression" picker must NOT mark the modal dirty
+    const exprTabBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Expressions'))!
+    act(() => { exprTabBtn.click() })
+    const addExprSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Property to add expression for"]')!
+    act(() => { setInputValue(addExprSelect, 'TimeOut') })
+    expect(host.textContent).not.toContain('Unsaved')
+    const generalTabBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('General'))!
+    act(() => { generalTabBtn.click() })
+
+    // Dirty the form
+    const nameInputAfterTab = host.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')!
+    act(() => { setInputValue(nameInputAfterTab, 'Task A Edited') })
+    expect(host.textContent).toContain('Unsaved')
+
+    // Attempting to switch to Properties Grid prompts confirmation instead of silently dropping edits
+    const toggleBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Properties Grid'))!
+    act(() => { toggleBtn.click() })
+    expect(host.querySelector('[role="alertdialog"]')).toBeTruthy()
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')?.value).toBe('Task A Edited')
+
+    // Clicking "Keep Editing" dismisses prompt and preserves edits
+    const keepBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Keep Editing'))!
+    act(() => { keepBtn.click() })
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull()
+
+    // Clicking Close when dirty prompts confirmation
+    const closeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Close Editor"]')!
+    act(() => { closeBtn.click() })
+    expect(onClose).not.toHaveBeenCalled()
+    expect(host.querySelector('[role="alertdialog"]')?.textContent).toContain('Closing this editor will discard them')
+
+    // Confirm Discard & Close closes the modal
+    const discardCloseBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Discard & Close'))!
+    act(() => { discardCloseBtn.click() })
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    // Retargeting modal to execB resets form state cleanly via target key
+    rerender(createElement(SsisEditorModal, {
+      target: { kind: 'executable', executable: execB, forceGeneric: true, onApply: vi.fn() },
+      packageId: 'pkg-1',
+      connections: [],
+      onClose
+    }))
+    const nameInputB = host.querySelector<HTMLInputElement>('input[aria-label="ObjectName"]')!
+    expect(nameInputB.value).toBe('Task B')
+
+    // Filtering in Properties Grid search input must NOT mark the modal dirty
+    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter properties"]')!
+    act(() => { setInputValue(filterInput, 'Transaction') })
+    expect(host.textContent).not.toContain('Unsaved')
+  })
+})
+
+describe('P0-08 UI: ExecuteSqlEditor & ForEachLoopEditor parse-error read-only banner & enumerator fx routing', () => {
+  it('ExecuteSqlEditor shows read-only warning banner and preserves raw XML untouched on malformed ObjectData', () => {
+    const rawBroken = '<DTS:ObjectData><SQLTask:SqlTaskData SQLTask:SqlStatementSource="SELECT 1"'
+    const onApply = vi.fn()
+    const { host } = mount(createElement(ExecuteSqlEditor, {
+      executable: makeExec({ objectDataXml: rawBroken }),
+      packageId: 'pkg-1',
+      connections: [],
+      onApply,
+      onCancel: vi.fn()
+    }))
+
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('could not be parsed')
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="Connection Manager"]')?.disabled).toBe(true)
+
+    // Renaming task and clicking Apply preserves rawBroken untouched
+    const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')!
+    act(() => { setInputValue(nameInput, 'Renamed SQL Task') })
+    const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Changes'))!
+    act(() => { applyBtn.click() })
+    expect(onApply).toHaveBeenCalledWith(expect.objectContaining({
+      objectName: 'Renamed SQL Task',
+      objectDataXml: rawBroken
+    }))
+  })
+
+  it('ForEachLoopEditor routes Directory/FileSpec fx buttons to <DTS:ForEachEnumerator> and preserves malformed forEachXml', async () => {
+    const disposeFx = registerExpressionEditorHook(async req => ({
+      accepted: true,
+      expression: req.propertyName === 'Directory' ? '@[User::RootFolder]' : '@[User::Mask]'
+    }))
+    cleanups.push(disposeFx)
+
+    const onApply = vi.fn()
+    const feExec = makeExec({
+      kind: 'ForEachLoop',
+      creationName: 'STOCK:FOREACHLOOP',
+      isContainer: true,
+      objectName: 'Loop Files'
+    })
+    const { host } = mount(createElement(ForEachLoopEditor, {
+      executable: feExec,
+      packageId: 'pkg-1',
+      onApply,
+      onCancel: vi.fn()
+    }))
+
+    const dirFxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit Directory expression"]')!
+    const specFxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit FileSpec expression"]')!
+    await act(async () => { dirFxBtn.click(); await Promise.resolve() })
+    await act(async () => { specFxBtn.click(); await Promise.resolve() })
+
+    const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Changes'))!
+    act(() => { applyBtn.click() })
+    const updated = onApply.mock.calls[0]![0] as SsisExecutableDto
+    // Must NOT pollute outer container propertyExpressions
+    expect(updated.propertyExpressions).toHaveLength(0)
+    // Must serialize inside <DTS:ForEachEnumerator>
+    expect(updated.forEachXml).toContain('<DTS:PropertyExpression DTS:Name="Directory">@[User::RootFolder]</DTS:PropertyExpression>')
+    expect(updated.forEachXml).toContain('<DTS:PropertyExpression DTS:Name="FileSpec">@[User::Mask]</DTS:PropertyExpression>')
+
+    // Malformed forEachXml displays read-only warning and preserves raw XML
+    const brokenXml = '<DTS:ForEachConfig><DTS:ForEachEnumerator'
+    const onApplyBroken = vi.fn()
+    const { host: host2 } = mount(createElement(ForEachLoopEditor, {
+      executable: makeExec({ kind: 'ForEachLoop', creationName: 'STOCK:FOREACHLOOP', isContainer: true, forEachXml: brokenXml }),
+      packageId: 'pkg-1',
+      onApply: onApplyBroken,
+      onCancel: vi.fn()
+    }))
+    expect(host2.querySelector('[role="alert"]')?.textContent).toContain('could not be parsed')
+    const applyBtn2 = [...host2.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Changes'))!
+    act(() => { applyBtn2.click() })
+    expect(onApplyBroken).toHaveBeenCalledWith(expect.objectContaining({ forEachXml: brokenXml }))
+  })
+})
+
+describe('P2-01 & P2-19: GenericPropertyGrid search, normalization, inline validation, and empty-value preservation', () => {
+  it('filters General/PropertyExpressions/values, normalizes lowercase booleans/enums, validates inline, and separates empty attr from delete', () => {
+    const onApply = vi.fn()
+    const exec = makeExec({
+      objectName: 'MySpecialTask',
+      description: 'Processes nightly invoices',
+      attributes: {
+        'DTS:FailPackageOnFailure': 'true',
+        'DTS:TransactionOption': 'required',
+        'DTS:CustomKeep': 'abc'
+      },
+      propertyExpressions: [{ name: 'SqlStatementSource', expression: '@[User::DynamicQuery]' }]
+    })
+    const { host } = mount(createElement(GenericPropertyGrid, {
+      mode: 'executable',
+      executable: exec,
+      packageId: 'pkg-1',
+      onApply,
+      onCancel: vi.fn()
+    }))
+
+    // Normalized boolean & enum selects
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="FailPackageOnFailure"]')?.value).toBe('True')
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="TransactionOption"]')?.value).toBe('Required')
+
+    // Search matches General values & Property Expressions
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter properties"]')!
+    act(() => { setInputValue(search, 'DynamicQuery') })
+    expect(host.textContent).toContain('SqlStatementSource')
+    expect(host.querySelector('input[aria-label="ObjectName"]')).toBeNull()
+
+    act(() => { setInputValue(search, 'nightly invoices') })
+    expect(host.querySelector('input[aria-label="Description"]')).toBeTruthy()
+    act(() => { setInputValue(search, '') })
+
+    // Invalid / reserved custom attribute shows inline role="alert" validation error
+    const keyInput = host.querySelector<HTMLInputElement>('input[aria-label="New attribute name"]')!
+    act(() => { setInputValue(keyInput, 'DTS:ObjectName') })
+    const addBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Add')!
+    act(() => { addBtn.click() })
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('reserved')
+
+    // Clearing a custom attribute's input keeps the key with empty value (does NOT delete the row!)
+    const customInput = host.querySelector<HTMLInputElement>('input[aria-label="Attribute DTS:CustomKeep"]')!
+    act(() => { setInputValue(customInput, '') })
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="Attribute DTS:CustomKeep"]')).toBeTruthy()
+
+    const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Changes'))!
+    act(() => { applyBtn.click() })
+    const updated = onApply.mock.calls[0]![0] as SsisExecutableDto
+    expect(updated.attributes?.['DTS:CustomKeep']).toBe('')
+  })
+
+  it('allows clearing numeric fields cleanly in ExecuteSqlEditor, OleDbEditor, and DerivedColumnEditor without mid-edit snap', () => {
+    const { host: sqlHost } = mount(createElement(ExecuteSqlEditor, {
+      executable: makeExec(),
+      packageId: 'pkg-1',
+      connections: [],
+      onApply: vi.fn(),
+      onCancel: vi.fn()
+    }))
+    const timeoutInput = sqlHost.querySelector<HTMLInputElement>('input[aria-label="Command Timeout Seconds"]')!
+    act(() => { setInputValue(timeoutInput, '') })
+    expect(timeoutInput.value).toBe('')
+    act(() => { setInputValue(timeoutInput, '45') })
+    expect(timeoutInput.value).toBe('45')
+
+    const { host: oleHost } = mount(createElement(OleDbEditor, {
+      component: makeComponent({ kind: 'OleDbDestination', role: 'Destination', componentClassId: 'Microsoft.OLEDBDestination' }),
+      upstreamColumns: [],
+      connections: [],
+      onApply: vi.fn(),
+      onCancel: vi.fn()
+    }))
+    const commitInput = oleHost.querySelector<HTMLInputElement>('input[aria-label="Maximum insert commit size"]')!
+    act(() => { setInputValue(commitInput, '') })
+    expect(commitInput.value).toBe('')
+
+    const dcComp = makeComponent({
+      outputDetails: [{
+        id: 'o1', refId: 'o1', name: 'Out', isErrorOut: false,
+        outputColumns: [{ name: 'AnsiCol', dataType: 'str', length: 20, codePage: 1252, lineageId: 'l1' }],
+        externalMetadataColumns: []
+      }]
+    })
+    const { host: dcHost } = mount(createElement(DerivedColumnEditor, {
+      component: dcComp,
+      upstreamColumns: [],
+      packageId: 'pkg-1',
+      onApply: vi.fn(),
+      onCancel: vi.fn()
+    }))
+    const cpInput = dcHost.querySelector<HTMLInputElement>('input[aria-label="Column code page"]')!
+    act(() => { setInputValue(cpInput, '') })
+    expect(cpInput.value).toBe('')
+  })
+})
+
+describe('P2-13: SqlLanguageService active external editable model & reconcile on unregisterSqlModel', () => {
+  it('marks external editable SQL models active: true for cold index loads and closes stale backend context on reconcile()', async () => {
+    const languageDiagnostics = vi.fn(async () => ({ ok: true as const, value: { version: 1, items: [] } }))
+    const languageClose = vi.fn(async () => ({ ok: true as const, value: undefined }))
+    const api = {
+      languageStatus: vi.fn(async () => ({
+        ok: true as const,
+        value: { providers: [{ id: 'sqlserver' as const, configured: true, completion: true, hover: true, refresh: true, diagnostics: true }] }
+      })),
+      languageComplete: vi.fn(),
+      languageHover: vi.fn(),
+      languageClose,
+      languageRefresh: vi.fn(),
+      languageDiagnostics
+    }
+    const fakeMonaco = {
+      languages: {
+        registerCompletionItemProvider: () => ({ dispose() {} }),
+        registerHoverProvider: () => ({ dispose() {} }),
+        registerDefinitionProvider: () => ({ dispose() {} })
+      }
+    } as never
+    const documents = Object.assign(new SnapshotStore({ activeId: 'some-other-tab' }), {
+      get: () => undefined,
+      getModel: () => undefined,
+      languageContext: () => undefined
+    }) as never
+    const liveConn = {
+      id: 'conn-1',
+      server: 'localhost',
+      database: 'RetailDW',
+      generation: 1,
+      providerId: 'sqlserver',
+      options: { provider: 'sqlserver', server: 'localhost', database: 'RetailDW', authentication: 'windows' }
+    }
+    const connections = Object.assign(new SnapshotStore([liveConn]), {
+      get: (id: string) => id === 'conn-1' ? liveConn : undefined,
+      isLive: (id: string) => id === 'conn-1'
+    }) as never
+
+    const svc = new SqlLanguageService(fakeMonaco, api as never, documents, connections)
+    cleanups.push(() => svc.dispose())
+    await svc.refresh()
+
+    const fakeModel = {
+      getLanguageId: () => 'sql',
+      getValueLength: () => 8,
+      getValue: () => 'SELECT 1',
+      getVersionId: () => 1,
+      isDisposed: () => false,
+      onWillDispose: () => ({ dispose() {} })
+    } as never
+
+    registerSqlModel(fakeModel, { documentId: 'ext-doc-1', connectionId: 'conn-1', database: 'RetailDW', editable: true })
+    const token = { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) } as never
+    await svc.diagnostics(fakeModel, token)
+
+    expect(languageDiagnostics).toHaveBeenCalledWith(expect.objectContaining({
+      documentId: 'ext-doc-1',
+      active: true
+    }))
+
+    // Unregistering and calling reconcile() closes the stale backend language document immediately.
+    unregisterSqlModel(fakeModel)
+    svc.reconcile()
+    await Promise.resolve()
+    expect(languageClose).toHaveBeenCalledWith('ext-doc-1')
+  })
+})

@@ -97,6 +97,7 @@ export interface ExecutionOutputDockProps {
   readonly validationStatus?: 'idle' | 'succeeded' | 'failed' | 'cancelled' | 'unsupported'
   readonly validationMode?: 'package' | 'project'
   readonly validationElapsedMs?: number
+  readonly validationStale?: boolean
   readonly lintConfigLoaded?: boolean
   readonly diagnosticsTruncated?: boolean
   readonly validateDisabledReason?: string
@@ -289,10 +290,51 @@ export default function RunBar({
         ? 'layers'
         : 'ssis-host'
 
+  const effectivePortabilityReport = useMemo(() => {
+    if (!portabilityReport) return null
+    if (resolvedTarget && portabilityReport.resolvedTargetId && portabilityReport.resolvedTargetId !== resolvedTarget.targetId) {
+      return null
+    }
+    return portabilityReport
+  }, [portabilityReport, resolvedTarget])
+
+  const effectivePortabilityLoading = portabilityLoading || (Boolean(portabilityReport) && !effectivePortabilityReport)
+
   const portabilityBadge = useMemo(
-    () => buildPortabilityBadge(portabilityReport, portabilityLoading),
-    [portabilityReport, portabilityLoading]
+    () => buildPortabilityBadge(effectivePortabilityReport, effectivePortabilityLoading),
+    [effectivePortabilityReport, effectivePortabilityLoading]
   )
+
+  const runPackageTitle = useMemo(() => {
+    if (disabledReason) return disabledReason
+    if (resolvedTarget?.kind === 'remoteWindows') {
+      return `Execute the full package on remote host ${resolvedTarget.label}`
+    }
+    if (resolvedTarget?.kind === 'hybridSplit') {
+      return `Execute the full package via Hybrid Split (${resolvedTarget.label})`
+    }
+    if (resolvedTarget?.kind === 'localCrossPlatform') {
+      return `Execute the full package locally via ${resolvedTarget.label}`
+    }
+    return 'Execute the full package locally in memory via Varia.SsisHost'
+  }, [disabledReason, resolvedTarget])
+
+  const pauseAtStartTitle = useMemo(() => {
+    if (resolvedTarget?.kind === 'remoteWindows') {
+      return `Pause before the first task on ${resolvedTarget.label} for debugger attach`
+    }
+    if (resolvedTarget?.kind === 'localCrossPlatform') {
+      return `Pause before the first task for debugger attach (${resolvedTarget.label})`
+    }
+    return 'Pause before the first task and surface Varia.SsisHost & .NET Script Proxy PIDs for debugger attach'
+  }, [resolvedTarget])
+
+  const stopTitle = useMemo(() => {
+    if (resolvedTarget && resolvedTarget.kind !== 'localWindows') {
+      return `Stop active SSIS execution on ${resolvedTarget.label} (CANCEL)`
+    }
+    return 'Stop active local SSIS execution (CANCEL)'
+  }, [resolvedTarget])
 
   const showPortabilitySplitPill = !!(onTogglePortability || onSelectTarget)
 
@@ -301,7 +343,7 @@ export default function RunBar({
       type="button"
       className="ui-button primary ssis-run-btn"
       disabled={runBlocked}
-      title={disabledReason ?? 'Execute the full package locally in memory via Varia.SsisHost'}
+      title={runPackageTitle}
       onClick={onRunPackage}
     >
       <Icon name="play" />
@@ -340,7 +382,7 @@ export default function RunBar({
       aria-pressed={pauseAtStart}
       aria-label="Pause at Start"
       disabled={isActive}
-      title="Pause before the first task and surface Varia.SsisHost & .NET Script Proxy PIDs for debugger attach"
+      title={pauseAtStartTitle}
       onClick={onTogglePauseAtStart}
     >
       <Icon name="debug-pause" />
@@ -353,7 +395,7 @@ export default function RunBar({
       data-control-variant="secondary"
       aria-label="Stop"
       disabled={!isActive}
-      title="Stop active local SSIS execution (CANCEL)"
+      title={stopTitle}
       onClick={onStop}
     >
       <Icon name="debug-stop" />
@@ -405,7 +447,7 @@ export default function RunBar({
         data-testid="ssis-portability-badge-btn"
         onClick={onTogglePortability}
       >
-        {portabilityLoading && !portabilityReport
+        {effectivePortabilityLoading && !effectivePortabilityReport
           ? <Icon name="loading" spin />
           : <span className={`ssis-port-dot is-${portabilityBadge.tone}`} aria-hidden="true" />}
         <span className="ssis-port-badge-label">{portabilityBadge.label}</span>
@@ -429,7 +471,7 @@ export default function RunBar({
             return
           }
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
-            const items = [...(targetMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])]
+            const items = [...(targetMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]') ?? [])]
             if (items.length === 0) return
             e.preventDefault()
             const curIdx = items.indexOf(document.activeElement as HTMLElement)
@@ -657,6 +699,7 @@ export function ExecutionOutputDock({
   validationStatus = 'idle',
   validationMode,
   validationElapsedMs,
+  validationStale = false,
   lintConfigLoaded = false,
   diagnosticsTruncated = false,
   validateDisabledReason,
@@ -792,6 +835,7 @@ export function ExecutionOutputDock({
       validationStatus={validationStatus}
       validationMode={validationMode}
       validationElapsedMs={validationElapsedMs}
+      validationStale={validationStale}
       configLoaded={lintConfigLoaded}
       truncated={diagnosticsTruncated}
       validateDisabledReason={validateDisabledReason}

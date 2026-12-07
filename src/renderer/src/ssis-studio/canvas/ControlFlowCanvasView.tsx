@@ -19,8 +19,8 @@ import type { Camera } from '../../plans/geometry'
 import {
   buildControlFlowScene,
   findContainerAtPoint,
-  moveNodesLayoutOnly,
   type ControlFlowScene,
+  type DragReparentTarget,
   type Point
 } from './ControlFlowGraph'
 import Minimap from './Minimap'
@@ -59,7 +59,7 @@ export interface ControlFlowCanvasViewProps {
   readonly onSelectNodes: (ids: ReadonlySet<string>) => void
   readonly onSelectConstraint: (id: string | null) => void
   readonly onToggleContainerCollapse: (containerId: string) => void
-  readonly onCommitDrag: (dx: number, dy: number) => void
+  readonly onCommitDrag: (dx: number, dy: number, reparentTarget?: DragReparentTarget) => void
   readonly onConnect: (fromNodeId: string, toNodeId: string) => void
   readonly onDropToolboxItem: (kind: SsisExecutableKind, position: Point, parentContainerId: string | null) => void
   readonly onDropExtensionTask?: (extension: SsisExtensionTaskView, position: Point, parentContainerId: string | null) => void
@@ -140,8 +140,9 @@ export default function ControlFlowCanvasView({
   const palette = useSsisCanvasColors()
   const hostRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
+  const pendingPanNodeIdRef = useRef<string | null>(null)
+  const pendingZoomToFitRef = useRef(false)
 
-  const [dragPreview, setDragPreview] = useState<Point>({ x: 0, y: 0 })
   const [camera, setCamera] = useState<Camera>(() => (
     layout.viewport
       ? { x: layout.viewport.x, y: layout.viewport.y, scale: layout.viewport.zoom }
@@ -152,14 +153,9 @@ export default function ControlFlowCanvasView({
   const [retryCount, setRetryCount] = useState(0)
   const [dropActive, setDropActive] = useState(false)
 
-  const effectiveLayout = useMemo(() => {
-    if (dragPreview.x === 0 && dragPreview.y === 0) return layout
-    return moveNodesLayoutOnly(executables, precedenceConstraints, layout, selectedNodes, dragPreview.x, dragPreview.y, scopeKey)
-  }, [dragPreview.x, dragPreview.y, executables, precedenceConstraints, layout, selectedNodes, scopeKey])
-
   const scene: ControlFlowScene = useMemo(
-    () => buildControlFlowScene(executables, precedenceConstraints, effectiveLayout, scopeKey),
-    [executables, precedenceConstraints, effectiveLayout, scopeKey]
+    () => buildControlFlowScene(executables, precedenceConstraints, layout, scopeKey),
+    [executables, precedenceConstraints, layout, scopeKey]
   )
 
   const latestRef = useRef({
@@ -316,10 +312,9 @@ export default function ControlFlowCanvasView({
         onSelectNodes: ids => latestRef.current.onSelectNodes(ids),
         onSelectConstraint: id => latestRef.current.onSelectConstraint(id),
         onToggleContainerCollapse: id => latestRef.current.onToggleContainerCollapse(id),
-        onPreviewDrag: (dx, dy) => setDragPreview({ x: dx, y: dy }),
-        onCommitDrag: (dx, dy) => {
-          setDragPreview({ x: 0, y: 0 })
-          latestRef.current.onCommitDrag(dx, dy)
+        onPreviewDrag: () => {},
+        onCommitDrag: (dx, dy, reparentTarget) => {
+          latestRef.current.onCommitDrag(dx, dy, reparentTarget)
         },
         onConnect: (fromId, toId) => latestRef.current.onConnect(fromId, toId),
         onDoubleClickNode: id => latestRef.current.onDoubleClickNode(id),
@@ -328,6 +323,28 @@ export default function ControlFlowCanvasView({
           setCamera(nextCam)
           setViewportSize(prev => (prev.width === w && prev.height === h ? prev : { width: w, height: h }))
           if (userInitiated) latestRef.current.onViewportChanged(nextCam)
+        },
+        onInitialized: () => {
+          const eng = engineRef.current
+          if (!eng) return
+          if (pendingZoomToFitRef.current) {
+            pendingZoomToFitRef.current = false
+            eng.zoomToFit()
+          }
+          const pendingNodeId = pendingPanNodeIdRef.current
+          if (pendingNodeId) {
+            const node = latestRef.current.scene.nodeById.get(pendingNodeId)
+            if (node) {
+              pendingPanNodeIdRef.current = null
+              const cam = eng.getCamera()
+              const vp = eng.getViewportSize()
+              eng.setCamera({
+                x: Math.round(vp.width / 2 - (node.x + node.width / 2) * cam.scale),
+                y: Math.round(vp.height / 2 - (node.y + node.height / 2) * cam.scale),
+                scale: cam.scale
+              }, true)
+            }
+          }
         },
         onFailed: () => { if (!disposed) setFailed(true) }
       })
@@ -345,7 +362,28 @@ export default function ControlFlowCanvasView({
   }, [scopeKey, retryCount, platform])
 
   useEffect(() => {
-    engineRef.current?.update(scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, undefined, heatMapMetrics, portabilityTiers)
+    const eng = engineRef.current
+    eng?.update(scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, undefined, heatMapMetrics, portabilityTiers)
+    if (eng && eng.isReady()) {
+      if (pendingZoomToFitRef.current) {
+        pendingZoomToFitRef.current = false
+        eng.zoomToFit()
+      }
+      const pendingNodeId = pendingPanNodeIdRef.current
+      if (pendingNodeId) {
+        const node = scene.nodeById.get(pendingNodeId)
+        if (node) {
+          pendingPanNodeIdRef.current = null
+          const cam = eng.getCamera()
+          const vp = eng.getViewportSize()
+          eng.setCamera({
+            x: Math.round(vp.width / 2 - (node.x + node.width / 2) * cam.scale),
+            y: Math.round(vp.height / 2 - (node.y + node.height / 2) * cam.scale),
+            scale: cam.scale
+          }, true)
+        }
+      }
+    }
   }, [scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, heatMapMetrics, portabilityTiers])
 
   useEffect(() => {
@@ -357,7 +395,15 @@ export default function ControlFlowCanvasView({
     canvasHandleRef.current = {
       zoomIn: () => engineRef.current?.zoom(1.2),
       zoomOut: () => engineRef.current?.zoom(1 / 1.2),
-      zoomToFit: () => engineRef.current?.zoomToFit(),
+      zoomToFit: () => {
+        const eng = engineRef.current
+        if (!eng || !eng.isReady()) {
+          pendingZoomToFitRef.current = true
+          return
+        }
+        pendingZoomToFitRef.current = false
+        eng.zoomToFit()
+      },
       resetZoom: () => engineRef.current?.resetZoom(),
       getViewportCenterWorld: () => {
         const eng = engineRef.current
@@ -372,7 +418,11 @@ export default function ControlFlowCanvasView({
       panToNode: (nodeId: string): boolean => {
         const eng = engineRef.current
         const node = latestRef.current.scene.nodeById.get(nodeId)
-        if (!eng || !node) return false
+        if (!eng || !eng.isReady() || !node) {
+          pendingPanNodeIdRef.current = nodeId
+          return false
+        }
+        pendingPanNodeIdRef.current = null
         const cam = eng.getCamera()
         const vp = eng.getViewportSize()
         const cx = node.x + node.width / 2
@@ -410,7 +460,11 @@ export default function ControlFlowCanvasView({
         if (!dropActive) setDropActive(true)
       }
     }}
-    onDragLeave={() => { if (dropActive) setDropActive(false) }}
+    onDragLeave={event => {
+      if (dropActive && !event.currentTarget.contains(event.relatedTarget as Node | null)) {
+        setDropActive(false)
+      }
+    }}
     onDrop={event => {
       setDropActive(false)
       const bpRaw = event.dataTransfer.getData(SSIS_TOOLBOX_BLUEPRINT_MIME)

@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { copyFile, mkdir, rm, stat } from 'node:fs/promises'
+import { access, copyFile, mkdir, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, join, relative } from 'node:path'
 import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
@@ -65,7 +64,7 @@ export interface SsisStudioDeployIpcDeps {
   readonly getWindow: () => BrowserWindow | null
   readonly session: SsisStudioSessionService
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
-  readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild'>>
+  readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild' | 'cancel'>>
   readonly bundledSdkDir?: string
   readonly providerOfConnection?: (connectionId: string) => ProviderId | undefined
 }
@@ -84,9 +83,18 @@ function makeCodedError(code: string, message: string): Error & { code: string }
   return err
 }
 
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await access(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function relativeDisplay(root: string, target: string): string {
   const rel = relative(root, target).replace(/\\/g, '/')
-  return rel && !rel.startsWith('..') ? rel : basename(target)
+  return rel && rel !== '..' && !rel.startsWith('../') ? rel : basename(target)
 }
 
 /**
@@ -325,8 +333,11 @@ export class SsisDeployCoordinator {
         const cached = this.scriptBuildCache.get(cacheKey)
         if (cached
           && cached.canonicalRoot === canonicalRoot
-          && existsSync(cached.assemblyPath)
-          && (!cached.tierBWorkerPath || existsSync(cached.tierBWorkerPath))) {
+          && await fileExists(cached.assemblyPath)
+          && (!cached.tierBWorkerPath || await fileExists(cached.tierBWorkerPath))) {
+          // Bump LRU order on hit.
+          this.scriptBuildCache.delete(cacheKey)
+          this.scriptBuildCache.set(cacheKey, cached)
           compiledScripts.push({
             packageName: pkgFileName,
             targetId: script.targetId,
@@ -338,6 +349,10 @@ export class SsisDeployCoordinator {
             ...(cached.tierBDeliveryMode ? { tierBDeliveryMode: cached.tierBDeliveryMode } : {})
           })
           continue
+        }
+
+        if (requestId && this.deps.session.isRequestCancelled?.(requestId)) {
+          throw makeCodedError('BUILD_CANCELLED', 'SSIS script build was cancelled.')
         }
 
         const activeStagingRoot = await ensureStagingRoot()
@@ -361,17 +376,29 @@ export class SsisDeployCoordinator {
 
           const effectiveRuntime: SsisRuntimeDeploymentMode = staged.runtimeDeployment ?? runtimeDeployment
           const buildShim = staged.missingReferences.length === 0
-          const buildResult = await buildRunner.runTierBBuild({
-            buildId: randomUUID(),
-            workspaceRoot: canonicalRoot,
-            stagingDir: staged.stagingDir,
-            workerProjectFilePath: staged.workerProjectFilePath,
-            shimProjectFilePath: staged.shimProjectFilePath,
-            nuGetConfigPath: staged.nuGetConfigPath,
-            buildShim,
-            runtimeDeployment: effectiveRuntime,
-            targetServerVersion
-          })
+          const scriptBuildId = randomUUID()
+          if (requestId && this.deps.session.isRequestCancelled?.(requestId)) {
+            throw makeCodedError('BUILD_CANCELLED', 'SSIS script build was cancelled.')
+          }
+          const unregisterCancel = requestId
+            ? this.deps.session.registerCancelHook?.(requestId, () => { void buildRunner.cancel?.(scriptBuildId) })
+            : undefined
+          let buildResult
+          try {
+            buildResult = await buildRunner.runTierBBuild({
+              buildId: scriptBuildId,
+              workspaceRoot: canonicalRoot,
+              stagingDir: staged.stagingDir,
+              workerProjectFilePath: staged.workerProjectFilePath,
+              shimProjectFilePath: staged.shimProjectFilePath,
+              nuGetConfigPath: staged.nuGetConfigPath,
+              buildShim,
+              runtimeDeployment: effectiveRuntime,
+              targetServerVersion
+            })
+          } finally {
+            unregisterCancel?.()
+          }
           if (!buildResult.ok) {
             throw makeCodedError(
               buildResult.code ?? 'BUILD_FAILED',
@@ -435,14 +462,26 @@ export class SsisDeployCoordinator {
             targetServerVersionOverride: targetServerVersion
           }, requestId)
 
-          const buildResult = await buildRunner.runTierABuild({
-            buildId: randomUUID(),
-            workspaceRoot: canonicalRoot,
-            stagingDir: staged.stagingDir,
-            projectFilePath: staged.projectFilePath,
-            nuGetConfigPath: staged.nuGetConfigPath,
-            targetServerVersion
-          })
+          const scriptBuildId = randomUUID()
+          if (requestId && this.deps.session.isRequestCancelled?.(requestId)) {
+            throw makeCodedError('BUILD_CANCELLED', 'SSIS script build was cancelled.')
+          }
+          const unregisterCancel = requestId
+            ? this.deps.session.registerCancelHook?.(requestId, () => { void buildRunner.cancel?.(scriptBuildId) })
+            : undefined
+          let buildResult
+          try {
+            buildResult = await buildRunner.runTierABuild({
+              buildId: scriptBuildId,
+              workspaceRoot: canonicalRoot,
+              stagingDir: staged.stagingDir,
+              projectFilePath: staged.projectFilePath,
+              nuGetConfigPath: staged.nuGetConfigPath,
+              targetServerVersion
+            })
+          } finally {
+            unregisterCancel?.()
+          }
           if (!buildResult.ok) {
             throw makeCodedError(
               buildResult.code ?? 'BUILD_FAILED',
@@ -488,10 +527,19 @@ export class SsisDeployCoordinator {
 
   private rememberScriptBuild(record: MemoizedScriptBuildArtifact): void {
     const cacheKey = `${record.canonicalRoot}\0${record.memoKey}`
+    this.scriptBuildCache.delete(cacheKey)
     this.scriptBuildCache.set(cacheKey, record)
     if (this.scriptBuildCache.size > MAX_MEMOIZED_SCRIPT_BUILDS) {
-      const oldest = this.scriptBuildCache.keys().next().value
-      if (oldest !== undefined) this.scriptBuildCache.delete(oldest)
+      const oldestKey = this.scriptBuildCache.keys().next().value
+      if (oldestKey !== undefined) {
+        const evicted = this.scriptBuildCache.get(oldestKey)
+        this.scriptBuildCache.delete(oldestKey)
+        if (evicted && /^[a-f0-9]{64}$/i.test(evicted.memoKey)) {
+          void resolveContainedPath(evicted.canonicalRoot, `.varia/script-cache/${evicted.memoKey}`)
+            .then(dir => rm(dir, { recursive: true, force: true }))
+            .catch(() => {})
+        }
+      }
     }
   }
 
@@ -567,7 +615,7 @@ export class SsisDeployCoordinator {
       && candidate.configuration === requestedConfiguration
       && (!input.protectionLevel || candidate.protectionLevel === input.protectionLevel)
       && candidate.passwordDigest === requestedPasswordDigest
-      && existsSync(candidate.ispacPath)
+      && await fileExists(candidate.ispacPath)
 
     let artifact = artifactMatches ? candidate : undefined
     let tierBScripts: SsisBuildIspacView['tierBScripts'] | undefined = artifact?.tierBScripts

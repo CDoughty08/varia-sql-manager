@@ -438,8 +438,8 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
       if (!this.current(capture, token)) return
       const { documentId, version, text, context } = capture.request
       this.used.add(documentId)
-      // Decide active at send time (after all waits) so only the tab currently shown starts cold loads on disk.
-      const active = this.documents.getSnapshot().activeId === documentId
+      // Decide active at send time (after all waits) so only the tab currently shown (or an active external editable SQL model) starts cold loads on disk.
+      const active = this.documents.getSnapshot().activeId === documentId || (!this.documents.get(documentId) && !!peekModelContext(model)?.editable)
       const result = await this.track(documentId, this.api.languageDiagnostics({ documentId, version, text, context, active }))
       if (!this.current(capture, token)) return
       if (!result.ok) throw new Error(result.error)
@@ -557,7 +557,10 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
   private modelOf(documentId: string): Monaco.editor.ITextModel | undefined {
     return this.peekModels.get(documentId)?.model ?? this.documents.getModel(documentId)
   }
-  private served(documentId: string): boolean { return this.peekModels.has(documentId) || !!this.documents.get(documentId) }
+  private served(documentId: string): boolean {
+    const peek = this.peekModels.get(documentId)
+    return (peek ? !!peekModelContext(peek.model) : false) || !!this.documents.get(documentId)
+  }
   private context(documentId: string): { context: LanguageContext; key: string } | undefined {
     const source = this.source(documentId)
     if (!source) return
@@ -693,9 +696,17 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
       void work.then(() => finish(true), () => finish(false))
     })
   }
-  private reconcile(): void {
+  /** Reconciles served SQL models and closes stale backend language contexts after model context changes. */
+  reconcile(): void {
+    if (this.disposed) return
     const liveKeys = new Set(this.connections.getSnapshot().filter(isLiveConnection).map(conn => `${conn.id}:${conn.generation}`))
     for (const key of [...this.lookupCaches.keys()]) if (!liveKeys.has(key)) this.lookupCaches.delete(key)
+    for (const [id, peek] of [...this.peekModels]) {
+      if (!peekModelContext(peek.model)) {
+        this.peekModels.delete(id)
+        peek.disposal.dispose()
+      }
+    }
     for (const [id, key] of this.contexts) {
       const next = this.context(id)?.key ?? ''
       const served = this.served(id)

@@ -25,11 +25,18 @@ export const SSIS_SQLTASK_NS = 'www.microsoft.com/sqlserver/dts/tasks/sqltask'
 // Lightweight Lossless XML Node Tree (strictly forbids DTD/ENTITY)
 // ============================================================================
 
+export type XmlChildContent =
+  | { readonly kind: 'element'; readonly element: XmlElementNode }
+  | { readonly kind: 'comment'; readonly text: string }
+  | { readonly kind: 'text'; readonly text: string }
+
 export interface XmlElementNode {
   readonly name: string
   readonly attributes: Readonly<Record<string, string>>
   readonly children: readonly XmlElementNode[]
   readonly text: string
+  /** Preserved ordered children (elements, comments, mixed text) when comments or mixed content are present. */
+  readonly content?: readonly XmlChildContent[]
 }
 
 const MAX_XML_DEPTH = 64
@@ -76,16 +83,19 @@ export function localXmlName(name: string): string {
   return idx >= 0 ? name.slice(idx + 1) : name
 }
 
-/** Parses a well-formed XML fragment into a lossless element tree. Rejects DTD/ENTITY declarations. */
+/** Parses a well-formed XML fragment into a lossless element tree. Rejects DTD/ENTITY declarations outside attributes, CDATA, and comments. */
 export function parseXmlElement(xml: string): XmlElementNode | null {
   const src = xml.trim()
   if (!src) return null
-  if (/<!\s*(DOCTYPE|ENTITY)\b/i.test(src)) {
-    throw new Error('XML DTD and ENTITY declarations are prohibited.')
-  }
 
   let pos = 0
   const len = src.length
+
+  const assertNotDtdOrEntity = () => {
+    if (/^<!\s*(DOCTYPE|ENTITY)\b/i.test(src.slice(pos))) {
+      throw new Error('XML DTD and ENTITY declarations are prohibited.')
+    }
+  }
 
   const skipWsAndProlog = () => {
     while (pos < len) {
@@ -102,6 +112,9 @@ export function parseXmlElement(xml: string): XmlElementNode | null {
         pos = end + 3
         continue
       }
+      if (src.startsWith('<!', pos)) {
+        assertNotDtdOrEntity()
+      }
       break
     }
   }
@@ -116,6 +129,9 @@ export function parseXmlElement(xml: string): XmlElementNode | null {
   const parseNode = (depth: number): XmlElementNode => {
     if (depth > MAX_XML_DEPTH) throw new Error('XML nesting exceeds maximum depth.')
     skipWsAndProlog()
+    if (src.startsWith('<!', pos)) {
+      assertNotDtdOrEntity()
+    }
     if (src[pos] !== '<' || src[pos + 1] === '/' || src[pos + 1] === '!') {
       throw new Error(`Expected opening XML tag at offset ${pos}.`)
     }
@@ -149,7 +165,10 @@ export function parseXmlElement(xml: string): XmlElementNode | null {
     }
 
     const children: XmlElementNode[] = []
+    const content: XmlChildContent[] = []
     let textParts = ''
+    let hasComment = false
+    let hasSignificantText = false
 
     while (pos < len) {
       if (src.startsWith('</', pos)) {
@@ -159,31 +178,55 @@ export function parseXmlElement(xml: string): XmlElementNode | null {
         if (src[pos] !== '>') throw new Error(`Expected '>' in closing tag '</${closeName}'.`)
         pos++
         if (closeName !== name) throw new Error(`Mismatched XML closing tag '</${closeName}>' for '<${name}>'.`)
-        return { name, attributes, children, text: textParts }
+        const isMixed = children.length > 0 && hasSignificantText
+        const filteredContent = (hasComment || isMixed)
+          ? content.filter(part => part.kind !== 'text' || part.text.trim().length > 0 || (children.length === 0 && !hasComment))
+          : undefined
+        return {
+          name,
+          attributes,
+          children,
+          text: textParts,
+          ...(filteredContent && filteredContent.length > 0 ? { content: filteredContent } : {})
+        }
       }
       if (src.startsWith('<!--', pos)) {
         const end = src.indexOf('-->', pos + 4)
         if (end < 0) throw new Error('Unterminated XML comment.')
+        hasComment = true
+        content.push({ kind: 'comment', text: src.slice(pos + 4, end) })
         pos = end + 3
         continue
       }
       if (src.startsWith('<![CDATA[', pos)) {
         const end = src.indexOf(']]>', pos + 9)
         if (end < 0) throw new Error('Unterminated CDATA section.')
-        textParts += src.slice(pos + 9, end)
+        const cdata = src.slice(pos + 9, end)
+        textParts += cdata
+        if (cdata.trim().length > 0) hasSignificantText = true
+        content.push({ kind: 'text', text: cdata })
         pos = end + 3
         continue
       }
+      if (src.startsWith('<!', pos)) {
+        assertNotDtdOrEntity()
+        throw new Error(`Unexpected XML declaration at offset ${pos}.`)
+      }
       if (src[pos] === '<') {
-        children.push(parseNode(depth + 1))
+        const child = parseNode(depth + 1)
+        children.push(child)
+        content.push({ kind: 'element', element: child })
         continue
       }
       const nextTag = src.indexOf('<', pos)
       if (nextTag < 0) throw new Error(`Unterminated XML element '<${name}>'.`)
       const chunk = src.slice(pos, nextTag)
+      const decoded = unescapeXml(chunk)
+      if (chunk.trim().length > 0) hasSignificantText = true
       if (children.length === 0 || chunk.trim().length > 0) {
-        textParts += unescapeXml(chunk)
+        textParts += decoded
       }
+      content.push({ kind: 'text', text: decoded })
       pos = nextTag
     }
 
@@ -192,10 +235,15 @@ export function parseXmlElement(xml: string): XmlElementNode | null {
 
   skipWsAndProlog()
   if (pos >= len) return null
-  return parseNode(0)
+  const root = parseNode(0)
+  skipWsAndProlog()
+  if (pos < len) {
+    assertNotDtdOrEntity()
+  }
+  return root
 }
 
-/** Deterministic canonical XML serialization (LF line endings, sorted xmlns + attributes). */
+/** Deterministic canonical XML serialization (LF line endings, sorted xmlns + attributes, preserves comments & mixed content). */
 export function serializeXmlElement(node: XmlElementNode, indent = 0): string {
   const pad = '  '.repeat(indent)
   const attrEntries = Object.entries(node.attributes).sort(([a], [b]) => {
@@ -205,6 +253,26 @@ export function serializeXmlElement(node: XmlElementNode, indent = 0): string {
     return a.localeCompare(b)
   })
   const attrStr = attrEntries.map(([k, v]) => ` ${k}="${escapeXmlAttr(v)}"`).join('')
+
+  if (node.content && node.content.length > 0) {
+    const hasMixedText = node.content.some(part => part.kind === 'text' && part.text.trim().length > 0)
+    if (hasMixedText) {
+      const inline = node.content.map(part => {
+        if (part.kind === 'text') return escapeXmlText(part.text)
+        if (part.kind === 'comment') return `<!--${part.text}-->`
+        return serializeXmlElement(part.element, 0)
+      }).join('')
+      return `${pad}<${node.name}${attrStr}>${inline}</${node.name}>`
+    }
+    const childPad = '  '.repeat(indent + 1)
+    const lines = node.content
+      .filter(part => part.kind !== 'text')
+      .map(part => part.kind === 'comment'
+        ? `${childPad}<!--${part.text}-->`
+        : serializeXmlElement(part.element, indent + 1))
+    if (lines.length === 0) return `${pad}<${node.name}${attrStr} />`
+    return `${pad}<${node.name}${attrStr}>\n${lines.join('\n')}\n${pad}</${node.name}>`
+  }
 
   if (node.children.length === 0) {
     if (!node.text) return `${pad}<${node.name}${attrStr} />`
@@ -293,7 +361,14 @@ export interface ExecuteSqlConfig {
   readonly extraObjectDataChildren?: readonly XmlElementNode[]
   /** Preserved attributes on `<DTS:ObjectData>`. */
   readonly objectDataAttributes?: Readonly<Record<string, string>>
+  /** Set when `<DTS:ObjectData>` failed to parse; `rawObjectDataXml` is preserved untouched on save. */
+  readonly parseError?: string
+  readonly rawObjectDataXml?: string
 }
+
+export type ParseExecuteSqlResult =
+  | { readonly ok: true; readonly config: ExecuteSqlConfig }
+  | { readonly ok: false; readonly error: string; readonly rawXml: string; readonly config: ExecuteSqlConfig }
 
 function xmlResultTypeToMode(raw: string | undefined): SqlResultSetMode {
   switch ((raw ?? '').trim()) {
@@ -330,7 +405,7 @@ function normalizeParamDirection(raw: string | undefined): SqlParameterDirection
   return 'Input'
 }
 
-export function parseExecuteSqlConfig(objectDataXml?: string): ExecuteSqlConfig {
+export function parseExecuteSqlConfigResult(objectDataXml?: string): ParseExecuteSqlResult {
   const empty: ExecuteSqlConfig = {
     connection: '',
     sqlSourceType: 'DirectInput',
@@ -341,15 +416,21 @@ export function parseExecuteSqlConfig(objectDataXml?: string): ExecuteSqlConfig 
     parameterMappings: [],
     resultMappings: []
   }
-  if (!objectDataXml?.trim()) return empty
+  if (!objectDataXml?.trim()) return { ok: true, config: empty }
 
   let root: XmlElementNode | null = null
   try {
     root = parseXmlElement(objectDataXml)
-  } catch {
-    return empty
+  } catch (err) {
+    const error = err instanceof Error ? err.message : 'Failed to parse Execute SQL XML payload.'
+    return {
+      ok: false,
+      error,
+      rawXml: objectDataXml,
+      config: { ...empty, parseError: error, rawObjectDataXml: objectDataXml }
+    }
   }
-  if (!root) return empty
+  if (!root) return { ok: true, config: empty }
 
   const isWrapper = localXmlName(root.name) === 'ObjectData'
   const sqlTaskNode = isWrapper
@@ -358,8 +439,11 @@ export function parseExecuteSqlConfig(objectDataXml?: string): ExecuteSqlConfig 
 
   if (!sqlTaskNode) {
     return {
-      ...empty,
-      ...(isWrapper ? { extraObjectDataChildren: root.children, objectDataAttributes: root.attributes } : {})
+      ok: true,
+      config: {
+        ...empty,
+        ...(isWrapper ? { extraObjectDataChildren: root.children, objectDataAttributes: root.attributes } : {})
+      }
     }
   }
 
@@ -402,22 +486,32 @@ export function parseExecuteSqlConfig(objectDataXml?: string): ExecuteSqlConfig 
   const rawBypass = getAttrByLocal(sqlTaskNode.attributes, 'BypassPrepare')
 
   return {
-    connection: getAttrByLocal(sqlTaskNode.attributes, 'Connection') ?? '',
-    sqlSourceType: normalizeSqlSourceType(getAttrByLocal(sqlTaskNode.attributes, 'SqlStmtSourceType')),
-    sqlStatementSource: getAttrByLocal(sqlTaskNode.attributes, 'SqlStatementSource') ?? '',
-    resultSet: xmlResultTypeToMode(getAttrByLocal(sqlTaskNode.attributes, 'ResultType')),
-    timeOut: Number.isFinite(rawTimeout) && rawTimeout >= 0 ? rawTimeout : 0,
-    bypassPrepare: rawBypass === undefined ? true : rawBypass.toLowerCase() !== 'false',
-    parameterMappings,
-    resultMappings,
-    ...(Object.keys(unknownTaskAttributes).length > 0 ? { unknownTaskAttributes } : {}),
-    ...(unknownTaskChildren.length > 0 ? { unknownTaskChildren } : {}),
-    ...(extraObjectDataChildren.length > 0 ? { extraObjectDataChildren } : {}),
-    ...(isWrapper && Object.keys(root.attributes).length > 0 ? { objectDataAttributes: root.attributes } : {})
+    ok: true,
+    config: {
+      connection: getAttrByLocal(sqlTaskNode.attributes, 'Connection') ?? '',
+      sqlSourceType: normalizeSqlSourceType(getAttrByLocal(sqlTaskNode.attributes, 'SqlStmtSourceType')),
+      sqlStatementSource: getAttrByLocal(sqlTaskNode.attributes, 'SqlStatementSource') ?? '',
+      resultSet: xmlResultTypeToMode(getAttrByLocal(sqlTaskNode.attributes, 'ResultType')),
+      timeOut: Number.isFinite(rawTimeout) && rawTimeout >= 0 ? rawTimeout : 0,
+      bypassPrepare: rawBypass === undefined ? true : rawBypass.toLowerCase() !== 'false',
+      parameterMappings,
+      resultMappings,
+      ...(Object.keys(unknownTaskAttributes).length > 0 ? { unknownTaskAttributes } : {}),
+      ...(unknownTaskChildren.length > 0 ? { unknownTaskChildren } : {}),
+      ...(extraObjectDataChildren.length > 0 ? { extraObjectDataChildren } : {}),
+      ...(isWrapper && Object.keys(root.attributes).length > 0 ? { objectDataAttributes: root.attributes } : {})
+    }
   }
 }
 
+export function parseExecuteSqlConfig(objectDataXml?: string): ExecuteSqlConfig {
+  return parseExecuteSqlConfigResult(objectDataXml).config
+}
+
 export function serializeExecuteSqlConfig(config: ExecuteSqlConfig): string {
+  if (config.parseError && config.rawObjectDataXml !== undefined) {
+    return config.rawObjectDataXml
+  }
   const sqlAttrs: Record<string, string> = {
     ...(config.unknownTaskAttributes ?? {}),
     'xmlns:SQLTask': SSIS_SQLTASK_NS
@@ -521,6 +615,7 @@ export interface ForEachVariableMapping {
   readonly dtsId?: string
   readonly objectName?: string
   readonly unknownAttributes?: Readonly<Record<string, string>>
+  readonly unknownChildren?: readonly XmlElementNode[]
 }
 
 export interface ForEachLoopConfig {
@@ -538,9 +633,31 @@ export interface ForEachLoopConfig {
   readonly variableMappings: readonly ForEachVariableMapping[]
   readonly enumeratorDtsId?: string
   readonly enumeratorObjectName?: string
+  readonly enumeratorPropertyExpressions?: readonly SsisPropertyExpressionDto[]
   readonly unknownEnumeratorAttributes?: Readonly<Record<string, string>>
+  readonly unknownEnumeratorChildren?: readonly XmlElementNode[]
+  readonly enumeratorObjectDataAttributes?: Readonly<Record<string, string>>
+  readonly fileEnumeratorAttributes?: Readonly<Record<string, string>>
+  readonly unknownFileEnumeratorChildren?: readonly XmlElementNode[]
+  readonly adoUnknownAttributes?: Readonly<Record<string, string>>
+  readonly adoUnknownChildren?: readonly XmlElementNode[]
+  readonly varUnknownAttributes?: Readonly<Record<string, string>>
+  readonly varUnknownChildren?: readonly XmlElementNode[]
+  readonly nodelistUnknownAttributes?: Readonly<Record<string, string>>
+  readonly nodelistUnknownChildren?: readonly XmlElementNode[]
+  readonly variableMappingsAttributes?: Readonly<Record<string, string>>
+  readonly unknownVariableMappingsChildren?: readonly XmlElementNode[]
+  readonly rootAttributes?: Readonly<Record<string, string>>
+  readonly extraRootChildren?: readonly XmlElementNode[]
   readonly preservedEnumeratorObjectData?: readonly XmlElementNode[]
+  /** Set when incoming Foreach XML failed to parse; `rawForEachXml` is preserved untouched on save. */
+  readonly parseError?: string
+  readonly rawForEachXml?: string
 }
+
+export type ParseForEachLoopResult =
+  | { readonly ok: true; readonly config: ForEachLoopConfig }
+  | { readonly ok: false; readonly error: string; readonly rawXml: string; readonly config: ForEachLoopConfig }
 
 const enumeratorCreationNames: Readonly<Record<ForEachEnumeratorKind, string>> = {
   File: 'Microsoft.ForEachFileEnumerator',
@@ -575,7 +692,7 @@ export function defaultForEachCreationName(kind: ForEachEnumeratorKind): string 
   return enumeratorCreationNames[kind]
 }
 
-export function parseForEachLoopConfig(forEachXml?: string): ForEachLoopConfig {
+export function parseForEachLoopConfigResult(forEachXml?: string): ParseForEachLoopResult {
   const empty: ForEachLoopConfig = {
     enumeratorKind: 'File',
     creationName: enumeratorCreationNames.File,
@@ -590,24 +707,55 @@ export function parseForEachLoopConfig(forEachXml?: string): ForEachLoopConfig {
     nodelistXPath: '',
     variableMappings: []
   }
-  if (!forEachXml?.trim()) return empty
+  if (!forEachXml?.trim()) return { ok: true, config: empty }
 
   let root: XmlElementNode | null = null
   try {
     root = parseXmlElement(forEachXml)
-  } catch {
-    return empty
+  } catch (err) {
+    const error = err instanceof Error ? err.message : 'Failed to parse Foreach Loop XML payload.'
+    return {
+      ok: false,
+      error,
+      rawXml: forEachXml,
+      config: { ...empty, parseError: error, rawForEachXml: forEachXml }
+    }
   }
-  if (!root) return empty
+  if (!root) return { ok: true, config: empty }
 
-  const enumNode = localXmlName(root.name) === 'ForEachEnumerator'
+  const rootIsEnum = localXmlName(root.name) === 'ForEachEnumerator'
+  const enumNode = rootIsEnum
     ? root
     : root.children.find(c => localXmlName(c.name) === 'ForEachEnumerator')
-  const mappingsContainer = root.children.find(c => localXmlName(c.name) === 'ForEachVariableMappings')
+  const mappingsContainer = rootIsEnum
+    ? undefined
+    : root.children.find(c => localXmlName(c.name) === 'ForEachVariableMappings')
+  const extraRootChildren = rootIsEnum
+    ? []
+    : root.children.filter(c => c !== enumNode && c !== mappingsContainer)
+  const rootAttributes = rootIsEnum
+    ? {}
+    : omitAttrsByLocal(root.attributes, ['DTS'])
 
   const creationName = (enumNode ? getAttrByLocal(enumNode.attributes, 'CreationName') : undefined) || enumeratorCreationNames.File
   const enumeratorKind = classifyForEachEnumerator(creationName)
   const enumObjData = enumNode?.children.find(c => localXmlName(c.name) === 'ObjectData')
+  const enumeratorPropertyExpressions: SsisPropertyExpressionDto[] = []
+  const unknownEnumeratorChildren: XmlElementNode[] = []
+  if (enumNode) {
+    for (const child of enumNode.children) {
+      if (child === enumObjData) continue
+      if (localXmlName(child.name) === 'PropertyExpression') {
+        const peName = (getAttrByLocal(child.attributes, 'Name') ?? '').trim()
+        if (peName) {
+          enumeratorPropertyExpressions.push({ name: peName, expression: child.text })
+        }
+      } else {
+        unknownEnumeratorChildren.push(child)
+      }
+    }
+  }
+  const enumeratorObjectDataAttributes = enumObjData ? { ...enumObjData.attributes } : {}
 
   let directory = ''
   let fileSpec = '*.*'
@@ -619,10 +767,19 @@ export function parseForEachLoopConfig(forEachXml?: string): ForEachLoopConfig {
   let nodelistSourceVariable = ''
   let nodelistXPath = ''
   let preservedEnumeratorObjectData: XmlElementNode[] = []
+  let fileEnumeratorAttributes: Record<string, string> = {}
+  const unknownFileEnumeratorChildren: XmlElementNode[] = []
+  let adoUnknownAttributes: Record<string, string> = {}
+  let adoUnknownChildren: XmlElementNode[] = []
+  let varUnknownAttributes: Record<string, string> = {}
+  let varUnknownChildren: XmlElementNode[] = []
+  let nodelistUnknownAttributes: Record<string, string> = {}
+  let nodelistUnknownChildren: XmlElementNode[] = []
 
   if (enumObjData) {
     const fileProps = enumObjData.children.find(c => localXmlName(c.name) === 'ForEachFileEnumeratorProperties')
     if (fileProps) {
+      fileEnumeratorAttributes = { ...fileProps.attributes }
       for (const prop of fileProps.children) {
         // Real SSDT emits attribute-keyed <FEFEProperty Folder="..." /> / <FEFEProperty FileSpec="..." /> /
         // <FEFEProperty FileNameRetrievalFormat="0" /> / <FEFEProperty Recurse="-1" /> (no Name/Value attrs).
@@ -644,13 +801,17 @@ export function parseForEachLoopConfig(forEachXml?: string): ForEachLoopConfig {
         if (!matched) {
           const name = getAttrByLocal(prop.attributes, 'Name') ?? localXmlName(prop.name)
           const val = getAttrByLocal(prop.attributes, 'Value') ?? prop.text
-          if (name === 'Directory' || name === 'Folder') directory = val
-          else if (name === 'FileSpec') fileSpec = val
-          else if (name === 'FileNameRetrievalFormat' || name === 'FileNameRetrievalType') retrieveFileName = parseRetrieveMode(val)
+          if (name === 'Directory' || name === 'Folder') { directory = val; matched = true }
+          else if (name === 'FileSpec') { fileSpec = val; matched = true }
+          else if (name === 'FileNameRetrievalFormat' || name === 'FileNameRetrievalType') { retrieveFileName = parseRetrieveMode(val); matched = true }
           else if (name === 'Recurse' || name === 'TraverseSubfolders') {
             const norm = val.trim().toLowerCase()
             traverseSubfolders = norm === '-1' || norm === '1' || norm === 'true'
+            matched = true
           }
+        }
+        if (!matched) {
+          unknownFileEnumeratorChildren.push(prop)
         }
       }
     }
@@ -663,15 +824,21 @@ export function parseForEachLoopConfig(forEachXml?: string): ForEachLoopConfig {
         : modeRaw === 'EnumerateAllTables'
           ? 'AllTables'
           : 'RowsInFirstTable'
+      adoUnknownAttributes = omitAttrsByLocal(adoProps.attributes, ['VarName', 'EnumType'])
+      adoUnknownChildren = [...adoProps.children]
     }
     const varProps = enumObjData.children.find(c => localXmlName(c.name) === 'FEEFVE')
     if (varProps) {
       fromVariableName = getAttrByLocal(varProps.attributes, 'VariableName') ?? ''
+      varUnknownAttributes = omitAttrsByLocal(varProps.attributes, ['VariableName'])
+      varUnknownChildren = [...varProps.children]
     }
     const nlProps = enumObjData.children.find(c => localXmlName(c.name) === 'FEENodeList')
     if (nlProps) {
       nodelistSourceVariable = getAttrByLocal(nlProps.attributes, 'SourceData') ?? ''
       nodelistXPath = getAttrByLocal(nlProps.attributes, 'OuterXPathString') ?? ''
+      nodelistUnknownAttributes = omitAttrsByLocal(nlProps.attributes, ['SourceData', 'OuterXPathString'])
+      nodelistUnknownChildren = [...nlProps.children]
     }
     preservedEnumeratorObjectData = enumObjData.children.filter(c => {
       const l = localXmlName(c.name)
@@ -680,20 +847,26 @@ export function parseForEachLoopConfig(forEachXml?: string): ForEachLoopConfig {
   }
 
   const variableMappings: ForEachVariableMapping[] = []
+  const unknownVariableMappingsChildren: XmlElementNode[] = []
+  const variableMappingsAttributes = mappingsContainer ? { ...mappingsContainer.attributes } : {}
   if (mappingsContainer) {
-    mappingsContainer.children
-      .filter(c => localXmlName(c.name) === 'ForEachVariableMapping')
-      .forEach((m, idx) => {
-        const rawIndex = Number.parseInt(getAttrByLocal(m.attributes, 'ValueIndex') ?? String(idx), 10)
-        variableMappings.push({
-          id: `fem-${idx}`,
-          variableName: getAttrByLocal(m.attributes, 'VariableName') ?? '',
-          valueIndex: Number.isFinite(rawIndex) && rawIndex >= 0 ? rawIndex : idx,
-          dtsId: getAttrByLocal(m.attributes, 'DTSID'),
-          objectName: getAttrByLocal(m.attributes, 'ObjectName'),
-          unknownAttributes: omitAttrsByLocal(m.attributes, ['VariableName', 'ValueIndex', 'DTSID', 'ObjectName', 'CreationName'])
-        })
+    mappingsContainer.children.forEach((m, idx) => {
+      if (localXmlName(m.name) !== 'ForEachVariableMapping') {
+        unknownVariableMappingsChildren.push(m)
+        return
+      }
+      const rawIndex = Number.parseInt(getAttrByLocal(m.attributes, 'ValueIndex') ?? String(idx), 10)
+      const unknownAttrs = omitAttrsByLocal(m.attributes, ['VariableName', 'ValueIndex', 'DTSID', 'ObjectName', 'CreationName'])
+      variableMappings.push({
+        id: `fem-${idx}`,
+        variableName: getAttrByLocal(m.attributes, 'VariableName') ?? '',
+        valueIndex: Number.isFinite(rawIndex) && rawIndex >= 0 ? rawIndex : idx,
+        dtsId: getAttrByLocal(m.attributes, 'DTSID'),
+        objectName: getAttrByLocal(m.attributes, 'ObjectName'),
+        ...(Object.keys(unknownAttrs).length > 0 ? { unknownAttributes: unknownAttrs } : {}),
+        ...(m.children.length > 0 ? { unknownChildren: m.children } : {})
       })
+    })
   }
 
   const unknownEnumeratorAttributes = enumNode
@@ -701,38 +874,64 @@ export function parseForEachLoopConfig(forEachXml?: string): ForEachLoopConfig {
     : {}
 
   return {
-    enumeratorKind,
-    creationName,
-    directory,
-    fileSpec,
-    retrieveFileName,
-    traverseSubfolders,
-    adoSourceVariable,
-    adoEnumerationMode,
-    fromVariableName,
-    nodelistSourceVariable,
-    nodelistXPath,
-    variableMappings,
-    enumeratorDtsId: enumNode ? getAttrByLocal(enumNode.attributes, 'DTSID') : undefined,
-    enumeratorObjectName: enumNode ? getAttrByLocal(enumNode.attributes, 'ObjectName') : undefined,
-    ...(Object.keys(unknownEnumeratorAttributes).length > 0 ? { unknownEnumeratorAttributes } : {}),
-    ...(preservedEnumeratorObjectData.length > 0 ? { preservedEnumeratorObjectData } : {})
+    ok: true,
+    config: {
+      enumeratorKind,
+      creationName,
+      directory,
+      fileSpec,
+      retrieveFileName,
+      traverseSubfolders,
+      adoSourceVariable,
+      adoEnumerationMode,
+      fromVariableName,
+      nodelistSourceVariable,
+      nodelistXPath,
+      variableMappings,
+      enumeratorDtsId: enumNode ? getAttrByLocal(enumNode.attributes, 'DTSID') : undefined,
+      enumeratorObjectName: enumNode ? getAttrByLocal(enumNode.attributes, 'ObjectName') : undefined,
+      ...(enumeratorPropertyExpressions.length > 0 ? { enumeratorPropertyExpressions } : {}),
+      ...(Object.keys(unknownEnumeratorAttributes).length > 0 ? { unknownEnumeratorAttributes } : {}),
+      ...(unknownEnumeratorChildren.length > 0 ? { unknownEnumeratorChildren } : {}),
+      ...(Object.keys(enumeratorObjectDataAttributes).length > 0 ? { enumeratorObjectDataAttributes } : {}),
+      ...(Object.keys(fileEnumeratorAttributes).length > 0 ? { fileEnumeratorAttributes } : {}),
+      ...(unknownFileEnumeratorChildren.length > 0 ? { unknownFileEnumeratorChildren } : {}),
+      ...(Object.keys(adoUnknownAttributes).length > 0 ? { adoUnknownAttributes } : {}),
+      ...(adoUnknownChildren.length > 0 ? { adoUnknownChildren } : {}),
+      ...(Object.keys(varUnknownAttributes).length > 0 ? { varUnknownAttributes } : {}),
+      ...(varUnknownChildren.length > 0 ? { varUnknownChildren } : {}),
+      ...(Object.keys(nodelistUnknownAttributes).length > 0 ? { nodelistUnknownAttributes } : {}),
+      ...(nodelistUnknownChildren.length > 0 ? { nodelistUnknownChildren } : {}),
+      ...(Object.keys(variableMappingsAttributes).length > 0 ? { variableMappingsAttributes } : {}),
+      ...(unknownVariableMappingsChildren.length > 0 ? { unknownVariableMappingsChildren } : {}),
+      ...(Object.keys(rootAttributes).length > 0 ? { rootAttributes } : {}),
+      ...(extraRootChildren.length > 0 ? { extraRootChildren } : {}),
+      ...(preservedEnumeratorObjectData.length > 0 ? { preservedEnumeratorObjectData } : {})
+    }
   }
 }
 
+export function parseForEachLoopConfig(forEachXml?: string): ForEachLoopConfig {
+  return parseForEachLoopConfigResult(forEachXml).config
+}
+
 export function serializeForEachLoopConfig(config: ForEachLoopConfig): string {
+  if (config.parseError && config.rawForEachXml !== undefined) {
+    return config.rawForEachXml
+  }
   const creationName = config.creationName.trim() || enumeratorCreationNames[config.enumeratorKind]
   const objDataChildren: XmlElementNode[] = []
 
   if (config.enumeratorKind === 'File') {
     objDataChildren.push({
       name: 'ForEachFileEnumeratorProperties',
-      attributes: {},
+      attributes: { ...(config.fileEnumeratorAttributes ?? {}) },
       children: [
         { name: 'FEFEProperty', attributes: { Folder: config.directory }, children: [], text: '' },
         { name: 'FEFEProperty', attributes: { FileSpec: config.fileSpec || '*.*' }, children: [], text: '' },
         { name: 'FEFEProperty', attributes: { FileNameRetrievalFormat: serializeRetrieveMode(config.retrieveFileName) }, children: [], text: '' },
-        { name: 'FEFEProperty', attributes: { Recurse: config.traverseSubfolders ? '-1' : '0' }, children: [], text: '' }
+        { name: 'FEFEProperty', attributes: { Recurse: config.traverseSubfolders ? '-1' : '0' }, children: [], text: '' },
+        ...(config.unknownFileEnumeratorChildren ?? [])
       ],
       text: ''
     })
@@ -744,25 +943,26 @@ export function serializeForEachLoopConfig(config: ForEachLoopConfig): string {
         : 'EnumerateRowsInFirstTable'
     objDataChildren.push({
       name: 'FEEADO',
-      attributes: { EnumType: enumType, VarName: config.adoSourceVariable },
-      children: [],
+      attributes: { ...(config.adoUnknownAttributes ?? {}), EnumType: enumType, VarName: config.adoSourceVariable },
+      children: [...(config.adoUnknownChildren ?? [])],
       text: ''
     })
   } else if (config.enumeratorKind === 'Variable') {
     objDataChildren.push({
       name: 'FEEFVE',
-      attributes: { VariableName: config.fromVariableName },
-      children: [],
+      attributes: { ...(config.varUnknownAttributes ?? {}), VariableName: config.fromVariableName },
+      children: [...(config.varUnknownChildren ?? [])],
       text: ''
     })
   } else if (config.enumeratorKind === 'Nodelist') {
     objDataChildren.push({
       name: 'FEENodeList',
       attributes: {
+        ...(config.nodelistUnknownAttributes ?? {}),
         OuterXPathString: config.nodelistXPath,
         SourceData: config.nodelistSourceVariable
       },
-      children: [],
+      children: [...(config.nodelistUnknownChildren ?? [])],
       text: ''
     })
   }
@@ -778,40 +978,68 @@ export function serializeForEachLoopConfig(config: ForEachLoopConfig): string {
   if (config.enumeratorDtsId) enumAttrs['DTS:DTSID'] = config.enumeratorDtsId
   if (config.enumeratorObjectName) enumAttrs['DTS:ObjectName'] = config.enumeratorObjectName
 
+  const enumPropExprNodes: XmlElementNode[] = (config.enumeratorPropertyExpressions ?? [])
+    .filter(pe => pe.name.trim().length > 0 && pe.expression.trim().length > 0)
+    .map(pe => ({
+      name: 'DTS:PropertyExpression',
+      attributes: { 'DTS:Name': pe.name.trim() },
+      children: [],
+      text: pe.expression
+    }))
+
   const enumeratorNode: XmlElementNode = {
     name: 'DTS:ForEachEnumerator',
     attributes: enumAttrs,
     children: [
-      { name: 'DTS:ObjectData', attributes: {}, children: objDataChildren, text: '' }
+      ...enumPropExprNodes,
+      {
+        name: 'DTS:ObjectData',
+        attributes: { ...(config.enumeratorObjectDataAttributes ?? {}) },
+        children: objDataChildren,
+        text: ''
+      },
+      ...(config.unknownEnumeratorChildren ?? [])
     ],
     text: ''
   }
 
   const children: XmlElementNode[] = [enumeratorNode]
 
-  if (config.variableMappings.length > 0) {
+  if (config.variableMappings.length > 0 || (config.unknownVariableMappingsChildren && config.unknownVariableMappingsChildren.length > 0)) {
     children.push({
       name: 'DTS:ForEachVariableMappings',
-      attributes: {},
-      children: config.variableMappings.map((m, idx) => {
-        const attrs: Record<string, string> = {
-          ...(m.unknownAttributes ?? {}),
-          'DTS:CreationName': '',
-          'DTS:ValueIndex': String(Math.max(0, Math.floor(m.valueIndex))),
-          'DTS:VariableName': m.variableName
-        }
-        if (m.dtsId) attrs['DTS:DTSID'] = m.dtsId
-        if (m.objectName) attrs['DTS:ObjectName'] = m.objectName
-        else attrs['DTS:ObjectName'] = `Mapping ${idx}`
-        return { name: 'DTS:ForEachVariableMapping', attributes: attrs, children: [], text: '' }
-      }),
+      attributes: { ...(config.variableMappingsAttributes ?? {}) },
+      children: [
+        ...config.variableMappings.map((m, idx) => {
+          const attrs: Record<string, string> = {
+            ...(m.unknownAttributes ?? {}),
+            'DTS:CreationName': '',
+            'DTS:ValueIndex': String(Math.max(0, Math.floor(m.valueIndex))),
+            'DTS:VariableName': m.variableName
+          }
+          if (m.dtsId) attrs['DTS:DTSID'] = m.dtsId
+          if (m.objectName) attrs['DTS:ObjectName'] = m.objectName
+          else attrs['DTS:ObjectName'] = `Mapping ${idx}`
+          return {
+            name: 'DTS:ForEachVariableMapping',
+            attributes: attrs,
+            children: [...(m.unknownChildren ?? [])],
+            text: ''
+          }
+        }),
+        ...(config.unknownVariableMappingsChildren ?? [])
+      ],
       text: ''
     })
   }
 
+  if (config.extraRootChildren && config.extraRootChildren.length > 0) {
+    children.push(...config.extraRootChildren)
+  }
+
   return serializeXmlElement({
     name: 'DTS:ForEachConfig',
-    attributes: { 'xmlns:DTS': SSIS_DTS_NS },
+    attributes: { ...(config.rootAttributes ?? {}), 'xmlns:DTS': SSIS_DTS_NS },
     children,
     text: ''
   })
@@ -922,7 +1150,7 @@ export function applyGenericExecutableState(
 ): SsisExecutableDto {
   const cleanedAttrs: Record<string, string> = {}
   for (const [k, v] of Object.entries(next.attributes)) {
-    if (k.trim() && v !== '') cleanedAttrs[k.trim()] = v
+    if (k.trim() && v !== undefined) cleanedAttrs[k.trim()] = v
   }
   return {
     ...exec,
@@ -1219,6 +1447,27 @@ export function normalizeDerivedColumnFacets(
   return {}
 }
 
+function resolvePreservedExpression(
+  existingProps: readonly SsisDataFlowPropertyDto[] | undefined,
+  editedExpression: string
+): { readonly expression: string; readonly friendlyExpression: string } {
+  const existingExpr = getDfPropVal(existingProps, 'Expression')
+  const existingFriendly = getDfPropVal(existingProps, 'FriendlyExpression')
+  if (existingExpr && existingFriendly && editedExpression === existingFriendly) {
+    return { expression: existingExpr, friendlyExpression: editedExpression }
+  }
+  return { expression: editedExpression, friendlyExpression: editedExpression }
+}
+
+function dropDfProps(
+  existing: readonly SsisDataFlowPropertyDto[] | undefined,
+  names: readonly string[]
+): readonly SsisDataFlowPropertyDto[] {
+  if (!existing || existing.length === 0) return []
+  const drop = new Set(names.map(n => n.toLowerCase()))
+  return existing.filter(p => !drop.has(p.name.toLowerCase()))
+}
+
 export function applyDerivedColumnConfig(
   comp: SsisDataFlowComponentDto,
   config: DerivedColumnConfig
@@ -1228,59 +1477,111 @@ export function applyDerivedColumnConfig(
   const otherOutputs = (comp.outputDetails ?? []).filter(o => o.id !== baseOut.id)
   const outRef = baseOut.refId || baseOut.id
 
+  const existingOutByLid = new Map<string, SsisDataFlowColumnDetailDto>()
+  const existingOutByName = new Map<string, SsisDataFlowColumnDetailDto>()
+  for (const col of baseOut.outputColumns) {
+    if (col.lineageId) existingOutByLid.set(col.lineageId, col)
+    existingOutByName.set(col.name.toLowerCase(), col)
+  }
+
   const addCols: SsisDataFlowColumnDetailDto[] = config.entries
     .filter(e => e.action === 'add' && e.name.trim().length > 0)
     .map(e => {
       const colName = e.name.trim()
-      const colRef = `${outRef}.Columns[${colName}]`
+      const existing = (e.lineageId ? existingOutByLid.get(e.lineageId) : undefined)
+        ?? existingOutByName.get(colName.toLowerCase())
+      const colRef = existing?.refId || `${outRef}.Columns[${colName}]`
       const dt = e.dataType || 'wstr'
       const facets = normalizeDerivedColumnFacets(dt, e)
-      return {
-        id: colRef,
+      const exprs = resolvePreservedExpression(existing?.properties, e.expression)
+      const nextProps = upsertDfProps(existing?.properties, {
+        Expression: { value: exprs.expression, dataType: 'System.String' },
+        FriendlyExpression: { value: exprs.friendlyExpression, dataType: 'System.String' }
+      })
+      const baseWithoutFacets: SsisDataFlowColumnDetailDto = {
+        ...(existing ?? {}),
+        id: existing?.id || colRef,
         refId: colRef,
         name: colName,
-        lineageId: e.lineageId || colRef,
+        lineageId: e.lineageId || existing?.lineageId || colRef,
         dataType: dt,
-        ...(facets.length !== undefined ? { length: facets.length } : {}),
-        ...(facets.precision !== undefined ? { precision: facets.precision } : {}),
-        ...(facets.scale !== undefined ? { scale: facets.scale } : {}),
-        ...(facets.codePage !== undefined ? { codePage: facets.codePage } : {}),
+        length: facets.length,
+        precision: facets.precision,
+        scale: facets.scale,
+        codePage: facets.codePage,
         errorRowDisposition: e.errorRowDisposition,
         truncationRowDisposition: e.truncationRowDisposition,
-        properties: [
-          { name: 'Expression', dataType: 'System.String', value: e.expression },
-          { name: 'FriendlyExpression', dataType: 'System.String', value: e.expression }
-        ]
+        properties: nextProps
       }
+      const cleaned: Record<string, unknown> = { ...baseWithoutFacets }
+      if (facets.length === undefined) delete cleaned.length
+      if (facets.precision === undefined) delete cleaned.precision
+      if (facets.scale === undefined) delete cleaned.scale
+      if (facets.codePage === undefined) delete cleaned.codePage
+      return cleaned as unknown as SsisDataFlowColumnDetailDto
     })
 
+  const existingInByLid = new Map<string, SsisDataFlowColumnDetailDto>()
+  const existingInByName = new Map<string, SsisDataFlowColumnDetailDto>()
+  for (const col of baseIn.inputColumns) {
+    if (col.lineageId) existingInByLid.set(col.lineageId, col)
+    existingInByName.set((col.cachedName || col.name).toLowerCase(), col)
+  }
+
   const replaceEntries = config.entries.filter(e => e.action === 'replace' && (e.replaceColumnLineageId || e.replaceColumnName))
-  const existingReadOnlyInputs = baseIn.inputColumns.filter(c => c.usageType?.toLowerCase() !== 'readwrite')
-  const replaceInputs: SsisDataFlowColumnDetailDto[] = replaceEntries.map(e => {
+  const seenReplaceLids = new Set<string>()
+  const replaceInputs: SsisDataFlowColumnDetailDto[] = []
+  for (const e of replaceEntries) {
     const colName = e.replaceColumnName || e.name
-    const lid = e.replaceColumnLineageId || e.lineageId || colName
-    const colRef = `${baseIn.refId || baseIn.id}.Columns[${colName}]`
+    const existing = (e.replaceColumnLineageId ? existingInByLid.get(e.replaceColumnLineageId) : undefined)
+      ?? (e.lineageId ? existingInByLid.get(e.lineageId) : undefined)
+      ?? existingInByName.get(colName.toLowerCase())
+    const lid = e.replaceColumnLineageId || e.lineageId || existing?.lineageId || colName
+    const lidKey = lid.toLowerCase()
+    if (seenReplaceLids.has(lidKey)) continue
+    seenReplaceLids.add(lidKey)
+    if (existing?.lineageId) seenReplaceLids.add(existing.lineageId.toLowerCase())
+    if (existing && !existing.lineageId) seenReplaceLids.add((existing.cachedName || existing.name).toLowerCase())
+    const colRef = existing?.refId || `${baseIn.refId || baseIn.id}.Columns[${colName}]`
     const dt = e.dataType || 'wstr'
     const facets = normalizeDerivedColumnFacets(dt, e)
-    return {
-      id: colRef,
+    const exprs = resolvePreservedExpression(existing?.properties, e.expression)
+    const nextProps = upsertDfProps(existing?.properties, {
+      Expression: { value: exprs.expression, dataType: 'System.String' },
+      FriendlyExpression: { value: exprs.friendlyExpression, dataType: 'System.String' }
+    })
+    const baseWithoutFacets: SsisDataFlowColumnDetailDto = {
+      ...(existing ?? {}),
+      id: existing?.id || colRef,
       refId: colRef,
       name: colName,
-      cachedName: colName,
+      cachedName: existing?.cachedName || colName,
       lineageId: lid,
       usageType: 'readWrite',
       dataType: dt,
-      ...(facets.length !== undefined ? { length: facets.length } : {}),
-      ...(facets.precision !== undefined ? { precision: facets.precision } : {}),
-      ...(facets.scale !== undefined ? { scale: facets.scale } : {}),
-      ...(facets.codePage !== undefined ? { codePage: facets.codePage } : {}),
+      length: facets.length,
+      precision: facets.precision,
+      scale: facets.scale,
+      codePage: facets.codePage,
       errorRowDisposition: e.errorRowDisposition,
       truncationRowDisposition: e.truncationRowDisposition,
-      properties: [
-        { name: 'Expression', dataType: 'System.String', value: e.expression },
-        { name: 'FriendlyExpression', dataType: 'System.String', value: e.expression }
-      ]
+      properties: nextProps
     }
+    const cleaned: Record<string, unknown> = { ...baseWithoutFacets }
+    if (facets.length === undefined) delete cleaned.length
+    if (facets.precision === undefined) delete cleaned.precision
+    if (facets.scale === undefined) delete cleaned.scale
+    if (facets.codePage === undefined) delete cleaned.codePage
+    replaceInputs.push(cleaned as unknown as SsisDataFlowColumnDetailDto)
+  }
+
+  const seenReadOnlyLids = new Set<string>()
+  const existingReadOnlyInputs = baseIn.inputColumns.filter(c => {
+    if (c.usageType?.toLowerCase() === 'readwrite') return false
+    const key = (c.lineageId || c.cachedName || c.name).toLowerCase()
+    if (seenReplaceLids.has(key) || seenReadOnlyLids.has(key)) return false
+    seenReadOnlyLids.add(key)
+    return true
   })
 
   const updatedInput: SsisDataFlowInputDetailDto = {
@@ -1292,6 +1593,7 @@ export function applyDerivedColumnConfig(
     outputColumns: addCols
   }
   const nextColumns: SsisDataFlowColumnDto[] = [
+    ...comp.columns.filter(c => c.isErrorColumn),
     ...addCols.map(c => ({
       lineageId: c.lineageId || c.name,
       name: c.name,
@@ -1318,7 +1620,7 @@ export function applyDerivedColumnConfig(
     ...(config.description ? { description: config.description } : { description: undefined }),
     inputDetails: [updatedInput, ...(comp.inputDetails?.slice(1) ?? [])],
     outputDetails: [updatedOut, ...otherOutputs],
-    columns: nextColumns.length > 0 ? nextColumns : comp.columns
+    columns: nextColumns
   }
 }
 
@@ -1353,6 +1655,11 @@ export interface LookupOutputMapping {
   readonly replaceColumnLineageId?: string
   readonly dataType: string
   readonly length?: number
+  readonly precision?: number
+  readonly scale?: number
+  readonly codePage?: number
+  readonly errorRowDisposition?: string
+  readonly truncationRowDisposition?: string
 }
 
 export interface LookupConfig {
@@ -1413,7 +1720,12 @@ export function parseLookupConfig(comp: SsisDataFlowComponentDto): LookupConfig 
           outputAlias: col.cachedName || col.name,
           replaceColumnLineageId: col.lineageId,
           dataType: col.dataType ?? 'wstr',
-          ...(col.length !== undefined ? { length: col.length } : {})
+          ...(col.length !== undefined ? { length: col.length } : {}),
+          ...(col.precision !== undefined ? { precision: col.precision } : {}),
+          ...(col.scale !== undefined ? { scale: col.scale } : {}),
+          ...(col.codePage !== undefined ? { codePage: col.codePage } : {}),
+          ...(col.errorRowDisposition ? { errorRowDisposition: col.errorRowDisposition } : {}),
+          ...(col.truncationRowDisposition ? { truncationRowDisposition: col.truncationRowDisposition } : {})
         })
       }
     })
@@ -1433,7 +1745,12 @@ export function parseLookupConfig(comp: SsisDataFlowComponentDto): LookupConfig 
         mode: 'add',
         outputAlias: col.name,
         dataType: col.dataType ?? 'wstr',
-        ...(col.length !== undefined ? { length: col.length } : {})
+        ...(col.length !== undefined ? { length: col.length } : {}),
+        ...(col.precision !== undefined ? { precision: col.precision } : {}),
+        ...(col.scale !== undefined ? { scale: col.scale } : {}),
+        ...(col.codePage !== undefined ? { codePage: col.codePage } : {}),
+        ...(col.errorRowDisposition ? { errorRowDisposition: col.errorRowDisposition } : {}),
+        ...(col.truncationRowDisposition ? { truncationRowDisposition: col.truncationRowDisposition } : {})
       })
     })
   }
@@ -1462,6 +1779,7 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
   const connTypeCode = config.connectionType === 'Cache' ? '1' : '0'
   const noMatchCode = config.noMatchBehavior === 'RedirectRowsToNoMatchOutput' ? '1' : '0'
   const connName = config.connectionType === 'Cache' ? 'CacheConnection' : 'OleDbConnection'
+  const oppositeConnName = config.connectionType === 'Cache' ? 'OleDbConnection' : 'CacheConnection'
 
   const nextProps = upsertDfProps(comp.properties, {
     CacheType: { value: cacheCode, dataType: 'System.Int32' },
@@ -1469,14 +1787,27 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
     NoMatchBehavior: { value: noMatchCode, dataType: 'System.Int32' },
     SqlCommand: { value: effectiveSql, dataType: 'System.String' }
   })
-  const nextConns = upsertDfConnection(comp.connections, connName, config.connectionManagerRef, config.connectionManagerId)
+  const prunedConns = (comp.connections ?? []).filter(c => c.name.toLowerCase() !== oppositeConnName.toLowerCase())
+  const nextConns = upsertDfConnection(prunedConns, connName, config.connectionManagerRef, config.connectionManagerId)
 
   const baseIn = ensureInputDetail(comp)
   const inRef = baseIn.refId || baseIn.id
-  const joinByLid = new Map<string, LookupJoinMapping>()
+
+  const existingInByLid = new Map<string, SsisDataFlowColumnDetailDto[]>()
+  for (const col of baseIn.inputColumns) {
+    const key = col.lineageId || col.cachedName || col.name
+    const arr = existingInByLid.get(key)
+    if (arr) arr.push(col)
+    else existingInByLid.set(key, [col])
+  }
+
+  const joinsByLid = new Map<string, LookupJoinMapping[]>()
   for (const j of config.joins) {
     if (j.inputColumnName.trim() && j.lookupColumnName.trim()) {
-      joinByLid.set(j.inputColumnLineageId || j.inputColumnName, j)
+      const key = j.inputColumnLineageId || j.inputColumnName
+      const list = joinsByLid.get(key)
+      if (list) list.push(j)
+      else joinsByLid.set(key, [j])
     }
   }
   const repByLid = new Map<string, LookupOutputMapping>()
@@ -1485,28 +1816,103 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
       repByLid.set(o.replaceColumnLineageId || o.outputAlias, o)
     }
   }
-  const allKeys = new Set([...joinByLid.keys(), ...repByLid.keys()])
-  const nextInputCols: SsisDataFlowColumnDetailDto[] = [...allKeys].map(key => {
-    const j = joinByLid.get(key)
-    const r = repByLid.get(key)
-    const colName = j?.inputColumnName || r?.outputAlias || key
-    const props: SsisDataFlowPropertyDto[] = []
-    if (j) props.push({ name: 'JoinToReferenceColumn', dataType: 'System.String', value: j.lookupColumnName.trim() })
-    if (r) props.push({ name: 'CopyFromReferenceColumn', dataType: 'System.String', value: r.lookupColumnName.trim() })
-    return {
-      id: `${inRef}.Columns[${colName}]`,
-      refId: `${inRef}.Columns[${colName}]`,
-      name: colName,
-      cachedName: colName,
-      lineageId: key,
-      usageType: r ? 'readWrite' : 'readOnly',
-      properties: props
+
+  const allKeys = new Set([...joinsByLid.keys(), ...repByLid.keys()])
+  const nextInputCols: SsisDataFlowColumnDetailDto[] = []
+  for (const key of allKeys) {
+    const joins = joinsByLid.get(key) ?? []
+    const rep = repByLid.get(key)
+    const existingList = existingInByLid.get(key) ?? []
+
+    if (joins.length <= 1) {
+      const j = joins[0]
+      const existing = existingList[0]
+      const colName = j?.inputColumnName || rep?.outputAlias || existing?.cachedName || existing?.name || key
+      const baseProps = dropDfProps(existing?.properties, ['JoinToReferenceColumn', 'CopyFromReferenceColumn'])
+      const propUpdates: Record<string, { readonly value: string; readonly dataType: string }> = {}
+      if (j) propUpdates.JoinToReferenceColumn = { value: j.lookupColumnName.trim(), dataType: 'System.String' }
+      if (rep) propUpdates.CopyFromReferenceColumn = { value: rep.lookupColumnName.trim(), dataType: 'System.String' }
+      const colRef = existing?.refId || `${inRef}.Columns[${colName}]`
+      nextInputCols.push({
+        ...(existing ?? {}),
+        id: existing?.id || colRef,
+        refId: colRef,
+        name: colName,
+        cachedName: existing?.cachedName || colName,
+        lineageId: key,
+        ...(rep?.dataType ? { dataType: rep.dataType } : {}),
+        ...(rep?.length !== undefined ? { length: rep.length } : {}),
+        ...(rep?.precision !== undefined ? { precision: rep.precision } : {}),
+        ...(rep?.scale !== undefined ? { scale: rep.scale } : {}),
+        ...(rep?.codePage !== undefined ? { codePage: rep.codePage } : {}),
+        ...(rep?.errorRowDisposition ? { errorRowDisposition: rep.errorRowDisposition } : {}),
+        ...(rep?.truncationRowDisposition ? { truncationRowDisposition: rep.truncationRowDisposition } : {}),
+        usageType: rep ? 'readWrite' : 'readOnly',
+        properties: upsertDfProps(baseProps, propUpdates)
+      })
+    } else {
+      const usedExisting = new Set<SsisDataFlowColumnDetailDto>()
+      const matchedByJoin: (SsisDataFlowColumnDetailDto | undefined)[] = joins.map(j => {
+        const targetRef = j.lookupColumnName.trim().toLowerCase()
+        const exact = existingList.find(c => !usedExisting.has(c) && getDfPropVal(c.properties, 'JoinToReferenceColumn').toLowerCase() === targetRef)
+        if (exact) usedExisting.add(exact)
+        return exact
+      })
+      for (let i = 0; i < joins.length; i++) {
+        if (!matchedByJoin[i]) {
+          const fallback = existingList.find(c => !usedExisting.has(c))
+          if (fallback) {
+            usedExisting.add(fallback)
+            matchedByJoin[i] = fallback
+          }
+        }
+      }
+      const usedRefs = new Set<string>()
+      joins.forEach((j, idx) => {
+        const existing = matchedByJoin[idx]
+        const attachRep = idx === 0 ? rep : undefined
+        const colName = j.inputColumnName || attachRep?.outputAlias || existing?.cachedName || existing?.name || key
+        const baseProps = dropDfProps(existing?.properties, ['JoinToReferenceColumn', 'CopyFromReferenceColumn'])
+        const propUpdates: Record<string, { readonly value: string; readonly dataType: string }> = {
+          JoinToReferenceColumn: { value: j.lookupColumnName.trim(), dataType: 'System.String' }
+        }
+        if (attachRep) propUpdates.CopyFromReferenceColumn = { value: attachRep.lookupColumnName.trim(), dataType: 'System.String' }
+        let colRef = existing?.refId || (idx === 0 ? `${inRef}.Columns[${colName}]` : `${inRef}.Columns[${colName}_${idx + 1}]`)
+        if (usedRefs.has(colRef)) {
+          let suffix = idx + 1
+          while (usedRefs.has(`${inRef}.Columns[${colName}_${suffix}]`)) suffix++
+          colRef = `${inRef}.Columns[${colName}_${suffix}]`
+        }
+        usedRefs.add(colRef)
+        nextInputCols.push({
+          ...(existing ?? {}),
+          id: existing?.id && !usedRefs.has(`id:${existing.id}`) ? existing.id : colRef,
+          refId: colRef,
+          name: colName,
+          cachedName: existing?.cachedName || colName,
+          lineageId: key,
+          ...(attachRep?.dataType ? { dataType: attachRep.dataType } : {}),
+          ...(attachRep?.length !== undefined ? { length: attachRep.length } : {}),
+          ...(attachRep?.precision !== undefined ? { precision: attachRep.precision } : {}),
+          ...(attachRep?.scale !== undefined ? { scale: attachRep.scale } : {}),
+          ...(attachRep?.codePage !== undefined ? { codePage: attachRep.codePage } : {}),
+          ...(attachRep?.errorRowDisposition ? { errorRowDisposition: attachRep.errorRowDisposition } : {}),
+          ...(attachRep?.truncationRowDisposition ? { truncationRowDisposition: attachRep.truncationRowDisposition } : {}),
+          usageType: attachRep ? 'readWrite' : 'readOnly',
+          properties: upsertDfProps(baseProps, propUpdates)
+        })
+        if (existing?.id) usedRefs.add(`id:${existing.id}`)
+      })
     }
-  })
+  }
+
+  const nextInputDisposition = config.noMatchBehavior === 'IgnoreFailure'
+    ? 'IgnoreFailure'
+    : (baseIn.errorRowDisposition === 'RedirectRow' ? 'RedirectRow' : 'FailComponent')
 
   const updatedIn: SsisDataFlowInputDetailDto = {
     ...baseIn,
-    errorRowDisposition: config.noMatchBehavior === 'IgnoreFailure' ? 'IgnoreFailure' : 'FailComponent',
+    errorRowDisposition: nextInputDisposition,
     inputColumns: nextInputCols
   }
 
@@ -1515,22 +1921,47 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
   const otherOutputs = (comp.outputDetails ?? []).filter(o => o.id !== baseMatchOut.id)
   const outRef = baseMatchOut.refId || baseMatchOut.id
 
+  const existingMatchByLid = new Map<string, SsisDataFlowColumnDetailDto>()
+  const existingMatchById = new Map<string, SsisDataFlowColumnDetailDto>()
+  const existingMatchByName = new Map<string, SsisDataFlowColumnDetailDto>()
+  for (const col of baseMatchOut.outputColumns) {
+    if (col.lineageId) existingMatchByLid.set(col.lineageId, col)
+    if (col.id) existingMatchById.set(col.id, col)
+    existingMatchByName.set(col.name.toLowerCase(), col)
+  }
+
   const nextMatchCols: SsisDataFlowColumnDetailDto[] = config.outputs
     .filter(o => o.mode === 'add' && o.lookupColumnName.trim().length > 0)
     .map(o => {
       const alias = (o.outputAlias.trim() || o.lookupColumnName.trim())
+      const existing = (o.lineageId ? existingMatchByLid.get(o.lineageId) : undefined)
+        ?? (o.colId ? existingMatchById.get(o.colId) : undefined)
+        ?? existingMatchByName.get(alias.toLowerCase())
       const fallbackRef = `${outRef}.Columns[${alias}]`
-      const colRef = o.refId || fallbackRef
+      const colRef = o.refId || existing?.refId || fallbackRef
+      const nextColProps = upsertDfProps(existing?.properties, {
+        CopyFromReferenceColumn: { value: o.lookupColumnName.trim(), dataType: 'System.String' }
+      })
+      const nextLength = o.length !== undefined ? o.length : existing?.length
+      const nextPrecision = o.precision !== undefined ? o.precision : existing?.precision
+      const nextScale = o.scale !== undefined ? o.scale : existing?.scale
+      const nextCodePage = o.codePage !== undefined ? o.codePage : existing?.codePage
+      const nextErrDisp = o.errorRowDisposition ?? existing?.errorRowDisposition
+      const nextTruncDisp = o.truncationRowDisposition ?? existing?.truncationRowDisposition
       return {
-        id: o.colId || colRef,
+        ...(existing ?? {}),
+        id: o.colId || existing?.id || colRef,
         refId: colRef,
         name: alias,
-        lineageId: o.lineageId || colRef,
-        dataType: o.dataType || 'wstr',
-        ...(o.length !== undefined ? { length: o.length } : {}),
-        properties: [
-          { name: 'CopyFromReferenceColumn', dataType: 'System.String', value: o.lookupColumnName.trim() }
-        ]
+        lineageId: o.lineageId || existing?.lineageId || colRef,
+        dataType: o.dataType || existing?.dataType || 'wstr',
+        ...(nextLength !== undefined ? { length: nextLength } : {}),
+        ...(nextPrecision !== undefined ? { precision: nextPrecision } : {}),
+        ...(nextScale !== undefined ? { scale: nextScale } : {}),
+        ...(nextCodePage !== undefined ? { codePage: nextCodePage } : {}),
+        ...(nextErrDisp ? { errorRowDisposition: nextErrDisp } : {}),
+        ...(nextTruncDisp ? { truncationRowDisposition: nextTruncDisp } : {}),
+        properties: nextColProps
       }
     })
 
@@ -1604,44 +2035,62 @@ export function applyConditionalSplitConfig(
 ): SsisDataFlowComponentDto {
   const compRef = comp.refId || comp.id
   const syncInputId = comp.inputs[0]?.refId ?? comp.inputs[0]?.id ?? `${compRef}.Inputs[Conditional Split Input]`
-  const errorOutputs = (comp.outputDetails ?? []).filter(o => o.isErrorOut)
+  const existingOutputs = comp.outputDetails ?? []
+  const errorOutputs = existingOutputs.filter(o => o.isErrorOut)
+  const existingDefault = existingOutputs.find(o => !o.isErrorOut && getDfPropVal(o.properties, 'IsDefaultOut').toLowerCase() === 'true')
+  const existingById = new Map<string, SsisDataFlowOutputDetailDto>()
+  const existingByRefId = new Map<string, SsisDataFlowOutputDetailDto>()
+  for (const out of existingOutputs) {
+    if (out.isErrorOut || out === existingDefault) continue
+    if (out.id) existingById.set(out.id, out)
+    if (out.refId) existingByRefId.set(out.refId, out)
+  }
 
   const branchOutputs: SsisDataFlowOutputDetailDto[] = config.branches
     .filter(b => b.outputName.trim().length > 0)
     .map((b, idx) => {
       const name = b.outputName.trim()
-      const refId = b.refId || `${compRef}.Outputs[${name}]`
+      const existing = (b.refId ? existingByRefId.get(b.refId) : undefined)
+        ?? (b.id ? existingById.get(b.id) : undefined)
+      const refId = existing?.refId || b.refId || `${compRef}.Outputs[${name}]`
+      const id = existing?.id || refId
+      const exprs = resolvePreservedExpression(existing?.properties, b.condition)
+      const nextProps = upsertDfProps(existing?.properties, {
+        Expression: { value: exprs.expression, dataType: 'System.String' },
+        FriendlyExpression: { value: exprs.friendlyExpression, dataType: 'System.String' },
+        EvaluationOrder: { value: String(idx), dataType: 'System.Int32' }
+      })
       return {
-        id: b.id || refId,
+        ...(existing ?? {}),
+        id,
         refId,
         name,
         isErrorOut: false,
-        synchronousInputId: syncInputId,
-        exclusionGroup: 1,
-        properties: [
-          { name: 'Expression', dataType: 'System.String', value: b.condition },
-          { name: 'FriendlyExpression', dataType: 'System.String', value: b.condition },
-          { name: 'EvaluationOrder', dataType: 'System.Int32', value: String(idx) }
-        ],
-        outputColumns: [],
-        externalMetadataColumns: []
+        synchronousInputId: existing?.synchronousInputId || syncInputId,
+        exclusionGroup: existing?.exclusionGroup ?? 1,
+        properties: nextProps,
+        outputColumns: existing?.outputColumns ?? [],
+        externalMetadataColumns: existing?.externalMetadataColumns ?? []
       }
     })
 
   const defaultName = config.defaultOutputName.trim() || 'Conditional Split Default Output'
-  const defaultRefId = config.defaultOutputRefId || `${compRef}.Outputs[${defaultName}]`
+  const defaultRefId = config.defaultOutputRefId || existingDefault?.refId || `${compRef}.Outputs[${defaultName}]`
+  const defaultId = config.defaultOutputId || existingDefault?.id || defaultRefId
+  const defaultProps = upsertDfProps(existingDefault?.properties, {
+    IsDefaultOut: { value: 'true', dataType: 'System.Boolean' }
+  })
   const defaultOutput: SsisDataFlowOutputDetailDto = {
-    id: config.defaultOutputId || defaultRefId,
+    ...(existingDefault ?? {}),
+    id: defaultId,
     refId: defaultRefId,
     name: defaultName,
     isErrorOut: false,
-    synchronousInputId: syncInputId,
-    exclusionGroup: 1,
-    properties: [
-      { name: 'IsDefaultOut', dataType: 'System.Boolean', value: 'true' }
-    ],
-    outputColumns: [],
-    externalMetadataColumns: []
+    synchronousInputId: existingDefault?.synchronousInputId || syncInputId,
+    exclusionGroup: existingDefault?.exclusionGroup ?? 1,
+    properties: defaultProps,
+    outputColumns: existingDefault?.outputColumns ?? [],
+    externalMetadataColumns: existingDefault?.externalMetadataColumns ?? []
   }
 
   const allOutputs = [...branchOutputs, defaultOutput, ...errorOutputs]
@@ -1748,8 +2197,30 @@ export function applyOleDbSourceConfig(comp: SsisDataFlowComponentDto, config: O
   }
 }
 
-export const oleDbDestAccessModes = ['OpenRowset', 'FastLoad'] as const
+export const oleDbDestAccessModes = [
+  'OpenRowset',
+  'OpenRowsetFromVariable',
+  'SqlCommand',
+  'FastLoad',
+  'OpenRowsetFromVariableFastLoad'
+] as const
 export type OleDbDestAccessMode = typeof oleDbDestAccessModes[number]
+
+function parseOleDbDestAccessMode(raw: string): OleDbDestAccessMode {
+  if (raw === '0') return 'OpenRowset'
+  if (raw === '1') return 'OpenRowsetFromVariable'
+  if (raw === '2') return 'SqlCommand'
+  if (raw === '4') return 'OpenRowsetFromVariableFastLoad'
+  return 'FastLoad'
+}
+
+function serializeOleDbDestAccessMode(mode: OleDbDestAccessMode): string {
+  if (mode === 'OpenRowset') return '0'
+  if (mode === 'OpenRowsetFromVariable') return '1'
+  if (mode === 'SqlCommand') return '2'
+  if (mode === 'OpenRowsetFromVariableFastLoad') return '4'
+  return '3'
+}
 
 export interface DestinationColumnMapping {
   readonly id: string
@@ -1766,6 +2237,8 @@ export interface OleDbDestinationConfig {
   readonly connectionManagerId?: string
   readonly accessMode: OleDbDestAccessMode
   readonly openRowset: string
+  readonly openRowsetVariable?: string
+  readonly sqlCommand?: string
   readonly commandTimeout: number
   readonly fastLoadKeepIdentity: boolean
   readonly fastLoadKeepNulls: boolean
@@ -1816,9 +2289,52 @@ export function serializeFastLoadOptions(opts: {
   return parts.join(',')
 }
 
+function mergeDestinationInputColumns(
+  baseIn: SsisDataFlowInputDetailDto,
+  mappings: readonly DestinationColumnMapping[],
+  externalColumns: readonly SsisDataFlowColumnDetailDto[]
+): { readonly inputColumns: readonly SsisDataFlowColumnDetailDto[]; readonly externalMetadataColumns: readonly SsisDataFlowColumnDetailDto[] } {
+  const inRef = baseIn.refId || baseIn.id
+  const existingByLid = new Map<string, SsisDataFlowColumnDetailDto>()
+  const existingByName = new Map<string, SsisDataFlowColumnDetailDto>()
+  for (const col of baseIn.inputColumns) {
+    if (col.lineageId) existingByLid.set(col.lineageId, col)
+    existingByName.set((col.cachedName || col.name).toLowerCase(), col)
+  }
+
+  const extCols: SsisDataFlowColumnDetailDto[] = [...externalColumns]
+  const nextInputCols: SsisDataFlowColumnDetailDto[] = mappings
+    .filter(m => m.inputColumnName.trim() && m.externalColumnName.trim())
+    .map(m => {
+      const extName = m.externalColumnName.trim()
+      const matchedExt = extCols.find(c =>
+        (m.externalColumnId && (c.refId || c.id) === m.externalColumnId)
+        || c.name.toLowerCase() === extName.toLowerCase()
+      )
+      const extRef = m.externalColumnId || matchedExt?.refId || matchedExt?.id || `${inRef}.ExternalColumns[${extName}]`
+      if (!matchedExt) {
+        extCols.push({ id: extRef, refId: extRef, name: extName })
+      }
+      const inColName = m.inputColumnName.trim()
+      const existing = (m.inputColumnLineageId ? existingByLid.get(m.inputColumnLineageId) : undefined)
+        ?? existingByName.get(inColName.toLowerCase())
+      const colRef = existing?.refId || `${inRef}.Columns[${inColName}]`
+      return {
+        ...(existing ?? {}),
+        id: existing?.id || colRef,
+        refId: colRef,
+        name: inColName,
+        cachedName: existing?.cachedName || inColName,
+        lineageId: m.inputColumnLineageId || existing?.lineageId || inColName,
+        externalMetadataColumnId: extRef
+      }
+    })
+  return { inputColumns: nextInputCols, externalMetadataColumns: extCols }
+}
+
 export function parseOleDbDestinationConfig(comp: SsisDataFlowComponentDto): OleDbDestinationConfig {
   const accessRaw = getDfPropVal(comp.properties, 'AccessMode', '3')
-  const accessMode: OleDbDestAccessMode = accessRaw === '0' ? 'OpenRowset' : 'FastLoad'
+  const accessMode = parseOleDbDestAccessMode(accessRaw)
   const timeoutRaw = Number.parseInt(getDfPropVal(comp.properties, 'CommandTimeout', '0'), 10)
   const commitRaw = Number.parseInt(getDfPropVal(comp.properties, 'FastLoadMaxInsertCommitSize', '2147483647'), 10)
   const flOpts = parseFastLoadOptions(getDfPropVal(comp.properties, 'FastLoadOptions', 'TABLOCK,CHECK_CONSTRAINTS'))
@@ -1843,6 +2359,8 @@ export function parseOleDbDestinationConfig(comp: SsisDataFlowComponentDto): Ole
     ...(comp.connections?.[0]?.connectionManagerId ? { connectionManagerId: comp.connections[0].connectionManagerId } : {}),
     accessMode,
     openRowset: getDfPropVal(comp.properties, 'OpenRowset') || comp.openRowset || '',
+    openRowsetVariable: getDfPropVal(comp.properties, 'OpenRowsetVariable'),
+    sqlCommand: getDfPropVal(comp.properties, 'SqlCommand') || comp.sqlCommand || '',
     commandTimeout: Number.isFinite(timeoutRaw) && timeoutRaw >= 0 ? timeoutRaw : 0,
     fastLoadKeepIdentity: getDfPropVal(comp.properties, 'FastLoadKeepIdentity', 'false').toLowerCase() === 'true',
     fastLoadKeepNulls: getDfPropVal(comp.properties, 'FastLoadKeepNulls', 'false').toLowerCase() === 'true',
@@ -1867,44 +2385,43 @@ export function applyOleDbDestinationConfig(
     extraTokens: prevExtra
   })
 
-  const nextProps = upsertDfProps(comp.properties, {
-    AccessMode: { value: config.accessMode === 'FastLoad' ? '3' : '0', dataType: 'System.Int32' },
+  const propUpdates: Record<string, { readonly value: string | undefined; readonly dataType?: string }> = {
+    AccessMode: { value: serializeOleDbDestAccessMode(config.accessMode), dataType: 'System.Int32' },
     OpenRowset: { value: config.openRowset, dataType: 'System.String' },
     CommandTimeout: { value: String(Math.max(0, Math.floor(config.commandTimeout))), dataType: 'System.Int32' },
     FastLoadKeepIdentity: { value: config.fastLoadKeepIdentity ? 'true' : 'false', dataType: 'System.Boolean' },
     FastLoadKeepNulls: { value: config.fastLoadKeepNulls ? 'true' : 'false', dataType: 'System.Boolean' },
     FastLoadOptions: { value: fastLoadOptions, dataType: 'System.String' },
     FastLoadMaxInsertCommitSize: { value: String(Math.max(0, Math.floor(config.fastLoadMaxInsertCommitSize))), dataType: 'System.Int32' }
-  })
+  }
+  const needsRowsetVar = config.accessMode === 'OpenRowsetFromVariable'
+    || config.accessMode === 'OpenRowsetFromVariableFastLoad'
+    || Boolean(findDfProp(comp.properties, 'OpenRowsetVariable'))
+    || Boolean(config.openRowsetVariable)
+  if (config.openRowsetVariable !== undefined && needsRowsetVar) {
+    propUpdates.OpenRowsetVariable = { value: config.openRowsetVariable, dataType: 'System.String' }
+  }
+  const needsSqlCmd = config.accessMode === 'SqlCommand'
+    || Boolean(findDfProp(comp.properties, 'SqlCommand'))
+    || Boolean(config.sqlCommand)
+  if (config.sqlCommand !== undefined && needsSqlCmd) {
+    propUpdates.SqlCommand = { value: config.sqlCommand, dataType: 'System.String' }
+  }
+
+  const nextProps = upsertDfProps(comp.properties, propUpdates)
   const nextConns = upsertDfConnection(comp.connections, 'OleDbConnection', config.connectionManagerRef, config.connectionManagerId)
   const baseIn = ensureInputDetail(comp)
-  const inRef = baseIn.refId || baseIn.id
-
-  const extCols: SsisDataFlowColumnDetailDto[] = [...config.externalColumns]
-  const nextInputCols: SsisDataFlowColumnDetailDto[] = config.mappings
-    .filter(m => m.inputColumnName.trim() && m.externalColumnName.trim())
-    .map(m => {
-      const extName = m.externalColumnName.trim()
-      const extRef = m.externalColumnId || `${inRef}.ExternalColumns[${extName}]`
-      if (!extCols.some(c => (c.refId || c.id) === extRef || c.name.toLowerCase() === extName.toLowerCase())) {
-        extCols.push({ id: extRef, refId: extRef, name: extName })
-      }
-      const inColName = m.inputColumnName.trim()
-      return {
-        id: `${inRef}.Columns[${inColName}]`,
-        refId: `${inRef}.Columns[${inColName}]`,
-        name: inColName,
-        cachedName: inColName,
-        lineageId: m.inputColumnLineageId || inColName,
-        externalMetadataColumnId: extRef
-      }
-    })
+  const merged = mergeDestinationInputColumns(baseIn, config.mappings, config.externalColumns)
 
   const updatedIn: SsisDataFlowInputDetailDto = {
     ...baseIn,
-    inputColumns: nextInputCols,
-    externalMetadataColumns: extCols
+    inputColumns: merged.inputColumns,
+    externalMetadataColumns: merged.externalMetadataColumns
   }
+
+  const nextSqlCommand = config.sqlCommand !== undefined
+    ? (config.sqlCommand || undefined)
+    : comp.sqlCommand
 
   return {
     ...comp,
@@ -1912,6 +2429,7 @@ export function applyOleDbDestinationConfig(
     ...(config.description ? { description: config.description } : { description: undefined }),
     connectionManagerRef: config.connectionManagerRef || undefined,
     openRowset: config.openRowset || undefined,
+    sqlCommand: nextSqlCommand,
     properties: nextProps,
     connections: nextConns,
     inputDetails: [updatedIn, ...(comp.inputDetails?.slice(1) ?? [])]
@@ -2013,32 +2531,12 @@ export function applyFlatFileDestinationConfig(
   })
   const nextConns = upsertDfConnection(comp.connections, 'FlatFileConnection', config.connectionManagerRef, config.connectionManagerId)
   const baseIn = ensureInputDetail(comp)
-  const inRef = baseIn.refId || baseIn.id
-
-  const extCols: SsisDataFlowColumnDetailDto[] = [...config.externalColumns]
-  const nextInputCols: SsisDataFlowColumnDetailDto[] = config.mappings
-    .filter(m => m.inputColumnName.trim() && m.externalColumnName.trim())
-    .map(m => {
-      const extName = m.externalColumnName.trim()
-      const extRef = m.externalColumnId || `${inRef}.ExternalColumns[${extName}]`
-      if (!extCols.some(c => (c.refId || c.id) === extRef || c.name.toLowerCase() === extName.toLowerCase())) {
-        extCols.push({ id: extRef, refId: extRef, name: extName })
-      }
-      const inColName = m.inputColumnName.trim()
-      return {
-        id: `${inRef}.Columns[${inColName}]`,
-        refId: `${inRef}.Columns[${inColName}]`,
-        name: inColName,
-        cachedName: inColName,
-        lineageId: m.inputColumnLineageId || inColName,
-        externalMetadataColumnId: extRef
-      }
-    })
+  const merged = mergeDestinationInputColumns(baseIn, config.mappings, config.externalColumns)
 
   const updatedIn: SsisDataFlowInputDetailDto = {
     ...baseIn,
-    inputColumns: nextInputCols,
-    externalMetadataColumns: extCols
+    inputColumns: merged.inputColumns,
+    externalMetadataColumns: merged.externalMetadataColumns
   }
 
   return {

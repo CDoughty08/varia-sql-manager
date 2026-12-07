@@ -4,6 +4,8 @@ import type { SsisHostSupervisor } from './supervisor'
 
 export interface SsisHostMetadataRefreshClientDeps {
   readonly host: Pick<SsisHostSupervisor, 'supported' | 'stageSnapshot' | 'request'>
+    & Partial<Pick<SsisHostSupervisor, 'abortStage'>>
+    & { readonly supportsMetadataRefresh?: boolean }
   /** Optional override for inline vs chunked stage threshold (defaults to 2 MiB per docs/ssis-studio-plan.md). */
   readonly inlineThresholdBytes?: number
   /** Optional file reader (injectable for tests). */
@@ -45,8 +47,12 @@ export class SsisHostMetadataClient {
     this.statSize = deps.statPackageSize ?? (async path => (await stat(path)).size)
   }
 
+  get supportsMetadataRefresh(): boolean {
+    return this.deps.host.supported && this.deps.host.supportsMetadataRefresh !== false
+  }
+
   get supported(): boolean {
-    return this.deps.host.supported
+    return this.supportsMetadataRefresh
   }
 
   async refreshMetadata(input: HostMetadataRefreshInput): Promise<HostMetadataRefreshResult> {
@@ -61,7 +67,7 @@ export class SsisHostMetadataClient {
       }
     }
 
-    if (!this.deps.host.supported) {
+    if (!this.supportsMetadataRefresh) {
       return {
         ok: false,
         status: 'unsupported',
@@ -147,9 +153,15 @@ export class SsisHostMetadataClient {
             ...(input.targetBand ? { targetBand: input.targetBand } : {})
           })
         } catch (error) {
-          await this.deps.host.request('ssisHost.stage.abort', { stageId: staged.stageId }, {
-            generation: staged.generation
-          }).catch(() => {})
+          if (this.deps.host.abortStage) {
+            await this.deps.host.abortStage(staged.stageId, {
+              generation: staged.generation
+            }).catch(() => {})
+          } else {
+            await this.deps.host.request('ssisHost.stage.abort', { stageId: staged.stageId }, {
+              generation: staged.generation
+            }).catch(() => {})
+          }
           throw error
         }
       }

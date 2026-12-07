@@ -1,5 +1,6 @@
 import { spawn as spawnProcess, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:net'
+import { isSafeSshFilePath } from '../../shared/ssis-studio/remote-hosts.ts'
 
 export interface SshTunnelConfig {
   readonly sshHost: string
@@ -31,7 +32,6 @@ export interface SshTunnelRunnerDeps {
 }
 
 const CONTROL_OR_WHITESPACE = /[\x00-\x1f\x7f\s]/
-const CONTROL_OR_CRLF = /[\x00-\x1f\x7f\r\n]/
 const SAFE_HOSTNAME = /^[A-Za-z0-9._:\-[\]]+$/
 const SAFE_USERNAME = /^[A-Za-z0-9._@\\-]+$/
 const ANSI_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g
@@ -123,16 +123,16 @@ export function buildHardenedSshArgs(config: SshTunnelConfig, localPort: number)
 
   if (config.identityFile !== undefined && config.identityFile.trim().length > 0) {
     const idFile = config.identityFile.trim()
-    if (idFile.length > 1024 || CONTROL_OR_CRLF.test(idFile) || idFile.startsWith('-') || idFile.includes('"') || idFile.endsWith('\\')) {
-      throw new SshTunnelValidationError('SSH identityFile path is invalid, contains quotes, ends with "\\", or starts with "-".')
+    if (!isSafeSshFilePath(idFile)) {
+      throw new SshTunnelValidationError('SSH identityFile path is invalid or points to a prohibited UNC/device path.')
     }
     args.push('-i', idFile)
   }
 
   if (config.knownHostsFile !== undefined && config.knownHostsFile.trim().length > 0) {
     const khFile = config.knownHostsFile.trim()
-    if (khFile.length > 1024 || CONTROL_OR_CRLF.test(khFile) || khFile.startsWith('-') || khFile.includes('"') || khFile.endsWith('\\')) {
-      throw new SshTunnelValidationError('SSH knownHostsFile path is invalid, contains quotes, ends with "\\", or starts with "-".')
+    if (!isSafeSshFilePath(khFile)) {
+      throw new SshTunnelValidationError('SSH knownHostsFile path is invalid or points to a prohibited UNC/device path.')
     }
     const formattedKh = /\s/.test(khFile) ? `"${khFile}"` : khFile
     args.push('-o', `UserKnownHostsFile=${formattedKh}`)
@@ -237,8 +237,8 @@ export class SshTunnelRunner {
     const args = buildHardenedSshArgs(config, localPort)
 
     const binary = (config.sshBinary ?? '').trim() || resolveDefaultSshBinary(this.platform)
-    if (CONTROL_OR_CRLF.test(binary)) {
-      throw new SshTunnelValidationError('SSH binary path contains control characters.')
+    if (!isSafeSshFilePath(binary)) {
+      throw new SshTunnelValidationError('SSH binary path is invalid or points to a prohibited UNC/device path.')
     }
 
     const child: ChildProcess = this.spawnFn(binary, [...args], {

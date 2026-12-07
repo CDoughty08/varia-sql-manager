@@ -1,0 +1,1106 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { describe, expect, it, vi } from 'vitest'
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+
+const perfHooks = vi.hoisted(() => ({
+  circleCalls: 0,
+  layerClears: 0,
+  textResChanges: 0,
+  destroyedLayers: 0
+}))
+
+vi.mock('pixi.js/unsafe-eval', () => ({}))
+vi.mock('pixi.js', () => {
+  class Container {
+    children: unknown[] = []
+    visible = true
+    position = { x: 0, y: 0, set(x: number, y: number) { this.x = x; this.y = y } }
+    scale = { x: 1, y: 1, set(x: number, y = x) { this.x = x; this.y = y } }
+    addChild(...items: unknown[]) { this.children.push(...items) }
+    destroy() { perfHooks.destroyedLayers++ }
+  }
+  class Graphics extends Container {
+    context = this
+    clear() { perfHooks.layerClears++; return this }
+    rect() { return this }
+    roundRect() { return this }
+    circle() { perfHooks.circleCalls++; return this }
+    poly() { return this }
+    fill() { return this }
+    stroke() { return this }
+    moveTo() { return this }
+    lineTo() { return this }
+    bezierCurveTo() { return this }
+    closePath() { return this }
+    save() { return this }
+    setTransform() { return this }
+    path() { return this }
+    restore() { return this }
+  }
+  class Sprite extends Container {
+    texture: unknown
+    width = 0
+    height = 0
+    alpha = 1
+    roundPixels = false
+    constructor(texture?: unknown) { super(); this.texture = texture }
+  }
+  class TilingSprite extends Sprite {
+    tilePosition = { x: 0, y: 0, set(x: number, y: number) { this.x = x; this.y = y } }
+    tileScale = { x: 1, y: 1, set(x: number, y = x) { this.x = x; this.y = y } }
+    constructor(opts?: { texture?: unknown; width?: number; height?: number }) {
+      super(opts?.texture)
+      if (opts?.width !== undefined) this.width = opts.width
+      if (opts?.height !== undefined) this.height = opts.height
+    }
+  }
+  class Texture {
+    static EMPTY = new Texture()
+    destroy() {}
+  }
+  class ImageSource { constructor(_opts?: unknown) {} }
+  class TextStyle {
+    fill = ''
+    fontSize = 12
+    fontWeight = '400'
+    constructor(options?: { fontSize?: number; fontWeight?: string }) {
+      if (options?.fontSize) this.fontSize = options.fontSize
+      if (options?.fontWeight) this.fontWeight = options.fontWeight
+    }
+    clone() { return new TextStyle({ fontSize: this.fontSize, fontWeight: this.fontWeight }) }
+    destroy() {}
+  }
+  class Text extends Container {
+    text = ''
+    style: TextStyle
+    alpha = 1
+    private _res = 1
+    get resolution() { return this._res }
+    set resolution(v: number) { if (v !== this._res) { perfHooks.textResChanges++; this._res = v } }
+    roundPixels: boolean
+    anchor = { x: 0, y: 0, set(x: number, y = x) { this.x = x; this.y = y } }
+    constructor(options: { text?: string; style: TextStyle; roundPixels: boolean }) {
+      super()
+      this.text = options.text ?? ''
+      this.style = options.style
+      this.roundPixels = options.roundPixels
+    }
+  }
+  class Application {
+    stage = new Container()
+    canvas = document.createElement('canvas')
+    ticker = { stop() {} }
+    renderer = {
+      resolution: 1,
+      canvasText: { _activeTextures: {} as Record<string, unknown> },
+      resize(w: number, h: number, r: number) { this.resolution = r; void w; void h }
+    }
+    init() { return Promise.resolve() }
+    render() {}
+    destroy() {}
+  }
+  return {
+    Application,
+    Container,
+    Graphics,
+    GraphicsPath: class {},
+    ImageSource,
+    Sprite,
+    TilingSprite,
+    Text,
+    TextStyle,
+    Texture,
+    CanvasTextMetrics: { measureText: (value: string) => ({ width: value.length * 7 }) },
+    TexturePool: { clear: vi.fn() }
+  }
+})
+
+vi.mock('../src/renderer/src/core/windows', () => ({
+  observeResize: () => ({ dispose() {} }),
+  observeIntersection: () => ({ dispose() {} }),
+  windowOf: (node: Node) => node.ownerDocument?.defaultView ?? window,
+  windows: { onDidAdopt: vi.fn(() => ({ dispose() {} })) }
+}))
+
+import {
+  CONTAINER_MIN_HEIGHT,
+  CONTAINER_MIN_WIDTH,
+  ControlFlowHistory,
+  buildControlFlowScene,
+  moveNodesLayoutOnly,
+  reparentExecutables,
+  resolveDropTargetContainer,
+  toggleContainerCollapsedLayoutOnly,
+  type GraphScopeState
+} from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import {
+  DF_CARD_WIDTH,
+  DataFlowHistory,
+  addDataFlowComponentFromToolbox,
+  addDataFlowPath,
+  applyPropagationSnapshotToModel,
+  buildDataFlowScene,
+  deleteDataFlowSelection,
+  hitTestDataFlowScene,
+  renameDataFlowComponent,
+  type DataFlowModelState
+} from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import { SsisCanvasEngine, type SsisCanvasColors } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
+import ColumnLineagePanel from '../src/renderer/src/ssis-studio/canvas/ColumnLineagePanel'
+import Toolbox from '../src/renderer/src/ssis-studio/canvas/Toolbox'
+import DataFlowToolbox from '../src/renderer/src/ssis-studio/canvas/DataFlowToolbox'
+import Minimap from '../src/renderer/src/ssis-studio/canvas/Minimap'
+import SchemaPropagationDrawer from '../src/renderer/src/ssis-studio/SchemaPropagationDrawer'
+import type { SsisCanvasLayoutDto, SsisExecutableDto, SsisPrecedenceConstraintDto } from '../src/shared/ssis-studio/graph'
+import type {
+  SsisColumnTraceDto,
+  SsisDataFlowComponentDto,
+  SsisDataFlowDiagnosticDto,
+  SsisDataFlowPathDto,
+  SsisSchemaPropagationPlanDto
+} from '../src/shared/ssis-studio/dataflow'
+
+const colors: SsisCanvasColors = {
+  isDark: true, canvas: '#141518', dots: '#2a2d35', card: '#1c1e24', cardHeader: '#22252d',
+  containerBg: '#181a20', overlay: '#22252d', text: '#e6e8ee', textStrong: '#ffffff',
+  muted: '#9aa0ae', border: '#313540', borderStrong: '#434857', accent: '#6e7bf2',
+  accentSurface: '#262b4d', textAccent: '#9da7ff', selection: '#232844',
+  success: '#34c77b', error: '#f05a5a', warning: '#e6a23c', blue: '#4da3ff', purple: '#a78bfa', teal: '#2dd4bf'
+}
+
+function makeTask(id: string, name: string, kind: SsisExecutableDto['kind'] = 'ExecuteSql', parentRef = 'Package'): SsisExecutableDto {
+  return {
+    id,
+    refId: `${parentRef}\\${name}`,
+    dtsId: id,
+    objectName: name,
+    creationName: kind === 'DataFlow' ? 'Microsoft.Pipeline' : 'Microsoft.ExecuteSQLTask',
+    kind,
+    isContainer: false,
+    disabled: false,
+    delayValidation: false,
+    hasDataFlow: kind === 'DataFlow',
+    dataFlowComponentCount: 0,
+    propertyExpressions: [],
+    executables: [],
+    precedenceConstraints: [],
+    eventHandlers: []
+  }
+}
+
+function makeContainer(
+  id: string,
+  name: string,
+  children: readonly SsisExecutableDto[],
+  constraints: readonly SsisPrecedenceConstraintDto[] = [],
+  parentRef = 'Package'
+): SsisExecutableDto {
+  return {
+    id,
+    refId: `${parentRef}\\${name}`,
+    dtsId: id,
+    objectName: name,
+    creationName: 'STOCK:SEQUENCE',
+    kind: 'Sequence',
+    isContainer: true,
+    disabled: false,
+    delayValidation: false,
+    hasDataFlow: false,
+    dataFlowComponentCount: 0,
+    propertyExpressions: [],
+    executables: children,
+    precedenceConstraints: constraints,
+    eventHandlers: []
+  }
+}
+
+function makeConstraint(id: string, fromRefId: string, toRefId: string, scopeRef = 'Package'): SsisPrecedenceConstraintDto {
+  return {
+    id,
+    refId: `${scopeRef}.PrecedenceConstraints[${id}]`,
+    dtsId: id,
+    objectName: id,
+    fromRefId,
+    toRefId,
+    value: 'Success',
+    evalOp: 'Constraint',
+    logicalAnd: true,
+    disabled: false
+  }
+}
+
+function makeDfComp(
+  id: string,
+  name: string,
+  role: 'Source' | 'Transform' | 'Destination',
+  kind: SsisDataFlowComponentDto['kind'],
+  colCount = 2
+): SsisDataFlowComponentDto {
+  const refId = `Package\\DFT\\${name}`
+  return {
+    id,
+    refId,
+    name,
+    componentClassId: `Microsoft.${kind}`,
+    kind,
+    role,
+    displayLabel: name,
+    inputs: role === 'Source' ? [] : [{ id: `${id}-in`, refId: `${id}-in`, name: `${name} Input`, isErrorOut: false, columnCount: colCount }],
+    outputs: role === 'Destination'
+      ? []
+      : [
+          { id: `${id}-out`, refId: `${id}-out`, name: `${name} Output`, isErrorOut: false, columnCount: colCount },
+          { id: `${id}-err`, refId: `${id}-err`, name: `${name} Error Output`, isErrorOut: true, columnCount: 2 }
+        ],
+    columns: Array.from({ length: colCount }, (_, i) => ({
+      lineageId: `${id}-${i}`,
+      name: `Col_${i}`,
+      dataType: 'wstr',
+      length: 50,
+      formattedType: 'wstr(50)',
+      componentId: id,
+      componentName: name,
+      originComponentId: id,
+      originComponentName: name,
+      isErrorColumn: false,
+      isRenamed: false,
+      hasBrokenLineage: false
+    }))
+  }
+}
+
+describe('P1-12 & P1-13: Collapsed container drag + full SSDT Control Flow drag-to-reparent', () => {
+  it('P1-12: translates hidden descendants when dragging a collapsed container so expand preserves tight geometry', () => {
+    const child = makeTask('{C1}', 'Step 1', 'ExecuteSql', 'Package\\Seq')
+    const seq = makeContainer('{S1}', 'Seq', [child])
+    const baseLayout: SsisCanvasLayoutDto = {
+      nodes: {
+        'Package\\Seq': { x: 100, y: 100, width: 300, height: 150, collapsed: false },
+        'Package\\Seq\\Step 1': { x: 124, y: 146, width: 228, height: 64 }
+      },
+      annotations: []
+    }
+    const collapsed = toggleContainerCollapsedLayoutOnly([seq], [], baseLayout, '{S1}')
+    expect(collapsed.nodes['Package\\Seq']?.collapsed).toBe(true)
+
+    const moved = moveNodesLayoutOnly([seq], [], collapsed, new Set(['{S1}']), 300, 200)
+    expect(moved.nodes['Package\\Seq']?.x).toBe(400)
+    expect(moved.nodes['Package\\Seq']?.y).toBe(300)
+    // Hidden descendant moved rigidly with the collapsed container!
+    expect(moved.nodes['Package\\Seq\\Step 1']?.x).toBe(424)
+    expect(moved.nodes['Package\\Seq\\Step 1']?.y).toBe(346)
+
+    // Expanding back keeps container compact (does not stretch back to x=124!)
+    const expanded = toggleContainerCollapsedLayoutOnly([seq], [], moved, '{S1}')
+    const scene = buildControlFlowScene([seq], [], expanded)
+    const placedSeq = scene.nodeById.get('{S1}')!
+    const placedChild = scene.nodeById.get('{C1}')!
+    expect(placedSeq.x).toBe(400)
+    expect(placedSeq.width).toBeLessThanOrEqual(340)
+    expect(placedChild.x).toBe(424)
+  })
+
+  it('P1-13: reparents root tasks into an expanded container, preserves intra-selection edges, prunes cross-scope edges, and guards cycles', () => {
+    const seq = makeContainer('{S1}', 'Stage Seq', [])
+    const tA = makeTask('{A}', 'Extract')
+    const tB = makeTask('{B}', 'Transform')
+    const tC = makeTask('{C}', 'Finalize')
+    const edgeAB = makeConstraint('{E1}', tA.refId, tB.refId)
+    const edgeBC = makeConstraint('{E2}', tB.refId, tC.refId)
+    const layout: SsisCanvasLayoutDto = {
+      nodes: {
+        'Package\\Stage Seq': { x: 400, y: 60, width: 320, height: 200 },
+        'Package\\Extract': { x: 40, y: 80, width: 228, height: 64 },
+        'Package\\Transform': { x: 40, y: 180, width: 228, height: 64 },
+        'Package\\Finalize': { x: 40, y: 280, width: 228, height: 64 }
+      },
+      annotations: []
+    }
+    const state: GraphScopeState = { executables: [seq, tA, tB, tC], precedenceConstraints: [edgeAB, edgeBC], layout }
+    const scene = buildControlFlowScene(state.executables, state.precedenceConstraints, state.layout)
+
+    // Drag A + B onto Stage Seq (dx = +400, dy = 0)
+    const dropTarget = resolveDropTargetContainer(scene, new Set(['{A}', '{B}']), 400, 0, '{A}')
+    expect(dropTarget?.reparent).toBe(true)
+    expect(dropTarget?.targetContainerId).toBe('{S1}')
+
+    const res = reparentExecutables(state, new Set(['{A}', '{B}']), '{S1}', 400, 0)
+    expect(res.reparentedIds).toEqual(['{A}', '{B}'])
+    expect(res.state.executables.map(e => e.id)).toEqual(['{S1}', '{C}'])
+
+    const updatedSeq = res.state.executables[0]!
+    expect(updatedSeq.executables.map(e => e.refId)).toEqual([
+      'Package\\Stage Seq\\Extract',
+      'Package\\Stage Seq\\Transform'
+    ])
+    // Intra-selection edge A->B moved into container with cascaded RefIds!
+    expect(updatedSeq.precedenceConstraints).toHaveLength(1)
+    expect(updatedSeq.precedenceConstraints[0]!.fromRefId).toBe('Package\\Stage Seq\\Extract')
+    expect(updatedSeq.precedenceConstraints[0]!.toRefId).toBe('Package\\Stage Seq\\Transform')
+    // Cross-scope edge B->C was pruned!
+    expect(res.state.precedenceConstraints).toHaveLength(0)
+
+    // Cycle guard: cannot drop Stage Seq into itself or into a nested child container!
+    const nested = makeContainer('{S2}', 'Inner', [], [], 'Package\\Outer')
+    const outer = makeContainer('{S0}', 'Outer', [nested])
+    const cycleState: GraphScopeState = { executables: [outer], precedenceConstraints: [], layout: { nodes: {}, annotations: [] } }
+    expect(reparentExecutables(cycleState, new Set(['{S0}']), '{S0}', 20, 20).reparentedIds).toHaveLength(0)
+    expect(reparentExecutables(cycleState, new Set(['{S0}']), '{S2}', 20, 20).reparentedIds).toHaveLength(0)
+  })
+
+  it('P1-13: drags child task completely outside parent container to enclosing container or package root and shrinks old parent', () => {
+    const t1 = makeTask('{T1}', 'Inside', 'ExecuteSql', 'Package\\Outer\\Inner')
+    const t2 = makeTask('{T2}', 'Sibling', 'ExecuteSql', 'Package\\Outer\\Inner')
+    const innerEdge = makeConstraint('{CI}', t1.refId, t2.refId, 'Package\\Outer\\Inner')
+    const inner = makeContainer('{IN}', 'Inner', [t1, t2], [innerEdge], 'Package\\Outer')
+    const outer = makeContainer('{OUT}', 'Outer', [inner])
+    const layout: SsisCanvasLayoutDto = {
+      nodes: {
+        'Package\\Outer': { x: 40, y: 40, width: 640, height: 340 },
+        'Package\\Outer\\Inner': { x: 80, y: 100, width: 360, height: 220 },
+        'Package\\Outer\\Inner\\Inside': { x: 104, y: 146, width: 228, height: 64 },
+        'Package\\Outer\\Inner\\Sibling': { x: 104, y: 230, width: 228, height: 64 }
+      },
+      annotations: []
+    }
+    const state: GraphScopeState = { executables: [outer], precedenceConstraints: [], layout }
+    const scene = buildControlFlowScene(state.executables, state.precedenceConstraints, state.layout)
+
+    // Nudging slightly inside Inner (still overlaps Inner) -> NO reparent!
+    expect(resolveDropTargetContainer(scene, new Set(['{T1}']), 20, 0, '{T1}')).toBeUndefined()
+
+    // Dragging completely outside Inner, still inside Outer -> reparents to Outer!
+    const toOuter = resolveDropTargetContainer(scene, new Set(['{T1}']), 360, 0, '{T1}')
+    expect(toOuter?.reparent).toBe(true)
+    expect(toOuter?.targetContainerId).toBe('{OUT}')
+
+    // Dragging completely outside both Inner and Outer -> reparents to package root (null)!
+    const toRoot = resolveDropTargetContainer(scene, new Set(['{T1}']), 800, 0, '{T1}')
+    expect(toRoot?.reparent).toBe(true)
+    expect(toRoot?.targetContainerId).toBeNull()
+
+    const reparentedRoot = reparentExecutables(state, new Set(['{T1}']), null, 800, 0)
+    expect(reparentedRoot.state.executables.map(e => e.id)).toEqual(['{OUT}', '{T1}'])
+    expect(reparentedRoot.state.executables[1]!.refId).toBe('Package\\Inside')
+    // Cross-scope constraint Inside -> Sibling inside Inner was pruned!
+    expect(reparentedRoot.state.executables[0]!.executables[0]!.precedenceConstraints).toHaveLength(0)
+    // Old parent Inner saved width/height reset so it shrinks cleanly!
+    expect(reparentedRoot.state.layout.nodes['Package\\Outer\\Inner']?.width).toBe(CONTAINER_MIN_WIDTH)
+    expect(reparentedRoot.state.layout.nodes['Package\\Outer\\Inner']?.height).toBe(CONTAINER_MIN_HEIGHT)
+  })
+})
+
+describe('P1-18, P1-48, P2-11: DataFlowGraph traces, layout, hit-testing, multi-input wiring & exact save revisions', () => {
+  it('P1-18 & P1-48: preserves/prunes traces & diagnostics across mutations, merges addedLayoutNodes, and tracks exact saved revisions', () => {
+    const src = makeDfComp('c1', 'Source', 'Source', 'OleDbSource', 2)
+    const dst = makeDfComp('c2', 'Dest', 'Destination', 'OleDbDestination', 2)
+    const path: SsisDataFlowPathDto = {
+      id: 'p1', refId: 'p1', name: 'Src -> Dst', startId: 'c1-out', endId: 'c2-in',
+      sourceComponentId: 'c1', sourceOutputId: 'c1-out', sourceOutputName: 'Out',
+      targetComponentId: 'c2', targetInputId: 'c2-in', targetInputName: 'In',
+      isErrorOutput: false, carriedLineageIds: ['c1-0']
+    }
+    const trace: SsisColumnTraceDto = {
+      lineageId: 'c1-0', columnName: 'Col_0', formattedType: 'wstr(50)',
+      originComponentId: 'c1', originComponentName: 'Source',
+      upstreamComponentIds: ['c1'], downstreamComponentIds: ['c2'],
+      highlightedComponentIds: ['c1', 'c2'], highlightedPathIds: ['p1'], errorBranchPathIds: [],
+      highlightedLineageIds: ['c1-0'],
+      hops: [
+        { componentId: 'c1', componentName: 'Source', componentRole: 'Source', componentKind: 'OleDbSource', hopKind: 'origin', direction: 'selected', lineageId: 'c1-0', columnName: 'Col_0', dataType: 'wstr(50)', isErrorBranch: false },
+        { componentId: 'c2', componentName: 'Dest', componentRole: 'Destination', componentKind: 'OleDbDestination', hopKind: 'destination', direction: 'downstream', lineageId: 'c1-0', columnName: 'Col_0', dataType: 'wstr(50)', isErrorBranch: false }
+      ],
+      diagnostics: []
+    }
+    const diags: readonly SsisDataFlowDiagnosticDto[] = [
+      { code: 'D1', severity: 'warning', message: 'Warn on Dest', componentId: 'c2' }
+    ]
+    const initial: DataFlowModelState = {
+      components: [src, dst],
+      paths: [path],
+      layout: { nodes: {}, annotations: [] },
+      tracesByLineageId: { 'c1-0': trace },
+      diagnostics: diags
+    }
+
+    // Adding a component preserves tracesByLineageId & diagnostics (never drops to undefined!)
+    const added = addDataFlowComponentFromToolbox(initial, 'Sort', { x: 200, y: 100 }, 'Package\\DFT')
+    expect(added.state.tracesByLineageId?.['c1-0']).toBeDefined()
+    expect(added.state.diagnostics).toHaveLength(1)
+
+    // Renaming updates componentName in traces
+    const renamed = renameDataFlowComponent(added.state, 'c1', 'Orders Source')
+    expect(renamed.tracesByLineageId?.['c1-0']?.originComponentName).toBe('Orders Source')
+    expect(renamed.tracesByLineageId?.['c1-0']?.hops[0]?.componentName).toBe('Orders Source')
+
+    // Deleting c2 prunes c2 from hops and removes diagnostics on c2
+    const deleted = deleteDataFlowSelection(renamed, new Set(['c2']), new Set())
+    expect(deleted.diagnostics).toHaveLength(0)
+    expect(deleted.tracesByLineageId?.['c1-0']?.highlightedComponentIds).toEqual(['c1'])
+    expect(deleted.tracesByLineageId?.['c1-0']?.highlightedPathIds).toEqual([])
+
+    // P1-48: applyPropagationSnapshotToModel merges addedLayoutNodes (preserving Blueprint drop placement)
+    const afterBp = applyPropagationSnapshotToModel(
+      initial,
+      { components: [src, dst], paths: [path], tracesByLineageId: {}, diagnostics: [] },
+      { 'Package\\DFT\\BP_Node': { x: 520, y: 310, width: DF_CARD_WIDTH, height: 56 } }
+    )
+    expect(afterBp.layout.nodes['Package\\DFT\\BP_Node']?.x).toBe(520)
+    expect(afterBp.layout.nodes['Package\\DFT\\BP_Node']?.y).toBe(310)
+
+    // P1-48: markLogicalSaved(savedRev) records exact persisted revision even if user made another edit during save!
+    const hist = new DataFlowHistory(initial)
+    hist.pushLogical(added.state)
+    const rev1 = hist.logicalRevision
+    hist.pushLogical(renamed) // concurrent edit while rev1 save was in flight
+    hist.markLogicalSaved(rev1)
+    expect(hist.isLogicalDirty).toBe(true) // rev2 is still dirty
+    hist.undo() // back to rev1 (the exact saved revision!)
+    expect(hist.isLogicalDirty).toBe(false)
+
+    // Same exact-revision guarantee on ControlFlowHistory
+    const cfHist = new ControlFlowHistory({
+      executables: [], precedenceConstraints: [], eventHandlers: [],
+      layout: { schemaVersion: 1, packageName: 'P', seededFromDesignTime: false, controlFlow: { nodes: {}, annotations: [] }, dataFlows: {}, eventHandlers: {} }
+    })
+    cfHist.pushLogical({ ...cfHist.current, executables: [makeTask('1', 'A')] })
+    const cfRev1 = cfHist.logicalRevision
+    cfHist.pushLogical({ ...cfHist.current, executables: [makeTask('1', 'A'), makeTask('2', 'B')] })
+    cfHist.markLogicalSaved(cfRev1)
+    expect(cfHist.isLogicalDirty).toBe(true)
+    cfHist.undo()
+    expect(cfHist.isLogicalDirty).toBe(false)
+  })
+
+  it('P2-11: prevents wrong-output fallback, wires multi-input MergeJoin/UnionAll, prevents tall card & error destination overlaps, and hit-tests midpoint pills', () => {
+    const empty: DataFlowModelState = { components: [], paths: [], layout: { nodes: {}, annotations: [] } }
+    const s1 = addDataFlowComponentFromToolbox(empty, 'OleDbSource', { x: 40, y: 40 }, 'Package\\DFT')
+    const s2 = addDataFlowComponentFromToolbox(s1.state, 'OleDbSource', { x: 40, y: 200 }, 'Package\\DFT')
+    const s3 = addDataFlowComponentFromToolbox(s2.state, 'OleDbSource', { x: 40, y: 360 }, 'Package\\DFT')
+    const mj = addDataFlowComponentFromToolbox(s3.state, 'MergeJoin', { x: 400, y: 120 }, 'Package\\DFT')
+    const ua = addDataFlowComponentFromToolbox(mj.state, 'UnionAll', { x: 400, y: 320 }, 'Package\\DFT')
+
+    // MergeJoin has 2 distinct inputs (Left & Right) and accepts 2 upstream paths
+    expect(mj.created.inputs).toHaveLength(2)
+    const mjPath1 = addDataFlowPath(ua.state, s1.created.id, false, mj.created.id, 'Package\\DFT')
+    expect(mjPath1.created?.targetInputName).toBe('Merge Join Left Input')
+    const mjPath2 = addDataFlowPath(mjPath1.state, s2.created.id, false, mj.created.id, 'Package\\DFT')
+    expect(mjPath2.created?.targetInputName).toBe('Merge Join Right Input')
+
+    // UnionAll auto-expands to Input 3 when 3 sources connect!
+    const ua1 = addDataFlowPath(mjPath2.state, s1.created.id, false, ua.created.id, 'Package\\DFT')
+    const ua2 = addDataFlowPath(ua1.state, s2.created.id, false, ua.created.id, 'Package\\DFT')
+    const ua3 = addDataFlowPath(ua2.state, s3.created.id, false, ua.created.id, 'Package\\DFT')
+    expect(ua3.created?.targetInputName).toBe('Union All Input 3')
+
+    // No wrong-port fallback (`?? src.outputs[0]`): requesting error output on Sort (no error output) fails cleanly!
+    const sort = addDataFlowComponentFromToolbox(ua3.state, 'Sort', { x: 700, y: 100 }, 'Package\\DFT')
+    const dest = addDataFlowComponentFromToolbox(sort.state, 'OleDbDestination', { x: 1000, y: 100 }, 'Package\\DFT')
+    const badErr = addDataFlowPath(dest.state, sort.created.id, true, dest.created.id, 'Package\\DFT')
+    expect(badErr.created).toBeUndefined()
+
+    // Tall cards in the same layer never overlap & two error destinations from the same emitter spread horizontally!
+    const tall1 = makeDfComp('t1', 'Tall Source 1', 'Source', 'OleDbSource', 6)
+    const tall2 = makeDfComp('t2', 'Tall Source 2', 'Source', 'OleDbSource', 6)
+    const errDest1 = makeDfComp('e1', 'Error Log 1', 'Destination', 'FlatFileDestination', 2)
+    const errDest2 = makeDfComp('e2', 'Error Log 2', 'Destination', 'FlatFileDestination', 2)
+    const errPaths: readonly SsisDataFlowPathDto[] = [
+      { id: 'ep1', refId: 'ep1', name: 'Err1', startId: 't1-err', endId: 'e1-in', sourceComponentId: 't1', sourceOutputId: 't1-err', sourceOutputName: 'Long Error Output Name', targetComponentId: 'e1', targetInputId: 'e1-in', targetInputName: 'In', isErrorOutput: true, carriedLineageIds: [] },
+      { id: 'ep2', refId: 'ep2', name: 'Err2', startId: 't1-err', endId: 'e2-in', sourceComponentId: 't1', sourceOutputId: 't1-err', sourceOutputName: 'Error 2', targetComponentId: 'e2', targetInputId: 'e2-in', targetInputName: 'In', isErrorOutput: true, carriedLineageIds: [] }
+    ]
+    const layoutScene = buildDataFlowScene([tall1, tall2, errDest1, errDest2], errPaths, { nodes: {}, annotations: [] })
+    const pt1 = layoutScene.componentById.get('t1')!
+    const pt2 = layoutScene.componentById.get('t2')!
+    expect(pt2.y).toBeGreaterThanOrEqual(pt1.y + pt1.height + 20)
+
+    const pe1 = layoutScene.componentById.get('e1')!
+    const pe2 = layoutScene.componentById.get('e2')!
+    expect(pe1.x).not.toBe(pe2.x)
+
+    // Midpoint pill hit-testing catches clicks on the wide pill edge (offset 30px from curve centerline)
+    const pillScene = buildDataFlowScene(
+      [tall1, errDest1],
+      [errPaths[0]!],
+      {
+        nodes: {
+          t1: { x: 80, y: 80, width: 248, height: 112 },
+          e1: { x: 560, y: 80, width: 248, height: 84 }
+        },
+        annotations: []
+      }
+    )
+    const placedEp1 = pillScene.pathById.get('ep1')!
+    expect(hitTestDataFlowScene(pillScene, placedEp1.mid.x + 30, placedEp1.mid.y)).toEqual({
+      kind: 'path',
+      pathId: 'ep1'
+    })
+  })
+})
+
+describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, engine-side drag, pointer & disposal hygiene', () => {
+  it('uses TilingSprite dot grid (0 grid circles), quantized wheel zoom, engine-side drag (0 previewCalls), and clean pointer/disposal behavior', async () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    Object.defineProperty(root, 'clientWidth', { value: 1400 })
+    Object.defineProperty(root, 'clientHeight', { value: 800 })
+    root.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1400, bottom: 800, width: 1400, height: 800, x: 0, y: 0, toJSON() {} })
+    root.setPointerCapture = () => {}
+    root.releasePointerCapture = () => {}
+    root.hasPointerCapture = () => false
+
+    const t1 = makeTask('t1', 'Alpha')
+    const t2 = makeTask('t2', 'Beta')
+    const cfScene = buildControlFlowScene([t1, t2], [], {
+      nodes: {
+        'Package\\Alpha': { x: 100, y: 100, width: 228, height: 64 },
+        'Package\\Beta': { x: 420, y: 100, width: 228, height: 64 }
+      },
+      annotations: []
+    })
+
+    const onSelectNodes = vi.fn()
+    const onPreviewDrag = vi.fn()
+    const onCommitDrag = vi.fn()
+    let selectedNodes: ReadonlySet<string> = new Set(['t1', 't2'])
+
+    const engine = new SsisCanvasEngine({
+      root,
+      scene: cfScene,
+      colors,
+      selectedNodes,
+      selectedConstraints: new Set(),
+      camera: { x: 0, y: 0, scale: 1 },
+      interactionMode: 'select',
+      onSelectNodes: ids => { selectedNodes = ids; onSelectNodes(ids) },
+      onSelectConstraint() {},
+      onToggleContainerCollapse() {},
+      onPreviewDrag,
+      onCommitDrag,
+      onConnect() {},
+      onDoubleClickNode() {},
+      onDoubleClickConstraint() {},
+      onCameraChanged() {},
+      onFailed() {}
+    })
+
+    await Promise.resolve()
+    const internals = engine as unknown as { draw(): void }
+    internals.draw()
+
+    // 1. P2-27: Stationary middle-click preserves multi-selection!
+    root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 2, button: 1, clientX: 20, clientY: 20 }))
+    root.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, button: 1, clientX: 20, clientY: 20 }))
+    expect(onSelectNodes).not.toHaveBeenCalled()
+
+    // 2. P2-27: pointercancel resets stuck 'grabbing' cursor!
+    root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 3, button: 1, clientX: 20, clientY: 20 }))
+    expect(root.style.cursor).toBe('grabbing')
+    root.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 3 }))
+    expect(root.style.cursor).toBe('')
+
+    // 3. P2-27: Stationary primary click on one member of a multi-selection narrows to single selection!
+    root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 4, button: 0, clientX: 120, clientY: 120 }))
+    root.dispatchEvent(new PointerEvent('pointerup', { pointerId: 4, button: 0, clientX: 120, clientY: 120 }))
+    expect(onSelectNodes).toHaveBeenCalledWith(new Set(['t1']))
+    engine.update(cfScene, selectedNodes, new Set(), 'select')
+    internals.draw()
+
+    // 4. P1-34: 40-step drag invokes onPreviewDrag ZERO times and commits ONCE on pointerup, with 0 grid circles!
+    perfHooks.circleCalls = 0
+    perfHooks.layerClears = 0
+    root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 5, button: 0, clientX: 120, clientY: 120 }))
+    for (let i = 1; i <= 40; i++) {
+      root.dispatchEvent(new PointerEvent('pointermove', { pointerId: 5, buttons: 1, clientX: 120 + i * 2, clientY: 120 + i }))
+      internals.draw()
+    }
+    root.dispatchEvent(new PointerEvent('pointerup', { pointerId: 5, button: 0, clientX: 200, clientY: 160 }))
+    expect(onPreviewDrag).not.toHaveBeenCalled()
+    expect(onCommitDrag).toHaveBeenCalledTimes(1)
+    expect(onCommitDrag).toHaveBeenCalledWith(80, 40, undefined)
+    // Only overlayLayer cleared during drag (1 clear/frame, not 5 layers/frame), and 0 grid circles
+    // (at most a couple of port dots before the 4px drag threshold is crossed)!
+    expect(perfHooks.circleCalls).toBeLessThanOrEqual(4)
+    expect(perfHooks.layerClears).toBeLessThanOrEqual(45)
+
+    // 5. P1-33: Wheel zoom uses quantized resolution buckets (far fewer resolution changes than frames)
+    perfHooks.textResChanges = 0
+    for (let i = 0; i < 15; i++) {
+      const ev = new Event('wheel', { cancelable: true }) as WheelEvent
+      Object.defineProperties(ev, {
+        ctrlKey: { value: true }, altKey: { value: false }, shiftKey: { value: false }, metaKey: { value: false },
+        deltaY: { value: -8 }, deltaX: { value: 0 }, deltaMode: { value: 0 }, clientX: { value: 700 }, clientY: { value: 400 }
+      })
+      root.dispatchEvent(ev)
+      internals.draw()
+    }
+    // Across 15 small zoom steps, quantized resolution only changes on bucket boundaries (~2-3 buckets * ~4 labels)
+    expect(perfHooks.textResChanges).toBeLessThan(30)
+
+    engine.dispose()
+
+    // 6. P2-27: Mid-init disposal explicitly destroys unmounted layers so nothing leaks!
+    perfHooks.destroyedLayers = 0
+    const midInitEngine = new SsisCanvasEngine({
+      root, scene: cfScene, colors, selectedNodes: new Set(), selectedConstraints: new Set(),
+      interactionMode: 'select',
+      onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {},
+      onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {},
+      onCameraChanged() {}, onFailed() {}
+    })
+    midInitEngine.dispose()
+    expect(perfHooks.destroyedLayers).toBeGreaterThanOrEqual(7)
+
+    raf.mockRestore()
+  })
+})
+
+describe('P1-26, P2-02, P2-04, P2-08: Interactive SchemaPropagationDrawer, ColumnLineagePanel, Toolbox & Minimap checks', () => {
+  it('P1-26: SchemaPropagationDrawer blocks silent apply of hidden filtered-out selections and offers confirmation or visible-only apply', () => {
+    const plan: SsisSchemaPropagationPlanDto = {
+      refreshedComponentId: 'src',
+      refreshedComponentName: 'Source',
+      changes: [
+        {
+          changeId: 'safe-1', hopOrder: 1, componentId: 'c1', componentName: 'Sort', componentKind: 'Sort', componentRole: 'Transform',
+          changeKind: 'syncInputColumn', severity: 'safe', defaultSelected: true, canApply: true,
+          lineageId: '1', columnName: 'Name', targetCollection: 'inputColumn', summary: 'Sync Name'
+        },
+        {
+          changeId: 'warn-1', hopOrder: 2, componentId: 'c2', componentName: 'Dest', componentKind: 'OleDbDestination', componentRole: 'Destination',
+          changeKind: 'typeNarrowing', severity: 'warning', defaultSelected: false, canApply: true,
+          lineageId: '1', columnName: 'Name', targetCollection: 'externalMetadataColumn', summary: 'Narrowing Name'
+        }
+      ],
+      safeCount: 1, warningCount: 1, breakingCount: 0, totalCount: 2, hasCycles: false, cycleComponentIds: [], warnings: []
+    }
+    const onApply = vi.fn()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    try {
+      act(() => {
+        root.render(createElement(SchemaPropagationDrawer, {
+          plan, applying: false, error: '', onApply, onClose: () => {}, onFocusComponent: () => {}
+        }))
+      })
+      // Switch to Warnings filter (safe-1 is still selected but now hidden!)
+      const warnBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Warnings (1)'))!
+      act(() => { warnBtn.click() })
+      expect(host.textContent).toContain('1 selected change is hidden by the active severity filter')
+
+      // First click on Apply MUST NOT silently call onApply — it opens inline confirmation!
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Selected'))!
+      act(() => { applyBtn.click() })
+      expect(onApply).not.toHaveBeenCalled()
+      expect(host.textContent).toContain('Confirm Apply All (1)')
+
+      // Confirming applies cleanly
+      const confirmBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Confirm Apply All (1)'))!
+      act(() => { confirmBtn.click() })
+      expect(onApply).toHaveBeenCalledWith(['safe-1'])
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
+  })
+
+  it('P2-02: ColumnLineagePanel searches hop renames, differentiates zero-match search, switches tab on diagnostic click, and disables untraced columns', () => {
+    const trace: SsisColumnTraceDto = {
+      lineageId: '10', columnName: 'FullName', formattedType: 'wstr(100)',
+      originComponentId: 'c1', originComponentName: 'Source',
+      upstreamComponentIds: ['c1'], downstreamComponentIds: ['c2'],
+      highlightedComponentIds: ['c1', 'c2'], highlightedPathIds: ['p1'], errorBranchPathIds: [],
+      highlightedLineageIds: ['10'],
+      hops: [
+        { componentId: 'c1', componentName: 'Source', componentRole: 'Source', componentKind: 'OleDbSource', hopKind: 'origin', direction: 'selected', lineageId: '10', columnName: 'FullName', dataType: 'wstr(100)', isErrorBranch: false },
+        { componentId: 'c2', componentName: 'AliasTransform', componentRole: 'Transform', componentKind: 'DerivedColumn', hopKind: 'rename', direction: 'downstream', lineageId: '10', columnName: 'CustomerAlias', previousColumnName: 'FullName', dataType: 'wstr(100)', isErrorBranch: false }
+      ],
+      diagnostics: []
+    }
+    const comp = makeDfComp('c1', 'Source', 'Source', 'OleDbSource', 1)
+    const onSelectLineage = vi.fn()
+    const onFocusComponent = vi.fn()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    try {
+      act(() => {
+        root.render(createElement(ColumnLineagePanel, {
+          components: [comp],
+          tracesByLineageId: { '10': trace },
+          diagnostics: [{ code: 'D1', severity: 'error', message: 'Broken', componentId: 'c1', lineageId: '10' }],
+          activeLineageId: null,
+          selectedComponentId: 'c1',
+          onSelectLineage,
+          onFocusComponent
+        }))
+      })
+
+      // Untraced column button on selected component is disabled
+      const untracedBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Untraced')) as HTMLButtonElement
+      expect(untracedBtn.disabled).toBe(true)
+
+      // Searching for downstream renamed hop ('CustomerAlias') finds the trace!
+      const input = host.querySelector<HTMLInputElement>('input[type="search"]')!
+      const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      act(() => {
+        nativeSet.call(input, 'CustomerAlias')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(host.textContent).toContain('FullName')
+
+      // Searching for non-matching term shows zero-match copy (not "No columns in this Data Flow yet")
+      act(() => {
+        nativeSet.call(input, 'ZZZ_NO_MATCH')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(host.textContent).toContain('No columns match')
+      expect(host.textContent).not.toContain('No columns in this Data Flow yet')
+
+      // Switching to Diagnostics and clicking a diagnostic with lineageId switches back to Lineage tab!
+      const diagTab = [...host.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].find(b => b.textContent?.includes('Diagnostics'))!
+      act(() => { diagTab.click() })
+      const diagCard = host.querySelector<HTMLButtonElement>('.ssis-lineage-diag-card')!
+      act(() => { diagCard.click() })
+      expect(onSelectLineage).toHaveBeenCalledWith('10')
+      expect(onFocusComponent).toHaveBeenCalledWith('c1')
+      const lineageTab = [...host.querySelectorAll('button[role="tab"]')].find(b => b.textContent?.includes('Column Lineage'))!
+      expect(lineageTab.getAttribute('aria-selected')).toBe('true')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
+  })
+
+  it('P2-04: Toolbox & DataFlowToolbox trim whitespace queries, dismiss popover on Escape/outside-click, and honor Shift+Double-Click', () => {
+    const onInsertShared = vi.fn()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const sharedScripts = [{
+      name: 'MyHelper',
+      sourcePath: 'shared-scripts/MyHelper',
+      kind: 'scriptTask' as const,
+      tier: 'tierB' as const,
+      manifestIsShared: true,
+      packageCount: 1,
+      projectCount: 1,
+      usageSummary: '1 usage',
+      usages: [],
+      contract: {
+        inputs: [],
+        outputs: [],
+        inputColumns: [],
+        outputColumns: []
+      }
+    }]
+    try {
+      act(() => {
+        root.render(createElement(Toolbox, {
+          onInsert: () => {},
+          onInsertSharedScript: onInsertShared,
+          sharedScripts
+        }))
+      })
+      // Whitespace-only query MUST NOT hide Solution Library or show empty state!
+      const search = host.querySelector<HTMLInputElement>('input[type="search"]')!
+      const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      act(() => {
+        nativeSet.call(search, '   ')
+        search.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(host.textContent).toContain('Solution Library')
+      expect(host.textContent).not.toContain('No matching tasks')
+
+      // Shift+Double-Click inserts as 'copy'
+      const item = host.querySelector<HTMLElement>('[data-ssis-toolbox-shared-script]')!
+      act(() => {
+        item.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, shiftKey: true }))
+      })
+      expect(onInsertShared).toHaveBeenCalledWith(sharedScripts[0], 'copy')
+
+      // Open '...' popover and dismiss with Escape (and also outside click)
+      const modeBtn = host.querySelector<HTMLButtonElement>('.ssis-toolbox-lib-mode-btn')!
+      act(() => { modeBtn.click() })
+      expect(host.querySelector('.ssis-toolbox-mode-popover')).not.toBeNull()
+      act(() => {
+        modeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+      expect(host.querySelector('.ssis-toolbox-mode-popover')).toBeNull()
+      act(() => { modeBtn.click() })
+      expect(host.querySelector('.ssis-toolbox-mode-popover')).not.toBeNull()
+      act(() => {
+        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+      })
+      expect(host.querySelector('.ssis-toolbox-mode-popover')).toBeNull()
+
+      // DataFlowToolbox trims whitespace queries too
+      act(() => {
+        root.render(createElement(DataFlowToolbox, {
+          onInsert: () => {},
+          onInsertSharedScript: () => {}
+        }))
+      })
+      const dfSearch = host.querySelector<HTMLInputElement>('input[type="search"]')!
+      act(() => {
+        nativeSet.call(dfSearch, '  ')
+        dfSearch.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(host.textContent).toContain('Solution Library')
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
+  })
+
+  it('P2-08: Minimap freezes mapping during drag, strokes corridor samples, has explicit useEffect deps, and handles lostpointercapture', () => {
+    const minimapSrc = readFileSync('src/renderer/src/ssis-studio/canvas/Minimap.tsx', 'utf8')
+    expect(minimapSrc).toContain('dragMappingRef')
+    expect(minimapSrc).toContain('onLostPointerCapture')
+    expect(minimapSrc).toContain('edge.routedViaSamples')
+    expect(minimapSrc).toContain('[scene, dataFlowScene, activeLineage, camera, viewportWidth, viewportHeight, selectedNodes, colors]')
+
+    const onNavigate = vi.fn()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    try {
+      act(() => {
+        root.render(createElement(Minimap, {
+          scene: buildControlFlowScene([], [], { nodes: {}, annotations: [] }),
+          camera: { x: 0, y: 0, scale: 1 },
+          viewportWidth: 960,
+          viewportHeight: 600,
+          selectedNodes: new Set<string>(),
+          colors,
+          onNavigate
+        }))
+      })
+      const canvas = host.querySelector('canvas')!
+      canvas.setPointerCapture = () => {}
+      canvas.releasePointerCapture = () => {}
+      canvas.hasPointerCapture = () => false
+      canvas.getBoundingClientRect = () => ({ left: 0, top: 0, right: 172, bottom: 104, width: 172, height: 104, x: 0, y: 0, toJSON() {} })
+      act(() => {
+        canvas.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, button: 0, clientX: 86, clientY: 52, bubbles: true }))
+        canvas.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 1, bubbles: true }))
+        canvas.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 140, clientY: 80, bubbles: true }))
+      })
+      // Lost pointer capture ended drag so subsequent pointermove does NOT fire onNavigate
+      expect(onNavigate).toHaveBeenCalledTimes(1)
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
+  })
+})
+
+describe('P0-02, P0-13, P0-14, P0-15, P1-03, P1-05, P1-07, P1-10, P1-19, P1-23, P1-30, P2-12, P2-16: Designer wiring invariants', () => {
+  it('enforces PackageDesignerTab & DataFlowView lifecycle, selector, controller, sidecar, and notice invariants', () => {
+    const pkgSrc = readFileSync('src/renderer/src/ssis-studio/canvas/PackageDesignerTab.tsx', 'utf8')
+    const dfSrc = readFileSync('src/renderer/src/ssis-studio/canvas/DataFlowView.tsx', 'utf8')
+
+    // P0-02: DataFlowView stays mounted across sub-tab switches & hoists per-task sessions + unsaved new tasks
+    expect(pkgSrc).toContain('dataFlowEverOpened')
+    expect(pkgSrc).toContain('onEnsurePackageSaved: saveLogicalPackage')
+    expect(dfSrc).toContain('taskSessionsRef')
+    expect(dfSrc).toContain('unsavedNewTask')
+
+    // P0-13: PackageDesignerTab unmounts & tombstones closed Data Viewers
+    expect(pkgSrc).toContain('closedViewerTombstonesRef')
+    expect(pkgSrc.match(/detachActiveDataViewers/g)?.length ?? 0).toBeGreaterThanOrEqual(2)
+    expect(pkgSrc.match(/scrubDataViewers/g)?.length ?? 0).toBeGreaterThanOrEqual(2)
+
+    // P0-14: DataFlowView tracks lastHandledFocusSeqRef
+    expect(dfSrc).toContain('lastHandledFocusSeqRef')
+
+    // P0-15: Permanent hostRef mount + authoritative sidecar sync
+    expect(dfSrc).toContain('onSidecarLayoutUpdated')
+    expect(pkgSrc).toContain('handleDataFlowSidecarLayoutUpdated')
+    expect(dfSrc).not.toContain('loading ? <div className="ssis-designer-state"')
+
+    // P1-03: Close SsisEditorModal on Open in SQL Workbench handoff
+    expect(pkgSrc).toContain('setEditorTarget(null)')
+
+    // P1-05: Guard Control Flow controller registration & focus/pointer capture while subTab === 'dataFlow'
+    expect(pkgSrc).toContain("if (subTab === 'dataFlow') return")
+    expect(pkgSrc).toContain("if (subTab !== 'dataFlow') activateSsisCanvasController(packageId)")
+    expect(dfSrc).toContain('if (!active) return')
+
+    // P1-07: Top-level dismissible refreshNotice outside {refreshOpen && ...}
+    const noticeIdx = dfSrc.indexOf('ssis-df-refresh-notice')
+    const refreshDrawerIdx = dfSrc.indexOf('ssis-df-refresh-drawer')
+    expect(noticeIdx).toBeGreaterThan(-1)
+    expect(refreshDrawerIdx).toBeGreaterThan(noticeIdx)
+
+    // P1-10: Fixed folder:${projectId}:connections node key (zero stale project:${projectId}:connections)
+    expect(pkgSrc).toContain('folder:${projectId}:connections')
+    expect(pkgSrc).not.toContain('project:${projectId}:connections')
+
+    // P1-12: Event Handler viewport fallback & Event Handler Data Flow task collection
+    expect(pkgSrc).toContain('activeScope.handlerId ? cur.layout.eventHandlers[activeScope.handlerId]')
+    expect(pkgSrc).toContain('collectDataFlowTasks(model.executables, model.eventHandlers)')
+
+    // P1-19: Memoized SsisPerfImportModal callbacks
+    expect(pkgSrc).toContain('onListCatalog={handleListPerfCatalog}')
+
+    // P1-23: Dedicated startingAtMs + launchAbortedRef
+    expect(pkgSrc).toContain('startingAtMs')
+    expect(pkgSrc).toContain('launchAbortedRef')
+
+    // P1-30: Narrow useServiceSelector slices instead of coarse useServiceSnapshot(ssisStudio)
+    expect(pkgSrc).not.toContain('useServiceSnapshot(ssisStudio)')
+    expect(dfSrc).not.toContain('useServiceSnapshot(ssisStudio)')
+
+    // P1-48: DataFlowView uses ownerProject.trusted
+    expect(dfSrc).toContain('ownerProject ? ownerProject.trusted : workspaceTrustedGlobal')
+
+    // P2-16: Watch selectedTargetId:resolvedTargetId for Auto-mode portability re-analysis
+    expect(pkgSrc).toContain('${selectedTargetId}:${resolvedTargetId')
+
+    // Round 1 fix #2: DataFlowView task-switch flush merges pendingBeforeSwitch with readAuthoritativeSidecar()
+    expect(dfSrc).toContain('const flushPendingSidecar = (): Promise<void> =>')
+    expect(dfSrc).not.toContain('layout: pendingBeforeSwitch')
+
+    // Round 1 fix #3: packageReloadSeq clears taskSessionsRef & calls syncDirtyRegistrations() even when !resolvedTaskId
+    const reloadIdx = dfSrc.indexOf('if (packageReloadSeq === lastReloadSeqRef.current) return')
+    expect(reloadIdx).toBeGreaterThan(-1)
+    const reloadBlock = dfSrc.slice(reloadIdx, reloadIdx + 650)
+    expect(reloadBlock).toContain('taskSessionsRef.current.clear()')
+    expect(reloadBlock).toContain('syncDirtyRegistrations()')
+    expect(reloadBlock.indexOf('syncDirtyRegistrations()')).toBeLessThan(reloadBlock.indexOf('if (!resolvedTaskId) return'))
+  })
+
+  it('Round 1 fixes: engine draggedIds sync/Ctrl-deselect, nested container drag-out shrink, and sparse UnionAll input numbering', async () => {
+    // 1. Nested ancestor shrink (Outer -> Inner -> Child dragged out to package root)
+    const child = makeTask('child', 'LeafTask', 'ExecuteSql', 'Package\\OuterSeq\\InnerSeq')
+    const inner = makeContainer('inner', 'InnerSeq', [child], [], 'Package\\OuterSeq')
+    const outer = makeContainer('outer', 'OuterSeq', [inner])
+    const nestedLayout: SsisCanvasLayoutDto = {
+      nodes: {
+        'Package\\OuterSeq': { x: 40, y: 40, width: 700, height: 420 },
+        'Package\\OuterSeq\\InnerSeq': { x: 24, y: 24, width: 520, height: 280 },
+        'Package\\OuterSeq\\InnerSeq\\LeafTask': { x: 24, y: 24, width: 228, height: 64 }
+      },
+      annotations: []
+    }
+    const nestedScene = buildControlFlowScene([outer], [], nestedLayout)
+    const nestedTarget = resolveDropTargetContainer(nestedScene, new Set(['child']), 900, 0, 'child')
+    expect(nestedTarget?.reparent).toBe(true)
+    expect(nestedTarget?.targetContainerId).toBeNull()
+    const reparented = reparentExecutables(
+      { executables: [outer], precedenceConstraints: [], layout: nestedLayout },
+      new Set(['child']),
+      null,
+      900,
+      0
+    )
+    expect(reparented.state.layout.nodes['Package\\OuterSeq\\InnerSeq']?.width).toBe(CONTAINER_MIN_WIDTH)
+    expect(reparented.state.layout.nodes['Package\\OuterSeq\\InnerSeq']?.height).toBe(CONTAINER_MIN_HEIGHT)
+    expect(reparented.state.layout.nodes['Package\\OuterSeq']?.width).toBe(CONTAINER_MIN_WIDTH)
+    expect(reparented.state.layout.nodes['Package\\OuterSeq']?.height).toBe(CONTAINER_MIN_HEIGHT)
+
+    // 2. UnionAll auto-expand skips existing sparse input numbers (e.g. [Input 1, Input 3] -> Input 4, never duplicate Input 3)
+    const s1 = makeDfComp('s1', 'Src1', 'Source', 'OleDbSource', 1)
+    const s2 = makeDfComp('s2', 'Src2', 'Source', 'OleDbSource', 1)
+    const s3 = makeDfComp('s3', 'Src3', 'Source', 'OleDbSource', 1)
+    const sparseUa: SsisDataFlowComponentDto = {
+      id: 'ua',
+      refId: 'Package\\DFT\\UA',
+      name: 'UA',
+      componentClassId: 'Microsoft.UnionAll',
+      kind: 'UnionAll',
+      role: 'Transform',
+      displayLabel: 'Union All',
+      inputs: [
+        { id: 'Package\\DFT\\UA.Inputs[Union All Input 1]', refId: 'Package\\DFT\\UA.Inputs[Union All Input 1]', name: 'Union All Input 1', isErrorOut: false, columnCount: 0 },
+        { id: 'Package\\DFT\\UA.Inputs[Union All Input 3]', refId: 'Package\\DFT\\UA.Inputs[Union All Input 3]', name: 'Union All Input 3', isErrorOut: false, columnCount: 0 }
+      ],
+      outputs: [{ id: 'Package\\DFT\\UA.Outputs[Out]', refId: 'Package\\DFT\\UA.Outputs[Out]', name: 'Out', isErrorOut: false, columnCount: 0 }],
+      columns: [],
+      properties: []
+    }
+    const uaState: DataFlowModelState = {
+      components: [s1, s2, s3, sparseUa],
+      paths: [
+        { id: 'p1', refId: 'p1', name: 'p1', startId: 's1-out', endId: 'Package\\DFT\\UA.Inputs[Union All Input 1]', sourceComponentId: 's1', sourceOutputId: 's1-out', sourceOutputName: 'Out', targetComponentId: 'ua', targetInputId: 'Package\\DFT\\UA.Inputs[Union All Input 1]', targetInputName: 'Union All Input 1', isErrorOutput: false, carriedLineageIds: [] },
+        { id: 'p2', refId: 'p2', name: 'p2', startId: 's2-out', endId: 'Package\\DFT\\UA.Inputs[Union All Input 3]', sourceComponentId: 's2', sourceOutputId: 's2-out', sourceOutputName: 'Out', targetComponentId: 'ua', targetInputId: 'Package\\DFT\\UA.Inputs[Union All Input 3]', targetInputName: 'Union All Input 3', isErrorOutput: false, carriedLineageIds: [] }
+      ],
+      layout: { nodes: {}, annotations: [] },
+      tracesByLineageId: {},
+      diagnostics: []
+    }
+    const addedUa = addDataFlowPath(uaState, 's3', false, 'ua', 'Package\\DFT')
+    expect(addedUa.created?.targetInputName).toBe('Union All Input 4')
+    const updatedUa = addedUa.state.components.find(c => c.id === 'ua')!
+    expect(new Set(updatedUa.inputs.map(i => i.id)).size).toBe(updatedUa.inputs.length)
+
+    // 3. SsisCanvasEngine: clicking unselected node B while A is still in options.selectedNodes drags/reparents B (not stale A),
+    //    and Ctrl-clicking already-selected node A deselects A without arming a phantom drag!
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    Object.defineProperty(root, 'clientWidth', { value: 1400 })
+    Object.defineProperty(root, 'clientHeight', { value: 800 })
+    root.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1400, bottom: 800, width: 1400, height: 800, x: 0, y: 0, toJSON() {} })
+    root.setPointerCapture = () => {}
+    root.releasePointerCapture = () => {}
+    root.hasPointerCapture = () => false
+
+    const nodeA = makeTask('a', 'NodeA')
+    const nodeB = makeTask('b', 'NodeB')
+    const seq = makeContainer('seq', 'TargetSeq', [makeTask('inside', 'Inside')])
+    const scene = buildControlFlowScene([nodeA, nodeB, seq], [], {
+      nodes: {
+        'Package\\NodeA': { x: 40, y: 40, width: 228, height: 64 },
+        'Package\\NodeB': { x: 340, y: 40, width: 228, height: 64 },
+        'Package\\TargetSeq': { x: 320, y: 220, width: 320, height: 180 },
+        'Package\\TargetSeq\\Inside': { x: 24, y: 16, width: 228, height: 64 }
+      },
+      annotations: []
+    })
+    const onCommitDrag = vi.fn()
+    const onSelectNodes = vi.fn()
+    const engine = new SsisCanvasEngine({
+      root,
+      scene,
+      colors,
+      selectedNodes: new Set(['a']), // Intentionally NOT updated synchronously when onSelectNodes fires!
+      selectedConstraints: new Set(),
+      camera: { x: 0, y: 0, scale: 1 },
+      interactionMode: 'select',
+      onSelectNodes,
+      onSelectConstraint() {},
+      onToggleContainerCollapse() {},
+      onPreviewDrag() {},
+      onCommitDrag,
+      onConnect() {},
+      onDoubleClickNode() {},
+      onDoubleClickConstraint() {},
+      onCameraChanged() {},
+      onFailed() {}
+    })
+    await Promise.resolve()
+
+    // Drag unselected NodeB (x=340..568, y=40..104) straight down into TargetSeq (x=320..640, y=220..400)
+    // WITHOUT calling engine.update(...) in between pointerdown and pointermove!
+    root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 10, button: 0, clientX: 400, clientY: 60 }))
+    root.dispatchEvent(new PointerEvent('pointermove', { pointerId: 10, buttons: 1, clientX: 400, clientY: 300 }))
+    root.dispatchEvent(new PointerEvent('pointerup', { pointerId: 10, button: 0, clientX: 400, clientY: 300 }))
+    expect(onCommitDrag).toHaveBeenCalledTimes(1)
+    expect(onCommitDrag.mock.calls[0]![2]?.targetContainerId).toBe('seq')
+
+    // Ctrl-click already-selected NodeA (x=40..268, y=40..104) -> deselects A and does NOT arm drag!
+    onCommitDrag.mockClear()
+    root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 11, button: 0, ctrlKey: true, clientX: 100, clientY: 60 }))
+    root.dispatchEvent(new PointerEvent('pointermove', { pointerId: 11, buttons: 1, ctrlKey: true, clientX: 250, clientY: 200 }))
+    root.dispatchEvent(new PointerEvent('pointerup', { pointerId: 11, button: 0, ctrlKey: true, clientX: 250, clientY: 200 }))
+    expect(onCommitDrag).not.toHaveBeenCalled()
+
+    engine.dispose()
+    raf.mockRestore()
+  })
+})
