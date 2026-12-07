@@ -118,6 +118,7 @@
 - **Native dialogs in popouts and cleaner file-save errors:** Native prompts and file choosers now attach to the active query or panel popout window (restoring a minimized parent instead of hiding behind it), and file-save permission, lock, read-only, or disk-full failures show plain sentences instead of raw system errors naming temporary files.
 - **Hot exit for oversized unsaved tabs:** Oversized unsaved tabs past the per-document character limit now fall back to the close prompt instead of failing to save the session and blocking window close, and close-time session capture avoids duplicate reads and large temporary memory allocations.
 - **In-place save fallback for hard-linked files and restricted folders:** Saving continues to use atomic temp-file replacement for normal files, and now falls back to a targeted in-place write when saving an existing writable hard-linked file (`nlink > 1`) or when temp-file creation is denied (`EACCES`/`EPERM`) on an existing writable file.
+- **Hardened Windows staged updates, safer window close & popout lifecycle, and faster main-process file I/O:** Staged update cleanup and swap launching now run exclusively through `Varia.Updater.exe`'s user-ownership checks, update fetches validate every HTTPS redirect hop manually, **Restart to Update** no longer hangs when superseded by a newer release, window close preserves AutoRecover copies until session verification completes, non-expired AutoRecover entries stay recoverable across retention purges, popout crash/reload teardown closes native context menus first and defers destroying dialog-parenting popouts so native dialogs cannot deadlock, and repeated saved-password lookups, multi-tab `Ctrl+S` saves, and startup session restores avoid redundant disk I/O.
 
 #### Connections
 
@@ -127,6 +128,7 @@
 - **Request timeout reporting:** Requests whose deadline expires while cancelling now reliably report a timeout error instead of a cancellation.
 - **Locked and expired SQL login errors:** Locked or expired SQL Server login errors now prompt for credentials instead of reporting a network failure.
 - **Interactive Connect waits for active document tasks:** Interactive Connect now waits for an active main-window document task before adopting a newly opened connection and shows connection errors inside the dialog.
+- **Non-blocking database actions, BigQuery isolation, and startup readiness:** Long-running SQL Server database actions (such as Restore Database) and database-list discovery no longer block unrelated connects, disconnects, or window close, BigQuery connections are exempt from SQL Server password-change fencing, and connecting while the backend is still starting reports `BACKEND_UNAVAILABLE` consistently instead of `RESULT_UNAVAILABLE`.
 
 #### Queries
 
