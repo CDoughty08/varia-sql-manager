@@ -901,12 +901,20 @@ export function addDataFlowPath(
   let nextComponents = state.components
   if (!inEp) {
     if (dst.kind === 'UnionAll') {
-      const nextNum = dst.inputs.length + 1
       const dstRef = dst.refId || dst.id
-      const inputName = `Union All Input ${nextNum}`
+      let nextNum = dst.inputs.length + 1
+      let inputName = `Union All Input ${nextNum}`
+      let candidateId = `${dstRef}.Inputs[${inputName}]`
+      while (dst.inputs.some(inp =>
+        inp.id === candidateId || inp.name.toLowerCase() === inputName.toLowerCase()
+      )) {
+        nextNum += 1
+        inputName = `Union All Input ${nextNum}`
+        candidateId = `${dstRef}.Inputs[${inputName}]`
+      }
       const newInput = {
-        id: `${dstRef}.Inputs[${inputName}]`,
-        refId: `${dstRef}.Inputs[${inputName}]`,
+        id: candidateId,
+        refId: candidateId,
         name: inputName,
         isErrorOut: false,
         columnCount: 0

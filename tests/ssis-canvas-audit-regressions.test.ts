@@ -961,5 +961,146 @@ describe('P0-02, P0-13, P0-14, P0-15, P1-03, P1-05, P1-07, P1-10, P1-19, P1-23, 
 
     // P2-16: Watch selectedTargetId:resolvedTargetId for Auto-mode portability re-analysis
     expect(pkgSrc).toContain('${selectedTargetId}:${resolvedTargetId')
+
+    // Round 1 fix #2: DataFlowView task-switch flush merges pendingBeforeSwitch with readAuthoritativeSidecar()
+    expect(dfSrc).toContain('const flushPendingSidecar = (): Promise<void> =>')
+    expect(dfSrc).not.toContain('layout: pendingBeforeSwitch')
+
+    // Round 1 fix #3: packageReloadSeq clears taskSessionsRef & calls syncDirtyRegistrations() even when !resolvedTaskId
+    const reloadIdx = dfSrc.indexOf('if (packageReloadSeq === lastReloadSeqRef.current) return')
+    expect(reloadIdx).toBeGreaterThan(-1)
+    const reloadBlock = dfSrc.slice(reloadIdx, reloadIdx + 650)
+    expect(reloadBlock).toContain('taskSessionsRef.current.clear()')
+    expect(reloadBlock).toContain('syncDirtyRegistrations()')
+    expect(reloadBlock.indexOf('syncDirtyRegistrations()')).toBeLessThan(reloadBlock.indexOf('if (!resolvedTaskId) return'))
+  })
+
+  it('Round 1 fixes: engine draggedIds sync/Ctrl-deselect, nested container drag-out shrink, and sparse UnionAll input numbering', async () => {
+    // 1. Nested ancestor shrink (Outer -> Inner -> Child dragged out to package root)
+    const child = makeTask('child', 'LeafTask', 'ExecuteSql', 'Package\\OuterSeq\\InnerSeq')
+    const inner = makeContainer('inner', 'InnerSeq', [child], [], 'Package\\OuterSeq')
+    const outer = makeContainer('outer', 'OuterSeq', [inner])
+    const nestedLayout: SsisCanvasLayoutDto = {
+      nodes: {
+        'Package\\OuterSeq': { x: 40, y: 40, width: 700, height: 420 },
+        'Package\\OuterSeq\\InnerSeq': { x: 24, y: 24, width: 520, height: 280 },
+        'Package\\OuterSeq\\InnerSeq\\LeafTask': { x: 24, y: 24, width: 228, height: 64 }
+      },
+      annotations: []
+    }
+    const nestedScene = buildControlFlowScene([outer], [], nestedLayout)
+    const nestedTarget = resolveDropTargetContainer(nestedScene, new Set(['child']), 900, 0, 'child')
+    expect(nestedTarget?.reparent).toBe(true)
+    expect(nestedTarget?.targetContainerId).toBeNull()
+    const reparented = reparentExecutables(
+      { executables: [outer], precedenceConstraints: [], layout: nestedLayout },
+      new Set(['child']),
+      null,
+      900,
+      0
+    )
+    expect(reparented.state.layout.nodes['Package\\OuterSeq\\InnerSeq']?.width).toBe(CONTAINER_MIN_WIDTH)
+    expect(reparented.state.layout.nodes['Package\\OuterSeq\\InnerSeq']?.height).toBe(CONTAINER_MIN_HEIGHT)
+    expect(reparented.state.layout.nodes['Package\\OuterSeq']?.width).toBe(CONTAINER_MIN_WIDTH)
+    expect(reparented.state.layout.nodes['Package\\OuterSeq']?.height).toBe(CONTAINER_MIN_HEIGHT)
+
+    // 2. UnionAll auto-expand skips existing sparse input numbers (e.g. [Input 1, Input 3] -> Input 4, never duplicate Input 3)
+    const s1 = makeDfComp('s1', 'Src1', 'Source', 'OleDbSource', 1)
+    const s2 = makeDfComp('s2', 'Src2', 'Source', 'OleDbSource', 1)
+    const s3 = makeDfComp('s3', 'Src3', 'Source', 'OleDbSource', 1)
+    const sparseUa: SsisDataFlowComponentDto = {
+      id: 'ua',
+      refId: 'Package\\DFT\\UA',
+      name: 'UA',
+      componentClassId: 'Microsoft.UnionAll',
+      kind: 'UnionAll',
+      role: 'Transform',
+      displayLabel: 'Union All',
+      inputs: [
+        { id: 'Package\\DFT\\UA.Inputs[Union All Input 1]', refId: 'Package\\DFT\\UA.Inputs[Union All Input 1]', name: 'Union All Input 1', isErrorOut: false, columnCount: 0 },
+        { id: 'Package\\DFT\\UA.Inputs[Union All Input 3]', refId: 'Package\\DFT\\UA.Inputs[Union All Input 3]', name: 'Union All Input 3', isErrorOut: false, columnCount: 0 }
+      ],
+      outputs: [{ id: 'Package\\DFT\\UA.Outputs[Out]', refId: 'Package\\DFT\\UA.Outputs[Out]', name: 'Out', isErrorOut: false, columnCount: 0 }],
+      columns: [],
+      properties: []
+    }
+    const uaState: DataFlowModelState = {
+      components: [s1, s2, s3, sparseUa],
+      paths: [
+        { id: 'p1', refId: 'p1', name: 'p1', startId: 's1-out', endId: 'Package\\DFT\\UA.Inputs[Union All Input 1]', sourceComponentId: 's1', sourceOutputId: 's1-out', sourceOutputName: 'Out', targetComponentId: 'ua', targetInputId: 'Package\\DFT\\UA.Inputs[Union All Input 1]', targetInputName: 'Union All Input 1', isErrorOutput: false, carriedLineageIds: [] },
+        { id: 'p2', refId: 'p2', name: 'p2', startId: 's2-out', endId: 'Package\\DFT\\UA.Inputs[Union All Input 3]', sourceComponentId: 's2', sourceOutputId: 's2-out', sourceOutputName: 'Out', targetComponentId: 'ua', targetInputId: 'Package\\DFT\\UA.Inputs[Union All Input 3]', targetInputName: 'Union All Input 3', isErrorOutput: false, carriedLineageIds: [] }
+      ],
+      layout: { nodes: {}, annotations: [] },
+      tracesByLineageId: {},
+      diagnostics: []
+    }
+    const addedUa = addDataFlowPath(uaState, 's3', false, 'ua', 'Package\\DFT')
+    expect(addedUa.created?.targetInputName).toBe('Union All Input 4')
+    const updatedUa = addedUa.state.components.find(c => c.id === 'ua')!
+    expect(new Set(updatedUa.inputs.map(i => i.id)).size).toBe(updatedUa.inputs.length)
+
+    // 3. SsisCanvasEngine: clicking unselected node B while A is still in options.selectedNodes drags/reparents B (not stale A),
+    //    and Ctrl-clicking already-selected node A deselects A without arming a phantom drag!
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+    const root = document.createElement('div')
+    Object.defineProperty(root, 'clientWidth', { value: 1400 })
+    Object.defineProperty(root, 'clientHeight', { value: 800 })
+    root.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1400, bottom: 800, width: 1400, height: 800, x: 0, y: 0, toJSON() {} })
+    root.setPointerCapture = () => {}
+    root.releasePointerCapture = () => {}
+    root.hasPointerCapture = () => false
+
+    const nodeA = makeTask('a', 'NodeA')
+    const nodeB = makeTask('b', 'NodeB')
+    const seq = makeContainer('seq', 'TargetSeq', [makeTask('inside', 'Inside')])
+    const scene = buildControlFlowScene([nodeA, nodeB, seq], [], {
+      nodes: {
+        'Package\\NodeA': { x: 40, y: 40, width: 228, height: 64 },
+        'Package\\NodeB': { x: 340, y: 40, width: 228, height: 64 },
+        'Package\\TargetSeq': { x: 320, y: 220, width: 320, height: 180 },
+        'Package\\TargetSeq\\Inside': { x: 24, y: 16, width: 228, height: 64 }
+      },
+      annotations: []
+    })
+    const onCommitDrag = vi.fn()
+    const onSelectNodes = vi.fn()
+    const engine = new SsisCanvasEngine({
+      root,
+      scene,
+      colors,
+      selectedNodes: new Set(['a']), // Intentionally NOT updated synchronously when onSelectNodes fires!
+      selectedConstraints: new Set(),
+      camera: { x: 0, y: 0, scale: 1 },
+      interactionMode: 'select',
+      onSelectNodes,
+      onSelectConstraint() {},
+      onToggleContainerCollapse() {},
+      onPreviewDrag() {},
+      onCommitDrag,
+      onConnect() {},
+      onDoubleClickNode() {},
+      onDoubleClickConstraint() {},
+      onCameraChanged() {},
+      onFailed() {}
+    })
+    await Promise.resolve()
+
+    // Drag unselected NodeB (x=340..568, y=40..104) straight down into TargetSeq (x=320..640, y=220..400)
+    // WITHOUT calling engine.update(...) in between pointerdown and pointermove!
+    root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 10, button: 0, clientX: 400, clientY: 60 }))
+    root.dispatchEvent(new PointerEvent('pointermove', { pointerId: 10, buttons: 1, clientX: 400, clientY: 300 }))
+    root.dispatchEvent(new PointerEvent('pointerup', { pointerId: 10, button: 0, clientX: 400, clientY: 300 }))
+    expect(onCommitDrag).toHaveBeenCalledTimes(1)
+    expect(onCommitDrag.mock.calls[0]![2]?.targetContainerId).toBe('seq')
+
+    // Ctrl-click already-selected NodeA (x=40..268, y=40..104) -> deselects A and does NOT arm drag!
+    onCommitDrag.mockClear()
+    root.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 11, button: 0, ctrlKey: true, clientX: 100, clientY: 60 }))
+    root.dispatchEvent(new PointerEvent('pointermove', { pointerId: 11, buttons: 1, ctrlKey: true, clientX: 250, clientY: 200 }))
+    root.dispatchEvent(new PointerEvent('pointerup', { pointerId: 11, button: 0, ctrlKey: true, clientX: 250, clientY: 200 }))
+    expect(onCommitDrag).not.toHaveBeenCalled()
+
+    engine.dispose()
+    raf.mockRestore()
   })
 })

@@ -549,14 +549,24 @@ export default function DataFlowView({
     }
     const pendingBeforeSwitch = pendingLayoutRef.current
     pendingLayoutRef.current = null
+    const flushPendingSidecar = (): Promise<void> => {
+      if (!pendingBeforeSwitch) return Promise.resolve()
+      const auth = readAuthoritativeSidecar()
+      const merged: SsisLayoutSidecarDto = {
+        ...auth,
+        dataFlows: {
+          ...auth.dataFlows,
+          ...pendingBeforeSwitch.dataFlows
+        }
+      }
+      return ssisStudio.savePackageLayout({
+        packageId: packageGraph.packageId,
+        layout: merged
+      }).then(() => undefined).catch(() => {})
+    }
 
     if (!resolvedTaskId) {
-      if (pendingBeforeSwitch) {
-        void ssisStudio.savePackageLayout({
-          packageId: packageGraph.packageId,
-          layout: pendingBeforeSwitch
-        }).catch(() => {})
-      }
+      void flushPendingSidecar()
       currentSessionTaskIdRef.current = null
       historyRef.current = null
       setModel(null)
@@ -571,12 +581,7 @@ export default function DataFlowView({
     // P0-02: Restore cached in-memory session immediately if already loaded/edited (zero unsaved work loss!)
     const cachedSession = taskSessionsRef.current.get(resolvedTaskId)
     if (cachedSession) {
-      if (pendingBeforeSwitch) {
-        void ssisStudio.savePackageLayout({
-          packageId: packageGraph.packageId,
-          layout: pendingBeforeSwitch
-        }).catch(() => {})
-      }
+      void flushPendingSidecar()
       setLoadError('')
       setSaveError('')
       setLoading(false)
@@ -589,12 +594,7 @@ export default function DataFlowView({
     setLoadError('')
     setSaveError('')
     setRefreshNotice(null)
-    const flushPrevious = pendingBeforeSwitch
-      ? ssisStudio.savePackageLayout({
-          packageId: packageGraph.packageId,
-          layout: pendingBeforeSwitch
-        }).catch(() => {})
-      : Promise.resolve()
+    const flushPrevious = flushPendingSidecar()
     void flushPrevious.then(() => {
       if (cancelled) return null
       return ssisStudio.loadDataFlow({
@@ -654,13 +654,15 @@ export default function DataFlowView({
   useEffect(() => {
     if (packageReloadSeq === lastReloadSeqRef.current) return
     lastReloadSeqRef.current = packageReloadSeq
-    if (packageReloadSeq === 0 || !resolvedTaskId) return
+    if (packageReloadSeq === 0) return
     if (layoutTimerRef.current) {
       clearTimeout(layoutTimerRef.current)
       layoutTimerRef.current = null
     }
     pendingLayoutRef.current = null
     taskSessionsRef.current.clear()
+    syncDirtyRegistrations()
+    if (!resolvedTaskId) return
     let cancelled = false
     void ssisStudio.loadDataFlow({
       packageId: packageGraph.packageId,
@@ -674,7 +676,7 @@ export default function DataFlowView({
       }
     })
     return () => { cancelled = true }
-  }, [packageReloadSeq, packageGraph.packageId, resolvedTaskId, ssisStudio, applyLoadedGraph])
+  }, [packageReloadSeq, packageGraph.packageId, resolvedTaskId, ssisStudio, applyLoadedGraph, syncDirtyRegistrations])
 
   // Debounced Clean-Git layout-only save to `.varia/<Package>.dtsx.varia.json` (`dataFlows` section ONLY, NEVER touches .dtsx!)
   const scheduleLayoutSave = useCallback((nextTaskLayout: SsisCanvasLayoutDto) => {

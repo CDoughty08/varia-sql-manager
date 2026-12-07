@@ -242,6 +242,7 @@ export class SsisCanvasEngine {
     readonly id: number
     readonly startWorld: Point
     readonly clickedNodeId: string
+    readonly draggedIds: ReadonlySet<string>
     readonly multiKey: boolean
     lastDx: number
     lastDy: number
@@ -535,15 +536,26 @@ export class SsisCanvasEngine {
     if (hit.kind === 'node') {
       const gestures = gesturesFor(this.options.platform ?? 'win32')
       const multiKey = gestures.matches('grid.addToSelection', event) || gestures.matches('grid.extendSelection', event)
+      let draggedIds: ReadonlySet<string>
       if (multiKey) {
         const next = new Set(this.options.selectedNodes)
-        if (next.has(hit.nodeId)) next.delete(hit.nodeId)
+        const wasSelected = next.has(hit.nodeId)
+        if (wasSelected) next.delete(hit.nodeId)
         else next.add(hit.nodeId)
         this.options.onSelectNodes(next)
+        if (wasSelected) {
+          if (this.options.root.hasPointerCapture(event.pointerId)) this.options.root.releasePointerCapture(event.pointerId)
+          return
+        }
+        draggedIds = next
       } else if (!this.options.selectedNodes.has(hit.nodeId)) {
-        this.options.onSelectNodes(new Set([hit.nodeId]))
+        const next = new Set([hit.nodeId])
+        this.options.onSelectNodes(next)
+        draggedIds = next
+      } else {
+        draggedIds = new Set(this.options.selectedNodes)
       }
-      this.nodeDrag = { id: event.pointerId, startWorld: world, clickedNodeId: hit.nodeId, multiKey, lastDx: 0, lastDy: 0, moved: false }
+      this.nodeDrag = { id: event.pointerId, startWorld: world, clickedNodeId: hit.nodeId, draggedIds, multiKey, lastDx: 0, lastDy: 0, moved: false }
       return
     }
 
@@ -615,15 +627,26 @@ export class SsisCanvasEngine {
     if (hit.kind === 'component') {
       const gestures = gesturesFor(this.options.platform ?? 'win32')
       const multiKey = gestures.matches('grid.addToSelection', event) || gestures.matches('grid.extendSelection', event)
+      let draggedIds: ReadonlySet<string>
       if (multiKey) {
         const next = new Set(df.selectedComponents)
-        if (next.has(hit.componentId)) next.delete(hit.componentId)
+        const wasSelected = next.has(hit.componentId)
+        if (wasSelected) next.delete(hit.componentId)
         else next.add(hit.componentId)
         df.onSelectComponents(next)
+        if (wasSelected) {
+          if (this.options.root.hasPointerCapture(event.pointerId)) this.options.root.releasePointerCapture(event.pointerId)
+          return
+        }
+        draggedIds = next
       } else if (!df.selectedComponents.has(hit.componentId)) {
-        df.onSelectComponents(new Set([hit.componentId]))
+        const next = new Set([hit.componentId])
+        df.onSelectComponents(next)
+        draggedIds = next
+      } else {
+        draggedIds = new Set(df.selectedComponents)
       }
-      this.nodeDrag = { id: event.pointerId, startWorld: world, clickedNodeId: hit.componentId, multiKey, lastDx: 0, lastDy: 0, moved: false }
+      this.nodeDrag = { id: event.pointerId, startWorld: world, clickedNodeId: hit.componentId, draggedIds, multiKey, lastDx: 0, lastDy: 0, moved: false }
       return
     }
 
@@ -690,12 +713,9 @@ export class SsisCanvasEngine {
         this.nodeDrag.lastDy = dy
         // P1-13 & P1-34: Preview drag translation & SSDT reparent drop target directly on overlayLayer (0 React round-trips!)
         if (!this.options.dataFlow) {
-          const activeSelection = this.options.selectedNodes.size > 0
-            ? this.options.selectedNodes
-            : new Set([this.nodeDrag.clickedNodeId])
           this.nodeDrag.reparentTarget = resolveDropTargetContainer(
             this.options.scene,
-            activeSelection,
+            this.nodeDrag.draggedIds,
             dx,
             dy,
             this.nodeDrag.clickedNodeId
@@ -1209,9 +1229,8 @@ export class SsisCanvasEngine {
 
       // P1-34: Engine-side drag translation preview for Data Flow components (zero React round-trips!)
       if (this.nodeDrag?.moved) {
-        const { lastDx, lastDy, clickedNodeId } = this.nodeDrag
-        const movedIds = df.selectedComponents.size > 0 ? df.selectedComponents : new Set([clickedNodeId])
-        for (const id of movedIds) {
+        const { lastDx, lastDy, draggedIds } = this.nodeDrag
+        for (const id of draggedIds) {
           const comp = df.scene.componentById.get(id)
           if (!comp) continue
           g.roundRect(comp.x + lastDx, comp.y + lastDy, comp.width, comp.height, r)
@@ -1277,7 +1296,7 @@ export class SsisCanvasEngine {
 
       // P1-34 + P1-13: Engine-side drag translation preview + SSDT drop-target container highlight (zero React round-trips!)
       if (this.nodeDrag?.moved) {
-        const { lastDx, lastDy, clickedNodeId, reparentTarget } = this.nodeDrag
+        const { lastDx, lastDy, draggedIds, reparentTarget } = this.nodeDrag
         if (reparentTarget?.targetContainer) {
           const tc = reparentTarget.targetContainer
           g.roundRect(tc.x - 3, tc.y - 3, tc.width + 6, tc.height + 6, r + 3)
@@ -1288,9 +1307,8 @@ export class SsisCanvasEngine {
           this.drawDashedRoundRect(g, lc.x - 2, lc.y - 2, lc.width + 4, lc.height + 4, c.warning, 2, 0.85)
         }
 
-        const baseIds = this.options.selectedNodes.size > 0 ? this.options.selectedNodes : new Set([clickedNodeId])
-        const effectiveIds = new Set<string>(baseIds)
-        for (const id of baseIds) {
+        const effectiveIds = new Set<string>(draggedIds)
+        for (const id of draggedIds) {
           const placed = scene.nodeById.get(id)
           if (placed) collectDescendantIds(placed.executable, effectiveIds)
         }

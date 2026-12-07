@@ -1265,17 +1265,24 @@ export function reparentExecutables(
   for (const [k, geom] of Object.entries(movedLayout.nodes)) {
     nextLayoutNodes[rewriteLayoutKey(k)] = geom
   }
+  const shrunkAncestors = new Set<string>()
   for (const oldParentId of oldParentIds) {
-    const oldParent = execById.get(oldParentId)
-    if (!oldParent) continue
-    const key = rewriteLayoutKey(layoutKeyOf(oldParent))
-    const existing = nextLayoutNodes[key]
-    if (existing && !existing.collapsed) {
-      nextLayoutNodes[key] = {
-        ...existing,
-        width: CONTAINER_MIN_WIDTH,
-        height: CONTAINER_MIN_HEIGHT
+    let curId: string | null = oldParentId
+    while (curId && !shrunkAncestors.has(curId)) {
+      shrunkAncestors.add(curId)
+      const ancestor = execById.get(curId)
+      if (ancestor) {
+        const key = rewriteLayoutKey(layoutKeyOf(ancestor))
+        const existing = nextLayoutNodes[key]
+        if (existing && !existing.collapsed) {
+          nextLayoutNodes[key] = {
+            ...existing,
+            width: CONTAINER_MIN_WIDTH,
+            height: CONTAINER_MIN_HEIGHT
+          }
+        }
       }
+      curId = parentById.get(curId) ?? null
     }
   }
 
