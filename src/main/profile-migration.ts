@@ -348,14 +348,18 @@ async function readMarker(path: string): Promise<Marker> {
 export async function migrateProfile(userData: string, options: ProfileMigrationOptions = {}): Promise<Record<MigrationStep, MigrationOutcome>> {
   const write = options.write ?? writeBytesAtomic
   const path = (name: string) => join(userData, name)
-  // A run stopped mid-copy leaves its staging folder; nothing else would ever remove its copies of query text.
-  for (const name of await readdir(userData).catch(() => [] as string[])) if (staging.test(name)) await rm(path(name), { recursive: true, force: true }).catch(() => {})
+  // Check the migration marker first so normal startups after migration skip scanning userData altogether.
   const marker = await readMarker(path(migrationMarker))
   if (marker.kind === 'done') {
     if (marker.record) await write(path(migrationMarker), json({ version: 1, done: migrationSteps })).catch(() => {})
     return Object.fromEntries(migrationSteps.map(step => [step, 'skipped'])) as Record<MigrationStep, MigrationOutcome>
   }
   const done = new Set<MigrationStep>(marker.kind === 'ok' ? marker.value.done : []), copied = new Set<string>(marker.kind === 'ok' ? marker.value.copied : [])
+  if (migrationSteps.every(step => done.has(step))) {
+    return Object.fromEntries(migrationSteps.map(step => [step, 'skipped'])) as Record<MigrationStep, MigrationOutcome>
+  }
+  // A run stopped mid-copy leaves its staging folder; nothing else would ever remove its copies of query text.
+  for (const name of await readdir(userData).catch(() => [] as string[])) if (staging.test(name)) await rm(path(name), { recursive: true, force: true }).catch(() => {})
   const move = options.move ?? rename, platform = options.platform ?? process.platform
   const context: StepContext = { path, write, copied, place: (from, to) => replaceFile(from, to, platform, move) }
   const steps: Record<MigrationStep, (context: StepContext) => Promise<StepResult>> = {

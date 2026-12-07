@@ -372,9 +372,31 @@ describe('the hot exit session store', () => {
     await store.purge(Promise.resolve(1))
   })
 
-  it('purges the folder at startup, by the same retention as AutoRecover', async () => {
+  it('purges the folder at startup after resolving retention outside the serial lock and deferring past session-take', async () => {
     const main = await readFile('src/main/index.ts', 'utf8')
-    expect(main).toContain('void openSession.purge(retentionDays(settings))')
+    expect(main).toContain('const startupRetention = retentionDays(settings).catch(() => undefined)')
+    expect(main).toContain('openSession.purge(Promise.resolve(days), { tempBeforeMs: startupTime })')
+    expect(main).toContain('releaseSessionPurge?.()')
+  })
+
+  it('resolves keepDays before entering SessionStore serial lock and preserves temp files newer than tempBeforeMs', async () => {
+    const store = new SessionStore(folder)
+    await store.write(tabs, 1)
+    const oldTmp = `.varia-${randomUUID()}.tmp`, liveTmp = `.varia-${randomUUID()}.tmp`
+    await writeFile(join(folder, oldTmp), 'old-leftover')
+    await writeFile(join(folder, liveTmp), 'live-write')
+    const boundary = Date.now()
+    await utimes(join(folder, oldTmp), new Date(boundary - 10_000), new Date(boundary - 10_000))
+    await utimes(join(folder, liveTmp), new Date(boundary + 10_000), new Date(boundary + 10_000))
+    let resolveDays!: (days: number) => void
+    const purgeDone = store.purge(new Promise<number>(resolve => { resolveDays = resolve }), { tempBeforeMs: boundary })
+    // take() completes immediately without waiting for slow keepDays to resolve.
+    const taken = await store.take(true)
+    expect(taken?.documents).toEqual(tabs.documents)
+    resolveDays(7)
+    await purgeDone
+    expect(await files()).not.toContain(oldTmp)
+    expect(await files()).toContain(liveTmp)
   })
 
   it('validates what the page sends: bounded names, kinds, ids and counts, and text unless a clean file reopens it', () => {
