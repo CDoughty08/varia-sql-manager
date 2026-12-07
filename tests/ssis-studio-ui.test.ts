@@ -257,6 +257,9 @@ describe('SSIS Studio PR 2A UI & Dirty Close Guard', () => {
     expect(onForget).toHaveBeenCalledWith('v-1')
     const forgetAllBtn = [...vaultHost.querySelectorAll('button')].find(b => b.textContent?.includes('Forget All'))!
     await act(async () => { forgetAllBtn.click() })
+    expect(onForgetAll).not.toHaveBeenCalled()
+    const confirmForgetAllBtn = [...vaultHost.querySelectorAll('button')].find(b => b.textContent?.includes('Confirm Forget All'))!
+    await act(async () => { confirmForgetAllBtn.click() })
     expect(onForgetAll).toHaveBeenCalledOnce()
 
     // NewProjectModal shows Clean-Git, SQL 2019/2022/2025, and Add to Open Solution toggle

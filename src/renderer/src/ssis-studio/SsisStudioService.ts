@@ -273,12 +273,14 @@ export interface SsisPackageDiagnosticsState {
   readonly validationMode?: 'package' | 'project'
   readonly validationElapsedMs?: number
   readonly validationSummary?: string
+  readonly validationStale?: boolean
   readonly lintRanAt?: string
   readonly validateRanAt?: string
 }
 
 export interface SsisPackagePortabilityState {
   readonly packageId: string
+  readonly targetId?: string
   readonly report: SsisPortabilityReport | null
   readonly loading: boolean
   readonly error?: string
@@ -293,6 +295,8 @@ export interface SsisStudioSnapshot {
   readonly notice: string
   readonly filter: string
   readonly selectedNodeKey: string | null
+  readonly nodeActivationSeq: number
+  readonly packageActivationSeq: number
   readonly unlockModalProjectId: string | null
   readonly vaultModalOpen: boolean
   readonly remoteHostsModalOpen: boolean
@@ -351,6 +355,8 @@ export interface SsisStudioSnapshot {
   readonly searchLoading: boolean
   readonly searchError: string
   readonly searchResult: SsisSolutionSearchResult | null
+  readonly searchExecutedQuery: string
+  readonly searchExecutedMode: 'search' | 'references'
   readonly searchFocusToken: number
   readonly pendingNavigationTarget: {
     readonly seq: number
@@ -514,6 +520,7 @@ class SsisContextStore extends SnapshotStore<SsisStudioContextState> {
  */
 export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> implements Disposable {
   private disposed = false
+  private busyCount = 0
   private connectionsRefreshSeq = 0
   private extensionsSeq = 0
   private searchSeq = 0
@@ -525,6 +532,11 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   private readonly portabilityGenByPackage = new Map<string, number>()
   private readonly packageNodeMetaByPackage = new Map<string, ReadonlyMap<string, LiveNodeMeta>>()
   private readonly livePerfRunsByPackage = new Map<string, LivePerfRunTracker>()
+  private readonly tombstonedViewers = new Set<string>()
+  private readonly tombstonedRunPackages = new Set<string>()
+  private readonly pendingExecEvents: SsisExecutionEvent[] = []
+  private pendingExecFlushHandle: { readonly kind: 'raf' | 'timeout'; readonly id: number | ReturnType<typeof setTimeout> } | null = null
+  private pendingExecNotify = false
   private readonly unsubscribers: (() => void)[] = []
   private readonly dirtyMap = new Map<string, DirtyEntry>()
   private readonly contextStore: SsisContextStore
@@ -563,6 +575,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       notice: '',
       filter: '',
       selectedNodeKey: null,
+      nodeActivationSeq: 0,
+      packageActivationSeq: 0,
       unlockModalProjectId: null,
       vaultModalOpen: false,
       remoteHostsModalOpen: false,
@@ -618,6 +632,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       searchLoading: false,
       searchError: '',
       searchResult: null,
+      searchExecutedQuery: '',
+      searchExecutedMode: 'search',
       searchFocusToken: 0,
       pendingNavigationTarget: null,
       envMatrixByProject: {},
@@ -629,6 +645,19 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     })
     this.contextStore = new SsisContextStore({ solutionOpen: false, trusted: false })
     this.context = this.contextStore
+    // Ensure synchronous snapshot reads immediately observe any coalesced execution events without dropping frame batching for subscribers.
+    const rawGetSnapshot = this.getSnapshot
+    this.rawGetSnapshotFn = rawGetSnapshot
+    this.getSnapshot = (): SsisStudioSnapshot => {
+      if (this.pendingExecEvents.length > 0 && !this.disposed) {
+        const base = this.shadowSnapshot ?? rawGetSnapshot()
+        const batch = this.pendingExecEvents.splice(0)
+        this.shadowSnapshot = this.reduceExecutionEventBatch(base, batch)
+        this.pendingExecNotify = true
+        this.schedulePendingExecFlush()
+      }
+      return this.shadowSnapshot ?? rawGetSnapshot()
+    }
 
     const ssis = this.api.ssisStudio
     if (ssis) {
@@ -649,13 +678,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       if (ssis.onExecutionEvent) {
         this.unsubscribers.push(ssis.onExecutionEvent(event => {
           if (this.disposed) return
-          this.applyExecutionEvent(event)
+          this.enqueueExecutionEvent(event)
         }))
       }
       if (ssis.onExecutionTargetsChanged) {
         this.unsubscribers.push(ssis.onExecutionTargetsChanged(executionTargets => {
           if (this.disposed) return
-          this.patch({ executionTargets })
+          this.applyExecutionTargets(executionTargets)
         }))
       }
       if (ssis.onRemoteHostsChanged) {
@@ -680,7 +709,70 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   private patch(update: Partial<SsisStudioSnapshot>): void {
     if (this.disposed) return
-    this.publish({ ...this.getSnapshot(), ...update })
+    const base = this.drainPendingBase()
+    this.shadowSnapshot = null
+    this.pendingExecNotify = false
+    this.cancelPendingExecFlush()
+    this.publish({ ...base, ...update })
+  }
+
+  private shadowSnapshot: SsisStudioSnapshot | null = null
+  private rawGetSnapshotFn!: () => SsisStudioSnapshot
+
+  private cancelPendingExecFlush(): void {
+    if (!this.pendingExecFlushHandle) return
+    const handle = this.pendingExecFlushHandle
+    this.pendingExecFlushHandle = null
+    if (handle.kind === 'raf' && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(handle.id as number)
+    } else {
+      clearTimeout(handle.id as ReturnType<typeof setTimeout>)
+    }
+  }
+
+  private schedulePendingExecFlush(): void {
+    if (this.pendingExecFlushHandle || this.disposed) return
+    if (typeof requestAnimationFrame === 'function') {
+      const id = requestAnimationFrame(() => {
+        this.pendingExecFlushHandle = null
+        this.flushPendingExecutionEvents()
+      })
+      this.pendingExecFlushHandle = { kind: 'raf', id }
+    } else {
+      const id = setTimeout(() => {
+        this.pendingExecFlushHandle = null
+        this.flushPendingExecutionEvents()
+      }, 16)
+      this.pendingExecFlushHandle = { kind: 'timeout', id }
+    }
+  }
+
+  private drainPendingBase(): SsisStudioSnapshot {
+    const base = this.shadowSnapshot ?? this.rawGetSnapshotFn()
+    if (this.pendingExecEvents.length === 0) return base
+    const batch = this.pendingExecEvents.splice(0)
+    return this.reduceExecutionEventBatch(base, batch)
+  }
+
+  flushPendingExecutionEvents(): void {
+    if (this.disposed) return
+    this.cancelPendingExecFlush()
+    if (this.pendingExecEvents.length === 0 && !this.pendingExecNotify) return
+    const next = this.drainPendingBase()
+    this.shadowSnapshot = null
+    this.pendingExecNotify = false
+    this.publish(next)
+  }
+
+  private enqueueExecutionEvent(event: SsisExecutionEvent): void {
+    if (this.disposed) return
+    if (event.type === 'nodeStatus' || event.type === 'rowCounts' || event.type === 'log') {
+      this.pendingExecEvents.push(event)
+      this.schedulePendingExecFlush()
+      return
+    }
+    this.pendingExecEvents.push(event)
+    this.flushPendingExecutionEvents()
   }
 
   private applyWorkspace(workspace: SsisWorkspaceSnapshot): void {
@@ -689,12 +781,28 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       ? current.unlockModalProjectId
       : null
     const workspaceCleared = workspace.kind === 'none'
+    const solutionChanged = workspaceCleared
+      || (current.workspace.kind !== 'none'
+        && (current.workspace.kind !== workspace.kind || current.workspace.solutionId !== workspace.solutionId))
+    const validLoadedProjectIds = new Set<string>()
+    if (workspace.kind === 'standalone') {
+      const standId = workspace.standalonePackage?.id ?? workspace.solutionId
+      if (standId) validLoadedProjectIds.add(standId)
+    } else {
+      for (const p of workspace.projects) {
+        if (p.state === 'loaded') validLoadedProjectIds.add(p.id)
+      }
+    }
     const validPackageIds = new Set<string>()
     if (workspace.standalonePackage) validPackageIds.add(workspace.standalonePackage.id)
     for (const p of workspace.projects) {
       if (p.state === 'loaded') {
         for (const pkg of p.packages) validPackageIds.add(pkg.id)
       }
+    }
+    if (solutionChanged) {
+      this.tombstonedViewers.clear()
+      this.tombstonedRunPackages.clear()
     }
     const openPackages = current.openPackages.filter(pkg => validPackageIds.has(pkg.id))
     const activePackageId = current.activePackageId && validPackageIds.has(current.activePackageId)
@@ -855,6 +963,63 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         if (heatMapChanged) nextHeatMap = prunedHeat
       }
     }
+    // Prune per-project maps on solution switch or single-project unload/lock (P1-17).
+    const pruneByProject = <T,>(map: Readonly<Record<string, T>>): { readonly map: Readonly<Record<string, T>>; readonly changed: boolean } => {
+      const keys = Object.keys(map)
+      if (keys.length === 0) return { map, changed: false }
+      if (solutionChanged) return { map: {}, changed: true }
+      const next: Record<string, T> = {}
+      let changed = false
+      for (const [k, v] of Object.entries(map)) {
+        if (validLoadedProjectIds.has(k)) next[k] = v
+        else changed = true
+      }
+      return { map: changed ? next : map, changed }
+    }
+    const prunedConns = pruneByProject(current.connectionsByProject)
+    const prunedEnvMatrix = pruneByProject(current.envMatrixByProject)
+    const prunedEnvPreviewCol = pruneByProject(current.envPreviewColumnByProject)
+    const prunedEnvPreview = pruneByProject(current.envPreviewByProject)
+    let nextTestResults = current.testResults
+    let testResultsChanged = false
+    if (solutionChanged && Object.keys(current.testResults).length > 0) {
+      nextTestResults = {}
+      testResultsChanged = true
+    } else if (prunedConns.changed && Object.keys(current.testResults).length > 0) {
+      const remainingConnIds = new Set<string>()
+      for (const list of Object.values(prunedConns.map)) {
+        for (const c of list) remainingConnIds.add(c.id)
+      }
+      const nextTests: Record<string, SsisTestConnectionResult> = {}
+      for (const [cid, res] of Object.entries(current.testResults)) {
+        if (remainingConnIds.has(cid)) nextTests[cid] = res
+        else testResultsChanged = true
+      }
+      if (testResultsChanged) nextTestResults = nextTests
+    }
+    const nextConnectionEditor = current.connectionEditor && !solutionChanged && validLoadedProjectIds.has(current.connectionEditor.projectId)
+      ? current.connectionEditor
+      : null
+    const nextSearchProjectId = current.searchProjectId && !solutionChanged && validLoadedProjectIds.has(current.searchProjectId)
+      ? current.searchProjectId
+      : null
+    const nextDeployModalProjectId = current.deployModalProjectId && !solutionChanged && validLoadedProjectIds.has(current.deployModalProjectId)
+      ? current.deployModalProjectId
+      : null
+    const nextDeployModalOpen = current.deployModalOpen && !solutionChanged && (nextDeployModalProjectId !== null || validLoadedProjectIds.size > 0)
+    let nextReloadSeq = current.packageReloadSeqByPackage
+    let reloadSeqChanged = false
+    if (solutionChanged && Object.keys(current.packageReloadSeqByPackage).length > 0) {
+      nextReloadSeq = {}
+      reloadSeqChanged = true
+    } else if (Object.keys(current.packageReloadSeqByPackage).length > 0) {
+      const prunedSeq: Record<string, number> = {}
+      for (const [pkgId, seq] of Object.entries(current.packageReloadSeqByPackage)) {
+        if (validPackageIds.has(pkgId)) prunedSeq[pkgId] = seq
+        else reloadSeqChanged = true
+      }
+      if (reloadSeqChanged) nextReloadSeq = prunedSeq
+    }
     this.patch({
       workspace,
       unlockModalProjectId: unlockStillValid,
@@ -870,26 +1035,34 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       ...(nextLiveViewers !== current.liveViewersByPackage ? { liveViewersByPackage: nextLiveViewers } : {}),
       ...(diagnosticsChanged ? { diagnosticsByPackage: nextDiagnostics } : {}),
       ...(portabilityChanged ? { portabilityByPackage: nextPortability } : {}),
-      ...(workspaceCleared ? {
+      ...(prunedConns.changed ? { connectionsByProject: prunedConns.map } : {}),
+      ...(prunedEnvMatrix.changed ? { envMatrixByProject: prunedEnvMatrix.map } : {}),
+      ...(prunedEnvPreviewCol.changed ? { envPreviewColumnByProject: prunedEnvPreviewCol.map } : {}),
+      ...(prunedEnvPreview.changed ? { envPreviewByProject: prunedEnvPreview.map } : {}),
+      ...(testResultsChanged ? { testResults: nextTestResults } : {}),
+      ...(nextConnectionEditor !== current.connectionEditor ? { connectionEditor: nextConnectionEditor } : {}),
+      ...(nextSearchProjectId !== current.searchProjectId ? { searchProjectId: nextSearchProjectId } : {}),
+      ...(nextDeployModalProjectId !== current.deployModalProjectId ? { deployModalProjectId: nextDeployModalProjectId } : {}),
+      ...(nextDeployModalOpen !== current.deployModalOpen ? { deployModalOpen: nextDeployModalOpen } : {}),
+      ...(reloadSeqChanged ? { packageReloadSeqByPackage: nextReloadSeq } : {}),
+      ...(solutionChanged ? {
+        filter: '',
+        selectedNodeKey: null,
         activeTab: 'overview',
-        connectionsByProject: {},
-        testResults: {},
         testingConnectionIds: [],
-        connectionEditor: null,
         sharedScripts: [],
         blueprints: [],
         blueprintUpdateModalOpen: false,
         blueprintUpdateFilter: null,
-        packageReloadSeqByPackage: {},
         searchDockOpen: false,
         searchLoading: false,
         searchError: '',
         searchResult: null,
-        searchProjectId: null,
+        searchExecutedQuery: '',
+        searchExecutedMode: 'search',
         pendingNavigationTarget: null,
-        envMatrixByProject: {},
-        envPreviewColumnByProject: {},
-        envPreviewByProject: {}
+        semanticDiffOpen: false,
+        semanticDiffTarget: null
       } : {})
     })
     const solutionOpen = workspace.kind !== 'none'
@@ -933,6 +1106,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   private async runBusy<T>(action: () => Promise<T>): Promise<T | undefined> {
     if (this.disposed) return undefined
+    this.busyCount += 1
     this.patch({ busy: true, error: '' })
     try {
       return await action()
@@ -940,11 +1114,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       this.patch({ error: error instanceof Error ? error.message : 'The SSIS Studio operation failed.' })
       return undefined
     } finally {
-      if (!this.disposed) this.patch({ busy: false })
+      this.busyCount = Math.max(0, this.busyCount - 1)
+      if (!this.disposed) this.patch({ busy: this.busyCount > 0 })
     }
   }
 
   private async confirmDirtyDocs(docs: readonly SsisDirtyDocument[]): Promise<boolean> {
+    const discardedIds: string[] = []
     for (const doc of docs) {
       const decision = unwrap(await this.api.confirmClose(doc.name))
       if (this.disposed || decision === 'cancel') return false
@@ -959,9 +1135,68 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         if (current && current.doc.revision !== doc.revision) {
           throw new Error(`${doc.name} changed while confirming close. Review the latest changes before closing.`)
         }
+        discardedIds.push(doc.id)
       }
     }
+    // Only strip discarded docs from dirtyMap once every prompt succeeded (cancelling a later doc keeps earlier docs dirty).
+    for (const id of discardedIds) {
+      this.markDocumentClean(id)
+    }
     return true
+  }
+
+  /** Confirms all dirty SSIS documents (used before disabling SSIS Studio or replacing workspace). */
+  async confirmAllDirty(): Promise<boolean> {
+    try {
+      return await this.confirmDirty()
+    } catch (error) {
+      this.patch({ error: error instanceof Error ? error.message : 'Could not confirm unsaved SSIS Studio changes.' })
+      return false
+    }
+  }
+
+  /** Resets transient UI modals, active script session, search, and live data viewer buffers before SSIS Studio disables/unmounts (P0-03). */
+  async deactivate(): Promise<void> {
+    if (this.disposed) return
+    const snap = this.getSnapshot()
+    if (this.activeSearchRequestId) {
+      void this.cancelRequest(this.activeSearchRequestId)
+      this.activeSearchRequestId = null
+    }
+    for (const pkgId of Object.keys(snap.liveViewersByPackage)) {
+      this.detachActiveDataViewers(pkgId)
+      this.scrubDataViewers(pkgId)
+    }
+    const closingScript = snap.activeScriptSession
+    this.dirtyMap.clear()
+    this.patch({
+      dirtyDocuments: [],
+      unlockModalProjectId: null,
+      vaultModalOpen: false,
+      remoteHostsModalOpen: false,
+      pluginsModalOpen: false,
+      remoteExtensionEditor: null,
+      remoteWinFormsSession: null,
+      newProjectModalOpen: false,
+      connectionEditor: null,
+      deployModalOpen: false,
+      deployModalProjectId: null,
+      importModalOpen: false,
+      blueprintUpdateModalOpen: false,
+      blueprintUpdateFilter: null,
+      searchDockOpen: false,
+      searchLoading: false,
+      semanticDiffOpen: false,
+      semanticDiffTarget: null,
+      activeScriptSession: null,
+      activeScriptDiagnostics: [],
+      activeScriptBuildOutcome: null,
+      error: '',
+      notice: ''
+    })
+    if (closingScript && this.api.ssisStudio?.closeScriptSession) {
+      await this.api.ssisStudio.closeScriptSession({ sessionId: closingScript.sessionId }).catch(() => {})
+    }
   }
 
   private async confirmDirty(projectId?: string): Promise<boolean> {
@@ -1022,8 +1257,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   setFilter(filter: string): void { this.patch({ filter }) }
   selectNode(selectedNodeKey: string | null): void {
+    const cur = this.getSnapshot()
     const opensConnections = !!selectedNodeKey && (selectedNodeKey.includes(':connections') || selectedNodeKey.startsWith('conn:'))
-    this.patch({ selectedNodeKey, ...(opensConnections ? { activeTab: 'connections' } : {}) })
+    this.patch({
+      selectedNodeKey,
+      nodeActivationSeq: cur.nodeActivationSeq + 1,
+      ...(opensConnections ? { activeTab: 'connections' } : {})
+    })
   }
   clearError(): void { this.patch({ error: '' }) }
   clearNotice(): void { this.patch({ notice: '' }) }
@@ -1074,13 +1314,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const seq = ++this.connectionsRefreshSeq
     this.patch({ connectionsLoading: true })
     try {
+      const results = await Promise.all(targetIds.map(async id => ({ id, res: await ssis.listConnections!(id) })))
+      if (this.disposed || seq !== this.connectionsRefreshSeq) return
       const fetched: Record<string, readonly SsisConnectionManagerView[]> = {}
-      for (const id of targetIds) {
-        const res = await ssis.listConnections(id)
-        if (this.disposed || seq !== this.connectionsRefreshSeq) return
+      for (const { id, res } of results) {
         if (res.ok) fetched[id] = res.value
       }
-      if (seq !== this.connectionsRefreshSeq) return
       this.patch({ connectionsByProject: { ...this.getSnapshot().connectionsByProject, ...fetched } })
     } finally {
       if (!this.disposed && seq === this.connectionsRefreshSeq) this.patch({ connectionsLoading: false })
@@ -1095,13 +1334,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       : workspace.projects.filter(p => p.state === 'loaded').map(p => p.id)
     if (ids.length === 0) return
     const seq = ++this.connectionsRefreshSeq
+    const results = await Promise.all(ids.map(async id => ({ id, res: await ssis.listConnections!(id) })))
+    if (this.disposed || seq !== this.connectionsRefreshSeq) return
     const nextMap: Record<string, readonly SsisConnectionManagerView[]> = {}
-    for (const id of ids) {
-      const res = await ssis.listConnections(id)
-      if (this.disposed || seq !== this.connectionsRefreshSeq) return
+    for (const { id, res } of results) {
       if (res.ok) nextMap[id] = res.value
     }
-    if (seq !== this.connectionsRefreshSeq) return
     this.patch({ connectionsByProject: nextMap })
   }
 
@@ -1225,20 +1463,26 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       ...conn.propertyExpressions.filter(item => item.name !== propertyName),
       ...(trimmed ? [{ name: propertyName, expression: trimmed }] : [])
     ]
-    await this.saveConnection({
-      projectId: conn.projectId,
-      scope: conn.scope,
-      ...(conn.packageId ? { packageId: conn.packageId } : {}),
-      originalId: conn.id,
-      name: conn.name,
-      creationName: conn.creationName,
-      ...(conn.description ? { description: conn.description } : {}),
-      delayValidation: conn.delayValidation,
-      retainSameConnection: conn.retainSameConnection,
-      connectionString: conn.sanitizedConnectionString,
-      secretSlotOwnerId: conn.secretSlotOwnerId,
-      propertyExpressions: nextExpressions
-    })
+    try {
+      await this.saveConnection({
+        projectId: conn.projectId,
+        scope: conn.scope,
+        ...(conn.packageId ? { packageId: conn.packageId } : {}),
+        originalId: conn.id,
+        name: conn.name,
+        creationName: conn.creationName,
+        ...(conn.description ? { description: conn.description } : {}),
+        delayValidation: conn.delayValidation,
+        retainSameConnection: conn.retainSameConnection,
+        connectionString: conn.sanitizedConnectionString,
+        secretSlotOwnerId: conn.secretSlotOwnerId,
+        propertyExpressions: nextExpressions
+      })
+    } catch (error) {
+      if (!this.disposed) {
+        this.patch({ error: error instanceof Error ? error.message : 'Failed to save connection expression.' })
+      }
+    }
   }
 
   async openInSqlWorkbench(input: SsisOpenInSqlWorkbenchInput): Promise<SsisSqlWorkbenchBridgePlan | undefined> {
@@ -1258,11 +1502,22 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const exists = cur.openPackages.some(item => item.id === pkg.id)
     this.patch({
       openPackages: exists ? cur.openPackages : [...cur.openPackages, pkg],
-      activePackageId: pkg.id
+      activePackageId: pkg.id,
+      packageActivationSeq: cur.packageActivationSeq + 1
     })
   }
 
+  /** Updates activePackageId when Dockview switches active panels without forcing panel re-activation. */
+  syncActivePackageFromDock(packageId: string | null): void {
+    const cur = this.getSnapshot()
+    if (cur.activePackageId === packageId) return
+    if (packageId && !cur.openPackages.some(p => p.id === packageId)) return
+    this.patch({ activePackageId: packageId })
+  }
+
   closePackage(packageId: string): void {
+    this.detachActiveDataViewers(packageId)
+    this.scrubDataViewers(packageId)
     const cur = this.getSnapshot()
     const openPackages = cur.openPackages.filter(item => item.id !== packageId)
     const activePackageId = cur.activePackageId === packageId ? (openPackages[openPackages.length - 1]?.id ?? null) : cur.activePackageId
@@ -1270,8 +1525,15 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   async closePackageGuarded(packageId: string): Promise<boolean> {
-    const ok = await this.confirmDirtyDocument(`pkg:${packageId}`)
-    if (!ok || this.disposed) return false
+    const dfPrefix = `df:${packageId}:`
+    const docs = this.getSnapshot().dirtyDocuments.filter(doc => doc.id === `pkg:${packageId}` || doc.id.startsWith(dfPrefix))
+    try {
+      const ok = await this.confirmDirtyDocs(docs)
+      if (!ok || this.disposed) return false
+    } catch (error) {
+      this.patch({ error: error instanceof Error ? error.message : 'Could not close package.' })
+      return false
+    }
     this.closePackage(packageId)
     return true
   }
@@ -1307,8 +1569,17 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
           packageName: existingRoot.executableName
         } : undefined)
       )
+      this.markValidationStale(input.packageId)
     }
     return saved
+  }
+
+  private markValidationStale(packageId: string): void {
+    const existing = this.getSnapshot().diagnosticsByPackage[packageId]
+    if (!existing) return
+    if (existing.validationDiagnostics.length === 0 && existing.validationStatus === 'idle') return
+    if (existing.validationStale) return
+    this.patchPackageDiagnostics(packageId, { validationStale: true })
   }
 
   async savePackageLayout(input: SsisSavePackageLayoutInput): Promise<SsisSavePackageLayoutResult> {
@@ -1326,7 +1597,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   async saveDataFlow(input: SsisSaveDataFlowInput): Promise<SsisSaveDataFlowResult> {
     const ssis = this.api.ssisStudio
     if (!ssis?.saveDataFlow) throw new Error('SSIS Studio Data Flow IPC is unavailable.')
-    return unwrap(await ssis.saveDataFlow(input))
+    const saved = unwrap(await ssis.saveDataFlow(input))
+    if (!this.disposed) this.markValidationStale(input.packageId)
+    return saved
   }
 
   async refreshMetadata(input: SsisRefreshMetadataInput): Promise<SsisRefreshMetadataResult> {
@@ -1534,8 +1807,16 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   async createProject(input: SsisCreateProjectInput): Promise<SsisWorkspaceSnapshot> {
     const ssis = this.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
+    const replacesWorkspace = input.mode === 'newSolution' && this.getSnapshot().workspace.kind !== 'none'
+    if (replacesWorkspace && !await this.confirmDirty()) {
+      throw new Error('Cancelled: save or discard unsaved SSIS Studio changes first.')
+    }
     const next = unwrap(await ssis.createProject(input))
     if (!this.disposed) {
+      if (replacesWorkspace) {
+        this.dirtyMap.clear()
+        this.syncDirtyList()
+      }
       this.applyWorkspace(next)
       this.patch({ newProjectModalOpen: false })
       await this.refreshSideLists()
@@ -1554,7 +1835,20 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis) return
     await this.runBusy(async () => {
+      const snap = this.getSnapshot()
+      const vaultEntry = snap.vault.entries.find(e => e.id === entryId)
+      const matchingProject = vaultEntry
+        ? snap.workspace.projects.find(p => p.projectKey === vaultEntry.projectKey || p.name === vaultEntry.projectName)
+        : undefined
+      // Only confirm dirty docs for the affected open project (do not prompt for unrelated open workspaces when forgetting a closed solution's vault entry).
+      if (matchingProject && !await this.confirmDirty(matchingProject.id)) return
       const next = unwrap(await ssis.forgetProjectPassword(entryId))
+      if (matchingProject) {
+        for (const [id, entry] of [...this.dirtyMap.entries()]) {
+          if (entry.doc.projectId === matchingProject.id) this.dirtyMap.delete(id)
+        }
+        this.syncDirtyList()
+      }
       this.applyWorkspace(next)
       await this.refreshVault()
     })
@@ -1564,7 +1858,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis) return
     await this.runBusy(async () => {
+      if (!await this.confirmDirty()) return
       const next = unwrap(await ssis.clearVault())
+      this.dirtyMap.clear()
+      this.syncDirtyList()
       this.applyWorkspace(next)
       await this.refreshVault()
     })
@@ -1645,15 +1942,16 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     this.patch({ activeScriptSession: session, activeScriptDiagnostics: diagnostics, activeScriptBuildOutcome: buildOutcome })
   }
 
-  async closeScript(): Promise<void> {
+  async closeScript(): Promise<boolean> {
     const prev = this.getSnapshot().activeScriptSession
-    if (!prev) return
-    if (!await this.confirmDirtyScript(prev.sessionId)) return
+    if (!prev) return true
+    if (!await this.confirmDirtyScript(prev.sessionId)) return false
     const ssis = this.api.ssisStudio
     this.patch({ activeScriptSession: null, activeScriptDiagnostics: [], activeScriptBuildOutcome: null })
     if (ssis?.closeScriptSession) {
       await ssis.closeScriptSession({ sessionId: prev.sessionId }).catch(() => {})
     }
+    return true
   }
 
   /** Connects LongRunService so active local SSIS runs register `ssis.localRun` (scope: 'local'), guarding window close/reload without blocking Restart SQL Backend. */
@@ -2044,9 +2342,38 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     }
   }
 
+  private rememberViewerTombstone(runId: string, viewerId?: string, packageId?: string): void {
+    if (!runId) return
+    if (this.tombstonedViewers.size > 2000) this.tombstonedViewers.clear()
+    if (this.tombstonedRunPackages.size > 500) this.tombstonedRunPackages.clear()
+    if (viewerId) {
+      this.tombstonedViewers.add(`${runId}\0${viewerId}`)
+    } else if (packageId) {
+      this.tombstonedRunPackages.add(`${runId}\0${packageId}`)
+    }
+  }
+
+  private isViewerTombstoned(runId: string, viewerId: string, packageId: string): boolean {
+    return this.tombstonedViewers.has(`${runId}\0${viewerId}`) || this.tombstonedRunPackages.has(`${runId}\0${packageId}`)
+  }
+
   scrubDataViewers(packageId: string, viewerId?: string): void {
-    const cur = this.getSnapshot().liveViewersByPackage
+    const snap = this.getSnapshot()
+    const cur = snap.liveViewersByPackage
     const pkgMap = cur[packageId]
+    const activeRunId = snap.executionsByPackage[packageId]?.runId
+    if (viewerId) {
+      const existing = pkgMap?.[viewerId]
+      if (existing?.runId) this.rememberViewerTombstone(existing.runId, viewerId)
+      if (activeRunId) this.rememberViewerTombstone(activeRunId, viewerId)
+    } else {
+      if (pkgMap) {
+        for (const viewer of Object.values(pkgMap)) {
+          if (viewer.runId) this.rememberViewerTombstone(viewer.runId, viewer.viewerId)
+        }
+      }
+      if (activeRunId) this.rememberViewerTombstone(activeRunId, undefined, packageId)
+    }
     if (pkgMap) {
       const nextAll = { ...cur }
       if (viewerId) {
@@ -2080,176 +2407,214 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     this.patch({
       executionsByPackage: {
         ...this.getSnapshot().executionsByPackage,
-        [packageId]: { ...current, logs: [], droppedCount: 0 }
+        [packageId]: { ...current, logs: [], errorCount: 0, warningCount: 0, droppedCount: 0 }
       }
     })
   }
 
   applyExecutionEvent(event: SsisExecutionEvent): void {
-    const curSnap = this.getSnapshot()
-    const curMap = curSnap.executionsByPackage
-    const prev = curMap[event.packageId]
-    const base: SsisPackageExecutionState = prev && prev.runId === event.runId ? prev : {
-      runId: event.runId,
-      packageId: event.packageId,
-      packageName: event.type === 'started' ? event.packageName : (prev?.packageName ?? ''),
-      scope: event.type === 'started' || event.type === 'paused' ? event.scope : (prev?.scope ?? 'package'),
-      status: 'running',
-      startedAtMs: Date.now(),
-      nodeStatuses: {},
-      pathRowCounts: {},
-      logs: [],
-      errorCount: 0,
-      warningCount: 0,
-      droppedCount: 0
-    }
+    if (this.disposed) return
+    const committed = this.rawGetSnapshotFn()
+    const base = this.drainPendingBase()
+    this.shadowSnapshot = null
+    this.pendingExecNotify = false
+    this.cancelPendingExecFlush()
+    const next = this.reduceExecutionEventBatch(base, [event])
+    if (next !== committed) this.publish(next)
+  }
 
-    let next: SsisPackageExecutionState = base
-    let livePerfSnapshot: SsisPerfSnapshot | undefined
-    switch (event.type) {
-      case 'started': {
-        this.trackLocalLongRun(event.runId, event.packageName)
-        const skippedMap: Record<string, SsisNodeExecutionStatus> = { ...base.nodeStatuses }
-        for (const id of event.skippedExecutableIds) {
-          skippedMap[id] = 'skipped'
-          skippedMap[id.toLowerCase()] = 'skipped'
-        }
-        next = {
-          ...base,
-          packageName: event.packageName,
-          scope: event.scope,
-          targetBand: event.targetBand,
-          status: 'running',
-          ssisHostPid: event.ssisHostPid,
-          nodeStatuses: skippedMap
-        }
-        const tracker = this.ensureLivePerfTracker(event.packageId, event.runId, event.packageName, next.startedAtMs, 'running')
-        livePerfSnapshot = this.buildLiveSnapshotFromTracker(tracker, next.pathRowCounts)
-        break
-      }
-      case 'paused': {
-        this.trackLocalLongRun(event.runId, base.packageName)
-        next = {
-          ...base,
-          status: 'paused',
-          targetBand: event.targetBand,
-          scope: event.scope,
-          ssisHostPid: event.ssisHostPid,
-          ...(event.scriptProxyPid !== undefined ? { scriptProxyPid: event.scriptProxyPid } : {}),
-          pauseMessage: event.message
-        }
-        const tracker = this.ensureLivePerfTracker(event.packageId, event.runId, next.packageName, next.startedAtMs, 'paused')
-        livePerfSnapshot = this.buildLiveSnapshotFromTracker(tracker, next.pathRowCounts)
-        break
-      }
-      case 'resumed': {
-        next = {
-          ...base,
-          status: 'running',
-          ssisHostPid: event.ssisHostPid,
-          pauseMessage: undefined
-        }
-        const tracker = this.ensureLivePerfTracker(event.packageId, event.runId, next.packageName, next.startedAtMs, 'running')
-        livePerfSnapshot = this.buildLiveSnapshotFromTracker(tracker, next.pathRowCounts)
-        break
-      }
-      case 'scriptProxy':
-        next = {
-          ...base,
-          ssisHostPid: event.ssisHostPid,
-          scriptProxyPid: event.scriptProxyPid
-        }
-        break
-      case 'nodeStatus': {
-        const updated: Record<string, SsisNodeExecutionStatus> = { ...base.nodeStatuses }
-        const tracker = this.ensureLivePerfTracker(
-          event.packageId,
-          event.runId,
-          base.packageName,
-          base.startedAtMs,
-          base.status === 'paused' ? 'paused' : 'running'
-        )
-        const nowMs = Date.now()
-        const nowRelMs = Math.max(0, Math.round(nowMs - tracker.startedAtMs))
+  private reduceExecutionEventBatch(initialSnap: SsisStudioSnapshot, events: readonly SsisExecutionEvent[]): SsisStudioSnapshot {
+    let execMap: Record<string, SsisPackageExecutionState> | null = null
+    let perfMap: Record<string, SsisPerfSnapshot> | null = null
+    let liveViewersMap: Record<string, Readonly<Record<string, SsisLiveDataViewerState>>> | null = null
+    const dirtyPerfPackages = new Set<string>()
+    const getExecMap = () => execMap ?? (execMap = { ...initialSnap.executionsByPackage })
+    const getPerfMap = () => perfMap ?? (perfMap = { ...initialSnap.perfByPackage })
+    const getLiveViewersMap = () => liveViewersMap ?? (liveViewersMap = { ...initialSnap.liveViewersByPackage })
 
-        for (const u of event.updates) {
-          for (const key of [u.executableId, u.refId, u.name]) {
-            if (key) {
-              updated[key] = u.status
-              updated[key.toLowerCase()] = u.status
-            }
+    for (const event of events) {
+      if (event.type === 'viewerMeta' || event.type === 'viewerBatch' || event.type === 'viewerStatus') {
+        if (this.isViewerTombstoned(event.runId, event.viewerId, event.packageId)) continue
+        const liveAll = getLiveViewersMap()
+        const pkgViewers = liveAll[event.packageId] ?? {}
+        const prevViewer = pkgViewers[event.viewerId]
+        if (event.type === 'viewerMeta') {
+          const nextViewer: SsisLiveDataViewerState = {
+            runId: event.runId,
+            viewerId: event.viewerId,
+            taskId: event.taskId,
+            pathId: event.pathId,
+            pathName: event.pathName,
+            state: event.paused ? 'paused' : 'streaming',
+            iterationIndex: event.iterationIndex,
+            columns: event.columns,
+            rows: prevViewer && prevViewer.runId === event.runId ? prevViewer.rows : [],
+            totalRowsSeen: prevViewer && prevViewer.runId === event.runId ? prevViewer.totalRowsSeen : 0,
+            rowsSampled: prevViewer && prevViewer.runId === event.runId ? prevViewer.rowsSampled : 0,
+            truncatedCells: prevViewer && prevViewer.runId === event.runId ? prevViewer.truncatedCells : 0,
+            optimizedOutCount: event.optimizedOutCount,
+            columnsTruncated: event.columnsTruncated,
+            rowsCapped: prevViewer && prevViewer.runId === event.runId ? prevViewer.rowsCapped : false,
+            bytesCapped: prevViewer && prevViewer.runId === event.runId ? prevViewer.bytesCapped : false,
+            paused: event.paused,
+            endOfRowset: false,
+            lastSeq: prevViewer && prevViewer.runId === event.runId ? prevViewer.lastSeq : 0
           }
+          liveAll[event.packageId] = { ...pkgViewers, [event.viewerId]: nextViewer }
+        } else if (event.type === 'viewerBatch') {
+          const existingRows = prevViewer && prevViewer.runId === event.runId ? prevViewer.rows : []
+          const remaining = Math.max(0, ssisDataViewerLimits.maxRowsPerViewer - existingRows.length)
+          const appended = remaining > 0
+            ? (event.rows.length <= remaining ? [...existingRows, ...event.rows] : [...existingRows, ...event.rows.slice(0, remaining)])
+            : existingRows
+          const nextViewer: SsisLiveDataViewerState = {
+            runId: event.runId,
+            viewerId: event.viewerId,
+            taskId: prevViewer?.taskId ?? '',
+            pathId: prevViewer?.pathId ?? event.viewerId,
+            pathName: prevViewer?.pathName ?? event.viewerId,
+            state: event.paused ? 'paused' : (prevViewer?.state === 'detached' ? 'detached' : 'streaming'),
+            iterationIndex: event.iterationIndex,
+            columns: prevViewer?.columns ?? [],
+            rows: appended,
+            totalRowsSeen: event.totalRowsSeen,
+            rowsSampled: event.rowsSampled,
+            truncatedCells: event.truncatedCells,
+            optimizedOutCount: prevViewer?.optimizedOutCount ?? 0,
+            columnsTruncated: prevViewer?.columnsTruncated ?? false,
+            rowsCapped: event.rowsCapped || appended.length >= ssisDataViewerLimits.maxRowsPerViewer,
+            bytesCapped: event.bytesCapped,
+            paused: event.paused,
+            endOfRowset: event.endOfRowset,
+            lastSeq: event.seq
+          }
+          liveAll[event.packageId] = { ...pkgViewers, [event.viewerId]: nextViewer }
+        } else {
+          if (!prevViewer || prevViewer.runId !== event.runId) continue
+          const nextViewer: SsisLiveDataViewerState = {
+            ...prevViewer,
+            state: event.state,
+            paused: event.state === 'paused',
+            iterationIndex: Math.max(prevViewer.iterationIndex, event.iterationIndex),
+            totalRowsSeen: Math.max(prevViewer.totalRowsSeen, event.totalRowsSeen),
+            rowsSampled: Math.max(prevViewer.rowsSampled, event.rowsSampled)
+          }
+          liveAll[event.packageId] = { ...pkgViewers, [event.viewerId]: nextViewer }
+        }
+        continue
+      }
 
-          if (u.status === 'pending' || u.status === 'skipped') continue
-          const meta = this.resolveLiveNodeMeta(event.packageId, [u.executableId, u.refId, u.name])
-          const canonicalNodeId = (meta?.nodeId ?? u.executableId ?? u.refId ?? u.name ?? '').trim()
-          if (!canonicalNodeId) continue
-          const nodeKey = canonicalNodeId.toLowerCase()
-          const execName = meta?.executableName ?? (u.name?.trim() || canonicalNodeId)
-          const execPath = meta?.executablePath ?? (u.refId?.trim() || null)
-          const parentNodeId = meta?.parentNodeId ?? deriveLiveParentPath(execPath)
-          const kind = meta?.kind ?? inferLiveKind(execPath, execName)
+      const curMap = getExecMap()
+      const prev = curMap[event.packageId]
+      const base: SsisPackageExecutionState = prev && prev.runId === event.runId ? prev : {
+        runId: event.runId,
+        packageId: event.packageId,
+        packageName: event.type === 'started' ? event.packageName : (prev?.packageName ?? ''),
+        scope: event.type === 'started' || event.type === 'paused' ? event.scope : (prev?.scope ?? 'package'),
+        status: 'running',
+        startedAtMs: Date.now(),
+        nodeStatuses: {},
+        pathRowCounts: {},
+        logs: [],
+        errorCount: 0,
+        warningCount: 0,
+        droppedCount: 0
+      }
 
-          if (u.status === 'running') {
-            let stack = tracker.activeByNodeKey.get(nodeKey)
-            const startedAtMs = u.startedAtMs !== undefined ? Math.max(0, Math.round(u.startedAtMs)) : nowRelMs
-            const top = stack && stack.length > 0 ? stack[stack.length - 1] : undefined
-            if (top && top.startedAtMs === startedAtMs) continue
+      let next: SsisPackageExecutionState = base
+      switch (event.type) {
+        case 'started': {
+          this.tombstonedRunPackages.delete(`${event.runId}\0${event.packageId}`)
+          this.trackLocalLongRun(event.runId, event.packageName)
+          const skippedMap: Record<string, SsisNodeExecutionStatus> = { ...base.nodeStatuses }
+          for (const id of event.skippedExecutableIds) {
+            skippedMap[id] = 'skipped'
+            skippedMap[id.toLowerCase()] = 'skipped'
+          }
+          next = {
+            ...base,
+            packageName: event.packageName,
+            scope: event.scope,
+            targetBand: event.targetBand,
+            status: 'running',
+            ssisHostPid: event.ssisHostPid,
+            nodeStatuses: skippedMap
+          }
+          this.ensureLivePerfTracker(event.packageId, event.runId, event.packageName, next.startedAtMs, 'running')
+          dirtyPerfPackages.add(event.packageId)
+          break
+        }
+        case 'paused': {
+          this.trackLocalLongRun(event.runId, base.packageName)
+          next = {
+            ...base,
+            status: 'paused',
+            targetBand: event.targetBand,
+            scope: event.scope,
+            ssisHostPid: event.ssisHostPid,
+            ...(event.scriptProxyPid !== undefined ? { scriptProxyPid: event.scriptProxyPid } : {}),
+            pauseMessage: event.message
+          }
+          this.ensureLivePerfTracker(event.packageId, event.runId, next.packageName, next.startedAtMs, 'paused')
+          dirtyPerfPackages.add(event.packageId)
+          break
+        }
+        case 'resumed': {
+          next = {
+            ...base,
+            status: 'running',
+            ssisHostPid: event.ssisHostPid,
+            pauseMessage: undefined
+          }
+          this.ensureLivePerfTracker(event.packageId, event.runId, next.packageName, next.startedAtMs, 'running')
+          dirtyPerfPackages.add(event.packageId)
+          break
+        }
+        case 'scriptProxy':
+          next = {
+            ...base,
+            ssisHostPid: event.ssisHostPid,
+            scriptProxyPid: event.scriptProxyPid
+          }
+          break
+        case 'nodeStatus': {
+          const updated: Record<string, SsisNodeExecutionStatus> = { ...base.nodeStatuses }
+          const tracker = this.ensureLivePerfTracker(
+            event.packageId,
+            event.runId,
+            base.packageName,
+            base.startedAtMs,
+            base.status === 'paused' ? 'paused' : 'running'
+          )
+          const nowMs = Date.now()
+          const nowRelMs = Math.max(0, Math.round(nowMs - tracker.startedAtMs))
 
-            const iter = (tracker.iterCountByNodeKey.get(nodeKey) ?? 0) + 1
-            tracker.iterCountByNodeKey.set(nodeKey, iter)
-            const span: MutableLiveSpan = {
-              spanId: `${canonicalNodeId}#${iter}`,
-              nodeId: canonicalNodeId,
-              parentNodeId,
-              executableId: meta?.executableId ?? (u.executableId?.trim() || null),
-              executableName: execName,
-              executablePath: execPath,
-              kind,
-              status: 'running',
-              startedAtMs,
-              endedAtMs: null,
-              durationMs: null,
-              iterationIndex: iter,
-              rowsProcessed: null,
-              hostOrigin: u.hostOrigin ?? null
+          for (const u of event.updates) {
+            for (const key of [u.executableId, u.refId, u.name]) {
+              if (key) {
+                updated[key] = u.status
+                updated[key.toLowerCase()] = u.status
+              }
             }
-            if (!stack) {
-              stack = []
-              tracker.activeByNodeKey.set(nodeKey, stack)
-            }
-            stack.push(span)
-            tracker.totalSpanCount += 1
-            if (tracker.spans.length < ssisPerfLimits.maxSpans) {
-              tracker.spans.push(span)
-            } else {
-              tracker.spansTruncated = true
-            }
-          } else {
-            const stack = tracker.activeByNodeKey.get(nodeKey)
-            const popped = stack && stack.length > 0 ? stack.pop() : undefined
-            if (popped) {
-              popped.status = u.status
-              if (u.startedAtMs !== undefined) popped.startedAtMs = Math.max(0, Math.round(u.startedAtMs))
-              const end = u.endedAtMs !== undefined
-                ? Math.max(popped.startedAtMs, Math.round(u.endedAtMs))
-                : u.durationMs !== undefined
-                  ? popped.startedAtMs + Math.max(0, Math.round(u.durationMs))
-                  : Math.max(popped.startedAtMs, nowRelMs)
-              popped.endedAtMs = end
-              popped.durationMs = u.durationMs !== undefined ? Math.max(0, Math.round(u.durationMs)) : Math.max(0, end - popped.startedAtMs)
-              if (u.hostOrigin) popped.hostOrigin = u.hostOrigin
-            } else {
-              // Sub-50ms task whose 'running' status was coalesced by Varia.SsisHost batching.
+
+            if (u.status === 'pending' || u.status === 'skipped') continue
+            const meta = this.resolveLiveNodeMeta(event.packageId, [u.executableId, u.refId, u.name])
+            const canonicalNodeId = (meta?.nodeId ?? u.executableId ?? u.refId ?? u.name ?? '').trim()
+            if (!canonicalNodeId) continue
+            const nodeKey = canonicalNodeId.toLowerCase()
+            const execName = meta?.executableName ?? (u.name?.trim() || canonicalNodeId)
+            const execPath = meta?.executablePath ?? (u.refId?.trim() || null)
+            const parentNodeId = meta?.parentNodeId ?? deriveLiveParentPath(execPath)
+            const kind = meta?.kind ?? inferLiveKind(execPath, execName)
+
+            if (u.status === 'running') {
+              let stack = tracker.activeByNodeKey.get(nodeKey)
+              const startedAtMs = u.startedAtMs !== undefined ? Math.max(0, Math.round(u.startedAtMs)) : nowRelMs
+              const top = stack && stack.length > 0 ? stack[stack.length - 1] : undefined
+              if (top && top.startedAtMs === startedAtMs) continue
+
               const iter = (tracker.iterCountByNodeKey.get(nodeKey) ?? 0) + 1
               tracker.iterCountByNodeKey.set(nodeKey, iter)
-              const dur = u.durationMs !== undefined
-                ? Math.max(0, Math.round(u.durationMs))
-                : (u.startedAtMs !== undefined && u.endedAtMs !== undefined
-                  ? Math.max(0, Math.round(u.endedAtMs - u.startedAtMs))
-                  : 0)
-              const end = u.endedAtMs !== undefined ? Math.max(0, Math.round(u.endedAtMs)) : nowRelMs
-              const start = u.startedAtMs !== undefined ? Math.max(0, Math.round(u.startedAtMs)) : Math.max(0, end - dur)
               const span: MutableLiveSpan = {
                 spanId: `${canonicalNodeId}#${iter}`,
                 nodeId: canonicalNodeId,
@@ -2258,241 +2623,194 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
                 executableName: execName,
                 executablePath: execPath,
                 kind,
-                status: u.status,
-                startedAtMs: start,
-                endedAtMs: Math.max(start, end),
-                durationMs: dur,
+                status: 'running',
+                startedAtMs,
+                endedAtMs: null,
+                durationMs: null,
                 iterationIndex: iter,
                 rowsProcessed: null,
                 hostOrigin: u.hostOrigin ?? null
               }
+              if (!stack) {
+                stack = []
+                tracker.activeByNodeKey.set(nodeKey, stack)
+              }
+              stack.push(span)
               tracker.totalSpanCount += 1
               if (tracker.spans.length < ssisPerfLimits.maxSpans) {
                 tracker.spans.push(span)
               } else {
                 tracker.spansTruncated = true
               }
-            }
-          }
-        }
-
-        next = { ...base, nodeStatuses: updated }
-        livePerfSnapshot = this.buildLiveSnapshotFromTracker(tracker, next.pathRowCounts, nowMs)
-        break
-      }
-      case 'rowCounts': {
-        const updated: Record<string, SsisPathRowCountUpdate> = { ...base.pathRowCounts }
-        for (const u of event.updates) {
-          // Only index by bare `sourceName` when neither `pathId` nor `destName` is present
-          // (OnInformation "wrote N rows"), so multi-output transforms (e.g. Lookup Match vs No Match)
-          // never bleed counts onto sibling outgoing paths.
-          const keys = [
-            u.pathId,
-            u.pathName,
-            u.sourceName && u.destName ? `${u.sourceName}->${u.destName}` : undefined,
-            !u.pathId && !u.destName ? u.sourceName : undefined
-          ].filter((k): k is string => !!k)
-          for (const key of keys) {
-            updated[key] = u
-            updated[key.toLowerCase()] = u
-          }
-        }
-        next = { ...base, pathRowCounts: updated }
-        const tracker = this.livePerfRunsByPackage.get(event.packageId)
-        if (tracker && tracker.runId === event.runId) {
-          livePerfSnapshot = this.buildLiveSnapshotFromTracker(tracker, updated)
-        }
-        break
-      }
-      case 'log': {
-        const combined = base.logs.length + event.entries.length > ssisExecutionLimits.maxLogEntries
-          ? [...base.logs, ...event.entries].slice(-ssisExecutionLimits.maxLogEntries)
-          : [...base.logs, ...event.entries]
-        let addedErrors = 0
-        let addedWarnings = 0
-        for (const e of event.entries) {
-          if (e.level === 'error') addedErrors++
-          else if (e.level === 'warning') addedWarnings++
-        }
-        next = {
-          ...base,
-          logs: combined,
-          errorCount: base.errorCount + addedErrors,
-          warningCount: base.warningCount + addedWarnings,
-          droppedCount: event.droppedCount !== undefined ? Math.max(base.droppedCount, event.droppedCount) : base.droppedCount
-        }
-        break
-      }
-      case 'viewerMeta': {
-        const liveAll = this.getSnapshot().liveViewersByPackage
-        const pkgViewers = liveAll[event.packageId] ?? {}
-        const prevViewer = pkgViewers[event.viewerId]
-        const nextViewer: SsisLiveDataViewerState = {
-          runId: event.runId,
-          viewerId: event.viewerId,
-          taskId: event.taskId,
-          pathId: event.pathId,
-          pathName: event.pathName,
-          state: event.paused ? 'paused' : 'streaming',
-          iterationIndex: event.iterationIndex,
-          columns: event.columns,
-          rows: prevViewer && prevViewer.runId === event.runId ? prevViewer.rows : [],
-          totalRowsSeen: prevViewer && prevViewer.runId === event.runId ? prevViewer.totalRowsSeen : 0,
-          rowsSampled: prevViewer && prevViewer.runId === event.runId ? prevViewer.rowsSampled : 0,
-          truncatedCells: prevViewer && prevViewer.runId === event.runId ? prevViewer.truncatedCells : 0,
-          optimizedOutCount: event.optimizedOutCount,
-          columnsTruncated: event.columnsTruncated,
-          rowsCapped: prevViewer && prevViewer.runId === event.runId ? prevViewer.rowsCapped : false,
-          bytesCapped: prevViewer && prevViewer.runId === event.runId ? prevViewer.bytesCapped : false,
-          paused: event.paused,
-          endOfRowset: false,
-          lastSeq: prevViewer && prevViewer.runId === event.runId ? prevViewer.lastSeq : 0
-        }
-        this.patch({
-          liveViewersByPackage: {
-            ...liveAll,
-            [event.packageId]: { ...pkgViewers, [event.viewerId]: nextViewer }
-          }
-        })
-        return
-      }
-      case 'viewerBatch': {
-        const liveAll = this.getSnapshot().liveViewersByPackage
-        const pkgViewers = liveAll[event.packageId] ?? {}
-        const prevViewer = pkgViewers[event.viewerId]
-        const existingRows = prevViewer && prevViewer.runId === event.runId ? prevViewer.rows : []
-        const remaining = Math.max(0, ssisDataViewerLimits.maxRowsPerViewer - existingRows.length)
-        const appended = remaining > 0
-          ? (event.rows.length <= remaining ? [...existingRows, ...event.rows] : [...existingRows, ...event.rows.slice(0, remaining)])
-          : existingRows
-        const nextViewer: SsisLiveDataViewerState = {
-          runId: event.runId,
-          viewerId: event.viewerId,
-          taskId: prevViewer?.taskId ?? '',
-          pathId: prevViewer?.pathId ?? event.viewerId,
-          pathName: prevViewer?.pathName ?? event.viewerId,
-          state: event.paused ? 'paused' : (prevViewer?.state === 'detached' ? 'detached' : 'streaming'),
-          iterationIndex: event.iterationIndex,
-          columns: prevViewer?.columns ?? [],
-          rows: appended,
-          totalRowsSeen: event.totalRowsSeen,
-          rowsSampled: event.rowsSampled,
-          truncatedCells: event.truncatedCells,
-          optimizedOutCount: prevViewer?.optimizedOutCount ?? 0,
-          columnsTruncated: prevViewer?.columnsTruncated ?? false,
-          rowsCapped: event.rowsCapped || appended.length >= ssisDataViewerLimits.maxRowsPerViewer,
-          bytesCapped: event.bytesCapped,
-          paused: event.paused,
-          endOfRowset: event.endOfRowset,
-          lastSeq: event.seq
-        }
-        this.patch({
-          liveViewersByPackage: {
-            ...liveAll,
-            [event.packageId]: { ...pkgViewers, [event.viewerId]: nextViewer }
-          }
-        })
-        return
-      }
-      case 'viewerStatus': {
-        const liveAll = this.getSnapshot().liveViewersByPackage
-        const pkgViewers = liveAll[event.packageId] ?? {}
-        const prevViewer = pkgViewers[event.viewerId]
-        if (!prevViewer || prevViewer.runId !== event.runId) return
-        const nextViewer: SsisLiveDataViewerState = {
-          ...prevViewer,
-          state: event.state,
-          paused: event.state === 'paused',
-          iterationIndex: Math.max(prevViewer.iterationIndex, event.iterationIndex),
-          totalRowsSeen: Math.max(prevViewer.totalRowsSeen, event.totalRowsSeen),
-          rowsSampled: Math.max(prevViewer.rowsSampled, event.rowsSampled)
-        }
-        this.patch({
-          liveViewersByPackage: {
-            ...liveAll,
-            [event.packageId]: { ...pkgViewers, [event.viewerId]: nextViewer }
-          }
-        })
-        return
-      }
-      case 'completed': {
-        this.releaseLocalLongRun(event.runId)
-        const tracker = this.livePerfRunsByPackage.get(event.packageId)
-        const matchingTracker = tracker && tracker.runId === event.runId ? tracker : undefined
-        if (matchingTracker) this.livePerfRunsByPackage.delete(event.packageId)
-
-        const settledNodes: Record<string, SsisNodeExecutionStatus> = {}
-        for (const [k, v] of Object.entries(base.nodeStatuses)) {
-          settledNodes[k] = v === 'running' ? event.status : v
-        }
-        const settledRowCounts: Record<string, SsisPathRowCountUpdate> = {}
-        for (const [k, v] of Object.entries(base.pathRowCounts)) {
-          settledRowCounts[k] = v.active ? { ...v, active: false } : v
-        }
-        next = {
-          ...base,
-          status: event.status,
-          finishedAtMs: Date.now(),
-          elapsedMs: event.elapsedMs,
-          ...(event.ssisHostPid !== undefined ? { ssisHostPid: event.ssisHostPid } : {}),
-          ...(event.scriptProxyPid !== undefined ? { scriptProxyPid: event.scriptProxyPid } : {}),
-          pauseMessage: undefined,
-          nodeStatuses: settledNodes,
-          pathRowCounts: settledRowCounts,
-          errorCount: Math.max(base.errorCount, event.errorCount),
-          warningCount: Math.max(base.warningCount, event.warningCount),
-          droppedCount: Math.max(base.droppedCount, event.droppedEvents),
-          summary: event.message
-        }
-        const hasPerf = (event.spans && event.spans.length > 0) || (event.nodeStats && event.nodeStats.length > 0)
-        const nextPerfSnapshot = hasPerf
-          ? buildLocalPerfSnapshot({
-              packageId: event.packageId,
-              packageName: base.packageName,
-              runId: event.runId,
-              status: event.status,
-              elapsedMs: event.elapsedMs,
-              spans: event.spans ?? [],
-              nodeStats: event.nodeStats ?? [],
-              spansTruncated: event.spansTruncated === true,
-              totalSpanCount: event.totalSpanCount ?? (event.spans?.length ?? 0),
-              pathRowCounts: settledRowCounts
-            })
-          : matchingTracker
-            ? this.buildFinalFallbackPerfSnapshot(matchingTracker, event.status, event.elapsedMs, settledRowCounts)
-            : undefined
-        this.patch({
-          executionsByPackage: {
-            ...curMap,
-            [event.packageId]: next
-          },
-          ...(nextPerfSnapshot
-            ? {
-                perfByPackage: {
-                  ...curSnap.perfByPackage,
-                  [event.packageId]: nextPerfSnapshot
+            } else {
+              const stack = tracker.activeByNodeKey.get(nodeKey)
+              const popped = stack && stack.length > 0 ? stack.pop() : undefined
+              if (popped) {
+                popped.status = u.status
+                if (u.startedAtMs !== undefined) popped.startedAtMs = Math.max(0, Math.round(u.startedAtMs))
+                const end = u.endedAtMs !== undefined
+                  ? Math.max(popped.startedAtMs, Math.round(u.endedAtMs))
+                  : u.durationMs !== undefined
+                    ? popped.startedAtMs + Math.max(0, Math.round(u.durationMs))
+                    : Math.max(popped.startedAtMs, nowRelMs)
+                popped.endedAtMs = end
+                popped.durationMs = u.durationMs !== undefined ? Math.max(0, Math.round(u.durationMs)) : Math.max(0, end - popped.startedAtMs)
+                if (u.hostOrigin) popped.hostOrigin = u.hostOrigin
+              } else {
+                const iter = (tracker.iterCountByNodeKey.get(nodeKey) ?? 0) + 1
+                tracker.iterCountByNodeKey.set(nodeKey, iter)
+                const dur = u.durationMs !== undefined
+                  ? Math.max(0, Math.round(u.durationMs))
+                  : (u.startedAtMs !== undefined && u.endedAtMs !== undefined
+                    ? Math.max(0, Math.round(u.endedAtMs - u.startedAtMs))
+                    : 0)
+                const end = u.endedAtMs !== undefined ? Math.max(0, Math.round(u.endedAtMs)) : nowRelMs
+                const start = u.startedAtMs !== undefined ? Math.max(0, Math.round(u.startedAtMs)) : Math.max(0, end - dur)
+                const span: MutableLiveSpan = {
+                  spanId: `${canonicalNodeId}#${iter}`,
+                  nodeId: canonicalNodeId,
+                  parentNodeId,
+                  executableId: meta?.executableId ?? (u.executableId?.trim() || null),
+                  executableName: execName,
+                  executablePath: execPath,
+                  kind,
+                  status: u.status,
+                  startedAtMs: start,
+                  endedAtMs: Math.max(start, end),
+                  durationMs: dur,
+                  iterationIndex: iter,
+                  rowsProcessed: null,
+                  hostOrigin: u.hostOrigin ?? null
+                }
+                tracker.totalSpanCount += 1
+                if (tracker.spans.length < ssisPerfLimits.maxSpans) {
+                  tracker.spans.push(span)
+                } else {
+                  tracker.spansTruncated = true
                 }
               }
-            : {})
-        })
-        return
+            }
+          }
+
+          next = { ...base, nodeStatuses: updated }
+          dirtyPerfPackages.add(event.packageId)
+          break
+        }
+        case 'rowCounts': {
+          const updated: Record<string, SsisPathRowCountUpdate> = { ...base.pathRowCounts }
+          for (const u of event.updates) {
+            const keys = [
+              u.pathId,
+              u.pathName,
+              u.sourceName && u.destName ? `${u.sourceName}->${u.destName}` : undefined,
+              !u.pathId && !u.destName ? u.sourceName : undefined
+            ].filter((k): k is string => !!k)
+            for (const key of keys) {
+              updated[key] = u
+              updated[key.toLowerCase()] = u
+            }
+          }
+          next = { ...base, pathRowCounts: updated }
+          const tracker = this.livePerfRunsByPackage.get(event.packageId)
+          if (tracker && tracker.runId === event.runId) {
+            dirtyPerfPackages.add(event.packageId)
+          }
+          break
+        }
+        case 'log': {
+          const combined = base.logs.length + event.entries.length > ssisExecutionLimits.maxLogEntries
+            ? [...base.logs, ...event.entries].slice(-ssisExecutionLimits.maxLogEntries)
+            : [...base.logs, ...event.entries]
+          let addedErrors = 0
+          let addedWarnings = 0
+          for (const e of event.entries) {
+            if (e.level === 'error') addedErrors++
+            else if (e.level === 'warning') addedWarnings++
+          }
+          next = {
+            ...base,
+            logs: combined,
+            errorCount: base.errorCount + addedErrors,
+            warningCount: base.warningCount + addedWarnings,
+            droppedCount: event.droppedCount !== undefined ? Math.max(base.droppedCount, event.droppedCount) : base.droppedCount
+          }
+          break
+        }
+        case 'completed': {
+          this.releaseLocalLongRun(event.runId)
+          const tracker = this.livePerfRunsByPackage.get(event.packageId)
+          const matchingTracker = tracker && tracker.runId === event.runId ? tracker : undefined
+          if (matchingTracker) this.livePerfRunsByPackage.delete(event.packageId)
+          dirtyPerfPackages.delete(event.packageId)
+
+          const settledNodes: Record<string, SsisNodeExecutionStatus> = {}
+          for (const [k, v] of Object.entries(base.nodeStatuses)) {
+            settledNodes[k] = v === 'running' ? event.status : v
+          }
+          const settledRowCounts: Record<string, SsisPathRowCountUpdate> = {}
+          for (const [k, v] of Object.entries(base.pathRowCounts)) {
+            settledRowCounts[k] = v.active ? { ...v, active: false } : v
+          }
+          next = {
+            ...base,
+            status: event.status,
+            finishedAtMs: Date.now(),
+            elapsedMs: event.elapsedMs,
+            ...(event.ssisHostPid !== undefined ? { ssisHostPid: event.ssisHostPid } : {}),
+            ...(event.scriptProxyPid !== undefined ? { scriptProxyPid: event.scriptProxyPid } : {}),
+            pauseMessage: undefined,
+            nodeStatuses: settledNodes,
+            pathRowCounts: settledRowCounts,
+            errorCount: Math.max(base.errorCount, event.errorCount),
+            warningCount: Math.max(base.warningCount, event.warningCount),
+            droppedCount: Math.max(base.droppedCount, event.droppedEvents),
+            summary: event.message
+          }
+          const hasPerf = (event.spans && event.spans.length > 0) || (event.nodeStats && event.nodeStats.length > 0)
+          const nextPerfSnapshot = hasPerf
+            ? buildLocalPerfSnapshot({
+                packageId: event.packageId,
+                packageName: base.packageName,
+                runId: event.runId,
+                status: event.status,
+                elapsedMs: event.elapsedMs,
+                spans: event.spans ?? [],
+                nodeStats: event.nodeStats ?? [],
+                spansTruncated: event.spansTruncated === true,
+                totalSpanCount: event.totalSpanCount ?? (event.spans?.length ?? 0),
+                pathRowCounts: settledRowCounts
+              })
+            : matchingTracker
+              ? this.buildFinalFallbackPerfSnapshot(matchingTracker, event.status, event.elapsedMs, settledRowCounts)
+              : undefined
+          if (nextPerfSnapshot) {
+            getPerfMap()[event.packageId] = nextPerfSnapshot
+          }
+          break
+        }
+      }
+      curMap[event.packageId] = next
+    }
+
+    // Build coalesced live perf snapshots ONCE per touched package at the end of the batch (P1-31).
+    if (dirtyPerfPackages.size > 0) {
+      const nowMs = Date.now()
+      for (const packageId of dirtyPerfPackages) {
+        const tracker = this.livePerfRunsByPackage.get(packageId)
+        const exec = (execMap ?? initialSnap.executionsByPackage)[packageId]
+        if (tracker && exec && tracker.runId === exec.runId) {
+          getPerfMap()[packageId] = this.buildLiveSnapshotFromTracker(tracker, exec.pathRowCounts, nowMs)
+        }
       }
     }
 
-    this.patch({
-      executionsByPackage: {
-        ...curMap,
-        [event.packageId]: next
-      },
-      ...(livePerfSnapshot
-        ? {
-            perfByPackage: {
-              ...curSnap.perfByPackage,
-              [event.packageId]: livePerfSnapshot
-            }
-          }
-        : {})
-    })
+    if (!execMap && !perfMap && !liveViewersMap) return initialSnap
+    return {
+      ...initialSnap,
+      ...(execMap ? { executionsByPackage: execMap } : {}),
+      ...(perfMap ? { perfByPackage: perfMap } : {}),
+      ...(liveViewersMap ? { liveViewersByPackage: liveViewersMap } : {})
+    }
   }
 
   async openWinFormsEditor(input: SsisOpenWinFormsInput): Promise<SsisWinFormsOpenResult> {
@@ -2582,8 +2900,16 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   async importProject(input: SsisImportProjectInput): Promise<SsisImportProjectView> {
     const ssis = this.api.ssisStudio
     if (!ssis?.importProject) throw new Error('SSIS project importer is unavailable in this session.')
+    const replacesWorkspace = input.openAfterImport !== false && this.getSnapshot().workspace.kind !== 'none'
+    if (replacesWorkspace && !await this.confirmDirty()) {
+      throw new Error('Import cancelled: save or discard unsaved SSIS Studio changes first.')
+    }
     const res = unwrap(await ssis.importProject(input))
     if (res.workspace) {
+      if (replacesWorkspace) {
+        this.dirtyMap.clear()
+        this.syncDirtyList()
+      }
       this.applyWorkspace(res.workspace)
       void this.refreshSideLists()
     }
@@ -2695,7 +3021,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   clearSearchResults(): void {
-    this.patch({ searchResult: null, searchError: '' })
+    this.patch({ searchResult: null, searchExecutedQuery: '', searchError: '' })
   }
 
   async searchSolution(input: SsisSolutionSearchInput): Promise<SsisSolutionSearchResult> {
@@ -2720,7 +3046,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       this.patch({ searchQuery: options.query })
     }
     if (!queryText) {
-      this.patch({ searchResult: null, searchError: '', searchLoading: false })
+      this.patch({ searchResult: null, searchExecutedQuery: '', searchExecutedMode: cur.searchMode, searchError: '', searchLoading: false })
       return
     }
 
@@ -2734,7 +3060,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
     try {
       const snap = this.getSnapshot()
-      const result = snap.searchMode === 'references'
+      const executedMode = snap.searchMode
+      const result = executedMode === 'references'
         ? await this.findAllReferences({
           symbolName: queryText,
           symbolKind: snap.searchSymbolKind,
@@ -2753,7 +3080,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
           requestId
         })
       if (this.disposed || seq !== this.searchSeq) return
-      this.patch({ searchResult: result, searchLoading: false, searchError: '' })
+      this.patch({
+        searchResult: result,
+        searchExecutedQuery: queryText,
+        searchExecutedMode: executedMode,
+        searchLoading: false,
+        searchError: ''
+      })
     } catch (error) {
       if (this.disposed || seq !== this.searchSeq) return
       const message = error instanceof Error ? error.message : 'SSIS solution search failed.'
@@ -3014,6 +3347,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
             validationMode: result.mode,
             validationElapsedMs: result.elapsedMs,
             validationSummary: result.message,
+            validationStale: false,
             validateRanAt: result.ranAt
           })
         }
@@ -3204,13 +3538,28 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     })
   }
 
+  private applyExecutionTargets(snapshot: SsisExecutionTargetsSnapshot): void {
+    const prev = this.getSnapshot().executionTargets
+    const prevResolved = prev?.resolvedTargetId ?? prev?.selectedTargetId
+    const nextResolved = snapshot.resolvedTargetId ?? snapshot.selectedTargetId
+    this.patch({ executionTargets: snapshot })
+    if (prevResolved && nextResolved && prevResolved !== nextResolved) {
+      const openPkgs = this.getSnapshot().openPackages
+      for (const pkg of openPkgs) {
+        if (this.getSnapshot().portabilityByPackage[pkg.id]) {
+          void this.analyzePortability(pkg.id, nextResolved)
+        }
+      }
+    }
+  }
+
   async refreshExecutionTargets(forceRefresh = false): Promise<SsisExecutionTargetsSnapshot | null> {
     const fn = this.api.ssisStudio?.listExecutionTargets
     if (!fn || this.disposed) return null
     try {
       const res = await fn({ forceRefresh })
       if (this.disposed || !res.ok) return null
-      this.patch({ executionTargets: res.value })
+      this.applyExecutionTargets(res.value)
       return res.value
     } catch {
       return null
@@ -3222,7 +3571,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     if (!fn || this.disposed) return null
     const snapshot = unwrap(await fn({ targetId }))
     if (this.disposed) return snapshot
-    this.patch({ executionTargets: snapshot })
+    this.applyExecutionTargets(snapshot)
     return snapshot
   }
 
@@ -3232,13 +3581,16 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const gen = (this.portabilityGenByPackage.get(packageId) ?? 0) + 1
     this.portabilityGenByPackage.set(packageId, gen)
     const cur = this.getSnapshot()
+    const effectiveTargetId = targetId ?? cur.executionTargets?.resolvedTargetId ?? cur.executionTargets?.selectedTargetId
     const prev = cur.portabilityByPackage[packageId]
+    const prevMatchesTarget = !effectiveTargetId || prev?.report?.resolvedTargetId === effectiveTargetId
     this.patch({
       portabilityByPackage: {
         ...cur.portabilityByPackage,
         [packageId]: {
           packageId,
-          report: prev?.report ?? null,
+          ...(effectiveTargetId ? { targetId: effectiveTargetId } : {}),
+          report: prevMatchesTarget ? (prev?.report ?? null) : null,
           loading: true
         }
       }
@@ -3248,12 +3600,15 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       if (this.disposed || this.portabilityGenByPackage.get(packageId) !== gen) return null
       if (!res.ok) {
         const latest = this.getSnapshot()
+        const latestEntry = latest.portabilityByPackage[packageId]
+        const keepPrev = !effectiveTargetId || latestEntry?.report?.resolvedTargetId === effectiveTargetId
         this.patch({
           portabilityByPackage: {
             ...latest.portabilityByPackage,
             [packageId]: {
               packageId,
-              report: latest.portabilityByPackage[packageId]?.report ?? null,
+              ...(effectiveTargetId ? { targetId: effectiveTargetId } : {}),
+              report: keepPrev ? (latestEntry?.report ?? null) : null,
               loading: false,
               error: res.error
             }
@@ -3262,11 +3617,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         return null
       }
       const latest = this.getSnapshot()
+      const resolvedId = res.value.resolvedTargetId ?? effectiveTargetId
       this.patch({
         portabilityByPackage: {
           ...latest.portabilityByPackage,
           [packageId]: {
             packageId,
+            ...(resolvedId ? { targetId: resolvedId } : {}),
             report: res.value,
             loading: false
           }
@@ -3276,12 +3633,15 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     } catch (error) {
       if (this.disposed || this.portabilityGenByPackage.get(packageId) !== gen) return null
       const latest = this.getSnapshot()
+      const latestEntry = latest.portabilityByPackage[packageId]
+      const keepPrev = !effectiveTargetId || latestEntry?.report?.resolvedTargetId === effectiveTargetId
       this.patch({
         portabilityByPackage: {
           ...latest.portabilityByPackage,
           [packageId]: {
             packageId,
-            report: latest.portabilityByPackage[packageId]?.report ?? null,
+            ...(effectiveTargetId ? { targetId: effectiveTargetId } : {}),
+            report: keepPrev ? (latestEntry?.report ?? null) : null,
             loading: false,
             error: error instanceof Error ? error.message : 'Could not analyze package portability.'
           }
@@ -3703,6 +4063,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.cancelPendingExecFlush()
+    this.pendingExecEvents.length = 0
+    this.shadowSnapshot = null
+    this.pendingExecNotify = false
+    this.tombstonedViewers.clear()
+    this.tombstonedRunPackages.clear()
     this.releaseAllLocalLongRuns()
     this.livePerfRunsByPackage.clear()
     this.packageNodeMetaByPackage.clear()

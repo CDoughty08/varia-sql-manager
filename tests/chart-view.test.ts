@@ -779,6 +779,33 @@ describe('ChartView', () => {
     view.invalidate()
     expect(env.frames).toHaveLength(0)
   })
+  it('P2-21: pauses and cancels rAF redraws when workspaceHidden() is true, then redraws when workspace returns', () => {
+    let wsHidden = true
+    const listeners = new Set<() => void>()
+    const page: PageVisibility = {
+      hidden: () => false,
+      workspaceHidden: () => wsHidden,
+      subscribe: fn => {
+        listeners.add(fn)
+        return () => { listeners.delete(fn) }
+      }
+    }
+    const { view, env } = chart({ ringValue: ringOf(5, 1, index => index), page })
+    expect(env.frames).toHaveLength(0)
+    view.invalidate()
+    expect(env.frames).toHaveLength(0)
+
+    wsHidden = false
+    for (const fn of listeners) fn()
+    expect(env.frames).toHaveLength(1)
+
+    // Switching back to SSIS Studio cancels any queued frame immediately.
+    wsHidden = true
+    for (const fn of listeners) fn()
+    view.invalidate()
+    expect(env.frames).toHaveLength(0)
+    view.dispose()
+  })
 })
 
 describe('chart smoke suite', () => {

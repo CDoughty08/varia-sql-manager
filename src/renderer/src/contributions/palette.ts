@@ -1,4 +1,4 @@
-import { commandDescriptor, commandIds, isCommandId, type CommandId } from '../../../shared/commands/catalog'
+import { commandAllowsWorkspace, commandDescriptor, commandIds, isCommandId, type CommandId } from '../../../shared/commands/catalog'
 import { searchHitLabel, type ObjectSearchHit } from '../../../shared/explorer/search.ts'
 import type { IconId } from '../../../shared/icons'
 import { commandTitle } from '../../../shared/settings/catalog'
@@ -80,7 +80,9 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
   let ssisFound: { readonly text: string; readonly hits: ReadonlyMap<string, SsisSolutionSearchMatch> } = { text: '', hits: new Map() }
   const isSsisWorkspace = () => workbench.workspace?.active === 'ssis' && !!workbench.ssisStudio
 
-  const commandItems = (): QuickPickItem[] => commandIds.filter(id => commandDescriptor(id).palette !== false && commands.has(id)).map(id => {
+  const commandItems = (): QuickPickItem[] => {
+    const activeWorkspace = workbench.workspace?.active ?? 'sql'
+    return commandIds.filter(id => commandDescriptor(id).palette !== false && commands.has(id) && commandAllowsWorkspace(id, activeWorkspace)).map(id => {
       // Titles follow settings ("Select Top 50 Rows") and the selection a shared verb acts on ("Enable Job" for a job, "Enable Login" for a login).
       const command = commandDescriptor(id), title = commands.titleFor(id) ?? commandTitle(id, workbench.settings?.getSnapshot().values), label = command.category ? `${command.category}: ${title}` : title
       // The handler's own reason first (a greyed action's, such as an offline database's Rename), then the catalogue's.
@@ -88,6 +90,7 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
       // The category ("Query: ") does not count as the start of the name, so a match there ranks no higher than one in the title.
       return { id, label, titleStart: label.length - title.length, icon: command.icon, keywords: command.keywords, keybinding: keybindings.lookup(id), ...unavailable }
     }).sort((a, b) => a.label.localeCompare(b.label, 'en'))
+  }
   const runCommand = (id: string) => {
     if (!isCommandId(id)) return
     history.record(id)

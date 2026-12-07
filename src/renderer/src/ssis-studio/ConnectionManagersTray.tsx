@@ -15,6 +15,7 @@ import Icon from '../Icon'
 import SsisComponentIcon from './SsisComponentIcon'
 
 export interface ConnectionManagersTrayProps {
+  readonly projectName?: string
   readonly connections: readonly SsisConnectionManagerView[]
   readonly extensions?: SsisExtensionsCatalogResult | null
   readonly testResults: Readonly<Record<string, SsisTestConnectionResult>>
@@ -63,6 +64,7 @@ function statusPill(result: SsisTestConnectionResult | undefined, testing: boole
  * parameterized `fx` chips, Test Connection, and "Open in SQL Workbench" (<Icon name="arrow-right" />).
  */
 export default function ConnectionManagersTray({
+  projectName,
   connections,
   extensions,
   testResults,
@@ -83,6 +85,7 @@ export default function ConnectionManagersTray({
       <div className="ssis-conn-tray-title">
         <Icon name="plug" />
         <span>Connection Managers</span>
+        {projectName && <span className="ssis-pill info" title={`Active project: ${projectName}`}>{projectName}</span>}
         <span className="ssis-pill neutral">{connections.length}</span>
       </div>
       <div className="ssis-conn-tray-actions">
@@ -94,7 +97,7 @@ export default function ConnectionManagersTray({
           type="button"
           className="ui-button ssis-tray-btn"
           data-control-variant="secondary"
-          disabled={connections.length === 0 || testingIds.size > 0}
+          disabled={!trusted || connections.length === 0 || testingIds.size > 0}
           title={trusted ? 'Test all active connection managers' : 'Trust workspace folder to test connections'}
           onClick={onTestAll}
         >
@@ -110,7 +113,7 @@ export default function ConnectionManagersTray({
 
     <div className="ssis-conn-tray-body">
       {loading && connections.length === 0 ? <div className="ssis-conn-tray-empty">
-        <Icon name="loading" />
+        <Icon name="loading" spin />
         <span>Loading connection managers…</span>
       </div> : connections.length === 0 ? <div className="ssis-conn-tray-empty">
         <Icon name="plug" />
@@ -173,11 +176,11 @@ export default function ConnectionManagersTray({
                 type="button"
                 className="ui-button ssis-tray-mini-btn"
                 data-control-variant="secondary"
-                disabled={testing}
+                disabled={!trusted || testing}
                 title={trusted ? `Test ${conn.name}` : 'Trust workspace to test connection'}
                 onClick={() => onTestConnection(conn)}
               >
-                <Icon name={testing ? 'loading' : 'beaker'} />
+                <Icon name={testing ? 'loading' : trusted ? 'beaker' : 'lock'} spin={testing} />
                 <span>Test</span>
               </button>
 

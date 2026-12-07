@@ -61,7 +61,13 @@ export type DockSide = 'left' | 'right' | 'top' | 'bottom'
  * they act only on its text fields: the editor behind it must neither change nor take focus out of the dialog. From a
  * text field's context menu they act on that field.
  */
-function edit(documents: Workbench['documents'], command: 'undo' | 'redo', args?: CommandArgs): void {
+function edit(
+  documents: Workbench['documents'],
+  workspace: Workbench['workspace'] | undefined,
+  monaco: Workbench['monaco'] | undefined,
+  command: 'undo' | 'redo',
+  args?: CommandArgs
+): void {
   // The menu has put focus back in the field, which may be one of the editor's find inputs.
   // In the window the user is in: a popout's fields are in its own document.
   const input = inputOf(args)
@@ -75,6 +81,18 @@ function edit(documents: Workbench['documents'], command: 'undo' | 'redo', args?
       if (!modal || focused.closest('[aria-modal="true"]')) surface.execCommand(command)
       return
     }
+    if (isElement(focused) && focused.closest('.monaco-editor')) {
+      const focusedMonaco = monaco?.editor?.getEditors?.().find(ed => {
+        const dom = ed.getDomNode?.()
+        return ed.hasTextFocus?.() || (!!dom && dom.contains(focused))
+      })
+      if (focusedMonaco) {
+        if (!modal || focused.closest('[aria-modal="true"]')) focusedMonaco.trigger('menu', command, null)
+        return
+      }
+      // Inside a Monaco editor belonging to SSIS Studio (e.g. ScriptEditorTab without monaco registry): never fall through to SQL Workbench.
+      if (focused.closest('[data-workspace="ssis"]')) return
+    }
     if (!modal && isElement(focused) && focused.closest('[data-ssis-canvas="true"]')) {
       const ssisCanvas = getSsisCanvasController()
       if (ssisCanvas) {
@@ -83,6 +101,13 @@ function edit(documents: Workbench['documents'], command: 'undo' | 'redo', args?
         return
       }
     }
+  }
+  // Never mutate the hidden SQL Workbench editor while another workspace (SSIS Studio) is active in the main window,
+  // unless focus is in a popped-out SQL editor window or targeted directly at an editor.
+  if (workspace && workspace.active !== 'sql' && args?.target?.kind !== 'editor') {
+    const boundDom = documents.boundEditor?.getContainerDomNode?.()
+    const inActivePopout = !!boundDom && boundDom.ownerDocument !== document && boundDom.ownerDocument === surface
+    if (!inActivePopout) return
   }
   // A table designer has no text to undo: its fields undo their own text above.
   const targetId = args?.target?.kind === 'editor' ? args.target.tabId : documents.getSnapshot().activeId
@@ -165,7 +190,7 @@ export function windowCloseContribution(
  * Commands the React shell carries out while App is mounted (`window.close` lives in `windowCloseContribution` for the
  * workbench's full lifetime). The panel commands act on the panel whose tab menu runs them.
  */
-export function shellContribution({ commands, documents, quickInput, connections, shellOptions, longRuns, editorGroups, startupReconnect, backend }: Pick<Workbench, 'commands' | 'documents' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns'> & Partial<Pick<Workbench, 'files' | 'startupReconnect' | 'editorGroups' | 'backend' | 'ssisStudio'>>, host: ShellHost): Disposable {
+export function shellContribution({ commands, documents, quickInput, connections, shellOptions, longRuns, editorGroups, startupReconnect, backend, workspace, monaco }: Pick<Workbench, 'commands' | 'documents' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns'> & Partial<Pick<Workbench, 'files' | 'startupReconnect' | 'editorGroups' | 'backend' | 'ssisStudio' | 'workspace' | 'monaco'>>, host: ShellHost): Disposable {
   const located = (args: CommandArgs | undefined, location: PaneLocation) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) === location }
   const open = (args: CommandArgs | undefined) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) !== 'closed' }
   const dockAt = (side: DockSide) => ({ when: open, run: onPane(pane => host.dockPaneAt(pane, side)) })
@@ -239,8 +264,8 @@ export function shellContribution({ commands, documents, quickInput, connections
     commands.register('layout.save', { run: () => host.manageLayouts('save') }),
     commands.register('layout.load', { run: () => host.manageLayouts('load') }),
     commands.register('layout.reset', { run: () => host.resetLayout() }),
-    commands.register('edit.undo', { when: args => inputOf(args)?.canUndo ?? true, run: args => edit(documents, 'undo', args) }),
-    commands.register('edit.redo', { when: args => inputOf(args)?.canRedo ?? true, run: args => edit(documents, 'redo', args) }),
+    commands.register('edit.undo', { when: args => inputOf(args)?.canUndo ?? true, run: args => edit(documents, workspace, monaco, 'undo', args) }),
+    commands.register('edit.redo', { when: args => inputOf(args)?.canRedo ?? true, run: args => edit(documents, workspace, monaco, 'redo', args) }),
     commands.register('connection.connect', { run: () => host.showConnect() }),
     // From a server node's menu, that server; otherwise the user picks one.
     commands.register('connection.disconnect', disconnect(false)),

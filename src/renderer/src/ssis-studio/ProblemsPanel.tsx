@@ -24,6 +24,7 @@ export interface ProblemsPanelProps {
   readonly validationStatus?: 'idle' | 'succeeded' | 'failed' | 'cancelled' | 'unsupported'
   readonly validationMode?: 'package' | 'project'
   readonly validationElapsedMs?: number
+  readonly validationStale?: boolean
   readonly configLoaded?: boolean
   readonly truncated?: boolean
   readonly validateDisabledReason?: string
@@ -56,6 +57,7 @@ export default function ProblemsPanel({
   validationStatus = 'idle',
   validationMode,
   validationElapsedMs,
+  validationStale = false,
   configLoaded,
   truncated,
   validateDisabledReason,
@@ -229,10 +231,14 @@ export default function ProblemsPanel({
       </button>}
     </div>
 
-    {(lintError || validationSummary || truncated) && <div className="ssis-problems-banners">
+    {(lintError || validationSummary || truncated || (validationStale && (validationDiagnostics.length > 0 || !!validationSummary))) && <div className="ssis-problems-banners">
       {lintError && <div className="ssis-problem-banner is-error" role="alert">
         <Icon name="error" />
         <span>{lintError}</span>
+      </div>}
+      {validationStale && (validationDiagnostics.length > 0 || !!validationSummary) && <div className="ssis-problem-banner is-warning" role="status">
+        <Icon name="warning" />
+        <span>Package changed since last live COM validation — click Validate to refresh validation diagnostics.</span>
       </div>}
       {validationSummary && <div className={`ssis-problem-banner is-${validationStatus === 'failed' ? 'error' : validationStatus === 'succeeded' ? 'ok' : 'info'}`} role="status">
         <Icon name={validationStatus === 'failed' ? 'error' : validationStatus === 'succeeded' ? 'pass' : 'info'} />
@@ -257,14 +263,8 @@ export default function ProblemsPanel({
       </div> : filtered.map((diag, idx) => {
         const jumpable = !!(diag.nodeId || diag.refId || diag.parentTaskId || diag.surface === 'connections')
         const targetLabel = diag.objectName || diag.subComponent || diag.surface || packageName
-        return <button
-          key={`${diag.source}:${diag.code}:${diag.nodeId ?? diag.refId ?? ''}:${idx}`}
-          type="button"
-          role="listitem"
-          className={`ssis-problem-row is-${diag.severity}${jumpable ? ' is-jumpable' : ''}`}
-          title={jumpable ? `Jump to ${targetLabel}` : diag.message}
-          onClick={() => onJumpToDiagnostic(diag)}
-        >
+        const rowKey = `${diag.source}:${diag.code}:${diag.nodeId ?? diag.refId ?? ''}:${idx}`
+        const content = <>
           <span className={`ssis-problem-sev is-${diag.severity}`} aria-label={diag.severity}>
             <Icon name={severityIcon(diag.severity)} />
           </span>
@@ -283,6 +283,26 @@ export default function ProblemsPanel({
           {jumpable && <span className="ssis-problem-jump" aria-hidden="true">
             <Icon name="go-to-file" />
           </span>}
+        </>
+        if (!jumpable) {
+          return <div
+            key={rowKey}
+            role="listitem"
+            className={`ssis-problem-row is-${diag.severity}`}
+            title={diag.message}
+          >
+            {content}
+          </div>
+        }
+        return <button
+          key={rowKey}
+          type="button"
+          role="listitem"
+          className={`ssis-problem-row is-${diag.severity} is-jumpable`}
+          title={`Jump to ${targetLabel}`}
+          onClick={() => onJumpToDiagnostic(diag)}
+        >
+          {content}
         </button>
       })}
     </div>
