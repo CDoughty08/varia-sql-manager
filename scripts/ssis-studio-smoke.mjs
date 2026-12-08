@@ -30,6 +30,7 @@ import {
 // 9. Solution-Wide Search (Ctrl+Shift+F) & Find All References with zero sensitive value leakage.
 // 10. Semantic SSIS Diff tab (offline local-file diff, zero Git/network, canvas overlay legend & semantic changes).
 // 11. Pure-.NET .ispac build inside DeployModal OS DialogWindow without dirtying source .dtsx, plus ImportSsisdbModal OS DialogWindow.
+// 12. Hot-Exit SSIS workspace reopen: close while solution is open, relaunch on same profile, verify non-blank restore.
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'ssis-studio-profile-'))
@@ -428,7 +429,8 @@ const env = {
   ...process.env,
   VARIA_SMOKE_TEST: '1',
   VARIA_TEST_USER_DATA: profile,
-  VARIA_TEST_SAFE_STORAGE: 'test'
+  VARIA_TEST_SAFE_STORAGE: 'test',
+  VARIA_TEST_HOT_EXIT: '1'
 }
 delete env.ELECTRON_RUN_AS_NODE
 const launchOptions = { args: ['.'], env, chromiumSandbox: process.getuid?.() !== 0 }
@@ -850,7 +852,32 @@ try {
   await expect(importWin.getByRole('button', { name: 'Maximize window', exact: true })).toBeVisible()
   await clickToClose(importDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(importWin, /Import SSIS Project/)
-  console.log('SSIS Studio smoke [11/11]: Pure-.NET .ispac build, untouched .dtsx, and Deploy/Import OS DialogWindows verified.')
+  console.log('SSIS Studio smoke [11/12]: Pure-.NET .ispac build, untouched .dtsx, and Deploy/Import OS DialogWindows verified.')
+
+  // 12. Hot-Exit SSIS reopen: reopen ContosoEtl.sln, quit cleanly, relaunch on same profile, and verify non-blank restore.
+  await startPage.getByRole('button', { name: /ContosoEtl/ }).first().click()
+  await expect(overview).toBeVisible({ timeout: 20_000 })
+  await expect(overview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
+
+  const exited = new Promise(done => application.process().once('exit', done))
+  await application.evaluate(({ app }) => { setImmediate(() => app.quit()) })
+  await exited
+  application = null
+
+  const reopenStartMs = Date.now()
+  application = await electron.launch(launchOptions)
+  page = await application.firstWindow()
+  page.setDefaultTimeout(15000)
+  page.on('pageerror', error => failures.push(error.message))
+
+  // First paint / shell chrome must appear immediately (non-blank) while Hot-Exit restores the SSIS workspace.
+  await expect(page.getByRole('banner')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { name: 'SSIS Studio' })).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 })
+  const reopenedOverview = page.getByRole('main', { name: 'SSIS Solution Overview' })
+  await expect(reopenedOverview).toBeVisible({ timeout: 20_000 })
+  await expect(reopenedOverview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
+  const reopenElapsedMs = Date.now() - reopenStartMs
+  console.log(`SSIS Studio smoke [12/12]: Hot-Exit SSIS reopen restored ContosoEtl non-blockingly in ${reopenElapsedMs}ms.`)
 
   expect(failures).toEqual([])
 } finally {

@@ -2275,6 +2275,7 @@ app.whenReady().then(async () => {
     // The editor groups follow the tabs that reopened; a group whose files are all gone goes.
     const groups = record?.groups ? remapEditorGroups(record.groups, index => places.get(index)) : undefined
     let ssisRestoreToken: string | undefined
+    let ssisRestoreName: string | undefined
     if (record?.ssisWorkspace && !pathsRefused && ssisStudioSession && generation === rendererGeneration && generation === pageGeneration) {
       try {
         const handle = await ssisStudioSession.prepareSessionRestoreHandle(record.ssisWorkspace.kind, record.ssisWorkspace.path)
@@ -2290,6 +2291,7 @@ app.whenReady().then(async () => {
             }
           }
           ssisRestoreToken = token
+          ssisRestoreName = basename(handle.canonicalPath) || undefined
         } else {
           ssisStudioSession.discardPreparedHandle(handle.id)
         }
@@ -2306,6 +2308,7 @@ app.whenReady().then(async () => {
       ...record?.workspace ? { workspace: record.workspace } : {},
       ...record?.activeWorkspace ? { activeWorkspace: record.activeWorkspace } : {},
       ...ssisRestoreToken ? { ssisRestoreToken } : {},
+      ...ssisRestoreName ? { ssisRestoreName } : {},
       problems,
       restoreGeneration: generation
     }

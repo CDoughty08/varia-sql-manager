@@ -26,6 +26,7 @@ export interface SolutionExplorerProps {
   readonly filter: string
   readonly selectedNodeKey: string | null
   readonly busy: boolean
+  readonly restoringWorkspaceName?: string | null
   readonly error: string
   readonly onFilterChange: (value: string) => void
   readonly onSelectNode: (key: string) => void
@@ -133,6 +134,7 @@ export default function SolutionExplorer({
   filter,
   selectedNodeKey,
   busy,
+  restoringWorkspaceName,
   error,
   onFilterChange,
   onSelectNode,
@@ -1128,7 +1130,15 @@ export default function SolutionExplorer({
         })()}
       </div>
     </> : <div className="ssis-explorer-body">
-      <div className="ssis-empty-card">
+      {restoringWorkspaceName ? <div className="ssis-empty-card ssis-restoring-card" role="status" aria-live="polite" data-ssis-restoring="true">
+        <div className="ssis-restoring-row">
+          <Icon name="loading" />
+          <strong className="ssis-empty-card-title">Restoring {restoringWorkspaceName}…</strong>
+        </div>
+        <p className="ssis-empty-card-desc">
+          Loading SSIS project metadata in the background. You can switch workspaces or open another solution anytime.
+        </p>
+      </div> : <div className="ssis-empty-card">
         <strong className="ssis-empty-card-title">No solution or project open</strong>
         <p className="ssis-empty-card-desc">
           Open an existing <code>.sln</code> / <code>.dtproj</code>, create a new SSIS project, or pull a deployed project directly from <code>SSISDB</code>.
@@ -1145,7 +1155,7 @@ export default function SolutionExplorer({
           <Icon name="ssis-import" />
           <span>Import from SSISDB…</span>
         </button>
-      </div>
+      </div>}
       <div className="ssis-explorer-section">Recent</div>
       {recent.length === 0
         ? <div className="ssis-explorer-recent-empty">No recent solutions or projects.</div>

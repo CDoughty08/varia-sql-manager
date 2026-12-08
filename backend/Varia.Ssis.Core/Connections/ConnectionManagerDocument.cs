@@ -593,6 +593,12 @@ public static class ConnectionManagerSerializer
         return ParseElement(doc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty .conmgr XML document."));
     }
 
+    public static ConnectionManagerDocument Parse(XDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        return ParseElement(document.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty .conmgr XML document."));
+    }
+
     public static string Write(ConnectionManagerDocument document, bool stripSensitive = false)
     {
         ArgumentNullException.ThrowIfNull(document);

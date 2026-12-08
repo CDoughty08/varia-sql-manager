@@ -291,6 +291,8 @@ export interface SsisStudioSnapshot {
   readonly recent: readonly SsisRecentView[]
   readonly vault: SsisVaultListResult
   readonly busy: boolean
+  /** Display name of the SSIS workspace currently being restored via Hot Exit, or null when idle. */
+  readonly restoringWorkspaceName: string | null
   readonly error: string
   readonly notice: string
   readonly filter: string
@@ -510,6 +512,37 @@ function unwrap<T>(result: ApiResult<T>): T {
   return result.value
 }
 
+/**
+ * Deterministic fingerprint of the workspace fields that govern connection, shared-script,
+ * and blueprint refreshes. Prevents duplicate post-open refreshes when Main pushes
+ * `onWorkspaceChanged` right before the IPC invoke resolves with the identical snapshot.
+ */
+function workspaceRefreshSignature(workspace: SsisWorkspaceSnapshot): string {
+  if (workspace.kind === 'none') return 'none'
+  const stand = workspace.standalonePackage
+    ? `${workspace.standalonePackage.id}:${workspace.standalonePackage.protectionLevel}`
+    : ''
+  const projects = (workspace.projects ?? []).map(p => (
+    `${p.id}:${p.state}:${p.trusted ? 1 : 0}:${p.vaultUnlocked ? 1 : 0}:`
+    + `${(p.packages ?? []).map(pkg => pkg.id).join(',')}:`
+    + `${(p.connectionManagers ?? []).map(cm => cm.id).join(',')}:`
+    + `${(p.externalScripts ?? []).map(s => s.id).join(',')}`
+  )).join('|')
+  return `${workspace.kind}|${workspace.solutionId ?? ''}|${workspace.trusted ? 1 : 0}|${stand}|${projects}`
+}
+
+/** Yields until Chromium finishes painting the current frame (and queues a macrotask) so heavy startup I/O never blocks first paint. */
+function waitForNextPaint(): Promise<void> {
+  if (typeof requestAnimationFrame !== 'function') {
+    return Promise.resolve()
+  }
+  return new Promise(resolve => {
+    requestAnimationFrame(() => {
+      setTimeout(resolve, 0)
+    })
+  })
+}
+
 class SsisContextStore extends SnapshotStore<SsisStudioContextState> {
   set(next: SsisStudioContextState): void { this.publish(next) }
   dispose(): void { this.clearListeners() }
@@ -523,6 +556,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   private disposed = false
   private workspaceEverOpened = false
   private busyCount = 0
+  private restoreSeq = 0
+  private lastRefreshSignature: string | null = null
   private connectionsRefreshSeq = 0
   private extensionsSeq = 0
   private searchSeq = 0
@@ -575,6 +610,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       recent: [],
       vault: emptyVault,
       busy: false,
+      restoringWorkspaceName: null,
       error: '',
       notice: '',
       filter: '',
@@ -1082,7 +1118,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         pendingNavigationTarget: null,
         semanticDiffOpen: false,
         semanticDiffTarget: null
-      } : {})
+      } : {}),
+      ...(!workspaceCleared && current.restoringWorkspaceName !== null ? { restoringWorkspaceName: null } : {})
     })
     const solutionOpen = workspace.kind !== 'none'
     const trusted = workspace.trusted
@@ -1090,13 +1127,22 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     if (prevContext.solutionOpen !== solutionOpen || prevContext.trusted !== trusted) {
       this.contextStore.set({ solutionOpen, trusted })
     }
-    if (!workspaceCleared && this.api.ssisStudio?.listConnections) {
+    if (workspaceCleared) {
+      this.lastRefreshSignature = null
+      return
+    }
+    const refreshSig = workspaceRefreshSignature(workspace)
+    if (refreshSig === this.lastRefreshSignature) {
+      return
+    }
+    this.lastRefreshSignature = refreshSig
+    if (this.api.ssisStudio?.listConnections) {
       void this.refreshConnectionsForWorkspace(workspace)
     }
-    if (!workspaceCleared && this.api.ssisStudio?.listSharedScripts) {
+    if (this.api.ssisStudio?.listSharedScripts) {
       void this.refreshSharedScripts()
     }
-    if (!workspaceCleared && this.api.ssisStudio?.listBlueprints) {
+    if (this.api.ssisStudio?.listBlueprints) {
       void this.refreshBlueprints()
     }
   }
@@ -2010,7 +2056,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   /** Reopens the previously open SSIS solution/project/package from a Hot-Exit opaque token validated by Main. */
-  async restoreSessionWorkspace(token: string): Promise<void> {
+  async restoreSessionWorkspace(token: string, displayName?: string): Promise<void> {
     const ssis = this.api.ssisStudio
     if (!ssis || this.disposed || !token) return
     const discard = () => {
@@ -2028,7 +2074,16 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       discard()
       return
     }
+    const seq = ++this.restoreSeq
+    const label = displayName?.trim() || 'SSIS workspace'
+    this.patch({ restoringWorkspaceName: label })
     try {
+      // Yield until the first frame paints the app shell and restoring banner before starting disk/XML work.
+      await waitForNextPaint()
+      if (this.disposed || this.restoreSeq !== seq || this.getSnapshot().workspace.kind !== 'none') {
+        discard()
+        return
+      }
       const res = await ssis.restoreSessionWorkspace(token)
       if (this.disposed) return
       if (!res.ok) {
@@ -2043,6 +2098,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       }
     } catch {
       // Lightweight Hot-Exit restore failures degrade cleanly without blocking startup.
+    } finally {
+      if (!this.disposed && this.restoreSeq === seq && this.getSnapshot().restoringWorkspaceName !== null) {
+        this.patch({ restoringWorkspaceName: null })
+      }
     }
   }
 
@@ -4466,6 +4525,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.restoreSeq += 1
+    this.lastRefreshSignature = null
     this.cancelPendingExecFlush()
     this.pendingExecEvents.length = 0
     this.shadowSnapshot = null

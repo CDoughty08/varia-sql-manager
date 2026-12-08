@@ -3,6 +3,7 @@ import { realpath as fsRealpath } from 'node:fs'
 import { lstat, readlink, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, parse, posix, resolve, sep, win32 } from 'node:path'
 import { ssisStudioLimits } from '../shared/ssis-studio/contracts.ts'
+import { mapBounded } from './async-pool'
 import { profilePathsRefused } from './sandbox-guard'
 
 /** Native OS canonicalization (expands Windows 8.3 short names like `RUNNER~1` and resolves symlinks). */
@@ -576,6 +577,109 @@ export async function resolveContainedPath(
 }
 
 /**
+ * Resolves a relative candidate path against an ALREADY canonicalized workspace root/base directory.
+ * Avoids repeating `canonicalizeWorkspaceRoot` (full ancestor walk + `realpath` + `stat`) and skips
+ * redundant `realpath` calls on regular non-symlink, non-8.3 children while preserving identical
+ * symlink/junction/UNC/ADS/traversal/`.git`/containment fail-closed invariants as `resolveContainedPath`.
+ */
+export async function resolveContainedPathFromCanonicalRoot(
+  canonicalRoot: string,
+  candidatePath: string,
+  deps: SsisPathGuardDeps = {},
+  options: { readonly allowRoot?: boolean } = {}
+): Promise<string> {
+  const platform = deps.platform ?? process.platform
+  const rp = deps.realpath ?? nativeRealpath
+  const ls = deps.lstat ?? (p => lstat(p))
+  const allowRoot = options.allowRoot ?? false
+
+  validateRawPathSyntax(canonicalRoot, true, platform)
+  if (!isRootedSyntax(canonicalRoot, platform)) {
+    throw new SsisPathViolationError('Workspace root must be an absolute path.')
+  }
+  const trimmedRoot = trimTrailingSeparator(canonicalRoot, platform)
+
+  validateRawPathSyntax(candidatePath, false, platform)
+  if (isRootedSyntax(candidatePath, platform)) {
+    return resolveContainedPath(trimmedRoot, candidatePath, deps, options)
+  }
+
+  const segments = splitRelativeSegments(candidatePath)
+  if (segments.length === 0) {
+    if (allowRoot) return trimmedRoot
+    throw new SsisPathViolationError('Target path resolves to the workspace root directory itself.')
+  }
+
+  let current = trimmedRoot
+  let hops = 0
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i]
+    validatePathSegment(seg)
+    const next = join(current, seg)
+    let entry: { isSymbolicLink(): boolean; isDirectory(): boolean }
+    try {
+      entry = await ls(next)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') {
+        current = next
+        for (let j = i + 1; j < segments.length; j++) {
+          validatePathSegment(segments[j])
+          current = join(current, segments[j])
+        }
+        break
+      }
+      throw new SsisPathViolationError('Path could not be inspected safely.')
+    }
+
+    if (entry.isSymbolicLink()) {
+      if (++hops > maxSymlinkHops) {
+        throw new SsisPathViolationError('Path exceeds maximum symbolic link resolution depth.')
+      }
+      await verifyNoUnsafeSymlinksBeforeRealpath(next, deps)
+      let target: string
+      try {
+        target = await rp(next)
+      } catch {
+        throw new SsisPathViolationError('Dangling or unreadable symbolic link is prohibited.')
+      }
+      validateRawPathSyntax(target, false, platform)
+      target = trimTrailingSeparator(target, platform)
+      if (!isPathContained(trimmedRoot, target, true, platform)) {
+        throw new SsisPathViolationError('Symbolic link or reparse point escapes the workspace root.')
+      }
+      if (normalizeCanonicalComparison(target, platform) !== normalizeCanonicalComparison(trimmedRoot, platform)) {
+        const tail = target.slice(trimmedRoot.length).replace(/^[\\/]+/, '')
+        splitRelativeSegments(tail)
+      }
+      current = target
+    } else if (platform === 'win32' && seg.includes('~')) {
+      let stepCanonical: string
+      try {
+        stepCanonical = trimTrailingSeparator(await rp(next), platform)
+      } catch {
+        throw new SsisPathViolationError('Path could not be canonicalized safely.')
+      }
+      validateRawPathSyntax(stepCanonical, false, platform)
+      if (!isPathContained(trimmedRoot, stepCanonical, true, platform)) {
+        throw new SsisPathViolationError('Path resolves outside the workspace root.')
+      }
+      current = stepCanonical
+    } else {
+      if (!isPathContained(trimmedRoot, next, true, platform)) {
+        throw new SsisPathViolationError('Path resolves outside the workspace root.')
+      }
+      current = next
+    }
+  }
+
+  if (!isPathContained(trimmedRoot, current, allowRoot, platform)) {
+    throw new SsisPathViolationError('Resolved path escapes the workspace root.')
+  }
+  return current
+}
+
+/**
  * Main-process opaque handle registry for SSIS Studio.
  * Populated ONLY from OS file dialogs or validated `ssis-recent.json` entries (honoring `profilePathsRefused(smokeProfile)`).
  * Renderer callers pass only opaque UUIDs (`solutionId`, `projectId`, `fileId`, `locationId`) and never supply raw FS paths.
@@ -760,6 +864,47 @@ export class SsisWorkspaceRegistry {
     }
     this.handles.set(handle.id, handle)
     return handle
+  }
+
+  /**
+   * Batch-registers child files under a registered parent handle, canonicalizing `baseDir` once per batch
+   * and validating each relative path concurrently with identical fail-closed containment checks.
+   * Individual paths that violate containment or cannot be inspected safely return `null` at their index.
+   */
+  async registerContainedFiles(
+    parentId: string,
+    relativePaths: readonly string[]
+  ): Promise<(RegisteredSsisHandle | null)[]> {
+    const parent = this.handles.get(parentId)
+    if (!parent) throw new SsisPathViolationError('Parent workspace handle is not registered.')
+    if (relativePaths.length === 0) return []
+    const baseDir = parent.kind === 'project' || parent.kind === 'solution' ? dirname(parent.canonicalPath) : parent.canonicalRoot
+    const canonicalBase = await canonicalizeWorkspaceRoot(baseDir, this.deps)
+    if (!isPathContained(parent.canonicalRoot, canonicalBase, true, this.platform)) {
+      throw new SsisPathViolationError('Parent directory escapes workspace root.')
+    }
+    const parentSolutionId = parent.parentSolutionId ?? (parent.kind === 'solution' ? parent.id : undefined)
+    const resolved = await mapBounded(relativePaths, 8, async relativePath => {
+      try {
+        const canonicalPath = await resolveContainedPathFromCanonicalRoot(canonicalBase, relativePath, this.deps)
+        if (!isPathContained(parent.canonicalRoot, canonicalPath, false, this.platform)) {
+          return null
+        }
+        const handle: RegisteredSsisHandle = {
+          id: randomUUID(),
+          kind: 'file',
+          canonicalRoot: parent.canonicalRoot,
+          canonicalPath,
+          isExternal: parent.isExternal,
+          parentSolutionId
+        }
+        this.handles.set(handle.id, handle)
+        return handle
+      } catch {
+        return null
+      }
+    })
+    return resolved.map(entry => entry ?? null)
   }
 
   get(id: string): RegisteredSsisHandle | undefined {

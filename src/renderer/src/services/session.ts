@@ -259,7 +259,7 @@ export interface SessionRestoreOptions {
   /** Restores the previously active main-window workspace (`'sql' | 'ssis'`). */
   readonly restoreWorkspace?: (workspace: WorkspaceId) => void
   /** Restores the previously open SSIS Studio solution/project/package via its opaque main-validated token. */
-  readonly restoreSsisWorkspace?: (token: string) => void | Promise<void>
+  readonly restoreSsisWorkspace?: (token: string, displayName?: string) => void | Promise<void>
   /** Runs inside the restore's own file task when it reopened nothing (also when it failed): the welcome query, which
    *  must come before a file the command line hands over meanwhile, since that open waits for this task. */
   readonly otherwise?: () => void
@@ -313,7 +313,7 @@ export async function restoreSession({ api, documents, files, groups, connection
       if (restored.groups && groups) groups.restore(restored.groups, place => ids[place])
       if (active) documents.activate(active)
       if (restored.activeWorkspace) restoreWorkspace?.(restored.activeWorkspace)
-      if (restored.ssisRestoreToken) void Promise.resolve(restoreSsisWorkspace?.(restored.ssisRestoreToken)).catch(() => {})
+      if (restored.ssisRestoreToken) void Promise.resolve(restoreSsisWorkspace?.(restored.ssisRestoreToken, restored.ssisRestoreName)).catch(() => {})
       if (restored.restoreGeneration !== undefined) unwrap(await api.finishSessionRestore(restored.restoreGeneration))
     } finally { await files.release(registered) }
     if (problems.length) files.reportError(problems.join(' '), 'warning')
