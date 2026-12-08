@@ -171,7 +171,7 @@ export default function ResizableDock({
       <DockTag
         ref={dockRef as never}
         id={id}
-        className={['varia-dock', className].filter(Boolean).join(' ')}
+        className={['varia-split-dock', className].filter(Boolean).join(' ')}
         role={role}
         aria-label={ariaLabel}
         aria-labelledby={ariaLabelledBy}

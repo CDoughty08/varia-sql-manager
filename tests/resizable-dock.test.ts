@@ -578,7 +578,7 @@ describe('SplitSash horizontal orientation and popout rAF cleanup', () => {
 })
 
 describe('ResizableDock component', () => {
-  it('renders a Fragment with correct sash order for bottom/top, semantic tag, .varia-dock class, ARIA, and data-* attributes', () => {
+  it('renders a Fragment with correct sash order for bottom/top, semantic tag, .varia-split-dock class, ARIA, and data-* attributes', () => {
     const bottomView = mountWithRender(createElement(ResizableDock, makeDockProps({
       side: 'bottom',
       as: 'section',
@@ -593,7 +593,7 @@ describe('ResizableDock component', () => {
     expect(bottomView.host.children[0].getAttribute('aria-orientation')).toBe('horizontal')
     const dockEl = bottomView.host.children[1] as HTMLElement
     expect(dockEl.id).toBe('exec-dock')
-    expect(dockEl.className).toBe('varia-dock ssis-exec-output-dock')
+    expect(dockEl.className).toBe('varia-split-dock ssis-exec-output-dock')
     expect(dockEl.getAttribute('role')).toBe('region')
     expect(dockEl.getAttribute('aria-label')).toBe('Execution output')
     expect(dockEl.getAttribute('data-testid')).toBe('output-dock')
@@ -605,7 +605,7 @@ describe('ResizableDock component', () => {
       className: 'ssis-diff-canvas-section'
     })))
     expect([...topView.host.children].map(el => el.tagName)).toEqual(['ASIDE', 'DIV'])
-    expect(topView.host.children[0].className).toBe('varia-dock ssis-diff-canvas-section')
+    expect(topView.host.children[0].className).toBe('varia-split-dock ssis-diff-canvas-section')
     expect(topView.host.children[1].className).toBe('varia-sash')
   })
 
@@ -633,7 +633,7 @@ describe('ResizableDock component', () => {
       onSizeChange,
       onSizeReset
     })))
-    const dock = host.querySelector<HTMLElement>('.varia-dock')!
+    const dock = host.querySelector<HTMLElement>('.varia-split-dock')!
     const sash = host.querySelector<HTMLElement>('.varia-sash')!
 
     // Compressed 34 px renders directly (never clamped up to bounds.minSize = 140), zero ResizeObserver, zero localStorage reads.
@@ -707,7 +707,7 @@ describe('ResizableDock component', () => {
 
     // Child window ResizeObserver observed containerRef; 600 * 0.45 = 270 dynamic max.
     expect(resizeObservers.some(ro => ro.observed.includes(wrapper))).toBe(true)
-    const dock = view.host.querySelector<HTMLElement>('.varia-dock')!
+    const dock = view.host.querySelector<HTMLElement>('.varia-split-dock')!
     const sash = view.host.querySelector<HTMLElement>('.varia-sash')!
     expect(sash.getAttribute('aria-valuemax')).toBe('270')
     expect(dock.style.height).toBe('270px')
@@ -745,7 +745,7 @@ describe('ResizableDock component', () => {
       })),
       parentHost
     )
-    const fallbackDock = fallbackView.host.querySelector<HTMLElement>('.varia-dock')!
+    const fallbackDock = fallbackView.host.querySelector<HTMLElement>('.varia-split-dock')!
     const fallbackSash = fallbackView.host.querySelector<HTMLElement>('.varia-sash')!
     expect(resizeObservers.some(ro => ro.observed.includes(fallbackView.host))).toBe(true)
     expect(fallbackDock.style.height).toBe('200px')
@@ -773,7 +773,7 @@ describe('ResizableDock component', () => {
       minOtherSize: 160,
       collapsed: false
     })))
-    const initialDock = host.querySelector<HTMLElement>('.varia-dock')!
+    const initialDock = host.querySelector<HTMLElement>('.varia-split-dock')!
     expect(host.querySelector('.varia-sash')).not.toBeNull()
     expect(initialDock.style.height).toBe('240px')
 
@@ -787,7 +787,7 @@ describe('ResizableDock component', () => {
       collapsed: true
     })))
     expect(host.querySelector('.varia-sash')).toBeNull()
-    expect(host.querySelector<HTMLElement>('.varia-dock')).toBe(initialDock)
+    expect(host.querySelector<HTMLElement>('.varia-split-dock')).toBe(initialDock)
     expect(initialDock.style.height).toBe('')
     expect(setItemSpy).not.toHaveBeenCalled()
     expect(localStorage.getItem('varia.split.ssis.connTray')).toBe('240')
@@ -802,7 +802,7 @@ describe('ResizableDock component', () => {
       collapsed: false
     })))
     expect(host.querySelector('.varia-sash')).not.toBeNull()
-    expect(host.querySelector<HTMLElement>('.varia-dock')).toBe(initialDock)
+    expect(host.querySelector<HTMLElement>('.varia-split-dock')).toBe(initialDock)
     expect(initialDock.style.height).toBe('240px')
     expect(setItemSpy).not.toHaveBeenCalled()
   })

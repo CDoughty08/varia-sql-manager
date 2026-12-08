@@ -709,11 +709,13 @@ describe('ResizableSplit CSS invariants', () => {
     expect(decl('.plan-body:has(.plan-sql-view) > .plan-outline', 'border-right', ['@media (forced-colors: active)'])).toBe('1px solid CanvasText')
   })
 
-  it('defines .varia-dock and horizontal .varia-sash geometry with disabled cascade and forced-colors compatibility', () => {
-    expect(decl('.varia-dock', 'flex')).toBe('none')
-    expect(decl('.varia-dock', 'min-width')).toBe('0')
-    expect(decl('.varia-dock', 'min-height')).toBe('0')
-    expect(decl('.varia-dock', 'overflow')).toBe('hidden')
+  it('defines .varia-split-dock and horizontal .varia-sash geometry with disabled cascade and forced-colors compatibility without clobbering Dockview .varia-dock', () => {
+    expect(decl('.varia-split-dock', 'flex')).toBe('none')
+    expect(decl('.varia-split-dock', 'min-width')).toBe('0')
+    expect(decl('.varia-split-dock', 'min-height')).toBe('0')
+    expect(decl('.varia-split-dock', 'overflow')).toBe('hidden')
+    // Dockview's root shell owns `.varia-dock`; ResizableDock must never apply `flex: none` to `.varia-dock`.
+    expect(decl('.varia-dock', 'flex')).toBeUndefined()
 
     const horizSelector = '.varia-sash[aria-orientation="horizontal"]'
     const disabledSelector = '.varia-sash[aria-disabled="true"]'
