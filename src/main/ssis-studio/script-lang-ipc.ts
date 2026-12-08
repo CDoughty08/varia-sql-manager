@@ -870,6 +870,7 @@ export class SsisScriptEditorHost {
 
         const buildResult = await this.deps.buildRunner.runTierABuild({
           buildId,
+          projectId: session.projectId,
           workspaceRoot: session.canonicalRoot,
           stagingDir: staged.stagingDir,
           projectFilePath: staged.projectFilePath,
@@ -1098,6 +1099,7 @@ export class SsisScriptEditorHost {
         const buildShim = staged.missingReferences.length === 0
         const buildResult = await this.deps.buildRunner.runTierBBuild({
           buildId,
+          projectId: session.projectId,
           workspaceRoot: session.canonicalRoot,
           stagingDir: staged.stagingDir,
           workerProjectFilePath: staged.workerProjectFilePath,

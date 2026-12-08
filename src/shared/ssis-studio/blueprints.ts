@@ -205,6 +205,7 @@ export interface SsisBlueprintInstantiateResult {
 
 export interface SsisBlueprintDeleteInput {
   readonly name: string
+  readonly solutionId?: string
 }
 
 export interface SsisBlueprintDeleteResult {
@@ -260,6 +261,7 @@ export interface SsisBlueprintInstanceUpdateView {
 export interface SsisBlueprintCheckUpdatesInput {
   readonly packageId?: string
   readonly blueprintName?: string
+  readonly solutionId?: string
 }
 
 export interface SsisBlueprintCheckUpdatesResult {
@@ -509,12 +511,18 @@ export interface SsisStudioBlueprintsMainMethods {
 const opaqueIdSchema = z.string().trim().min(1).max(ssisStudioLimits.maxNameChars)
 const blueprintNameSchema = z.string().trim().min(1).max(ssisBlueprintLimits.maxNameChars)
 
+export const ssisBlueprintListSchema = z.object({
+  solutionId: opaqueIdSchema.optional()
+}).strict()
+
 export const ssisBlueprintGetSchema = z.object({
-  name: blueprintNameSchema
+  name: blueprintNameSchema,
+  solutionId: opaqueIdSchema.optional()
 }).strict()
 
 export const ssisBlueprintDeleteSchema = z.object({
-  name: blueprintNameSchema
+  name: blueprintNameSchema,
+  solutionId: opaqueIdSchema.optional()
 }).strict()
 
 export const ssisBlueprintSaveSchema = z.object({
@@ -579,7 +587,8 @@ export const ssisInsertSharedScriptSchema = z.object({
 
 export const ssisBlueprintCheckUpdatesSchema = z.object({
   packageId: opaqueIdSchema.optional(),
-  blueprintName: blueprintNameSchema.optional()
+  blueprintName: blueprintNameSchema.optional(),
+  solutionId: opaqueIdSchema.optional()
 }).strict()
 
 const reapplyBindingOverridesShape = {
