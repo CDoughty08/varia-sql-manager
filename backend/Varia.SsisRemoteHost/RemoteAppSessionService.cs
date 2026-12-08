@@ -23,7 +23,8 @@ public sealed record RemoteAppSessionCreateRequest(
     string? TaskName,
     string? ComponentId,
     string? ComponentName,
-    string? PackagePassword = null);
+    string? PackagePassword = null,
+    bool AllowUserKey = false);
 
 public sealed record RemoteAppSessionAwaitRequest(
     string? SessionId,
@@ -258,6 +259,18 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             return new RemoteAppSessionCreateOutcome(false, statusCode, policyViolation.Value.Code, policyViolation.Value.Message);
         }
 
+        // Tier 2B RDS RemoteApp DPAPI UserKey opt-in gate: reject explicit UserKey/DPAPI payloads unless allowUserKey=true!
+        if (!request.AllowUserKey && LooksLikeUserKeyPackageXml(packageXmlUtf8))
+        {
+            CryptographicOperations.ZeroMemory(packageXmlUtf8);
+            audit.Record("remoteapp.create", "denied", clientThumbprint: clientThumbprint, remoteIp: remoteIp, reason: "UserKey (DPAPI) package requires allowUserKey=true on Tier 2B RDS RemoteApp.");
+            return new RemoteAppSessionCreateOutcome(
+                false,
+                403,
+                "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                "UserKey (DPAPI) encrypted packages require explicit Tier 2B RDS RemoteApp opt-in (allowUserKey=true).");
+        }
+
         byte[]? packagePasswordUtf8 = null;
         if (!string.IsNullOrEmpty(request.PackagePassword))
         {
@@ -286,7 +299,8 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             request.TaskRefId,
             request.TaskName,
             request.ComponentId,
-            request.ComponentName);
+            request.ComponentName,
+            request.AllowUserKey);
 
         bool reserved;
         lock (sessionCreateGate)
@@ -485,7 +499,8 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                 ["targetKind"] = entry.TargetKind,
                 ["targetBand"] = entry.TargetBand,
                 ["packageXml"] = packageXml,
-                ["policy"] = BuildPipePolicyMap()
+                ["policy"] = BuildPipePolicyMap(),
+                ["allowUserKey"] = entry.AllowUserKey
             };
             if (!string.IsNullOrEmpty(packagePassword)) jobPayload["packagePassword"] = packagePassword;
             if (entry.TaskId is not null) jobPayload["taskId"] = entry.TaskId;
@@ -776,6 +791,110 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             ["blockedTargetHosts"] = blocked
         };
     }
+
+    internal static bool LooksLikeUserKeyPackageXml(byte[] packageXmlUtf8)
+    {
+        string xml;
+        try
+        {
+            xml = Encoding.UTF8.GetString(packageXmlUtf8);
+        }
+        catch
+        {
+            return false;
+        }
+        if (xml.Length > 0 && xml[0] == '\uFEFF') xml = xml[1..];
+
+        var settings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersInDocument = 64L * 1024 * 1024,
+            IgnoreComments = true,
+            IgnoreProcessingInstructions = true
+        };
+
+        string? protectionLevelRaw = null;
+        var rootIsEncryptedData = false;
+        var rootHasSalt = false;
+        var hasDpapiEncryptedData = false;
+        try
+        {
+            using var sr = new StringReader(xml);
+            using var reader = XmlReader.Create(sr, settings);
+            var rootSeen = false;
+            var rootDepth = -1;
+            while (reader.Read())
+            {
+                if (reader.NodeType != XmlNodeType.Element) continue;
+                var currentDepth = reader.Depth;
+                var localName = reader.LocalName;
+
+                if (!rootSeen)
+                {
+                    rootSeen = true;
+                    rootDepth = currentDepth;
+                    if (localName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase))
+                    {
+                        rootIsEncryptedData = true;
+                        rootHasSalt = !string.IsNullOrWhiteSpace(ReadOptionalSalt(reader));
+                        if (!rootHasSalt) hasDpapiEncryptedData = true;
+                    }
+                    else if (localName == "Executable")
+                    {
+                        protectionLevelRaw = reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/Dts")
+                            ?? reader.GetAttribute("DTS:ProtectionLevel")
+                            ?? reader.GetAttribute("ProtectionLevel");
+                    }
+                }
+                else if (protectionLevelRaw is null
+                    && !rootIsEncryptedData
+                    && rootDepth >= 0
+                    && currentDepth == rootDepth + 1
+                    && localName == "Property")
+                {
+                    var propName = reader.GetAttribute("Name", "www.microsoft.com/SqlServer/Dts")
+                        ?? reader.GetAttribute("DTS:Name")
+                        ?? reader.GetAttribute("Name");
+                    if (string.Equals(propName, "ProtectionLevel", StringComparison.OrdinalIgnoreCase))
+                    {
+                        protectionLevelRaw = reader.ReadElementContentAsString()?.Trim();
+                        continue;
+                    }
+                }
+
+                if (localName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (string.IsNullOrWhiteSpace(ReadOptionalSalt(reader)))
+                        hasDpapiEncryptedData = true;
+                }
+            }
+        }
+        catch
+        {
+            return false;
+        }
+
+        var prot = (protectionLevelRaw ?? string.Empty).Trim();
+        var isPasswordProtected = prot == "2" || prot == "3"
+            || prot.Equals("EncryptSensitiveWithPassword", StringComparison.OrdinalIgnoreCase)
+            || prot.Equals("EncryptAllWithPassword", StringComparison.OrdinalIgnoreCase)
+            || (rootIsEncryptedData && rootHasSalt);
+        if (isPasswordProtected) return false;
+
+        var isUserKeyProt = prot == "1" || prot == "4"
+            || prot.Equals("EncryptSensitiveWithUserKey", StringComparison.OrdinalIgnoreCase)
+            || prot.Equals("EncryptAllWithUserKey", StringComparison.OrdinalIgnoreCase)
+            || (rootIsEncryptedData && !rootHasSalt);
+        return isUserKeyProt || hasDpapiEncryptedData;
+    }
+
+    private static string? ReadOptionalSalt(XmlReader reader) =>
+        reader.GetAttribute("Salt", "www.microsoft.com/SqlServer/Dts")
+        ?? reader.GetAttribute("DTS:Salt")
+        ?? reader.GetAttribute("Salt", "www.microsoft.com/SqlServer/SSIS")
+        ?? reader.GetAttribute("SSIS:Salt")
+        ?? reader.GetAttribute("Salt");
 
     internal (string Code, string Message)? ValidateRemoteAppPackageXmlPolicy(
         byte[] packageXmlUtf8,
@@ -2237,7 +2356,8 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             string? taskRefId,
             string? taskName,
             string? componentId,
-            string? componentName)
+            string? componentName,
+            bool allowUserKey)
         {
             SessionId = sessionId;
             ClientThumbprint = clientThumbprint;
@@ -2252,6 +2372,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             TaskName = taskName;
             ComponentId = componentId;
             ComponentName = componentName;
+            AllowUserKey = allowUserKey;
         }
 
         public string SessionId { get; }
@@ -2267,6 +2388,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         public string? TaskName { get; }
         public string? ComponentId { get; }
         public string? ComponentName { get; }
+        public bool AllowUserKey { get; }
         public int State;
         public TaskCompletionSource<RemoteAppSessionAwaitOutcome> Completion { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);

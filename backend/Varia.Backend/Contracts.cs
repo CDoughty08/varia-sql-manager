@@ -2198,7 +2198,8 @@ internal sealed record SsisStudioReadPackageXmlArgs(
     string PackagePath,
     string? SolutionSessionId = null,
     string? ProjectKey = null,
-    bool AllowUserKeyForLocalHost = false);
+    bool AllowUserKeyForLocalHost = false,
+    bool AllowUserKeyForRemoteApp = false);
 internal sealed record SsisStudioReadPackageXmlResult(
     string PackageName,
     string ProtectionLevel,
@@ -2212,7 +2213,8 @@ internal sealed record SsisStudioApplyPackageXmlArgs(
     string? PackageXml = null,
     string? PackageXmlGzipBase64 = null,
     bool? CleanGitMode = null,
-    bool AllowUserKeyForLocalHost = false);
+    bool AllowUserKeyForLocalHost = false,
+    bool AllowUserKeyForRemoteApp = false);
 internal sealed record SsisStudioApplyPackageXmlResult(
     bool Saved,
     int ExecutableCount,

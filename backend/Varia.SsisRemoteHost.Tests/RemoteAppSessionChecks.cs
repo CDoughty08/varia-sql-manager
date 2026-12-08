@@ -25,6 +25,7 @@ internal static class RemoteAppSessionChecks
         await CheckRdsGatingAndUserSidValidationAsync(check, checkThrowsPolicy).ConfigureAwait(false);
         await CheckLiveMtlsEndpointsSidPipeAtomicSingleUseAndExpiryAsync(check).ConfigureAwait(false);
         await CheckActiveAwaitExpiryTimerAndSession0BridgeRejectionAsync(check).ConfigureAwait(false);
+        await CheckTier2BUserKeyForwardingAndTier2ARejectionAsync(check).ConfigureAwait(false);
         if (OperatingSystem.IsWindows())
         {
             CheckWindowsPipeAclExcludesBroadPrincipals(check);
@@ -383,6 +384,206 @@ internal static class RemoteAppSessionChecks
             var errCode = errObj is not null && errObj.TryGetValue("code", out var ec) ? ec as string : null;
             check(errCode == "SESSION0_UNSUPPORTED", $"H1: Windows Service bridge rejected winforms.open(stream:false) with SESSION0_UNSUPPORTED (got '{errCode}')");
             await bridgeTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task CheckTier2BUserKeyForwardingAndTier2ARejectionAsync(Action<bool, string> check)
+    {
+        var temp = Path.Combine(Path.GetTempPath(), $"varia-remoteapp-userkey-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(temp);
+        try
+        {
+            var policy = new RemotePolicyConfig
+            {
+                BindAddress = "127.0.0.1",
+                Port = 0,
+                Mode = RemotePolicyConfig.ModeUserSession,
+                DataDirectory = temp,
+                AllowRemoteWinForms = true,
+                MappedUserSid = ValidUserSidA,
+                RemoteAppAlias = "VariaSsisHost",
+                RdpHost = "rds-userkey.corp.local",
+                RdpPort = 3389
+            }.Validate();
+
+            var auditLines = new ConcurrentQueue<string>();
+            using var audit = new RemoteAuditLogger(Path.Combine(temp, "audit.jsonl"), line => auditLines.Enqueue(line));
+            using var pairing = new PairingService(policy, audit);
+            var rdsProbe = new StaticSessionEnvProbe(new SessionEnvironmentInfo(2, false, true, IsWindowsServer: true, IsRdsRemoteAppSupported: true));
+            await using var remoteApp = new RemoteAppSessionService(policy, audit, rdsProbe, pipeName: "varia-test-uk-pipe-" + Guid.NewGuid().ToString("N"));
+            var bridge = new RemoteSessionBridge(policy, audit, new NoOpBackendFactory());
+            await using var server = new MtlsHostServer(policy, pairing, bridge, audit, rdsProbe, remoteApp);
+            await server.StartAsync();
+
+            var baseUri = server.BoundUri!;
+            using var clientCert = EnrollCert(pairing, "mac-userkey-client");
+            var thumb = PairingService.GetSha256Thumbprint(clientCert);
+            using var http = CreateMtlsHttp2Client(pairing.ServerFingerprintSha256, clientCert);
+
+            const string userKeySensitiveXml =
+                "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"1\" DTS:ObjectName=\"UkSensitive\">" +
+                "<DTS:Property DTS:Name=\"SensitiveVal\" DTS:Sensitive=\"1\"><EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>DPAPI_SECRET_BLOB_1</CipherValue></CipherData></EncryptedData></DTS:Property>" +
+                "</DTS:Executable>";
+            const string userKeyAllXml =
+                "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>DPAPI_ALL_BLOB_4</CipherValue></CipherData></EncryptedData>";
+
+            // 1. Tier 2B without allowUserKey=true MUST reject UserKey packages fail-closed with 403 SSIS_UNSUPPORTED_PROTECTION_LEVEL!
+            var deniedUk1 = remoteApp.CreateSession(thumb, "127.0.0.1", new RemoteAppSessionCreateRequest(
+                TargetKind: "task",
+                TargetBand: "16.0",
+                PackageXmlBase64: Convert.ToBase64String(Encoding.UTF8.GetBytes(userKeySensitiveXml)),
+                TaskId: null,
+                TaskRefId: null,
+                TaskName: "CustomTask",
+                ComponentId: null,
+                ComponentName: null,
+                AllowUserKey: false));
+            check(!deniedUk1.Succeeded && deniedUk1.HttpStatusCode == 403 && deniedUk1.ErrorCode == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"Tier 2B CreateSession rejects ProtectionLevel=1 when allowUserKey=false ({deniedUk1.HttpStatusCode} {deniedUk1.ErrorCode})");
+
+            var deniedUk4 = remoteApp.CreateSession(thumb, "127.0.0.1", new RemoteAppSessionCreateRequest(
+                TargetKind: "task",
+                TargetBand: "16.0",
+                PackageXmlBase64: Convert.ToBase64String(Encoding.UTF8.GetBytes(userKeyAllXml)),
+                TaskId: null,
+                TaskRefId: null,
+                TaskName: "CustomTask",
+                ComponentId: null,
+                ComponentName: null,
+                AllowUserKey: false));
+            check(!deniedUk4.Succeeded && deniedUk4.HttpStatusCode == 403 && deniedUk4.ErrorCode == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"Tier 2B CreateSession rejects EncryptAllWithUserKey root EncryptedData when allowUserKey=false ({deniedUk4.HttpStatusCode} {deniedUk4.ErrorCode})");
+
+            // 2. Tier 2B with allowUserKey=true over mTLS HTTP/2 allocates session (no allowUserKey or XML in create response!),
+            //    delivers allowUserKey=true strictly over the SID-verified Named Pipe, and streams back updated DPAPI XML!
+            using var createResp = await http.SendAsync(new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/v2/winforms/remoteapp/sessions"))
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                Content = JsonContent.Create(new RemoteAppSessionCreateRequest(
+                    TargetKind: "task",
+                    TargetBand: "16.0",
+                    PackageXmlBase64: Convert.ToBase64String(Encoding.UTF8.GetBytes(userKeySensitiveXml)),
+                    TaskId: null,
+                    TaskRefId: null,
+                    TaskName: "CustomTask",
+                    ComponentId: null,
+                    ComponentName: null,
+                    AllowUserKey: true))
+            });
+            check(createResp.IsSuccessStatusCode, $"Tier 2B POST /v2/winforms/remoteapp/sessions accepted allowUserKey=true (status={(int)createResp.StatusCode})");
+            var createJsonText = await createResp.Content.ReadAsStringAsync();
+            check(!createJsonText.Contains("allowUserKey", StringComparison.OrdinalIgnoreCase)
+                && !createJsonText.Contains("DPAPI_SECRET_BLOB_1", StringComparison.Ordinal),
+                "CreateSession response omits allowUserKey and package XML (never leaked to .rdp)");
+            using var createDoc = JsonDocument.Parse(createJsonText);
+            var ukSessionId = createDoc.RootElement.GetProperty("sessionId").GetString()!;
+
+            var awaitTask = http.SendAsync(new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/v2/winforms/remoteapp/await"))
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                Content = JsonContent.Create(new { sessionId = ukSessionId, timeoutSeconds = 15 })
+            });
+
+            // Simulate SID-verified Named Pipe claim and verify jobMap carries allowUserKey=true!
+            bool? pipeSawAllowUserKey = null;
+            {
+                var c2s = new Pipe();
+                var s2c = new Pipe();
+                using var serverDuplex = new DuplexPipeStream(c2s.Reader.AsStream(), s2c.Writer.AsStream());
+                using var clientDuplex = new DuplexPipeStream(s2c.Reader.AsStream(), c2s.Writer.AsStream());
+                var pipeServerTask = remoteApp.HandlePipeClientStreamAsync(serverDuplex, ValidUserSidA, CancellationToken.None);
+
+                var claim = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>(StringComparer.Ordinal) { ["sessionId"] = ukSessionId });
+                await RemoteAppSessionService.WriteLengthPrefixedAsync(clientDuplex, claim, CancellationToken.None).ConfigureAwait(false);
+                var jobBytes = await RemoteAppSessionService.ReadLengthPrefixedAsync(clientDuplex, 16 * 1024 * 1024, CancellationToken.None).ConfigureAwait(false);
+                var jobMap = jobBytes is not null ? RemoteProtocolV2.TryDecodeControlMap(jobBytes) : null;
+                pipeSawAllowUserKey = jobMap is not null && jobMap.TryGetValue("allowUserKey", out var auk) ? auk as bool? : null;
+
+                var pkg = jobMap?["packageXml"] as string ?? string.Empty;
+                var reply = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["ok"] = true,
+                    ["changed"] = true,
+                    ["cancelled"] = false,
+                    ["dialogResult"] = "OK",
+                    ["updatedXml"] = pkg.Replace("DPAPI_SECRET_BLOB_1", "DPAPI_REENCRYPTED_BLOB_2")
+                });
+                await RemoteAppSessionService.WriteLengthPrefixedAsync(clientDuplex, reply, CancellationToken.None).ConfigureAwait(false);
+                await c2s.Writer.CompleteAsync().ConfigureAwait(false);
+                var claimRes = await pipeServerTask.ConfigureAwait(false);
+                check(claimRes.Accepted, "SID-verified Named Pipe accepted Tier 2B UserKey session");
+            }
+            check(pipeSawAllowUserKey == true, "Tier 2B Named Pipe job payload explicitly carries allowUserKey=true");
+
+            using var awaitResp = await awaitTask.WaitAsync(TimeSpan.FromSeconds(10));
+            check(awaitResp.IsSuccessStatusCode, "Tier 2B UserKey await succeeded");
+            var awaitJson = await awaitResp.Content.ReadFromJsonAsync<JsonElement>();
+            check(awaitJson.GetProperty("updatedXml").GetString()?.Contains("DPAPI_REENCRYPTED_BLOB_2") == true,
+                "Tier 2B UserKey await returned DPAPI-preserved updated XML");
+
+            // 3. Tier 2B EncryptAllWithUserKey (ProtectionLevel=4 root EncryptedData) accepted when allowUserKey=true!
+            var okUk4 = remoteApp.CreateSession(thumb, "127.0.0.1", new RemoteAppSessionCreateRequest(
+                TargetKind: "task",
+                TargetBand: "16.0",
+                PackageXmlBase64: Convert.ToBase64String(Encoding.UTF8.GetBytes(userKeyAllXml)),
+                TaskId: null,
+                TaskRefId: null,
+                TaskName: "CustomTask",
+                ComponentId: null,
+                ComponentName: null,
+                AllowUserKey: true));
+            check(okUk4.Succeeded && okUk4.SessionId is not null, "Tier 2B accepts EncryptAllWithUserKey when allowUserKey=true");
+
+            // 4. STRICT SECURITY BOUNDARY: RemoteSessionBridge MUST reject allowUserKey=true on Tier 2A embedded stream
+            //    AND every service-hosted RPC (validate, execute, metadataRefresh, extensionInspect)!
+            var forbiddenRpcMethods = new[]
+            {
+                "ssisHost.winforms.open",
+                "ssisHost.exec.validate",
+                "ssisHost.exec.run",
+                "ssisHost.metadata.refresh",
+                "ssisHost.extensions.inspect"
+            };
+            foreach (var rpcMethod in forbiddenRpcMethods)
+            {
+                var reqPipe = new Pipe();
+                var resPipe = new Pipe();
+                var bridgeTask = bridge.BridgeAsync(reqPipe.Reader.AsStream(), resPipe.Writer.AsStream(), thumb, "CN=test", "127.0.0.1", "16.0", CancellationToken.None);
+
+                var rpcBody = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["method"] = rpcMethod,
+                    ["params"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["targetBand"] = "16.0",
+                        ["allowUserKey"] = true,
+                        ["stream"] = rpcMethod == "ssisHost.winforms.open"
+                    }
+                });
+                await reqPipe.Writer.WriteAsync(RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Request, 1, 5000, rpcBody)).ConfigureAwait(false);
+                await reqPipe.Writer.CompleteAsync().ConfigureAwait(false);
+
+                var respFrame = await RemoteProtocolV2.ReadFrameAsync(resPipe.Reader.AsStream(), RemoteFrameDirection.ToClient, RemoteProtocolV2.MaxResponseBodyBytes, CancellationToken.None).ConfigureAwait(false);
+                var respMap = respFrame is not null ? RemoteProtocolV2.TryDecodeControlMap(respFrame.Value.Body) : null;
+                var errObj = respMap is not null && respMap.TryGetValue("error", out var eo) ? eo as Dictionary<string, object?> : null;
+                var errCode = errObj is not null && errObj.TryGetValue("code", out var ec) ? ec as string : null;
+                check(errCode == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                    $"RemoteSessionBridge rejects allowUserKey=true on '{rpcMethod}' fail-closed (got '{errCode}')");
+                await bridgeTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+
+            // 5. Audit log NEVER leaks UserKey package XML or DPAPI payloads!
+            var allAudit = string.Join('\n', auditLines);
+            check(!allAudit.Contains("DPAPI_SECRET_BLOB_1", StringComparison.Ordinal)
+                && !allAudit.Contains("DPAPI_REENCRYPTED_BLOB_2", StringComparison.Ordinal)
+                && !allAudit.Contains("DPAPI_ALL_BLOB_4", StringComparison.Ordinal),
+                "Audit log never leaks UserKey package XML or DPAPI ciphertexts");
         }
         finally
         {

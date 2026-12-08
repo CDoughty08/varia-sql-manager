@@ -513,6 +513,47 @@ public static class WinFormsHostChecks
         foreach (var type in probeAsm.GetTypes())
             provider.GetService(type);
         check(provider.ProbedServiceNames.Count == 256, $"ProbedServiceNames capped at 256 (got {provider.ProbedServiceNames.Count})");
+
+        // 5. WinFormsEditorRunner surfaces IDTSEvents.OnError DPAPI 0x8009000B failure clearly and scrubs secrets!
+        const string runnerSecret = "RunnerSecret!1";
+        MockRuntimeFacade.SimulateDpapiEventError = $"Failed to decrypt protected XML node with 0x8009000B Key not valid for use in specified state. Secret={runnerSecret}";
+        try
+        {
+            var runner = new WinFormsEditorRunner(
+                new RuntimeAssemblyLoader(locator),
+                new DynamicAdapterEmitter("Varia.SsisHost.Tests.DpapiRunner"),
+                sta,
+                new WinFormsModalTracker(),
+                spyFocus);
+            RequestException? dpapiEx = null;
+            try
+            {
+                runner.RunAsync(
+                    new WinFormsOpenRequest(
+                        sessionId: "sess-dpapi-event-err",
+                        targetKind: "task",
+                        targetBand: "16.0",
+                        packageXml: "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"1\" />",
+                        taskId: "{11111111-1111-1111-1111-111111111111}",
+                        taskRefId: null,
+                        taskName: "Execute SQL Task",
+                        componentId: null,
+                        componentName: null,
+                        packagePassword: runnerSecret),
+                    CancellationToken.None).GetAwaiter().GetResult();
+            }
+            catch (RequestException ex) { dpapiEx = ex; }
+            check(dpapiEx is not null
+                && dpapiEx.Code == "SSIS_UNSUPPORTED_PROTECTION_LEVEL"
+                && dpapiEx.Message.Contains("UserKey (DPAPI)")
+                && dpapiEx.Message.Contains("0x8009000B")
+                && !dpapiEx.Message.Contains(runnerSecret),
+                $"WinFormsEditorRunner formats IDTSEvents.OnError DPAPI failure clearly and scrubs secrets (code={dpapiEx?.Code}, msg='{dpapiEx?.Message}')");
+        }
+        finally
+        {
+            MockRuntimeFacade.SimulateDpapiEventError = null;
+        }
     }
 
     private static Assembly BuildManyProbeInterfacesAssembly(int count)
@@ -688,6 +729,7 @@ public static class WinFormsHostChecks
     public static class MockRuntimeFacade
     {
         public static MockPackage? LastLoadedPackage { get; private set; }
+        public static string? SimulateDpapiEventError { get; set; }
 
         public static IReadOnlyList<MockCatalogInfo> GetTaskInfos() => new[]
         {
@@ -701,6 +743,14 @@ public static class WinFormsHostChecks
 
         public static MockPackage LoadFromXml(string xml, object? events)
         {
+            if (SimulateDpapiEventError is not null)
+            {
+                var onError = events?.GetType().GetInterfaces()
+                    .FirstOrDefault(i => i.Name == "IDTSEvents")?
+                    .GetMethod("OnError");
+                onError?.Invoke(events, new object?[] { "Package", unchecked((int)0x8009000B), SimulateDpapiEventError, string.Empty });
+                throw new InvalidOperationException("Generic ManagedDTS load failure.");
+            }
             var pkg = new MockPackage(xml);
             LastLoadedPackage = pkg;
             return pkg;

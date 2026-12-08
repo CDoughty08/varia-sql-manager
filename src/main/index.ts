@@ -1371,12 +1371,6 @@ app.whenReady().then(async () => {
     host: ssisHost,
     onSessionChanged: active => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-winforms-changed', active) }
   })
-  ssisWinForms = new SsisWinFormsService({
-    session: ssisStudioSession,
-    trust: ssisTrust,
-    coordinator: winFormsCoordinator,
-    hostSupported: () => ssisHost?.supported ?? false
-  })
   const ssisExecutionRouter = new SsisExecutionRouter({
     onTargetsChanged: snapshot => {
       ssisHostExtensions?.clearCache()
@@ -1426,6 +1420,14 @@ app.whenReady().then(async () => {
     }
   })
   ssisRemoteWinFormsClient = ssisRemoteWinForms
+  ssisWinForms = new SsisWinFormsService({
+    session: ssisStudioSession,
+    trust: ssisTrust,
+    coordinator: winFormsCoordinator,
+    hostSupported: () => ssisHost?.supported ?? false,
+    router: ssisExecutionRouter,
+    remoteWinForms: ssisRemoteWinForms
+  })
   void syncRemoteHostsToRouter(remoteHostRegistry, ssisExecutionRouter).catch(() => {})
   const routedSsisHost = createRoutedSsisHostTransport(ssisExecutionRouter)
   ssisConnections = new SsisConnectionsService({

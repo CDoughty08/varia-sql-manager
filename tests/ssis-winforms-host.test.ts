@@ -6,6 +6,7 @@ import { FrameKind, FrameParser } from '../src/shared/ipc/wire/frames'
 import { ssisOpenWinFormsSchema, type SsisWinFormsActiveSession } from '../src/shared/ssis-studio/winforms'
 import { BackendConnection } from '../src/main/backend/connection'
 import { SsisHostSupervisor, WinFormsModalCoordinator, type SsisHostSpawnSpec } from '../src/main/ssis-host'
+import { SsisExecutionRouter, type ISsisExecutionProvider } from '../src/main/ssis-studio/execution-router'
 import { SsisUntrustedWorkspaceError, SsisWinFormsService } from '../src/main/ssis-studio/winforms'
 
 const mockScript = resolve('tests/fixtures/ssis-host-mock.mjs')
@@ -593,5 +594,97 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
     expect(receivedApplyParams[0]?.allowUserKeyForLocalHost).toBe(true)
     expect(receivedOpenParams[0]?.packagePassword).toBe('UnlockedSecret!42')
     expect(receivedOpenParams[0]?.allowUserKey).toBe(true)
+  })
+
+  it('routes non-Windows SsisWinFormsService UserKey opens to Tier 2B RDS RemoteApp and refuses Tier 2A-only fallback', async () => {
+    const router = new SsisExecutionRouter()
+    const makeRemoteProvider = (targetId: string, modes: readonly ('embedded-stream' | 'rdp-remoteapp')[]): ISsisExecutionProvider => ({
+      targetId,
+      kind: 'remoteWindows',
+      label: `Remote: ${targetId}`,
+      shortLabel: targetId,
+      supported: true,
+      getCapabilities: async () => ({
+        targetId,
+        kind: 'remoteWindows',
+        os: 'win32',
+        arch: 'x64',
+        supports32BitRuntime: false,
+        supportsWindowsAuth: true,
+        supportsMsdtc: false,
+        supportsUnixOdbc: false,
+        remoteWinFormsModes: modes
+      }),
+      runExecution: vi.fn() as never,
+      resumeExecution: vi.fn() as never,
+      stopExecution: vi.fn() as never,
+      validatePackage: vi.fn() as never
+    })
+
+    router.register(makeRemoteProvider('remote:tier2a-only', ['embedded-stream']))
+    router.register(makeRemoteProvider('remote:rds-tier2b', ['rdp-remoteapp']))
+
+    const remoteCalls: Array<{ targetId?: string; mode: string }> = []
+    const coordinator = new WinFormsModalCoordinator()
+    const service = new SsisWinFormsService({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-uk',
+          canonicalRoot: '/Users/dev/etl',
+          canonicalPath: '/Users/dev/etl/UserKey.dtsx',
+          relativePath: 'UserKey.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }),
+        invokeBackend: vi.fn(),
+        updatePackageMetadata: vi.fn()
+      },
+      trust: { isTrusted: async () => true },
+      coordinator,
+      hostSupported: () => false,
+      router,
+      remoteWinForms: {
+        open: vi.fn(async input => {
+          remoteCalls.push({ targetId: input.targetId, mode: input.mode })
+          if (input.targetId === 'remote:tier2a-only') {
+            throw Object.assign(new Error('UserKey requires Tier 2B RDS RemoteApp.'), {
+              code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL'
+            })
+          }
+          return {
+            supported: true,
+            sessionId: 'rds-sess-1',
+            mode: 'rdp-remoteapp' as const,
+            targetId: 'remote:rds-tier2b',
+            targetLabel: 'Remote: remote:rds-tier2b',
+            changed: true,
+            cancelled: false,
+            dialogResult: 'OK',
+            executableCount: 2
+          }
+        })
+      }
+    })
+
+    // On macOS/Linux in auto mode, Tier 2A-only refuses UserKey and SsisWinFormsService routes cleanly to the Tier 2B RDS host!
+    const res = await service.open({
+      packageId: 'pkg-uk',
+      targetKind: 'task',
+      taskName: 'CustomTask',
+      targetTypeLabel: 'Custom Task'
+    })
+    expect(res).toMatchObject({ supported: true, changed: true, cancelled: false, dialogResult: 'OK', executableCount: 2 })
+    expect(remoteCalls).toEqual([
+      { targetId: 'remote:tier2a-only', mode: 'auto' },
+      { targetId: 'remote:rds-tier2b', mode: 'rdp-remoteapp' }
+    ])
+
+    // When ONLY a Tier-2A-only host is paired, SsisWinFormsService propagates the fail-closed UserKey refusal!
+    router.unregister('remote:rds-tier2b')
+    await expect(service.open({
+      packageId: 'pkg-uk',
+      targetKind: 'task',
+      taskName: 'CustomTask',
+      targetTypeLabel: 'Custom Task'
+    })).rejects.toMatchObject({ code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL' })
   })
 })

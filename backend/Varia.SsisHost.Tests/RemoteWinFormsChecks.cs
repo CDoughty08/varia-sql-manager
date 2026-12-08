@@ -25,6 +25,7 @@ internal static class RemoteWinFormsChecks
         CheckNegativeMultiMonitorAndDpiCoordinateMapping(check);
         CheckSensitiveFlagsAndOffStaHandlers(check);
         CheckRemoteAppCliParsingAndPipeRoundTrip(check);
+        CheckTier2BRemoteAppUserKeyBoundaryAndDpapiErrors(check);
     }
 
     private static void CheckSession0AndLockedDesktopFailClosed(Action<bool, string> check)
@@ -384,6 +385,195 @@ internal static class RemoteWinFormsChecks
         var cancelPipeName = "varia-test-rwf-cancel-" + Guid.NewGuid().ToString("N");
         var cancelOutcome = RunMockPipeServerAndClient(cancelPipeName, "session_valid_token_0002", accept: false);
         check(cancelOutcome.ExitCode == 0 && !cancelOutcome.Changed && cancelOutcome.Cancelled && cancelOutcome.UpdatedXml is null, "Tier 2B Named Pipe Cancel round-trip returned cancelled=true");
+    }
+
+    private static void CheckTier2BRemoteAppUserKeyBoundaryAndDpapiErrors(Action<bool, string> check)
+    {
+        // 1. Helper gating invariants: ResolveAllowLocalUserKey stays strictly fail-closed under RemoteHostPolicyActive,
+        //    while ResolveAllowRemoteAppUserKey grants ONLY when both isRemoteAppPipeSession AND requestedAllowUserKey are true!
+        var remotePolicy = new RemoteHostPolicyOptions(
+            remoteHostPolicyActive: true,
+            allowedRoots: Array.Empty<string>(),
+            allowExecuteProcess: false);
+        check(!MetadataRefreshHandler.ResolveAllowLocalUserKey(true, remotePolicy),
+            "ResolveAllowLocalUserKey remains fail-closed under RemoteHostPolicyActive");
+        check(!MetadataRefreshHandler.ResolveAllowRemoteAppUserKey(isRemoteAppPipeSession: false, requestedAllowUserKey: true),
+            "ResolveAllowRemoteAppUserKey refuses non-RemoteApp callers");
+        check(!MetadataRefreshHandler.ResolveAllowRemoteAppUserKey(isRemoteAppPipeSession: true, requestedAllowUserKey: false),
+            "ResolveAllowRemoteAppUserKey refuses omitted/false allowUserKey");
+        check(MetadataRefreshHandler.ResolveAllowRemoteAppUserKey(isRemoteAppPipeSession: true, requestedAllowUserKey: true),
+            "ResolveAllowRemoteAppUserKey grants explicit Tier 2B RemoteApp UserKey opt-in");
+
+        // 2. WinFormsOpenHandler MUST STILL reject UserKey under Tier 2A (stream:true) AND under RemoteHostPolicyActive
+        //    even when allowUserKey=true is supplied!
+        const string userKeyProt1Xml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"1\" DTS:ObjectName=\"UkRemoteTest\"></DTS:Executable>";
+        const string userKeyProt4Xml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"4\" DTS:ObjectName=\"UkAllRemoteTest\"></DTS:Executable>";
+        var interactiveProbe = new FakeDesktopProbe(new InteractiveDesktopStatus(true, 2, false, false, "Default", null));
+        using (var stageStore = new StageStore())
+        using (var sta = new StaDispatcher())
+        {
+            var loader = new RuntimeAssemblyLoader(new EmptyDtsLocator());
+            var emitter = new DynamicAdapterEmitter();
+            var tracker = new WinFormsModalTracker();
+            var focus = new FakeFocus();
+            var registry = new RemoteWinFormsSessionRegistry();
+
+            // Tier 2A (stream:true) on non-remote local host still refuses UserKey!
+            var tier2AHandler = new WinFormsOpenHandler(stageStore, loader, emitter, () => sta, tracker, focus, registry, interactiveProbe);
+            using var ctx2A = new RequestContext(71, WinFormsOpenHandler.MethodName, 5000);
+            string? tier2AErr = null;
+            try
+            {
+                tier2AHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["sessionId"] = "sess-2a-uk",
+                    ["targetKind"] = "task",
+                    ["targetBand"] = "16.0",
+                    ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(userKeyProt1Xml)),
+                    ["taskName"] = "CustomTask",
+                    ["stream"] = true,
+                    ["allowUserKey"] = true
+                }, ctx2A).GetAwaiter().GetResult();
+            }
+            catch (RequestException ex) { tier2AErr = ex.Code; }
+            check(tier2AErr == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"WinFormsOpenHandler Tier 2A (stream:true) rejects UserKey even with allowUserKey=true (got '{tier2AErr}')");
+
+            // Generic RemoteHostPolicyActive (stream:false) ALSO refuses UserKey!
+            var remoteWinFormsHandler = new WinFormsOpenHandler(stageStore, loader, emitter, () => sta, tracker, focus, registry, interactiveProbe, remotePolicy: remotePolicy);
+            using var ctxRemote = new RequestContext(72, WinFormsOpenHandler.MethodName, 5000);
+            string? remoteErr = null;
+            try
+            {
+                remoteWinFormsHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["sessionId"] = "sess-remote-uk",
+                    ["targetKind"] = "task",
+                    ["targetBand"] = "16.0",
+                    ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(userKeyProt1Xml)),
+                    ["taskName"] = "CustomTask",
+                    ["stream"] = false,
+                    ["allowUserKey"] = true
+                }, ctxRemote).GetAwaiter().GetResult();
+            }
+            catch (RequestException ex) { remoteErr = ex.Code; }
+            check(remoteErr == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"WinFormsOpenHandler under RemoteHostPolicyActive rejects UserKey even with allowUserKey=true (got '{remoteErr}')");
+        }
+
+        // 3. Tier 2B --remote-winforms-session Named Pipe handoff:
+        //    a) Refuses UserKey when allowUserKey is false/omitted!
+        var deniedReply = RunMockPipeWithJob(
+            "varia-test-rwf-uk-deny-" + Guid.NewGuid().ToString("N"),
+            "session_uk_deny_000001",
+            userKeyProt1Xml,
+            allowUserKey: false,
+            packagePassword: null,
+            (req, _) => Task.FromResult(new WinFormsOpenOutcome(true, false, "OK", req.PackageXml, Array.Empty<string>(), Array.Empty<string>())));
+        check(deniedReply.ExitCode == 1
+            && deniedReply.Reply.TryGetValue("ok", out var dOk) && dOk is false
+            && deniedReply.Reply.TryGetValue("code", out var dCode) && (string?)dCode == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+            $"Tier 2B pipe handoff rejects UserKey when allowUserKey=false (exit={deniedReply.ExitCode}, code={ReadMapValue(deniedReply.Reply, "code")})");
+
+        //    b) Allows ProtectionLevel=1 AND ProtectionLevel=4 when allowUserKey=true!
+        var allow1Reply = RunMockPipeWithJob(
+            "varia-test-rwf-uk-ok1-" + Guid.NewGuid().ToString("N"),
+            "session_uk_allow1_0001",
+            userKeyProt1Xml,
+            allowUserKey: true,
+            packagePassword: null,
+            (req, _) => Task.FromResult(new WinFormsOpenOutcome(
+                changed: true,
+                cancelled: false,
+                dialogResult: "OK",
+                updatedXml: req.PackageXml.Replace("</DTS:Executable>", "<!-- uk1-rds-ok --></DTS:Executable>"),
+                warnings: Array.Empty<string>(),
+                errors: Array.Empty<string>())));
+        check(allow1Reply.ExitCode == 0
+            && allow1Reply.Reply.TryGetValue("changed", out var a1Ch) && a1Ch is true
+            && ((string?)ReadMapValue(allow1Reply.Reply, "updatedXml"))?.Contains("uk1-rds-ok") == true,
+            "Tier 2B pipe handoff allows ProtectionLevel=1 UserKey when allowUserKey=true");
+
+        var allow4Reply = RunMockPipeWithJob(
+            "varia-test-rwf-uk-ok4-" + Guid.NewGuid().ToString("N"),
+            "session_uk_allow4_0001",
+            userKeyProt4Xml,
+            allowUserKey: true,
+            packagePassword: null,
+            (req, _) => Task.FromResult(new WinFormsOpenOutcome(
+                changed: true,
+                cancelled: false,
+                dialogResult: "OK",
+                updatedXml: req.PackageXml.Replace("</DTS:Executable>", "<!-- uk4-rds-ok --></DTS:Executable>"),
+                warnings: Array.Empty<string>(),
+                errors: Array.Empty<string>())));
+        check(allow4Reply.ExitCode == 0
+            && allow4Reply.Reply.TryGetValue("changed", out var a4Ch) && a4Ch is true
+            && ((string?)ReadMapValue(allow4Reply.Reply, "updatedXml"))?.Contains("uk4-rds-ok") == true,
+            "Tier 2B pipe handoff allows ProtectionLevel=4 UserKey when allowUserKey=true");
+
+        //    c) DPAPI decryption mismatch (0x8009000B) inside RDS session returns SSIS_UNSUPPORTED_PROTECTION_LEVEL
+        //       with a clear, secret-scrubbed message back over the Named Pipe!
+        const string secretPwd = "RdsPipeSecret!987";
+        var dpapiFailReply = RunMockPipeWithJob(
+            "varia-test-rwf-uk-dpapi-" + Guid.NewGuid().ToString("N"),
+            "session_uk_dpapi_00001",
+            userKeyProt1Xml,
+            allowUserKey: true,
+            packagePassword: secretPwd,
+            (_, _) => throw new InvalidOperationException($"Failed to decrypt protected XML node with 0x8009000B Key not valid for use in specified state. Pwd={secretPwd}"));
+        var dpapiMsg = ReadMapValue(dpapiFailReply.Reply, "message") as string ?? string.Empty;
+        check(dpapiFailReply.ExitCode == 1
+            && (string?)ReadMapValue(dpapiFailReply.Reply, "code") == "SSIS_UNSUPPORTED_PROTECTION_LEVEL"
+            && dpapiMsg.Contains("UserKey (DPAPI)")
+            && dpapiMsg.Contains("0x8009000B")
+            && !dpapiMsg.Contains(secretPwd),
+            $"Tier 2B pipe handoff formats DPAPI 0x8009000B mismatch clearly and scrubs secrets (code={ReadMapValue(dpapiFailReply.Reply, "code")}, msg='{dpapiMsg}')");
+    }
+
+    private static object? ReadMapValue(Dictionary<string, object?> map, string key) =>
+        map.TryGetValue(key, out var val) ? val : null;
+
+    private static (int ExitCode, Dictionary<string, object?> Reply) RunMockPipeWithJob(
+        string pipeName,
+        string sessionId,
+        string packageXml,
+        bool allowUserKey,
+        string? packagePassword,
+        Func<WinFormsOpenRequest, CancellationToken, Task<WinFormsOpenOutcome>> customRunner)
+    {
+        using var server = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        var serverTask = Task.Run(async () =>
+        {
+            await server.WaitForConnectionAsync().ConfigureAwait(false);
+            var claim = await HostProgram.ReadLengthPrefixedAsync(server, 64 * 1024, CancellationToken.None).ConfigureAwait(false);
+            var claimMap = (Dictionary<string, object?>)MsgPackReader.DecodeControl(claim!)!;
+            if ((string?)claimMap["sessionId"] != sessionId)
+                throw new InvalidOperationException("Unexpected sessionId on pipe.");
+
+            var payload = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["ok"] = true,
+                ["sessionId"] = sessionId,
+                ["targetKind"] = "task",
+                ["targetBand"] = "16.0",
+                ["packageXml"] = packageXml,
+                ["taskName"] = "CustomTask",
+                ["allowUserKey"] = allowUserKey
+            };
+            if (!string.IsNullOrEmpty(packagePassword))
+                payload["packagePassword"] = packagePassword;
+
+            var job = HostProgram.EncodePipeMap(payload, sensitive: true);
+            await HostProgram.WriteLengthPrefixedAsync(server, job, CancellationToken.None).ConfigureAwait(false);
+
+            var replyBytes = await HostProgram.ReadLengthPrefixedAsync(server, 16 * 1024 * 1024, CancellationToken.None).ConfigureAwait(false);
+            return (Dictionary<string, object?>)MsgPackReader.DecodeControl(replyBytes!)!;
+        });
+
+        var exitCode = HostProgram.RunRemoteWinFormsSession(sessionId, pipeName, customRunner);
+        var reply = serverTask.GetAwaiter().GetResult();
+        return (exitCode, reply);
     }
 
     private static (int ExitCode, bool Changed, bool Cancelled, string? UpdatedXml) RunMockPipeServerAndClient(string pipeName, string sessionId, bool accept)

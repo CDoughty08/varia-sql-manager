@@ -277,6 +277,15 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         return !underRemotePolicy;
     }
 
+    /// <summary>
+    /// Permits UserKey (DPAPI) forwarding strictly for an explicit Tier 2B RDS RemoteApp
+    /// (<c>--remote-winforms-session</c>) payload delivered over a server-SID-verified Named Pipe
+    /// inside the authenticated Windows AD user's own RDS session.
+    /// Never callable from Tier 2A embedded stream or generic <c>RemoteHostPolicyActive</c> RPCs.
+    /// </summary>
+    internal static bool ResolveAllowRemoteAppUserKey(bool isRemoteAppPipeSession, bool requestedAllowUserKey) =>
+        isRemoteAppPipeSession && requestedAllowUserKey;
+
     internal static void ValidatePackageEncryptionFailClosed(
         string packageXml,
         string? packagePassword,
@@ -379,15 +388,15 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
             || (rootIsEncryptedData && !rootHasSalt);
 
         // UserKey (DPAPI) packages (1 = EncryptSensitiveWithUserKey, 4 = EncryptAllWithUserKey):
-        // Forward natively on local Windows Varia.SsisHost when explicitly allowed by the caller;
-        // fail closed on remote hosts and non-local callers so DPAPI encryption is never stripped.
+        // Forward natively only on local Windows Varia.SsisHost or an explicit Tier 2B RDS RemoteApp
+        // Windows user session; fail closed on Tier 2A and service-hosted remote RPCs so DPAPI encryption is never stripped.
         if (isUserKeyProt || (hasDpapiEncryptedData && !isPasswordProtected))
         {
             if (!allowLocalUserKey)
             {
                 throw new RequestException(
                     "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
-                    $"Cannot complete {operationLabel}: UserKey (DPAPI) encrypted packages require local Windows SSIS on the same Windows user account; never strips encryption.");
+                    $"Cannot complete {operationLabel}: UserKey (DPAPI) encrypted packages require local Windows SSIS or Tier 2B RDS RemoteApp (Windows AD user session) on the same Windows user account; never strips encryption.");
             }
             return;
         }

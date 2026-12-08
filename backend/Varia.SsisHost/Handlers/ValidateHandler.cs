@@ -168,7 +168,7 @@ internal static class DtsLoadErrorFormatter
                 if (IsDpapiMessage(msg))
                 {
                     isDpapi = true;
-                    detectedHResult ??= TryExtractHResultHex(ex, msg);
+                    detectedHResult ??= TryExtractHResultHex(null, msg) ?? TryExtractHResultHex(ex, msg);
                     break;
                 }
             }

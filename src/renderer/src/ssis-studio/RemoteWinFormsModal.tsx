@@ -219,6 +219,7 @@ export function applyRemoteWinFormsEvent(
     case 'winforms.remoteAppLaunched':
       return {
         ...current,
+        mode: 'rdp-remoteapp',
         status: 'remoteapp-waiting',
         rdpHost: event.rdpHost,
         rdpPort: event.rdpPort,
