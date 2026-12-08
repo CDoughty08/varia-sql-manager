@@ -32,7 +32,7 @@ function WorkbenchTab(props: IDockviewPanelHeaderProps) {
   const adapter = useContext(AdapterContext)!
   const { windowId } = useContext(PaneWindowContext)
   if (adapter.renderTab) return <>{adapter.renderTab(props.api.id, { props, api: props.api, containerApi: props.containerApi, windowId })}</>
-  return <GenericDocumentTab api={props.api} containerApi={props.containerApi} adapter={adapter} windowId={windowId} />
+  return <GenericDocumentTab headerProps={props} adapter={adapter} windowId={windowId} />
 }
 
 function WorkbenchGroupActions({ group, containerApi }: IDockviewHeaderActionsProps) {

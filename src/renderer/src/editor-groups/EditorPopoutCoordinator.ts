@@ -157,8 +157,12 @@ export class EditorPopoutCoordinator {
         return destPane.guides.dragOver(ids, clientX, clientY)
       },
       dragLeaveWindow: targetWindowName => {
-        if (targetWindowName) this.paneForWindowName(targetWindowName)?.guides.dragLeave()
-        else this.clearExternalDragGuides()
+        if (targetWindowName) {
+          const destPane = targetWindowName === 'main' ? this.host.paneFor(undefined) : this.paneForWindowName(targetWindowName)
+          destPane?.guides.dragLeave()
+        } else {
+          this.clearExternalDragGuides()
+        }
       },
       dropOnWindow: (targetWindowName, ids, activeId, clientX, clientY) => {
         const destPane = this.paneForWindowName(targetWindowName)

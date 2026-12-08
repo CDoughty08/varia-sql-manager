@@ -275,7 +275,8 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
         }
       } else {
         const allowPopout = this.adapter.canOpenInPopout ? this.adapter.canOpenInPopout(doc.id) : doc.canPopOut
-        if (!allowPopout && windows.active() !== window) mainOnlyOpenedFromPopout = true
+        const activeWin = windows.active()
+        if (!allowPopout && activeWin && activeWin !== window && windows.workspaceOf(activeWin) === this.adapter.workspace) mainOnlyOpenedFromPopout = true
       }
       if (route.localGroupId) pendingGroupByDoc.set(doc.id, route.localGroupId)
     }
@@ -422,6 +423,7 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
   private focusLater(doc: Document = document): void {
     const target = doc.activeElement
     focusWhenDrawn(nextFrame, () => {
+      if (this.disposed || doc.defaultView?.closed) return
       if (doc.querySelector?.('[aria-modal="true"]')) return
       const active = doc.activeElement
       const activeId = this.adapter.store.getSnapshot().activeId

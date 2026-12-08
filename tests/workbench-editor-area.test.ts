@@ -269,7 +269,18 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
 
     // Switch active workspace to 'ssis' -> now 'main' resolves to SSIS's Main pane.
     f.fx.workspace.switchTo('ssis')
-    expect(controller.popoutCoordinator.paneForWindowName('main')).toBe(controller.paneFor(undefined))
+    const mainPane = controller.paneFor(undefined)!
+    expect(controller.popoutCoordinator.paneForWindowName('main')).toBe(mainPane)
+
+    // Switching workspace away from 'ssis' mid-drag must still clear Main's docking-guides overlay via dragLeaveWindow('main'),
+    // while dragOverWindow('main') and dropOnWindow('main') remain rejected.
+    const leaveSpy = vi.spyOn(mainPane.guides, 'dragLeave')
+    f.fx.workspace.switchTo('sql')
+    expect(controller.popoutCoordinator.paneForWindowName('main')).toBeUndefined()
+    expect(crossHost.dragOverWindow('main', ['pkg-1'], 100, 100)).toBe(false)
+    crossHost.dragLeaveWindow('main')
+    expect(leaveSpy).toHaveBeenCalledTimes(1)
+    f.fx.workspace.switchTo('ssis')
 
     // Cross-workspace documentDrag isolation: SQL drag is invisible to SSIS and vice versa.
     const types: string[] = []
@@ -312,6 +323,8 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     expect(f.attachWindow).toHaveBeenCalledWith(expect.anything(), 'ssis', 'editor')
     expect(windows.popoutCount('editor')).toBe(1)
     const openedRecord = controller.popoutCoordinator.records[0]
+    expect(openedRecord.root.dataset.pane).toBe('editor')
+    expect(openedRecord.root.dataset.paneWorkspace).toBe('ssis')
     expect(openedRecord.root.getAttribute('data-workspace')).toBe('ssis-popout')
     expect(openedRecord.root.getAttribute('data-editor-popout')).toBe(openedRecord.id)
 
@@ -395,5 +408,61 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     controller.focusGroup(firstGroupId)
     for (const cb of queued.splice(0)) cb(performance.now())
     expect(f.focused).toEqual([])
+
+    // Removing modal and disposing before the frame runs must also suppress focusDocument.
+    modal.remove()
+    controller.focusGroup(firstGroupId)
+    controller.dispose()
+    for (const cb of queued.splice(0)) cb(performance.now())
+    expect(f.focused).toEqual([])
+  })
+
+  it('focuses Main for a main-only document only when the active popout belongs to the same workspace', async () => {
+    const f = createAdapterFixture('sql', [makeDoc('q-1', 'Query1.sql')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    const controller = new EditorAreaController(f.workbench, f.adapter)
+
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f.workbench,
+        children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller })
+      }))
+    })
+
+    const focusSpy = vi.spyOn(window, 'focus').mockImplementation(() => {})
+    cleanups.push(() => focusSpy.mockRestore())
+
+    // Register an SSIS popout and simulate it having OS focus (opposite workspace to SQL).
+    const ssisPopout = fakeChildWindow()
+    const ssisReg = windows.add(ssisPopout, { workspace: 'ssis', popoutKind: 'editor' })
+    cleanups.push(() => ssisReg.dispose())
+    const activeSpy = vi.spyOn(windows, 'active').mockReturnValue(ssisPopout)
+    cleanups.push(() => activeSpy.mockRestore())
+
+    await act(async () => {
+      f.store.set({
+        documents: [makeDoc('q-1', 'Query1.sql'), makeDoc('designer-1', 'Table1', { canPopOut: false })],
+        activeId: 'designer-1'
+      })
+    })
+    expect(focusSpy).not.toHaveBeenCalled()
+
+    // Register a SQL popout and simulate it having OS focus (same workspace as SQL).
+    const sqlPopout = fakeChildWindow()
+    const sqlReg = windows.add(sqlPopout, { workspace: 'sql', popoutKind: 'panel' })
+    cleanups.push(() => sqlReg.dispose())
+    activeSpy.mockReturnValue(sqlPopout)
+
+    await act(async () => {
+      f.store.set({
+        documents: [
+          makeDoc('q-1', 'Query1.sql'),
+          makeDoc('designer-1', 'Table1', { canPopOut: false }),
+          makeDoc('designer-2', 'Table2', { canPopOut: false })
+        ],
+        activeId: 'designer-2'
+      })
+    })
+    expect(focusSpy).toHaveBeenCalledTimes(1)
   })
 })

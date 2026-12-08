@@ -60,7 +60,7 @@ export type QueryPopoutRecord = EditorPopoutRecord
 const sqlHosts = new WeakMap<EditorAreaController, SqlEditorHost>()
 
 /** Each panel's own SQL document: a text document shows its group's Monaco editor; any other kind renders its own view. */
-function DocumentPanel({ api }: IDockviewPanelProps) {
+function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
   const area = useContext(AreaContext)!
   const { status } = useContext(PaneWindowContext)
   const { documents } = useWorkbench()
@@ -248,7 +248,7 @@ function createSqlTabAdapter(workbench: Workbench, sqlHost: SqlEditorHost): TabD
     onRestorePrunePane: (windowId, api) => { sqlHost.prunePane(windowId, api) },
     popoutWindowTitle: activeDoc => activeDoc ? `${activeDoc.dirty ? '* ' : ''}${activeDoc.name} — Varia SQL Manager` : 'Query editor — Varia SQL Manager',
     popoutRootAttributes: windowId => ({ 'data-query-popout': windowId }),
-    renderPanel: (_id, { api }) => <DocumentPanel api={api} params={{}} containerApi={api.group.api as never} />,
+    renderPanel: (_id, { api }) => <DocumentPanel api={api} />,
     renderTab: (_id, { props }) => <DocumentTab {...props} />,
     renderGroupActions: (group, windowId) => <SqlNewQueryButton group={group} windowId={windowId} />,
     renderWatermark: ({ group, windowId, restored }) => <EmptyEditor group={group} windowId={windowId} restored={restored} />,

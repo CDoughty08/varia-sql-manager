@@ -131,6 +131,7 @@ export function openEditorPopoutWindow(options: OpenPopoutWindowOptions): Opened
   try {
     prepared = preparePopoutDocument(child, document, options.initialTitle)
     prepared.root.dataset.pane = 'editor'
+    prepared.root.dataset.paneWorkspace = options.workspace
     if (options.rootAttributes) {
       for (const [attr, value] of Object.entries(options.rootAttributes)) prepared.root.setAttribute(attr, value)
     }

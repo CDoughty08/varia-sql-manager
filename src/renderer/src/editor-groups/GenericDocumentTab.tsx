@@ -17,12 +17,12 @@ const accentVariable = (accent: string | undefined): Record<string, string> => a
  * inline rename), metadata/subtitle slot, dirty dot, fixed 20 px pin & close slots, roving focus, tooltip, and
  * workspace-scoped `MenuService` target.
  */
-export default function GenericDocumentTab({ api, containerApi, adapter, windowId }: {
-  readonly api: IDockviewPanelHeaderProps['api']
-  readonly containerApi: IDockviewPanelHeaderProps['containerApi']
+export default function GenericDocumentTab({ headerProps, adapter, windowId }: {
+  readonly headerProps: IDockviewPanelHeaderProps
   readonly adapter: TabDocumentAdapter
   readonly windowId?: string
 }) {
+  const { api, containerApi } = headerProps
   const workbench = useWorkbench(), id = api.id
   const item = useServiceSelector(adapter.store, snapshot => snapshot.documents.find(doc => doc.id === id))
   const storeBusy = useServiceSelector(adapter.store, snapshot => !!snapshot.busy)
@@ -67,7 +67,7 @@ export default function GenericDocumentTab({ api, containerApi, adapter, windowI
   if (!item) return null
   const busy = storeBusy || !!item.busy
   const pinLabel = `${item.pinned ? 'Unpin' : 'Pin'} ${item.name}`
-  const customContent = adapter.renderTabContent?.(item, { props: { api, containerApi, params: {}, tabLocation: 'header' }, api, containerApi, windowId })
+  const customContent = adapter.renderTabContent?.(item, { props: headerProps, api, containerApi, windowId })
   const hasMetadata = customContent !== undefined && customContent !== null && customContent !== false
     ? true
     : !!item.subtitle
