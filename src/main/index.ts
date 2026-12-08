@@ -110,11 +110,11 @@ import { languageCancelSchema } from '../shared/language-service'
 import type { CommandId } from '../shared/commands/catalog'
 import { sanitizeLabel } from '../shared/theme/format'
 import type { ResolvedTheme, ThemeState } from '../shared/theme/types'
-import { Updater } from './updater'
+import { createUpdateRequestGuard, UpdateFailure, Updater } from './updater'
 import { applyUpdate, installTargetFor, relaunchEnv, removeReplaced, testUpdateTarget, type InstallTarget } from './update-install'
 import { applyStaged, helperStaging } from './update-staging'
-import { assetUrl, releasesPageUrl, updateErrors, updateFeedUrl, updateManifestName, type InstallKind } from '../shared/updates'
-import { productLinkUrl, productName } from '../shared/product'
+import { assetUrl, releasesPageUrl, updateErrors, updateFeedUrl, updateLimits, updateManifestName, type InstallKind } from '../shared/updates'
+import { productAppId, productLinkUrl, productName } from '../shared/product'
 import { onWayland, placeWindow, WindowStateStore, WindowStateTracker, type WindowPlacement } from './window-state'
 import { windowIconPath } from './window-icon'
 import { BigQueryCredentials, BigQueryKeyFiles, federationSource, readCredentialFile } from './bigquery-credentials'
@@ -131,6 +131,8 @@ const remoteDebugging = stripRemoteDebugging(app.commandLine, app.isPackaged, sm
 // Bounded in-memory fixed-format diagnostics (zero disk writes): never captures rejection messages or sensitive values.
 const diagnostics = new MainDiagnostics()
 process.on('unhandledRejection', reason => { diagnostics.recordUnhandledRejection(reason) })
+// Match electron-builder.yml's appId so Windows taskbar shortcuts, pinning and running windows share one AUMID.
+if (process.platform === 'win32') app.setAppUserModelId(productAppId)
 const here = dirname(fileURLToPath(import.meta.url))
 const rendererDir = join(here, '../renderer')
 const windowIcon = windowIconPath({ platform: process.platform, packaged: app.isPackaged, resourcesPath: process.resourcesPath, mainDir: here })
@@ -1254,6 +1256,7 @@ app.whenReady().then(async () => {
   const onRefused = (method: string, issues: readonly string[]) => console.error(`Refused a ${method} answer that failed its schema: ${issues.join(', ')}`)
   const results = resultsPort = new ResultsPortHost({ backend: supervisorResults(backend), onRefused, createChannel: () => new MessageChannelMain(), testSources: testSeams })
   const explorerRequests = new ExplorerRequests(backend)
+  settings.onDidLoad(() => updater?.settingsChanged())
   settings.onDidChange(state => {
     updater?.settingsChanged()
     memoryLimit.settingsChanged()
@@ -2582,11 +2585,33 @@ function startUpdater(settingsLoaded: Promise<unknown>): void {
   settings.onDidLoad(applyProxy)
   settings.onDidChange(applyProxy)
   const feed = testUpdateFeed
+  const secureOnly = !feed
+  const requestGuard = createUpdateRequestGuard(secureOnly)
+  network.webRequest.onBeforeRequest((details, callback) => {
+    callback(requestGuard.beforeRequest(details.url, details.id))
+  })
+  const rawFirstCheckMs = feed ? process.env.VARIA_TEST_UPDATE_FIRST_CHECK_MS?.trim() : undefined
+  const testFirstCheckMs = rawFirstCheckMs && /^\d+$/.test(rawFirstCheckMs) ? Number(rawFirstCheckMs) : NaN
+  const firstCheckMs = Number.isInteger(testFirstCheckMs) && testFirstCheckMs >= 0 && testFirstCheckMs <= updateLimits.firstCheckMs ? testFirstCheckMs : undefined
   updater = new Updater({
     currentVersion: app.getVersion(), kind: target.kind, arch: process.arch, enabled: app.isPackaged || !!feed,
     feedUrl: feed ? new URL(updateManifestName, feed).href : updateFeedUrl,
     assetUrl: feed ? (version, name) => new URL(`download/v${encodeURIComponent(version)}/${encodeURIComponent(name)}`, feed).href : assetUrl,
-    fetch: async (url, init) => { await proxySet; return network.fetch(url, { ...init, cache: 'no-store', redirect: init.redirect ?? 'manual' }) }, secureOnly: !feed,
+    fetch: async (url, init) => {
+      await proxySet
+      const attempt = requestGuard.begin()
+      try {
+        return await network.fetch(url, { ...init, cache: 'no-store', redirect: 'follow' })
+      } catch (error) {
+        const blocked = attempt.consumeBlocked()
+        if (blocked) throw new UpdateFailure('blocked', blocked)
+        throw error
+      } finally {
+        attempt.end()
+      }
+    },
+    secureOnly,
+    ...(firstCheckMs !== undefined ? { firstCheckMs } : {}),
     downloadDir: target.downloadDir, privateDir: target.privateDir,
     ...(target.staging ? { staging: helperStaging(target.staging, { env: process.env, record: stagingRecord() }) } : {}),
     settings: () => ({ checkAutomatically: settings.current()['environment.updates.checkAutomatically'], downloadAutomatically: settings.current()['environment.updates.downloadAutomatically'] }),

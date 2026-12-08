@@ -785,6 +785,10 @@ public static class ConnectionManagerSerializer
         return root;
     }
 
-    private static bool ParseBool(string? value) =>
-        value is not null && (value.Equals("True", StringComparison.OrdinalIgnoreCase) || value == "1");
+    private static bool ParseBool(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var trimmed = value.Trim();
+        return trimmed.Equals("True", StringComparison.OrdinalIgnoreCase) || trimmed is "1" or "-1";
+    }
 }

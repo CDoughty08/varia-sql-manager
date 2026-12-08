@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { updateRepository } from './updates'
 
 export const productName = 'Varia SQL Manager'
+export const productAppId = 'com.varia.sqlmanager'
 export const productDescription = 'A focused workspace for SQL Server.'
 
 const repositoryUrl = `https://github.com/${updateRepository.owner}/${updateRepository.repo}`

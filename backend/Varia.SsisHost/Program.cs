@@ -479,7 +479,11 @@ internal static class Program
                 // P0-06 + P1-55 + H-45: Enforce encryption fail-closed and remote-host policy (from trusted Named Pipe payload
                 // because RDS-launched RemoteApp processes do not inherit Varia.SsisRemoteHost's environment variables!).
                 var effectivePolicy = ResolvePipeRemotePolicy(jobMap);
-                Handlers.MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml!, packagePassword);
+                Handlers.MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(
+                    packageXml!,
+                    packagePassword,
+                    allowLocalUserKey: false,
+                    operationLabel: "opening the remote WinForms editor");
                 RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(
                     packageXml!,
                     effectivePolicy,

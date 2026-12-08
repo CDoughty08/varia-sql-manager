@@ -71,8 +71,8 @@ Varia is still open, so the restart is two renames instead of a silent installer
    ended is not unpacked over, and that run installs with Setup.
 3. **Swap.** Restart to Update copies the helper into the staging folder and starts it detached. Once Varia exits it
    renames the installation to `<staging>/old` and `<staging>/app` to the installation, starts Varia, updates the version
-   Apps & features shows, and deletes the old folder. The swapping helper is the running version's; the uninstaller stays
-   the one Setup last wrote.
+   Apps & features shows, notifies Windows Shell to refresh cached shortcut/executable icons, and deletes the old folder.
+   The swapping helper is the running version's; the uninstaller stays the one Setup last wrote.
 
 A release staged by an earlier run is reused when `staged.json` names the manifest's archive (version and SHA-512) and the
 application is there. Everything staging left is removed once the running version is the latest.
@@ -175,5 +175,5 @@ toast with **Try again** and **Open releases page**.
 | `tests/update-install.test.ts` | Real file swaps in a temporary folder, how the helper starts, what main keeps of a failure. |
 | `tests/update-manifest.test.ts` | The manifest script against the release job's file names, and the first manifest against the schema 0.7.0 shipped. |
 | .NET `UpdaterChecks` (offline) | The helper's file work: staging, swap, recovery, refusals, and on Windows which staging folders it accepts. Its process work (waiting for Varia, ending leftovers, the sign-in and uninstall entries, starting Varia) has no automated check. |
-| `scripts/updates-smoke.mjs` | The app against a loopback feed (`VARIA_TEST_UPDATE_FEED`, only in unpackaged smoke runs, with `VARIA_TEST_UPDATE_KIND`); its install writes `update-applied.json` in the profile instead. |
+| `scripts/updates-smoke.mjs` | The app against a 302-redirecting loopback feed (`VARIA_TEST_UPDATE_FEED`, only in unpackaged smoke runs, with `VARIA_TEST_UPDATE_KIND` and `VARIA_TEST_UPDATE_FIRST_CHECK_MS`), covering automatic startup checks, manual checks, verified downloads and restart; its install writes `update-applied.json` in the profile instead. |
 | `scripts/windows-installer-smoke.ps1` | Release builds: installs with Setup, has the installed helper refuse another folder, stage the build's archive and swap it in, compares every packaged file's size, interrupts a second swap and runs recovery, then uninstalls with a release staged and checks the application and staging folder are gone. Not through main, and without starting the swapped app. |

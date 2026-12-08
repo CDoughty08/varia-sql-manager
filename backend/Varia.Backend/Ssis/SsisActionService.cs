@@ -388,7 +388,7 @@ internal sealed class SsisActionService : IDisposable
     {
         return dataType switch
         {
-            "Boolean" => bool.TryParse(value.Trim(), out var b) ? b : value.Trim() == "1" ? true : value.Trim() == "0" ? false : throw BadVariant("Boolean", name),
+            "Boolean" => bool.TryParse(value.Trim(), out var b) ? b : value.Trim() is "1" or "-1" ? true : value.Trim() == "0" ? false : throw BadVariant("Boolean", name),
             "Byte" => byte.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var u8) ? u8 : throw BadVariant("Byte", name),
             "SByte" => sbyte.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var i8) ? (short)i8 : throw BadVariant("SByte", name),
             "Int16" => short.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var i16) ? i16 : throw BadVariant("Int16", name),

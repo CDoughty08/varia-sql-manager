@@ -94,14 +94,17 @@ internal sealed class PackedText : IEquatable<PackedText>
         return bytes.AsSpan(0, written);
     }
 
-    /// <summary>The text, unpacked into <paramref name="scratch"/>'s buffers (grown as needed): valid until the scratch is used again.</summary>
-    public ReadOnlySpan<char> Unpack(Scratch scratch)
+    /// <summary>Transcodes already-unpacked UTF-8 bytes from <see cref="UnpackUtf8"/> into <paramref name="scratch"/>'s char
+    /// buffer without decompressing the frame or counting <see cref="Scratch.Unpacked"/> a second time.</summary>
+    public ReadOnlySpan<char> DecodeUtf8(ReadOnlySpan<byte> utf8, Scratch scratch)
     {
-        var utf8 = UnpackUtf8(scratch);
         var chars = scratch.Chars(Length);
         var decoded = Encoding.UTF8.GetChars(utf8, chars);
         return chars.AsSpan(0, decoded);
     }
+
+    /// <summary>The text, unpacked into <paramref name="scratch"/>'s buffers (grown as needed): valid until the scratch is used again.</summary>
+    public ReadOnlySpan<char> Unpack(Scratch scratch) => DecodeUtf8(UnpackUtf8(scratch), scratch);
 
     /// <summary>The text as a string (checks and records; a search unpacks into a <see cref="Scratch"/> instead).</summary>
     public override string ToString() => new(Unpack(new Scratch()));

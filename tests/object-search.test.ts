@@ -1928,7 +1928,7 @@ describe('Search Objects\' server picker', () => {
     { ...connection('c'), options: { environment: 'QA lab' } }
   ] as unknown as LiveConnection[]
   const result = (total: number, extra: Partial<ObjectSearchResult> = {}): ObjectSearchResult => ({ hits: Array.from({ length: Math.min(total, 2) }, () => hit), total, partial: false, elapsedMs: 1, index: status(), ...extra })
-  const base = { id: 'tab1', connectionId: 'a', text: 'x', caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, scope: 'all' as const, types: [], asked: { text: 'x', caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, scope: 'all' as const, types: [] } }
+  const base = { id: 'tab1', connectionId: 'a', text: 'x', caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true, scope: 'all' as const, types: [], asked: { text: 'x', caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true, scope: 'all' as const, types: [] } }
 
   it('labels All servers and each connected server with its colour, environment and its results for the current search', () => {
     const servers = [
@@ -2038,7 +2038,7 @@ describe('Search Objects\' summary', () => {
     expect(indexGap({ connectionId: 'bq', done: 0, total: 0, objects: 0, status: status({ provider: 'bigquery', skipped: [{ database: '', project: '', code: 'TOO_LARGE', message: 'cap' }] }) })).toBe('project list truncated')
     expect(bigQueryIndexSummary(undefined, status({ provider: 'bigquery', indexed: 2, projects: 2, skipped: [{ database: '', project: '', code: 'TOO_LARGE', message: 'cap' }] }))).toContain('project list truncated')
     expect(groupNote({ connectionId: 'bq', label: 'varia-alpha', start: 0, hits: [] }, { connectionId: 'bq', requestId: 'r', done: 0, total: 0, objects: 0, phase: 'projects' })).toBe('discovering projects…')
-    expect(allServersSummary({ id: 's', connectionId: 'bq', allServers: true, text: 'x', caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, scope: 'all', types: [], servers: [{ connectionId: 'bq', label: 'varia-alpha' }] },
+    expect(allServersSummary({ id: 's', connectionId: 'bq', allServers: true, text: 'x', caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true, scope: 'all', types: [], servers: [{ connectionId: 'bq', label: 'varia-alpha' }] },
       { bq: { connectionId: 'bq', requestId: 'r', done: 0, total: 0, objects: 0, phase: 'projects' } })).toContain('varia-alpha still discovering projects')
     expect(indexSummary(undefined, status({ skipped: [{ database: 'Big', code: childrenLeftOut, message: 'm' }] }))).toBe('Index: 40 objects, 5 definitions in 2 databases · columns and other children left out of 1 large database')
     expect(indexSummary(undefined, undefined)).toBe('This server has no index yet.')
@@ -2487,6 +2487,33 @@ describe('Agent and SSISDB search behavior', () => {
     expect(doc.servers?.find(s => s.connectionId === 'a')?.error).toBe('Server A IPC dropped')
     expect(doc.servers?.find(s => s.connectionId === 'b')?.error).toBeUndefined()
     expect(doc.servers?.find(s => s.connectionId === 'b')?.result?.hits).toHaveLength(1)
+    service.dispose()
+  })
+
+  it('defaults ignoreDeclaration to true, sends it to explorerSearch, preserves it on open, and validates it in the IPC schema', async () => {
+    const id = '00000000-0000-4000-8000-000000000001'
+    expect(objectSearchParamsSchema.safeParse({ connectionId: id, requestId: id, text: 'Sales', ignoreDeclaration: true }).success).toBe(true)
+    expect(objectSearchParamsSchema.safeParse({ connectionId: id, requestId: id, text: 'Sales', ignoreDeclaration: false }).success).toBe(true)
+    expect(objectSearchParamsSchema.safeParse({ connectionId: id, requestId: id, text: 'Sales' }).success).toBe(true)
+    expect(objectSearchParamsSchema.safeParse({ connectionId: id, requestId: id, text: 'Sales', ignoreDeclaration: 'yes' }).success).toBe(false)
+
+    const { service, calls, pendingSearch, connections } = harness({ indexOnConnect: false })
+    connections.set([connection('a')])
+    const docId = service.open('a', 'Sales')!
+    expect(service.getSnapshot().documents[docId].ignoreDeclaration).toBe(true)
+    expect(calls.search.at(-1)?.ignoreDeclaration).toBe(true)
+    pendingSearch.at(-1)!({ ok: true, value: { hits: [], total: 0, partial: false, elapsedMs: 1, index: status() } })
+    await settle()
+
+    service.setQuery(docId, { ignoreDeclaration: false })
+    expect(service.getSnapshot().documents[docId].ignoreDeclaration).toBe(false)
+    expect(calls.search.at(-1)?.ignoreDeclaration).toBe(false)
+    pendingSearch.at(-1)!({ ok: true, value: { hits: [], total: 0, partial: false, elapsedMs: 1, index: status() } })
+    await settle()
+
+    const tabId = service.open('a', 'Sales', false, undefined, false, { ignoreDeclaration: false })!
+    expect(service.getSnapshot().documents[tabId].ignoreDeclaration).toBe(false)
+    expect(calls.search.at(-1)?.ignoreDeclaration).toBe(false)
     service.dispose()
   })
 })

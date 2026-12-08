@@ -28,6 +28,7 @@ export class SsisDiagnosticsUntrustedError extends Error {
 
 export interface SsisDiagnosticsServiceDeps {
   readonly session: Pick<SsisStudioSessionService, 'resolvePackageTarget' | 'resolveConnectionProject' | 'invokeBackend'>
+    & Partial<Pick<SsisStudioSessionService, 'getUnlockedProjectPassword'>>
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly validateClient?: Pick<SsisHostValidateClient, 'supported' | 'validateStandalone' | 'validateProject'>
   readonly hostSupported?: () => boolean
@@ -109,7 +110,8 @@ export class SsisDiagnosticsService {
     }
 
     // 3. Respect selected execution target in SsisExecutionRouter before building any project stream.
-    if (this.deps.router && !this.deps.router.resolveExecutableProvider()) {
+    const activeProvider = this.deps.router?.resolveExecutableProvider()
+    if (this.deps.router && !activeProvider) {
       const selected = this.deps.router.resolveProvider()
       return {
         supported: false,
@@ -132,8 +134,10 @@ export class SsisDiagnosticsService {
     }
 
     const targetBand = targetBandFor(target.targetServerVersion)
+    const isLocalWindows = !activeProvider || activeProvider.kind === 'localWindows'
+    const packagePassword = target.projectId ? this.deps.session.getUnlockedProjectPassword?.(target.projectId) : undefined
 
-    // 4. Project-deployment package: build pure in-memory .ispac stream (ServerStorage) & stage into Varia.SsisHost.
+    // 5. Project-deployment package: build pure in-memory .ispac stream & stage into Varia.SsisHost.
     if (target.projectId) {
       const proj = this.deps.session.resolveConnectionProject(target.projectId)
       if (!proj.isStandalone) {
@@ -142,7 +146,8 @@ export class SsisDiagnosticsService {
           projectPath: proj.canonicalPath,
           packagePath: target.canonicalPath,
           ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
-          ...(target.projectKey ? { projectKey: target.projectKey } : {})
+          ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+          ...(isLocalWindows ? { allowUserKeyForLocalHost: true } : {})
         }, input.requestId)
 
         let ispacBytes: Buffer | undefined
@@ -159,7 +164,9 @@ export class SsisDiagnosticsService {
             packageName,
             packageEntryName: streamMeta.packageEntryName,
             targetBand,
-            ispacBytes
+            ispacBytes,
+            ...(packagePassword ? { packagePassword } : {}),
+            ...(isLocalWindows ? { allowUserKey: true } : {})
           })
         } finally {
           ispacBytes?.fill(0)
@@ -167,12 +174,13 @@ export class SsisDiagnosticsService {
       }
     }
 
-    // 5. Standalone .dtsx package: read logical XML in memory (fails closed on UserKey / locked password) & validate.
+    // 6. Standalone .dtsx package: read logical XML in memory & validate.
     const readRes = await this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
       ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
       ...(target.projectKey ? { projectKey: target.projectKey } : {}),
       rootPath: target.canonicalRoot,
-      packagePath: target.canonicalPath
+      packagePath: target.canonicalPath,
+      ...(isLocalWindows ? { allowUserKeyForLocalHost: true } : {})
     }, input.requestId)
 
     return client.validateStandalone({
@@ -180,7 +188,9 @@ export class SsisDiagnosticsService {
       packageId: target.packageId,
       packageName: readRes.packageName,
       targetBand,
-      packageXml: readRes.packageXml
+      packageXml: readRes.packageXml,
+      ...(packagePassword ? { packagePassword } : {}),
+      ...(isLocalWindows ? { allowUserKey: true } : {})
     })
   }
 }

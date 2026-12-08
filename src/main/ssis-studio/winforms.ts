@@ -30,6 +30,7 @@ export class SsisUntrustedWorkspaceError extends Error {
 
 export interface SsisWinFormsServiceDeps {
   readonly session: Pick<SsisStudioSessionService, 'resolvePackageTarget' | 'invokeBackend' | 'updatePackageMetadata'>
+    & Partial<Pick<SsisStudioSessionService, 'getUnlockedProjectPassword'>>
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly coordinator: WinFormsModalCoordinator
   readonly hostSupported?: () => boolean
@@ -90,18 +91,20 @@ export class SsisWinFormsService {
       }
     }
 
-    // 4. Read package XML through Varia.Ssis.Core (enforces UserKey & locked password fail-closed rules).
+    // 4. Read package XML through Varia.Ssis.Core (enforces locked password fail-closed rules; preserves UserKey DPAPI for local Windows host).
     const readRes = await this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
       ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
       ...(target.projectKey ? { projectKey: target.projectKey } : {}),
       rootPath: target.canonicalRoot,
-      packagePath: target.canonicalPath
+      packagePath: target.canonicalPath,
+      allowUserKeyForLocalHost: true
     })
 
     const targetBand = targetBandFor(target.targetServerVersion)
     const effectiveCleanGit = input.cleanGitMode ?? readRes.cleanGitMode
+    const packagePassword = target.projectId ? this.deps.session.getUnlockedProjectPassword?.(target.projectId) : undefined
 
-    // 5. Coordinate WinForms modal inside Varia.SsisHost (in-memory only; never calls setEnabled(false)).
+    // 5. Coordinate WinForms modal inside local Windows Varia.SsisHost (in-memory only; never calls setEnabled(false)).
     return this.deps.coordinator.open({
       packageId: target.packageId,
       packageName: readRes.packageName,
@@ -114,6 +117,8 @@ export class SsisWinFormsService {
       taskName: input.taskName,
       ...(input.componentId ? { componentId: input.componentId } : {}),
       ...(input.componentName ? { componentName: input.componentName } : {}),
+      ...(packagePassword ? { packagePassword } : {}),
+      allowUserKey: true,
       packageXml: readRes.packageXml,
       applyUpdatedXml: async updatedXml => {
         const xmlBytes = Buffer.from(updatedXml, 'utf8')
@@ -129,7 +134,8 @@ export class SsisWinFormsService {
             ...(gzBytes
               ? { packageXmlGzipBase64: gzBytes.toString('base64') }
               : { packageXml: updatedXml }),
-            cleanGitMode: effectiveCleanGit
+            cleanGitMode: effectiveCleanGit,
+            allowUserKeyForLocalHost: true
           })
           this.deps.session.updatePackageMetadata(target.packageId, {
             executableCount: applyRes.executableCount

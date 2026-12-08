@@ -460,7 +460,7 @@ public static partial class HybridTaskProxyExecutor
                     if (spec.Value is string bs)
                     {
                         var bt = bs.Trim();
-                        if (bt == "1" || bt.Equals("true", StringComparison.OrdinalIgnoreCase)) { coerced = true; return true; }
+                        if (bt is "1" or "-1" || bt.Equals("true", StringComparison.OrdinalIgnoreCase)) { coerced = true; return true; }
                         if (bt == "0" || bt.Equals("false", StringComparison.OrdinalIgnoreCase)) { coerced = false; return true; }
                         return false;
                     }

@@ -168,7 +168,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     parentFocusSeq?(): number
     /** While true (quit/session-end in progress before approval), hold OS close on popouts so they do not collapse into Main before session capture. */
     holdClose?(): boolean
-    /** Optional OS window icon path (used on Linux where BrowserWindows do not inherit an executable icon). */
+    /** Optional OS window icon path (used on Windows and Linux for main, popout and dialog windows). */
     readonly icon?: string
   }) {}
   private now(): number { return this.options.now?.() ?? Date.now() }
