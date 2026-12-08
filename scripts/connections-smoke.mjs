@@ -7,7 +7,7 @@ import { explorerRow, explorerStatics } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, activeDocumentName, backendReady, clickToClose, connectDialogWindow, connectErrorDetails, connectFailure, connectFailureCopyStatus, connectFailureNote, connectFailureSentence, connectOutcome, databaseErrorDetails,
   dialogClosed, documentTab, editorGroups, editorTextbox, environmentPill, explorerLabel, localGrid, objectSearchBox, objectSearchHits, part, pressToClose, queryBar, queryServer, queryStatus, quickInput, savedConnections, selectOpenDocument,
-  memoryIndicator, memorySaved, serverRows, statusBar, submitConnect, toolbarButton, expectEditorShown
+  memoryIndicator, memorySaved, serverRows, statusBar, submitConnect, toolbarButton, warningBanner, expectEditorShown
 } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { connectionLifecycle } from './fixtures/connection-lifecycle.mjs'
@@ -1017,7 +1017,9 @@ async function clearEntraCache() {
     await page.getByRole('menubar', { name: 'Application menu' }).getByRole('menuitem', { name: 'Help', exact: true }).click({ force: true })
     await page.getByRole('menu', { name: 'Help', exact: true }).getByRole('menuitem', { name: 'Clear Entra ID Token Cache', exact: true }).click({ force: true })
   }
-  await expect(page.getByText('Entra ID token cache cleared.', { exact: true })).toBeVisible()
+  await expect(warningBanner(page)).toHaveText('Entra ID token cache cleared.')
+  await warningBanner(page).getByRole('button', { name: 'Dismiss notification', exact: true }).click()
+  await expect(warningBanner(page)).toHaveCount(0)
   expect(await app.evaluate(() => globalThis.entraPrompts)).toEqual(['Clear Entra ID Token Cache'])
   await app.evaluate(({ dialog }) => { dialog.showMessageBox = globalThis.previousShowMessageBox })
 }
