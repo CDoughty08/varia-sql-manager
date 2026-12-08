@@ -436,7 +436,7 @@ internal static class ConnectionTestChecks
             File.WriteAllText(outsideFile, "data");
 
             var dtsxOutside = $@"<?xml version=""1.0""?>
-<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ExecutableType=""Microsoft.Package"" DTS:ObjectName=""Pkg"">
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ExecutableType=""Microsoft.Package"" DTS:ObjectName=""Pkg"" DTS:ProtectionLevel=""0"">
   <DTS:ConnectionManagers>
     <DTS:ConnectionManager DTS:CreationName=""FLATFILE"" DTS:ObjectName=""FF"">
       <DTS:ObjectData>
@@ -447,7 +447,7 @@ internal static class ConnectionTestChecks
 </DTS:Executable>";
 
             var dtsxExecProc = @"<?xml version=""1.0""?>
-<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ExecutableType=""Microsoft.Package"" DTS:ObjectName=""Pkg"">
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ExecutableType=""Microsoft.Package"" DTS:ObjectName=""Pkg"" DTS:ProtectionLevel=""0"">
   <DTS:Executables>
     <DTS:Executable DTS:CreationName=""Microsoft.ExecuteProcessTask"" DTS:ObjectName=""RunCmd"" />
   </DTS:Executables>

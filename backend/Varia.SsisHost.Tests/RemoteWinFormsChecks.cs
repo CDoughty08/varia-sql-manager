@@ -380,7 +380,7 @@ internal static class RemoteWinFormsChecks
         // End-to-end duplex pipe handoff (OK round-trip with mutated XML + Cancel round-trip).
         var okPipeName = "varia-test-rwf-ok-" + Guid.NewGuid().ToString("N");
         var okOutcome = RunMockPipeServerAndClient(okPipeName, "session_valid_token_0001", accept: true);
-        check(okOutcome.ExitCode == 0 && okOutcome.Changed && !okOutcome.Cancelled && okOutcome.UpdatedXml == "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><!-- edited-remoteapp --></DTS:Executable>", "Tier 2B Named Pipe OK round-trip returned mutated XML");
+        check(okOutcome.ExitCode == 0 && okOutcome.Changed && !okOutcome.Cancelled && okOutcome.UpdatedXml == "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\"><!-- edited-remoteapp --></DTS:Executable>", "Tier 2B Named Pipe OK round-trip returned mutated XML");
 
         var cancelPipeName = "varia-test-rwf-cancel-" + Guid.NewGuid().ToString("N");
         var cancelOutcome = RunMockPipeServerAndClient(cancelPipeName, "session_valid_token_0002", accept: false);
@@ -529,6 +529,177 @@ internal static class RemoteWinFormsChecks
             && dpapiMsg.Contains("0x8009000B")
             && !dpapiMsg.Contains(secretPwd),
             $"Tier 2B pipe handoff formats DPAPI 0x8009000B mismatch clearly and scrubs secrets (code={ReadMapValue(dpapiFailReply.Reply, "code")}, msg='{dpapiMsg}')");
+
+        // 4. Round 2 adversarial regressions:
+        //    a) Compact Format 2/6 <DTS:Property DTS:Name="ProtectionLevel">0</DTS:Property><EncryptedData> without whitespace
+        //    b) Crafted ProtectionLevel="2" + saltless DPAPI <EncryptedData>
+        //    c) Omitted default ProtectionLevel on <DTS:Executable> (Tier 2B allowUserKey=false vs true, Tier 2A, MetadataRefresh, Validate)
+        //    d) VARIA_SSIS_REMOTE_HOST_POLICY="true" fail-closed parity with RemoteHostPolicyOptions.FromEnvironment()
+        //    e) DtsLoadErrorFormatter prioritizes message HRESULT (0x8009000B) over wrapper exception ErrorCode/HResult (0xC0016016)
+        const string compactFormat2DpapiXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Property DTS:Name=\"ProtectionLevel\">0</DTS:Property><EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>DPAPI_COMPACT</CipherValue></CipherData></EncryptedData></DTS:Executable>";
+        const string craftedProt2SaltlessXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"2\"><EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>DPAPI_CRAFTED</CipherValue></CipherData></EncryptedData></DTS:Executable>";
+        const string omittedProtDefaultXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"OmittedDefaultPkg\"></DTS:Executable>";
+
+        foreach (var (label, xml) in new[]
+        {
+            ("compact Format 2/6 DPAPI", compactFormat2DpapiXml),
+            ("crafted ProtectionLevel=2 + saltless DPAPI", craftedProt2SaltlessXml),
+            ("omitted-default ProtectionLevel", omittedProtDefaultXml)
+        })
+        {
+            string? metaErr = null;
+            try
+            {
+                MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(xml, packagePassword: "pwd", allowLocalUserKey: false, operationLabel: "test");
+            }
+            catch (RequestException ex) { metaErr = ex.Code; }
+            check(metaErr == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"MetadataRefreshHandler.ValidatePackageEncryptionFailClosed rejects {label} fail-closed (got '{metaErr}')");
+
+            using var valStore = new StageStore();
+            var valHandler = new ValidateHandler(valStore, new RuntimeAssemblyLoader(new EmptyDtsLocator()), new DynamicAdapterEmitter());
+            using var valCtx = new RequestContext(73, ValidateHandler.MethodName, 5000);
+            string? valErr = null;
+            try
+            {
+                valHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["trusted"] = true,
+                    ["kind"] = "package",
+                    ["targetBand"] = "16.0",
+                    ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(xml)),
+                    ["packagePassword"] = "pwd"
+                }, valCtx).GetAwaiter().GetResult();
+            }
+            catch (RequestException ex) { valErr = ex.Code; }
+            check(valErr == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"ValidateHandler (package) rejects {label} fail-closed (got '{valErr}')");
+
+            // Also verify ValidateHandler.ValidateXmlEntryNoUserKeyFailClosed on project .ispac entries!
+            byte[] ispacBytes;
+            using (var ms = new System.IO.MemoryStream())
+            {
+                using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    var entry = zip.CreateEntry("Package.dtsx");
+                    using var es = entry.Open();
+                    var bytes = Encoding.UTF8.GetBytes(xml);
+                    es.Write(bytes, 0, bytes.Length);
+                }
+                ispacBytes = ms.ToArray();
+            }
+            var projStageId = valStore.Begin("project", ispacBytes.Length, 1, "16.0");
+            valStore.AddChunk(projStageId, 0, ispacBytes);
+            valStore.Commit(projStageId, null);
+            using var valProjCtx = new RequestContext(74, ValidateHandler.MethodName, 5000);
+            string? valProjErr = null;
+            try
+            {
+                valHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["trusted"] = true,
+                    ["kind"] = "project",
+                    ["targetBand"] = "16.0",
+                    ["stageId"] = projStageId,
+                    ["packageEntryName"] = "Package.dtsx",
+                    ["packagePassword"] = "pwd"
+                }, valProjCtx).GetAwaiter().GetResult();
+            }
+            catch (RequestException ex) { valProjErr = ex.Code; }
+            check(valProjErr == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"ValidateHandler (.ispac project) rejects {label} fail-closed (got '{valProjErr}')");
+        }
+
+        // Omitted-default ProtectionLevel rejected on Tier 2A (stream:true) AND Tier 2B (allowUserKey:false), allowed on Tier 2B (allowUserKey:true).
+        using (var stageStore = new StageStore())
+        using (var sta = new StaDispatcher())
+        {
+            var tier2AHandler = new WinFormsOpenHandler(
+                stageStore,
+                new RuntimeAssemblyLoader(new EmptyDtsLocator()),
+                new DynamicAdapterEmitter(),
+                () => sta,
+                new WinFormsModalTracker(),
+                new FakeFocus(),
+                new RemoteWinFormsSessionRegistry(),
+                interactiveProbe);
+            using var ctx2AOmit = new RequestContext(74, WinFormsOpenHandler.MethodName, 5000);
+            string? omit2AErr = null;
+            try
+            {
+                tier2AHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["sessionId"] = "sess-2a-omit",
+                    ["targetKind"] = "task",
+                    ["targetBand"] = "16.0",
+                    ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(omittedProtDefaultXml)),
+                    ["taskName"] = "CustomTask",
+                    ["stream"] = true,
+                    ["allowUserKey"] = true
+                }, ctx2AOmit).GetAwaiter().GetResult();
+            }
+            catch (RequestException ex) { omit2AErr = ex.Code; }
+            check(omit2AErr == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"WinFormsOpenHandler Tier 2A rejects omitted-default ProtectionLevel fail-closed (got '{omit2AErr}')");
+        }
+
+        var omitDenyReply = RunMockPipeWithJob(
+            "varia-test-rwf-omit-deny-" + Guid.NewGuid().ToString("N"),
+            "session_omit_deny_0001",
+            omittedProtDefaultXml,
+            allowUserKey: false,
+            packagePassword: null,
+            (req, _) => Task.FromResult(new WinFormsOpenOutcome(true, false, "OK", req.PackageXml, Array.Empty<string>(), Array.Empty<string>())));
+        check(omitDenyReply.ExitCode == 1 && (string?)ReadMapValue(omitDenyReply.Reply, "code") == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+            $"Tier 2B pipe handoff rejects omitted-default ProtectionLevel when allowUserKey=false (code={ReadMapValue(omitDenyReply.Reply, "code")})");
+
+        var omitAllowReply = RunMockPipeWithJob(
+            "varia-test-rwf-omit-ok-" + Guid.NewGuid().ToString("N"),
+            "session_omit_allow_001",
+            omittedProtDefaultXml,
+            allowUserKey: true,
+            packagePassword: null,
+            (req, _) => Task.FromResult(new WinFormsOpenOutcome(
+                changed: true,
+                cancelled: false,
+                dialogResult: "OK",
+                updatedXml: req.PackageXml.Replace("</DTS:Executable>", "<!-- omit-rds-ok --></DTS:Executable>"),
+                warnings: Array.Empty<string>(),
+                errors: Array.Empty<string>())));
+        check(omitAllowReply.ExitCode == 0
+            && omitAllowReply.Reply.TryGetValue("changed", out var oCh) && oCh is true
+            && ((string?)ReadMapValue(omitAllowReply.Reply, "updatedXml"))?.Contains("omit-rds-ok") == true,
+            "Tier 2B pipe handoff allows omitted-default ProtectionLevel when allowUserKey=true");
+
+        // VARIA_SSIS_REMOTE_HOST_POLICY="true" fail-closed parity:
+        var prevRemoteEnv = Environment.GetEnvironmentVariable("VARIA_SSIS_REMOTE_HOST_POLICY");
+        try
+        {
+            Environment.SetEnvironmentVariable("VARIA_SSIS_REMOTE_HOST_POLICY", "true");
+            check(RemoteHostPolicyOptions.IsRemotePolicyEnvActive(), "IsRemotePolicyEnvActive treats 'true' as active");
+            check(!MetadataRefreshHandler.ResolveAllowLocalUserKey(true, null),
+                "ResolveAllowLocalUserKey fails closed when VARIA_SSIS_REMOTE_HOST_POLICY='true'");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("VARIA_SSIS_REMOTE_HOST_POLICY", prevRemoteEnv);
+        }
+
+        // Wrapper exception HResult (0xC0016016) must NOT mask 0x8009000B inside message:
+        var wrappedDpapiEx = new FakeHResultException(
+            "Failed to decrypt protected XML node with error 0x8009000B \"Key not valid for use in specified state.\"",
+            unchecked((int)0xC0016016));
+        var formattedWrapped = DtsLoadErrorFormatter.TryFormatDpapiFailure(wrappedDpapiEx);
+        check(formattedWrapped is not null && formattedWrapped.Contains("0x8009000B") && !formattedWrapped.Contains("0xC0016016"),
+            $"DtsLoadErrorFormatter prioritizes message HRESULT 0x8009000B over wrapper exception HResult 0xC0016016 (got '{formattedWrapped}')");
+    }
+
+    private sealed class FakeHResultException : Exception
+    {
+        public FakeHResultException(string message, int hr) : base(message)
+        {
+            HResult = hr;
+        }
     }
 
     private static object? ReadMapValue(Dictionary<string, object?> map, string key) =>
@@ -593,7 +764,7 @@ internal static class RemoteWinFormsChecks
                 ["sessionId"] = sessionId,
                 ["targetKind"] = "task",
                 ["targetBand"] = "16.0",
-                ["packageXml"] = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"></DTS:Executable>",
+                ["packageXml"] = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\"></DTS:Executable>",
                 ["taskName"] = "CustomTask"
             }, sensitive: true);
             await HostProgram.WriteLengthPrefixedAsync(server, job, CancellationToken.None).ConfigureAwait(false);

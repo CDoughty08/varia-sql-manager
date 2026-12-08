@@ -687,4 +687,90 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
       targetTypeLabel: 'Custom Task'
     })).rejects.toMatchObject({ code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL' })
   })
+
+  it('skips offline paired remote hosts whose getCapabilities() throws and still discovers a healthy Tier 2B RDS host', async () => {
+    const router = new SsisExecutionRouter()
+    const offlineProvider: ISsisExecutionProvider = {
+      targetId: 'remote:offline-host',
+      kind: 'remoteWindows',
+      label: 'Remote: OFFLINE-HOST',
+      shortLabel: 'OFFLINE-HOST',
+      supported: true,
+      getCapabilities: async () => {
+        throw new Error('ECONNREFUSED 10.0.0.99:9443')
+      },
+      runExecution: vi.fn() as never,
+      resumeExecution: vi.fn() as never,
+      stopExecution: vi.fn() as never,
+      validatePackage: vi.fn() as never
+    }
+    const healthyRdsProvider: ISsisExecutionProvider = {
+      targetId: 'remote:healthy-rds',
+      kind: 'remoteWindows',
+      label: 'Remote: HEALTHY-RDS',
+      shortLabel: 'HEALTHY-RDS',
+      supported: true,
+      getCapabilities: async () => ({
+        targetId: 'remote:healthy-rds',
+        kind: 'remoteWindows',
+        os: 'win32',
+        arch: 'x64',
+        supports32BitRuntime: false,
+        supportsWindowsAuth: true,
+        supportsMsdtc: false,
+        supportsUnixOdbc: false,
+        remoteWinFormsModes: ['rdp-remoteapp']
+      }),
+      runExecution: vi.fn() as never,
+      resumeExecution: vi.fn() as never,
+      stopExecution: vi.fn() as never,
+      validatePackage: vi.fn() as never
+    }
+    router.register(offlineProvider)
+    router.register(healthyRdsProvider)
+
+    const remoteCalls: Array<{ targetId?: string; mode: string }> = []
+    const service = new SsisWinFormsService({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-uk',
+          canonicalRoot: '/Users/dev/etl',
+          canonicalPath: '/Users/dev/etl/UserKey.dtsx',
+          relativePath: 'UserKey.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }),
+        invokeBackend: vi.fn(),
+        updatePackageMetadata: vi.fn()
+      },
+      trust: { isTrusted: async () => true },
+      coordinator: new WinFormsModalCoordinator(),
+      hostSupported: () => false,
+      router,
+      remoteWinForms: {
+        open: vi.fn(async input => {
+          remoteCalls.push({ targetId: input.targetId, mode: input.mode })
+          return {
+            supported: true,
+            sessionId: 'rds-healthy-1',
+            mode: 'rdp-remoteapp' as const,
+            targetId: 'remote:healthy-rds',
+            targetLabel: 'Remote: HEALTHY-RDS',
+            changed: true,
+            cancelled: false,
+            dialogResult: 'OK',
+            executableCount: 1
+          }
+        })
+      }
+    })
+
+    const res = await service.open({
+      packageId: 'pkg-uk',
+      targetKind: 'task',
+      taskName: 'CustomTask',
+      targetTypeLabel: 'Custom Task'
+    })
+    expect(res).toMatchObject({ supported: true, changed: true, dialogResult: 'OK' })
+    expect(remoteCalls).toEqual([{ targetId: 'remote:healthy-rds', mode: 'auto' }])
+  })
 })

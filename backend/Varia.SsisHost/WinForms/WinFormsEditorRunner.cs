@@ -265,7 +265,20 @@ internal sealed class WinFormsEditorRunner
                 errors: allErrors);
         }
 
-        var updatedXml = SavePackageToXmlInMemory(app, package, eventsProxy);
+        string updatedXml;
+        try
+        {
+            updatedXml = SavePackageToXmlInMemory(app, package, eventsProxy);
+        }
+        catch (Exception ex) when (ex is not RequestException && ex is not OperationCanceledException)
+        {
+            var inner = ex is TargetInvocationException tie && tie.InnerException is not null ? tie.InnerException : ex;
+            var secrets = string.IsNullOrEmpty(request.PackagePassword) ? null : new[] { request.PackagePassword! };
+            var dpapi = Handlers.DtsLoadErrorFormatter.TryFormatDpapiFailure(inner, eventErrors, secrets);
+            if (dpapi is not null)
+                throw new RequestException("SSIS_UNSUPPORTED_PROTECTION_LEVEL", dpapi);
+            throw;
+        }
         return new WinFormsOpenOutcome(
             changed: true,
             cancelled: false,

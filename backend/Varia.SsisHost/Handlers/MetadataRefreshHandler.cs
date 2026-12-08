@@ -273,7 +273,7 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         if (!requestedAllowUserKey)
             return false;
         var underRemotePolicy = (effectivePolicy?.RemoteHostPolicyActive == true)
-            || string.Equals(Environment.GetEnvironmentVariable("VARIA_SSIS_REMOTE_HOST_POLICY"), "1", StringComparison.Ordinal);
+            || RemoteHostPolicyOptions.IsRemotePolicyEnvActive();
         return !underRemotePolicy;
     }
 
@@ -303,6 +303,7 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
 
         string? protectionLevelRaw = null;
         var rootIsEncryptedData = false;
+        var rootIsExecutable = false;
         var rootHasSalt = false;
         var hasDpapiEncryptedData = false;
         var hasPasswordEncryptedData = false;
@@ -313,8 +314,10 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
             using var reader = XmlReader.Create(sr, settings);
             var rootSeen = false;
             var rootDepth = -1;
-            while (reader.Read())
+            var needRead = true;
+            while (!reader.EOF && (!needRead || reader.Read()))
             {
+                needRead = true;
                 if (reader.NodeType != XmlNodeType.Element) continue;
                 var currentDepth = reader.Depth;
                 var localName = reader.LocalName;
@@ -333,6 +336,7 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                     }
                     else if (localName == "Executable")
                     {
+                        rootIsExecutable = true;
                         protectionLevelRaw = reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/Dts")
                             ?? reader.GetAttribute("DTS:ProtectionLevel")
                             ?? reader.GetAttribute("ProtectionLevel");
@@ -350,6 +354,9 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                     if (string.Equals(propName, "ProtectionLevel", StringComparison.OrdinalIgnoreCase))
                     {
                         protectionLevelRaw = reader.ReadElementContentAsString()?.Trim();
+                        // ReadElementContentAsString leaves the reader positioned on the next sibling node;
+                        // do not skip over an immediately following <EncryptedData> element in compact XML!
+                        needRead = false;
                         continue;
                     }
                 }
@@ -377,20 +384,25 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         }
 
         var prot = (protectionLevelRaw ?? string.Empty).Trim();
+        var hasDeclaredProt = prot.Length > 0;
         var isPasswordProtected = prot == "2" || prot == "3"
             || prot.Equals("EncryptSensitiveWithPassword", StringComparison.OrdinalIgnoreCase)
             || prot.Equals("EncryptAllWithPassword", StringComparison.OrdinalIgnoreCase)
             || (rootIsEncryptedData && rootHasSalt);
 
+        // ManagedDTS defaults an omitted ProtectionLevel on <DTS:Executable> to EncryptSensitiveWithUserKey (1).
+        var isDefaultOmittedUserKey = !hasDeclaredProt && rootIsExecutable && !rootIsEncryptedData && !hasPasswordEncryptedData && !hasInlineSaltIv;
         var isUserKeyProt = prot == "1" || prot == "4"
             || prot.Equals("EncryptSensitiveWithUserKey", StringComparison.OrdinalIgnoreCase)
             || prot.Equals("EncryptAllWithUserKey", StringComparison.OrdinalIgnoreCase)
-            || (rootIsEncryptedData && !rootHasSalt);
+            || (rootIsEncryptedData && !rootHasSalt)
+            || isDefaultOmittedUserKey;
 
-        // UserKey (DPAPI) packages (1 = EncryptSensitiveWithUserKey, 4 = EncryptAllWithUserKey):
+        // UserKey (DPAPI) packages (1 = EncryptSensitiveWithUserKey, 4 = EncryptAllWithUserKey, omitted default,
+        // or any saltless DPAPI <EncryptedData> even if ProtectionLevel claims password mode):
         // Forward natively only on local Windows Varia.SsisHost or an explicit Tier 2B RDS RemoteApp
         // Windows user session; fail closed on Tier 2A and service-hosted remote RPCs so DPAPI encryption is never stripped.
-        if (isUserKeyProt || (hasDpapiEncryptedData && !isPasswordProtected))
+        if (isUserKeyProt || hasDpapiEncryptedData)
         {
             if (!allowLocalUserKey)
             {
@@ -398,7 +410,8 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                     "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
                     $"Cannot complete {operationLabel}: UserKey (DPAPI) encrypted packages require local Windows SSIS or Tier 2B RDS RemoteApp (Windows AD user session) on the same Windows user account; never strips encryption.");
             }
-            return;
+            if (!isPasswordProtected && !hasPasswordEncryptedData && !hasInlineSaltIv)
+                return;
         }
 
         // Password-protected packages (2 = EncryptSensitiveWithPassword, 3 = EncryptAllWithPassword) OR any

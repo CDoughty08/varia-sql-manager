@@ -230,25 +230,9 @@ function isUserKeyError(error: unknown): boolean {
   return /\bUserKey\b|\bDPAPI\b/i.test(msg)
 }
 
-/**
- * Lightweight fallback detector when `readPackageXml` omits `protectionLevel` (e.g. minimal unit test mocks).
- * On the real backend, `ReadPackageXmlHandler` already classifies explicit `ProtectionLevel=1/4`, omitted default
- * `ProtectionLevel`, and DPAPI `<EncryptedData>` as `EncryptSensitiveWithUserKey` / `EncryptAllWithUserKey`.
- */
-function looksLikeExplicitUserKeyXml(packageXml: string): boolean {
+function hasSaltlessEncryptedData(packageXml: string): boolean {
   const trimmed = packageXml.trimStart().replace(/^\uFEFF/, '')
   if (!trimmed) return false
-  const rootEncMatch = /^<\s*(?:[A-Za-z_][\w.-]*:)?EncryptedData\b([^>]*)>/i.exec(trimmed)
-  if (rootEncMatch) {
-    const attrs = rootEncMatch[1] ?? ''
-    return !/\b(?:[A-Za-z_][\w.-]*:)?Salt\s*=/i.test(attrs)
-  }
-  if (/\b(?:DTS:)?ProtectionLevel\s*=\s*["']\s*(?:1|4|EncryptSensitiveWithUserKey|EncryptAllWithUserKey)\s*["']/i.test(trimmed)) {
-    return true
-  }
-  if (/<(?:DTS:)?Property\b[^>]*\b(?:DTS:)?Name\s*=\s*["']ProtectionLevel["'][^>]*>\s*(?:1|4|EncryptSensitiveWithUserKey|EncryptAllWithUserKey)\s*<\/(?:DTS:)?Property>/i.test(trimmed)) {
-    return true
-  }
   const encTagRegex = /<\s*(?:[A-Za-z_][\w.-]*:)?EncryptedData\b([^>]*)>/gi
   let match: RegExpExecArray | null
   while ((match = encTagRegex.exec(trimmed)) !== null) {
@@ -258,10 +242,41 @@ function looksLikeExplicitUserKeyXml(packageXml: string): boolean {
   return false
 }
 
+/**
+ * Fallback XML detector when `readPackageXml` omits `protectionLevel` (e.g. minimal unit test mocks).
+ * Detects explicit `ProtectionLevel=1/4`, root/nested saltless DPAPI `<EncryptedData>`, AND omitted default
+ * `ProtectionLevel` on `<DTS:Executable>` (matching `ReadPackageXmlHandler` and ManagedDTS).
+ */
+function looksLikeUserKeyXml(packageXml: string): boolean {
+  const trimmed = packageXml.trimStart().replace(/^\uFEFF/, '').replace(/^<\?xml[^>]*\?>\s*/i, '')
+  if (!trimmed) return false
+  if (hasSaltlessEncryptedData(trimmed)) return true
+  if (/\b(?:DTS:)?ProtectionLevel\s*=\s*["']\s*(?:1|4|EncryptSensitiveWithUserKey|EncryptAllWithUserKey)\s*["']/i.test(trimmed)) {
+    return true
+  }
+  if (/<(?:DTS:)?Property\b[^>]*\b(?:DTS:)?Name\s*=\s*["']ProtectionLevel["'][^>]*>\s*(?:1|4|EncryptSensitiveWithUserKey|EncryptAllWithUserKey)\s*<\/(?:DTS:)?Property>/i.test(trimmed)) {
+    return true
+  }
+  // Check whether root is <DTS:Executable> / <Executable> with omitted ProtectionLevel (defaults to UserKey=1 in SSIS).
+  const rootExecMatch = /^<\s*(?:[A-Za-z_][\w.-]*:)?Executable\b([^>]*)>/i.exec(trimmed)
+  if (rootExecMatch) {
+    const rootAttrs = rootExecMatch[1] ?? ''
+    const hasAttrProt = /\b(?:[A-Za-z_][\w.-]*:)?ProtectionLevel\s*=/i.test(rootAttrs)
+    const hasPropProt = /<(?:[A-Za-z_][\w.-]*:)?Property\b[^>]*\b(?:[A-Za-z_][\w.-]*:)?Name\s*=\s*["']ProtectionLevel["'][^>]*>/i.test(trimmed)
+    const hasPwdPayload = /<\s*(?:[A-Za-z_][\w.-]*:)?EncryptedData\b[^>]*\b(?:[A-Za-z_][\w.-]*:)?Salt\s*=/i.test(trimmed)
+      || (/\b(?:[A-Za-z_][\w.-]*:)?Salt\s*=/i.test(trimmed) && /\b(?:[A-Za-z_][\w.-]*:)?IV\s*=/i.test(trimmed))
+    if (!hasAttrProt && !hasPropProt && !hasPwdPayload) return true
+  }
+  return false
+}
+
 function isUserKeyPackageRead(readRes: { readonly protectionLevel?: string; readonly packageXml: string }): boolean {
   if (isUserKeyProtectionLevel(readRes.protectionLevel)) return true
+  // Never let ProtectionLevel=2/3 mask a saltless DPAPI <EncryptedData> element!
+  if (hasSaltlessEncryptedData(readRes.packageXml)) return true
   if (isPasswordProtectionLevel(readRes.protectionLevel)) return false
-  return looksLikeExplicitUserKeyXml(readRes.packageXml)
+  if (readRes.protectionLevel) return false
+  return looksLikeUserKeyXml(readRes.packageXml)
 }
 
 function createTier2AUserKeyRefusalError(canUseTier2B: boolean): Error {
@@ -447,7 +462,7 @@ export class RemoteWinFormsClient {
     const targetName = input.targetKind === 'component'
       ? (input.componentName ?? input.taskName ?? 'Component')
       : (input.taskName ?? 'Task')
-    const allowUserKeyForRemoteAppSave = effectiveMode === 'rdp-remoteapp' && isRemoteProvider
+    const allowUserKeyForRemoteAppSave = effectiveMode === 'rdp-remoteapp' && isRemoteProvider && isUserKeyPackage
 
     const applyUpdatedXml = async (updatedXml: string): Promise<number | undefined> => {
       const outBytes = Buffer.from(updatedXml, 'utf8')

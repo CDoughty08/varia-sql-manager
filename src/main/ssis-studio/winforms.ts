@@ -229,7 +229,13 @@ export class SsisWinFormsService {
     const remoteCandidates: { readonly targetId: string; readonly hasTier2B: boolean }[] = []
     for (const provider of router.listProviders()) {
       if (provider.kind !== 'remoteWindows' || !provider.supported) continue
-      const caps = await router.getProviderCapabilities(provider)
+      let caps
+      try {
+        caps = await router.getProviderCapabilities(provider)
+      } catch {
+        // Offline or unreachable host must not block discovery of healthy paired Tier 2B RDS hosts.
+        continue
+      }
       const modes = caps.remoteWinFormsModes ?? []
       if (modes.length > 0) {
         remoteCandidates.push({

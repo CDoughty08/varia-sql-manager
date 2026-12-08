@@ -183,7 +183,7 @@ internal static class RemoteAppSessionChecks
             check(awaitResp.IsSuccessStatusCode, $"POST /v2/winforms/remoteapp/await succeeded (status={(int)awaitResp.StatusCode})");
             var awaitJson = await awaitResp.Content.ReadFromJsonAsync<JsonElement>();
             check(awaitJson.GetProperty("changed").GetBoolean()
-                && awaitJson.GetProperty("updatedXml").GetString() == "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><!-- remoteapp-saved --></DTS:Executable>",
+                && awaitJson.GetProperty("updatedXml").GetString() == "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\"><!-- remoteapp-saved --></DTS:Executable>",
                 "Mutated .dtsx XML streamed back over mTLS HTTP/2 /v2/winforms/remoteapp/await");
 
             // 7. Deterministic 60 s expiry check via TestTimeProvider (H6 timer immediately evicts & zeroes expired entry)!
@@ -283,7 +283,7 @@ internal static class RemoteAppSessionChecks
     private static RemoteAppSessionCreateRequest MakeValidCreateReq() => new(
         TargetKind: "task",
         TargetBand: "16.0",
-        PackageXmlBase64: Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"></DTS:Executable>")),
+        PackageXmlBase64: Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\"></DTS:Executable>")),
         TaskId: "{11111111-1111-1111-1111-111111111111}",
         TaskRefId: "Package\\CustomTask",
         TaskName: "CustomTask",
@@ -539,6 +539,38 @@ internal static class RemoteAppSessionChecks
                 ComponentName: null,
                 AllowUserKey: true));
             check(okUk4.Succeeded && okUk4.SessionId is not null, "Tier 2B accepts EncryptAllWithUserKey when allowUserKey=true");
+
+            // 3b. Adversarial bypass checks (Round 2):
+            //     - Compact Format 2/6 <DTS:Property DTS:Name="ProtectionLevel">0</DTS:Property><EncryptedData> without whitespace
+            //     - Crafted ProtectionLevel="2" with saltless DPAPI <EncryptedData>
+            //     - Omitted default ProtectionLevel on <DTS:Executable> (SSIS defaults omitted ProtectionLevel to UserKey=1)
+            const string compactFormat2DpapiXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Property DTS:Name=\"ProtectionLevel\">0</DTS:Property><EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>DPAPI_COMPACT</CipherValue></CipherData></EncryptedData></DTS:Executable>";
+            const string craftedProt2SaltlessXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"2\"><EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>DPAPI_CRAFTED</CipherValue></CipherData></EncryptedData></DTS:Executable>";
+            const string omittedProtDefaultXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"OmittedDefaultPkg\" />";
+
+            var denyCompact = remoteApp.CreateSession(thumb, "127.0.0.1", new RemoteAppSessionCreateRequest(
+                "task", "16.0", Convert.ToBase64String(Encoding.UTF8.GetBytes(compactFormat2DpapiXml)),
+                null, null, "CustomTask", null, null, AllowUserKey: false));
+            check(!denyCompact.Succeeded && denyCompact.HttpStatusCode == 403 && denyCompact.ErrorCode == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"Compact Format 2/6 ProtectionLevel=0 + immediately following <EncryptedData> rejected when allowUserKey=false (got {denyCompact.HttpStatusCode} {denyCompact.ErrorCode})");
+
+            var denyCraftedProt2 = remoteApp.CreateSession(thumb, "127.0.0.1", new RemoteAppSessionCreateRequest(
+                "task", "16.0", Convert.ToBase64String(Encoding.UTF8.GetBytes(craftedProt2SaltlessXml)),
+                null, null, "CustomTask", null, null, AllowUserKey: false));
+            check(!denyCraftedProt2.Succeeded && denyCraftedProt2.HttpStatusCode == 403 && denyCraftedProt2.ErrorCode == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"Crafted ProtectionLevel=2 + saltless DPAPI <EncryptedData> rejected when allowUserKey=false (got {denyCraftedProt2.HttpStatusCode} {denyCraftedProt2.ErrorCode})");
+
+            var denyOmitted = remoteApp.CreateSession(thumb, "127.0.0.1", new RemoteAppSessionCreateRequest(
+                "task", "16.0", Convert.ToBase64String(Encoding.UTF8.GetBytes(omittedProtDefaultXml)),
+                null, null, "CustomTask", null, null, AllowUserKey: false));
+            check(!denyOmitted.Succeeded && denyOmitted.HttpStatusCode == 403 && denyOmitted.ErrorCode == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"Omitted default ProtectionLevel on <DTS:Executable> rejected fail-closed when allowUserKey=false (got {denyOmitted.HttpStatusCode} {denyOmitted.ErrorCode})");
+
+            var allowOmitted = remoteApp.CreateSession(thumb, "127.0.0.1", new RemoteAppSessionCreateRequest(
+                "task", "16.0", Convert.ToBase64String(Encoding.UTF8.GetBytes(omittedProtDefaultXml)),
+                null, null, "CustomTask", null, null, AllowUserKey: true));
+            check(allowOmitted.Succeeded && allowOmitted.SessionId is not null,
+                "Omitted default ProtectionLevel accepted on Tier 2B when allowUserKey=true");
 
             // 4. STRICT SECURITY BOUNDARY: RemoteSessionBridge MUST reject allowUserKey=true on Tier 2A embedded stream
             //    AND every service-hosted RPC (validate, execute, metadataRefresh, extensionInspect)!

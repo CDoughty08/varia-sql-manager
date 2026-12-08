@@ -148,7 +148,7 @@ internal static class DtsLoadErrorFormatter
             if (IsDpapiMessage(current.Message))
             {
                 isDpapi = true;
-                detectedHResult ??= TryExtractHResultHex(current, current.Message);
+                detectedHResult ??= TryExtractHResultHex(null, current.Message) ?? TryExtractHResultHex(current, current.Message);
                 break;
             }
             var hr = TryExtractHResultHex(current);
@@ -1141,6 +1141,8 @@ internal sealed class ValidateHandler : ISsisHostHandler
         };
 
         string? protectionLevelRaw = null;
+        var rootIsExecutable = false;
+        var rootIsEncryptedData = false;
         var hasEncryptedDataWithoutSalt = false;
         var hasPasswordEncryptedData = false;
         try
@@ -1148,12 +1150,18 @@ internal sealed class ValidateHandler : ISsisHostHandler
             using var sr = new StringReader(xml);
             using var reader = XmlReader.Create(sr, settings);
             var rootSeen = false;
-            while (reader.Read())
+            var needRead = true;
+            while (!reader.EOF && (!needRead || reader.Read()))
             {
+                needRead = true;
                 if (reader.NodeType != XmlNodeType.Element) continue;
                 if (!rootSeen)
                 {
                     rootSeen = true;
+                    if (reader.LocalName.Equals("Executable", StringComparison.Ordinal))
+                        rootIsExecutable = true;
+                    else if (reader.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase))
+                        rootIsEncryptedData = true;
                     protectionLevelRaw = reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/SSIS")
                         ?? reader.GetAttribute("SSIS:ProtectionLevel")
                         ?? reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/Dts")
@@ -1171,8 +1179,11 @@ internal sealed class ValidateHandler : ISsisHostHandler
                     if (string.Equals(propName, "ProtectionLevel", StringComparison.OrdinalIgnoreCase))
                     {
                         var val = reader.ReadElementContentAsString()?.Trim();
-                        if (IsUserKeyToken(val))
+                        if (protectionLevelRaw is null || IsUserKeyToken(val))
                             protectionLevelRaw = val;
+                        // ReadElementContentAsString advances onto the next sibling node; inspect it before calling Read().
+                        needRead = false;
+                        continue;
                     }
                 }
                 else if (reader.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase))
@@ -1199,7 +1210,8 @@ internal sealed class ValidateHandler : ISsisHostHandler
             || prot.Equals("EncryptSensitiveWithPassword", StringComparison.OrdinalIgnoreCase)
             || prot.Equals("EncryptAllWithPassword", StringComparison.OrdinalIgnoreCase);
 
-        if (!allowLocalUserKey && (IsUserKeyToken(protectionLevelRaw) || (hasEncryptedDataWithoutSalt && !isPasswordProtected)))
+        var isDefaultOmittedUserKey = prot.Length == 0 && rootIsExecutable && !rootIsEncryptedData && !hasPasswordEncryptedData;
+        if (!allowLocalUserKey && (IsUserKeyToken(protectionLevelRaw) || isDefaultOmittedUserKey || hasEncryptedDataWithoutSalt))
         {
             throw new RequestException(
                 "SSIS_UNSUPPORTED_PROTECTION_LEVEL",

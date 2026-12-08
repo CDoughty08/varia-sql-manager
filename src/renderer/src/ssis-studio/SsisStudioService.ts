@@ -25,7 +25,7 @@ import type {
   SsisRemoteWinFormsResizeInput,
   SsisRemoteWinFormsResizeResult
 } from '../../../shared/ssis-studio/remote-winforms'
-import { applyRemoteWinFormsEvent, type RemoteWinFormsSessionView } from './RemoteWinFormsModal'
+import { applyRemoteWinFormsEvent, bootstrapRemoteWinFormsSessionFromEvent, type RemoteWinFormsSessionView } from './RemoteWinFormsModal'
 import type { ApiResult, OpenSsisLaunchFile, SsisStudioApi, VariaApi } from '../../../shared/contracts'
 import type {
   SsisCreatePackageInput,
@@ -757,7 +757,11 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         this.unsubscribers.push(ssis.onRemoteWinFormsEvent(event => {
           if (this.disposed) return
           const cur = this.getSnapshot().remoteWinFormsSession
-          if (!cur) return
+          if (!cur) {
+            const bootstrapped = bootstrapRemoteWinFormsSessionFromEvent(event)
+            if (bootstrapped) this.patch({ remoteWinFormsSession: bootstrapped })
+            return
+          }
           this.patch({ remoteWinFormsSession: applyRemoteWinFormsEvent(cur, event) })
         }))
       }
