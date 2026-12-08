@@ -392,7 +392,10 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
   if (deps.winforms) {
     registerSsisStudioWinFormsIpc({ ipcMain, trusted, winforms: deps.winforms })
   }
-  registerSsisStudioDataFlowIpc(deps)
+  registerSsisStudioDataFlowIpc({
+    ...deps,
+    ...(deps.remoteHosts?.router ? { router: deps.remoteHosts.router } : {})
+  })
   if (deps.execution) {
     registerSsisStudioExecutionIpc({ ipcMain, trusted, execution: deps.execution })
   }

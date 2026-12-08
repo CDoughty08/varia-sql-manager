@@ -142,7 +142,8 @@ export class LocalCrossPlatformExecutionProvider implements ISsisExecutionProvid
     params: SsisHostMethods['ssisHost.exec.run']['params'],
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.exec.run']['result']> {
-    return this.supervisor.runExecution(params, options)
+    const { allowUserKey: _allowUserKey, ...cpParams } = params
+    return this.supervisor.runExecution(cpParams, options)
   }
 
   resumeExecution(

@@ -1264,14 +1264,19 @@ public static class DtsxSerializer
     private static int? TryParseInt(string? value) =>
         int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
 
-    private static bool ParseBool(string? value) =>
-        value is not null && (value.Equals("True", StringComparison.OrdinalIgnoreCase) || value == "1");
+    private static bool ParseBool(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var trimmed = value.Trim();
+        return trimmed.Equals("True", StringComparison.OrdinalIgnoreCase) || trimmed is "1" or "-1";
+    }
 
     private static bool? TryParseNullableBool(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
-        if (value.Equals("True", StringComparison.OrdinalIgnoreCase) || value == "1") return true;
-        if (value.Equals("False", StringComparison.OrdinalIgnoreCase) || value == "0") return false;
+        var trimmed = value.Trim();
+        if (trimmed.Equals("True", StringComparison.OrdinalIgnoreCase) || trimmed is "1" or "-1") return true;
+        if (trimmed.Equals("False", StringComparison.OrdinalIgnoreCase) || trimmed == "0") return false;
         return null;
     }
 }

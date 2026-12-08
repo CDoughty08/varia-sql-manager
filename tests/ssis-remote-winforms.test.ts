@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -941,6 +941,102 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
       await new Promise(r => setTimeout(r, 15))
     }
     expect(existsSync(writtenRdpPath)).toBe(false)
+    await client.cleanupAll()
+  })
+
+  it('forwards unlocked packagePassword over Tier 2B createRemoteAppSession mTLS payload without ever writing it into the .rdp file', async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), 'varia-rwf-pwd-'))
+    tempDirs.push(tempRoot)
+    const secretPwd = 'Tier2B-Unlocked-Secret!99'
+
+    const router = new SsisExecutionRouter()
+    const rdsProvider: ISsisExecutionProvider = {
+      targetId: 'remote:rds-pwd-host',
+      kind: 'remoteWindows',
+      label: 'Remote: RDS-PWD',
+      shortLabel: 'RDS-PWD',
+      supported: true,
+      getCapabilities: async () => ({
+        targetId: 'remote:rds-pwd-host',
+        kind: 'remoteWindows',
+        os: 'win32',
+        arch: 'x64',
+        supports32BitRuntime: false,
+        supportsWindowsAuth: true,
+        supportsMsdtc: false,
+        supportsUnixOdbc: false,
+        remoteWinFormsModes: ['rdp-remoteapp']
+      }),
+      runExecution: vi.fn() as never,
+      resumeExecution: vi.fn() as never,
+      stopExecution: vi.fn() as never,
+      validatePackage: vi.fn() as never
+    }
+    router.register(rdsProvider)
+
+    const createRemoteAppSession = vi.fn(async () => ({
+      sessionId: 'OpaquePwdSession_0123456789',
+      expiresAtUtc: new Date(Date.now() + 60_000).toISOString(),
+      rdpHost: 'rds-pwd.corp.local',
+      rdpPort: 3389,
+      remoteAppAlias: 'VariaSsisHost',
+      pipeName: 'Varia.SsisRemoteHost.RemoteWinForms'
+    }))
+
+    let rdpFileContents = ''
+    const fakeProc = new EventEmitter() as RdpProcessLike & EventEmitter
+    const fakeSession = {
+      ...makeFakeSessionDeps([]),
+      resolvePackageTarget: () => ({
+        packageId: 'pkg-1',
+        projectId: 'proj-pwd-1',
+        canonicalRoot: 'C:\\ws',
+        canonicalPath: 'C:\\ws\\Pkg.dtsx',
+        relativePath: 'Pkg.dtsx',
+        solutionSessionId: 'sol-1',
+        projectKey: 'Proj'
+      }),
+      getUnlockedProjectPassword: (pid: string) => (pid === 'proj-pwd-1' ? secretPwd : undefined)
+    }
+
+    const client = new RemoteWinFormsClient({
+      session: fakeSession,
+      trust: { isTrusted: async () => true },
+      router,
+      registry: {
+        getProfileView: () => undefined,
+        createRemoteAppSession,
+        awaitRemoteAppSession: async () => ({
+          changed: false,
+          cancelled: true,
+          dialogResult: 'Cancel'
+        })
+      },
+      platform: 'linux',
+      tempRootDir: tempRoot,
+      rdpGraceUnlinkMs: 5000,
+      spawnRdpClient: (_cmd, args) => {
+        const rdpPath = args[args.length - 1]!
+        rdpFileContents = readFileSync(rdpPath, 'utf8')
+        queueMicrotask(() => fakeProc.emit('exit', 0))
+        return fakeProc
+      }
+    })
+
+    const res = await client.open({
+      packageId: 'pkg-1',
+      targetKind: 'task',
+      taskName: 'CustomTask',
+      targetId: 'remote:rds-pwd-host',
+      mode: 'rdp-remoteapp'
+    })
+    expect(res.supported).toBe(true)
+    expect(createRemoteAppSession).toHaveBeenCalledWith(
+      'rds-pwd-host',
+      expect.objectContaining({ packagePassword: secretPwd })
+    )
+    expect(rdpFileContents).toContain('full address:s:rds-pwd.corp.local:3389')
+    expect(rdpFileContents).not.toContain(secretPwd)
     await client.cleanupAll()
   })
 })

@@ -1923,8 +1923,12 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
             a.Name.LocalName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase) && IsSensitiveTrue(a.Value));
     }
 
-    private static bool IsSensitiveTrue(string? value) =>
-        value is not null && (value == "1" || value.Equals("True", StringComparison.OrdinalIgnoreCase));
+    private static bool IsSensitiveTrue(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var trimmed = value.Trim();
+        return trimmed is "1" or "-1" || trimmed.Equals("True", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static string? FindLocalAttribute(XElement element, string localName) =>
         element.Attributes().FirstOrDefault(a => a.Name.LocalName == localName)?.Value;

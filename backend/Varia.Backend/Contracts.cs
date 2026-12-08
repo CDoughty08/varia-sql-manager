@@ -2111,7 +2111,7 @@ internal sealed record SsisStudioExecutableDto(
     string? ForEachXml = null,
     string? UiTypeName = null);
 internal sealed record SsisStudioNodeGeometryDto(double X, double Y, double Width, double Height, bool? Collapsed = null);
-internal sealed record SsisStudioCanvasAnnotationDto(string Id, string Text, double X, double Y, double Width, double Height);
+internal sealed record SsisStudioCanvasAnnotationDto(string Id, string Text, double X, double Y, double Width, double Height, string? ParentId = null);
 internal sealed record SsisStudioViewportDto(double X, double Y, double Zoom);
 internal sealed record SsisStudioCanvasLayoutDto(
     Dictionary<string, SsisStudioNodeGeometryDto> Nodes,
@@ -2155,7 +2155,8 @@ internal sealed record SsisStudioReadPackageXmlArgs(
     string RootPath,
     string PackagePath,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
+    string? ProjectKey = null,
+    bool AllowUserKeyForLocalHost = false);
 internal sealed record SsisStudioReadPackageXmlResult(
     string PackageName,
     string ProtectionLevel,
@@ -2168,7 +2169,8 @@ internal sealed record SsisStudioApplyPackageXmlArgs(
     string? ProjectKey = null,
     string? PackageXml = null,
     string? PackageXmlGzipBase64 = null,
-    bool? CleanGitMode = null);
+    bool? CleanGitMode = null,
+    bool AllowUserKeyForLocalHost = false);
 internal sealed record SsisStudioApplyPackageXmlResult(
     bool Saved,
     int ExecutableCount,
@@ -2671,7 +2673,8 @@ internal sealed record SsisStudioBuildValidationProjectStreamArgs(
     string PackagePath,
     string? SolutionSessionId = null,
     string? ProjectKey = null,
-    int? InlineMaxBytes = null);
+    int? InlineMaxBytes = null,
+    bool AllowUserKeyForLocalHost = false);
 internal sealed record SsisStudioBuildValidationProjectStreamResult(
     string ProjectName,
     string PackageEntryName,
