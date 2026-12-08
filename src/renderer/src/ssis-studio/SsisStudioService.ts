@@ -596,6 +596,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   private readonly activeLocalLongRuns = new Map<string, Disposable>()
   private stagedLaunchIspac: SsisPickedIspacFile | null = null
   private panelCloseHandler: ((panelId: string) => Promise<boolean> | boolean) | null = null
+  private readonly deactivateListeners = new Set<() => void>()
+
+  onDidDeactivate(listener: () => void): Disposable {
+    this.deactivateListeners.add(listener)
+    return { dispose: () => { this.deactivateListeners.delete(listener) } }
+  }
 
   readonly context: ExternalStore<SsisStudioContextState>
 
@@ -1288,6 +1294,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     if (closingScript && this.api.ssisStudio?.closeScriptSession) {
       await this.api.ssisStudio.closeScriptSession({ sessionId: closingScript.sessionId }).catch(() => {})
     }
+    for (const listener of [...this.deactivateListeners]) listener()
   }
 
   private async confirmDirty(projectId?: string, options?: { readonly commitDiscard?: boolean }): Promise<boolean> {
@@ -4744,6 +4751,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     this.tombstonedRunPackages.clear()
     this.stagedLaunchIspac = null
     this.panelCloseHandler = null
+    this.deactivateListeners.clear()
     this.releaseAllLocalLongRuns()
     this.livePerfRunsByPackage.clear()
     this.packageNodeMetaByPackage.clear()

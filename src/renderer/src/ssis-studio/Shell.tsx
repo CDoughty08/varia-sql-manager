@@ -21,6 +21,7 @@ import ProjectParamsTab from './ProjectParamsTab'
 import EnvMatrixTab from './EnvMatrixTab'
 import PackageDesignerTab from './canvas/PackageDesignerTab'
 import ScriptEditorTab from './ScriptEditorTab'
+import { scriptSessionKey } from './scripts/ScriptSessionStore'
 import './canvas/DataFlowView'
 import SolutionExplorer from './SolutionExplorer'
 import StartPage, { type SsisStartRecentEntry } from './StartPage'
@@ -580,33 +581,12 @@ function SsisStartPanel(_props: IDockviewPanelProps) {
 
 function SsisProjectParamsPanel(props: IDockviewPanelProps<{ readonly projectId: string; readonly projectName: string }>) {
   const shell = useContext(SsisShellContext)!
-  const { ssisStudio } = useWorkbench()
+  const { ssisStudio, ssisDocuments } = useWorkbench()
   const projectId = props.params.projectId
   const projectName = props.params.projectName
   const livePreviewFromPin = useServiceSelector(ssisStudio, s => s.envPreviewByProject[projectId])
   const liveMatrix = useServiceSelector(ssisStudio, s => s.envMatrixByProject[projectId])
   const previewColumnId = useServiceSelector(ssisStudio, s => s.envPreviewColumnByProject[projectId])
-  const dirtyDisposerRef = useRef<{ dispose(): void } | null>(null)
-  const revisionRef = useRef(0)
-
-  const handleDirtyChange = useCallback((dirty: boolean, save: () => Promise<boolean>, revision?: number) => {
-    dirtyDisposerRef.current?.dispose()
-    dirtyDisposerRef.current = null
-    const docId = `ssis-params:${projectId}`
-    if (dirty) {
-      revisionRef.current = Math.max(revisionRef.current + 1, revision ?? 1)
-      dirtyDisposerRef.current = ssisStudio.registerDirtyDocument({
-        id: docId,
-        name: `${projectName} — Project.params`,
-        projectId,
-        revision: revisionRef.current
-      }, save)
-    } else {
-      ssisStudio.markDocumentClean(docId)
-    }
-  }, [projectId, projectName, ssisStudio])
-
-  useEffect(() => () => { dirtyDisposerRef.current?.dispose() }, [])
 
   const loadParams = useCallback((id: string) => ssisStudio.getProjectParams(id), [ssisStudio])
   const saveParams = useCallback((input: Parameters<typeof ssisStudio.saveProjectParams>[0]) => ssisStudio.saveProjectParams(input), [ssisStudio])
@@ -644,10 +624,10 @@ function SsisProjectParamsPanel(props: IDockviewPanelProps<{ readonly projectId:
   return <ProjectParamsTab
     projectId={projectId}
     projectName={projectName}
+    sessionStore={ssisDocuments?.projectParams}
     loadParams={loadParams}
     saveParams={saveParams}
     setSecret={setSecret}
-    onDirtyChange={handleDirtyChange}
     onConfirmDirtyReload={confirmDirtyReload}
     ssisdbEnvName={livePreview?.envName}
     ssisdbOverrides={livePreview?.overrides}
@@ -684,7 +664,7 @@ function SsisProjectParamsTab({ api, params }: IDockviewPanelHeaderProps<{ reado
 
 function SsisEnvMatrixPanel(props: IDockviewPanelProps<{ readonly projectId: string; readonly projectName: string }>) {
   const shell = useContext(SsisShellContext)!
-  const { connections, documents, longRuns, ssisStudio, workspace: workbenchWorkspace } = useWorkbench()
+  const { connections, documents, longRuns, ssisStudio, ssisDocuments, workspace: workbenchWorkspace } = useWorkbench()
   const liveConnections = useServiceSnapshot(connections)
   const projectId = props.params.projectId
   const projectTrusted = useServiceSelector(ssisStudio, s => s.workspace.projects.find(p => p.id === projectId)?.trusted ?? s.workspace.trusted)
@@ -733,6 +713,7 @@ function SsisEnvMatrixPanel(props: IDockviewPanelProps<{ readonly projectId: str
   return <EnvMatrixTab
     projectId={projectId}
     projectName={props.params.projectName}
+    sessionStore={ssisDocuments?.envMatrix}
     trusted={projectTrusted}
     connections={liveConnections}
     cachedMatrix={cachedMatrix}
@@ -758,28 +739,7 @@ function SsisVariablesContent({
   readonly packageName: string
   readonly onRequestClose: () => void
 }) {
-  const { ssisStudio } = useWorkbench()
-  const dirtyDisposerRef = useRef<{ dispose(): void } | null>(null)
-  const revisionRef = useRef(0)
-
-  const handleDirtyChange = useCallback((dirty: boolean, save: () => Promise<boolean>, revision?: number) => {
-    dirtyDisposerRef.current?.dispose()
-    dirtyDisposerRef.current = null
-    const docId = `ssis-vars:${packageId}`
-    if (dirty) {
-      revisionRef.current = Math.max(revisionRef.current + 1, revision ?? 1)
-      dirtyDisposerRef.current = ssisStudio.registerDirtyDocument({
-        id: docId,
-        name: `${packageName} — Variables`,
-        ...(projectId ? { projectId } : {}),
-        revision: revisionRef.current
-      }, save)
-    } else {
-      ssisStudio.markDocumentClean(docId)
-    }
-  }, [packageId, packageName, projectId, ssisStudio])
-
-  useEffect(() => () => { dirtyDisposerRef.current?.dispose() }, [])
+  const { ssisStudio, ssisDocuments } = useWorkbench()
 
   const loadVariables = useCallback((projId: string | undefined, pkgId: string) => ssisStudio.getPackageVariables(projId, pkgId), [ssisStudio])
   const saveVariables = useCallback((input: Parameters<typeof ssisStudio.savePackageVariables>[0]) => ssisStudio.savePackageVariables(input), [ssisStudio])
@@ -790,10 +750,10 @@ function SsisVariablesContent({
     projectId={projectId}
     packageId={packageId}
     packageName={packageName}
+    sessionStore={ssisDocuments?.variables}
     loadVariables={loadVariables}
     saveVariables={saveVariables}
     evaluateExpression={evaluateExpression}
-    onDirtyChange={handleDirtyChange}
     onConfirmDirtyReload={confirmDirtyReload}
     onClose={onRequestClose}
   />
@@ -878,12 +838,14 @@ function SsisSearchPane({ onRequestClose }: { readonly onRequestClose: () => voi
 }
 
 function SsisPackagePanel({ params }: IDockviewPanelProps<{ readonly packageId: string; readonly packageName: string; readonly projectId?: string; readonly initialSubTab?: PackageSubTab; readonly navigationRequest?: SsisPackageNavigationRequest }>) {
+  const { ssisDocuments } = useWorkbench()
   return <PackageDesignerTab
     packageId={params.packageId}
     packageName={params.packageName}
     projectId={params.projectId}
     initialSubTab={params.initialSubTab}
     navigationRequest={params.navigationRequest}
+    sessionStore={ssisDocuments?.packages}
   />
 }
 
@@ -912,14 +874,15 @@ function SsisPackageTab({ api, params }: IDockviewPanelHeaderProps<{ readonly pa
 
 function SsisScriptPanel(_props: IDockviewPanelProps) {
   const shell = useContext(SsisShellContext)!
-  const { ssisStudio } = useWorkbench()
+  const { ssisStudio, ssisDocuments } = useWorkbench()
   const activeScriptSession = useServiceSelector(ssisStudio, s => s.activeScriptSession)
   const activeScriptDiagnostics = useServiceSelector(ssisStudio, s => s.activeScriptDiagnostics)
   const activeScriptBuildOutcome = useServiceSelector(ssisStudio, s => s.activeScriptBuildOutcome)
   if (!activeScriptSession) return null
   return <ScriptEditorTab
-    key={activeScriptSession.sessionId}
+    key={scriptSessionKey(activeScriptSession.projectId, activeScriptSession.sourcePath)}
     session={activeScriptSession}
+    sessionStore={ssisDocuments?.scripts}
     initialDiagnostics={activeScriptDiagnostics}
     initialBuildOutcome={activeScriptBuildOutcome}
     onTrustWorkspace={() => shell.trustWorkspace(activeScriptSession.projectId)}
@@ -955,7 +918,7 @@ function SsisScriptTab({ api }: IDockviewPanelHeaderProps) {
 
 function SsisSemanticDiffPanel(props: IDockviewPanelProps) {
   const shell = useContext(SsisShellContext)!
-  const { ssisStudio } = useWorkbench()
+  const { ssisStudio, ssisDocuments } = useWorkbench()
   const workspace = useServiceSelector(ssisStudio, s => s.workspace)
   const semanticDiffSeq = useServiceSelector(ssisStudio, s => s.semanticDiffSeq)
   const semanticDiffTarget = useServiceSelector(ssisStudio, s => s.semanticDiffTarget)
@@ -971,6 +934,8 @@ function SsisSemanticDiffPanel(props: IDockviewPanelProps) {
 
   return <SemanticDiffView
     key={semanticDiffSeq}
+    diffId="ssis-semantic-diff"
+    sessionStore={ssisDocuments?.semanticDiff}
     workspace={workspace}
     visible={panelVisible && shell.active}
     initialTarget={semanticDiffTarget ?? undefined}
@@ -1349,7 +1314,7 @@ export default function SsisStudioShell({
   onShellHost
 }: SsisStudioShellProps) {
   const workbench = useWorkbench()
-  const { theme, connections, platform, ssisStudio, ssisPanes } = workbench
+  const { theme, connections, platform, ssisStudio, ssisDocuments, ssisPanes } = workbench
   const themeType = useServiceSelector(theme, s => s.active.type)
   const liveConnections = useServiceSnapshot(connections)
   const liveConnectionCount = countLiveSqlConnections(liveConnections)
@@ -1482,6 +1447,7 @@ export default function SsisStudioShell({
       const currentDocId = `ssis-vars:${current.packageId}`
       void ssisStudio.confirmDirtyDocument(currentDocId).then(ok => {
         if (!ok) return
+        ssisDocuments?.variables.discardPackage(current.packageId)
         setVariablesTarget({ projectId, packageId, packageName })
         setVariablesEpoch(epoch => epoch + 1)
         outerShellRef.current?.reveal('variables', { raise: true })
@@ -1493,7 +1459,7 @@ export default function SsisStudioShell({
       setVariablesEpoch(epoch => epoch + 1)
     }
     outer?.reveal('variables', { raise: true })
-  }, [ssisPanes, ssisStudio])
+  }, [ssisDocuments, ssisPanes, ssisStudio])
 
   // Increment open epoch whenever the outer Variables pane transitions to closed so confirming Discard remounts clean state.
   useEffect(() => {
@@ -1519,11 +1485,13 @@ export default function SsisStudioShell({
     if (paneId === 'variables') {
       const target = variablesTargetRef.current
       if (target?.packageId) {
-        return await ssisStudio.confirmDirtyDocument(`ssis-vars:${target.packageId}`)
+        const ok = await ssisStudio.confirmDirtyDocument(`ssis-vars:${target.packageId}`)
+        if (ok) ssisDocuments?.variables.discardPackage(target.packageId)
+        return ok
       }
     }
     return true
-  }, [ssisStudio])
+  }, [ssisDocuments, ssisStudio])
 
   const ssisShellHost = useMemo<SsisShellHost>(() => ({
     reveal: (pane, options) => {
@@ -1727,10 +1695,20 @@ export default function SsisStudioShell({
         if (opened) dockApiRef.current?.getPanel('ssis-script')?.api.setActive()
       })
     },
-    closeScript: () => { void ssisStudio.closeScript() },
+    closeScript: () => {
+      const closingSessionId = ssisStudio.getSnapshot().activeScriptSession?.sessionId
+      void ssisStudio.closeScript().then(closed => {
+        if (closed && closingSessionId) {
+          ssisDocuments?.scripts.disposeBySessionId(closingSessionId, { closeMainSession: false })
+        }
+      })
+    },
     openDeployModal: projectId => { ssisStudio.openDeployModal(projectId) },
     openSemanticDiff: target => { ssisStudio.openSemanticDiff(target) },
-    closeSemanticDiff: () => { ssisStudio.closeSemanticDiff() }
+    closeSemanticDiff: () => {
+      ssisDocuments?.semanticDiff.disposeDiff('ssis-semantic-diff')
+      ssisStudio.closeSemanticDiff()
+    }
   }), [
     active,
     platform,
@@ -1749,6 +1727,7 @@ export default function SsisStudioShell({
     openProjectParams,
     openEnvMatrix,
     openPackageVariables,
+    ssisDocuments,
     ssisStudio
   ])
 
@@ -1819,7 +1798,12 @@ export default function SsisStudioShell({
     syncSinglePanelHeaders(api)
   }, [dockReady, activeScriptSession])
 
+  const prevSemanticDiffSeqRef = useRef(semanticDiffSeq)
   useEffect(() => {
+    if (semanticDiffSeq !== prevSemanticDiffSeqRef.current) {
+      prevSemanticDiffSeqRef.current = semanticDiffSeq
+      if (semanticDiffOpen) ssisDocuments?.semanticDiff.disposeDiff('ssis-semantic-diff')
+    }
     const api = dockApiRef.current
     if (!api) return
     const existing = api.getPanel('ssis-semantic-diff')
@@ -1842,7 +1826,7 @@ export default function SsisStudioShell({
       })
     }
     syncSinglePanelHeaders(api)
-  }, [dockReady, semanticDiffOpen, semanticDiffSeq])
+  }, [dockReady, semanticDiffOpen, semanticDiffSeq, ssisDocuments])
 
   useEffect(() => {
     const outer = outerShellRef.current
@@ -1975,7 +1959,10 @@ export default function SsisStudioShell({
         const outer = outerShellRef.current
         if (!outer || outer.location('variables') === 'closed') return false
         const target = variablesTargetRef.current
-        if (target?.packageId && !await ssisStudio.confirmDirtyDocument(`ssis-vars:${target.packageId}`)) return false
+        if (target?.packageId) {
+          if (!await ssisStudio.confirmDirtyDocument(`ssis-vars:${target.packageId}`)) return false
+          ssisDocuments?.variables.discardPackage(target.packageId)
+        }
         outer.forceClose('variables')
         return true
       }
@@ -1997,10 +1984,20 @@ export default function SsisStudioShell({
     })
     const removed = api.onDidRemovePanel(panel => {
       if (panel.id.startsWith('ssis-pkg-')) {
-        ssisStudio.closePackage(panel.id.slice('ssis-pkg-'.length))
+        const pkgId = panel.id.slice('ssis-pkg-'.length)
+        ssisStudio.closePackage(pkgId)
+        ssisDocuments?.packages.disposePackage(pkgId)
+      } else if (panel.id.startsWith('ssis-params-')) {
+        ssisDocuments?.projectParams.disposeProject(panel.id.slice('ssis-params-'.length))
+      } else if (panel.id.startsWith('ssis-env-matrix-')) {
+        ssisDocuments?.envMatrix.disposeProject(panel.id.slice('ssis-env-matrix-'.length))
       } else if (panel.id === 'ssis-script' && ssisStudio.getSnapshot().activeScriptSession) {
+        const closingSessionId = ssisStudio.getSnapshot().activeScriptSession?.sessionId
         void ssisStudio.closeScript().then(closed => {
-          if (closed) return
+          if (closed) {
+            if (closingSessionId) ssisDocuments?.scripts.disposeBySessionId(closingSessionId, { closeMainSession: false })
+            return
+          }
           // User cancelled closing a dirty script removed via Dockview API: restore panel so session is never orphaned (P0-03).
           const session = ssisStudio.getSnapshot().activeScriptSession
           const dockNow = dockApiRef.current
@@ -2016,8 +2013,11 @@ export default function SsisStudioShell({
           })
           syncSinglePanelHeaders(dockNow)
         })
-      } else if (panel.id === 'ssis-semantic-diff' && ssisStudio.getSnapshot().semanticDiffOpen) {
-        ssisStudio.closeSemanticDiff()
+      } else if (panel.id === 'ssis-semantic-diff') {
+        ssisDocuments?.semanticDiff.disposeDiff('ssis-semantic-diff')
+        if (ssisStudio.getSnapshot().semanticDiffOpen) {
+          ssisStudio.closeSemanticDiff()
+        }
       }
     })
     const layout = api.onDidLayoutChange(() => {
@@ -2027,7 +2027,7 @@ export default function SsisStudioShell({
     })
     subscriptionRef.current = { dispose: () => { activeChanged.dispose(); closePanelRegistration.dispose(); removed.dispose(); layout.dispose() } }
     setDockReady(true)
-  }, [ssisStudio])
+  }, [ssisDocuments, ssisStudio])
 
   const outerPanelDefaults = useCallback((id: SsisPaneId, api: DockviewApi, previous?: ReturnLocation<SsisPaneId>): PanelPlacementDefaults => {
     const preferred = previous?.reference && api.getPanel(previous.reference)

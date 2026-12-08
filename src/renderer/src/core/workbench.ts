@@ -60,6 +60,7 @@ import { PaneService, SsisPaneService } from '../services/panes'
 import { WorkspaceService, withSqlWorkspace } from '../services/workspace'
 import { workspaceContribution } from '../contributions/workspace'
 import { SsisStudioService } from '../ssis-studio/SsisStudioService'
+import { SsisDocumentService } from '../ssis-studio/SsisDocumentService'
 import { ssisStudioContribution } from '../contributions/ssis-studio'
 import { EditorGroupService, emptyEditorGroupDocuments } from '../services/editor-groups'
 import { ExplorerService } from '../explorer/ExplorerService'
@@ -274,6 +275,8 @@ export interface Workbench extends Disposable {
   readonly workspace: WorkspaceService
   /** Local SSIS Studio solution/project tree, Workspace Trust, OS-encrypted vault modals, and dirty close guard. */
   readonly ssisStudio: SsisStudioService
+  /** Durable SSIS Studio document tab list and per-surface session stores (survives React unmount). */
+  readonly ssisDocuments: SsisDocumentService
   /** Object Explorer's tree: its nodes, loads, selection, and context keys. */
   readonly explorer: ExplorerService
   /** Object Explorer's live status chips: one background live view per connected server while the pane shows. */
@@ -448,6 +451,12 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   let connectionRestored!: () => void
   const connectionReady = new Promise<void>(resolve => { connectionRestored = resolve })
   const events = new EventBus(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), ssisPanes = new SsisPaneService(), workspace = new WorkspaceService({ settings }), ssisStudio = new SsisStudioService(api, workspace, events)
+  const ssisDocuments = new SsisDocumentService({
+    ssisStudio,
+    monaco,
+    ...(api.ssisStudio ? { scriptApi: api.ssisStudio } : {}),
+    getModelOptions: () => settingsDocumentOptions(() => settings.getSnapshot().values).modelOptions()
+  })
   const mainWorkspaceBinding = windows.setMainWorkspace(() => workspace.active)
   // Group by Schema follows its setting (the toolbar button and the palette flip it).
   const groupBySchema = { get: () => settings.get('objectExplorer.groupBySchema'), subscribe: settings.subscribe }
@@ -478,7 +487,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const sqlLanguage = new SqlLanguageService(monaco, api, documents, connections, backend)
   const sqlDiagnostics = new SqlDiagnosticsService(monaco, sqlLanguage, documents, connections,
     { enabled: () => settings.get('textEditor.sql.errorChecking'), subscribe: listener => settings.subscribe(listener) }, backend)
-  const refreshDocuments = settings.subscribe(() => documents.refreshOptions())
+  const refreshDocuments = settings.subscribe(() => { documents.refreshOptions(); ssisDocuments.scripts.applyModelSettingsAll() })
   const bookmarks = new BookmarkService(documents, events), editorDialogs = new EditorDialogs(), tabRename = new TabRenameService(documents)
   const globalEditorWindowCount = () => windows.popoutCount('editor')
   const editorGroups = new EditorGroupService(documents, { globalEditorWindowCount })
@@ -946,6 +955,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       }
       return documents.activeEditors().some(editor => editor.hasTextFocus() && sameWindow(editor))
         || (!!documents.boundEditor && documents.boundEditor.hasTextFocus() && sameWindow(documents.boundEditor))
+        || ssisDocuments.scripts.hasEditorTextFocus(activeDoc)
         || peekEditorHasTextFocus(windows.activeElement())
     },
     editorContains: target => {
@@ -954,6 +964,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       return (!!element && !!documents.editorContaining(element))
         || documents.activeEditors().some(editor => editor.getContainerDomNode().contains(target))
         || !!documents.boundEditor?.getContainerDomNode().contains(target)
+        || ssisDocuments.scripts.containsTarget(target)
     },
     keyDown: event => { peek.keyDown(event.key, event.repeat); profilePeek.keyDown(event.key, event.repeat); inspector.keyDown(event.key, event.repeat) },
     keyUp: event => { peek.keyUp(event.key); profilePeek.keyUp(event.key); inspector.keyUp(event.key) }, blur: () => { peek.blur(); profilePeek.blur(); inspector.blur() } })
@@ -1047,6 +1058,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisPanes,
     workspace,
     ssisStudio,
+    ssisDocuments,
     explorer,
     explorerStatus,
     ssisTree,
@@ -1230,6 +1242,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       panes.dispose()
       ssisPanes.dispose()
       mainWorkspaceBinding.dispose()
+      ssisDocuments.dispose()
       ssisStudio.dispose()
       workspace.dispose()
       editorGroups.dispose()

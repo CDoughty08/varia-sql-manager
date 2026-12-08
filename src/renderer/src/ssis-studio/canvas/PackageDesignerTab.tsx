@@ -89,8 +89,9 @@ import { resolveExecutableEditorRoute } from '../editors/editor-router'
 import SaveBlueprintModal from '../SaveBlueprintModal'
 import BlueprintInstantiateModal from '../BlueprintInstantiateModal'
 import ScriptBindingInspector from '../ScriptBindingInspector'
+import type { PackageDesignerSessionStore, PackageSubTab } from './PackageDesignerSessionStore'
 
-export type PackageSubTab = 'controlFlow' | 'dataFlow' | 'eventHandlers'
+export type { PackageSubTab }
 
 export interface SsisPackageNavigationRequest {
   readonly seq: number
@@ -105,6 +106,7 @@ export interface PackageDesignerTabProps {
   readonly projectId?: string
   readonly initialSubTab?: PackageSubTab
   readonly navigationRequest?: SsisPackageNavigationRequest
+  readonly sessionStore?: PackageDesignerSessionStore
 }
 
 const emptyCanvasLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
@@ -192,9 +194,12 @@ export default function PackageDesignerTab({
   packageName,
   projectId,
   initialSubTab = 'controlFlow',
-  navigationRequest
+  navigationRequest,
+  sessionStore
 }: PackageDesignerTabProps) {
-  const { platform, ssisStudio, connections } = useWorkbench()
+  const { platform, ssisStudio, ssisDocuments, connections } = useWorkbench()
+  const durableStore = sessionStore ?? ssisDocuments?.packages
+  const durableSession = durableStore ? durableStore.ensure(packageId, packageName, projectId, initialSubTab) : null
   const packageReloadSeq = useServiceSelector(ssisStudio, s => s.packageReloadSeqByPackage[packageId] ?? 0)
   const ownerProject = useServiceSelector(ssisStudio, s => (projectId ? s.workspace.projects.find(p => p.id === projectId) : undefined))
   const workspaceTrusted = useServiceSelector(ssisStudio, s => s.workspace.trusted)
@@ -224,33 +229,33 @@ export default function PackageDesignerTab({
       .map(c => ({ id: c.id, label: c.displayName || `${c.server}${c.database ? ` (${c.database})` : ''}` })),
     [allConnections]
   )
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => !(durableSession?.loaded && durableSession.history))
   const [loadError, setLoadError] = useState('')
-  const [saveError, setSaveError] = useState('')
+  const [saveError, setSaveError] = useState(() => durableSession?.saveError ?? '')
   const [winFormsNotice, setWinFormsNotice] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [layoutSaving, setLayoutSaving] = useState(false)
-  const [graphMeta, setGraphMeta] = useState<Pick<SsisPackageGraphDto, 'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel'> | null>(null)
+  const [saving, setSaving] = useState(() => durableSession?.saving ?? false)
+  const [layoutSaving, setLayoutSaving] = useState(() => durableSession?.layoutSaving ?? false)
+  const [graphMeta, setGraphMeta] = useState<Pick<SsisPackageGraphDto, 'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel'> | null>(() => durableSession?.graphMeta ?? null)
 
-  const historyRef = useRef<ControlFlowHistory | null>(null)
-  const [model, setModel] = useState<PackageDesignerModel | null>(null)
+  const historyRef = useRef<ControlFlowHistory | null>(durableSession?.history ?? null)
+  const [model, setModel] = useState<PackageDesignerModel | null>(() => durableSession?.history?.current ?? null)
   const [revisionTick, setRevisionTick] = useState(0)
 
-  const [subTab, setSubTab] = useState<PackageSubTab>(initialSubTab)
-  const [dataFlowEverOpened, setDataFlowEverOpened] = useState(initialSubTab === 'dataFlow')
-  const [eventHandlersEverOpened, setEventHandlersEverOpened] = useState(initialSubTab === 'eventHandlers')
-  const [dataFlowDirty, setDataFlowDirty] = useState(false)
+  const [subTab, setSubTab] = useState<PackageSubTab>(() => durableSession?.subTab ?? initialSubTab)
+  const [dataFlowEverOpened, setDataFlowEverOpened] = useState(() => durableSession?.dataFlowEverOpened ?? (initialSubTab === 'dataFlow'))
+  const [eventHandlersEverOpened, setEventHandlersEverOpened] = useState(() => durableSession?.eventHandlersEverOpened ?? (initialSubTab === 'eventHandlers'))
+  const [dataFlowDirty, setDataFlowDirty] = useState(() => (durableStore ? durableStore.isAnyDataFlowDirty(packageId) : false))
   const [winFormsReloadSeq, setWinFormsReloadSeq] = useState(0)
   const flushDataFlowDirtyRef = useRef<(() => Promise<boolean>) | null>(null)
   const subTabRef = useRef<PackageSubTab>(subTab)
   subTabRef.current = subTab
   const prevSubTabRef = useRef<PackageSubTab>(subTab)
-  const [selectedNodes, setSelectedNodes] = useState<ReadonlySet<string>>(() => new Set())
-  const [selectedConstraints, setSelectedConstraints] = useState<ReadonlySet<string>>(() => new Set())
-  const [interactionMode, setInteractionMode] = useState<'select' | 'pan'>('select')
-  const [showToolbox, setShowToolbox] = useState(true)
-  const [showMinimap, setShowMinimap] = useState(true)
-  const [activeDataFlowId, setActiveDataFlowId] = useState<string | null>(null)
+  const [selectedNodes, setSelectedNodes] = useState<ReadonlySet<string>>(() => durableSession?.selectedNodes ?? new Set())
+  const [selectedConstraints, setSelectedConstraints] = useState<ReadonlySet<string>>(() => durableSession?.selectedConstraints ?? new Set())
+  const [interactionMode, setInteractionMode] = useState<'select' | 'pan'>(() => durableSession?.interactionMode ?? 'select')
+  const [showToolbox, setShowToolbox] = useState(() => durableSession?.showToolbox ?? true)
+  const [showMinimap, setShowMinimap] = useState(() => durableSession?.showMinimap ?? true)
+  const [activeDataFlowId, setActiveDataFlowId] = useState<string | null>(() => durableSession?.activeDataFlowId ?? null)
   const [pauseAtStart, setPauseAtStart] = useState(false)
   const [outputOpen, setOutputOpen] = useState(false)
   const [dataViewerOpen, setDataViewerOpen] = useState(false)
@@ -271,8 +276,55 @@ export default function PackageDesignerTab({
   }, [subTab, dataFlowEverOpened, eventHandlersEverOpened])
 
   // Event Handlers tab state
-  const [ehTargetId, setEhTargetId] = useState('__package__')
-  const [ehEventName, setEhEventName] = useState('OnError')
+  const [ehTargetId, setEhTargetId] = useState(() => durableSession?.ehTargetId ?? '__package__')
+  const [ehEventName, setEhEventName] = useState(() => durableSession?.ehEventName ?? 'OnError')
+
+  // Persist durable UI state back into PackageDesignerSessionStore so tab unmount/remount restores exact sub-tab & selection.
+  useEffect(() => {
+    if (!durableSession) return
+    durableSession.subTab = subTab
+    durableSession.dataFlowEverOpened = dataFlowEverOpened
+    durableSession.eventHandlersEverOpened = eventHandlersEverOpened
+    durableSession.activeDataFlowId = activeDataFlowId
+    durableSession.ehTargetId = ehTargetId
+    durableSession.ehEventName = ehEventName
+    durableSession.selectedNodes = selectedNodes
+    durableSession.selectedConstraints = selectedConstraints
+    durableSession.interactionMode = interactionMode
+    durableSession.showToolbox = showToolbox
+    durableSession.showMinimap = showMinimap
+  }, [
+    durableSession,
+    subTab,
+    dataFlowEverOpened,
+    eventHandlersEverOpened,
+    activeDataFlowId,
+    ehTargetId,
+    ehEventName,
+    selectedNodes,
+    selectedConstraints,
+    interactionMode,
+    showToolbox,
+    showMinimap
+  ])
+
+  // Subscribe to durable store updates (e.g., background File > Save All or layout sidecar timer completing).
+  useEffect(() => {
+    if (!durableStore) return
+    return durableStore.subscribe(packageId, () => {
+      const live = durableStore.get(packageId)
+      if (!live || live.disposed) return
+      setSaving(live.saving)
+      setLayoutSaving(live.layoutSaving)
+      setSaveError(live.saveError)
+      setDataFlowDirty(durableStore.isAnyDataFlowDirty(packageId))
+      if (live.history) {
+        historyRef.current = live.history
+        setModel(live.history.current)
+      }
+      setRevisionTick(t => t + 1)
+    })
+  }, [durableStore, packageId])
 
   const lastNavSeqRef = useRef(0)
   useEffect(() => {
@@ -324,7 +376,7 @@ export default function PackageDesignerTab({
   const layoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const portabilityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingLayoutRef = useRef<SsisLayoutSidecarDto | null>(null)
-  const authoritativeLayoutRef = useRef<SsisLayoutSidecarDto | null>(null)
+  const authoritativeLayoutRef = useRef<SsisLayoutSidecarDto | null>(durableSession?.authoritativeLayout ?? null)
   const mountedRef = useRef(true)
   const scopeMutationGenRef = useRef(0)
   // C-10: Serialize in-flight Control Flow .dtsx saves and deduplicate rapid Ctrl+S
@@ -332,6 +384,7 @@ export default function PackageDesignerTab({
   const inFlightSaveRef = useRef<{ readonly logicalRev: number; readonly layoutRev: number; readonly promise: Promise<boolean> } | null>(null)
 
   const getAuthoritativeSidecar = useCallback((): SsisLayoutSidecarDto => {
+    if (durableStore) return durableStore.getAuthoritativeSidecar(packageId)
     return authoritativeLayoutRef.current ?? historyRef.current?.current.layout ?? {
       schemaVersion: 1,
       packageName: graphMeta?.packageName || packageName,
@@ -340,13 +393,18 @@ export default function PackageDesignerTab({
       dataFlows: {},
       eventHandlers: {}
     }
-  }, [graphMeta?.packageName, packageName])
+  }, [durableStore, graphMeta?.packageName, packageId, packageName])
 
   const handleDataFlowSidecarLayoutUpdated = useCallback((
     taskKey: string,
     taskLayout: SsisCanvasLayoutDto,
     seededFromDesignTime?: boolean
   ): SsisLayoutSidecarDto => {
+    if (durableStore) {
+      const merged = durableStore.mergeDataFlowSidecarLayout(packageId, taskKey, taskLayout, seededFromDesignTime)
+      authoritativeLayoutRef.current = merged
+      return merged
+    }
     const base = getAuthoritativeSidecar()
     const merged: SsisLayoutSidecarDto = {
       ...base,
@@ -366,7 +424,7 @@ export default function PackageDesignerTab({
       })
     }
     return merged
-  }, [getAuthoritativeSidecar])
+  }, [durableStore, getAuthoritativeSidecar, packageId])
 
   const schedulePortabilityAnalyze = useCallback((targetIdOverride?: string, delayMs = 150) => {
     if (portabilityTimerRef.current) {
@@ -405,11 +463,13 @@ export default function PackageDesignerTab({
           void ssisStudio.savePackageLayout({ packageId, layout: merged }).catch(() => {})
         }
       }
-      // P0-13: Detach active Data Viewers and scrub sensitive row buffers when this package tab unmounts.
-      ssisStudio.detachActiveDataViewers(packageId)
-      ssisStudio.scrubDataViewers(packageId)
+      // P0-13: Detach/scrub Data Viewers on standalone unmount; durable store handles scrubbing strictly on explicit package close.
+      if (!durableStore) {
+        ssisStudio.detachActiveDataViewers(packageId)
+        ssisStudio.scrubDataViewers(packageId)
+      }
     }
-  }, [packageId, ssisStudio])
+  }, [durableStore, packageId, ssisStudio])
 
   // Load package graph from backend via SsisStudioService
   const reloadPackageGraph = useCallback(async () => {
@@ -422,27 +482,44 @@ export default function PackageDesignerTab({
       eventHandlers: loaded.eventHandlers,
       layout: loaded.layout
     }
-    authoritativeLayoutRef.current = loaded.layout
-    historyRef.current = new ControlFlowHistory(nextModel)
-    setGraphMeta({
+    const nextMeta = {
       packageName: loaded.packageName,
       relativePath: loaded.relativePath,
       dtsId: loaded.dtsId,
       refId: loaded.refId,
       protectionLevel: loaded.protectionLevel
-    })
-    setModel(nextModel)
+    }
+    const nextHistory = new ControlFlowHistory(nextModel)
+    authoritativeLayoutRef.current = loaded.layout
+    historyRef.current = nextHistory
     const dfTasks = collectDataFlowTasks(loaded.executables, loaded.eventHandlers)
+    if (durableStore) {
+      const sess = durableStore.ensure(packageId, packageName, projectId)
+      sess.loaded = true
+      sess.graphMeta = nextMeta
+      sess.history = nextHistory
+      sess.authoritativeLayout = loaded.layout
+      sess.activeDataFlowId = sess.activeDataFlowId && dfTasks.some(t => t.id === sess.activeDataFlowId)
+        ? sess.activeDataFlowId
+        : (dfTasks[0]?.id ?? null)
+      durableStore.syncControlFlowDirty(packageId)
+    }
+    setGraphMeta(nextMeta)
+    setModel(nextModel)
     setActiveDataFlowId(prev => (prev && dfTasks.some(t => t.id === prev) ? prev : (dfTasks[0]?.id ?? null)))
     setRevisionTick(t => t + 1)
-  }, [packageId, ssisStudio])
+  }, [durableStore, packageId, packageName, projectId, ssisStudio])
 
   // Reload open package canvas cleanly from disk after an external disk mutation (e.g., opt-in Blueprint Re-apply).
-  const lastReloadSeqRef = useRef(packageReloadSeq)
+  const lastReloadSeqRef = useRef(durableSession?.lastReloadSeq ?? packageReloadSeq)
   useEffect(() => {
     if (packageReloadSeq === lastReloadSeqRef.current) return
     lastReloadSeqRef.current = packageReloadSeq
+    if (durableSession) durableSession.lastReloadSeq = packageReloadSeq
     if (packageReloadSeq === 0) return
+    if (durableStore) {
+      durableStore.cancelPendingControlFlowLayout(packageId)
+    }
     if (layoutTimerRef.current) {
       clearTimeout(layoutTimerRef.current)
       layoutTimerRef.current = null
@@ -458,9 +535,38 @@ export default function PackageDesignerTab({
         setLoadError(error instanceof Error ? error.message : 'Could not reload updated SSIS package.')
       }
     })
-  }, [packageReloadSeq, packageId, reloadPackageGraph, ssisStudio, schedulePortabilityAnalyze])
+  }, [durableSession, durableStore, packageReloadSeq, packageId, reloadPackageGraph, ssisStudio, schedulePortabilityAnalyze])
 
   useEffect(() => {
+    // Hydrate immediately from durable session store if already loaded (preserves edits, undo stack & cameras across tab switches).
+    const existing = durableStore?.get(packageId)
+    if (existing?.loaded && existing.history && existing.graphMeta) {
+      historyRef.current = existing.history
+      authoritativeLayoutRef.current = existing.authoritativeLayout ?? existing.history.current.layout
+      setGraphMeta(existing.graphMeta)
+      setModel(existing.history.current)
+      setSubTab(existing.subTab)
+      setDataFlowEverOpened(existing.dataFlowEverOpened)
+      setEventHandlersEverOpened(existing.eventHandlersEverOpened)
+      setActiveDataFlowId(existing.activeDataFlowId)
+      setEhTargetId(existing.ehTargetId)
+      setEhEventName(existing.ehEventName)
+      setSelectedNodes(existing.selectedNodes)
+      setSelectedConstraints(existing.selectedConstraints)
+      setInteractionMode(existing.interactionMode)
+      setShowToolbox(existing.showToolbox)
+      setShowMinimap(existing.showMinimap)
+      setDataFlowDirty(durableStore!.isAnyDataFlowDirty(packageId))
+      setSaving(existing.saving)
+      setLayoutSaving(existing.layoutSaving)
+      setSaveError(existing.saveError)
+      setLoadError('')
+      setLoading(false)
+      durableStore!.syncControlFlowDirty(packageId)
+      setRevisionTick(t => t + 1)
+      return
+    }
+
     let cancelled = false
     setLoading(true)
     setLoadError('')
@@ -472,20 +578,35 @@ export default function PackageDesignerTab({
         eventHandlers: loaded.eventHandlers,
         layout: loaded.layout
       }
-      authoritativeLayoutRef.current = loaded.layout
-      historyRef.current = new ControlFlowHistory(initial)
-      setGraphMeta({
+      const nextMeta = {
         packageName: loaded.packageName,
         relativePath: loaded.relativePath,
         dtsId: loaded.dtsId,
         refId: loaded.refId,
         protectionLevel: loaded.protectionLevel
-      })
+      }
+      const nextHistory = new ControlFlowHistory(initial)
+      authoritativeLayoutRef.current = loaded.layout
+      historyRef.current = nextHistory
+      const dfTasks = collectDataFlowTasks(loaded.executables, loaded.eventHandlers)
+      const defaultDfId = dfTasks[0]?.id ?? null
+      if (durableStore) {
+        const sess = durableStore.ensure(packageId, packageName, projectId, initialSubTab)
+        sess.loaded = true
+        sess.graphMeta = nextMeta
+        sess.history = nextHistory
+        sess.authoritativeLayout = loaded.layout
+        sess.activeDataFlowId = sess.activeDataFlowId && dfTasks.some(t => t.id === sess.activeDataFlowId)
+          ? sess.activeDataFlowId
+          : defaultDfId
+        sess.lastReloadSeq = packageReloadSeq
+        durableStore.syncControlFlowDirty(packageId)
+      }
+      setGraphMeta(nextMeta)
       setModel(initial)
       setSelectedNodes(new Set())
       setSelectedConstraints(new Set())
-      const dfTasks = collectDataFlowTasks(loaded.executables, loaded.eventHandlers)
-      setActiveDataFlowId(dfTasks[0]?.id ?? null)
+      setActiveDataFlowId(defaultDfId)
       setRevisionTick(t => t + 1)
       setLoading(false)
       // Run 100% offline zero-COM static linter & portability analyzer on open (safe in Restricted Mode; NEVER auto-runs live COM Validate).
@@ -497,10 +618,15 @@ export default function PackageDesignerTab({
       setLoading(false)
     })
     return () => { cancelled = true }
-  }, [packageId, ssisStudio, schedulePortabilityAnalyze])
+  }, [durableStore, initialSubTab, packageId, packageName, projectId, ssisStudio, schedulePortabilityAnalyze])
 
   // Debounced Clean-Git layout-only save (writes strictly to .varia/<Package>.dtsx.varia.json, NEVER touches .dtsx!)
   const scheduleLayoutSave = useCallback((nextLayout: SsisLayoutSidecarDto, options?: { readonly replaceDataFlows?: boolean }) => {
+    if (durableStore) {
+      durableStore.scheduleControlFlowLayoutSave(packageId, nextLayout, options)
+      authoritativeLayoutRef.current = durableStore.get(packageId)?.authoritativeLayout ?? nextLayout
+      return
+    }
     const auth = authoritativeLayoutRef.current
     // H-11: Preserve authoritative Data Flow layouts unless an explicit rename/reparent rekey replaced them.
     const merged: SsisLayoutSidecarDto = auth && !options?.replaceDataFlows
@@ -531,9 +657,12 @@ export default function PackageDesignerTab({
         setSaveError(error instanceof Error ? error.message : 'Could not save canvas layout sidecar.')
       })
     }, 350)
-  }, [packageId, ssisStudio])
+  }, [durableStore, packageId, ssisStudio])
 
   const saveLogicalPackage = useCallback((): Promise<boolean> => {
+    if (durableStore) {
+      return durableStore.saveLogicalPackage(packageId)
+    }
     const hist = historyRef.current
     if (!hist) return Promise.resolve(true)
     const requestedLogicalRev = hist.logicalRevision
@@ -601,10 +730,13 @@ export default function PackageDesignerTab({
       }
     })
     return chained
-  }, [packageId, ssisStudio, schedulePortabilityAnalyze])
+  }, [durableStore, packageId, ssisStudio, schedulePortabilityAnalyze])
 
   // H-12: Flush BOTH Control Flow and all dirty Data Flow task sessions sequentially before Run / Validate / WinForms / Save.
   const ensureAllPackageChangesSaved = useCallback(async (): Promise<boolean> => {
+    if (durableStore) {
+      return durableStore.saveAllForPackage(packageId)
+    }
     if (historyRef.current?.isLogicalDirty) {
       const cfOk = await saveLogicalPackage()
       if (!cfOk || !mountedRef.current) return false
@@ -614,13 +746,18 @@ export default function PackageDesignerTab({
       if (!dfOk || !mountedRef.current) return false
     }
     return true
-  }, [saveLogicalPackage])
+  }, [durableStore, packageId, saveLogicalPackage])
 
   const isLogicalDirty = historyRef.current?.isLogicalDirty ?? false
   const logicalRevision = historyRef.current?.logicalRevision ?? 0
 
-  // Integrate with PR 2A's dirty SSIS close guard ONLY when logical .dtsx XML is dirty (Clean Git!)
+  // Integrate with PR 2A's dirty SSIS close guard ONLY when logical .dtsx XML is dirty (Clean Git!).
+  // When backed by PackageDesignerSessionStore, dirty registrations survive React unmount until explicit package close.
   useEffect(() => {
+    if (durableStore) {
+      durableStore.syncControlFlowDirty(packageId)
+      return
+    }
     if (!isLogicalDirty) {
       ssisStudio.markDocumentClean(`pkg:${packageId}`)
       return
@@ -632,7 +769,7 @@ export default function PackageDesignerTab({
       revision: logicalRevision
     }, saveLogicalPackage)
     return () => disp.dispose()
-  }, [isLogicalDirty, logicalRevision, packageId, packageName, projectId, graphMeta?.packageName, ssisStudio, saveLogicalPackage])
+  }, [durableStore, isLogicalDirty, logicalRevision, packageId, packageName, projectId, graphMeta?.packageName, ssisStudio, saveLogicalPackage])
 
   // Helpers to read/write the currently active scope (Control Flow root vs active Event Handler)
   const activeScope = useMemo((): {
@@ -773,15 +910,18 @@ export default function PackageDesignerTab({
 
     if (kind === 'logical') {
       authoritativeLayoutRef.current = nextModel.layout
+      if (durableSession) durableSession.authoritativeLayout = nextModel.layout
       hist.pushLogical(nextModel)
+      if (durableStore) durableStore.syncControlFlowDirty(packageId)
     } else {
       authoritativeLayoutRef.current = nextModel.layout
+      if (durableSession) durableSession.authoritativeLayout = nextModel.layout
       hist.pushLayout(nextModel)
       scheduleLayoutSave(nextModel.layout, postLayoutTransform ? { replaceDataFlows: true } : undefined)
     }
     setModel(nextModel)
     setRevisionTick(t => t + 1)
-  }, [graphMeta, subTab, ehTargetId, ehEventName, scheduleLayoutSave])
+  }, [durableSession, durableStore, graphMeta, packageId, subTab, ehTargetId, ehEventName, scheduleLayoutSave])
 
   const pruneSelectionAgainst = useCallback((nextModel: PackageDesignerModel) => {
     const valid = collectModelEntityIds(nextModel)
@@ -841,7 +981,9 @@ export default function PackageDesignerTab({
     // H-10 / H-11: Preserve and rekey authoritative Data Flow layouts across Control Flow Undo.
     const { layout: mergedLayout, dataFlowsChanged } = syncDataFlowsAcrossHistoryStep(beforeModel, prev)
     authoritativeLayoutRef.current = mergedLayout
+    if (durableSession) durableSession.authoritativeLayout = mergedLayout
     hist.replaceLayoutInPlace(mergedLayout)
+    if (durableStore) durableStore.syncControlFlowDirty(packageId)
     const syncedPrev: PackageDesignerModel = { ...prev, layout: mergedLayout }
     setModel(syncedPrev)
     pruneSelectionAgainst(syncedPrev)
@@ -849,6 +991,7 @@ export default function PackageDesignerTab({
     if (dataFlowsChanged) {
       scheduleLayoutSave(mergedLayout, { replaceDataFlows: true })
     } else if (!hist.isLayoutDirty) {
+      if (durableStore) durableStore.cancelPendingControlFlowLayout(packageId)
       if (layoutTimerRef.current) {
         clearTimeout(layoutTimerRef.current)
         layoutTimerRef.current = null
@@ -857,7 +1000,7 @@ export default function PackageDesignerTab({
     } else if (prev.layout !== beforeModel.layout) {
       scheduleLayoutSave(mergedLayout)
     }
-  }, [syncDataFlowsAcrossHistoryStep, scheduleLayoutSave, pruneSelectionAgainst])
+  }, [durableSession, durableStore, packageId, syncDataFlowsAcrossHistoryStep, scheduleLayoutSave, pruneSelectionAgainst])
 
   const handleRedo = useCallback(() => {
     const hist = historyRef.current
@@ -868,7 +1011,9 @@ export default function PackageDesignerTab({
     // H-10 / H-11: Preserve and rekey authoritative Data Flow layouts across Control Flow Redo.
     const { layout: mergedLayout, dataFlowsChanged } = syncDataFlowsAcrossHistoryStep(beforeModel, next)
     authoritativeLayoutRef.current = mergedLayout
+    if (durableSession) durableSession.authoritativeLayout = mergedLayout
     hist.replaceLayoutInPlace(mergedLayout)
+    if (durableStore) durableStore.syncControlFlowDirty(packageId)
     const syncedNext: PackageDesignerModel = { ...next, layout: mergedLayout }
     setModel(syncedNext)
     pruneSelectionAgainst(syncedNext)
@@ -876,6 +1021,7 @@ export default function PackageDesignerTab({
     if (dataFlowsChanged) {
       scheduleLayoutSave(mergedLayout, { replaceDataFlows: true })
     } else if (!hist.isLayoutDirty) {
+      if (durableStore) durableStore.cancelPendingControlFlowLayout(packageId)
       if (layoutTimerRef.current) {
         clearTimeout(layoutTimerRef.current)
         layoutTimerRef.current = null
@@ -884,7 +1030,7 @@ export default function PackageDesignerTab({
     } else if (next.layout !== beforeModel.layout) {
       scheduleLayoutSave(mergedLayout)
     }
-  }, [syncDataFlowsAcrossHistoryStep, scheduleLayoutSave, pruneSelectionAgainst])
+  }, [durableSession, durableStore, packageId, syncDataFlowsAcrossHistoryStep, scheduleLayoutSave, pruneSelectionAgainst])
 
   const handleDropToolboxItem = useCallback((kind: SsisExecutableKind, position: Point, parentContainerId: string | null) => {
     let createdId = ''
@@ -1164,9 +1310,10 @@ export default function PackageDesignerTab({
     })
   }, [selectedConstraints, activeScope, commitScopeMutation])
 
-  const handleControlFlowViewportChanged = useCallback((camera: Camera) => {
+  const handleControlFlowViewportChanged = useCallback((camera: Camera, scopeKey?: string) => {
     const hist = historyRef.current
     if (!hist || !graphMeta) return
+    durableSession?.cameras.set(scopeKey || graphMeta.refId || 'Package', camera)
     const cur = hist.current
     const authDataFlows = authoritativeLayoutRef.current?.dataFlows ?? cur.layout.dataFlows
     const vp = { x: Math.round(camera.x), y: Math.round(camera.y), zoom: Math.round(camera.scale * 1000) / 1000 }
@@ -1177,11 +1324,12 @@ export default function PackageDesignerTab({
     }
     hist.replaceLayoutInPlace(nextLayout)
     scheduleLayoutSave(nextLayout)
-  }, [graphMeta, scheduleLayoutSave])
+  }, [durableSession, graphMeta, scheduleLayoutSave])
 
   const handleEventHandlerViewportChanged = useCallback((camera: Camera, targetScopeKey: string) => {
     const hist = historyRef.current
     if (!hist || !graphMeta || !targetScopeKey) return
+    durableSession?.cameras.set(targetScopeKey, camera)
     const cur = hist.current
     const authDataFlows = authoritativeLayoutRef.current?.dataFlows ?? cur.layout.dataFlows
     const vp = { x: Math.round(camera.x), y: Math.round(camera.y), zoom: Math.round(camera.scale * 1000) / 1000 }
@@ -1196,7 +1344,11 @@ export default function PackageDesignerTab({
     }
     hist.replaceLayoutInPlace(nextLayout)
     scheduleLayoutSave(nextLayout)
-  }, [graphMeta, activeScope, scheduleLayoutSave])
+  }, [durableSession, graphMeta, activeScope, scheduleLayoutSave])
+
+  const handleCameraLiveChanged = useCallback((camera: Camera, scopeKey: string) => {
+    durableSession?.cameras.set(scopeKey, camera)
+  }, [durableSession])
 
   const handleCreateEventHandler = useCallback((targetId: string, targetRefId: string, eventName: string) => {
     const hist = historyRef.current
@@ -2801,6 +2953,8 @@ export default function PackageDesignerTab({
               openConstraintEditor(constraintId)
             }}
             onViewportChanged={handleControlFlowViewportChanged}
+            initialCamera={durableSession?.cameras.get(graphMeta.refId || 'Package')}
+            onCameraLiveChanged={handleCameraLiveChanged}
             canvasHandleRef={cfCanvasHandleRef}
             emptyMessage="Drag tasks or containers from the SSIS Toolbox onto the canvas, or double-click any item to insert."
           />
@@ -2845,6 +2999,8 @@ export default function PackageDesignerTab({
               openConstraintEditor(constraintId)
             }}
             onViewportChanged={handleEventHandlerViewportChanged}
+            getInitialCamera={scopeKey => durableSession?.cameras.get(scopeKey)}
+            onCameraLiveChanged={handleCameraLiveChanged}
             canvasHandleRef={ehCanvasHandleRef}
           />
         </div>}
@@ -2873,7 +3029,8 @@ export default function PackageDesignerTab({
             flushDirtySessionsRef: flushDataFlowDirtyRef,
             externalReloadSeq: winFormsReloadSeq,
             onRunPackage: () => { void handleStartExecution('package') },
-            onStopExecution: () => { void handleStopExecution() }
+            onStopExecution: () => { void handleStopExecution() },
+            ...(durableStore ? { sessionStore: durableStore } : {})
           }) : <div className="ssis-eh-empty">
             <div className="ssis-eh-empty-card">
               <div className="ssis-eh-empty-icon" aria-hidden="true">
