@@ -362,9 +362,9 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
       const candidateSeq = Math.max(recentSeq, focusFallbackSeq)
       if (candidateSeq <= bestSeq) continue
       if (item.kind === 'dialog') {
-        if (isLivePopout(item.parentId)) {
+        if (!item.window.isMinimized() && item.window.isVisible?.() !== false) {
           bestSeq = candidateSeq
-          bestParentId = item.parentId
+          bestParentId = isLivePopout(item.parentId) ? item.parentId : undefined
         }
       } else if (!item.window.isMinimized() && item.window.isVisible?.() !== false) {
         bestSeq = candidateSeq

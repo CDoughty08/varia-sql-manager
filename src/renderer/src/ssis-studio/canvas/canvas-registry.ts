@@ -74,6 +74,10 @@ function resolveScopePackageId(scope?: DataViewerFindScope): string | undefined 
   return host?.getAttribute('data-ssis-package-id') ?? undefined
 }
 
+function entryWindow(entry: DataViewerFindEntry): Window | undefined {
+  return entry.element ? windowOf(entry.element) : entry.window
+}
+
 export function registerSsisDataViewerFindHandler(
   handler: () => void,
   scope?: DataViewerFindScope
@@ -83,7 +87,7 @@ export function registerSsisDataViewerFindHandler(
   // Replace any prior registration for the exact same (packageId, window) tuple so re-renders stay 1:1.
   for (let i = dataViewerFindEntries.length - 1; i >= 0; i--) {
     const existing = dataViewerFindEntries[i]!
-    if (existing.packageId === packageId && existing.window === win) {
+    if (existing.packageId === packageId && entryWindow(existing) === win) {
       dataViewerFindEntries.splice(i, 1)
     }
   }
@@ -98,9 +102,6 @@ export function registerSsisDataViewerFindHandler(
 export function triggerSsisDataViewerFind(packageId?: string): void {
   if (dataViewerFindEntries.length === 0) return
   const activeWin = windows.active?.() ?? (typeof window !== 'undefined' ? window : undefined)
-  const entryWindow = (entry: DataViewerFindEntry): Window | undefined => (
-    entry.element ? windowOf(entry.element) : entry.window
-  )
 
   if (packageId) {
     for (let i = dataViewerFindEntries.length - 1; i >= 0; i--) {

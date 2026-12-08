@@ -512,7 +512,7 @@ describe('Path A shared WebGLContextBudget in PixiCanvasHost', () => {
     expect(gpu.texturePoolClearCalls).toBeGreaterThanOrEqual(1)
   })
 
-  it('clears drag pin on right-click pointerdown and adopted owner window blur, handles snapshot-less fallback, and debounces hover rehydration', async () => {
+  it('clears drag pin on contextmenu, right-click pointerdown, and adopted owner window blur, handles snapshot-less fallback, and debounces hover rehydration', async () => {
     vi.useFakeTimers()
     const onFailed = vi.fn()
     const popout = new HappyWindow()
@@ -547,7 +547,10 @@ describe('Path A shared WebGLContextBudget in PixiCanvasHost', () => {
       for (const cb of winCallbacks.adoptListeners) cb()
       host0Root.dispatchEvent(new PointerEvent('pointerdown', { button: 0 }))
       popoutWin.dispatchEvent(new Event('blur'))
-      // Also test secondary-button pointerdown (right-click) clears drag pin.
+      // Also test contextmenu clears drag pin (mid-drag right-click opening native menu without pointerup on root).
+      host0Root.dispatchEvent(new PointerEvent('pointerdown', { button: 0 }))
+      host0Root.dispatchEvent(new Event('contextmenu'))
+      // Also test secondary-button pointerdown clears drag pin.
       host0Root.dispatchEvent(new PointerEvent('pointerdown', { button: 0 }))
       host0Root.dispatchEvent(new PointerEvent('pointerdown', { button: 2 }))
 
@@ -624,5 +627,83 @@ describe('Path A shared WebGLContextBudget in PixiCanvasHost', () => {
     expect(destroyedTextures).toContain(readyTex)
     expect(cache.size).toBe(0)
     cache.dispose()
+  })
+
+  it('queues reactivation while a superseded init is still inFlight without double app.init() or slot corruption', async () => {
+    gpu.deferInit = true
+    const onFailed = vi.fn()
+    const root = sizedRoot()
+    const host = new PixiCanvasHost({ root, onReady() {}, onDraw() {}, onFailed })
+    try {
+      expect(host.state).toBe('initializing')
+      expect(gpu.createdApps).toBe(1)
+      expect(getWebGLBudgetStats().inFlightInitCount).toBe(1)
+
+      // Cancel init while still pending, then immediately reactivate BEFORE app1.init() settles.
+      host.setActive(false)
+      expect(host.state).toBe('deferred')
+      host.setActive(true)
+      // Must NOT spawn a second concurrent Application while app1 still holds the inFlight slot!
+      expect(gpu.createdApps).toBe(1)
+      expect(getWebGLBudgetStats().inFlightInitCount).toBe(1)
+      expect(getWebGLBudgetStats().pendingQueueLength).toBe(1)
+
+      // Resolve superseded app1 -> destroyed cleanly, slot released, queued drain starts app2 cleanly.
+      gpu.deferInit = false
+      gpu.deferredInits.shift()!()
+      await flushMicrotasks()
+      await flushMicrotasks()
+
+      expect(gpu.createdApps).toBe(2)
+      expect(gpu.destroyedApps).toBe(1)
+      expect(host.state).toBe('live')
+      expect(getWebGLBudgetStats().liveCount).toBe(1)
+      expect(getWebGLBudgetStats().inFlightInitCount).toBe(0)
+      expect(onFailed).not.toHaveBeenCalled()
+    } finally {
+      host.dispose()
+      expect(getWebGLBudgetStats().liveCount).toBe(0)
+    }
+  })
+
+  it('releases WebGL budget slots cleanly on webglcontextlost and when onReady throws', async () => {
+    // 1. webglcontextlost releases the live slot immediately (liveCount drops to 0 before dispose()).
+    const onLost = vi.fn()
+    const onReleaseLost = vi.fn()
+    const lostHost = new PixiCanvasHost({
+      root: sizedRoot(),
+      onReady() {},
+      onRelease: onReleaseLost,
+      onDraw() {},
+      onFailed: onLost
+    })
+    await flushMicrotasks()
+    expect(getWebGLBudgetStats().liveCount).toBe(1)
+    lostHost.app!.canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }))
+    expect(onLost).toHaveBeenCalledTimes(1)
+    expect(onReleaseLost).toHaveBeenCalledTimes(1)
+    expect(lostHost.state).toBe('failed')
+    expect(lostHost.app).toBeUndefined()
+    expect(getWebGLBudgetStats().liveCount).toBe(0)
+    lostHost.dispose()
+
+    // 2. Throwing inside onReady after markLive releases the live slot and invokes onFailed once.
+    const onReadyFailed = vi.fn()
+    const onReadyRelease = vi.fn()
+    const throwHost = new PixiCanvasHost({
+      root: sizedRoot(),
+      onReady() { throw new Error('scene init failed') },
+      onRelease: onReadyRelease,
+      onDraw() {},
+      onFailed: onReadyFailed
+    })
+    await flushMicrotasks()
+    expect(onReadyFailed).toHaveBeenCalledTimes(1)
+    expect(onReadyRelease).toHaveBeenCalledTimes(1)
+    expect(throwHost.state).toBe('failed')
+    expect(throwHost.app).toBeUndefined()
+    expect(getWebGLBudgetStats().liveCount).toBe(0)
+    expect(getWebGLBudgetStats().inFlightInitCount).toBe(0)
+    throwHost.dispose()
   })
 })

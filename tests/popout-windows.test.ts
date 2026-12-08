@@ -882,6 +882,34 @@ describe('editor popout windows', () => {
     popouts.adopt(childDialog.window, `varia-dialog-ssisEditor-${crypto.randomUUID()}`)
     popouts.closeAll()
     expect(destroyOrder).toEqual(['dialog', 'popout'])
-    void mainFocusSeq
+
+    // Regression: nested dialog D2 opened from a Main-owned dialog D1 (focusSeq > background popout P1 > mainSeq)
+    // stays parented on Main Window rather than being mis-parented onto stale background popout P1.
+    mainFocusSeq = 1
+    const bgPopout = fakeWindow(20)
+    attachBounds(bgPopout.window, { x: 1920, y: 60, width: 900, height: 600 })
+    popouts.adopt(bgPopout.window, `varia-editor-${crypto.randomUUID()}`)
+    bgPopout.focus(true)
+    bgPopout.emit('focus')
+    bgPopout.focus(false)
+
+    // Main-owned dialog D1 opens while Main is active (parentId === undefined), then takes higher focusSeq than bgPopout.
+    mainFocusSeq = 100
+    const mainOwnedD1 = fakeWindow(21)
+    attachBounds(mainOwnedD1.window, { x: 100, y: 100, width: 700, height: 500 })
+    Object.assign(mainOwnedD1.window, { setParentWindow: vi.fn() })
+    popouts.adopt(mainOwnedD1.window, `varia-dialog-ssisEditor-${crypto.randomUUID()}`)
+    expect(mainOwnedD1.window.setParentWindow).toHaveBeenCalledWith(main.window)
+    mainOwnedD1.focus(true)
+    mainOwnedD1.emit('focus')
+    // Simulate bgPopout having an earlier focusSeq > mainSeq=1 while D1 has the highest focusSeq when D2 is already focused on adopt.
+    mainFocusSeq = 1
+    mainOwnedD1.focus(false)
+    const nestedD2 = fakeWindow(22)
+    attachBounds(nestedD2.window, { x: 140, y: 140, width: 640, height: 420 })
+    Object.assign(nestedD2.window, { setParentWindow: vi.fn() })
+    nestedD2.focus(true)
+    popouts.adopt(nestedD2.window, `varia-dialog-ssisExpression-${crypto.randomUUID()}`)
+    expect(nestedD2.window.setParentWindow).toHaveBeenCalledWith(main.window)
   })
 })

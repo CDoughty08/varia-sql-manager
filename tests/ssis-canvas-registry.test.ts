@@ -142,6 +142,25 @@ describe('ssis-canvas-registry cross-realm focus, explicit packageId isolation, 
     triggerSsisDataViewerFind()
     expect(findMain).toHaveBeenCalledTimes(2)
     expect(findPopout).toHaveBeenCalledTimes(1)
+
+    // Deduplication after DOM popout adoption uses dynamic entryWindow(existing) so re-registering replaces the adopted entry.
+    const adoptedEl = document.createElement('div')
+    document.body.append(adoptedEl)
+    const oldHandler = vi.fn()
+    const newHandler = vi.fn()
+    const offOld = registerSsisDataViewerFindHandler(oldHandler, { packageId: 'pkg-adopt', element: adoptedEl })
+    popoutWin.document.body.append(adoptedEl)
+    const offNew = registerSsisDataViewerFindHandler(newHandler, { packageId: 'pkg-adopt', element: adoptedEl })
+    cleanups.push(offOld, offNew)
+
+    vi.spyOn(windows, 'active').mockReturnValue(popoutWin)
+    triggerSsisDataViewerFind('pkg-adopt')
+    expect(newHandler).toHaveBeenCalledTimes(1)
+    expect(oldHandler).not.toHaveBeenCalled()
+    // Disposing newHandler leaves no stale oldHandler behind!
+    offNew()
+    triggerSsisDataViewerFind('pkg-adopt')
+    expect(oldHandler).not.toHaveBeenCalled()
   })
 })
 

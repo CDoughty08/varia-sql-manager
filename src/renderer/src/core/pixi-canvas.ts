@@ -3,34 +3,12 @@
 // Importing 'pixi.js/unsafe-eval' once here replaces generated shader/accessor functions to preserve Varia's strict CSP.
 import 'pixi.js/unsafe-eval'
 import { Application, TexturePool } from 'pixi.js'
-import {
-  hasActiveWebGLContexts,
-  isSurfaceWorkspaceHidden,
-  registerPixiSurface,
-  webglContextBudget,
-  type PixiSurfaceHandle,
-  type WebGLBudgetParticipant
-} from './pixi-lifecycle'
-import {
-  bindHostInteractionListeners,
-  captureWebGLSnapshot,
-  destroyPixiApp,
-  getWebGLContext,
-  readWebGLBackingLimit
-} from './pixi-host-utils'
+import { hasActiveWebGLContexts, isSurfaceWorkspaceHidden, registerPixiSurface, webglContextBudget, type PixiSurfaceHandle, type WebGLBudgetParticipant } from './pixi-lifecycle'
+import { bindHostInteractionListeners, captureWebGLSnapshot, destroyPixiApp, getWebGLContext, readWebGLBackingLimit } from './pixi-host-utils'
 import type { Disposable } from './types'
 import { observeIntersection, observeResize, windowOf, windows } from './windows'
 
-export {
-  computeTextResolution,
-  quantizeTextResolution,
-  snapWorldPosition,
-  createCrispLabelPool,
-  placeCrispLabel,
-  prunePixiTextCache,
-  type MeasureTextWidth,
-  type PixiWorldLike
-} from './pixi-text'
+export { computeTextResolution, quantizeTextResolution, snapWorldPosition, createCrispLabelPool, placeCrispLabel, prunePixiTextCache, type MeasureTextWidth, type PixiWorldLike } from './pixi-text'
 
 /** Clears Pixi's global idle TexturePool only when zero live or initializing PixiCanvasHost contexts remain. */
 export function clearPixiTexturePoolIfIdle(): void {
@@ -89,6 +67,7 @@ export class PixiCanvasHost {
   private _dragging = false
   private _releasing = false
   private initEpoch = 0
+  private inFlightEpoch = 0
   private frame = 0
   private backingLimit = Infinity
   private initializedNotified = false
@@ -326,6 +305,7 @@ export class PixiCanvasHost {
     if (outcome !== 'granted') return
 
     const epoch = ++this.initEpoch
+    this.inFlightEpoch = epoch
     const app = new Application()
     this._app = app
     this._ready = false
@@ -337,13 +317,8 @@ export class PixiCanvasHost {
     let slotSettled = false
     try {
       await app.init({
-        preference: 'webgl',
-        autoStart: false,
-        sharedTicker: false,
-        antialias: true,
-        backgroundAlpha: 0,
-        resolution: this._owner.devicePixelRatio || 1,
-        autoDensity: true
+        preference: 'webgl', autoStart: false, sharedTicker: false, antialias: true, backgroundAlpha: 0,
+        resolution: this._owner.devicePixelRatio || 1, autoDensity: true
       })
 
       const superseded = epoch !== this.initEpoch || this._disposed || !this.shouldBeLive() || this._app !== app
@@ -360,6 +335,7 @@ export class PixiCanvasHost {
       this._ready = true
       this._state = 'live'
       this.everLive = true
+      this.inFlightEpoch = 0
       this.backingLimit = readWebGLBackingLimit(getWebGLContext(app))
       webglContextBudget.markLive(this.participant)
       slotSettled = true
@@ -385,29 +361,51 @@ export class PixiCanvasHost {
         }
       }
     } catch {
-      destroyPixiApp(app, this.contextLost)
-      if (this._app === app) this._app = undefined
-      this._ready = false
       const stale = epoch !== this.initEpoch || this._disposed
       if (!stale) {
+        if (this._app !== app) destroyPixiApp(app, this.contextLost)
         this.enterFailedState()
+        slotSettled = true
+      } else {
+        destroyPixiApp(app, this.contextLost)
+        if (this._app === app) this._app = undefined
+        this._ready = false
       }
     } finally {
-      if (!slotSettled) {
-        webglContextBudget.markReleased(this.participant)
+      if (!slotSettled && this.inFlightEpoch === epoch) {
+        this.inFlightEpoch = 0
+        webglContextBudget.markReleased(this.participant, { preservePending: true })
         clearPixiTexturePoolIfIdle()
       }
     }
   }
 
   private enterFailedState(): void {
+    if (this._state === 'failed') return
+    this.initEpoch++
+    this.inFlightEpoch = 0
     this._state = 'failed'
-    this._ready = false
+    this._dragging = false
     this.cancelFrame()
     this.clearHoverTimer()
     this.clearSnapshot()
     this.interactions.dispose()
-    webglContextBudget.cancelPending(this.participant)
+    const app = this._app
+    const wasReady = this._ready
+    this._ready = false
+    this._app = undefined
+    if (app) {
+      this._releasing = true
+      try {
+        app.canvas?.removeEventListener('webglcontextlost', this.contextLost)
+        if (wasReady) this.options.onRelease?.()
+        destroyPixiApp(app, this.contextLost)
+      } finally {
+        this._releasing = false
+      }
+    }
+    webglContextBudget.markReleased(this.participant)
+    clearPixiTexturePoolIfIdle()
     this.options.onFailed()
   }
 
@@ -539,6 +537,7 @@ export class PixiCanvasHost {
       if (resolution > 0) app.renderer.resize(this.width, this.height, resolution)
       if (!(resolution > 0) || !this.backed(gl, app)) {
         this.cancelFrame()
+        webglContextBudget.markReleased(this.participant)
         this.options.onFailed()
         return
       }

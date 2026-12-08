@@ -246,9 +246,15 @@ export class WebGLContextBudget {
   acquire(participant: WebGLBudgetParticipant, options?: { readonly autoRehydrate?: boolean }): 'granted' | 'queued' | 'refused' {
     const rec = this.records.get(participant)
     if (!rec) return 'refused'
-    if (rec.slot === 'live' || rec.slot === 'inFlight') return 'granted'
+    if (rec.slot === 'live') return 'granted'
 
     const autoRehydrate = Boolean(options?.autoRehydrate)
+    if (rec.slot === 'inFlight') {
+      if (!autoRehydrate) rec.lastUsedSeq = ++this.seq
+      rec.pendingAuto = rec.pending ? (rec.pendingAuto && autoRehydrate) : autoRehydrate
+      rec.pending = true
+      return 'queued'
+    }
     rec.pending = false
     rec.pendingAuto = false
     if (!autoRehydrate) rec.lastUsedSeq = ++this.seq
@@ -291,11 +297,13 @@ export class WebGLContextBudget {
     if (!this.evictingForAcquire) this.scheduleDrain()
   }
 
-  markReleased(participant: WebGLBudgetParticipant): void {
+  markReleased(participant: WebGLBudgetParticipant, options?: { readonly preservePending?: boolean }): void {
     const rec = this.records.get(participant)
     if (!rec) return
-    rec.pending = false
-    rec.pendingAuto = false
+    if (!options?.preservePending) {
+      rec.pending = false
+      rec.pendingAuto = false
+    }
     this.setSlot(rec, 'none')
     if (!this.evictingForAcquire) this.scheduleDrain()
   }
