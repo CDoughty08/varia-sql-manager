@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixes
+
+#### SSIS Studio
+
+- **Fast large-project loading and non-blocking Hot-Exit reopen:** Opening or reopening large SSIS solutions now scans `.dtsx` headers and connection managers in parallel with a hardened single-pass streaming XML reader (skipping heavy `<pipeline>` and `<DTS:DesignTimeProperties>` subtrees until a package is opened), batch-registers workspace handles in Electron Main, eliminates duplicate post-open refreshes, and defers Hot-Exit restoration until after first paint with an inline **Restoring…** status indicator in Solution Explorer and the Start Page.
+
 ## [0.11.0] - 2026-12-07
 
 SSIS Studio for cross\-platform SSIS authoring, packaging, deployment and local, \.NET, remote Windows and hybrid execution; proxy settings and Linux \.deb packaging; virtualized Monaco Messages and T\-SQL syntax parsing; execution plan cost percentages and retained canvas geometry; Table Designer hot exit; expired password changes and Reconnect All; and a broad reliability and performance pass across the workbench\.

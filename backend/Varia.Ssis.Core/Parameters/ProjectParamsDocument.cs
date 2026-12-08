@@ -89,6 +89,12 @@ public static class ProjectParamsSerializer
         return ParseDocument(doc);
     }
 
+    public static ProjectParamsDocument Parse(XDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        return ParseDocument(document);
+    }
+
     public static string Write(ProjectParamsDocument document, bool stripSensitive = false)
     {
         ArgumentNullException.ThrowIfNull(document);

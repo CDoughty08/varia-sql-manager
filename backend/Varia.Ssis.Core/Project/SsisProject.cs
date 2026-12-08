@@ -63,6 +63,12 @@ public static class SsisProjectSerializer
         return ParseDocument(doc, fallbackName);
     }
 
+    public static SsisProject Parse(XDocument document, string? fallbackName = null)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        return ParseDocument(document, fallbackName);
+    }
+
     public static string Write(SsisProject project)
     {
         ArgumentNullException.ThrowIfNull(project);
