@@ -1,0 +1,598 @@
+import type {
+  ScriptLangDiagnosticItem,
+  SsisScriptEditorSession,
+  SsisScriptOpenInput,
+  SsisScriptTierABuildOutcome
+} from '../../../shared/ssis-studio/script-lang'
+import { SnapshotStore } from '../core/store'
+import type { Disposable } from '../core/types'
+import type { PackageDesignerSessionStore, PackageSubTab } from './canvas/PackageDesignerSessionStore'
+import type { SsisPackageNavigationRequest } from './canvas/PackageDesignerTab'
+import type { SemanticDiffSessionStore } from './diff/SemanticDiffSessionStore'
+import type { EnvMatrixSessionStore } from './env-matrix/EnvMatrixSessionStore'
+import type { ProjectParamsSessionStore } from './params/ProjectParamsSessionStore'
+import {
+  normalizeScriptSourcePath,
+  scriptSessionKey,
+  type ScriptSessionStore
+} from './scripts/ScriptSessionStore'
+import type { SemanticDiffInitialTarget } from './SemanticDiffView'
+import {
+  afterCloseDocument,
+  collectWorkspaceValidIds,
+  createSsisSessionStores,
+  dirtyDocIdsForDocument,
+  isSsisDocumentValidForWorkspace,
+  maxConcurrentScriptDocuments,
+  pruneSsisStoresForWorkspace,
+  ssisConnectionsDocId,
+  ssisDiffDocId,
+  ssisEnvMatrixDocId,
+  ssisOverviewDocId,
+  ssisPackageDocId,
+  ssisParamsDocId,
+  ssisScriptDocId,
+  type SsisDocument,
+  type SsisDocumentKind,
+  type SsisDocumentServiceDeps,
+  type SsisDocumentSnapshot
+} from './ssis-document-types'
+import type { VariablesSessionStore } from './variables/VariablesSessionStore'
+
+export {
+  maxConcurrentScriptDocuments,
+  ssisConnectionsDocId,
+  ssisDiffDocId,
+  ssisEnvMatrixDocId,
+  ssisOverviewDocId,
+  ssisPackageDocId,
+  ssisParamsDocId,
+  ssisScriptDocId,
+  type SsisDocument,
+  type SsisDocumentKind,
+  type SsisDocumentServiceDeps,
+  type SsisDocumentSnapshot
+}
+
+/**
+ * Owns ordered open SSIS Studio document tabs (`SsisDocument`), `activeId`, `pinned` state,
+ * close-successor delegation, unified dirty-close confirmation, and all 6 durable session stores
+ * (`packages`, `scripts`, `projectParams`, `envMatrix`, `semanticDiff`, `variables`).
+ * Kept separate from `SsisStudioService` so tab/session lifecycle stays cohesive and modular.
+ */
+export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> implements Disposable {
+  readonly packages: PackageDesignerSessionStore
+  readonly scripts: ScriptSessionStore
+  readonly projectParams: ProjectParamsSessionStore
+  readonly envMatrix: EnvMatrixSessionStore
+  readonly semanticDiff: SemanticDiffSessionStore
+  readonly variables: VariablesSessionStore
+
+  private successor?: (closingId: string) => string | undefined
+  private readonly unsubscribers: (() => void)[] = []
+  private readonly openingScriptKeys = new Map<string, Promise<SsisDocument | undefined>>()
+  private diffCounter = 1
+  private prevSolutionKey = ''
+  private disposed = false
+
+  constructor(private readonly deps: SsisDocumentServiceDeps) {
+    super({ documents: [], activeId: '', busy: false })
+    const { ssisStudio } = deps
+    const stores = createSsisSessionStores(deps)
+    this.packages = stores.packages
+    this.scripts = stores.scripts
+    this.projectParams = stores.projectParams
+    this.envMatrix = stores.envMatrix
+    this.semanticDiff = stores.semanticDiff
+    this.variables = stores.variables
+
+    const initialWs = ssisStudio.getSnapshot().workspace
+    this.prevSolutionKey = initialWs.kind === 'none' ? '' : `${initialWs.kind}:${initialWs.solutionId ?? ''}`
+    this.unsubscribers.push(ssisStudio.subscribe(() => this.syncFromStudio()))
+    if (ssisStudio.onDidDeactivate) {
+      const disp = ssisStudio.onDidDeactivate(() => this.disposeAllSessions())
+      this.unsubscribers.push(() => disp.dispose())
+    }
+  }
+
+  get(id: string): SsisDocument | undefined {
+    return this.getSnapshot().documents.find(doc => doc.id === id)
+  }
+
+  get active(): SsisDocument | undefined {
+    const snap = this.getSnapshot()
+    return snap.activeId ? this.get(snap.activeId) : undefined
+  }
+
+  canPopOut(id: string): boolean {
+    const doc = this.get(id)
+    if (!doc) return false
+    return this.deps.canPopOutDocument ? this.deps.canPopOutDocument(doc) : false
+  }
+
+  useCloseSuccessor(successor: (closingId: string) => string | undefined): Disposable {
+    this.successor = successor
+    return {
+      dispose: () => {
+        if (this.successor === successor) this.successor = undefined
+      }
+    }
+  }
+
+  activate(id: string): void {
+    const snap = this.getSnapshot()
+    const doc = snap.documents.find(d => d.id === id)
+    if (!doc) return
+    if (snap.activeId !== id) {
+      this.publish({ ...snap, activeId: id })
+    }
+    if (doc.kind === 'package' && doc.packageId) {
+      this.variables.followActivePackage({
+        ...(doc.projectId ? { projectId: doc.projectId } : {}),
+        packageId: doc.packageId,
+        packageName: doc.name
+      })
+    }
+  }
+
+  move(id: string, to: number): void {
+    const snap = this.getSnapshot()
+    const from = snap.documents.findIndex(d => d.id === id)
+    if (from < 0) return
+    const clamped = Math.max(0, Math.min(snap.documents.length - 1, to))
+    if (from === clamped) return
+    const next = [...snap.documents]
+    const [item] = next.splice(from, 1)
+    next.splice(clamped, 0, item!)
+    this.publish({ ...snap, documents: next })
+  }
+
+  reorder(ids: readonly string[]): void {
+    const snap = this.getSnapshot()
+    const byId = new Map(snap.documents.map(d => [d.id, d]))
+    const next: SsisDocument[] = []
+    const seen = new Set<string>()
+    for (const id of ids) {
+      const doc = byId.get(id)
+      if (doc && !seen.has(id)) {
+        seen.add(id)
+        next.push(doc)
+      }
+    }
+    for (const doc of snap.documents) {
+      if (!seen.has(doc.id)) next.push(doc)
+    }
+    if (next.length === snap.documents.length && next.every((d, i) => d === snap.documents[i])) return
+    this.publish({ ...snap, documents: next })
+  }
+
+  setPinned(id: string, pinned: boolean): void {
+    const snap = this.getSnapshot()
+    const idx = snap.documents.findIndex(d => d.id === id)
+    if (idx < 0 || snap.documents[idx]!.pinned === pinned) return
+    const updated = snap.documents.map(d => d.id === id ? { ...d, pinned } : d)
+    this.publish({ ...snap, documents: updated })
+  }
+
+  private upsertDocument(doc: SsisDocument, activateDoc = true): SsisDocument {
+    const snap = this.getSnapshot()
+    const idx = snap.documents.findIndex(d => d.id === doc.id)
+    const dirty = this.dirtyDocIdsFor(doc).length > 0
+    if (idx >= 0) {
+      const prev = snap.documents[idx]!
+      const merged: SsisDocument = { ...prev, ...doc, pinned: prev.pinned, dirty }
+      const nextDocs = snap.documents.map((d, i) => (i === idx ? merged : d))
+      this.publish({
+        ...snap,
+        documents: nextDocs,
+        activeId: activateDoc ? merged.id : snap.activeId
+      })
+      return merged
+    }
+    const created: SsisDocument = { ...doc, dirty }
+    this.publish({
+      ...snap,
+      documents: [...snap.documents, created],
+      activeId: activateDoc ? created.id : snap.activeId
+    })
+    return created
+  }
+
+  openPackage(input: {
+    readonly id: string
+    readonly name: string
+    readonly projectId?: string
+    readonly solutionId?: string
+    readonly initialSubTab?: PackageSubTab
+    readonly navigationRequest?: SsisPackageNavigationRequest
+  }): SsisDocument {
+    this.packages.ensure(input.id, input.name, input.projectId, input.initialSubTab)
+    const doc = this.upsertDocument({
+      id: ssisPackageDocId(input.id),
+      kind: 'package',
+      name: input.name,
+      ...(input.solutionId ? { solutionId: input.solutionId } : {}),
+      ...(input.projectId ? { projectId: input.projectId } : {}),
+      packageId: input.id,
+      pinned: false,
+      dirty: false,
+      ...(input.initialSubTab ? { initialSubTab: input.initialSubTab } : {}),
+      ...(input.navigationRequest ? { navigationRequest: input.navigationRequest } : {})
+    })
+    this.variables.followActivePackage({
+      ...(input.projectId ? { projectId: input.projectId } : {}),
+      packageId: input.id,
+      packageName: input.name
+    })
+    return doc
+  }
+
+  registerScriptSession(
+    session: SsisScriptEditorSession,
+    options?: {
+      readonly diagnostics?: readonly ScriptLangDiagnosticItem[]
+      readonly buildOutcome?: SsisScriptTierABuildOutcome | null
+      readonly solutionId?: string
+      readonly activate?: boolean
+    }
+  ): SsisDocument {
+    const key = scriptSessionKey(session.projectId, session.sourcePath)
+    this.scripts.ensureSession(session, {
+      ...(options?.diagnostics ? { initialDiagnostics: options.diagnostics } : {}),
+      ...(options?.buildOutcome !== undefined ? { initialBuildOutcome: options.buildOutcome } : {})
+    })
+    return this.upsertDocument({
+      id: ssisScriptDocId(session.projectId, session.sourcePath),
+      kind: 'script',
+      name: session.scriptName,
+      ...(options?.solutionId ? { solutionId: options.solutionId } : {}),
+      projectId: session.projectId,
+      ...(session.packageId ? { packageId: session.packageId } : {}),
+      scriptKey: key,
+      pinned: false,
+      dirty: false
+    }, options?.activate ?? true)
+  }
+
+  async openScript(
+    input: SsisScriptOpenInput & { readonly solutionId?: string }
+  ): Promise<SsisDocument | undefined> {
+    const normalizedPath = normalizeScriptSourcePath(input.sourcePath)
+    const key = scriptSessionKey(input.projectId, normalizedPath)
+    const docId = ssisScriptDocId(input.projectId, normalizedPath)
+    const existingDoc = this.get(docId)
+    if (existingDoc && this.scripts.has(key)) {
+      this.activate(docId)
+      return existingDoc
+    }
+    const existingInFlight = this.openingScriptKeys.get(key)
+    if (existingInFlight) return existingInFlight
+
+    const openFn = this.deps.scriptApi?.openScript
+    if (!openFn) return undefined
+    if (this.scripts.size + this.openingScriptKeys.size >= maxConcurrentScriptDocuments) {
+      throw new Error(`Maximum of ${maxConcurrentScriptDocuments} concurrent C# script tabs reached. Close an open script tab first.`)
+    }
+
+    const run = (async (): Promise<SsisDocument | undefined> => {
+      this.publish({ ...this.getSnapshot(), busy: true })
+      try {
+        const res = await openFn({
+          projectId: input.projectId,
+          sourcePath: input.sourcePath,
+          ...(input.scriptName ? { scriptName: input.scriptName } : {}),
+          ...(input.packageName ? { packageName: input.packageName } : {}),
+          ...(input.packageId ? { packageId: input.packageId } : {}),
+          ...(input.targetId ? { targetId: input.targetId } : {}),
+          ...(input.kind ? { kind: input.kind } : {})
+        })
+        if (this.disposed) return undefined
+        if (!res.ok) throw new Error(res.error)
+        return this.registerScriptSession(res.value, {
+          ...(input.solutionId ? { solutionId: input.solutionId } : {}),
+          activate: true
+        })
+      } finally {
+        if (!this.disposed) {
+          const cur = this.getSnapshot()
+          if (cur.busy) this.publish({ ...cur, busy: false })
+        }
+      }
+    })()
+
+    this.openingScriptKeys.set(key, run)
+    try {
+      return await run
+    } finally {
+      if (this.openingScriptKeys.get(key) === run) {
+        this.openingScriptKeys.delete(key)
+      }
+    }
+  }
+
+  /** Updates an open script document in place when `setScriptTier` mints a new Roslyn `sessionId`. */
+  updateScriptSession(scriptKey: string, nextSession: SsisScriptEditorSession): SsisDocument | undefined {
+    const record = this.scripts.updateSessionInPlace(scriptKey, nextSession)
+    const snap = this.getSnapshot()
+    const existing = snap.documents.find(d => d.kind === 'script' && d.scriptKey === scriptKey)
+    if (!existing) return undefined
+    const nextDoc: SsisDocument = {
+      ...existing,
+      name: record.session.scriptName,
+      dirty: this.dirtyDocIdsFor(existing).length > 0
+    }
+    this.publish({
+      ...snap,
+      documents: snap.documents.map(d => (d.id === existing.id ? nextDoc : d))
+    })
+    return nextDoc
+  }
+
+  openProjectParams(projectId: string, projectName: string, solutionId?: string): SsisDocument {
+    this.projectParams.ensure(projectId, projectName)
+    return this.upsertDocument({
+      id: ssisParamsDocId(projectId),
+      kind: 'projectParams',
+      name: `Project.params — ${projectName}`,
+      ...(solutionId ? { solutionId } : {}),
+      projectId,
+      pinned: false,
+      dirty: false
+    })
+  }
+
+  openEnvMatrix(projectId: string, projectName: string, solutionId?: string): SsisDocument {
+    this.envMatrix.ensure(projectId, projectName)
+    return this.upsertDocument({
+      id: ssisEnvMatrixDocId(projectId),
+      kind: 'envMatrix',
+      name: `Env Matrix — ${projectName}`,
+      ...(solutionId ? { solutionId } : {}),
+      projectId,
+      pinned: false,
+      dirty: false
+    })
+  }
+
+  openConnections(projectId: string, projectName: string, solutionId?: string): SsisDocument {
+    return this.upsertDocument({
+      id: ssisConnectionsDocId(projectId),
+      kind: 'connections',
+      name: `Connections — ${projectName}`,
+      ...(solutionId ? { solutionId } : {}),
+      projectId,
+      pinned: false,
+      dirty: false
+    })
+  }
+
+  openOverview(solutionId: string | undefined, name: string): SsisDocument {
+    return this.upsertDocument({
+      id: ssisOverviewDocId(solutionId),
+      kind: 'overview',
+      name: name || 'Solution Overview',
+      ...(solutionId ? { solutionId } : {}),
+      pinned: false,
+      dirty: false
+    })
+  }
+
+  openSemanticDiff(target?: SemanticDiffInitialTarget & {
+    readonly id?: string
+    readonly name?: string
+    readonly solutionId?: string
+  }): SsisDocument {
+    const diffId = target?.id ?? `diff-${this.diffCounter++}`
+    this.semanticDiff.ensure(diffId, {
+      ...(target?.projectId ? { projectId: target.projectId } : {}),
+      ...(target?.initialMode ? { initialMode: target.initialMode } : {})
+    })
+    return this.upsertDocument({
+      id: ssisDiffDocId(diffId),
+      kind: 'semanticDiff',
+      name: target?.name ?? 'Semantic Git Diff',
+      ...(target?.solutionId ? { solutionId: target.solutionId } : {}),
+      ...(target?.projectId ? { projectId: target.projectId } : {}),
+      ...(target?.packageId ? { packageId: target.packageId } : {}),
+      diffId,
+      pinned: false,
+      dirty: false,
+      ...(target ? {
+        initialDiffTarget: {
+          ...(target.projectId ? { projectId: target.projectId } : {}),
+          ...(target.packageId ? { packageId: target.packageId } : {}),
+          ...(target.relativePath ? { relativePath: target.relativePath } : {}),
+          ...(target.initialMode ? { initialMode: target.initialMode } : {})
+        }
+      } : {})
+    })
+  }
+
+  dirtyDocIdsFor(doc: SsisDocument): readonly string[] {
+    return dirtyDocIdsForDocument(doc, this.deps.ssisStudio.getSnapshot().dirtyDocuments, this.scripts)
+  }
+
+  isDirty(id: string): boolean {
+    const doc = this.get(id)
+    return doc ? this.dirtyDocIdsFor(doc).length > 0 : false
+  }
+
+  async save(id: string): Promise<boolean> {
+    const doc = this.get(id)
+    if (!doc) return true
+    const dirtyIds = this.dirtyDocIdsFor(doc)
+    for (const dirtyId of dirtyIds) {
+      const ok = await this.deps.ssisStudio.dirtyCloseGuard.saveDocument(dirtyId)
+      if (!ok) return false
+    }
+    return true
+  }
+
+  async saveAll(): Promise<boolean> {
+    return this.deps.ssisStudio.saveAllDirty()
+  }
+
+  private disposeStoreEntryFor(doc: SsisDocument): void {
+    if (doc.kind === 'package' && doc.packageId) {
+      this.packages.disposePackage(doc.packageId)
+    } else if (doc.kind === 'script' && doc.scriptKey) {
+      this.scripts.disposeSession(doc.scriptKey, { closeMainSession: true })
+    } else if (doc.kind === 'projectParams' && doc.projectId) {
+      this.projectParams.disposeProject(doc.projectId)
+    } else if (doc.kind === 'envMatrix' && doc.projectId) {
+      this.envMatrix.disposeProject(doc.projectId)
+    } else if (doc.kind === 'semanticDiff' && doc.diffId) {
+      this.semanticDiff.disposeDiff(doc.diffId)
+    }
+  }
+
+  async close(id: string, options?: { readonly force?: boolean }): Promise<boolean> {
+    const doc = this.get(id)
+    if (!doc) return true
+    if (!options?.force) {
+      const dirtyIds = this.dirtyDocIdsFor(doc)
+      for (const dirtyId of dirtyIds) {
+        const ok = await this.deps.ssisStudio.confirmDirtyDocument(dirtyId)
+        if (!ok || this.disposed) return false
+      }
+    }
+    const latest = this.get(id)
+    if (!latest) return true
+
+    const snap = this.getSnapshot()
+    const nextDocs = snap.documents.filter(d => d.id !== id)
+    let nextActive = snap.activeId
+    if (snap.activeId === id) {
+      const preferred = this.successor?.(id)
+      nextActive = preferred && nextDocs.some(d => d.id === preferred)
+        ? preferred
+        : afterCloseDocument(snap.documents, id)
+    }
+    this.disposeStoreEntryFor(latest)
+    this.publish({ ...snap, documents: nextDocs, activeId: nextActive })
+
+    if (nextActive) {
+      const activeDoc = nextDocs.find(d => d.id === nextActive)
+      if (activeDoc?.kind === 'package' && activeDoc.packageId) {
+        this.variables.followActivePackage({
+          ...(activeDoc.projectId ? { projectId: activeDoc.projectId } : {}),
+          packageId: activeDoc.packageId,
+          packageName: activeDoc.name
+        })
+      }
+    }
+    return true
+  }
+
+  private async closeMany(ids: readonly string[], options?: { readonly force?: boolean }): Promise<boolean> {
+    for (const id of ids) {
+      if (!await this.close(id, options)) return false
+    }
+    return true
+  }
+
+  closeOthers(keepId: string): Promise<boolean> {
+    return this.closeMany(this.getSnapshot().documents.filter(d => d.id !== keepId && !d.pinned).map(d => d.id))
+  }
+
+  closeToRight(id: string): Promise<boolean> {
+    const docs = this.getSnapshot().documents
+    const idx = docs.findIndex(d => d.id === id)
+    if (idx < 0) return Promise.resolve(true)
+    return this.closeMany(docs.slice(idx + 1).filter(d => !d.pinned).map(d => d.id))
+  }
+
+  closeAll(options?: { readonly force?: boolean }): Promise<boolean> {
+    return this.closeMany(this.getSnapshot().documents.map(d => d.id), options)
+  }
+
+  private syncFromStudio(): void {
+    if (this.disposed) return
+    const studioSnap = this.deps.ssisStudio.getSnapshot()
+    const ws = studioSnap.workspace
+    const nextSolutionKey = ws.kind === 'none' ? '' : `${ws.kind}:${ws.solutionId ?? ''}`
+    const workspaceCleared = ws.kind === 'none'
+    const solutionChanged = !workspaceCleared && this.prevSolutionKey !== '' && this.prevSolutionKey !== nextSolutionKey
+    this.prevSolutionKey = nextSolutionKey
+
+    const { loadedProjectIds, validPackageIds } = collectWorkspaceValidIds(ws)
+
+    // Propagate updated workspace/project trust into live ScriptSessionStore records.
+    for (const p of ws.projects) {
+      if (p.state === 'loaded') {
+        this.scripts.updateTrustForProject(p.id, p.trusted)
+      }
+    }
+
+    pruneSsisStoresForWorkspace(
+      {
+        packages: this.packages,
+        scripts: this.scripts,
+        projectParams: this.projectParams,
+        envMatrix: this.envMatrix,
+        semanticDiff: this.semanticDiff,
+        variables: this.variables
+      },
+      { solutionChanged, workspaceCleared, loadedProjectIds, validPackageIds }
+    )
+
+    // Prune invalid documents and refresh `dirty` flag on remaining documents.
+    const snap = this.getSnapshot()
+    let changed = false
+    const kept: SsisDocument[] = []
+    for (const doc of snap.documents) {
+      const valid = isSsisDocumentValidForWorkspace(doc, {
+        solutionChanged,
+        workspaceCleared,
+        loadedProjectIds,
+        validPackageIds,
+        hasDiff: diffId => this.semanticDiff.has(diffId)
+      })
+      if (!valid) {
+        changed = true
+        continue
+      }
+      const dirty = this.dirtyDocIdsFor(doc).length > 0
+      if (dirty !== doc.dirty) {
+        kept.push({ ...doc, dirty })
+        changed = true
+      } else {
+        kept.push(doc)
+      }
+    }
+
+    if (changed) {
+      const nextActive = snap.activeId && kept.some(d => d.id === snap.activeId)
+        ? snap.activeId
+        : (kept[0]?.id ?? '')
+      this.publish({ ...snap, documents: kept, activeId: nextActive })
+    }
+  }
+
+  disposeAllSessions(): void {
+    this.packages.disposeAll()
+    this.scripts.disposeAll({ closeMainSession: true })
+    this.projectParams.disposeAll()
+    this.envMatrix.disposeAll()
+    this.semanticDiff.disposeAll()
+    this.variables.disposeAll()
+    const snap = this.getSnapshot()
+    if (snap.documents.length > 0 || snap.activeId !== '') {
+      this.publish({ documents: [], activeId: '', busy: false })
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.openingScriptKeys.clear()
+    this.unsubscribers.splice(0).forEach(stop => stop())
+    this.packages.dispose()
+    this.scripts.dispose()
+    this.projectParams.dispose()
+    this.envMatrix.dispose()
+    this.semanticDiff.dispose()
+    this.variables.dispose()
+    this.clearListeners()
+  }
+}

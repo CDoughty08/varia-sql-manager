@@ -9,6 +9,7 @@ import type {
 } from '../../../../shared/ssis-studio/graph'
 import type { SsisNodeHeatMetric } from '../../../../shared/ssis-studio/perf'
 import type { SsisPortabilityTier } from '../../../../shared/ssis-studio/portability'
+import type { PackageDesignerSessionStore } from './PackageDesignerSessionStore'
 
 export interface SsisCanvasCommandHandler {
   readonly packageId: string
@@ -134,6 +135,7 @@ export interface SsisDataFlowSlotProps {
   readonly externalReloadSeq?: number
   readonly onRunPackage?: () => void
   readonly onStopExecution?: () => void
+  readonly sessionStore?: PackageDesignerSessionStore
 }
 
 export type SsisDataFlowRenderer = (props: SsisDataFlowSlotProps) => ReactNode
