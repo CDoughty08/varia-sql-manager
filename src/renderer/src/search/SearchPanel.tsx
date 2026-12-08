@@ -210,6 +210,8 @@ function Marked({ text, range, approximate }: { readonly text: string; readonly 
 }
 const fuzzyLabel = 'Fuzzy Match'
 const fuzzyTitle = 'Fuzzy Match: names also match with typos or by sound (not with regular expressions)'
+const ignoreDeclarationLabel = 'Ignore object declaration'
+const ignoreDeclarationTitle = 'Ignore object declaration: skip the object’s own CREATE/ALTER name header when searching definitions'
 
 /**
  * Where a hit is, for its row: a server object's folders below the server (Security › Logins), a database's Databases folder,
@@ -1062,12 +1064,12 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const indexes = spanning ? allIndexes ?? emptyIndexes : entry ? { [state.connectionId]: entry } : emptyIndexes
   const result = state.result
   const set = (patch: Partial<SearchQueryState>) => objectSearch.setQuery(searchId, patch)
-  const toggle = (key: 'caseSensitive' | 'wholeWord' | 'regex' | 'fuzzy', label: string, icon: 'case-sensitive' | 'whole-word' | 'regex' | 'fuzzy-match', title = label) => {
-    // Fuzzy Match keeps its setting while Regex is on, but cannot apply.
-    const off = key === 'fuzzy' && state.regex
+  const toggle = (key: 'caseSensitive' | 'wholeWord' | 'regex' | 'fuzzy' | 'ignoreDeclaration', label: string, icon: 'case-sensitive' | 'whole-word' | 'regex' | 'fuzzy-match' | 'references', title = label) => {
+    // Fuzzy Match keeps its setting while Regex is on, and Ignore object declaration keeps its setting while scope is Names.
+    const off = (key === 'fuzzy' && state.regex) || (key === 'ignoreDeclaration' && state.scope === 'names')
     return <button type="button" className="icon-button object-search-toggle" aria-pressed={state[key] && !off} aria-label={label} title={title} disabled={off} onClick={() => set({ [key]: !state[key] })}><Icon name={icon} /></button>
   }
-  const optionsActive = state.caseSensitive || state.wholeWord || state.regex || state.fuzzy
+  const optionsActive = state.caseSensitive || state.wholeWord || state.regex || state.fuzzy || (!state.ignoreDeclaration && state.scope !== 'names')
   /** Copy on a focused hit (its key, or Edit › Copy's copy event) copies the hit's name; hits have no text to select. */
   const copyName = (event: { preventDefault(): void }) => {
     event.preventDefault()
@@ -1353,7 +1355,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const openPaneInTab = () => {
     try {
       objectSearch.open(state.connectionId, state.text, false, undefined, state.fuzzy, {
-        scope: state.scope, types: state.types, caseSensitive: state.caseSensitive, wholeWord: state.wholeWord, regex: state.regex
+        scope: state.scope, types: state.types, caseSensitive: state.caseSensitive, wholeWord: state.wholeWord, regex: state.regex, ignoreDeclaration: state.ignoreDeclaration
       })
     } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Search Objects could not open.') }
   }
@@ -1372,7 +1374,10 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
             <label className="object-search-check" title={fuzzyTitle}>
               <input type="checkbox" checked={state.fuzzy && !state.regex} disabled={state.regex} onChange={() => set({ fuzzy: !state.fuzzy })} /><span>{fuzzyLabel}</span>
             </label>
-          </SearchPopover> : <>{toggle('caseSensitive', 'Match Case', 'case-sensitive')}{toggle('wholeWord', 'Match Whole Word', 'whole-word')}{toggle('regex', 'Use Regular Expression', 'regex')}{toggle('fuzzy', fuzzyLabel, 'fuzzy-match', fuzzyTitle)}</>}
+            <label className="object-search-check" title={ignoreDeclarationTitle}>
+              <input type="checkbox" checked={state.ignoreDeclaration && state.scope !== 'names'} disabled={state.scope === 'names'} onChange={() => set({ ignoreDeclaration: !state.ignoreDeclaration })} /><span>{ignoreDeclarationLabel}</span>
+            </label>
+          </SearchPopover> : <>{toggle('caseSensitive', 'Match Case', 'case-sensitive')}{toggle('wholeWord', 'Match Whole Word', 'whole-word')}{toggle('regex', 'Use Regular Expression', 'regex')}{toggle('fuzzy', fuzzyLabel, 'fuzzy-match', fuzzyTitle)}{toggle('ignoreDeclaration', ignoreDeclarationLabel, 'references', ignoreDeclarationTitle)}</>}
         </div>
         {pane && inlineTools}
       </div>

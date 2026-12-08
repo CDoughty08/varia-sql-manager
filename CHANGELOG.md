@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### New and improved
+
+#### Search Objects
+
+- **Ignore object declaration in definition searches:** Added an **Ignore object declaration** option \(on by default when searching definitions\) in Search Objects and Object Explorer's Search options so searching definitions skips each T\-SQL module's own `CREATE [OR ALTER] | ALTER <kind> <name>` header name across both hot and cold searches while keeping body references, comments, triggers' `ON` targets, parameters, and explicit `CREATE` queries searchable\.
+
+### Fixes
+
+#### Query editor
+
+- **Split-pane Find and Replace close button hover flicker:** Prevented compact Monaco widget tooltips from wrapping onto multiple lines over the Find and Replace Close button or intercepting pointer clicks in side\-by\-side split editors\.
+
 ## [0.11.0] - 2026-12-07
 
 SSIS Studio for cross\-platform SSIS authoring, packaging, deployment and local, \.NET, remote Windows and hybrid execution; proxy settings and Linux \.deb packaging; virtualized Monaco Messages and T\-SQL syntax parsing; execution plan cost percentages and retained canvas geometry; Table Designer hot exit; expired password changes and Reconnect All; and a broad reliability and performance pass across the workbench\.

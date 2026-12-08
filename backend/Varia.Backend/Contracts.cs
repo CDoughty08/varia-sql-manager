@@ -606,9 +606,11 @@ internal sealed record ObjectIndexResult(ObjectIndexStatus Status, long ElapsedM
 internal sealed record ObjectIndexStatusArgs(string ConnectionId);
 /// <summary>explorer.search: In is names, definitions or all; Kinds and Database narrow it; Limit is at most 1000 hits; Match is
 /// exact (the default) or fuzzy, which adds approximate name matches and cannot go with Regex; Surface is quick, explorer or tab:&lt;id&gt;
-/// (at most 48 characters) and only tab: starts a live on-disk scan.</summary>
+/// (at most 48 characters) and only tab: starts a live on-disk scan; IgnoreDeclaration (default true) skips a SQL module's own
+/// CREATE/ALTER name header when matching definitions.</summary>
 internal sealed record ObjectSearchArgs(string ConnectionId, string RequestId, string Text, bool? CaseSensitive = null, bool? WholeWord = null, bool? Regex = null, string? In = null,
-    List<string>? Kinds = null, string? Database = null, int? Limit = null, string? Match = null, string? Project = null, string? Dataset = null, string? Surface = null);
+    List<string>? Kinds = null, string? Database = null, int? Limit = null, string? Match = null, string? Project = null, string? Dataset = null, string? Surface = null,
+    bool? IgnoreDeclaration = null);
 /// <summary>Internal key identifying a sent hit for in-place cold definition patches: unit key, read stamp and entry index.</summary>
 internal sealed record SearchHitKey(string Unit, long Stamp, int Entry);
 /// <summary>A cold definition match patching an already-sent row in place; never adds to Total.</summary>

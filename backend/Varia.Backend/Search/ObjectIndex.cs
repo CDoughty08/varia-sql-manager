@@ -2539,7 +2539,7 @@ internal static class IndexClock
 /// <summary>What a search asks: its text and options, where to look, and how many hits to answer. Fuzzy adds approximate name
 /// matches (<see cref="FuzzyName"/>) below the exact ones; it never applies to a regular expression or to definitions.</summary>
 internal sealed record SearchQuery(string Text, bool CaseSensitive, bool WholeWord, bool Regex, bool Names, bool Definitions, IReadOnlySet<string>? Kinds, string? Database, int Limit,
-    bool Fuzzy = false, string? Project = null, string? Dataset = null)
+    bool Fuzzy = false, string? Project = null, string? Dataset = null, bool IgnoreDeclaration = true)
 {
     /// <summary>The BigQuery kinds split by subtype, each a filter of its own (src/shared/explorer/search.ts bigQuerySearchTypes): a plain
     /// kind keeps only its shapes without one of these subtypes.</summary>
@@ -2943,7 +2943,8 @@ internal static class IndexSearch
         }
         var definitionAt = -1;
         var definitionLength = 0;
-        if (from < 0 && !(query.Definitions && table.StoredDefinition(at) is { } stored && FindDefinition(stored, matcher, scratch, out definitionAt, out definitionLength)))
+        if (from < 0 && !(query.Definitions && table.StoredDefinition(at) is { } stored
+            && FindDefinition(stored, matcher, scratch, query.IgnoreDeclaration && ModuleDeclaration.IsModuleKind(table.Kind(at)), out definitionAt, out definitionLength)))
         {
             candidate = default;
             return false;
@@ -2952,9 +2953,15 @@ internal static class IndexSearch
         return true;
     }
 
+    /// <summary>Whether a match at <c>[index, index + length)</c> lies strictly inside a declaration skip span <c>[skipStart, skipEnd)</c>.
+    /// Requiring <c>index &lt; skipEnd</c> guarantees advancing to <paramref name="skipEnd"/> always moves strictly forward, even for zero-length regex matches.</summary>
+    internal static bool IsInsideSpan(int index, int length, int skipStart, int skipEnd) =>
+        skipEnd > skipStart && index >= skipStart && index < skipEnd && index + length <= skipEnd;
+
     /// <summary>Finds the first match in a stored definition, using the direct UTF-8 byte fast-path on packed definitions
-    /// for ASCII/ordinal literal queries to skip UTF-8 to UTF-16 transcoding.</summary>
-    internal static bool FindDefinition(object stored, SearchMatcher matcher, PackedText.Scratch scratch, out int index, out int length)
+    /// for ASCII/ordinal literal queries to skip UTF-8 to UTF-16 transcoding. When <paramref name="ignoreDeclaration"/> is true,
+    /// the module header is parsed lazily only if a match is found.</summary>
+    internal static bool FindDefinition(object stored, SearchMatcher matcher, PackedText.Scratch scratch, bool ignoreDeclaration, out int index, out int length)
     {
         if (stored is PackedText packed && matcher.CanMatchUtf8(packed.Length == packed.ByteLength))
         {
@@ -2965,9 +2972,19 @@ internal static class IndexSearch
                 return false;
             }
             index = packed.Length == packed.ByteLength ? byteIndex : Encoding.UTF8.GetCharCount(utf8[..byteIndex]);
-            return true;
+            if (!ignoreDeclaration) return true;
+            // Lazy header parse: only runs on definitions that actually matched.
+            var decoded = DefinitionText.Read(stored, scratch);
+            if (!ModuleDeclaration.TryFindNameSpan(decoded, out var skipStart, out var skipEnd) || !IsInsideSpan(index, length, skipStart, skipEnd))
+                return true;
+            return matcher.Find(decoded, skipEnd, out index, out length);
         }
-        return matcher.Find(DefinitionText.Read(stored, scratch), 0, out index, out length);
+        var text = DefinitionText.Read(stored, scratch);
+        var prepared = matcher.Prepare(text);
+        if (!matcher.FindPrepared(prepared, 0, out index, out length)) return false;
+        if (ignoreDeclaration && ModuleDeclaration.TryFindNameSpan(text, out var nameStart, out var nameEnd) && IsInsideSpan(index, length, nameStart, nameEnd))
+            return matcher.FindPrepared(prepared, nameEnd, out index, out length);
+        return true;
     }
 
     /// <summary>The result of a hit the search answers: its definition's match count and preview, its ref and its date. Once the
@@ -2983,22 +3000,48 @@ internal static class IndexSearch
         var stored = query.Definitions ? table.StoredDefinition(at) : null;
         var text = stored is not null && !(first < 0 && late) ? DefinitionText.Read(stored, scratch) : default;
         var input = matcher.Prepare(text);
+        var ignoreDecl = query.IgnoreDeclaration && stored is not null && ModuleDeclaration.IsModuleKind(table.Kind(at));
+        var skipStart = 0;
+        var skipEnd = 0;
+        var hasSkip = false;
         if (query.Definitions && stored is not null && first < 0 && late) stopped = true;
-        else if (query.Definitions && stored is not null && (first >= 0 || matcher.FindPrepared(input, 0, out first, out size)))
+        else if (query.Definitions && stored is not null)
         {
-            var count = 1;
-            var next = first + Math.Max(1, size);
-            for (; !late && count < limits.MatchesCounted && next <= text.Length && matcher.FindPrepared(input, next, out var again, out var width); count++)
+            var matched = first >= 0;
+            if (!matched)
             {
-                next = again + Math.Max(1, width);
-                token.ThrowIfCancellationRequested();
-                late = watch.Elapsed > limits.SearchBudget;
+                matched = matcher.FindPrepared(input, 0, out first, out size);
+                if (matched && ignoreDecl)
+                {
+                    hasSkip = ModuleDeclaration.TryFindNameSpan(text, out skipStart, out skipEnd);
+                    if (hasSkip && IsInsideSpan(first, size, skipStart, skipEnd))
+                        matched = matcher.FindPrepared(input, skipEnd, out first, out size);
+                }
             }
-            // The loop ended on the budget alone, with more of the definition left to search: the count is only a lower bound. (From
-            // the definition's very end only an empty regular expression match could follow, which is not worth a partial answer.)
-            var uncounted = late && count < limits.MatchesCounted && next < text.Length;
-            stopped |= uncounted;
-            definition = Preview(text, first, size, count, limits.PreviewChars, table.DefinitionCut(at)) with { Uncounted = uncounted ? true : null };
+            if (matched)
+            {
+                if (ignoreDecl && !hasSkip)
+                    hasSkip = ModuleDeclaration.TryFindNameSpan(text, out skipStart, out skipEnd);
+                var count = 1;
+                var next = first + Math.Max(1, size);
+                while (!late && count < limits.MatchesCounted && next <= text.Length && matcher.FindPrepared(input, next, out var again, out var width))
+                {
+                    if (hasSkip && IsInsideSpan(again, width, skipStart, skipEnd))
+                    {
+                        next = skipEnd;
+                        continue;
+                    }
+                    count++;
+                    next = again + Math.Max(1, width);
+                    token.ThrowIfCancellationRequested();
+                    late = watch.Elapsed > limits.SearchBudget;
+                }
+                // The loop ended on the budget alone, with more of the definition left to search: the count is only a lower bound. (From
+                // the definition's very end only an empty regular expression match could follow, which is not worth a partial answer.)
+                var uncounted = late && count < limits.MatchesCounted && next < text.Length;
+                stopped |= uncounted;
+                definition = Preview(text, first, size, count, limits.PreviewChars, table.DefinitionCut(at)) with { Uncounted = uncounted ? true : null };
+            }
         }
         var parent = table.Parent(at);
         var via = table.Via(at);

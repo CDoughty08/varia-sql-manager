@@ -21,6 +21,7 @@ internal static class SearchChecks
         Sql(check);
         Matcher(check);
         Ranking(check);
+        DeclarationFilter(check);
         Fuzzy(check);
         Deadline(check);
         Qualified(check);
@@ -201,9 +202,9 @@ internal static class SearchChecks
     private static readonly ObjectIndexStatus Ready = new("ready", 2, 2, 7, 1, 0, [], true);
 
     private static ObjectSearchResult Search(ConnectionIndex index, string text, bool names = true, bool definitions = true, int limit = 200, HashSet<string>? kinds = null, string? database = null,
-        bool wholeWord = false, ObjectIndexLimits? limits = null, CancellationToken token = default, bool fuzzy = false, bool regex = false, bool caseSensitive = false) =>
+        bool wholeWord = false, ObjectIndexLimits? limits = null, CancellationToken token = default, bool fuzzy = false, bool regex = false, bool caseSensitive = false, bool ignoreDeclaration = true) =>
         // The default budget is widened so a starved CI runner cannot turn a small search partial; Deadline sets its own.
-        IndexSearch.Run(index, new(text, caseSensitive, wholeWord, regex, names, definitions, kinds, database, limit, fuzzy), Make(text, caseSensitive: caseSensitive, wholeWord: wholeWord, regex: regex), limits ?? new ObjectIndexLimits { SearchBudget = TimeSpan.FromMinutes(1) }, Ready, token);
+        IndexSearch.Run(index, new(text, caseSensitive, wholeWord, regex, names, definitions, kinds, database, limit, fuzzy, IgnoreDeclaration: ignoreDeclaration), Make(text, caseSensitive: caseSensitive, wholeWord: wholeWord, regex: regex), limits ?? new ObjectIndexLimits { SearchBudget = TimeSpan.FromMinutes(1) }, Ready, token);
 
     /// <summary>Fuzzy Match: how names split into words, the sound key, the bounded edit distance, and how approximate hits rank
     /// below exact ones, mark their words, honour Whole Word and dots, and leave definitions exact.</summary>
@@ -471,7 +472,9 @@ internal static class SearchChecks
         result = Search(index, "customer_id", names: false);
         check(result.Hits is [{ Label: "dbo.usp_GetOrders", Definition: { Line: 3, Matches: 1 } }], "a definition search finds the module and the match's line");
         result = Search(index, "orders", names: false);
-        check(result.Hits is [{ Definition.Matches: 3 }], "a definition hit counts every match in the module");
+        check(result.Hits is [{ Definition: { Line: 3, Matches: 2 } }], "a definition hit skips the object's own declaration name by default and counts every remaining match in the module");
+        result = Search(index, "orders", names: false, ignoreDeclaration: false);
+        check(result.Hits is [{ Definition: { Line: 1, Matches: 3 } }], "with ignoreDeclaration off, a definition hit counts the declaration name too");
         result = Search(index, "Order*s", names: false, wholeWord: true);
         check(result.Hits is [{ Definition: { Line: 3, Matches: 2 } match }] && match.Preview.Substring(match.Range[0], match.Range[1]) == "Orders",
             "a whole-word wildcard definition hit counts each whole match at its own offset: " + JsonSerializer.Serialize(result.Hits.Select(hit => hit.Definition)));
@@ -488,6 +491,103 @@ internal static class SearchChecks
         check(result.Partial && result.Total == 6 && result.Hits.Count == 3, "past the candidate cap a search is partial but counts on");
         result = Search(index, "Orders", wholeWord: true, definitions: false);
         check(result.Hits.Count == 2 && result.Hits.All(hit => hit.Label == "dbo.Orders"), "Whole Word finds exact names only");
+    }
+
+    private static void DeclarationFilter(Action<bool, string> check)
+    {
+        string? SpanOf(string sql) => ModuleDeclaration.TryFindNameSpan(sql, out var start, out var end) ? sql[start..end] : null;
+        check(SpanOf("CREATE VIEW [vw].[Sales] AS SELECT 1") == "[vw].[Sales]"
+            && SpanOf("CREATE OR ALTER PROCEDURE \"dbo\".\"usp_Sales\" AS SELECT 1") == "\"dbo\".\"usp_Sales\""
+            && SpanOf("  -- header\r\n/* outer /* nested */ outer */\nALTER PROC dbo.p AS SELECT 1") == "dbo.p"
+            && SpanOf("CREATE FUNCTION [dbo] . /* c */ [fn_Calc](@x int) RETURNS int AS BEGIN RETURN @x END") == "[dbo] . /* c */ [fn_Calc]"
+            && SpanOf("CREATE TRIGGER [dbo].[trg_Sales] ON [dbo].[Sales] AFTER INSERT AS SELECT 1") == "[dbo].[trg_Sales]"
+            && SpanOf("CREATE SECURITY POLICY [sec].[SalesPolicy] ADD FILTER PREDICATE dbo.f(id) ON dbo.t") == "[sec].[SalesPolicy]"
+            && SpanOf("CREATE VIEW [db].[vw].[Sales] AS SELECT 1") == "[db].[vw].[Sales]"
+            && SpanOf("CREATE TABLE dbo.Sales (Id int)") is null
+            && SpanOf("SELECT * FROM [vw].[Sales]") is null,
+            "ModuleDeclaration.TryFindNameSpan finds only the declared module name across comments, CREATE OR ALTER, triggers, security policies, and quoting styles");
+
+        var pad = new string(' ', 600);
+        var packedOnlyHeader = $"CREATE VIEW [vw].[PackedOnly]\nAS\nSELECT 1 AS Col{pad};";
+        var packedWithBody = $"CREATE VIEW [vw].[PackedBoth]\nAS\nSELECT 1 AS Col{pad}\n-- refs [vw].[PackedBoth]";
+        var commentedDef = "-- note about [vw].[Commented]\nCREATE OR ALTER VIEW [vw].[Commented]\nWITH SCHEMABINDING\nAS\nSELECT 1 AS x -- [vw].[Commented]";
+        var recursiveDef = "CREATE PROCEDURE [dbo].[usp_Recurse]\n    @Ids [dbo].[OrderIdList] READONLY\nWITH EXECUTE AS OWNER\nAS\nBEGIN\n    EXEC [dbo].[usp_Recurse] @Ids;\nEND";
+        var triggerDef = "CREATE TRIGGER [dbo].[trg_Sales]\nON [dbo].[Sales]\nAFTER INSERT\nAS\nBEGIN\n    SET NOCOUNT ON;\nEND";
+        var simpleViewDef = "CREATE VIEW [vw].[Sales]\nAS\nSELECT 1 AS Amount;";
+
+        var index = new ConnectionIndex(new IndexBudget(4 << 20));
+        index.Put(new DatabaseIndex("AppData", [
+            new("table", "tables", "dbo", "Sales"),
+            new("table", "tables", "vw", "SalesTable"),
+            new("view", "views", "vw", "Sales", Definition: simpleViewDef),
+            new("view", "views", "vw", "PackedOnly", Definition: packedOnlyHeader),
+            new("view", "views", "vw", "PackedBoth", Definition: packedWithBody),
+            new("view", "views", "vw", "Commented", Definition: commentedDef),
+            new("procedure", "storedProcedures", "dbo", "usp_Recurse", Definition: recursiveDef),
+            new("trigger", "tableTriggers", null, "trg_Sales", "table", "dbo", "Sales", Definition: triggerDef),
+            new("constraint", "constraints", null, "CK_Sales", "table", "vw", "SalesTable", Definition: "([vw].[Sales] > 0)")
+        ], 0, 7, 0));
+
+        // 1. Searching [vw].[Sales] in definitions excludes the view whose only occurrence is its CREATE VIEW header,
+        //    while non-module constraints keep matching; turning ignoreDeclaration off restores the view hit.
+        var salesDefOn = Search(index, "[vw].[Sales]", names: false, ignoreDeclaration: true);
+        var salesDefOff = Search(index, "[vw].[Sales]", names: false, ignoreDeclaration: false);
+        check(salesDefOn.Hits is [{ Object: { Kind: "constraint", Name: "CK_Sales" } }]
+            && salesDefOff.Hits.Count == 2 && salesDefOff.Hits.Any(h => h.Object.Name == "Sales" && h.Definition is { Line: 1, Matches: 1 }),
+            "definition search ignores [vw].[Sales] in CREATE VIEW header by default, keeps non-module constraints, and restores header hits when ignoreDeclaration is false");
+
+        // 2. Scope 'all' (names + definitions): view still matches by name, with Definition omitted when only header matched.
+        var salesAllOn = Search(index, "Sales", names: true, definitions: true, kinds: ["view"], ignoreDeclaration: true);
+        var salesAllOff = Search(index, "Sales", names: true, definitions: true, kinds: ["view"], ignoreDeclaration: false);
+        check(salesAllOn.Hits is [{ Object.Name: "Sales", Range: not null, Definition: null }]
+            && salesAllOff.Hits is [{ Object.Name: "Sales", Range: not null, Definition: { Line: 1, Matches: 1 } }],
+            "in all-scope search, a name-matched view omits its definition preview when only the header matched, and shows it when ignoreDeclaration is false");
+
+        // 3. Packed (>512 char, UTF-8 fast-path) definitions behave identically to unpacked strings.
+        var packedOnlyOn = Search(index, "[vw].[PackedOnly]", names: false, ignoreDeclaration: true);
+        var packedOnlyOff = Search(index, "[vw].[PackedOnly]", names: false, ignoreDeclaration: false);
+        var packedBothOn = Search(index, "[vw].[PackedBoth]", names: false, ignoreDeclaration: true);
+        check(packedOnlyOn.Hits.Count == 0
+            && packedOnlyOff.Hits is [{ Object.Name: "PackedOnly", Definition: { Line: 1, Matches: 1 } }]
+            && packedBothOn.Hits is [{ Object.Name: "PackedBoth", Definition: { Line: 4, Matches: 1 } }],
+            "packed UTF-8 fast-path definitions lazily ignore the declaration name and report exact line numbers for body matches");
+
+        // 4. Leading comment + header + body: header is skipped in match count while comment (line 1) and body (line 5) both count.
+        var commentOn = Search(index, "[vw].[Commented]", names: false, ignoreDeclaration: true);
+        var commentOff = Search(index, "[vw].[Commented]", names: false, ignoreDeclaration: false);
+        check(commentOn.Hits is [{ Object.Name: "Commented", Definition: { Line: 1, Matches: 2 } }]
+            && commentOff.Hits is [{ Object.Name: "Commented", Definition: { Line: 1, Matches: 3 } }],
+            "matches in leading comments and body are both kept while the declaration name in between is excluded from the match count");
+
+        // 5. Self-recursive proc keeps its body call on line 6, plus UDT parameters, SCHEMABINDING, and EXECUTE AS remain searchable.
+        var recurseOn = Search(index, "usp_Recurse", names: false, ignoreDeclaration: true);
+        var udtParam = Search(index, "OrderIdList", names: false, ignoreDeclaration: true);
+        var schemaBinding = Search(index, "SCHEMABINDING", names: false, ignoreDeclaration: true);
+        var execAs = Search(index, "EXECUTE AS OWNER", names: false, ignoreDeclaration: true);
+        check(recurseOn.Hits is [{ Object.Name: "usp_Recurse", Definition: { Line: 6, Matches: 1 } }]
+            && udtParam.Hits is [{ Object.Name: "usp_Recurse", Definition: { Line: 2, Matches: 1 } }]
+            && schemaBinding.Hits is [{ Object.Name: "Commented", Definition: { Line: 3, Matches: 1 } }]
+            && execAs.Hits is [{ Object.Name: "usp_Recurse", Definition: { Line: 3, Matches: 1 } }],
+            "self-recursive body calls, UDT parameters, WITH SCHEMABINDING, and EXECUTE AS remain searchable with exact line numbers");
+
+        // 6. Trigger: skips its own name trg_Sales, keeps ON [dbo].[Sales].
+        var trigSelf = Search(index, "trg_Sales", names: false, ignoreDeclaration: true);
+        var trigTarget = Search(index, "[dbo].[Sales]", names: false, ignoreDeclaration: true);
+        check(trigSelf.Hits.Count == 0
+            && trigTarget.Hits is [{ Object.Name: "trg_Sales", Definition: { Line: 2, Matches: 1 } }],
+            "trigger search ignores the trigger's own declaration name while keeping its ON target table searchable");
+
+        // 7. Explicit DDL query starting before the name span still matches even when ignoreDeclaration is true.
+        var explicitDdl = Search(index, "CREATE VIEW [vw].[Sales]", names: false, ignoreDeclaration: true);
+        check(explicitDdl.Hits is [{ Object.Name: "Sales", Definition: { Line: 1, Matches: 1 } }],
+            "explicit CREATE VIEW [vw].[Sales] queries starting before the name span still match with ignoreDeclaration on");
+
+        // 8. Zero-length regex matches terminate cleanly with ignoreDeclaration on.
+        var zeroLen = Search(index, "^", names: false, regex: true, ignoreDeclaration: true);
+        check(zeroLen.Hits.Count == 7 && zeroLen.Hits.All(h => h.Definition is { Matches: >= 1 }),
+            "zero-length regexes terminate cleanly when ignoreDeclaration is on");
+
+        index.Dispose();
     }
 
     private static void Previews(Action<bool, string> check)
@@ -1156,7 +1256,8 @@ internal static class SearchChecks
         check(ObjectSearchService.Validate(Args() with { Match = "fuzzy" }).Fuzzy && !ObjectSearchService.Validate(Args() with { Match = "exact" }).Fuzzy && !ObjectSearchService.Validate(Args()).Fuzzy,
             "Match fuzzy asks for approximate name matches, and exact or none does not");
         var query = ObjectSearchService.Validate(Args(scope: "definitions"));
-        check(!query.Names && query.Definitions && query.Limit == ObjectSearchService.DefaultLimit, "a definitions search skips names and takes the default limit");
+        check(!query.Names && query.Definitions && query.IgnoreDeclaration && query.Limit == ObjectSearchService.DefaultLimit, "a definitions search skips names, defaults ignoreDeclaration on, and takes the default limit");
+        check(!ObjectSearchService.Validate(Args(scope: "definitions") with { IgnoreDeclaration = false }).IgnoreDeclaration, "ignoreDeclaration: false is honoured by validation");
         try { JsonSerializer.Deserialize<ObjectSearchArgs>("{\"connectionId\":\"" + id + "\",\"requestId\":\"" + id + "\",\"text\":\"x\",\"columns\":true}", Json); check(false, "an unknown search member is refused"); }
         catch (JsonException) { check(true, "an unknown search member is refused"); }
 

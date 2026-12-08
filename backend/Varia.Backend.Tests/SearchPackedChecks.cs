@@ -543,8 +543,8 @@ internal static class SearchPackedChecks
         {
             var matcher = SearchMatcher.Create(text, cs, ww, false, TimeSpan.FromSeconds(2)).Matcher!;
             var scratch = new PackedText.Scratch();
-            var matched1 = IndexSearch.FindDefinition(packedAscii, matcher, scratch, out var idx1, out var len1);
-            var matched2 = IndexSearch.FindDefinition(packedMixed, matcher, scratch, out var idx2, out var len2);
+            var matched1 = IndexSearch.FindDefinition(packedAscii, matcher, scratch, true, out var idx1, out var len1);
+            var matched2 = IndexSearch.FindDefinition(packedMixed, matcher, scratch, true, out var idx2, out var len2);
             check(!matched1 && !matched2 && idx1 == -1 && idx2 == -1 && len1 == 0 && len2 == 0
                 && scratch.CharsCapacity == 0 && scratch.Unpacked == packedAscii.Length + packedMixed.Length,
                 $"UTF-8 fast-path skips UTF-16 transcoding on misses while preserving Unpacked accounting ({text}, cs={cs}, ww={ww}, charsCap={scratch.CharsCapacity})");
@@ -585,7 +585,7 @@ internal static class SearchPackedChecks
         foreach (var (needle, cs, ww) in cases)
         {
             var matcher = SearchMatcher.Create(needle, cs, ww, false, TimeSpan.FromSeconds(2)).Matcher!;
-            var fastHit = IndexSearch.FindDefinition(packedBoundary, matcher, scratchEq, out var fastAt, out var fastLen);
+            var fastHit = IndexSearch.FindDefinition(packedBoundary, matcher, scratchEq, false, out var fastAt, out var fastLen);
             var refHit = matcher.Find(boundaryText.AsSpan(), 0, out var refAt, out var refLen);
             if (fastHit != refHit || fastAt != refAt || fastLen != refLen)
                 eqDiffs.Add($"{needle}(cs={cs},ww={ww}): fast=({fastHit},{fastAt},{fastLen}) ref=({refHit},{refAt},{refLen})");
@@ -596,7 +596,7 @@ internal static class SearchPackedChecks
             var doc = new string(' ', offset) + "HIT_ME" + new string(' ', 600 - offset);
             var packedDoc = PackedText.TryPack(doc)!;
             var matcher = SearchMatcher.Create("hit_me", false, true, false, TimeSpan.FromSeconds(2)).Matcher!;
-            var fastHit = IndexSearch.FindDefinition(packedDoc, matcher, scratchEq, out var fastAt, out var fastLen);
+            var fastHit = IndexSearch.FindDefinition(packedDoc, matcher, scratchEq, false, out var fastAt, out var fastLen);
             var refHit = matcher.Find(doc.AsSpan(), 0, out var refAt, out var refLen);
             if (fastHit != refHit || fastAt != refAt || fastLen != refLen || fastAt != offset)
                 eqDiffs.Add($"align@{offset}: fast=({fastHit},{fastAt},{fastLen}) ref=({refHit},{refAt},{refLen})");
