@@ -155,6 +155,18 @@ function scaleBandOf(scale: number): number {
   return 3
 }
 
+/** Computes the zoom-to-fit camera with an optional top inset (applied only on viewports taller than 180px). */
+export function computeFitCamera(bounds: Rect, width: number, height: number, fitTopInset = 0): Camera {
+  const topInset = height > 180 ? fitTopInset : 0
+  const fitted = fit(bounds, Math.max(120, width), Math.max(120, height - topInset))
+  const clampedScale = Math.max(0.2, Math.min(1.0, fitted.scale))
+  return {
+    scale: clampedScale,
+    x: Math.round((width - bounds.width * clampedScale) / 2 - bounds.x * clampedScale),
+    y: Math.round(topInset + (height - topInset - bounds.height * clampedScale) / 2 - bounds.y * clampedScale)
+  }
+}
+
 export class SsisCanvasEngine {
   private readonly host: PixiCanvasHost
   private readonly world = new Container()
@@ -423,14 +435,7 @@ export class SsisCanvasEngine {
 
   zoomToFit(userInitiated = true): void {
     const b = this.options.dataFlow ? this.options.dataFlow.scene.bounds : this.options.scene.bounds
-    const topInset = this.height > 180 ? (this.options.fitTopInset ?? 0) : 0
-    const fitted = fit(b, Math.max(120, this.width), Math.max(120, this.height - topInset))
-    const clampedScale = Math.max(0.2, Math.min(1.0, fitted.scale))
-    this.moveCamera({
-      scale: clampedScale,
-      x: Math.round((this.width - b.width * clampedScale) / 2 - b.x * clampedScale),
-      y: Math.round(topInset + (this.height - topInset - b.height * clampedScale) / 2 - b.y * clampedScale)
-    }, true, userInitiated)
+    this.moveCamera(computeFitCamera(b, this.width, this.height, this.options.fitTopInset ?? 0), true, userInitiated)
   }
 
   clientToWorld(clientX: number, clientY: number): Point {

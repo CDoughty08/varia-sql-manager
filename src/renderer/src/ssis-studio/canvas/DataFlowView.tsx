@@ -255,6 +255,9 @@ export default function DataFlowView({
   useEffect(() => {
     setRenamingCompId(null)
   }, [resolvedTaskId, packageReloadSeq])
+  useEffect(() => {
+    if (!active) setRenamingCompId(null)
+  }, [active])
   // Active PR 3C-1 Data Flow component native editor modal target
   const [editorTarget, setEditorTarget] = useState<SsisEditorModalTarget | null>(null)
 
@@ -2788,7 +2791,7 @@ export default function DataFlowView({
                   <span>Delete All</span>
                 </button>
                 <CanvasSelectionOverflow
-                  selectionKey={`df:multi:${selectedComponents.size}`}
+                  selectionKey={`df:multi:${[...selectedComponents].sort().join(',')}`}
                   items={[{
                     id: 'save-blueprint',
                     label: 'Save as Blueprint…',

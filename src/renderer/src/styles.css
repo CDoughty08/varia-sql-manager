@@ -6506,7 +6506,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .canvas-inline-rename-input.is-invalid { border-color: var(--varia-notificationsError-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsError-glow), var(--varia-shadow-menu) var(--varia-widget-shadow); }
 .canvas-inline-rename-input:focus-visible { outline: none; }
 .ssis-inline-rename-error { position: absolute; left: 0; top: calc(100% + 5px); min-width: 200px; max-width: 300px; padding: var(--varia-space-1) var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); border: 1px solid var(--varia-notificationsError-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsError-glow), var(--varia-shadow-menu) var(--varia-widget-shadow); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); display: flex; align-items: flex-start; gap: var(--varia-space-1); pointer-events: none; z-index: 8; }
+.ssis-inline-rename-error > .codicon { flex: none; margin-top: 1px; }
+.ssis-inline-rename-error > span { min-width: 0; overflow-wrap: anywhere; }
 .canvas-inline-rename-wrap[data-error-placement="above"] .ssis-inline-rename-error { top: auto; bottom: calc(100% + 5px); }
+.canvas-inline-rename-wrap[data-error-align="right"] .ssis-inline-rename-error { left: auto; right: 0; }
 @media (forced-colors: active) {
   .ssis-canvas-hud-top .ssis-selection-hud,
   .ssis-selection-overflow[role="menu"],

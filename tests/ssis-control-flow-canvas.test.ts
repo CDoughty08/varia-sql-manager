@@ -38,6 +38,7 @@ import {
   type PackageDesignerModel
 } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
 import { computeSafeRenamePan, validateCanvasInlineRename } from '../src/renderer/src/ssis-studio/canvas/CanvasInlineRename'
+import { computeFitCamera } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
 
 function makeTask(id: string, name: string, kind: SsisExecutableDto['kind'] = 'ExecuteSql', parentRef = 'Package'): SsisExecutableDto {
   return {
@@ -574,5 +575,14 @@ describe('SSIS Control Flow graph engine (PR 3A)', () => {
     expect(topPan).toEqual({ x: 0, y: 44, scale: 1 })
     const bottomPan = computeSafeRenamePan({ x: 200, y: 560, width: 176, height: 22 }, { x: 0, y: 0, scale: 1 }, vp)
     expect(bottomPan).toEqual({ x: 0, y: -34, scale: 1 })
+
+    // Opt-in fitTopInset shifts zoom-to-fit vertically by topInset/2 on tall viewports (>180px), stays 0 by default, and skips short viewports (<=180px).
+    const bounds = { x: 0, y: 0, width: 300, height: 200 }
+    const defaultFit = computeFitCamera(bounds, 960, 600)
+    const insetFit = computeFitCamera(bounds, 960, 600, 48)
+    expect(insetFit.scale).toBe(defaultFit.scale)
+    expect(insetFit.x).toBe(defaultFit.x)
+    expect(insetFit.y - defaultFit.y).toBe(24)
+    expect(computeFitCamera(bounds, 960, 160, 48)).toEqual(computeFitCamera(bounds, 960, 160, 0))
   })
 })

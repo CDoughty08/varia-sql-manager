@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { isElement } from '../../core/focus'
+import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import type { Camera, Rect } from '../../plans/geometry'
 import { isValidSsisObjectName } from './ControlFlowGraph'
@@ -87,28 +88,93 @@ export default function CanvasInlineRename({
   onCancel,
   restoreFocus
 }: CanvasInlineRenameProps) {
+  const workbench = useOptionalWorkbench()
+  const errorId = useId()
   const wrapRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const settledRef = useRef(false)
-  const [draft, setDraft] = useState(target?.initialName ?? '')
-  const prevTargetIdRef = useRef<string | null>(target?.id ?? null)
+  const deferredByMenuRef = useRef(false)
 
-  // Synchronously reset draft during render when switching target id so the first paint never flashes stale text.
-  if ((target?.id ?? null) !== prevTargetIdRef.current) {
-    prevTargetIdRef.current = target?.id ?? null
-    settledRef.current = false
+  const targetId = target?.id ?? null
+  const [prevTargetId, setPrevTargetId] = useState<string | null>(targetId)
+  const [draft, setDraft] = useState(target?.initialName ?? '')
+
+  // Reset draft synchronously via React's derived-state pattern when switching target id.
+  if (targetId !== prevTargetId) {
+    setPrevTargetId(targetId)
     setDraft(target?.initialName ?? '')
   }
 
+  const validationError = target ? validateCanvasInlineRename(draft, target.existingSiblingNames) : null
+
+  const latestRef = useRef({ target, draft, validationError, onCommit, onCancel })
+  latestRef.current = { target, draft, validationError, onCommit, onCancel }
+
   useLayoutEffect(() => {
-    if (!target) return
     settledRef.current = false
+    deferredByMenuRef.current = false
+    if (!target) return
     const input = inputRef.current
     if (input) {
       input.focus({ preventScroll: true })
       input.select()
     }
-  }, [target?.id])
+  }, [targetId])
+
+  // Settle an unfocused input that previously bailed out of blur for a context menu or menubar click.
+  useEffect(() => {
+    if (!target) return
+    const settleWithoutFocusSteal = () => {
+      if (settledRef.current) return
+      const cur = latestRef.current
+      if (!cur.target) return
+      settledRef.current = true
+      deferredByMenuRef.current = false
+      const trimmed = cur.draft.trim()
+      if (!cur.validationError && trimmed !== cur.target.initialName) {
+        cur.onCommit(cur.target.id, trimmed)
+      } else {
+        cur.onCancel()
+      }
+    }
+
+    const doc = inputRef.current?.ownerDocument ?? document
+    const onFocusIn = (event: FocusEvent) => {
+      if (!deferredByMenuRef.current || settledRef.current) return
+      const input = inputRef.current
+      if (!input) return
+      if (event.target === input) {
+        deferredByMenuRef.current = false
+        return
+      }
+      if (isElement(event.target) && event.target.closest('.menu-layer, .menu, .title-bar-menus')) return
+      settleWithoutFocusSteal()
+    }
+    doc.addEventListener('focusin', onFocusIn, true)
+
+    const menuController = workbench?.menus?.controller
+    const unsubMenus = menuController?.subscribe(() => {
+      if (!deferredByMenuRef.current || settledRef.current) return
+      const view = menuController.view
+      if (view.levels.length > 0 || view.menubar.open !== null) return
+      // Wait one microtask so MenuService's synchronous activate/escape focus restoration lands first.
+      queueMicrotask(() => {
+        if (!deferredByMenuRef.current || settledRef.current) return
+        const input = inputRef.current
+        if (!input || input.hasAttribute('data-menu-target')) return
+        if (input.ownerDocument.activeElement === input) {
+          deferredByMenuRef.current = false
+          return
+        }
+        settleWithoutFocusSteal()
+      })
+    })
+
+    return () => {
+      doc.removeEventListener('focusin', onFocusIn, true)
+      unsubMenus?.()
+    }
+  }, [targetId, workbench])
 
   // Zero-React-rerender camera tracking: mutate the wrapper DOM ref directly on every camera frame.
   useLayoutEffect(() => {
@@ -131,15 +197,13 @@ export default function CanvasInlineRename({
       el.style.height = `${inputHeight}px`
       el.dataset.scale = cam.scale >= 1.25 ? 'lg' : 'sm'
       el.dataset.errorPlacement = clampedY + inputHeight + 48 > vpH ? 'above' : 'below'
+      el.dataset.errorAlign = clampedX + 300 > vpW - 8 ? 'right' : 'left'
     }
     syncPosition()
     return cameraSource.subscribe(syncPosition)
   }, [target, cameraSource])
 
   if (!target) return null
-
-  const validationError = validateCanvasInlineRename(draft, target.existingSiblingNames)
-  const errorId = `canvas-inline-rename-error-${target.id}`
 
   return <div
     ref={wrapRef}
@@ -158,6 +222,7 @@ export default function CanvasInlineRename({
       value={draft}
       maxLength={260}
       autoFocus
+      onFocus={() => { deferredByMenuRef.current = false }}
       onChange={event => setDraft(event.target.value)}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -166,6 +231,7 @@ export default function CanvasInlineRename({
           event.stopPropagation()
           if (validationError) return
           settledRef.current = true
+          deferredByMenuRef.current = false
           const trimmed = draft.trim()
           if (trimmed !== target.initialName) onCommit(target.id, trimmed)
           else onCancel()
@@ -174,16 +240,24 @@ export default function CanvasInlineRename({
           event.preventDefault()
           event.stopPropagation()
           settledRef.current = true
+          deferredByMenuRef.current = false
           onCancel()
           restoreFocus()
         }
       }}
       onBlur={event => {
         if (settledRef.current) return
-        if (event.currentTarget.hasAttribute('data-menu-target')) return
+        if (event.currentTarget.hasAttribute('data-menu-target')) {
+          deferredByMenuRef.current = true
+          return
+        }
         const related = event.relatedTarget
-        if (isElement(related) && related.closest('.menu-layer, .menu, .title-bar-menus')) return
+        if (isElement(related) && related.closest('.menu-layer, .menu, .title-bar-menus')) {
+          deferredByMenuRef.current = true
+          return
+        }
         settledRef.current = true
+        deferredByMenuRef.current = false
         const trimmed = draft.trim()
         if (!validationError && trimmed !== target.initialName) {
           onCommit(target.id, trimmed)

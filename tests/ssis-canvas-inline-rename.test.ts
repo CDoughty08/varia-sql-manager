@@ -10,7 +10,9 @@ import type { ControlFlowScene } from '../src/renderer/src/ssis-studio/canvas/Co
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import CanvasInlineRename, { type CanvasInlineRenameTarget } from '../src/renderer/src/ssis-studio/canvas/CanvasInlineRename'
-import CanvasSelectionOverflow from '../src/renderer/src/ssis-studio/canvas/CanvasSelectionOverflow'
+import CanvasSelectionOverflow, { buildSingleExecOverflowItems } from '../src/renderer/src/ssis-studio/canvas/CanvasSelectionOverflow'
+import { buildDataFlowScene } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
 import type { MinimapCameraSource } from '../src/renderer/src/ssis-studio/canvas/Minimap'
 
 interface FakeEngineOptions {
@@ -99,7 +101,10 @@ function makeCameraSource(initial: Camera = { x: 0, y: 0, scale: 1 }, viewport =
   }
 }
 
-function makeFakeWorkbench(onRegisterMenuTarget?: (el: HTMLElement) => void): Workbench {
+function makeFakeWorkbench(
+  onRegisterMenuTarget?: (el: HTMLElement) => void,
+  menuController?: { view: { levels: readonly unknown[]; menubar: { open: string | null } }; subscribe: (fn: () => void) => () => void }
+): Workbench {
   const colors: Record<string, string> = {
     'editor.background': '#111111',
     'charts.canvasDots': '#222222',
@@ -135,7 +140,8 @@ function makeFakeWorkbench(onRegisterMenuTarget?: (el: HTMLElement) => void): Wo
         onRegisterMenuTarget?.(el)
         return () => {}
       }
-    }
+    },
+    ...(menuController ? { menus: { controller: menuController } } : {})
   } as unknown as Workbench
 }
 
@@ -206,7 +212,7 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
     const onCancel = vi.fn()
     const restoreFocus = vi.fn()
     const target: CanvasInlineRenameTarget = {
-      id: 'n1',
+      id: 'Package\\Execute SQL Task',
       initialName: 'foo',
       ariaLabel: 'Executable name',
       worldRect: { x: 100, y: 120, width: 176, height: 22 },
@@ -223,17 +229,27 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
     expect(wrap.style.transform).toBe('translate3d(120px, 150px, 0)')
     expect(wrap.dataset.scale).toBe('sm')
     expect(wrap.dataset.errorPlacement).toBe('below')
+    expect(wrap.dataset.errorAlign).toBe('left')
 
-    // Camera pan/zoom updates DOM transform & scale directly via subscription (zero React re-renders).
+    // Camera pan/zoom updates DOM transform, scale, bottom flip, and right-edge alignment directly via subscription.
     cam.setCamera({ x: 40, y: 400, scale: 1.5 })
     expect(wrap.style.transform).toBe('translate3d(190px, 559px, 0)')
     expect(wrap.dataset.scale).toBe('lg')
     expect(wrap.dataset.errorPlacement).toBe('above')
+    expect(wrap.dataset.errorAlign).toBe('left')
 
-    // Invalid duplicate sibling blocks Enter and renders role="alert" callout.
+    cam.setCamera({ x: 650, y: 100, scale: 1 })
+    expect(wrap.dataset.errorAlign).toBe('right')
+
+    // Invalid duplicate sibling blocks Enter, renders role="alert" callout, and keeps aria-describedby whitespace-free.
     act(() => { setInputValue(input, 'Other Task') })
     expect(input.classList.contains('is-invalid')).toBe(true)
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain('already exists in this scope')
+    const alertEl = host.querySelector<HTMLDivElement>('[role="alert"]')!
+    expect(alertEl.textContent).toContain('already exists in this scope')
+    const describedBy = input.getAttribute('aria-describedby')
+    expect(describedBy).toBe(alertEl.id)
+    expect(describedBy).toBeTruthy()
+    expect(/\s/.test(describedBy!)).toBe(false)
     act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
     expect(onCommit).not.toHaveBeenCalled()
 
@@ -251,7 +267,7 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
 
     // Case-only rename commits cleanly on Enter and restores canvas focus.
     act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
-    expect(onCommit).toHaveBeenCalledWith('n1', 'Foo')
+    expect(onCommit).toHaveBeenCalledWith('Package\\Execute SQL Task', 'Foo')
     expect(restoreFocus).toHaveBeenCalledTimes(1)
   })
 
@@ -442,5 +458,213 @@ describe('CanvasInlineRename & floating Selection HUD', () => {
       root.render(createElement(CanvasSelectionOverflow, { selectionKey: 'cf:n2', items }))
     })
     expect(document.body.querySelector('.ssis-selection-overflow')).toBeNull()
+
+    // Tab inside the menu closes it cleanly.
+    act(() => { trigger.click() })
+    const tabMenu = document.body.querySelector<HTMLDivElement>('.ssis-selection-overflow')!
+    expect(tabMenu).not.toBeNull()
+    act(() => { tabMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })) })
+    expect(document.body.querySelector('.ssis-selection-overflow')).toBeNull()
+
+    // Keyboard modal/quick-input focusin outside trigger and menu closes the overflow menu.
+    const externalInput = document.createElement('input')
+    document.body.appendChild(externalInput)
+    act(() => { trigger.click() })
+    expect(document.body.querySelector('.ssis-selection-overflow')).not.toBeNull()
+    act(() => { externalInput.dispatchEvent(new FocusEvent('focusin', { bubbles: true })) })
+    expect(document.body.querySelector('.ssis-selection-overflow')).toBeNull()
+  })
+
+  it('settles deferred menu blur-bailout when focus moves elsewhere or menu closes without restoring focus, but stays open when menu restores focus', async () => {
+    const host = document.createElement('div')
+    const titleMenus = document.createElement('div')
+    titleMenus.className = 'title-bar-menus'
+    const editBtn = document.createElement('button')
+    titleMenus.appendChild(editBtn)
+    const explorerBtn = document.createElement('button')
+    document.body.append(host, titleMenus, explorerBtn)
+
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()) })
+
+    const menuListeners = new Set<() => void>()
+    const menuController = {
+      view: { levels: [] as unknown[], menubar: { open: null as string | null } },
+      subscribe: (fn: () => void) => {
+        menuListeners.add(fn)
+        return () => { menuListeners.delete(fn) }
+      }
+    }
+    const notifyMenus = () => { for (const fn of menuListeners) fn() }
+    const wb = makeFakeWorkbench(undefined, menuController)
+    const cam = makeCameraSource()
+    const onCommit = vi.fn()
+    const onCancel = vi.fn()
+    const restoreFocus = vi.fn()
+
+    const renderTarget = (id: string, initialName: string) =>
+      createElement(WorkbenchProvider, {
+        workbench: wb,
+        children: createElement(CanvasInlineRename, {
+          target: {
+            id,
+            initialName,
+            ariaLabel: 'Executable name',
+            worldRect: { x: 80, y: 80, width: 176, height: 22 },
+            existingSiblingNames: new Set<string>()
+          },
+          cameraSource: cam.source,
+          onCommit,
+          onCancel,
+          restoreFocus
+        })
+      })
+
+    // Case A: blur into .title-bar-menus bails out, then focusin lands on Solution Explorer -> commits without stealing focus.
+    act(() => { root.render(renderTarget('m1', 'Task 1')) })
+    const input1 = host.querySelector<HTMLInputElement>('input')!
+    act(() => { setInputValue(input1, 'Task 1 Renamed') })
+    act(() => { input1.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: editBtn })) })
+    expect(onCommit).not.toHaveBeenCalled()
+    act(() => { explorerBtn.dispatchEvent(new FocusEvent('focusin', { bubbles: true })) })
+    expect(onCommit).toHaveBeenCalledWith('m1', 'Task 1 Renamed')
+    expect(restoreFocus).not.toHaveBeenCalled()
+
+    // Case B: right-click data-menu-target bails out, menu closes and restores focus to input -> stays open.
+    onCommit.mockClear()
+    act(() => { root.render(renderTarget('m2', 'Task 2')) })
+    const input2 = host.querySelector<HTMLInputElement>('input')!
+    act(() => { setInputValue(input2, 'Task 2 Draft') })
+    menuController.view = { levels: [{}], menubar: { open: null } }
+    input2.setAttribute('data-menu-target', 'true')
+    act(() => { input2.dispatchEvent(new FocusEvent('focusout', { bubbles: true })) })
+    input2.removeAttribute('data-menu-target')
+    input2.focus()
+    menuController.view = { levels: [], menubar: { open: null } }
+    await act(async () => {
+      notifyMenus()
+      await Promise.resolve()
+    })
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(onCancel).not.toHaveBeenCalled()
+
+    // Case C: right-click data-menu-target bails out, menu closes WITHOUT restoring focus to input -> settles via commit without focus steal.
+    menuController.view = { levels: [{}], menubar: { open: null } }
+    input2.setAttribute('data-menu-target', 'true')
+    act(() => { input2.dispatchEvent(new FocusEvent('focusout', { bubbles: true })) })
+    input2.removeAttribute('data-menu-target')
+    input2.blur()
+    menuController.view = { levels: [], menubar: { open: null } }
+    await act(async () => {
+      notifyMenus()
+      await Promise.resolve()
+    })
+    expect(onCommit).toHaveBeenCalledWith('m2', 'Task 2 Draft')
+    expect(restoreFocus).not.toHaveBeenCalled()
+  })
+
+  it('enforces exact single-executable overflow menu gating across tasks, containers, and Event Handlers, and drives Data Flow inline rename', () => {
+    const noop = () => {}
+    const cfTask = buildSingleExecOverflowItems({
+      isContainer: false,
+      isControlFlow: true,
+      projectTrusted: true,
+      studioBusy: false,
+      winFormsSupported: true,
+      winFormsSessionActive: false,
+      onEditExtensionProperties: noop,
+      onOpenWinForms: noop,
+      onSaveAsBlueprint: noop,
+      onDelete: noop
+    })
+    expect(cfTask.map(i => i.id)).toEqual(['extension-props', 'winforms', 'save-blueprint', 'delete'])
+    expect(cfTask.every(i => !i.disabled)).toBe(true)
+
+    const cfContainer = buildSingleExecOverflowItems({
+      isContainer: true,
+      isControlFlow: true,
+      projectTrusted: true,
+      studioBusy: false,
+      winFormsSupported: true,
+      winFormsSessionActive: false,
+      onEditExtensionProperties: noop,
+      onOpenWinForms: noop,
+      onSaveAsBlueprint: noop,
+      onDelete: noop
+    })
+    expect(cfContainer.map(i => i.id)).toEqual(['save-blueprint', 'delete'])
+
+    const ehTask = buildSingleExecOverflowItems({
+      isContainer: false,
+      isControlFlow: false,
+      projectTrusted: false,
+      studioBusy: false,
+      winFormsSupported: false,
+      winFormsSessionActive: true,
+      winFormsDisabledReason: 'Windows only',
+      onEditExtensionProperties: noop,
+      onOpenWinForms: noop,
+      onSaveAsBlueprint: noop,
+      onDelete: noop
+    })
+    expect(ehTask.map(i => i.id)).toEqual(['extension-props', 'winforms', 'delete'])
+    expect(ehTask[0]!.disabled).toBe(true)
+    expect(ehTask[1]!.disabled).toBe(true)
+
+    const ehContainer = buildSingleExecOverflowItems({
+      isContainer: true,
+      isControlFlow: false,
+      projectTrusted: true,
+      studioBusy: false,
+      winFormsSupported: true,
+      winFormsSessionActive: false,
+      onEditExtensionProperties: noop,
+      onOpenWinForms: noop,
+      onSaveAsBlueprint: noop,
+      onDelete: noop
+    })
+    expect(ehContainer.map(i => i.id)).toEqual(['delete'])
+
+    // Behavioral Data Flow inline rename using buildDataFlowScene coordinates & sibling collision checks.
+    const dfComponents: readonly SsisDataFlowComponentDto[] = [
+      {
+        id: '1', refId: 'Package\\DFT\\Src', name: 'Src Sales', componentClassId: 'Microsoft.OLEDBSource',
+        kind: 'OleDbSource', role: 'Source', displayLabel: 'OLE DB Source', inputs: [], outputs: [], columns: []
+      },
+      {
+        id: '2', refId: 'Package\\DFT\\Dst', name: 'Dst Fact', componentClassId: 'Microsoft.OLEDBDestination',
+        kind: 'OleDbDestination', role: 'Destination', displayLabel: 'OLE DB Destination', inputs: [], outputs: [], columns: []
+      }
+    ]
+    const dfScene = buildDataFlowScene(dfComponents, [], { nodes: {}, annotations: [] })
+    const placedSrc = dfScene.componentById.get('1')!
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()) })
+    const onCommit = vi.fn()
+    const cam = makeCameraSource()
+
+    act(() => {
+      root.render(createElement(CanvasInlineRename, {
+        target: {
+          id: placedSrc.id,
+          initialName: placedSrc.component.name,
+          ariaLabel: 'Component name',
+          worldRect: { x: placedSrc.x + 42, y: placedSrc.y + 11, width: Math.max(120, placedSrc.width - 52), height: 22 },
+          existingSiblingNames: new Set(['dst fact'])
+        },
+        cameraSource: cam.source,
+        onCommit,
+        onCancel: noop,
+        restoreFocus: noop
+      }))
+    })
+    const dfInput = host.querySelector<HTMLInputElement>('input[aria-label="Component name"]')!
+    act(() => { setInputValue(dfInput, 'DST FACT') })
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('already exists in this scope')
+    act(() => { setInputValue(dfInput, 'Src Sales Clean') })
+    act(() => { dfInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+    expect(onCommit).toHaveBeenCalledWith('1', 'Src Sales Clean')
   })
 })

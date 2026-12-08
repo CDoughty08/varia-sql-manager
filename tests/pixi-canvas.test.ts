@@ -608,6 +608,17 @@ describe('PixiCanvasHost lifecycle (PR 8G)', () => {
       // 4. Null entries in Pixi 8's text cache were pruned.
       expect('stale' in internals.app.renderer.canvasText._activeTextures).toBe(false)
       expect('live' in internals.app.renderer.canvasText._activeTextures).toBe(true)
+
+      // 5. Passing renamingNodeId suppresses WebGL title label (`t:t1`) while keeping subtitle (`s:t1`), then restores it on null.
+      expect(internals.pool.active.has('t:t1')).toBe(true)
+      expect(internals.pool.active.has('s:t1')).toBe(true)
+      engine.update(scene, new Set(), new Set(), 'select', { t1: 'succeeded' }, () => iconUrl, undefined, undefined, undefined, 't1')
+      internals.draw()
+      expect(internals.pool.active.has('t:t1')).toBe(false)
+      expect(internals.pool.active.has('s:t1')).toBe(true)
+      engine.update(scene, new Set(), new Set(), 'select', { t1: 'succeeded' }, () => iconUrl, undefined, undefined, undefined, null)
+      internals.draw()
+      expect(internals.pool.active.has('t:t1')).toBe(true)
     } finally {
       engine.dispose()
       raf.mockRestore()

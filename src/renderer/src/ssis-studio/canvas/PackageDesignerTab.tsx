@@ -69,7 +69,7 @@ import {
   type SsisExtensionTaskView
 } from '../../../../shared/ssis-studio/extensions'
 import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
-import CanvasSelectionOverflow, { type SelectionOverflowItem } from './CanvasSelectionOverflow'
+import CanvasSelectionOverflow, { buildSingleExecOverflowItems, type SelectionOverflowItem } from './CanvasSelectionOverflow'
 import EventHandlersView from './EventHandlersView'
 import Toolbox from './Toolbox'
 import SsisComponentIcon from '../SsisComponentIcon'
@@ -2378,38 +2378,21 @@ export default function PackageDesignerTab({
     layout: authoritativeLayoutRef.current ?? model.layout
   }
 
-  const singleExecOverflowItems: readonly SelectionOverflowItem[] = selectedSingleExec ? [
-    ...(!selectedSingleExec.isContainer ? [
-      {
-        id: 'extension-props',
-        label: 'Edit Extension Properties…',
-        icon: 'code' as const,
-        disabled: !projectTrusted || studioBusy,
-        title: projectTrusted ? 'Inspect and edit custom extension properties with Monaco (Tier 1 headless reflection)' : 'Trust this workspace folder before inspecting extensions',
-        onSelect: () => { void handleOpenRemoteExtensionEditor(selectedSingleExec) }
-      },
-      {
-        id: 'winforms',
-        label: 'Open Native SSIS Editor (WinForms)…',
-        icon: 'ssis-host' as const,
-        disabled: !winFormsSupported || !projectTrusted || !!winFormsSession,
-        title: winFormsDisabledReason ?? 'Open the native Windows SSIS WinForms editor (IDtsTaskUI) in Varia.SsisHost',
-        onSelect: () => { void handleOpenWinFormsEditor(selectedSingleExec.id) }
-      }
-    ] : []),
-    ...(subTab === 'controlFlow' ? [{
-      id: 'save-blueprint',
-      label: 'Save as Blueprint…',
-      icon: 'layers' as const,
-      onSelect: () => handleOpenSaveBlueprint(selectedSingleExec.id)
-    }] : []),
-    {
-      id: 'delete',
-      label: 'Delete',
-      icon: 'trash' as const,
-      onSelect: () => handleDeleteSelection(selectedSingleExec.id)
-    }
-  ] : []
+  const singleExecOverflowItems: readonly SelectionOverflowItem[] = selectedSingleExec
+    ? buildSingleExecOverflowItems({
+      isContainer: selectedSingleExec.isContainer,
+      isControlFlow: subTab === 'controlFlow',
+      projectTrusted,
+      studioBusy,
+      winFormsSupported,
+      winFormsSessionActive: !!winFormsSession,
+      ...(winFormsDisabledReason ? { winFormsDisabledReason } : {}),
+      onEditExtensionProperties: () => { void handleOpenRemoteExtensionEditor(selectedSingleExec) },
+      onOpenWinForms: () => { void handleOpenWinFormsEditor(selectedSingleExec.id) },
+      onSaveAsBlueprint: () => handleOpenSaveBlueprint(selectedSingleExec.id),
+      onDelete: () => handleDeleteSelection(selectedSingleExec.id)
+    })
+    : []
 
   const multiExecOverflowItems: readonly SelectionOverflowItem[] = (selectedNodes.size > 1 && subTab === 'controlFlow') ? [{
     id: 'save-blueprint',
@@ -2477,7 +2460,7 @@ export default function PackageDesignerTab({
         <span>Delete All</span>
       </button>
       {multiExecOverflowItems.length > 0 && <CanvasSelectionOverflow
-        selectionKey={`${subTab}:multi:${selectedNodes.size}`}
+        selectionKey={`${subTab}:multi:${[...selectedNodes].sort().join(',')}`}
         items={multiExecOverflowItems}
       />}
     </>}

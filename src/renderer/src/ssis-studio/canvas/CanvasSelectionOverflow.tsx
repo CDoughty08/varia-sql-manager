@@ -19,6 +19,58 @@ export interface CanvasSelectionOverflowProps {
   readonly items: readonly SelectionOverflowItem[]
 }
 
+export interface SingleExecOverflowOptions {
+  readonly isContainer: boolean
+  readonly isControlFlow: boolean
+  readonly projectTrusted: boolean
+  readonly studioBusy: boolean
+  readonly winFormsSupported: boolean
+  readonly winFormsSessionActive: boolean
+  readonly winFormsDisabledReason?: string
+  readonly onEditExtensionProperties: () => void
+  readonly onOpenWinForms: () => void
+  readonly onSaveAsBlueprint: () => void
+  readonly onDelete: () => void
+}
+
+/** Builds Control Flow / Event Handler single-executable overflow menu items with exact container & sub-tab gating. */
+export function buildSingleExecOverflowItems(opts: SingleExecOverflowOptions): readonly SelectionOverflowItem[] {
+  return [
+    ...(!opts.isContainer ? [
+      {
+        id: 'extension-props',
+        label: 'Edit Extension Properties…',
+        icon: 'code' as const,
+        disabled: !opts.projectTrusted || opts.studioBusy,
+        title: opts.projectTrusted
+          ? 'Inspect and edit custom extension properties with Monaco (Tier 1 headless reflection)'
+          : 'Trust this workspace folder before inspecting extensions',
+        onSelect: opts.onEditExtensionProperties
+      },
+      {
+        id: 'winforms',
+        label: 'Open Native SSIS Editor (WinForms)…',
+        icon: 'ssis-host' as const,
+        disabled: !opts.winFormsSupported || !opts.projectTrusted || opts.winFormsSessionActive,
+        title: opts.winFormsDisabledReason ?? 'Open the native Windows SSIS WinForms editor (IDtsTaskUI) in Varia.SsisHost',
+        onSelect: opts.onOpenWinForms
+      }
+    ] : []),
+    ...(opts.isControlFlow ? [{
+      id: 'save-blueprint',
+      label: 'Save as Blueprint…',
+      icon: 'layers' as const,
+      onSelect: opts.onSaveAsBlueprint
+    }] : []),
+    {
+      id: 'delete',
+      label: 'Delete',
+      icon: 'trash' as const,
+      onSelect: opts.onDelete
+    }
+  ]
+}
+
 export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasSelectionOverflowProps) {
   const workbench = useOptionalWorkbench()
   const [open, setOpen] = useState(false)
@@ -79,7 +131,14 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return
       setOpen(false)
     }
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target
+      if (!isNode(target)) return
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return
+      setOpen(false)
+    }
     doc.addEventListener('pointerdown', onPointerDown, true)
+    doc.addEventListener('focusin', onFocusIn, true)
     const menuController = workbench?.menus?.controller
     const unsubMenus = menuController?.subscribe(() => {
       const view = menuController.view
@@ -87,6 +146,7 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
     })
     return () => {
       doc.removeEventListener('pointerdown', onPointerDown, true)
+      doc.removeEventListener('focusin', onFocusIn, true)
       unsubMenus?.()
     }
   }, [open, workbench])
@@ -129,6 +189,10 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
         style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
         onPointerDown={event => { event.stopPropagation() }}
         onKeyDown={event => {
+          if (event.key === 'Tab') {
+            setOpen(false)
+            return
+          }
           if (event.key === 'Escape') {
             event.preventDefault()
             event.stopPropagation()
