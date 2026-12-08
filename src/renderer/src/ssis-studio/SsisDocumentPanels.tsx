@@ -3,6 +3,7 @@ import type { IDockviewPanelProps, IWatermarkPanelProps } from 'dockview-react'
 import { editorGroupLimits } from '../../../shared/editor-groups'
 import type { IconId } from '../../../shared/icons'
 import type { SsisScriptNode, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
+import { windows } from '../core/windows'
 import type { Workbench } from '../core/workbench'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import type { ExternalStore, TabDocumentAdapter, TabDocumentItem, TabDocumentSnapshot } from '../editor-groups/tab-document-host'
@@ -332,7 +333,7 @@ function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api:
   const { ssisDocuments } = useWorkbench()
   const doc = useServiceSelector(ssisDocuments, s => s.documents.find(item => item.id === id))
   if (!doc) return null
-  return <div className="document-view ssis-doc-panel" data-ssis-doc-panel={doc.id}>
+  return <div className="document-view ssis-doc-panel" data-ssis-doc-panel={doc.id} tabIndex={-1}>
     {doc.kind === 'package' && doc.packageId && <PackageDesignerTab
       packageId={doc.packageId}
       packageName={doc.name}
@@ -482,14 +483,21 @@ export function createSsisTabAdapter(workbench: Workbench): TabDocumentAdapter {
     },
     activate: id => { ssisDocuments.activate(id) },
     reorder: ids => { ssisDocuments.reorder(ids) },
-    close: (id, source) => { void workbench.commands.execute('file.close', { tabId: id }, source) },
+    close: (id, source) => { void workbench.commands.execute('file.close', { tabId: id, state: { activeWorkspace: 'ssis' } }, source) },
     setPinned: (id, pinned) => ssisDocuments.setPinned(id, pinned),
     focusDocument: id => {
-      const panel = document.querySelector<HTMLElement>(`[data-workspace="ssis"] [data-ssis-doc-panel="${CSS.escape(id)}"]`)
-      if (!panel) return
-      if (ssisDocuments.scripts.focusEditorIn(panel)) return
-      const target = panel.querySelector<HTMLElement>('[data-ssis-canvas], button:not(:disabled), input:not(:disabled), [tabindex="0"]') ?? panel
-      target.focus()
+      const selector = `[data-ssis-doc-panel="${CSS.escape(id)}"]`
+      const candidates = windows.all().length > 0 ? windows.all() : (typeof window !== 'undefined' ? [window] : [])
+      for (const view of candidates) {
+        const doc = view === windows.main ? document : view.document
+        const panel = doc?.querySelector<HTMLElement>(selector)
+        if (!panel) continue
+        if (windows.active() !== view) view.focus()
+        if (ssisDocuments.scripts.focusEditorIn(panel)) return
+        const target = panel.querySelector<HTMLElement>('[data-ssis-canvas], button:not(:disabled), input:not(:disabled), [tabindex="0"]') ?? panel
+        target.focus()
+        return
+      }
     },
     canPopOut: id => ssisDocuments.canPopOut(id),
     contextMenuTarget: (id, popout) => ssisDocuments.get(id)

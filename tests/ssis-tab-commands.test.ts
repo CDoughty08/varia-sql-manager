@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { actsOnTab } from '../src/shared/commands/catalog'
 import { contextMenuLabel } from '../src/renderer/src/menus/targets'
 import { KeybindingService } from '../src/renderer/src/core/keybindings'
+import { windows } from '../src/renderer/src/core/windows'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import WorkbenchEditorArea from '../src/renderer/src/editor-groups/WorkbenchEditorArea'
@@ -396,5 +397,72 @@ describe('PR 4 — SSIS WorkbenchEditorArea, unified tab commands, shortcuts & m
     expect(section.classList.contains('is-collapsed')).toBe(true)
     expect(section.querySelector('.ssis-conn-tray-body')?.hasAttribute('hidden')).toBe(true)
     expect(toggleBtn.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('closes SSIS tab via adapter even while a SQL popout holds OS focus, and focuses popout/empty panels cleanly', async () => {
+    const fx = workbenchFixture({ platform: 'win32' })
+    cleanups.push(fx.dispose)
+    const sqlDoc = fx.documents.create('Query1.sql', 'SELECT 1', 'master')
+    fx.workspace.switchTo('ssis')
+    const ssisDoc1 = fx.ssisDocuments.openOverview('sol-1', 'Overview')
+    const ssisDoc2 = fx.ssisDocuments.openConnections('proj-1', 'SalesEtl', 'sol-1')
+
+    const adapter = createSsisTabAdapter({
+      commands: fx.commands,
+      ssisDocuments: fx.ssisDocuments,
+      ssisEditorGroups: fx.ssisEditorGroups,
+      ssisStudio: fx.ssisStudio
+    } as unknown as Workbench)
+
+    // Register a focused SQL popout window so windows.activeWorkspace() reports 'sql' while Main is in SSIS.
+    const fakeSqlPopout = {
+      closed: false,
+      document: { hasFocus: () => true, querySelector: () => null },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      focus: vi.fn()
+    } as unknown as Window
+    const regSqlPopout = windows.add(fakeSqlPopout, { workspace: 'sql', popoutKind: 'editor' })
+    cleanups.push(() => regSqlPopout.dispose())
+    expect(windows.activeWorkspace()).toBe('sql')
+
+    // Closing an SSIS tab through the adapter must still close SSIS (not misfire into SQL FileService).
+    adapter.close(ssisDoc2.id, 'toolbar')
+    await vi.waitFor(() => expect(fx.ssisDocuments.get(ssisDoc2.id)).toBeUndefined())
+    expect(fx.ssisDocuments.get(ssisDoc1.id)).toBeDefined()
+    expect(fx.documents.get(sqlDoc.id)).toBeDefined()
+
+    // focusDocument falls back to the focusable [data-ssis-doc-panel][tabindex="-1"] host when no child controls exist.
+    const emptyPanel = document.createElement('div')
+    emptyPanel.className = 'document-view ssis-doc-panel'
+    emptyPanel.dataset.ssisDocPanel = ssisDoc1.id
+    emptyPanel.tabIndex = -1
+    document.body.append(emptyPanel)
+    const emptyFocusSpy = vi.spyOn(emptyPanel, 'focus')
+    adapter.focusDocument(ssisDoc1.id)
+    expect(emptyFocusSpy).toHaveBeenCalledTimes(1)
+
+    // focusDocument finds panels hosted in an SSIS popout window, raises that window, and focuses its panel.
+    const popoutPanel = document.createElement('div')
+    popoutPanel.className = 'document-view ssis-doc-panel'
+    popoutPanel.dataset.ssisDocPanel = 'ssis-popout-doc'
+    popoutPanel.tabIndex = -1
+    const popoutFocusSpy = vi.spyOn(popoutPanel, 'focus')
+    const fakeSsisPopout = {
+      closed: false,
+      document: {
+        hasFocus: () => false,
+        querySelector: (selector: string) => selector.includes('ssis-popout-doc') ? popoutPanel : null
+      },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      focus: vi.fn()
+    } as unknown as Window
+    const regSsisPopout = windows.add(fakeSsisPopout, { workspace: 'ssis', popoutKind: 'editor' })
+    cleanups.push(() => regSsisPopout.dispose())
+
+    adapter.focusDocument('ssis-popout-doc')
+    expect(fakeSsisPopout.focus).toHaveBeenCalledTimes(1)
+    expect(popoutFocusSpy).toHaveBeenCalledTimes(1)
   })
 })
