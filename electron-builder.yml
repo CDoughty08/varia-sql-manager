@@ -23,6 +23,7 @@ fileAssociations:
     mimeType: application/xml
     role: Viewer
 win:
+  icon: build/icon.ico
   # zip: the application as an archive, which an installed copy unpacks beside itself to update (docs/updates.md).
   target: [nsis, portable, zip]
   extraResources:
@@ -34,11 +35,17 @@ win:
     - from: artifacts/ssis-host
       to: ssis-host
       filter: ['Varia.SsisHost.exe', 'Varia.SsisHost.exe.config']
+    # Runtime window/taskbar icon for main, popout and dialog BrowserWindows (src/main/window-icon.ts).
+    - from: build
+      to: icons
+      filter: ['icon.ico']
 nsis:
   oneClick: false
   perMachine: false
   allowElevation: true
   allowToChangeInstallationDirectory: true
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
   artifactName: Varia-SQL-Manager-${version}-Windows-x64-Setup.${ext}
 portable:
   artifactName: Varia-SQL-Manager-${version}-Windows-x64-Portable.${ext}

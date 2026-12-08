@@ -2,11 +2,20 @@
 
 ## [Unreleased]
 
-### Fixed
+### New and improved
 
+#### Search Objects
+
+- **Ignore object declaration in definition searches:** Added an **Ignore object declaration** option \(on by default when searching definitions\) in Search Objects and Object Explorer's Search options so searching definitions skips each T\-SQL module's own `CREATE [OR ALTER] | ALTER <kind> <name>` header name across both hot and cold searches while keeping body references, comments, triggers' `ON` targets, parameters, and explicit `CREATE` queries searchable\.
+
+### Fixes
+
+- **Auto-updater redirect checks and startup checks:** Fixed `UPDATE_UNKNOWN` (`Detail: Error`) when checking for updates on `0.11.0` caused by passing `redirect: 'manual'` to Electron's `session.fetch`; update requests now follow redirects while enforcing HTTPS-only hops via `webRequest.onBeforeRequest`, preserve safe non-path error codes/names in error details, and keep automatic startup checks wired across settings loads.
+- **Windows taskbar and window icons:** Packaged and development Windows builds now pass Varia's multi-size `icon.ico` to main, popout, and dialog `BrowserWindow` instances, set Windows `AppUserModelID` (`com.varia.sqlmanager`) to match `electron-builder.yml` shortcuts, explicitly configure NSIS installer/uninstaller icons, and notify Windows Shell to refresh cached icons after staged updates.
+- **Split-pane Find and Replace close button hover flicker:** Prevented compact Monaco widget tooltips from wrapping onto multiple lines over the Find and Replace Close button or intercepting pointer clicks in side\-by\-side split editors\.
 - **SSIS Studio native WinForms & local Windows UserKey forwarding:** Fixed unencrypted `DontSaveSensitive` packages falsely reporting *"Encrypted or sensitive package requires an unlocked password before refreshing metadata"* when opening native WinForms editors, forwarded unlocked project passwords across local/remote WinForms, validation, execution, and metadata refresh, enabled local Windows `Varia.SsisHost` DPAPI `UserKey` (`EncryptSensitiveWithUserKey` / `EncryptAllWithUserKey`) forwarding with no-downgrade round-trip protection and clear DPAPI decryption errors, and corrected operation-specific error messages.
 - **SSDT package layout translation:** Fixed nested SSDT `<DTS:DesignTimeProperties>` coordinate translation (two-pass ancestor `(X, Y + HeaderHeight)` accumulation for arbitrarily nested containers, child-before-parent order, `<GroupLayout>`, Event Handlers, collapsed `PanelSize`, container-scoped annotations, and non-CDATA XML), case-insensitive layout matching, gentle intra-scope de-overlap for compact SSDT cards, and vertical top-to-bottom Data Flow edge routing.
-- **SSIS project execution with Boolean (`-1`) and US-culture DateTime parameters:** Fixed *"The string '-1' is not a valid boolean value"* when running or validating packages in project mode by normalizing COM/SSDT Boolean (`-1`/`1`/`True` → `true`, `0`/`False` → `false`) and DateTime parameter values in `@Project.manifest` and accepting `-1` booleans across all SSIS XML and override parsers.
+- **SSIS project execution with Boolean (`-1`) and US-culture DateTime parameters:** Fixed *"The string '-1' is not a valid boolean value"* when running or validating packages in project mode by normalizing COM/SSDT Boolean (`-1`/`1`/`True` → `true`, `0`/`False` → `false`) and DateTime parameter values in `@Project.manifest` and `Project.params`, and accepting `-1` booleans across all SSIS XML and override parsers.
 
 ## [0.11.0] - 2026-12-07
 

@@ -206,6 +206,13 @@ export function packagedIconProblems(resourcesDir, platform = process.platform) 
       const chunks = icnsPngChunks(readFileSync(macIcon))
       if (!chunks || requiredIcnsChunks.some(chunk => !chunks.has(chunk))) problems.push('Resources/icon.icns is not a valid ICNS bundle icon')
     }
+  } else if (platform === 'win32') {
+    const winIcon = join(resourcesDir, 'icons', 'icon.ico')
+    if (!existsSync(winIcon)) problems.push('missing resources/icons/icon.ico')
+    else {
+      const sizes = icoFrameSizes(readFileSync(winIcon))
+      if (!sizes || requiredIcoSizes.some(size => !sizes.includes(size))) problems.push('resources/icons/icon.ico is not a valid Windows ICO icon')
+    }
   }
   return problems
 }
