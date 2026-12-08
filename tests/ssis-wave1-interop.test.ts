@@ -228,7 +228,7 @@ describe('C-03: Popout SQL window commands, keybindings, and context menus while
       } as never,
       commands,
       documents: { getSnapshot: () => ({ documents: [{ id: 'tab-1' }], activeId: 'tab-1' }), get: () => undefined, active: { id: 'tab-1' }, canReopenClosed: () => false, reopenClosed: vi.fn(), defaultDatabase: () => 'master', focusActive: vi.fn() } as never,
-      context: { get: () => contextRecord('win32', { activeWorkspace: 'ssis', ssisSolutionOpen: true }) },
+      context: { get: () => contextRecord('win32', { activeWorkspace: 'ssis', ssisSolutionOpen: true, hasActiveDocument: true, anyDocumentDirty: true }) },
       explorer: { queryTarget: () => undefined },
       connections: { get: () => undefined },
       ssisStudio: {
@@ -292,7 +292,7 @@ describe('C-03: Popout SQL window commands, keybindings, and context menus while
     await vi.waitFor(() => expect(ssisService.getSnapshot().workspace.kind).toBe('solution'))
     ssisService.openPackage({ id: 'pkg-1', name: 'Load.dtsx', projectId: 'proj-1' })
 
-    const baseState = contextRecord('win32', { activeWorkspace: 'ssis', ssisSolutionOpen: true })
+    const baseState = contextRecord('win32', { activeWorkspace: 'ssis', ssisSolutionOpen: true, hasActiveDocument: true })
     // Simulate a popout SQL window having been focused right before clicking main menubar.
     const commands = new CommandService({ state: () => baseState, workspace: () => 'sql' })
     cleanups.push(() => commands.dispose())
@@ -384,7 +384,7 @@ describe('M-27: Menubar Query hiding, SSIS File > Save/Save All/Close, and BigQu
   it('delegates file.save, file.saveAll, and file.close to SsisStudioService when in SSIS Studio', async () => {
     const saved: string[] = []
     const closed: string[] = []
-    const commands = new CommandService({ state: () => contextRecord('win32', { activeWorkspace: 'ssis', ssisSolutionOpen: true }) })
+    const commands = new CommandService({ state: () => contextRecord('win32', { activeWorkspace: 'ssis', ssisSolutionOpen: true, hasActiveDocument: true, anyDocumentDirty: true }) })
     cleanups.push(() => commands.dispose())
     const ssisStudio = {
       canSaveActive: () => true,
@@ -398,7 +398,7 @@ describe('M-27: Menubar Query hiding, SSIS File > Save/Save All/Close, and BigQu
       files: { canRun: () => true, canSave: () => false, save: vi.fn(), canSaveAll: () => false, saveAll: vi.fn(), canClose: () => false, close: vi.fn(), closeMany: vi.fn(), newFile: vi.fn(), open: vi.fn(), openRecent: vi.fn() } as never,
       commands,
       documents: { getSnapshot: () => ({ documents: [], activeId: '' }), get: () => undefined, active: undefined, canReopenClosed: () => false, reopenClosed: vi.fn(), defaultDatabase: () => 'master', focusActive: vi.fn() } as never,
-      context: { get: () => contextRecord('win32', { activeWorkspace: 'ssis', ssisSolutionOpen: true }) },
+      context: { get: () => contextRecord('win32', { activeWorkspace: 'ssis', ssisSolutionOpen: true, hasActiveDocument: true, anyDocumentDirty: true }) },
       explorer: { queryTarget: () => undefined },
       connections: { get: () => undefined },
       ssisStudio

@@ -18,17 +18,72 @@ export const procedureQueries = { 'query.newSpHelp': 'EXEC sp_help;', 'query.new
  * File commands act on the tab a toolbar button or query tab menu names (`tabId`), otherwise on the active query. New
  * Query with Object Explorer focused opens on the selected node's server and database, as in SSMS.
  */
-export function filesContribution({ files, commands, documents, context, explorer, connections, recentFiles, quickInput, recovery, editorGroups, ssisStudio }: Pick<Workbench, 'files' | 'commands' | 'documents'> & {
+export function filesContribution({ files, commands, documents, context, explorer, connections, recentFiles, quickInput, recovery, editorGroups, ssisStudio, ssisDocuments, ssisEditorGroups }: Pick<Workbench, 'files' | 'commands' | 'documents'> & {
   readonly context: Pick<Workbench['context'], 'get'>; readonly explorer: Pick<Workbench['explorer'], 'queryTarget'>; readonly connections: Pick<Workbench['connections'], 'get'>
   readonly recentFiles?: ExternalStore<readonly RecentFile[]>; readonly quickInput?: Pick<Workbench['quickInput'], 'pick'>
   readonly recovery?: Pick<Workbench['recovery'], 'getSnapshot' | 'refresh' | 'openDialog' | 'flush'>
-  readonly editorGroups?: Pick<Workbench['editorGroups'], 'getSnapshot'> & Partial<Pick<Workbench['editorGroups'], 'withTargetGroup'>>
+  readonly editorGroups?: Pick<Workbench['editorGroups'], 'getSnapshot'> & Partial<Pick<Workbench['editorGroups'], 'withTargetGroup' | 'groupOf'>>
   readonly ssisStudio?: Pick<Workbench['ssisStudio'], 'canSaveActive' | 'saveActive' | 'hasDirtyDocuments' | 'saveAllDirty' | 'canCloseActive' | 'closeActiveTab'>
+  readonly ssisDocuments?: Pick<Workbench['ssisDocuments'], 'getSnapshot' | 'get' | 'isDirty' | 'save' | 'saveAll' | 'close' | 'closeIds' | 'closeOthers' | 'closeToRight' | 'closeAll'>
+  readonly ssisEditorGroups?: Pick<Workbench['ssisEditorGroups'], 'groupOf'>
 }, api: Pick<VariaApi, 'writeClipboardText' | 'revealSqlFile'> & Partial<Pick<VariaApi, 'clearRecentFiles'>>): Disposable {
   // The tab menu, or a key pressed on a focused tab (Delete, Ctrl+W), names its tab; otherwise the active document.
   const tabOf = (context?: CommandArgs) => context?.tabId ?? documents.getSnapshot().activeId
+  const ssisTabOf = (context?: CommandArgs) => context?.tabId ?? ssisDocuments?.getSnapshot().activeId ?? ''
   const fileOf = (context?: CommandArgs) => documents.get(tabOf(context))?.file
   const inSsis = (args?: CommandArgs) => (typeof commands.effectiveWorkspace === 'function' ? commands.effectiveWorkspace(args) : (args?.state?.activeWorkspace ?? context.get().activeWorkspace)) === 'ssis'
+  const sqlTabsToRight = (keepId: string): string[] => {
+    const groupDocs = editorGroups?.groupOf?.(keepId)?.documents
+    if (groupDocs) {
+      const idx = groupDocs.indexOf(keepId)
+      return idx < 0 ? [] : groupDocs.slice(idx + 1).filter(id => !documents.get(id)?.pinned)
+    }
+    const list = documents.getSnapshot().documents
+    const idx = list.findIndex(doc => doc.id === keepId)
+    return idx < 0 ? [] : list.slice(idx + 1).filter(doc => !doc.pinned).map(doc => doc.id)
+  }
+  const ssisTabsToRight = (keepId: string): string[] => {
+    if (!ssisDocuments || !keepId) return []
+    const groupDocs = ssisEditorGroups?.groupOf?.(keepId)?.documents
+    if (groupDocs) {
+      const idx = groupDocs.indexOf(keepId)
+      return idx < 0 ? [] : groupDocs.slice(idx + 1).filter(id => !ssisDocuments.get(id)?.pinned)
+    }
+    const list = ssisDocuments.getSnapshot().documents
+    const idx = list.findIndex(doc => doc.id === keepId)
+    return idx < 0 ? [] : list.slice(idx + 1).filter(doc => !doc.pinned).map(doc => doc.id)
+  }
+  const canSaveSsis = (args?: CommandArgs): boolean => {
+    if (ssisDocuments) {
+      const id = ssisTabOf(args)
+      if (args?.tabId) return !!id && ssisDocuments.isDirty(id)
+      if (id && ssisDocuments.isDirty(id)) return true
+    }
+    return !args?.tabId && !!ssisStudio?.canSaveActive()
+  }
+  const saveSsis = async (args?: CommandArgs): Promise<void> => {
+    if (ssisDocuments) {
+      const id = ssisTabOf(args)
+      if (args?.tabId) { if (id) await ssisDocuments.save(id); return }
+      if (id && ssisDocuments.isDirty(id)) { await ssisDocuments.save(id); return }
+    }
+    if (!args?.tabId) await ssisStudio?.saveActive()
+  }
+  const canCloseSsis = (args?: CommandArgs): boolean => {
+    if (ssisDocuments) {
+      const id = ssisTabOf(args)
+      return !!id && !!ssisDocuments.get(id) && !ssisDocuments.getSnapshot().busy
+    }
+    return !args?.tabId && !!ssisStudio?.canCloseActive()
+  }
+  const closeSsis = async (args?: CommandArgs): Promise<void> => {
+    if (ssisDocuments) {
+      const id = ssisTabOf(args)
+      if (id) await ssisDocuments.close(id)
+      return
+    }
+    if (!args?.tabId) await ssisStudio?.closeActiveTab()
+  }
   // SSMS's procedure shortcuts are T-SQL: never opened on a BigQuery connection.
   const refused = (sqlServer: boolean, connectionId: string | undefined) => {
     if (!sqlServer || !connectionId) return false
@@ -74,13 +129,13 @@ export function filesContribution({ files, commands, documents, context, explore
     commands.register('file.reopenClosed', { when: () => files.canRun() && documents.canReopenClosed(), run: () => { documents.reopenClosed() } }),
     commands.register('file.open', { when: () => files.canRun(), run: () => files.open() }),
     commands.register('file.save', {
-      when: args => inSsis(args) && !args?.tabId ? !!ssisStudio?.canSaveActive() : files.canSave(args?.tabId),
-      run: async args => { if (inSsis(args) && !args?.tabId) { await ssisStudio?.saveActive(); return } await files.save(args?.tabId) }
+      when: args => inSsis(args) ? canSaveSsis(args) : files.canSave(args?.tabId),
+      run: async args => { if (inSsis(args)) { await saveSsis(args); return } await files.save(args?.tabId) }
     }),
     commands.register('file.saveAs', { when: context => files.canSave(context?.tabId), run: context => files.save(context?.tabId, true) }),
     commands.register('file.saveAll', {
-      when: args => inSsis(args) ? !!ssisStudio?.hasDirtyDocuments() : files.canSaveAll(),
-      run: async args => { if (inSsis(args)) { await ssisStudio?.saveAllDirty(); return } await files.saveAll() }
+      when: args => inSsis(args) ? !!(ssisStudio?.hasDirtyDocuments() || ssisDocuments?.getSnapshot().documents.some(d => d.dirty)) : files.canSaveAll(),
+      run: async args => { if (inSsis(args)) { await (ssisDocuments ? ssisDocuments.saveAll() : ssisStudio?.saveAllDirty()); return } await files.saveAll() }
     }),
     // A Recent Files item names its entry; the palette picks one.
     commands.register('file.openRecent', {
@@ -103,15 +158,56 @@ export function filesContribution({ files, commands, documents, context, explore
     // AutoRecover's copies at once, whatever its interval (main asks as Windows ends the session); nothing while AutoRecover is off.
     commands.register('file.autoRecoverNow', { run: () => recovery?.flush() }),
     commands.register('file.close', {
-      title: args => inSsis(args) && !args?.tabId ? 'Close Tab' : undefined,
-      when: args => inSsis(args) && !args?.tabId ? !!ssisStudio?.canCloseActive() : files.canClose(tabOf(args)),
-      run: async args => { if (inSsis(args) && !args?.tabId) { await ssisStudio?.closeActiveTab(); return } await files.close(tabOf(args)) }
+      title: args => inSsis(args) ? 'Close Tab' : undefined,
+      when: args => inSsis(args) ? canCloseSsis(args) : files.canClose(tabOf(args)),
+      run: async args => { if (inSsis(args)) { await closeSsis(args); return } await files.close(tabOf(args)) }
     }),
     commands.register('file.closeOthers', {
-      when: context => files.canRun() && !!documents.get(tabOf(context)),
-      run: context => { const keep = tabOf(context); return files.closeMany(documents.getSnapshot().documents.flatMap(document => document.id === keep ? [] : [document.id])) }
+      when: args => {
+        if (inSsis(args)) {
+          if (!ssisDocuments || ssisDocuments.getSnapshot().busy) return false
+          const keep = ssisTabOf(args)
+          return !!keep && !!ssisDocuments.get(keep) && ssisDocuments.getSnapshot().documents.some(d => d.id !== keep && !d.pinned)
+        }
+        return files.canRun() && !!documents.get(tabOf(args))
+      },
+      run: async args => {
+        if (inSsis(args)) {
+          const keep = ssisTabOf(args)
+          if (keep && ssisDocuments) await ssisDocuments.closeOthers(keep)
+          return
+        }
+        const keep = tabOf(args)
+        await files.closeMany(documents.getSnapshot().documents.flatMap(document => document.id === keep ? [] : [document.id]))
+      }
     }),
-    commands.register('file.closeAll', { when: () => files.canRun(), run: () => files.closeMany(documents.getSnapshot().documents.map(document => document.id)) }),
+    commands.register('file.closeToRight', {
+      when: args => {
+        if (inSsis(args)) {
+          if (!ssisDocuments || ssisDocuments.getSnapshot().busy) return false
+          const keep = ssisTabOf(args)
+          return !!keep && !!ssisDocuments.get(keep) && ssisTabsToRight(keep).length > 0
+        }
+        const keep = tabOf(args)
+        return files.canRun() && !!documents.get(keep) && sqlTabsToRight(keep).length > 0
+      },
+      run: async args => {
+        if (inSsis(args)) {
+          const keep = ssisTabOf(args)
+          if (keep && ssisDocuments) await ssisDocuments.closeIds(ssisTabsToRight(keep))
+          return
+        }
+        const keep = tabOf(args)
+        await files.closeMany(sqlTabsToRight(keep))
+      }
+    }),
+    commands.register('file.closeAll', {
+      when: args => inSsis(args) ? !!(ssisDocuments && !ssisDocuments.getSnapshot().busy && ssisDocuments.getSnapshot().documents.length > 0) : files.canRun(),
+      run: async args => {
+        if (inSsis(args)) { await ssisDocuments?.closeAll(); return }
+        await files.closeMany(documents.getSnapshot().documents.map(document => document.id))
+      }
+    }),
     // Main writes the clipboard: navigator.clipboard rejects while the window is not focused.
     commands.register('file.copyPath', { when: context => !!fileOf(context), run: async context => { const file = fileOf(context); if (file) unwrap(await api.writeClipboardText(file.path)) } }),
     // Main looks the path up by the file's id, so the renderer never names a path to show.

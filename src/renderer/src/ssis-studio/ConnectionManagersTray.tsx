@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import type {
   SsisConnectionKind,
   SsisConnectionManagerView,
@@ -22,6 +22,8 @@ export interface ConnectionManagersTrayProps {
   readonly testingIds: ReadonlySet<string>
   readonly trusted: boolean
   readonly loading: boolean
+  readonly collapsed?: boolean
+  readonly onToggleCollapse?: () => void
   readonly onOpenStudioTab: () => void
   readonly onNewConnection: () => void
   readonly onEditConnection: (conn: SsisConnectionManagerView) => void
@@ -71,6 +73,8 @@ export default function ConnectionManagersTray({
   testingIds,
   trusted,
   loading,
+  collapsed,
+  onToggleCollapse,
   onOpenStudioTab,
   onNewConnection,
   onEditConnection,
@@ -80,9 +84,22 @@ export default function ConnectionManagersTray({
   onOpenInSqlWorkbench
 }: ConnectionManagersTrayProps) {
   const iconIndex = useMemo(() => buildExtensionIconIndex(extensions), [extensions])
-  return <section className="ssis-conn-tray" aria-label="Connection Managers Tray">
+  const [internalCollapsed, setInternalCollapsed] = useState(false)
+  const isCollapsed = collapsed ?? internalCollapsed
+  const handleToggleCollapse = onToggleCollapse ?? (() => setInternalCollapsed(prev => !prev))
+  return <section className={isCollapsed ? 'ssis-conn-tray is-collapsed' : 'ssis-conn-tray'} aria-label="Connection Managers Tray">
     <div className="ssis-conn-tray-bar">
       <div className="ssis-conn-tray-title">
+        <button
+          type="button"
+          className="ui-button icon-button ssis-conn-tray-toggle"
+          aria-expanded={!isCollapsed}
+          aria-label={isCollapsed ? 'Expand Connection Managers Tray' : 'Collapse Connection Managers Tray'}
+          title={isCollapsed ? 'Expand Connection Managers Tray' : 'Collapse Connection Managers Tray'}
+          onClick={handleToggleCollapse}
+        >
+          <Icon name={isCollapsed ? 'chevron-right' : 'chevron-down'} />
+        </button>
         <Icon name="plug" />
         <span>Connection Managers</span>
         {projectName && <span className="ssis-pill info" title={`Active project: ${projectName}`}>{projectName}</span>}
@@ -111,7 +128,7 @@ export default function ConnectionManagersTray({
       </div>
     </div>
 
-    <div className="ssis-conn-tray-body">
+    <div className="ssis-conn-tray-body" hidden={isCollapsed}>
       {loading && connections.length === 0 ? <div className="ssis-conn-tray-empty">
         <Icon name="loading" spin />
         <span>Loading connection managers…</span>

@@ -62,7 +62,7 @@ import { workspaceContribution } from '../contributions/workspace'
 import { SsisStudioService } from '../ssis-studio/SsisStudioService'
 import { SsisDocumentService } from '../ssis-studio/SsisDocumentService'
 import { ssisStudioContribution } from '../contributions/ssis-studio'
-import { EditorGroupService, emptyEditorGroupDocuments } from '../services/editor-groups'
+import { EditorGroupService } from '../services/editor-groups'
 import { ExplorerService } from '../explorer/ExplorerService'
 import { ServerDropService } from '../editor-groups/server-drop'
 import { ExplorerStatusService } from '../explorer/ExplorerStatusService'
@@ -491,9 +491,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const bookmarks = new BookmarkService(documents, events), editorDialogs = new EditorDialogs(), tabRename = new TabRenameService(documents)
   const globalEditorWindowCount = () => windows.popoutCount('editor')
   const editorGroups = new EditorGroupService(documents, { globalEditorWindowCount })
-  const ssisEditorGroups = new EditorGroupService(emptyEditorGroupDocuments, { globalEditorWindowCount })
+  const ssisEditorGroups = new EditorGroupService(ssisDocuments, { globalEditorWindowCount })
   // Closing the active document shows the next one in its own editor group.
   const closeSuccessor = documents.useCloseSuccessor(id => editorGroups.successor(id))
+  const ssisCloseSuccessor = ssisDocuments.useCloseSuccessor(id => ssisEditorGroups.successor(id))
   const resultClient = new ResultClient({ api, createWorker: () => new ResultsWorker(), window, schedule: callback => { frame(callback) } })
   // The main window's visibility, for live views and result visibility alike.
   const mainPage = eitherHidden(documentPage(document), mainWindowPage(api))
@@ -878,6 +879,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     panes,
     workspace,
     ssisStudio: ssisStudio.context,
+    ssisDocuments,
+    ssisEditorGroups,
     shell: shellOptions,
     quickInput: quickInput.visibility,
     explorer: explorer.context,
@@ -946,7 +949,12 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api })
   const keybindings = new KeybindingService({ platform, commands, context, modalOpen, menus,
     workspace: () => windows.activeWorkspace(),
-    keyArgs: command => { const tabId = actsOnTab(command) ? editorGroups.focusedDocument() : undefined; return tabId ? { tabId } : undefined }, // Peek's editor waits for a chord's second key after Ctrl+K as a query's does (folding works there; the bridge's chords do not).
+    keyArgs: command => {
+      if (!actsOnTab(command)) return undefined
+      const groups = windows.activeWorkspace() === 'ssis' ? ssisEditorGroups : editorGroups
+      const tabId = groups.focusedDocument()
+      return tabId ? { tabId } : undefined
+    }, // Peek's editor waits for a chord's second key after Ctrl+K as a query's does (folding works there; the bridge's chords do not).
     editorHasTextFocus: () => {
       const activeDoc = windows.activeDocument()
       const sameWindow = (editor: { getContainerDomNode?(): HTMLElement }) => {
@@ -1148,6 +1156,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       cleanup.dispose()
       refreshDocuments()
       closeSuccessor.dispose()
+      ssisCloseSuccessor.dispose()
       commands.dispose()
       context.dispose()
       files.dispose()

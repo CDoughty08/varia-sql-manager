@@ -235,6 +235,11 @@ export const contextMenuLabels: Readonly<Record<ContextMenuId, string>> = {
   'search.hit.context': 'Search result', 'output.tools': 'More results tools', 'peek.properties.context': 'Peek properties',
   'plan.outline.context': 'Plan outline', 'plan.properties.context': 'Plan properties', 'agent.jobs.context': 'Job Activity Monitor', 'agent.steps.context': 'Step actions', 'output.profile.context': 'Column profile', 'output.preview.context': 'Cell preview'
 }
+/** Accessible name for `menu`, workspace-aware for shared document tabs. */
+export function contextMenuLabel(menu: ContextMenuId, target?: MenuTarget): string {
+  if (menu === 'documentTab.context' && target?.kind === 'documentTab' && target.workspace === 'ssis') return 'Document tab'
+  return contextMenuLabels[menu]
+}
 
 /** A folder whose objects Filter Settings can narrow (Tables, Views, Databases, Logins…). */
 export const filterable = (node: Pick<ExplorerTarget, 'folder'> | undefined): boolean => !!node?.folder && !!folderSpecs[node.folder].filter?.length

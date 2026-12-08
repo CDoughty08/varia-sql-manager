@@ -164,7 +164,7 @@ export const commandCatalog = {
     keybindings: [{ key: 'mod+o' }], menus: [{ menu: 'file', group: '1_file', order: 2, title: 'Open…', mnemonic: 'o' }]
   },
   'file.save': {
-    title: 'Save', category: 'File', icon: 'save', precondition: "(activeWorkspace == 'sql' && hasActiveDocument && !documentBusy) || (activeWorkspace == 'ssis' && ssisSolutionOpen)", unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
+    title: 'Save', category: 'File', icon: 'save', precondition: 'hasActiveDocument && !documentBusy', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     // In a results grid, Ctrl+S saves its results (SSMS); on an SSIS canvas, ssisCanvas.save owns Ctrl+S.
     keybindings: [{ key: 'mod+s', when: '!outputGridFocus && !ssisCanvasFocus' }], menus: [{ menu: 'file', group: '1_file', order: 3, mnemonic: 's' }, { menu: 'documentTab.context', group: '1_save', order: 1, mnemonic: 's' }]
   },
@@ -176,7 +176,7 @@ export const commandCatalog = {
   },
   // The queries with unsaved changes, in tab order; a query never saved asks for its file. ⌥⌘S on macOS, where ⇧⌘S is Save As.
   'file.saveAll': {
-    title: 'Save All', category: 'File', icon: 'save-all', precondition: "(activeWorkspace == 'sql' && anyDocumentDirty && !documentBusy) || (activeWorkspace == 'ssis' && ssisSolutionOpen)", unavailableHint: 'No query has unsaved changes.', providers: both, workspaces: bothWorkspaces,
+    title: 'Save All', category: 'File', icon: 'save-all', precondition: 'anyDocumentDirty && !documentBusy', unavailableHint: 'No query has unsaved changes.', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ win: 'ctrl+shift+s', linux: 'ctrl+shift+s', mac: 'alt+mod+s' }], menus: [{ menu: 'file', group: '1_file', order: 5, mnemonic: 'l' }]
   },
   // File › Recent Files' items run this with their entry (`recentFile`); without one, it picks from the list.
@@ -195,24 +195,28 @@ export const commandCatalog = {
     title: 'Save AutoRecover Copies Now', category: 'File', palette: false, allowInModal: true, providers: both, workspaces: bothWorkspaces
   },
   'file.close': {
-    title: 'Close Query', category: 'File', icon: 'close', precondition: "(activeWorkspace == 'sql' && hasActiveDocument && !documentBusy) || (activeWorkspace == 'ssis' && ssisSolutionOpen)", unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
+    title: 'Close Query', category: 'File', icon: 'close', precondition: 'hasActiveDocument && !documentBusy', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     // Delete and Backspace on a focused tab, as Dockview's tabs close; a key pressed on a tab closes that tab.
     keybindings: [{ key: 'mod+w' }, { win: 'ctrl+f4', linux: 'ctrl+f4' }, { key: 'delete', when: tabKeys }, { key: 'backspace', when: tabKeys }],
     menus: [{ menu: 'file', group: '2_close', order: 1, mnemonic: 'c' }, { menu: 'documentTab.context', group: '2_close', order: 1, title: 'Close', mnemonic: 'c' }]
   },
-  // The query tab menu's commands act on the tab it was opened for (`tabId`), otherwise on the active query.
+  // The document tab menu's commands act on the tab it was opened for (`tabId`), otherwise on the active document.
   'file.closeOthers': {
-    title: 'Close All But This', category: 'File', precondition: 'multipleDocuments && !documentBusy', unavailableHint: secondQuery, providers: both,
+    title: 'Close All But This', category: 'File', precondition: 'multipleDocuments && !documentBusy', unavailableHint: secondQuery, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'documentTab.context', group: '2_close', order: 2, mnemonic: 'b' }]
   },
+  'file.closeToRight': {
+    title: 'Close to the Right', category: 'File', precondition: 'multipleDocuments && !documentBusy', unavailableHint: secondQuery, providers: both, workspaces: bothWorkspaces,
+    menus: [{ menu: 'documentTab.context', group: '2_close', order: 3, mnemonic: 'g' }]
+  },
   'file.closeAll': {
-    title: 'Close All', category: 'File', icon: 'close-all', precondition: 'hasActiveDocument && !documentBusy', unavailableHint: openFirst, providers: both,
-    menus: [{ menu: 'window', group: '2_documents', order: 3, title: 'Close All Documents', mnemonic: 'l' }, { menu: 'documentTab.context', group: '2_close', order: 3, mnemonic: 'l' }]
+    title: 'Close All', category: 'File', icon: 'close-all', precondition: 'hasActiveDocument && !documentBusy', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
+    menus: [{ menu: 'window', group: '2_documents', order: 3, title: 'Close All Documents', mnemonic: 'l' }, { menu: 'documentTab.context', group: '2_close', order: 4, mnemonic: 'l' }]
   },
   'file.reopenClosed': {
     title: 'Reopen Closed Query', category: 'File', icon: 'history', keywords: ['restore', 'closed', 'undo'], precondition: '!documentBusy', providers: both,
     unavailableHint: 'There are no closed queries to reopen.', keybindings: [{ key: 'mod+shift+t' }],
-    menus: [{ menu: 'documentTab.context', group: '2_close', order: 4, mnemonic: 'q' }, { menu: 'file', group: '2_close', order: 2, mnemonic: 'p' }]
+    menus: [{ menu: 'documentTab.context', group: '2_close', order: 5, mnemonic: 'q' }, { menu: 'file', group: '2_close', order: 2, mnemonic: 'p' }]
   },
   // Disabled, with the hint, for a query that has never been saved.
   'file.copyPath': {
@@ -782,53 +786,53 @@ export const commandCatalog = {
     keybindings: [{ key: 'mod+u' }], menus: [{ menu: 'query', group: '0_connection', order: 2, mnemonic: 'd' }]
   },
   'document.next': {
-    title: 'Next Query', category: 'View', precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both,
+    title: 'Next Query', category: 'View', precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'ctrl+tab', allowRepeat: true }, { win: 'ctrl+pagedown', linux: 'ctrl+pagedown', when: '!resultsFocus || !multipleResults', allowRepeat: true }],
     menus: [{ menu: 'window', group: '2_documents', order: 1, mnemonic: 'n' }]
   },
   'document.previous': {
-    title: 'Previous Query', category: 'View', precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both,
+    title: 'Previous Query', category: 'View', precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'ctrl+shift+tab', allowRepeat: true }, { win: 'ctrl+pageup', linux: 'ctrl+pageup', when: '!resultsFocus || !multipleResults', allowRepeat: true }],
     menus: [{ menu: 'window', group: '2_documents', order: 2, mnemonic: 'p' }]
   },
-  // A browser's Ctrl+1 to Ctrl+9 (⌘ on macOS): the query tab at that place in tab order, Ctrl+9 the last. In the Results pane,
+  // A browser's Ctrl+1 to Ctrl+9 (⌘ on macOS): the document tab at that place in tab order, Ctrl+9 the last. In the Results pane,
   // while its query has two or more results, the same keys pick results (output.goToResult*); inside an object inspector they
   // pick sections (inspector.goToTab*). Browser tab keys took them from SSMS's query shortcuts (Ctrl+1 sp_who,
   // Ctrl+2 sp_lock), whose procedures are palette commands instead (query.newSpWho and the others beside file.new).
   'document.goToQuery1': {
-    title: 'Go to Query 1', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    title: 'Go to Query 1', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+1', when: '(!resultsFocus || !multipleResults) && !objectInspectorFocus' }]
   },
   'document.goToQuery2': {
-    title: 'Go to Query 2', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    title: 'Go to Query 2', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+2', when: '(!resultsFocus || !multipleResults) && !objectInspectorFocus' }]
   },
   'document.goToQuery3': {
-    title: 'Go to Query 3', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    title: 'Go to Query 3', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+3', when: '(!resultsFocus || !multipleResults) && !objectInspectorFocus' }]
   },
   'document.goToQuery4': {
-    title: 'Go to Query 4', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    title: 'Go to Query 4', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+4', when: '(!resultsFocus || !multipleResults) && !objectInspectorFocus' }]
   },
   'document.goToQuery5': {
-    title: 'Go to Query 5', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    title: 'Go to Query 5', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+5', when: '(!resultsFocus || !multipleResults) && !objectInspectorFocus' }]
   },
   'document.goToQuery6': {
-    title: 'Go to Query 6', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    title: 'Go to Query 6', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+6', when: '(!resultsFocus || !multipleResults) && !objectInspectorFocus' }]
   },
   'document.goToQuery7': {
-    title: 'Go to Query 7', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    title: 'Go to Query 7', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+7', when: '(!resultsFocus || !multipleResults) && !objectInspectorFocus' }]
   },
   'document.goToQuery8': {
-    title: 'Go to Query 8', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    title: 'Go to Query 8', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+8', when: '(!resultsFocus || !multipleResults) && !objectInspectorFocus' }]
   },
   'document.goToLastQuery': {
-    title: 'Go to Last Query', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch', 'end'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    title: 'Go to Last Query', category: 'View', keywords: ['tab', 'query', 'editor', 'jump', 'switch', 'end'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+9', when: '(!resultsFocus || !multipleResults) && !objectInspectorFocus' }]
   },
   'inspector.goToTab1': {
@@ -867,72 +871,77 @@ export const commandCatalog = {
     title: 'Go to Last Inspector Section', category: 'View', palette: false, keywords: ['inspector', 'properties', 'peek', 'section', 'tab', 'jump', 'switch', 'end'], providers: both,
     keybindings: [{ key: 'mod+9', when: 'objectInspectorFocus' }]
   },
-  // VS Code's Move Editor Left/Right keys; the query tab menu's items move the tab it was opened for.
+  // Pin/unpin the target or active document tab in its editor group.
+  'document.pin': {
+    title: 'Pin Tab', category: 'View', icon: 'pin', keywords: ['pin', 'unpin', 'tab', 'shelf'], precondition: 'hasActiveDocument && !documentBusy', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
+    menus: [{ menu: 'documentTab.context', group: '4_move', order: 1 }]
+  },
+  // VS Code's Move Editor Left/Right keys; the document tab menu's items move the tab it was opened for.
   'document.moveLeft': {
-    title: 'Move Query Left', category: 'View', keywords: ['reorder', 'tab'], precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both,
+    title: 'Move Query Left', category: 'View', keywords: ['reorder', 'tab'], precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'ctrl+shift+pageup', allowRepeat: true }],
-    menus: [{ menu: 'documentTab.context', group: '4_move', order: 1, title: 'Move Left', mnemonic: 'e' }]
+    menus: [{ menu: 'documentTab.context', group: '4_move', order: 2, title: 'Move Left', mnemonic: 'e' }]
   },
   'document.moveRight': {
-    title: 'Move Query Right', category: 'View', keywords: ['reorder', 'tab'], precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both,
+    title: 'Move Query Right', category: 'View', keywords: ['reorder', 'tab'], precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'ctrl+shift+pagedown', allowRepeat: true }],
-    menus: [{ menu: 'documentTab.context', group: '4_move', order: 2, title: 'Move Right', mnemonic: 'r' }]
+    menus: [{ menu: 'documentTab.context', group: '4_move', order: 3, title: 'Move Right', mnemonic: 'r' }]
   },
   // Names a tab without saving a file; hot exit keeps the name. F2 on a focused tab, as on a file in VS Code's explorer.
   'document.rename': {
     title: 'Rename Tab…', category: 'View', keywords: ['rename', 'tab', 'name', 'title', 'label'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
     keybindings: [{ key: 'f2', when: 'documentTabFocus && !inputFocus' }],
-    menus: [{ menu: 'documentTab.context', group: '4_move', order: 3, mnemonic: 'n' }]
+    menus: [{ menu: 'documentTab.context', group: '4_move', order: 4, mnemonic: 'n' }]
   },
-  // VS Code's editor groups (docs/editor-groups.md) and its keys (not Ctrl+1 to Ctrl+9, which pick query tabs as a browser's do).
+  // VS Code's editor groups (docs/editor-groups.md) and its keys (not Ctrl+1 to Ctrl+9, which pick document tabs as a browser's do).
   // A document shows in one group at a time, so splitting moves it into the new group; its handler also needs another tab
   // in the document's own group, and says so. The tab menu acts on its tab.
   'editor.splitRight': {
-    title: 'Split Editor Right', category: 'View', icon: 'split-horizontal', keywords: ['group', 'side', 'tab', 'move'], precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both,
+    title: 'Split Editor Right', category: 'View', icon: 'split-horizontal', keywords: ['group', 'side', 'tab', 'move'], precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+\\' }],
     menus: [{ menu: 'window', group: '2_groups', order: 1, mnemonic: 'i' }, { menu: 'documentTab.context', group: '5_groups', order: 1, title: 'Split Right', mnemonic: 'i' }]
   },
   'editor.splitDown': {
-    title: 'Split Editor Down', category: 'View', keywords: ['group', 'below', 'tab', 'move'], precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both,
+    title: 'Split Editor Down', category: 'View', keywords: ['group', 'below', 'tab', 'move'], precondition: 'multipleDocuments', unavailableHint: secondQuery, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+k mod+\\', native: true, bridge: true }],
     menus: [{ menu: 'window', group: '2_groups', order: 2, mnemonic: 'w' }, { menu: 'documentTab.context', group: '5_groups', order: 2, title: 'Split Down', mnemonic: 'w' }]
   },
   'editor.moveToNextGroup': {
-    title: 'Move Editor into Next Group', category: 'View', keywords: ['group', 'split', 'tab'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    title: 'Move Editor into Next Group', category: 'View', keywords: ['group', 'split', 'tab'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ win: 'ctrl+alt+right', linux: 'ctrl+alt+right', mac: 'ctrl+mod+right' }],
     menus: [{ menu: 'documentTab.context', group: '5_groups', order: 3, title: 'Move to Next Group', mnemonic: 'x' }]
   },
   'editor.moveToPreviousGroup': {
-    title: 'Move Editor into Previous Group', category: 'View', keywords: ['group', 'split', 'tab'], precondition: 'multipleEditorGroups', unavailableHint: 'Split the editor first.', providers: both,
+    title: 'Move Editor into Previous Group', category: 'View', keywords: ['group', 'split', 'tab'], precondition: 'multipleEditorGroups', unavailableHint: 'Split the editor first.', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ win: 'ctrl+alt+left', linux: 'ctrl+alt+left', mac: 'ctrl+mod+left' }],
     menus: [{ menu: 'documentTab.context', group: '5_groups', order: 4, title: 'Move to Previous Group', mnemonic: 'v' }]
   },
   'editor.focusNextGroup': {
-    title: 'Focus Next Editor Group', category: 'View', keywords: ['group', 'split'], precondition: 'multipleEditorGroups', unavailableHint: 'Split the editor first.', providers: both,
+    title: 'Focus Next Editor Group', category: 'View', keywords: ['group', 'split'], precondition: 'multipleEditorGroups', unavailableHint: 'Split the editor first.', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+k mod+right', native: true, bridge: true }]
   },
   'editor.focusPreviousGroup': {
-    title: 'Focus Previous Editor Group', category: 'View', keywords: ['group', 'split'], precondition: 'multipleEditorGroups', unavailableHint: 'Split the editor first.', providers: both,
+    title: 'Focus Previous Editor Group', category: 'View', keywords: ['group', 'split'], precondition: 'multipleEditorGroups', unavailableHint: 'Split the editor first.', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+k mod+left', native: true, bridge: true }]
   },
   'editor.joinGroups': {
-    title: 'Join All Editor Groups', category: 'View', keywords: ['group', 'split', 'merge', 'unsplit'], precondition: 'multipleEditorGroups', unavailableHint: 'Split the editor first.', providers: both,
+    title: 'Join All Editor Groups', category: 'View', keywords: ['group', 'split', 'merge', 'unsplit'], precondition: 'multipleEditorGroups', unavailableHint: 'Split the editor first.', providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'window', group: '2_groups', order: 3, mnemonic: 'j' }]
   },
   'editor.increaseTabRows': {
-    title: 'Increase Tab Stack Height', category: 'View', keywords: ['tab', 'rows', 'shelf', 'stack'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    title: 'Increase Tab Stack Height', category: 'View', keywords: ['tab', 'rows', 'shelf', 'stack'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'documentTab.context', group: '4_stack', order: 1, mnemonic: 'h' }]
   },
   'editor.decreaseTabRows': {
-    title: 'Decrease Tab Stack Height', category: 'View', keywords: ['tab', 'rows', 'shelf', 'stack'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    title: 'Decrease Tab Stack Height', category: 'View', keywords: ['tab', 'rows', 'shelf', 'stack'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'documentTab.context', group: '4_stack', order: 2, mnemonic: 't' }]
   },
   'editor.moveToNewWindow': {
-    title: 'Move Editor into New Window', category: 'View', icon: 'window', keywords: ['popout', 'window', 'undock', 'detach', 'tab', 'float'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    title: 'Move Editor into New Window', category: 'View', icon: 'window', keywords: ['popout', 'window', 'undock', 'detach', 'tab', 'float'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'documentTab.context', group: '5_groups', order: 5, title: 'Move into New Window', mnemonic: 'm' }]
   },
   'editor.moveToMainWindow': {
-    title: 'Move Editor Back into Main Window', category: 'View', keywords: ['popout', 'window', 'dock', 'return', 'tab'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both,
+    title: 'Move Editor Back into Main Window', category: 'View', keywords: ['popout', 'window', 'dock', 'return', 'tab'], precondition: 'hasActiveDocument', unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'documentTab.context', group: '5_groups', order: 6, title: 'Move Back into Main Window', mnemonic: 'k', when: 'documentTabPopout' }]
   },
   // Edit › Advanced › Word Wrap, where SSMS has it.

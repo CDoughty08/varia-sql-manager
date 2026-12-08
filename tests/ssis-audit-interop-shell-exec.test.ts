@@ -1250,10 +1250,10 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
     expect(css).toContain('.ssis-vault-confirm-all')
     expect(css).toContain('.ssis-vault-confirm-label')
 
-    const shellSrc = readFileSync(resolve('src/renderer/src/ssis-studio/Shell.tsx'), 'utf8')
-    expect(shellSrc).toContain('key={unlockProject.id}')
-    expect(shellSrc).toContain('key={editorKey}')
-    expect(shellSrc).toContain('exprModalStateRef.current')
+    const modalsSrc = readFileSync(resolve('src/renderer/src/ssis-studio/SsisStudioModals.tsx'), 'utf8')
+    expect(modalsSrc).toContain('key={unlockProject.id}')
+    expect(modalsSrc).toContain('key={editorKey}')
+    expect(modalsSrc).toContain('exprModalStateRef.current')
 
     const appSrc = readFileSync(resolve('src/renderer/src/App.tsx'), 'utf8')
     expect(appSrc).toContain('initialSql')
