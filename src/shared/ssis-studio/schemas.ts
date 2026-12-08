@@ -4,7 +4,8 @@ import {
   ssisProtectionLevels,
   ssisSecretSlotKinds,
   ssisStudioLimits,
-  ssisTargetVersions
+  ssisTargetVersions,
+  ssisWorkspaceOpenModes
 } from './contracts.ts'
 
 const opaqueId = z.uuid()
@@ -19,11 +20,47 @@ const safeProjectName = z.string()
   .refine(name => !/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i.test(name), 'Name uses a reserved Windows device name.')
   .refine(name => name.toLowerCase() !== '.git', 'Name cannot be .git.')
 
+export const ssisOpenModeSchema = z.enum(ssisWorkspaceOpenModes)
+export const ssisOpenDialogOptionsSchema = z.object({
+  mode: ssisOpenModeSchema.optional(),
+  requestId: opaqueId.optional()
+}).strict()
+export const ssisCloseSolutionSchema = z.object({
+  solutionId: opaqueId.optional(),
+  all: z.boolean().optional()
+}).strict()
 export const ssisProjectIdSchema = z.object({ projectId: opaqueId, requestId: opaqueId.optional() }).strict()
-export const ssisOptionalProjectIdSchema = z.object({ projectId: opaqueId.optional() }).strict()
-export const ssisRecentIdSchema = z.object({ id: opaqueId, requestId: opaqueId.optional() }).strict()
+export const ssisOptionalProjectIdSchema = z.object({
+  projectId: opaqueId.optional(),
+  solutionId: opaqueId.optional()
+}).strict()
+export const ssisOptionalSolutionIdSchema = z.object({
+  solutionId: opaqueId.optional()
+}).strict()
+export const ssisRecentIdSchema = z.object({
+  id: opaqueId,
+  mode: ssisOpenModeSchema.optional(),
+  requestId: opaqueId.optional()
+}).strict()
 export const ssisPinRecentSchema = z.object({ id: opaqueId, pinned: z.boolean() }).strict()
 export const ssisVaultEntryIdSchema = z.object({ entryId: opaqueId }).strict()
+
+export const ssisUpdateSolutionMetaSchema = z.object({
+  recentId: opaqueId.optional(),
+  solutionId: opaqueId.optional(),
+  alias: z.string()
+    .trim()
+    .max(ssisStudioLimits.maxAliasChars)
+    .refine(v => !/[\x00-\x1f\x7f]/.test(v), 'Alias contains forbidden control characters.')
+    .nullable().optional(),
+  color: z.string()
+    .regex(/^#[0-9a-fA-F]{6}$/, 'Solution color must be a #rrggbb hex string.')
+    .nullable().optional(),
+  favorite: z.boolean().optional()
+}).strict().refine(
+  input => input.recentId !== undefined || input.solutionId !== undefined,
+  'Specify recentId or solutionId to update solution metadata.'
+)
 
 export const ssisUnlockProjectSchema = z.object({
   projectId: opaqueId,
@@ -35,6 +72,8 @@ export const ssisUnlockProjectSchema = z.object({
 
 export const ssisCreateProjectSchema = z.object({
   mode: z.enum(['newSolution', 'addToSolution']),
+  openMode: ssisOpenModeSchema.optional(),
+  solutionId: opaqueId.optional(),
   solutionName: safeProjectName.optional(),
   projectName: safeProjectName,
   locationId: opaqueId.optional(),

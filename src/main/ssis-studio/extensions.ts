@@ -2,7 +2,7 @@ import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
-import type { SsisTargetServerVersion, SsisWorkspaceSnapshot } from '../../shared/ssis-studio/contracts.ts'
+import type { SsisProjectSummary, SsisTargetServerVersion, SsisWorkspaceSnapshot } from '../../shared/ssis-studio/contracts.ts'
 import {
   ssisListExtensionsSchema,
   type SsisExtensionsCatalogResult,
@@ -12,6 +12,7 @@ import type { SsisHostExtensionsClient } from '../ssis-host/extensions-client'
 
 export interface SsisExtensionsServiceDeps {
   readonly client: Pick<SsisHostExtensionsClient, 'supported' | 'listExtensions' | 'clearCache'>
+  readonly findProjectSummary?: (projectId: string) => SsisProjectSummary | undefined
   readonly getWorkspace?: () => Promise<SsisWorkspaceSnapshot> | SsisWorkspaceSnapshot
 }
 
@@ -46,9 +47,14 @@ export class SsisExtensionsService {
 
   async list(input: SsisListExtensionsInput = {}): Promise<SsisExtensionsCatalogResult> {
     let targetBand = input.targetBand
-    if (!targetBand && input.projectId && this.deps.getWorkspace) {
-      const ws = await this.deps.getWorkspace()
-      const project = ws.projects.find(p => p.id === input.projectId)
+    if (!targetBand && input.projectId) {
+      let project: SsisProjectSummary | undefined
+      if (this.deps.findProjectSummary) {
+        project = this.deps.findProjectSummary(input.projectId)
+      } else if (this.deps.getWorkspace) {
+        const ws = await this.deps.getWorkspace()
+        project = ws.projects.find(p => p.id === input.projectId)
+      }
       if (project && project.state === 'loaded') {
         targetBand = targetBandFor(project.targetServerVersion)
       }

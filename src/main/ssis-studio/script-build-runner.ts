@@ -421,6 +421,7 @@ export function parseMsBuildDiagnostics(output: string): SsisScriptBuildDiagnost
 
 interface ActiveBuild {
   readonly buildId: string
+  readonly projectId?: string
   child: ChildProcess | null
   cancelled: boolean
   timedOut: boolean
@@ -558,7 +559,7 @@ const MAX_PRE_CANCELLED_BUILDS = 512
 
 export class ScriptBuildRunner {
   private readonly active = new Map<string, ActiveBuild>()
-  private readonly pending = new Set<string>()
+  private readonly pending = new Map<string, string | undefined>()
   private readonly preCancelledIds = new Set<string>()
   private readonly platform: NodeJS.Platform
   private readonly dotnetCommand: string
@@ -607,7 +608,7 @@ export class ScriptBuildRunner {
       }
     }
 
-    this.pending.add(request.buildId)
+    this.pending.set(request.buildId, request.projectId)
     try {
       // Hard RCE boundary: untrusted workspaces can NEVER run dotnet restore or dotnet build.
       let trusted = false
@@ -679,6 +680,7 @@ export class ScriptBuildRunner {
 
       const entry: ActiveBuild = {
         buildId: request.buildId,
+        ...(request.projectId ? { projectId: request.projectId } : {}),
         child: null,
         cancelled: false,
         timedOut: false
@@ -850,7 +852,7 @@ export class ScriptBuildRunner {
       }
     }
 
-    this.pending.add(request.buildId)
+    this.pending.set(request.buildId, request.projectId)
     try {
       let trusted = false
       try {
@@ -923,6 +925,7 @@ export class ScriptBuildRunner {
 
       const entry: ActiveBuild = {
         buildId: request.buildId,
+        ...(request.projectId ? { projectId: request.projectId } : {}),
         child: null,
         cancelled: false,
         timedOut: false
@@ -1114,6 +1117,33 @@ export class ScriptBuildRunner {
       entry.forceSettle?.()
     }
     return true
+  }
+
+  /** Kills active and pending builds belonging to the specified projects without affecting other open solutions. */
+  async killForProjects(projectIds: Iterable<string>): Promise<number> {
+    const targetIds = new Set(projectIds)
+    if (targetIds.size === 0) return 0
+    let killed = 0
+    for (const [buildId, projectId] of [...this.pending.entries()]) {
+      if (projectId && targetIds.has(projectId)) {
+        this.rememberPreCancelled(buildId)
+        killed++
+      }
+    }
+    const matching = [...this.active.values()].filter(entry => entry.projectId !== undefined && targetIds.has(entry.projectId))
+    await Promise.allSettled(matching.map(async entry => {
+      killed++
+      entry.cancelled = true
+      if (entry.child) {
+        const child = entry.child
+        entry.killPromise ??= killProcessTree(child, this.platform, this.posixKillGraceMs)
+        await entry.killPromise
+        try { child.stdout?.destroy() } catch { /* ignore */ }
+        try { child.stderr?.destroy() } catch { /* ignore */ }
+        entry.forceSettle?.()
+      }
+    }))
+    return killed
   }
 
   /** Kills all active build process trees unconditionally (called on `will-quit` and renderer reset). */

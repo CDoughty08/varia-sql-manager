@@ -557,8 +557,8 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   ssisDiff?.reset()
   ssisDeployCoordinator?.clear()
   pendingSsisLaunchFiles.clear()
-  for (const handle of pendingSsisSessionRestores.values()) {
-    ssisStudioSession?.discardPreparedHandle(handle.id)
+  for (const entry of pendingSsisSessionRestores.values()) {
+    ssisStudioSession?.discardPreparedHandle(entry.handle.id)
   }
   pendingSsisSessionRestores.clear()
   ssisStudioSession?.reset()
@@ -638,8 +638,12 @@ function openError(error: unknown): string {
  * package the Open dialog returned).
  */
 const pendingSsisLaunchFiles = new Map<string, { readonly path: string; readonly kind: 'solution' | 'project' | 'package' }>()
-const pendingSsisSessionRestores = new Map<string, RegisteredSsisHandle>()
-const ssisLaunchTokenSchema = z.object({ token: z.string().min(1).max(128) }).strict()
+const pendingSsisSessionRestores = new Map<string, { readonly handle: RegisteredSsisHandle; readonly batchEpoch: number }>()
+const ssisLaunchTokenSchema = z.object({
+  token: z.string().min(1).max(128),
+  mode: z.enum(['add', 'replace']).optional()
+}).strict()
+const ssisRestoreTokenSchema = z.object({ token: z.string().min(1).max(128) }).strict()
 const ssisDiscardLaunchSchema = z.object({ tokens: z.array(z.string().min(1).max(128)).max(64) }).strict()
 
 const droppedPathPolicy = () => ({ userData: app.getPath('userData'), home: homedir(), env: process.env, platform: process.platform })
@@ -1334,23 +1338,46 @@ app.whenReady().then(async () => {
     onConnectionSecretSet: (projectId, ownerId, value) => ssisConnections?.rememberSessionSecret(projectId, ownerId, value),
     onProjectSecretsCleared: projectId => projectId ? ssisConnections?.scrubProjectSecrets(projectId) : ssisConnections?.scrubAllSecrets(),
     getConnectionSecretEntries: () => ssisConnections?.sessionSecretEntries() ?? [],
-    onWorkspaceClosed: async () => {
-      const remoteProviders = ssisExecutionRouterRef?.listProviders() ?? []
-      await Promise.allSettled([
-        ssisExecution?.reset(),
-        ssisRunner?.reset(),
-        shutdownRemoteSsisResources({
-          hybridProviders: remoteProviders.filter((provider): provider is HybridExecutionCoordinator => provider instanceof HybridExecutionCoordinator),
-          remoteWinForms: ssisRemoteWinFormsClient,
-          remoteProviders: remoteProviders.filter(provider => provider.kind === 'remoteWindows')
-        }),
-        ssisWinForms?.reset(),
-        ssisScriptBuildRunner?.killAll(false)
-      ])
-      ssisExecution?.scrubDataViewers()
-      ssisDiff?.reset()
-      ssisDeployCoordinator?.clear()
-      ssisScriptEditorHost?.reset()
+    onSolutionClosed: async (solutionId, projectIds, packageIds, remainingSolutions) => {
+      if (remainingSolutions === 0) {
+        const remoteProviders = ssisExecutionRouterRef?.listProviders() ?? []
+        await Promise.allSettled([
+          ssisExecution?.reset(),
+          ssisRunner?.reset(),
+          shutdownRemoteSsisResources({
+            hybridProviders: remoteProviders.filter((provider): provider is HybridExecutionCoordinator => provider instanceof HybridExecutionCoordinator),
+            remoteWinForms: ssisRemoteWinFormsClient,
+            remoteProviders: remoteProviders.filter(provider => provider.kind === 'remoteWindows')
+          }),
+          ssisWinForms?.reset(),
+          ssisScriptBuildRunner?.killAll(false)
+        ])
+        ssisExecution?.scrubDataViewers()
+        ssisDiff?.reset()
+        ssisDeployCoordinator?.clear()
+        ssisScriptEditorHost?.reset()
+        return
+      }
+      const pkgSet = new Set(packageIds)
+      const tasks: Promise<unknown>[] = []
+      if (pkgSet.size > 0 && ssisExecution) {
+        const runs = ssisExecution.getActiveRuns().filter(run => pkgSet.has(run.packageId))
+        tasks.push(...runs.map(run => ssisExecution!.stop(run.runId)))
+        for (const pkgId of pkgSet) ssisExecution.scrubDataViewers({ packageId: pkgId })
+      }
+      if (projectIds.length > 0 && ssisScriptBuildRunner) {
+        tasks.push(ssisScriptBuildRunner.killForProjects(projectIds))
+      }
+      if (pkgSet.size > 0 && ssisWinForms) {
+        tasks.push(ssisWinForms.resetIfPackageIn(pkgSet))
+      }
+      if (pkgSet.size > 0 && ssisRemoteWinFormsClient) {
+        tasks.push(ssisRemoteWinFormsClient.cleanupForPackages(pkgSet))
+      }
+      if (tasks.length > 0) await Promise.allSettled(tasks)
+      for (const pid of projectIds) ssisScriptEditorHost?.closeSessionsForProject(pid)
+      if (projectIds.length > 0) ssisDeployCoordinator?.clearForProjects(projectIds)
+      ssisDiff?.resetForSolution(solutionId)
     },
     onProjectUnloaded: async (projectId, packageIds) => {
       const pkgSet = new Set(packageIds)
@@ -1360,10 +1387,11 @@ app.whenReady().then(async () => {
         tasks.push(...runs.map(run => ssisExecution!.stop(run.runId)))
         for (const pkgId of pkgSet) ssisExecution.scrubDataViewers({ packageId: pkgId })
       }
-      if (ssisScriptBuildRunner) tasks.push(ssisScriptBuildRunner.killAll(false))
-      if (ssisWinForms) tasks.push(ssisWinForms.reset())
-      if (ssisRemoteWinFormsClient) tasks.push(ssisRemoteWinFormsClient.cleanupAll())
+      if (ssisScriptBuildRunner) tasks.push(ssisScriptBuildRunner.killForProjects([projectId]))
+      if (pkgSet.size > 0 && ssisWinForms) tasks.push(ssisWinForms.resetIfPackageIn(pkgSet))
+      if (pkgSet.size > 0 && ssisRemoteWinFormsClient) tasks.push(ssisRemoteWinFormsClient.cleanupForPackages(pkgSet))
       if (tasks.length > 0) await Promise.allSettled(tasks)
+      ssisDeployCoordinator?.clearForProjects([projectId])
       ssisScriptEditorHost?.closeSessionsForProject(projectId)
     }
   })
@@ -1459,6 +1487,7 @@ app.whenReady().then(async () => {
   ssisHostExtensions = new SsisHostExtensionsClient({ host: routedSsisHost })
   const ssisExtensions = new SsisExtensionsService({
     client: ssisHostExtensions,
+    findProjectSummary: projectId => ssisStudioSession!.findProjectSummary(projectId),
     getWorkspace: () => ssisStudioSession!.getWorkspace()
   })
   const ssisBundledSdkDir = app.isPackaged ? join(process.resourcesPath, 'ssis-sdk') : join(root, 'artifacts', 'ssis-sdk')
@@ -1528,13 +1557,13 @@ app.whenReady().then(async () => {
   ipcMain.handle('varia:ssis-studio-open-launch', async (event, arg) => {
     if (!trusted(event)) return { ok: false, error: 'Untrusted IPC sender.' }
     try {
-      const { token } = ssisLaunchTokenSchema.parse(arg)
+      const { token, mode } = ssisLaunchTokenSchema.parse(arg)
       const entry = pendingSsisLaunchFiles.get(token)
       pendingSsisLaunchFiles.delete(token)
       if (!entry || !ssisStudioSession) return { ok: false, error: 'The SSIS file launch handle is no longer valid.' }
       const snapshot = entry.kind === 'package'
-        ? await ssisStudioSession.openStandaloneFromDialogPath(entry.path)
-        : await ssisStudioSession.openFromDialogPath(entry.path)
+        ? await ssisStudioSession.openStandaloneFromDialogPath(entry.path, undefined, mode)
+        : await ssisStudioSession.openFromDialogPath(entry.path, undefined, mode)
       return { ok: true, value: snapshot }
     } catch (error) {
       return { ok: false, error: errorMessage(error, 'Could not open the SSIS file.') }
@@ -1553,11 +1582,11 @@ app.whenReady().then(async () => {
   ipcMain.handle('varia:ssis-studio-restore-session', async (event, arg) => {
     if (!trusted(event)) return { ok: false, error: 'Untrusted IPC sender.' }
     try {
-      const { token } = ssisLaunchTokenSchema.parse(arg)
-      const handle = pendingSsisSessionRestores.get(token)
+      const { token } = ssisRestoreTokenSchema.parse(arg)
+      const entry = pendingSsisSessionRestores.get(token)
       pendingSsisSessionRestores.delete(token)
-      if (!handle || !ssisStudioSession) return { ok: true, value: null }
-      const snapshot = await ssisStudioSession.openPreparedRestoreHandle(handle)
+      if (!entry || !ssisStudioSession) return { ok: true, value: null }
+      const snapshot = await ssisStudioSession.openPreparedRestoreHandle(entry.handle, entry.batchEpoch)
       return { ok: true, value: snapshot }
     } catch (error) {
       return { ok: false, error: errorMessage(error, 'Could not restore the previous SSIS Studio workspace.') }
@@ -1566,10 +1595,10 @@ app.whenReady().then(async () => {
   ipcMain.handle('varia:ssis-studio-discard-session-restore', async (event, arg) => {
     if (!trusted(event)) return { ok: false, error: 'Untrusted IPC sender.' }
     try {
-      const { token } = ssisLaunchTokenSchema.parse(arg)
-      const handle = pendingSsisSessionRestores.get(token)
+      const { token } = ssisRestoreTokenSchema.parse(arg)
+      const entry = pendingSsisSessionRestores.get(token)
       pendingSsisSessionRestores.delete(token)
-      if (handle) ssisStudioSession?.discardPreparedHandle(handle.id)
+      if (entry) ssisStudioSession?.discardPreparedHandle(entry.handle.id)
       return { ok: true, value: undefined }
     } catch (error) {
       return { ok: false, error: errorMessage(error, 'Could not discard SSIS session restore handle.') }
@@ -2277,17 +2306,18 @@ app.whenReady().then(async () => {
     let ssisRestoreToken: string | undefined
     let ssisRestoreName: string | undefined
     if (record?.ssisWorkspace && !pathsRefused && ssisStudioSession && generation === rendererGeneration && generation === pageGeneration) {
+      const batchEpoch = ssisStudioSession.getReplaceEpoch()
       try {
         const handle = await ssisStudioSession.prepareSessionRestoreHandle(record.ssisWorkspace.kind, record.ssisWorkspace.path)
         if (generation === rendererGeneration && generation === pageGeneration) {
           const token = randomUUID()
-          pendingSsisSessionRestores.set(token, handle)
+          pendingSsisSessionRestores.set(token, { handle, batchEpoch })
           if (pendingSsisSessionRestores.size > 16) {
             const oldestKey = pendingSsisSessionRestores.keys().next().value
             if (oldestKey !== undefined) {
               const evicted = pendingSsisSessionRestores.get(oldestKey)
               pendingSsisSessionRestores.delete(oldestKey)
-              if (evicted) ssisStudioSession.discardPreparedHandle(evicted.id)
+              if (evicted) ssisStudioSession.discardPreparedHandle(evicted.handle.id)
             }
           }
           ssisRestoreToken = token

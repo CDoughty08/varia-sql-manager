@@ -23,7 +23,9 @@ export const ssisHostSentences = {
   spawnPackaged: 'Could not start the Windows SSIS host. Reinstall Varia SQL Manager.',
   incompatible: (detail: string, packaged: boolean) =>
     `The Windows SSIS host is from a different build (${detail}). ${packaged ? 'Reinstall Varia SQL Manager.' : 'Rebuild Varia.SsisHost.slnx and retry.'}`,
-  timeout: (seconds: number) => `The Windows SSIS host did not answer within ${seconds} seconds. The request was cancelled.`
+  timeout: (seconds: number) => `The Windows SSIS host did not answer within ${seconds} seconds. The request was cancelled.`,
+  bandBusy: (activeBand: string | undefined, requestedBand: string) =>
+    `Cannot switch the local Windows SSIS host from SQL band ${activeBand ?? 'default'} to ${requestedBand} while a local package execution is running. Stop or wait for the active execution to finish first.`
 } as const
 
 export function ssisHostFailureMessage(loss: { readonly reason: SsisHostLossReason; readonly detail: string }, packaged: boolean): string | undefined {

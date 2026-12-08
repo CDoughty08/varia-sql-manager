@@ -45,20 +45,25 @@ describe('SsisRecentStore', () => {
 
     // Reload from disk in a fresh store: opaque ids are fresh and never persisted.
     const raw = JSON.parse(await readFile(file, 'utf8'))
-    expect(raw.version).toBe(1)
+    expect(raw.version).toBe(2)
     expect(raw.entries[0]).not.toHaveProperty('id')
+    expect(raw.entries[0].favorite).toBe(true)
 
     const reloaded = new SsisRecentStore(file, { platform: 'win32' })
     await reloaded.load()
     const loadedItems = reloaded.list()
     expect(loadedItems.map(item => item.name)).toEqual(['EnterpriseDW.sln', 'AdHoc.dtsx', 'Marketing.dtproj'])
     expect(loadedItems[0].pinned).toBe(true)
+    expect(loadedItems[0].favorite).toBe(true)
     expect(loadedItems[0].id).not.toBe(afterPin[0].id)
 
-    // Clear keeping pinned leaves only pinned entries; remove drops an entry and invalidates its id.
+    // Clear keeping pinned leaves only favorited entries; remove() protects favorites until unfavorited.
     await reloaded.clear({ keepPinned: true })
     expect(reloaded.list().map(item => item.name)).toEqual(['EnterpriseDW.sln'])
     const pinnedId = reloaded.list()[0].id
+    await reloaded.remove(pinnedId)
+    expect(reloaded.list().map(item => item.name)).toEqual(['EnterpriseDW.sln'])
+    await reloaded.setFavorite(pinnedId, false)
     await reloaded.remove(pinnedId)
     expect(reloaded.list()).toEqual([])
     expect(reloaded.pathOf(pinnedId)).toBeUndefined()
@@ -123,17 +128,17 @@ describe('SsisRecentStore', () => {
     expect(await readFile(file, 'utf8')).toBe(planted)
   })
 
-  it('caps entries at ssisRecentLimits.entries without evicting pinned items ahead of unpinned items', async () => {
+  it('enforces independent caps for favorites (100) and recents (50) without evicting favorites', async () => {
     const dir = await tempDir()
     const file = join(dir, 'ssis-recent.json')
     const store = new SsisRecentStore(file, { platform: 'linux' })
-    await store.add({ path: '/repos/pinned.sln', kind: 'sln', pinned: true })
-    for (let index = 0; index < ssisRecentLimits.entries + 5; index++) {
+    await store.add({ path: '/repos/pinned.sln', kind: 'sln', favorite: true })
+    for (let index = 0; index < ssisRecentLimits.maxRecent + 15; index++) {
       await store.add({ path: `/repos/p${index}.dtproj`, kind: 'dtproj' })
     }
     const items = store.list()
-    expect(items).toHaveLength(ssisRecentLimits.entries)
-    expect(items[0]).toMatchObject({ name: 'pinned.sln', path: '/repos/pinned.sln', pinned: true })
+    expect(items).toHaveLength(1 + ssisRecentLimits.maxRecent)
+    expect(items[0]).toMatchObject({ name: 'pinned.sln', path: '/repos/pinned.sln', pinned: true, favorite: true })
 
     // Verify POSIX (darwin) basename does not split on backslashes while win32 does.
     const macStore = new SsisRecentStore(join(dir, 'ssis-recent-mac.json'), { platform: 'darwin' })
@@ -158,13 +163,141 @@ describe('SsisRecentStore', () => {
     const p1 = store.add({ path: 'c:\\repos\\alpha\\Alpha.sln', kind: 'sln' })
     const p2 = store.setPinned(alphaId, true)
     await Promise.all([p1, p2])
-    expect(store.list()[0]).toMatchObject({ path: 'c:\\repos\\alpha\\Alpha.sln', pinned: true })
+    expect(store.list()[0]).toMatchObject({ path: 'c:\\repos\\alpha\\Alpha.sln', pinned: true, favorite: true })
 
-    // Queue an unawaited case-changing re-add immediately followed by remove using the same opaque id.
+    // Favorited entry is protected from remove(); unfavorite then remove drops it and invalidates its id.
     const p3 = store.add({ path: 'C:\\REPOS\\ALPHA\\Alpha.sln', kind: 'sln' })
     const p4 = store.remove(alphaId)
     await Promise.all([p3, p4])
+    expect(store.list().map(item => item.name)).toEqual(['Alpha.sln', 'Beta.dtproj'])
+
+    const p5 = store.setPinned(alphaId, false)
+    const p6 = store.remove(alphaId)
+    await Promise.all([p5, p6])
     expect(store.list().map(item => item.name)).toEqual(['Beta.dtproj'])
     expect(store.pathOf(alphaId)).toBeUndefined()
+  })
+
+  it('auto-migrates version 1 files losslessly to version 2 (pinned -> favorite)', async () => {
+    const dir = await tempDir()
+    const file = join(dir, 'ssis-recent.json')
+    await writeFile(file, JSON.stringify({
+      version: 1,
+      entries: [
+        { path: '/repos/Finance.sln', kind: 'sln', openedAt: '2026-12-01T10:00:00.000Z', pinned: true, targetSqlVersion: 'SQL 2022', projectCount: 3 },
+        { path: '/repos/AdHoc.dtsx', kind: 'dtsx', openedAt: '2026-12-02T10:00:00.000Z' }
+      ]
+    }), 'utf8')
+
+    const store = new SsisRecentStore(file, { platform: 'linux' })
+    await store.load()
+    const items = store.list()
+    expect(items).toHaveLength(2)
+    expect(items[0]).toMatchObject({
+      path: '/repos/Finance.sln',
+      kind: 'sln',
+      favorite: true,
+      pinned: true,
+      targetSqlVersion: 'SQL 2022',
+      projectCount: 3
+    })
+    expect(items[1]).toMatchObject({ path: '/repos/AdHoc.dtsx', favorite: false, pinned: false })
+
+    // Disk file was migrated atomically to version 2 with zero data loss and no quarantined copies.
+    const raw = JSON.parse(await readFile(file, 'utf8'))
+    expect(raw.version).toBe(2)
+    expect(raw.entries[0].favorite).toBe(true)
+    const files = await readdir(dir)
+    expect(files.filter(name => name.includes('.invalid-'))).toHaveLength(0)
+  })
+
+  it('preserves alias, color, and favorite on reopen, validates alias/color strictly, and supports upsertMetaByPath', async () => {
+    const dir = await tempDir()
+    const file = join(dir, 'ssis-recent.json')
+    const store = new SsisRecentStore(file, { platform: 'win32' })
+
+    // Upsert metadata for a solution not yet in the store.
+    await store.upsertMetaByPath(
+      { path: 'C:\\Repos\\ProdDW\\ProdDW.sln', kind: 'sln', projectCount: 2 },
+      { alias: '  Production DW  ', color: '#E06C75', favorite: true }
+    )
+    expect(store.list()[0]).toMatchObject({
+      alias: 'Production DW',
+      color: '#e06c75',
+      favorite: true,
+      pinned: true
+    })
+
+    // Reopening with different casing preserves alias, color, and favorite.
+    await store.add({ path: 'c:\\repos\\proddw\\ProdDW.sln', kind: 'sln', projectCount: 4 })
+    expect(store.list()).toHaveLength(1)
+    expect(store.list()[0]).toMatchObject({
+      alias: 'Production DW',
+      color: '#e06c75',
+      favorite: true,
+      pinned: true,
+      projectCount: 4
+    })
+
+    // Clear alias and color via null.
+    const id = store.list()[0]!.id
+    await store.updateMeta(id, { alias: null, color: null })
+    expect(store.list()[0]?.alias).toBeUndefined()
+    expect(store.list()[0]?.color).toBeUndefined()
+    expect(store.list()[0]?.favorite).toBe(true)
+
+    // Invalid color or control-character alias is rejected.
+    await expect(store.updateMeta(id, { color: 'red' })).rejects.toThrow()
+    await expect(store.updateMeta(id, { color: '#12345' })).rejects.toThrow()
+    await expect(store.updateMeta(id, { alias: 'bad\nline' })).rejects.toThrow()
+    await expect(store.updateMeta(id, { alias: 'a'.repeat(65) })).rejects.toThrow()
+  })
+
+  it('quarantines v2 files with invalid color or oversized alias and supports up to 1 MiB with 100 favorites + 50 recents', async () => {
+    const dir = await tempDir()
+    const file = join(dir, 'ssis-recent.json')
+    await writeFile(file, JSON.stringify({
+      version: 2,
+      entries: [{ path: '/a.sln', kind: 'sln', openedAt: '2026-12-04T00:00:00.000Z', color: 'not-hex' }]
+    }), 'utf8')
+
+    const store = new SsisRecentStore(file, { platform: 'linux' })
+    await store.load()
+    expect(store.list()).toEqual([])
+    expect((await readdir(dir)).some(n => n.startsWith('ssis-recent.json.invalid-'))).toBe(true)
+
+    expect(ssisRecentLimits.fileBytes).toBe(1024 * 1024)
+    expect(ssisRecentLimits.maxFavorites).toBe(100)
+    expect(ssisRecentLimits.maxRecent).toBe(50)
+    expect(ssisRecentLimits.entries).toBe(150)
+
+    // Write 105 favorites + 60 recents: favorites cap at 100, recents cap at 50, total 150.
+    const bulkFile = join(dir, 'bulk.json')
+    const bulk = new SsisRecentStore(bulkFile, { platform: 'linux' })
+    const entries = [
+      ...Array.from({ length: 105 }, (_, i) => ({
+        path: `/repos/long-favorite-workspace-segment-0123456789/fav-${i}.sln`,
+        kind: 'sln' as const,
+        openedAt: new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString(),
+        favorite: true,
+        alias: `Favorite Solution ${i}`,
+        color: '#22c55e'
+      })),
+      ...Array.from({ length: 60 }, (_, i) => ({
+        path: `/repos/long-recent-workspace-segment-0123456789/rec-${i}.dtproj`,
+        kind: 'dtproj' as const,
+        openedAt: new Date(Date.UTC(2026, 11, 2, 0, i)).toISOString()
+      }))
+    ]
+    await writeFile(bulkFile, JSON.stringify({ version: 2, entries: entries.slice(0, 150) }), 'utf8')
+    await bulk.load()
+    expect(bulk.list().filter(e => e.favorite)).toHaveLength(100)
+    expect(bulk.list().filter(e => !e.favorite)).toHaveLength(45)
+    for (let i = 0; i < 15; i++) {
+      await bulk.add({ path: `/repos/extra-rec-${i}.dtproj`, kind: 'dtproj' })
+    }
+    expect(bulk.list().filter(e => e.favorite)).toHaveLength(100)
+    expect(bulk.list().filter(e => !e.favorite)).toHaveLength(50)
+    expect(bulk.list()).toHaveLength(150)
   })
 })
