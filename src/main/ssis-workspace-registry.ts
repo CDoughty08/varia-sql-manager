@@ -592,6 +592,11 @@ export async function resolveContainedPathFromCanonicalRoot(
   const rp = deps.realpath ?? nativeRealpath
   const ls = deps.lstat ?? (p => lstat(p))
   const allowRoot = options.allowRoot ?? false
+
+  validateRawPathSyntax(canonicalRoot, true, platform)
+  if (!isRootedSyntax(canonicalRoot, platform)) {
+    throw new SsisPathViolationError('Workspace root must be an absolute path.')
+  }
   const trimmedRoot = trimTrailingSeparator(canonicalRoot, platform)
 
   validateRawPathSyntax(candidatePath, false, platform)

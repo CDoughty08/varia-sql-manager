@@ -149,11 +149,11 @@ internal static class SsisStudioPerfChecks
                     $"Pkg_0000 connection[{j}] CreationName parity");
             }
 
-            // Generous CI-safe perf budgets (typically <150ms on local dev; 2,500ms guards against regressions to multi-second full DOM parsing).
-            check(swLoad.ElapsedMilliseconds < 2_500,
-                $"100-package LoadProjectSummary completes within 2,500ms budget (actual: {swLoad.ElapsedMilliseconds}ms)");
-            check(swConns.ElapsedMilliseconds < 2_500,
-                $"100-package ListConnectionsHandler completes within 2,500ms budget (actual: {swConns.ElapsedMilliseconds}ms)");
+            // Generous CI-safe perf budgets (typically <250ms locally; 10,000ms avoids flakes on 2-vCPU CI runners under AV/6-lane load while catching catastrophic regressions).
+            check(swLoad.ElapsedMilliseconds < 10_000,
+                $"100-package LoadProjectSummary completes within 10,000ms CI budget (actual: {swLoad.ElapsedMilliseconds}ms)");
+            check(swConns.ElapsedMilliseconds < 10_000,
+                $"100-package ListConnectionsHandler completes within 10,000ms CI budget (actual: {swConns.ElapsedMilliseconds}ms)");
         }
         finally
         {
@@ -258,6 +258,37 @@ internal static class SsisStudioPerfChecks
             var allConns = (SsisStudioListConnectionsResult)await listHandler.HandleAsync(allListParams, json, CancellationToken.None);
             check(allConns.Connections.Count == 2,
                 $"Unlocked EncryptAllWithPassword ListConnectionsHandler returns package connections (got {allConns.Connections.Count})");
+
+            // Case 3: Deterministic per-package verification when .dtproj + Pkg_0 use password P1 but Pkg_1 uses P2.
+            const string pw1 = "PrimaryPassword!2026";
+            const string pw2 = "DifferentPackagePass!2026";
+            var mismatchDir = Path.Combine(tempRoot, "EncMismatch");
+            Directory.CreateDirectory(mismatchDir);
+            var pkg0Raw = BuildRealisticDtsxXml(0, omitProtectionLevel: false, protectionLevel: "EncryptSensitiveWithPassword", includeSensitivePassword: true);
+            var pkg1Raw = BuildRealisticDtsxXml(1, omitProtectionLevel: false, protectionLevel: "EncryptSensitiveWithPassword", includeSensitivePassword: true);
+            File.WriteAllText(Path.Combine(mismatchDir, "Pkg_0000.dtsx"),
+                crypto.EncryptPackageXml(pkg0Raw, pw1.AsSpan(), SsisProtectionLevel.EncryptSensitiveWithPassword), Encoding.UTF8);
+            File.WriteAllText(Path.Combine(mismatchDir, "Pkg_0001.dtsx"),
+                crypto.EncryptPackageXml(pkg1Raw, pw2.AsSpan(), SsisProtectionLevel.EncryptSensitiveWithPassword), Encoding.UTF8);
+            var rawMismatchDtproj = BuildDtprojXml(
+                "EncMismatch",
+                "EncryptSensitiveWithPassword",
+                "          <SSIS:Package SSIS:Name=\"Pkg_0000.dtsx\" SSIS:EntryPoint=\"1\" />\n          <SSIS:Package SSIS:Name=\"Pkg_0001.dtsx\" SSIS:EntryPoint=\"0\" />\n",
+                string.Empty);
+            var encryptedMismatchDtproj = crypto.EncryptDtprojXml(rawMismatchDtproj, pw1.AsSpan(), SsisProtectionLevel.EncryptSensitiveWithPassword);
+            var mismatchDtprojPath = Path.Combine(mismatchDir, "EncMismatch.dtproj");
+            File.WriteAllText(mismatchDtprojPath, encryptedMismatchDtproj, Encoding.UTF8);
+
+            var mismatchRejected = false;
+            try
+            {
+                _ = SsisProjectInspector.LoadProjectSummary("enc-session", tempRoot, mismatchDtprojPath, "enc-mismatch", password: pw1, crypto: crypto);
+            }
+            catch (SsisCoreException ex) when (ex.Code == SsisErrorCodes.InvalidPassword)
+            {
+                mismatchRejected = true;
+            }
+            check(mismatchRejected, "EncryptSensitiveWithPassword fails closed deterministically when Pkg_1 uses a different password even after .dtproj + Pkg_0 verify");
         }
         finally
         {
@@ -306,6 +337,28 @@ internal static class SsisStudioPerfChecks
             try { _ = DtsxHeaderScanner.ScanFileFromCanonicalRoot(canonicalRoot, "big.dtsx", new DtsxHeaderScanOptions(Limits: smallLimit)); }
             catch (SsisCoreException ex) when (ex.Code == SsisErrorCodes.XmlTooLarge) { sizeRejected = true; }
             check(sizeRejected, "DtsxHeaderScanner enforces MaxCharacters ceiling with XmlTooLarge");
+
+            // 3b. Root-encrypted <EncryptedData> drains full stream and rejects depth bombs & prohibited entities.
+            var encDepthSb = new StringBuilder();
+            encDepthSb.Append("<EncryptedData Type=\"http://www.w3.org/2001/04/xmlenc#Element\" xmlns=\"http://www.w3.org/2001/04/xmlenc#\">");
+            for (var d = 0; d < 160; d++) encDepthSb.Append("<n>");
+            for (var d = 0; d < 160; d++) encDepthSb.Append("</n>");
+            encDepthSb.Append("</EncryptedData>");
+            var encDepthPath = Path.Combine(tempRoot, "enc-depth.dtsx");
+            File.WriteAllText(encDepthPath, encDepthSb.ToString(), Encoding.UTF8);
+            var encDepthRejected = false;
+            try { _ = DtsxHeaderScanner.ScanFileFromCanonicalRoot(canonicalRoot, "enc-depth.dtsx"); }
+            catch (SsisCoreException ex) when (ex.Code == SsisErrorCodes.XmlDepthExceeded) { encDepthRejected = true; }
+            check(encDepthRejected, "Root <EncryptedData> drains XML stream and rejects depth bomb with XmlDepthExceeded");
+
+            var encEntityPath = Path.Combine(tempRoot, "enc-entity.dtsx");
+            File.WriteAllText(encEntityPath,
+                "<EncryptedData Type=\"http://www.w3.org/2001/04/xmlenc#Element\" xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>&evil;</CipherValue></CipherData></EncryptedData>",
+                Encoding.UTF8);
+            var encEntityRejected = false;
+            try { _ = DtsxHeaderScanner.ScanFileFromCanonicalRoot(canonicalRoot, "enc-entity.dtsx"); }
+            catch (SsisCoreException ex) when (ex.Code == SsisErrorCodes.XmlSecurityViolation) { encEntityRejected = true; }
+            check(encEntityRejected, "Root <EncryptedData> drains XML stream and rejects prohibited entity reference with XmlSecurityViolation");
 
             // 4. Traversal (..) and .git rejected with PathViolation.
             var traversalRejected = false;

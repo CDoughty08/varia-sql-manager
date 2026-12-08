@@ -7,7 +7,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApiResult } from '../src/shared/contracts'
 import type { SsisProjectSummary, SsisVaultListResult, SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
-import { SsisWorkspaceRegistry } from '../src/main/ssis-workspace-registry'
+import { resolveContainedPathFromCanonicalRoot, SsisPathViolationError, SsisWorkspaceRegistry } from '../src/main/ssis-workspace-registry'
 import { SsisStudioSessionService, type SsisBackendClient } from '../src/main/ssis-studio/session'
 import { SsisRecentStore } from '../src/main/ssis-recent'
 import { SsisWorkspaceTrustStore } from '../src/main/ssis-workspace-trust'
@@ -395,9 +395,13 @@ describe('SSIS Studio large-project startup & load performance', () => {
     expect(symHandles[0]).toBeNull()
     expect(symHandles[1]).toBeNull()
     expect(symHandles[2]).not.toBeNull()
+
+    // Exported resolveContainedPathFromCanonicalRoot validates canonicalRoot upfront.
+    await expect(resolveContainedPathFromCanonicalRoot('relative/root', 'Pkg_0000.dtsx')).rejects.toThrow(SsisPathViolationError)
+    await expect(resolveContainedPathFromCanonicalRoot('\\\\server\\share\\root', 'Pkg_0000.dtsx', { platform: 'win32' })).rejects.toThrow(SsisPathViolationError)
   })
 
-  it('loads multi-project solutions with bounded concurrency (<=4) while preserving .sln project order', async () => {
+  it('loads multi-project solutions with bounded concurrency (<=4) deterministically while preserving .sln project order', async () => {
     const base = makeTempDir()
     const solPath = join(base, 'Multi.sln')
     writeFileSync(solPath, '', 'utf8')
@@ -416,6 +420,10 @@ describe('SSIS Studio large-project startup & load performance', () => {
 
     let inFlight = 0
     let maxInFlight = 0
+    const gates = new Map<number, () => void>()
+    let resolveFourInFlight!: () => void
+    const fourInFlight = new Promise<void>(resolve => { resolveFourInFlight = resolve })
+
     const backend: SsisBackendClient = {
       async request(method, params) {
         if (method === 'ssisStudio.openSolution') {
@@ -431,8 +439,10 @@ describe('SSIS Studio large-project startup & load performance', () => {
           maxInFlight = Math.max(maxInFlight, inFlight)
           const projPath = (params as { projectPath: string }).projectPath
           const idx = Number(/Proj_(\d)/.exec(projPath)?.[1] ?? 0)
-          // Deliberately make earlier projects slower than later ones to prove order is preserved.
-          await new Promise(resolve => setTimeout(resolve, (6 - idx) * 10))
+          if (inFlight === 4) resolveFourInFlight()
+          if (idx < 4) {
+            await new Promise<void>(resolve => { gates.set(idx, resolve) })
+          }
           inFlight--
           return {
             name: `Proj_${idx}`,
@@ -466,13 +476,133 @@ describe('SSIS Studio large-project startup & load performance', () => {
     })
 
     const handle = await session.prepareSessionRestoreHandle('solution', solPath)
-    const snapshot = await session.openPreparedRestoreHandle(handle)
+    const openPromise = session.openPreparedRestoreHandle(handle)
+
+    // Wait deterministically until exactly 4 openProject calls are concurrently in flight (no setTimeout).
+    await fourInFlight
+    expect(inFlight).toBe(4)
+    expect(maxInFlight).toBe(4)
+
+    // Release in reverse order (3, 2, 1, 0) to prove .sln order is preserved regardless of completion order.
+    for (const idx of [3, 2, 1, 0]) {
+      gates.get(idx)?.()
+    }
+
+    const snapshot = await openPromise
     expect(snapshot).not.toBeNull()
 
-    expect(maxInFlight).toBeGreaterThan(1)
-    expect(maxInFlight).toBeLessThanOrEqual(4)
+    expect(maxInFlight).toBe(4)
     expect(snapshot!.projects.map(p => p.name)).toEqual(['Proj_0', 'Proj_1', 'Proj_2', 'Proj_3', 'Proj_4', 'Proj_5'])
     expect(snapshot!.projects[0]!.startup).toBe(true)
     expect(snapshot!.projects.slice(1).every(p => !p.startup)).toBe(true)
+  })
+
+  it('cleans up registered child handles when a concurrent solution open is superseded mid-load', async () => {
+    const base = makeTempDir()
+    const sol1Path = join(base, 'Old.sln')
+    const sol2Path = join(base, 'New.sln')
+    writeFileSync(sol1Path, '', 'utf8')
+    writeFileSync(sol2Path, '', 'utf8')
+    mkdirSync(join(base, 'OldProj'), { recursive: true })
+    mkdirSync(join(base, 'NewProj'), { recursive: true })
+    writeFileSync(join(base, 'OldProj', 'OldProj.dtproj'), '<Project/>', 'utf8')
+    writeFileSync(join(base, 'OldProj', 'PkgA.dtsx'), '<DTS:Executable/>', 'utf8')
+    writeFileSync(join(base, 'NewProj', 'NewProj.dtproj'), '<Project/>', 'utf8')
+    writeFileSync(join(base, 'NewProj', 'PkgB.dtsx'), '<DTS:Executable/>', 'utf8')
+
+    let releaseRegister!: () => void
+    let registerStarted!: () => void
+    const registerStartedPromise = new Promise<void>(resolve => { registerStarted = resolve })
+    const registerGate = new Promise<void>(resolve => { releaseRegister = resolve })
+
+    const backend: SsisBackendClient = {
+      async request(method, params) {
+        if (method === 'ssisStudio.openSolution') {
+          const slnPath = (params as { solutionPath: string }).solutionPath
+          const isOld = slnPath.endsWith('Old.sln')
+          return {
+            solutionSessionId: isOld ? 'sess-old' : 'sess-new',
+            name: isOld ? 'Old' : 'New',
+            format: 'sln',
+            projects: [{
+              name: isOld ? 'OldProj' : 'NewProj',
+              relativePath: isOld ? 'OldProj\\OldProj.dtproj' : 'NewProj\\NewProj.dtproj',
+              projectGuid: isOld ? '{11111111-1111-4111-8111-000000000011}' : '{22222222-2222-4222-8222-000000000022}'
+            }]
+          } as never
+        }
+        if (method === 'ssisStudio.openProject') {
+          const projPath = (params as { projectPath: string }).projectPath
+          const isOld = projPath.endsWith('OldProj.dtproj')
+          return {
+            name: isOld ? 'OldProj' : 'NewProj',
+            deploymentModel: 'Project',
+            targetServerVersion: 'SQLServer2022',
+            protectionLevel: 'DontSaveSensitive',
+            requiresPassword: false,
+            locked: false,
+            hasProjectParams: false,
+            projectParamCount: 0,
+            sensitiveParamCount: 0,
+            packages: [{
+              name: isOld ? 'PkgA.dtsx' : 'PkgB.dtsx',
+              relativePath: isOld ? 'PkgA.dtsx' : 'PkgB.dtsx',
+              entryPoint: true,
+              protectionLevel: 'DontSaveSensitive',
+              executableCount: 1,
+              hasLayoutSidecar: false
+            }],
+            connectionManagers: [],
+            externalScripts: [],
+            variaLayouts: []
+          } as never
+        }
+        return {} as never
+      }
+    }
+
+    const registeredOldPkgIds: string[] = []
+    const registry = new SsisWorkspaceRegistry()
+    const origBatch = registry.registerContainedFiles.bind(registry)
+    registry.registerContainedFiles = async (parentId, relPaths) => {
+      const handles = await origBatch(parentId, relPaths)
+      if (relPaths.includes('PkgA.dtsx')) {
+        for (let i = 0; i < relPaths.length; i++) {
+          if (relPaths[i] === 'PkgA.dtsx' && handles[i]) registeredOldPkgIds.push(handles[i]!.id)
+        }
+        registerStarted()
+        await registerGate
+      }
+      return handles
+    }
+
+    const storeDir = makeTempDir('varia-ssis-supersede-')
+    const session = new SsisStudioSessionService({
+      backend,
+      registry,
+      trust: new SsisWorkspaceTrustStore(join(storeDir, 'trust.json')),
+      vault: new SsisProjectVault(join(storeDir, 'vault.json'), testCipher(), { platform: 'win32' }),
+      recent: new SsisRecentStore(join(storeDir, 'recent.json')),
+      authorizeExternalProject: async () => false
+    })
+
+    const oldHandle = await session.prepareSessionRestoreHandle('solution', sol1Path)
+    const oldOpenPromise = session.openPreparedRestoreHandle(oldHandle)
+    await registerStartedPromise
+
+    // Supersede while applyLoadedProject already registered PkgA.dtsx into registry, then let applyLoadedProject return.
+    const newOpenPromise = session.openFromDialogPath(sol2Path)
+    releaseRegister()
+
+    const [oldResult, newResult] = await Promise.all([oldOpenPromise, newOpenPromise])
+    expect(oldResult).toBeNull()
+    expect(newResult.name).toBe('New')
+
+    // PkgA.dtsx was registered during Old open and MUST be deleted on rollback (zero leaks).
+    expect(registeredOldPkgIds.length).toBe(1)
+    for (const leakedId of registeredOldPkgIds) {
+      expect(registry.get(leakedId)).toBeUndefined()
+    }
+    expect(registry.get(oldHandle.id)).toBeUndefined()
   })
 })

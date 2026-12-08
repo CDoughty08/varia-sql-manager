@@ -17,7 +17,8 @@ public sealed record DtsxPackageHeaderSummary(
     bool HasEncryptedXml,
     IReadOnlyList<ConnectionManagerDocument> ConnectionManagers,
     bool HasEncryptedConnectionManager,
-    bool NeedsFullPackageDecryptForConnections);
+    bool NeedsFullPackageDecryptForConnections,
+    bool PasswordVerified = false);
 
 /// <summary>
 /// Options controlling single-pass streaming <c>.dtsx</c> header inspection.
@@ -26,6 +27,7 @@ public readonly record struct DtsxHeaderScanOptions(
     bool ExtractConnections = false,
     int MaxConnections = 256,
     bool ScanNestedEncryption = false,
+    bool VerifyEncryptedElements = false,
     string? Password = null,
     ISsisPasswordCrypto? Crypto = null,
     SsisXmlLimits? Limits = null);
@@ -122,6 +124,14 @@ public static class DtsxHeaderScanner
         var rootIsEncrypted = IsCurrentElementEncrypted(reader);
         if (rootIsEncrypted)
         {
+            // Drain the entire XML stream so DepthBoundedXmlReader & BoundedXmlTextReader
+            // enforce well-formedness, MaxDepth, MaxCharacters, and entity prohibition.
+            reader.Skip();
+            while (!reader.EOF && reader.Read())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
             return new DtsxPackageHeaderSummary(
                 null,
                 SsisProtectionLevel.EncryptAllWithPassword,
@@ -130,7 +140,8 @@ public static class DtsxHeaderScanner
                 HasEncryptedXml: true,
                 ConnectionManagers: [],
                 HasEncryptedConnectionManager: options.ExtractConnections,
-                NeedsFullPackageDecryptForConnections: options.ExtractConnections);
+                NeedsFullPackageDecryptForConnections: options.ExtractConnections,
+                PasswordVerified: false);
         }
 
         if (!string.Equals(reader.LocalName, "Executable", StringComparison.Ordinal)
@@ -140,6 +151,7 @@ public static class DtsxHeaderScanner
         }
 
         string? dtsId = null;
+        var hasExplicitProtectionLevel = false;
         var protectionLevel = SsisProtectionLevel.EncryptSensitiveWithUserKey;
         if (reader.MoveToFirstAttribute())
         {
@@ -159,6 +171,7 @@ public static class DtsxHeaderScanner
                         if (SsisEnumParsing.TryParseProtectionLevel(reader.Value, out var parsedProt))
                         {
                             protectionLevel = parsedProt;
+                            hasExplicitProtectionLevel = true;
                         }
                     }
                 }
@@ -170,24 +183,35 @@ public static class DtsxHeaderScanner
 
         if (reader.IsEmptyElement)
         {
-            return new DtsxPackageHeaderSummary(dtsId, protectionLevel, 0, false, false, [], false, false);
+            while (!reader.EOF && reader.Read())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            return new DtsxPackageHeaderSummary(dtsId, protectionLevel, 0, false, false, [], false, false, false);
         }
 
-        // Scan nested elements for encryption markers if explicitly requested OR if the package declares a sensitive/encrypted protection level.
+        var verifyProvider = options.VerifyEncryptedElements && !string.IsNullOrEmpty(options.Password)
+            ? (options.Crypto ?? SsisPasswordCrypto.Default) as SsisPasswordCryptoProvider
+            : null;
+        var verifyAll = verifyProvider is not null;
+
+        // Scan nested elements for encryption markers if explicitly requested, verifying, OR if the package declares a sensitive/encrypted protection level.
         var scanNestedEncryption = options.ScanNestedEncryption
+            || options.VerifyEncryptedElements
             || protectionLevel is not (SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage);
 
         var execCount = 0;
         var hasEncryptedXml = false;
         var hasEncryptedConnection = false;
         var needsFullDecryptForConnections = false;
+        var passwordVerified = false;
         List<ConnectionManagerDocument>? connections = options.ExtractConnections ? [] : null;
         var maxConnections = options.MaxConnections > 0 ? options.MaxConnections : 256;
 
         var rootDepth = reader.Depth;
         if (!reader.Read())
         {
-            return new DtsxPackageHeaderSummary(dtsId, protectionLevel, 0, false, false, connections ?? [], false, false);
+            return new DtsxPackageHeaderSummary(dtsId, protectionLevel, 0, false, false, connections ?? [], false, false, false);
         }
 
         while (!reader.EOF && reader.Depth > rootDepth)
@@ -233,11 +257,19 @@ public static class DtsxHeaderScanner
                         && string.Equals(reader.NamespaceURI, DtsNs, StringComparison.Ordinal))
                     {
                         execCount++;
-                        if (scanNestedEncryption && !hasEncryptedXml)
+                        if (scanNestedEncryption && (!hasEncryptedXml || verifyAll))
                         {
-                            if (ScanCurrentSubtreeForEncryption(reader, cancellationToken))
+                            var found = ScanCurrentSubtreeForEncryption(
+                                reader,
+                                verifyProvider,
+                                options.Password,
+                                hasExplicitProtectionLevel,
+                                protectionLevel,
+                                cancellationToken);
+                            if (found)
                             {
                                 hasEncryptedXml = true;
+                                if (verifyAll) passwordVerified = true;
                             }
                         }
                         else
@@ -247,11 +279,25 @@ public static class DtsxHeaderScanner
                     }
                     else
                     {
-                        if (scanNestedEncryption && !hasEncryptedXml && IsCurrentElementEncrypted(reader))
+                        if (scanNestedEncryption && (!hasEncryptedXml || verifyAll))
                         {
-                            hasEncryptedXml = true;
+                            var found = ScanCurrentSubtreeForEncryption(
+                                reader,
+                                verifyProvider,
+                                options.Password,
+                                hasExplicitProtectionLevel,
+                                protectionLevel,
+                                cancellationToken);
+                            if (found)
+                            {
+                                hasEncryptedXml = true;
+                                if (verifyAll) passwordVerified = true;
+                            }
                         }
-                        reader.Skip();
+                        else
+                        {
+                            reader.Skip();
+                        }
                     }
                 }
             }
@@ -301,6 +347,7 @@ public static class DtsxHeaderScanner
                                                 var cmXml = SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(cmEl));
                                                 var decryptedCmXml = provider.DecryptConnectionManagerXml(cmXml, options.Password.AsSpan());
                                                 connections.Add(ConnectionManagerSerializer.Parse(decryptedCmXml));
+                                                passwordVerified = true;
                                             }
                                             else
                                             {
@@ -313,13 +360,26 @@ public static class DtsxHeaderScanner
                                         connections.Add(ConnectionManagerSerializer.ParseElement(cmEl));
                                     }
                                 }
+                                else if (cmEncrypted && verifyAll)
+                                {
+                                    verifyProvider!.VerifyEncryptedSubtree(cmEl, options.Password.AsSpan(), hasExplicitProtectionLevel, protectionLevel);
+                                    passwordVerified = true;
+                                }
                             }
                         }
-                        else if (!hasEncryptedXml)
+                        else if (!hasEncryptedXml || verifyAll)
                         {
-                            if (ScanCurrentSubtreeForEncryption(reader, cancellationToken))
+                            var found = ScanCurrentSubtreeForEncryption(
+                                reader,
+                                verifyProvider,
+                                options.Password,
+                                hasExplicitProtectionLevel,
+                                protectionLevel,
+                                cancellationToken);
+                            if (found)
                             {
                                 hasEncryptedXml = true;
+                                if (verifyAll) passwordVerified = true;
                             }
                         }
                         else
@@ -329,11 +389,25 @@ public static class DtsxHeaderScanner
                     }
                     else
                     {
-                        if (!hasEncryptedXml && IsCurrentElementEncrypted(reader))
+                        if (!hasEncryptedXml || verifyAll)
                         {
-                            hasEncryptedXml = true;
+                            var found = ScanCurrentSubtreeForEncryption(
+                                reader,
+                                verifyProvider,
+                                options.Password,
+                                hasExplicitProtectionLevel,
+                                protectionLevel,
+                                cancellationToken);
+                            if (found)
+                            {
+                                hasEncryptedXml = true;
+                                if (verifyAll) passwordVerified = true;
+                            }
                         }
-                        reader.Skip();
+                        else
+                        {
+                            reader.Skip();
+                        }
                     }
                 }
             }
@@ -345,19 +419,44 @@ public static class DtsxHeaderScanner
             else if (IsCurrentElementEncrypted(reader))
             {
                 hasEncryptedXml = true;
-                reader.Skip();
+                if (verifyAll)
+                {
+                    if (XNode.ReadFrom(reader) is XElement encEl)
+                    {
+                        verifyProvider!.VerifyEncryptedSubtree(encEl, options.Password.AsSpan(), hasExplicitProtectionLevel, protectionLevel);
+                        passwordVerified = true;
+                    }
+                }
+                else
+                {
+                    reader.Skip();
+                }
             }
-            else if (!hasEncryptedXml && (scanNestedEncryption || (isDts && (string.Equals(local, "Variables", StringComparison.Ordinal) || string.Equals(local, "PackageParameters", StringComparison.Ordinal)))))
+            else if ((!hasEncryptedXml || verifyAll) && (scanNestedEncryption || (isDts && (string.Equals(local, "Variables", StringComparison.Ordinal) || string.Equals(local, "PackageParameters", StringComparison.Ordinal)))))
             {
-                if (ScanCurrentSubtreeForEncryption(reader, cancellationToken))
+                var found = ScanCurrentSubtreeForEncryption(
+                    reader,
+                    verifyProvider,
+                    options.Password,
+                    hasExplicitProtectionLevel,
+                    protectionLevel,
+                    cancellationToken);
+                if (found)
                 {
                     hasEncryptedXml = true;
+                    if (verifyAll) passwordVerified = true;
                 }
             }
             else
             {
                 reader.Skip();
             }
+        }
+
+        // Drain any remaining trailing nodes/whitespace so well-formedness & limits hold to EOF.
+        while (!reader.EOF && reader.Read())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
         }
 
         return new DtsxPackageHeaderSummary(
@@ -368,19 +467,45 @@ public static class DtsxHeaderScanner
             HasEncryptedXml: hasEncryptedXml,
             ConnectionManagers: connections ?? [],
             HasEncryptedConnectionManager: hasEncryptedConnection,
-            NeedsFullPackageDecryptForConnections: needsFullDecryptForConnections);
+            NeedsFullPackageDecryptForConnections: needsFullDecryptForConnections,
+            PasswordVerified: passwordVerified);
     }
 
     /// <summary>
     /// Streams through the current element's subtree checking for encryption markers (<c>EncryptedData</c> or
-    /// <c>Salt</c>+<c>IV</c> attributes) without allocating DOM nodes, leaving <paramref name="reader"/> positioned
-    /// at the node immediately after the subtree (identical to <see cref="XmlReader.Skip"/>).
+    /// <c>Salt</c>+<c>IV</c> attributes) while skipping <c>&lt;DTS:DesignTimeProperties&gt;</c> layout CDATA.
+    /// When <paramref name="verifyProvider"/> is supplied, verifies EVERY encrypted element encountered in the
+    /// subtree via <see cref="SsisPasswordCryptoProvider.VerifyEncryptedSubtree"/> without allocating a full DOM.
+    /// Leaves <paramref name="reader"/> positioned at the node immediately after the subtree (identical to <see cref="XmlReader.Skip"/>).
     /// </summary>
-    private static bool ScanCurrentSubtreeForEncryption(XmlReader reader, CancellationToken cancellationToken)
+    private static bool ScanCurrentSubtreeForEncryption(
+        XmlReader reader,
+        SsisPasswordCryptoProvider? verifyProvider,
+        string? password,
+        bool hasExplicitProtectionLevel,
+        SsisProtectionLevel protectionLevel,
+        CancellationToken cancellationToken)
     {
-        if (IsCurrentElementEncrypted(reader))
+        if (string.Equals(reader.LocalName, "DesignTimeProperties", StringComparison.Ordinal)
+            && string.Equals(reader.NamespaceURI, DtsNs, StringComparison.Ordinal))
         {
             reader.Skip();
+            return false;
+        }
+
+        if (IsCurrentElementEncrypted(reader))
+        {
+            if (verifyProvider is not null && !string.IsNullOrEmpty(password))
+            {
+                if (XNode.ReadFrom(reader) is XElement encEl)
+                {
+                    verifyProvider.VerifyEncryptedSubtree(encEl, password.AsSpan(), hasExplicitProtectionLevel, protectionLevel);
+                }
+            }
+            else
+            {
+                reader.Skip();
+            }
             return true;
         }
 
@@ -390,6 +515,7 @@ public static class DtsxHeaderScanner
             return false;
         }
 
+        var foundAny = false;
         var startDepth = reader.Depth;
         if (!reader.Read()) return false;
 
@@ -398,9 +524,27 @@ public static class DtsxHeaderScanner
             cancellationToken.ThrowIfCancellationRequested();
             if (reader.NodeType == XmlNodeType.Element)
             {
+                if (string.Equals(reader.LocalName, "DesignTimeProperties", StringComparison.Ordinal)
+                    && string.Equals(reader.NamespaceURI, DtsNs, StringComparison.Ordinal))
+                {
+                    reader.Skip();
+                    continue;
+                }
+
                 if (IsCurrentElementEncrypted(reader))
                 {
-                    // Skip remaining content up to and including the matching end element at startDepth.
+                    foundAny = true;
+                    if (verifyProvider is not null && !string.IsNullOrEmpty(password))
+                    {
+                        // ReadFrom consumes the encrypted element and positions reader at the next sibling/end node.
+                        if (XNode.ReadFrom(reader) is XElement encEl)
+                        {
+                            verifyProvider.VerifyEncryptedSubtree(encEl, password.AsSpan(), hasExplicitProtectionLevel, protectionLevel);
+                        }
+                        continue;
+                    }
+
+                    // Detection-only mode: skip remaining content up to and including the matching end element at startDepth.
                     while (!reader.EOF && reader.Depth > startDepth)
                     {
                         reader.Skip();
@@ -412,14 +556,14 @@ public static class DtsxHeaderScanner
                     return true;
                 }
             }
-            if (!reader.Read()) return false;
+            if (!reader.Read()) return foundAny;
         }
 
         if (!reader.EOF && reader.NodeType == XmlNodeType.EndElement && reader.Depth == startDepth)
         {
             reader.Read();
         }
-        return false;
+        return foundAny;
     }
 
     private static bool IsCurrentElementEncrypted(XmlReader reader)

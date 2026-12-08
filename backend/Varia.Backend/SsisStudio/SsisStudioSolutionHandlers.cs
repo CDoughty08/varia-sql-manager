@@ -249,13 +249,14 @@ internal static class SsisProjectInspector
                     CancellationToken = cancellationToken
                 };
 
-                // When the project password is not yet verified, scan nested XML for encryption markers so the first
-                // encrypted package verifies the password fail-closed; once verified (e.g. via .dtproj PasswordVerifier),
-                // EncryptSensitiveWithPassword packages keep structure/executables in plaintext so we skip nested decryption.
-                var initialPasswordVerified = passwordVerified != 0;
+                // Deterministically verify every package's encrypted elements in the single streaming pass
+                // (never skipping verification based on another worker's passwordVerified flag).
                 var scanOptions = new DtsxHeaderScanOptions(
                     ExtractConnections: false,
-                    ScanNestedEncryption: needsPassword && !initialPasswordVerified);
+                    ScanNestedEncryption: needsPassword,
+                    VerifyEncryptedElements: needsPassword && !string.IsNullOrEmpty(password),
+                    Password: password,
+                    Crypto: activeCrypto);
 
                 try
                 {
@@ -307,9 +308,13 @@ internal static class SsisProjectInspector
                             {
                                 if (needsPassword && !string.IsNullOrEmpty(password))
                                 {
-                                    // Verify password once if not already verified by .dtproj / Project.params / .conmgr / earlier package.
-                                    if (Volatile.Read(ref passwordVerified) == 0)
+                                    if (header.PasswordVerified)
                                     {
+                                        Interlocked.Exchange(ref passwordVerified, 1);
+                                    }
+                                    else
+                                    {
+                                        // Custom ISsisPasswordCrypto fallback: verify deterministically per package.
                                         var pkgDoc = SsisXml.LoadFileFromCanonicalRoot(canonicalProjectDir, resolvedPkg, canonicalizeRegularSegments: false);
                                         var pkgXml = SsisXml.WriteCanonical(pkgDoc);
                                         _ = activeCrypto.DecryptPackageXml(pkgXml, password.AsSpan());

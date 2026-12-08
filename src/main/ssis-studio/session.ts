@@ -173,6 +173,7 @@ export class SsisStudioSessionService {
   private installedBands: readonly SsisHostTargetBand[] | undefined
   private readonly disposers: (() => void)[] = []
   private readonly inflight = new Map<string, Set<{ generation: number; id: number }>>()
+  private readonly pendingCounts = new Map<string, number>()
   private readonly cancelHooks = new Map<string, Set<() => void>>()
   private readonly cancelledIds = new Set<string>()
   private readonly stagedSecrets = new Map<string, StagedSecretSlot>()
@@ -1401,6 +1402,9 @@ export class SsisStudioSessionService {
     }
     const key = requestId ?? randomUUID()
     let tracked: { generation: number; id: number } | undefined
+    if (requestId) {
+      this.pendingCounts.set(requestId, (this.pendingCounts.get(requestId) ?? 0) + 1)
+    }
     try {
       return await this.deps.backend.request(method, params, {
         onSent: (id, generation) => {
@@ -1425,7 +1429,15 @@ export class SsisStudioSessionService {
           if (set.size === 0) this.inflight.delete(key)
         }
       }
-      if (requestId && !this.inflight.has(key)) this.cancelledIds.delete(requestId)
+      if (requestId) {
+        const remaining = (this.pendingCounts.get(requestId) ?? 1) - 1
+        if (remaining <= 0) {
+          this.pendingCounts.delete(requestId)
+          this.cancelledIds.delete(requestId)
+        } else {
+          this.pendingCounts.set(requestId, remaining)
+        }
+      }
     }
   }
 
@@ -1592,11 +1604,12 @@ export class SsisStudioSessionService {
                 solutionSessionId: sln.solutionSessionId,
                 requestId: opKey
               })
-              assertCurrentEpoch()
+              // Always record every registered child handle BEFORE assertCurrentEpoch() so rollback deletes them on supersede.
               for (const pkg of record.summary.packages) createdHandleIds.add(pkg.id)
               for (const cm of record.summary.connectionManagers) createdHandleIds.add(cm.id)
               for (const s of record.summary.externalScripts) createdHandleIds.add(s.id)
               for (const l of record.summary.variaLayouts) createdHandleIds.add(l.id)
+              assertCurrentEpoch()
             } catch (error) {
               if (error instanceof SsisWorkspaceOpenSupersededError || epoch !== this.openEpoch) {
                 throw new SsisWorkspaceOpenSupersededError()
