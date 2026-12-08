@@ -429,4 +429,85 @@ describe('PR 3 — SsisDocumentService', () => {
     expect(docs.projectParams.has('proj-1')).toBe(false)
     expect(docs.getSnapshot().documents).toHaveLength(0)
   })
+
+  it('keeps busy=true across overlapping openScript calls and closes orphaned Roslyn sessions on mid-flight deactivate/unload/switch (#2)', async () => {
+    const { studio, docs, apiMock, models, pushWorkspace } = createHarness()
+
+    const pending = new Map<string, (val: { ok: true; value: SsisScriptEditorSession }) => void>()
+    apiMock.openScript.mockImplementation((input: { projectId: string; sourcePath: string; scriptName?: string }) =>
+      new Promise(res => { pending.set(input.sourcePath, res) })
+    )
+
+    // 1. Overlapping openScript calls keep busy=true until BOTH finish
+    const p1 = docs.openScript({ projectId: 'proj-1', sourcePath: 'Scripts/One', scriptName: 'One' })
+    const p2 = docs.openScript({ projectId: 'proj-1', sourcePath: 'Scripts/Two', scriptName: 'Two' })
+    expect(docs.getSnapshot().busy).toBe(true)
+
+    pending.get('Scripts/One')!({ ok: true, value: makeScriptSession('proj-1', 'Scripts/One', 'roslyn-1', 'One') })
+    await p1
+    expect(docs.getSnapshot().busy).toBe(true)
+
+    pending.get('Scripts/Two')!({ ok: true, value: makeScriptSession('proj-1', 'Scripts/Two', 'roslyn-2', 'Two') })
+    await p2
+    expect(docs.getSnapshot().busy).toBe(false)
+    expect(docs.getSnapshot().documents).toHaveLength(2)
+
+    // 2. deactivate() while openScript is in flight closes the orphaned Roslyn session and creates zero ghost tabs
+    const pDeact = docs.openScript({ projectId: 'proj-1', sourcePath: 'Scripts/Deact', scriptName: 'Deact' })
+    await studio.deactivate()
+    pending.get('Scripts/Deact')!({ ok: true, value: makeScriptSession('proj-1', 'Scripts/Deact', 'roslyn-orphan-deact', 'Deact') })
+    expect(await pDeact).toBeUndefined()
+    expect(apiMock.closeScriptSession).toHaveBeenCalledWith({ sessionId: 'roslyn-orphan-deact' })
+    expect(docs.getSnapshot().documents).toHaveLength(0)
+    expect(docs.scripts.size).toBe(0)
+    expect(models.size).toBe(0)
+
+    // 3. Project unload while openScript is in flight closes the orphaned Roslyn session
+    pushWorkspace(makeWorkspace())
+    const pUnload = docs.openScript({ projectId: 'proj-1', sourcePath: 'Scripts/Unload', scriptName: 'Unload' })
+    pushWorkspace(makeWorkspace({
+      projects: [{ ...makeWorkspace().projects[0]!, state: 'unloaded', packages: [] }]
+    }))
+    pending.get('Scripts/Unload')!({ ok: true, value: makeScriptSession('proj-1', 'Scripts/Unload', 'roslyn-orphan-unload', 'Unload') })
+    expect(await pUnload).toBeUndefined()
+    expect(apiMock.closeScriptSession).toHaveBeenCalledWith({ sessionId: 'roslyn-orphan-unload' })
+    expect(docs.getSnapshot().documents).toHaveLength(0)
+    expect(docs.scripts.size).toBe(0)
+  })
+
+  it('rekeyScriptDocument updates tab id, scriptKey, activeId, dirty tracking, save, and close disposal on detach (#5)', async () => {
+    const { docs, apiMock, models } = createHarness()
+
+    const orig = await docs.openScript({ projectId: 'proj-1', sourcePath: 'shared-scripts/SharedCalc', scriptName: 'SharedCalc' })
+    expect(orig).toBeTruthy()
+    docs.setPinned(orig!.id, true)
+    const oldKey = orig!.scriptKey!
+
+    const detachedSession = makeScriptSession('proj-1', 'scripts/Main/SharedCalc', 'roslyn-detached', 'SharedCalc')
+    const rekeyed = docs.rekeyScriptDocument(oldKey, detachedSession)
+    const newId = ssisScriptDocId('proj-1', 'scripts/Main/SharedCalc')
+    const newKey = scriptSessionKey('proj-1', 'scripts/Main/SharedCalc')
+
+    expect(rekeyed?.id).toBe(newId)
+    expect(rekeyed?.scriptKey).toBe(newKey)
+    expect(rekeyed?.pinned).toBe(true)
+    expect(docs.active?.id).toBe(newId)
+    expect(docs.get(orig!.id)).toBeUndefined()
+    expect(docs.scripts.has(oldKey)).toBe(false)
+    expect(docs.scripts.has(newKey)).toBe(true)
+
+    // Edit detached model -> isDirty(), save(), and close() all target the detached copy cleanly
+    const fKey = scriptFileKey('proj-1', 'ScriptMain.cs')
+    const detachedModel = docs.scripts.get(newKey)!.models.get(fKey)!
+    detachedModel.setValue('class ScriptMain { /* detached edit */ }')
+    expect(docs.isDirty(newId)).toBe(true)
+    expect(await docs.save(newId)).toBe(true)
+    expect(apiMock.saveScriptFile).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'roslyn-detached' }))
+    expect(docs.isDirty(newId)).toBe(false)
+
+    expect(await docs.close(newId)).toBe(true)
+    expect(detachedModel.isDisposed()).toBe(true)
+    expect(models.size).toBe(0)
+    expect(apiMock.closeScriptSession).toHaveBeenCalledWith({ sessionId: 'roslyn-detached' })
+  })
 })

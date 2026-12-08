@@ -185,7 +185,8 @@ export default function ScriptEditorTab({
       ...(initialBuildOutcome !== null ? { initialBuildOutcome } : {}),
       ...(initialActiveFileKey ? { initialActiveFileKey } : {}),
       ...(initialContractScan !== null ? { initialContractScan } : {}),
-      inspectorOpen: Boolean(initialSession.isLinked || initialContractScan || matchedInitShared)
+      inspectorOpen: Boolean(initialSession.isLinked || initialContractScan || matchedInitShared),
+      silent: true
     })
   }
 
@@ -195,7 +196,8 @@ export default function ScriptEditorTab({
     ...(initialDiagnostics.length > 0 ? { initialDiagnostics } : {}),
     ...(initialBuildOutcome !== null ? { initialBuildOutcome } : {}),
     ...(initialActiveFileKey ? { initialActiveFileKey } : {}),
-    ...(initialContractScan !== null ? { initialContractScan } : {})
+    ...(initialContractScan !== null ? { initialContractScan } : {}),
+    silent: true
   })
   if (resolvedApi && record.api !== resolvedApi) {
     record.api = resolvedApi
@@ -475,9 +477,10 @@ export default function ScriptEditorTab({
       return
     }
 
+    const targetKey = recordKeyRef.current
     setSwitchingTier(true)
     try {
-      const ok = await activeStore.saveAllDirty(recordKeyRef.current, resolvedApi)
+      const ok = await activeStore.saveAllDirty(targetKey, resolvedApi)
       if (!ok) return
       const res = await resolvedApi.setScriptTier({
         sessionId: session.sessionId,
@@ -485,18 +488,28 @@ export default function ScriptEditorTab({
         ...(nextTier === 'tierB' ? { proxyDeliveryMode: resolvedDelivery } : {}),
         ...(nextTier === 'tierB' && sendRuntime ? { runtimeDeployment: resolvedRuntime } : {})
       })
-      if (!mountedRef.current) return
+      const liveRec = activeStore.get(targetKey)
       if (!res.ok) {
-        setStatusMessage(res.error)
+        if (liveRec && !liveRec.disposed) activeStore.setStatusMessage(targetKey, res.error)
         return
       }
-      activeStore.updateSessionInPlace(recordKeyRef.current, res.value, { api: resolvedApi })
-      workbench.ssisDocuments?.updateScriptSession?.(recordKeyRef.current, res.value)
-      onSessionChange?.(res.value)
-      workbench.ssisStudio?.setActiveScriptSession?.(res.value)
+      if (!liveRec || liveRec.disposed) {
+        // Tab was explicitly closed while setScriptTier was in flight: close the newly minted Main session immediately.
+        void resolvedApi.closeScriptSession?.({ sessionId: res.value.sessionId }).catch(() => {})
+        return
+      }
+      if (workbench.ssisDocuments?.scripts === activeStore) {
+        workbench.ssisDocuments.updateScriptSession(targetKey, res.value)
+      } else {
+        activeStore.updateSessionInPlace(targetKey, res.value, { api: resolvedApi })
+      }
+      if (mountedRef.current) {
+        onSessionChange?.(res.value)
+        workbench.ssisStudio?.setActiveScriptSession?.(res.value)
+      }
       const activeTierBLabel = formatDotNetTfmLabel(res.value.targetFramework ?? defaultTierBTargetFramework)
       const activeRuntime = res.value.runtimeDeployment ?? resolvedRuntime
-      setStatusMessage(nextTier === 'tierB'
+      activeStore.setStatusMessage(targetKey, nextTier === 'tierB'
         ? `Tier B (${activeTierBLabel} Proxy) active · ${resolvedDelivery === 'proxyPath' ? '$Project::ProxyPath' : 'SHA-256 Verified Cache'}${activeRuntime === 'selfContained' ? ' · Self-Contained (win-x64)' : ''}`
         : 'Tier A (net472) active.')
     } finally {
@@ -623,15 +636,20 @@ export default function ScriptEditorTab({
         }
       }
 
+      const oldKey = recordKeyRef.current
       const oldSessionId = session.sessionId
       const res = await resolvedApi.detachSharedScript({
         projectId: resolvedBindingTarget.projectId,
         packageId: resolvedBindingTarget.packageId,
         targetId: resolvedBindingTarget.targetId
       })
-      if (!mountedRef.current) return
+      const liveAfterDetach = activeStore.get(oldKey)
       if (!res.ok) {
-        setStatusMessage(res.error)
+        if (liveAfterDetach && !liveAfterDetach.disposed) activeStore.setStatusMessage(oldKey, res.error)
+        return
+      }
+      if (!liveAfterDetach || liveAfterDetach.disposed) {
+        void workbench.ssisStudio?.refreshSharedScripts?.()
         return
       }
 
@@ -649,14 +667,15 @@ export default function ScriptEditorTab({
           targetId: resolvedBindingTarget.targetId,
           kind: session.kind
         })
-        if (!mountedRef.current) {
+        const liveAfterReopen = activeStore.get(oldKey)
+        if (!liveAfterReopen || liveAfterReopen.disposed) {
           if (reopened.ok) {
             void resolvedApi.closeScriptSession?.({ sessionId: reopened.value.sessionId }).catch(() => {})
           }
           return
         }
         if (!reopened.ok) {
-          setStatusMessage(`Detached to ${res.value.newSourcePath}, but reopening the local script session failed: ${reopened.error}`)
+          activeStore.setStatusMessage(oldKey, `Detached to ${res.value.newSourcePath}, but reopening the local script session failed: ${reopened.error}`)
           return
         }
         nextSession = {
@@ -674,17 +693,25 @@ export default function ScriptEditorTab({
         }
       }
 
-      const nextRecord = activeStore.rekeyDetachedSession(recordKeyRef.current, nextSession)
-      setActiveScriptKey(nextRecord.key)
-      workbench.ssisStudio?.setActiveScriptSession?.(nextSession)
-      onSessionChange?.(nextSession)
-      onDetached?.(res.value.newSourcePath)
+      let nextKey: string
+      if (workbench.ssisDocuments?.scripts === activeStore) {
+        const rekeyedDoc = workbench.ssisDocuments.rekeyScriptDocument(oldKey, nextSession)
+        nextKey = rekeyedDoc?.scriptKey ?? scriptSessionKey(nextSession.projectId, nextSession.sourcePath)
+      } else {
+        nextKey = activeStore.rekeyDetachedSession(oldKey, nextSession).key
+      }
+      if (mountedRef.current) {
+        setActiveScriptKey(nextKey)
+        workbench.ssisStudio?.setActiveScriptSession?.(nextSession)
+        onSessionChange?.(nextSession)
+        onDetached?.(res.value.newSourcePath)
+      }
       void workbench.ssisStudio?.refreshSharedScripts?.()
-      activeStore.setStatusMessage(nextRecord.key, `Detached to local copy: ${res.value.newSourcePath} (${res.value.newVstaProjectName}).`)
+      activeStore.setStatusMessage(nextKey, `Detached to local copy: ${res.value.newSourcePath} (${res.value.newVstaProjectName}).`)
     } finally {
       if (mountedRef.current) setDetaching(false)
     }
-  }, [effectiveIsLinked, detaching, resolvedBindingTarget, session, resolvedApi, activeStore, saveFileByKey, onSessionChange, onDetached, setStatusMessage, workbench.ssisStudio])
+  }, [effectiveIsLinked, detaching, resolvedBindingTarget, session, resolvedApi, activeStore, saveFileByKey, onSessionChange, onDetached, setStatusMessage, workbench.ssisDocuments, workbench.ssisStudio])
 
   const handleJumpUsagePackage = useCallback((pkg: { readonly projectId: string; readonly packageName: string; readonly packageRelativePath: string }) => {
     if (onOpenPackage) {

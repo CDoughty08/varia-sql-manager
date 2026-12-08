@@ -22,9 +22,12 @@ import {
   collectWorkspaceValidIds,
   createSsisSessionStores,
   dirtyDocIdsForDocument,
-  isSsisDocumentValidForWorkspace,
+  disposeSsisStoreEntryForDocument,
   maxConcurrentScriptDocuments,
+  moveDocumentInList,
   pruneSsisStoresForWorkspace,
+  reconcileSsisDocumentsForWorkspace,
+  reorderDocumentList,
   ssisConnectionsDocId,
   ssisDiffDocId,
   ssisEnvMatrixDocId,
@@ -71,6 +74,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   private successor?: (closingId: string) => string | undefined
   private readonly unsubscribers: (() => void)[] = []
   private readonly openingScriptKeys = new Map<string, Promise<SsisDocument | undefined>>()
+  private openEpoch = 0
   private diffCounter = 1
   private prevSolutionKey = ''
   private disposed = false
@@ -137,33 +141,14 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
 
   move(id: string, to: number): void {
     const snap = this.getSnapshot()
-    const from = snap.documents.findIndex(d => d.id === id)
-    if (from < 0) return
-    const clamped = Math.max(0, Math.min(snap.documents.length - 1, to))
-    if (from === clamped) return
-    const next = [...snap.documents]
-    const [item] = next.splice(from, 1)
-    next.splice(clamped, 0, item!)
-    this.publish({ ...snap, documents: next })
+    const next = moveDocumentInList(snap.documents, id, to)
+    if (next) this.publish({ ...snap, documents: next })
   }
 
   reorder(ids: readonly string[]): void {
     const snap = this.getSnapshot()
-    const byId = new Map(snap.documents.map(d => [d.id, d]))
-    const next: SsisDocument[] = []
-    const seen = new Set<string>()
-    for (const id of ids) {
-      const doc = byId.get(id)
-      if (doc && !seen.has(id)) {
-        seen.add(id)
-        next.push(doc)
-      }
-    }
-    for (const doc of snap.documents) {
-      if (!seen.has(doc.id)) next.push(doc)
-    }
-    if (next.length === snap.documents.length && next.every((d, i) => d === snap.documents[i])) return
-    this.publish({ ...snap, documents: next })
+    const next = reorderDocumentList(snap.documents, ids)
+    if (next) this.publish({ ...snap, documents: next })
   }
 
   setPinned(id: string, pinned: boolean): void {
@@ -274,8 +259,10 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       throw new Error(`Maximum of ${maxConcurrentScriptDocuments} concurrent C# script tabs reached. Close an open script tab first.`)
     }
 
-    const run = (async (): Promise<SsisDocument | undefined> => {
-      this.publish({ ...this.getSnapshot(), busy: true })
+    const epoch = this.openEpoch
+    let finished = false
+    let run!: Promise<SsisDocument | undefined>
+    run = (async (): Promise<SsisDocument | undefined> => {
       try {
         const res = await openFn({
           projectId: input.projectId,
@@ -286,28 +273,39 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
           ...(input.targetId ? { targetId: input.targetId } : {}),
           ...(input.kind ? { kind: input.kind } : {})
         })
-        if (this.disposed) return undefined
+        const validProject = collectWorkspaceValidIds(this.deps.ssisStudio.getSnapshot().workspace).loadedProjectIds.has(input.projectId)
+        if (this.disposed || epoch !== this.openEpoch || !validProject) {
+          if (res.ok) {
+            void this.deps.scriptApi?.closeScriptSession?.({ sessionId: res.value.sessionId }).catch(() => {})
+          }
+          return undefined
+        }
         if (!res.ok) throw new Error(res.error)
         return this.registerScriptSession(res.value, {
           ...(input.solutionId ? { solutionId: input.solutionId } : {}),
           activate: true
         })
       } finally {
+        finished = true
+        if (this.openingScriptKeys.get(key) === run) {
+          this.openingScriptKeys.delete(key)
+        }
         if (!this.disposed) {
           const cur = this.getSnapshot()
-          if (cur.busy) this.publish({ ...cur, busy: false })
+          const nextBusy = this.openingScriptKeys.size > 0
+          if (cur.busy !== nextBusy) this.publish({ ...cur, busy: nextBusy })
         }
       }
     })()
 
-    this.openingScriptKeys.set(key, run)
-    try {
-      return await run
-    } finally {
-      if (this.openingScriptKeys.get(key) === run) {
-        this.openingScriptKeys.delete(key)
+    if (!finished) {
+      this.openingScriptKeys.set(key, run)
+      if (!this.disposed) {
+        const cur = this.getSnapshot()
+        if (!cur.busy) this.publish({ ...cur, busy: true })
       }
     }
+    return await run
   }
 
   /** Updates an open script document in place when `setScriptTier` mints a new Roslyn `sessionId`. */
@@ -324,6 +322,31 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     this.publish({
       ...snap,
       documents: snap.documents.map(d => (d.id === existing.id ? nextDoc : d))
+    })
+    return nextDoc
+  }
+
+  /** Re-keys an open script tab & store record in place when a linked shared script detaches to a local copy. */
+  rekeyScriptDocument(oldScriptKey: string, nextSession: SsisScriptEditorSession): SsisDocument | undefined {
+    const record = this.scripts.rekeyDetachedSession(oldScriptKey, nextSession)
+    const snap = this.getSnapshot()
+    const existing = snap.documents.find(d => d.kind === 'script' && d.scriptKey === oldScriptKey)
+    if (!existing) return undefined
+    const newId = ssisScriptDocId(record.session.projectId, record.session.sourcePath)
+    const nextBase: SsisDocument = {
+      ...existing,
+      id: newId,
+      name: record.session.scriptName,
+      projectId: record.session.projectId,
+      ...(record.session.packageId ? { packageId: record.session.packageId } : {}),
+      scriptKey: record.key,
+      dirty: false
+    }
+    const nextDoc: SsisDocument = { ...nextBase, dirty: this.dirtyDocIdsFor(nextBase).length > 0 }
+    this.publish({
+      ...snap,
+      documents: snap.documents.map(d => (d.id === existing.id ? nextDoc : d)),
+      activeId: snap.activeId === existing.id ? newId : snap.activeId
     })
     return nextDoc
   }
@@ -432,20 +455,6 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     return this.deps.ssisStudio.saveAllDirty()
   }
 
-  private disposeStoreEntryFor(doc: SsisDocument): void {
-    if (doc.kind === 'package' && doc.packageId) {
-      this.packages.disposePackage(doc.packageId)
-    } else if (doc.kind === 'script' && doc.scriptKey) {
-      this.scripts.disposeSession(doc.scriptKey, { closeMainSession: true })
-    } else if (doc.kind === 'projectParams' && doc.projectId) {
-      this.projectParams.disposeProject(doc.projectId)
-    } else if (doc.kind === 'envMatrix' && doc.projectId) {
-      this.envMatrix.disposeProject(doc.projectId)
-    } else if (doc.kind === 'semanticDiff' && doc.diffId) {
-      this.semanticDiff.disposeDiff(doc.diffId)
-    }
-  }
-
   async close(id: string, options?: { readonly force?: boolean }): Promise<boolean> {
     const doc = this.get(id)
     if (!doc) return true
@@ -468,7 +477,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
         ? preferred
         : afterCloseDocument(snap.documents, id)
     }
-    this.disposeStoreEntryFor(latest)
+    disposeSsisStoreEntryForDocument(latest, this)
     this.publish({ ...snap, documents: nextDocs, activeId: nextActive })
 
     if (nextActive) {
@@ -514,6 +523,10 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     const workspaceCleared = ws.kind === 'none'
     const solutionChanged = !workspaceCleared && this.prevSolutionKey !== '' && this.prevSolutionKey !== nextSolutionKey
     this.prevSolutionKey = nextSolutionKey
+    if (solutionChanged || workspaceCleared) {
+      this.openEpoch += 1
+      this.openingScriptKeys.clear()
+    }
 
     const { loadedProjectIds, validPackageIds } = collectWorkspaceValidIds(ws)
 
@@ -536,40 +549,25 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       { solutionChanged, workspaceCleared, loadedProjectIds, validPackageIds }
     )
 
-    // Prune invalid documents and refresh `dirty` flag on remaining documents.
     const snap = this.getSnapshot()
-    let changed = false
-    const kept: SsisDocument[] = []
-    for (const doc of snap.documents) {
-      const valid = isSsisDocumentValidForWorkspace(doc, {
-        solutionChanged,
-        workspaceCleared,
-        loadedProjectIds,
-        validPackageIds,
-        hasDiff: diffId => this.semanticDiff.has(diffId)
-      })
-      if (!valid) {
-        changed = true
-        continue
-      }
-      const dirty = this.dirtyDocIdsFor(doc).length > 0
-      if (dirty !== doc.dirty) {
-        kept.push({ ...doc, dirty })
-        changed = true
-      } else {
-        kept.push(doc)
-      }
-    }
-
-    if (changed) {
-      const nextActive = snap.activeId && kept.some(d => d.id === snap.activeId)
-        ? snap.activeId
-        : (kept[0]?.id ?? '')
-      this.publish({ ...snap, documents: kept, activeId: nextActive })
+    const nextSnap = reconcileSsisDocumentsForWorkspace(snap, {
+      solutionChanged,
+      workspaceCleared,
+      loadedProjectIds,
+      validPackageIds,
+      hasDiff: diffId => this.semanticDiff.has(diffId),
+      isDocDirty: doc => this.dirtyDocIdsFor(doc).length > 0
+    })
+    if (nextSnap) {
+      this.publish({ ...nextSnap, busy: this.openingScriptKeys.size > 0 })
+    } else if (snap.busy !== (this.openingScriptKeys.size > 0)) {
+      this.publish({ ...snap, busy: this.openingScriptKeys.size > 0 })
     }
   }
 
   disposeAllSessions(): void {
+    this.openEpoch += 1
+    this.openingScriptKeys.clear()
     this.packages.disposeAll()
     this.scripts.disposeAll({ closeMainSession: true })
     this.projectParams.disposeAll()
@@ -577,7 +575,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     this.semanticDiff.disposeAll()
     this.variables.disposeAll()
     const snap = this.getSnapshot()
-    if (snap.documents.length > 0 || snap.activeId !== '') {
+    if (snap.documents.length > 0 || snap.activeId !== '' || snap.busy) {
       this.publish({ documents: [], activeId: '', busy: false })
     }
   }
@@ -585,6 +583,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.openEpoch += 1
     this.openingScriptKeys.clear()
     this.unsubscribers.splice(0).forEach(stop => stop())
     this.packages.dispose()

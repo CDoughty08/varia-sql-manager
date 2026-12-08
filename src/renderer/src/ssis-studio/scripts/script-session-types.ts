@@ -77,6 +77,7 @@ export interface EnsureScriptSessionOptions {
   readonly initialActiveFileKey?: string
   readonly initialContractScan?: SsisScriptScanContractView | null
   readonly inspectorOpen?: boolean
+  readonly silent?: boolean
 }
 
 export const scriptDiagnosticsOwner = 'varia-ssis-roslyn'
@@ -189,7 +190,9 @@ export function disposeRemovedScriptModel(
   monaco: typeof Monaco,
   record: DurableScriptSession,
   fKey: string,
-  model: Monaco.editor.ITextModel
+  model: Monaco.editor.ITextModel,
+  sessionId: string,
+  markDocumentClean?: (id: string) => void
 ): void {
   const timer = record.debounceTimers.get(fKey)
   if (timer !== undefined) {
@@ -201,6 +204,7 @@ export function disposeRemovedScriptModel(
   record.dirtyDisposers.get(fKey)?.dispose()
   record.dirtyDisposers.delete(fKey)
   record.dirtyKeys.delete(fKey)
+  markDocumentClean?.(`ssis-script:${sessionId}:${fKey}`)
   if (!model.isDisposed?.()) {
     monaco.editor.setModelMarkers(model, scriptDiagnosticsOwner, [])
     model.dispose()
@@ -239,4 +243,21 @@ export function disposeAllScriptRecordResources(
   }
   record.models.clear()
   record.viewStates.clear()
+}
+
+export function enqueueScriptFileOp<T>(
+  record: DurableScriptSession,
+  fKey: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const prev = record.fileOpChains.get(fKey) ?? Promise.resolve()
+  const run = prev.catch(() => {}).then(fn)
+  const tail = run.then(() => undefined, () => undefined)
+  record.fileOpChains.set(fKey, tail)
+  void tail.finally(() => {
+    if (record.fileOpChains.get(fKey) === tail) {
+      record.fileOpChains.delete(fKey)
+    }
+  })
+  return run
 }

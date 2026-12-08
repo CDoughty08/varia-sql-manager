@@ -786,6 +786,7 @@ export default function SemanticDiffView({
   const loadContext = useCallback(async (baseRef?: string, opts?: { readonly reconcileCurrentDiff?: boolean }) => {
     if (!onGetContext) return
     const seq = ++contextSeqRef.current
+    const targetDiffId = effectiveDiffId
     setContextLoading(true)
     setError('')
     try {
@@ -793,7 +794,29 @@ export default function SemanticDiffView({
         ...(activeProjectId ? { projectId: activeProjectId } : {}),
         ...(baseRef ? { baseRef } : {})
       })
-      if (!mountedRef.current || contextSeqRef.current !== seq) return
+      const liveSess = durableStore?.get(targetDiffId)
+      if (!mountedRef.current) {
+        // Persist resolved Git context into durable store if still live (unmounted due to tab switch / split / popout).
+        if (liveSess && !liveSess.disposed) {
+          liveSess.context = ctx
+          liveSess.initialContextAttempted = true
+          if (ctx.currentBranch && liveSess.branchHeadRef === 'HEAD') {
+            liveSess.branchHeadRef = ctx.currentBranch
+          }
+          if (ctx.refs.length > 0) {
+            const hasMain = ctx.refs.some(r => r.shortName === 'main' || r.shortName === 'origin/main')
+            const defaultBase = hasMain
+              ? (ctx.refs.find(r => r.shortName === 'main')?.shortName ?? 'origin/main')
+              : ctx.refs[0]!.shortName
+            if (liveSess.branchBaseRef === 'main' && !hasMain) liveSess.branchBaseRef = defaultBase
+          }
+        }
+        return
+      }
+      if (contextSeqRef.current !== seq) return
+      if (liveSess && !liveSess.disposed) {
+        liveSess.initialContextAttempted = true
+      }
       setContext(ctx)
       if (ctx.currentBranch) {
         setBranchHeadRef(prev => (prev === 'HEAD' ? ctx.currentBranch! : prev))
@@ -831,17 +854,14 @@ export default function SemanticDiffView({
     } finally {
       if (mountedRef.current && contextSeqRef.current === seq) setContextLoading(false)
     }
-  }, [activeProjectId, onGetContext])
+  }, [activeProjectId, durableStore, effectiveDiffId, onGetContext])
 
   useEffect(() => {
     if (!initialContextAttemptedRef.current && onGetContext) {
       initialContextAttemptedRef.current = true
-      if (durableStore) {
-        durableStore.update(effectiveDiffId, sess => { sess.initialContextAttempted = true })
-      }
       void loadContext()
     }
-  }, [durableStore, effectiveDiffId, loadContext, onGetContext])
+  }, [loadContext, onGetContext])
 
   const rawChangedFiles = useMemo<readonly SsisGitChangedFile[]>(() => (
     mode === 'branchToBranch'
@@ -867,6 +887,7 @@ export default function SemanticDiffView({
   ) => {
     if (!onCompare) return
     const seq = ++compareSeqRef.current
+    const targetDiffId = effectiveDiffId
     const activeMode = overrideMode ?? mode
     setSelectedFile(file)
     setDiffLoading(true)
@@ -906,7 +927,21 @@ export default function SemanticDiffView({
         ...(beforeLabel ? { beforeLabel } : {}),
         ...(afterLabel ? { afterLabel } : {})
       })
-      if (!mountedRef.current || compareSeqRef.current !== seq) return
+      const liveSess = durableStore?.get(targetDiffId)
+      if (!mountedRef.current) {
+        if (liveSess && !liveSess.disposed && liveSess.mode === activeMode) {
+          liveSess.selectedFile = file
+          liveSess.diffResult = res
+          liveSess.changeFilter = 'all'
+          liveSess.canvasSurface = defaultCanvasSurfaceFor(res)
+          liveSess.selectedItemId = res.items[0]?.id ?? null
+          liveSess.selectedScalarPath = null
+          liveSess.activeCodePropPath = null
+          liveSess.manualMonacoPropPath = null
+        }
+        return
+      }
+      if (compareSeqRef.current !== seq) return
       setDiffResult(res)
       setChangeFilter('all')
       setCanvasSurface(defaultCanvasSurfaceFor(res))
@@ -921,7 +956,7 @@ export default function SemanticDiffView({
     } finally {
       if (mountedRef.current && compareSeqRef.current === seq) setDiffLoading(false)
     }
-  }, [activeProjectId, branchResult, mode, onCompare, prResolution, useMergeBase, workingBaseRef])
+  }, [activeProjectId, branchResult, durableStore, effectiveDiffId, mode, onCompare, prResolution, useMergeBase, workingBaseRef])
   runCompareForFileRef.current = runCompareForFile
 
   // Auto-compare initial target package in workingTree mode if opened from Solution Explorer
@@ -932,15 +967,18 @@ export default function SemanticDiffView({
     if (!context?.trusted || !context?.isGitRepo) return
     if (initialTarget.packageId || initialTarget.relativePath) {
       initialTriggeredRef.current = true
-      if (durableStore) {
-        durableStore.update(effectiveDiffId, sess => { sess.initialTargetTriggered = true })
-      }
+      const targetDiffId = effectiveDiffId
       const matching = context.changedFiles.find(f =>
         (initialTarget.packageId && f.packageId === initialTarget.packageId)
         || (initialTarget.relativePath && f.relativePath.toLowerCase() === initialTarget.relativePath.toLowerCase())
       )
       if (matching) {
-        void runCompareForFile(matching)
+        void runCompareForFile(matching).then(() => {
+          const liveSess = durableStore?.get(targetDiffId)
+          if (liveSess && !liveSess.disposed && liveSess.diffResult) {
+            liveSess.initialTargetTriggered = true
+          }
+        })
       } else if (initialTarget.packageId) {
         const seq = ++compareSeqRef.current
         setDiffLoading(true)
@@ -950,7 +988,22 @@ export default function SemanticDiffView({
           packageId: initialTarget.packageId,
           baseRef: workingBaseRef
         }).then(res => {
-          if (!mountedRef.current || compareSeqRef.current !== seq) return
+          const liveSess = durableStore?.get(targetDiffId)
+          if (!mountedRef.current) {
+            if (liveSess && !liveSess.disposed && liveSess.mode === 'workingTree') {
+              liveSess.diffResult = res
+              liveSess.changeFilter = 'all'
+              liveSess.canvasSurface = defaultCanvasSurfaceFor(res)
+              liveSess.selectedItemId = res.items[0]?.id ?? null
+              liveSess.selectedScalarPath = null
+              liveSess.activeCodePropPath = null
+              liveSess.manualMonacoPropPath = null
+              liveSess.initialTargetTriggered = true
+            }
+            return
+          }
+          if (compareSeqRef.current !== seq) return
+          if (liveSess && !liveSess.disposed) liveSess.initialTargetTriggered = true
           setDiffResult(res)
           setChangeFilter('all')
           setCanvasSurface(defaultCanvasSurfaceFor(res))
@@ -966,7 +1019,7 @@ export default function SemanticDiffView({
         })
       }
     }
-  }, [context, contextLoading, initialResult, initialTarget, mode, onCompare, runCompareForFile, workingBaseRef])
+  }, [context, contextLoading, durableStore, effectiveDiffId, initialResult, initialTarget, mode, onCompare, runCompareForFile, workingBaseRef])
 
   const handleCompareBranches = async () => {
     if (!onListBranchFiles) return

@@ -104,6 +104,7 @@ export class VariablesSessionStore implements Disposable {
   private readonly listeners = new Map<string, Set<() => void>>()
   private readonly targetListeners = new Set<() => void>()
   private bound: VariablesTarget | null = null
+  private bindSeq = 0
   private disposed = false
 
   constructor(private readonly host: VariablesStoreHost) {}
@@ -216,6 +217,7 @@ export class VariablesSessionStore implements Disposable {
    * confirms via `confirmDirtyDocument` first; if user confirms Discard, discards the old package's draft.
    */
   async bindTarget(target: VariablesTarget | null, options?: { readonly skipConfirm?: boolean }): Promise<boolean> {
+    const seq = ++this.bindSeq
     const prev = this.bound
     if (prev?.packageId === target?.packageId && prev?.packageName === target?.packageName && prev?.projectId === target?.projectId) {
       return true
@@ -223,13 +225,14 @@ export class VariablesSessionStore implements Disposable {
     if (!options?.skipConfirm && prev && prev.packageId !== target?.packageId && this.isDirty(prev.packageId)) {
       if (this.host.confirmDirtyDocument) {
         const ok = await this.host.confirmDirtyDocument(`ssis-vars:${prev.packageId}`)
-        if (!ok || this.disposed) return false
+        if (!ok || this.disposed || seq !== this.bindSeq) return false
         // If user chose Discard (rather than Save), drop the unsaved draft rows cleanly.
         if (this.isDirty(prev.packageId)) {
           this.discardPackage(prev.packageId)
         }
       }
     }
+    if (this.disposed || seq !== this.bindSeq) return false
     this.bound = target
     this.notifyTarget()
     return true
@@ -247,6 +250,7 @@ export class VariablesSessionStore implements Disposable {
     if (this.bound?.packageId === target.packageId && this.bound.packageName === target.packageName && this.bound.projectId === target.projectId) {
       return true
     }
+    this.bindSeq += 1
     this.bound = target
     this.notifyTarget()
     return true
@@ -448,6 +452,7 @@ export class VariablesSessionStore implements Disposable {
   disposePackage(packageId: string): void {
     this.discardPackage(packageId)
     if (this.bound?.packageId === packageId) {
+      this.bindSeq += 1
       this.bound = null
       this.notifyTarget()
     }
@@ -460,12 +465,14 @@ export class VariablesSessionStore implements Disposable {
       }
     }
     if (this.bound?.projectId === projectId) {
+      this.bindSeq += 1
       this.bound = null
       this.notifyTarget()
     }
   }
 
   disposeAll(): void {
+    this.bindSeq += 1
     for (const pkgId of [...this.sessions.keys()]) {
       this.discardPackage(pkgId)
     }

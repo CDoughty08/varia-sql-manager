@@ -166,6 +166,85 @@ export function isSsisDocumentValidForWorkspace(
   return true
 }
 
+export function reconcileSsisDocumentsForWorkspace(
+  snap: SsisDocumentSnapshot,
+  options: {
+    readonly solutionChanged: boolean
+    readonly workspaceCleared: boolean
+    readonly loadedProjectIds: ReadonlySet<string>
+    readonly validPackageIds: ReadonlySet<string>
+    readonly hasDiff: (diffId: string) => boolean
+    readonly isDocDirty: (doc: SsisDocument) => boolean
+  }
+): SsisDocumentSnapshot | null {
+  let changed = false
+  const kept: SsisDocument[] = []
+  for (const doc of snap.documents) {
+    if (!isSsisDocumentValidForWorkspace(doc, options)) {
+      changed = true
+      continue
+    }
+    const dirty = options.isDocDirty(doc)
+    if (dirty !== doc.dirty) {
+      kept.push({ ...doc, dirty })
+      changed = true
+    } else {
+      kept.push(doc)
+    }
+  }
+  if (!changed) return null
+  const nextActive = snap.activeId && kept.some(d => d.id === snap.activeId)
+    ? snap.activeId
+    : (kept[0]?.id ?? '')
+  return { ...snap, documents: kept, activeId: nextActive }
+}
+
+export function moveDocumentInList(documents: readonly SsisDocument[], id: string, to: number): readonly SsisDocument[] | null {
+  const from = documents.findIndex(d => d.id === id)
+  if (from < 0) return null
+  const clamped = Math.max(0, Math.min(documents.length - 1, to))
+  if (from === clamped) return null
+  const next = [...documents]
+  const [item] = next.splice(from, 1)
+  next.splice(clamped, 0, item!)
+  return next
+}
+
+export function reorderDocumentList(documents: readonly SsisDocument[], ids: readonly string[]): readonly SsisDocument[] | null {
+  const byId = new Map(documents.map(d => [d.id, d]))
+  const next: SsisDocument[] = []
+  const seen = new Set<string>()
+  for (const id of ids) {
+    const doc = byId.get(id)
+    if (doc && !seen.has(id)) {
+      seen.add(id)
+      next.push(doc)
+    }
+  }
+  for (const doc of documents) {
+    if (!seen.has(doc.id)) next.push(doc)
+  }
+  if (next.length === documents.length && next.every((d, i) => d === documents[i])) return null
+  return next
+}
+
+export function disposeSsisStoreEntryForDocument(
+  doc: SsisDocument,
+  stores: {
+    readonly packages: { disposePackage(id: string): void }
+    readonly scripts: { disposeSession(k: string, opts?: { readonly closeMainSession?: boolean }): void }
+    readonly projectParams: { disposeProject(id: string): void }
+    readonly envMatrix: { disposeProject(id: string): void }
+    readonly semanticDiff: { disposeDiff(id: string): void }
+  }
+): void {
+  if (doc.kind === 'package' && doc.packageId) stores.packages.disposePackage(doc.packageId)
+  else if (doc.kind === 'script' && doc.scriptKey) stores.scripts.disposeSession(doc.scriptKey, { closeMainSession: true })
+  else if (doc.kind === 'projectParams' && doc.projectId) stores.projectParams.disposeProject(doc.projectId)
+  else if (doc.kind === 'envMatrix' && doc.projectId) stores.envMatrix.disposeProject(doc.projectId)
+  else if (doc.kind === 'semanticDiff' && doc.diffId) stores.semanticDiff.disposeDiff(doc.diffId)
+}
+
 export function pruneSsisStoresForWorkspace(
   stores: {
     readonly packages: { listPackageIds(): readonly string[]; disposePackage(id: string): void; disposeAll(): void }

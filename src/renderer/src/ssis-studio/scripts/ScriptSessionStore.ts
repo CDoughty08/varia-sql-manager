@@ -13,6 +13,7 @@ import {
   defaultFileKeyFor,
   disposeAllScriptRecordResources,
   disposeRemovedScriptModel,
+  enqueueScriptFileOp,
   normalizeScriptSourcePath,
   scriptDiagnosticsOwner,
   scriptFileKey,
@@ -205,9 +206,10 @@ export class ScriptSessionStore implements Disposable {
     for (const [k, f] of nextFileMap.entries()) record.fileByKey.set(k, f)
 
     // Dispose models removed from session.files.
+    const cleanSessionId = previousSessionId ?? record.session.sessionId
     for (const [fKey, model] of [...record.models.entries()]) {
       if (!nextFileMap.has(fKey)) {
-        disposeRemovedScriptModel(monaco, record, fKey, model)
+        disposeRemovedScriptModel(monaco, record, fKey, model, cleanSessionId, this.host.markDocumentClean)
       }
     }
 
@@ -289,7 +291,7 @@ export class ScriptSessionStore implements Disposable {
       if (options?.initialContractScan && !existing.contractScan) {
         existing.contractScan = options.initialContractScan
       }
-      this.notify(key)
+      if (!options?.silent) this.notify(key)
       return existing
     }
 
@@ -384,16 +386,7 @@ export class ScriptSessionStore implements Disposable {
   }
 
   private enqueueFileOp<T>(record: DurableScriptSession, fKey: string, fn: () => Promise<T>): Promise<T> {
-    const prev = record.fileOpChains.get(fKey) ?? Promise.resolve()
-    const run = prev.catch(() => {}).then(fn)
-    const tail = run.then(() => undefined, () => undefined)
-    record.fileOpChains.set(fKey, tail)
-    void tail.finally(() => {
-      if (record.fileOpChains.get(fKey) === tail) {
-        record.fileOpChains.delete(fKey)
-      }
-    })
-    return run
+    return enqueueScriptFileOp(record, fKey, fn)
   }
 
   async flushPendingUpdate(key: string, fKey: string, triggerDiagnostics = false, apiOverride?: ScriptStoreApi): Promise<void> {

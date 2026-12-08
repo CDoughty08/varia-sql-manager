@@ -1170,5 +1170,371 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       store.disposePackage('pkg-1')
       expect(store.has('pkg-1')).toBe(false)
     })
+
+    it('guards VariablesSessionStore.bindTarget against concurrent rebinds while confirmDirtyDocument is in flight (#8)', async () => {
+      const studio = createStudio()
+      let resolveConfirm!: (ok: boolean) => void
+      const confirmDirtyDocument = vi.fn(() => new Promise<boolean>(res => { resolveConfirm = res }))
+      const store = new VariablesSessionStore({
+        loadVariables: vi.fn(async (_projId, pkgId) => ({
+          packageId: pkgId,
+          packageName: `${pkgId}.dtsx`,
+          protectionLevel: 'DontSaveSensitive' as const,
+          scopes: [{ id: 'Package', name: 'Package', path: 'Package', kind: 'package' as const }],
+          systemVariables: [],
+          projectParameters: [],
+          packageParameters: [],
+          variables: []
+        })),
+        saveVariables: vi.fn(async () => ({
+          packageId: 'pkg-1',
+          packageName: 'Main.dtsx',
+          protectionLevel: 'DontSaveSensitive' as const,
+          scopes: [{ id: 'Package', name: 'Package', path: 'Package', kind: 'package' as const }],
+          systemVariables: [],
+          projectParameters: [],
+          packageParameters: [],
+          variables: []
+        })),
+        registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
+        markDocumentClean: id => studio.markDocumentClean(id),
+        confirmDirtyDocument
+      })
+      cleanups.push(() => { store.dispose(); studio.dispose() })
+
+      await store.bindTarget({ projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Main.dtsx' }, { skipConfirm: true })
+      await store.load('proj-1', 'pkg-1', 'Main.dtsx')
+      store.addVariable('pkg-1')
+      expect(store.isDirty('pkg-1')).toBe(true)
+
+      // Start binding to pkg-2 (awaits confirmDirtyDocument)
+      const slowBind = store.bindTarget({ projectId: 'proj-1', packageId: 'pkg-2', packageName: 'Second.dtsx' })
+      // Concurrently rebind directly to pkg-3 (skipConfirm)
+      expect(await store.bindTarget({ projectId: 'proj-1', packageId: 'pkg-3', packageName: 'Third.dtsx' }, { skipConfirm: true })).toBe(true)
+      expect(store.boundTarget?.packageId).toBe('pkg-3')
+
+      // Resolving the stale first confirmation must NOT overwrite pkg-3!
+      resolveConfirm(true)
+      expect(await slowBind).toBe(false)
+      expect(store.boundTarget?.packageId).toBe('pkg-3')
+    })
+  })
+
+  describe('Round 1 review regressions (secrets, races, unmount survival, silent hydration, clean removal)', () => {
+    it('ProjectParamsSessionStore scrubs staged secret slots on clearRowSecret, removeRow, sensitive->false, rename+restage, and mid-flight dispose (#1)', async () => {
+      const studio = createStudio()
+      const setSecretCalls: { secretName: string; value: string }[] = []
+      let holdNextSecret: (() => void) | null = null
+      const setSecret = vi.fn(async (input: { readonly secretName: string; readonly value: string }) => {
+        setSecretCalls.push({ secretName: input.secretName, value: input.value })
+        if (holdNextSecret) {
+          await new Promise<void>(res => {
+            const done = holdNextSecret!
+            holdNextSecret = null
+            setTimeout(() => { done(); res() }, 0)
+          })
+        }
+        return true
+      })
+      const loadParams = vi.fn(async () => ({
+        projectKey: 'proj-1',
+        protectionLevel: 'EncryptSensitiveWithPassword' as const,
+        requiresPassword: true,
+        locked: false,
+        parameters: [
+          { id: '{P1}', name: 'SecretA', dataType: 18, dataTypeName: 'String', value: null, sensitive: true, required: false, hasValue: false, description: '' },
+          { id: '{P2}', name: 'SecretB', dataType: 18, dataTypeName: 'String', value: null, sensitive: true, required: false, hasValue: false, description: '' },
+          { id: '{P3}', name: 'SecretC', dataType: 18, dataTypeName: 'String', value: null, sensitive: true, required: false, hasValue: false, description: '' },
+          { id: '{P4}', name: 'SecretD', dataType: 18, dataTypeName: 'String', value: null, sensitive: true, required: false, hasValue: false, description: '' }
+        ]
+      }))
+      const store = new ProjectParamsSessionStore({
+        loadParams,
+        saveParams: vi.fn(async () => loadParams()),
+        setSecret,
+        registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
+        markDocumentClean: id => studio.markDocumentClean(id)
+      })
+      cleanups.push(() => { store.dispose(); studio.dispose() })
+
+      await store.load('proj-1', 'SalesEtl')
+      const rows = store.get('proj-1')!.rows
+
+      // 1. clearRowSecret scrubs staged slot
+      await store.stageSecret('proj-1', rows[0]!.localKey, 'val-a')
+      store.clearRowSecret('proj-1', rows[0]!.localKey)
+      expect(setSecretCalls).toContainEqual({ secretName: 'SecretA', value: '' })
+
+      // 2. removeRow scrubs staged slot
+      await store.stageSecret('proj-1', rows[1]!.localKey, 'val-b')
+      store.removeRow('proj-1', rows[1]!.localKey)
+      expect(setSecretCalls).toContainEqual({ secretName: 'SecretB', value: '' })
+
+      // 3. updateRow sensitive: true -> false scrubs staged slot
+      await store.stageSecret('proj-1', rows[2]!.localKey, 'val-c')
+      store.updateRow('proj-1', rows[2]!.localKey, { sensitive: false })
+      expect(setSecretCalls).toContainEqual({ secretName: 'SecretC', value: '' })
+      expect(store.get('proj-1')!.rows.find(r => r.localKey === rows[2]!.localKey)?.secretStaged).toBe(false)
+
+      // 4. rename + re-stage scrubs previous stagedSecretName
+      await store.stageSecret('proj-1', rows[3]!.localKey, 'val-d1')
+      store.updateRow('proj-1', rows[3]!.localKey, { name: 'SecretD_Renamed' })
+      await store.stageSecret('proj-1', rows[3]!.localKey, 'val-d2')
+      expect(setSecretCalls).toContainEqual({ secretName: 'SecretD', value: '' })
+
+      // 5. disposeProject while stageSecret is in flight scrubs the newly staged slot immediately on resolve
+      let resolveInFlight!: (v: boolean) => void
+      const blockingSetter = vi.fn(() => new Promise<boolean>(res => { resolveInFlight = res }))
+      const inFlightPromise = store.stageSecret('proj-1', rows[3]!.localKey, 'val-inflight', { setSecret: blockingSetter })
+      store.disposeProject('proj-1')
+      resolveInFlight(true)
+      expect(await inFlightPromise).toBe(false)
+      expect(blockingSetter).toHaveBeenLastCalledWith(expect.objectContaining({
+        projectId: 'proj-1',
+        secretName: 'SecretD_Renamed',
+        value: ''
+      }))
+    })
+
+    it('ScriptEditorTab.handleSetTier updates ScriptSessionStore even if unmounted mid-flight, and closes orphaned session if disposed (#3, #6, #9)', async () => {
+      const fake = createFakeMonaco()
+      const studio = createStudio()
+      let resolveTier!: (val: { ok: true; value: SsisScriptEditorSession }) => void
+      const api = createScriptApiMock({
+        setScriptTier: vi.fn(() => new Promise<{ ok: true; value: SsisScriptEditorSession }>(res => {
+          resolveTier = res
+        }))
+      })
+      const store = new ScriptSessionStore({
+        monaco: fake.monaco as unknown as typeof import('monaco-editor/editor/editor.api.js'),
+        api,
+        registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
+        markDocumentClean: id => studio.markDocumentClean(id)
+      })
+      cleanups.push(() => { store.dispose(); studio.dispose() })
+
+      const sessA = makeScriptSession({ sessionId: 'sess-tier-a', sourcePath: 'Scripts/TierRace', scriptName: 'TierRace', tier: 'tierA' })
+      const key = scriptSessionKey('proj-1', 'Scripts/TierRace')
+
+      // #6: silent ensureSession does not notify subscribers synchronously during render
+      store.ensureSession(sessA, { api })
+      const sub = vi.fn()
+      store.subscribe(key, sub)
+      store.ensureSession(sessA, { api, silent: true })
+      expect(sub).not.toHaveBeenCalled()
+
+      // #9: removing a dirty file from session.files calls markDocumentClean
+      const extraFile = {
+        projectId: 'proj-1',
+        projectName: 'SalesEtl',
+        relativePath: 'Helper.cs',
+        displayPath: 'Helper.cs',
+        language: 'csharp' as const,
+        content: 'class Helper {}',
+        readOnly: false,
+        isSharedLibrary: false
+      }
+      store.updateSessionInPlace(key, { ...sessA, files: [...sessA.files, extraFile] })
+      const helperKey = scriptFileKey('proj-1', 'Helper.cs')
+      const helperModel = store.get(key)!.models.get(helperKey)! as unknown as { pushUndoEdit(s: string): void }
+      helperModel.pushUndoEdit('class Helper { int x; }')
+      expect(studio.getSnapshot().dirtyDocuments.some(d => d.id === `ssis-script:sess-tier-a:${helperKey}`)).toBe(true)
+      store.updateSessionInPlace(key, sessA)
+      expect(studio.getSnapshot().dirtyDocuments.some(d => d.id === `ssis-script:sess-tier-a:${helperKey}`)).toBe(false)
+
+      // #3: Unmount ScriptEditorTab while setScriptTier is in flight -> store still updates in place!
+      const workbenchStub = {
+        monaco: fake.monaco,
+        ssisStudio: studio,
+        ssisDocuments: { scripts: store, updateScriptSession: vi.fn((k: string, next: SsisScriptEditorSession) => store.updateSessionInPlace(k, next)) },
+        theme: { getSnapshot: () => ({ active: { id: 'dark' } }), subscribe: () => () => {} },
+        settings: { getSnapshot: () => ({}), subscribe: () => () => {} },
+        editorOptions: () => ({})
+      } as unknown as import('../src/renderer/src/core/workbench').Workbench
+
+      const mounted = mountReact(createElement(WorkbenchProvider, {
+        workbench: workbenchStub,
+        children: createElement(ScriptEditorTab, { session: sessA, sessionStore: store, api, onTrustWorkspace: () => {} })
+      }))
+      await flushMicrotasks(4)
+
+      const tierBBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent?.includes('Tier B')) as HTMLButtonElement
+      expect(tierBBtn).toBeTruthy()
+      act(() => { tierBBtn.click() })
+      await flushMicrotasks(2)
+      mounted.unmount()
+
+      const nextTierB = makeScriptSession({ sessionId: 'sess-tier-b-new', sourcePath: 'Scripts/TierRace', scriptName: 'TierRace', tier: 'tierB' })
+      await act(async () => { resolveTier({ ok: true, value: nextTierB }) })
+      await flushMicrotasks(4)
+      expect(store.get(key)?.session.sessionId).toBe('sess-tier-b-new')
+      expect(store.get(key)?.session.tier).toBe('tierB')
+
+      // And if explicitly disposed while setScriptTier is in flight, closeScriptSession cleans up the newly minted session!
+      const mounted2 = mountReact(createElement(WorkbenchProvider, {
+        workbench: workbenchStub,
+        children: createElement(ScriptEditorTab, { session: nextTierB, sessionStore: store, api, onTrustWorkspace: () => {} })
+      }))
+      await flushMicrotasks(4)
+      const tierABtn = [...mounted2.host.querySelectorAll('button')].find(b => b.textContent?.includes('Tier A')) as HTMLButtonElement
+      act(() => { tierABtn.click() })
+      await flushMicrotasks(2)
+      mounted2.unmount()
+      store.disposeSession(key, { closeMainSession: false })
+
+      const orphanTierA = makeScriptSession({ sessionId: 'sess-orphan-a', sourcePath: 'Scripts/TierRace', scriptName: 'TierRace', tier: 'tierA' })
+      await act(async () => { resolveTier({ ok: true, value: orphanTierA }) })
+      await flushMicrotasks(4)
+      expect(api.closeScriptSession).toHaveBeenCalledWith({ sessionId: 'sess-orphan-a' })
+    })
+
+    it('SemanticDiffView commits context & initialTarget diff to store even when unmounted mid-flight so remount never blanks (#4)', async () => {
+      const store = new SemanticDiffSessionStore()
+      cleanups.push(() => store.dispose())
+
+      let resolveCtx!: (val: unknown) => void
+      let resolveCompare!: (val: unknown) => void
+      const onGetContext = vi.fn(() => new Promise(res => { resolveCtx = res }))
+      const onCompare = vi.fn(() => new Promise(res => { resolveCompare = res }))
+      const workspace: SsisWorkspaceSnapshot = {
+        kind: 'solution',
+        solutionId: 'sol-1',
+        name: 'Sales.sln',
+        displayLocation: '/repo/Sales.sln',
+        trusted: true,
+        vaultAvailable: false,
+        hostState: { supported: false, status: 'stopped' },
+        projects: []
+      }
+      const onListBranchFiles = vi.fn(async () => ({ baseBranch: 'main', targetBranch: 'feat', mergeBaseSha: 'abc', files: [] })) as never
+      const onLoadPr = vi.fn(async () => ({})) as never
+
+      // Mount and unmount BEFORE onGetContext resolves!
+      const first = mountReact(createElement(SemanticDiffView, {
+        diffId: 'diff-race',
+        sessionStore: store,
+        workspace,
+        visible: true,
+        initialTarget: { relativePath: 'Pkg/Main.dtsx' },
+        onGetContext: onGetContext as never,
+        onListBranchFiles,
+        onLoadPr,
+        onPickLocalFile: vi.fn(async () => null),
+        onCompare: onCompare as never,
+        onTrustWorkspace: vi.fn(),
+        onUnlockProject: vi.fn(),
+        onClose: vi.fn()
+      }))
+      await flushMicrotasks(2)
+      expect(onGetContext).toHaveBeenCalledTimes(1)
+      first.unmount()
+
+      // Resolve context while unmounted -> persists into store
+      await act(async () => {
+        resolveCtx({
+          isGitRepo: true,
+          trusted: true,
+          gitAvailable: true,
+          ghAvailable: false,
+          repoRoot: '/repo',
+          currentBranch: 'feat',
+          defaultBaseBranch: 'main',
+          refs: [{ refName: 'refs/heads/main', shortName: 'main', kind: 'local', isCurrent: false }],
+          remotes: [],
+          changedFiles: [{ relativePath: 'Pkg/Main.dtsx', repoRelativePath: 'Pkg/Main.dtsx', fileName: 'Main.dtsx', status: 'modified', fileKind: 'dtsx' }]
+        })
+      })
+      await flushMicrotasks(4)
+      expect(store.get('diff-race')?.context?.isGitRepo).toBe(true)
+
+      // Remount -> does NOT re-call onGetContext, triggers initialTarget onCompare, unmount mid-compare!
+      const second = mountReact(createElement(SemanticDiffView, {
+        diffId: 'diff-race',
+        sessionStore: store,
+        workspace,
+        visible: true,
+        initialTarget: { relativePath: 'Pkg/Main.dtsx' },
+        onGetContext: onGetContext as never,
+        onListBranchFiles,
+        onLoadPr,
+        onPickLocalFile: vi.fn(async () => null),
+        onCompare: onCompare as never,
+        onTrustWorkspace: vi.fn(),
+        onUnlockProject: vi.fn(),
+        onClose: vi.fn()
+      }))
+      await flushMicrotasks(4)
+      expect(onGetContext).toHaveBeenCalledTimes(1)
+      expect(onCompare).toHaveBeenCalledTimes(1)
+      second.unmount()
+
+      // Resolve compare while unmounted -> persists diffResult into store
+      await act(async () => {
+        resolveCompare({
+          fileKind: 'dtsx',
+          fileStatus: 'modified',
+          hintsLoaded: false,
+          wasEncrypted: false,
+          locked: false,
+          addedCount: 1,
+          modifiedCount: 0,
+          removedCount: 0,
+          items: [{ id: 'i1', category: 'controlFlow', name: 'MidFlight Task', changeKind: 'added', objectType: 'ExecuteSql', parentId: null, canvasNodeId: null, summary: 'Added', properties: [] }],
+          controlFlowCanvas: null,
+          dataFlowCanvases: [],
+          codeDocument: null
+        })
+      })
+      await flushMicrotasks(4)
+      expect(store.get('diff-race')?.diffResult?.items[0]?.name).toBe('MidFlight Task')
+
+      // Third remount immediately renders the persisted result with ZERO extra calls!
+      const third = mountReact(createElement(SemanticDiffView, {
+        diffId: 'diff-race',
+        sessionStore: store,
+        workspace,
+        visible: true,
+        initialTarget: { relativePath: 'Pkg/Main.dtsx' },
+        onGetContext: onGetContext as never,
+        onListBranchFiles,
+        onLoadPr,
+        onPickLocalFile: vi.fn(async () => null),
+        onCompare: onCompare as never,
+        onTrustWorkspace: vi.fn(),
+        onUnlockProject: vi.fn(),
+        onClose: vi.fn()
+      }))
+      await flushMicrotasks(4)
+      expect(third.host.textContent).toContain('MidFlight Task')
+      expect(onGetContext).toHaveBeenCalledTimes(1)
+      expect(onCompare).toHaveBeenCalledTimes(1)
+      third.unmount()
+    })
+
+    it('SsisScriptEditorHost.openScript captures epochs before first await and aborts if closeSessionsForProject runs during stat/realpath (#7)', async () => {
+      const workDir = await mkdtemp(join(tmpdir(), 'varia-pr3-epoch-'))
+      cleanups.push(() => rm(workDir, { recursive: true, force: true }))
+      const canonicalRoot = realpathSync.native(workDir)
+      const dir = join(canonicalRoot, 'ScriptEpoch')
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'ScriptMain.cs'), 'class ScriptEpoch {}\n', 'utf8')
+
+      const request = vi.fn(async () => ({ sessionId: 'should-never-open', version: 1, fileCount: 1, sharedLibraryCount: 0, referenceCount: 0, referenceNames: [] }))
+      const host = new SsisScriptEditorHost({
+        scriptLang: {
+          state: { status: 'ready', generation: 1, pid: 100, runtime: '.NET 11', platform: 'win' },
+          request: request as never
+        },
+        registry: { get: () => ({ id: 'proj-1', canonicalRoot, name: 'Test', kind: 'solution' } as never) },
+        trust: { isTrusted: async () => true }
+      })
+      cleanups.push(() => { host.reset() })
+
+      // Start openScript and immediately call closeSessionsForProject synchronously (while canonicalizeWorkspaceRoot/stat awaits!)
+      const opening = host.openScript({ projectId: 'proj-1', sourcePath: 'ScriptEpoch', scriptName: 'ScriptEpoch' })
+      host.closeSessionsForProject('proj-1')
+      await expect(opening).rejects.toThrow(/closed while opening/i)
+      expect(request).not.toHaveBeenCalled()
+    })
   })
 })

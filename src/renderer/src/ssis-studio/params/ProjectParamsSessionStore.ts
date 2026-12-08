@@ -277,6 +277,22 @@ export class ProjectParamsSessionStore implements Disposable {
     }
   }
 
+  private scrubSecretSlot(
+    projectId: string,
+    secretName: string | undefined,
+    setter?: ProjectParamsStoreHost['setSecret']
+  ): void {
+    const trimmed = secretName?.trim()
+    if (!trimmed) return
+    void (setter ?? this.host.setSecret)({
+      projectId,
+      slotKind: 'projectParam',
+      ownerId: 'Project.params',
+      secretName: trimmed,
+      value: ''
+    }).catch(() => {})
+  }
+
   discardStagedSecrets(
     projectId: string,
     options?: { readonly setSecret?: ProjectParamsStoreHost['setSecret'] }
@@ -286,13 +302,7 @@ export class ProjectParamsSessionStore implements Disposable {
     const setter = options?.setSecret ?? this.host.setSecret
     for (const row of session.rows) {
       if (row.secretStaged && row.stagedSecretName) {
-        void setter({
-          projectId,
-          slotKind: 'projectParam',
-          ownerId: 'Project.params',
-          secretName: row.stagedSecretName,
-          value: ''
-        }).catch(() => {})
+        this.scrubSecretSlot(projectId, row.stagedSecretName, setter)
       }
     }
   }
@@ -313,6 +323,7 @@ export class ProjectParamsSessionStore implements Disposable {
       this.notify(projectId)
       return false
     }
+    const previousStagedName = row.secretStaged ? (row.stagedSecretName ?? row.name).trim() : undefined
     session.error = ''
     try {
       const setter = options?.setSecret ?? this.host.setSecret
@@ -324,7 +335,15 @@ export class ProjectParamsSessionStore implements Disposable {
         secretName: trimmedName,
         value: secretValue
       })
-      if (this.disposed || session.disposed) return false
+      if (this.disposed || session.disposed || !session.rows.some(r => r.localKey === localKey)) {
+        // Session disposed or row removed while setSecret was in flight: immediately scrub the newly staged slot.
+        this.scrubSecretSlot(projectId, trimmedName, setter)
+        return false
+      }
+      if (previousStagedName && previousStagedName.toLowerCase() !== trimmedName.toLowerCase()) {
+        // Parameter was renamed before re-staging: scrub the old staged secret slot in Main.
+        this.scrubSecretSlot(projectId, previousStagedName, setter)
+      }
       session.rows = session.rows.map(r => r.localKey === localKey ? {
         ...r,
         hasValue: true,
@@ -346,6 +365,11 @@ export class ProjectParamsSessionStore implements Disposable {
   }
 
   clearRowSecret(projectId: string, localKey: string): void {
+    const session = this.sessions.get(projectId)
+    const row = session && !session.disposed ? session.rows.find(r => r.localKey === localKey) : undefined
+    if (row?.secretStaged) {
+      this.scrubSecretSlot(projectId, row.stagedSecretName ?? row.name)
+    }
     this.updateRow(projectId, localKey, {
       hasValue: false,
       secretStaged: false,
@@ -358,7 +382,13 @@ export class ProjectParamsSessionStore implements Disposable {
   updateRow(projectId: string, localKey: string, patch: Partial<EditableParamRow>): void {
     const session = this.sessions.get(projectId)
     if (!session || session.disposed) return
-    session.rows = session.rows.map(row => row.localKey === localKey ? { ...row, ...patch } : row)
+    const existing = session.rows.find(row => row.localKey === localKey)
+    let effectivePatch = patch
+    if (patch.sensitive === false && existing?.secretStaged) {
+      this.scrubSecretSlot(projectId, existing.stagedSecretName ?? existing.name)
+      effectivePatch = { ...patch, secretStaged: false, stagedSecretName: undefined }
+    }
+    session.rows = session.rows.map(row => row.localKey === localKey ? { ...row, ...effectivePatch } : row)
     this.markDirty(session)
   }
 
@@ -391,6 +421,10 @@ export class ProjectParamsSessionStore implements Disposable {
   removeRow(projectId: string, localKey: string): void {
     const session = this.sessions.get(projectId)
     if (!session || session.disposed) return
+    const existing = session.rows.find(row => row.localKey === localKey)
+    if (existing?.secretStaged) {
+      this.scrubSecretSlot(projectId, existing.stagedSecretName ?? existing.name)
+    }
     session.rows = session.rows.filter(row => row.localKey !== localKey)
     this.markDirty(session)
   }

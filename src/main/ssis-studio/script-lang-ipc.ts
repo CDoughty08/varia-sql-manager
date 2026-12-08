@@ -352,6 +352,8 @@ export class SsisScriptEditorHost {
 
   async openScript(rawInput: SsisScriptOpenInput): Promise<SsisScriptEditorSession> {
     const input = ssisScriptOpenSchema.parse(rawInput)
+    const startResetEpoch = this.resetEpoch
+    const startProjectEpoch = this.projectEpochs.get(input.projectId) ?? 0
     const handle = this.deps.registry.get(input.projectId)
     if (!handle) {
       throw new SsisPathViolationError('Selected SSIS project handle is no longer registered.')
@@ -379,6 +381,9 @@ export class SsisScriptEditorHost {
     if (!scriptDirStat || !scriptDirStat.isDirectory()) {
       throw new SsisPathViolationError(`Externalized script folder '${input.sourcePath}' does not exist.`)
     }
+    if (this.resetEpoch !== startResetEpoch || (this.projectEpochs.get(input.projectId) ?? 0) !== startProjectEpoch) {
+      throw new Error('SSIS workspace or project closed while opening C# script session.')
+    }
     const normalizedSourcePath = relative(canonicalRoot, scriptDir).replace(/\\/g, '/')
     const dedupeKey = scriptSourceKey(input.projectId, normalizedSourcePath)
 
@@ -386,6 +391,9 @@ export class SsisScriptEditorHost {
     const existing = this.findBySourceKey(dedupeKey)
     if (existing) {
       const trusted = await this.deps.trust.isTrusted(existing.canonicalRoot)
+      if (this.resetEpoch !== startResetEpoch || (this.projectEpochs.get(input.projectId) ?? 0) !== startProjectEpoch) {
+        throw new Error('SSIS workspace or project closed while opening C# script session.')
+      }
       if (this.sessions.get(existing.sessionId) === existing) {
         return this.toSessionView(existing, trusted)
       }
@@ -398,8 +406,6 @@ export class SsisScriptEditorHost {
       throw new Error(`Maximum of ${maxScriptSessions} concurrent C# script editor sessions reached. Close an open script tab before opening another.`)
     }
 
-    const startResetEpoch = this.resetEpoch
-    const startProjectEpoch = this.projectEpochs.get(input.projectId) ?? 0
     const openPromise = this.openScriptInternal(input, canonicalRoot, scriptDir, normalizedSourcePath, dedupeKey, startResetEpoch, startProjectEpoch)
     this.inFlightOpens.set(dedupeKey, openPromise)
     try {
