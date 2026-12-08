@@ -2973,17 +2973,30 @@ internal static class IndexSearch
             }
             index = packed.Length == packed.ByteLength ? byteIndex : Encoding.UTF8.GetCharCount(utf8[..byteIndex]);
             if (!ignoreDeclaration) return true;
-            // Lazy header parse: only runs on definitions that actually matched.
-            var decoded = DefinitionText.Read(stored, scratch);
-            if (!ModuleDeclaration.TryFindNameSpan(decoded, out var skipStart, out var skipEnd) || !IsInsideSpan(index, length, skipStart, skipEnd))
+            // Lazy header parse: transcodes already-unpacked UTF-8 once without re-decompressing zstd or double-counting scratch.Unpacked.
+            var decoded = packed.DecodeUtf8(utf8, scratch);
+            if (!ModuleDeclaration.TryFindNameSpan(decoded, out var skipStart, out var skipEnd))
                 return true;
-            return matcher.Find(decoded, skipEnd, out index, out length);
+            while (IsInsideSpan(index, length, skipStart, skipEnd))
+            {
+                var next = index + Math.Max(1, length);
+                if (next > decoded.Length || !matcher.Find(decoded, next, out index, out length))
+                    return false;
+            }
+            return true;
         }
         var text = DefinitionText.Read(stored, scratch);
         var prepared = matcher.Prepare(text);
         if (!matcher.FindPrepared(prepared, 0, out index, out length)) return false;
-        if (ignoreDeclaration && ModuleDeclaration.TryFindNameSpan(text, out var nameStart, out var nameEnd) && IsInsideSpan(index, length, nameStart, nameEnd))
-            return matcher.FindPrepared(prepared, nameEnd, out index, out length);
+        if (ignoreDeclaration && ModuleDeclaration.TryFindNameSpan(text, out var nameStart, out var nameEnd))
+        {
+            while (IsInsideSpan(index, length, nameStart, nameEnd))
+            {
+                var next = index + Math.Max(1, length);
+                if (next > text.Length || !matcher.FindPrepared(prepared, next, out index, out length))
+                    return false;
+            }
+        }
         return true;
     }
 
@@ -3004,6 +3017,7 @@ internal static class IndexSearch
         var skipStart = 0;
         var skipEnd = 0;
         var hasSkip = false;
+        var checkedSkip = false;
         if (query.Definitions && stored is not null && first < 0 && late) stopped = true;
         else if (query.Definitions && stored is not null)
         {
@@ -3013,22 +3027,29 @@ internal static class IndexSearch
                 matched = matcher.FindPrepared(input, 0, out first, out size);
                 if (matched && ignoreDecl)
                 {
+                    checkedSkip = true;
                     hasSkip = ModuleDeclaration.TryFindNameSpan(text, out skipStart, out skipEnd);
-                    if (hasSkip && IsInsideSpan(first, size, skipStart, skipEnd))
-                        matched = matcher.FindPrepared(input, skipEnd, out first, out size);
+                    while (matched && hasSkip && IsInsideSpan(first, size, skipStart, skipEnd))
+                    {
+                        var advance = first + Math.Max(1, size);
+                        matched = advance <= text.Length && matcher.FindPrepared(input, advance, out first, out size);
+                    }
                 }
             }
             if (matched)
             {
-                if (ignoreDecl && !hasSkip)
+                if (ignoreDecl && !checkedSkip)
+                {
+                    checkedSkip = true;
                     hasSkip = ModuleDeclaration.TryFindNameSpan(text, out skipStart, out skipEnd);
+                }
                 var count = 1;
                 var next = first + Math.Max(1, size);
                 while (!late && count < limits.MatchesCounted && next <= text.Length && matcher.FindPrepared(input, next, out var again, out var width))
                 {
                     if (hasSkip && IsInsideSpan(again, width, skipStart, skipEnd))
                     {
-                        next = skipEnd;
+                        next = again + Math.Max(1, width);
                         continue;
                     }
                     count++;

@@ -1962,17 +1962,15 @@ internal sealed class ColdSearchSession
             if (query.IgnoreDeclaration && u.Kind is IndexUnitKind.Database or IndexUnitKind.Server
                 && ModuleDeclaration.TryFindNameSpan(textChars, out var skipStart, out var skipEnd))
             {
-                DefinitionMatch? modMatch;
-                if (IndexSearch.IsInsideSpan(rawFirst, rawSize, skipStart, skipEnd))
+                var modFirst = rawFirst;
+                var modSize = rawSize;
+                var modFound = true;
+                while (modFound && IndexSearch.IsInsideSpan(modFirst, modSize, skipStart, skipEnd))
                 {
-                    modMatch = matcher.FindPrepared(prepared, skipEnd, out var modFirst, out var modSize)
-                        ? BuildColdDefinitionMatch(textChars, prepared, modFirst, modSize, skipStart, skipEnd, token)
-                        : null;
+                    var advance = modFirst + Math.Max(1, modSize);
+                    modFound = advance <= textChars.Length && matcher.FindPrepared(prepared, advance, out modFirst, out modSize);
                 }
-                else
-                {
-                    modMatch = BuildColdDefinitionMatch(textChars, prepared, rawFirst, rawSize, skipStart, skipEnd, token);
-                }
+                DefinitionMatch? modMatch = modFound ? BuildColdDefinitionMatch(textChars, prepared, modFirst, modSize, skipStart, skipEnd, token) : null;
 
                 var mayHaveNonModule = namesLease is null;
                 if (!mayHaveNonModule)
@@ -2017,7 +2015,7 @@ internal sealed class ColdSearchSession
         {
             if (skipEnd > skipStart && IndexSearch.IsInsideSpan(again, width, skipStart, skipEnd))
             {
-                next = skipEnd;
+                next = again + Math.Max(1, width);
                 continue;
             }
             count++;

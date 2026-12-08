@@ -463,11 +463,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .editor-overflow-widgets > div > * { pointer-events: auto; }
 /* Compact Monaco UI tooltips (e.g. Find & Replace Close button): prevent right-edge shrink-to-fit wrapping over their own
    button in split panes (monaco-editor#5208/#5516) and never intercept pointer events. Code hovers use .monaco-editor .monaco-hover. */
-.context-view:has(> .workbench-hover-container > .monaco-hover.workbench-hover.compact) { width: max-content !important; max-width: min(400px, calc(100vw - 16px)); z-index: 12000; pointer-events: none; }
+.context-view:has(> .workbench-hover-container > .monaco-hover.workbench-hover.compact) { width: max-content !important; max-width: min(400px, calc(100vw - 16px)); z-index: 14000; pointer-events: none; }
 .workbench-hover-container:has(> .monaco-hover.workbench-hover.compact),
 .monaco-hover.workbench-hover.compact { pointer-events: none; }
 .monaco-hover.workbench-hover.compact { width: max-content; max-width: min(400px, calc(100vw - 16px)); }
-.monaco-hover.workbench-hover.compact .hover-contents { white-space: nowrap; }
+.monaco-hover.workbench-hover.compact .hover-contents { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* A bookmark in the indicator (glyph) margin: Edit › Bookmarks. */
 .monaco-editor .varia-bookmark { color: var(--varia-editorBookmark-foreground); }
 .filter-dialog { width: min(640px, calc(100vw - 40px)); }

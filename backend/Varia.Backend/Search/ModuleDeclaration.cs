@@ -62,7 +62,7 @@ internal static class ModuleDeclaration
         for (var parts = 1; parts < 3; parts++)
         {
             var probe = pos;
-            if (!SkipTrivia(text, ref probe)) return false;
+            if (!SkipTrivia(text, ref probe)) break;
             if (probe >= text.Length || text[probe] != '.') break;
             probe++;
             if (!ReadIdentifierPart(text, ref probe, out _, out var partEnd)) return false;

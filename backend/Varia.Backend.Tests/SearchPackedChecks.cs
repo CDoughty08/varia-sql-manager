@@ -550,6 +550,15 @@ internal static class SearchPackedChecks
                 $"UTF-8 fast-path skips UTF-16 transcoding on misses while preserving Unpacked accounting ({text}, cs={cs}, ww={ww}, charsCap={scratch.CharsCapacity})");
         }
 
+        // Single-decompress proof: when ignoreDeclaration is true and a packed module matches, DecodeUtf8 reuses the already-unpacked
+        // UTF-8 buffer without re-decompressing zstd or double-counting scratch.Unpacked.
+        var packedDecl = PackedText.TryPack("CREATE VIEW [vw].[PackedOnce]\nAS\nSELECT 1 AS Amount" + new string(' ', 600) + ";")!;
+        var declScratch = new PackedText.Scratch();
+        var declMatcher = SearchMatcher.Create("[vw].[PackedOnce]", false, false, false, TimeSpan.FromSeconds(2)).Matcher!;
+        var declHit = IndexSearch.FindDefinition(packedDecl, declMatcher, declScratch, true, out _, out _);
+        check(!declHit && declScratch.Unpacked == packedDecl.Length,
+            $"ignoreDeclaration on a matched packed module decompresses once and counts Unpacked once (hit={declHit}, unpacked={declScratch.Unpacked}, len={packedDecl.Length})");
+
         // Exhaustive equivalence across ASCII, non-ASCII BMP, supplementary surrogate pairs, SIMD 16/32-byte chunk boundaries, and Whole Word edge cases.
         var boundaryBuilder = new StringBuilder();
         boundaryBuilder.Append("0123456789abcdef"); // 16 bytes

@@ -1018,9 +1018,9 @@ internal static class ColdSearchChecks
         conn.Put(db);
         await service.Store.Idle();
 
-        async Task<string[]> CollectAsync(string text, string inScope, bool ignoreDeclaration)
+        async Task<string[]> CollectAsync(string text, string inScope, bool ignoreDeclaration, bool regex = false)
         {
-            var res = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), text, In: inScope, Surface: "tab:decl", IgnoreDeclaration: ignoreDeclaration), CancellationToken.None);
+            var res = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), text, In: inScope, Regex: regex, Surface: "tab:decl", IgnoreDeclaration: ignoreDeclaration), CancellationToken.None);
             var hits = new List<ObjectSearchHit>(res.Hits);
             var patches = new List<ObjectSearchPatch>();
             if (res.Cold is not null)
@@ -1037,30 +1037,35 @@ internal static class ColdSearchChecks
             }).Order(StringComparer.Ordinal)];
         }
 
-        var cases = new (string Label, string Text, string Scope, bool Ignore)[]
+        var cases = new (string Label, string Text, string Scope, bool Ignore, bool Regex)[]
         {
-            ("defs [vw].[Sales] ignore=true", "[vw].[Sales]", "definitions", true),
-            ("defs [vw].[Sales] ignore=false", "[vw].[Sales]", "definitions", false),
-            ("defs usp_SelfCall ignore=true", "usp_SelfCall", "definitions", true),
-            ("defs usp_SelfCall ignore=false", "usp_SelfCall", "definitions", false),
-            ("defs trg_Sales ignore=true", "trg_Sales", "definitions", true),
-            ("defs CREATE VIEW [vw].[Sales] ignore=true", "CREATE VIEW [vw].[Sales]", "definitions", true),
-            ("all Sales ignore=true", "Sales", "all", true),
-            ("all Sales ignore=false", "Sales", "all", false)
+            ("defs [vw].[Sales] ignore=true", "[vw].[Sales]", "definitions", true, false),
+            ("defs [vw].[Sales] ignore=false", "[vw].[Sales]", "definitions", false, false),
+            ("defs usp_SelfCall ignore=true", "usp_SelfCall", "definitions", true, false),
+            ("defs usp_SelfCall ignore=false", "usp_SelfCall", "definitions", false, false),
+            ("defs trg_Sales ignore=true", "trg_Sales", "definitions", true, false),
+            ("defs CREATE VIEW [vw].[Sales] ignore=true", "CREATE VIEW [vw].[Sales]", "definitions", true, false),
+            ("defs crossing regex ignore=true", @"vw|Sales\]\nAS", "definitions", true, true),
+            ("defs crossing regex ignore=false", @"vw|Sales\]\nAS", "definitions", false, true),
+            ("all Sales ignore=true", "Sales", "all", true, false),
+            ("all Sales ignore=false", "Sales", "all", false, false)
         };
 
         var hotResults = new Dictionary<string, string[]>();
         foreach (var c in cases)
-            hotResults[c.Label] = await CollectAsync(c.Text, c.Scope, c.Ignore);
+            hotResults[c.Label] = await CollectAsync(c.Text, c.Scope, c.Ignore, c.Regex);
 
-        // Sanity-check the hot baseline itself: [vw].[Sales] ignore=true excludes view Sales, keeps usp_UseSales, trg_Sales, CK_Sales.
+        // Sanity-check the hot baseline itself: [vw].[Sales] ignore=true excludes view Sales, keeps usp_UseSales, trg_Sales, CK_Sales,
+        // and crossing regex 'vw|Sales\]\nAS' skips 'vw' inside [vw].[Sales] while keeping 'Sales]\nAS' (1 match on view Sales).
         check(hotResults["defs [vw].[Sales] ignore=true"].Length == 3
             && !hotResults["defs [vw].[Sales] ignore=true"].Any(r => r.Contains("view\u0000SalesDb\u0000vw\u0000Sales", StringComparison.Ordinal))
             && hotResults["defs [vw].[Sales] ignore=false"].Length == 4
             && hotResults["defs usp_SelfCall ignore=true"].Single().EndsWith("|def=1:2", StringComparison.Ordinal)
             && hotResults["defs usp_SelfCall ignore=false"].Single().EndsWith("|def=1:3", StringComparison.Ordinal)
             && hotResults["defs trg_Sales ignore=true"].Length == 0
-            && hotResults["defs CREATE VIEW [vw].[Sales] ignore=true"].Length == 1,
+            && hotResults["defs CREATE VIEW [vw].[Sales] ignore=true"].Length == 1
+            && hotResults["defs crossing regex ignore=true"].Any(r => r.Contains("view\u0000SalesDb\u0000vw\u0000Sales", StringComparison.Ordinal) && r.EndsWith("|def=1:1", StringComparison.Ordinal))
+            && hotResults["defs crossing regex ignore=false"].Any(r => r.Contains("view\u0000SalesDb\u0000vw\u0000Sales", StringComparison.Ordinal) && r.EndsWith("|def=1:2", StringComparison.Ordinal)),
             "T-5: hot baseline matches expected IgnoreDeclaration results");
 
         // Evict Definitions + Children (Names hot), then Names (stub-only) and assert exact parity!
@@ -1068,7 +1073,7 @@ internal static class ColdSearchChecks
         conn.Evict(db, IndexLedgerTier.Children);
         foreach (var c in cases)
         {
-            var coldDefs = await CollectAsync(c.Text, c.Scope, c.Ignore);
+            var coldDefs = await CollectAsync(c.Text, c.Scope, c.Ignore, c.Regex);
             check(coldDefs.SequenceEqual(hotResults[c.Label]),
                 $"T-5: IgnoreDeclaration cold-defs parity ({c.Label}): got=[{string.Join(", ", coldDefs)}] expected=[{string.Join(", ", hotResults[c.Label])}]");
         }
@@ -1076,7 +1081,7 @@ internal static class ColdSearchChecks
         conn.Evict(db, IndexLedgerTier.Names);
         foreach (var c in cases)
         {
-            var stubOnly = await CollectAsync(c.Text, c.Scope, c.Ignore);
+            var stubOnly = await CollectAsync(c.Text, c.Scope, c.Ignore, c.Regex);
             check(stubOnly.SequenceEqual(hotResults[c.Label]),
                 $"T-5: IgnoreDeclaration stub-only parity ({c.Label}): got=[{string.Join(", ", stubOnly)}] expected=[{string.Join(", ", hotResults[c.Label])}]");
         }

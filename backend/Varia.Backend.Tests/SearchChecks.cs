@@ -503,6 +503,7 @@ internal static class SearchChecks
             && SpanOf("CREATE TRIGGER [dbo].[trg_Sales] ON [dbo].[Sales] AFTER INSERT AS SELECT 1") == "[dbo].[trg_Sales]"
             && SpanOf("CREATE SECURITY POLICY [sec].[SalesPolicy] ADD FILTER PREDICATE dbo.f(id) ON dbo.t") == "[sec].[SalesPolicy]"
             && SpanOf("CREATE VIEW [db].[vw].[Sales] AS SELECT 1") == "[db].[vw].[Sales]"
+            && SpanOf("CREATE VIEW [vw].[Sales] /* truncated") == "[vw].[Sales]"
             && SpanOf("CREATE TABLE dbo.Sales (Id int)") is null
             && SpanOf("SELECT * FROM [vw].[Sales]") is null,
             "ModuleDeclaration.TryFindNameSpan finds only the declared module name across comments, CREATE OR ALTER, triggers, security policies, and quoting styles");
@@ -581,6 +582,14 @@ internal static class SearchChecks
         var explicitDdl = Search(index, "CREATE VIEW [vw].[Sales]", names: false, ignoreDeclaration: true);
         check(explicitDdl.Hits is [{ Object.Name: "Sales", Definition: { Line: 1, Matches: 1 } }],
             "explicit CREATE VIEW [vw].[Sales] queries starting before the name span still match with ignoreDeclaration on");
+
+        // 7b. Crossing match after a skipped match inside [nameStart, nameEnd): skips 'vw' inside [vw].[Sales]
+        //     without jumping past the valid match 'Sales]\nAS' that extends past nameEnd (both definitions and all-scope counting).
+        var crossDef = Search(index, @"vw|Sales\]\nAS", names: false, regex: true, kinds: ["view"], ignoreDeclaration: true);
+        var crossSales = crossDef.Hits.SingleOrDefault(h => h.Object.Name == "Sales");
+        check(crossSales is { Definition: { Line: 1, Matches: 1 } crossMatch }
+            && crossMatch.Preview.Substring(crossMatch.Range[0], crossMatch.Range[1]) == "Sales]",
+            "skipping a match inside the declaration name advances past that match instead of dropping a later match that crosses nameEnd");
 
         // 8. Zero-length regex matches terminate cleanly with ignoreDeclaration on.
         var zeroLen = Search(index, "^", names: false, regex: true, ignoreDeclaration: true);
