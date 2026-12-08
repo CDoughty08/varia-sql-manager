@@ -50,7 +50,7 @@ export interface SsisViewerExportTarget {
 
 export interface SsisExecutionServiceDeps {
   readonly session: Pick<SsisStudioSessionService, 'resolvePackageTarget' | 'invokeBackend'>
-    & Partial<Pick<SsisStudioSessionService, 'resolveConnectionProject'>>
+    & Partial<Pick<SsisStudioSessionService, 'resolveConnectionProject' | 'getUnlockedProjectPassword'>>
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly client: Pick<SsisHostExecutionClient, 'supported' | 'getActiveRuns' | 'start' | 'resume' | 'stop' | 'reset'>
     & Partial<Pick<SsisHostExecutionClient, 'controlDataViewer'>>
@@ -463,9 +463,11 @@ export class SsisExecutionService {
 
     const targetBand = targetBandFor(target.targetServerVersion)
     const hasViewers = !!input.dataViewers && input.dataViewers.length > 0
+    const isLocalWindows = !activeProvider || activeProvider.kind === 'localWindows'
+    const packagePassword = target.projectId ? this.deps.session.getUnlockedProjectPassword?.(target.projectId) : undefined
 
     // 4. Route ALL non-standalone Project-Deployment packages through PR 7G's in-memory
-    //    `buildValidationProjectStream` (ProtectionLevelOverride: ServerStorage, 64 MiB cap) so `$Project::*`
+    //    `buildValidationProjectStream` (64 MiB cap) so `$Project::*`
     //    parameters and project `.conmgr` connections stay intact (with or without attached Data Viewers).
     if (target.projectId && this.deps.session.resolveConnectionProject) {
       const proj = this.deps.session.resolveConnectionProject(target.projectId)
@@ -475,7 +477,8 @@ export class SsisExecutionService {
           projectPath: proj.canonicalPath,
           packagePath: target.canonicalPath,
           ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
-          ...(target.projectKey ? { projectKey: target.projectKey } : {})
+          ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+          ...(isLocalWindows ? { allowUserKeyForLocalHost: true } : {})
         })
 
         let ispacBytes: Buffer | undefined
@@ -494,6 +497,8 @@ export class SsisExecutionService {
             targetBand,
             ispacBytes,
             packageEntryName: streamMeta.packageEntryName,
+            ...(packagePassword ? { packagePassword } : {}),
+            ...(isLocalWindows ? { allowUserKey: true } : {}),
             ...(input.targetExecutableId ? { targetExecutableId: input.targetExecutableId } : {}),
             ...(input.selectedExecutableIds ? { selectedExecutableIds: input.selectedExecutableIds } : {}),
             pauseAtStart: input.pauseAtStart === true,
@@ -508,12 +513,13 @@ export class SsisExecutionService {
       }
     }
 
-    // 5. Read logical package XML strictly in memory via Varia.Ssis.Core (fails closed on UserKey / locked projects).
+    // 5. Read logical package XML strictly in memory via Varia.Ssis.Core.
     const readRes = await this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
       ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
       ...(target.projectKey ? { projectKey: target.projectKey } : {}),
       rootPath: target.canonicalRoot,
-      packagePath: target.canonicalPath
+      packagePath: target.canonicalPath,
+      ...(isLocalWindows ? { allowUserKeyForLocalHost: true } : {})
     })
 
     return this.deps.client.start({
@@ -524,6 +530,8 @@ export class SsisExecutionService {
       scope: input.scope,
       targetBand,
       packageXml: readRes.packageXml,
+      ...(packagePassword ? { packagePassword } : {}),
+      ...(isLocalWindows ? { allowUserKey: true } : {}),
       ...(input.targetExecutableId ? { targetExecutableId: input.targetExecutableId } : {}),
       ...(input.selectedExecutableIds ? { selectedExecutableIds: input.selectedExecutableIds } : {}),
       pauseAtStart: input.pauseAtStart === true,

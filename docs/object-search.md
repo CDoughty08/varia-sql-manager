@@ -18,7 +18,8 @@ server. Hits show in a band above the tree; a hit reveals its object in the tree
   the first hit, or Escape, returns to the box.
 - Scope (All, Names, Definitions) stays visible. Object types opens a checkbox popover (stacked below the scope in narrow
   sidebars, following the pane's width); chosen types show as a summary with Clear. Search options holds Match Case,
-  Match Whole Word, Use Regular Expression and Fuzzy Match, its button marked when any are on. Search and index details
+  Match Whole Word, Use Regular Expression, Fuzzy Match and Ignore object declaration (on by default when searching
+  definitions), its button marked when any non-default option is active. Search and index details
   has index counts, limits and timing; progress, errors and incomplete indexes stay visible. Escape or a click outside
   dismisses a popover (Escape returns focus to its button).
 
@@ -48,7 +49,7 @@ When parts of an index have been evicted to the encrypted SQLite store (definiti
 - **Search Objects tabs** search hot memory first, drop all hot leases when the hot phase returns, and immediately stream hits from disk via `explorer.search.more` into an **On disk** group below the hot hits (with its own top-N cap equal to the hot cap, and per-server **On disk** subgroups with scroll anchoring under **All servers**).
 - **Stable list & patches.** Hits never move once you have interacted with the list (clicked, used arrow keys, scrolled, or opened a menu): before interaction, an exact name match found on disk moves to the top; after interaction, it lands at the top of its **On disk** group with a clickable status link. Hot rows that also match a cold definition are patched in place with their match count and preview (never duplicated and never counted twice in `total`), and patches from replaced reads or unsent rows are dropped.
 - **Bounded work & pre-filter.** At most 2 cold scans run globally in strict arrival order, each taking an 8 MiB scratch slot per ~100 ms slice (released between slices and IPC calls, never pinning a SQLite WAL reader across IPC). Whole blocks are decrypted in place into scratch and filtered by a SIMD UTF-8 byte pre-filter before UTF-16 transcoding (pure-ASCII blocks check the full ASCII run; non-ASCII blocks split only on characters with non-ASCII case partners such as `s`/`ſ` or `k`/`K`; raw UTF-16 blocks, `< 3`-char runs, fuzzy searches, and literal-free regexes bypass the pre-filter). Live scans exist only for `tab:` surfaces, are capped at 4 per connection (closing the oldest), and end on the 30 s scan deadline, 10 s idle timeout between calls, Stop, tab close (including popouts) via `explorer.search.close`, `invalidated`, or disconnect.
-- **Ctrl+Q and Object Explorer's search box** never scan disk so they stay instant. Whenever relevant parts are on disk, they show a note (*"Some definitions/columns/objects are on disk. Search Objects searches them."*) with a link that opens the full query (text, scope, types, Match Case, Whole Word, Regular Expression, Fuzzy Match) in a Search Objects tab.
+- **Ctrl+Q and Object Explorer's search box** never scan disk so they stay instant. Whenever relevant parts are on disk, they show a note (*"Some definitions/columns/objects are on disk. Search Objects searches them."*) with a link that opens the full query (text, scope, types, Match Case, Whole Word, Regular Expression, Fuzzy Match, Ignore object declaration) in a Search Objects tab.
 
 ## The index
 
@@ -804,6 +805,14 @@ and BigQuery's background re-read is scheduled by the backend.
   to the word's end to get there (`Order.*?Id` finds `OrderIdArchiveId`).
 - **Use Regular Expression.** .NET's `NonBacktracking` engine (linear time). Lookarounds and backreferences are refused
   with a message.
+- **Ignore object declaration.** On by default when searching definitions (`ignoreDeclaration: true`; disabled in Names
+  scope while preserving its setting). Skips only the declared object's own name span in a T-SQL module's leading
+  `CREATE [OR ALTER] | ALTER <kind> <name>` header (views, procedures, functions, triggers, rules, defaults and security
+  policies) across both hot and cold searches, match counts and previews, so searching for `[vw].[Sales]` in definitions
+  finds callers instead of matching `CREATE VIEW [vw].[Sales]` itself. Leading comments, self-recursive body calls,
+  trigger `ON [table]` targets, parameter types, `WITH SCHEMABINDING` / `EXECUTE AS` clauses, non-module expressions
+  (constraints, computed columns, plan guides), and explicit DDL queries starting before the name (such as `CREATE VIEW
+  [vw].[Sales]`) all remain searchable. Turn it off to include the declaration header name in definition matches.
 - **Scope.** All (names and definitions), Names or Definitions.
 - **Object types.** SQL Server chips: Tables, Views, Columns, Procedures, Functions, Parameters, Triggers, Keys and indexes,
   Schemas, Types, Security, Agent Jobs, Job Steps, Schedules, Alerts, Operators & More, SSIS Packages, SSIS Catalog, Other.

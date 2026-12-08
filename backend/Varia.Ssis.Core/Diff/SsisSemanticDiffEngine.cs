@@ -2082,7 +2082,8 @@ public static class SsisSemanticDiffEngine
                     var pName = (string?)p.Attribute(SsisNamespaces.Ssis + "Name") ?? (string?)p.Attribute("Name") ?? string.Empty;
                     if (pName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase))
                     {
-                        isSensitive = p.Value.Trim() is "1" || p.Value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
+                        var sensVal = p.Value.Trim();
+                        isSensitive = sensVal is "1" or "-1" || sensVal.Equals("true", StringComparison.OrdinalIgnoreCase);
                         props["Sensitive"] = PlainValue(isSensitive ? "True" : "False", "Sensitive");
                     }
                     else if (pName.Equals("Value", StringComparison.OrdinalIgnoreCase))
@@ -2666,7 +2667,7 @@ public static class SsisSemanticDiffEngine
             if (attr.Name.LocalName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase))
             {
                 var v = attr.Value.Trim();
-                if (v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
+                if (v is "1" or "-1" || v.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
             }
             if (attr.Name.LocalName.Equals("state", StringComparison.OrdinalIgnoreCase)
                 && attr.Value.Trim().Equals("encrypted", StringComparison.OrdinalIgnoreCase))
@@ -2728,8 +2729,12 @@ public static class SsisSemanticDiffEngine
             : (string?)el.Attribute(SsisNamespaces.Dts + localName)
                 ?? (string?)el.Attribute(localName);
 
-    private static bool IsTrueAttr(string? value) =>
-        value is not null && (value.Equals("True", StringComparison.OrdinalIgnoreCase) || value == "1");
+    private static bool IsTrueAttr(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var trimmed = value.Trim();
+        return trimmed.Equals("True", StringComparison.OrdinalIgnoreCase) || trimmed is "1" or "-1";
+    }
 
     private static string ClassifyExecutableKind(string creationName, string? executableType)
     {

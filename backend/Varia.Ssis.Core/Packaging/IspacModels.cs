@@ -121,7 +121,8 @@ public sealed record IspacBuildRequest(
     SsisCipherAlgorithm CipherAlgorithm = SsisCipherAlgorithm.Aes256Cbc,
     string? OutputDirectory = null,
     IReadOnlyList<IspacCompiledScriptInput>? CompiledScripts = null,
-    bool CleanGitStripDesignTime = true);
+    bool CleanGitStripDesignTime = true,
+    bool AllowUserKeyForLocalHost = false);
 
 public sealed record IspacTierBDiagnostic(
     string PackageName,

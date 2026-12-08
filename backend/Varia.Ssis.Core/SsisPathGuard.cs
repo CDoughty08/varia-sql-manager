@@ -171,7 +171,54 @@ public static partial class SsisPathGuard
     public static string ResolveContainedPath(string rootPath, string candidatePath, bool allowRoot = false)
     {
         var canonicalRoot = CanonicalizeRoot(rootPath);
-        return ResolveContainedUnderCanonicalRoot(canonicalRoot, candidatePath, allowRoot);
+        return ResolveContainedUnderCanonicalRoot(canonicalRoot, candidatePath, allowRoot, canonicalizeRegularSegments: true);
+    }
+
+    /// <summary>
+    /// Resolves <paramref name="candidatePath"/> under an ALREADY-canonicalized <paramref name="canonicalRoot"/>
+    /// (returned by <see cref="CanonicalizeRoot"/>), avoiding redundant ancestor walks from the filesystem root.
+    /// When <paramref name="canonicalizeRegularSegments"/> is false, non-symlink, non-8.3 regular path segments
+    /// skip per-file <c>GetFinalPathNameByHandleW</c>/<c>realpath</c> calls while still enforcing full symlink,
+    /// reparse-point, UNC, device-path, ADS, traversal, and containment checks.
+    /// </summary>
+    public static string ResolveContainedFromCanonicalRoot(
+        string canonicalRoot,
+        string candidatePath,
+        bool allowRoot = false,
+        bool canonicalizeRegularSegments = true)
+    {
+        ValidateRawPathSyntax(canonicalRoot, isRoot: true);
+        if (!Path.IsPathFullyQualified(canonicalRoot))
+        {
+            throw Refused("Workspace root path must be fully qualified.");
+        }
+        return ResolveContainedUnderCanonicalRoot(
+            TrimTrailingSeparator(canonicalRoot),
+            candidatePath,
+            allowRoot,
+            canonicalizeRegularSegments);
+    }
+
+    public static bool TryResolveContainedFromCanonicalRoot(
+        string canonicalRoot,
+        string candidatePath,
+        out string resolvedPath,
+        out string? errorCode,
+        bool allowRoot = false,
+        bool canonicalizeRegularSegments = true)
+    {
+        try
+        {
+            resolvedPath = ResolveContainedFromCanonicalRoot(canonicalRoot, candidatePath, allowRoot, canonicalizeRegularSegments);
+            errorCode = null;
+            return true;
+        }
+        catch (SsisCoreException error)
+        {
+            resolvedPath = string.Empty;
+            errorCode = error.Code;
+            return false;
+        }
     }
 
     public static bool TryResolveContainedPath(
@@ -217,7 +264,11 @@ public static partial class SsisPathGuard
         return string.Join('/', segments);
     }
 
-    internal static string ResolveContainedUnderCanonicalRoot(string canonicalRoot, string candidatePath, bool allowRoot)
+    internal static string ResolveContainedUnderCanonicalRoot(
+        string canonicalRoot,
+        string candidatePath,
+        bool allowRoot,
+        bool canonicalizeRegularSegments = true)
     {
         ValidateRawPathSyntax(candidatePath, isRoot: false);
 
@@ -240,7 +291,7 @@ public static partial class SsisPathGuard
             throw Refused("Target path resolves to the workspace root directory itself.");
         }
 
-        var resolved = WalkAndValidateLinks(canonicalRoot, relativeSegments);
+        var resolved = WalkAndValidateLinks(canonicalRoot, relativeSegments, canonicalizeRegularSegments);
         if (!IsContained(canonicalRoot, resolved, allowRoot))
         {
             throw Refused("Resolved path escapes the workspace root.");
@@ -322,7 +373,7 @@ public static partial class SsisPathGuard
         throw Refused("Candidate path is outside the workspace root.");
     }
 
-    private static string WalkAndValidateLinks(string canonicalRoot, List<string> initialSegments)
+    private static string WalkAndValidateLinks(string canonicalRoot, List<string> initialSegments, bool canonicalizeRegularSegments = true)
     {
         var pending = new Queue<string>(initialSegments);
         var current = canonicalRoot;
@@ -374,20 +425,31 @@ public static partial class SsisPathGuard
             }
             else if (entryState.Exists)
             {
-                // Verify canonical spelling of existing segment still stays contained (guards against OS-level aliasing).
-                var canonicalStep = ResolveCanonicalExistingPath(next);
-                if (canonicalStep is not null)
+                if (!canonicalizeRegularSegments && (!OperatingSystem.IsWindows() || !segment.Contains('~')))
                 {
-                    canonicalStep = TrimTrailingSeparator(canonicalStep);
-                    if (!IsContained(canonicalRoot, canonicalStep, allowRoot: true))
+                    if (!IsContained(canonicalRoot, next, allowRoot: true))
                     {
                         throw Refused("Path resolves outside the workspace root.");
                     }
-                    current = canonicalStep;
+                    current = next;
                 }
                 else
                 {
-                    current = next;
+                    // Verify canonical spelling of existing segment still stays contained (guards against OS-level aliasing).
+                    var canonicalStep = ResolveCanonicalExistingPath(next);
+                    if (canonicalStep is not null)
+                    {
+                        canonicalStep = TrimTrailingSeparator(canonicalStep);
+                        if (!IsContained(canonicalRoot, canonicalStep, allowRoot: true))
+                        {
+                            throw Refused("Path resolves outside the workspace root.");
+                        }
+                        current = canonicalStep;
+                    }
+                    else
+                    {
+                        current = next;
+                    }
                 }
             }
             else
@@ -675,21 +737,20 @@ public static partial class SsisPathGuard
     {
         try
         {
-            var fileInfo = new FileInfo(path);
-            if (fileInfo.LinkTarget is { } fileLink)
+            var attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.ReparsePoint) == 0)
             {
-                return new(true, true, fileLink);
+                return new(true, false, null);
             }
 
-            var dirInfo = new DirectoryInfo(path);
-            if (dirInfo.LinkTarget is { } dirLink)
+            if ((attrs & FileAttributes.Directory) != 0)
             {
+                var dirLink = new DirectoryInfo(path).LinkTarget;
                 return new(true, true, dirLink);
             }
 
-            var attrs = File.GetAttributes(path);
-            var isReparse = (attrs & FileAttributes.ReparsePoint) != 0;
-            return new(true, isReparse, null);
+            var fileLink = new FileInfo(path).LinkTarget;
+            return new(true, true, fileLink);
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {

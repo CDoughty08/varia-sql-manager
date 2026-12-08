@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, extname } from 'node:path'
+import { mapBounded } from '../async-pool'
 import type { BackendState } from '../../shared/contracts'
 import type { SsisStudioMainMethods } from '../../shared/ssis-studio/contracts'
 import type { SsisHostState, SsisHostTargetBand } from '../../shared/ssis-host/methods'
@@ -179,6 +180,7 @@ export class SsisStudioSessionService {
   private installedBands: readonly SsisHostTargetBand[] | undefined
   private readonly disposers: (() => void)[] = []
   private readonly inflight = new Map<string, Set<{ generation: number; id: number }>>()
+  private readonly pendingCounts = new Map<string, number>()
   private readonly cancelHooks = new Map<string, Set<() => void>>()
   private readonly cancelledIds = new Set<string>()
   private readonly stagedSecrets = new Map<string, StagedSecretSlot>()
@@ -1545,6 +1547,9 @@ export class SsisStudioSessionService {
     }
     const key = requestId ?? randomUUID()
     let tracked: { generation: number; id: number } | undefined
+    if (requestId) {
+      this.pendingCounts.set(requestId, (this.pendingCounts.get(requestId) ?? 0) + 1)
+    }
     try {
       return await this.deps.backend.request(method, params, {
         onSent: (id, generation) => {
@@ -1569,7 +1574,15 @@ export class SsisStudioSessionService {
           if (set.size === 0) this.inflight.delete(key)
         }
       }
-      if (requestId) this.cancelledIds.delete(requestId)
+      if (requestId) {
+        const remaining = (this.pendingCounts.get(requestId) ?? 1) - 1
+        if (remaining <= 0) {
+          this.pendingCounts.delete(requestId)
+          this.cancelledIds.delete(requestId)
+        } else {
+          this.pendingCounts.set(requestId, remaining)
+        }
+      }
     }
   }
 
@@ -1658,6 +1671,7 @@ export class SsisStudioSessionService {
           assertCurrentEpoch()
 
           const projects = new Map<string, ActiveProjectRecord>()
+          const projectRecords: ActiveProjectRecord[] = []
           let startupProjectId: string | undefined
 
           for (const entry of sln.projects) {
@@ -1717,13 +1731,17 @@ export class SsisStudioSessionService {
               summary: placeholder
             }
             projects.set(projectHandle.id, record)
+            projectRecords.push(record)
+          }
 
+          await mapBounded(projectRecords, 4, async record => {
+            assertCurrentEpoch()
             try {
               const opened = await this.requestBackend('ssisStudio.openProject', {
                 solutionSessionId: sln.solutionSessionId,
-                rootPath: projectHandle.canonicalRoot,
-                projectPath: projectHandle.canonicalPath,
-                projectKey
+                rootPath: record.handle.canonicalRoot,
+                projectPath: record.handle.canonicalPath,
+                projectKey: record.projectKey
               }, opKey)
               assertCurrentEpoch()
               await this.applyLoadedProject(record, opened, {
@@ -1731,11 +1749,12 @@ export class SsisStudioSessionService {
                 solutionSessionId: sln.solutionSessionId,
                 requestId: opKey
               })
-              assertCurrentEpoch()
+              // Always record every registered child handle BEFORE assertCurrentEpoch() so rollback deletes them on supersede.
               for (const pkg of record.summary.packages) createdHandleIds.add(pkg.id)
               for (const cm of record.summary.connectionManagers) createdHandleIds.add(cm.id)
               for (const s of record.summary.externalScripts) createdHandleIds.add(s.id)
               for (const l of record.summary.variaLayouts) createdHandleIds.add(l.id)
+              assertCurrentEpoch()
             } catch (error) {
               if (error instanceof SsisWorkspaceOpenSupersededError || epoch !== this.openEpoch) {
                 throw new SsisWorkspaceOpenSupersededError()
@@ -1749,7 +1768,8 @@ export class SsisStudioSessionService {
                 error: error instanceof Error ? error.message : 'Project could not be opened.'
               }
             }
-          }
+          }, () => epoch !== this.openEpoch)
+          assertCurrentEpoch()
 
           await commitNewWorkspace({
             kind: 'solution',
@@ -1953,9 +1973,27 @@ export class SsisStudioSessionService {
     loaded: BackendSsisProjectResult,
     flags: { readonly trusted: boolean; readonly vaultUnlocked: boolean }
   ): Promise<SsisProjectSummary> {
+    const allRelativePaths: string[] = [
+      ...loaded.packages.map(pkg => pkg.relativePath),
+      ...loaded.connectionManagers.map(conn => conn.relativePath),
+      ...loaded.externalScripts.map(script => script.relativePath),
+      ...loaded.variaLayouts.map(layout => layout.relativePath)
+    ]
+
+    let allHandles: (RegisteredSsisHandle | null)[]
+    if (typeof this.deps.registry.registerContainedFiles === 'function') {
+      allHandles = await this.deps.registry.registerContainedFiles(record.handle.id, allRelativePaths)
+    } else {
+      allHandles = []
+      for (const relPath of allRelativePaths) {
+        allHandles.push(await this.deps.registry.registerContainedFile(record.handle.id, relPath).catch(() => null))
+      }
+    }
+
+    let cursor = 0
     const packages: SsisPackageNode[] = []
     for (const pkg of loaded.packages) {
-      const fileHandle = await this.deps.registry.registerContainedFile(record.handle.id, pkg.relativePath).catch(() => null)
+      const fileHandle = allHandles[cursor++] ?? null
       if (!fileHandle) continue
       packages.push({
         id: fileHandle.id,
@@ -1971,7 +2009,7 @@ export class SsisStudioSessionService {
 
     const connectionManagers: SsisConnectionSummary[] = []
     for (const conn of loaded.connectionManagers) {
-      const fileHandle = await this.deps.registry.registerContainedFile(record.handle.id, conn.relativePath).catch(() => null)
+      const fileHandle = allHandles[cursor++] ?? null
       if (!fileHandle) continue
       connectionManagers.push({
         id: fileHandle.id,
@@ -1984,7 +2022,7 @@ export class SsisStudioSessionService {
 
     const externalScripts: SsisScriptNode[] = []
     for (const script of loaded.externalScripts) {
-      const fileHandle = await this.deps.registry.registerContainedFile(record.handle.id, script.relativePath).catch(() => null)
+      const fileHandle = allHandles[cursor++] ?? null
       if (!fileHandle) continue
       externalScripts.push({
         id: fileHandle.id,
@@ -1997,7 +2035,7 @@ export class SsisStudioSessionService {
 
     const variaLayouts: SsisLayoutNode[] = []
     for (const layout of loaded.variaLayouts) {
-      const fileHandle = await this.deps.registry.registerContainedFile(record.handle.id, layout.relativePath).catch(() => null)
+      const fileHandle = allHandles[cursor++] ?? null
       if (!fileHandle) continue
       variaLayouts.push({
         id: fileHandle.id,

@@ -1319,7 +1319,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     resumeRecovery: (tabId, id) => recovery.resume(tabId, id),
     restoredJobs: (tabId, jobs) => queries.restoreJobs(tabId, jobs),
     restoreWorkspace: next => { if (next === 'ssis') workspace.switchTo('ssis') },
-    restoreSsisWorkspace: token => ssisStudio.restoreSessionWorkspace(token),
+    restoreSsisWorkspace: (token, displayName) => ssisStudio.restoreSessionWorkspace(token, displayName),
     otherwise: welcome
   })
     .then(opened => opened >= 0, () => false).then(restored => {

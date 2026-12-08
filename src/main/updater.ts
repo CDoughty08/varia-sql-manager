@@ -21,6 +21,99 @@ const netErrors: readonly [RegExp, UpdateErrorCode][] = [
   [/^ERR_(BLOCKED_BY_[A-Z_]+|CONNECTION_REFUSED|CONNECTION_RESET|CONNECTION_CLOSED|CONNECTION_ABORTED|EMPTY_RESPONSE|ACCESS_DENIED|NETWORK_ACCESS_DENIED|UNSAFE_REDIRECT|INVALID_REDIRECT|TOO_MANY_REDIRECTS|ADDRESS_INVALID)$/, 'blocked']
 ]
 const fsErrors: Readonly<Record<string, UpdateErrorCode>> = { ENOSPC: 'disk', EDQUOT: 'disk', EACCES: 'notWritable', EPERM: 'notWritable', EROFS: 'notWritable', EBUSY: 'notWritable' }
+// Non-`net::ERR_*` Chromium/Electron fetch errors whose fixed wording is safe to classify and show.
+const knownFetchErrors: readonly [RegExp, UpdateErrorCode, string][] = [
+  [/\bRedirect was cancelled\b/i, 'blocked', 'Redirect was cancelled'],
+  [/\bToo many redirects\b/i, 'blocked', 'Too many redirects'],
+  [/\bRequest (?:was )?aborted\b/i, 'timeout', 'Request aborted']
+]
+const safeErrorCode = /^(?:E[A-Z0-9_]+|ERR_[A-Z0-9_]+)$/
+
+export type BlockedRedirectDetail = 'Redirected off https' | 'Invalid redirect' | 'Too many redirects'
+export const maxUpdateRedirects = 10
+export interface UpdateRequestAttempt {
+  /** Returns and clears the reason the guard cancelled a hop for this attempt, if any. */
+  readonly consumeBlocked: () => BlockedRedirectDetail | undefined
+  /** Marks this attempt finished so late callbacks for its request ID cannot poison a later attempt. */
+  readonly end: () => void
+}
+export interface UpdateRequestGuard {
+  /** Validates an outgoing request or redirect hop before Chromium sends bytes on the wire. */
+  readonly beforeRequest: (url: string, requestId?: number) => { readonly cancel: boolean }
+  /** Starts tracking one fetch attempt; caller must invoke `end()` in `finally`. */
+  readonly begin: () => UpdateRequestAttempt
+}
+
+/**
+ * Session-level request guard for Electron's `varia-updates` session (`webRequest.onBeforeRequest`).
+ * Electron's `session.fetch` rejects redirects under `redirect: 'manual'`, so the session uses `redirect: 'follow'`
+ * while this guard validates every hop and enforces `maxRedirects` before bytes leave the wire.
+ */
+export function createUpdateRequestGuard(secureOnly: boolean, maxRedirects = maxUpdateRedirects): UpdateRequestGuard {
+  let generation = 0
+  let active = false
+  let activeRequestId: number | undefined
+  let seenInitial = false
+  let hops = 0
+  let blocked: BlockedRedirectDetail | undefined
+  const endedRequestIds = new Set<number>()
+  const rememberEnded = (id: number | undefined) => {
+    if (id === undefined) return
+    endedRequestIds.add(id)
+    if (endedRequestIds.size > 64) endedRequestIds.delete(endedRequestIds.values().next().value!)
+  }
+  return {
+    beforeRequest(url: string, requestId?: number) {
+      if (requestId !== undefined && endedRequestIds.has(requestId)) return { cancel: true }
+      if (!active) { rememberEnded(requestId); return { cancel: true } }
+      if (requestId !== undefined) {
+        if (activeRequestId === undefined) { activeRequestId = requestId; seenInitial = true; hops = 0 }
+        else if (requestId !== activeRequestId) { rememberEnded(requestId); return { cancel: true } }
+        else hops++
+      } else if (!seenInitial) {
+        seenInitial = true
+        hops = 0
+      } else {
+        hops++
+      }
+      if (hops > maxRedirects) { blocked ??= 'Too many redirects'; return { cancel: true } }
+      let parsed: URL
+      try { parsed = new URL(url) } catch { blocked ??= 'Invalid redirect'; return { cancel: true } }
+      if (secureOnly) {
+        if (parsed.protocol !== 'https:') { blocked ??= 'Redirected off https'; return { cancel: true } }
+        return { cancel: false }
+      }
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') { blocked ??= 'Invalid redirect'; return { cancel: true } }
+      return { cancel: false }
+    },
+    begin() {
+      rememberEnded(activeRequestId)
+      const current = ++generation
+      active = true
+      activeRequestId = undefined
+      seenInitial = false
+      hops = 0
+      blocked = undefined
+      return {
+        consumeBlocked() {
+          if (generation !== current) return undefined
+          const reason = blocked
+          blocked = undefined
+          return reason
+        },
+        end() {
+          if (generation !== current) return
+          rememberEnded(activeRequestId)
+          active = false
+          activeRequestId = undefined
+          seenInitial = false
+          hops = 0
+          blocked = undefined
+        }
+      }
+    }
+  }
+}
 
 /** An HTTP answer that is not 200, by what it most likely means on a managed network. */
 export function httpFailure(status: number, what: 'manifest' | 'asset'): UpdateFailure {
@@ -36,14 +129,21 @@ export function httpFailure(status: number, what: 'manifest' | 'asset'): UpdateF
 /** Any failure as a code and a detail fit to show: Chromium's error name, an HTTP status or a file system code. */
 export function classifyUpdateError(error: unknown): { code: UpdateErrorCode; detail?: string } {
   if (error instanceof UpdateFailure) return { code: error.code, ...(error.detail ? { detail: error.detail } : {}) }
-  const fsCode = (error as { code?: unknown } | null)?.code
-  if (typeof fsCode === 'string' && fsErrors[fsCode]) return { code: fsErrors[fsCode], detail: fsCode }
+  let fallbackCode: string | undefined
   for (let cause: unknown = error, depth = 0; cause && depth < 4; cause = (cause as { cause?: unknown }).cause, depth++) {
+    const fsCode = (cause as { code?: unknown } | null)?.code
+    if (typeof fsCode === 'string') {
+      if (Object.hasOwn(fsErrors, fsCode)) return { code: fsErrors[fsCode], detail: fsCode }
+      if (!fallbackCode && fsCode.length <= 64 && safeErrorCode.test(fsCode)) fallbackCode = fsCode
+    }
     const message = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : ''
     const net = /net::(ERR_[A-Z0-9_]+)/.exec(message)?.[1]
     if (net) return { code: netErrors.find(([pattern]) => pattern.test(net))?.[1] ?? 'unknown', detail: `net::${net}` }
+    const known = knownFetchErrors.find(([pattern]) => pattern.test(message))
+    if (known) return { code: known[1], detail: known[2] }
   }
   if (error instanceof Error && error.name === 'AbortError') return { code: 'timeout', detail: 'No answer in time' }
+  if (fallbackCode) return { code: 'unknown', detail: fallbackCode }
   const name = error instanceof Error ? error.name : undefined
   return { code: 'unknown', ...(name ? { detail: name } : {}) }
 }
@@ -96,6 +196,7 @@ export interface UpdaterOptions {
   readonly settings: () => UpdateSettings
   readonly publish: (state: UpdateState) => void
   readonly now?: () => number
+  readonly firstCheckMs?: number
   readonly timers?: { setTimeout(callback: () => void, ms: number): Timer; clearTimeout(timer: Timer): void }
 }
 
@@ -140,10 +241,12 @@ export class Updater {
   private sweeping: Promise<void> = Promise.resolve()
   private disposed = false
   private readonly now: () => number
+  private readonly firstCheckMs: number
   private readonly timers: NonNullable<UpdaterOptions['timers']>
 
   constructor(private readonly options: UpdaterOptions) {
     this.now = options.now ?? Date.now
+    this.firstCheckMs = options.firstCheckMs ?? updateLimits.firstCheckMs
     this.timers = options.timers ?? { setTimeout: (callback, ms) => { const timer = setTimeout(callback, ms); timer.unref?.(); return timer }, clearTimeout: timer => clearTimeout(timer) }
   }
 
@@ -157,7 +260,7 @@ export class Updater {
   /** Schedules the first automatic check (when they are on), and reports a swap that failed at the last restart. */
   start(): void {
     void this.recover()
-    this.schedule(updateLimits.firstCheckMs)
+    this.schedule(this.firstCheckMs)
   }
 
   /** Once a run: a staged release that could not be swapped in is said, and installs with the installer from now on. */
@@ -178,7 +281,7 @@ export class Updater {
 
   /** Check for updates automatically may have changed: the next check follows it. */
   settingsChanged(): void {
-    if (!this.timer) this.schedule(updateLimits.firstCheckMs)
+    if (!this.timer) this.schedule(this.firstCheckMs)
     else if (!this.options.settings().checkAutomatically) this.unschedule()
   }
 
@@ -426,7 +529,7 @@ export class Updater {
     }
     const clear = () => { if (timer) this.timers.clearTimeout(timer); timer = undefined }
     const redirectStatuses = new Set([301, 302, 303, 307, 308])
-    const maxRedirects = 10
+    const maxRedirects = maxUpdateRedirects
     const validateUrl = (candidate: string): URL => {
       let parsed: URL
       try { parsed = new URL(candidate) } catch { throw new UpdateFailure('blocked', 'Invalid redirect') }
@@ -441,7 +544,7 @@ export class Updater {
     try {
       let currentUrl = validateUrl(url).href
       for (let hops = 0; ; hops++) {
-        const response = await this.options.fetch(currentUrl, { signal: controller.signal, headers: { Accept: accept }, redirect: 'manual' })
+        const response = await this.options.fetch(currentUrl, { signal: controller.signal, headers: { Accept: accept }, redirect: 'follow' })
         if (this.options.secureOnly && response.url && !response.url.startsWith('https:')) {
           await response.body?.cancel().catch(() => {})
           throw new UpdateFailure('blocked', 'Redirected off https')

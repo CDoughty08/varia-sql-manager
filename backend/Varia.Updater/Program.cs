@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
@@ -181,7 +182,11 @@ public static partial class Program
             return 1;
         }
         if (start) Attempt(root, "starting Varia", () => Start(target));
-        if (OperatingSystem.IsWindows() && from is not null) UpdateUninstallEntry(installDir, from, version);
+        if (OperatingSystem.IsWindows())
+        {
+            if (from is not null) UpdateUninstallEntry(installDir, from, version);
+            NotifyShellIconsChanged(root);
+        }
         EndRecovery(root);
         UpdateFiles.Log(root, $"swapped to {version}");
         UpdateFiles.DeleteTree(UpdateFiles.OldDir(root), attempts: 10);
@@ -206,7 +211,11 @@ public static partial class Program
             var outcome = UpdateFiles.Recover(root, journal.InstallDir, journal.Exe, SwapPatience);
             // The version Apps &amp; features shows changes only when this run put the release in place: an installation that
             // was already there may be another version, installed since.
-            if (outcome == UpdateFiles.Recovery.Completed && OperatingSystem.IsWindows() && ValidVersion(journal.From)) UpdateUninstallEntry(journal.InstallDir, journal.From, journal.Version);
+            if (outcome == UpdateFiles.Recovery.Completed && OperatingSystem.IsWindows())
+            {
+                if (ValidVersion(journal.From)) UpdateUninstallEntry(journal.InstallDir, journal.From, journal.Version);
+                NotifyShellIconsChanged(root);
+            }
             if (outcome is UpdateFiles.Recovery.Completed or UpdateFiles.Recovery.Tidied) UpdateFiles.DeleteTree(UpdateFiles.OldDir(root), attempts: 10);
             else if (outcome == UpdateFiles.Recovery.RolledBack) Attempt(root, "marking the swap as failed", () => UpdateFiles.WriteMarker(UpdateFiles.FailedMarker(root), journal.Version));
             UpdateFiles.Log(root, $"recovered an interrupted swap to {journal.Version}: {outcome}");
@@ -386,4 +395,17 @@ public static partial class Program
             catch (Exception error) when (error is System.Security.SecurityException or UnauthorizedAccessException or IOException or InvalidOperationException or ArgumentException) { }
         }
     }
+
+    private const uint ShcneAssocChanged = 0x08000000;
+    private const uint ShcnfIdList = 0x0000;
+
+    [SupportedOSPlatform("windows")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern void SHChangeNotify(uint wEventId, uint uFlags, nint dwItem1, nint dwItem2);
+
+    /// <summary>Asks Windows Shell to refresh cached shortcut and executable icons after a staged swap. Best effort.</summary>
+    [SupportedOSPlatform("windows")]
+    private static void NotifyShellIconsChanged(string root) =>
+        Attempt(root, "refreshing shell icon cache", () => SHChangeNotify(ShcneAssocChanged, ShcnfIdList, 0, 0));
 }

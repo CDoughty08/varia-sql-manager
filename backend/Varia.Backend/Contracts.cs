@@ -606,9 +606,11 @@ internal sealed record ObjectIndexResult(ObjectIndexStatus Status, long ElapsedM
 internal sealed record ObjectIndexStatusArgs(string ConnectionId);
 /// <summary>explorer.search: In is names, definitions or all; Kinds and Database narrow it; Limit is at most 1000 hits; Match is
 /// exact (the default) or fuzzy, which adds approximate name matches and cannot go with Regex; Surface is quick, explorer or tab:&lt;id&gt;
-/// (at most 48 characters) and only tab: starts a live on-disk scan.</summary>
+/// (at most 48 characters) and only tab: starts a live on-disk scan; IgnoreDeclaration (default true) skips a SQL module's own
+/// CREATE/ALTER name header when matching definitions.</summary>
 internal sealed record ObjectSearchArgs(string ConnectionId, string RequestId, string Text, bool? CaseSensitive = null, bool? WholeWord = null, bool? Regex = null, string? In = null,
-    List<string>? Kinds = null, string? Database = null, int? Limit = null, string? Match = null, string? Project = null, string? Dataset = null, string? Surface = null);
+    List<string>? Kinds = null, string? Database = null, int? Limit = null, string? Match = null, string? Project = null, string? Dataset = null, string? Surface = null,
+    bool? IgnoreDeclaration = null);
 /// <summary>Internal key identifying a sent hit for in-place cold definition patches: unit key, read stamp and entry index.</summary>
 internal sealed record SearchHitKey(string Unit, long Stamp, int Entry);
 /// <summary>A cold definition match patching an already-sent row in place; never adds to Total.</summary>
@@ -2151,7 +2153,7 @@ internal sealed record SsisStudioExecutableDto(
     string? ForEachXml = null,
     string? UiTypeName = null);
 internal sealed record SsisStudioNodeGeometryDto(double X, double Y, double Width, double Height, bool? Collapsed = null);
-internal sealed record SsisStudioCanvasAnnotationDto(string Id, string Text, double X, double Y, double Width, double Height);
+internal sealed record SsisStudioCanvasAnnotationDto(string Id, string Text, double X, double Y, double Width, double Height, string? ParentId = null);
 internal sealed record SsisStudioViewportDto(double X, double Y, double Zoom);
 internal sealed record SsisStudioCanvasLayoutDto(
     Dictionary<string, SsisStudioNodeGeometryDto> Nodes,
@@ -2195,7 +2197,8 @@ internal sealed record SsisStudioReadPackageXmlArgs(
     string RootPath,
     string PackagePath,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
+    string? ProjectKey = null,
+    bool AllowUserKeyForLocalHost = false);
 internal sealed record SsisStudioReadPackageXmlResult(
     string PackageName,
     string ProtectionLevel,
@@ -2208,7 +2211,8 @@ internal sealed record SsisStudioApplyPackageXmlArgs(
     string? ProjectKey = null,
     string? PackageXml = null,
     string? PackageXmlGzipBase64 = null,
-    bool? CleanGitMode = null);
+    bool? CleanGitMode = null,
+    bool AllowUserKeyForLocalHost = false);
 internal sealed record SsisStudioApplyPackageXmlResult(
     bool Saved,
     int ExecutableCount,
@@ -2711,7 +2715,8 @@ internal sealed record SsisStudioBuildValidationProjectStreamArgs(
     string PackagePath,
     string? SolutionSessionId = null,
     string? ProjectKey = null,
-    int? InlineMaxBytes = null);
+    int? InlineMaxBytes = null,
+    bool AllowUserKeyForLocalHost = false);
 internal sealed record SsisStudioBuildValidationProjectStreamResult(
     string ProjectName,
     string PackageEntryName,

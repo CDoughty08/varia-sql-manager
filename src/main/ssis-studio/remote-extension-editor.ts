@@ -81,7 +81,8 @@ export class SsisRemoteExtensionEditorService {
             projectPath: proj.canonicalPath,
             packagePath: target.canonicalPath,
             ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
-            ...(target.projectKey ? { projectKey: target.projectKey } : {})
+            ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+            ...(provider.kind === 'localWindows' ? { allowUserKeyForLocalHost: true } : {})
           })
           payloadBytes = await materializeProjectStream(
             (method, params, reqId) => this.deps.session.invokeBackend(method, params, reqId),
@@ -100,7 +101,8 @@ export class SsisRemoteExtensionEditorService {
         ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
         ...(target.projectKey ? { projectKey: target.projectKey } : {}),
         rootPath: target.canonicalRoot,
-        packagePath: target.canonicalPath
+        packagePath: target.canonicalPath,
+        ...(provider.kind === 'localWindows' ? { allowUserKeyForLocalHost: true } : {})
       })
       payloadBytes = Buffer.from(readRes.packageXml, 'utf8')
     }
@@ -122,6 +124,7 @@ export class SsisRemoteExtensionEditorService {
           stageId: staged.stageId,
           ...(packageEntryName ? { packageEntryName } : {}),
           ...(packagePassword ? { packagePassword } : {}),
+          ...(provider.kind === 'localWindows' ? { allowUserKey: true } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
           ...(input.taskName ? { taskName: input.taskName } : {}),
@@ -136,6 +139,7 @@ export class SsisRemoteExtensionEditorService {
           targetBand,
           packageXmlBase64: payloadBytes.toString('base64'),
           ...(packagePassword ? { packagePassword } : {}),
+          ...(provider.kind === 'localWindows' ? { allowUserKey: true } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
           ...(input.taskName ? { taskName: input.taskName } : {}),
@@ -177,7 +181,8 @@ export class SsisRemoteExtensionEditorService {
       ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
       ...(target.projectKey ? { projectKey: target.projectKey } : {}),
       rootPath: target.canonicalRoot,
-      packagePath: target.canonicalPath
+      packagePath: target.canonicalPath,
+      ...(provider.kind === 'localWindows' ? { allowUserKeyForLocalHost: true } : {})
     })
 
     const targetBand = targetBandFor(target.targetServerVersion)
@@ -200,6 +205,7 @@ export class SsisRemoteExtensionEditorService {
           targetBand,
           stageId: staged.stageId,
           ...(packagePassword ? { packagePassword } : {}),
+          ...(provider.kind === 'localWindows' ? { allowUserKey: true } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
           ...(input.taskName ? { taskName: input.taskName } : {}),
@@ -215,6 +221,7 @@ export class SsisRemoteExtensionEditorService {
           targetBand,
           packageXmlBase64: xmlBytes.toString('base64'),
           ...(packagePassword ? { packagePassword } : {}),
+          ...(provider.kind === 'localWindows' ? { allowUserKey: true } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
           ...(input.taskName ? { taskName: input.taskName } : {}),
@@ -239,7 +246,8 @@ export class SsisRemoteExtensionEditorService {
             ...(gzBytes
               ? { packageXmlGzipBase64: gzBytes.toString('base64') }
               : { packageXml: applyResult.updatedXml }),
-            cleanGitMode: effectiveCleanGit
+            cleanGitMode: effectiveCleanGit,
+            ...(provider.kind === 'localWindows' ? { allowUserKeyForLocalHost: true } : {})
           })
           executableCount = persisted.executableCount
           this.deps.session.updatePackageMetadata(target.packageId, {

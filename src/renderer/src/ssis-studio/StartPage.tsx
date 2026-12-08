@@ -26,6 +26,7 @@ export interface SsisStartPageProps {
   readonly onManageVault?: () => void
   readonly statusNotice?: string
   readonly onDismissNotice?: () => void
+  readonly restoringWorkspaceName?: string | null
 }
 
 interface ReadinessCard {
@@ -87,7 +88,8 @@ export default function StartPage({
   onRemoveRecent,
   onManageVault,
   statusNotice,
-  onDismissNotice
+  onDismissNotice,
+  restoringWorkspaceName
 }: SsisStartPageProps) {
   const cards = readinessCards(platform)
   return <main className="ssis-start-page" aria-label="SSIS Studio Start Page">
@@ -104,6 +106,11 @@ export default function StartPage({
           </p>
         </div>
       </header>
+
+      {restoringWorkspaceName && <div className="ssis-start-notice ssis-restoring-banner" role="status" aria-live="polite" data-ssis-restoring="true">
+        <Icon name="loading" />
+        <span>Restoring <strong>{restoringWorkspaceName}</strong>…</span>
+      </div>}
 
       {statusNotice && <div className="ssis-start-notice" role="status">
         <Icon name="info" />

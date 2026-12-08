@@ -107,6 +107,7 @@ function SsisExplorerPanel(_props: IDockviewPanelProps) {
   const filter = useServiceSelector(ssisStudio, s => s.filter)
   const selectedNodeKey = useServiceSelector(ssisStudio, s => s.selectedNodeKey)
   const busy = useServiceSelector(ssisStudio, s => s.busy)
+  const restoringWorkspaceName = useServiceSelector(ssisStudio, s => s.restoringWorkspaceName)
   const error = useServiceSelector(ssisStudio, s => s.error)
   const handleFilterChange = useCallback((value: string) => ssisStudio.setFilter(value), [ssisStudio])
   const handleSelectNode = useCallback((key: string) => ssisStudio.selectNode(key), [ssisStudio])
@@ -120,6 +121,7 @@ function SsisExplorerPanel(_props: IDockviewPanelProps) {
     filter={filter}
     selectedNodeKey={selectedNodeKey}
     busy={busy}
+    restoringWorkspaceName={restoringWorkspaceName}
     error={error}
     onFilterChange={handleFilterChange}
     onSelectNode={handleSelectNode}
@@ -548,6 +550,8 @@ function SsisCenterSurface() {
 
 function SsisStartPanel(_props: IDockviewPanelProps) {
   const shell = useContext(SsisShellContext)!
+  const { ssisStudio } = useWorkbench()
+  const restoringWorkspaceName = useServiceSelector(ssisStudio, s => s.restoringWorkspaceName)
   if (shell.workspace.kind !== 'none') return <SsisCenterSurface />
   return <StartPage
     platform={shell.platform}
@@ -563,6 +567,7 @@ function SsisStartPanel(_props: IDockviewPanelProps) {
     onManageVault={shell.manageVault}
     statusNotice={shell.statusNotice}
     onDismissNotice={shell.dismissNotice}
+    restoringWorkspaceName={restoringWorkspaceName}
   />
 }
 

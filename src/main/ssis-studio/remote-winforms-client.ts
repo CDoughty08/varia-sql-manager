@@ -173,6 +173,7 @@ export interface RdpProcessLike {
 
 export interface RemoteWinFormsClientDeps {
   readonly session: Pick<SsisStudioSessionService, 'resolvePackageTarget' | 'invokeBackend' | 'updatePackageMetadata'>
+    & Partial<Pick<SsisStudioSessionService, 'getUnlockedProjectPassword'>>
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly router: SsisExecutionRouter
   readonly registry: Pick<RemoteHostRegistry, 'createRemoteAppSession' | 'awaitRemoteAppSession' | 'getProfileView'>
@@ -292,6 +293,7 @@ export class RemoteWinFormsClient {
 
     const targetBand = targetBandFor(target.targetServerVersion)
     const effectiveCleanGit = input.cleanGitMode ?? readRes.cleanGitMode
+    const packagePassword = target.projectId ? this.deps.session.getUnlockedProjectPassword?.(target.projectId) : undefined
     const targetName = input.targetKind === 'component'
       ? (input.componentName ?? input.taskName ?? 'Component')
       : (input.taskName ?? 'Task')
@@ -323,9 +325,9 @@ export class RemoteWinFormsClient {
     }
 
     if (input.mode === 'rdp-remoteapp') {
-      return this.openTier2BRemoteApp(input, provider, targetBand, targetName, readRes.packageXml, applyUpdatedXml)
+      return this.openTier2BRemoteApp(input, provider, targetBand, targetName, readRes.packageXml, packagePassword, applyUpdatedXml)
     }
-    return this.openTier2AEmbeddedStream(input, provider, targetBand, targetName, readRes.packageXml, applyUpdatedXml)
+    return this.openTier2AEmbeddedStream(input, provider, targetBand, targetName, readRes.packageXml, packagePassword, applyUpdatedXml)
   }
 
   private async openTier2AEmbeddedStream(
@@ -334,6 +336,7 @@ export class RemoteWinFormsClient {
     targetBand: SsisHostTargetBand,
     targetName: string,
     packageXml: string,
+    packagePassword: string | undefined,
     applyUpdatedXml: (updatedXml: string) => Promise<number | undefined>
   ): Promise<SsisRemoteWinFormsOpenResult> {
     if (!provider.openWinForms) {
@@ -358,6 +361,7 @@ export class RemoteWinFormsClient {
         readonly targetBand: SsisHostTargetBand
         readonly stageId?: string
         readonly packageXmlBase64?: string
+        readonly packagePassword?: string
         readonly taskId?: string
         readonly taskRefId?: string
         readonly taskName?: string
@@ -379,6 +383,7 @@ export class RemoteWinFormsClient {
           targetKind: input.targetKind,
           targetBand,
           stageId: staged.stageId,
+          ...(packagePassword ? { packagePassword } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
           ...(input.taskName ? { taskName: input.taskName } : {}),
@@ -395,6 +400,7 @@ export class RemoteWinFormsClient {
           targetKind: input.targetKind,
           targetBand,
           packageXmlBase64: xmlBytes.toString('base64'),
+          ...(packagePassword ? { packagePassword } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
           ...(input.taskName ? { taskName: input.taskName } : {}),
@@ -471,6 +477,7 @@ export class RemoteWinFormsClient {
     targetBand: SsisHostTargetBand,
     _targetName: string,
     packageXml: string,
+    packagePassword: string | undefined,
     applyUpdatedXml: (updatedXml: string) => Promise<number | undefined>
   ): Promise<SsisRemoteWinFormsOpenResult> {
     const hostId = extractHostIdFromTargetId(provider.targetId)
@@ -505,6 +512,7 @@ export class RemoteWinFormsClient {
         targetKind: input.targetKind,
         targetBand,
         packageXmlBase64: xmlBytes.toString('base64'),
+        ...(packagePassword ? { packagePassword } : {}),
         ...(input.taskId ? { taskId: input.taskId } : {}),
         ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
         ...(input.taskName ? { taskName: input.taskName } : {}),

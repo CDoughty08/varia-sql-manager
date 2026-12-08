@@ -30,6 +30,7 @@ import {
 // 9. Solution-Wide Search (Ctrl+Shift+F) & Find All References with zero sensitive value leakage.
 // 10. Semantic SSIS Diff tab (offline local-file diff, zero Git/network, canvas overlay legend & semantic changes).
 // 11. Pure-.NET .ispac build inside DeployModal OS DialogWindow without dirtying source .dtsx, plus ImportSsisdbModal OS DialogWindow.
+// 12. Hot-Exit SSIS workspace reopen: close while solution is open, relaunch on same profile, verify non-blank restore.
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'ssis-studio-profile-'))
@@ -428,7 +429,8 @@ const env = {
   ...process.env,
   VARIA_SMOKE_TEST: '1',
   VARIA_TEST_USER_DATA: profile,
-  VARIA_TEST_SAFE_STORAGE: 'test'
+  VARIA_TEST_SAFE_STORAGE: 'test',
+  VARIA_TEST_HOT_EXIT: '1'
 }
 delete env.ELECTRON_RUN_AS_NODE
 const launchOptions = { args: ['.'], env, chromiumSandbox: process.getuid?.() !== 0 }
@@ -486,7 +488,7 @@ try {
   await expect.poll(() => editorText(page)).not.toContain('SsisSwitchCheck')
   await switcher.getByRole('tab', { name: 'SSIS Studio' }).click()
   await expect(startPage).toBeVisible()
-  console.log('SSIS Studio smoke [1/11]: Empty Start Surface & lossless workspace switching verified.')
+  console.log('SSIS Studio smoke [1/12]: Empty Start Surface & lossless workspace switching verified.')
 
   // 2. Open Multi-Project .sln, Load/Unload, safeStorage Unlock & Vault, and Workspace Trust toggle.
   await startPage.getByRole('button', { name: /Open Solution \/ Project/ }).click()
@@ -618,7 +620,7 @@ try {
   await expect(explorerTree.getByRole('treeitem', { name: /AlphaSmokePkg\.dtsx/ })).toHaveCount(0, { timeout: 15_000 })
   await expect(overview).toBeVisible()
 
-  console.log('SSIS Studio smoke [2/11]: Multi-project .sln, sorting (#6), Packages context menu CRUD (#9), Vault, Trust, Plugins & Remote Hosts verified.')
+  console.log('SSIS Studio smoke [2/12]: Multi-project .sln, sorting (#6), Packages context menu CRUD (#9), Vault, Trust, Plugins & Remote Hosts verified.')
 
   // 3. Project.params (masked sensitive param), Scoped Package Variables, and live SSIS Expression Editor eval.
   await salesCard.getByRole('button', { name: 'Project.params', exact: true }).click()
@@ -667,7 +669,7 @@ try {
   await exprDialog.getByRole('button', { name: 'Cancel', exact: true }).click()
   await clickToClose(exprDialog.getByRole('button', { name: 'Discard & Close', exact: true }))
   await dialogClosed(exprWin, 'SSIS Expression Editor')
-  console.log('SSIS Studio smoke [3/11]: Project.params masking, Scoped Variables & live Expression Editor verified.')
+  console.log('SSIS Studio smoke [3/12]: Project.params masking, Scoped Variables & live Expression Editor verified.')
 
   // 4. Connection Managers Studio & ConnectionManagerEditor OS DialogWindow.
   const connTray = page.getByRole('region', { name: 'Connection Managers Tray' })
@@ -681,7 +683,7 @@ try {
   await expect(cmDialog.getByLabel('Initial Catalog / Database', { exact: true })).toHaveValue('RetailDW')
   await clickToClose(cmDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(cmWin, /Edit Connection Manager/)
-  console.log('SSIS Studio smoke [4/11]: Connection Managers Studio & OS DialogWindow verified.')
+  console.log('SSIS Studio smoke [4/12]: Connection Managers Studio & OS DialogWindow verified.')
 
   // 5. PixiJS Control Flow Canvas, Data Flow Canvas, and Interactive Column Lineage Highlight.
   await startPageDockTab.click()
@@ -711,7 +713,7 @@ try {
   await lineageInspector.getByRole('tab', { name: /Diagnostics/ }).click()
   await expect(lineageInspector.getByRole('tab', { name: /Diagnostics/ })).toHaveAttribute('aria-selected', 'true')
   await lineageInspector.getByRole('tab', { name: /Column Lineage/ }).click()
-  console.log('SSIS Studio smoke [5/11]: PixiJS Control Flow, Data Flow, Column Lineage & Schema Propagation surface verified.')
+  console.log('SSIS Studio smoke [5/12]: PixiJS Control Flow, Data Flow, Column Lineage & Schema Propagation surface verified.')
 
   // 6. Solution Library (Linked Shared Scripts & Blueprints), Native Execute SQL Editor, Offline Linter Problems & Timeline/Heat Map controls.
   await designTabs.getByRole('tab', { name: 'Control Flow', exact: true }).click()
@@ -801,7 +803,7 @@ try {
   await expect(portabilityDrawer).toContainText('PORT003', { timeout: 15_000 })
   await portabilityDrawer.getByRole('button', { name: 'Close Portability Report', exact: true }).click()
   await expect(portabilityDrawer).toBeHidden()
-  console.log('SSIS Studio smoke [6/11]: Solution Library, Execute SQL OS DialogWindow, Linter Problems, Timeline/Heat Map & RunBar Split-Pill/PortabilityDrawer verified.')
+  console.log('SSIS Studio smoke [6/12]: Solution Library, Execute SQL OS DialogWindow, Linter Problems, Timeline/Heat Map & RunBar Split-Pill/PortabilityDrawer verified.')
 
   // 7. Live Cross-Platform execution on Local (.NET Cross-Platform) via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Container Gantt).
   const cpPkgItem = page.getByRole('treeitem', { name: /CrossPlatformDemo\.dtsx/ }).first()
@@ -834,7 +836,7 @@ try {
   await expect(cpTimeline).toContainText('Init BatchTag')
   await expect(cpTimeline).toContainText('Compute Score')
   await expect(cpTimeline).toContainText('Finalize Tag')
-  console.log('SSIS Studio smoke [7/11]: Live Local (.NET Cross-Platform) execution via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Gantt) verified.')
+  console.log('SSIS Studio smoke [7/12]: Live Local (.NET Cross-Platform) execution via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Gantt) verified.')
 
   // 8. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn live diagnostics & Tier B .NET 11 selector).
   const scriptsFolder = page.getByRole('treeitem', { name: /Externalized Scripts/ }).first()
@@ -854,7 +856,7 @@ try {
   await expect(tierBBtn).toHaveAttribute('aria-pressed', 'true')
   await expect(scriptSection.getByRole('button', { name: /\$Project::ProxyPath/ })).toBeVisible()
   await scriptSection.getByRole('button', { name: 'Close Script Editor', exact: true }).click()
-  console.log(`SSIS Studio smoke [8/11]: Inline Monaco C# Script Editor, Roslyn ScriptLangHost & Tier B ${variaScriptSdkDisplayName} verified.`)
+  console.log(`SSIS Studio smoke [8/12]: Inline Monaco C# Script Editor, Roslyn ScriptLangHost & Tier B ${variaScriptSdkDisplayName} verified.`)
 
   // 9. Solution-Wide Search (Ctrl+Shift+F) & Find All References (zero sensitive value leakage).
   await page.keyboard.press('ControlOrMeta+Shift+f')
@@ -869,7 +871,7 @@ try {
   await searchDock.getByLabel('Symbol to find references for', { exact: true }).fill('WarehouseSql')
   await searchDock.getByRole('button', { name: 'Find Refs', exact: true }).click()
   await expect(searchResults).toContainText('WarehouseSql', { timeout: 15_000 })
-  console.log('SSIS Studio smoke [9/11]: Solution-Wide Search (Ctrl+Shift+F) & Find All References verified.')
+  console.log('SSIS Studio smoke [9/12]: Solution-Wide Search (Ctrl+Shift+F) & Find All References verified.')
 
   // 10. Semantic SSIS Diff tab (offline local-file diff, zero Git/network).
   await startPageDockTab.click()
@@ -910,7 +912,7 @@ try {
   await expect(diffView).toBeVisible()
   await diffView.getByTestId('ssis-semantic-diff-close').click()
   await expect(page.locator('[data-testid="ssis-semantic-diff-view"]')).toHaveCount(0, { timeout: 10_000 })
-  console.log('SSIS Studio smoke [10/11]: Semantic SSIS Diff, zero bleed-through on tab/workspace switch & Close button (#13) verified.')
+  console.log('SSIS Studio smoke [10/12]: Semantic SSIS Diff, zero bleed-through on tab/workspace switch & Close button (#13) verified.')
 
   // 11. Pure-.NET .ispac Build Output Verification (without dirtying source .dtsx) & Deploy/Import OS DialogWindows.
   await startPageDockTab.click()
@@ -949,7 +951,32 @@ try {
   await expect(importWin.getByRole('button', { name: 'Maximize window', exact: true })).toBeVisible()
   await clickToClose(importDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(importWin, /Import SSIS Project/)
-  console.log('SSIS Studio smoke [11/11]: Pure-.NET .ispac build, untouched .dtsx, and Deploy/Import OS DialogWindows verified.')
+  console.log('SSIS Studio smoke [11/12]: Pure-.NET .ispac build, untouched .dtsx, and Deploy/Import OS DialogWindows verified.')
+
+  // 12. Hot-Exit SSIS reopen: reopen ContosoEtl.sln, quit cleanly, relaunch on same profile, and verify non-blank restore.
+  await startPage.getByRole('button', { name: /ContosoEtl/ }).first().click()
+  await expect(overview).toBeVisible({ timeout: 20_000 })
+  await expect(overview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
+
+  const exited = new Promise(done => application.process().once('exit', done))
+  await application.evaluate(({ app }) => { setImmediate(() => app.quit()) })
+  await exited
+  application = null
+
+  const reopenStartMs = Date.now()
+  application = await electron.launch(launchOptions)
+  page = await application.firstWindow()
+  page.setDefaultTimeout(15000)
+  page.on('pageerror', error => failures.push(error.message))
+
+  // First paint / shell chrome must appear immediately (non-blank) while Hot-Exit restores the SSIS workspace.
+  await expect(page.getByRole('banner')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { name: 'SSIS Studio' })).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 })
+  const reopenedOverview = page.getByRole('main', { name: 'SSIS Solution Overview' })
+  await expect(reopenedOverview).toBeVisible({ timeout: 20_000 })
+  await expect(reopenedOverview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
+  const reopenElapsedMs = Date.now() - reopenStartMs
+  console.log(`SSIS Studio smoke [12/12]: Hot-Exit SSIS reopen restored ContosoEtl non-blockingly in ${reopenElapsedMs}ms.`)
 
   expect(failures).toEqual([])
 } finally {

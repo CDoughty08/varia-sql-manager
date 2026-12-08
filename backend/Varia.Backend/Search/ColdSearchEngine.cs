@@ -1666,7 +1666,7 @@ internal sealed class ColdSearchSession
 
     private readonly record struct DefRecord(int Id, byte Use, byte Form, int Chars, int Bytes, int FrameBytes, int OwnerStart, int OwnerCount, int PayloadOffset, int PayloadLength);
     private readonly record struct DefOwner(int Entry, bool Detail, string? ChildName, ushort ChildShape, int ChildParent);
-    private sealed record PendingDefinitionsBlock(List<(DefRecord Record, DefinitionMatch Match)> Matched, List<DefOwner> Owners);
+    private sealed record PendingDefinitionsBlock(List<(DefRecord Record, DefinitionMatch? ModuleMatch, DefinitionMatch? RawMatch)> Matched, List<DefOwner> Owners);
 
     private bool ScanUnitDefinitionsStep(IndexDb.IndexDbSlice dbSlice, ColdSearchSlot slot, IndexStoreKeys.Generation.BlockOpener opener, ScanUnit u,
         IndexTierLease? namesLease, ref InSlotStubNames? sliceStubNames, ref long sliceBytes, Func<bool> budgetLeft,
@@ -1850,7 +1850,7 @@ internal sealed class ColdSearchSession
         var rawEndAligned = (blockStart + rawLen + 7) & ~7;
         // Collect matched records first so if a stub-only unit needs Names resolution (which reuses slot.Scratch),
         // we don't clobber raw while still reading remaining records of this block!
-        List<(DefRecord Record, DefinitionMatch Match)>? matchedRecords = null;
+        List<(DefRecord Record, DefinitionMatch? ModuleMatch, DefinitionMatch? RawMatch)>? matchedRecords = null;
 
         for (var i = 0; i < records.Count; i++)
         {
@@ -1957,29 +1957,78 @@ internal sealed class ColdSearchSession
             }
 
             var prepared = matcher.Prepare(textChars, boundedScratch);
-            if (!matcher.FindPrepared(prepared, 0, out var first, out var size)) continue;
+            if (!matcher.FindPrepared(prepared, 0, out var rawFirst, out var rawSize)) continue;
 
-            // Count matches in this definition up to limits.MatchesCounted (matching IndexSearch.Build).
-            var count = 1;
-            var next = first + Math.Max(1, size);
-            var late = false;
-            for (; !late && count < limits.MatchesCounted && next <= textChars.Length && matcher.FindPrepared(prepared, next, out var again, out var width); count++)
+            if (query.IgnoreDeclaration && u.Kind is IndexUnitKind.Database or IndexUnitKind.Server
+                && ModuleDeclaration.TryFindNameSpan(textChars, out var skipStart, out var skipEnd))
             {
-                next = again + Math.Max(1, width);
-                token.ThrowIfCancellationRequested();
-                late = totalWatch.Elapsed >= limits.ColdScanBudget;
+                var modFirst = rawFirst;
+                var modSize = rawSize;
+                var modFound = true;
+                while (modFound && IndexSearch.IsInsideSpan(modFirst, modSize, skipStart, skipEnd))
+                {
+                    var advance = modFirst + Math.Max(1, modSize);
+                    modFound = advance <= textChars.Length && matcher.FindPrepared(prepared, advance, out modFirst, out modSize);
+                }
+                DefinitionMatch? modMatch = modFound ? BuildColdDefinitionMatch(textChars, prepared, modFirst, modSize, skipStart, skipEnd, token) : null;
+
+                var mayHaveNonModule = namesLease is null;
+                if (!mayHaveNonModule)
+                {
+                    var table = namesLease!.Table;
+                    var detailShapes = u.DiskShapes ?? (u.Unit.Loaded ? table.Shapes : null);
+                    for (var o = r.OwnerStart; o < r.OwnerStart + r.OwnerCount; o++)
+                    {
+                        var ow = owners[o];
+                        if (ow.Detail)
+                        {
+                            if (detailShapes is null || ow.ChildShape >= detailShapes.Count || !ModuleDeclaration.IsModuleKind(detailShapes[ow.ChildShape].Kind)) { mayHaveNonModule = true; break; }
+                        }
+                        else if ((uint)ow.Entry < (uint)table.NamesCount)
+                        {
+                            var shapeId = table.ShapeOf(ow.Entry);
+                            if (shapeId >= table.Shapes.Count || !ModuleDeclaration.IsModuleKind(table.Shapes[shapeId].Kind)) { mayHaveNonModule = true; break; }
+                        }
+                    }
+                }
+                var rawMatch = mayHaveNonModule ? BuildColdDefinitionMatch(textChars, prepared, rawFirst, rawSize, 0, 0, token) : null;
+                if (modMatch is null && rawMatch is null) continue;
+                (matchedRecords ??= []).Add((r, modMatch, rawMatch));
             }
-            var uncounted = late && count < limits.MatchesCounted && next < textChars.Length;
-            var defMatch = IndexSearch.Preview(textChars, first, size, count, limits.PreviewChars, cut: false) with { Uncounted = uncounted ? true : null };
-            (matchedRecords ??= []).Add((r, defMatch));
+            else
+            {
+                var defMatch = BuildColdDefinitionMatch(textChars, prepared, rawFirst, rawSize, 0, 0, token);
+                (matchedRecords ??= []).Add((r, defMatch, defMatch));
+            }
         }
 
         if (matchedRecords is null) return BlockOutcome.Ok;
         return EmitMatchedDefinitions(dbSlice, slot, opener, u, matchedRecords, owners, namesLease, ref sliceStubNames, ref sliceBytes, batchHits, batchPatches, ref totalAdded, token);
     }
 
+    private DefinitionMatch BuildColdDefinitionMatch(ReadOnlySpan<char> textChars, ReadOnlySpan<char> prepared, int first, int size, int skipStart, int skipEnd, CancellationToken token)
+    {
+        var count = 1;
+        var next = first + Math.Max(1, size);
+        var late = false;
+        while (!late && count < limits.MatchesCounted && next <= textChars.Length && matcher.FindPrepared(prepared, next, out var again, out var width))
+        {
+            if (skipEnd > skipStart && IndexSearch.IsInsideSpan(again, width, skipStart, skipEnd))
+            {
+                next = again + Math.Max(1, width);
+                continue;
+            }
+            count++;
+            next = again + Math.Max(1, width);
+            token.ThrowIfCancellationRequested();
+            late = totalWatch.Elapsed >= limits.ColdScanBudget;
+        }
+        var uncounted = late && count < limits.MatchesCounted && next < textChars.Length;
+        return IndexSearch.Preview(textChars, first, size, count, limits.PreviewChars, cut: false) with { Uncounted = uncounted ? true : null };
+    }
+
     private BlockOutcome EmitMatchedDefinitions(IndexDb.IndexDbSlice dbSlice, ColdSearchSlot slot, IndexStoreKeys.Generation.BlockOpener opener, ScanUnit u,
-        List<(DefRecord Record, DefinitionMatch Match)> matchedRecords, List<DefOwner> owners,
+        List<(DefRecord Record, DefinitionMatch? ModuleMatch, DefinitionMatch? RawMatch)> matchedRecords, List<DefOwner> owners,
         IndexTierLease? namesLease, ref InSlotStubNames? sliceStubNames, ref long sliceBytes,
         List<ObjectSearchHit> batchHits, List<ObjectSearchPatch> batchPatches, ref int totalAdded, CancellationToken token)
     {
@@ -2004,7 +2053,7 @@ internal sealed class ColdSearchSession
                 if (u.NamesStreamer is null)
                 {
                     var needed = new HashSet<int>();
-                    foreach (var (r, _) in matchedRecords)
+                    foreach (var (r, _, _) in matchedRecords)
                     {
                         for (var o = r.OwnerStart; o < r.OwnerStart + r.OwnerCount; o++)
                         {
@@ -2059,7 +2108,7 @@ internal sealed class ColdSearchSession
         // Temp region [0..InSlotNamesTempBytes) is always disjoint from InSlotStubNames at [InSlotNamesTempBytes..].
         var nameScratch = ColdSearchSlot.TailNameScratch(slot.Scratch.AsSpan(0, InSlotNamesTempBytes));
 
-        foreach (var (r, baseMatch) in matchedRecords)
+        foreach (var (r, moduleMatch, rawMatch) in matchedRecords)
         {
             for (var o = r.OwnerStart; o < r.OwnerStart + r.OwnerCount; o++)
             {
@@ -2121,7 +2170,9 @@ internal sealed class ColdSearchSession
                         cut = (eData.Flags & ObjectTable.CutFlag) != 0;
                     }
 
-                    var defMatch = cut ? baseMatch with { Cut = true } : baseMatch;
+                    var selectedMatch = ModuleDeclaration.IsModuleKind(shape.Kind) ? moduleMatch : rawMatch;
+                    if (selectedMatch is null) continue;
+                    var defMatch = cut ? selectedMatch with { Cut = true } : selectedMatch;
 
                     // No hit twice: check hot Names (whole rule) or cold Names!
                     var wasHotNames = (u.HotSearched & IndexLedgerTier.Names) != 0 || (u.HotScannedEntries > 0 && at < u.HotScannedEntries);
@@ -2184,8 +2235,10 @@ internal sealed class ColdSearchSession
                     }
 
                     var label = BuildLabel(name, null, parentSchema, parentName);
+                    var selectedMatch = ModuleDeclaration.IsModuleKind(shape.Kind) ? moduleMatch : rawMatch;
+                    if (selectedMatch is null) continue;
                     var cut = r.Chars >= limits.DefinitionChars;
-                    var defMatch = cut ? baseMatch with { Cut = true } : baseMatch;
+                    var defMatch = cut ? selectedMatch with { Cut = true } : selectedMatch;
 
                     // No hit twice: computed column checked against hot Children OR cold Children!
                     var wasHotChildren = (u.HotSearched & IndexLedgerTier.Children) != 0 || (u.HotScannedEntries > 0 && at < u.HotScannedEntries);

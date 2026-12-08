@@ -122,7 +122,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             "pauseAtStart",
             "dataViewers",
             "variableOverrides",
-            "parameterOverrides");
+            "parameterOverrides",
+            "allowUserKey");
         context.Token.ThrowIfCancellationRequested();
 
         // Defense-in-depth Workspace Trust check inside Varia.SsisHost.
@@ -149,6 +150,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         var targetBand = ParamValidation.OptionalString(parameters, "targetBand", 3, 16) ?? WindowsManagedDtsLocator.ResolveDefaultBand();
         if (targetBand != "15.0" && targetBand != "16.0" && targetBand != "17.0")
             throw new RequestException("INVALID_PARAMS", "Parameter 'targetBand' must be 15.0, 16.0, or 17.0.");
+        var requestedAllowUserKey = MetadataRefreshHandler.ParseOptionalAllowUserKey(parameters);
 
         var targetExecutableId = ParamValidation.OptionalString(parameters, "targetExecutableId", 1, MaxIdChars)?.Trim();
         var selectedExecutableIds = ParseStringList(parameters, "selectedExecutableIds", MaxSelectedExecutables, MaxIdChars);
@@ -218,6 +220,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             }
 
             var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
+            var allowLocalUserKey = MetadataRefreshHandler.ResolveAllowLocalUserKey(requestedAllowUserKey, effectivePolicy);
 
             var deferEncryptedSubsetMutation = false;
             if (kind == "package")
@@ -226,8 +229,12 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 if (packageXml.Length > 0 && packageXml[0] == '\uFEFF')
                     packageXml = packageXml.Substring(1);
 
-                // Fail closed on UserKey or locked password-protected packages.
-                MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
+                // Fail closed on UserKey (when not explicitly forwarded to local Windows DPAPI) or locked password-protected packages.
+                MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(
+                    packageXml,
+                    packagePassword,
+                    allowLocalUserKey: allowLocalUserKey,
+                    operationLabel: "executing package");
 
                 // Enforce remote-host AllowedRoots and ExecuteProcessTask policy before loading ManagedDTS.
                 RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy, allowEncryptedForPostLoadValidation: true);
@@ -255,8 +262,14 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             }
             else
             {
-                // Defense-in-depth: reuse PR 7G's fail-closed DPAPI UserKey (1/4) validation on .ispac entries.
-                ValidateHandler.ValidateProjectArchiveEncryptionFailClosed(ownedBytes, ownedLength, packageEntryName!, packagePassword);
+                // Defense-in-depth: reuse fail-closed DPAPI UserKey (1/4) validation on .ispac entries.
+                ValidateHandler.ValidateProjectArchiveEncryptionFailClosed(
+                    ownedBytes,
+                    ownedLength,
+                    packageEntryName!,
+                    packagePassword,
+                    allowLocalUserKey: allowLocalUserKey,
+                    operationLabel: "executing package");
 
                 if (effectivePolicy.RemoteHostPolicyActive)
                 {
@@ -1540,7 +1553,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                     if (rawVal is string bs)
                     {
                         var bt = bs.Trim();
-                        if (bt == "1") return true;
+                        if (bt == "1" || bt == "-1") return true;
                         if (bt == "0") return false;
                     }
                     return Convert.ToBoolean(rawVal, CultureInfo.InvariantCulture);
