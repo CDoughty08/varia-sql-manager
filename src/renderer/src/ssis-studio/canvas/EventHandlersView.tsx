@@ -1,6 +1,6 @@
 // Event Handlers sub-tab: executable target picker, event type picker (OnError, etc.),
 // and full reuse of SsisCanvasEngine + ControlFlowGraph + Minimap + Toolbox (PR 3A).
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ssisStandardEventTypes,
   type SsisCanvasLayoutDto,
@@ -45,6 +45,10 @@ export interface EventHandlersViewProps {
   readonly onDoubleClickConstraint: (constraintId: string) => void
   readonly onViewportChanged: (camera: Camera, scopeKey: string) => void
   readonly canvasHandleRef?: React.MutableRefObject<ControlFlowCanvasHandle | null>
+  readonly renamingNodeId?: string | null
+  readonly onCommitRename?: (nodeId: string, nextName: string) => void
+  readonly onCancelRename?: () => void
+  readonly topHud?: ReactNode
 }
 
 const emptyCanvasLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
@@ -79,7 +83,11 @@ export default function EventHandlersView({
   onDoubleClickNode,
   onDoubleClickConstraint,
   onViewportChanged,
-  canvasHandleRef
+  canvasHandleRef,
+  renamingNodeId = null,
+  onCommitRename,
+  onCancelRename,
+  topHud
 }: EventHandlersViewProps) {
   const targets = useMemo(
     () => listEventHandlerTargets(packageName, packageRefId, packageEventHandlers, executables),
@@ -201,6 +209,10 @@ export default function EventHandlersView({
         onDoubleClickConstraint={onDoubleClickConstraint}
         onViewportChanged={onViewportChanged}
         canvasHandleRef={canvasHandleRef}
+        renamingNodeId={renamingNodeId}
+        onCommitRename={onCommitRename}
+        onCancelRename={onCancelRename}
+        topHud={topHud}
         emptyMessage={`Drag tasks from the SSIS Toolbox onto this ${activeHandler?.eventName ?? selectedEventName} canvas, or double-click a task to insert.`}
       />
     </div>}

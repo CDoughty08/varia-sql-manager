@@ -22,7 +22,9 @@ import {
   constraintBadgeText,
   createEventHandler,
   deleteGraphSelection,
+  findAncestorContainerIds,
   findContainerAtPoint,
+  findSiblingExecutableNames,
   hitTestScene,
   listEventHandlerTargets,
   moveNodesLayoutOnly,
@@ -35,6 +37,7 @@ import {
   type GraphScopeState,
   type PackageDesignerModel
 } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import { computeSafeRenamePan, validateCanvasInlineRename } from '../src/renderer/src/ssis-studio/canvas/CanvasInlineRename'
 
 function makeTask(id: string, name: string, kind: SsisExecutableDto['kind'] = 'ExecuteSql', parentRef = 'Package'): SsisExecutableDto {
   return {
@@ -537,5 +540,39 @@ describe('SSIS Control Flow graph engine (PR 3A)', () => {
     // When Outer Seq is collapsed, its scoped annotation is hidden
     const collapsedScene = buildControlFlowScene([outer, after], [outerEdge], ssdtLayout, 'Package', new Set(['{OUTER}']))
     expect(collapsedScene.annotations!.find(a => a.id === 'ann-outer')).toBeUndefined()
+  })
+
+  it('computes sibling names, ancestor containers, case-only renames, validation errors, and safe-margin auto-pan for inline rename', () => {
+    const childA = makeTask('{C1}', 'Extract A', 'ExecuteSql', 'Package\\Outer Seq\\Inner Seq')
+    const childB = makeTask('{C2}', 'Extract B', 'ExecuteSql', 'Package\\Outer Seq\\Inner Seq')
+    const inner = makeContainer('{INNER}', 'Inner Seq', 'Sequence', [childA, childB], [], 'Package\\Outer Seq')
+    const outer = makeContainer('{OUTER}', 'Outer Seq', 'Sequence', [inner], [], 'Package')
+    const top = makeTask('{T1}', 'Extract A', 'ExecuteSql', 'Package')
+
+    // Sibling scope is parent-specific and excludes the renaming node itself.
+    expect([...findSiblingExecutableNames([outer, top], '{C1}')]).toEqual(['extract b'])
+    expect([...findSiblingExecutableNames([outer, top], '{T1}')]).toEqual(['outer seq'])
+    expect(findAncestorContainerIds([outer, top], '{C1}')).toEqual(['{OUTER}', '{INNER}'])
+    expect(findAncestorContainerIds([outer, top], '{T1}')).toEqual([])
+
+    // Live validation matches ControlFlowGraph rules: empty -> invalid chars -> duplicate sibling -> valid (including case-only).
+    const siblings = findSiblingExecutableNames([outer, top], '{C1}')
+    expect(validateCanvasInlineRename('   ', siblings)).toBe('Name cannot be empty.')
+    expect(validateCanvasInlineRename('Bad\\Name', siblings)).toContain('SSIS path characters')
+    expect(validateCanvasInlineRename('extract b', siblings)).toContain('already exists in this scope')
+    expect(validateCanvasInlineRename('EXTRACT A', siblings)).toBeNull()
+
+    // Case-only rename commits cleanly in ControlFlowGraph.
+    const renamed = renameExecutable({ executables: [outer, top], precedenceConstraints: [], layout: emptyLayout }, '{T1}', 'EXTRACT A')
+    expect(renamed.executables[1]!.objectName).toBe('EXTRACT A')
+    expect(renamed.executables[1]!.refId).toBe('Package\\EXTRACT A')
+
+    // Safe-margin minimal auto-pan: already visible node returns null; top-clipped under HUD nudges down; bottom-clipped nudges up.
+    const vp = { width: 960, height: 600 }
+    expect(computeSafeRenamePan({ x: 200, y: 120, width: 176, height: 22 }, { x: 0, y: 0, scale: 1 }, vp)).toBeNull()
+    const topPan = computeSafeRenamePan({ x: 200, y: 12, width: 176, height: 22 }, { x: 0, y: 0, scale: 1 }, vp)
+    expect(topPan).toEqual({ x: 0, y: 44, scale: 1 })
+    const bottomPan = computeSafeRenamePan({ x: 200, y: 560, width: 176, height: 22 }, { x: 0, y: 0, scale: 1 }, vp)
+    expect(bottomPan).toEqual({ x: 0, y: -34, scale: 1 })
   })
 })

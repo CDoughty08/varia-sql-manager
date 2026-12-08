@@ -1,0 +1,173 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import type { IconId } from '../../../../shared/icons'
+import { isNode } from '../../core/focus'
+import { useOptionalWorkbench } from '../../core/WorkbenchContext'
+import Icon from '../../Icon'
+
+export interface SelectionOverflowItem {
+  readonly id: string
+  readonly label: string
+  readonly icon: IconId
+  readonly disabled?: boolean
+  readonly title?: string
+  readonly onSelect: () => void
+}
+
+export interface CanvasSelectionOverflowProps {
+  readonly selectionKey: string
+  readonly items: readonly SelectionOverflowItem[]
+}
+
+export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasSelectionOverflowProps) {
+  const workbench = useOptionalWorkbench()
+  const [open, setOpen] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState<{ readonly left: number; readonly top: number }>({ left: 8, top: 44 })
+
+  // Close whenever selection changes so stale actions never linger across nodes.
+  useEffect(() => {
+    setOpen(false)
+  }, [selectionKey])
+
+  const reposition = useCallback(() => {
+    const trigger = triggerRef.current
+    const menu = menuRef.current
+    if (!trigger) return
+    const win = trigger.ownerDocument.defaultView
+    const vw = win?.innerWidth ?? 1024
+    const vh = win?.innerHeight ?? 768
+    const tRect = trigger.getBoundingClientRect()
+    const mRect = menu?.getBoundingClientRect()
+    const menuW = mRect && mRect.width > 0 ? mRect.width : 240
+    const menuH = mRect && mRect.height > 0 ? mRect.height : Math.max(40, items.length * 30 + 12)
+
+    let left = tRect.right - menuW
+    left = Math.min(Math.max(8, left), Math.max(8, vw - menuW - 8))
+
+    let top = tRect.bottom + 6
+    if (top + menuH > vh - 8 && tRect.top - menuH - 6 >= 8) {
+      top = tRect.top - menuH - 6
+    } else {
+      top = Math.min(Math.max(8, top), Math.max(8, vh - menuH - 8))
+    }
+    setPos({ left: Math.round(left), top: Math.round(top) })
+  }, [items.length])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    reposition()
+    const win = triggerRef.current?.ownerDocument.defaultView
+    if (!win) return
+    win.addEventListener('resize', reposition)
+    return () => { win.removeEventListener('resize', reposition) }
+  }, [open, reposition])
+
+  useEffect(() => {
+    if (!open) return
+    const first = menuRef.current?.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')
+    ;(first ?? menuRef.current)?.focus({ preventScroll: true })
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const doc = triggerRef.current?.ownerDocument ?? document
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target
+      if (!isNode(target)) return
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return
+      setOpen(false)
+    }
+    doc.addEventListener('pointerdown', onPointerDown, true)
+    const menuController = workbench?.menus?.controller
+    const unsubMenus = menuController?.subscribe(() => {
+      const view = menuController.view
+      if (view.levels.length > 0 || view.menubar.open !== null) setOpen(false)
+    })
+    return () => {
+      doc.removeEventListener('pointerdown', onPointerDown, true)
+      unsubMenus?.()
+    }
+  }, [open, workbench])
+
+  if (items.length === 0) return null
+
+  const portalHost = triggerRef.current?.ownerDocument.body ?? (typeof document !== 'undefined' ? document.body : null)
+
+  return <>
+    <button
+      ref={triggerRef}
+      type="button"
+      className="ui-button icon-button"
+      data-control-variant="secondary"
+      aria-label="More actions"
+      aria-haspopup="menu"
+      aria-expanded={open}
+      title="More actions"
+      onClick={() => setOpen(prev => !prev)}
+      onKeyDown={event => {
+        if (event.key === 'ArrowDown' && !open) {
+          event.preventDefault()
+          setOpen(true)
+        } else if (event.key === 'Escape' && open) {
+          event.preventDefault()
+          event.stopPropagation()
+          setOpen(false)
+        }
+      }}
+    >
+      <Icon name="ellipsis" />
+    </button>
+    {open && portalHost && createPortal(
+      <div
+        ref={menuRef}
+        className="ssis-selection-overflow"
+        role="menu"
+        tabIndex={-1}
+        aria-label="More actions"
+        style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
+        onPointerDown={event => { event.stopPropagation() }}
+        onKeyDown={event => {
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            setOpen(false)
+            triggerRef.current?.focus({ preventScroll: true })
+            return
+          }
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
+          const buttons = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') ?? [])]
+          if (buttons.length === 0) return
+          event.preventDefault()
+          event.stopPropagation()
+          const active = menuRef.current?.ownerDocument.activeElement
+          const currentIndex = buttons.findIndex(btn => btn === active)
+          let nextIndex = 0
+          if (event.key === 'Home') nextIndex = 0
+          else if (event.key === 'End') nextIndex = buttons.length - 1
+          else if (event.key === 'ArrowDown') nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % buttons.length
+          else nextIndex = currentIndex <= 0 ? buttons.length - 1 : currentIndex - 1
+          buttons[nextIndex]?.focus({ preventScroll: true })
+        }}
+      >
+        {items.map(item => <button
+          key={item.id}
+          type="button"
+          role="menuitem"
+          className="ssis-selection-overflow-item"
+          disabled={item.disabled}
+          title={item.title}
+          onClick={() => {
+            setOpen(false)
+            item.onSelect()
+          }}
+        >
+          <Icon name={item.icon} />
+          <span>{item.label}</span>
+        </button>)}
+      </div>,
+      portalHost
+    )}
+  </>
+}

@@ -43,6 +43,7 @@ export const radii = {
  * (`box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow)`). Surfaces and cards never cast one.
  */
 export const shadows = {
+  glow: { y: 0, blur: 10, use: 'Mild outer halo paired with a crisp 1 px semantic border on floating toasts, alert popovers, and canvas HUDs.' },
   menu: { y: 4, blur: 12, use: 'Menus, tooltips, drop-down lists, docking guides.' },
   popover: { y: 8, blur: 24, use: 'The command palette, pickers, Peek cards.' },
   dialog: { y: 16, blur: 48, use: 'Modal dialogs.' }

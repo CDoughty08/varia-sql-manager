@@ -1646,6 +1646,36 @@
           "description": "(VS Code) Information notification icon. Default @infoForeground (Dark #8f9cff, Light #4453d0).",
           "markdownDescription": "(VS Code) Information notification icon. Default `@infoForeground` (Dark `#8f9cff`, Light `#4453d0`)."
         },
+        "notificationsError.border": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Crisp 1 px border of error toasts, alert popovers, and inline validation callouts. Default Dark $error/65, Light $error/55 (Dark #f39a9aa6, Light #b422298c).",
+          "markdownDescription": "(Varia) Crisp 1 px border of error toasts, alert popovers, and inline validation callouts. Default Dark `$error/65`, Light `$error/55` (Dark `#f39a9aa6`, Light `#b422298c`)."
+        },
+        "notificationsError.glow": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Mild soft outer glow paired with notificationsError.border. Default Dark $error/22, Light $error/16 (Dark #f39a9a38, Light #b4222929).",
+          "markdownDescription": "(Varia) Mild soft outer glow paired with notificationsError.border. Default Dark `$error/22`, Light `$error/16` (Dark `#f39a9a38`, Light `#b4222929`)."
+        },
+        "notificationsWarning.border": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Crisp 1 px border of warning toasts and warning popovers. Default Dark $warning/60, Light $warning/50 (Dark #e4bb6a99, Light #87580080).",
+          "markdownDescription": "(Varia) Crisp 1 px border of warning toasts and warning popovers. Default Dark `$warning/60`, Light `$warning/50` (Dark `#e4bb6a99`, Light `#87580080`)."
+        },
+        "notificationsWarning.glow": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Mild soft outer glow paired with notificationsWarning.border. Default Dark $warning/20, Light $warning/14 (Dark #e4bb6a33, Light #87580024).",
+          "markdownDescription": "(Varia) Mild soft outer glow paired with notificationsWarning.border. Default Dark `$warning/20`, Light `$warning/14` (Dark `#e4bb6a33`, Light `#87580024`)."
+        },
+        "notificationsInfo.border": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Crisp 1 px border of info toasts, info popovers, and floating canvas HUDs. Default Dark $info/55, Light $info/45 (Dark #8f9cff8c, Light #4453d073).",
+          "markdownDescription": "(Varia) Crisp 1 px border of info toasts, info popovers, and floating canvas HUDs. Default Dark `$info/55`, Light `$info/45` (Dark `#8f9cff8c`, Light `#4453d073`)."
+        },
+        "notificationsInfo.glow": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Mild soft outer glow paired with notificationsInfo.border. Default Dark $info/18, Light $info/14 (Dark #8f9cff2e, Light #4453d024).",
+          "markdownDescription": "(Varia) Mild soft outer glow paired with notificationsInfo.border. Default Dark `$info/18`, Light `$info/14` (Dark `#8f9cff2e`, Light `#4453d024`)."
+        },
         "quickInput.background": {
           "$ref": "#/definitions/value",
           "description": "(VS Code) Command palette and pickers (quick input). Default @editorWidget.background (Dark #1d2026, Light #ffffff).",

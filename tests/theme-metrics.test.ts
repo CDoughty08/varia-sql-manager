@@ -144,9 +144,9 @@ describe('metric tokens', () => {
         if (!/^var\(--varia-radius-(?:sm|lg|pill)\)$/.test(value) && value !== '0' && value !== '50%' && indicatorRadii[selector] !== value) found.push(where)
       } else if (property === 'box-shadow' || (property.startsWith('--') && property.endsWith('shadow'))) {
         if (shadowShims.has(property) || value === 'none') continue
-        if (value.split(/,(?![^(]*\))/).some(shadow => elevation(shadow, /var\(--varia-shadow-(?:menu|popover|dialog)\)/))) found.push(where)
+        if (value.split(/,(?![^(]*\))/).some(shadow => elevation(shadow, /var\(--varia-shadow-(?:glow|menu|popover|dialog)\)/))) found.push(where)
       } else if (/^(?:-webkit-)?(?:backdrop-)?filter$/.test(property)) {
-        if ([...value.matchAll(/drop-shadow\(((?:[^()]|\([^()]*\))*)\)/g)].some(([, shadow]) => elevation(shadow, /var\(--varia-shadow-(?:menu|popover|dialog)\)/))) found.push(where)
+        if ([...value.matchAll(/drop-shadow\(((?:[^()]|\([^()]*\))*)\)/g)].some(([, shadow]) => elevation(shadow, /var\(--varia-shadow-(?:glow|menu|popover|dialog)\)/))) found.push(where)
       }
     }
     expect(found, 'use var(--varia-radius-*) and var(--varia-shadow-*) from src/shared/theme/metrics.ts').toEqual([])

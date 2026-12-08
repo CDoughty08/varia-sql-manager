@@ -958,6 +958,34 @@ export function findExecutableById(list: readonly SsisExecutableDto[], id: strin
   return undefined
 }
 
+/** Returns lowercase objectNames of all siblings sharing the same parent container/package scope as `targetId` (excluding `targetId`). */
+export function findSiblingExecutableNames(list: readonly SsisExecutableDto[], targetId: string): ReadonlySet<string> {
+  if (list.some(exec => exec.id === targetId)) {
+    const names = new Set<string>()
+    for (const exec of list) {
+      if (exec.id !== targetId) names.add(exec.objectName.toLowerCase())
+    }
+    return names
+  }
+  for (const exec of list) {
+    if (exec.executables.length === 0) continue
+    const nested = findSiblingExecutableNames(exec.executables, targetId)
+    if (nested.size > 0 || findExecutableById(exec.executables, targetId)) return nested
+  }
+  return new Set()
+}
+
+/** Returns outer-to-inner ancestor container IDs enclosing `targetId` (empty when top-level or not found). */
+export function findAncestorContainerIds(list: readonly SsisExecutableDto[], targetId: string): readonly string[] {
+  for (const exec of list) {
+    if (exec.id === targetId) return []
+    if (exec.executables.length > 0 && findExecutableById(exec.executables, targetId)) {
+      return [exec.id, ...findAncestorContainerIds(exec.executables, targetId)]
+    }
+  }
+  return []
+}
+
 export function collectDescendantIds(exec: SsisExecutableDto, out = new Set<string>()): Set<string> {
   for (const child of exec.executables) {
     out.add(child.id)

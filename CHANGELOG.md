@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **SSIS Studio inline on-canvas rename (`F2`) and zero-shift floating selection HUD:** Renaming Control Flow tasks, expanded or collapsed containers, Event Handler executables, and Data Flow components now edits directly over the node in canvas space with live duplicate/path validation and minimal safe-margin auto-pan. Selection actions now float in a top-center canvas HUD with a portaled overflow menu so selecting or deselecting nodes causes 0 px canvas shift and double-clicking an unselected node opens its editor cleanly.
+
 ## [0.11.1] - 2026-12-07
 
 Fixes for 0\.11\.0 auto\-updater redirect checks and Windows taskbar icons; SSIS Studio Solution Explorer alphabetical sorting, full package and folder context menus, designer keyboard shortcuts, faster large\-project loading, SSDT layout translation, WinForms UserKey forwarding, Boolean \(\-1\) execution, and PR diff containment; Search Objects option to ignore module declarations in definition searches; and split\-pane Find close\-button hover stability\.
