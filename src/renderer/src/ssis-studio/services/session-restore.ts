@@ -12,6 +12,8 @@ export interface RestoredSsisSessionPayload {
   readonly ssisDocuments?: readonly RestoredSsisDocument[]
   readonly ssisActiveIndex?: number
   readonly ssisGroups?: EditorGroupsLayout
+  /** Concise item labels for SSIS workspaces/tabs Main could not reopen, combined with renderer skips into one notice. */
+  readonly ssisProblems?: readonly string[]
   /** Legacy singular token fallback when `ssisWorkspaces` is absent. */
   readonly ssisRestoreToken?: string
   readonly ssisRestoreName?: string
@@ -25,14 +27,11 @@ export interface RestoreSsisSessionDeps {
     | 'refreshSideLists'
     | 'setActiveSolution'
     | 'refreshConnections'
-    | 'showNotice'
     | 'getRestoreSeq'
     | 'bumpRestoreSeq'
-    | 'setRestoreBatchActive'
-  >
+  > & Partial<Pick<SsisStudioService, 'showNotice'>>
   readonly ssisDocuments: Pick<
     SsisDocumentService,
-    | 'setRestoringExplicitDocuments'
     | 'markAutoOverviewSuppressed'
     | 'openOverview'
     | 'openConnections'
@@ -100,7 +99,19 @@ export async function restoreSsisSession(
     : (payload.ssisRestoreToken
         ? [{ token: payload.ssisRestoreToken, name: payload.ssisRestoreName?.trim() || 'SSIS workspace', kind: 'solution' }]
         : [])
-  if (workspaces.length === 0) return
+  const skippedItems: string[] = [...(payload.ssisProblems ?? [])]
+  const emitSkippedNotice = () => {
+    const notice = formatSkippedNotice(skippedItems)
+    if (!notice || deps.isDisposed?.()) return
+    // Emit once on a single surface so Main and renderer skips never duplicate across banners/toasts.
+    if (deps.notify) deps.notify(notice)
+    else deps.ssisStudio.showNotice?.(notice)
+  }
+
+  if (workspaces.length === 0) {
+    if (!deps.isDisposed?.() && deps.isSsisEnabled?.() !== false) emitSkippedNotice()
+    return
+  }
 
   const discardRemaining = (fromIndex: number) => {
     if (!deps.discardToken) return
@@ -123,8 +134,7 @@ export async function restoreSsisSession(
 
   const hasExplicitDocs = Boolean(payload.ssisDocuments && payload.ssisDocuments.length > 0)
   const restoredByIndex = new Map<number, SsisWorkspaceSnapshot>()
-  const skippedItems: string[] = []
-  let aborted = false
+  let interruptedByUser = false
 
   try {
     await waitForNextPaint()
@@ -133,13 +143,15 @@ export async function restoreSsisSession(
       return
     }
 
-    deps.ssisStudio.setRestoreBatchActive?.(true)
-    if (hasExplicitDocs) deps.ssisDocuments.setRestoringExplicitDocuments?.(true)
-
     for (let i = 0; i < workspaces.length; i++) {
-      if (deps.isDisposed?.() || deps.ssisStudio.getRestoreSeq() !== seq) {
+      if (deps.isDisposed?.()) {
         discardRemaining(i)
         return
+      }
+      if (deps.ssisStudio.getRestoreSeq() !== seq) {
+        discardRemaining(i)
+        interruptedByUser = true
+        break
       }
       const ws = workspaces[i]!
       const result = await deps.ssisStudio.restoreSessionToken(ws.token, {
@@ -152,41 +164,49 @@ export async function restoreSsisSession(
             }
           : {})
       })
-      if (deps.isDisposed?.() || deps.ssisStudio.getRestoreSeq() !== seq) {
+      if (deps.isDisposed?.()) {
         discardRemaining(i + 1)
         return
       }
       if (result.status === 'aborted') {
         discardRemaining(i + 1)
-        aborted = true
+        interruptedByUser = true
         break
       }
       if (result.status === 'failed') {
         skippedItems.push(ws.name)
-        continue
+      } else {
+        restoredByIndex.set(i, pickOpenedSolution(result.snapshot))
       }
-      restoredByIndex.set(i, pickOpenedSolution(result.snapshot))
+      if (deps.ssisStudio.getRestoreSeq() !== seq) {
+        discardRemaining(i + 1)
+        interruptedByUser = true
+        break
+      }
     }
 
-    if (aborted || deps.isDisposed?.() || deps.ssisStudio.getRestoreSeq() !== seq) return
+    if (deps.isDisposed?.()) return
 
     if (restoredByIndex.size > 0) {
       await deps.ssisStudio.refreshSideLists()
     }
-    if (deps.isDisposed?.() || deps.ssisStudio.getRestoreSeq() !== seq) return
+    if (deps.isDisposed?.()) return
+    if (deps.ssisStudio.getRestoreSeq() !== seq) interruptedByUser = true
 
-    if (hasExplicitDocs && payload.ssisDocuments) {
+    if (hasExplicitDocs && payload.ssisDocuments && restoredByIndex.size > 0) {
       const docIdByIndex: (string | undefined)[] = []
       let restoredActiveDocId: string | undefined
 
       for (let i = 0; i < payload.ssisDocuments.length; i++) {
-        if (deps.isDisposed?.() || deps.ssisStudio.getRestoreSeq() !== seq) return
+        if (deps.isDisposed?.()) return
+        if (deps.ssisStudio.getRestoreSeq() !== seq) interruptedByUser = true
         const doc = payload.ssisDocuments[i]!
         const ws = restoredByIndex.get(doc.workspaceIndex)
         if (!ws) continue
 
         const openedId = await restoreOneDocument(ws, doc, deps, skippedItems)
-        if (deps.isDisposed?.() || deps.ssisStudio.getRestoreSeq() !== seq) return
+        if (deps.isDisposed?.()) return
+        if (deps.ssisStudio.getRestoreSeq() !== seq) interruptedByUser = true
         if (!openedId) continue
         if (doc.pinned) deps.ssisDocuments.setPinned(openedId, true)
         docIdByIndex[i] = openedId
@@ -202,30 +222,26 @@ export async function restoreSsisSession(
         keptIds.push(id)
       }
 
-      if (payload.ssisGroups && deps.ssisEditorGroups && keptIds.length > 0) {
-        const remapped = remapEditorGroups(payload.ssisGroups, index => keptIndices.get(index))
-        if (remapped) deps.ssisEditorGroups.restore(remapped, place => keptIds[place])
-      }
-      if (restoredActiveDocId) {
-        deps.ssisDocuments.activate(restoredActiveDocId)
-      } else if (keptIds.length > 0) {
-        deps.ssisDocuments.activate(keptIds[0]!)
+      if (!interruptedByUser && deps.ssisStudio.getRestoreSeq() === seq) {
+        if (payload.ssisGroups && deps.ssisEditorGroups && keptIds.length > 0) {
+          const remapped = remapEditorGroups(payload.ssisGroups, index => keptIndices.get(index))
+          if (remapped) deps.ssisEditorGroups.restore(remapped, place => keptIds[place])
+        }
+        if (restoredActiveDocId) {
+          deps.ssisDocuments.activate(restoredActiveDocId)
+        } else if (keptIds.length > 0) {
+          deps.ssisDocuments.activate(keptIds[0]!)
+        }
       }
     }
 
-    if (payload.ssisActiveWorkspaceIndex !== undefined) {
+    if (!interruptedByUser && deps.ssisStudio.getRestoreSeq() === seq && payload.ssisActiveWorkspaceIndex !== undefined) {
       const activeWs = restoredByIndex.get(payload.ssisActiveWorkspaceIndex)
       if (activeWs?.solutionId) deps.ssisStudio.setActiveSolution(activeWs.solutionId)
     }
 
-    const notice = formatSkippedNotice(skippedItems)
-    if (notice) {
-      deps.ssisStudio.showNotice(notice)
-      deps.notify?.(notice)
-    }
+    emitSkippedNotice()
   } finally {
-    deps.ssisStudio.setRestoreBatchActive?.(false)
-    if (hasExplicitDocs) deps.ssisDocuments.setRestoringExplicitDocuments?.(false)
     if (!deps.isDisposed?.() && deps.ssisStudio.getRestoreSeq() === seq) {
       deps.ssisStudio.setRestoringWorkspaceName(null)
     }

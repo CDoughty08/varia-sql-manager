@@ -132,6 +132,7 @@ export class SsisSearchAndLibrariesController {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.importProject) throw new Error('SSIS project importer is unavailable in this session.')
     const mode = input.mode ?? 'add'
+    if (input.openAfterImport !== false) this.host.bumpRestoreSeq()
     const replacesWorkspace = input.openAfterImport !== false && mode === 'replace' && this.host.getSnapshot().workspace.kind !== 'none'
     if (replacesWorkspace && !await this.host.confirmActiveExecutions()) {
       throw new Error('Import cancelled: stop running SSIS packages first.')

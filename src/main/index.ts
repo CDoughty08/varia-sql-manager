@@ -2346,6 +2346,7 @@ app.whenReady().then(async () => {
     let ssisDocuments: RestoredSsisDocument[] | undefined
     let ssisActiveIndex: number | undefined
     let ssisGroups: EditorGroupsLayout | undefined
+    const ssisProblems: string[] = []
     if (record?.ssisWorkspaces?.length && !pathsRefused && ssisStudioSession && generation === rendererGeneration && generation === pageGeneration) {
       const batchEpoch = ssisStudioSession.getReplaceEpoch()
       const batchUserOpenEpoch = ssisStudioSession.getUserOpenEpoch()
@@ -2376,11 +2377,8 @@ app.whenReady().then(async () => {
             kind: ws.kind
           })
         } catch {
-          if (problems.length < 32) {
-            const label = basename(ws.path)
-            problems.push(label
-              ? `The SSIS workspace “${label}” open when Varia SQL Manager last closed could not be reopened.`
-              : 'An SSIS workspace open when Varia SQL Manager last closed could not be reopened.')
+          if (ssisProblems.length < 32) {
+            ssisProblems.push(basename(ws.path) || ws.kind)
           }
         }
       }
@@ -2397,8 +2395,8 @@ app.whenReady().then(async () => {
           const valid = await ssisStudioSession.validateRestoredDocument(wsEntry.handle, doc)
           if (generation !== rendererGeneration || generation !== pageGeneration) { aborted = true; break }
           if (!valid) {
-            if (problems.length < 32) {
-              problems.push(`An SSIS tab in “${wsEntry.name}” could not be reopened.`)
+            if (ssisProblems.length < 32) {
+              ssisProblems.push(doc.relativePath ?? doc.projectRelativePath ?? wsEntry.name)
             }
             continue
           }
@@ -2414,6 +2412,7 @@ app.whenReady().then(async () => {
       }
 
       if (aborted || generation !== rendererGeneration || generation !== pageGeneration) {
+        ssisProblems.length = 0
         for (const ws of preparedWorkspaces) {
           ssisStudioSession.discardPreparedHandle(ws.handle.id)
         }
@@ -2459,6 +2458,7 @@ app.whenReady().then(async () => {
       ...ssisDocuments?.length ? { ssisDocuments } : {},
       ...ssisActiveIndex !== undefined ? { ssisActiveIndex } : {},
       ...ssisGroups ? { ssisGroups } : {},
+      ...ssisProblems.length ? { ssisProblems } : {},
       problems,
       restoreGeneration: generation
     }

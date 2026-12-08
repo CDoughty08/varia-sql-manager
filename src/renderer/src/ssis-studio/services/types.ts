@@ -293,6 +293,7 @@ export interface SsisServiceHost {
   patch(update: Partial<SsisStudioSnapshot>): void
   runBusy<T>(action: () => Promise<T>): Promise<T | undefined>
   applyWorkspace(workspace: SsisWorkspaceSnapshot, options?: { readonly fromSessionRestore?: boolean }): void
+  bumpRestoreSeq(): void
   syncDirtyList(): void
   syncContextStore(solutionOpen?: boolean, trusted?: boolean, hasDirty?: boolean): void
   confirmDirty(scope?: string | ReadonlySet<string>, options?: { readonly commitDiscard?: boolean; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>
@@ -338,6 +339,16 @@ export function emptySsisWorkspace(platform: string = 'win32'): SsisWorkspaceSna
 
 export const emptyVault: SsisVaultListResult = { available: false, entries: [] }
 export const emptyRemoteHosts: SsisRemoteHostsSnapshot = { hosts: [], secretStorageAvailable: true }
+
+export const deactivatedSsisStudioPatch: Partial<SsisStudioSnapshot> = {
+  dirtyDocuments: [], activePanelId: null, unlockModalProjectId: null, vaultModalOpen: false,
+  remoteHostsModalOpen: false, pluginsModalOpen: false, pluginsSolutionId: null, solutionAppearanceModal: null,
+  remoteExtensionEditor: null, remoteWinFormsSession: null, newProjectModalOpen: false, newProjectSolutionId: null,
+  connectionEditor: null, deployModalOpen: false, deployModalProjectId: null, importModalOpen: false,
+  blueprintUpdateModalOpen: false, blueprintUpdateFilter: null, searchDockOpen: false, searchLoading: false,
+  semanticDiffOpen: false, semanticDiffTarget: null, activeScriptSession: null, activeScriptDiagnostics: [],
+  activeScriptBuildOutcome: null, error: '', notice: ''
+}
 
 export function initialSsisStudioSnapshot(platform?: string): SsisStudioSnapshot {
   return {

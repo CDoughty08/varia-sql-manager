@@ -260,6 +260,29 @@ describe('Hot Exit session.json v5 — multi-solution SSIS workspaces & tabs', (
       activeGroup: 1
     }
 
+    // Renderer-selected ssisActiveSolutionId overrides Main's stale activeSolutionId (Medium #2)
+    const rendererPickedSolA = resolveSsisSessionWrite(sessions, solBId, {
+      keepAllSsisWorkspaces: true,
+      ssisActiveSolutionId: solAId,
+      ssisDocuments: [
+        { solutionId: solAId, kind: 'package', projectId: projAId, packageId: pkgAId },
+        { solutionId: solBId, kind: 'package', projectId: projBId, packageId: pkgBId }
+      ],
+      ssisActiveIndex: 1
+    }, scriptLookup)
+    expect(rendererPickedSolA.ssisActiveWorkspaceIndex).toBe(0)
+
+    // When ssisActiveSolutionId is omitted, fall back to the active resolved document's solution before Main's stale activeSolutionId
+    const docFallback = resolveSsisSessionWrite(sessions, solBId, {
+      keepAllSsisWorkspaces: true,
+      ssisDocuments: [
+        { solutionId: solAId, kind: 'package', projectId: projAId, packageId: pkgAId },
+        { solutionId: solBId, kind: 'package', projectId: projBId, packageId: pkgBId }
+      ],
+      ssisActiveIndex: 0
+    }, scriptLookup)
+    expect(docFallback.ssisActiveWorkspaceIndex).toBe(0)
+
     // Hot Exit ON: doc 0 (extPkgId -> dropped), doc 1 (script -> kept -> 0), doc 2 (bad script session -> dropped), doc 3 (pkgB -> kept -> 1, pinned)
     const full = resolveSsisSessionWrite(sessions, solBId, {
       keepAllSsisWorkspaces: true,
@@ -370,16 +393,19 @@ describe('Hot Exit session.json v5 — multi-solution SSIS workspaces & tabs', (
       scriptSessionIdOf: () => undefined
     }
 
-    // Hot Exit ON: keeps persistable SSIS docs (dropping semanticDiff) and sets keepAllSsisWorkspaces: true
+    // Hot Exit ON: keeps persistable SSIS docs (dropping semanticDiff), sets keepAllSsisWorkspaces: true, and includes renderer active solutionId
     const on = keptSession(fakeSqlDocs, () => undefined, {
       pinnedOnly: false,
       activeWorkspace: 'ssis',
+      ssisActiveSolutionId: solId,
       ssisDocuments: ssisSource,
       hasOpenSsisWorkspaces: true
     })
     expect(on.session.keepAllSsisWorkspaces).toBe(true)
+    expect(on.session.ssisActiveSolutionId).toBe(solId)
     expect(on.session.ssisDocuments).toEqual([{ solutionId: solId, kind: 'package', projectId: projId, packageId: pkgId, pinned: true }])
     expect(on.session.ssisActiveIndex).toBe(0)
+    expect(sessionWriteSchema.safeParse(on.session).success).toBe(true)
 
     // Hot Exit OFF (pinnedOnly): omits keepAllSsisWorkspaces, keeps pinned SSIS tab, and reloadSession retains the reload checkpoint
     const reload = reloadSession(fakeSqlDocs, () => undefined, {
@@ -456,7 +482,8 @@ describe('Hot Exit session.json v5 — multi-solution SSIS workspaces & tabs', (
     }
 
     let seq = 0
-    const notices: string[] = []
+    const showNotices: string[] = []
+    const toasts: string[] = []
     const pinnedIds: string[] = []
     const activatedIds: string[] = []
     const suppressedKeys: string[] = []
@@ -489,7 +516,9 @@ describe('Hot Exit session.json v5 — multi-solution SSIS workspaces & tabs', (
           width: 1200,
           height: 700,
           activeGroup: 1
-        }
+        },
+        // Main-side skipped SSIS items must merge into the exact same single notice on ONE surface (Low #4)
+        ssisProblems: ['Removed.sln', 'DeletedPkg.dtsx']
       },
       {
         ssisStudio: {
@@ -504,13 +533,11 @@ describe('Hot Exit session.json v5 — multi-solution SSIS workspaces & tabs', (
           refreshSideLists: async () => {},
           setActiveSolution: id => { activeSolutions.push(id) },
           refreshConnections: async () => {},
-          showNotice: msg => { notices.push(msg) },
+          showNotice: msg => { showNotices.push(msg) },
           getRestoreSeq: () => seq,
-          bumpRestoreSeq: () => { seq += 1 },
-          setRestoreBatchActive: () => {}
+          bumpRestoreSeq: () => { seq += 1 }
         },
         ssisDocuments: {
-          setRestoringExplicitDocuments: () => {},
           markAutoOverviewSuppressed: key => { suppressedKeys.push(key) },
           openOverview: solId => ({ id: `ssis-overview:${solId}` } as never),
           openConnections: id => ({ id: `ssis-connections:${id}` } as never),
@@ -525,7 +552,8 @@ describe('Hot Exit session.json v5 — multi-solution SSIS workspaces & tabs', (
           restore: (layout, idFn) => {
             restoredLayout = { layout, ids: [idFn(0), idFn(1), idFn(2)] }
           }
-        }
+        },
+        notify: msg => { toasts.push(msg) }
       }
     )
 
@@ -542,52 +570,155 @@ describe('Hot Exit session.json v5 — multi-solution SSIS workspaces & tabs', (
     })
     expect(restoredLayout?.ids.slice(0, 2)).toEqual([`ssis-pkg:${pkg1Id}`, `ssis-overview:${sol2Id}`])
     expect(activatedIds).toEqual([`ssis-pkg:${pkg1Id}`])
-    // Single non-blocking notice listing the skipped locked-project package
-    expect(notices).toHaveLength(1)
-    expect(notices[0]).toContain('Secret.dtsx')
-    expect(notices[0]).toContain('locked project')
+    // Single combined non-blocking notice on ONE surface (notify only; never duplicated to showNotice)
+    expect(toasts).toHaveLength(1)
+    expect(showNotices).toHaveLength(0)
+    expect(toasts[0]).toContain('Removed.sln')
+    expect(toasts[0]).toContain('DeletedPkg.dtsx')
+    expect(toasts[0]).toContain('Secret.dtsx')
+    expect(toasts[0]).toContain('locked project')
   })
 
-  it('restoreSsisSession discards remaining tokens and aborts when a manual user open supersedes the batch epoch', async () => {
+  it('restoreSsisSession preserves user focus on manual open during doc restore, keeps per-solution overview suppression, and restores tabs for already-reopened solutions on mid-batch abort', async () => {
+    const sol1Id = randomUUID(), proj1Id = randomUUID(), pkg1Id = randomUUID()
+    const sol1Snap: SsisWorkspaceSnapshot = {
+      kind: 'solution', solutionId: sol1Id, name: 'Alpha.sln', displayLocation: 'Alpha', trusted: true,
+      projects: [{
+        id: proj1Id, name: 'AlphaEtl', projectKey: 'pk1', relativePath: 'AlphaEtl/AlphaEtl.dtproj',
+        isExternal: false, trusted: true, state: 'loaded', vaultUnlocked: false, startup: true,
+        deploymentModel: 'Project', targetServerVersion: 'SQLServer2022', protectionLevel: 'DontSaveSensitive',
+        requiresPassword: false, hasProjectParams: false, projectParamCount: 0, sensitiveParamCount: 0,
+        packages: [{ id: pkg1Id, name: 'LoadAlpha.dtsx', relativePath: 'LoadAlpha.dtsx', entryPoint: true, protectionLevel: 'DontSaveSensitive', executableCount: 1, hasLayoutSidecar: false }],
+        connectionManagers: [], externalScripts: [], variaLayouts: []
+      }],
+      vaultAvailable: true,
+      hostState: { supported: false, status: 'unsupported' }
+    }
+
+    // (c) Mid-batch abort: Solution 0 restores (with Overview suppressed), Solution 1 returns 'aborted' from Main user-open epoch.
+    // Solution 0's tab MUST still restore (so it is not left open & empty), Solution 2's token is discarded, and neither activate nor setActiveSolution steals focus!
     let seq = 0
     const discarded: string[] = []
+    const openedPkgIds: string[] = []
     const activated: string[] = []
+    const activeSolutions: string[] = []
+    const suppressed: string[] = []
+    const restoredGroups = vi.fn()
+
     await restoreSsisSession(
       {
         ssisWorkspaces: [
-          { token: 'tok-1', name: 'A.sln', kind: 'solution' },
-          { token: 'tok-2', name: 'B.sln', kind: 'solution' }
+          { token: 'tok-1', name: 'Alpha.sln', kind: 'solution' },
+          { token: 'tok-2', name: 'Beta.sln', kind: 'solution' },
+          { token: 'tok-3', name: 'Gamma.sln', kind: 'solution' }
         ],
-        ssisDocuments: [{ workspaceIndex: 0, kind: 'overview' }]
+        ssisActiveWorkspaceIndex: 0,
+        ssisDocuments: [
+          { workspaceIndex: 0, kind: 'package', projectRelativePath: 'AlphaEtl/AlphaEtl.dtproj', relativePath: 'LoadAlpha.dtsx', pinned: true },
+          { workspaceIndex: 1, kind: 'overview' }
+        ],
+        ssisActiveIndex: 0,
+        ssisGroups: {
+          root: { type: 'leaf', views: [0, 1], active: 0 },
+          orientation: 'HORIZONTAL',
+          width: 1200,
+          height: 700,
+          activeGroup: 0
+        }
       },
       {
         ssisStudio: {
-          restoreSessionToken: async () => ({ status: 'aborted' }),
+          restoreSessionToken: async (token, opts) => {
+            if (token === 'tok-1') {
+              const snap = { ...sol1Snap, activeSolutionId: sol1Id, workspaces: [sol1Snap] }
+              opts?.beforeApply?.(snap)
+              return { status: 'restored', snapshot: snap }
+            }
+            return { status: 'aborted' }
+          },
           setRestoringWorkspaceName: () => {},
           refreshSideLists: async () => {},
-          setActiveSolution: () => {},
+          setActiveSolution: id => { activeSolutions.push(id) },
           refreshConnections: async () => {},
-          showNotice: () => {},
           getRestoreSeq: () => seq,
-          bumpRestoreSeq: () => { seq += 1 },
-          setRestoreBatchActive: () => {}
+          bumpRestoreSeq: () => { seq += 1 }
         },
         ssisDocuments: {
-          setRestoringExplicitDocuments: () => {},
-          markAutoOverviewSuppressed: () => {},
-          openOverview: () => ({ id: 'o' } as never),
-          openConnections: () => ({ id: 'c' } as never),
-          openProjectParams: () => ({ id: 'p' } as never),
-          openEnvMatrix: () => ({ id: 'e' } as never),
-          openPackage: () => ({ id: 'k' } as never),
+          markAutoOverviewSuppressed: key => { suppressed.push(key) },
+          openOverview: solId => ({ id: `ssis-overview:${solId}` } as never),
+          openConnections: id => ({ id: `ssis-connections:${id}` } as never),
+          openProjectParams: id => ({ id: `ssis-params:${id}` } as never),
+          openEnvMatrix: id => ({ id: `ssis-env-matrix:${id}` } as never),
+          openPackage: input => { openedPkgIds.push(input.id); return { id: `ssis-pkg:${input.id}` } as never },
           openScript: async () => undefined,
           setPinned: () => true,
           activate: id => { activated.push(id) }
         },
+        ssisEditorGroups: { restore: restoredGroups },
         discardToken: vi.fn(async (token: string) => { discarded.push(token); return { ok: true as const, value: undefined } })
       }
     )
-    expect(discarded).toEqual(['tok-2'])
+
+    expect(suppressed).toEqual([sol1Id])
+    expect(discarded).toEqual(['tok-3'])
+    expect(openedPkgIds).toEqual([pkg1Id])
     expect(activated).toEqual([])
+    expect(activeSolutions).toEqual([])
+    expect(restoredGroups).not.toHaveBeenCalled()
+
+    // (a) & (b) Manual user open during the document phase bumps restoreSeq -> restore does NOT steal focus,
+    // and only restored solutions (never the user-opened solution) had auto-Overview suppressed.
+    let seq2 = 0
+    const userSolId = randomUUID()
+    const activated2: string[] = []
+    const activeSolutions2: string[] = []
+    const suppressedSet = new Set<string>()
+
+    await restoreSsisSession(
+      {
+        ssisWorkspaces: [{ token: 'tok-a', name: 'Alpha.sln', kind: 'solution' }],
+        ssisActiveWorkspaceIndex: 0,
+        ssisDocuments: [
+          { workspaceIndex: 0, kind: 'script', projectRelativePath: 'AlphaEtl/AlphaEtl.dtproj', relativePath: 'Scripts/Main.cs' },
+          { workspaceIndex: 0, kind: 'package', projectRelativePath: 'AlphaEtl/AlphaEtl.dtproj', relativePath: 'LoadAlpha.dtsx' }
+        ],
+        ssisActiveIndex: 1
+      },
+      {
+        ssisStudio: {
+          restoreSessionToken: async (_token, opts) => {
+            const snap = { ...sol1Snap, activeSolutionId: sol1Id, workspaces: [sol1Snap] }
+            opts?.beforeApply?.(snap)
+            return { status: 'restored', snapshot: snap }
+          },
+          setRestoringWorkspaceName: () => {},
+          refreshSideLists: async () => {},
+          setActiveSolution: id => { activeSolutions2.push(id) },
+          refreshConnections: async () => {},
+          getRestoreSeq: () => seq2,
+          bumpRestoreSeq: () => { seq2 += 1 }
+        },
+        ssisDocuments: {
+          markAutoOverviewSuppressed: key => { suppressedSet.add(key) },
+          openOverview: solId => ({ id: `ssis-overview:${solId}` } as never),
+          openConnections: id => ({ id: `ssis-connections:${id}` } as never),
+          openProjectParams: id => ({ id: `ssis-params:${id}` } as never),
+          openEnvMatrix: id => ({ id: `ssis-env-matrix:${id}` } as never),
+          openPackage: input => ({ id: `ssis-pkg:${input.id}` } as never),
+          openScript: async () => {
+            // Simulate user manually opening another solution during the async script restore
+            seq2 += 1
+            return { id: 'ssis-script:1' } as never
+          },
+          setPinned: () => true,
+          activate: id => { activated2.push(id) }
+        }
+      }
+    )
+
+    expect(suppressedSet.has(sol1Id)).toBe(true)
+    expect(suppressedSet.has(userSolId)).toBe(false)
+    expect(activated2).toEqual([])
+    expect(activeSolutions2).toEqual([])
   })
 })

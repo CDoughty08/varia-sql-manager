@@ -1,18 +1,8 @@
 import type { OpenSsisLaunchFile } from '../../../shared/contracts'
 import type {
-  SsisCloseSolutionInput,
-  SsisCreatePackageInput,
-  SsisCreateProjectInput,
-  SsisDuplicatePackageInput,
-  SsisPickedFolder,
-  SsisProjectSummary,
-  SsisRenamePackageInput,
-  SsisSetSecretInput,
-  SsisUnlockProjectInput,
-  SsisUnlockProjectResult,
-  SsisUpdateSolutionMetaInput,
-  SsisUpdateSolutionMetaResult,
-  SsisWorkspaceOpenMode,
+  SsisCloseSolutionInput, SsisCreatePackageInput, SsisCreateProjectInput, SsisDuplicatePackageInput,
+  SsisPickedFolder, SsisProjectSummary, SsisRenamePackageInput, SsisSetSecretInput, SsisUnlockProjectInput,
+  SsisUnlockProjectResult, SsisUpdateSolutionMetaInput, SsisUpdateSolutionMetaResult, SsisWorkspaceOpenMode,
   SsisWorkspaceSnapshot
 } from '../../../shared/ssis-studio/contracts'
 import type { SsisConnectionManagerView, SsisDeleteConnectionManagerInput, SsisMoveConnectionScopeInput, SsisOpenInSqlWorkbenchInput, SsisSaveConnectionManagerInput, SsisTestConnectionInput } from '../../../shared/ssis-studio/connections'
@@ -49,43 +39,20 @@ import { indexPackageExecutablesMeta, SsisExecutionEventReducer } from './servic
 import { SsisRemoteAndPluginsController } from './services/remote-and-plugins'
 import { SsisSearchAndLibrariesController } from './services/search-and-libraries'
 import {
-  emptySsisWorkspace,
-  initialSsisStudioSnapshot,
-  type DirtyEntry,
-  type SsisConnectionEditorState,
-  type SsisOpenPackageRef,
-  type SsisPackageDiagnosticsState,
-  type SsisPackageExecutionState,
-  type SsisPackagePortabilityState,
-  type SsisServiceHost,
-  type SsisSolutionAppearanceTarget,
-  type SsisSolutionClosedEvent,
-  type SsisStudioConfirmApi,
-  type SsisStudioContextState,
-  type SsisStudioSnapshot
+  deactivatedSsisStudioPatch, emptySsisWorkspace, initialSsisStudioSnapshot,
+  type DirtyEntry, type SsisConnectionEditorState, type SsisOpenPackageRef, type SsisPackageDiagnosticsState,
+  type SsisPackageExecutionState, type SsisPackagePortabilityState, type SsisServiceHost,
+  type SsisSolutionAppearanceTarget, type SsisSolutionClosedEvent, type SsisStudioConfirmApi,
+  type SsisStudioContextState, type SsisStudioSnapshot
 } from './services/types'
-import {
-  activeWorkspacesFromSnapshot,
-  multiWorkspaceRefreshSignature,
-  projectByIdInWorkspaces,
-  solutionById,
-  solutionForPackage,
-  solutionForProject
-} from './services/workspace-collection'
+import { activeProjectIdInSnapshot, activeWorkspacesFromSnapshot, multiWorkspaceRefreshSignature, projectByIdInWorkspaces, solutionById, solutionForPackage, solutionForProject } from './services/workspace-collection'
 import { SsisWorkspaceLifecycleController } from './services/workspace-lifecycle'
 import { reconcileWorkspaceApply } from './services/workspace-reconcile'
 
 export {
-  emptySsisWorkspace,
-  type SsisConnectionEditorState,
-  type SsisOpenPackageRef,
-  type SsisPackageDiagnosticsState,
-  type SsisPackageExecutionState,
-  type SsisPackagePortabilityState,
-  type SsisSolutionAppearanceTarget,
-  type SsisSolutionClosedEvent,
-  type SsisStudioContextState,
-  type SsisStudioSnapshot
+  emptySsisWorkspace, type SsisConnectionEditorState, type SsisOpenPackageRef, type SsisPackageDiagnosticsState,
+  type SsisPackageExecutionState, type SsisPackagePortabilityState, type SsisSolutionAppearanceTarget,
+  type SsisSolutionClosedEvent, type SsisStudioContextState, type SsisStudioSnapshot
 }
 
 class SsisContextStore extends SnapshotStore<SsisStudioContextState> {
@@ -141,6 +108,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       patch: update => this.patch(update),
       runBusy: action => this.runBusy(action),
       applyWorkspace: (ws, opts) => this.applyWorkspace(ws, opts),
+      bumpRestoreSeq: () => this.lifecycleCtrl.bumpRestoreSeq(),
       syncDirtyList: () => this.syncDirtyList(),
       syncContextStore: (open, trusted, dirty) => this.syncContextStore(open, trusted, dirty),
       confirmDirty: (scope, opts) => this.dirtyPanelsCtrl.confirmDirty(scope, opts),
@@ -151,18 +119,11 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       scrubDataViewers: (pkgId, viewerId) => this.executionCtrl.scrubDataViewers(pkgId, viewerId),
       releaseLocalLongRun: runId => this.executionCtrl.releaseLocalLongRun(runId),
       indexPackageExecutablesMeta: (pkgId, loaded) => {
-        const existingRoot = this.execReducer.packageNodeMetaByPackage.get(pkgId)?.get('package')
-        this.execReducer.packageNodeMetaByPackage.set(
-          pkgId,
-          indexPackageExecutablesMeta(
-            loaded.executables,
-            loaded.dtsId || loaded.refId || loaded.packageName
-              ? { dtsId: loaded.dtsId, refId: loaded.refId, packageName: loaded.packageName }
-              : existingRoot
-                ? { dtsId: existingRoot.executableId ?? undefined, refId: existingRoot.executablePath ?? undefined, packageName: existingRoot.executableName }
-                : undefined
-          )
-        )
+        const root = this.execReducer.packageNodeMetaByPackage.get(pkgId)?.get('package')
+        const pkgMeta = loaded.dtsId || loaded.refId || loaded.packageName
+          ? { dtsId: loaded.dtsId, refId: loaded.refId, packageName: loaded.packageName }
+          : root ? { dtsId: root.executableId ?? undefined, refId: root.executablePath ?? undefined, packageName: root.executableName } : undefined
+        this.execReducer.packageNodeMetaByPackage.set(pkgId, indexPackageExecutablesMeta(loaded.executables, pkgMeta))
       },
       markValidationStale: pkgId => this.diagDiffCtrl.markValidationStale(pkgId),
       openPackage: pkg => this.dirtyPanelsCtrl.openPackage(pkg),
@@ -260,10 +221,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   applyExecutionEvent(event: SsisExecutionEvent): void { this.execBatcher.applyImmediate(event) }
 
   private applyWorkspace(workspace: SsisWorkspaceSnapshot, options?: { readonly fromSessionRestore?: boolean }): void {
+    const restoreCb = this.lifecycleCtrl.inFlightRestoreHandler()
+    if (restoreCb) restoreCb(workspace)
     const hasOpen = workspace.kind !== 'none' || (workspace.workspaces && workspace.workspaces.length > 0)
     if (hasOpen) {
       this.workspaceEverOpened = true
-      if (!options?.fromSessionRestore && !this.lifecycleCtrl.isRestoreBatchActive()) this.lifecycleCtrl.bumpRestoreSeq()
+      if (!options?.fromSessionRestore && !restoreCb) this.lifecycleCtrl.bumpRestoreSeq()
     }
     const current = this.getSnapshot()
     const reconciled = reconcileWorkspaceApply(current, workspace, this.api.platform, {
@@ -361,15 +324,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const closingScript = snap.activeScriptSession
     this.dirtyMap.clear()
     this.syncContextStore(undefined, undefined, false)
-    this.patch({
-      dirtyDocuments: [], activePanelId: null, unlockModalProjectId: null, vaultModalOpen: false,
-      remoteHostsModalOpen: false, pluginsModalOpen: false, pluginsSolutionId: null, solutionAppearanceModal: null,
-      remoteExtensionEditor: null, remoteWinFormsSession: null, newProjectModalOpen: false, newProjectSolutionId: null,
-      connectionEditor: null, deployModalOpen: false, deployModalProjectId: null, importModalOpen: false,
-      blueprintUpdateModalOpen: false, blueprintUpdateFilter: null, searchDockOpen: false, searchLoading: false,
-      semanticDiffOpen: false, semanticDiffTarget: null, activeScriptSession: null, activeScriptDiagnostics: [],
-      activeScriptBuildOutcome: null, error: '', notice: ''
-    })
+    this.patch(deactivatedSsisStudioPatch)
     if (closingScript && this.api.ssisStudio?.closeScriptSession) {
       await this.api.ssisStudio.closeScriptSession({ sessionId: closingScript.sessionId }).catch(() => {})
     }
@@ -381,21 +336,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   solutionForProject(projectId: string): SsisWorkspaceSnapshot | undefined { return solutionForProject(activeWorkspacesFromSnapshot(this.getSnapshot()), projectId) }
   solutionForPackage(packageId: string): SsisWorkspaceSnapshot | undefined { return solutionForPackage(activeWorkspacesFromSnapshot(this.getSnapshot()), packageId) }
   projectById(projectId: string): SsisProjectSummary | undefined { return projectByIdInWorkspaces(activeWorkspacesFromSnapshot(this.getSnapshot()), projectId) }
-  activeProjectId(): string | undefined {
-    const snap = this.getSnapshot()
-    const workspaces = activeWorkspacesFromSnapshot(snap)
-    if (snap.selectedNodeKey) {
-      const parts = snap.selectedNodeKey.split(':')
-      if (parts.length >= 2) {
-        const match = projectByIdInWorkspaces(workspaces, parts[1]!)
-        if (match?.state === 'loaded') return match.id
-      }
-    }
-    const ws = snap.workspace
-    if (ws.kind === 'standalone') return ws.standalonePackage?.id ?? ws.solutionId
-    const startup = ws.startupProjectId ? ws.projects.find(p => p.id === ws.startupProjectId && p.state === 'loaded') : undefined
-    return startup?.id ?? ws.projects.find(p => p.state === 'loaded')?.id
-  }
+  activeProjectId(): string | undefined { return activeProjectIdInSnapshot(this.getSnapshot()) }
 
   setFilter(filter: string): void { this.patch({ filter }) }
   selectNode(selectedNodeKey: string | null): void {
@@ -469,7 +410,6 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   refreshSideLists(): Promise<void> { return this.lifecycleCtrl.refreshSideLists() }
   getRestoreSeq(): number { return this.lifecycleCtrl.getRestoreSeq() }
   bumpRestoreSeq(): void { this.lifecycleCtrl.bumpRestoreSeq() }
-  setRestoreBatchActive(active: boolean): void { this.lifecycleCtrl.setRestoreBatchActive(active) }
   pinRecent(id: string, pinned: boolean): Promise<void> { return this.lifecycleCtrl.pinRecent(id, pinned) }
   removeRecent(id: string): Promise<void> { return this.lifecycleCtrl.removeRecent(id) }
   closeSolution(options?: SsisCloseSolutionInput): Promise<void> { return this.lifecycleCtrl.closeSolution(options) }

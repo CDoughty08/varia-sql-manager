@@ -610,6 +610,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
           },
           ssisGroups: ssisEditorGroups,
           hasOpenSsisWorkspaces,
+          ...(ssisSnap.workspace.solutionId ? { ssisActiveSolutionId: ssisSnap.workspace.solutionId } : {}),
           ...(pinnedOnly ? {} : { activeWorkspace: workspace.active })
         })
     }
@@ -1018,6 +1019,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       },
       ssisGroups: ssisEditorGroups,
       hasOpenSsisWorkspaces,
+      ...(ssisSnap.workspace.solutionId ? { ssisActiveSolutionId: ssisSnap.workspace.solutionId } : {}),
       ...(restoreQueries ? { activeWorkspace: workspace.active, hasSsisWorkspace: hasOpenSsisWorkspaces } : {})
     })
   }
@@ -1396,7 +1398,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       ssisDocuments,
       ssisEditorGroups,
       discardToken: api.ssisStudio?.discardSessionRestore,
-      notify: message => { notifications.notify({ severity: 'warning', message }) },
+      notify: message => { notifications.notify({ severity: 'warning', key: 'ssis.sessionRestore.skipped', message }) },
       isSsisEnabled: () => workspace.ssisEnabled !== false,
       isDisposed: () => disposed
     }),

@@ -150,6 +150,8 @@ export interface SessionWrite {
   readonly groups?: EditorGroupsLayout
   readonly workspace?: ConnectionWorkspace
   readonly activeWorkspace?: WorkspaceId
+  /** Opaque renderer-selected active SSIS solution UUID resolved synchronously against Main's open sessions. */
+  readonly ssisActiveSolutionId?: string
   readonly ssisDocuments?: readonly SsisSessionDocumentWrite[]
   readonly ssisActiveIndex?: number
   readonly ssisGroups?: EditorGroupsLayout
@@ -220,6 +222,8 @@ export interface RestoredSession {
   readonly ssisActiveIndex?: number
   /** Remapped SSIS editor groups layout by `ssisDocuments` index. */
   readonly ssisGroups?: EditorGroupsLayout
+  /** Concise item labels for SSIS workspaces or tabs Main could not reopen, combined with renderer skips into one notice. */
+  readonly ssisProblems?: readonly string[]
   readonly problems: readonly string[]
   /** The checkpoint is released once this page has reopened its tabs. */
   readonly restoreGeneration?: number

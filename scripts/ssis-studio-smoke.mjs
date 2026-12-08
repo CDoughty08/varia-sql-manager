@@ -1418,6 +1418,9 @@ try {
   await expect(splitMenu12).toBeVisible()
   await splitMenu12.getByRole('menuitem', { name: 'Split Right', exact: true }).click()
   await expect(ssisEditorGroups(page)).toHaveCount(2, { timeout: 10_000 })
+  // Switch back to Finance Prod's LoadSales.dtsx locally in the renderer so ssisActiveWorkspaceIndex saves as 0 (not Main's stale last-opened solution).
+  await loadSalesTab12.click()
+  await expect(loadSalesTab12).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
 
   // Quit cleanly and verify on-disk WorkbenchSession/session.json is v5 with 2 solutions, split groups, and zero .dtsx XML blobs.
   const exited = new Promise(done => application.process().once('exit', done))
@@ -1430,6 +1433,7 @@ try {
   const sessionJson = JSON.parse(sessionJsonRaw)
   expect(sessionJson.version).toBe(5)
   expect(sessionJson.ssisWorkspaces).toHaveLength(2)
+  expect(sessionJson.ssisActiveWorkspaceIndex).toBe(0)
   expect(sessionJson.ssisDocuments.length).toBeGreaterThanOrEqual(2)
   expect(sessionJson.ssisGroups).toBeDefined()
 
@@ -1452,6 +1456,8 @@ try {
   const restoredRefreshOpsTab = ssisDocumentTab(page, /RefreshOps\.dtsx/).first()
   await expect(restoredLoadSalesTab).toBeVisible({ timeout: 20_000 })
   await expect(restoredRefreshOpsTab).toBeVisible({ timeout: 20_000 })
+  await expect(restoredLoadSalesTab).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
+  await expect(page.getByRole('contentinfo', { name: 'Status bar' })).toContainText('Finance Prod', { timeout: 10_000 })
   await expect(restoredLoadSalesTab.getByRole('button', { name: /Unpin LoadSales\.dtsx/ })).toBeVisible({ timeout: 10_000 })
   // Distinct root colors survived Hot Exit v5 restore.
   const restoredAccentA = await restoredLoadSalesTab.locator('[data-tab-accent]').first().evaluate(el => getComputedStyle(el).getPropertyValue('--tab-accent').trim())
@@ -1532,7 +1538,7 @@ try {
   await expect(ssisDocumentTab(page, /LoadSales\.dtsx/).first()).toBeVisible({ timeout: 20_000 })
   await expect(ssisDocumentTab(page, /RefreshOps\.dtsx/)).toHaveCount(0)
   await expect(ssisDocumentTab(page, /Project\.params — project-sensitive-aes256/)).toHaveCount(0)
-  await expect(page.locator('body')).toContainText(/Some SSIS Studio items could not be restored.*locked project/i, { timeout: 15_000 })
+  await expect(page.getByRole('region', { name: 'Notifications' }).getByRole('group', { name: 'Warning' }).filter({ hasText: /Some SSIS Studio items could not be restored.*locked project/i })).toHaveCount(1, { timeout: 15_000 })
   console.log('SSIS Studio smoke [12b/12]: Hot-Exit-OFF pinned-only parity, SQL isolation, and locked-project graceful skip verified.')
 
   expect(failures).toEqual([])

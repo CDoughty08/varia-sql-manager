@@ -31,13 +31,15 @@ import {
  */
 export class SsisWorkspaceLifecycleController {
   private restoreSeq = 0
-  private restoreBatchActive = false
+  private inFlightRestoreCallback: ((snapshot: SsisWorkspaceSnapshot) => void) | undefined
 
   constructor(private readonly host: SsisServiceHost) {}
 
-  bumpRestoreSeq(): void { this.restoreSeq += 1 }
-  setRestoreBatchActive(active: boolean): void { this.restoreBatchActive = active }
-  isRestoreBatchActive(): boolean { return this.restoreBatchActive }
+  bumpRestoreSeq(): void {
+    this.restoreSeq += 1
+    this.inFlightRestoreCallback = undefined
+  }
+  inFlightRestoreHandler(): ((snapshot: SsisWorkspaceSnapshot) => void) | undefined { return this.inFlightRestoreCallback }
 
   openUnlockModal(projectId: string): void {
     this.host.workspace?.switchTo('ssis')
@@ -126,6 +128,7 @@ export class SsisWorkspaceLifecycleController {
   async openSolution(mode: SsisWorkspaceOpenMode = 'add'): Promise<SsisWorkspaceSnapshot | undefined> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) return undefined
+    this.bumpRestoreSeq()
     this.host.workspace?.switchTo('ssis')
     return this.host.runBusy(async () => {
       const replacing = mode === 'replace' && this.host.getSnapshot().workspace.kind !== 'none'
@@ -149,6 +152,7 @@ export class SsisWorkspaceLifecycleController {
   async openStandalone(mode: SsisWorkspaceOpenMode = 'add'): Promise<SsisWorkspaceSnapshot | undefined> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) return undefined
+    this.bumpRestoreSeq()
     this.host.workspace?.switchTo('ssis')
     return this.host.runBusy(async () => {
       const replacing = mode === 'replace' && this.host.getSnapshot().workspace.kind !== 'none'
@@ -172,6 +176,7 @@ export class SsisWorkspaceLifecycleController {
   async openRecent(id: string, mode: SsisWorkspaceOpenMode = 'add'): Promise<SsisWorkspaceSnapshot | undefined> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) return undefined
+    this.bumpRestoreSeq()
     this.host.workspace?.switchTo('ssis')
     return this.host.runBusy(async () => {
       const replacing = mode === 'replace' && this.host.getSnapshot().workspace.kind !== 'none'
@@ -225,6 +230,7 @@ export class SsisWorkspaceLifecycleController {
       discardTokens(nonIspac.map(f => f.token))
       throw new Error('SSIS Studio launch handoff is unavailable in this session.')
     }
+    this.bumpRestoreSeq()
     await this.host.runBusy(async () => {
       if (this.host.workspace && !this.host.workspace.switchTo('ssis')) {
         discardTokens(nonIspac.map(f => f.token))
@@ -280,6 +286,10 @@ export class SsisWorkspaceLifecycleController {
       if (ssis.discardSessionRestore) void ssis.discardSessionRestore(token).catch(() => {})
       return { status: 'aborted' }
     }
+    const restoreCb: (snapshot: SsisWorkspaceSnapshot) => void = snapshot => {
+      options?.beforeApply?.(snapshot)
+    }
+    this.inFlightRestoreCallback = restoreCb
     try {
       const res = await ssis.restoreSessionWorkspace(token)
       if (this.host.isDisposed()) return { status: 'aborted' }
@@ -290,6 +300,8 @@ export class SsisWorkspaceLifecycleController {
       return { status: 'restored', snapshot: res.value }
     } catch (error) {
       return { status: 'failed', error: error instanceof Error ? error.message : 'Could not reopen workspace.' }
+    } finally {
+      if (this.inFlightRestoreCallback === restoreCb) this.inFlightRestoreCallback = undefined
     }
   }
 
@@ -478,6 +490,7 @@ export class SsisWorkspaceLifecycleController {
   async createProject(input: SsisCreateProjectInput): Promise<SsisWorkspaceSnapshot> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
+    this.bumpRestoreSeq()
     const snap = this.host.getSnapshot()
     const effectiveOpenMode: SsisWorkspaceOpenMode = input.openMode ?? 'replace'
     const replacesWorkspace = input.mode === 'newSolution' && effectiveOpenMode === 'replace' && snap.workspace.kind !== 'none'

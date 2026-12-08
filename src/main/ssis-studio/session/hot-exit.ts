@@ -47,7 +47,7 @@ interface PendingResolvedDoc {
 export function resolveSsisSessionWrite(
   sessions: ReadonlyMap<string, OpenSolutionRecord>,
   activeSolutionId: string | null,
-  request: Pick<SessionWrite, 'ssisDocuments' | 'ssisActiveIndex' | 'ssisGroups' | 'keepAllSsisWorkspaces'>,
+  request: Pick<SessionWrite, 'ssisActiveSolutionId' | 'ssisDocuments' | 'ssisActiveIndex' | 'ssisGroups' | 'keepAllSsisWorkspaces'>,
   resolveScriptSession?: (sessionId: string) => ScriptSessionSourceInfo | undefined
 ): ResolvedSsisSessionWrite {
   if (sessions.size === 0) return {}
@@ -80,9 +80,6 @@ export function resolveSsisSessionWrite(
 
   if (ssisWorkspaces.length === 0) return {}
 
-  const activeWsPlace = activeSolutionId ? workspaceIndexBySolutionId.get(activeSolutionId) : undefined
-  const ssisActiveWorkspaceIndex = activeWsPlace !== undefined ? activeWsPlace : 0
-
   const ssisDocuments: SessionRecordSsisDocument[] = []
   const docPlaces = new Map<number, number>()
   for (const doc of pendingDocs) {
@@ -104,6 +101,16 @@ export function resolveSsisSessionWrite(
   const ssisActiveIndex = ssisDocuments.length > 0
     ? (request.ssisActiveIndex !== undefined ? (docPlaces.get(request.ssisActiveIndex) ?? -1) : -1)
     : undefined
+
+  // Prefer the renderer's active solution UUID, then the active resolved document's solution, then Main's last active solution, else 0.
+  const requestedActiveWs = request.ssisActiveSolutionId
+    ? workspaceIndexBySolutionId.get(request.ssisActiveSolutionId)
+    : undefined
+  const activeDocWs = ssisActiveIndex !== undefined && ssisActiveIndex >= 0
+    ? ssisDocuments[ssisActiveIndex]?.workspaceIndex
+    : undefined
+  const mainActiveWs = activeSolutionId ? workspaceIndexBySolutionId.get(activeSolutionId) : undefined
+  const ssisActiveWorkspaceIndex = requestedActiveWs ?? activeDocWs ?? mainActiveWs ?? 0
 
   return {
     ssisWorkspaces,

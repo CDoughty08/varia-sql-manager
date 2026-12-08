@@ -88,7 +88,7 @@ const associations = (documents: readonly QueryDocument[]) => JSON.stringify(doc
  * With editor groups, the documents are in group order, and the groups they are in are kept by each one's place.
  */
 export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'getModel' | 'isFilling'> & Partial<Pick<DocumentService, 'getText' | 'keepCustom' | 'closeRefusal' | 'editRevision'>>, server: (connectionId: string) => string | undefined,
-  { budget = sessionLimits.totalBytes - sessionLimits.slackBytes, pinnedOnly = false, groups, connectionTargets, explorerExpansion, assertConnectionsReady, cache, activeWorkspace, ssisDocuments, ssisGroups, hasOpenSsisWorkspaces }: {
+  { budget = sessionLimits.totalBytes - sessionLimits.slackBytes, pinnedOnly = false, groups, connectionTargets, explorerExpansion, assertConnectionsReady, cache, activeWorkspace, ssisActiveSolutionId, ssisDocuments, ssisGroups, hasOpenSsisWorkspaces }: {
     budget?: number; pinnedOnly?: boolean; groups?: Pick<EditorGroupService, 'capture'>; connectionTargets?: Pick<ConnectionTargetService, 'exportWorkspace'>
     /** Object Explorer's expanded nodes per target (`ExplorerService.savedExpansion`), kept with the workspace for the next start. */
     explorerExpansion?: () => ReadonlyMap<string, readonly string[] | null>
@@ -97,6 +97,8 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
     cache?: KeptSessionCache
     /** Active main-window workspace (`'sql' | 'ssis'`) kept for lightweight Hot Exit restore. */
     activeWorkspace?: WorkspaceId
+    /** Opaque renderer-selected active SSIS solution UUID resolved synchronously by Main. */
+    ssisActiveSolutionId?: string
     /** Open SSIS Studio document tabs for opaque Hot Exit v5 capture. */
     ssisDocuments?: KeptSsisDocumentsSource
     /** SSIS Studio editor groups layout for split/popout persistence. */
@@ -307,6 +309,7 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
       ...layout ? { groups: layout } : {},
       ...workspace ? { workspace } : {},
       ...activeWorkspace ? { activeWorkspace } : {},
+      ...ssisActiveSolutionId && (keepAllSsisWorkspaces || ssisWritten.length > 0) ? { ssisActiveSolutionId } : {},
       ...ssisWritten.length ? { ssisDocuments: ssisWritten, ssisActiveIndex } : {},
       ...ssisLayout ? { ssisGroups: ssisLayout } : {},
       ...keepAllSsisWorkspaces ? { keepAllSsisWorkspaces: true } : {}
@@ -404,7 +407,7 @@ export async function restoreSession({ api, documents, files, groups, connection
       if (restored.groups && groups) groups.restore(restored.groups, place => ids[place])
       if (active) documents.activate(active)
       if (restored.activeWorkspace) restoreWorkspace?.(restored.activeWorkspace)
-      if (restored.ssisWorkspaces?.length || restored.ssisRestoreToken) {
+      if (restored.ssisWorkspaces?.length || restored.ssisRestoreToken || restored.ssisProblems?.length) {
         if (restoreSsisSession) {
           void Promise.resolve(restoreSsisSession({
             ...(restored.ssisWorkspaces?.length ? { ssisWorkspaces: restored.ssisWorkspaces } : {}),
@@ -412,6 +415,7 @@ export async function restoreSession({ api, documents, files, groups, connection
             ...(restored.ssisDocuments?.length ? { ssisDocuments: restored.ssisDocuments } : {}),
             ...(restored.ssisActiveIndex !== undefined ? { ssisActiveIndex: restored.ssisActiveIndex } : {}),
             ...(restored.ssisGroups ? { ssisGroups: restored.ssisGroups } : {}),
+            ...(restored.ssisProblems?.length ? { ssisProblems: restored.ssisProblems } : {}),
             ...(restored.ssisRestoreToken ? { ssisRestoreToken: restored.ssisRestoreToken } : {}),
             ...(restored.ssisRestoreName ? { ssisRestoreName: restored.ssisRestoreName } : {})
           })).catch(() => {})

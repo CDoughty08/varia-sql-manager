@@ -91,6 +91,7 @@ export const sessionWriteSchema = z.object({
   groups: editorGroupsLayoutSchema.optional(),
   workspace: connectionWorkspaceSchema.optional(),
   activeWorkspace: z.enum(workspaceIds).optional(),
+  ssisActiveSolutionId: z.uuid().optional(),
   ssisDocuments: z.array(ssisDocumentWriteSchema).max(sessionLimits.ssisDocuments).optional(),
   ssisActiveIndex: z.int().min(-1).max(sessionLimits.ssisDocuments - 1).optional(),
   ssisGroups: editorGroupsLayoutSchema.optional(),

@@ -96,7 +96,7 @@ export function useSsisDocumentSync({
 
     for (const added of addedSolutions) {
       const key = solutionKeyOf(added)
-      if (ssisDocuments.consumeAutoOverviewSuppressed(key) || ssisDocuments.isRestoringExplicitDocuments()) continue
+      if (ssisDocuments.consumeAutoOverviewSuppressed(key)) continue
       ssisDocuments.openOverview(added.solutionId, 'Overview')
     }
   }, [workspaces, outerShellRef, variablesTargetRef, setVariablesTarget, ssisDocuments, ssisStudio])
