@@ -8,6 +8,7 @@ import { scriptLangSpawnSpec } from '../src/main/ssis-lang-host/spawn-spec'
 import { ssisRunnerSpawnSpec } from '../src/main/ssis-runner/spawn-spec'
 import { ssisHostSpawnSpec } from '../src/main/ssis-host/spawn-spec'
 import { windowIconPath } from '../src/main/window-icon'
+import { productAppId } from '../src/shared/product'
 import { appIconProblems, packagedIconProblems } from '../scripts/packaged-contents.mjs'
 import { debDesktopProblems, debListingProblems, debMaintainerScriptProblems, debMimeProblems } from '../scripts/deb-check.mjs'
 import { hasPassingCiResult, isAncestorCompareStatus, isPrerelease, parseCheckRuns, parseCompareStatus, verifyReleaseGate } from '../scripts/release-gate.mjs'
@@ -443,27 +444,37 @@ describe('Release builds', () => {
     expect(ssisHostSpawnSpec({ packaged: true, root: 'app', resourcesPath, platform: 'darwin', smokeTest: false })).toBeUndefined()
   })
 
-  it('ships valid Windows ICO, macOS ICNS, and Linux PNG application icons and bundles the Linux window icon', () => {
+  it('ships valid Windows ICO, macOS ICNS, and Linux PNG application icons and bundles Windows and Linux window icons', () => {
     expect(appIconProblems('.')).toEqual([])
     const builder = readFileSync('electron-builder.yml', 'utf8')
+    expect(builder).toMatch(new RegExp(`^appId: ${productAppId.replaceAll('.', '\\.')}$`, 'm'))
+    expect(builder).toMatch(/^win:\n {2}icon: build\/icon\.ico\n[\s\S]*? {2}extraResources:\n[\s\S]*? {4}- from: build\n {6}to: icons\n {6}filter: \['icon\.ico'\]/m)
+    expect(builder).toMatch(/^nsis:\n[\s\S]*? {2}installerIcon: build\/icon\.ico\n {2}uninstallerIcon: build\/icon\.ico/m)
     expect(builder).toMatch(/^linux:\n[\s\S]*? {2}extraResources:\n {4}- from: build\/icons\n {6}to: icons\n {6}filter: \['256x256\.png'\]/m)
+    expect(readFileSync('src/main/index.ts', 'utf8')).toContain("if (process.platform === 'win32') app.setAppUserModelId(productAppId)")
     expect(readFileSync('scripts/appimage-check.mjs', 'utf8')).toContain("'resources/icons/256x256.png'")
     expect(readFileSync('scripts/packaged-smoke.mjs', 'utf8')).toContain('packagedIconProblems(resources, process.platform)')
-    // Packaged and dev Linux window icon resolution; Windows/macOS use executable/bundle icons directly.
+    // Packaged and dev Windows/Linux window icon resolution; macOS uses the app bundle icon directly.
     expect(windowIconPath({ platform: 'linux', packaged: true, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('app', 'out', 'main'), exists: () => true })).toBe(join('opt', 'varia', 'resources', 'icons', '256x256.png'))
     expect(windowIconPath({ platform: 'linux', packaged: false, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('repo', 'out', 'main'), exists: () => true })).toBe(join('repo', 'build', 'icons', '256x256.png'))
     expect(windowIconPath({ platform: 'linux', packaged: true, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('app', 'out', 'main'), exists: () => false })).toBeUndefined()
-    expect(windowIconPath({ platform: 'win32', packaged: true, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('app', 'out', 'main'), exists: () => true })).toBeUndefined()
+    expect(windowIconPath({ platform: 'win32', packaged: true, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('app', 'out', 'main'), exists: () => true })).toBe(join('opt', 'varia', 'resources', 'icons', 'icon.ico'))
+    expect(windowIconPath({ platform: 'win32', packaged: false, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('repo', 'out', 'main'), exists: () => true })).toBe(join('repo', 'build', 'icon.ico'))
+    expect(windowIconPath({ platform: 'win32', packaged: true, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('app', 'out', 'main'), exists: () => false })).toBeUndefined()
     expect(windowIconPath({ platform: 'darwin', packaged: true, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('app', 'out', 'main'), exists: () => true })).toBeUndefined()
-    // packagedIconProblems validates Linux and macOS packaged resources and catches missing/corrupt files.
+    // packagedIconProblems validates Windows, Linux and macOS packaged resources and catches missing/corrupt files.
     const stage = mkdtempSync(join(tmpdir(), 'varia-icon-pkg-'))
     try {
       expect(packagedIconProblems(stage, 'linux')).toEqual(['missing resources/icons/256x256.png'])
       expect(packagedIconProblems(stage, 'darwin')).toEqual(['missing Resources/icon.icns'])
-      expect(packagedIconProblems(stage, 'win32')).toEqual([])
+      expect(packagedIconProblems(stage, 'win32')).toEqual(['missing resources/icons/icon.ico'])
       mkdirSync(join(stage, 'icons'), { recursive: true })
+      writeFileSync(join(stage, 'icons', 'icon.ico'), 'not an ico')
+      expect(packagedIconProblems(stage, 'win32')).toEqual(['resources/icons/icon.ico is not a valid Windows ICO icon'])
+      writeFileSync(join(stage, 'icons', 'icon.ico'), readFileSync(join('build', 'icon.ico')))
       writeFileSync(join(stage, 'icons', '256x256.png'), readFileSync(join('build', 'icons', '256x256.png')))
       writeFileSync(join(stage, 'icon.icns'), readFileSync(join('build', 'icon.icns')))
+      expect(packagedIconProblems(stage, 'win32')).toEqual([])
       expect(packagedIconProblems(stage, 'linux')).toEqual([])
       expect(packagedIconProblems(stage, 'darwin')).toEqual([])
     } finally { rmSync(stage, { recursive: true, force: true }) }

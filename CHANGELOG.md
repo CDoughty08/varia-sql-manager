@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- **Auto-updater redirect checks and startup checks:** Fixed `UPDATE_UNKNOWN` (`Detail: Error`) when checking for updates on `0.11.0` caused by passing `redirect: 'manual'` to Electron's `session.fetch`; update requests now follow redirects while enforcing HTTPS-only hops via `webRequest.onBeforeRequest`, preserve safe non-path error codes/names in error details, and keep automatic startup checks wired across settings loads.
+- **Windows taskbar and window icons:** Packaged and development Windows builds now pass Varia's multi-size `icon.ico` to main, popout, and dialog `BrowserWindow` instances, set Windows `AppUserModelID` (`com.varia.sqlmanager`) to match `electron-builder.yml` shortcuts, explicitly configure NSIS installer/uninstaller icons, and notify Windows Shell to refresh cached icons after staged updates.
+
 ## [0.11.0] - 2026-12-07
 
 SSIS Studio for cross\-platform SSIS authoring, packaging, deployment and local, \.NET, remote Windows and hybrid execution; proxy settings and Linux \.deb packaging; virtualized Monaco Messages and T\-SQL syntax parsing; execution plan cost percentages and retained canvas geometry; Table Designer hot exit; expired password changes and Reconnect All; and a broad reliability and performance pass across the workbench\.
