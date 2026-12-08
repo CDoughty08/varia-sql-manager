@@ -2,7 +2,7 @@ import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { VariaApi } from '../../../shared/contracts'
 import { escapeMarkdown, sqlLoadingMarkdown, sqlObjectMarkdown } from '../../../shared/completion/hover'
 import { LookupCache, type LookupAskOptions } from '../../../shared/completion/lookup-cache'
-import { languageLimits, type DatabaseProviderId, type LanguageContext, type LanguageRange, type LanguageRequest, type LanguageStatus, type LanguageDiagnosticResult, type LanguageDefinition, type LanguageCompletionItem } from '../../../shared/language-service'
+import { languageLimits, type DatabaseProviderId, type LanguageContext, type LanguageRange, type LanguageRequest, type LanguageStatus, type LanguageDiagnosticResult, type LanguageDefinition, type LanguageCompletionItem, type LanguageCompletions } from '../../../shared/language-service'
 import { languageLookupLimits, type LanguageLookupPath } from '../../../shared/language-lookup'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
@@ -15,11 +15,22 @@ import { isLiveConnection } from '../services/connection-availability'
 import type { BackendStateService } from '../services/backend'
 import type { IndexStateStore } from './IndexCompletionService'
 import { definitionErrors } from './definition'
-import { reservedKeywords } from '../../../shared/sql/lexer'
-import { markListed, watchSuggestFocus, type DialectNames } from './suggest-enter'
+import { contextualKeywords, keywordLikeWords, reservedKeywords, systemTypeNames } from '../../../shared/sql/lexer'
+import { markListed, rankKeywordsFirst, watchSuggestFocus, type DialectNames } from './suggest-enter'
 
+/** How much of the script before the word Enter's ranking reads: enough for a clause keyword, linear to read. */
+const rankTailCharacters = 4000
 /** T-SQL's names for Enter (suggest-enter.ts): a regular identifier may also start with @ or # and hold $. */
-const tsqlNames: DialectNames = { reserved: reservedKeywords, plain: /^[\p{L}_@#][\p{L}\p{N}_@#$]*$/u }
+const tsqlNames: DialectNames = {
+  reserved: reservedKeywords, plain: /^[\p{L}_@#][\p{L}\p{N}_@#$]*$/u,
+  complete: new Set([...reservedKeywords, ...contextualKeywords, ...keywordLikeWords, ...systemTypeNames]), types: systemTypeNames,
+  // Words that can come first where an object's name goes: MERGE INTO, DELETE FROM, UPDATE TOP, FROM OPENJSON.
+  openers: new Set(['INTO', 'FROM', 'TOP', 'OPENJSON', 'OPENROWSET', 'OPENQUERY', 'OPENXML', 'OPENDATASOURCE']),
+  operandFollowers: new Set(`AND OR NOT IS IN LIKE BETWEEN ASC DESC THEN ELSE END FROM WHERE GROUP HAVING ORDER UNION EXCEPT INTERSECT AS ON JOIN
+    INNER LEFT RIGHT FULL CROSS OUTER APPLY COLLATE ESCAPE OVER OPTION FOR INTO PIVOT UNPIVOT WITH`.split(/\s+/)),
+  statementStarters: new Set(`SELECT WITH INSERT UPDATE DELETE MERGE DECLARE SET CREATE ALTER DROP TRUNCATE EXEC EXECUTE USE BEGIN IF ELSE WHILE
+    BREAK CONTINUE RETURN THROW RAISERROR PRINT WAITFOR FETCH OPEN CLOSE DEALLOCATE GOTO COMMIT ROLLBACK SAVE GRANT REVOKE DENY GO END`.split(/\s+/))
+}
 
 type LanguageApi = Pick<VariaApi, 'languageStatus' | 'languageComplete' | 'languageHover' | 'languageClose' | 'languageRefresh'> & Partial<Pick<VariaApi, 'languageDiagnostics' | 'languageDefinition' | 'languageLookup' | 'languageCancel'>>
 interface SqlResolveMeta {
@@ -138,7 +149,7 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
         // Every list is returned as incomplete so Monaco asks again as the word grows; a complete backend answer is then
         // re-ranked against the longer word here instead of going back to the backend (see `reuseCompletion`).
         const reused = context.triggerKind === 2 ? reuseCompletion(this.completionCache, capture) : undefined
-        if (reused) return { incomplete: true, suggestions: listSuggestions(monaco, model, position, reused.items, reused.nameFollowers, resolveContext, this.resolveMeta) }
+        if (reused) return { incomplete: true, suggestions: listSuggestions(monaco, model, position, reused.items, reused, resolveContext, this.resolveMeta) }
         this.completionCache = undefined
         const pending = this.begin(`${capture.request.documentId}:completion`, token)
         if (!pending) return { suggestions: [], incomplete: true }
@@ -185,9 +196,9 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
           this.failure(capture.request.documentId)
           if (!result.value.isIncomplete && !(connId && this.isInitialIndexBuilding(connId))) {
             this.completionCache = { model, documentId: capture.request.documentId, key: capture.key, epoch: capture.epoch,
-              text: capture.request.text, position: capture.request.position, items: result.value.items, nameFollowers: result.value.nameFollowers }
+              text: capture.request.text, position: capture.request.position, items: result.value.items, flags: completionFlags(result.value) }
           }
-          return { incomplete: true, suggestions: listSuggestions(monaco, model, position, result.value.items, result.value.nameFollowers, resolveContext, this.resolveMeta) }
+          return { incomplete: true, suggestions: listSuggestions(monaco, model, position, result.value.items, result.value, resolveContext, this.resolveMeta) }
         } catch (error) {
           if (this.current(capture, token)) this.failure(capture.request.documentId, message(error))
           return { suggestions: [] }
@@ -1078,9 +1089,12 @@ function toMonacoRange(range: LanguageRange): Monaco.IRange {
 interface CompletionCache {
   readonly model: Monaco.editor.ITextModel; readonly documentId: string; readonly key: string; readonly epoch: number
   readonly text: string; readonly position: LanguageRequest['position']; readonly items: readonly LanguageCompletionItem[]
-  /** Where a new name may be written at the cached word: the site stays the same while the word grows. */
-  readonly nameFollowers?: readonly string[]
+  /** What the backend read at the cached word (its new-name site, what is open there): it stays the same while the word grows. */
+  readonly flags: CompletionFlags
 }
+/** What the backend read at a list's word, besides its items. */
+type CompletionFlags = Omit<LanguageCompletions, 'items' | 'isIncomplete'>
+function completionFlags({ items: _items, isIncomplete: _incomplete, ...flags }: LanguageCompletions): CompletionFlags { return flags }
 // Whatever Monaco's default word pattern counts as part of a word, plus SQL's @, # and $: typing one keeps the cache.
 const identifierCharacters = /^[^\s`~!%^&*()\-=+[{\]}\\|;:'",.<>/?]*$/u
 function offsetOf(text: string, position: LanguageRequest['position']): number {
@@ -1096,7 +1110,7 @@ function offsetOf(text: string, position: LanguageRequest['position']): number {
  * The cached answer, still right for this request when the only edit since is identifier characters typed at its cursor
  * on the same line, in the same document, context and epoch. Its edit ranges then end that much further along.
  */
-function reuseCompletion(cache: CompletionCache | undefined, capture: Capture): Pick<CompletionCache, 'items' | 'nameFollowers'> | undefined {
+function reuseCompletion(cache: CompletionCache | undefined, capture: Capture): (CompletionFlags & Pick<CompletionCache, 'items'>) | undefined {
   const { documentId, text, position } = capture.request
   if (!cache || cache.model !== capture.model || cache.documentId !== documentId || cache.key !== capture.key || cache.epoch !== capture.epoch
     || position.line !== cache.position.line || position.character < cache.position.character) return
@@ -1108,7 +1122,7 @@ function reuseCompletion(cache: CompletionCache | undefined, capture: Capture): 
     if (!range || range.end.line !== position.line || range.end.character < cache.position.character) return item
     return { ...item, textEdit: { ...item.textEdit!, range: { start: range.start, end: { line: range.end.line, character: range.end.character + delta } } } }
   })
-  return { items, nameFollowers: cache.nameFollowers }
+  return { ...cache.flags, items }
 }
 /** A completion's name without SQL Server's brackets or double quotes, as the backend's `UnquoteCompletion` reads it. */
 function unquoteSqlName(value: string): string {
@@ -1293,12 +1307,23 @@ function listSuggestions(
   model: Monaco.editor.ITextModel,
   position: Monaco.Position,
   items: readonly LanguageCompletionItem[],
-  nameFollowers: readonly string[] | undefined,
+  { nameFollowers, namesOnly, typesOnly, statementMayStart, continuesQuery, caseOpen, mergeOpen, sortsFollow, keywordsOnly, lineKeywords }: CompletionFlags,
   resolveContext?: { readonly connectionId: string; readonly connectionKey: string; readonly backendEpoch: number; readonly database: string },
   resolveMeta?: WeakMap<Monaco.languages.CompletionItem, SqlResolveMeta>
 ): Monaco.languages.CompletionItem[] {
   const suggestions = completionSuggestions(monaco, model, position, items, resolveContext, resolveMeta)
-  markListed(suggestions, tsqlNames, nameFollowers && { followers: nameFollowers, reserved: reservedKeywords })
+  const kinds = { keyword: monaco.languages.CompletionItemKind.Keyword, function: monaco.languages.CompletionItemKind.Function }
+  // The text before the word reaches back over line breaks (clause keywords often start a line), within a bounded tail.
+  const word = model.getWordUntilPosition(position)
+  const wordOffset = model.getOffsetAt({ lineNumber: position.lineNumber, column: word.startColumn })
+  const from = model.getPositionAt(Math.max(0, wordOffset - rankTailCharacters))
+  const before = model.getValueInRange({ startLineNumber: from.lineNumber, startColumn: from.column, endLineNumber: position.lineNumber, endColumn: word.startColumn })
+  const after = rankKeywordsFirst(suggestions, kinds, word.word, { followers: nameFollowers, before, names: tsqlNames, statementMayStart, continuesQuery, lineKeywords, blocks: { caseOpen, mergeOpen, sortsFollow } })
+  markListed(suggestions, tsqlNames, {
+    // Where a statement may start, its keywords are whole words there too (`FROM dbo.T⏎se` accepts SELECT).
+    site: nameFollowers && { followers: statementMayStart ? [...nameFollowers, ...tsqlNames.statementStarters] : nameFollowers, reserved: reservedKeywords }, namesOnly: namesOnly === true, typesOnly: typesOnly === true, keywordKind: kinds.keyword,
+    afterValue: after !== undefined || statementMayStart === true, afterIs: after === 'is', keywordsOnly: keywordsOnly === true
+  })
   watchSuggestFocus(monaco, model)
   return suggestions
 }
@@ -1329,8 +1354,8 @@ function completionSuggestions(
     const exact = typed.length > 0 && unquoteSqlName(name).toLowerCase() === unquoteSqlName(typed).toLowerCase()
     // A bare filter cannot match a typed opening bracket or quote; filter on the name with it.
     const quote = typed[0] === '[' || typed[0] === '"' ? typed[0] : undefined
-    // A typed bracket or quote starts a name, never a keyword: listing `[ORDER BY` would let Enter replace the bracket.
-    if (quote && item.kind === 14) return []
+    // A typed bracket or quote starts a name, never a keyword or built-in function: listing `[ORDER BY` would let Enter replace the bracket.
+    if (quote && (item.kind === 14 || (item.kind === 3 && !/^[["]/.test(edit?.newText ?? item.insertText ?? item.label)))) return []
     const bare = item.filterText ?? unquoteSqlName(item.label)
     const filterText = exact ? typed : quote && !bare.startsWith(quote) ? quote + bare : item.filterText
     const description = item.detail?.trim() || undefined

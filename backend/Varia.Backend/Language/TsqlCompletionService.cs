@@ -57,7 +57,8 @@ internal static class TsqlCompletionService
     internal static Dictionary<string, IndexLedgerTier> TouchedTiers(TsqlCompletionContext ctx)
     {
         var tiers = new Dictionary<string, IndexLedgerTier>(StringComparer.OrdinalIgnoreCase);
-        if (ctx.Site is TsqlSiteKind.None or TsqlSiteKind.StatementStart or TsqlSiteKind.UseDatabase or TsqlSiteKind.DatePart or TsqlSiteKind.SystemGlobal or TsqlSiteKind.AfterFromTable)
+        if (ctx.Site is TsqlSiteKind.None or TsqlSiteKind.StatementStart or TsqlSiteKind.UseDatabase or TsqlSiteKind.DatePart or TsqlSiteKind.SystemGlobal or TsqlSiteKind.AfterFromTable or TsqlSiteKind.ColumnOptions
+            or TsqlSiteKind.AlterColumnOptions or TsqlSiteKind.MergeAction or TsqlSiteKind.Keywords)
             return tiers;
 
         void Add(string? db, IndexLedgerTier tier)
@@ -195,6 +196,7 @@ internal static class TsqlCompletionService
 
             case TsqlSiteKind.CastType:
                 EmitDataTypes(lookup, ctx.ActiveDatabase, Add, ref incomplete);
+                if (ctx.TableType) EmitKeywords(TsqlCatalog.TableTypeKeywords, Add);
                 break;
 
             case TsqlSiteKind.DatePart:
@@ -212,6 +214,25 @@ internal static class TsqlCompletionService
 
             case TsqlSiteKind.AfterFromTable:
                 EmitKeywords(TsqlCatalog.AfterFromTableKeywords, Add);
+                if (ctx.StatementMayStart) EmitKeywords([.. TsqlCatalog.StatementStarterKeywords, "END"], Add);
+                break;
+
+            case TsqlSiteKind.ColumnOptions:
+                EmitKeywords(TsqlCatalog.ColumnOptionKeywords, Add);
+                if (ctx.StatementMayStart) EmitKeywords([.. TsqlCatalog.StatementStarterKeywords, "END"], Add);
+                break;
+
+            case TsqlSiteKind.AlterColumnOptions:
+                EmitKeywords(TsqlCatalog.AlterColumnOptionKeywords, Add);
+                if (ctx.StatementMayStart) EmitKeywords([.. TsqlCatalog.StatementStarterKeywords, "END"], Add);
+                break;
+
+            case TsqlSiteKind.MergeAction:
+                EmitKeywords(TsqlCatalog.MergeActionKeywords, Add);
+                break;
+
+            case TsqlSiteKind.Keywords:
+                EmitKeywords(ctx.SiteKeywords ?? [], Add);
                 break;
 
             case TsqlSiteKind.InsertColumnList:
@@ -234,11 +255,27 @@ internal static class TsqlCompletionService
 
             case TsqlSiteKind.Expression:
                 EmitExpressionCompletions(ctx, lookup, Add, ref incomplete);
+                if (ctx.SetOperatorsFollow) EmitKeywords(TsqlCatalog.SetOperatorKeywords, Add);
+                // SELECT where a subquery may open, keyed ahead of SERVERPROPERTY and the other functions it shares a start with.
+                if (ctx.SubqueryMayOpen) Add("SELECT", 14, "Keyword", null, "SELECT", "SELECT", "0000:SELECT", priority: 80);
+                // Keyed after the clause keywords: one letter keeps FROM, OVER and ORDER BY first; two letters lift these (the renderer's tier).
+                if (ctx.LineKeywords is { } line)
+                    for (var i = 0; i < line.Count; i++) Add(line[i], 14, "Keyword", null, line[i], line[i], $"89{i:D2}:{line[i]}", priority: 80);
+                if (ctx.StatementMayStart) EmitKeywords(TsqlCatalog.StatementStarterKeywords, Add);
                 break;
         }
 
         var result = FinalizeResult(candidates, ctx.Typed, incomplete);
-        return ctx.NameFollowers is { } followers ? result with { NameFollowers = followers } : result;
+        if (ctx.NameFollowers is { } followers) result = result with { NameFollowers = followers };
+        if (ctx.TypesOnly) result = result with { TypesOnly = true };
+        if (ctx.StatementMayStart) result = result with { StatementMayStart = true, ContinuesQuery = ctx.ContinuesQuery ? true : null };
+        if (ctx.CaseOpen) result = result with { CaseOpen = true };
+        if (ctx.MergeOpen) result = result with { MergeOpen = true };
+        if (ctx.SortsFollow) result = result with { SortsFollow = true };
+        if (ctx.LineKeywords is { Count: > 0 } lineKeywords) result = result with { LineKeywords = lineKeywords };
+        if (ctx.Site is TsqlSiteKind.Keywords or TsqlSiteKind.ColumnOptions or TsqlSiteKind.AlterColumnOptions or TsqlSiteKind.MergeAction)
+            result = result with { KeywordsOnly = true };
+        return ctx.NamesOnly ? result with { NamesOnly = true } : result;
     }
 
     private sealed record Candidate(LanguageCompletionItem Item, int GroupPriority, string MatchTarget);

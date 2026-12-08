@@ -48,13 +48,19 @@ export interface QueryScope { readonly sources: readonly ScopeSource[]; readonly
  * - infoSchema: after `INFORMATION_SCHEMA.`, qualified by `qualifier` (dataset, project.dataset, or region).
  * - joinCondition: inside a `JOIN ... ON` or `USING` condition.
  * - unnestArg: inside `UNNEST(...)`, where array-typed columns rank ahead of scalars.
+ * - keywords: only these keywords can come next (a column's options after its type, a MERGE's actions after THEN).
  */
 export type CompletionSite =
   | { readonly kind: 'none' }
   | { readonly kind: 'object'; readonly qualifier: readonly string[] }
   | { readonly kind: 'member'; readonly qualifier: readonly string[] }
-  /** selectItemEnd: the word follows a complete select item (`SELECT COUNT(*) n`), so it is that item's alias or a keyword. */
-  | { readonly kind: 'expression'; readonly selectItemEnd?: boolean }
+  /**
+   * selectItemEnd: the word follows a complete select item (`SELECT COUNT(*) n`), so it is that item's alias or a keyword.
+   * columnName: a new name goes there: a column's in a table's definition (`CREATE TABLE d.t (a INT64, |`) or after
+   * `ADD COLUMN`, a routine's parameter (`CREATE FUNCTION d.f(|`), a renamed object's or column's after `RENAME ... TO`, or an
+   * option's at the start of an `OPTIONS(` entry (`OPTIONS(description = 'x', |`).
+   */
+  | { readonly kind: 'expression'; readonly selectItemEnd?: boolean; readonly columnName?: 'definition' | 'added' | 'parameter' | 'renamed' | 'option' }
   | { readonly kind: 'afterFromTable'; readonly hasAlias?: boolean; readonly inJoin?: boolean; readonly mergeUsing?: boolean }
   | { readonly kind: 'statementStart' }
   | { readonly kind: 'castType' }
@@ -63,6 +69,7 @@ export type CompletionSite =
   | { readonly kind: 'infoSchema'; readonly qualifier: readonly string[] }
   | { readonly kind: 'joinCondition'; readonly clause?: 'on' | 'using' }
   | { readonly kind: 'unnestArg' }
+  | { readonly kind: 'keywords'; readonly keywords: readonly string[] }
 
 /**
  * The word being completed: where it starts (the replace range runs from `start` to the caret, and on to `end`, the end of the
@@ -87,7 +94,16 @@ export interface CompletionRead {
   readonly qualifierStart?: number
   /** True when the caret is inside an `UNNEST(...)` argument (including `UNNEST(o.|)`), prioritizing ARRAY columns. */
   readonly preferArray?: boolean
+  /** What is open at the word, read from the statement's tokens; Enter's ranking uses it. */
+  readonly blocks?: OpenBlocks
 }
+
+/**
+ * What is open at a word, read from its statement's tokens: a CASE expression at the word's parenthesis level (`caseOpen`), the
+ * top level of a MERGE (`mergeOpen`), and a place where ASC or DESC can follow (`sortsFollow`: an ORDER BY at the word's level,
+ * or an index's or key's column list).
+ */
+export interface OpenBlocks { readonly caseOpen?: boolean; readonly mergeOpen?: boolean; readonly sortsFollow?: boolean }
 
 /** A name chain under the caret for hover: its parts, which part the caret is on, its span, whether it names a table (FROM), and
  *  whether a parenthesis follows it outside FROM (`call`: a function, which Go To Definition looks up as a routine). */

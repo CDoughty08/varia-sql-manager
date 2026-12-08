@@ -209,9 +209,15 @@ try {
   console.log('Language checks: equal prefix matches favor fields over globals, functions and keywords; an exact function match still ranks first.')
 
   // Enter accepts the highlighted suggestion, but in a list that opened as the user typed it starts a new line after a word
-  // typed in full or a table's new alias; in a list opened with Ctrl+Space it accepts.
+  // typed in full or a table's new alias; a prefix it accepts, and in a list opened with Ctrl+Space it always accepts.
   await setText(page, page, 'Cus')
   await page.keyboard.press('Control+Space')
+  await expect(suggestionOption(page, 'Customer')).toBeVisible()
+  await page.keyboard.press('Enter')
+  await expect.poll(() => text(page)).toBe('Customer')
+  await expect(editorLines(page)).toHaveCount(1)
+  await setText(page, page, 'Cu')
+  await page.keyboard.type('s')
   await expect(suggestionOption(page, 'Customer')).toBeVisible()
   await page.keyboard.press('Enter')
   await expect.poll(() => text(page)).toBe('Customer')

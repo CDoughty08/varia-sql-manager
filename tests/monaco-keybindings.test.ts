@@ -403,8 +403,9 @@ describe('Monaco runtime keybinding rules', () => {
       editor.setPosition({ lineNumber: 1, column: 27 })
       const keyValue = () => (editor as unknown as { _contextKeyService: { getContextKeyValue(key: string): unknown } })._contextKeyService.getContextKeyValue(suggestKeepsWordContextKey)
       const alias = { label: 'ON', insertText: 'ON' } as Monaco.languages.CompletionItem, typed = { label: 'O', insertText: 'O' } as Monaco.languages.CompletionItem
-      const names = { reserved: new Set(['ON']), plain: /^\w+$/ }
-      markListed([alias], names, { followers: ['ON', 'ORDER'], reserved: names.reserved })
+      const order = { label: 'ORDER BY', insertText: 'ORDER BY' } as Monaco.languages.CompletionItem
+      const names = { reserved: new Set(['ON']), plain: /^\w+$/, complete: new Set(['ON', 'ORDER']), types: new Set<string>(), openers: new Set<string>(), operandFollowers: new Set<string>(), statementStarters: new Set<string>() }
+      markListed([alias, order], names, { site: { followers: ['ON', 'ORDER'], reserved: names.reserved } })
       markListed([typed], names)
       // The fields Monaco's own Smart reads from the focused item, beside the provider's suggestion; the word runs from its
       // edit's start to the caret.
@@ -426,13 +427,24 @@ describe('Monaco runtime keybinding rules', () => {
       expect(keyValue()).toBe(false)
       focus(alias, 0)
       expect(keyValue()).toBe(false)
+      // A new list at the same version (asked again after a caret move) starts over, whichever item it focuses.
+      const relisted = { ...alias }
+      markListed([relisted], names, { site: { followers: ['ON', 'ORDER'], reserved: names.reserved } })
+      focus(relisted, 2)
+      expect(keyValue()).toBe(true)
       type('x')
       focus(alias, 0)
       expect(keyValue()).toBe(true)
       // The word is read as it is now: `or` starts ORDER, which can follow.
       replaceWord('or')
-      focus(alias, 0)
+      focus(order, 0)
       expect(keyValue()).toBe(false)
+      // While Monaco waits for the next answer it keeps the old list in view: the key follows the word as typed at once.
+      type('x')
+      expect(keyValue()).toBe(true)
+      replaceWord('or')
+      focus(alias, 0)
+      expect(keyValue()).toBe(true)
       // A list opened with Ctrl+Space accepts, as with Monaco's own Smart.
       replaceWord('o')
       focus(alias, 0)
@@ -441,15 +453,46 @@ describe('Monaco runtime keybinding rules', () => {
       focus(alias, 0)
       expect(keyValue()).toBe(false)
       Reflect.deleteProperty(controller.model, 'state')
-      // BigQuery's edit starts inside the backtick, which still makes the word quoted: a new line would split it.
+      // BigQuery's edit starts inside the backtick, and its reader marks the word quoted: a new line would split it.
+      const quotedAlias = { label: 'ON', insertText: 'ON' } as Monaco.languages.CompletionItem
+      markListed([quotedAlias], names, { site: { followers: ['ON', 'ORDER'], reserved: names.reserved }, quoted: true })
       editor.executeEdits('test', [{ range: model.getFullModelRange(), text: 'SELECT * FROM t `o`' }])
       editor.setPosition({ lineNumber: 1, column: 19 })
-      widget._onDidFocus.fire({ item: { completion: alias, editStart: { lineNumber: 1, column: 18 }, editInsertEnd: { lineNumber: 1, column: 19 }, editReplaceEnd: { lineNumber: 1, column: 19 }, provider: {} }, index: 0 })
+      widget._onDidFocus.fire({ item: { completion: quotedAlias, editStart: { lineNumber: 1, column: 18 }, editInsertEnd: { lineNumber: 1, column: 19 }, editReplaceEnd: { lineNumber: 1, column: 19 }, provider: {} }, index: 0 })
       expect(keyValue()).toBe(false)
       editor.executeEdits('test', [{ range: model.getFullModelRange(), text: 'SELECT * FROM dbo.Orders o' }])
       editor.setPosition({ lineNumber: 1, column: 27 })
       focus({ label: 'x', insertText: 'x' }, 0)
       expect(keyValue()).toBe(false)
+      // With nothing typed, Enter keeps a new line, except just after a dot, where a member is about to be named.
+      const empty = (text: string) => {
+        editor.executeEdits('test', [{ range: model.getFullModelRange(), text }])
+        const caret = { lineNumber: 1, column: text.length + 1 }
+        editor.setPosition(caret)
+        widget._onDidFocus.fire({ item: { completion: alias, editStart: caret, editInsertEnd: caret, editReplaceEnd: caret, provider: {} }, index: 0 })
+        return keyValue()
+      }
+      expect(empty('SELECT `id`')).toBe(true)
+      expect(empty('SELECT * FROM dbo.')).toBe(false)
+      // A word after a dot is a member's name, so a keyword's spelling does not keep it; inside a backticked path it is
+      // quoted too, so a new line would split the path.
+      const typedAt = (text: string, start: number, completion: object) => {
+        editor.executeEdits('test', [{ range: model.getFullModelRange(), text }])
+        const caret = { lineNumber: 1, column: text.indexOf('|') + 1 }
+        editor.executeEdits('test', [{ range: new monaco.Range(1, caret.column, 1, caret.column + 1), text: '' }])
+        editor.setPosition(caret)
+        widget._onDidFocus.fire({ item: { completion, editStart: { lineNumber: 1, column: start }, editInsertEnd: caret, editReplaceEnd: caret, provider: {} }, index: 0 })
+        return keyValue()
+      }
+      const orderId = { label: 'OrderId', insertText: 'OrderId' } as Monaco.languages.CompletionItem
+      markListed([orderId], names)
+      expect(typedAt('SELECT order|', 8, orderId)).toBe(true)
+      expect(typedAt('SELECT t.order|', 10, orderId)).toBe(false)
+      const tableName = { label: 'orders', insertText: 'orders' } as Monaco.languages.CompletionItem
+      markListed([tableName], names, { namesOnly: true, quoted: true })
+      expect(typedAt('SELECT * FROM `p.sales.or|`', 24, tableName)).toBe(false)
+      // A backtick in a string earlier on the line is no quote: the alias still keeps its letter.
+      expect(typedAt("PRINT 'x`'; SELECT * FROM dbo.Orders o|", 39, alias)).toBe(true)
       // With Enter on On, Monaco's own rule always accepts; on Off it never does.
       editor.updateOptions({ acceptSuggestionOnEnter: 'on' })
       focus(alias, 0)

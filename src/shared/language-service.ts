@@ -45,8 +45,14 @@ export const languageCompletionItemSchema = z.object({
   textEdit: z.object({ range: languageRangeSchema, newText: z.string().max(65_536) }).strict().optional()
 }).strict()
 // nameFollowers: a new name (an alias) may be written at the caret, and these keywords can follow there; suggest-enter.ts
-// decides from them whether Enter keeps the typed word rather than accepting a suggestion.
-export const languageCompletionsSchema = z.object({ items: z.array(languageCompletionItemSchema).max(languageLimits.completionItems), isIncomplete: z.boolean(), nameFollowers: z.array(z.string().max(32)).max(64).optional() }).strict()
+// decides from them whether Enter keeps the typed word rather than accepting a suggestion. namesOnly: only a name can be written
+// at the caret, so a typed word that spells a keyword is still the start of a name. typesOnly: only a data type can be written
+// there, so only a type's name typed in full keeps its spelling. statementMayStart: the word starts its line after a finished
+// statement, so a new statement may begin there. continuesQuery: the open statement is a query or DML one, whose clauses may go on.
+// caseOpen, mergeOpen, sortsFollow: what is open at the word, as shared/completion/model.ts's OpenBlocks describes. keywordsOnly:
+// only the listed keywords can go at the word, so a word that starts one is that keyword's start (`FOR in` accepts INSERT).
+// lineKeywords: where a statement may start, what the open statement may still take there (a cursor FETCH's INTO).
+export const languageCompletionsSchema = z.object({ items: z.array(languageCompletionItemSchema).max(languageLimits.completionItems), isIncomplete: z.boolean(), nameFollowers: z.array(z.string().max(32)).max(64).optional(), namesOnly: z.boolean().optional(), typesOnly: z.boolean().optional(), statementMayStart: z.boolean().optional(), continuesQuery: z.boolean().optional(), caseOpen: z.boolean().optional(), mergeOpen: z.boolean().optional(), sortsFollow: z.boolean().optional(), keywordsOnly: z.boolean().optional(), lineKeywords: z.array(z.string().max(32)).max(16).optional() }).strict()
 export type LanguageCompletionItem = z.infer<typeof languageCompletionItemSchema>
 export type LanguageCompletions = z.infer<typeof languageCompletionsSchema>
 export const languageHoverSchema = z.object({ contents: z.string().max(65_536), range: languageRangeSchema.optional() }).strict().nullable()

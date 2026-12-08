@@ -10,7 +10,7 @@ import { boundedLookup, childrenOf, sameName, ScopeResolver } from '../../../sha
 import type { BigQueryIndexScope, ObjectIndexStatus } from '../../../shared/explorer/search'
 import type { BigQueryScopeRefreshResult } from '../search/ObjectSearchService'
 import { googleSqlCaseSensitiveKinds, googleSqlDialect, googleSqlSelectItemFollowers, googleSqlSourceFollowers, quoteGoogleSqlName } from '../../../shared/googlesql/dialect'
-import { googleSqlReservedKeywords } from '../../../shared/googlesql/catalog'
+import { googleSqlDateParts, googleSqlKeywords, googleSqlReservedKeywords, googleSqlTypes } from '../../../shared/googlesql/catalog'
 import { readGoogleSqlCompletion, readGoogleSqlHover, readGoogleSqlStatementSources, scanGoogleSqlDocument, updateGoogleSqlDocumentScan, type GoogleSqlDocumentScan } from '../../../shared/googlesql/scope'
 import { languageLimits } from '../../../shared/language-service'
 import { jumpLookupLimits, languageHydrateLimits, languageLookupLimits, type LanguageHydrateOutcome, type LanguageLookupAnswer, type LanguageLookupItem, type LanguageLookupPath } from '../../../shared/language-lookup'
@@ -22,14 +22,41 @@ import { isBigQueryConnection, isLiveConnection } from '../services/connection-a
 import type { DocumentService } from '../services/documents'
 import { definitionErrors } from './definition'
 import { googleSqlLanguageId } from './googlesql'
-import { markExactCase, markListed, watchSuggestFocus, type DialectNames, type NameSite } from './suggest-enter'
+import { markExactCase, markListed, rankKeywordsFirst, watchSuggestFocus, type DialectNames, type NameSite } from './suggest-enter'
 
 const googleSqlReserved: ReadonlySet<string> = new Set(googleSqlReservedKeywords)
 /** Where a new name may be written in GoogleSQL, for Enter (suggest-enter.ts): a FROM item's alias or a select item's. */
 const sourceAliasSite: NameSite = { followers: googleSqlSourceFollowers, reserved: googleSqlReserved }
 const selectAliasSite: NameSite = { followers: googleSqlSelectItemFollowers, reserved: googleSqlReserved }
+/**
+ * A new name: a column's, where a table's definition may take a constraint instead and ADD COLUMN IF NOT EXISTS; a procedure's
+ * parameter, which may take its mode first; a name after RENAME ... TO; an option's name in OPTIONS(.
+ */
+const columnSites: Readonly<Record<'definition' | 'added' | 'parameter' | 'renamed' | 'option', NameSite>> = {
+  definition: { followers: ['PRIMARY', 'FOREIGN', 'CONSTRAINT'], reserved: googleSqlReserved },
+  added: { followers: ['IF'], reserved: googleSqlReserved },
+  parameter: { followers: ['IN', 'OUT', 'INOUT'], reserved: googleSqlReserved },
+  renamed: { followers: [], reserved: googleSqlReserved },
+  option: { followers: [], reserved: googleSqlReserved }
+}
 /** GoogleSQL's names for Enter: an unquoted identifier is letters, digits and underscores, not starting with a digit. */
-const googleSqlNames: DialectNames = { reserved: googleSqlReserved, plain: /^[A-Za-z_][A-Za-z0-9_]*$/ }
+const googleSqlNames: DialectNames = {
+  reserved: googleSqlReserved, plain: /^[A-Za-z_][A-Za-z0-9_]*$/,
+  complete: new Set([...googleSqlReservedKeywords, ...googleSqlKeywords, ...googleSqlTypes, ...googleSqlDateParts]), types: new Set(googleSqlTypes),
+  // Words that can come first where a table's name goes: MERGE INTO, INSERT INTO, DELETE FROM, CREATE TABLE IF, FROM UNNEST.
+  openers: new Set(['INTO', 'FROM', 'IF', 'UNNEST', 'TABLE']),
+  operandFollowers: new Set(`AND OR NOT IS IN LIKE BETWEEN ASC DESC THEN ELSE END FROM WHERE GROUP HAVING QUALIFY WINDOW ORDER LIMIT OFFSET UNION
+    EXCEPT INTERSECT AS ON USING JOIN INNER LEFT RIGHT FULL CROSS OUTER COLLATE ESCAPE OVER TABLESAMPLE PIVOT UNPIVOT`.split(/\s+/)),
+  // GoogleSQL needs a semicolon between statements, so none starts after a finished value.
+  statementStarters: new Set<string>()
+}
+/**
+ * A typed backtick that closes a name: it finishes the name, so nothing is listed after it. Read from the lexer's tokens, so a
+ * backtick inside a string or comment does not count.
+ */
+function closesBacktick(scan: GoogleSqlDocumentScan, offset: number, context: Monaco.languages.CompletionContext | undefined): boolean {
+  return context?.triggerCharacter === '`' && scan.tokens.some(token => token.kind === 'quotedIdentifier' && !token.open && token.end === offset)
+}
 type LookupApi = Pick<VariaApi, 'languageLookup'> & Partial<Pick<VariaApi, 'languageHydrate' | 'languageCancel'>>
 /** Scoped Monaco command ids for one-click JIT hydration and starring on unstarred external BigQuery projects. */
 export const hydrateTableCommandId = 'varia.bigquery.hydrateTable'
@@ -162,11 +189,12 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
     super({ errors: new Map(), indexErrors: new Map(), indexes: new Map(), refreshing: new Set() })
     this.bindings.push(monaco.languages.registerCompletionItemProvider(googleSqlLanguageId, {
       triggerCharacters: ['.', '`', '@'],
-      provideCompletionItems: async (model, position, _context, token) => {
+      provideCompletionItems: async (model, position, context, token) => {
         const target = this.target(model)
         if (!target || token.isCancellationRequested) return { suggestions: [] }
         const offset = model.getOffsetAt(position), version = model.getVersionId()
         const { text, scan } = this.scanModel(model, version)
+        if (closesBacktick(scan, offset, context)) return { suggestions: [] }
         let read: ReturnType<typeof readGoogleSqlCompletion>
         try { read = readGoogleSqlCompletion(text, offset, scan) } catch { return { incomplete: true, suggestions: [] } }
         if (read.site.kind === 'none') return { suggestions: [] }
@@ -283,8 +311,8 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
             endColumn: position.column + 1
           }) === '`'
 
-        // A typed backtick starts a name, never a keyword: listing TABLESAMPLE inside one would let Enter put it there.
-        const suggestions = (read.word.quoted ? list.items.filter(item => item.kind !== 'keyword') : list.items).map(item => {
+        // A typed backtick starts a name, never a keyword or built-in function: listing TABLESAMPLE inside one would let Enter put it there.
+        const suggestions = (read.word.quoted ? list.items.filter(item => item.kind !== 'keyword' && item.kind !== 'function') : list.items).map(item => {
           const monacoItem = suggestion(monaco, model, item, { insert, replace }, read.word, canExitBacktick, projectRanks)
           const meta = resolveMetaFor(item, read, target, projectRanks)
           if (meta) this.resolveMeta.set(monacoItem, meta)
@@ -328,8 +356,16 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
         // Every site that reads the index stays incomplete while building; non-empty lists stay incomplete so exact matches re-rank via LookupCache.
         const asksIndex = read.site.kind === 'object' || read.site.kind === 'member' || read.site.kind === 'expression' || read.site.kind === 'joinCondition' || read.site.kind === 'unnestArg'
         const building = target.key && asksIndex ? this.caches.get(target.key)?.index !== 'ready' : false
-        markListed(suggestions, googleSqlNames, read.site.kind === 'afterFromTable' && !read.site.hasAlias ? sourceAliasSite
-          : read.site.kind === 'expression' && read.site.selectItemEnd ? selectAliasSite : undefined)
+        const site = read.site.kind === 'afterFromTable' && !read.site.hasAlias ? sourceAliasSite
+          : read.site.kind === 'expression' && read.site.columnName ? columnSites[read.site.columnName]
+            : read.site.kind === 'expression' && read.site.selectItemEnd ? selectAliasSite : undefined
+        const kinds = { keyword: monaco.languages.CompletionItemKind.Keyword, function: monaco.languages.CompletionItemKind.Function }
+        const after = rankKeywordsFirst(suggestions, kinds, read.word.typed, { followers: site?.followers, names: googleSqlNames, before: text.slice(Math.max(0, read.word.start - 4000), read.word.start), blocks: read.blocks })
+        markListed(suggestions, googleSqlNames, {
+          site,
+          namesOnly: read.site.kind === 'object' || read.site.kind === 'member', typesOnly: read.site.kind === 'castType', quoted: read.word.quoted, keywordKind: kinds.keyword,
+          afterValue: after !== undefined, afterIs: after === 'is', keywordsOnly: read.site.kind === 'keywords'
+        })
         watchSuggestFocus(monaco, model)
         return {
           incomplete: suggestions.length > 0 || list.incomplete || anyLoading || !!jumpAnswer?.truncated || jumpAnswer?.state === 'loading' || building,
