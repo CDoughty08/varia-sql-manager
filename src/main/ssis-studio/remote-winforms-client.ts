@@ -230,6 +230,9 @@ function isUserKeyError(error: unknown): boolean {
   return /\bUserKey\b|\bDPAPI\b/i.test(msg)
 }
 
+const NON_EMPTY_SALT_ATTR_RE = /\b(?:[A-Za-z_][\w.-]*:)?Salt\s*=\s*(?:"[^"]*\S[^"]*"|'[^']*\S[^']*')/i
+const NON_EMPTY_IV_ATTR_RE = /\b(?:[A-Za-z_][\w.-]*:)?IV\s*=\s*(?:"[^"]*\S[^"]*"|'[^']*\S[^']*')/i
+
 function hasSaltlessEncryptedData(packageXml: string): boolean {
   const trimmed = packageXml.trimStart().replace(/^\uFEFF/, '')
   if (!trimmed) return false
@@ -237,7 +240,7 @@ function hasSaltlessEncryptedData(packageXml: string): boolean {
   let match: RegExpExecArray | null
   while ((match = encTagRegex.exec(trimmed)) !== null) {
     const attrs = match[1] ?? ''
-    if (!/\b(?:[A-Za-z_][\w.-]*:)?Salt\s*=/i.test(attrs)) return true
+    if (!NON_EMPTY_SALT_ATTR_RE.test(attrs)) return true
   }
   return false
 }
@@ -263,8 +266,17 @@ function looksLikeUserKeyXml(packageXml: string): boolean {
     const rootAttrs = rootExecMatch[1] ?? ''
     const hasAttrProt = /\b(?:[A-Za-z_][\w.-]*:)?ProtectionLevel\s*=/i.test(rootAttrs)
     const hasPropProt = /<(?:[A-Za-z_][\w.-]*:)?Property\b[^>]*\b(?:[A-Za-z_][\w.-]*:)?Name\s*=\s*["']ProtectionLevel["'][^>]*>/i.test(trimmed)
-    const hasPwdPayload = /<\s*(?:[A-Za-z_][\w.-]*:)?EncryptedData\b[^>]*\b(?:[A-Za-z_][\w.-]*:)?Salt\s*=/i.test(trimmed)
-      || (/\b(?:[A-Za-z_][\w.-]*:)?Salt\s*=/i.test(trimmed) && /\b(?:[A-Za-z_][\w.-]*:)?IV\s*=/i.test(trimmed))
+    const encTagRegex = /<\s*(?:[A-Za-z_][\w.-]*:)?EncryptedData\b([^>]*)>/gi
+    let hasSaltedEncryptedData = false
+    let encMatch: RegExpExecArray | null
+    while ((encMatch = encTagRegex.exec(trimmed)) !== null) {
+      if (NON_EMPTY_SALT_ATTR_RE.test(encMatch[1] ?? '')) {
+        hasSaltedEncryptedData = true
+        break
+      }
+    }
+    const hasPwdPayload = hasSaltedEncryptedData
+      || (NON_EMPTY_SALT_ATTR_RE.test(trimmed) && NON_EMPTY_IV_ATTR_RE.test(trimmed))
     if (!hasAttrProt && !hasPropProt && !hasPwdPayload) return true
   }
   return false

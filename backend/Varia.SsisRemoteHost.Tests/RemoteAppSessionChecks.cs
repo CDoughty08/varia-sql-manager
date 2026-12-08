@@ -572,6 +572,23 @@ internal static class RemoteAppSessionChecks
             check(allowOmitted.Succeeded && allowOmitted.SessionId is not null,
                 "Omitted default ProtectionLevel accepted on Tier 2B when allowUserKey=true");
 
+            // 3c. Duplicate / conflicting ProtectionLevel declarations (Round 3):
+            //     Format 2/6 duplicate properties (0 then 1) and mixed root attribute (0) + child property (1) MUST fail closed!
+            const string dupPropUserKeyXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Property DTS:Name=\"ProtectionLevel\">0</DTS:Property><DTS:Property DTS:Name=\"ProtectionLevel\">1</DTS:Property></DTS:Executable>";
+            const string mixedAttrPropUserKeyXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\"><DTS:Property DTS:Name=\"ProtectionLevel\">1</DTS:Property></DTS:Executable>";
+
+            var denyDupProp = remoteApp.CreateSession(thumb, "127.0.0.1", new RemoteAppSessionCreateRequest(
+                "task", "16.0", Convert.ToBase64String(Encoding.UTF8.GetBytes(dupPropUserKeyXml)),
+                null, null, "CustomTask", null, null, AllowUserKey: false));
+            check(!denyDupProp.Succeeded && denyDupProp.HttpStatusCode == 403 && denyDupProp.ErrorCode == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"Duplicate ProtectionLevel properties (0 then 1) rejected fail-closed when allowUserKey=false (got {denyDupProp.HttpStatusCode} {denyDupProp.ErrorCode})");
+
+            var denyMixedAttrProp = remoteApp.CreateSession(thumb, "127.0.0.1", new RemoteAppSessionCreateRequest(
+                "task", "16.0", Convert.ToBase64String(Encoding.UTF8.GetBytes(mixedAttrPropUserKeyXml)),
+                null, null, "CustomTask", null, null, AllowUserKey: false));
+            check(!denyMixedAttrProp.Succeeded && denyMixedAttrProp.HttpStatusCode == 403 && denyMixedAttrProp.ErrorCode == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"Mixed root ProtectionLevel=0 + child Property ProtectionLevel=1 rejected fail-closed when allowUserKey=false (got {denyMixedAttrProp.HttpStatusCode} {denyMixedAttrProp.ErrorCode})");
+
             // 4. STRICT SECURITY BOUNDARY: RemoteSessionBridge MUST reject allowUserKey=true on Tier 2A embedded stream
             //    AND every service-hosted RPC (validate, execute, metadataRefresh, extensionInspect)!
             var forbiddenRpcMethods = new[]

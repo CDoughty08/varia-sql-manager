@@ -814,13 +814,29 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             IgnoreProcessingInstructions = true
         };
 
-        string? protectionLevelRaw = null;
+        var hasDeclaredProt = false;
+        var anyUserKeyProt = false;
+        var anyPasswordProt = false;
         var rootIsEncryptedData = false;
         var rootIsExecutable = false;
         var rootHasSalt = false;
         var hasDpapiEncryptedData = false;
         var hasPasswordEncryptedData = false;
         var hasInlineSaltIv = false;
+        static bool IsUserKeyToken(string? v)
+        {
+            var t = (v ?? string.Empty).Trim();
+            return t == "1" || t == "4"
+                || t.Equals("EncryptSensitiveWithUserKey", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("EncryptAllWithUserKey", StringComparison.OrdinalIgnoreCase);
+        }
+        static bool IsPasswordToken(string? v)
+        {
+            var t = (v ?? string.Empty).Trim();
+            return t == "2" || t == "3"
+                || t.Equals("EncryptSensitiveWithPassword", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("EncryptAllWithPassword", StringComparison.OrdinalIgnoreCase);
+        }
         try
         {
             using var sr = new StringReader(xml);
@@ -849,13 +865,18 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                     else if (localName == "Executable")
                     {
                         rootIsExecutable = true;
-                        protectionLevelRaw = reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/Dts")
+                        var attrProt = (reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/Dts")
                             ?? reader.GetAttribute("DTS:ProtectionLevel")
-                            ?? reader.GetAttribute("ProtectionLevel");
+                            ?? reader.GetAttribute("ProtectionLevel"))?.Trim();
+                        if (!string.IsNullOrEmpty(attrProt))
+                        {
+                            hasDeclaredProt = true;
+                            if (IsUserKeyToken(attrProt)) anyUserKeyProt = true;
+                            else if (IsPasswordToken(attrProt)) anyPasswordProt = true;
+                        }
                     }
                 }
-                else if (protectionLevelRaw is null
-                    && !rootIsEncryptedData
+                else if (!rootIsEncryptedData
                     && rootDepth >= 0
                     && currentDepth == rootDepth + 1
                     && localName == "Property")
@@ -865,7 +886,13 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                         ?? reader.GetAttribute("Name");
                     if (string.Equals(propName, "ProtectionLevel", StringComparison.OrdinalIgnoreCase))
                     {
-                        protectionLevelRaw = reader.ReadElementContentAsString()?.Trim();
+                        var propProt = reader.ReadElementContentAsString()?.Trim();
+                        if (!string.IsNullOrEmpty(propProt))
+                        {
+                            hasDeclaredProt = true;
+                            if (IsUserKeyToken(propProt)) anyUserKeyProt = true;
+                            else if (IsPasswordToken(propProt)) anyPasswordProt = true;
+                        }
                         // ReadElementContentAsString leaves the reader positioned on the next sibling node;
                         // do not advance again before inspecting it!
                         needRead = false;
@@ -892,14 +919,11 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             return false;
         }
 
-        // Unconditionally flag any saltless DPAPI <EncryptedData> even if ProtectionLevel claims password mode!
-        if (hasDpapiEncryptedData) return true;
+        // Unconditionally flag any saltless DPAPI <EncryptedData> or any UserKey ProtectionLevel declaration
+        // (even if paired with a conflicting ProtectionLevel="0"/"2" attribute or earlier sibling property)!
+        if (hasDpapiEncryptedData || anyUserKeyProt) return true;
 
-        var prot = (protectionLevelRaw ?? string.Empty).Trim();
-        var hasDeclaredProt = prot.Length > 0;
-        var isPasswordProtected = prot == "2" || prot == "3"
-            || prot.Equals("EncryptSensitiveWithPassword", StringComparison.OrdinalIgnoreCase)
-            || prot.Equals("EncryptAllWithPassword", StringComparison.OrdinalIgnoreCase)
+        var isPasswordProtected = anyPasswordProt
             || (rootIsEncryptedData && rootHasSalt)
             || hasPasswordEncryptedData
             || hasInlineSaltIv;
@@ -907,12 +931,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
 
         // ManagedDTS defaults an omitted ProtectionLevel on <DTS:Executable> to EncryptSensitiveWithUserKey (1).
         var isDefaultOmittedUserKey = !hasDeclaredProt && rootIsExecutable && !rootIsEncryptedData;
-        var isUserKeyProt = prot == "1" || prot == "4"
-            || prot.Equals("EncryptSensitiveWithUserKey", StringComparison.OrdinalIgnoreCase)
-            || prot.Equals("EncryptAllWithUserKey", StringComparison.OrdinalIgnoreCase)
-            || (rootIsEncryptedData && !rootHasSalt)
-            || isDefaultOmittedUserKey;
-        return isUserKeyProt;
+        return (rootIsEncryptedData && !rootHasSalt) || isDefaultOmittedUserKey;
     }
 
     private static string? ReadOptionalSalt(XmlReader reader) =>

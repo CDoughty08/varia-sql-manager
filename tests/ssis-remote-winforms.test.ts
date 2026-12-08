@@ -1508,6 +1508,43 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
     expect(omittedApplyCalls[0]?.allowUserKeyForRemoteApp).toBe(true)
     await omittedClient.cleanupAll()
 
+    // 2b. Empty/whitespace Salt="" on <EncryptedData> MUST be treated as saltless DPAPI (matching C# string.IsNullOrWhiteSpace):
+    const emptySaltXml = '<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ProtectionLevel="2"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#" Salt="   "><CipherData><CipherValue>DPAPI_EMPTY_SALT</CipherValue></CipherData></EncryptedData></DTS:Executable>'
+    const emptySaltClient = new RemoteWinFormsClient({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-empty-salt',
+          canonicalRoot: '/Users/dev/etl',
+          canonicalPath: '/Users/dev/etl/EmptySalt.dtsx',
+          relativePath: 'EmptySalt.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }),
+        invokeBackend: vi.fn(async () => ({
+          packageName: 'EmptySalt',
+          protectionLevel: 'EncryptSensitiveWithPassword',
+          cleanGitMode: true,
+          packageXml: emptySaltXml
+        })) as never,
+        updatePackageMetadata: vi.fn()
+      },
+      trust: { isTrusted: async () => true },
+      router,
+      registry: {
+        getProfileView: () => undefined,
+        createRemoteAppSession: vi.fn(),
+        awaitRemoteAppSession: vi.fn()
+      },
+      platform: 'darwin'
+    })
+    await expect(emptySaltClient.open({
+      packageId: 'pkg-empty-salt',
+      targetKind: 'task',
+      taskName: 'CustomTask',
+      targetId: 'remote:rds-r2-host',
+      mode: 'embedded-stream'
+    })).rejects.toMatchObject({ code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL' })
+    await emptySaltClient.cleanupAll()
+
     // 3. Renderer modal event bootstrap from null (when SsisWinFormsService routes into Tier 2A or Tier 2B):
     const readyEv: SsisRemoteWinFormsEvent = {
       type: 'winforms.sessionReady',

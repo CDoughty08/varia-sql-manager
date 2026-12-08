@@ -539,12 +539,16 @@ internal static class RemoteWinFormsChecks
         const string compactFormat2DpapiXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Property DTS:Name=\"ProtectionLevel\">0</DTS:Property><EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>DPAPI_COMPACT</CipherValue></CipherData></EncryptedData></DTS:Executable>";
         const string craftedProt2SaltlessXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"2\"><EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>DPAPI_CRAFTED</CipherValue></CipherData></EncryptedData></DTS:Executable>";
         const string omittedProtDefaultXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"OmittedDefaultPkg\"></DTS:Executable>";
+        const string dupPropUserKeyXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Property DTS:Name=\"ProtectionLevel\">0</DTS:Property><DTS:Property DTS:Name=\"ProtectionLevel\">1</DTS:Property></DTS:Executable>";
+        const string mixedAttrPropUserKeyXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\"><DTS:Property DTS:Name=\"ProtectionLevel\">1</DTS:Property></DTS:Executable>";
 
         foreach (var (label, xml) in new[]
         {
             ("compact Format 2/6 DPAPI", compactFormat2DpapiXml),
             ("crafted ProtectionLevel=2 + saltless DPAPI", craftedProt2SaltlessXml),
-            ("omitted-default ProtectionLevel", omittedProtDefaultXml)
+            ("omitted-default ProtectionLevel", omittedProtDefaultXml),
+            ("duplicate Format 2/6 ProtectionLevel (0 then 1)", dupPropUserKeyXml),
+            ("mixed root ProtectionLevel=0 + child Property 1", mixedAttrPropUserKeyXml)
         })
         {
             string? metaErr = null;

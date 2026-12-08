@@ -301,13 +301,29 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
             IgnoreProcessingInstructions = true
         };
 
-        string? protectionLevelRaw = null;
+        var hasDeclaredProt = false;
+        var anyUserKeyProt = false;
+        var anyPasswordProt = false;
         var rootIsEncryptedData = false;
         var rootIsExecutable = false;
         var rootHasSalt = false;
         var hasDpapiEncryptedData = false;
         var hasPasswordEncryptedData = false;
         var hasInlineSaltIv = false;
+        static bool IsUserKeyToken(string? v)
+        {
+            var t = (v ?? string.Empty).Trim();
+            return t == "1" || t == "4"
+                || t.Equals("EncryptSensitiveWithUserKey", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("EncryptAllWithUserKey", StringComparison.OrdinalIgnoreCase);
+        }
+        static bool IsPasswordToken(string? v)
+        {
+            var t = (v ?? string.Empty).Trim();
+            return t == "2" || t == "3"
+                || t.Equals("EncryptSensitiveWithPassword", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("EncryptAllWithPassword", StringComparison.OrdinalIgnoreCase);
+        }
         try
         {
             using var sr = new StringReader(packageXml);
@@ -337,13 +353,18 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                     else if (localName == "Executable")
                     {
                         rootIsExecutable = true;
-                        protectionLevelRaw = reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/Dts")
+                        var attrProt = (reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/Dts")
                             ?? reader.GetAttribute("DTS:ProtectionLevel")
-                            ?? reader.GetAttribute("ProtectionLevel");
+                            ?? reader.GetAttribute("ProtectionLevel"))?.Trim();
+                        if (!string.IsNullOrEmpty(attrProt))
+                        {
+                            hasDeclaredProt = true;
+                            if (IsUserKeyToken(attrProt)) anyUserKeyProt = true;
+                            else if (IsPasswordToken(attrProt)) anyPasswordProt = true;
+                        }
                     }
                 }
-                else if (protectionLevelRaw is null
-                    && !rootIsEncryptedData
+                else if (!rootIsEncryptedData
                     && rootDepth >= 0
                     && currentDepth == rootDepth + 1
                     && localName == "Property")
@@ -353,7 +374,13 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                         ?? reader.GetAttribute("Name");
                     if (string.Equals(propName, "ProtectionLevel", StringComparison.OrdinalIgnoreCase))
                     {
-                        protectionLevelRaw = reader.ReadElementContentAsString()?.Trim();
+                        var propProt = reader.ReadElementContentAsString()?.Trim();
+                        if (!string.IsNullOrEmpty(propProt))
+                        {
+                            hasDeclaredProt = true;
+                            if (IsUserKeyToken(propProt)) anyUserKeyProt = true;
+                            else if (IsPasswordToken(propProt)) anyPasswordProt = true;
+                        }
                         // ReadElementContentAsString leaves the reader positioned on the next sibling node;
                         // do not skip over an immediately following <EncryptedData> element in compact XML!
                         needRead = false;
@@ -383,18 +410,11 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
             throw new RequestException("INVALID_PARAMS", "Package XML is malformed: " + ex.Message);
         }
 
-        var prot = (protectionLevelRaw ?? string.Empty).Trim();
-        var hasDeclaredProt = prot.Length > 0;
-        var isPasswordProtected = prot == "2" || prot == "3"
-            || prot.Equals("EncryptSensitiveWithPassword", StringComparison.OrdinalIgnoreCase)
-            || prot.Equals("EncryptAllWithPassword", StringComparison.OrdinalIgnoreCase)
-            || (rootIsEncryptedData && rootHasSalt);
+        var isPasswordProtected = anyPasswordProt || (rootIsEncryptedData && rootHasSalt);
 
         // ManagedDTS defaults an omitted ProtectionLevel on <DTS:Executable> to EncryptSensitiveWithUserKey (1).
         var isDefaultOmittedUserKey = !hasDeclaredProt && rootIsExecutable && !rootIsEncryptedData && !hasPasswordEncryptedData && !hasInlineSaltIv;
-        var isUserKeyProt = prot == "1" || prot == "4"
-            || prot.Equals("EncryptSensitiveWithUserKey", StringComparison.OrdinalIgnoreCase)
-            || prot.Equals("EncryptAllWithUserKey", StringComparison.OrdinalIgnoreCase)
+        var isUserKeyProt = anyUserKeyProt
             || (rootIsEncryptedData && !rootHasSalt)
             || isDefaultOmittedUserKey;
 
