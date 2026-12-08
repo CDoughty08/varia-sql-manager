@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
 using Microsoft.Data.SqlClient;
 using Varia.Backend.Explorer;
 using Varia.Backend.Ssis;
@@ -759,6 +761,101 @@ internal static class SsisDeployChecks
             .Where(b => b.Name.Equals("bin/VariaProxyWorker.dll", StringComparison.OrdinalIgnoreCase)).ToList();
         check(dedupWorkers.Count == 1 && dedupWorkers[0].Bytes.SequenceEqual(workerV2),
             "Re-injecting a Tier B worker binary replaces existing case-insensitive BinaryItems entry without duplicates");
+
+        // Regression #12 (Issue #10): @Project.manifest normalizes COM/SSDT Boolean (-1/0/True/False) and US DateTime
+        // package parameter values to XSD-valid XmlConvert formats so ManagedDTS Project.OpenProject succeeds.
+        var (boolProjDir, boolDtproj, boolPkgPath) = ScaffoldSampleProject(root, "BoolManifestProj", includeScriptTask: false, includeTierBManifest: false);
+        var boolPkg = DtsxSerializer.Parse(File.ReadAllText(boolPkgPath));
+        boolPkg.PackageParameters.Add(new DtsxPackageParameter
+        {
+            ObjectName = "FlagNegOne",
+            DtsId = "{11111111-1111-1111-1111-111111111101}",
+            DataType = 11, // VT_BOOL -> TypeCode.Boolean (3)
+            Value = "-1",
+        });
+        boolPkg.PackageParameters.Add(new DtsxPackageParameter
+        {
+            ObjectName = "FlagZero",
+            DtsId = "{11111111-1111-1111-1111-111111111102}",
+            DataType = 11,
+            Value = "0",
+        });
+        boolPkg.PackageParameters.Add(new DtsxPackageParameter
+        {
+            ObjectName = "FlagTitleCase",
+            DtsId = "{11111111-1111-1111-1111-111111111103}",
+            DataType = 11,
+            Value = "True",
+        });
+        boolPkg.PackageParameters.Add(new DtsxPackageParameter
+        {
+            ObjectName = "CutoffDateUs",
+            DtsId = "{11111111-1111-1111-1111-111111111104}",
+            DataType = 7, // VT_DATE -> TypeCode.DateTime (16)
+            Value = "1/15/2026 12:00:00 AM",
+        });
+        File.WriteAllText(boolPkgPath, DtsxSerializer.Write(boolPkg, DtsxSaveMode.CleanGit), new UTF8Encoding(false));
+
+        using (var boolStream = new MemoryStream())
+        {
+            IspacBuilder.BuildToStream(new IspacBuildRequest(root, boolDtproj, Configuration: "Validation", ProtectionLevelOverride: SsisProtectionLevel.ServerStorage), boolStream);
+            boolStream.Position = 0;
+            using var zip = new ZipArchive(boolStream, ZipArchiveMode.Read);
+            var manifestEntry = zip.GetEntry(IspacLimits.ProjectManifestEntryName)!;
+            using var mr = new StreamReader(manifestEntry.Open(), Encoding.UTF8);
+            var manifestDoc = XDocument.Parse(mr.ReadToEnd());
+            var paramValues = manifestDoc.Descendants()
+                .Where(e => e.Name.LocalName == "Parameter")
+                .ToDictionary(
+                    e => e.Attributes().First(a => a.Name.LocalName == "Name").Value,
+                    e => e.Descendants().First(p => p.Name.LocalName == "Property" && p.Attributes().Any(a => a.Name.LocalName == "Name" && a.Value == "Value")).Value,
+                    StringComparer.Ordinal);
+            check(paramValues["FlagNegOne"] == "true" && XmlConvert.ToBoolean(paramValues["FlagNegOne"]),
+                $"@Project.manifest normalized Boolean '-1' to XSD 'true' (got '{paramValues["FlagNegOne"]}')");
+            check(paramValues["FlagZero"] == "false" && !XmlConvert.ToBoolean(paramValues["FlagZero"]),
+                $"@Project.manifest normalized Boolean '0' to XSD 'false' (got '{paramValues["FlagZero"]}')");
+            check(paramValues["FlagTitleCase"] == "true" && XmlConvert.ToBoolean(paramValues["FlagTitleCase"]),
+                $"@Project.manifest normalized Boolean 'True' to XSD 'true' (got '{paramValues["FlagTitleCase"]}')");
+            var parsedDt = XmlConvert.ToDateTime(paramValues["CutoffDateUs"], XmlDateTimeSerializationMode.RoundtripKind);
+            check(parsedDt.Year == 2026 && parsedDt.Month == 1 && parsedDt.Day == 15,
+                $"@Project.manifest normalized US DateTime to XSD ISO-8601 (got '{paramValues["CutoffDateUs"]}')");
+        }
+
+        // Regression #13 (Issue #7): IspacBuilder.BuildToStream preserves DPAPI UserKey payloads ONLY when AllowUserKeyForLocalHost is true.
+        var (ukDir, ukDtproj, ukPkgPath) = ScaffoldSampleProject(root, "UserKeyLocalProj", includeScriptTask: false, includeTierBManifest: false);
+        var ukDtprojXml = File.ReadAllText(ukDtproj).Replace("DontSaveSensitive", "EncryptSensitiveWithUserKey");
+        File.WriteAllText(ukDtproj, ukDtprojXml, new UTF8Encoding(false));
+        const string ukDpapiPkgXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:ObjectName="DailyLoad" DTS:DTSID="{99999999-9999-9999-9999-999999999991}" DTS:ProtectionLevel="1">
+              <DTS:Property DTS:Name="PackageFormatVersion">8</DTS:Property>
+              <DTS:PackageParameters>
+                <DTS:PackageParameter DTS:DataType="8" DTS:DTSID="{99999999-9999-9999-9999-999999999992}" DTS:ObjectName="ApiKey" DTS:Sensitive="True">
+                  <DTS:Property DTS:DataType="8" DTS:Name="ParameterValue" DTS:Sensitive="1"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>DPAPI_BLOB_PRESERVED</CipherValue></CipherData></EncryptedData></DTS:Property>
+                </DTS:PackageParameter>
+              </DTS:PackageParameters>
+            </DTS:Executable>
+            """;
+        File.WriteAllText(ukPkgPath, ukDpapiPkgXml, new UTF8Encoding(false));
+        check(ExpectError(() =>
+        {
+            using var blockedMs = new MemoryStream();
+            IspacBuilder.BuildToStream(new IspacBuildRequest(root, ukDtproj, Configuration: "Validation", ProtectionLevelOverride: null), blockedMs);
+        }, SsisCryptoErrorCodes.UnsupportedProtectionLevel),
+            "IspacBuilder.BuildToStream fails closed on UserKey by default (AllowUserKeyForLocalHost=false)");
+
+        using (var ukMs = new MemoryStream())
+        {
+            IspacBuilder.BuildToStream(new IspacBuildRequest(root, ukDtproj, Configuration: "Validation", ProtectionLevelOverride: null, AllowUserKeyForLocalHost: true), ukMs);
+            ukMs.Position = 0;
+            using var ukZip = new ZipArchive(ukMs, ZipArchiveMode.Read);
+            using var pr = new StreamReader(ukZip.GetEntry("DailyLoad.dtsx")!.Open(), Encoding.UTF8);
+            var stagedUkPkg = pr.ReadToEnd();
+            check(stagedUkPkg.Contains("DPAPI_BLOB_PRESERVED") && stagedUkPkg.Contains("DTS:ProtectionLevel=\"1\""),
+                "IspacBuilder.BuildToStream with AllowUserKeyForLocalHost=true preserves DPAPI EncryptedData intact");
+        }
+        _ = boolProjDir;
+        _ = ukDir;
         _ = projDir;
         _ = tierBDir;
         _ = json;

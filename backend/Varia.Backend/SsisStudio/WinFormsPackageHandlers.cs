@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
+using Varia.Ssis.Core.Packaging;
 
 namespace Varia.Backend.SsisStudio;
 
@@ -34,18 +35,48 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
 
         var doc = SsisXml.LoadFile(canonicalRoot, resolvedPkg);
+        var xml = SsisXml.WriteCanonical(doc);
         var rawProt = doc.Root?.Attribute(SsisNamespaces.Dts + "ProtectionLevel")?.Value;
         var hasDeclaredProt = SsisEnumParsing.TryParseProtectionLevel(rawProt, out var declaredProt);
+        var rootIsEncrypted = doc.Root is not null
+            && doc.Root.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase);
+        var looksPasswordEncrypted = IspacBuilder.LooksPasswordEncrypted(xml);
+        var isRootDpapi = rootIsEncrypted && !looksPasswordEncrypted;
+        var isDeclaredUserKey = hasDeclaredProt
+            && declaredProt is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey;
+        var isUserKey = isRootDpapi || isDeclaredUserKey || IspacBuilder.HasDpapiEncryptedPayload(doc);
 
-        // Fail closed on UserKey (DPAPI) packages so WinForms editing can never strip DPAPI protection.
-        if (hasDeclaredProt && declaredProt is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+        if (isUserKey)
         {
-            throw new SsisCoreException(
-                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
-                "UserKey (DPAPI) encrypted packages cannot be edited through the WinForms bridge without risking encryption downgrade.");
+            if (!args.AllowUserKeyForLocalHost)
+            {
+                throw new SsisCoreException(
+                    SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                    "UserKey (DPAPI) encrypted packages cannot be edited through the WinForms bridge without risking encryption downgrade.");
+            }
+
+            if (xml.Length > MaxXmlChars)
+                throw new RequestException("RESPONSE_TOO_LARGE", "Package XML exceeds the WinForms in-memory transfer limit.");
+
+            if (isRootDpapi)
+            {
+                return Task.FromResult<object>(new SsisStudioReadPackageXmlResult(
+                    PackageName: Path.GetFileNameWithoutExtension(resolvedPkg),
+                    ProtectionLevel: SsisProtectionLevel.EncryptAllWithUserKey.ToString(),
+                    CleanGitMode: false,
+                    PackageXml: xml));
+            }
+
+            var parsedUserKey = DtsxSerializer.Parse(xml);
+            var effectiveUserKeyProt = hasDeclaredProt ? declaredProt : SsisProtectionLevel.EncryptSensitiveWithUserKey;
+            var hasDesignTimeUserKey = doc.Root?.Element(SsisNamespaces.Dts + "DesignTimeProperties") is not null;
+            return Task.FromResult<object>(new SsisStudioReadPackageXmlResult(
+                PackageName: parsedUserKey.ObjectName,
+                ProtectionLevel: effectiveUserKeyProt.ToString(),
+                CleanGitMode: !hasDesignTimeUserKey,
+                PackageXml: xml));
         }
 
-        var xml = SsisXml.WriteCanonical(doc);
         if (SsisProjectInspector.HasEncryptedXml(doc) || (hasDeclaredProt && SsisProjectInspector.RequiresPassword(declaredProt)))
         {
             if (string.IsNullOrWhiteSpace(args.SolutionSessionId)
@@ -63,9 +94,12 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
         var parsed = DtsxSerializer.Parse(xml);
         if (parsed.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
         {
-            throw new SsisCoreException(
-                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
-                "UserKey (DPAPI) encrypted packages cannot be edited through the WinForms bridge.");
+            if (!args.AllowUserKeyForLocalHost)
+            {
+                throw new SsisCoreException(
+                    SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                    "UserKey (DPAPI) encrypted packages cannot be edited through the WinForms bridge.");
+            }
         }
 
         if (xml.Length > MaxXmlChars)
@@ -119,14 +153,111 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
 
         // 1. Inspect existing on-disk package to enforce fail-closed encryption invariants BEFORE accepting edits.
         var existingDoc = SsisXml.LoadFile(canonicalRoot, resolvedPkg);
+        var existingCanonicalXml = SsisXml.WriteCanonical(existingDoc);
         var existingProtRaw = existingDoc.Root?.Attribute(SsisNamespaces.Dts + "ProtectionLevel")?.Value;
         var hasExistingProt = SsisEnumParsing.TryParseProtectionLevel(existingProtRaw, out var existingProt);
+        var existingRootEncrypted = existingDoc.Root is not null
+            && existingDoc.Root.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase);
+        var existingLooksPassword = IspacBuilder.LooksPasswordEncrypted(existingCanonicalXml);
+        var existingIsRootDpapi = existingRootEncrypted && !existingLooksPassword;
+        var existingIsDeclaredUserKey = hasExistingProt
+            && existingProt is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey;
+        var existingIsUserKey = existingIsRootDpapi || existingIsDeclaredUserKey || IspacBuilder.HasDpapiEncryptedPayload(existingDoc);
 
-        if (hasExistingProt && existingProt is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+        if (existingIsUserKey)
         {
-            throw new SsisCoreException(
-                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
-                "UserKey (DPAPI) encrypted packages cannot be overwritten in plaintext.");
+            if (!args.AllowUserKeyForLocalHost)
+            {
+                throw new SsisCoreException(
+                    SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                    "UserKey (DPAPI) encrypted packages cannot be overwritten in plaintext.");
+            }
+
+            // Decode modified XML returned by local Windows ManagedDTS WinForms host, preserving DPAPI payloads intact.
+            var incomingUserKeyXml = hasPlain
+                ? args.PackageXml!
+                : DecodeBoundedGzipBase64(args.PackageXmlGzipBase64!);
+
+            if (Encoding.UTF8.GetByteCount(incomingUserKeyXml) > MaxDecompressedBytes)
+                throw new RequestException("TOO_LARGE", "Modified package XML exceeds the 32 MiB limit.");
+
+            var incomingDoc = SsisXml.Parse(incomingUserKeyXml);
+            var incomingRootEncrypted = incomingDoc.Root is not null
+                && incomingDoc.Root.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase);
+            var incomingLooksPassword = IspacBuilder.LooksPasswordEncrypted(incomingUserKeyXml);
+            var incomingIsRootDpapi = incomingRootEncrypted && !incomingLooksPassword;
+            var incomingProtRaw = incomingDoc.Root?.Attribute(SsisNamespaces.Dts + "ProtectionLevel")?.Value;
+            var hasIncomingProt = SsisEnumParsing.TryParseProtectionLevel(incomingProtRaw, out var incomingProt);
+
+            // Never allow WinForms round-trip to downgrade EncryptAllWithUserKey or EncryptSensitiveWithUserKey to plaintext!
+            if (existingIsRootDpapi || (hasExistingProt && existingProt == SsisProtectionLevel.EncryptAllWithUserKey))
+            {
+                if (!incomingIsRootDpapi)
+                {
+                    throw new SsisCoreException(
+                        SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                        "Refusing to save: modified XML downgraded EncryptAllWithUserKey (DPAPI) protection.");
+                }
+
+                var preservedAllXml = SsisXml.WriteCanonical(incomingDoc);
+                PackageGraphMapper.WriteTextAtomic(canonicalRoot, resolvedPkg, preservedAllXml);
+                return new SsisStudioApplyPackageXmlResult(
+                    Saved: true,
+                    ExecutableCount: 0,
+                    ProtectionLevel: SsisProtectionLevel.EncryptAllWithUserKey.ToString());
+            }
+
+            if (incomingRootEncrypted && !incomingIsRootDpapi)
+            {
+                throw new SsisCoreException(
+                    SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                    "Refusing to save: unexpected encrypted root element for UserKey package.");
+            }
+
+            if (incomingIsRootDpapi)
+            {
+                var upgradedAllXml = SsisXml.WriteCanonical(incomingDoc);
+                PackageGraphMapper.WriteTextAtomic(canonicalRoot, resolvedPkg, upgradedAllXml);
+                return new SsisStudioApplyPackageXmlResult(
+                    Saved: true,
+                    ExecutableCount: 0,
+                    ProtectionLevel: SsisProtectionLevel.EncryptAllWithUserKey.ToString());
+            }
+
+            if (hasIncomingProt && incomingProt is not (SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey))
+            {
+                throw new SsisCoreException(
+                    SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                    $"Refusing to save: modified XML downgraded UserKey protection to '{incomingProt}'.");
+            }
+
+            if (incomingDoc.Root is not null && !hasIncomingProt)
+            {
+                // ManagedDTS omits DTS:ProtectionLevel when it equals the default 1 (EncryptSensitiveWithUserKey).
+                incomingDoc.Root.SetAttributeValue(
+                    SsisNamespaces.Dts + "ProtectionLevel",
+                    ((int)SsisProtectionLevel.EncryptSensitiveWithUserKey).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            var existingHasDesignTimeUk = existingDoc.Root?.Element(SsisNamespaces.Dts + "DesignTimeProperties") is not null;
+            var cleanGitUk = args.CleanGitMode ?? !existingHasDesignTimeUk;
+            if (cleanGitUk)
+            {
+                incomingDoc.Root?.Element(SsisNamespaces.Dts + "DesignTimeProperties")?.Remove();
+            }
+
+            var execCountUk = incomingDoc.Root?
+                .Element(SsisNamespaces.Dts + "Executables")?
+                .Elements(SsisNamespaces.Dts + "Executable")
+                .Count() ?? 0;
+
+            var preservedUserKeyXml = SsisXml.WriteCanonical(incomingDoc);
+            PackageGraphMapper.WriteTextAtomic(canonicalRoot, resolvedPkg, preservedUserKeyXml);
+            var resultProt = hasIncomingProt ? incomingProt : SsisProtectionLevel.EncryptSensitiveWithUserKey;
+            return new SsisStudioApplyPackageXmlResult(
+                Saved: true,
+                ExecutableCount: execCountUk,
+                ProtectionLevel: resultProt.ToString());
         }
 
         string? effectivePassword = null;

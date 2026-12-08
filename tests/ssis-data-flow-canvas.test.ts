@@ -750,4 +750,46 @@ describe('SSIS Data Flow canvas, lineage engine & metadata refresh (PR 3B)', () 
     expect(evaluateWhen(parseWhen(commandCatalog['ssisCanvas.disable'].menus[0]!.when), cfTaskCtx)).toBe(true)
     expect(evaluateWhen(parseWhen(commandCatalog['ssisCanvas.openEventHandlers'].menus[0]!.when), cfTaskCtx)).toBe(true)
   })
+
+  it('de-overlaps compact vertical SSDT Data Flow layouts and routes downward edges cleanly without bottom U-loops', () => {
+    const components = makeSampleComponents()
+    const paths = makeSamplePaths()
+    // Compact SSDT top-to-bottom layout (150x42 cards spaced 75px apart vertically) with mixed casing keys
+    const ssdtVerticalLayout: SsisCanvasLayoutDto = {
+      nodes: {
+        'package\\dft load\\ole db source': { x: 180, y: 30, width: 150, height: 42 },
+        'package\\dft load\\derived column': { x: 180, y: 105, width: 150, height: 42 },
+        'package\\dft load\\ole db destination': { x: 180, y: 180, width: 150, height: 42 }
+      },
+      annotations: []
+    }
+
+    const scene = buildDataFlowScene(components, paths, ssdtVerticalLayout)
+    const src = scene.componentById.get('1')!
+    const trf = scene.componentById.get('2')!
+    const dst = scene.componentById.get('3')!
+
+    // Cards must have zero vertical overlap after expanding to Varia's column-pill card height
+    expect(trf.y).toBeGreaterThanOrEqual(src.y + src.height + 20)
+    expect(dst.y).toBeGreaterThanOrEqual(trf.y + trf.height + 20)
+    // Moved cards shift their column pill rects in lockstep
+    for (const pill of trf.pills) {
+      expect(pill.rect.y).toBeGreaterThan(trf.y)
+      expect(pill.rect.y + pill.rect.height).toBeLessThanOrEqual(trf.y + trf.height)
+    }
+
+    // Forward data paths route vertically downward directly from src bottom to dst top (no bottom U-loop!)
+    const p1 = scene.pathById.get('p1')!
+    const p2 = scene.pathById.get('p2')!
+    expect(p1.p0.y).toBe(src.y + src.height)
+    expect(p1.p3.y).toBe(trf.y)
+    expect(p1.mid.y).toBeGreaterThan(src.y + src.height)
+    expect(p1.mid.y).toBeLessThan(trf.y)
+    expect(Math.abs(p1.endAngle - Math.PI / 2)).toBeLessThan(0.25)
+
+    expect(p2.p0.y).toBe(trf.y + trf.height)
+    expect(p2.p3.y).toBe(dst.y)
+    expect(p2.mid.y).toBeGreaterThan(trf.y + trf.height)
+    expect(p2.mid.y).toBeLessThan(dst.y)
+  })
 })

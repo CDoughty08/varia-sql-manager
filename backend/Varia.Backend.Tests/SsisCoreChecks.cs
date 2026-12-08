@@ -4,6 +4,7 @@ using System.Text;
 using System.Xml.Linq;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
+using Varia.Ssis.Core.Expressions;
 
 namespace Varia.Backend.Tests;
 
@@ -20,6 +21,7 @@ internal static class SsisCoreChecks
         CheckSolutionAndProjectRoundTrips(check);
         CheckProjectParamsAndConmgrAndDontSaveSensitive(check);
         CheckPasswordCryptoSeam(check);
+        CheckSsdtNestedLayoutTranslationAndNegativeOneBooleans(check);
     }
 
     private static void CheckDtsxRoundTripAndThirdPartyPreservation(Action<bool, string> check)
@@ -1176,6 +1178,167 @@ internal static class SsisCoreChecks
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+    }
+
+    private static void CheckSsdtNestedLayoutTranslationAndNegativeOneBooleans(Action<bool, string> check)
+    {
+        // 1. SSDT multi-level nested containers serialized child-before-parent + GroupLayout + collapsed PanelSize + AnnotationLayout ParentId + EventHandler + DataFlow.
+        const string nestedSsdtDtsx = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:Executable
+              xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+              DTS:refId="Package"
+              DTS:CreationName="Microsoft.Package"
+              DTS:DTSID="{A1A1A1A1-1111-1111-1111-111111111111}"
+              DTS:ExecutableType="Microsoft.Package"
+              DTS:ObjectName="NestedSsdtLayout"
+              DTS:ProtectionLevel="0"
+              DTS:DelayValidation="-1">
+              <DTS:Property DTS:Name="PackageFormatVersion">8</DTS:Property>
+              <DTS:PackageParameters>
+                <DTS:PackageParameter DTS:DataType="11" DTS:DTSID="{B1B1B1B1-1111-1111-1111-111111111111}" DTS:ObjectName="RunFullLoad" DTS:Required="-1" DTS:Sensitive="-1">
+                  <DTS:Property DTS:DataType="11" DTS:Name="ParameterValue">-1</DTS:Property>
+                </DTS:PackageParameter>
+              </DTS:PackageParameters>
+              <DTS:Variables>
+                <DTS:Variable DTS:DTSID="{C1C1C1C1-1111-1111-1111-111111111111}" DTS:EvaluateAsExpression="-1" DTS:Expression="TRUE" DTS:Namespace="User" DTS:ObjectName="Flag" DTS:ReadOnly="-1">
+                  <DTS:VariableValue DTS:DataType="11">-1</DTS:VariableValue>
+                </DTS:Variable>
+              </DTS:Variables>
+              <DTS:DesignTimeProperties><![CDATA[<?xml version="1.0"?>
+            <Objects Version="8">
+              <Package design-time-name="Package">
+                <LayoutInfo>
+                  <GraphLayout Capacity="16" xmlns="clr-namespace:Microsoft.SqlServer.IntegrationServices.Designer.Model.Serialization;assembly=Microsoft.SqlServer.IntegrationServices.Graph">
+                    <NodeLayout Size="150,42" Id="Package\Outer\Inner\LeafTask" TopLeft="20,15" />
+                    <ContainerLayout HeaderHeight="43" IsExpanded="True" PanelSize="240,120" Size="240,163" Id="Package\Outer\Inner" TopLeft="15,10" />
+                    <ContainerLayout HeaderHeight="50" IsExpanded="True" PanelSize="340,240" Size="340,290" Id="Package\Outer" TopLeft="100,80" />
+                    <ContainerLayout HeaderHeight="43" IsExpanded="False" PanelSize="310,210" Size="200,43" Id="Package\CollapsedSeq" TopLeft="480,80" />
+                    <NodeLayout Size="150,42" Id="Package\GroupOne\GroupedTask" TopLeft="12,14" />
+                    <GroupLayout HeaderHeight="30" IsExpanded="True" Size="220,120" Id="Package\GroupOne" TopLeft="480,220" />
+                    <AnnotationLayout Text="Inside outer note" ParentId="Package\Outer" Size="160,40" Id="ann-inner" TopLeft="10,5" />
+                    <AnnotationLayout Text="Package note" ParentId="Package" Size="160,40" Id="ann-root" TopLeft="20,10" />
+                  </GraphLayout>
+                </LayoutInfo>
+              </Package>
+              <TaskHost design-time-name="Package\Outer\Inner\DFT Load">
+                <LayoutInfo>
+                  <GraphLayout Capacity="4" xmlns="clr-namespace:Microsoft.SqlServer.IntegrationServices.Designer.Model.Serialization;assembly=Microsoft.SqlServer.IntegrationServices.Graph">
+                    <NodeLayout Size="150,42" Id="Package\Outer\Inner\DFT Load\OLE DB Source" TopLeft="180,30" />
+                    <NodeLayout Size="150,42" Id="Package\Outer\Inner\DFT Load\OLE DB Destination" TopLeft="180,115" />
+                  </GraphLayout>
+                </LayoutInfo>
+              </TaskHost>
+              <DtsEventHandler design-time-name="Package.EventHandlers[OnError]">
+                <LayoutInfo>
+                  <GraphLayout Capacity="4" xmlns="clr-namespace:Microsoft.SqlServer.IntegrationServices.Designer.Model.Serialization;assembly=Microsoft.SqlServer.IntegrationServices.Graph">
+                    <NodeLayout Size="150,42" Id="Package.EventHandlers[OnError]\ErrSeq\LogErr" TopLeft="18,22" />
+                    <ContainerLayout HeaderHeight="43" IsExpanded="True" Size="220,120" Id="Package.EventHandlers[OnError]\ErrSeq" TopLeft="60,40" />
+                  </GraphLayout>
+                </LayoutInfo>
+              </DtsEventHandler>
+            </Objects>]]></DTS:DesignTimeProperties>
+            </DTS:Executable>
+            """;
+
+        var pkg = DtsxSerializer.Parse(nestedSsdtDtsx);
+        check(pkg.DelayValidation, "DtsxSerializer.Parse parses DTS:DelayValidation='-1' as true");
+        check(pkg.PackageParameters.Count == 1 && pkg.PackageParameters[0].Required && pkg.PackageParameters[0].Sensitive,
+            "DtsxSerializer.Parse parses DTS:Required='-1' and DTS:Sensitive='-1' as true");
+        check(pkg.Variables.Count == 1 && pkg.Variables[0].EvaluateAsExpression && pkg.Variables[0].ReadOnly,
+            "DtsxSerializer.Parse parses DTS:EvaluateAsExpression='-1' and DTS:ReadOnly='-1' as true");
+
+        var sidecar = VariaLayoutSerializer.SeedFromDesignTimeProperties(pkg);
+        check(sidecar.SeededFromDesignTime, "SeedFromDesignTimeProperties seeded nested SSDT layout");
+
+        // Outer at (100, 80) header 50 -> Inner at (100+15, 80+50+10) = (115, 140) header 43 -> LeafTask at (115+20, 140+43+15) = (135, 198)
+        var outerGeom = sidecar.ControlFlow.Nodes["Package\\Outer"];
+        var innerGeom = sidecar.ControlFlow.Nodes["Package\\Outer\\Inner"];
+        var leafGeom = sidecar.ControlFlow.Nodes["Package\\Outer\\Inner\\LeafTask"];
+        check(outerGeom.X == 100 && outerGeom.Y == 80, $"Outer container stays at (100,80), got ({outerGeom.X},{outerGeom.Y})");
+        check(innerGeom.X == 115 && innerGeom.Y == 140, $"Inner container translated to (115,140), got ({innerGeom.X},{innerGeom.Y})");
+        check(leafGeom.X == 135 && leafGeom.Y == 198, $"Child-before-parent LeafTask translated to (135,198), got ({leafGeom.X},{leafGeom.Y})");
+
+        // Collapsed container retains Collapsed=true AND expanded PanelSize (310, 210)
+        var collapsedGeom = sidecar.ControlFlow.Nodes["Package\\CollapsedSeq"];
+        check(collapsedGeom.Collapsed && collapsedGeom.Width == 310 && collapsedGeom.Height == 210,
+            $"Collapsed container preserves PanelSize 310x210 (got collapsed={collapsedGeom.Collapsed}, {collapsedGeom.Width}x{collapsedGeom.Height})");
+
+        // GroupLayout child offset: (480+12, 220+30+14) = (492, 264)
+        var groupedGeom = sidecar.ControlFlow.Nodes["Package\\GroupOne\\GroupedTask"];
+        check(groupedGeom.X == 492 && groupedGeom.Y == 264, $"GroupLayout child translated to (492,264), got ({groupedGeom.X},{groupedGeom.Y})");
+
+        // Container-scoped AnnotationLayout ParentId="Package\Outer": (100+10, 80+50+5) = (110, 135)
+        var innerAnn = sidecar.ControlFlow.Annotations.Single(a => a.Id == "ann-inner");
+        var rootAnn = sidecar.ControlFlow.Annotations.Single(a => a.Id == "ann-root");
+        check(innerAnn.X == 110 && innerAnn.Y == 135, $"Container-scoped annotation translated to (110,135), got ({innerAnn.X},{innerAnn.Y})");
+        check(rootAnn.X == 20 && rootAnn.Y == 10, $"Root annotation stays at (20,10), got ({rootAnn.X},{rootAnn.Y})");
+
+        // EventHandler nested container offset: (60+18, 40+43+22) = (78, 105)
+        var ehLayout = sidecar.EventHandlers["Package.EventHandlers[OnError]"];
+        var ehLeaf = ehLayout.Nodes["Package.EventHandlers[OnError]\\ErrSeq\\LogErr"];
+        check(ehLeaf.X == 78 && ehLeaf.Y == 105, $"EventHandler child translated to (78,105), got ({ehLeaf.X},{ehLeaf.Y})");
+
+        // DataFlow section seeded cleanly
+        check(sidecar.DataFlows.ContainsKey("Package\\Outer\\Inner\\DFT Load")
+            && sidecar.DataFlows["Package\\Outer\\Inner\\DFT Load"].Nodes.Count == 2,
+            "DataFlow TaskHost section seeded with 2 components");
+
+        // 2. Non-CDATA direct child <DTS:DesignTimeProperties> fallback
+        const string nonCdataDtsx = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:ObjectName="NonCdata" DTS:ProtectionLevel="0">
+              <DTS:Property DTS:Name="PackageFormatVersion">8</DTS:Property>
+              <DTS:DesignTimeProperties>
+                <Objects Version="8">
+                  <Package design-time-name="Package">
+                    <LayoutInfo>
+                      <GraphLayout>
+                        <NodeLayout Size="150,42" Id="Package\DirectTask" TopLeft="44,88" />
+                      </GraphLayout>
+                    </LayoutInfo>
+                  </Package>
+                </Objects>
+              </DTS:DesignTimeProperties>
+            </DTS:Executable>
+            """;
+        var nonCdataSidecar = VariaLayoutSerializer.SeedFromDesignTimeProperties(DtsxSerializer.Parse(nonCdataDtsx));
+        check(nonCdataSidecar.SeededFromDesignTime
+            && nonCdataSidecar.ControlFlow.Nodes.TryGetValue("Package\\DirectTask", out var directGeom)
+            && directGeom.X == 44 && directGeom.Y == 88,
+            "Non-CDATA <DTS:DesignTimeProperties> direct child XML seeds layout accurately");
+
+        // 3. Issue #10: -1 boolean parsing across ProjectParams, ConnectionManager, SsisProject, and SsisExpressionTypes
+        const string negOneParamsXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <SSIS:Parameters xmlns:SSIS="www.microsoft.com/SqlServer/SSIS">
+              <SSIS:Parameter SSIS:Name="EnableFeature">
+                <SSIS:Properties>
+                  <SSIS:Property SSIS:Name="ID">{11111111-1111-1111-1111-111111111111}</SSIS:Property>
+                  <SSIS:Property SSIS:Name="DataType">3</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Required">-1</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Sensitive">-1</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Value">-1</SSIS:Property>
+                </SSIS:Properties>
+              </SSIS:Parameter>
+            </SSIS:Parameters>
+            """;
+        var parsedNegParams = ProjectParamsSerializer.Parse(negOneParamsXml);
+        check(parsedNegParams.Parameters.Count == 1 && parsedNegParams.Parameters[0].Required && parsedNegParams.Parameters[0].Sensitive,
+            "ProjectParamsSerializer parses '-1' Required and Sensitive as true");
+
+        const string negOneConmgrXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:ConnectionManager xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ObjectName="Db" DTS:DTSID="{22222222-2222-2222-2222-222222222222}" DTS:CreationName="OLEDB" DTS:DelayValidation="-1">
+              <DTS:ObjectData><DTS:ConnectionManager DTS:RetainSameConnection="-1" DTS:ConnectionString="Data Source=.;" /></DTS:ObjectData>
+            </DTS:ConnectionManager>
+            """;
+        var parsedNegConn = ConnectionManagerSerializer.Parse(negOneConmgrXml);
+        check(parsedNegConn.DelayValidation && parsedNegConn.RetainSameConnection,
+            "ConnectionManagerSerializer parses '-1' DelayValidation and RetainSameConnection as true");
+
+        check(SsisValue.TryParseDesignValue("-1", SsisDataType.Bool, out var boolNegOne) && boolNegOne.RawValue is true,
+            "SsisValue.TryParseDesignValue parses '-1' as boolean true");
     }
 
     private sealed class StubCrypto : ISsisPasswordCrypto

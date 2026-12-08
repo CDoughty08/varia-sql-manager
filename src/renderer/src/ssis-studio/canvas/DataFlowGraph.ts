@@ -330,14 +330,38 @@ function buildRoundedCorridorSamples(waypoints: readonly Point[], cornerRadius =
   return out
 }
 
+function findDataFlowGeometry(
+  comp: Pick<SsisDataFlowComponentDto, 'refId' | 'id'>,
+  nodes: Readonly<Record<string, SsisNodeGeometryDto>>,
+  lowerNodes: ReadonlyMap<string, SsisNodeGeometryDto>
+): SsisNodeGeometryDto | undefined {
+  if (comp.refId && nodes[comp.refId]) return nodes[comp.refId]
+  if (comp.id && nodes[comp.id]) return nodes[comp.id]
+  if (comp.refId) {
+    const hit = lowerNodes.get(comp.refId.toLowerCase())
+    if (hit) return hit
+  }
+  if (comp.id) {
+    const hit = lowerNodes.get(comp.id.toLowerCase())
+    if (hit) return hit
+  }
+  return undefined
+}
+
 export function buildDataFlowScene(
   components: readonly SsisDataFlowComponentDto[],
   paths: readonly SsisDataFlowPathDto[],
   layout: SsisCanvasLayoutDto,
   diagnostics: readonly SsisDataFlowDiagnosticDto[] = []
 ): DataFlowScene {
+  const lowerNodes = new Map<string, SsisNodeGeometryDto>()
+  for (const [key, geom] of Object.entries(layout.nodes)) {
+    const lower = key.toLowerCase()
+    if (!lowerNodes.has(lower)) lowerNodes.set(lower, geom)
+  }
+
   // M-07: Skip full topological auto-layout & redundant layoutColumnPills when all components already have saved geometry.
-  const needsDefaults = components.some(comp => !(layout.nodes[comp.refId] ?? layout.nodes[comp.id]))
+  const needsDefaults = components.some(comp => !findDataFlowGeometry(comp, layout.nodes, lowerNodes))
   const defaults = needsDefaults ? computeDefaultPositions(components, paths) : undefined
   const diagCounts = new Map<string, { errors: number; warnings: number }>()
   for (const diag of diagnostics) {
@@ -352,7 +376,7 @@ export function buildDataFlowScene(
   const componentById = new Map<string, PlacedDataFlowComponent>()
 
   for (const comp of components) {
-    const geom = layout.nodes[comp.refId] ?? layout.nodes[comp.id]
+    const geom = findDataFlowGeometry(comp, layout.nodes, lowerNodes)
     const fallback = defaults?.get(comp.id) ?? { x: 64, y: 64 }
     const x = geom ? Math.round(geom.x) : Math.round(fallback.x)
     const y = geom ? Math.round(geom.y) : Math.round(fallback.y)
@@ -387,6 +411,78 @@ export function buildDataFlowScene(
     if (comp.refId && comp.refId !== comp.id) componentById.set(comp.refId, placed)
   }
 
+  // Gently separate overlapping components (e.g. compact SSDT 150x42 vertical Data Flows expanded to Varia's
+  // taller column-pill cards) without disturbing already non-overlapping layouts.
+  if (placedComponents.length >= 2) {
+    const DF_DEOVERLAP_GAP = 44
+    const indices = placedComponents.map((_, idx) => idx).sort((ia, ib) => {
+      const a = placedComponents[ia]!
+      const b = placedComponents[ib]!
+      if (Math.abs(a.y - b.y) > 8) return a.y - b.y
+      if (Math.abs(a.x - b.x) > 8) return a.x - b.x
+      return a.id.localeCompare(b.id)
+    })
+
+    const repositionAt = (idx: number, nx: number, ny: number): void => {
+      const prev = placedComponents[idx]!
+      const dx = nx - prev.x
+      const dy = ny - prev.y
+      if (dx === 0 && dy === 0) return
+      const movedPills = prev.pills.map(p => ({ ...p, rect: { ...p.rect, x: p.rect.x + dx, y: p.rect.y + dy } }))
+      const updated: PlacedDataFlowComponent = {
+        ...prev,
+        x: nx,
+        y: ny,
+        inputPort: prev.inputPort ? { x: nx, y: Math.round(ny + DF_CARD_HEADER_HEIGHT / 2) } : null,
+        dataOutputPort: prev.dataOutputPort ? { x: nx + prev.width, y: Math.round(ny + DF_CARD_HEADER_HEIGHT / 2) } : null,
+        errorOutputPort: prev.errorOutputPort ? { x: Math.round(nx + prev.width / 2), y: ny + prev.height } : null,
+        pills: movedPills
+      }
+      placedComponents[idx] = updated
+      componentById.set(updated.id, updated)
+      if (updated.refId && updated.refId !== updated.id) componentById.set(updated.refId, updated)
+    }
+
+    for (let iter = 0; iter < 12; iter++) {
+      let moved = false
+      for (let i = 0; i < indices.length; i++) {
+        for (let j = i + 1; j < indices.length; j++) {
+          const a = placedComponents[indices[i]!]!
+          const b = placedComponents[indices[j]!]!
+          const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
+          const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
+          if (overlapX <= 0 || overlapY <= 0) continue
+
+          const dxCenter = (b.x + b.width / 2) - (a.x + a.width / 2)
+          const dyCenter = (b.y + b.height / 2) - (a.y + a.height / 2)
+          if (Math.abs(dyCenter) >= Math.abs(dxCenter) * 0.6) {
+            const ny = Math.round(a.y + a.height + DF_DEOVERLAP_GAP)
+            if (ny > b.y) {
+              repositionAt(indices[j]!, b.x, ny)
+              moved = true
+            }
+          } else {
+            const nx = Math.round(a.x + a.width + DF_DEOVERLAP_GAP)
+            if (nx > b.x) {
+              repositionAt(indices[j]!, nx, b.y)
+              moved = true
+            }
+          }
+        }
+      }
+      if (!moved) break
+    }
+  }
+
+  // Track which components actually emit an outgoing error path so vertical data paths offset cleanly from error ports.
+  const hasOutgoingErrorPath = new Set<string>()
+  for (const path of paths) {
+    if (path.isErrorOutput) {
+      const src = componentById.get(path.sourceComponentId)
+      if (src) hasOutgoingErrorPath.add(src.id)
+    }
+  }
+
   // M-23: Precompute parallel-path counts between (src, dst, isError) so multi-output paths fan cleanly instead of stacking.
   const pairCounts = new Map<string, number>()
   for (const path of paths) {
@@ -413,21 +509,43 @@ export function buildDataFlowScene(
     pairSeen.set(pairKey, parallelIdx + 1)
     const parallelOffset = parallelCount > 1 ? (parallelIdx - (parallelCount - 1) / 2) * 28 : 0
 
-    const baseP0: Point = isError
-      ? (src.errorOutputPort ?? { x: src.x + src.width / 2, y: src.y + src.height })
-      : (src.dataOutputPort ?? { x: src.x + src.width, y: src.y + DF_CARD_HEADER_HEIGHT / 2 })
-    const baseP3: Point = isError && dst.y > src.y + src.height - 8
-      ? { x: Math.round(dst.x + dst.width / 2), y: dst.y }
-      : (dst.inputPort ?? { x: dst.x, y: dst.y + DF_CARD_HEADER_HEIGHT / 2 })
+    // Detect vertically stacked SSDT top-to-bottom Data Flow transitions (dst directly below src with X overlap).
+    const horizOverlap = Math.min(src.x + src.width, dst.x + dst.width) - Math.max(src.x, dst.x)
+    const isVerticalForward = !isError
+      && dst.y >= src.y + src.height + 12
+      && horizOverlap > -24
+      && dst.x < src.x + src.width + 24
+
+    // Side-branch error output (dst sits to the right and above src's bottom): exit from right-bottom edge
+    // so the red dashed error curve and label never cross back over the source component card.
+    const isSideError = isError
+      && dst.x >= src.x + src.width
+      && dst.y < src.y + src.height - 8
+
+    const baseP0: Point = isSideError
+      ? { x: src.x + src.width, y: Math.max(src.y + DF_CARD_HEADER_HEIGHT, src.y + src.height - 18) }
+      : isError
+        ? (src.errorOutputPort ?? { x: src.x + src.width / 2, y: src.y + src.height })
+        : isVerticalForward
+          ? {
+              x: Math.round(src.x + src.width * (hasOutgoingErrorPath.has(src.id) && !isSideError ? 0.36 : 0.5)),
+              y: src.y + src.height
+            }
+          : (src.dataOutputPort ?? { x: src.x + src.width, y: src.y + DF_CARD_HEADER_HEIGHT / 2 })
+    const baseP3: Point = isSideError
+      ? (dst.inputPort ?? { x: dst.x, y: dst.y + DF_CARD_HEADER_HEIGHT / 2 })
+      : (isError && dst.y > src.y + src.height - 8) || isVerticalForward
+        ? { x: Math.round(dst.x + dst.width / 2), y: dst.y }
+        : (dst.inputPort ?? { x: dst.x, y: dst.y + DF_CARD_HEADER_HEIGHT / 2 })
 
     const p0: Point = parallelOffset === 0
       ? baseP0
-      : isError
+      : (!isSideError && (isError || isVerticalForward))
         ? { x: Math.round(baseP0.x + parallelOffset * 0.4), y: baseP0.y }
         : { x: baseP0.x, y: Math.round(Math.max(src.y + 12, Math.min(src.y + src.height - 12, baseP0.y + parallelOffset * 0.4))) }
     const p3: Point = parallelOffset === 0
       ? baseP3
-      : isError
+      : (!isSideError && (isError || isVerticalForward))
         ? { x: Math.round(baseP3.x + parallelOffset * 0.4), y: baseP3.y }
         : { x: baseP3.x, y: Math.round(Math.max(dst.y + 12, Math.min(dst.y + dst.height - 12, baseP3.y + parallelOffset * 0.4))) }
 
@@ -438,10 +556,31 @@ export function buildDataFlowScene(
     let mid: Point
     let endAngle: number
 
-    if (isError) {
+    if (isSideError) {
+      const dx = Math.max(40, (p3.x - p0.x) * 0.48)
+      cp1 = { x: p0.x + dx, y: p0.y + parallelOffset }
+      cp2 = { x: p3.x - dx, y: p3.y + parallelOffset }
+      samples = []
+      const steps = 20
+      for (let i = 0; i <= steps; i++) samples.push(cubicPoint(p0, cp1, cp2, p3, i / steps))
+      mid = cubicPoint(p0, cp1, cp2, p3, 0.5)
+      const tangent = cubicTangent(p0, cp1, cp2, p3, 0.98)
+      endAngle = Math.atan2(tangent.y, tangent.x)
+    } else if (isError) {
       const dy = Math.max(40, Math.abs(p3.y - p0.y) * 0.5)
       cp1 = { x: p0.x + parallelOffset, y: p0.y + dy }
       cp2 = { x: p3.x + parallelOffset, y: p3.y - dy }
+      samples = []
+      const steps = 20
+      for (let i = 0; i <= steps; i++) samples.push(cubicPoint(p0, cp1, cp2, p3, i / steps))
+      mid = cubicPoint(p0, cp1, cp2, p3, 0.5)
+      const tangent = cubicTangent(p0, cp1, cp2, p3, 0.98)
+      endAngle = Math.atan2(tangent.y, tangent.x)
+    } else if (isVerticalForward) {
+      // Clean vertical top-to-bottom SSDT Data Flow arrow directly from src bottom to dst top.
+      const dy = Math.max(32, (p3.y - p0.y) * 0.45)
+      cp1 = { x: p0.x + parallelOffset * 0.25, y: p0.y + dy }
+      cp2 = { x: p3.x + parallelOffset * 0.25, y: p3.y - dy }
       samples = []
       const steps = 20
       for (let i = 0; i <= steps; i++) samples.push(cubicPoint(p0, cp1, cp2, p3, i / steps))

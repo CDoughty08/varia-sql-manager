@@ -127,11 +127,26 @@ export function layoutKeyOf(exec: Pick<SsisExecutableDto, 'refId' | 'id'>): stri
 
 function findGeometry(
   exec: Pick<SsisExecutableDto, 'refId' | 'id' | 'dtsId'>,
-  nodes: Readonly<Record<string, SsisNodeGeometryDto>>
+  nodes: Readonly<Record<string, SsisNodeGeometryDto>>,
+  lowerNodes?: ReadonlyMap<string, SsisNodeGeometryDto>
 ): SsisNodeGeometryDto | undefined {
   if (exec.refId && nodes[exec.refId]) return nodes[exec.refId]
   if (exec.dtsId && nodes[exec.dtsId]) return nodes[exec.dtsId]
   if (exec.id && nodes[exec.id]) return nodes[exec.id]
+  if (lowerNodes) {
+    if (exec.refId) {
+      const hit = lowerNodes.get(exec.refId.toLowerCase())
+      if (hit) return hit
+    }
+    if (exec.dtsId) {
+      const hit = lowerNodes.get(exec.dtsId.toLowerCase())
+      if (hit) return hit
+    }
+    if (exec.id) {
+      const hit = lowerNodes.get(exec.id.toLowerCase())
+      if (hit) return hit
+    }
+  }
   return undefined
 }
 
@@ -367,12 +382,17 @@ export function buildControlFlowScene(
   const nodeByRefId = new Map<string, PlacedControlFlowNode>()
   const placedConstraints: PlacedConstraint[] = []
   const constraintById = new Map<string, PlacedConstraint>()
+  const lowerNodes = new Map<string, SsisNodeGeometryDto>()
+  for (const [key, geom] of Object.entries(layout.nodes)) {
+    const lower = key.toLowerCase()
+    if (!lowerNodes.has(lower)) lowerNodes.set(lower, geom)
+  }
 
   // Step 1: Measure desired sizes bottom-up so auto-layout knows container footprints.
   const measuredSizes = new Map<string, { width: number; height: number }>()
   const measureSubtree = (list: readonly SsisExecutableDto[], siblingConstraints: readonly SsisPrecedenceConstraintDto[]) => {
     for (const exec of list) {
-      const geom = findGeometry(exec, layout.nodes)
+      const geom = findGeometry(exec, layout.nodes, lowerNodes)
       const isContainer = exec.isContainer || isContainerKind(exec.kind)
       if (!isContainer) {
         measuredSizes.set(exec.id, {
@@ -394,14 +414,14 @@ export function buildControlFlowScene(
         })
       } else {
         // Compute natural child footprint — skip computeAutoPositions when all children already have saved geometry (M-07).
-        const allChildrenPlaced = exec.executables.every(child => Boolean(findGeometry(child, layout.nodes)))
+        const allChildrenPlaced = exec.executables.every(child => Boolean(findGeometry(child, layout.nodes, lowerNodes)))
         if (allChildrenPlaced) {
           let minX = Infinity
           let minY = Infinity
           let maxR = -Infinity
           let maxB = -Infinity
           for (const child of exec.executables) {
-            const g = findGeometry(child, layout.nodes)!
+            const g = findGeometry(child, layout.nodes, lowerNodes)!
             const sz = measuredSizes.get(child.id) ?? { width: TASK_WIDTH, height: TASK_HEIGHT }
             minX = Math.min(minX, g.x)
             minY = Math.min(minY, g.y)
@@ -435,6 +455,88 @@ export function buildControlFlowScene(
   }
   measureSubtree(executables, constraints)
 
+  // Track placed indices and subtree index ranges so gentle intra-scope de-overlap shifts containers
+  // together with all descendants rigidly before constraints are routed.
+  const indexById = new Map<string, number>()
+  const subtreeRangeById = new Map<string, { start: number; end: number }>()
+  const pendingConstraintScopes: { readonly scopeConstraints: readonly SsisPrecedenceConstraintDto[]; readonly scopeKey: string }[] = []
+
+  const shiftPlacedSubtree = (rootNodeId: string, dx: number, dy: number): void => {
+    if (dx === 0 && dy === 0) return
+    const range = subtreeRangeById.get(rootNodeId)
+    if (!range) return
+    for (let i = range.start; i < range.end; i++) {
+      const n = placedList[i]!
+      const nx = Math.round(n.x + dx)
+      const ny = Math.round(n.y + dy)
+      const updated: PlacedControlFlowNode = {
+        ...n,
+        x: nx,
+        y: ny,
+        inputPort: { x: nx + n.width / 2, y: ny },
+        outputPort: { x: nx + n.width / 2, y: ny + n.height },
+        ...(n.collapseButtonRect ? {
+          collapseButtonRect: {
+            ...n.collapseButtonRect,
+            x: nx + n.width - COLLAPSE_BTN_SIZE - 8,
+            y: ny + Math.round((CONTAINER_HEADER_HEIGHT - COLLAPSE_BTN_SIZE) / 2)
+          }
+        } : {})
+      }
+      placedList[i] = updated
+      nodeById.set(updated.id, updated)
+      nodeByRefId.set(updated.refId, updated)
+    }
+  }
+
+  const resolveScopeOverlaps = (scopeIds: readonly string[]): void => {
+    if (scopeIds.length < 2) return
+    const MIN_CLEARANCE = 20
+    const TARGET_GAP = 26
+    const ordered = [...scopeIds].sort((aId, bId) => {
+      const a = nodeById.get(aId)!
+      const b = nodeById.get(bId)!
+      if (Math.abs(a.y - b.y) > 8) return a.y - b.y
+      if (Math.abs(a.x - b.x) > 8) return a.x - b.x
+      return a.id.localeCompare(b.id)
+    })
+
+    for (let iter = 0; iter < 8; iter++) {
+      let moved = false
+      for (let i = 0; i < ordered.length; i++) {
+        for (let j = i + 1; j < ordered.length; j++) {
+          const a = nodeById.get(ordered[i]!)!
+          const b = nodeById.get(ordered[j]!)!
+          const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
+          const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
+
+          // Separate nodes that overlap OR were squeezed below MIN_CLEARANCE along their stacking axis
+          // (e.g. SSDT 150x42 tasks expanding to Varia's 64px height collapses a 24px arrow gap to 2px).
+          const tooCloseVertically = overlapX > 0 && overlapY > -MIN_CLEARANCE
+          const tooCloseHorizontally = overlapY > 0 && overlapX > -MIN_CLEARANCE
+          if (!tooCloseVertically && !tooCloseHorizontally) continue
+
+          const dxCenter = (b.x + b.width / 2) - (a.x + a.width / 2)
+          const dyCenter = (b.y + b.height / 2) - (a.y + a.height / 2)
+          if (tooCloseVertically && (!tooCloseHorizontally || Math.abs(dyCenter) >= Math.abs(dxCenter) * 0.6)) {
+            const dy = Math.round(a.y + a.height + TARGET_GAP - b.y)
+            if (dy > 0) {
+              shiftPlacedSubtree(b.id, 0, dy)
+              moved = true
+            }
+          } else {
+            const dx = Math.round(a.x + a.width + TARGET_GAP - b.x)
+            if (dx > 0) {
+              shiftPlacedSubtree(b.id, dx, 0)
+              moved = true
+            }
+          }
+        }
+      }
+      if (!moved) break
+    }
+  }
+
   // Step 2: Place nodes recursively (parent-first for coordinates, then bottom-up container bound expansion).
   const placeScope = (
     list: readonly SsisExecutableDto[],
@@ -445,14 +547,14 @@ export function buildControlFlowScene(
     originX: number,
     originY: number
   ): PlacedControlFlowNode[] => {
-    const needsAuto = list.some(exec => !findGeometry(exec, layout.nodes))
+    const needsAuto = list.some(exec => !findGeometry(exec, layout.nodes, lowerNodes))
     const autoPositions = needsAuto
       ? computeAutoPositions(list, scopeConstraints, measuredSizes, originX, originY)
       : undefined
-    const scopePlaced: PlacedControlFlowNode[] = []
+    const scopeIds: string[] = []
 
     for (const exec of list) {
-      const geom = findGeometry(exec, layout.nodes)
+      const geom = findGeometry(exec, layout.nodes, lowerNodes)
       const isContainer = exec.isContainer || isContainerKind(exec.kind)
       const collapsed = isContainer && (collapsedOverride ? collapsedOverride.has(exec.id) : !!geom?.collapsed)
       const autoPos = autoPositions?.get(exec.id) ?? { x: originX, y: originY }
@@ -466,8 +568,7 @@ export function buildControlFlowScene(
       let boxY = y
 
       // Place container first in draw order (so children render above their container background)
-      const insertIndex = placedList.length
-      const placeholderIndex = insertIndex
+      const placeholderIndex = placedList.length
       placedList.push(null as unknown as PlacedControlFlowNode)
 
       if (isContainer && !collapsed && exec.executables.length > 0) {
@@ -532,12 +633,24 @@ export function buildControlFlowScene(
       }
 
       placedList[placeholderIndex] = placed
+      indexById.set(placed.id, placeholderIndex)
+      subtreeRangeById.set(placed.id, { start: placeholderIndex, end: placedList.length })
       nodeById.set(placed.id, placed)
       nodeByRefId.set(placed.refId, placed)
-      scopePlaced.push(placed)
+      scopeIds.push(placed.id)
     }
 
-    // Route precedence constraints within this scope
+    // Gently separate any overlapping siblings (e.g. compact SSDT 150x42 cards expanded to Varia's 64px card height).
+    resolveScopeOverlaps(scopeIds)
+    pendingConstraintScopes.push({ scopeConstraints, scopeKey })
+
+    return scopeIds.map(id => nodeById.get(id)!)
+  }
+
+  placeScope(executables, constraints, null, rootScopeKey, 0, 64, 56)
+
+  // Step 3: Route all precedence constraints from final non-overlapping node positions.
+  for (const { scopeConstraints, scopeKey } of pendingConstraintScopes) {
     const pairCounts = new Map<string, number>()
     for (const pc of scopeConstraints) {
       const from = nodeByRefId.get(pc.fromRefId) ?? nodeById.get(pc.fromRefId)
@@ -558,11 +671,7 @@ export function buildControlFlowScene(
       placedConstraints.push(routed)
       constraintById.set(routed.id, routed)
     }
-
-    return scopePlaced
   }
-
-  placeScope(executables, constraints, null, rootScopeKey, 0, 64, 56)
   const placedAnnotations = placeCanvasAnnotations(layout)
 
   // Compute overall scene bounding box (including read-only SSDT annotations, L-01)

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **SSIS Studio native WinForms & local Windows UserKey forwarding:** Fixed unencrypted `DontSaveSensitive` packages falsely reporting *"Encrypted or sensitive package requires an unlocked password before refreshing metadata"* when opening native WinForms editors, forwarded unlocked project passwords across local/remote WinForms, validation, execution, and metadata refresh, enabled local Windows `Varia.SsisHost` DPAPI `UserKey` (`EncryptSensitiveWithUserKey` / `EncryptAllWithUserKey`) forwarding with no-downgrade round-trip protection and clear DPAPI decryption errors, and corrected operation-specific error messages.
+- **SSDT package layout translation:** Fixed nested SSDT `<DTS:DesignTimeProperties>` coordinate translation (two-pass ancestor `(X, Y + HeaderHeight)` accumulation for arbitrarily nested containers, child-before-parent order, `<GroupLayout>`, Event Handlers, collapsed `PanelSize`, container-scoped annotations, and non-CDATA XML), case-insensitive layout matching, gentle intra-scope de-overlap for compact SSDT cards, and vertical top-to-bottom Data Flow edge routing.
+- **SSIS project execution with Boolean (`-1`) and US-culture DateTime parameters:** Fixed *"The string '-1' is not a valid boolean value"* when running or validating packages in project mode by normalizing COM/SSDT Boolean (`-1`/`1`/`True` → `true`, `0`/`False` → `false`) and DateTime parameter values in `@Project.manifest` and accepting `-1` booleans across all SSIS XML and override parsers.
+
 ## [0.11.0] - 2026-12-07
 
 SSIS Studio for cross\-platform SSIS authoring, packaging, deployment and local, \.NET, remote Windows and hybrid execution; proxy settings and Linux \.deb packaging; virtualized Monaco Messages and T\-SQL syntax parsing; execution plan cost percentages and retained canvas geometry; Table Designer hot exit; expired password changes and Reconnect All; and a broad reliability and performance pass across the workbench\.

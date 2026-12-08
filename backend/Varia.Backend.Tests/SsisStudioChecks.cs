@@ -1277,6 +1277,54 @@ internal static class SsisStudioChecks
             catch (RequestException ex) { userKeyApplyErr = ex.Code; }
             check(userKeyApplyErr == SsisCryptoErrorCodes.UnsupportedProtectionLevel, $"applyPackageXml fails closed on UserKey ({userKeyApplyErr})");
 
+            // 2b (Issue #7C): Local Windows WinForms forwarding (AllowUserKeyForLocalHost=true) reads & saves UserKey DPAPI
+            // packages preserving <EncryptedData> intact, while still refusing any downgrade to DontSaveSensitive!
+            const string userKeyWithDpapiXml = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:ObjectName="UserKeyDpapi" DTS:DTSID="{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCC01}" DTS:ProtectionLevel="1">
+                  <DTS:Property DTS:Name="PackageFormatVersion">8</DTS:Property>
+                  <DTS:PackageParameters>
+                    <DTS:PackageParameter DTS:DataType="8" DTS:DTSID="{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCC02}" DTS:ObjectName="Secret" DTS:Sensitive="True">
+                      <DTS:Property DTS:DataType="8" DTS:Name="ParameterValue" DTS:Sensitive="1"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>DPAPI_ORIG_PAYLOAD</CipherValue></CipherData></EncryptedData></DTS:Property>
+                    </DTS:PackageParameter>
+                  </DTS:PackageParameters>
+                </DTS:Executable>
+                """;
+            var userKeyDpapiPath = Path.Combine(tempDir, "UserKeyDpapi.dtsx");
+            File.WriteAllText(userKeyDpapiPath, userKeyWithDpapiXml);
+
+            var localUkRead = (SsisStudioReadPackageXmlResult)await dispatcher.DispatchAsync(
+                "ssisStudio.readPackageXml",
+                JsonSerializer.SerializeToElement(new SsisStudioReadPackageXmlArgs(tempDir, userKeyDpapiPath, AllowUserKeyForLocalHost: true), json),
+                json,
+                CancellationToken.None);
+            check(localUkRead.ProtectionLevel == "EncryptSensitiveWithUserKey" && localUkRead.PackageXml.Contains("DPAPI_ORIG_PAYLOAD"),
+                "readPackageXml with AllowUserKeyForLocalHost=true preserves UserKey DPAPI payload");
+
+            var updatedUkXml = userKeyWithDpapiXml.Replace("DPAPI_ORIG_PAYLOAD", "DPAPI_REENCRYPTED_PAYLOAD");
+            var localUkApply = (SsisStudioApplyPackageXmlResult)await dispatcher.DispatchAsync(
+                "ssisStudio.applyPackageXml",
+                JsonSerializer.SerializeToElement(new SsisStudioApplyPackageXmlArgs(tempDir, userKeyDpapiPath, PackageXml: updatedUkXml, AllowUserKeyForLocalHost: true), json),
+                json,
+                CancellationToken.None);
+            var diskUkXml = File.ReadAllText(userKeyDpapiPath);
+            check(localUkApply.Saved && localUkApply.ProtectionLevel == "EncryptSensitiveWithUserKey" && diskUkXml.Contains("DPAPI_REENCRYPTED_PAYLOAD"),
+                "applyPackageXml with AllowUserKeyForLocalHost=true saves DPAPI payload intact");
+
+            string? downgradeErr = null;
+            try
+            {
+                var downgradedXml = updatedUkXml.Replace("DTS:ProtectionLevel=\"1\"", "DTS:ProtectionLevel=\"0\"");
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.applyPackageXml",
+                    JsonSerializer.SerializeToElement(new SsisStudioApplyPackageXmlArgs(tempDir, userKeyDpapiPath, PackageXml: downgradedXml, AllowUserKeyForLocalHost: true), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) { downgradeErr = ex.Code; }
+            check(downgradeErr == SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                $"applyPackageXml refuses downgrading UserKey package to DontSaveSensitive ({downgradeErr})");
+
             // 3. Fail closed on locked password-protected package, and prevent downgrade when unlocked!
             var pwdPkg = new DtsxPackage
             {

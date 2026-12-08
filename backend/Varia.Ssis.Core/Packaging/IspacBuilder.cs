@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Xml;
 using System.Xml.Linq;
 using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.Expressions;
@@ -58,7 +59,8 @@ public static class IspacBuilder
             request.CipherAlgorithm,
             request.CompiledScripts,
             request.CleanGitStripDesignTime,
-            crypto ?? SsisPasswordCryptoProvider.LargePackageInstance);
+            crypto ?? SsisPasswordCryptoProvider.LargePackageInstance,
+            request.AllowUserKeyForLocalHost);
 
         WriteDeterministicOpcArchive(
             outputStream,
@@ -84,7 +86,8 @@ public static class IspacBuilder
             request.CipherAlgorithm,
             request.CompiledScripts,
             request.CleanGitStripDesignTime,
-            passwordCrypto);
+            passwordCrypto,
+            request.AllowUserKeyForLocalHost);
 
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(request.SolutionRoot);
         var binDir = ResolveBinDirectory(canonicalRoot, staged.ProjectDirectory, request.Configuration, request.OutputDirectory);
@@ -244,7 +247,8 @@ public static class IspacBuilder
         SsisCipherAlgorithm cipherAlgorithm,
         IReadOnlyList<IspacCompiledScriptInput>? compiledScripts,
         bool cleanGitStripDesignTime,
-        ISsisPasswordCrypto passwordCrypto)
+        ISsisPasswordCrypto passwordCrypto,
+        bool allowUserKeyForLocalHost = false)
     {
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(solutionRoot);
         var resolvedProjectPath = SsisPathGuard.ResolveContainedPath(canonicalRoot, projectPath);
@@ -259,7 +263,7 @@ public static class IspacBuilder
         var rawDtprojXml = ReadBoundedTextFile(resolvedProjectPath, ref cumulativeSourceBytes);
 
         var effectiveSourcePassword = !string.IsNullOrEmpty(sourcePassword) ? sourcePassword : outputPassword;
-        var dtprojDoc = ParseAndDecryptDtprojIfNeeded(rawDtprojXml, effectiveSourcePassword, passwordCrypto);
+        var dtprojDoc = ParseAndDecryptDtprojIfNeeded(rawDtprojXml, effectiveSourcePassword, passwordCrypto, allowUserKeyForLocalHost);
         var project = SsisProjectSerializer.ParseDocument(dtprojDoc, Path.GetFileNameWithoutExtension(resolvedProjectPath));
 
         if (!string.IsNullOrWhiteSpace(configuration) && project.Configurations.Count > 0)
@@ -286,7 +290,9 @@ public static class IspacBuilder
         }
 
         var targetProtectionLevel = protectionLevelOverride ?? project.ProtectionLevel;
-        ValidateTargetProtectionLevel(targetProtectionLevel, outputPassword);
+        ValidateTargetProtectionLevel(targetProtectionLevel, outputPassword, allowUserKeyForLocalHost);
+        var preserveDpapiForLocalHost = allowUserKeyForLocalHost
+            && targetProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey;
 
         var warnings = new List<string>();
         var tierBScripts = new List<IspacTierBDiagnostic>();
@@ -299,9 +305,20 @@ public static class IspacBuilder
         if (File.Exists(paramsPath))
         {
             var rawParamsXml = ReadBoundedTextFile(paramsPath, ref cumulativeSourceBytes);
-            var paramsXDoc = ParseAndDecryptProjectParamsIfNeeded(rawParamsXml, effectiveSourcePassword, passwordCrypto);
-            paramsDoc = ProjectParamsSerializer.ParseDocument(paramsXDoc);
-            finalParamsXml = ApplyProtectionToProjectParams(paramsDoc, targetProtectionLevel, outputPassword, cipherAlgorithm, passwordCrypto);
+            var paramsXDoc = ParseAndDecryptProjectParamsIfNeeded(rawParamsXml, effectiveSourcePassword, passwordCrypto, allowUserKeyForLocalHost);
+            if (preserveDpapiForLocalHost || (allowUserKeyForLocalHost && HasDpapiEncryptedPayload(paramsXDoc)))
+            {
+                finalParamsXml = SsisXml.WriteCanonical(paramsXDoc);
+                if (!IsRootEncryptedData(paramsXDoc))
+                {
+                    paramsDoc = ProjectParamsSerializer.ParseDocument(paramsXDoc);
+                }
+            }
+            else
+            {
+                paramsDoc = ProjectParamsSerializer.ParseDocument(paramsXDoc);
+                finalParamsXml = ApplyProtectionToProjectParams(paramsDoc, targetProtectionLevel, outputPassword, cipherAlgorithm, passwordCrypto);
+            }
         }
 
         var hasProxyPathParam = paramsDoc?.Parameters.Any(p =>
@@ -319,10 +336,18 @@ public static class IspacBuilder
             }
 
             var rawConnXml = ReadBoundedTextFile(connFull, ref cumulativeSourceBytes);
-            var connXDoc = ParseAndDecryptConnectionManagerIfNeeded(rawConnXml, effectiveSourcePassword, passwordCrypto);
-            var connDoc = ConnectionManagerSerializer.ParseElement(
-                connXDoc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty .conmgr XML document."));
-            var finalConnXml = ApplyProtectionToConnectionManager(connDoc, targetProtectionLevel, outputPassword, cipherAlgorithm, passwordCrypto);
+            var connXDoc = ParseAndDecryptConnectionManagerIfNeeded(rawConnXml, effectiveSourcePassword, passwordCrypto, allowUserKeyForLocalHost);
+            string finalConnXml;
+            if (preserveDpapiForLocalHost || (allowUserKeyForLocalHost && HasDpapiEncryptedPayload(connXDoc)))
+            {
+                finalConnXml = SsisXml.WriteCanonical(connXDoc);
+            }
+            else
+            {
+                var connDoc = ConnectionManagerSerializer.ParseElement(
+                    connXDoc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty .conmgr XML document."));
+                finalConnXml = ApplyProtectionToConnectionManager(connDoc, targetProtectionLevel, outputPassword, cipherAlgorithm, passwordCrypto);
+            }
             var entryName = Path.GetFileName(connFull);
             if (!conmgrs.TryAdd(entryName, finalConnXml))
             {
@@ -344,9 +369,37 @@ public static class IspacBuilder
             }
 
             var rawPkgXml = ReadBoundedTextFile(pkgFull, ref cumulativeSourceBytes);
-            var pkgXDoc = ParseAndDecryptPackageIfNeeded(rawPkgXml, effectiveSourcePassword, passwordCrypto);
-            var pkg = DtsxSerializer.ParseDocument(pkgXDoc);
+            var pkgXDoc = ParseAndDecryptPackageIfNeeded(rawPkgXml, effectiveSourcePassword, passwordCrypto, allowUserKeyForLocalHost);
             var pkgFileName = Path.GetFileName(pkgFull);
+            var pkgHasDpapi = allowUserKeyForLocalHost && HasDpapiEncryptedPayload(pkgXDoc);
+
+            if (preserveDpapiForLocalHost || pkgHasDpapi)
+            {
+                if (IsRootEncryptedData(pkgXDoc))
+                {
+                    var preservedAllXml = SsisXml.WriteCanonical(pkgXDoc);
+                    if (!packages.TryAdd(pkgFileName, preservedAllXml))
+                    {
+                        throw new SsisCoreException(IspacLimits.DuplicateEntryErrorCode, $"Duplicate package entry '{pkgFileName}' in project '{project.Name}'.");
+                    }
+                    continue;
+                }
+
+                var dpapiPkg = DtsxSerializer.ParseDocument(pkgXDoc);
+                if (cleanGitStripDesignTime)
+                {
+                    pkgXDoc.Root?.Element(SsisNamespaces.Dts + "DesignTimeProperties")?.Remove();
+                }
+                var preservedPkgXml = SsisXml.WriteCanonical(pkgXDoc);
+                if (!packages.TryAdd(pkgFileName, preservedPkgXml))
+                {
+                    throw new SsisCoreException(IspacLimits.DuplicateEntryErrorCode, $"Duplicate package entry '{pkgFileName}' in project '{project.Name}'.");
+                }
+                packageModels[pkgFileName] = dpapiPkg;
+                continue;
+            }
+
+            var pkg = DtsxSerializer.ParseDocument(pkgXDoc);
 
             // Inspect package scripts for Tier B prerequisites & externalized scripts.
             var inspectedScripts = ExternalizedScriptStore.InspectPackageScripts(canonicalRoot, pkgFull, pkg);
@@ -594,6 +647,7 @@ public static class IspacBuilder
             {
                 foreach (var p in pkgModel.PackageParameters)
                 {
+                    var manifestTypeCode = SsisDataType.FromDtsxVariableTypeCode(p.DataType).ToProjectParamTypeCode();
                     var valueEl = new XElement(
                         SsisNamespaces.Ssis + "Property",
                         new XAttribute(SsisNamespaces.Ssis + "Name", "Value"));
@@ -602,15 +656,14 @@ public static class IspacBuilder
                         if (preserveSensitiveInManifest && !string.IsNullOrEmpty(p.Value))
                         {
                             valueEl.Add(new XAttribute(SsisNamespaces.Ssis + "Sensitive", "1"));
-                            valueEl.Value = p.Value;
+                            valueEl.Value = FormatManifestParameterValue(p.Value, manifestTypeCode);
                         }
                     }
                     else
                     {
-                        valueEl.Value = p.Value ?? string.Empty;
+                        valueEl.Value = FormatManifestParameterValue(p.Value, manifestTypeCode);
                     }
 
-                    var manifestTypeCode = SsisDataType.FromDtsxVariableTypeCode(p.DataType).ToProjectParamTypeCode();
                     var paramProps = new XElement(
                         SsisNamespaces.Ssis + "Properties",
                         new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "ID"), p.DtsId ?? string.Empty),
@@ -641,6 +694,47 @@ public static class IspacBuilder
             packageInfoEl));
 
         return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(ssisProject), omitXmlDeclaration: true);
+    }
+
+    internal static string FormatManifestParameterValue(string? rawValue, int manifestTypeCode)
+    {
+        if (string.IsNullOrWhiteSpace(rawValue))
+        {
+            return rawValue ?? string.Empty;
+        }
+
+        var trimmed = rawValue.Trim();
+        switch (manifestTypeCode)
+        {
+            case (int)TypeCode.Boolean:
+                if (trimmed is "-1" or "1" || trimmed.Equals("true", StringComparison.OrdinalIgnoreCase))
+                    return "true";
+                if (trimmed == "0" || trimmed.Equals("false", StringComparison.OrdinalIgnoreCase))
+                    return "false";
+                return trimmed;
+
+            case (int)TypeCode.DateTime:
+                // ManagedDTS Project.OpenProject parses @Project.manifest DateTime values with XmlConvert.ToDateTime (XSD ISO-8601).
+                try
+                {
+                    _ = XmlConvert.ToDateTime(trimmed, XmlDateTimeSerializationMode.RoundtripKind);
+                    return trimmed;
+                }
+                catch (FormatException)
+                {
+                    if (DateTime.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.None, out var invDt)
+                        || DateTime.TryParse(trimmed, CultureInfo.GetCultureInfo("en-US"), DateTimeStyles.None, out invDt))
+                    {
+                        return invDt.Kind == DateTimeKind.Unspecified
+                            ? invDt.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture)
+                            : XmlConvert.ToString(invDt, XmlDateTimeSerializationMode.RoundtripKind);
+                    }
+                    return trimmed;
+                }
+
+            default:
+                return rawValue;
+        }
     }
 
     private static string? GetPackageUnknownAttr(DtsxPackage? pkg, string localName)
@@ -804,7 +898,8 @@ public static class IspacBuilder
 
     private static void ValidateTargetProtectionLevel(
         SsisProtectionLevel level,
-        string? password)
+        string? password,
+        bool allowUserKeyForLocalHost = false)
     {
         switch (level)
         {
@@ -822,6 +917,10 @@ public static class IspacBuilder
                 return;
             case SsisProtectionLevel.EncryptSensitiveWithUserKey:
             case SsisProtectionLevel.EncryptAllWithUserKey:
+                if (allowUserKeyForLocalHost)
+                {
+                    return;
+                }
                 // Fail closed unconditionally in the cross-platform packager: UserKey DPAPI encryption
                 // is intentionally refused so sensitive secrets can never be written unencrypted.
                 throw new SsisCoreException(
@@ -913,12 +1012,21 @@ public static class IspacBuilder
         return plainManifestXml;
     }
 
-    private static XDocument ParseAndDecryptDtprojIfNeeded(string rawXml, string? password, ISsisPasswordCrypto crypto)
+    private static XDocument ParseAndDecryptDtprojIfNeeded(string rawXml, string? password, ISsisPasswordCrypto crypto, bool allowUserKeyForLocalHost = false)
     {
         var doc = SsisXml.Parse(rawXml, IspacLimits.LargePackageXmlLimits);
         if (!HasPasswordEncryptedElement(doc))
         {
-            EnsureNoDpapiPayload(doc, ".dtproj");
+            if (!allowUserKeyForLocalHost)
+            {
+                EnsureNoDpapiPayload(doc, ".dtproj");
+            }
+            else if (IsRootEncryptedData(doc))
+            {
+                throw new SsisCoreException(
+                    SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                    "Whole-file DPAPI UserKey-encrypted .dtproj cannot be parsed offline to stage an .ispac archive.");
+            }
             return doc;
         }
         if (string.IsNullOrEmpty(password))
@@ -930,12 +1038,15 @@ public static class IspacBuilder
         return SsisXml.Parse(decrypted, IspacLimits.LargePackageXmlLimits);
     }
 
-    private static XDocument ParseAndDecryptProjectParamsIfNeeded(string rawXml, string? password, ISsisPasswordCrypto crypto)
+    private static XDocument ParseAndDecryptProjectParamsIfNeeded(string rawXml, string? password, ISsisPasswordCrypto crypto, bool allowUserKeyForLocalHost = false)
     {
         var doc = SsisXml.Parse(rawXml, IspacLimits.LargePackageXmlLimits);
         if (!HasPasswordEncryptedElement(doc))
         {
-            EnsureNoDpapiPayload(doc, "Project.params");
+            if (!allowUserKeyForLocalHost)
+            {
+                EnsureNoDpapiPayload(doc, "Project.params");
+            }
             return doc;
         }
         if (string.IsNullOrEmpty(password))
@@ -947,12 +1058,15 @@ public static class IspacBuilder
         return SsisXml.Parse(decrypted, IspacLimits.LargePackageXmlLimits);
     }
 
-    private static XDocument ParseAndDecryptConnectionManagerIfNeeded(string rawXml, string? password, ISsisPasswordCrypto crypto)
+    private static XDocument ParseAndDecryptConnectionManagerIfNeeded(string rawXml, string? password, ISsisPasswordCrypto crypto, bool allowUserKeyForLocalHost = false)
     {
         var doc = SsisXml.Parse(rawXml, IspacLimits.LargePackageXmlLimits);
         if (!HasPasswordEncryptedElement(doc))
         {
-            EnsureNoDpapiPayload(doc, ".conmgr");
+            if (!allowUserKeyForLocalHost)
+            {
+                EnsureNoDpapiPayload(doc, ".conmgr");
+            }
             return doc;
         }
         if (string.IsNullOrEmpty(password))
@@ -964,12 +1078,15 @@ public static class IspacBuilder
         return SsisXml.Parse(decrypted, IspacLimits.LargePackageXmlLimits);
     }
 
-    private static XDocument ParseAndDecryptPackageIfNeeded(string rawXml, string? password, ISsisPasswordCrypto crypto)
+    private static XDocument ParseAndDecryptPackageIfNeeded(string rawXml, string? password, ISsisPasswordCrypto crypto, bool allowUserKeyForLocalHost = false)
     {
         var doc = SsisXml.Parse(rawXml, IspacLimits.LargePackageXmlLimits);
         if (!HasPasswordEncryptedElement(doc))
         {
-            EnsureNoDpapiPayload(doc, ".dtsx");
+            if (!allowUserKeyForLocalHost)
+            {
+                EnsureNoDpapiPayload(doc, ".dtsx");
+            }
             return doc;
         }
         if (string.IsNullOrEmpty(password))
@@ -982,6 +1099,9 @@ public static class IspacBuilder
         var decrypted = effectiveCrypto.DecryptPackageXml(rawXml, password.AsSpan());
         return SsisXml.Parse(decrypted, IspacLimits.LargePackageXmlLimits);
     }
+
+    private static bool IsRootEncryptedData(XDocument doc) =>
+        doc.Root is not null && doc.Root.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase);
 
     private static void EnsureNoDpapiPayload(XDocument doc, string label)
     {
@@ -1045,7 +1165,7 @@ public static class IspacBuilder
         return false;
     }
 
-    private static bool HasDpapiEncryptedPayload(XDocument doc)
+    public static bool HasDpapiEncryptedPayload(XDocument doc)
     {
         // 1. Any <EncryptedData> element without a Salt attribute is DPAPI-encrypted (not password-encrypted).
         foreach (var el in doc.Descendants())

@@ -398,7 +398,7 @@ public readonly record struct SsisValue(SsisDataType DataType, object? RawValue)
             case SsisDataTypeKind.Bool:
                 if (trimmed.Length == 0) { result = FromBool(false); return true; }
                 if (bool.TryParse(trimmed, out var b)) { result = FromBool(b); return true; }
-                if (trimmed == "1") { result = FromBool(true); return true; }
+                if (trimmed is "1" or "-1") { result = FromBool(true); return true; }
                 if (trimmed == "0") { result = FromBool(false); return true; }
                 result = Null(dataType);
                 return false;

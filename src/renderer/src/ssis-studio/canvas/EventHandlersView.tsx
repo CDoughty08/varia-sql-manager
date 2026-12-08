@@ -103,7 +103,17 @@ export default function EventHandlersView({
   }, [activeTarget.eventHandlers])
 
   const handlerScopeKey = activeHandler?.refId || `${activeTarget.targetRefId}.EventHandlers[${selectedEventName}]`
-  const handlerLayout = eventHandlerLayouts[handlerScopeKey] ?? (activeHandler ? eventHandlerLayouts[activeHandler.id] : undefined) ?? emptyCanvasLayout
+  const handlerLayout = useMemo(() => {
+    const direct = eventHandlerLayouts[handlerScopeKey] ?? (activeHandler ? eventHandlerLayouts[activeHandler.id] : undefined)
+    if (direct) return direct
+    const wantedScope = handlerScopeKey.toLowerCase()
+    const wantedId = activeHandler?.id.toLowerCase()
+    for (const [key, layout] of Object.entries(eventHandlerLayouts)) {
+      const lower = key.toLowerCase()
+      if (lower === wantedScope || (wantedId && lower === wantedId)) return layout
+    }
+    return emptyCanvasLayout
+  }, [eventHandlerLayouts, handlerScopeKey, activeHandler])
   // M-02: Once an Event Handler canvas has mounted, keep its PixiJS WebGL context alive across handler dropdown switches.
   const [canvasEverMounted, setCanvasEverMounted] = useState(!!activeHandler)
   useEffect(() => {

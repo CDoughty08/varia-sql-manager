@@ -324,15 +324,28 @@ public static class VariaLayoutSerializer
             return sidecar;
         }
 
-        var innerXml = package.RawDesignTimeProperties.Value;
-        if (string.IsNullOrWhiteSpace(innerXml))
+        XElement? root = null;
+        if (package.RawDesignTimeProperties.HasElements)
         {
-            return sidecar;
+            // Non-CDATA direct child XML (<DTS:DesignTimeProperties><Objects>...</Objects></DTS:DesignTimeProperties>
+            // or <DTS:DesignTimeProperties><LayoutInfo>...</LayoutInfo></DTS:DesignTimeProperties>).
+            root = package.RawDesignTimeProperties.Elements()
+                .FirstOrDefault(e => e.Name.LocalName is "Objects" or "LayoutInfo")
+                ?? package.RawDesignTimeProperties;
+        }
+        else
+        {
+            var innerXml = package.RawDesignTimeProperties.Value;
+            if (string.IsNullOrWhiteSpace(innerXml))
+            {
+                return sidecar;
+            }
+
+            // Parse inner CDATA XML with the same strict XXE/DTD/depth/character hardening.
+            var designDoc = SsisXml.Parse(innerXml, limits);
+            root = designDoc.Root;
         }
 
-        // Parse inner CDATA XML with the same strict XXE/DTD/depth/character hardening.
-        var designDoc = SsisXml.Parse(innerXml, limits);
-        var root = designDoc.Root;
         if (root is null)
         {
             return sidecar;
@@ -476,14 +489,42 @@ public static class VariaLayoutSerializer
         return null;
     }
 
+    private const double DefaultContainerHeaderHeight = 43.0;
+    private const double DefaultGroupHeaderHeight = 30.0;
+
+    private sealed record RawDesignNode(
+        string Id,
+        string? ExplicitParentId,
+        double X,
+        double Y,
+        double Width,
+        double Height,
+        double HeaderHeight,
+        bool IsContainer,
+        bool Collapsed);
+
+    private sealed record RawDesignAnnotation(
+        string Id,
+        string? ParentId,
+        string Text,
+        double X,
+        double Y,
+        double Width,
+        double Height);
+
     private static bool PopulateCanvasFromSection(XElement section, VariaCanvasLayout canvas)
     {
-        var added = false;
+        // Pass 1: Collect all raw NodeLayout / ContainerLayout / GroupLayout / AnnotationLayout entries.
+        // SSDT often serializes child <NodeLayout> and nested <ContainerLayout> elements BEFORE their
+        // parent <ContainerLayout>, with TopLeft coordinates relative to (parent.X, parent.Y + parent.HeaderHeight).
+        var rawNodes = new List<RawDesignNode>();
+        var containersById = new Dictionary<string, RawDesignNode>(StringComparer.OrdinalIgnoreCase);
+        var rawAnnotations = new List<RawDesignAnnotation>();
 
         foreach (var element in section.Descendants())
         {
             var localName = element.Name.LocalName;
-            if (localName is "NodeLayout" or "ContainerLayout")
+            if (localName is "NodeLayout" or "ContainerLayout" or "GroupLayout")
             {
                 var id = element.Attribute("Id")?.Value;
                 if (string.IsNullOrWhiteSpace(id))
@@ -491,27 +532,182 @@ public static class VariaLayoutSerializer
                     continue;
                 }
 
+                var isContainer = localName is "ContainerLayout" or "GroupLayout";
                 var (x, y) = ParsePair(element.Attribute("TopLeft")?.Value);
                 var (w, h) = ParsePair(element.Attribute("Size")?.Value);
-                var collapsed = localName == "ContainerLayout"
+                var collapsed = isContainer
                     && string.Equals(element.Attribute("IsExpanded")?.Value, "False", StringComparison.OrdinalIgnoreCase);
 
-                canvas.Nodes[id] = new VariaNodeGeometry(x, y, w, h, collapsed);
-                added = true;
+                if (collapsed)
+                {
+                    var (pw, ph) = ParsePair(element.Attribute("PanelSize")?.Value);
+                    if (pw > 0 && ph > 0)
+                    {
+                        w = Math.Max(w, pw);
+                        h = Math.Max(h, ph);
+                    }
+                }
+
+                var headerHeight = 0.0;
+                if (isContainer)
+                {
+                    var headerAttr = element.Attribute("HeaderHeight")?.Value;
+                    if (!string.IsNullOrWhiteSpace(headerAttr)
+                        && double.TryParse(headerAttr, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedHeader)
+                        && double.IsFinite(parsedHeader)
+                        && parsedHeader >= 0)
+                    {
+                        headerHeight = parsedHeader;
+                    }
+                    else
+                    {
+                        headerHeight = localName == "GroupLayout"
+                            ? DefaultGroupHeaderHeight
+                            : DefaultContainerHeaderHeight;
+                    }
+                }
+
+                var parentId = element.Attribute("ParentId")?.Value;
+                var raw = new RawDesignNode(id, parentId, x, y, w, h, headerHeight, isContainer, collapsed);
+                rawNodes.Add(raw);
+                if (isContainer)
+                {
+                    containersById[id] = raw;
+                }
             }
             else if (localName == "AnnotationLayout")
             {
-                var id = element.Attribute("Id")?.Value ?? $"annotation-{canvas.Annotations.Count + 1}";
+                var id = element.Attribute("Id")?.Value ?? $"annotation-{canvas.Annotations.Count + rawAnnotations.Count + 1}";
+                var parentId = element.Attribute("ParentId")?.Value;
                 var text = element.Attribute("Text")?.Value ?? element.Value ?? string.Empty;
                 var (x, y) = ParsePair(element.Attribute("TopLeft")?.Value);
                 var (w, h) = ParsePair(element.Attribute("Size")?.Value);
 
-                canvas.Annotations.Add(new VariaCanvasAnnotation(id, text, x, y, w, h));
-                added = true;
+                rawAnnotations.Add(new RawDesignAnnotation(id, parentId, text, x, y, w, h));
             }
         }
 
-        return added;
+        if (rawNodes.Count == 0 && rawAnnotations.Count == 0)
+        {
+            return false;
+        }
+
+        // Pass 2: Resolve world-absolute coordinates by accumulating ancestor container (X, Y + HeaderHeight) offsets.
+        var resolvedContainerOrigins = new Dictionary<string, (double X, double Y)>(StringComparer.OrdinalIgnoreCase);
+        var visiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        (double X, double Y) ResolveContainerOrigin(string containerId)
+        {
+            if (resolvedContainerOrigins.TryGetValue(containerId, out var cached))
+            {
+                return cached;
+            }
+            if (!containersById.TryGetValue(containerId, out var container))
+            {
+                return (0, 0);
+            }
+            if (!visiting.Add(containerId))
+            {
+                // Cycle guard on malformed design-time XML.
+                return (container.X, container.Y);
+            }
+
+            try
+            {
+                var parentId = FindParentContainerId(container.Id, container.ExplicitParentId, containersById);
+                if (parentId is not null && containersById.TryGetValue(parentId, out var parentContainer))
+                {
+                    var (px, py) = ResolveContainerOrigin(parentId);
+                    var world = (px + container.X, py + parentContainer.HeaderHeight + container.Y);
+                    resolvedContainerOrigins[containerId] = world;
+                    return world;
+                }
+
+                var rootWorld = (container.X, container.Y);
+                resolvedContainerOrigins[containerId] = rootWorld;
+                return rootWorld;
+            }
+            finally
+            {
+                visiting.Remove(containerId);
+            }
+        }
+
+        foreach (var raw in rawNodes)
+        {
+            double absX;
+            double absY;
+            if (raw.IsContainer)
+            {
+                (absX, absY) = ResolveContainerOrigin(raw.Id);
+            }
+            else
+            {
+                var parentId = FindParentContainerId(raw.Id, raw.ExplicitParentId, containersById);
+                if (parentId is not null && containersById.TryGetValue(parentId, out var parentContainer))
+                {
+                    var (px, py) = ResolveContainerOrigin(parentId);
+                    absX = px + raw.X;
+                    absY = py + parentContainer.HeaderHeight + raw.Y;
+                }
+                else
+                {
+                    absX = raw.X;
+                    absY = raw.Y;
+                }
+            }
+
+            canvas.Nodes[raw.Id] = new VariaNodeGeometry(absX, absY, raw.Width, raw.Height, raw.Collapsed);
+        }
+
+        foreach (var ann in rawAnnotations)
+        {
+            var absX = ann.X;
+            var absY = ann.Y;
+            var parentId = FindParentContainerId(ann.Id, ann.ParentId, containersById);
+            if (parentId is not null && containersById.TryGetValue(parentId, out var parentContainer))
+            {
+                var (px, py) = ResolveContainerOrigin(parentId);
+                absX = px + ann.X;
+                absY = py + parentContainer.HeaderHeight + ann.Y;
+            }
+
+            canvas.Annotations.Add(new VariaCanvasAnnotation(ann.Id, ann.Text, absX, absY, ann.Width, ann.Height));
+        }
+
+        return true;
+    }
+
+    private static string? FindParentContainerId(
+        string nodeId,
+        string? explicitParentId,
+        Dictionary<string, RawDesignNode> containersById)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitParentId))
+        {
+            var trimmedParent = explicitParentId.Trim();
+            if (!trimmedParent.Equals(nodeId, StringComparison.OrdinalIgnoreCase)
+                && containersById.ContainsKey(trimmedParent))
+            {
+                return trimmedParent;
+            }
+        }
+
+        var cursor = nodeId;
+        while (true)
+        {
+            var sep = cursor.LastIndexOf('\\');
+            if (sep <= 0)
+            {
+                return null;
+            }
+            cursor = cursor.Substring(0, sep);
+            if (!cursor.Equals(nodeId, StringComparison.OrdinalIgnoreCase)
+                && containersById.ContainsKey(cursor))
+            {
+                return cursor;
+            }
+        }
     }
 
     private static (double First, double Second) ParsePair(string? value)

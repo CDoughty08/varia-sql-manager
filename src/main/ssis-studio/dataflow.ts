@@ -217,11 +217,14 @@ export async function refreshSsisMetadata(
 
   if (shouldTryHost && deps.hostMetadata) {
     try {
+      const packagePassword = target.projectId ? deps.session.getUnlockedProjectPassword?.(target.projectId) : undefined
       const hostResult = await deps.hostMetadata.refreshMetadata({
         trusted: true,
         canonicalPackagePath: target.canonicalPath,
         taskId: input.taskId,
         ...(input.componentId ? { componentId: input.componentId } : {}),
+        ...(packagePassword ? { packagePassword } : {}),
+        allowUserKey: true,
         ...(targetBand ? { targetBand } : {}),
         ...(input.timeoutSeconds !== undefined ? { timeoutSeconds: input.timeoutSeconds } : {})
       })

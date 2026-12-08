@@ -439,4 +439,48 @@ describe('SSIS Control Flow graph engine (PR 3A)', () => {
     expect(minimapSrc).toContain('<canvas')
     expect(minimapSrc).not.toMatch(/<svg\b/)
   })
+
+  it('de-overlaps compact SSDT 150x42 cards inside nested containers and resolves layout keys case-insensitively', () => {
+    const t1 = makeTask('{T1}', 'Extract A', 'ExecuteSql', 'Package\\Outer Seq\\Inner Seq')
+    const t2 = makeTask('{T2}', 'Transform B', 'DataFlow', 'Package\\Outer Seq\\Inner Seq')
+    const edge = makeConstraint('{C1}', t1.refId, t2.refId)
+    const inner = makeContainer('{INNER}', 'Inner Seq', 'Sequence', [t1, t2], [edge], 'Package\\Outer Seq')
+    const outer = makeContainer('{OUTER}', 'Outer Seq', 'Sequence', [inner], [], 'Package')
+    const sibling = makeTask('{T3}', 'Finalize', 'ExecuteSql', 'Package')
+    const outerEdge = makeConstraint('{C2}', outer.refId, sibling.refId)
+
+    // Pre-translated SSDT absolute coords where 150x42 tasks are only 54px apart vertically (overlapping once expanded to 64px),
+    // and casing differs slightly from DTS:refId.
+    const ssdtLayout: SsisCanvasLayoutDto = {
+      nodes: {
+        'package\\outer seq': { x: 100, y: 80, width: 320, height: 220 },
+        'package\\outer seq\\inner seq': { x: 120, y: 138, width: 220, height: 140 },
+        'package\\outer seq\\inner seq\\extract a': { x: 136, y: 196, width: 150, height: 42 },
+        'package\\outer seq\\inner seq\\transform b': { x: 136, y: 250, width: 150, height: 42 },
+        'package\\finalize': { x: 100, y: 310, width: 150, height: 42 }
+      },
+      annotations: []
+    }
+
+    const scene = buildControlFlowScene([outer, sibling], [outerEdge], ssdtLayout)
+    const placedOuter = scene.nodeById.get('{OUTER}')!
+    const placedInner = scene.nodeById.get('{INNER}')!
+    const placedT1 = scene.nodeById.get('{T1}')!
+    const placedT2 = scene.nodeById.get('{T2}')!
+    const placedT3 = scene.nodeById.get('{T3}')!
+
+    // Child tasks inside Inner Seq must not overlap each other after expanding to 64px height
+    expect(placedT2.y).toBeGreaterThanOrEqual(placedT1.y + placedT1.height)
+    // Containers strictly enclose their children
+    expect(placedInner.x).toBeLessThan(placedT1.x)
+    expect(placedInner.y).toBeLessThan(placedT1.y)
+    expect(placedInner.y + placedInner.height).toBeGreaterThan(placedT2.y + placedT2.height)
+    expect(placedOuter.x).toBeLessThan(placedInner.x)
+    expect(placedOuter.y + placedOuter.height).toBeGreaterThan(placedInner.y + placedInner.height)
+    // Top-level sibling pushed cleanly below expanded Outer Seq without overlapping
+    expect(placedT3.y).toBeGreaterThanOrEqual(placedOuter.y + placedOuter.height)
+    // Constraints routed cleanly from final positions
+    expect(scene.constraintById.get('{C1}')!.p0.y).toBe(placedT1.outputPort.y)
+    expect(scene.constraintById.get('{C1}')!.p3.y).toBe(placedT2.inputPort.y)
+  })
 })

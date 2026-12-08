@@ -50,6 +50,8 @@ export interface WinFormsModalOpenParams {
   readonly taskName?: string
   readonly componentId?: string
   readonly componentName?: string
+  readonly packagePassword?: string
+  readonly allowUserKey?: boolean
   readonly packageXml: string
   /** Called ONLY when the user clicks OK in WinForms; routes updated XML to Varia.Ssis.Core canonical save. */
   readonly applyUpdatedXml: (updatedXml: string) => Promise<{ readonly executableCount?: number }>
@@ -193,6 +195,8 @@ export class WinFormsModalCoordinator {
           targetKind: params.targetKind,
           targetBand: effectiveBand,
           stageId: staged.stageId,
+          ...(params.packagePassword ? { packagePassword: params.packagePassword } : {}),
+          ...(params.allowUserKey ? { allowUserKey: true } : {}),
           ...(params.taskId ? { taskId: params.taskId } : {}),
           ...(params.taskRefId ? { taskRefId: params.taskRefId } : {}),
           ...(params.taskName ? { taskName: params.taskName } : {}),
@@ -205,6 +209,8 @@ export class WinFormsModalCoordinator {
           targetKind: params.targetKind,
           targetBand: effectiveBand,
           packageXmlBase64: xmlBytes.toString('base64'),
+          ...(params.packagePassword ? { packagePassword: params.packagePassword } : {}),
+          ...(params.allowUserKey ? { allowUserKey: true } : {}),
           ...(params.taskId ? { taskId: params.taskId } : {}),
           ...(params.taskRefId ? { taskRefId: params.taskRefId } : {}),
           ...(params.taskName ? { taskName: params.taskName } : {}),

@@ -154,6 +154,10 @@ internal sealed class WinFormsEditorRunner
                             throw tie.InnerException;
                         if (tie.InnerException is FileNotFoundException fnf && IsMissingSsdtDesignAssembly(fnf.Message))
                             throw new RequestException("HOST_UNAVAILABLE", FormatMissingSsdtAssemblyMessage(fnf.Message));
+                        var secrets = string.IsNullOrEmpty(request.PackagePassword) ? null : new[] { request.PackagePassword! };
+                        var formatted = Handlers.DtsLoadErrorFormatter.TryFormatDpapiFailure(tie.InnerException, Array.Empty<string>(), secrets);
+                        if (formatted is not null)
+                            throw new RequestException("SSIS_UNSUPPORTED_PROTECTION_LEVEL", formatted);
                         throw new RequestException("BACKEND_ERROR", $"Native SSIS editor failed ({tie.InnerException.GetType().Name}).");
                     }
                 },
