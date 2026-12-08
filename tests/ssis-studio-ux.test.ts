@@ -12,6 +12,7 @@ import { evaluateWhen } from '../src/shared/commands/when'
 import { buildMenuModel } from '../src/shared/commands/menus'
 import { ssisCreatePackageSchema, ssisRenamePackageSchema } from '../src/shared/ssis-studio/schemas'
 import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
+import { focusFacts } from '../src/renderer/src/core/contextkeys'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { workbenchFixture } from './fixtures/workbench'
@@ -40,9 +41,10 @@ function mount(element: ReturnType<typeof createElement>) {
   }
 }
 
-async function flushAsync() {
+async function flushMicrotasks() {
   await act(async () => {
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await Promise.resolve()
+    await Promise.resolve()
   })
 }
 
@@ -111,7 +113,7 @@ const sampleWorkspace: SsisWorkspaceSnapshot = {
   ]
 }
 
-describe('PR4 #6: Lexicographical project and package ordering', () => {
+describe('SSIS Studio lexicographical project and package ordering', () => {
   it('sorts names naturally case-insensitively with relativePath tie-break', () => {
     const sorted = sortSsisByName([
       { name: 'Pkg10.dtsx', relativePath: 'Pkg10.dtsx' },
@@ -170,7 +172,7 @@ describe('PR4 #6: Lexicographical project and package ordering', () => {
   })
 })
 
-describe('PR4 #9: Solution Explorer context menus and strict schemas', () => {
+describe('SSIS Studio Solution Explorer context menus and strict schemas', () => {
   const buildContextIds = (target: Parameters<typeof targetKeys>[0]): string[] => {
     const keys = contextRecord('win32', {
       activeWorkspace: 'ssis',
@@ -302,14 +304,14 @@ describe('PR4 #9: Solution Explorer context menus and strict schemas', () => {
   })
 })
 
-describe('PR4 #11: Package designer keybindings and SSIS Canvas scope', () => {
+describe('SSIS Studio package designer keybindings and SSIS Canvas scope', () => {
   const resolveCommand = (chord: string, platform: 'win32' | 'linux' | 'darwin', overrides: Parameters<typeof contextRecord>[1]) => {
     const table = workbenchRules(defaultRules(platform))
     const keys = contextRecord(platform, overrides)
     return table.get(chord)?.find(rule => !rule.when || evaluateWhen(rule.when, keys))?.command
   }
 
-  it('routes Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z / Cmd+Z / Cmd+Shift+Z on canvas without hijacking text inputs', () => {
+  it('routes Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z / Cmd+Z / Cmd+Shift+Z on canvas without hijacking text inputs or designer buttons', () => {
     expect(resolveCommand('ctrl+z', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, textInputFocus: false })).toBe('ssisCanvas.undo')
     expect(resolveCommand('ctrl+y', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, textInputFocus: false })).toBe('ssisCanvas.redo')
     expect(resolveCommand('ctrl+shift+z', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, textInputFocus: false })).toBe('ssisCanvas.redo')
@@ -320,22 +322,56 @@ describe('PR4 #11: Package designer keybindings and SSIS Canvas scope', () => {
     expect(resolveCommand('ctrl+y', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, textInputFocus: true })).toBeUndefined()
     expect(resolveCommand('ctrl+s', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, textInputFocus: true })).toBe('ssisCanvas.save')
 
-    expect(resolveCommand('enter', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, textInputFocus: false })).toBe('ssisCanvas.edit')
     expect(resolveCommand('f5', 'win32', { activeWorkspace: 'ssis', textInputFocus: false })).toBe('ssisCanvas.runPackage')
     expect(resolveCommand('shift+f5', 'win32', { activeWorkspace: 'ssis', textInputFocus: false })).toBe('ssisCanvas.stopExecution')
     expect(resolveCommand('ctrl+alt+0', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, textInputFocus: false })).toBe('ssisCanvas.resetZoom')
-    expect(resolveCommand('up', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, textInputFocus: false })).toBe('ssisCanvas.nudgeUp')
-    expect(resolveCommand('shift+right', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, textInputFocus: false })).toBe('ssisCanvas.nudgeRightLarge')
+
+    // Bare Enter and Arrow nudge keys fire ONLY on the canvas surface (ssisCanvasSurfaceFocus),
+    // never when a toolbar button or sub-tab inside .ssis-package-designer has focus.
+    expect(resolveCommand('enter', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, ssisCanvasSurfaceFocus: false, textInputFocus: false })).toBeUndefined()
+    expect(resolveCommand('up', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, ssisCanvasSurfaceFocus: false, textInputFocus: false })).toBeUndefined()
+    expect(resolveCommand('shift+right', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, ssisCanvasSurfaceFocus: false, textInputFocus: false })).toBeUndefined()
+
+    expect(resolveCommand('enter', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, ssisCanvasSurfaceFocus: true, textInputFocus: false })).toBe('ssisCanvas.edit')
+    expect(resolveCommand('up', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, ssisCanvasSurfaceFocus: true, textInputFocus: false })).toBe('ssisCanvas.nudgeUp')
+    expect(resolveCommand('shift+right', 'win32', { activeWorkspace: 'ssis', ssisCanvasFocus: true, ssisCanvasSurfaceFocus: true, textInputFocus: false })).toBe('ssisCanvas.nudgeRightLarge')
+
+    // Verify DOM focusFacts separates canvas surface focus from toolbar buttons and sub-tabs.
+    const designer = document.createElement('div')
+    designer.setAttribute('data-ssis-designer', 'canvas')
+    const toolbarBtn = document.createElement('button')
+    const subTab = document.createElement('button')
+    subTab.setAttribute('role', 'tab')
+    const canvasSurface = document.createElement('div')
+    canvasSurface.setAttribute('data-ssis-canvas', 'true')
+    const overlayBtn = document.createElement('button')
+    canvasSurface.appendChild(overlayBtn)
+    designer.append(toolbarBtn, subTab, canvasSurface)
+    document.body.appendChild(designer)
+
+    expect(focusFacts(toolbarBtn, undefined)).toMatchObject({ ssisCanvasFocus: true, ssisCanvasSurfaceFocus: false })
+    expect(focusFacts(subTab, undefined)).toMatchObject({ ssisCanvasFocus: true, ssisCanvasSurfaceFocus: false })
+    expect(focusFacts(overlayBtn, undefined)).toMatchObject({ ssisCanvasFocus: true, ssisCanvasSurfaceFocus: false })
+    expect(focusFacts(canvasSurface, undefined)).toMatchObject({ ssisCanvasFocus: true, ssisCanvasSurfaceFocus: true })
   })
 
   it('classifies SSIS canvas keybindings under the SSIS Canvas preset scope', () => {
     expect(scopeOfWhen('ssisCanvasFocus').id).toBe('ssisCanvas')
     expect(scopeOfWhen('ssisCanvasFocus && !textInputFocus').id).toBe('ssisCanvas')
   })
+
+  it('updates openPackages name on case-only rename when package handle id is preserved', () => {
+    const wb = workbenchFixture()
+    cleanups.push(() => wb.dispose())
+    wb.ssisStudio.openPackage({ id: 'pkg-1', name: 'Foo.dtsx', projectId: 'proj-z' })
+    expect(wb.ssisStudio.getSnapshot().openPackages).toEqual([{ id: 'pkg-1', name: 'Foo.dtsx', projectId: 'proj-z' }])
+    wb.ssisStudio.openPackage({ id: 'pkg-1', name: 'foo.dtsx', projectId: 'proj-z' })
+    expect(wb.ssisStudio.getSnapshot().openPackages).toEqual([{ id: 'pkg-1', name: 'foo.dtsx', projectId: 'proj-z' }])
+  })
 })
 
-describe('PR4 #12: Wide-screen parameter and variable editor layout', () => {
-  it('renders proportional colgroup and full-width value inputs in ProjectParamsTab and VariablesDock', async () => {
+describe('SSIS Studio wide-screen and narrow-pane parameter and variable editor layout', () => {
+  it('renders proportional colgroup and flexible inputs without exceeding 100% width in ProjectParamsTab and VariablesDock', async () => {
     const { host: paramsHost } = mount(createElement(ProjectParamsTab, {
       projectId: 'proj-z',
       projectName: 'ZetaStartup',
@@ -362,9 +398,11 @@ describe('PR4 #12: Wide-screen parameter and variable editor layout', () => {
       setSecret: async () => true
     }))
 
-    await flushAsync()
-    expect(paramsHost.querySelectorAll('table.ssis-params-grid colgroup col').length).toBe(8)
-    expect(paramsHost.querySelector('input.ssis-val-input')).not.toBeNull()
+    await flushMicrotasks()
+    await vi.waitFor(() => {
+      expect(paramsHost.querySelectorAll('table.ssis-params-grid colgroup col').length).toBe(8)
+      expect(paramsHost.querySelector('input.ssis-val-input')).not.toBeNull()
+    })
 
     const { host: varsHost } = mount(createElement(VariablesDock, {
       projectId: 'proj-z',
@@ -404,17 +442,21 @@ describe('PR4 #12: Wide-screen parameter and variable editor layout', () => {
       saveVariables: async () => ({ packageName: 'Alpha.dtsx', protectionLevel: 'DontSaveSensitive' as const, requiresPassword: false, locked: false, scopes: [], variables: [], systemVariables: [], projectParameters: [], packageParameters: [] })
     }))
 
-    await flushAsync()
-    expect(varsHost.querySelectorAll('table.ssis-vars-grid colgroup col').length).toBe(7)
-    expect(varsHost.querySelector('input.ssis-val-input')).not.toBeNull()
+    await flushMicrotasks()
+    await vi.waitFor(() => {
+      expect(varsHost.querySelectorAll('table.ssis-vars-grid colgroup col').length).toBe(7)
+      expect(varsHost.querySelector('input.ssis-val-input')).not.toBeNull()
+    })
 
     const styles = readFileSync('src/renderer/src/styles.css', 'utf8')
-    expect(styles).toMatch(/\.ssis-grid-input\s*\{[^}]*width:\s*100%;[^}]*min-width:\s*140px;/)
+    expect(styles).toMatch(/\.ssis-grid-input\s*\{[^}]*width:\s*100%;[^}]*min-width:\s*0;[^}]*flex:\s*1 1 0;/)
     expect(styles).not.toMatch(/\.ssis-grid-input\s*\{[^}]*width:\s*122px;/)
+    expect(styles).toMatch(/\.ssis-col-param-value\s*\{\s*width:\s*auto;\s*\}/)
+    expect(styles).toMatch(/\.ssis-col-var-value\s*\{\s*width:\s*auto;\s*\}/)
   })
 })
 
-describe('PR4 #13: SSIS PR Diff visibility containment and Close button', () => {
+describe('SSIS Studio PR Diff visibility containment and Close button', () => {
   it('hides SemanticDiffView when visible={false} and wires explicit Close button', () => {
     const onClose = vi.fn()
     const { host, rerender } = mount(createElement(SemanticDiffView, {

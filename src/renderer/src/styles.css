@@ -6714,8 +6714,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 
 .ssis-grid-scroll { flex: 1; min-height: 0; overflow: auto; }
 .ssis-studio-grid { width: 100%; border-collapse: collapse; font-size: var(--varia-size-sm); }
-.ssis-studio-grid.ssis-params-grid { table-layout: fixed; min-width: 960px; }
-.ssis-studio-grid.ssis-vars-grid { table-layout: fixed; min-width: 920px; }
+.ssis-studio-grid.ssis-params-grid { table-layout: fixed; min-width: 1120px; }
+.ssis-studio-grid.ssis-vars-grid { table-layout: fixed; min-width: 1080px; }
 .ssis-studio-grid thead th { position: sticky; top: 0; z-index: 2; height: 26px; padding: 0 var(--varia-space-2); text-align: left; font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-resultsGrid-headerForeground); background: var(--varia-resultsGrid-headerBackground); border-bottom: 1px solid var(--varia-editorGroup-border); border-right: 1px solid var(--varia-sideBarSectionHeader-border); white-space: nowrap; }
 .ssis-studio-grid tbody tr { height: 30px; border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); }
 .ssis-studio-grid tbody tr:hover { background: var(--varia-list-hoverBackground); }
@@ -6723,27 +6723,27 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-studio-grid td { padding: 3px var(--varia-space-2); vertical-align: middle; white-space: nowrap; }
 .ssis-studio-grid td.ssis-cell-mono { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
 .ssis-studio-grid .ssis-col-actions { width: 46px; text-align: center; }
-.ssis-col-param-name { width: 22%; }
+.ssis-col-param-name { width: 18%; }
 .ssis-col-param-type { width: 108px; }
-.ssis-col-param-value { width: 28%; }
-.ssis-col-param-flag { width: 100px; }
-.ssis-col-param-override { width: 14%; }
-.ssis-col-param-desc { width: 18%; }
-.ssis-col-var-name { width: 20%; }
-.ssis-col-var-scope { width: 165px; }
-.ssis-col-var-type { width: 108px; }
-.ssis-col-var-value { width: 26%; }
-.ssis-col-var-expr { width: 20%; }
-.ssis-col-var-preview { width: 18%; }
+.ssis-col-param-value { width: auto; }
+.ssis-col-param-flag { width: 98px; }
+.ssis-col-param-override { width: 10%; }
+.ssis-col-param-desc { width: 14%; }
+.ssis-col-var-name { width: 18%; }
+.ssis-col-var-scope { width: 155px; }
+.ssis-col-var-type { width: 104px; }
+.ssis-col-var-value { width: auto; }
+.ssis-col-var-expr { width: 18%; }
+.ssis-col-var-preview { width: 15%; }
 .ssis-grid-empty { text-align: center; padding: var(--varia-space-5) var(--varia-space-3); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 
 .ssis-param-name-cell, .ssis-secret-cell, .ssis-secret-editor { display: flex; align-items: center; gap: var(--varia-space-1); width: 100%; min-width: 0; }
 .ssis-scope-cell, .ssis-toggle-cell { display: inline-flex; align-items: center; gap: var(--varia-space-1); max-width: 100%; min-width: 0; }
 .ssis-ns-prefix { color: var(--varia-descriptionForeground); font-weight: 600; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); flex: none; }
-.ssis-grid-input { height: 22px; padding: 0 6px; font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); width: 100%; min-width: 140px; flex: 1 1 auto; box-sizing: border-box; }
-.ssis-val-input { min-width: 220px; }
-.ssis-grid-select { height: 22px; padding: 0 5px; font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); min-width: 74px; max-width: 100%; box-sizing: border-box; }
-.ssis-desc-input { font-family: var(--varia-font-ui); width: 100%; min-width: 150px; }
+.ssis-grid-input { height: 22px; padding: 0 6px; font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); width: 100%; min-width: 0; flex: 1 1 0; box-sizing: border-box; }
+.ssis-val-input { min-width: 0; }
+.ssis-grid-select { height: 22px; padding: 0 5px; font-size: var(--varia-size-xs); font-family: var(--varia-font-mono); min-width: 0; width: 100%; max-width: 100%; box-sizing: border-box; }
+.ssis-desc-input { font-family: var(--varia-font-ui); width: 100%; min-width: 0; }
 .ssis-mini-btn { height: 21px; padding: 0 7px; font-size: var(--varia-size-xs); flex: none; }
 .ssis-toggle-cell { cursor: pointer; }
 .ssis-env-override-val { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--varia-resultsGrid-linkForeground); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }

@@ -123,6 +123,7 @@ const bothWorkspaces: readonly WorkspaceId[] = workspaceIds
 const sqlOnlyWorkspace: readonly WorkspaceId[] = ['sql']
 const ssisOnlyWorkspace: readonly WorkspaceId[] = ['ssis']
 const ssisCanvasKeys = 'ssisCanvasFocus && !textInputFocus'
+const ssisCanvasSurfaceKeys = 'ssisCanvasSurfaceFocus && !textInputFocus'
 const openFirst = 'Open a query first.'
 const tabKeys = 'documentTabFocus && !inputFocus'
 const noServer = 'No server is connected.'
@@ -2167,49 +2168,49 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Nudge Selected Nodes Up', category: 'Integration Services', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    keybindings: [{ key: 'up', when: ssisCanvasKeys, allowRepeat: true }]
+    keybindings: [{ key: 'up', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
   },
   'ssisCanvas.nudgeDown': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Nudge Selected Nodes Down', category: 'Integration Services', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    keybindings: [{ key: 'down', when: ssisCanvasKeys, allowRepeat: true }]
+    keybindings: [{ key: 'down', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
   },
   'ssisCanvas.nudgeLeft': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Nudge Selected Nodes Left', category: 'Integration Services', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    keybindings: [{ key: 'left', when: ssisCanvasKeys, allowRepeat: true }]
+    keybindings: [{ key: 'left', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
   },
   'ssisCanvas.nudgeRight': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Nudge Selected Nodes Right', category: 'Integration Services', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    keybindings: [{ key: 'right', when: ssisCanvasKeys, allowRepeat: true }]
+    keybindings: [{ key: 'right', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
   },
   'ssisCanvas.nudgeUpLarge': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Nudge Selected Nodes Up (Large)', category: 'Integration Services', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    keybindings: [{ key: 'shift+up', when: ssisCanvasKeys, allowRepeat: true }]
+    keybindings: [{ key: 'shift+up', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
   },
   'ssisCanvas.nudgeDownLarge': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Nudge Selected Nodes Down (Large)', category: 'Integration Services', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    keybindings: [{ key: 'shift+down', when: ssisCanvasKeys, allowRepeat: true }]
+    keybindings: [{ key: 'shift+down', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
   },
   'ssisCanvas.nudgeLeftLarge': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Nudge Selected Nodes Left (Large)', category: 'Integration Services', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    keybindings: [{ key: 'shift+left', when: ssisCanvasKeys, allowRepeat: true }]
+    keybindings: [{ key: 'shift+left', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
   },
   'ssisCanvas.nudgeRightLarge': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Nudge Selected Nodes Right (Large)', category: 'Integration Services', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    keybindings: [{ key: 'shift+right', when: ssisCanvasKeys, allowRepeat: true }]
+    keybindings: [{ key: 'shift+right', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
   },
   'ssisCanvas.rename': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
@@ -2289,7 +2290,7 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Edit SSIS Item…', category: 'Integration Services', icon: 'settings-gear', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    keybindings: [{ key: 'enter', when: ssisCanvasKeys }],
+    keybindings: [{ key: 'enter', when: ssisCanvasSurfaceKeys }],
     menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 1, title: 'Edit…', mnemonic: 'i', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || (ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow)) && !ssisCanvasMultiSelected" }]
   },
   'ssisCanvas.openWinFormsEditor': {

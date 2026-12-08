@@ -451,13 +451,6 @@ try {
   page.setDefaultTimeout(15000)
   page.on('pageerror', error => failures.push(error.message))
 
-  const screenshotDir = process.env.VARIA_PR4_SCREENSHOT_DIR
-  const captureShot = async name => {
-    if (!screenshotDir) return
-    await mkdir(screenshotDir, { recursive: true })
-    await page.screenshot({ path: join(screenshotDir, name) })
-  }
-
   await expect(backendReady(page)).toHaveText('Ready', { timeout: 30000 })
   await resizeContent(application, page, 1600, 1000)
   await expectEditorShown(page)
@@ -574,7 +567,7 @@ try {
   await clickToClose(remoteHostsDialog.getByRole('button', { name: 'Close', exact: true }))
   await dialogClosed(remoteHostsWin, 'SSIS Remote Execution Hosts')
 
-  // PR4 #6 & #9: Verify lexicographical ordering in Solution Explorer and SSIS Packages folder context menu CRUD.
+  // Verify lexicographical ordering in Solution Explorer and SSIS Packages folder context menu CRUD.
   const explorerTree = page.getByRole('tree', { name: 'Solution Explorer tree' })
   await expect.poll(async () => {
     const titles = await explorerTree.locator('[data-ssis-node-kind="project"]').evaluateAll(
@@ -603,7 +596,6 @@ try {
   await expect(ctxMenu.getByRole('menuitem', { name: /Import from SSISDB/ })).toBeVisible()
   await expect(ctxMenu.getByRole('menuitem', { name: 'Refresh', exact: true })).toBeVisible()
   await expect(ctxMenu.getByRole('menuitem', { name: /Compare with Git HEAD/ })).toBeVisible()
-  await captureShot('pr4-explorer-sorted-menu.png')
 
   // Create a new package via context menu, verify alphabetical placement, then delete it via package context menu.
   await ctxMenu.getByRole('menuitem', { name: /New SSIS Package/ }).click()
@@ -636,10 +628,23 @@ try {
   await expect(paramsGrid.getByLabel('Parameter name ApiToken')).toHaveValue('ApiToken')
   await expect(paramsGrid.getByText('Masked (has value)', { exact: true })).toBeVisible()
   expect(await paramsGrid.textContent()).not.toContain('SUPER_SECRET_NEVER_EXPOSE_98765')
-  // PR4 #12: Verify Design Value input expands well past legacy 122px cap on wide 1600x1000 viewport.
+  // Verify Design Value input expands well past legacy 122px cap on wide 1600x1000 viewport and secret editor buttons stay contained inside their cell.
   const batchValBox = await paramsGrid.getByLabel('Value for BatchName').boundingBox()
   expect(batchValBox && batchValBox.width >= 220).toBe(true)
-  await captureShot('pr4-params-widescreen.png')
+  await paramsGrid.getByRole('button', { name: 'Replace', exact: true }).click()
+  const secretSetBtn = paramsGrid.getByRole('button', { name: 'Set', exact: true })
+  const secretCancelBtn = paramsGrid.getByRole('button', { name: 'Cancel', exact: true })
+  await expect(secretSetBtn).toBeVisible()
+  await expect(secretCancelBtn).toBeVisible()
+  const secretContained = await secretCancelBtn.evaluate(btn => {
+    const td = btn.closest('td')
+    if (!td) return false
+    const tdRect = td.getBoundingClientRect()
+    const btnRect = btn.getBoundingClientRect()
+    return btnRect.right <= tdRect.right + 1 && btnRect.left >= tdRect.left - 1
+  })
+  expect(secretContained).toBe(true)
+  await secretCancelBtn.click()
 
   // Return to the Solution Overview panel (Dockview tab titled "Start Page") and open Scoped Package Variables.
   const startPageDockTab = page.locator('.dv-tab', { hasText: 'Start Page' }).first()
@@ -722,7 +727,7 @@ try {
   await expect(bpDialog).toBeVisible()
   await bpDialog.getByRole('button', { name: 'Insert Blueprint', exact: true }).click()
   await expect(bpDialog).toBeHidden()
-  // PR4 #11: Verify Ctrl+Z / Ctrl+Y keyboard undo & redo directly on Control Flow canvas.
+  // Verify Ctrl+Z / Ctrl+Y keyboard undo & redo directly on Control Flow canvas.
   const designerToolbar = page.getByRole('toolbar', { name: /LoadSales.*designer toolbar/ })
   const undoBtn = designerToolbar.getByRole('button', { name: /Undo/ }).first()
   const redoBtn = designerToolbar.getByRole('button', { name: /Redo/ }).first()
@@ -886,13 +891,11 @@ try {
   await expect(diffView.getByLabel('Diff overlay legend')).toBeVisible({ timeout: 15_000 })
   await expect(diffView.getByRole('region', { name: 'Semantic changes and property inspector' })).toContainText('Prepare Staging')
   await expect(diffView.getByTestId('ssis-semantic-diff-close')).toBeVisible()
-  await captureShot('pr4-diff-open.png')
 
-  // PR4 #13: Switch to another SSIS tab AND switch to SQL Workbench via Ctrl+Shift+W proving zero diff bleed-through.
+  // Switch to another SSIS tab AND switch to SQL Workbench via Ctrl+Shift+W proving zero diff bleed-through.
   await startPageDockTab.click()
   await expect(overview).toBeVisible()
   await expect.poll(async () => diffView.evaluate(el => getComputedStyle(el).visibility)).toBe('hidden')
-  await captureShot('pr4-diff-switched-tab.png')
 
   const diffTab = page.locator('.dv-tab', { hasText: 'Semantic Git Diff' }).first()
   await diffTab.click()
@@ -901,7 +904,6 @@ try {
   await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true')
   await expect(editorSurface(page).first()).toBeVisible()
   await expect.poll(async () => diffView.evaluate(el => getComputedStyle(el).visibility)).toBe('hidden')
-  await captureShot('pr4-diff-switched-sql.png')
 
   // Switch back to SSIS Studio and close Semantic Diff via explicit header Close button.
   await page.keyboard.press('ControlOrMeta+Shift+w')

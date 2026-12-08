@@ -58,14 +58,14 @@ const monacoShadowAllowlist: Readonly<Record<string, string>> = {
   'mod+z': "Undo on SSIS Studio canvas only (ssisOnlyWorkspace, ssisCanvasFocus && !textInputFocus): Monaco keeps Undo in every text/script editor",
   'ctrl+y': "Redo on SSIS Studio canvas on Windows/Linux only (ssisOnlyWorkspace, ssisCanvasFocus && !textInputFocus): Monaco keeps Redo in every text/script editor",
   'mod+shift+z': "Redo on SSIS Studio canvas only (ssisOnlyWorkspace, ssisCanvasFocus && !textInputFocus): Monaco keeps Redo in every text/script editor",
-  'up': "Nudge selected SSIS canvas nodes up (ssisOnlyWorkspace, ssisCanvasFocus && !textInputFocus): Monaco keeps Up in every editor and widget",
-  'down': "Nudge selected SSIS canvas nodes down (ssisOnlyWorkspace, ssisCanvasFocus && !textInputFocus): Monaco keeps Down in every editor and widget",
-  'left': "Nudge selected SSIS canvas nodes left (ssisOnlyWorkspace, ssisCanvasFocus && !textInputFocus): Monaco keeps Left in every editor and widget",
-  'right': "Nudge selected SSIS canvas nodes right (ssisOnlyWorkspace, ssisCanvasFocus && !textInputFocus): Monaco keeps Right in every editor and widget",
-  'shift+up': "Nudge selected SSIS canvas nodes up 32px (ssisOnlyWorkspace, ssisCanvasFocus && !textInputFocus): Monaco keeps Shift+Up in every editor",
-  'shift+down': "Nudge selected SSIS canvas nodes down 32px (ssisOnlyWorkspace, ssisCanvasFocus && !textInputFocus): Monaco keeps Shift+Down in every editor",
-  'shift+left': "Nudge selected SSIS canvas nodes left 32px (ssisOnlyWorkspace, ssisCanvasFocus && !textInputFocus): Monaco keeps Shift+Left in every editor",
-  'shift+right': "Nudge selected SSIS canvas nodes right 32px (ssisOnlyWorkspace, ssisCanvasFocus && !textInputFocus): Monaco keeps Shift+Right in every editor"
+  'up': "Nudge selected SSIS canvas nodes up (ssisOnlyWorkspace, ssisCanvasSurfaceFocus && !textInputFocus): Monaco keeps Up in every editor and widget",
+  'down': "Nudge selected SSIS canvas nodes down (ssisOnlyWorkspace, ssisCanvasSurfaceFocus && !textInputFocus): Monaco keeps Down in every editor and widget",
+  'left': "Nudge selected SSIS canvas nodes left (ssisOnlyWorkspace, ssisCanvasSurfaceFocus && !textInputFocus): Monaco keeps Left in every editor and widget",
+  'right': "Nudge selected SSIS canvas nodes right (ssisOnlyWorkspace, ssisCanvasSurfaceFocus && !textInputFocus): Monaco keeps Right in every editor and widget",
+  'shift+up': "Nudge selected SSIS canvas nodes up 32px (ssisOnlyWorkspace, ssisCanvasSurfaceFocus && !textInputFocus): Monaco keeps Shift+Up in every editor",
+  'shift+down': "Nudge selected SSIS canvas nodes down 32px (ssisOnlyWorkspace, ssisCanvasSurfaceFocus && !textInputFocus): Monaco keeps Shift+Down in every editor",
+  'shift+left': "Nudge selected SSIS canvas nodes left 32px (ssisOnlyWorkspace, ssisCanvasSurfaceFocus && !textInputFocus): Monaco keeps Shift+Left in every editor",
+  'shift+right': "Nudge selected SSIS canvas nodes right 32px (ssisOnlyWorkspace, ssisCanvasSurfaceFocus && !textInputFocus): Monaco keeps Shift+Right in every editor"
 }
 
 const keyNames: Readonly<Record<string, string>> = {

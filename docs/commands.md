@@ -529,14 +529,14 @@ keys it uses are listed below.
 | Reset SSIS Canvas Zoom to 100% | `ssisCanvas.resetZoom` | Ctrl+Alt+0 (`ssisCanvasFocus && !textInputFocus`) | Ctrl+Alt+0 (`ssisCanvasFocus && !textInputFocus`) | ⌥⌘0 (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Execute SSIS Package | `ssisCanvas.runPackage` | F5 (`activeWorkspace == 'ssis' && !textInputFocus`) | F5 (`activeWorkspace == 'ssis' && !textInputFocus`) | F5 (`activeWorkspace == 'ssis' && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Stop SSIS Package Execution | `ssisCanvas.stopExecution` | Shift+F5 (`activeWorkspace == 'ssis' && !textInputFocus`) | Shift+F5 (`activeWorkspace == 'ssis' && !textInputFocus`) | ⇧F5 (`activeWorkspace == 'ssis' && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
-| Nudge Selected Nodes Up (not in the palette) | `ssisCanvas.nudgeUp` | Up (`ssisCanvasFocus && !textInputFocus`) | Up (`ssisCanvasFocus && !textInputFocus`) | ↑ (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
-| Nudge Selected Nodes Down (not in the palette) | `ssisCanvas.nudgeDown` | Down (`ssisCanvasFocus && !textInputFocus`) | Down (`ssisCanvasFocus && !textInputFocus`) | ↓ (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
-| Nudge Selected Nodes Left (not in the palette) | `ssisCanvas.nudgeLeft` | Left (`ssisCanvasFocus && !textInputFocus`) | Left (`ssisCanvasFocus && !textInputFocus`) | ← (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
-| Nudge Selected Nodes Right (not in the palette) | `ssisCanvas.nudgeRight` | Right (`ssisCanvasFocus && !textInputFocus`) | Right (`ssisCanvasFocus && !textInputFocus`) | → (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
-| Nudge Selected Nodes Up (Large) (not in the palette) | `ssisCanvas.nudgeUpLarge` | Shift+Up (`ssisCanvasFocus && !textInputFocus`) | Shift+Up (`ssisCanvasFocus && !textInputFocus`) | ⇧↑ (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
-| Nudge Selected Nodes Down (Large) (not in the palette) | `ssisCanvas.nudgeDownLarge` | Shift+Down (`ssisCanvasFocus && !textInputFocus`) | Shift+Down (`ssisCanvasFocus && !textInputFocus`) | ⇧↓ (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
-| Nudge Selected Nodes Left (Large) (not in the palette) | `ssisCanvas.nudgeLeftLarge` | Shift+Left (`ssisCanvasFocus && !textInputFocus`) | Shift+Left (`ssisCanvasFocus && !textInputFocus`) | ⇧← (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
-| Nudge Selected Nodes Right (Large) (not in the palette) | `ssisCanvas.nudgeRightLarge` | Shift+Right (`ssisCanvasFocus && !textInputFocus`) | Shift+Right (`ssisCanvasFocus && !textInputFocus`) | ⇧→ (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Up (not in the palette) | `ssisCanvas.nudgeUp` | Up (`ssisCanvasSurfaceFocus && !textInputFocus`) | Up (`ssisCanvasSurfaceFocus && !textInputFocus`) | ↑ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Down (not in the palette) | `ssisCanvas.nudgeDown` | Down (`ssisCanvasSurfaceFocus && !textInputFocus`) | Down (`ssisCanvasSurfaceFocus && !textInputFocus`) | ↓ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Left (not in the palette) | `ssisCanvas.nudgeLeft` | Left (`ssisCanvasSurfaceFocus && !textInputFocus`) | Left (`ssisCanvasSurfaceFocus && !textInputFocus`) | ← (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Right (not in the palette) | `ssisCanvas.nudgeRight` | Right (`ssisCanvasSurfaceFocus && !textInputFocus`) | Right (`ssisCanvasSurfaceFocus && !textInputFocus`) | → (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Up (Large) (not in the palette) | `ssisCanvas.nudgeUpLarge` | Shift+Up (`ssisCanvasSurfaceFocus && !textInputFocus`) | Shift+Up (`ssisCanvasSurfaceFocus && !textInputFocus`) | ⇧↑ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Down (Large) (not in the palette) | `ssisCanvas.nudgeDownLarge` | Shift+Down (`ssisCanvasSurfaceFocus && !textInputFocus`) | Shift+Down (`ssisCanvasSurfaceFocus && !textInputFocus`) | ⇧↓ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Left (Large) (not in the palette) | `ssisCanvas.nudgeLeftLarge` | Shift+Left (`ssisCanvasSurfaceFocus && !textInputFocus`) | Shift+Left (`ssisCanvasSurfaceFocus && !textInputFocus`) | ⇧← (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Right (Large) (not in the palette) | `ssisCanvas.nudgeRightLarge` | Shift+Right (`ssisCanvasSurfaceFocus && !textInputFocus`) | Shift+Right (`ssisCanvasSurfaceFocus && !textInputFocus`) | ⇧→ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Rename SSIS Executable (not in the palette) | `ssisCanvas.rename` | F2 (`ssisCanvasFocus && !textInputFocus`) | F2 (`ssisCanvasFocus && !textInputFocus`) | F2 (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Rename |
 | Disable SSIS Executable (not in the palette) | `ssisCanvas.disable` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Disable |
 | Enable SSIS Executable (not in the palette) | `ssisCanvas.enable` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Enable |
@@ -549,7 +549,7 @@ keys it uses are listed below.
 | Set Constraint to Completion (not in the palette) | `ssisCanvas.constraintCompletion` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Completion |
 | Switch Constraint to Logical OR (not in the palette) | `ssisCanvas.constraintLogicalOr` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Switch to Logical OR |
 | Switch Constraint to Logical AND (not in the palette) | `ssisCanvas.constraintLogicalAnd` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Switch to Logical AND |
-| Edit SSIS Item… (not in the palette) | `ssisCanvas.edit` | Enter (`ssisCanvasFocus && !textInputFocus`) | Enter (`ssisCanvasFocus && !textInputFocus`) | ↩ (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Edit… |
+| Edit SSIS Item… (not in the palette) | `ssisCanvas.edit` | Enter (`ssisCanvasSurfaceFocus && !textInputFocus`) | Enter (`ssisCanvasSurfaceFocus && !textInputFocus`) | ↩ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Edit… |
 | Open Native SSIS Editor (WinForms)… (not in the palette) | `ssisCanvas.openWinFormsEditor` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Open Native SSIS Editor (WinForms)… |
 | Find in SSIS Solution… | `ssis.findInSolution` | Ctrl+Shift+F | Ctrl+Shift+F | ⇧⌘F | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Find All SSIS References | `ssis.findAllReferences` | Shift+F12 | Shift+F12 | ⇧F12 | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Find All References; SSIS Solution Explorer context menu › Find All References |
@@ -1638,7 +1638,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (246)
+## Context keys (247)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1670,6 +1670,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `agentStepsFocus` | boolean | focus | Focus is in a SQL Server Agent job document's Steps section (its list or the selected step's fields, but not its command editor, whose Monaco keeps Alt+Up/Down). |
 | `agentFlowFocus` | boolean | focus | Focus is on the graph of a SQL Server Agent job document's Steps › Flow view, where Enter edits the selected step and Delete deletes it. |
 | `ssisCanvasFocus` | boolean | focus | Focus is on an SSIS Studio Control Flow or Event Handlers PixiJS canvas. |
+| `ssisCanvasSurfaceFocus` | boolean | focus | Focus is directly on an SSIS Studio PixiJS canvas surface (not on a toolbar button, tab, or form control inside the designer), where Enter edits and Arrow keys nudge selected nodes. |
 | `activityMonitorFocus` | boolean | focus | Focus is in the active Activity Monitor; activePanel is then 'editor'. |
 | `documentTabFocus` | boolean | focus | Focus is on a document tab in the strip, or in its rename box; activePanel is then 'editor'. |
 | `peekFocus` | boolean | focus | Focus is in Object Explorer's Peek card, which floats outside every pane (activePanel is then ''). |

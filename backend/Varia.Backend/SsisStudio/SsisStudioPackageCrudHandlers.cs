@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
+using Varia.Ssis.Core.Packaging;
 
 namespace Varia.Backend.SsisStudio;
 
@@ -11,8 +12,7 @@ internal static class SsisPackageCrudHelpers
 {
     private const long MaxImportDtsxBytes = 32L * 1024 * 1024;
     private static readonly Regex InvalidNameChars = new(@"[\\/:*?""<>|\u0000-\u001f]", RegexOptions.Compiled);
-    private static readonly Regex ReservedWindowsName = new(@"^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly Regex ReservedWindowsName = new(@"^(con|prn|aux|nul|com[0-9\u00B9\u00B2\u00B3]|lpt[0-9\u00B9\u00B2\u00B3])(\.|$)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     public static (string BaseName, string FileName) NormalizePackageName(string rawName)
     {
@@ -48,6 +48,16 @@ internal static class SsisPackageCrudHelpers
         return (canonicalRoot, resolvedDtproj, canonicalProjectDir);
     }
 
+    public static bool HasPackageFilenameConflict(
+        SsisProject project,
+        string candidateFileName,
+        SsisProjectPackageEntry? excludeEntry = null) =>
+        project.Packages.Any(p =>
+            !ReferenceEquals(p, excludeEntry)
+            && (Path.GetFileName(SsisPathGuard.NormalizeRelativeSsisPath(p.RelativePath))
+                    .Equals(candidateFileName, StringComparison.OrdinalIgnoreCase)
+                || p.Name.Equals(candidateFileName, StringComparison.OrdinalIgnoreCase)));
+
     public static (SsisProject Project, string? Password, bool EncryptWithPassword) LoadProjectForMutation(
         SsisStudioWorkspaceState state,
         string sessionId,
@@ -58,25 +68,51 @@ internal static class SsisPackageCrudHelpers
         var fallbackName = Path.GetFileNameWithoutExtension(resolvedDtproj);
         var dtprojDoc = SsisXml.LoadFile(canonicalRoot, resolvedDtproj);
         var dtprojXml = SsisXml.WriteCanonical(dtprojDoc);
-        var project = SsisProjectSerializer.Parse(dtprojXml, fallbackName);
-        var needsPassword = SsisProjectInspector.RequiresPassword(project.ProtectionLevel);
-        var password = state.TryGetProjectPassword(sessionId, projectKey, out var cachedPassword) ? cachedPassword : null;
-        var hasEncrypted = HasEncryptedXml(dtprojDoc);
 
-        if (needsPassword && string.IsNullOrEmpty(password))
+        // Fail closed immediately on any DPAPI UserKey encrypted payload before attempting password crypto or parsing.
+        IspacBuilder.EnsureNoDpapiPayload(dtprojXml, ".dtproj");
+
+        var password = state.TryGetProjectPassword(sessionId, projectKey, out var cachedPassword) ? cachedPassword : null;
+
+        // Handle root-encrypted <EncryptedData> .dtproj before calling SsisProjectSerializer.Parse.
+        var rootEncrypted = dtprojDoc.Root?.Name.LocalName.Equals("EncryptedData", StringComparison.Ordinal) == true;
+        if (rootEncrypted)
+        {
+            if (string.IsNullOrEmpty(password))
+                throw new RequestException("SSIS_LOCKED_PROJECT", "Unlock this password-protected SSIS project before modifying its packages.");
+
+            dtprojXml = state.PasswordCrypto.DecryptPackageXml(dtprojXml, password.AsSpan());
+            dtprojDoc = SsisXml.Parse(dtprojXml);
+        }
+
+        var project = SsisProjectSerializer.Parse(dtprojXml, fallbackName);
+        if (project.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+        {
+            throw new SsisCoreException(
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                $"DPAPI UserKey project protection level '{project.ProtectionLevel}' cannot be modified without Windows DPAPI.");
+        }
+
+        var needsPassword = SsisProjectInspector.RequiresPassword(project.ProtectionLevel);
+        var hasEncrypted = SsisProjectInspector.HasEncryptedXml(dtprojDoc);
+
+        if ((needsPassword || hasEncrypted) && string.IsNullOrEmpty(password))
             throw new RequestException("SSIS_LOCKED_PROJECT", "Unlock this password-protected SSIS project before modifying its packages.");
 
         if (hasEncrypted && !string.IsNullOrEmpty(password) && state.PasswordCrypto is SsisPasswordCryptoProvider provider)
         {
+            provider.VerifyProjectPassword(dtprojXml, password.AsSpan());
             var decryptedXml = provider.DecryptDtprojXml(dtprojXml, password.AsSpan());
             project = SsisProjectSerializer.Parse(decryptedXml, fallbackName);
+            needsPassword = SsisProjectInspector.RequiresPassword(project.ProtectionLevel);
         }
 
-        return (project, password, needsPassword && !string.IsNullOrEmpty(password));
+        return (project, password, (needsPassword || rootEncrypted) && !string.IsNullOrEmpty(password));
     }
 
     public static void SaveProject(
         SsisStudioWorkspaceState state,
+        string canonicalRoot,
         string resolvedDtproj,
         SsisProject project,
         string? password,
@@ -87,7 +123,7 @@ internal static class SsisPackageCrudHelpers
         {
             xml = provider.EncryptDtprojXml(xml, password.AsSpan(), project.ProtectionLevel);
         }
-        File.WriteAllText(resolvedDtproj, xml, Utf8NoBom);
+        PackageGraphMapper.WriteTextAtomic(canonicalRoot, resolvedDtproj, xml);
     }
 
     public static string SerializePackage(
@@ -106,7 +142,7 @@ internal static class SsisPackageCrudHelpers
         return xml;
     }
 
-    public static string ReadPackageXmlDecrypted(
+    public static (string DecryptedXml, bool WasPasswordEncrypted) ReadPackageXmlDecrypted(
         SsisStudioWorkspaceState state,
         string canonicalProjectDir,
         string packagePath,
@@ -114,13 +150,37 @@ internal static class SsisPackageCrudHelpers
     {
         var doc = SsisXml.LoadFile(canonicalProjectDir, packagePath);
         var xml = SsisXml.WriteCanonical(doc);
-        if (HasEncryptedXml(doc))
+
+        // Fail closed on DPAPI UserKey payloads with SSIS_UNSUPPORTED_PROTECTION_LEVEL rather than SSIS_LOCKED_PROJECT.
+        IspacBuilder.EnsureNoDpapiPayload(xml, ".dtsx");
+
+        if (SsisProjectInspector.HasEncryptedXml(doc))
         {
             if (string.IsNullOrEmpty(password))
                 throw new RequestException("SSIS_LOCKED_PROJECT", "Unlock this password-protected SSIS project before modifying encrypted packages.");
             xml = state.PasswordCrypto.DecryptPackageXml(xml, password.AsSpan());
+            return (xml, true);
         }
-        return xml;
+
+        return (xml, false);
+    }
+
+    public static SsisProtectionLevel ResolvePackageEncryptionLevel(
+        SsisProject project,
+        bool projectEncryptWithPassword,
+        XDocument decryptedPackageDoc)
+    {
+        if (projectEncryptWithPassword && SsisProjectInspector.RequiresPassword(project.ProtectionLevel))
+            return project.ProtectionLevel;
+
+        var protAttr = decryptedPackageDoc.Root?.Attribute(SsisNamespaces.Dts + "ProtectionLevel")?.Value;
+        if (SsisEnumParsing.TryParseProtectionLevel(protAttr, out var parsed)
+            && SsisProjectInspector.RequiresPassword(parsed))
+        {
+            return parsed;
+        }
+
+        return SsisProtectionLevel.EncryptSensitiveWithPassword;
     }
 
     public static string ResolveSidecarPath(string canonicalProjectDir, string relativePackagePath)
@@ -129,32 +189,44 @@ internal static class SsisPackageCrudHelpers
         return SsisPathGuard.ResolveContainedPath(canonicalProjectDir, $".varia/{normalized}.varia.json");
     }
 
-    public static bool HasEncryptedXml(XDocument doc) =>
-        doc.Descendants().Any(static el =>
-            el.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase)
-            || el.Attributes().Any(static a => a.Name.LocalName.Equals("Encrypted", StringComparison.OrdinalIgnoreCase) && a.Value == "1"));
-
-    public static string ValidateExternalSourceDtsx(string sourcePath)
+    public static (string CanonicalSourceDir, string ResolvedSourcePath, string FileName) ValidateExternalSourceDtsx(string sourcePath)
     {
         SsisStudioLimits.RequireBounded(sourcePath, nameof(sourcePath), SsisStudioLimits.MaxPathChars);
-        if (sourcePath.StartsWith(@"\\", StringComparison.Ordinal) || sourcePath.StartsWith("//", StringComparison.Ordinal))
-            throw new RequestException("SSIS_PATH_VIOLATION", "Network UNC paths are not supported for adding packages.");
-        if (!Path.IsPathFullyQualified(sourcePath))
-            throw new RequestException("INVALID_PARAMS", "Source package path must be an absolute file path.");
+
+        var rawSegments = sourcePath.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+        if (rawSegments.Any(static seg => seg.Equals(".git", StringComparison.OrdinalIgnoreCase)))
+            throw new RequestException("SSIS_PATH_VIOLATION", "Files inside .git directories cannot be added as packages.");
         if (!sourcePath.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Only .dtsx files can be added as SSIS packages.");
-        var info = new FileInfo(sourcePath);
+
+        string validated;
+        try
+        {
+            validated = SsisPathGuard.ValidateLocalRegularFilePath(sourcePath);
+        }
+        catch (FileNotFoundException)
+        {
+            throw new RequestException("NOT_FOUND", "The selected .dtsx file could not be found.");
+        }
+        catch (DirectoryNotFoundException)
+        {
+            throw new RequestException("NOT_FOUND", "The selected .dtsx file could not be found.");
+        }
+
+        var parentDir = Path.GetDirectoryName(validated)
+            ?? throw new RequestException("SSIS_PATH_VIOLATION", "Could not resolve source package folder.");
+        var rawFileName = Path.GetFileName(validated);
+        var (_, fileName) = NormalizePackageName(rawFileName);
+        var canonicalSourceDir = SsisPathGuard.CanonicalizeRoot(parentDir);
+        var resolvedSource = SsisPathGuard.ResolveContainedPath(canonicalSourceDir, rawFileName);
+
+        var info = new FileInfo(resolvedSource);
         if (!info.Exists)
             throw new RequestException("NOT_FOUND", "The selected .dtsx file could not be found.");
-        if (info.Attributes.HasFlag(FileAttributes.ReparsePoint))
-            throw new RequestException("SSIS_PATH_VIOLATION", "Symlinks and reparse points cannot be added as packages.");
         if (info.Length > MaxImportDtsxBytes)
             throw new RequestException("TOO_LARGE", "The selected .dtsx file exceeds the 32 MiB size limit.");
-        var full = Path.GetFullPath(sourcePath);
-        var resolvedTarget = info.ResolveLinkTarget(returnFinalTarget: true);
-        if (resolvedTarget is not null && !string.Equals(Path.GetFullPath(resolvedTarget.FullName), full, StringComparison.OrdinalIgnoreCase))
-            throw new RequestException("SSIS_PATH_VIOLATION", "Symlinked package sources are not allowed.");
-        return full;
+
+        return (canonicalSourceDir, resolvedSource, fileName);
     }
 
     public static string GetRelativePackageDirectory(string relativePath)
@@ -190,9 +262,6 @@ internal static class SsisPackageCrudHelpers
         }
         File.Move(sourcePath, destPath);
     }
-
-    public static void WriteUtf8NoBom(string path, string content) =>
-        File.WriteAllText(path, content, Utf8NoBom);
 }
 
 internal sealed class CreatePackageHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
@@ -220,9 +289,7 @@ internal sealed class CreatePackageHandler(SsisStudioWorkspaceState state) : ISs
         if (project.Packages.Count >= SsisStudioLimits.MaxPackagesPerProject)
             throw new RequestException("TOO_LARGE", $"Project cannot contain more than {SsisStudioLimits.MaxPackagesPerProject} packages.");
 
-        if (File.Exists(packagePath) || project.Packages.Any(p =>
-            SsisPathGuard.NormalizeRelativeSsisPath(p.RelativePath).Equals(fileName, StringComparison.OrdinalIgnoreCase)
-            || p.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase)))
+        if (File.Exists(packagePath) || SsisPackageCrudHelpers.HasPackageFilenameConflict(project, fileName))
         {
             throw new RequestException("ALREADY_EXISTS", $"Package '{fileName}' already exists in this project.");
         }
@@ -240,17 +307,17 @@ internal sealed class CreatePackageHandler(SsisStudioWorkspaceState state) : ISs
 
         var packageXml = SsisPackageCrudHelpers.SerializePackage(
             state, starter, useCleanGit, password, encryptWithPassword, project.ProtectionLevel);
-        SsisPackageCrudHelpers.WriteUtf8NoBom(packagePath, packageXml);
+        PackageGraphMapper.WriteTextAtomic(canonicalProjectDir, packagePath, packageXml);
 
+        string? createdSidecarPath = null;
         try
         {
             if (useCleanGit)
             {
                 var sidecarPath = SsisPackageCrudHelpers.ResolveSidecarPath(canonicalProjectDir, fileName);
-                var sidecarDir = Path.GetDirectoryName(sidecarPath);
-                if (!string.IsNullOrEmpty(sidecarDir)) Directory.CreateDirectory(sidecarDir);
                 var sidecar = new VariaLayoutSidecar { PackageName = baseName, SchemaVersion = VariaLayoutSidecar.CurrentSchemaVersion };
-                SsisPackageCrudHelpers.WriteUtf8NoBom(sidecarPath, VariaLayoutSerializer.WriteJson(sidecar));
+                PackageGraphMapper.WriteTextAtomic(canonicalProjectDir, sidecarPath, VariaLayoutSerializer.WriteJson(sidecar));
+                createdSidecarPath = sidecarPath;
             }
 
             project.Packages.Add(new SsisProjectPackageEntry
@@ -260,11 +327,15 @@ internal sealed class CreatePackageHandler(SsisStudioWorkspaceState state) : ISs
                 DtsId = dtsId,
                 EntryPoint = project.Packages.Count == 0,
             });
-            SsisPackageCrudHelpers.SaveProject(state, resolvedDtproj, project, password, encryptWithPassword);
+            SsisPackageCrudHelpers.SaveProject(state, canonicalRoot, resolvedDtproj, project, password, encryptWithPassword);
         }
         catch
         {
             try { if (File.Exists(packagePath)) File.Delete(packagePath); } catch { }
+            if (createdSidecarPath is not null)
+            {
+                try { if (File.Exists(createdSidecarPath)) File.Delete(createdSidecarPath); } catch { }
+            }
             throw;
         }
 
@@ -285,8 +356,7 @@ internal sealed class AddExistingPackageHandler(SsisStudioWorkspaceState state) 
         SsisStudioLimits.RequireBounded(args.ProjectPath, nameof(args.ProjectPath), SsisStudioLimits.MaxPathChars);
         SsisStudioLimits.RequireBounded(args.ProjectKey, nameof(args.ProjectKey), SsisStudioLimits.MaxNameChars);
 
-        var safeSource = SsisPackageCrudHelpers.ValidateExternalSourceDtsx(args.SourcePackagePath);
-        var (_, fileName) = SsisPackageCrudHelpers.NormalizePackageName(Path.GetFileName(safeSource));
+        var (canonicalSourceDir, resolvedSource, fileName) = SsisPackageCrudHelpers.ValidateExternalSourceDtsx(args.SourcePackagePath);
         var (canonicalRoot, resolvedDtproj, canonicalProjectDir) = SsisPackageCrudHelpers.ResolveProjectPaths(args.RootPath, args.ProjectPath);
 
         // Determine if source is already inside canonicalProjectDir (register in-place) or outside (copy into project root).
@@ -296,9 +366,10 @@ internal sealed class AddExistingPackageHandler(SsisStudioWorkspaceState state) 
         var projectDirWithSep = canonicalProjectDir.EndsWith(Path.DirectorySeparatorChar)
             ? canonicalProjectDir
             : canonicalProjectDir + Path.DirectorySeparatorChar;
-        if (safeSource.StartsWith(projectDirWithSep, StringComparison.OrdinalIgnoreCase))
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (resolvedSource.StartsWith(projectDirWithSep, pathComparison))
         {
-            var rel = Path.GetRelativePath(canonicalProjectDir, safeSource);
+            var rel = Path.GetRelativePath(canonicalProjectDir, resolvedSource);
             targetRelativePath = SsisPathGuard.NormalizeRelativeSsisPath(rel);
             destPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, targetRelativePath);
             alreadyInsideProject = true;
@@ -317,40 +388,52 @@ internal sealed class AddExistingPackageHandler(SsisStudioWorkspaceState state) 
         if (project.Packages.Count >= SsisStudioLimits.MaxPackagesPerProject)
             throw new RequestException("TOO_LARGE", $"Project cannot contain more than {SsisStudioLimits.MaxPackagesPerProject} packages.");
 
-        if (project.Packages.Any(p =>
-            SsisPathGuard.NormalizeRelativeSsisPath(p.RelativePath).Equals(targetRelativePath, StringComparison.OrdinalIgnoreCase)))
+        var entryName = Path.GetFileName(targetRelativePath);
+        if (SsisPackageCrudHelpers.HasPackageFilenameConflict(project, entryName)
+            || project.Packages.Any(p =>
+                SsisPathGuard.NormalizeRelativeSsisPath(p.RelativePath).Equals(targetRelativePath, StringComparison.OrdinalIgnoreCase)))
         {
-            throw new RequestException("ALREADY_EXISTS", $"Package '{targetRelativePath}' is already included in this project.");
+            throw new RequestException("ALREADY_EXISTS", $"Package '{entryName}' is already included in this project.");
         }
 
         if (!alreadyInsideProject && File.Exists(destPath))
             throw new RequestException("ALREADY_EXISTS", $"A file named '{fileName}' already exists in this project folder.");
 
-        // Validate source XML using hardened SsisXml.LoadFile against source directory.
-        var sourceDir = Path.GetDirectoryName(safeSource)
-            ?? throw new RequestException("INVALID_PARAMS", "Could not resolve source package folder.");
-        var canonicalSourceDir = SsisPathGuard.CanonicalizeRoot(sourceDir);
-        var sourceDoc = SsisXml.LoadFile(canonicalSourceDir, safeSource);
+        // Validate source XML using hardened SsisXml.LoadFile against the canonical source directory.
+        var sourceDoc = SsisXml.LoadFile(canonicalSourceDir, resolvedSource);
         var sourceXml = SsisXml.WriteCanonical(sourceDoc);
+        IspacBuilder.EnsureNoDpapiPayload(sourceXml, ".dtsx");
 
         string? dtsId = null;
-        if (!SsisPackageCrudHelpers.HasEncryptedXml(sourceDoc))
+        if (!SsisProjectInspector.HasEncryptedXml(sourceDoc))
         {
             var parsed = DtsxSerializer.Parse(sourceXml);
             dtsId = string.IsNullOrWhiteSpace(parsed.DtsId) ? null : parsed.DtsId;
+        }
+        else if (!string.IsNullOrEmpty(password))
+        {
+            try
+            {
+                var decryptedSource = state.PasswordCrypto.DecryptPackageXml(sourceXml, password.AsSpan());
+                var parsed = DtsxSerializer.Parse(decryptedSource);
+                dtsId = string.IsNullOrWhiteSpace(parsed.DtsId) ? null : parsed.DtsId;
+            }
+            catch (SsisCoreException)
+            {
+                // Preserve encrypted package bytes without failing if it uses a distinct password; assign a new manifest DTSID.
+            }
         }
         dtsId ??= "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
 
         var copiedFile = false;
         if (!alreadyInsideProject)
         {
-            File.Copy(safeSource, destPath, overwrite: false);
+            File.Copy(resolvedSource, destPath, overwrite: false);
             copiedFile = true;
         }
 
         try
         {
-            var entryName = Path.GetFileName(targetRelativePath);
             project.Packages.Add(new SsisProjectPackageEntry
             {
                 Name = entryName,
@@ -358,7 +441,7 @@ internal sealed class AddExistingPackageHandler(SsisStudioWorkspaceState state) 
                 DtsId = dtsId,
                 EntryPoint = project.Packages.Count == 0,
             });
-            SsisPackageCrudHelpers.SaveProject(state, resolvedDtproj, project, password, encryptWithPassword);
+            SsisPackageCrudHelpers.SaveProject(state, canonicalRoot, resolvedDtproj, project, password, encryptWithPassword);
         }
         catch
         {
@@ -369,7 +452,7 @@ internal sealed class AddExistingPackageHandler(SsisStudioWorkspaceState state) 
             throw;
         }
 
-        return new SsisStudioPackageMutationResult(Path.GetFileName(targetRelativePath), targetRelativePath, dtsId);
+        return new SsisStudioPackageMutationResult(entryName, targetRelativePath, dtsId);
     }
 }
 
@@ -410,53 +493,90 @@ internal sealed class RenamePackageHandler(SsisStudioWorkspaceState state) : ISs
         var isCaseOnly = string.Equals(oldRel, newRel, StringComparison.OrdinalIgnoreCase);
         if (!isCaseOnly)
         {
-            if (File.Exists(resolvedNewPkg) || project.Packages.Any(p =>
-                !ReferenceEquals(p, entry)
-                && SsisPathGuard.NormalizeRelativeSsisPath(p.RelativePath).Equals(newRel, StringComparison.OrdinalIgnoreCase)))
+            if (File.Exists(resolvedNewPkg) || SsisPackageCrudHelpers.HasPackageFilenameConflict(project, newFileName, excludeEntry: entry))
             {
                 throw new RequestException("ALREADY_EXISTS", $"Package '{newFileName}' already exists in this project.");
             }
         }
 
         // Update DTS:ObjectName inside the package XML while preserving unknown XML & encryption.
-        var decryptedXml = SsisPackageCrudHelpers.ReadPackageXmlDecrypted(state, canonicalProjectDir, resolvedOldPkg, password);
+        var originalPkgText = File.ReadAllText(resolvedOldPkg, Encoding.UTF8);
+        var (decryptedXml, wasPasswordEncrypted) = SsisPackageCrudHelpers.ReadPackageXmlDecrypted(state, canonicalProjectDir, resolvedOldPkg, password);
         var pkgDoc = SsisXml.Parse(decryptedXml);
         if (pkgDoc.Root is not null)
         {
             pkgDoc.Root.SetAttributeValue(SsisNamespaces.Dts + "ObjectName", newBaseName);
         }
         var updatedXml = SsisXml.WriteCanonical(pkgDoc);
-        if (encryptWithPassword && !string.IsNullOrEmpty(password))
+        if ((encryptWithPassword || wasPasswordEncrypted) && !string.IsNullOrEmpty(password))
         {
-            updatedXml = state.PasswordCrypto.EncryptPackageXml(updatedXml, password.AsSpan(), project.ProtectionLevel);
+            var level = SsisPackageCrudHelpers.ResolvePackageEncryptionLevel(project, encryptWithPassword, pkgDoc);
+            updatedXml = state.PasswordCrypto.EncryptPackageXml(updatedXml, password.AsSpan(), level);
         }
 
         var oldSidecarPath = SsisPackageCrudHelpers.ResolveSidecarPath(canonicalProjectDir, oldRel);
         var newSidecarPath = SsisPackageCrudHelpers.ResolveSidecarPath(canonicalProjectDir, newRel);
+        var hadSidecar = File.Exists(oldSidecarPath);
+        string? originalSidecarText = hadSidecar ? File.ReadAllText(oldSidecarPath, Encoding.UTF8) : null;
 
-        SsisPackageCrudHelpers.MoveFileCaseSafe(resolvedOldPkg, resolvedNewPkg);
-        SsisPackageCrudHelpers.WriteUtf8NoBom(resolvedNewPkg, updatedXml);
+        var oldEntryName = entry.Name;
+        var oldEntryRel = entry.RelativePath;
+        var movedPkg = false;
+        var movedSidecar = false;
 
-        if (File.Exists(oldSidecarPath))
+        try
         {
-            var sidecarDir = Path.GetDirectoryName(newSidecarPath);
-            if (!string.IsNullOrEmpty(sidecarDir)) Directory.CreateDirectory(sidecarDir);
-            SsisPackageCrudHelpers.MoveFileCaseSafe(oldSidecarPath, newSidecarPath);
-            try
-            {
-                var sidecar = VariaLayoutSerializer.ParseJson(File.ReadAllText(newSidecarPath, Encoding.UTF8));
-                sidecar.PackageName = newBaseName;
-                SsisPackageCrudHelpers.WriteUtf8NoBom(newSidecarPath, VariaLayoutSerializer.WriteJson(sidecar));
-            }
-            catch
-            {
-                // Keep moved sidecar intact if custom schema cannot be parsed.
-            }
-        }
+            SsisPackageCrudHelpers.MoveFileCaseSafe(resolvedOldPkg, resolvedNewPkg);
+            movedPkg = true;
+            PackageGraphMapper.WriteTextAtomic(canonicalProjectDir, resolvedNewPkg, updatedXml);
 
-        entry.Name = newFileName;
-        entry.RelativePath = newRel;
-        SsisPackageCrudHelpers.SaveProject(state, resolvedDtproj, project, password, encryptWithPassword);
+            if (hadSidecar)
+            {
+                var sidecarDir = Path.GetDirectoryName(newSidecarPath);
+                if (!string.IsNullOrEmpty(sidecarDir)) Directory.CreateDirectory(sidecarDir);
+                SsisPackageCrudHelpers.MoveFileCaseSafe(oldSidecarPath, newSidecarPath);
+                movedSidecar = true;
+                try
+                {
+                    var sidecar = VariaLayoutSerializer.ParseJson(originalSidecarText!);
+                    sidecar.PackageName = newBaseName;
+                    PackageGraphMapper.WriteTextAtomic(canonicalProjectDir, newSidecarPath, VariaLayoutSerializer.WriteJson(sidecar));
+                }
+                catch
+                {
+                    // Keep moved sidecar intact if custom schema cannot be parsed.
+                }
+            }
+
+            entry.Name = newFileName;
+            entry.RelativePath = newRel;
+            SsisPackageCrudHelpers.SaveProject(state, canonicalRoot, resolvedDtproj, project, password, encryptWithPassword);
+        }
+        catch
+        {
+            entry.Name = oldEntryName;
+            entry.RelativePath = oldEntryRel;
+            if (movedSidecar)
+            {
+                try
+                {
+                    SsisPackageCrudHelpers.MoveFileCaseSafe(newSidecarPath, oldSidecarPath);
+                    if (originalSidecarText is not null)
+                        PackageGraphMapper.WriteTextAtomic(canonicalProjectDir, oldSidecarPath, originalSidecarText);
+                }
+                catch { }
+            }
+            if (movedPkg)
+            {
+                try
+                {
+                    SsisPackageCrudHelpers.MoveFileCaseSafe(resolvedNewPkg, resolvedOldPkg);
+                    PackageGraphMapper.WriteTextAtomic(canonicalProjectDir, resolvedOldPkg, originalPkgText);
+                }
+                catch { }
+            }
+            throw;
+        }
 
         return new SsisStudioPackageMutationResult(newFileName, newRel, entry.DtsId);
     }
@@ -503,8 +623,7 @@ internal sealed class DuplicatePackageHandler(SsisStudioWorkspaceState state) : 
             (newBaseName, newFileName) = SsisPackageCrudHelpers.NormalizePackageName(args.NewName);
             newRel = SsisPackageCrudHelpers.CombineRelative(relDir, newFileName);
             resolvedDestPkg = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, newRel);
-            if (File.Exists(resolvedDestPkg) || project.Packages.Any(p =>
-                SsisPathGuard.NormalizeRelativeSsisPath(p.RelativePath).Equals(newRel, StringComparison.OrdinalIgnoreCase)))
+            if (File.Exists(resolvedDestPkg) || SsisPackageCrudHelpers.HasPackageFilenameConflict(project, newFileName))
             {
                 throw new RequestException("ALREADY_EXISTS", $"Package '{newFileName}' already exists in this project.");
             }
@@ -519,8 +638,7 @@ internal sealed class DuplicatePackageHandler(SsisStudioWorkspaceState state) : 
                 var candidateFile = $"{candidateBase}.dtsx";
                 var candidateRel = SsisPackageCrudHelpers.CombineRelative(relDir, candidateFile);
                 var candidatePath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, candidateRel);
-                var exists = File.Exists(candidatePath) || project.Packages.Any(p =>
-                    SsisPathGuard.NormalizeRelativeSsisPath(p.RelativePath).Equals(candidateRel, StringComparison.OrdinalIgnoreCase));
+                var exists = File.Exists(candidatePath) || SsisPackageCrudHelpers.HasPackageFilenameConflict(project, candidateFile);
                 if (!exists)
                 {
                     newBaseName = candidateBase;
@@ -537,7 +655,7 @@ internal sealed class DuplicatePackageHandler(SsisStudioWorkspaceState state) : 
 
         var newDtsId = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
         var newVersionGuid = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
-        var decryptedXml = SsisPackageCrudHelpers.ReadPackageXmlDecrypted(state, canonicalProjectDir, resolvedSrcPkg, password);
+        var (decryptedXml, wasPasswordEncrypted) = SsisPackageCrudHelpers.ReadPackageXmlDecrypted(state, canonicalProjectDir, resolvedSrcPkg, password);
         var pkgDoc = SsisXml.Parse(decryptedXml);
         if (pkgDoc.Root is not null)
         {
@@ -546,23 +664,24 @@ internal sealed class DuplicatePackageHandler(SsisStudioWorkspaceState state) : 
             pkgDoc.Root.SetAttributeValue(SsisNamespaces.Dts + "VersionGUID", newVersionGuid);
         }
         var duplicatedXml = SsisXml.WriteCanonical(pkgDoc);
-        if (encryptWithPassword && !string.IsNullOrEmpty(password))
+        if ((encryptWithPassword || wasPasswordEncrypted) && !string.IsNullOrEmpty(password))
         {
-            duplicatedXml = state.PasswordCrypto.EncryptPackageXml(duplicatedXml, password.AsSpan(), project.ProtectionLevel);
+            var level = SsisPackageCrudHelpers.ResolvePackageEncryptionLevel(project, encryptWithPassword, pkgDoc);
+            duplicatedXml = state.PasswordCrypto.EncryptPackageXml(duplicatedXml, password.AsSpan(), level);
         }
 
-        SsisPackageCrudHelpers.WriteUtf8NoBom(resolvedDestPkg, duplicatedXml);
+        PackageGraphMapper.WriteTextAtomic(canonicalProjectDir, resolvedDestPkg, duplicatedXml);
+        string? createdSidecarPath = null;
         try
         {
             var srcSidecar = SsisPackageCrudHelpers.ResolveSidecarPath(canonicalProjectDir, srcRel);
             if (File.Exists(srcSidecar))
             {
                 var destSidecar = SsisPackageCrudHelpers.ResolveSidecarPath(canonicalProjectDir, newRel);
-                var sidecarDir = Path.GetDirectoryName(destSidecar);
-                if (!string.IsNullOrEmpty(sidecarDir)) Directory.CreateDirectory(sidecarDir);
                 var sidecar = VariaLayoutSerializer.ParseJson(File.ReadAllText(srcSidecar, Encoding.UTF8));
                 sidecar.PackageName = newBaseName;
-                SsisPackageCrudHelpers.WriteUtf8NoBom(destSidecar, VariaLayoutSerializer.WriteJson(sidecar));
+                PackageGraphMapper.WriteTextAtomic(canonicalProjectDir, destSidecar, VariaLayoutSerializer.WriteJson(sidecar));
+                createdSidecarPath = destSidecar;
             }
 
             project.Packages.Add(new SsisProjectPackageEntry
@@ -572,11 +691,15 @@ internal sealed class DuplicatePackageHandler(SsisStudioWorkspaceState state) : 
                 DtsId = newDtsId,
                 EntryPoint = false,
             });
-            SsisPackageCrudHelpers.SaveProject(state, resolvedDtproj, project, password, encryptWithPassword);
+            SsisPackageCrudHelpers.SaveProject(state, canonicalRoot, resolvedDtproj, project, password, encryptWithPassword);
         }
         catch
         {
             try { if (File.Exists(resolvedDestPkg)) File.Delete(resolvedDestPkg); } catch { }
+            if (createdSidecarPath is not null)
+            {
+                try { if (File.Exists(createdSidecarPath)) File.Delete(createdSidecarPath); } catch { }
+            }
             throw;
         }
 
@@ -619,7 +742,7 @@ internal sealed class DeletePackageHandler(SsisStudioWorkspaceState state) : ISs
             project.Packages[0].EntryPoint = true;
         }
 
-        SsisPackageCrudHelpers.SaveProject(state, resolvedDtproj, project, password, encryptWithPassword);
+        SsisPackageCrudHelpers.SaveProject(state, canonicalRoot, resolvedDtproj, project, password, encryptWithPassword);
 
         if (File.Exists(resolvedPkg))
         {
@@ -668,7 +791,7 @@ internal sealed class SetEntryPointPackageHandler(SsisStudioWorkspaceState state
         if (!matched)
             throw new RequestException("NOT_FOUND", "Package entry was not found in the project file.");
 
-        SsisPackageCrudHelpers.SaveProject(state, resolvedDtproj, project, password, encryptWithPassword);
+        SsisPackageCrudHelpers.SaveProject(state, canonicalRoot, resolvedDtproj, project, password, encryptWithPassword);
         return new SsisStudioSetEntryPointResult(true, rel);
     }
 }

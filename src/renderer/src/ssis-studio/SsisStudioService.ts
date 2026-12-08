@@ -1614,7 +1614,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       this.applyWorkspace(res.workspace)
       this.patch({
         packageNameModal: null,
-      deleteConfirmModal: null,
+        deleteConfirmModal: null,
         selectedNodeKey: `pkg:${input.projectId}:${res.packageId}`,
         notice: `Created package "${res.packageName}".`
       })
@@ -1646,7 +1646,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       this.applyWorkspace(res.workspace)
       this.patch({
         packageNameModal: null,
-      deleteConfirmModal: null,
+        deleteConfirmModal: null,
         selectedNodeKey: `pkg:${input.projectId}:${res.packageId}`,
         notice: `Renamed package to "${res.packageName}".`
       })
@@ -1946,9 +1946,14 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   openPackage(pkg: SsisOpenPackageRef): void {
     this.workspace?.switchTo('ssis')
     const cur = this.getSnapshot()
-    const exists = cur.openPackages.some(item => item.id === pkg.id)
+    const existing = cur.openPackages.find(item => item.id === pkg.id)
+    const openPackages = existing
+      ? (existing.name === pkg.name && existing.projectId === pkg.projectId
+          ? cur.openPackages
+          : cur.openPackages.map(item => (item.id === pkg.id ? pkg : item)))
+      : [...cur.openPackages, pkg]
     this.patch({
-      openPackages: exists ? cur.openPackages : [...cur.openPackages, pkg],
+      openPackages,
       activePackageId: pkg.id,
       activePanelId: `ssis-pkg-${pkg.id}`,
       packageActivationSeq: cur.packageActivationSeq + 1

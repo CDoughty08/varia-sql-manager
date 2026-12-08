@@ -13,7 +13,7 @@ export interface PackageNameModalProps {
 }
 
 const invalidChars = /[\\/:*?"<>|\u0000-\u001f]/
-const reservedWindows = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i
+const reservedWindows = /^(con|prn|aux|nul|com[0-9\u00B9\u00B2\u00B3]|lpt[0-9\u00B9\u00B2\u00B3])(\.|$)/i
 
 function validatePackageInput(raw: string): string | null {
   const trimmed = raw.trim()

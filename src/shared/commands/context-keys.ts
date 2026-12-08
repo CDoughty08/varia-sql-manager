@@ -64,6 +64,7 @@ export const contextKeys = {
   agentStepsFocus: { type: 'boolean', scope: 'focus', description: "Focus is in a SQL Server Agent job document's Steps section (its list or the selected step's fields, but not its command editor, whose Monaco keeps Alt+Up/Down)." },
   agentFlowFocus: { type: 'boolean', scope: 'focus', description: "Focus is on the graph of a SQL Server Agent job document's Steps › Flow view, where Enter edits the selected step and Delete deletes it." },
   ssisCanvasFocus: { type: 'boolean', scope: 'focus', description: 'Focus is on an SSIS Studio Control Flow or Event Handlers PixiJS canvas.' },
+  ssisCanvasSurfaceFocus: { type: 'boolean', scope: 'focus', description: 'Focus is directly on an SSIS Studio PixiJS canvas surface (not on a toolbar button, tab, or form control inside the designer), where Enter edits and Arrow keys nudge selected nodes.' },
   activityMonitorFocus: { type: 'boolean', scope: 'focus', description: "Focus is in the active Activity Monitor; activePanel is then 'editor'." },
   documentTabFocus: { type: 'boolean', scope: 'focus', description: "Focus is on a document tab in the strip, or in its rename box; activePanel is then 'editor'." },
   peekFocus: { type: 'boolean', scope: 'focus', description: "Focus is in Object Explorer's Peek card, which floats outside every pane (activePanel is then '')." },

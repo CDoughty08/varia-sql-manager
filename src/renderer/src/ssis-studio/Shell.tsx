@@ -1666,7 +1666,8 @@ export default function SsisStudioShell({
     let added = false
     for (const pkg of openPackages) {
       const panelId = `ssis-pkg-${pkg.id}`
-      if (!api.getPanel(panelId)) {
+      const existing = api.getPanel(panelId)
+      if (!existing) {
         const ref = api.getPanel('ssis-start')
         api.addPanel({
           id: panelId,
@@ -1678,6 +1679,9 @@ export default function SsisStudioShell({
           ...(ref ? { position: { referencePanel: ref.id, direction: 'within' } } : {})
         })
         added = true
+      } else if (existing.api.title !== pkg.name) {
+        existing.api.setTitle(pkg.name)
+        existing.api.updateParameters({ packageId: pkg.id, packageName: pkg.name, projectId: pkg.projectId })
       }
     }
     if (activePackageId && (added || packageActivationSeq !== lastHandledPackageActivationRef.current)) {
