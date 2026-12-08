@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### New and improved
+
+#### SSIS Studio
+
+- **Faster cross-platform .NET SSIS runtime (`Varia.Ssis.Engine`) and ReadyToRun `varia-ssis-run` CLI:** Precompiled `Varia.Ssis.Runner` as ReadyToRun with Tier-0 QuickJIT disabled and dropped unused `ScriptDom` references from `Varia.Ssis.Engine`; added compiled zero-boxing Data Flow expressions (`Derived Column` and `Conditional Split`), zero-copy columnar column sharing (`ShareAs` / `ShareView`), LOH-safe batch sizing, adaptive RAM-aware encrypted spill budgets (64–128 MiB) with lazy temp-directory initialization, single-key fast paths for `Lookup` and `Aggregate` (with seamless spill transition), stable packed-key `Sort`, buffered `Flat File` source/destination paths, SIMD ASCII `DT_STR` codepage conversion, TLS-safe 16 KiB default TDS packet sizing, and `FastLoadOptions` `ORDER(...)` hint forwarding to `SqlBulkCopy.ColumnOrderHints` for clustered/partitioned loads.
+
 ## [0.11.0] - 2026-12-07
 
 SSIS Studio for cross\-platform SSIS authoring, packaging, deployment and local, \.NET, remote Windows and hybrid execution; proxy settings and Linux \.deb packaging; virtualized Monaco Messages and T\-SQL syntax parsing; execution plan cost percentages and retained canvas geometry; Table Designer hot exit; expired password changes and Reconnect All; and a broad reliability and performance pass across the workbench\.

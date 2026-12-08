@@ -177,6 +177,8 @@ public static class SsisXml
         private bool _entityOverflow;
         private readonly char[] _entityChars = new char[64];
         private int _entityLen;
+        private bool _inPotentialTag;
+        private int _charsSinceLt;
 
         public override int Peek() => inner.Peek();
 
@@ -194,10 +196,9 @@ public static class SsisXml
         public override int Read(char[] buffer, int index, int count)
         {
             var read = inner.Read(buffer, index, count);
-            var span = buffer.AsSpan(index, read);
-            for (var i = 0; i < span.Length; i++)
+            if (read > 0)
             {
-                AccountAndScan(span[i]);
+                AccountAndScanSpan(buffer.AsSpan(index, read));
             }
             return read;
         }
@@ -205,11 +206,67 @@ public static class SsisXml
         public override int Read(Span<char> buffer)
         {
             var read = inner.Read(buffer);
-            for (var i = 0; i < read; i++)
+            if (read > 0)
             {
-                AccountAndScan(buffer[i]);
+                AccountAndScanSpan(buffer[..read]);
             }
             return read;
+        }
+
+        private void AccountAndScanSpan(ReadOnlySpan<char> span)
+        {
+            if (span.Length > maxCharacters - _charsRead)
+            {
+                throw new SsisCoreException(SsisErrorCodes.XmlTooLarge, $"XML document exceeds the maximum length of {maxCharacters} characters.");
+            }
+
+            var i = 0;
+            while (i < span.Length)
+            {
+                if (_scanState == 0 && !_inEntityRef && !_inPotentialTag)
+                {
+                    var next = span[i..].IndexOfAny('<', '&');
+                    if (next < 0)
+                    {
+                        _charsRead += span.Length - i;
+                        _ringCount = 0;
+                        return;
+                    }
+                    if (next > 0)
+                    {
+                        _charsRead += next;
+                        _ringCount = 0;
+                        i += next;
+                    }
+                }
+                else if (_scanState != 0)
+                {
+                    // Inside comment / CDATA / PI: fast-skip to '>' (only '>' can terminate -->, ]]>, ?>).
+                    var gt = span[i..].IndexOf('>');
+                    if (gt < 0)
+                    {
+                        var remaining = span.Length - i;
+                        _charsRead += remaining;
+                        // Keep the last 2 chars in the ring buffer in case '--' / ']]' / '?' straddles chunk boundary.
+                        var tailStart = Math.Max(i, span.Length - 2);
+                        for (var k = tailStart; k < span.Length; k++)
+                        {
+                            _ring[_ringPos] = span[k];
+                            _ringPos = (_ringPos + 1) & RingMask;
+                            if (_ringCount < 16) _ringCount++;
+                        }
+                        return;
+                    }
+                    if (gt > 2)
+                    {
+                        var skip = gt - 2;
+                        _charsRead += skip;
+                        i += skip;
+                    }
+                }
+
+                AccountAndScan(span[i++]);
+            }
         }
 
         private void AccountAndScan(char ch)
@@ -236,9 +293,20 @@ public static class SsisXml
                     {
                         _scanState = 0;
                         _ringCount = 0;
+                        _inPotentialTag = false;
                     }
                 }
                 return;
+            }
+
+            if (ch == '<')
+            {
+                _inPotentialTag = true;
+                _charsSinceLt = 0;
+            }
+            else if (_inPotentialTag && ++_charsSinceLt >= 9)
+            {
+                _inPotentialTag = false;
             }
 
             switch (ch)

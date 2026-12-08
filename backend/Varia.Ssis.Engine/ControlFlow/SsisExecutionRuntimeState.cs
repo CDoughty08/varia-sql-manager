@@ -462,6 +462,9 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
             new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase),
             new HashSet<string>(StringComparer.OrdinalIgnoreCase));
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Expr, bool AllowAssign), SsisExpressionParseResult> _parsedExprCache = new();
+    private int _parsedExprCacheCount;
+
     private SsisExpressionEvaluationResult EvaluateExpressionCore(
         string expression,
         SsisVariableScope scope,
@@ -470,7 +473,16 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
         HashSet<string> evaluating)
     {
         var ctx = BuildExpressionContextCore(scope, memo, evaluating);
-        var result = SsisExpressionEngine.Evaluate(expression, ctx, allowAssignment: allowAssignment);
+        var cacheKey = (expression, allowAssignment);
+        if (!_parsedExprCache.TryGetValue(cacheKey, out var parsed))
+        {
+            parsed = SsisExpressionEngine.Parse(expression, allowAssignment: allowAssignment);
+            if (Volatile.Read(ref _parsedExprCacheCount) < 2048 && _parsedExprCache.TryAdd(cacheKey, parsed))
+            {
+                Interlocked.Increment(ref _parsedExprCacheCount);
+            }
+        }
+        var result = SsisExpressionEngine.EvaluateParsed(parsed, ctx);
         if (result.Valid && allowAssignment && ctx.AssignedValues.Count > 0)
         {
             foreach (var (qualifiedName, assignedValue) in ctx.AssignedValues)

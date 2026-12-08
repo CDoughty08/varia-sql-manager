@@ -203,22 +203,41 @@ public static class SsisExpressionEngine
     {
         ArgumentNullException.ThrowIfNull(parse);
         var effectiveLimits = limits ?? SsisExpressionLimits.Default;
-        var diagnostics = new List<SsisExpressionDiagnostic>(parse.Diagnostics);
+        var hasParseErrors = false;
+        for (var i = 0; i < parse.Diagnostics.Count; i++)
+        {
+            if (parse.Diagnostics[i].Severity == SsisExpressionDiagnosticSeverity.Error)
+            {
+                hasParseErrors = true;
+                break;
+            }
+        }
 
-        if (parse.Root is null || parse.HasErrors)
+        if (parse.Root is null || hasParseErrors)
         {
             return new SsisExpressionEvaluationResult(
                 Valid: false,
                 Value: null,
                 ResultType: SsisDataType.Unknown,
                 Tokens: parse.Tokens,
-                Diagnostics: diagnostics,
+                Diagnostics: parse.Diagnostics,
                 References: parse.References);
         }
 
+        var diagnostics = parse.Diagnostics.Count == 0
+            ? new List<SsisExpressionDiagnostic>(0)
+            : new List<SsisExpressionDiagnostic>(parse.Diagnostics);
         var evaluator = new EvaluatorState(context ?? new SsisExpressionEvaluationContext(), effectiveLimits, diagnostics);
         var value = evaluator.Evaluate(parse.Root);
-        var hasErrors = diagnostics.Any(d => d.Severity == SsisExpressionDiagnosticSeverity.Error);
+        var hasErrors = false;
+        for (var i = 0; i < diagnostics.Count; i++)
+        {
+            if (diagnostics[i].Severity == SsisExpressionDiagnosticSeverity.Error)
+            {
+                hasErrors = true;
+                break;
+            }
+        }
 
         return new SsisExpressionEvaluationResult(
             Valid: !hasErrors && value is not null,

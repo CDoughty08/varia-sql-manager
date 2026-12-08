@@ -126,7 +126,6 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.Data.SqlClient": "[7.1.2, )",
-          "Microsoft.SqlServer.TransactSql.ScriptDom": "[180.154.0, )",
           "System.Data.Odbc": "[11.0.0, )",
           "Varia.Ssis.Core": "[1.0.0, )",
           "Varia.Ssis.Engine.DtsFacade": "[1.0.0, )",
@@ -157,12 +156,6 @@
           "System.Security.Cryptography.Pkcs": "9.0.21",
           "System.Threading.RateLimiting": "9.0.21"
         }
-      },
-      "Microsoft.SqlServer.TransactSql.ScriptDom": {
-        "type": "CentralTransitive",
-        "requested": "[180.154.0, )",
-        "resolved": "180.154.0",
-        "contentHash": "epYZJ+0ZSx/u1KZwF8e8wfqPO3KS67EijVJi+EgveLuQaU3a4GRNP5R6kOUrGBv8K+kDpAtCcGBjn5c9NwWW6A=="
       },
       "System.Data.Odbc": {
         "type": "CentralTransitive",

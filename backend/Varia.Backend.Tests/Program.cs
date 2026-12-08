@@ -118,6 +118,13 @@ if (args is [BigQueryExecutionChecks.ReadBenchArgument, ..])
     return;
 }
 
+// Head-to-head SSIS Engine vs Windows DTExec benchmark harness, run by hand: measures only, no checks.
+if (args is [SsisEngineBench.Argument, ..])
+{
+    await SsisEngineBench.RunAsync(args);
+    return;
+}
+
 // How result operations share the worker threads, run by hand (docs/ipc.md): measures only, no checks.
 if (args is [FairnessBench.Argument, ..])
 {
