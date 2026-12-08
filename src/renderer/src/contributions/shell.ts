@@ -1,9 +1,10 @@
 import { isCommandId, type CommandId } from '../../../shared/commands/catalog'
 import type { VariaApi } from '../../../shared/contracts'
 import { canPopOut, outputPaneIds, type PaneId } from '../../../shared/layouts'
+import { isSsisPaneId, type SsisPaneId } from '../../../shared/ssis-studio/layouts'
 import { focusWindowOf, isElement, pendingFocusedWindow } from '../core/focus'
 import { modalOpen } from '../core/modal'
-import { windows } from '../core/windows'
+import { mainDocument, windows } from '../core/windows'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { explorerNodeOf, inputOf } from '../menus/targets'
@@ -53,6 +54,21 @@ export interface ShellHost {
   movePaneToWindow(pane: PaneId): void
   /** Docks a popped-out panel back in the main window, where it was. */
   movePaneToMainWindow(pane: PaneId): void
+  /** Whether `pane` may move into a new OS window; defaults to SQL's `canPopOut`. */
+  canPopOut?(pane: PaneId): boolean
+}
+/** What the shell commands need from SSIS Studio's outer `DockShell`. */
+export interface SsisShellHost {
+  reveal(pane: SsisPaneId, options?: { focus?: boolean; raise?: boolean; raiseInactive?: boolean }): void
+  manageLayouts(mode: 'save' | 'load'): void
+  resetLayout(): void
+  closePane(pane: SsisPaneId): void
+  paneLocation(pane: SsisPaneId): PaneLocation
+  dockPaneAt(pane: SsisPaneId, side: DockSide): void
+  tabPaneWith(pane: SsisPaneId, other: SsisPaneId): void
+  movePaneToWindow(pane: SsisPaneId): void
+  movePaneToMainWindow(pane: SsisPaneId): void
+  canPopOut(pane: SsisPaneId): boolean
 }
 export type DockSide = 'left' | 'right' | 'top' | 'bottom'
 
@@ -91,7 +107,7 @@ function edit(
         return
       }
       // Inside a Monaco editor belonging to SSIS Studio (e.g. ScriptEditorTab without monaco registry): never fall through to SQL Workbench.
-      if (focused.closest('[data-workspace="ssis"]')) return
+      if (focused.closest('[data-workspace="ssis"], [data-workspace="ssis-popout"]')) return
     }
     if (!modal && isElement(focused) && focused.closest('[data-ssis-canvas="true"], [data-ssis-designer="canvas"]')) {
       const ssisCanvas = getSsisCanvasController()
@@ -102,12 +118,14 @@ function edit(
       }
     }
   }
-  // Never mutate the hidden SQL Workbench editor while another workspace (SSIS Studio) is active in the main window,
+  // Never mutate the hidden SQL Workbench editor while another workspace (SSIS Studio) is active in the target window,
   // unless focus is in a popped-out SQL editor window or targeted directly at an editor.
-  if (workspace && workspace.active !== 'sql' && args?.target?.kind !== 'editor') {
-    const boundDom = documents.boundEditor?.getContainerDomNode?.()
-    const inActivePopout = !!boundDom && boundDom.ownerDocument !== document && boundDom.ownerDocument === surface
-    if (!inActivePopout) return
+  if (args?.target?.kind !== 'editor') {
+    const main = mainDocument()
+    const surfaceWorkspace = surface.defaultView
+      ? (surface === main ? workspace?.active : windows.workspaceOf(surface.defaultView))
+      : workspace?.active
+    if (surfaceWorkspace && surfaceWorkspace !== 'sql') return
   }
   // A table designer has no text to undo: its fields undo their own text above.
   const targetId = args?.target?.kind === 'editor' ? args.target.tabId : documents.getSnapshot().activeId
@@ -119,8 +137,17 @@ function edit(
   editor.trigger('menu', command, null)
 }
 
-const paneOf = (args?: CommandArgs): PaneId | undefined => args?.target?.kind === 'dockTab' || args?.target?.kind === 'explorerTools' ? args.target.pane : undefined
-const onPane = (action: (pane: PaneId) => void) => (args?: CommandArgs) => { const pane = paneOf(args); if (pane) action(pane) }
+const rawPaneOf = (args?: CommandArgs): PaneId | SsisPaneId | undefined =>
+  args?.target?.kind === 'dockTab' || args?.target?.kind === 'explorerTools' ? args.target.pane : undefined
+const sqlPaneOf = (args?: CommandArgs): PaneId | undefined => {
+  if (args?.target?.kind === 'explorerTools') return args.target.pane
+  if (args?.target?.kind === 'dockTab' && args.target.workspace !== 'ssis') return args.target.pane as PaneId
+  return undefined
+}
+const ssisPaneOf = (args?: CommandArgs): SsisPaneId | undefined => {
+  if (args?.target?.kind === 'dockTab' && isSsisPaneId(args.target.pane)) return args.target.pane
+  return undefined
+}
 
 /** Commands still permitted from main after a shell render fault unmounts the React UI. */
 export const shellFaultAllowedCommands: ReadonlySet<CommandId> = new Set([
@@ -190,12 +217,61 @@ export function windowCloseContribution(
  * Commands the React shell carries out while App is mounted (`window.close` lives in `windowCloseContribution` for the
  * workbench's full lifetime). The panel commands act on the panel whose tab menu runs them.
  */
-export function shellContribution({ commands, documents, quickInput, connections, shellOptions, longRuns, editorGroups, startupReconnect, backend, workspace, monaco }: Pick<Workbench, 'commands' | 'documents' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns'> & Partial<Pick<Workbench, 'files' | 'startupReconnect' | 'editorGroups' | 'backend' | 'ssisStudio' | 'workspace' | 'monaco'>>, host: ShellHost): Disposable {
-  const located = (args: CommandArgs | undefined, location: PaneLocation) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) === location }
-  const open = (args: CommandArgs | undefined) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) !== 'closed' }
-  const dockAt = (side: DockSide) => ({ when: open, run: onPane(pane => host.dockPaneAt(pane, side)) })
+export function shellContribution(
+  { commands, documents, quickInput, connections, shellOptions, longRuns, editorGroups, startupReconnect, backend, workspace, monaco }: Pick<Workbench, 'commands' | 'documents' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns'> & Partial<Pick<Workbench, 'files' | 'startupReconnect' | 'editorGroups' | 'backend' | 'ssisStudio' | 'workspace' | 'monaco'>>,
+  host: ShellHost,
+  getSsisHost?: () => SsisShellHost | null | undefined
+): Disposable {
+  const isSsisTarget = (args?: CommandArgs): boolean => {
+    if (args?.target?.kind === 'dockTab' && args.target.workspace) return args.target.workspace === 'ssis'
+    if (args?.target?.kind === 'explorerTools') return false
+    const pane = rawPaneOf(args)
+    if (pane && isSsisPaneId(pane) && pane !== 'editor') return true
+    return commands.effectiveWorkspace(args) === 'ssis'
+  }
+  const located = (args: CommandArgs | undefined, location: PaneLocation) => {
+    if (isSsisTarget(args)) {
+      const ssis = getSsisHost?.(), pane = ssisPaneOf(args)
+      return !!ssis && !!pane && ssis.paneLocation(pane) === location
+    }
+    const pane = sqlPaneOf(args)
+    return !!pane && host.paneLocation(pane) === location
+  }
+  const open = (args: CommandArgs | undefined) => {
+    if (isSsisTarget(args)) {
+      const ssis = getSsisHost?.(), pane = ssisPaneOf(args)
+      return !!ssis && !!pane && ssis.paneLocation(pane) !== 'closed'
+    }
+    const pane = sqlPaneOf(args)
+    return !!pane && host.paneLocation(pane) !== 'closed'
+  }
+  const dockAt = (side: DockSide) => ({
+    when: open,
+    run: (args?: CommandArgs) => {
+      if (isSsisTarget(args)) {
+        const ssis = getSsisHost?.(), pane = ssisPaneOf(args)
+        if (ssis && pane) ssis.dockPaneAt(pane, side)
+        return
+      }
+      const pane = sqlPaneOf(args)
+      if (pane) host.dockPaneAt(pane, side)
+    }
+  })
   // Beside another open panel in the main window, never itself.
-  const tabWith = (other: PaneId) => ({ when: (args?: CommandArgs) => open(args) && paneOf(args) !== other && host.paneLocation(other) !== 'closed' && host.paneLocation(other) !== 'window', run: onPane(pane => host.tabPaneWith(pane, other)) })
+  const tabWith = (other: PaneId) => ({
+    when: (args?: CommandArgs) => !isSsisTarget(args) && open(args) && sqlPaneOf(args) !== other && host.paneLocation(other) !== 'closed' && host.paneLocation(other) !== 'window',
+    run: (args?: CommandArgs) => { const pane = sqlPaneOf(args); if (pane) host.tabPaneWith(pane, other) }
+  })
+  const ssisTabWith = (other: SsisPaneId) => ({
+    when: (args?: CommandArgs) => {
+      const ssis = getSsisHost?.(), pane = ssisPaneOf(args)
+      return isSsisTarget(args) && !!ssis && !!pane && pane !== other && ssis.paneLocation(pane) !== 'closed' && ssis.paneLocation(other) !== 'closed' && ssis.paneLocation(other) !== 'window'
+    },
+    run: (args?: CommandArgs) => {
+      const ssis = getSsisHost?.(), pane = ssisPaneOf(args)
+      if (ssis && pane) ssis.tabPaneWith(pane, other)
+    }
+  })
   const offline = (connection: ReturnType<typeof connections.get>) => !!connection?.lost && (!connection.lifecycle || connection.lifecycle.state === 'disconnected' || connection.lifecycle.state === 'lost')
   const connected = (connection: ReturnType<typeof connections.get>) => !!connection && !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected')
   /** The lost server a menu was opened for (undefined without one); null when the menu's node is not one, or no longer. */
@@ -261,9 +337,9 @@ export function shellContribution({ commands, documents, quickInput, connections
       }
       host.revealOutput({ focus: true })
     } }),
-    commands.register('layout.save', { run: () => host.manageLayouts('save') }),
-    commands.register('layout.load', { run: () => host.manageLayouts('load') }),
-    commands.register('layout.reset', { run: () => host.resetLayout() }),
+    commands.register('layout.save', { run: args => { if (isSsisTarget(args)) getSsisHost?.()?.manageLayouts('save'); else host.manageLayouts('save') } }),
+    commands.register('layout.load', { run: args => { if (isSsisTarget(args)) getSsisHost?.()?.manageLayouts('load'); else host.manageLayouts('load') } }),
+    commands.register('layout.reset', { run: args => { if (isSsisTarget(args)) getSsisHost?.()?.resetLayout(); else host.resetLayout() } }),
     commands.register('edit.undo', { when: args => inputOf(args)?.canUndo ?? true, run: args => edit(documents, workspace, monaco, 'undo', args) }),
     commands.register('edit.redo', { when: args => inputOf(args)?.canRedo ?? true, run: args => edit(documents, workspace, monaco, 'redo', args) }),
     commands.register('connection.connect', { run: () => host.showConnect() }),
@@ -313,9 +389,49 @@ export function shellContribution({ commands, documents, quickInput, connections
     }),
     commands.register('connection.removeFromExplorer', remove),
     commands.register('connection.removeLost', remove),
-    commands.register('pane.moveToNewWindow', { when: args => { const pane = paneOf(args); return !!pane && canPopOut(pane) && located(args, 'grid') }, run: onPane(pane => host.movePaneToWindow(pane)) }),
-    commands.register('pane.moveToMainWindow', { when: args => located(args, 'window'), run: onPane(pane => host.movePaneToMainWindow(pane)) }),
-    commands.register('pane.close', { when: args => !!paneOf(args) && !located(args, 'closed'), run: onPane(pane => host.closePane(pane)) }),
+    commands.register('pane.moveToNewWindow', {
+      when: args => {
+        if (isSsisTarget(args)) {
+          const ssis = getSsisHost?.(), pane = ssisPaneOf(args)
+          return !!ssis && !!pane && ssis.canPopOut(pane) && ssis.paneLocation(pane) === 'grid'
+        }
+        const pane = sqlPaneOf(args)
+        return !!pane && (host.canPopOut ? host.canPopOut(pane) : canPopOut(pane)) && located(args, 'grid')
+      },
+      run: args => {
+        if (isSsisTarget(args)) {
+          const ssis = getSsisHost?.(), pane = ssisPaneOf(args)
+          if (ssis && pane) ssis.movePaneToWindow(pane)
+          return
+        }
+        const pane = sqlPaneOf(args)
+        if (pane) host.movePaneToWindow(pane)
+      }
+    }),
+    commands.register('pane.moveToMainWindow', {
+      when: args => located(args, 'window'),
+      run: args => {
+        if (isSsisTarget(args)) {
+          const ssis = getSsisHost?.(), pane = ssisPaneOf(args)
+          if (ssis && pane) ssis.movePaneToMainWindow(pane)
+          return
+        }
+        const pane = sqlPaneOf(args)
+        if (pane) host.movePaneToMainWindow(pane)
+      }
+    }),
+    commands.register('pane.close', {
+      when: args => !!rawPaneOf(args) && !located(args, 'closed'),
+      run: args => {
+        if (isSsisTarget(args)) {
+          const ssis = getSsisHost?.(), pane = ssisPaneOf(args)
+          if (ssis && pane) ssis.closePane(pane)
+          return
+        }
+        const pane = sqlPaneOf(args)
+        if (pane) host.closePane(pane)
+      }
+    }),
     commands.register('pane.dockLeft', dockAt('left')),
     commands.register('pane.dockRight', dockAt('right')),
     commands.register('pane.dockTop', dockAt('top')),
@@ -325,6 +441,13 @@ export function shellContribution({ commands, documents, quickInput, connections
     commands.register('pane.tabWithResults', tabWith('results')),
     commands.register('pane.tabWithMessages', tabWith('messages')),
     commands.register('pane.tabWithPlan', tabWith('plan')),
+    commands.register('pane.tabWithSolutionExplorer', ssisTabWith('solutionExplorer')),
+    commands.register('pane.tabWithSsisEditor', ssisTabWith('editor')),
+    commands.register('pane.tabWithVariables', ssisTabWith('variables')),
+    commands.register('pane.tabWithSearch', ssisTabWith('search')),
+    commands.register('ssisWindow.solutionExplorer', { run: () => { getSsisHost?.()?.reveal('solutionExplorer', { focus: true }) } }),
+    commands.register('ssisWindow.variables', { run: () => { getSsisHost?.()?.reveal('variables', { raise: true }) } }),
+    commands.register('ssisWindow.search', { run: () => { getSsisHost?.()?.reveal('search', { focus: true }) } }),
     commands.register('window.togglePanelTabs', { run: () => shellOptions.togglePanelTabs() })
   ]
   return { dispose: () => registrations.forEach(registration => registration.dispose()) }

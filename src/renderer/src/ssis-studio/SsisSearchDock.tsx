@@ -11,7 +11,9 @@ import {
 } from '../../../shared/ssis-studio/search'
 import type { SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
 import type { IconId } from '../../../shared/icons'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import PaneMenuButton from '../PaneMenuButton'
 
 export interface SsisSearchDockProps {
   readonly mode: 'search' | 'references'
@@ -190,6 +192,7 @@ export default function SsisSearchDock({
   onFindReferencesForSymbol,
   onClose
 }: SsisSearchDockProps) {
+  const workbench = useOptionalWorkbench()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const resultsRef = useRef<HTMLDivElement | null>(null)
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set())
@@ -475,6 +478,7 @@ export default function SsisSearchDock({
       >
         <Icon name="close" />
       </button>}
+      {workbench && <PaneMenuButton workspace="ssis" pane="search" />}
     </form>
 
     {mode === 'search' && <div className="ssis-search-categories" role="group" aria-label="Search category filters">

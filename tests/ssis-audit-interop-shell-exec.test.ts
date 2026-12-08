@@ -1262,7 +1262,8 @@ describe('PR 4 audit regressions — interop, shell, execution, performance & UI
 
     const shellContrib = readFileSync(resolve('src/renderer/src/contributions/shell.ts'), 'utf8')
     expect(shellContrib).toContain('monaco?.editor?.getEditors?.()')
-    expect(shellContrib).toContain("workspace.active !== 'sql'")
+    expect(shellContrib).toContain("surfaceWorkspace !== 'sql'")
+    expect(shellContrib).toContain('[data-workspace="ssis-popout"]')
   })
 
   it('Round 1 #1, #2, #7, #8, #9: ProjectParamsTab secret save/discard, ExecutionOutputLog grouped virtualization, SsisStudioService searchExecutedQuery/Mode, ExecutionTimelineDock zero-jump clock, and SsisPerfImportModal packageName reset', async () => {

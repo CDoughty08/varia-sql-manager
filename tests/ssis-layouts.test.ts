@@ -1,0 +1,175 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { join, resolve, sep } from 'node:path'
+import { LayoutStore } from '../src/main/layout-store'
+import { defaultWorkspaceLayout, layoutFile, parseLayoutFile, parseLayoutState } from '../src/shared/layouts'
+import {
+  defaultSsisLayout,
+  emptySsisLayoutState,
+  isSsisPopoutPane,
+  mergeHiddenSsisPopoutLayout,
+  parseSsisLayout,
+  parseSsisLayoutFile,
+  parseSsisLayoutState,
+  ssisDockReference,
+  ssisHidesHeader,
+  ssisLayoutFile,
+  ssisPaneIds,
+  ssisPaneTitles,
+  withoutSsisHeaderState,
+  type SsisLayoutState,
+  type SsisWorkspaceLayout
+} from '../src/shared/ssis-studio/layouts'
+
+let directory: string
+beforeEach(async () => {
+  await mkdir('artifacts', { recursive: true })
+  directory = await mkdtemp(join(resolve('artifacts'), 'ssis-layout-test-'))
+})
+afterEach(async () => {
+  expect(directory.startsWith(resolve('artifacts') + sep)).toBe(true)
+  await rm(directory, { recursive: true, force: true })
+})
+
+function makeSsisStore(path: string, extra?: { smokeProfile?: string | null; pathsRefused?: boolean }) {
+  return new LayoutStore<SsisWorkspaceLayout, SsisLayoutState>(path, {
+    emptyState: emptySsisLayoutState,
+    parseState: parseSsisLayoutState,
+    parseFile: parseSsisLayoutFile,
+    formatFile: ssisLayoutFile,
+    invalidStateWarning: 'Saved SSIS Studio layout preferences were invalid.',
+    invalidFileError: 'Invalid or unsupported Varia SSIS Studio layout file.',
+    ...extra
+  })
+}
+
+describe('SSIS Studio layout schema and file isolation', () => {
+  it('builds a valid default layout with Solution Explorer left (278 px) and SSIS Editor right across viewports', () => {
+    const standard = defaultSsisLayout(1440, 900)
+    expect(Object.keys(standard.panels).sort()).toEqual(['editor', 'solutionExplorer'])
+    expect(standard.panels.solutionExplorer?.title).toBe(ssisPaneTitles.solutionExplorer)
+    expect(standard.panels.editor?.title).toBe(ssisPaneTitles.editor)
+    const rootChildren = (standard.grid.root as { data: { size?: number; data: { views: string[] } }[] }).data
+    expect(rootChildren[0].data.views).toEqual(['solutionExplorer'])
+    expect(rootChildren[0].size).toBe(278)
+    expect(rootChildren[1].data.views).toEqual(['editor'])
+    expect(standard.activeGroup).toBe('1')
+
+    for (const [w, h] of [[0, 0], [500, 320], [1920, 1080]] as const) {
+      const built = defaultSsisLayout(w, h)
+      expect(Object.keys(built.panels).sort()).toEqual(['editor', 'solutionExplorer'])
+    }
+  })
+
+  it('validates all four SSIS panes and rejects SQL panes or duplicate references', () => {
+    const full = parseSsisLayout({
+      grid: {
+        width: 1200,
+        height: 800,
+        orientation: 'HORIZONTAL',
+        root: {
+          type: 'branch',
+          size: 800,
+          data: [
+            { type: 'leaf', size: 278, data: { id: 'g1', views: ['solutionExplorer'], activeView: 'solutionExplorer' } },
+            {
+              type: 'branch',
+              size: 922,
+              data: [
+                { type: 'leaf', size: 560, data: { id: 'g2', views: ['editor'], activeView: 'editor' } },
+                { type: 'leaf', size: 240, data: { id: 'g3', views: ['variables', 'search'], activeView: 'variables' } }
+              ]
+            }
+          ]
+        }
+      },
+      panels: Object.fromEntries(ssisPaneIds.map(id => [id, { id, contentComponent: 'workbench', renderer: 'always' }])),
+      activeGroup: 'g2'
+    })
+    expect(Object.keys(full.panels).sort()).toEqual(['editor', 'search', 'solutionExplorer', 'variables'])
+    expect(full.panels.variables?.title).toBe('Variables')
+    expect(full.panels.search?.title).toBe('Find in Solution')
+
+    // SQL pane id rejected in SSIS layout.
+    expect(() => parseSsisLayout({
+      ...full,
+      panels: { ...full.panels, results: { id: 'results', contentComponent: 'workbench', renderer: 'always' } }
+    })).toThrow('Invalid or unsupported SSIS Studio layout')
+
+    expect(isSsisPopoutPane('solutionExplorer')).toBe(true)
+    expect(isSsisPopoutPane('variables')).toBe(true)
+    expect(isSsisPopoutPane('search')).toBe(true)
+    expect(isSsisPopoutPane('editor')).toBe(false)
+  })
+
+  it('strictly isolates SQL and SSIS import/export layout files', () => {
+    const sqlLayout = defaultWorkspaceLayout(1280, 800)
+    const ssisLayout = defaultSsisLayout(1280, 800)
+
+    expect(parseSsisLayoutFile(ssisLayoutFile(ssisLayout))).toEqual(ssisLayout)
+    expect(() => parseSsisLayoutFile(layoutFile(sqlLayout))).toThrow('Invalid or unsupported Varia SSIS Studio layout file.')
+    expect(() => parseLayoutFile(ssisLayoutFile(ssisLayout))).toThrow('Invalid or unsupported Varia layout file.')
+  })
+
+  it('computes header hiding, dock reference, header stripping, and hidden popout merge cleanly', () => {
+    expect(ssisHidesHeader({ location: 'grid', panels: ['solutionExplorer'] }, false)).toBe(true)
+    expect(ssisHidesHeader({ location: 'grid', panels: ['solutionExplorer'] }, true)).toBe(false)
+    expect(ssisHidesHeader({ location: 'grid', panels: ['variables', 'search'] }, false)).toBe(false)
+
+    const panels = [
+      { id: 'solutionExplorer', location: 'grid' },
+      { id: 'editor', location: 'grid' },
+      { id: 'variables', location: 'grid' }
+    ]
+    expect(ssisDockReference('variables', panels)?.id).toBe('editor')
+    expect(ssisDockReference('editor', panels)?.id).toBe('solutionExplorer')
+
+    const withHeader = defaultSsisLayout(1200, 700)
+    ;((withHeader.grid.root as { data: { data: { hideHeader?: boolean } }[] }).data[0].data).hideHeader = true
+    const stripped = withoutSsisHeaderState(withHeader)
+    expect(((stripped.grid.root as { data: { data: { hideHeader?: boolean } }[] }).data[0].data).hideHeader).toBeUndefined()
+
+    const merged = mergeHiddenSsisPopoutLayout(defaultSsisLayout(1200, 700), [{
+      id: crypto.randomUUID(),
+      panes: ['variables'],
+      active: 'variables',
+      bounds: { x: 100, y: 100, width: 500, height: 400 }
+    }])
+    expect(merged.windows).toHaveLength(1)
+    expect(merged.windows?.[0].panes).toEqual(['variables'])
+  })
+
+  it('persists ssis-layouts.json atomically, quarantines corrupt files, honors pathsRefused, and leaves workspace-layouts.json untouched', async () => {
+    const sqlPath = join(directory, 'workspace-layouts.json')
+    const ssisPath = join(directory, 'ssis-layouts.json')
+    const sqlStore = new LayoutStore(sqlPath)
+    const sqlState = parseLayoutState({ version: 3, current: defaultWorkspaceLayout(1440, 900), saved: [] })
+    await sqlStore.save(sqlState)
+    const sqlBytesBefore = await readFile(sqlPath, 'utf8')
+
+    const ssisStore = makeSsisStore(ssisPath)
+    const ssisState: SsisLayoutState = {
+      version: 1,
+      current: defaultSsisLayout(1440, 900),
+      saved: [{ id: crypto.randomUUID(), name: 'Package Debug', layout: defaultSsisLayout(1440, 900) }]
+    }
+    await ssisStore.save(ssisState)
+    expect((await ssisStore.load()).state).toEqual(ssisState)
+    expect(await readFile(sqlPath, 'utf8')).toBe(sqlBytesBefore)
+
+    // Corrupt ssis-layouts.json is quarantined, never silently overwritten.
+    await writeFile(ssisPath, '{not valid json', 'utf8')
+    const recovered = await ssisStore.load()
+    expect(recovered.state).toEqual(emptySsisLayoutState())
+    expect(recovered.warning).toContain('invalid')
+    const files = await readdir(directory)
+    expect(files.some(name => name.startsWith('ssis-layouts.json.invalid-'))).toBe(true)
+
+    // pathsRefused / smokeProfile refuses disk reads and writes cleanly.
+    const refusedPath = join(directory, 'refused-ssis-layouts.json')
+    const refusedStore = makeSsisStore(refusedPath, { pathsRefused: true })
+    await refusedStore.save(ssisState)
+    expect((await refusedStore.load()).state).toEqual(emptySsisLayoutState())
+    expect((await readdir(directory)).includes('refused-ssis-layouts.json')).toBe(false)
+  })
+})

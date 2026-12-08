@@ -93,6 +93,7 @@ import { readStepScript } from './step-script-file'
 import { contentSecurityPolicy } from '../shared/csp'
 import { homedir, userInfo } from 'node:os'
 import { parseWorkspaceLayout } from '../shared/layouts'
+import { emptySsisLayoutState, parseSsisLayout, parseSsisLayoutFile, parseSsisLayoutState, ssisLayoutFile, type SsisLayoutState, type SsisWorkspaceLayout } from '../shared/ssis-studio/layouts'
 import { cancelNotesText, jobPromptAnswer, rememberedJobAnswer, runningJobPrompt, runningJobRequestSchema, sessionPrompt, sessionPromptRequestSchema } from '../shared/sessions'
 import { confirmOpenConnectionsSchema, openConnectionsAnswer, openConnectionsBox } from './open-connections'
 import { actionMessageBox, actionPromptAnswer, confirmActionBox, noLongRuns, parseLongRuns, reloadDetail, restartDetail, ssisReloadWarningSuffix } from './action-prompts'
@@ -289,6 +290,7 @@ function activeWindow(): { window: BrowserWindow; activation: UserActivation } |
   return main ? { window: main, activation: userActivation } : undefined
 }
 let layouts: LayoutStore
+let ssisLayouts: LayoutStore<SsisWorkspaceLayout, SsisLayoutState>
 let appearance: AppearanceService
 // Help › Check for Updates; created once the app is ready (its network session needs that).
 let updater: Updater | undefined
@@ -1300,6 +1302,15 @@ app.whenReady().then(async () => {
   if (testSeams) testHooks = installTestHooks(backend, results)
   backend.start()
   layouts = new LayoutStore(join(app.getPath('userData'), 'workspace-layouts.json'))
+  ssisLayouts = new LayoutStore<SsisWorkspaceLayout, SsisLayoutState>(join(app.getPath('userData'), 'ssis-layouts.json'), {
+    emptyState: emptySsisLayoutState,
+    parseState: parseSsisLayoutState,
+    parseFile: parseSsisLayoutFile,
+    formatFile: ssisLayoutFile,
+    invalidStateWarning: 'Saved SSIS Studio layout preferences were invalid. The original file was preserved; the default SSIS Studio layout has been restored.',
+    invalidFileError: 'Invalid or unsupported Varia SSIS Studio layout file.',
+    smokeProfile
+  })
   const inspectorVitals = new InspectorVitalsStore(join(app.getPath('userData'), 'inspector-vitals.json'))
   const connectionStore = new ConnectionStore(join(app.getPath('userData'), profileFiles.connections.current))
   bigQueryStore = new BigQueryConnectionStore(join(app.getPath('userData'), profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })
@@ -1844,6 +1855,8 @@ app.whenReady().then(async () => {
   handle('varia:shortcuts-export', shortcutIpc.exportFile)
   handle('varia:layouts-load', () => layouts.load())
   handle('varia:layouts-save', value => layouts.save(value))
+  handle('varia:ssis-layouts-load', () => ssisLayouts.load())
+  handle('varia:ssis-layouts-save', value => ssisLayouts.save(value))
   handle('varia:inspector-vitals-load', () => inspectorVitals.load())
   handle('varia:inspector-vitals-save', value => inspectorVitals.save(value))
   handle('varia:layout-import', async () => {
@@ -1855,6 +1868,17 @@ app.whenReady().then(async () => {
     const selection = await pageDialog(window => dialog.showSaveDialog(window, { title: 'Save workspace layout', defaultPath: join(app.getPath('documents'), 'workspace.varia-layout.json'), filters: [{ name: 'Varia layout', extensions: ['json'] }], properties: ['showOverwriteConfirmation', 'createDirectory'] }), { canceled: true, filePath: '' })
     if (selection.canceled || !selection.filePath) return false
     await layouts.export(selection.filePath, layout)
+    return true
+  })
+  handle('varia:ssis-layout-import', async () => {
+    const selection = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Load SSIS Studio layout', filters: [{ name: 'Varia SSIS layout', extensions: ['json'] }], properties: ['openFile'] }), { canceled: true, filePaths: [] })
+    return selection.canceled || !selection.filePaths[0] ? null : ssisLayouts.import(selection.filePaths[0])
+  })
+  handle('varia:ssis-layout-export', async value => {
+    const layout = parseSsisLayout(value)
+    const selection = await pageDialog(window => dialog.showSaveDialog(window, { title: 'Save SSIS Studio layout', defaultPath: join(app.getPath('documents'), 'ssis.varia-layout.json'), filters: [{ name: 'Varia SSIS layout', extensions: ['json'] }], properties: ['showOverwriteConfirmation', 'createDirectory'] }), { canceled: true, filePath: '' })
+    if (selection.canceled || !selection.filePath) return false
+    await ssisLayouts.export(selection.filePath, layout)
     return true
   })
   // Custom menus and the palette run Electron's roles on the trusted window: a fixed set of window methods, never quit.

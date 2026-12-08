@@ -10,7 +10,9 @@ import {
   type SsisScopeKind,
   type SsisVariableSaveItem
 } from '../../../shared/ssis-studio/expressions'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import PaneMenuButton from '../PaneMenuButton'
 
 export interface VariablesDockProps {
   readonly projectId?: string
@@ -104,6 +106,7 @@ export default function VariablesDock({
   onConfirmDirtyReload,
   onClose
 }: VariablesDockProps) {
+  const workbench = useOptionalWorkbench()
   const [snapshot, setSnapshot] = useState<SsisPackageVariablesSnapshot | null>(null)
   const [rows, setRows] = useState<readonly EditableVariableRow[]>([])
   const [scopeFilter, setScopeFilter] = useState<string>('all')
@@ -500,6 +503,7 @@ export default function VariablesDock({
       {onClose && <button type="button" className="ui-button icon-button" title="Close Variables dock" aria-label="Close Variables" disabled={saving} onClick={onClose}>
         <Icon name="close" />
       </button>}
+      {workbench && <PaneMenuButton workspace="ssis" pane="variables" />}
     </div>
 
     {error && <div className="ssis-inline-banner is-error" role="alert">

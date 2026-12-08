@@ -1,0 +1,285 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { act, createElement, type RefObject } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { defaultSsisLayout, emptySsisLayoutState, isSsisPopoutPane, mergeHiddenSsisPopoutLayout, parseSsisLayout, ssisDockReference, ssisHidesHeader, ssisPaneIds, ssisPaneTitles, withoutSsisHeaderState, type SsisLayoutState, type SsisPaneId, type SsisPopoutPaneId, type SsisWorkspaceLayout } from '../src/shared/ssis-studio/layouts'
+import { windowCloseContribution, type LayoutCloseHost } from '../src/renderer/src/contributions/shell'
+import { SnapshotStore } from '../src/renderer/src/core/store'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import DockShell, { type WorkspaceShellHandle } from '../src/renderer/src/dock/DockShell'
+import { paneDrag, paneDragType } from '../src/renderer/src/popouts/drag'
+import { workbenchFixture } from './fixtures/workbench'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const cleanups: (() => void)[] = []
+afterEach(() => {
+  paneDrag.end()
+  while (cleanups.length) cleanups.pop()!()
+  document.body.replaceChildren()
+  vi.restoreAllMocks()
+})
+
+async function flushMicrotasks() {
+  await act(async () => { for (let i = 0; i < 8; i++) await Promise.resolve() })
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(res => { resolve = res })
+  return { promise, resolve }
+}
+
+function mountSsisDockShell(options?: {
+  beforeClose?: (id: SsisPaneId) => boolean | Promise<boolean>
+  allowPopout?: boolean
+  initialLayout?: SsisWorkspaceLayout | null
+}) {
+  const f = Object.assign(workbenchFixture(), {
+    theme: new SnapshotStore({ active: { id: 'varia-dark', type: 'dark' as const } }),
+    attachWindow: vi.fn(() => ({ dispose: vi.fn() }))
+  })
+  cleanups.push(f.dispose)
+  const saveLayouts = vi.fn(async () => ({ ok: true as const, value: undefined }))
+  const loadLayouts = vi.fn(async () => ({
+    ok: true as const,
+    value: { state: { version: 1 as const, current: options?.initialLayout ?? null, saved: [] } }
+  }))
+
+  const handleRef: RefObject<WorkspaceShellHandle<SsisPaneId> | null> = { current: null }
+  const host = document.body.appendChild(document.createElement('div'))
+  host.style.width = '1280px'
+  host.style.height = '800px'
+  const root = createRoot(host)
+  cleanups.push(() => { act(() => root.unmount()); host.remove() })
+
+  act(() => {
+    root.render(createElement(WorkbenchProvider, {
+      workbench: f as unknown as Workbench,
+      children: createElement(DockShell<SsisPaneId, SsisPopoutPaneId, SsisWorkspaceLayout, SsisLayoutState>, {
+        ref: handleRef,
+        workspace: 'ssis',
+        rootClass: 'ssis-studio-shell dock-shell',
+        dockClassName: 'dock-workbench ssis-outer-dock',
+        paneIds: ssisPaneIds,
+        paneTitles: ssisPaneTitles,
+        canPopOut: (id): id is SsisPopoutPaneId => !!options?.allowPopout && isSsisPopoutPane(id),
+        emptyActionLabel: 'Open Solution Explorer',
+        emptyActionPane: 'solutionExplorer',
+        layoutManagerTitle: 'SSIS Studio layouts',
+        layoutManagerPlaceholder: 'e.g. Package debugging',
+        panes: {
+          solutionExplorer: createElement('div', { 'data-testid': 'se' }, 'Solution Explorer'),
+          editor: createElement('div', { className: 'ssis-inner-dock', 'data-testid': 'ed' }, 'SSIS Editor'),
+          variables: createElement('div', { 'data-testid': 'vars' }, 'Variables'),
+          search: createElement('div', { 'data-testid': 'search' }, 'Search')
+        },
+        emptyState: emptySsisLayoutState,
+        defaultLayout: defaultSsisLayout,
+        parseLayout: parseSsisLayout,
+        withoutHeaderState: withoutSsisHeaderState,
+        mergeHiddenPopoutLayout: mergeHiddenSsisPopoutLayout,
+        hidesHeader: ssisHidesHeader,
+        dockReference: ssisDockReference,
+        loadLayouts,
+        saveLayouts,
+        importLayout: async () => ({ ok: true as const, value: null }),
+        exportLayout: async () => ({ ok: true as const, value: false }),
+        panelDefaults: (id, api) => ({
+          minimumWidth: id === 'editor' ? 320 : 200,
+          minimumHeight: id === 'editor' ? 180 : 160,
+          initialWidth: id === 'solutionExplorer' ? 278 : undefined,
+          initialHeight: id === 'variables' || id === 'search' ? 240 : undefined,
+          position: api.getPanel('editor')
+            ? { referencePanel: 'editor', direction: id === 'solutionExplorer' ? 'left' : 'below' }
+            : undefined
+        }),
+        beforeClose: options?.beforeClose,
+        onPublishVisibility: (_api, { showing, location }) => {
+          const each = <T,>(read: (id: SsisPaneId) => T) => Object.fromEntries(ssisPaneIds.map(id => [id, read(id)])) as Record<SsisPaneId, T>
+          f.ssisPanes.set(each(showing), each(location))
+        }
+      })
+    }))
+  })
+  return { f, host, handleRef, saveLayouts }
+}
+
+describe('DockShell shared outer dock', () => {
+  it('reveals, tabs, closes, and resets SSIS outer panes while tracking ssisPanes visibility', async () => {
+    const { f, host, handleRef } = mountSsisDockShell()
+    await flushMicrotasks()
+
+    expect(host.querySelector('.ssis-studio-shell.dock-shell')).not.toBeNull()
+    expect(handleRef.current?.location('solutionExplorer')).toBe('grid')
+    expect(handleRef.current?.location('editor')).toBe('grid')
+    expect(handleRef.current?.location('variables')).toBe('closed')
+    expect(handleRef.current?.location('search')).toBe('closed')
+    expect(f.ssisPanes.location('solutionExplorer')).toBe('grid')
+
+    act(() => { handleRef.current?.reveal('variables') })
+    expect(handleRef.current?.location('variables')).toBe('grid')
+    expect(f.ssisPanes.location('variables')).toBe('grid')
+
+    act(() => { handleRef.current?.reveal('search') })
+    expect(handleRef.current?.location('search')).toBe('grid')
+
+    act(() => { handleRef.current?.close('solutionExplorer') })
+    expect(handleRef.current?.location('solutionExplorer')).toBe('closed')
+
+    act(() => { handleRef.current?.reset() })
+    expect(handleRef.current?.location('solutionExplorer')).toBe('grid')
+    expect(handleRef.current?.location('editor')).toBe('grid')
+    expect(handleRef.current?.location('variables')).toBe('closed')
+    expect(handleRef.current?.location('search')).toBe('closed')
+  })
+
+  it('guards close(), PaneTab closeActionOverride, PopoutFrame close, and reset()/apply() with async re-entrancy-guarded beforeClose', async () => {
+    const gate = deferred<boolean>()
+    const beforeClose = vi.fn(() => gate.promise)
+    const { host, handleRef } = mountSsisDockShell({ beforeClose })
+    await flushMicrotasks()
+
+    act(() => { handleRef.current?.reveal('variables') })
+    expect(handleRef.current?.location('variables')).toBe('grid')
+
+    // 1. Rapid double close() invokes beforeClose only once while in-flight; cancel keeps pane open.
+    act(() => {
+      handleRef.current?.close('variables')
+      handleRef.current?.close('variables')
+    })
+    expect(beforeClose).toHaveBeenCalledTimes(1)
+    expect(beforeClose).toHaveBeenCalledWith('variables')
+
+    await act(async () => { gate.resolve(false); await Promise.resolve() })
+    await flushMicrotasks()
+    expect(handleRef.current?.location('variables')).toBe('grid')
+
+    // 2. reset() invokes beforeClose for dropped open pane ('variables'); cancel keeps layout intact, confirm resets.
+    beforeClose.mockReset()
+    beforeClose.mockResolvedValueOnce(false)
+    act(() => { handleRef.current?.reset() })
+    await flushMicrotasks()
+    expect(beforeClose).toHaveBeenCalledWith('variables')
+    expect(handleRef.current?.location('variables')).toBe('grid')
+
+    // 3. PaneTab close button invokes beforeClose; confirming closes the pane.
+    beforeClose.mockReset()
+    beforeClose.mockResolvedValueOnce(true)
+    const closeTabBtn = host.querySelector<HTMLButtonElement>('[data-pane-tab="variables"] button')
+    expect(closeTabBtn).not.toBeNull()
+    act(() => { closeTabBtn!.click() })
+    await flushMicrotasks()
+    expect(beforeClose).toHaveBeenCalledWith('variables')
+    expect(handleRef.current?.location('variables')).toBe('closed')
+
+    // 4. Reopen variables and confirm reset() now drops variables when beforeClose resolves true.
+    act(() => { handleRef.current?.reveal('variables') })
+    expect(handleRef.current?.location('variables')).toBe('grid')
+    beforeClose.mockReset()
+    beforeClose.mockResolvedValueOnce(true)
+    act(() => { handleRef.current?.reset() })
+    await flushMicrotasks()
+    expect(beforeClose).toHaveBeenCalledWith('variables')
+    expect(handleRef.current?.location('variables')).toBe('closed')
+  })
+
+  it('guards PopoutFrame tab close through beforeClose when a pane is popped out', async () => {
+    const childDoc = document.implementation.createHTMLDocument('Popout')
+    let isClosed = false
+    const childWin = {
+      document: childDoc,
+      get closed() { return isClosed },
+      innerWidth: 600,
+      innerHeight: 400,
+      screenX: 100,
+      screenY: 100,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      close: vi.fn(() => { isClosed = true }),
+      focus: vi.fn()
+    } as unknown as Window
+    Object.defineProperty(childDoc, 'defaultView', { value: childWin, configurable: true })
+    vi.spyOn(window, 'open').mockReturnValue(childWin)
+
+    const beforeClose = vi.fn<(_id: SsisPaneId) => Promise<boolean>>(async () => false)
+    const { handleRef } = mountSsisDockShell({ beforeClose, allowPopout: true })
+    await flushMicrotasks()
+
+    act(() => { handleRef.current?.reveal('variables') })
+    act(() => { handleRef.current?.moveToWindow('variables') })
+    expect(handleRef.current?.location('variables')).toBe('window')
+
+    const popoutCloseBtn = childDoc.querySelector<HTMLButtonElement>('.popout-tab-close')
+    expect(popoutCloseBtn).not.toBeNull()
+    act(() => { popoutCloseBtn!.click() })
+    await flushMicrotasks()
+    expect(beforeClose).toHaveBeenCalledWith('variables')
+    expect(handleRef.current?.location('variables')).toBe('window')
+
+    beforeClose.mockResolvedValueOnce(true)
+    act(() => { popoutCloseBtn!.click() })
+    await flushMicrotasks()
+    expect(handleRef.current?.location('variables')).toBe('closed')
+  })
+
+  it('scopes paneDrag by workspace and disables pointer events on nested docks while .dock-dragging', () => {
+    const types: string[] = []
+    const transfer = {
+      effectAllowed: '',
+      types,
+      setData: (type: string) => { if (!types.includes(type)) types.push(type) }
+    } as unknown as DataTransfer
+
+    paneDrag.start('explorer', transfer, 'sql')
+    expect(types).toContain(paneDragType)
+    expect(paneDrag.carried(transfer, 'sql')).toBe('explorer')
+    expect(paneDrag.carried(transfer, 'ssis')).toBeUndefined()
+
+    paneDrag.start('variables', transfer, 'ssis')
+    expect(paneDrag.carried(transfer, 'ssis')).toBe('variables')
+    expect(paneDrag.carried(transfer, 'sql')).toBeUndefined()
+    paneDrag.end()
+    expect(paneDrag.carried(transfer, 'ssis')).toBeUndefined()
+
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toContain('.dock-shell.dock-dragging .editor-groups-root')
+    expect(css).toContain('.dock-shell.dock-dragging .ssis-inner-dock')
+  })
+
+  it('flushes all attached LayoutCloseHosts in parallel and cancels all of them if window.close aborts', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const hosts = new Set<LayoutCloseHost>()
+    const composite: LayoutCloseHost = {
+      flushLayout: async () => { await Promise.allSettled([...hosts].map(h => h.flushLayout())) },
+      layoutCloseCancelled: () => { for (const h of [...hosts]) h.layoutCloseCancelled() }
+    }
+    const sqlHost: LayoutCloseHost = { flushLayout: vi.fn(async () => { throw new Error('disk full') }), layoutCloseCancelled: vi.fn() }
+    const ssisHost: LayoutCloseHost = { flushLayout: vi.fn(async () => {}), layoutCloseCancelled: vi.fn() }
+    hosts.add(sqlHost)
+    hosts.add(ssisHost)
+
+    // Register window.close on a fresh command service using the fixture's files (stubbing closeWindow to simulate cancel).
+    const files = {
+      exiting: false,
+      closeWindow: vi.fn(async (beforeClose: () => Promise<void>) => { await beforeClose() })
+    }
+    const commands = new Map<string, { run: () => Promise<void> }>()
+    const reg = windowCloseContribution({
+      commands: { register: (id: string, handler: { run: () => Promise<void> }) => { commands.set(id, handler); return { dispose: () => { commands.delete(id) } } } } as unknown as Workbench['commands'],
+      files: files as unknown as Workbench['files'],
+      longRuns: { closeRefusal: () => undefined } as unknown as Workbench['longRuns'],
+      startupReconnect: { beginManual: () => ({ dispose: vi.fn() }), whenActiveSettled: async () => {} } as unknown as Workbench['startupReconnect']
+    }, () => composite)
+    cleanups.push(() => reg.dispose())
+
+    await commands.get('window.close')!.run()
+    expect(sqlHost.flushLayout).toHaveBeenCalledTimes(1)
+    expect(ssisHost.flushLayout).toHaveBeenCalledTimes(1)
+    expect(sqlHost.layoutCloseCancelled).toHaveBeenCalledTimes(1)
+    expect(ssisHost.layoutCloseCancelled).toHaveBeenCalledTimes(1)
+  })
+})

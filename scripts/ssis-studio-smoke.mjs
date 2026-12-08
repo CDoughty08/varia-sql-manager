@@ -10,7 +10,13 @@ import {
   dialogWindow,
   editorSurface,
   editorText,
-  expectEditorShown
+  expectEditorShown,
+  menubar,
+  menuItemNames,
+  openMenus,
+  ssisPane,
+  ssisPaneMenuButton,
+  ssisPaneTab
 } from './fixtures/ui.mjs'
 
 // Full end-to-end SSIS Studio Electron smoke suite against the real .NET 11 Varia.Backend,
@@ -872,6 +878,60 @@ try {
   await searchDock.getByRole('button', { name: 'Find Refs', exact: true }).click()
   await expect(searchResults).toContainText('WarehouseSql', { timeout: 15_000 })
   console.log('SSIS Studio smoke [9/12]: Solution-Wide Search (Ctrl+Shift+F) & Find All References verified.')
+
+  // 9b. Outer DockShell panes, workspace-scoped PaneMenuButton, Window menu & Reset Default Layout (PR 1).
+  await expect(ssisPane(page, 'solutionExplorer')).toBeVisible()
+  await expect(ssisPane(page, 'editor')).toBeVisible()
+  await expect(ssisPane(page, 'search')).toBeVisible()
+  await expect(ssisPaneTab(page, 'variables')).toBeVisible()
+  await expect(ssisPaneTab(page, 'search')).toBeVisible()
+  await ssisPaneTab(page, 'variables').click()
+  await expect(ssisPane(page, 'variables')).toBeVisible()
+  await ssisPaneTab(page, 'search').click()
+  await expect(ssisPane(page, 'search')).toBeVisible()
+
+  await ssisPaneMenuButton(page, 'solutionExplorer').click()
+  const ssisPaneMenu = openMenus(page).first()
+  await expect(ssisPaneMenu).toBeVisible()
+  const paneMenuLabels = await menuItemNames(ssisPaneMenu)
+  expect(paneMenuLabels).toContain('Tab with SSIS Editor')
+  expect(paneMenuLabels).toContain('Tab with Variables')
+  expect(paneMenuLabels).toContain('Tab with Find in Solution')
+  expect(paneMenuLabels).not.toContain('Tab with Results')
+  expect(paneMenuLabels).not.toContain('Tab with Object Explorer')
+  await ssisPaneMenu.getByRole('menuitem', { name: 'Close', exact: true }).click()
+  await expect(ssisPane(page, 'solutionExplorer')).toBeHidden()
+
+  if (process.platform !== 'darwin') {
+    await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
+    const windowMenu = openMenus(page).first()
+    await expect(windowMenu).toBeVisible()
+    const windowLabels = await menuItemNames(windowMenu)
+    expect(windowLabels).toContain('Solution Explorer')
+    expect(windowLabels).toContain('Variables')
+    expect(windowLabels).toContain('Find in Solution')
+    expect(windowLabels).toContain('Reset Window Layout')
+    expect(windowLabels).not.toContain('Object Explorer')
+    expect(windowLabels).not.toContain('Results')
+    await windowMenu.getByRole('menuitem', { name: 'Solution Explorer', exact: true }).click()
+    await expect(ssisPane(page, 'solutionExplorer')).toBeVisible()
+
+    await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
+    const resetMenu = openMenus(page).first()
+    await expect(resetMenu).toBeVisible()
+    await resetMenu.getByRole('menuitem', { name: 'Reset Window Layout', exact: true }).click()
+    await expect(ssisPane(page, 'solutionExplorer')).toBeVisible()
+    await expect(ssisPane(page, 'editor')).toBeVisible()
+    await expect(ssisPane(page, 'variables')).toBeHidden()
+    await expect(ssisPane(page, 'search')).toBeHidden()
+  } else {
+    // macOS uses the native menu bar; reopen Solution Explorer via Variables/Search pane menus or keyboard.
+    await ssisPaneMenuButton(page, 'search').click()
+    const searchMenu = openMenus(page).first()
+    await searchMenu.getByRole('menuitem', { name: 'Close', exact: true }).click()
+    await expect(ssisPane(page, 'search')).toBeHidden()
+  }
+  console.log('SSIS Studio smoke [9b/12]: Outer DockShell panes, SSIS PaneMenuButton, Window menu & Reset Default Layout verified.')
 
   // 10. Semantic SSIS Diff tab (offline local-file diff, zero Git/network).
   await startPageDockTab.click()

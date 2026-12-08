@@ -82,7 +82,7 @@ describe('reduced motion', () => {
     expect(workbench).toContain("media: typeof matchMedia === 'function' ? matchMedia(reducedMotionQuery) : undefined })")
     // Disposed with the workbench's other window listeners, and every popout and dialog window reports changes too.
     expect(workbench).toMatch(/const listeners = \[[^\]]*\breducedMotion,/)
-    expect(workbench).toMatch(/attachWindow: target => \{\n\s+const attached = \[[^\]]*\breducedMotion\.watch\(target\)\]/)
+    expect(workbench).toMatch(/attachWindow: \(?target[^)]*\)? => \{\n\s+const attached = \[[^\]]*\breducedMotion\.watch\(target\)\]/)
   })
   it('is followed by every smoke fixture page that loads the stylesheet, as the workbench is', () => {
     // A page with styles.css but no follower ignores the smoke fixture's emulated reduced motion, so its checks can read a

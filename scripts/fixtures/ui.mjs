@@ -6,6 +6,9 @@
 // in the renderer.
 import { expect } from '@playwright/test'
 
+const sqlScope = ':is([data-workspace="sql"], .popout-window:not([data-workspace="ssis-popout"]))'
+const ssisScope = ':is([data-workspace="ssis"], [data-workspace="ssis-popout"])'
+
 /**
  * CSS selectors for page code (pass them in as arguments: they are plain strings) and for the parts without a role or
  * name. The first ones are the surfaces by role and name, which page code cannot reach through a locator.
@@ -61,9 +64,9 @@ export const part = {
   tabMetadata: '.tab-metadata',
   /** Editor groups (src/renderer/src/editor-groups/): Dockview's groups inside the query editor panel, and the active one. */
   /** The editor area in the Query editor panel: every editor group, each with its tab strip above per-query bars. */
-  editorArea: '.editor-groups-root',
-  editorGroup: '.editor-groups .dv-groupview',
-  activeEditorGroup: '.editor-groups .dv-groupview.dv-active-group',
+  editorArea: `${sqlScope} .editor-groups-root`,
+  editorGroup: `${sqlScope} .editor-groups .dv-groupview`,
+  activeEditorGroup: `${sqlScope} .editor-groups .dv-groupview.dv-active-group`,
   tabSid: '.tab-sid',
   /** The kind icon before a tab's name (kindIcon finds it by name; page code needs its box and stroke). */
   tabIcon: '.tab-icon',
@@ -93,7 +96,7 @@ export const part = {
   primaryAction: 'button.primary',
   explorerEmpty: '.explorer-empty',
   workspaceEmpty: '.workspace-empty',
-  dockEmpty: '.dock-empty',
+  dockEmpty: `${sqlScope} .dock-empty`,
   /** Object Explorer's fault view (an InlineError) and the outcome line of its Copy details. */
   explorerFault: '.explorer-fault',
   inlineErrorStatus: '.inline-error-status',
@@ -131,7 +134,7 @@ export const part = {
   explorerServerSub: '.oe-server-sub',
   explorerServerSubEnd: '.oe-server-sub-end',
   explorerPkBadge: '.oe-pk-badge',
-  explorerHeader: '.explorer-header',
+  explorerHeader: `${sqlScope} .explorer-header`,
   /** The tree's own box and rows, for page code that builds a probe tree to read the row styles. */
   explorerTreeView: '.explorer-tree',
   explorerRow: '.explorer-row',
@@ -261,7 +264,7 @@ export const part = {
   dockingGuideCell: '.docking-guide-cell',
   activeDockingGuideCell: '.docking-guide-cell.active',
   dockingPreview: '.docking-preview:not([hidden])',
-  editorGroupsRoot: '.editor-groups-root',
+  editorGroupsRoot: `${sqlScope} .editor-groups-root`,
   queryPopoutDragHandle: '[data-query-popout-drag-handle]',
   /** Varia's class on Dockview's shell, next to Dockview's theme class: the dock's colours hang off it. */
   dockShell: '.varia-dock',
@@ -660,12 +663,19 @@ const paneMenuTitles = { explorer: 'Object Explorer', editor: 'Query Editor', re
 /** The output panels, which share one group by default, its toolbar tabbing between them. */
 export const outputPaneIds = ['results', 'messages', 'plan']
 const paneMoves = { left: 'Dock Left', right: 'Dock Right', top: 'Dock Top', bottom: 'Dock Bottom', close: 'Close', window: 'Move into New Window', main: 'Move Back into Main Window' }
-export const pane = (page, id) => page.locator(`[data-pane="${id}"]`)
-export const paneTab = (page, id) => page.locator(`[data-pane-tab="${id}"]`)
+export const pane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="sql"]`)
+export const paneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="sql"]`)
 /** The close button on a panel's dock tab, which shows only while the tab does (a group of several panels, or Window › Panel Tabs). */
-export const closePaneButton = (page, id) => page.getByRole('button', { name: 'Close ' + paneTitles[id], exact: true })
+export const closePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="sql"]').getByRole('button', { name: 'Close ' + paneTitles[id], exact: true })
 /** The ⋯ button in a panel's own header, which opens the panel's menu. */
-export const paneMenuButton = (page, id) => page.getByRole('button', { name: paneTitles[id] + ' panel menu', exact: true })
+export const paneMenuButton = (page, id) => page.getByRole('button', { name: paneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="sql"]'))
+/** SSIS Studio outer DockShell panes, scoped to `[data-pane-workspace="ssis"]`. */
+const ssisPaneTitles = { solutionExplorer: 'Solution Explorer', editor: 'SSIS Editor', variables: 'Variables', search: 'Find in Solution' }
+export const ssisPane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="ssis"]`)
+export const ssisPaneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="ssis"]`)
+export const ssisClosePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="ssis"]').getByRole('button', { name: 'Close ' + ssisPaneTitles[id], exact: true })
+export const ssisPaneMenuButton = (page, id) => page.getByRole('button', { name: ssisPaneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="ssis"]'))
+export const ssisDockEmpty = page => page.locator(`${ssisScope} .dock-empty`)
 /** Moves a pane through its ⋯ menu: left, right, top, bottom, close, window, main, or tab:<pane>. */
 export const movePane = async (page, id, where) => {
   const button = paneMenuButton(page, id)

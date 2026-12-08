@@ -1,6 +1,7 @@
 import type { NetworkConfigureParams, ProxySignInState } from './network'
 import type { MainDiagnosticsSnapshot } from './diagnostics'
 import type { LayoutLoad, LayoutState, WorkspaceLayout } from './layouts'
+import type { SsisLayoutLoad, SsisLayoutState, SsisWorkspaceLayout } from './ssis-studio/layouts'
 import type { InspectorVitalsLoad, InspectorVitalsPrefs } from './inspector-vitals'
 import type { EstimatedPlanRequest, EstimatedPlanResult } from './estimated-plans'
 import type { QueryParseRequest, QueryParseResult } from './query-parse'
@@ -1710,10 +1711,14 @@ export interface VariaApi {
   closeWindowCancelled(): void
   loadLayouts(): Promise<ApiResult<LayoutLoad>>
   saveLayouts(state: LayoutState): Promise<ApiResult<void>>
+  loadSsisLayouts(): Promise<ApiResult<SsisLayoutLoad>>
+  saveSsisLayouts(state: SsisLayoutState): Promise<ApiResult<void>>
   loadInspectorVitals(): Promise<ApiResult<InspectorVitalsLoad>>
   saveInspectorVitals(prefs: InspectorVitalsPrefs): Promise<ApiResult<InspectorVitalsPrefs>>
   importLayout(): Promise<ApiResult<WorkspaceLayout | null>>
   exportLayout(layout: WorkspaceLayout): Promise<ApiResult<boolean>>
+  importSsisLayout(): Promise<ApiResult<SsisWorkspaceLayout | null>>
+  exportSsisLayout(layout: SsisWorkspaceLayout): Promise<ApiResult<boolean>>
   onCommand(callback: (command: CommandId) => void): () => void
   getThemeState(): Promise<ApiResult<ThemeState>>
   setThemePreference(patch: ThemePreferencePatch): Promise<ApiResult<ThemeState>>

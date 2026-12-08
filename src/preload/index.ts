@@ -259,10 +259,14 @@ const api: VariaApi = {
   closeWindowCancelled: () => { ipcRenderer.send('varia:close-cancelled') },
   loadLayouts: () => ipcRenderer.invoke('varia:layouts-load'),
   saveLayouts: state => ipcRenderer.invoke('varia:layouts-save', state),
+  loadSsisLayouts: () => ipcRenderer.invoke('varia:ssis-layouts-load'),
+  saveSsisLayouts: state => ipcRenderer.invoke('varia:ssis-layouts-save', state),
   loadInspectorVitals: () => ipcRenderer.invoke('varia:inspector-vitals-load'),
   saveInspectorVitals: prefs => ipcRenderer.invoke('varia:inspector-vitals-save', prefs),
   importLayout: () => ipcRenderer.invoke('varia:layout-import'),
   exportLayout: layout => ipcRenderer.invoke('varia:layout-export', layout),
+  importSsisLayout: () => ipcRenderer.invoke('varia:ssis-layout-import'),
+  exportSsisLayout: layout => ipcRenderer.invoke('varia:ssis-layout-export', layout),
   onCommand: callback => {
     const listener = (_event: Electron.IpcRendererEvent, command: CommandId) => callback(command)
     ipcRenderer.on('varia:command', listener)

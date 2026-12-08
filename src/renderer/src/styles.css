@@ -1001,7 +1001,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Editor groups (docs/editor-groups.md): a Dockview inside the editor panel, each group's header its tab strip. A
    workbench panel dragged over them passes through to the editor panel's own drop targets. */
 .editor-groups-root { flex: 1; position: relative; min-height: 0; min-width: 0; }
-.workbench.dock-dragging .editor-groups-root { pointer-events: none; }
+.dock-shell.dock-dragging .editor-groups-root,
+.dock-shell.dock-dragging .ssis-inner-dock { pointer-events: none; }
 .editor-groups-dock { --dv-tabs-and-actions-container-height: var(--varia-documentTab); --dv-tab-font-size: var(--varia-size-sm); }
 .editor-groups .dv-tabs-and-actions-container { background: var(--varia-documentTabs-background); }
 .editor-groups .dv-tab { padding: 0; background: none; }
@@ -6227,6 +6228,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .workspace-layer[data-active="false"] * { visibility: hidden !important; }
 
 .ssis-studio-shell { position: relative; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ssis-outer-dock { flex: 1; min-height: 0; min-width: 0; }
+.ssis-editor-slot { flex: 1; height: 100%; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+.ssis-editor-pane-menu { position: absolute; top: 4px; right: 6px; z-index: 6; }
 .ssis-dock { flex: 1; min-height: 0; min-width: 0; }
 .ssis-dock .dv-render-overlay[style*="visibility: hidden"] { opacity: 0 !important; z-index: -1 !important; pointer-events: none !important; clip-path: inset(100%) !important; }
 .ssis-dock .dv-render-overlay[style*="visibility: hidden"] * { visibility: hidden !important; pointer-events: none !important; }
@@ -6236,9 +6240,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 
 /* Left Solution Explorer empty-state sidebar */
 .ssis-explorer { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--varia-sideBar-background); color: var(--varia-foreground); }
-.ssis-pane-header { height: var(--varia-documentTab); flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1); padding: 0 var(--varia-space-2) 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); }
+.ssis-pane-header { height: var(--varia-documentTab); flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1); padding: 0 var(--varia-space-1) 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); }
 .ssis-pane-title { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-sideBarTitle-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ssis-pane-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
+.ssis-pane-actions { display: inline-flex; align-items: center; gap: 1px; flex: none; }
+.ssis-pane-actions .icon-button { width: 22px; height: 22px; min-width: 22px; padding: 0; }
 .ssis-pane-actions .icon-button.has-badge { position: relative; }
 .ssis-icon-count { position: absolute; top: 1px; right: 1px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: var(--varia-radius-pill); background: var(--varia-button-background); color: var(--varia-button-foreground); font-size: var(--varia-size-xs); line-height: 14px; font-weight: 700; text-align: center; pointer-events: none; }
 
