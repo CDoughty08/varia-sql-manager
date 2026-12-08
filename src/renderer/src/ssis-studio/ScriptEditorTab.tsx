@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { ApiResult, SsisStudioApi } from '../../../shared/contracts'
 import type { SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
@@ -22,6 +22,11 @@ import type {
   SsisScriptTierABuildOutcome
 } from '../../../shared/ssis-studio/script-lang'
 import { useWorkbench } from '../core/WorkbenchContext'
+import { observeResize } from '../core/windows'
+import ResizableDock from '../kit/ResizableDock'
+import { SplitSash } from '../kit/ResizableSplit'
+import type { SplitSizeBounds } from '../kit/resizable-split'
+import { useFlexPanes } from './layout/useFlexPanes'
 import { typeScale } from '../../../shared/theme/metrics'
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
@@ -39,6 +44,22 @@ import {
   scriptModelUriPrefix,
   scriptSessionKey
 } from './scripts/ScriptSessionStore'
+
+const SCRIPT_FILES_BOUNDS: SplitSizeBounds = {
+  defaultSize: 224,
+  minSize: 160,
+  maxSize: 420,
+  minOtherSize: 280,
+  maxShare: 0.35
+}
+
+const SCRIPT_INSPECTOR_BOUNDS: SplitSizeBounds = {
+  defaultSize: 304,
+  minSize: 240,
+  maxSize: 560,
+  minOtherSize: 280,
+  maxShare: 0.48
+}
 
 export type ScriptEditorApi = Pick<
   SsisStudioApi,
@@ -278,6 +299,29 @@ export default function ScriptEditorTab({
     const norm = session.sourcePath.replace(/\\/g, '/').toLowerCase()
     return storeSharedScripts.find(entry => entry.sourcePath.replace(/\\/g, '/').toLowerCase() === norm)
   }, [storeSharedScripts, session.sourcePath])
+
+  const splitRef = useRef<HTMLDivElement>(null)
+  const [splitWidth, setSplitWidth] = useState<number | undefined>(undefined)
+  useLayoutEffect(() => {
+    const el = splitRef.current
+    if (!el) return
+    const measure = () => {
+      const w = el.clientWidth
+      setSplitWidth(prev => {
+        const next = w > 0 ? w : undefined
+        return prev === next ? prev : next
+      })
+    }
+    measure()
+    const observer = observeResize(el, measure)
+    return () => observer.dispose()
+  }, [])
+
+  const scriptRailSpecs = useMemo(() => ([
+    { id: 'files' as const, storageKey: 'ssis.script.files', bounds: SCRIPT_FILES_BOUNDS, open: true },
+    { id: 'bindingInspector' as const, storageKey: 'ssis.script.bindingInspector', bounds: SCRIPT_INSPECTOR_BOUNDS, open: inspectorOpen }
+  ]), [inspectorOpen])
+  const scriptRails = useFlexPanes(splitWidth, 0, 280, scriptRailSpecs)
 
   const effectiveIsLinked = Boolean(session.isLinked || contractScan?.isShared || matchedSharedEntry)
   const effectiveUsageSummary = sharedUsageSummary ?? session.sharedUsageSummary ?? matchedSharedEntry?.usageSummary
@@ -794,7 +838,7 @@ export default function ScriptEditorTab({
       overflowWidgetsDomNode: overflow,
       fixedOverflowWidgets: true,
       fontFamily: editorFontFamily,
-      automaticLayout: true,
+      automaticLayout: false,
       scrollBeyondLastLine: false,
       contextmenu: true,
       selectionClipboard: false,
@@ -805,6 +849,7 @@ export default function ScriptEditorTab({
     })
     editorRef.current = instance
     const editorRegistration = activeStore.registerEditor(instance)
+    const resizeObserver = observeResize(container, () => { instance.layout?.() })
 
     const savedViewState = startKey ? activeStore.getViewState(rec.key, startKey) : null
     if (savedViewState) {
@@ -991,6 +1036,7 @@ export default function ScriptEditorTab({
       // Save view state and detach model WITHOUT disposing ITextModels or dirty registrations.
       activeStore.saveViewState(rec.key, activeKeyRef.current, instance.saveViewState?.() ?? null)
       editorRegistration.dispose()
+      resizeObserver.dispose()
       unsubSettings?.()
       optionsBinding?.dispose()
       unsubEditorOptions?.()
@@ -1198,8 +1244,8 @@ export default function ScriptEditorTab({
       </div>
     </header>
 
-    <div className={`ssis-script-split${inspectorOpen ? ' has-inspector' : ''}`}>
-      <aside className="ssis-script-files" aria-label="Script project files">
+    <div ref={splitRef} className={`ssis-script-split${inspectorOpen ? ' has-inspector' : ''}`}>
+      <aside className="ssis-script-files" aria-label="Script project files" style={{ width: `${scriptRails.files.size}px` }}>
         <div className="ssis-script-files-section">
           <div className="ssis-script-files-heading">
             <Icon name="folder-opened" />
@@ -1274,6 +1320,18 @@ export default function ScriptEditorTab({
         </div>
       </aside>
 
+      <SplitSash
+        side="left"
+        label="Resize Script project files"
+        value={scriptRails.files.size}
+        bounds={SCRIPT_FILES_BOUNDS}
+        effectiveMin={scriptRails.files.effectiveMin}
+        effectiveMax={scriptRails.files.effectiveMax}
+        onDragPreview={scriptRails.files.onDragPreview}
+        onCommit={scriptRails.files.onSizeChange}
+        onReset={scriptRails.files.onSizeReset}
+      />
+
       <div className="ssis-script-editor-col">
         <div className="ssis-script-crumb">
           <span className="ssis-script-crumb-path">{activeFile?.displayPath ?? session.sourcePath}</span>
@@ -1295,7 +1353,19 @@ export default function ScriptEditorTab({
 
         <div className="ssis-script-monaco" ref={containerRef} />
 
-        <div className="ssis-script-bottom">
+        <ResizableDock
+          as="section"
+          side="bottom"
+          className="ssis-script-bottom"
+          aria-label="Script diagnostics and build output"
+          label="Resize Script diagnostics and build output"
+          storageKey="ssis.script.bottom"
+          defaultSize={168}
+          minSize={100}
+          maxSize={520}
+          minOtherSize={160}
+          maxShare={0.6}
+        >
           <div className="ssis-script-bottom-bar" role="tablist" aria-label="Script diagnostics and build output">
             <button
               type="button"
@@ -1390,10 +1460,26 @@ export default function ScriptEditorTab({
               </pre>}
             </div>}
           </div>}
-        </div>
+        </ResizableDock>
       </div>
 
-      <div className="ssis-script-inspector-slot" hidden={!inspectorOpen}>
+      {inspectorOpen && <SplitSash
+        side="right"
+        label="Resize Script Binding Inspector"
+        value={scriptRails.bindingInspector.size}
+        bounds={SCRIPT_INSPECTOR_BOUNDS}
+        effectiveMin={scriptRails.bindingInspector.effectiveMin}
+        effectiveMax={scriptRails.bindingInspector.effectiveMax}
+        onDragPreview={scriptRails.bindingInspector.onDragPreview}
+        onCommit={scriptRails.bindingInspector.onSizeChange}
+        onReset={scriptRails.bindingInspector.onSizeReset}
+      />}
+
+      <div
+        className="ssis-script-inspector-slot"
+        hidden={!inspectorOpen}
+        style={inspectorOpen ? { width: `${scriptRails.bindingInspector.size}px` } : undefined}
+      >
         <ScriptBindingInspector
           scriptName={session.scriptName}
           sourcePath={session.sourcePath}

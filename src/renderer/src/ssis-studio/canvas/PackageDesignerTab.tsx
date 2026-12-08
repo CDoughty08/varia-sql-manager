@@ -1,6 +1,6 @@
 // Package Designer Tab: hosts Control Flow, Data Flow (PR 3B slot), and Event Handlers sub-tabs,
 // Clean-Git .varia.json vs .dtsx separation, Undo/Redo, Toolbox, Minimap, and quick Calm Pro selection bar (PR 3A).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import {
   ssisConstraintEvalOps,
@@ -17,6 +17,11 @@ import {
   type SsisPrecedenceConstraintDto
 } from '../../../../shared/ssis-studio/graph'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
+import { observeResize } from '../../core/windows'
+import { SplitSash } from '../../kit/ResizableSplit'
+import type { SplitSizeBounds } from '../../kit/resizable-split'
+import CanvasBindingDrawer from '../layout/CanvasBindingDrawer'
+import { useFlexPanes } from '../layout/useFlexPanes'
 import Icon from '../../Icon'
 import type { Camera } from '../../plans/geometry'
 import { isBigQueryConnection, isLiveConnection } from '../../services/connection-availability'
@@ -119,6 +124,46 @@ export interface PackageDesignerTabProps {
 }
 
 const emptyCanvasLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
+
+const DATA_VIEWER_BOUNDS: SplitSizeBounds = {
+  defaultSize: 310,
+  minSize: 160,
+  maxSize: 760,
+  minOtherSize: 160,
+  maxShare: 0.72
+}
+
+const OUTPUT_DOCK_BOUNDS: SplitSizeBounds = {
+  defaultSize: 286,
+  minSize: 140,
+  maxSize: 720,
+  minOtherSize: 160,
+  maxShare: 0.72
+}
+
+const CONN_TRAY_BOUNDS: SplitSizeBounds = {
+  defaultSize: 158,
+  minSize: 96,
+  maxSize: 420,
+  minOtherSize: 160,
+  maxShare: 0.45
+}
+
+const CF_TOOLBOX_BOUNDS: SplitSizeBounds = {
+  defaultSize: 224,
+  minSize: 168,
+  maxSize: 420,
+  minOtherSize: 280,
+  maxShare: 0.4
+}
+
+const PORTABILITY_BOUNDS: SplitSizeBounds = {
+  defaultSize: 410,
+  minSize: 280,
+  maxSize: 680,
+  minOtherSize: 280,
+  maxShare: 0.55
+}
 
 function findConstraintById(
   executables: readonly SsisExecutableDto[],
@@ -2507,6 +2552,64 @@ export default function PackageDesignerTab({
     : (projectId ?? '')
   const testingConnSet = useMemo(() => new Set(testingConnectionIds), [testingConnectionIds])
 
+  const designerRootRef = useRef<HTMLDivElement>(null)
+  const headersWrapRef = useRef<HTMLDivElement>(null)
+  const designerBodyRef = useRef<HTMLDivElement>(null)
+  const [designerMetrics, setDesignerMetrics] = useState<{
+    readonly height: number | undefined
+    readonly headersHeight: number
+  }>({ height: undefined, headersHeight: 0 })
+  const [bodyWidth, setBodyWidth] = useState<number | undefined>(undefined)
+
+  const designerSurfaceReady = !loading && !loadError && Boolean(model && graphMeta)
+  useLayoutEffect(() => {
+    if (!designerSurfaceReady) return
+    const rootEl = designerRootRef.current
+    const headersEl = headersWrapRef.current
+    const bodyEl = designerBodyRef.current
+    const disposers: Array<{ dispose: () => void }> = []
+    if (rootEl && headersEl) {
+      const measureVertical = () => {
+        const rootH = rootEl.clientHeight
+        const rectH = headersEl.getBoundingClientRect().height
+        const headersH = Math.ceil(rectH > 0 ? rectH : (headersEl.offsetHeight || headersEl.clientHeight))
+        const nextHeight = rootH > 0 ? rootH : undefined
+        setDesignerMetrics(prev => (
+          prev.height === nextHeight && prev.headersHeight === headersH
+            ? prev
+            : { height: nextHeight, headersHeight: headersH }
+        ))
+      }
+      measureVertical()
+      disposers.push(observeResize([rootEl, headersEl], measureVertical))
+    }
+    if (bodyEl) {
+      const measureHorizontal = () => {
+        const w = bodyEl.clientWidth
+        const next = w > 0 ? w : undefined
+        setBodyWidth(prev => (prev === next ? prev : next))
+      }
+      measureHorizontal()
+      disposers.push(observeResize(bodyEl, measureHorizontal))
+    }
+    return () => {
+      for (const d of disposers) d.dispose()
+    }
+  }, [designerSurfaceReady])
+
+  const bottomDockSpecs = useMemo(() => ([
+    { id: 'dataViewer' as const, storageKey: 'ssis.pkg.dataViewer', bounds: DATA_VIEWER_BOUNDS, open: dataViewerOpen },
+    { id: 'outputDock' as const, storageKey: 'ssis.pkg.outputDock', bounds: OUTPUT_DOCK_BOUNDS, open: outputOpen },
+    { id: 'connTray' as const, storageKey: 'ssis.connTray', bounds: CONN_TRAY_BOUNDS, open: true, collapsed: connTrayCollapsed, collapsedSize: 30 }
+  ]), [dataViewerOpen, outputOpen, connTrayCollapsed])
+  const bottomDocks = useFlexPanes(designerMetrics.height, designerMetrics.headersHeight, 160, bottomDockSpecs)
+
+  const bodyRailSpecs = useMemo(() => ([
+    { id: 'cfToolbox' as const, storageKey: 'ssis.cf.toolbox', bounds: CF_TOOLBOX_BOUNDS, open: subTab !== 'dataFlow' && showToolbox },
+    { id: 'portability' as const, storageKey: 'ssis.pkg.portability', bounds: PORTABILITY_BOUNDS, open: portabilityOpen }
+  ]), [subTab, showToolbox, portabilityOpen])
+  const bodyRails = useFlexPanes(bodyWidth, 0, 280, bodyRailSpecs)
+
   const customDataFlowView = getSsisDataFlowView()
 
   if (loading) {
@@ -2543,12 +2646,14 @@ export default function PackageDesignerTab({
   const anyLogicalDirty = isLogicalDirty || dataFlowDirty
 
   return <div
+    ref={designerRootRef}
     className="ssis-package-designer"
     data-ssis-package-id={packageId}
     data-ssis-designer="canvas"
     onFocusCapture={() => { if (subTab !== 'dataFlow') activateSsisCanvasController(packageId) }}
     onPointerDownCapture={() => { if (subTab !== 'dataFlow') activateSsisCanvasController(packageId) }}
   >
+    <div ref={headersWrapRef} className="ssis-designer-headers">
     {/* 36px Calm Pro Package Sub-Tab & Action Toolbar */}
     <div className="ssis-designer-bar" role="toolbar" aria-label={`${graphMeta.packageName} designer toolbar`}>
       <div className="ssis-sub-tabs" role="tablist" aria-label="Package design surfaces">
@@ -2924,23 +3029,38 @@ export default function PackageDesignerTab({
         </div>}
       </>}
     </div>}
+    </div>
 
     {/* Main Body: Toolbox + Active Sub-Tab Surface */}
-    <div className="ssis-designer-body">
-      {subTab !== 'dataFlow' && showToolbox && <Toolbox
-        disabled={subTab === 'eventHandlers' && !activeScope?.handlerExists}
-        onInsert={handleInsertFromToolbox}
-        onInsertExtension={handleInsertExtensionFromToolbox}
-        onInsertSharedScript={subTab === 'controlFlow' ? handleInsertSharedScriptFromToolbox : undefined}
-        onInsertBlueprint={subTab === 'controlFlow' ? handleInsertBlueprintFromToolbox : undefined}
-        sharedScripts={sharedScripts}
-        blueprints={blueprints}
-        onRefreshLibrary={handleRefreshLibrary}
-        extensions={extensions}
-        extensionsLoading={extensionsLoading}
-        extensionsError={extensionsError}
-        onScanExtensions={handleScanExtensions}
-      />}
+    <div ref={designerBodyRef} className="ssis-designer-body">
+      {subTab !== 'dataFlow' && showToolbox && <>
+        <Toolbox
+          width={bodyRails.cfToolbox.size}
+          disabled={subTab === 'eventHandlers' && !activeScope?.handlerExists}
+          onInsert={handleInsertFromToolbox}
+          onInsertExtension={handleInsertExtensionFromToolbox}
+          onInsertSharedScript={subTab === 'controlFlow' ? handleInsertSharedScriptFromToolbox : undefined}
+          onInsertBlueprint={subTab === 'controlFlow' ? handleInsertBlueprintFromToolbox : undefined}
+          sharedScripts={sharedScripts}
+          blueprints={blueprints}
+          onRefreshLibrary={handleRefreshLibrary}
+          extensions={extensions}
+          extensionsLoading={extensionsLoading}
+          extensionsError={extensionsError}
+          onScanExtensions={handleScanExtensions}
+        />
+        <SplitSash
+          side="left"
+          label="Resize SSIS Toolbox"
+          value={bodyRails.cfToolbox.size}
+          bounds={CF_TOOLBOX_BOUNDS}
+          effectiveMin={bodyRails.cfToolbox.effectiveMin}
+          effectiveMax={bodyRails.cfToolbox.effectiveMax}
+          onDragPreview={bodyRails.cfToolbox.onDragPreview}
+          onCommit={bodyRails.cfToolbox.onSizeChange}
+          onReset={bodyRails.cfToolbox.onSizeReset}
+        />
+      </>}
 
       <div className="ssis-designer-stage">
         {/* M-02: Keep ControlFlowCanvasView mounted across sub-tab switches so WebGL is never torn down & recreated */}
@@ -3089,8 +3209,21 @@ export default function PackageDesignerTab({
         </div>}
       </div>
 
+      {portabilityOpen && <SplitSash
+        side="right"
+        label="Resize Portability Report"
+        value={bodyRails.portability.size}
+        bounds={PORTABILITY_BOUNDS}
+        effectiveMin={bodyRails.portability.effectiveMin}
+        effectiveMax={bodyRails.portability.effectiveMax}
+        onDragPreview={bodyRails.portability.onDragPreview}
+        onCommit={bodyRails.portability.onSizeChange}
+        onReset={bodyRails.portability.onSizeReset}
+      />}
+
       <PortabilityDrawer
         open={portabilityOpen}
+        width={bodyRails.portability.size}
         report={portabilityEntry?.report ?? null}
         loading={portabilityEntry?.loading ?? false}
         error={portabilityEntry?.error}
@@ -3106,11 +3239,71 @@ export default function PackageDesignerTab({
         onOpenPlugins={() => ssisStudio.openPluginsModal()}
         onClose={() => setPortabilityOpen(false)}
       />
+
+      {bindingDrawer && <CanvasBindingDrawer
+        title={bindingDrawer.scriptName}
+        containerWidth={bodyWidth}
+        getContainerWidth={() => designerBodyRef.current?.clientWidth || bodyWidth}
+        onClose={() => setBindingDrawer(null)}
+      >
+        <ScriptBindingInspector
+          scriptName={bindingDrawer.scriptName}
+          sourcePath={bindingDrawer.sourcePath}
+          kind="scriptTask"
+          isLinked={bindingDrawer.isLinked}
+          trusted={projectTrusted}
+          usageSummary={sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usageSummary}
+          usages={sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usages}
+          contractScan={bindingDrawer.scan}
+          loading={bindingDrawer.loading}
+          saving={bindingDrawer.saving}
+          detaching={bindingDrawer.detaching}
+          canEditBindings={!!projectId}
+          canDetach={!!projectId && bindingDrawer.isLinked}
+          onSaveBindings={async next => {
+            if (!projectId) return false
+            setBindingDrawer(prev => (prev ? { ...prev, saving: true } : null))
+            try {
+              await ssisStudio.updateScriptBindings({
+                projectId,
+                packageId,
+                targetId: bindingDrawer.targetId,
+                sourcePath: bindingDrawer.sourcePath,
+                isLinked: bindingDrawer.isLinked,
+                variableBindings: next.variableBindings,
+                inputColumnBindings: next.inputColumnBindings,
+                outputColumnBindings: next.outputColumnBindings
+              })
+              const refreshed = await ssisStudio.scanScriptContract({
+                projectId,
+                packageId,
+                sourcePath: bindingDrawer.sourcePath,
+                targetId: bindingDrawer.targetId
+              })
+              if (mountedRef.current) {
+                setBindingDrawer(prev => (prev ? { ...prev, scan: refreshed, saving: false } : null))
+              }
+              return true
+            } catch (err) {
+              if (mountedRef.current) {
+                setSaveError(err instanceof Error ? err.message : 'Could not update script bindings.')
+                setBindingDrawer(prev => (prev ? { ...prev, saving: false } : null))
+              }
+              return false
+            }
+          }}
+          onDetach={() => {
+            setBindingDrawer(prev => (prev ? { ...prev, detaching: true } : null))
+            handleDetachScriptNode(bindingDrawer.targetId)
+          }}
+        />
+      </CanvasBindingDrawer>}
     </div>
 
     <DataViewerPanel
       open={dataViewerOpen}
       packageId={packageId}
+      dockLayout={bottomDocks.dataViewer}
       packageName={graphMeta.packageName || packageName}
       runId={execState?.runId}
       executionActive={execStatus === 'starting' || execStatus === 'paused' || execStatus === 'running'}
@@ -3126,6 +3319,7 @@ export default function PackageDesignerTab({
 
     <ExecutionOutputDock
       open={outputOpen}
+      dockLayout={bottomDocks.outputDock}
       activeTab={activeDockTab}
       onSelectTab={setActiveDockTab}
       status={execStatus}
@@ -3169,6 +3363,7 @@ export default function PackageDesignerTab({
 
     <ConnectionManagersTray
       projectName={ownerProject?.name}
+      dockLayout={bottomDocks.connTray}
       connections={availableConnections}
       extensions={extensions}
       testResults={testResults}
@@ -3251,74 +3446,6 @@ export default function PackageDesignerTab({
         : undefined}
       winFormsDisabledReason={winFormsDisabledReason}
     />}
-
-    {bindingDrawer && <div className="ssis-bp-binding-drawer" role="complementary" aria-label="Linked Script Binding Inspector">
-      <div className="ssis-bp-binding-drawer-bar">
-        <span className="ssis-bp-binding-drawer-title">
-          <Icon name="link" />
-          <span>{bindingDrawer.scriptName}</span>
-        </span>
-        <button
-          type="button"
-          className="ui-button icon-button"
-          aria-label="Close Binding Inspector"
-          onClick={() => setBindingDrawer(null)}
-        >
-          <Icon name="close" />
-        </button>
-      </div>
-      <ScriptBindingInspector
-        scriptName={bindingDrawer.scriptName}
-        sourcePath={bindingDrawer.sourcePath}
-        kind="scriptTask"
-        isLinked={bindingDrawer.isLinked}
-        trusted={projectTrusted}
-        usageSummary={sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usageSummary}
-        usages={sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usages}
-        contractScan={bindingDrawer.scan}
-        loading={bindingDrawer.loading}
-        saving={bindingDrawer.saving}
-        detaching={bindingDrawer.detaching}
-        canEditBindings={!!projectId}
-        canDetach={!!projectId && bindingDrawer.isLinked}
-        onSaveBindings={async next => {
-          if (!projectId) return false
-          setBindingDrawer(prev => (prev ? { ...prev, saving: true } : null))
-          try {
-            await ssisStudio.updateScriptBindings({
-              projectId,
-              packageId,
-              targetId: bindingDrawer.targetId,
-              sourcePath: bindingDrawer.sourcePath,
-              isLinked: bindingDrawer.isLinked,
-              variableBindings: next.variableBindings,
-              inputColumnBindings: next.inputColumnBindings,
-              outputColumnBindings: next.outputColumnBindings
-            })
-            const refreshed = await ssisStudio.scanScriptContract({
-              projectId,
-              packageId,
-              sourcePath: bindingDrawer.sourcePath,
-              targetId: bindingDrawer.targetId
-            })
-            if (mountedRef.current) {
-              setBindingDrawer(prev => (prev ? { ...prev, scan: refreshed, saving: false } : null))
-            }
-            return true
-          } catch (err) {
-            if (mountedRef.current) {
-              setSaveError(err instanceof Error ? err.message : 'Could not update script bindings.')
-              setBindingDrawer(prev => (prev ? { ...prev, saving: false } : null))
-            }
-            return false
-          }
-        }}
-        onDetach={() => {
-          setBindingDrawer(prev => (prev ? { ...prev, detaching: true } : null))
-          handleDetachScriptNode(bindingDrawer.targetId)
-        }}
-      />
-    </div>}
 
     {subTab === 'controlFlow' && saveBlueprintOpen && model && <SaveBlueprintModal
       kind="controlFlow"

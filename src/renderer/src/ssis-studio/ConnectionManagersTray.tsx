@@ -11,6 +11,8 @@ import {
 } from '../../../shared/ssis-studio/extensions'
 import type { IconId } from '../../../shared/icons'
 import { connectionKindLabel } from '../../../shared/ssis-studio/connections'
+import ResizableDock from '../kit/ResizableDock'
+import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import SsisComponentIcon from './SsisComponentIcon'
 
@@ -31,6 +33,7 @@ export interface ConnectionManagersTrayProps {
   readonly onTestAll: () => void
   readonly onOpenExpression: (conn: SsisConnectionManagerView, propertyName: string, currentExpression: string) => void
   readonly onOpenInSqlWorkbench: (conn: SsisConnectionManagerView) => void
+  readonly dockLayout?: DockLayoutControl
 }
 
 function kindIcon(kind: SsisConnectionKind): IconId {
@@ -81,13 +84,33 @@ export default function ConnectionManagersTray({
   onTestConnection,
   onTestAll,
   onOpenExpression,
-  onOpenInSqlWorkbench
+  onOpenInSqlWorkbench,
+  dockLayout
 }: ConnectionManagersTrayProps) {
   const iconIndex = useMemo(() => buildExtensionIconIndex(extensions), [extensions])
   const [internalCollapsed, setInternalCollapsed] = useState(false)
   const isCollapsed = collapsed ?? internalCollapsed
   const handleToggleCollapse = onToggleCollapse ?? (() => setInternalCollapsed(prev => !prev))
-  return <section className={isCollapsed ? 'ssis-conn-tray is-collapsed' : 'ssis-conn-tray'} aria-label="Connection Managers Tray">
+  return <ResizableDock
+    as="section"
+    side="bottom"
+    className={isCollapsed ? 'ssis-conn-tray is-collapsed' : 'ssis-conn-tray'}
+    aria-label="Connection Managers Tray"
+    label="Resize Connection Managers Tray"
+    storageKey="ssis.connTray"
+    defaultSize={158}
+    minSize={96}
+    maxSize={420}
+    minOtherSize={160}
+    maxShare={0.45}
+    collapsed={isCollapsed}
+    size={dockLayout?.size}
+    effectiveMin={dockLayout?.effectiveMin}
+    effectiveMax={dockLayout?.effectiveMax}
+    onDragPreview={dockLayout?.onDragPreview}
+    onSizeChange={dockLayout?.onSizeChange}
+    onSizeReset={dockLayout?.onSizeReset}
+  >
     <div className="ssis-conn-tray-bar">
       <div className="ssis-conn-tray-title">
         <button
@@ -216,5 +239,5 @@ export default function ConnectionManagersTray({
         })}
       </div>}
     </div>
-  </section>
+  </ResizableDock>
 }
