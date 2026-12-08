@@ -10,7 +10,7 @@ vi.mock('node:fs/promises', async original => {
   const fs = await original<typeof import('node:fs/promises')>()
   return { ...fs, readdir: (async (...args: Parameters<typeof fs.readdir>) => { listing.calls++; await listing.hold; return fs.readdir(...args) }) as typeof fs.readdir }
 })
-import { classifyUpdateError, httpFailure, StagingBusy, UpdateFailure, Updater, writeAll, type UpdaterOptions, type UpdateSettings, type UpdateStaging } from '../src/main/updater'
+import { classifyUpdateError, createUpdateRequestGuard, httpFailure, StagingBusy, UpdateFailure, Updater, writeAll, type UpdaterOptions, type UpdateSettings, type UpdateStaging } from '../src/main/updater'
 import { assetFor, compareVersions, legacyAssetKinds, stagedAssetFor, updateFeedUrl, updateLimits, updateManifestSchema, updateStatusText, type UpdateManifest, type UpdateState } from '../src/shared/updates'
 
 const payload = Buffer.from('Varia SQL Manager 1.1.0 installer bytes '.repeat(400))
@@ -170,6 +170,12 @@ describe('update failures', () => {
     expect(classifyUpdateError(new TypeError('fetch failed', { cause: new Error('net::ERR_CERT_DATE_INVALID') }))).toEqual({ code: 'tls', detail: 'net::ERR_CERT_DATE_INVALID' })
     expect(classifyUpdateError(Object.assign(new Error('ENOSPC: no space left, write \'C:\\Users\\x\''), { code: 'ENOSPC' }))).toEqual({ code: 'disk', detail: 'ENOSPC' })
     expect(classifyUpdateError(Object.assign(new Error('EACCES'), { code: 'EACCES' })).code).toBe('notWritable')
+    // Known safe Electron fetch failures and unmapped POSIX/Node error codes keep actionable details without leaking paths.
+    expect(classifyUpdateError(new Error('Redirect was cancelled'))).toEqual({ code: 'blocked', detail: 'Redirect was cancelled' })
+    expect(classifyUpdateError(new Error('Too many redirects'))).toEqual({ code: 'blocked', detail: 'Too many redirects' })
+    expect(classifyUpdateError(new Error('Request was aborted'))).toEqual({ code: 'timeout', detail: 'Request aborted' })
+    expect(classifyUpdateError(Object.assign(new Error('EISDIR: illegal operation, open C:\\Users\\secret'), { code: 'EISDIR' }))).toEqual({ code: 'unknown', detail: 'EISDIR' })
+    expect(classifyUpdateError(new TypeError('fetch failed', { cause: Object.assign(new Error('Invalid URL https://secret.local?token=1'), { code: 'ERR_INVALID_URL' }) }))).toEqual({ code: 'unknown', detail: 'ERR_INVALID_URL' })
     // An unknown failure's message (which may hold a path) is not shown, only its name.
     expect(classifyUpdateError(new RangeError('at C:\\Users\\someone'))).toEqual({ code: 'unknown', detail: 'RangeError' })
   })
@@ -726,8 +732,10 @@ describe('Updater, staging the release beside the installation', () => {
     releaseDownload()
     expect(await recheck).toMatchObject({ status: 'ready', version: '1.2.0' })
   })
-  // M4: Every redirect hop must be validated manually so an HTTPS->HTTP->HTTPS downgrade is blocked before sending HTTP.
-  it('uses manual redirects, follows valid HTTPS hops, and blocks HTTPS->HTTP->HTTPS downgrade before contacting HTTP', async () => {
+  // Electron's session.fetch cancels redirects under redirect:'manual' (Electron #43715), so Updater requests
+  // redirect:'follow' while session.webRequest.onBeforeRequest (createUpdateRequestGuard) validates every hop before
+  // bytes leave the wire; any raw 3xx response returned by a custom fetch is still validated hop-by-hop as defense-in-depth.
+  it('requests redirect:follow for Electron compatibility, validates raw 3xx responses, and blocks HTTPS->HTTP->HTTPS downgrades via createUpdateRequestGuard', async () => {
     const seen: { url: string; redirect?: string }[] = []
     const redirectResponse = (location: string, status = 302) => new Response(null, { status, headers: { location } })
     const { instance: okInstance } = updater({}, {
@@ -740,9 +748,53 @@ describe('Updater, staging the release beside the installation', () => {
     })
     expect(await okInstance.check(true)).toMatchObject({ status: 'upToDate' })
     expect(seen).toEqual([
-      { url: 'https://feed.test/varia-update.json', redirect: 'manual' },
-      { url: 'https://feed.test/cdn/varia-update.json', redirect: 'manual' }
+      { url: 'https://feed.test/varia-update.json', redirect: 'follow' },
+      { url: 'https://feed.test/cdn/varia-update.json', redirect: 'follow' }
     ])
+
+    // Session-level guard: allows HTTPS hops and blocks HTTP / non-HTTP(S) hops before any byte is sent.
+    const secureGuard = createUpdateRequestGuard(true)
+    expect(secureGuard.beforeRequest('https://github.com/CDoughty08/varia-sql-manager/releases/latest/download/varia-update-v2.json')).toEqual({ cancel: false })
+    expect(secureGuard.consumeBlocked()).toBeUndefined()
+    expect(secureGuard.beforeRequest('http://downgrade.test/hop')).toEqual({ cancel: true })
+    expect(secureGuard.consumeBlocked()).toBe('Redirected off https')
+    expect(secureGuard.consumeBlocked()).toBeUndefined()
+    expect(secureGuard.beforeRequest('file:///etc/passwd')).toEqual({ cancel: true })
+    expect(secureGuard.consumeBlocked()).toBe('Redirected off https')
+    expect(secureGuard.beforeRequest('not a url')).toEqual({ cancel: true })
+    expect(secureGuard.consumeBlocked()).toBe('Invalid redirect')
+    secureGuard.beforeRequest('http://stale.test/')
+    secureGuard.reset()
+    expect(secureGuard.consumeBlocked()).toBeUndefined()
+
+    // Loopback test-feed mode (secureOnly: false) allows http:// and https://, but still cancels non-HTTP(S).
+    const testGuard = createUpdateRequestGuard(false)
+    expect(testGuard.beforeRequest('http://127.0.0.1:1234/varia-update-v2.json')).toEqual({ cancel: false })
+    expect(testGuard.beforeRequest('https://feed.test/varia-update-v2.json')).toEqual({ cancel: false })
+    expect(testGuard.beforeRequest('file:///etc/passwd')).toEqual({ cancel: true })
+    expect(testGuard.consumeBlocked()).toBe('Invalid redirect')
+
+    // End-to-end simulation of Electron's webRequest.onBeforeRequest + redirect:'follow' blocking an HTTPS->HTTP->HTTPS hop.
+    const guarded = createUpdateRequestGuard(true)
+    const wiredHops: string[] = []
+    const { instance: guardedDowngrade } = updater({}, {
+      fetch: async url => {
+        guarded.reset()
+        try {
+          for (const hop of [url, 'http://downgrade.test/hop', 'https://feed.test/final.json']) {
+            if (guarded.beforeRequest(hop).cancel) throw new Error('net::ERR_BLOCKED_BY_CLIENT')
+            wiredHops.push(hop)
+          }
+          return json(manifest('1.0.0'))
+        } catch (error) {
+          const reason = guarded.consumeBlocked()
+          if (reason) throw new UpdateFailure('blocked', reason)
+          throw error
+        }
+      }
+    })
+    expect(await guardedDowngrade.check(true)).toMatchObject({ status: 'error', code: 'blocked', detail: 'Redirected off https' })
+    expect(wiredHops).toEqual(['https://feed.test/varia-update.json'])
 
     const downgradeSeen: string[] = []
     const { instance: downgrade } = updater({}, {
@@ -792,6 +844,18 @@ describe('Updater, staging the release beside the installation', () => {
       fetch: async () => new Response(null, { status: 302 })
     })
     expect(await missingLocation.check(true)).toMatchObject({ status: 'error', code: 'blocked', detail: 'Invalid redirect' })
+
+    // Main wires the session request guard with redirect:'follow' and subscribes updater to settings.onDidLoad.
+    const mainSource = await readFile(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8')
+    expect(mainSource).toContain('createUpdateRequestGuard(secureOnly)')
+    expect(mainSource).toContain('network.webRequest.onBeforeRequest')
+    expect(mainSource).toContain("redirect: 'follow'")
+    expect(mainSource).toContain('settings.onDidLoad(() => updater?.settingsChanged())')
+  })
+  it('honours an explicit firstCheckMs delay override for smoke testing without changing default scheduling', () => {
+    const { instance, timers } = updater({ manifest: [json(manifest('1.0.0'))] }, { firstCheckMs: 200 })
+    instance.start()
+    expect(timers.delays()).toEqual([200])
   })
   // M4: arm() removes its waiter when a same-version quiet re-check settles so recheckWaiters does not leak.
   it('cleans up recheckWaiters when a same-version quiet re-check finishes normally', async () => {

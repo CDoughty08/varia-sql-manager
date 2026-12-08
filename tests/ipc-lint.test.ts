@@ -113,8 +113,14 @@ await import(${JSON.stringify(core)})`
     // Updates follow a loopback test feed (plain http) only in unpackaged smoke runs; every other build reads GitHub over https.
     expect(main).toContain("const testUpdateFeed = testSeams && /^http:\\/\\/127\\.0\\.0\\.1:\\d{1,5}\\/$/.test(process.env.VARIA_TEST_UPDATE_FEED ?? '') ? process.env.VARIA_TEST_UPDATE_FEED : undefined")
     expect(main.match(/VARIA_TEST_UPDATE_FEED/g)).toHaveLength(2)
-    // Each check waits for the Network route's proxy to be set on the updater's session first.
-    expect(main).toContain('fetch: async (url, init) => { await proxySet; return network.fetch(url, { ...init, cache: \'no-store\', redirect: init.redirect ?? \'manual\' }) }, secureOnly: !feed,')
+    // Each check waits for the Network route's proxy to be set on the updater's session first, follows redirects on
+    // Electron's session while enforcing HTTPS-only hops via webRequest.onBeforeRequest, and gates test delay on feed.
+    expect(main).toContain('const secureOnly = !feed')
+    expect(main).toContain('const requestGuard = createUpdateRequestGuard(secureOnly)')
+    expect(main).toContain('network.webRequest.onBeforeRequest((details, callback) => {')
+    expect(main).toContain("const testFirstCheckMs = feed ? Number(process.env.VARIA_TEST_UPDATE_FIRST_CHECK_MS) : NaN")
+    expect(main).toMatch(/fetch: async \(url, init\) => \{\s*await proxySet\s*requestGuard\.reset\(\)\s*try \{\s*return await network\.fetch\(url, \{ \.\.\.init, cache: 'no-store', redirect: 'follow' \}\)/)
+    expect(main).toContain('secureOnly,')
     // The fake backend is chosen in the spawn spec, after the packaged branch and only for smoke tests.
     const spec = readFileSync(join('src', 'main', 'backend', 'spawn-spec.ts'), 'utf8')
     expect(spec.indexOf('if (o.packaged) return')).toBeLessThan(spec.indexOf('VARIA_TEST_BACKEND :'))
