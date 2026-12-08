@@ -147,7 +147,7 @@ try {
   await writeFile(mixed, 'SELECT 1\r\nGO\nSELECT 2\r\n')
   await open(mixed)
   await expect(banner()).toHaveText('Line endings in mixed.sql were mixed; it will be saved with CRLF line endings.')
-  await expect(banner()).toHaveAttribute('role', 'status')
+  await expect(banner()).toHaveAttribute('data-severity', 'warning')
   await typeAtEnd('GO')
   await save()
   await expect(unsavedMark(activeTab())).toHaveCount(0)

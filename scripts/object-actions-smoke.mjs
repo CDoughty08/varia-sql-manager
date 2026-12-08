@@ -141,7 +141,7 @@ try {
   await expect(renamed).toHaveAttribute('aria-selected', 'true')
   await expect(explorerTree(page)).toBeFocused()
   await expect(warningBanner()).toHaveText(caution)
-  await page.getByRole('button', { name: 'Dismiss warning', exact: true }).click()
+  await warningBanner().getByRole('button', { name: 'Dismiss notification', exact: true }).click()
   // A name already in use: the banner says so, and the label shows the old name again.
   await select(...tablesPath, 'dbo.Orders2')
   await page.keyboard.press('F2')
@@ -151,7 +151,7 @@ try {
   await expect(commandBanner()).toHaveText('Rename failed for dbo.Orders2: The name Taken is already in use in this schema.')
   await expect(box).toHaveCount(0)
   await expect(explorerLabel(renamed)).toHaveText('dbo.Orders2')
-  await page.getByRole('button', { name: 'Dismiss command error', exact: true }).click()
+  await commandBanner().getByRole('button', { name: 'Dismiss notification', exact: true }).click()
   console.log('Object action checks: F2 renames inline with the name selected, Escape sends nothing, Enter renames and reselects, and NAME_IN_USE reverts the label.')
 
   // A rename waiting on a lock shows in the status bar; its Stop cancels it, and the object keeps its name.
@@ -1708,7 +1708,7 @@ try {
   await chooseLogin('sa', 'Disable')
   await expect(commandBanner()).toHaveText('This is the login this connection uses. Connect with another login to change it.')
   expect([(await prompts()).length, (await stubCalls('actions.execute')).length]).toEqual([promptCount + 1, executed])
-  await page.getByRole('button', { name: 'Dismiss command error', exact: true }).click()
+  await commandBanner().getByRole('button', { name: 'Dismiss notification', exact: true }).click()
   // A Disable waiting on a lock: the status bar shows it with Stop, which cancels it in the backend.
   await answer(0)
   await chooseLogin('Held', 'Disable')
@@ -2145,7 +2145,7 @@ try {
   await expect(warningBanner()).toHaveText('Rename is unavailable: the database must be online to be renamed.')
   await expect(commandBanner()).toHaveCount(0)
   await expect(renameBox(page)).toHaveCount(0)
-  await page.getByRole('button', { name: 'Dismiss warning', exact: true }).click()
+  await warningBanner().getByRole('button', { name: 'Dismiss notification', exact: true }).click()
   await expect(warningBanner()).toHaveCount(0)
   // Offline: Take Offline greys and Bring Online runs as soon as its dialog has read the database.
   await task('Bring Online', ['Take Offline'])

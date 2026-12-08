@@ -164,12 +164,14 @@ describe('DockWorkspace M28: zero startup 5-panel churn', () => {
     expect(document.body.querySelector('.layout-notice')?.textContent).toContain('Default layout restored.')
   })
 
-  it('falls back to the default 5-panel layout with an error banner when the saved layout cannot be applied', async () => {
+  it('falls back to the default 5-panel layout with a layout error notification when the saved layout cannot be applied', async () => {
     const corrupt = { grid: { width: 1200, height: 700, orientation: 'HORIZONTAL', root: { type: 'branch', data: [] } }, panels: { editor: { id: 'editor' } } } as unknown as WorkspaceLayout
-    const { host, handleRef } = mountWorkspace(corrupt)
+    const { f, handleRef } = mountWorkspace(corrupt)
     await flushMicrotasks()
 
-    expect(host.querySelector('.layout-error')?.textContent).toContain('Could not restore the saved workspace layout')
+    const layoutToast = f.notifications.getSnapshot().visible.find(toast => toast.key === 'global:layout')
+    expect(layoutToast?.severity).toBe('error')
+    expect(layoutToast?.message).toContain('Could not restore the saved workspace layout')
     for (const id of ['explorer', 'editor', 'results', 'messages', 'plan'] as const) {
       expect(handleRef.current?.location(id)).toBe('grid')
     }

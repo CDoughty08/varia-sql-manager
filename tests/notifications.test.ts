@@ -120,6 +120,96 @@ describe('notification service', () => {
     notifications.dispose()
     expect(notifications.notify({ severity: 'info', message: 'After.' })).toBe(0)
   })
+  it('supports success severity, explicit autoHide, high-priority preemption with timer/hold cleanup, dismissByKey, and re-entrancy-safe onDismiss', () => {
+    const { notifications, timers } = service()
+    expect(autoHides({ severity: 'success', message: 'Saved.' })).toBe(true)
+    expect(autoHides({ severity: 'warning', message: 'Pinned.', autoHide: false })).toBe(false)
+    expect(autoHides({ severity: 'error', message: 'Auto.', autoHide: true })).toBe(true)
+
+    const id1 = notifications.notify({ severity: 'info', message: 'Info 1.' })
+    const id2 = notifications.notify({ severity: 'info', message: 'Info 2.' })
+    const id3 = notifications.notify({ severity: 'info', message: 'Info 3.' })
+    notifications.hold(id3, true)
+
+    // High-priority toast preempts into visible slice and forgets demoted toast's timer & hold.
+    const highId = notifications.notify({ severity: 'error', priority: 'high', autoHide: false, message: 'Critical.', key: 'global:file' })
+    expect(notifications.getSnapshot().visible.map(t => t.id)).toEqual([highId, id1, id2])
+    expect(notifications.getSnapshot().queued).toBe(1)
+
+    // Advancing past autoHideMs dismisses info1 & info2, promoting info3 with a fresh full timer (hold was forgotten on demotion!).
+    timers.advance(notificationLimits.autoHideMs)
+    expect(notifications.getSnapshot().visible.map(t => t.id)).toEqual([highId, id3])
+    timers.advance(notificationLimits.autoHideMs - 1)
+    expect(notifications.getSnapshot().visible.map(t => t.id)).toEqual([highId, id3])
+    timers.advance(1)
+    expect(notifications.getSnapshot().visible.map(t => t.id)).toEqual([highId])
+
+    // Replacing a keyed toast never fires onDismiss; dismissByKey({ silent: true }) skips onDismiss; normal dismiss fires it once even if re-entrant.
+    let dismissed = 0
+    notifications.notify({
+      severity: 'warning',
+      message: 'First',
+      key: 'k:reentrant',
+      autoHide: false,
+      onDismiss: () => {
+        dismissed++
+        notifications.dismissByKey('k:reentrant', { silent: true })
+      }
+    })
+    notifications.notify({
+      severity: 'warning',
+      message: 'Updated',
+      key: 'k:reentrant',
+      autoHide: false,
+      onDismiss: () => {
+        dismissed++
+        notifications.dismissByKey('k:reentrant', { silent: true })
+      }
+    })
+    expect(dismissed).toBe(0)
+    notifications.dismissByKey('k:reentrant')
+    expect(dismissed).toBe(1)
+
+    let silentCalls = 0
+    notifications.notify({ severity: 'success', message: 'Done.', key: 'k:silent', onDismiss: () => { silentCalls++ } })
+    notifications.dismissByKey('k:silent', { silent: true })
+    expect(silentCalls).toBe(0)
+    // Unrelated announcement from earlier toast or cleared toast is handled cleanly.
+    notifications.clear()
+    expect(notifications.getSnapshot().visible).toEqual([])
+  })
+  it('tucks and untucks notifications cleanly, clearing timers/holds on tuck and auto-untucking on error/high/empty', () => {
+    const { notifications, timers } = service()
+    const infoId = notifications.notify({ severity: 'info', message: 'Background task finished.' })
+    notifications.hold(infoId, true)
+    notifications.setTucked(true)
+    expect(notifications.getSnapshot().tucked).toBe(true)
+    expect(notifications.getSnapshot().visible).toHaveLength(1)
+
+    // While tucked, auto-hide timers are paused.
+    timers.advance(notificationLimits.autoHideMs * 3)
+    expect(notifications.getSnapshot().visible).toHaveLength(1)
+
+    // Untucking restarts the full timer (previous hold was cleared on tuck).
+    notifications.setTucked(false)
+    expect(notifications.getSnapshot().tucked).toBe(false)
+    timers.advance(notificationLimits.autoHideMs - 1)
+    expect(notifications.getSnapshot().visible).toHaveLength(1)
+    timers.advance(1)
+    expect(notifications.getSnapshot().visible).toHaveLength(0)
+
+    // Tucking again and receiving an error or high-priority toast automatically untucks.
+    notifications.notify({ severity: 'info', message: 'Info.' })
+    notifications.setTucked(true)
+    expect(notifications.getSnapshot().tucked).toBe(true)
+    notifications.notify({ severity: 'error', message: 'Boom.' })
+    expect(notifications.getSnapshot().tucked).toBe(false)
+
+    // Emptying the stack while tucked auto-resets tucked to false.
+    notifications.setTucked(true)
+    notifications.clear()
+    expect(notifications.getSnapshot().tucked).toBe(false)
+  })
 })
 
 describe('toast stack', () => {

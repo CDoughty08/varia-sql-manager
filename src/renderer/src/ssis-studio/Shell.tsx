@@ -215,14 +215,6 @@ function SsisWorkspaceOverview() {
         onTrust={() => shell.trustWorkspace()}
       />}
 
-      {shell.statusNotice && <div className="ssis-start-notice" role="status">
-        <Icon name="info" />
-        <span>{shell.statusNotice}</span>
-        <button type="button" className="ui-button icon-button ssis-notice-dismiss" aria-label="Dismiss notice" onClick={shell.dismissNotice}>
-          <Icon name="close" />
-        </button>
-      </div>}
-
       <section className="ssis-overview-metrics" aria-label="Solution summary">
         <div className="ssis-metric-card">
           <span className="ssis-metric-label">Projects</span>
@@ -855,13 +847,21 @@ function SsisSearchPanel(_props: IDockviewPanelProps) {
   />
 }
 
-function SsisPackagePanel({ params }: IDockviewPanelProps<{ readonly packageId: string; readonly packageName: string; readonly projectId?: string; readonly initialSubTab?: PackageSubTab; readonly navigationRequest?: SsisPackageNavigationRequest }>) {
+function SsisPackagePanel({ api, params }: IDockviewPanelProps<{ readonly packageId: string; readonly packageName: string; readonly projectId?: string; readonly initialSubTab?: PackageSubTab; readonly navigationRequest?: SsisPackageNavigationRequest }>) {
+  const shell = useContext(SsisShellContext)!
+  const [panelVisible, setPanelVisible] = useState(() => api.isVisible)
+  useEffect(() => {
+    setPanelVisible(api.isVisible)
+    const disp = api.onDidVisibilityChange(event => setPanelVisible(event.isVisible))
+    return () => disp.dispose()
+  }, [api])
   return <PackageDesignerTab
     packageId={params.packageId}
     packageName={params.packageName}
     projectId={params.projectId}
     initialSubTab={params.initialSubTab}
     navigationRequest={params.navigationRequest}
+    active={shell.active && panelVisible}
   />
 }
 
@@ -1329,7 +1329,7 @@ export default function SsisStudioShell({
   onManageVault,
   onActiveLayoutChange
 }: SsisStudioShellProps) {
-  const { theme, connections, platform, ssisStudio } = useWorkbench()
+  const { theme, connections, platform, ssisStudio, notifications } = useWorkbench()
   const themeType = useServiceSelector(theme, s => s.active.type)
   const liveConnections = useServiceSnapshot(connections)
   const liveConnectionCount = countLiveSqlConnections(liveConnections)
@@ -1392,6 +1392,19 @@ export default function SsisStudioShell({
     setLocalNotice('')
     ssisStudio.clearNotice()
   }, [ssisStudio])
+
+  useEffect(() => {
+    if (statusNotice) {
+      notifications?.notify({
+        key: 'ssis:shell-notice',
+        severity: 'info',
+        message: statusNotice,
+        onDismiss: dismissNotice
+      })
+    } else {
+      notifications?.dismissByKey('ssis:shell-notice', { silent: true })
+    }
+  }, [statusNotice, dismissNotice, notifications])
 
   const importSsisdbHandler = useCallback(() => {
     if (onImportSsisdb) { onImportSsisdb(); return }

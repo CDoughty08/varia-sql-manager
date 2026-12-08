@@ -1170,6 +1170,26 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   trusts no marker there itself; it asks the helper), SHA-512 checked again before unpacking, no elevation. Anything it
   cannot do falls back to the installer, for that release in every later run too (`update-failed.json` in the profile,
   written before every swap starts). macOS builds do not update themselves until they are code signed.
+- **Feedback and layout stability.** Conditional toolbars, warnings, errors, and status notices must never mount in flex
+  flow above an interactive viewport (query editor, SSIS canvas, or results grid) and push content downward. All
+  workbench feedback follows a 3-tier zero-shift architecture (enforced by `tests/layout-stability-lint.test.ts`):
+  - **Tier 1 (Transient outcomes, one-shot errors & warnings):** Route through `NotificationService` (`src/renderer/src/core/notifications.ts`)
+    into the floating `<Toasts />` overlay (`src/renderer/src/kit/Toasts.tsx`), styled with crisp 1 px semantic borders
+    and mild soft outer glow (never thick left-edge accent stripes or `backdrop-filter: blur()`). Toasts are
+    key-deduplicated, support `priority: 'high'` preemption and explicit `autoHide`, tuck into the persistent status-bar
+    `NotificationBell`, lift automatically above any visible SSIS canvas minimap via `minimapVisibilityStore` (never
+    mutating `document.documentElement.dataset`), render inline in the main window, and portal into an active popout
+    window's `ownerDocument` while excluding `DialogWindow`s (`Connect`, `Options`, `About`).
+  - **Tier 2 (Persistent active states):** Surface as a compact semantic chip inside an already-mounted fixed-height bar
+    (persistent fixed-slot `AppStatusBar`, `RunBar`, or `EditorStatus`) paired with `StateChipPopover`
+    (`src/renderer/src/kit/StateChipPopover.tsx`) and the per-`ownerDocument` `state-popover-coordinator.ts`. Pinned
+    states (`BackendBanner`, `ThemeNotice`, `AttachDebuggerBanner`) keep `dismissOnOutsideClick: false` and
+    `dismissOnModal: false`; transient states (`QuerySizeWarning`, SSIS `Restricted Mode`) close on outside pointer
+    presses, modals, menus, and `CloseWatcher`.
+  - **Tier 3 (Empty or unusable surfaces):** Render centered `InlineError` inside the empty surface until it recovers.
+  - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
+    `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
+    `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.
 
 ## Generated documents
 

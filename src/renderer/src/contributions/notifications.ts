@@ -1,8 +1,23 @@
 import { outputPaneIds } from '../../../shared/layouts'
 import type { Disposable } from '../core/types'
+import { mainDocument, windows } from '../core/windows'
 import type { Workbench } from '../core/workbench'
 
 const savedKey = (tabId: string) => `results.saved:${tabId}`
+
+function focusLastToast(): void {
+  const activeDoc = windows.activeDocument()
+  const inActive = [...(activeDoc?.querySelectorAll<HTMLElement>('.toast-stack .toast') ?? [])].at(-1)
+  if (inActive) { inActive.focus(); return }
+  for (const target of windows.all()) {
+    const doc = target === windows.main ? mainDocument() : target.document
+    const found = [...(doc?.querySelectorAll<HTMLElement>('.toast-stack .toast') ?? [])].at(-1)
+    if (found) { found.focus(); return }
+  }
+  if (typeof document !== 'undefined') {
+    ;[...document.querySelectorAll<HTMLElement>('.toast-stack .toast')].at(-1)?.focus()
+  }
+}
 
 /**
  * The toasts' commands, and the outcomes that become toasts. A save that finishes in view (its query is the active
@@ -13,7 +28,17 @@ const savedKey = (tabId: string) => `results.saved:${tabId}`
  */
 export function notificationsContribution({ commands, notifications, events, documents, panes }: Pick<Workbench, 'commands' | 'notifications' | 'events' | 'documents' | 'panes'>): Disposable {
   const registrations = [
-    commands.register('notifications.focus', { run: () => { [...document.querySelectorAll<HTMLElement>('.toast-stack .toast')].at(-1)?.focus() } }),
+    commands.register('notifications.focus', {
+      run: () => {
+        if (notifications.getSnapshot().tucked) {
+          notifications.setTucked(false)
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => focusLastToast())
+          else queueMicrotask(() => focusLastToast())
+        } else {
+          focusLastToast()
+        }
+      }
+    }),
     commands.register('notifications.clearAll', { run: () => notifications.clear() })
   ]
   const saved = events.subscribe(event => {

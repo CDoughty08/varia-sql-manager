@@ -931,11 +931,10 @@ describe('P0-02, P0-13, P0-14, P0-15, P1-03, P1-05, P1-07, P1-10, P1-19, P1-23, 
     expect(pkgSrc).toContain("if (subTab !== 'dataFlow') activateSsisCanvasController(packageId)")
     expect(dfSrc).toContain('if (!active) return')
 
-    // P1-07: Top-level dismissible refreshNotice outside {refreshOpen && ...}
-    const noticeIdx = dfSrc.indexOf('ssis-df-refresh-notice')
-    const refreshDrawerIdx = dfSrc.indexOf('ssis-df-refresh-drawer')
-    expect(noticeIdx).toBeGreaterThan(-1)
-    expect(refreshDrawerIdx).toBeGreaterThan(noticeIdx)
+    // P1-07: Data Flow refresh/propagation/blueprint notices dispatch via NotificationService toasts (zero layout shift) with stale-action cleanup
+    expect(dfSrc).toContain('ssis:df-refresh:')
+    expect(dfSrc).toContain('notifications?.dropActions(')
+    expect(dfSrc).not.toContain('ssis-df-refresh-notice')
 
     // P1-10: Fixed folder:${projectId}:connections node key (zero stale project:${projectId}:connections)
     expect(pkgSrc).toContain('folder:${projectId}:connections')

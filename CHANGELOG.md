@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **Unified app-wide zero-shift feedback (Toasts, State Chip Popovers & Notification Bell):** Migrated shell file/command/layout notices, SQL backend crash/restart notices, theme notices, query size warnings, SSIS Pause-at-Start debugger attach, Restricted Mode, and SSIS canvas save/execution/metadata notices off flow-pushing banners onto floating `NotificationService` toasts (with crisp 1 px semantic borders + soft glow, `success` severity, high-priority preemption, popout window portaling, minimap inset awareness, and a collapsible status-bar Notification Bell) and anchored `StateChipPopover` chips in already-mounted fixed-height bars, guaranteeing 0 px viewport shift.
 - **SSIS Studio inline on-canvas rename (`F2`) and zero-shift floating selection HUD:** Renaming Control Flow tasks, expanded or collapsed containers, Event Handler executables, and Data Flow components now edits directly over the node in canvas space with live duplicate/path validation and minimal safe-margin auto-pan. Selection actions now float in a top-center canvas HUD with a portaled overflow menu so selecting or deselecting nodes causes 0 px canvas shift and double-clicking an unselected node opens its editor cleanly.
 
 ## [0.11.1] - 2026-12-07

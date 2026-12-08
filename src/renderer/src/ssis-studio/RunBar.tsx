@@ -1,6 +1,6 @@
 // Calm Pro Local Execution Bar & collapsible Build & Execution Output / Problems Dock (PR 5B + PR 7G).
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type {
   SsisExecutionStatus,
   SsisNodeExecutionStatus
@@ -70,6 +70,7 @@ export interface RunBarProps {
   readonly onRefreshTargets?: () => void
   readonly onManageRemoteHosts?: () => void
   readonly onTogglePortability?: () => void
+  readonly debuggerBanner?: ReactNode
 }
 
 export interface ExecutionOutputDockProps {
@@ -179,7 +180,8 @@ export default function RunBar({
   onSelectTarget,
   onRefreshTargets,
   onManageRemoteHosts,
-  onTogglePortability
+  onTogglePortability,
+  debuggerBanner
 }: RunBarProps) {
   const isActive = status === 'starting' || status === 'paused' || status === 'running'
   const [liveNow, setLiveNow] = useState(() => Date.now())
@@ -595,6 +597,8 @@ export default function RunBar({
       <Icon name="watch" />
       <span>{formatElapsed(shownElapsedMs)}</span>
     </span>}
+
+    {debuggerBanner}
 
     <div className="ssis-bar-spacer" />
 

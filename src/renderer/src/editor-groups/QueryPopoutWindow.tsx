@@ -8,6 +8,7 @@ import EnvironmentTag from '../EnvironmentTag'
 import QueryStatusBar from '../QueryStatusBar'
 import EditorStatus from '../EditorStatus'
 import Icon from '../Icon'
+import NotificationBell from '../kit/NotificationBell'
 import { documentDrag } from '../popouts/drag'
 import { EditorAreaPane, type EditorAreaController, type QueryPopoutRecord } from './EditorArea'
 
@@ -100,6 +101,7 @@ export default function QueryPopoutWindow({ record, controller }: {
       {appearance.environment && <span className="status-environment"><span className="visually-hidden">Environment: </span><EnvironmentTag environment={appearance.environment} place="status" about={appearance.environmentAbout} /></span>}
       {activeTab ? <QueryStatusBar tab={activeTab} connection={connection} /> : <span className="query-status" />}
       <EditorStatus tab={activeTab} status={record.status} />
+      <NotificationBell />
     </footer>
   </div>
 }

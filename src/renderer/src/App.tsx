@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { BackendHealth, BackendState, ProviderConnectionOptions } from '../../shared/contracts'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import type { BackendHealth, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/providers'
 import type { ConnectionDetailField, ConnectionDetails } from '../../shared/connection-targets'
 import { shellContribution, type ShellHost } from './contributions/shell'
@@ -62,22 +63,15 @@ import QuickInput from './quickinput/QuickInput'
 import PeekCard from './explorer/PeekCard'
 import MenuLayer from './menus/MenuLayer'
 import Toasts from './kit/Toasts'
+import NotificationBell from './kit/NotificationBell'
+import StateChipPopover from './kit/StateChipPopover'
+import { minimapVisibilityStore } from './ssis-studio/canvas/minimap-visibility'
 import { connectionDefaults } from '../../shared/connections'
 
 export { statusBarAppearance }
 
 const emptyTab: QueryTab = { id: '', name: '', dirty: false, savedVersionId: null, database: 'master' }
 function errorText(error: unknown): string { return error instanceof Error ? error.message : 'The operation failed.' }
-/** The status bar's backend segment: Ready (the runtime is in its tooltip), or what the backend is doing. */
-function backendStatusText(state: BackendState): string {
-  switch (state.status) {
-    case 'starting': return 'Starting SQL backend…'
-    case 'ready': return 'Ready'
-    case 'unresponsive': return 'SQL backend not responding…'
-    case 'restarting': return 'Restarting SQL backend…'
-    default: return 'SQL backend unavailable'
-  }
-}
 /** A callback with a stable identity that always runs the latest render's logic, so memoized panes skip unrelated renders. */
 function useStableCallback<A extends unknown[], R>(callback: (...args: A) => R): (...args: A) => R {
   const latest = useRef(callback)
@@ -93,25 +87,80 @@ export function canReattachTabOnReconnect(
   return !!tab && !tab.multiMode && !!tab.targetId && tab.targetId === lost.targetId && isQueryDocument(tab)
 }
 
-function AppToasts() {
-  const { notifications, documents } = useWorkbench()
-  const toasts = useServiceSnapshot(notifications)
-  const focusFallback = useCallback(() => documents.focusActive(), [documents])
-  return <Toasts snapshot={toasts} notifications={notifications} focusFallback={focusFallback} />
+function resolveToastDocument(): Document | undefined {
+  const activeDoc = windows.activeDocument()
+  if (!activeDoc) return typeof document !== 'undefined' ? document : undefined
+  if (typeof document !== 'undefined' && activeDoc === document) return document
+  if (activeDoc.querySelector('.popout-window') && !activeDoc.querySelector('.dialog-window-root')) return activeDoc
+  return typeof document !== 'undefined' ? document : activeDoc
 }
 
-function GlobalErrorBanners() {
-  const { files, commands } = useWorkbench()
+function AppToasts() {
+  const { notifications, documents, workspace } = useWorkbench()
+  const toasts = useServiceSnapshot(notifications)
+  const activeWorkspace = useServiceSelector(workspace, snapshot => snapshot.active)
+  const minimapCount = useServiceSnapshot(minimapVisibilityStore)
+  const [targetDoc, setTargetDoc] = useState<Document | undefined>(() => resolveToastDocument())
+
+  useEffect(() => {
+    const sync = () => setTargetDoc(resolveToastDocument())
+    sync()
+    const sub = windows.onDidChangeActive(sync)
+    return () => sub.dispose()
+  }, [])
+
+  const focusFallback = useCallback(() => {
+    if (!targetDoc || (typeof document !== 'undefined' && targetDoc === document) || targetDoc.querySelector('.query-popout-window')) {
+      documents.focusActive()
+      return
+    }
+    const target = targetDoc.querySelector<HTMLElement>('.popout-body [tabindex="0"], .popout-body button:not(:disabled), .popout-body input:not(:disabled), .popout-dock')
+    target?.focus({ preventScroll: true })
+  }, [documents, targetDoc])
+
+  const isMain = !targetDoc || (typeof document !== 'undefined' && targetDoc === document)
+  const minimapVisible = isMain && activeWorkspace === 'ssis' && minimapCount > 0
+  const element = <Toasts snapshot={toasts} notifications={notifications} focusFallback={focusFallback} minimapVisible={minimapVisible} />
+  if (isMain || !targetDoc?.body) return element
+  return createPortal(element, targetDoc.body)
+}
+
+function GlobalNotificationBridge() {
+  const { files, commands, notifications } = useWorkbench()
   const { error: fileError, kind: fileKind } = useServiceSnapshot(files)
   const { error: commandError, kind: commandKind } = useServiceSnapshot(commands)
-  return <>
-    {fileError && (fileKind === 'warning'
-      ? <div className="global-error warning" role="status"><span>{fileError}</span><button aria-label="Dismiss file notice" onClick={() => files.clearError()}><Icon name="close" /></button></div>
-      : <div className="global-error" role="alert"><span>{fileError}</span><button aria-label="Dismiss file error" onClick={() => files.clearError()}><Icon name="close" /></button></div>)}
-    {commandError && (commandKind === 'warning'
-      ? <div className="global-error warning" role="status"><span>{commandError}</span><button aria-label="Dismiss warning" onClick={() => commands.clearError()}><Icon name="close" /></button></div>
-      : <div className="global-error" role="alert"><span>{commandError}</span><button aria-label="Dismiss command error" onClick={() => commands.clearError()}><Icon name="close" /></button></div>)}
-  </>
+
+  useEffect(() => {
+    if (fileError) {
+      notifications.notify({
+        key: 'global:file',
+        severity: fileKind === 'warning' ? 'warning' : 'error',
+        priority: 'high',
+        autoHide: false,
+        message: fileError,
+        onDismiss: () => files.clearError()
+      })
+    } else {
+      notifications.dismissByKey('global:file', { silent: true })
+    }
+  }, [files, fileError, fileKind, notifications])
+
+  useEffect(() => {
+    if (commandError) {
+      notifications.notify({
+        key: 'global:command',
+        severity: commandKind === 'warning' ? 'warning' : 'error',
+        priority: 'high',
+        autoHide: false,
+        message: commandError,
+        onDismiss: () => commands.clearError()
+      })
+    } else {
+      notifications.dismissByKey('global:command', { silent: true })
+    }
+  }, [commands, commandError, commandKind, notifications])
+
+  return null
 }
 
 function AppServiceDialogs() {
@@ -171,34 +220,65 @@ function EditorQueryStatusBar({ versions }: { readonly versions?: string }) {
   return <QueryStatusBar tab={active} connection={connection} versions={versions} variant="bar" compact={false} />
 }
 
-function SsisFooterBar({ backendState, backendTooltip }: { readonly backendState: BackendState; readonly backendTooltip?: string }) {
+function SsisFooterSegments() {
   const workbench = useWorkbench()
   const ssisWorkspace = useServiceSelector(workbench.ssisStudio, snapshot => snapshot.workspace)
+  const busy = useServiceSelector(workbench.ssisStudio, snapshot => snapshot.busy)
+  const [restrictedOpen, setRestrictedOpen] = useState(false)
   const ssisHostLabel = workbench.platform === 'win32'
     ? `Varia.SsisHost · ${ssisWorkspace.hostState.status === 'ready' ? 'Ready' : ssisWorkspace.hostState.status === 'starting' ? 'Starting' : 'Standby'}`
     : 'Varia.Ssis.Core · Cross-Platform'
-  const backendDown = backendState.status !== 'ready' && backendState.status !== 'starting'
-  return <footer className="status-bar" aria-label="Status bar" data-state={backendDown ? 'error' : 'ready'}>
-    <span className="backend-status" title={backendTooltip}><span className={`status-dot ${backendState.status === 'ready' ? 'online' : ''}`} />{backendStatusText(backendState)}</span>
+
+  useEffect(() => {
+    if (ssisWorkspace.kind === 'none' || ssisWorkspace.trusted) setRestrictedOpen(false)
+  }, [ssisWorkspace.kind, ssisWorkspace.trusted])
+
+  return <>
     <span className="ssis-status-segment"><span className={`status-dot ${ssisWorkspace.hostState.status === 'ready' ? 'online' : ''}`} aria-hidden="true" />{ssisHostLabel}</span>
-    {ssisWorkspace.kind !== 'none' && <span className="ssis-status-segment">{ssisWorkspace.name} · {ssisWorkspace.trusted ? 'Trusted' : 'Restricted Mode'}</span>}
+    {ssisWorkspace.kind !== 'none' && (ssisWorkspace.trusted
+      ? <span className="ssis-status-segment">{ssisWorkspace.name} · Trusted</span>
+      : <StateChipPopover
+          open={restrictedOpen}
+          onOpenChange={setRestrictedOpen}
+          tone="warning"
+          placement="above"
+          align="start"
+          dismissOnOutsideClick
+          dismissOnModal
+          triggerClassName="ssis-status-segment ssis-restricted-chip"
+          triggerTitle="Workspace is in Restricted Mode. Click to review trust options."
+          triggerContent={<><Icon name="warning" /><span>{ssisWorkspace.name} · Restricted Mode</span></>}
+          popoverClassName="ssis-restricted-popover"
+          popoverRole="dialog"
+          popoverAriaLabel="Restricted Mode"
+        >
+          <div className="ssis-restricted-popover-body">
+            <Icon name="warning" className="state-chip-popover-icon" />
+            <div className="ssis-restricted-popover-copy">
+              <strong>{ssisWorkspace.name} is in Restricted Mode</strong>
+              <span>Build, C# script compilation, live COM validation, and local execution are disabled until you trust this folder.</span>
+            </div>
+          </div>
+          <div className="ssis-restricted-popover-actions">
+            <button type="button" className="ui-button primary" disabled={busy} onClick={() => { setRestrictedOpen(false); void workbench.ssisStudio.trustWorkspace() }}>Trust Folder</button>
+          </div>
+        </StateChipPopover>)}
     <span className="ssis-status-spacer" />
     <ScriptingStatus /><IndexStatus /><AgentJobStatus /><SsisExecutionStatus />
     <span className="ssis-status-segment">SSIS Studio</span>
     <UpdateStatus />
-  </footer>
+  </>
+}
+
+function SqlFooterSegments({ queryStatusBar, queryStatus }: { readonly queryStatusBar: boolean; readonly queryStatus: ReactNode }) {
+  return <>
+    {!queryStatusBar && queryStatus}<ScriptingStatus /><IndexStatus /><EditorStatus /><DiscardStatus /><MemoryIndicator /><UpdateStatus /><AgentJobStatus /><SsisExecutionStatus />
+  </>
 }
 
 function AppStatusBar({ activeWorkspace, versions }: { readonly activeWorkspace: string; readonly versions?: string }) {
   const workbench = useWorkbench()
-  const { state: backendState } = useServiceSnapshot(workbench.backend)
-  const backendTooltip = backendState.status === 'ready' ? ['SQL backend: ' + backendState.runtime, versions].filter(Boolean).join('\n') : undefined
-  if (activeWorkspace === 'ssis') return <SsisFooterBar backendState={backendState} backendTooltip={backendTooltip} />
-  return <SqlFooterBar backendState={backendState} backendTooltip={backendTooltip} versions={versions} />
-}
-
-function SqlFooterBar({ backendState, backendTooltip, versions }: { readonly backendState: BackendState; readonly backendTooltip?: string; readonly versions?: string }) {
-  const workbench = useWorkbench()
+  const { state: backendState, notice: backendNotice } = useServiceSnapshot(workbench.backend)
   const active = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(tab => tab.id === snapshot.activeId) ?? emptyTab)
   const connections = useServiceSnapshot(workbench.connections)
   const rememberedTargets = useServiceSnapshot(workbench.targets)
@@ -220,17 +300,20 @@ function SqlFooterBar({ backendState, backendTooltip, versions }: { readonly bac
   const statusEnvironmentTag = environmentTag(statusAppearance.environment)
     ? <span className="status-environment"><span className="visually-hidden">Active connection environment: </span><EnvironmentTag environment={statusAppearance.environment} place="status" about={statusAppearance.environmentAbout} /></span>
     : null
-  const compactConnection = backendState.status === 'ready' && activeConnected && isQuery && !queryStatusBar
+  const compactConnection = backendState.status === 'ready' && !backendNotice && activeConnected && isQuery && !queryStatusBar
   const queryStatus = active.id && !isCustom ? <QueryStatusBar tab={active} connection={connection} versions={versions} variant={queryStatusBar ? 'bar' : 'segment'} compact={compactConnection} /> : null
-  return <footer className="status-bar" aria-label="Status bar" data-state={backendDown ? 'error' : activeRunning ? 'executing' : !activeConnected ? 'disconnected' : 'ready'} style={{ borderTop: accent ? `2px solid ${accent}` : undefined }}>
-    {compactConnection ? <>
-      {statusEnvironmentTag}
-      <span className="backend-status compact" title={backendTooltip}><span className="status-dot online" /><span className="visually-hidden">Ready</span></span>
-    </> : <>
-      <span className="backend-status" title={backendTooltip}><span className={`status-dot ${backendState.status === 'ready' ? 'online' : ''}`} />{backendStatusText(backendState)}</span>
-      {statusEnvironmentTag}
-    </>}
-    {!queryStatusBar && queryStatus}<ScriptingStatus /><IndexStatus /><EditorStatus /><DiscardStatus /><MemoryIndicator /><UpdateStatus /><AgentJobStatus /><SsisExecutionStatus />
+  const backendTooltip = backendState.status === 'ready' ? ['SQL backend: ' + backendState.runtime, versions].filter(Boolean).join('\n') : undefined
+  const sqlDataState = backendDown ? 'error' : activeRunning ? 'executing' : !activeConnected ? 'disconnected' : 'ready'
+
+  return <footer className="status-bar" aria-label="Status bar"
+    data-state={activeWorkspace === 'ssis' ? (backendDown ? 'error' : 'ready') : sqlDataState}
+    style={activeWorkspace === 'sql' && accent ? { borderTop: `2px solid ${accent}` } : undefined}>
+    {activeWorkspace === 'sql' && compactConnection ? statusEnvironmentTag : null}
+    <BackendBanner compact={activeWorkspace === 'sql' && compactConnection} tooltip={backendTooltip} />
+    {activeWorkspace === 'sql' && !compactConnection ? statusEnvironmentTag : null}
+    {activeWorkspace === 'ssis' ? <SsisFooterSegments /> : <SqlFooterSegments queryStatusBar={queryStatusBar} queryStatus={queryStatus} />}
+    <ThemeNotice />
+    <NotificationBell />
   </footer>
 }
 
@@ -689,9 +772,6 @@ export default function App() {
 
   return <div className="app" ref={appRef}>
     <AppTitleBar activeWorkspace={activeWorkspace} ssisEnabled={ssisEnabled} />
-    <BackendBanner />
-    <GlobalErrorBanners />
-    <ThemeNotice />
     <div className="workspace-stack">
       <div
         ref={sqlLayerRef}
@@ -733,6 +813,7 @@ export default function App() {
     <BigQueryCostPrompt />
     <MultiExecuteDialog service={workbench.multiExecutePrompts} />
     {showAbout > 0 && <AboutDialog raise={showAbout} onClose={() => setShowAbout(0)} />}
+    <GlobalNotificationBridge />
     <AppToasts />
     <QuickInput />
     <PeekCard placement="editor" />

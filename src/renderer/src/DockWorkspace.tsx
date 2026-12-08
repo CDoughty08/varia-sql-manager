@@ -145,7 +145,12 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
   // After a failed preferences load, writing would replace the unread file and its saved layouts.
   const persistBlocked = useRef(false)
   const lastPersisted = useRef('')
-  const [error, setError] = useState('')
+  const reportLayoutError = (text: string) => {
+    workbench.notifications.notify({ key: 'global:layout', severity: 'error', priority: 'high', autoHide: false, message: text })
+  }
+  const clearLayoutError = () => {
+    workbench.notifications.dismissByKey('global:layout', { silent: true })
+  }
   const [showManager, setShowManager] = useState(false)
   const [name, setName] = useState('')
   const [selected, setSelected] = useState('')
@@ -234,7 +239,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
     } catch {
       prepared?.dispose(); attached?.dispose()
       if (child && !child.closed) { child.close(); if (!child.closed) void window.varia?.closePopout?.(name).catch(() => {}) }
-      if (!restoring) setError('Could not open a new window for ' + layout.panes.map(id => paneTitles[id]).join(', ') + '. The panel stays in the main window.')
+      if (!restoring) reportLayoutError('Could not open a new window for ' + layout.panes.map(id => paneTitles[id]).join(', ') + '. The panel stays in the main window.')
       for (const id of layout.panes) reveal(id)
       return false
     }
@@ -308,7 +313,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
         const group = api.addGroup({ direction: drop.position === 'top' ? 'above' : drop.position === 'bottom' ? 'below' : drop.position === 'center' ? 'right' : drop.position })
         panel.api.moveTo({ group, position: 'center' })
       }
-    } catch (error) { setError(message(error)) }
+    } catch (error) { reportLayoutError(message(error)) }
   }
   function selectInWindow(windowId: string, pane: PopoutPaneId) {
     if (popoutsRef.current.some(record => record.id === windowId && record.active !== pane && record.panes.includes(pane)))
@@ -487,7 +492,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
     if (text === lastPersisted.current) return
     value(await window.varia.saveLayouts(next))
     lastPersisted.current = text
-    setError('')
+    clearLayoutError()
   }
   async function flush() {
     if (!ready.current || persistBlocked.current) return
@@ -511,7 +516,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
     if (restoring.current || !ready.current || closing.current || (source === 'grid' && hiddenRef.current)) return
     cancelTimer()
     timer.current = setTimeout(() => {
-      void flush().catch(error => setError('Could not remember workspace layout: ' + message(error)))
+      void flush().catch(error => reportLayoutError('Could not remember workspace layout: ' + message(error)))
     }, 250)
   }
   function apply(layout: WorkspaceLayout) {
@@ -546,7 +551,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
   useImperativeHandle(ref, () => ({ manage, flush: async closingNow => { if (closingNow) { cancelTimer(); closing.current = true } await flush() }, closeCancelled, reset: () => {
     const api = apiRef.current
     if (!api || !ready.current) return
-    try { apply(defaultWorkspaceLayout(api.width, api.height)) } catch (error) { setError(message(error)) }
+    try { apply(defaultWorkspaceLayout(api.width, api.height)) } catch (error) { reportLayoutError(message(error)) }
   }, reveal, close, location, moveToWindow, moveToMainWindow: id => moveToMainWindow(id), dockAt, tabWith, revealOutput, toggleOutput, yieldOutput }))
   /** Showing: open, its tab selected in a visible group, and not behind another maximized group. */
   function publishVisibility(api: DockviewApi) {
@@ -610,7 +615,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
       try { loaded = value(await window.varia.loadLayouts()) }
       catch (error) {
         persistBlocked.current = true
-        setError('Could not load workspace preferences: ' + message(error) + ' Layout changes will not be remembered in this session.')
+        reportLayoutError('Could not load workspace preferences: ' + message(error) + ' Layout changes will not be remembered in this session.')
       }
       if (apiRef.current !== api) return
       update(loaded.state)
@@ -620,13 +625,13 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
       if (loaded.state.current) {
         try { apply(loaded.state.current) }
         catch (error) {
-          setError('Could not restore the saved workspace layout: ' + message(error))
+          reportLayoutError('Could not restore the saved workspace layout: ' + message(error))
           apply(defaultWorkspaceLayout(api.width, api.height))
         }
       } else {
         apply(defaultWorkspaceLayout(api.width, api.height))
       }
-      if (loaded.warning) setError(loaded.warning)
+      if (loaded.warning) reportLayoutError(loaded.warning)
       ready.current = true
       const layout = api.onDidLayoutChange(() => {
         if (hiddenRef.current) return
@@ -637,7 +642,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
       syncHeaders(api)
       publishVisibility(api)
       const workbenchElement = root.current!
-      guides.current = new DockingGuides(api, workbenchElement, error => setError(message(error)), (ids, at) => popOut(ids, at),
+      guides.current = new DockingGuides(api, workbenchElement, error => reportLayoutError(message(error)), (ids, at) => popOut(ids, at),
         () => workbenchElement.classList.remove('dock-dragging'))
       api.updateOptions({ dropPositionResolver: guides.current })
       // The editor groups are a Dockview of their own inside the editor panel, whose drop targets would hide the editor
@@ -691,7 +696,6 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
   const paneCommands = useMemo<PaneCommands>(() => ({ close, reveal }), [])
   const popoutCommands = useMemo<PopoutCommands>(() => ({ select: selectInWindow, moveToMain: id => moveToMainWindow(id), close: id => close(id), dragEnded: () => guides.current?.dragLeave() }), [])
   return <>
-    {error && <div className="global-error layout-error" role="alert"><span>{error}</span><button aria-label="Dismiss layout error" onClick={() => setError('')}><Icon name="close" /></button></div>}
     <PaneContext.Provider value={paneHosts}><PaneCommandContext.Provider value={paneCommands}><RestoredContext.Provider value={restored}>
       <div hidden ref={parking} />
       {paneIds.map(id => createPortal(panes[id], paneHosts.hosts[id], id))}

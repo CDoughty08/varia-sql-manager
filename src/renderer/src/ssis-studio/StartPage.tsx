@@ -87,8 +87,6 @@ export default function StartPage({
   onPinRecent,
   onRemoveRecent,
   onManageVault,
-  statusNotice,
-  onDismissNotice,
   restoringWorkspaceName
 }: SsisStartPageProps) {
   const cards = readinessCards(platform)
@@ -110,14 +108,6 @@ export default function StartPage({
       {restoringWorkspaceName && <div className="ssis-start-notice ssis-restoring-banner" role="status" aria-live="polite" data-ssis-restoring="true">
         <Icon name="loading" />
         <span>Restoring <strong>{restoringWorkspaceName}</strong>…</span>
-      </div>}
-
-      {statusNotice && <div className="ssis-start-notice" role="status">
-        <Icon name="info" />
-        <span>{statusNotice}</span>
-        {onDismissNotice && <button type="button" className="ui-button icon-button ssis-notice-dismiss" aria-label="Dismiss notice" onClick={onDismissNotice}>
-          <Icon name="close" />
-        </button>}
       </div>}
 
       <section className="ssis-start-actions" aria-label="Get started actions">

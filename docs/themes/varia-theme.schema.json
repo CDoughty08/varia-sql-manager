@@ -1646,6 +1646,11 @@
           "description": "(VS Code) Information notification icon. Default @infoForeground (Dark #8f9cff, Light #4453d0).",
           "markdownDescription": "(VS Code) Information notification icon. Default `@infoForeground` (Dark `#8f9cff`, Light `#4453d0`)."
         },
+        "notificationsSuccessIcon.foreground": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Success notification icon. Default @successForeground (Dark #74d19c, Light #146f3b).",
+          "markdownDescription": "(Varia) Success notification icon. Default `@successForeground` (Dark `#74d19c`, Light `#146f3b`)."
+        },
         "notificationsError.border": {
           "$ref": "#/definitions/value",
           "description": "(Varia) Crisp 1 px border of error toasts, alert popovers, and inline validation callouts. Default Dark $error/65, Light $error/55 (Dark #f39a9aa6, Light #b422298c).",
@@ -1675,6 +1680,16 @@
           "$ref": "#/definitions/value",
           "description": "(Varia) Mild soft outer glow paired with notificationsInfo.border. Default Dark $info/18, Light $info/14 (Dark #8f9cff2e, Light #4453d024).",
           "markdownDescription": "(Varia) Mild soft outer glow paired with notificationsInfo.border. Default Dark `$info/18`, Light `$info/14` (Dark `#8f9cff2e`, Light `#4453d024`)."
+        },
+        "notificationsSuccess.border": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Crisp 1 px border of success toasts and popovers. Default Dark $success/55, Light $success/45 (Dark #74d19c8c, Light #146f3b73).",
+          "markdownDescription": "(Varia) Crisp 1 px border of success toasts and popovers. Default Dark `$success/55`, Light `$success/45` (Dark `#74d19c8c`, Light `#146f3b73`)."
+        },
+        "notificationsSuccess.glow": {
+          "$ref": "#/definitions/value",
+          "description": "(Varia) Mild soft outer glow paired with notificationsSuccess.border. Default Dark $success/18, Light $success/14 (Dark #74d19c2e, Light #146f3b24).",
+          "markdownDescription": "(Varia) Mild soft outer glow paired with notificationsSuccess.border. Default Dark `$success/18`, Light `$success/14` (Dark `#74d19c2e`, Light `#146f3b24`)."
         },
         "quickInput.background": {
           "$ref": "#/definitions/value",

@@ -4,7 +4,8 @@ import { SnapshotStore } from './store'
 import { browserTimers, type Timers } from './timers'
 import type { Disposable } from './types'
 
-export type ToastSeverity = 'info' | 'warning' | 'error'
+export type ToastSeverity = 'info' | 'success' | 'warning' | 'error'
+export type ToastPriority = 'normal' | 'high'
 export interface ToastAction { readonly label: string; readonly run: () => void }
 export interface ToastInput {
   readonly severity: ToastSeverity
@@ -19,6 +20,12 @@ export interface ToastInput {
    * toast's id and place, so focus and the pointer stay on it and a held toast stays held; its time starts over.
    */
   readonly key?: string
+  /** High-priority toasts preempt non-high toasts in the visible stack and automatically untuck hidden notifications. */
+  readonly priority?: ToastPriority
+  /** Explicitly controls whether the toast auto-hides, overriding the default severity/action rule. */
+  readonly autoHide?: boolean
+  /** Invoked once when the toast is removed via dismiss, dismissByKey (unless silent), or clear (never on key replacement). */
+  readonly onDismiss?: () => void
 }
 export interface Toast extends ToastInput { readonly id: number }
 export interface NotificationSnapshot {
@@ -26,6 +33,8 @@ export interface NotificationSnapshot {
   readonly visible: readonly Toast[]
   /** How many more wait for a place. */
   readonly queued: number
+  /** Whether the toast stack is temporarily tucked into the status bar notification bell. */
+  readonly tucked: boolean
   /**
    * The newest toast's sentence for the live regions: errors are read at once, the rest politely. Every notify gives it a
    * new id, so a sentence that repeats the last one is read again; it goes when its toast does.
@@ -42,12 +51,11 @@ export const notificationLimits = { visible: 3, queued: 20, message: 500, action
 
 const bounded = (text: string) => text.length > notificationLimits.message ? text.slice(0, notificationLimits.message - 1) + '…' : text
 /** Whether a toast leaves by itself. */
-export const autoHides = (toast: ToastInput) => toast.severity !== 'error' && !toast.actions?.length
+export const autoHides = (toast: ToastInput) => toast.autoHide !== undefined ? toast.autoHide : toast.severity !== 'error' && !toast.actions?.length
 
 /**
- * Toasts for work that finishes out of sight: a save whose results are not shown, and later live and SSIS outcomes. Never
- * for what the person is looking at (the view's own status says it) and never for failures that need a decision (those
- * are banners and dialogs). The page holds them only in memory.
+ * Toasts for transient outcomes, errors, and warnings across the workbench (zero viewport shift). The page holds them
+ * only in memory.
  */
 export class NotificationService extends SnapshotStore<NotificationSnapshot> implements Disposable {
   private toasts: Toast[] = []
@@ -56,17 +64,19 @@ export class NotificationService extends SnapshotStore<NotificationSnapshot> imp
   private readonly timers: Timers
   private readonly hideTimers = new Map<number, unknown>()
   private readonly held = new Set<number>()
+  private tucked = false
   private announcement: NotificationSnapshot['announcement']
   private disposed = false
 
   constructor(options: { timers?: Timers } = {}) {
-    super({ visible: [], queued: 0 })
+    super({ visible: [], queued: 0, tucked: false })
     this.timers = options.timers ?? browserTimers
   }
 
   /** Shows a toast (or queues it behind three), and returns its id for `dismiss`. */
   notify(input: ToastInput): number {
     if (this.disposed) return 0
+    const previouslyVisible = this.toasts.slice(0, notificationLimits.visible)
     const replaced = input.key === undefined ? -1 : this.toasts.findIndex(item => item.key === input.key)
     const id = replaced >= 0 ? this.toasts[replaced].id : this.nextId++
     const toast: Toast = { ...input, id, message: bounded(input.message), actions: input.actions?.slice(0, notificationLimits.actions) }
@@ -74,11 +84,32 @@ export class NotificationService extends SnapshotStore<NotificationSnapshot> imp
       // Its hold stays (the pointer or focus is still on it); only its time starts over, for the new sentence.
       this.clearTimer(id)
       this.toasts[replaced] = toast
+      if (toast.priority === 'high' && replaced >= notificationLimits.visible) {
+        this.toasts.splice(replaced, 1)
+        const insertAt = this.toasts.findIndex(item => item.priority !== 'high')
+        if (insertAt >= 0) this.toasts.splice(insertAt, 0, toast)
+        else this.toasts.push(toast)
+      }
     } else {
-      this.toasts.push(toast)
-      // Over the bound, the oldest toast still waiting for a place goes; the ones on screen stay.
-      if (this.toasts.length > notificationLimits.visible + notificationLimits.queued) this.toasts.splice(notificationLimits.visible, 1)
+      if (toast.priority === 'high') {
+        const insertAt = this.toasts.findIndex(item => item.priority !== 'high')
+        if (insertAt >= 0) this.toasts.splice(insertAt, 0, toast)
+        else this.toasts.push(toast)
+      } else {
+        this.toasts.push(toast)
+      }
+      // Over the bound, the oldest non-high toast still waiting for a place goes; the ones on screen stay.
+      if (this.toasts.length > notificationLimits.visible + notificationLimits.queued) {
+        const dropIndex = this.toasts.findIndex((item, idx) => idx >= notificationLimits.visible && item.priority !== 'high')
+        const [dropped] = this.toasts.splice(dropIndex >= 0 ? dropIndex : notificationLimits.visible, 1)
+        if (dropped) this.forget(dropped.id)
+      }
     }
+    const nowVisibleIds = new Set(this.toasts.slice(0, notificationLimits.visible).map(item => item.id))
+    for (const prev of previouslyVisible) {
+      if (!nowVisibleIds.has(prev.id)) this.forget(prev.id)
+    }
+    if (toast.severity === 'error' || toast.priority === 'high') this.tucked = false
     this.announcement = { id: this.nextAnnouncement++, toastId: id, text: toast.message, assertive: toast.severity === 'error' }
     this.update()
     return id
@@ -98,18 +129,49 @@ export class NotificationService extends SnapshotStore<NotificationSnapshot> imp
   dismiss(id: number): void {
     const index = this.toasts.findIndex(toast => toast.id === id)
     if (index < 0) return
-    this.toasts.splice(index, 1)
+    const [removed] = this.toasts.splice(index, 1)
     this.forget(id)
     if (this.announcement?.toastId === id) this.announcement = undefined
+    if (this.toasts.length === 0) this.tucked = false
+    this.update()
+    this.invokeOnDismiss([removed])
+  }
+
+  /** Dismisses a keyed toast programmatically when its owning service clears; `silent: true` skips `onDismiss`. */
+  dismissByKey(key: string, options?: { readonly silent?: boolean }): void {
+    const index = this.toasts.findIndex(toast => toast.key === key)
+    if (index < 0) return
+    const [removed] = this.toasts.splice(index, 1)
+    this.forget(removed.id)
+    if (this.announcement?.toastId === removed.id) this.announcement = undefined
+    if (this.toasts.length === 0) this.tucked = false
+    this.update()
+    if (!options?.silent) this.invokeOnDismiss([removed])
+  }
+
+  /** Tucks or untucks the toast stack into the status bar notification bell. */
+  setTucked(tucked: boolean): void {
+    if (this.disposed) return
+    const next = tucked && this.toasts.length > 0
+    if (next === this.tucked) return
+    this.tucked = next
+    if (this.tucked) {
+      for (const timer of this.hideTimers.values()) this.timers.clearTimeout(timer)
+      this.hideTimers.clear()
+      this.held.clear()
+    }
     this.update()
   }
 
   /** Notifications: Clear All. */
   clear(): void {
-    for (const toast of this.toasts) this.forget(toast.id)
+    const removed = this.toasts
+    for (const toast of removed) this.forget(toast.id)
     this.toasts = []
     this.announcement = undefined
+    this.tucked = false
     this.update()
+    this.invokeOnDismiss(removed)
   }
 
   /** Runs one of a toast's actions and dismisses the toast; a failing action still dismisses it. */
@@ -134,8 +196,17 @@ export class NotificationService extends SnapshotStore<NotificationSnapshot> imp
     this.disposed = true
     for (const timer of this.hideTimers.values()) this.timers.clearTimeout(timer)
     this.hideTimers.clear()
+    this.held.clear()
     this.toasts = []
+    this.tucked = false
     this.clearListeners()
+  }
+
+  private invokeOnDismiss(removed: readonly Toast[]): void {
+    for (const toast of removed) {
+      if (!toast.onDismiss) continue
+      try { toast.onDismiss() } catch (error) { onUnexpectedError(error) }
+    }
   }
 
   private forget(id: number): void {
@@ -151,6 +222,7 @@ export class NotificationService extends SnapshotStore<NotificationSnapshot> imp
 
   /** Only toasts on screen count down: a queued one gets its full time once it shows. */
   private schedule(): void {
+    if (this.tucked) return
     for (const toast of this.toasts.slice(0, notificationLimits.visible)) {
       if (!autoHides(toast) || this.held.has(toast.id) || this.hideTimers.has(toast.id)) continue
       this.hideTimers.set(toast.id, this.timers.setTimeout(() => { this.hideTimers.delete(toast.id); this.dismiss(toast.id) }, notificationLimits.autoHideMs))
@@ -160,6 +232,11 @@ export class NotificationService extends SnapshotStore<NotificationSnapshot> imp
   private update(): void {
     if (this.disposed) return
     this.schedule()
-    this.publish({ visible: this.toasts.slice(0, notificationLimits.visible), queued: Math.max(0, this.toasts.length - notificationLimits.visible), ...this.announcement ? { announcement: this.announcement } : {} })
+    this.publish({
+      visible: this.toasts.slice(0, notificationLimits.visible),
+      queued: Math.max(0, this.toasts.length - notificationLimits.visible),
+      tucked: this.tucked,
+      ...this.announcement ? { announcement: this.announcement } : {}
+    })
   }
 }
