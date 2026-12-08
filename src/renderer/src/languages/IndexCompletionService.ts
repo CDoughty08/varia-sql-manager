@@ -10,6 +10,7 @@ import { boundedLookup, childrenOf, sameName, ScopeResolver } from '../../../sha
 import type { BigQueryIndexScope, ObjectIndexStatus } from '../../../shared/explorer/search'
 import type { BigQueryScopeRefreshResult } from '../search/ObjectSearchService'
 import { googleSqlDialect, quoteGoogleSqlName } from '../../../shared/googlesql/dialect'
+import { googleSqlReservedKeywords } from '../../../shared/googlesql/catalog'
 import { readGoogleSqlCompletion, readGoogleSqlHover, readGoogleSqlStatementSources, scanGoogleSqlDocument, updateGoogleSqlDocumentScan, type GoogleSqlDocumentScan } from '../../../shared/googlesql/scope'
 import { languageLimits } from '../../../shared/language-service'
 import { jumpLookupLimits, languageHydrateLimits, languageLookupLimits, type LanguageHydrateOutcome, type LanguageLookupAnswer, type LanguageLookupItem, type LanguageLookupPath } from '../../../shared/language-lookup'
@@ -21,7 +22,9 @@ import { isBigQueryConnection, isLiveConnection } from '../services/connection-a
 import type { DocumentService } from '../services/documents'
 import { definitionErrors } from './definition'
 import { googleSqlLanguageId } from './googlesql'
+import { bareName, markNewName, markTypedWord, watchSuggestFocus } from './suggest-enter'
 
+const googleSqlReserved: ReadonlySet<string> = new Set(googleSqlReservedKeywords)
 type LookupApi = Pick<VariaApi, 'languageLookup'> & Partial<Pick<VariaApi, 'languageHydrate' | 'languageCancel'>>
 /** Scoped Monaco command ids for one-click JIT hydration and starring on unstarred external BigQuery projects. */
 export const hydrateTableCommandId = 'varia.bigquery.hydrateTable'
@@ -319,6 +322,9 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
         // Every site that reads the index stays incomplete while building; non-empty lists stay incomplete so exact matches re-rank via LookupCache.
         const asksIndex = read.site.kind === 'object' || read.site.kind === 'member' || read.site.kind === 'expression' || read.site.kind === 'joinCondition' || read.site.kind === 'unnestArg'
         const building = target.key && asksIndex ? this.caches.get(target.key)?.index !== 'ready' : false
+        // Enter keeps a word that may be a table's new alias, unless a keyword is typed in full (suggest-enter.ts).
+        if (read.site.kind === 'afterFromTable' && !read.site.hasAlias && typedUnquoted.length > 0 && !read.word.quoted && !googleSqlReserved.has(typedUnquoted.toUpperCase())) markNewName(suggestions)
+        watchSuggestFocus(monaco, model)
         return {
           incomplete: suggestions.length > 0 || list.incomplete || anyLoading || !!jumpAnswer?.truncated || jumpAnswer?.state === 'loading' || building,
           suggestions
@@ -1462,7 +1468,7 @@ function jumpSuggestion(
   const itemRange = canExitBacktick
     ? { insert: { ...range.insert, endColumn: range.insert.endColumn + 1 }, replace: { ...range.replace, endColumn: range.replace.endColumn + 1 } }
     : range
-  return {
+  return exactly(exact, unquoteGoogleSqlName(typed, word.quoted), {
     label: { label: hit.name, description },
     kind: monaco.languages.CompletionItemKind[kinds[completionKind]],
     insertText: canExitBacktick ? `${rawInsert}\`` : rawInsert,
@@ -1471,7 +1477,16 @@ function jumpSuggestion(
     sortText: `${exact ? '0' : '1'}:30${tierSort}:${String(index).padStart(3, '0')}:${hit.name.toLowerCase()}`,
     filterText: exact ? typed : word.quoted ? hit.name.replace(/[\\`]/g, '\\$&') : hit.name,
     range: itemRange
-  }
+  })
+}
+
+/**
+ * Marks for Enter (suggest-enter.ts) a suggestion that names exactly the typed word and inserts only it, differing at most in
+ * case and backticks: accepting it would keep what was typed. A snippet or a qualified path inserts more.
+ */
+function exactly(exact: boolean, typed: string, item: Monaco.languages.CompletionItem): Monaco.languages.CompletionItem {
+  if (exact && !item.insertTextRules && bareName(item.insertText) === bareName(typed)) markTypedWord(item)
+  return item
 }
 
 const escapeSnippet = (value: string) => value.replace(/[\\$}]/g, '\\$&')
@@ -1527,7 +1542,7 @@ function suggestion(
       text: ''
     }]
   }
-  return {
+  return exactly(exact, unquoteGoogleSqlName(typed, word.quoted), {
     label: description ? { label: item.label, description } : { label: item.label },
     kind: monaco.languages.CompletionItemKind[kinds[item.kind]],
     insertText,
@@ -1539,5 +1554,5 @@ function suggestion(
     sortText: `${exact ? '0' : '1'}:${sort}`,
     filterText: exact ? typed : word.quoted ? name.replace(/[\\`]/g, '\\$&') : item.filterText,
     range: itemRange
-  }
+  })
 }

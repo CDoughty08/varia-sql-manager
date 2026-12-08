@@ -7,6 +7,8 @@ import { commandDescriptor } from '../src/shared/commands/catalog'
 import { loadMonaco, loadMonacoFor, monacoKeyRows, omittedContextKeys, renderMonacoKeys, reviewedImports, type LoadedMonaco } from './fixtures/monaco-runtime'
 import { monacoKeyRules, monacoRuleWhen } from '../src/shared/commands/monaco-keys.generated'
 import { closePeekCardCommand, peekCardContextKey, registerPeekCardEscape } from '../src/renderer/src/languages/EditorPeekService'
+import { markNewName, markTypedWord, registerSuggestEnter, suggestControllerId, suggestEnterNewLineCommand, suggestKeepsWordContextKey, watchSuggestFocus } from '../src/renderer/src/languages/suggest-enter'
+import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import { registerEditorBridge, shadowedMonacoChords, unbindShadowedMonacoChords } from '../src/renderer/src/editor/keybinding-bridge'
 import { bridgeRules, defaultRules, nativeChordPrefixes, parseKeySpec, platforms, reservedReason, workbenchRules, type Platform } from '../src/shared/commands/keybindings'
 
@@ -356,6 +358,69 @@ describe('Monaco runtime keybinding rules', () => {
     try { loaded.services.keybinding._commandService.executeCommand(closePeekCardCommand) } finally { added.dispose() }
     expect(closeCard).toHaveBeenCalledTimes(1)
     expect(closeCard).toHaveBeenCalledWith(focused)
+  })
+
+  it('lets Enter accept a suggestion, and start a new line instead while the typed word is complete', () => {
+    const { KeyCode, editor: api } = loaded.monaco
+    const suggesting = { ...editor, suggestWidgetVisible: true, suggestWidgetHasFocusedSuggestion: true, suggestWidgetMultipleSuggestions: true, acceptSuggestionOnEnter: true, suggestionMakesTextEdit: true }
+    // Monaco's only Enter rule while the list is up is the one this rule overrides; anything else would need a reviewed step-aside.
+    const listEnters = loaded.rules.filter(rule => [rule.primary, ...rule.secondary ?? []].includes(KeyCode.Enter) && rule.when?.serialize().includes('suggestWidgetVisible'))
+    expect(listEnters.map(rule => rule.id)).toEqual(['acceptSelectedSuggestion'])
+    expect(press(KeyCode.Enter, suggesting)).toBe('acceptSelectedSuggestion')
+    const registration = registerSuggestEnter(loaded.monaco as never)
+    try {
+      expect(press(KeyCode.Enter, suggesting)).toBe('acceptSelectedSuggestion')
+      expect(press(KeyCode.Enter, { ...suggesting, [suggestKeepsWordContextKey]: true })).toBe(suggestEnterNewLineCommand)
+      // With no list, or nothing highlighted, or a read-only editor, Enter is Monaco's as before.
+      expect(press(KeyCode.Enter, { ...editor, [suggestKeepsWordContextKey]: true })).toBeUndefined()
+      expect(press(KeyCode.Enter, { ...suggesting, suggestWidgetHasFocusedSuggestion: false, [suggestKeepsWordContextKey]: true })).toBeUndefined()
+      expect(press(KeyCode.Enter, { ...suggesting, editorReadonly: true, [suggestKeepsWordContextKey]: true })).toBe('acceptSelectedSuggestion')
+      // Tab still accepts.
+      expect(press(KeyCode.Tab, { ...suggesting, [suggestKeepsWordContextKey]: true })).toBe('acceptSelectedSuggestion')
+    } finally { registration.dispose() }
+    expect(press(KeyCode.Enter, { ...suggesting, [suggestKeepsWordContextKey]: true })).toBe('acceptSelectedSuggestion')
+    // The command closes the list and types a new line in the editor with text focus.
+    const trigger = vi.fn(), focused = { hasTextFocus: () => true, trigger }
+    const added = registerSuggestEnter({ editor: { registerCommand: api.registerCommand, addKeybindingRules: api.addKeybindingRules, getEditors: () => [{ hasTextFocus: () => false, trigger: vi.fn() }, focused] as never } })
+    try { loaded.services.keybinding._commandService.executeCommand(suggestEnterNewLineCommand) } finally { added.dispose() }
+    expect(trigger.mock.calls).toEqual([['keyboard', 'hideSuggestWidget', undefined], ['keyboard', 'type', { text: '\n' }]])
+  })
+
+  it("keeps the Enter key in step with a real editor's focused suggestion, through the suggest widget Monaco's Smart reads", () => {
+    const { monaco } = loaded
+    const node = document.createElement('div')
+    document.body.append(node)
+    const model = monaco.editor.createModel('SELECT * FROM dbo.Orders o', 'sql')
+    const editor = monaco.editor.create(node, { model, acceptSuggestionOnEnter: 'smart' })
+    try {
+      // The widget's events are internal: this fails when a Monaco upgrade moves them.
+      const widget = (editor.getContribution(suggestControllerId) as unknown as { widget: { value: { _onDidFocus: { fire(event: unknown): void }; _onDidHide: { fire(event: unknown): void } } } }).widget.value
+      expect(typeof widget._onDidFocus.fire).toBe('function')
+      watchSuggestFocus(monaco, model)
+      watchSuggestFocus(monaco, model)
+      const keyValue = () => (editor as unknown as { _contextKeyService: { getContextKeyValue(key: string): unknown } })._contextKeyService.getContextKeyValue(suggestKeepsWordContextKey)
+      const alias = { label: 'ON', insertText: 'ON' } as Monaco.languages.CompletionItem, typed = { label: 'o', insertText: 'o' } as Monaco.languages.CompletionItem
+      markNewName([alias])
+      markTypedWord(typed)
+      // The fields Monaco's own Smart reads from the focused item, beside the provider's suggestion.
+      const at = { lineNumber: 1, column: 26 }, end = { lineNumber: 1, column: 27 }
+      const focus = (completion: object, index: number) => widget._onDidFocus.fire({ item: { completion, editStart: at, editInsertEnd: end, editReplaceEnd: end, provider: {} }, index })
+      focus(alias, 0)
+      expect(keyValue()).toBe(true)
+      // A suggestion the user arrowed to is accepted, unless it is the typed word itself.
+      focus(alias, 1)
+      expect(keyValue()).toBe(false)
+      focus(typed, 4)
+      expect(keyValue()).toBe(true)
+      widget._onDidHide.fire(widget)
+      expect(keyValue()).toBe(false)
+      focus({ label: 'x', insertText: 'x' }, 0)
+      expect(keyValue()).toBe(false)
+      // With Enter on On, Monaco's own rule always accepts; on Off it never does.
+      editor.updateOptions({ acceptSuggestionOnEnter: 'on' })
+      focus(alias, 0)
+      expect(keyValue()).toBe(false)
+    } finally { editor.dispose(); model.dispose(); node.remove() }
   })
 
   it('removes and restores a two-part default chord', () => {

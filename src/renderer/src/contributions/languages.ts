@@ -6,6 +6,7 @@ import { triggerEditorAction } from '../editor/actions'
 import { definitionMessages } from '../languages/definition'
 import { googleSqlLanguageId } from '../languages/googlesql'
 import { registerPeekCardEscape, type DefinitionMode } from '../languages/EditorPeekService'
+import { registerSuggestEnter } from '../languages/suggest-enter'
 
 /** SQL Server's language, and BigQuery's, whose names resolve through the Search Objects index (EditorPeekService). */
 const definitionLanguages: ReadonlySet<string> = new Set(['sql', googleSqlLanguageId])
@@ -90,6 +91,9 @@ export function languagesContribution({ commands, documents, connections, sqlLan
   const editorApi = monaco?.editor
   if (editorPeek && editorApi?.registerCommand && editorApi.addKeybindingRules) {
     registrations.push(registerPeekCardEscape({ editor: { registerCommand: editorApi.registerCommand, addKeybindingRules: editorApi.addKeybindingRules, getEditors: editorApi.getEditors } }, editorPeek))
+  }
+  if (editorApi?.registerCommand && editorApi.addKeybindingRules) {
+    registrations.push(registerSuggestEnter({ editor: { registerCommand: editorApi.registerCommand, addKeybindingRules: editorApi.addKeybindingRules, getEditors: editorApi.getEditors } }))
   }
   return { dispose: () => { refresh.dispose(); next.dispose(); previous.dispose(); for (const registration of registrations) registration.dispose() } }
 }

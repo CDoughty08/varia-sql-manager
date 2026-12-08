@@ -15,6 +15,7 @@ import { isLiveConnection } from '../services/connection-availability'
 import type { BackendStateService } from '../services/backend'
 import type { IndexStateStore } from './IndexCompletionService'
 import { definitionErrors } from './definition'
+import { bareName, markNewName, markTypedWord, watchSuggestFocus } from './suggest-enter'
 
 type LanguageApi = Pick<VariaApi, 'languageStatus' | 'languageComplete' | 'languageHover' | 'languageClose' | 'languageRefresh'> & Partial<Pick<VariaApi, 'languageDiagnostics' | 'languageDefinition' | 'languageLookup' | 'languageCancel'>>
 interface SqlResolveMeta {
@@ -133,7 +134,7 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
         // Every list is returned as incomplete so Monaco asks again as the word grows; a complete backend answer is then
         // re-ranked against the longer word here instead of going back to the backend (see `reuseCompletion`).
         const reused = context.triggerKind === 2 ? reuseCompletion(this.completionCache, capture) : undefined
-        if (reused) return { incomplete: true, suggestions: completionSuggestions(monaco, model, position, reused, resolveContext, this.resolveMeta) }
+        if (reused) return { incomplete: true, suggestions: listSuggestions(monaco, model, position, reused, false, resolveContext, this.resolveMeta) }
         this.completionCache = undefined
         const pending = this.begin(`${capture.request.documentId}:completion`, token)
         if (!pending) return { suggestions: [], incomplete: true }
@@ -178,11 +179,13 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
           }
           if (!result.ok) { this.failure(capture.request.documentId, result.error); return { suggestions: [] } }
           this.failure(capture.request.documentId)
+          // A site where a new name may go answers incomplete, so its list is asked for again as the word grows (suggest-enter.ts).
+          const newName = result.value.newName === true
           if (!result.value.isIncomplete && !(connId && this.isInitialIndexBuilding(connId))) {
             this.completionCache = { model, documentId: capture.request.documentId, key: capture.key, epoch: capture.epoch,
               text: capture.request.text, position: capture.request.position, items: result.value.items }
           }
-          return { incomplete: true, suggestions: completionSuggestions(monaco, model, position, result.value.items, resolveContext, this.resolveMeta) }
+          return { incomplete: true, suggestions: listSuggestions(monaco, model, position, result.value.items, newName, resolveContext, this.resolveMeta) }
         } catch (error) {
           if (this.current(capture, token)) this.failure(capture.request.documentId, message(error))
           return { suggestions: [] }
@@ -1280,6 +1283,25 @@ function sqlMetaForItem(
 }
 
 /**
+ * A list's suggestions, marked for Enter (`suggest-enter.ts`): every one when the backend read the word as a possible new
+ * name, and any that is the typed word but for case and brackets.
+ */
+function listSuggestions(
+  monaco: typeof Monaco,
+  model: Monaco.editor.ITextModel,
+  position: Monaco.Position,
+  items: readonly LanguageCompletionItem[],
+  newName: boolean,
+  resolveContext?: { readonly connectionId: string; readonly connectionKey: string; readonly backendEpoch: number; readonly database: string },
+  resolveMeta?: WeakMap<Monaco.languages.CompletionItem, SqlResolveMeta>
+): Monaco.languages.CompletionItem[] {
+  const suggestions = completionSuggestions(monaco, model, position, items, resolveContext, resolveMeta)
+  if (newName) markNewName(suggestions)
+  watchSuggestFocus(monaco, model)
+  return suggestions
+}
+
+/**
  * Monaco orders suggestions by its fuzzy score before sortText, and that score prefers a case-matching prefix: typing
  * `orders` scores `orders_archive` or a lower-case system view above the table `Orders`. An exact name match, ignoring
  * case and quoting, filters on exactly the typed text, so nothing outscores it, and sorts first among equal scores.
@@ -1324,6 +1346,8 @@ function completionSuggestions(
       const meta = sqlMetaForItem(item, qualifier, resolveContext)
       if (meta) resolveMeta.set(monacoItem, meta)
     }
+    // Accepting it would only re-case or bracket what was typed; a snippet or a qualified name inserts more.
+    if (exact && !monacoItem.insertTextRules && bareName(monacoItem.insertText) === bareName(typed)) markTypedWord(monacoItem)
     return [monacoItem]
   })
 }

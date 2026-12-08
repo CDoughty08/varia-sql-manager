@@ -87,7 +87,9 @@ internal sealed record TsqlCompletionContext(
     IReadOnlyDictionary<string, LocalTable> TableVariables,
     IReadOnlyDictionary<string, LocalVariable> ScalarVariables,
     bool InOutputClause,
-    bool InOrderBy);
+    bool InOrderBy,
+    bool NewNameSite = false,
+    bool NewName = false);
 
 /// <summary>Full in-process reading of a T-SQL document at a hover position.</summary>
 internal sealed record TsqlHoverContext(
@@ -234,6 +236,7 @@ internal static class TsqlScopeReader
         // 6. Classify the caret site from token context + statement scope.
         var (site, objHint, qualifierParts, memberIsObject, insertTarget, inOrderBy, inOutput) =
             ClassifySite(text, tokens, stmtFrom, stmtTo, replaceStart, typed, quoted, beforeWordIdx, stmtScope);
+        var (newNameSite, newName) = NewNameAt(tokens, site, beforeWordIdx, stmtFrom, typed, quoted);
 
         // If cursor is in a DML OUTPUT clause, expose inserted / deleted virtual tables with DML target's schema.
         var sources = stmtScope.Sources;
@@ -276,7 +279,9 @@ internal static class TsqlScopeReader
             tableVars,
             scalarVars,
             inOutput,
-            inOrderBy);
+            inOrderBy,
+            newNameSite,
+            newName);
     }
 
     internal static TsqlHoverContext? ReadHover(string text, LanguagePosition position, string? defaultDatabase, CancellationToken cancellationToken = default) =>
@@ -2315,6 +2320,210 @@ internal static class TsqlScopeReader
         if (TsqlCatalog.ReservedKeywords.Contains(prev.Text)) return false;
         var clause = ActiveClauseKeyword(tokens, prevIdx, stmtFrom);
         return clause is TSqlTokenType.From or TSqlTokenType.Join;
+    }
+
+    /// <summary>
+    /// Whether the caret is where a new name may be written (<c>Site</c>) and the word there may be one (<c>Name</c>): a
+    /// source's alias (`FROM dbo.Orders o`, `JOIN (...) d`, `MERGE dbo.Target t`, `USING src s`), an alias after `AS`, a select
+    /// item's alias without `AS` (`SELECT COUNT(*) cnt`), a declared variable, a CTE's name or a table definition's column.
+    /// Enter keeps such a word instead of accepting a suggestion, so `o` never becomes `ORDER BY`. An unquoted reserved
+    /// keyword, or the start of a keyword that can follow there, is never a name; whether the word is one changes as it grows,
+    /// so a site's list is always asked for again.
+    /// </summary>
+    internal static (bool Site, bool Name) NewNameAt(IList<TSqlParserToken> tokens, TsqlSiteKind site, int prevIdx, int stmtFrom, string typed, bool quoted)
+    {
+        var followers = NewNameFollowers(tokens, site, prevIdx, stmtFrom);
+        if (followers is null) return (false, false);
+        if (typed.Length == 0) return (true, false);
+        var keyword = !quoted && (TsqlCatalog.ReservedKeywords.Contains(typed)
+            || followers.Any(follower => follower.StartsWith(typed, StringComparison.OrdinalIgnoreCase)));
+        return (true, !keyword);
+    }
+
+    /// <summary>The keywords that can follow at a new-name site (whose starts are not names), or null where no new name goes.</summary>
+    private static string[]? NewNameFollowers(IList<TSqlParserToken> tokens, TsqlSiteKind site, int prevIdx, int stmtFrom)
+    {
+        if (prevIdx < 0 || tokens[prevIdx].Offset < stmtFrom || site is TsqlSiteKind.None or TsqlSiteKind.Member) return null;
+        var prev = tokens[prevIdx];
+        if (site == TsqlSiteKind.LocalVariable)
+            return prev.TokenType == TSqlTokenType.Declare
+                || (prev.TokenType == TSqlTokenType.Comma && IsTopLevel(tokens, prevIdx, stmtFrom) && StatementStartsWith(tokens, stmtFrom, TSqlTokenType.Declare)) ? [] : null;
+        if (IsCteName(tokens, prevIdx, stmtFrom)) return CteFollowers;
+        if (IsColumnDefinition(tokens, prevIdx, stmtFrom)) return ColumnFollowers;
+        var clause = ActiveClauseKeyword(tokens, prevIdx, stmtFrom);
+        var mergeSource = site == TsqlSiteKind.Expression && InMergeSource(tokens, prevIdx, stmtFrom);
+        if (prev.TokenType == TSqlTokenType.As)
+            return site == TsqlSiteKind.Expression && (clause is TSqlTokenType.Select or TSqlTokenType.From or TSqlTokenType.Join || mergeSource) ? [] : null;
+        if (site == TsqlSiteKind.AfterFromTable || mergeSource) return IsSourceAliasSite(tokens, prevIdx, stmtFrom) ? [] : null;
+        return site == TsqlSiteKind.Expression && clause == TSqlTokenType.Select && IsSelectItemEnd(tokens, prevIdx, stmtFrom) ? SelectItemFollowers : null;
+    }
+
+    /// <summary>Words that can follow a select item: typing the start of one there is not taken for an alias (`SELECT a, b FR`).</summary>
+    private static readonly string[] SelectItemFollowers =
+        ["FROM", "INTO", "WHERE", "GROUP", "HAVING", "ORDER", "UNION", "EXCEPT", "INTERSECT", "OPTION", "FOR", "COLLATE", "AS", "OVER", "WINDOW", "WITHIN", "AT"];
+    private static readonly string[] CteFollowers = ["XMLNAMESPACES"];
+    private static readonly string[] ColumnFollowers = ["CONSTRAINT", "PRIMARY", "UNIQUE", "INDEX", "CHECK", "FOREIGN", "PERIOD"];
+
+    /// <summary>`prev` ends a source with no alias yet: the word after it is that alias or the next clause's keyword.</summary>
+    private static bool IsSourceAliasSite(IList<TSqlParserToken> tokens, int prevIdx, int stmtFrom)
+    {
+        var prev = tokens[prevIdx];
+        if (prev.TokenType == TSqlTokenType.RightParenthesis)
+        {
+            // A derived table, a function's call or OPENJSON(...) WITH (...) takes an alias; a table hint (`WITH (NOLOCK)`) follows the alias.
+            var open = MatchingOpenParen(tokens, prevIdx, stmtFrom);
+            if (open < 0) return false;
+            var beforeOpen = PrevNonTrivia(tokens, open);
+            if (beforeOpen < 0 || tokens[beforeOpen].TokenType != TSqlTokenType.With) return true;
+            var beforeWith = PrevNonTrivia(tokens, beforeOpen);
+            return beforeWith >= 0 && tokens[beforeWith].TokenType == TSqlTokenType.RightParenthesis;
+        }
+        if (!IsQuotedOrPlainIdent(prev) && prev.TokenType != TSqlTokenType.Variable) return false;
+        // `prev` is the source's name unless something that names a source comes before it (`Orders o |`, `AS o |`, `(...) d |`).
+        var before = PrevNonTrivia(tokens, prevIdx);
+        if (before < 0 || tokens[before].Offset < stmtFrom) return true;
+        var t = tokens[before];
+        var names = (IsQuotedOrPlainIdent(t) && !IsContextKeyword(t, "USING") && !IsContextKeyword(t, "MERGE"))
+            || t.TokenType is TSqlTokenType.Variable or TSqlTokenType.RightParenthesis or TSqlTokenType.As;
+        return !names;
+    }
+
+    /// <summary>`prev` ends a select item that has no alias yet (`SELECT o.Total |`, `SELECT COUNT(*) |`, `SELECT 1 |`).</summary>
+    private static bool IsSelectItemEnd(IList<TSqlParserToken> tokens, int prevIdx, int stmtFrom)
+    {
+        var prev = tokens[prevIdx];
+        var before = PrevNonTrivia(tokens, prevIdx);
+        var beforeType = before >= 0 && tokens[before].Offset >= stmtFrom ? tokens[before].TokenType : TSqlTokenType.None;
+        if (IsQuotedOrPlainIdent(prev) || prev.TokenType == TSqlTokenType.Variable)
+        {
+            // After `x AS a`, `x a`, `COUNT(*) a` or `TOP 5 WITH TIES`, `prev` is no expression's end.
+            if (before >= 0 && (IsQuotedOrPlainIdent(tokens[before]) || IsLiteral(beforeType)
+                || beforeType is TSqlTokenType.Variable or TSqlTokenType.RightParenthesis or TSqlTokenType.As or TSqlTokenType.With)) return false;
+        }
+        else if (prev.TokenType == TSqlTokenType.RightParenthesis)
+        {
+            var open = MatchingOpenParen(tokens, prevIdx, stmtFrom);
+            var beforeOpen = open < 0 ? -1 : PrevNonTrivia(tokens, open);
+            if (open < 0 || (beforeOpen >= 0 && tokens[beforeOpen].TokenType == TSqlTokenType.Top)) return false;
+        }
+        else if (prev.TokenType == TSqlTokenType.End) { /* `CASE ... END |`: the CASE scan below counts this END */ }
+        else if ((!IsLiteral(prev.TokenType) && prev.TokenType != TSqlTokenType.Null) || beforeType == TSqlTokenType.Top) return false;
+        // Inside a CASE expression the next word is WHEN, THEN, ELSE or END.
+        var depth = 0;
+        var ends = 0;
+        for (var i = prevIdx; i >= 0 && tokens[i].Offset >= stmtFrom; i--)
+        {
+            var t = tokens[i].TokenType;
+            if (t == TSqlTokenType.RightParenthesis) depth++;
+            else if (t == TSqlTokenType.LeftParenthesis) { if (depth-- == 0) return false; }
+            else if (depth > 0) continue;
+            else if (t == TSqlTokenType.End) ends++;
+            else if (t == TSqlTokenType.Case && ends-- == 0) return false;
+            else if (t == TSqlTokenType.Select) return true;
+        }
+        return false;
+    }
+
+    private static bool IsLiteral(TSqlTokenType type) =>
+        type is TSqlTokenType.Integer or TSqlTokenType.Numeric or TSqlTokenType.Real or TSqlTokenType.Money
+            or TSqlTokenType.AsciiStringLiteral or TSqlTokenType.UnicodeStringLiteral;
+
+    /// <summary>The caret is in a MERGE's target or USING source, before its ON.</summary>
+    private static bool InMergeSource(IList<TSqlParserToken> tokens, int fromIdx, int stmtFrom)
+    {
+        var depth = 0;
+        for (var i = fromIdx; i >= 0 && tokens[i].Offset >= stmtFrom; i--)
+        {
+            var tok = tokens[i];
+            if (IsTrivia(tok)) continue;
+            var t = tok.TokenType;
+            if (t == TSqlTokenType.RightParenthesis) { depth++; continue; }
+            if (t == TSqlTokenType.LeftParenthesis) { if (depth-- == 0) return false; continue; }
+            if (depth > 0) continue;
+            if (t == TSqlTokenType.Merge || IsContextKeyword(tok, "MERGE") || IsContextKeyword(tok, "USING")) return true;
+            if (t is TSqlTokenType.Select or TSqlTokenType.From or TSqlTokenType.Join or TSqlTokenType.On or TSqlTokenType.Where
+                or TSqlTokenType.Group or TSqlTokenType.Having or TSqlTokenType.Order or TSqlTokenType.Set or TSqlTokenType.Values
+                || IsContextKeyword(tok, "WHEN")) return false;
+        }
+        return false;
+    }
+
+    /// <summary>A CTE's name: `WITH |` opening the statement, or `, |` after a CTE before the statement's own query.</summary>
+    private static bool IsCteName(IList<TSqlParserToken> tokens, int prevIdx, int stmtFrom)
+    {
+        var first = StatementFirst(tokens, stmtFrom);
+        if (first < 0 || tokens[first].TokenType != TSqlTokenType.With) return false;
+        if (prevIdx == first) return true;
+        if (tokens[prevIdx].TokenType != TSqlTokenType.Comma || !IsTopLevel(tokens, prevIdx, stmtFrom)) return false;
+        var before = PrevNonTrivia(tokens, prevIdx);
+        if (before < 0 || tokens[before].TokenType != TSqlTokenType.RightParenthesis) return false;
+        var depth = 0;
+        for (var i = prevIdx; i > first; i--)
+        {
+            var t = tokens[i].TokenType;
+            if (t == TSqlTokenType.RightParenthesis) depth++;
+            else if (t == TSqlTokenType.LeftParenthesis) depth--;
+            else if (depth == 0 && t is TSqlTokenType.Select or TSqlTokenType.Insert or TSqlTokenType.Update or TSqlTokenType.Delete or TSqlTokenType.Merge) return false;
+        }
+        return true;
+    }
+
+    /// <summary>A column's name in a table's definition: `CREATE TABLE t (|`, `DECLARE @t TABLE (a INT, |`.</summary>
+    private static bool IsColumnDefinition(IList<TSqlParserToken> tokens, int prevIdx, int stmtFrom)
+    {
+        var prev = tokens[prevIdx].TokenType;
+        int open;
+        if (prev == TSqlTokenType.LeftParenthesis) open = prevIdx;
+        else if (prev == TSqlTokenType.Comma) open = InnermostOpenParen(tokens, prevIdx, stmtFrom);
+        else return false;
+        if (open < 0) return false;
+        var at = PrevNonTrivia(tokens, open);
+        while (at >= 0 && tokens[at].Offset >= stmtFrom && (IsQuotedOrPlainIdent(tokens[at]) || tokens[at].TokenType is TSqlTokenType.Dot or TSqlTokenType.Variable))
+            at = PrevNonTrivia(tokens, at);
+        return at >= 0 && tokens[at].Offset >= stmtFrom && tokens[at].TokenType == TSqlTokenType.Table;
+    }
+
+    private static int StatementFirst(IList<TSqlParserToken> tokens, int stmtFrom)
+    {
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            if (tokens[i].Offset < stmtFrom || IsTrivia(tokens[i]) || tokens[i].TokenType == TSqlTokenType.Semicolon) continue;
+            return tokens[i].TokenType == TSqlTokenType.EndOfFile ? -1 : i;
+        }
+        return -1;
+    }
+
+    private static bool StatementStartsWith(IList<TSqlParserToken> tokens, int stmtFrom, TSqlTokenType type)
+    {
+        var first = StatementFirst(tokens, stmtFrom);
+        return first >= 0 && tokens[first].TokenType == type;
+    }
+
+    /// <summary>No parenthesis is open between the statement's start and <paramref name="idx"/>.</summary>
+    private static bool IsTopLevel(IList<TSqlParserToken> tokens, int idx, int stmtFrom) => InnermostOpenParen(tokens, idx, stmtFrom) < 0;
+
+    private static int InnermostOpenParen(IList<TSqlParserToken> tokens, int idx, int stmtFrom)
+    {
+        var depth = 0;
+        for (var i = idx - 1; i >= 0 && tokens[i].Offset >= stmtFrom; i--)
+        {
+            var t = tokens[i].TokenType;
+            if (t == TSqlTokenType.RightParenthesis) depth++;
+            else if (t == TSqlTokenType.LeftParenthesis && depth-- == 0) return i;
+        }
+        return -1;
+    }
+
+    private static int MatchingOpenParen(IList<TSqlParserToken> tokens, int closeIdx, int stmtFrom)
+    {
+        var depth = 0;
+        for (var i = closeIdx; i >= 0 && tokens[i].Offset >= stmtFrom; i--)
+        {
+            var t = tokens[i].TokenType;
+            if (t == TSqlTokenType.RightParenthesis) depth++;
+            else if (t == TSqlTokenType.LeftParenthesis && --depth == 0) return i;
+        }
+        return -1;
     }
 
     private static bool IsInJoinOnCondition(IList<TSqlParserToken> tokens, int prevIdx, int stmtFrom)

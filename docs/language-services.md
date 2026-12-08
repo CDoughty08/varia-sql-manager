@@ -15,8 +15,18 @@ separate installation, path setting, or first-launch download.
 - **Completion.** **Ctrl+Space**, or a provider trigger character such as `.` (and `` ` `` in GoogleSQL). Suggestions use the query tab's
   connection and database; switching tabs does not change another editor's pending request. Suggestions show the identifier
   name with right-aligned kind/type metadata, with document-word suggestions (`wordBasedSuggestions`) disabled so comments and
-  unrelated words never pollute SQL lists. Accept suggestions with **Tab** or click; **Enter** inserts a newline so short
-  table aliases (such as `t`) are never hijacked by clause keywords.
+  unrelated words never pollute SQL lists. Accept suggestions with **Tab**, **Enter** or click. Enter starts a new line
+  instead when accepting would only keep what you typed:
+  - the highlighted suggestion is the typed word but for case or brackets (a typed `total` stays `total` rather than
+    becoming `[Total]`; a function's parentheses or a qualified name are still inserted);
+  - the typed word may be a new name and the list is still on the suggestion it opened on, so `FROM dbo.Orders o` never
+    becomes `ORDER BY`. New names are a table's or a `MERGE`/`USING` source's alias, an alias after `AS`, a select item's
+    alias without `AS` (unless the word starts a keyword that can follow it, such as `FR` for `FROM`), a declared
+    variable, a CTE's name and a table definition's column; in BigQuery, a table's alias. A reserved keyword typed in
+    full (`ORDER`, `GROUP`) is never one, so Enter accepts `ORDER BY`.
+
+  Arrow to a suggestion and Enter accepts it; Tab always accepts. **Accept IntelliSense suggestion on Enter** (Tools ›
+  Options › Text Editor › Monaco Advanced) is Smart by default; On makes Enter always accept, Off leaves it for new lines.
 - **Exact matches first.** A name that matches the typed word exactly, ignoring case and quoting (brackets or backticks),
   is listed and selected first, above names that merely start with it, fuzzy matches and system objects. Monaco's own
   scoring would otherwise prefer a prefix in the typed case (`orders` would rank `orders_archive` or a lower-case

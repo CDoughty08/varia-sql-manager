@@ -199,6 +199,55 @@ internal static class TsqlCompletionChecks
                 && !Has(afterFrom, "INT"),
                 "AfterFromTable completes valid FROM/JOIN continuation keywords");
 
+            // A word that may be a new alias is marked, so Enter keeps it (`o` never becomes `ORDER BY`); a clause keyword after
+            // an alias, an expression or an empty word is not.
+            foreach (var aliasSite in new[]
+            {
+                "SELECT * FROM dbo.Orders o|", "SELECT * FROM Orders o|", "SELECT * FROM [dbo].[Orders] o|", "SELECT * FROM @t x|",
+                "SELECT * FROM dbo.Orders o JOIN dbo.Customers c|", "SELECT * FROM dbo.Orders, dbo.Customers c|",
+                "SELECT * FROM (SELECT 1 AS n) d|", "SELECT * FROM dbo.Orders o CROSS APPLY dbo.fn(o.id) f|",
+                "SELECT * FROM dbo.Orders AS o|", "SELECT o.total AS t|", "SELECT COUNT(*) OVER (ORDER BY id) AS r|",
+                "SELECT COUNT(*) cnt|", "SELECT o.total tot|", "SELECT 1 n|", "SELECT (SELECT o.total tot|",
+                "SELECT * FROM OPENJSON(@j) WITH (a INT) j|", "SELECT * FROM dbo.Orders [o|]",
+                "MERGE dbo.Orders t|", "MERGE INTO dbo.Orders AS t|", "MERGE dbo.Orders AS t USING dbo.Stage s|",
+                "MERGE dbo.Orders AS t USING (SELECT 1 AS id) s|",
+                "DECLARE @tot|", "DECLARE @a INT, @tot|", "WITH c|", "WITH a AS (SELECT 1 AS n), b|",
+                "CREATE TABLE dbo.T (Id|", "CREATE TABLE dbo.T (a INT, b|", "DECLARE @t TABLE (a INT, b|",
+                "SELECT * FROM dbo.Orders ord|", "SELECT * FROM dbo.Orders [order|]", "SELECT x [Fr|]",
+                "SELECT CASE WHEN a = 1 THEN 'x' END status|", "SELECT NULL n|"
+            })
+            {
+                var marked = Complete(aliasSite);
+                check(marked.NewName == true && marked.IsIncomplete, $"a possible new alias is marked so Enter keeps it, and asked for again as it grows: {aliasSite}");
+            }
+            // Where a new name may go but the word is a keyword (or its start), or nothing is typed yet, the list is not marked
+            // but is still asked for again: `or` is a keyword, and `ord` that follows it an alias.
+            foreach (var keywordSite in new[]
+            {
+                "SELECT * FROM dbo.Orders |", "SELECT * FROM dbo.Orders or|", "SELECT COUNT(*) c|", "SELECT x AT|",
+                "WITH XMLN|", "CREATE TABLE dbo.T (Id INT, CONS|", "CREATE TABLE dbo.T (i|"
+            })
+            {
+                var keyword = Complete(keywordSite);
+                check(keyword.NewName is null && keyword.IsIncomplete, $"a keyword where a new name may go is not marked, and is asked for again: {keywordSite}");
+            }
+            foreach (var notAlias in new[]
+            {
+                "SELECT * FROM dbo.Orders o W|", "SELECT * FROM dbo.Orders AS o W|", "SELECT * FROM (SELECT 1 AS n) d W|",
+                "SELECT * FROM dbo.Orders o WITH (NOLOCK) W|", "SELECT * FROM dbo.Orders o |", "SELECT * FROM dbo.Ord|",
+                "SELECT o.to| FROM dbo.Orders o", "SELECT CAST(x AS IN|)", "SEL|", "CREATE VIEW v AS SEL|",
+                "SELECT * FROM dbo.Orders ORDER|", "SELECT * FROM dbo.Orders group|", "SELECT * FROM dbo.Orders LEFT|",
+                "SELECT a, b FR|", "SELECT COUNT(*) OV|", "SELECT a, b|", "SELECT a + b|", "SELECT x a b|",
+                "SELECT TOP 10 na|", "SELECT TOP (10) na|", "SELECT TOP 5 WITH TIES na|", "SELECT CASE WHEN a = 1 THEN b E|",
+                "SELECT * FROM dbo.Orders WHERE a = b|", "DECLARE @a INT = @b|", "SET @a = @b|",
+                "WITH a AS (SELECT 1 AS n) SELECT * FROM a WHERE x|", "MERGE dbo.Orders AS t USING dbo.Stage AS s ON t.id = s|",
+                "CREATE TABLE dbo.T (a DECIMAL(18, x|", "INSERT INTO dbo.Orders (i|"
+            })
+            {
+                var plain = Complete(notAlias);
+                check(plain.NewName is null, $"a suggestion site that is not a new alias is not marked: {notAlias}");
+            }
+
             var stmtStart = Complete("|");
             check(Has(stmtStart, "SELECT") && Has(stmtStart, "WITH") && Has(stmtStart, "DECLARE") && !Has(stmtStart, "WHERE"),
                 "StatementStart completes statement-starting keywords");

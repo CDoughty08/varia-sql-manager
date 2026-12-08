@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+#### Query editor
+
+- **Enter accepts IntelliSense suggestions:** Enter now accepts the highlighted suggestion in SQL and BigQuery editors, as Tab does. It still starts a new line when accepting would only keep what you typed: a name typed in full, or a new name such as the alias `o` in `FROM dbo.Orders o` (until you arrow to a suggestion). Tools › Options › Text Editor › Monaco Advanced › Accept IntelliSense suggestion on Enter switches it to On (always accept) or Off (Tab only).
+
 ## [0.11.0] - 2026-12-07
 
 SSIS Studio for cross\-platform SSIS authoring, packaging, deployment and local, \.NET, remote Windows and hybrid execution; proxy settings and Linux \.deb packaging; virtualized Monaco Messages and T\-SQL syntax parsing; execution plan cost percentages and retained canvas geometry; Table Designer hot exit; expired password changes and Reconnect All; and a broad reliability and performance pass across the workbench\.

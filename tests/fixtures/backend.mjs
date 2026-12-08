@@ -2786,6 +2786,11 @@ async function workbench(id, method, params, credit) {
         { label: 'hiProperty', kind: 10, sortText: '999-property' },
         { label: 'hi', kind: 3, sortText: '001-exact' }
       ], isIncomplete: false })
+      // A table's alias site: clause keywords, and a word the backend reads as a possible new name.
+      if (await controlled('language-alias')) return respond(id, { items: [
+        { label: 'ORDER BY', kind: 14, insertText: 'ORDER BY', sortText: '1' },
+        { label: 'OPTION', kind: 14, insertText: 'OPTION', sortText: '2' }
+      ], isIncomplete: true, newName: true })
       const label = params.context.connectionId ? `Customer${params.context.database === 'AppData' ? 'AppData' : 'Master'}` : 'Customer'
       const items = [{ label, kind: 7, detail: `${params.context.database ?? 'offline'}.${label} (fake language service)`, insertText: label }]
       if (await controlled('language-widget-overflow')) items.push(...Array.from({ length: 9 }, (_, index) => ({ label: `${label}${index}`, kind: 5, insertText: `${label}${index}`, sortText: `z${index}` })))
