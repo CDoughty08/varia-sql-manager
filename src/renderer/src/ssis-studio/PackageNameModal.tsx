@@ -1,0 +1,140 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import Icon from '../Icon'
+
+export interface PackageNameModalProps {
+  readonly open: boolean
+  readonly mode: 'create' | 'rename'
+  readonly projectName: string
+  readonly initialName: string
+  readonly busy: boolean
+  readonly error: string
+  readonly onSubmit: (name: string) => void
+  readonly onClose: () => void
+}
+
+const invalidChars = /[\\/:*?"<>|\u0000-\u001f]/
+const reservedWindows = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i
+
+function validatePackageInput(raw: string): string | null {
+  const trimmed = raw.trim()
+  const base = trimmed.toLowerCase().endsWith('.dtsx') ? trimmed.slice(0, -5).trim() : trimmed
+  if (!base) return 'Enter a package name.'
+  if (base.length > 120) return 'Package name must be 120 characters or fewer.'
+  if (invalidChars.test(base) || base === '.' || base === '..') return 'Package name contains invalid filename characters.'
+  if (base.endsWith('.') || base.endsWith(' ')) return 'Package name cannot end with a dot or space.'
+  if (reservedWindows.test(base) || base.toLowerCase() === '.git') return 'Package name uses a reserved filename.'
+  return null
+}
+
+/** Calm Pro modal dialog for creating a new SSIS package or renaming an existing package. */
+export default function PackageNameModal({
+  open,
+  mode,
+  projectName,
+  initialName,
+  busy,
+  error,
+  onSubmit,
+  onClose
+}: PackageNameModalProps) {
+  const [value, setValue] = useState(initialName)
+  const [validationError, setValidationError] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const stripped = initialName.toLowerCase().endsWith('.dtsx') ? initialName.slice(0, -5) : initialName
+    setValue(stripped)
+    setValidationError('')
+    const timer = window.setTimeout(() => {
+      inputRef.current?.focus()
+      inputRef.current?.select()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [open, initialName])
+
+  if (!open) return null
+
+  const normalizedPreview = (() => {
+    const trimmed = value.trim()
+    const base = trimmed.toLowerCase().endsWith('.dtsx') ? trimmed.slice(0, -5).trim() : trimmed
+    return base ? `${base}.dtsx` : ''
+  })()
+
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault()
+    if (busy) return
+    const err = validatePackageInput(value)
+    if (err) {
+      setValidationError(err)
+      return
+    }
+    setValidationError('')
+    onSubmit(value.trim())
+  }
+
+  const displayError = validationError || error
+
+  return <div
+    className="modal-backdrop"
+    role="presentation"
+    onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose() }}
+    onKeyDown={event => { if (event.key === 'Escape' && !busy) onClose() }}
+  >
+    <div
+      className="modal-card ssis-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ssis-pkg-modal-title"
+      data-ssis-package-name-modal=""
+    >
+      <div className="modal-header">
+        <div className="modal-title-row">
+          <Icon name="ssis-package" />
+          <h2 id="ssis-pkg-modal-title">
+            {mode === 'create' ? 'New SSIS Package' : 'Rename SSIS Package'}
+          </h2>
+        </div>
+        <button type="button" className="ui-button icon-button" aria-label="Close dialog" disabled={busy} onClick={onClose}>
+          <Icon name="close" />
+        </button>
+      </div>
+      <form className="ssis-modal-body" onSubmit={handleSubmit}>
+        <p className="ssis-modal-intro">
+          {mode === 'create'
+            ? <>Create a new <code>.dtsx</code> package in <strong>{projectName}</strong>.</>
+            : <>Rename package in <strong>{projectName}</strong> and update <code>.dtproj</code>.</>}
+        </p>
+        <label className="ssis-field">
+          <span className="ssis-field-label">Package name</span>
+          <input
+            ref={inputRef}
+            type="text"
+            className="ui-input"
+            value={value}
+            maxLength={128}
+            placeholder="LoadCustomers"
+            disabled={busy}
+            onChange={event => {
+              setValue(event.target.value)
+              if (validationError) setValidationError('')
+            }}
+          />
+          {normalizedPreview && <span className="ssis-field-hint">File: <code>{normalizedPreview}</code></span>}
+        </label>
+        {displayError && <div className="ssis-modal-error" role="alert">
+          <Icon name="warning" />
+          <span>{displayError}</span>
+        </div>}
+        <div className="modal-footer">
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="ui-button primary" disabled={busy}>
+            {mode === 'create' ? 'Create Package' : 'Rename Package'}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+}

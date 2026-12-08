@@ -4,11 +4,15 @@ import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import {
   ssisCancelSchema,
+  ssisCreatePackageSchema,
   ssisCreateProjectSchema,
+  ssisDuplicatePackageSchema,
   ssisOptionalProjectIdSchema,
+  ssisPackageTargetSchema,
   ssisPinRecentSchema,
   ssisProjectIdSchema,
   ssisRecentIdSchema,
+  ssisRenamePackageSchema,
   ssisSetSecretSchema,
   ssisUnlockProjectSchema,
   ssisVaultEntryIdSchema
@@ -187,6 +191,52 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
     const { projectId, requestId } = ssisProjectIdSchema.parse(arg)
     return session.loadProject(projectId, requestId)
   }, 'Could not load SSIS project.')
+
+  register('varia:ssis-studio-refresh-project', async arg => {
+    const { projectId } = ssisProjectIdSchema.parse(arg)
+    return session.refreshProject(projectId)
+  }, 'Could not refresh SSIS project.')
+
+  register('varia:ssis-studio-create-package', async arg => {
+    const input = ssisCreatePackageSchema.parse(arg)
+    return session.createPackage(input)
+  }, 'Could not create SSIS package.')
+
+  register('varia:ssis-studio-add-existing-package-dialog', async arg => {
+    const { projectId, requestId } = ssisProjectIdSchema.parse(arg)
+    const win = getWindow()
+    const options: Electron.OpenDialogOptions = {
+      title: 'Add Existing SSIS Package',
+      properties: ['openFile'],
+      filters: [{ name: 'SSIS Packages', extensions: ['dtsx'] }]
+    }
+    const picked = win && !win.isDestroyed()
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options)
+    if (picked.canceled || picked.filePaths.length === 0) return null
+    return session.addExistingPackageFromDialogPath(projectId, picked.filePaths[0], requestId)
+  }, 'Could not add existing SSIS package.')
+
+  register('varia:ssis-studio-rename-package', async arg => {
+    const input = ssisRenamePackageSchema.parse(arg)
+    return session.renamePackage(input)
+  }, 'Could not rename SSIS package.')
+
+  register('varia:ssis-studio-duplicate-package', async arg => {
+    const input = ssisDuplicatePackageSchema.parse(arg)
+    return session.duplicatePackage(input)
+  }, 'Could not duplicate SSIS package.')
+
+  register('varia:ssis-studio-delete-package', async arg => {
+    const input = ssisPackageTargetSchema.parse(arg)
+    deps.execution?.scrubDataViewers({ packageId: input.packageId })
+    return session.deletePackage(input)
+  }, 'Could not delete SSIS package.')
+
+  register('varia:ssis-studio-set-entry-point-package', async arg => {
+    const input = ssisPackageTargetSchema.parse(arg)
+    return session.setEntryPointPackage(input)
+  }, 'Could not set package as entry point.')
 
   register('varia:ssis-studio-unload-project', async arg => {
     const { projectId } = ssisProjectIdSchema.parse(arg)

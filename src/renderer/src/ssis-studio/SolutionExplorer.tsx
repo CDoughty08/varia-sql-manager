@@ -14,9 +14,10 @@ import type { Platform } from '../../../shared/commands/keybindings'
 import type { IconId } from '../../../shared/icons'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
-import type { SsisExplorerTarget } from '../menus/targets'
+import type { SsisExplorerFolderKind, SsisExplorerTarget } from '../menus/targets'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import TrustBanner from './TrustBanner'
+import { sortSsisByName } from './sort'
 
 export interface SolutionExplorerProps {
   readonly platform: Platform
@@ -172,6 +173,10 @@ export default function SolutionExplorer({
     () => ssisStudio?.getSnapshot?.().blueprints ?? emptyBlueprints,
     [ssisStudio]
   )
+  const getFolderToggleSnapshot = useCallback(
+    () => ssisStudio?.getSnapshot?.().folderToggleRequest ?? null,
+    [ssisStudio]
+  )
   const storeSharedScripts = useSyncExternalStore(
     subscribeStudio,
     getSharedScriptsSnapshot,
@@ -182,6 +187,12 @@ export default function SolutionExplorer({
     getBlueprintsSnapshot,
     getBlueprintsSnapshot
   )
+  const folderToggleRequest = useSyncExternalStore(
+    subscribeStudio,
+    getFolderToggleSnapshot,
+    getFolderToggleSnapshot
+  )
+  const lastFolderToggleSeqRef = useRef(folderToggleRequest?.seq ?? 0)
   const sharedScripts = sharedScriptsProp ?? storeSharedScripts
   const blueprints = blueprintsProp ?? storeBlueprints
   const [expanded, setExpanded] = useState<Readonly<Record<string, boolean>>>({
@@ -194,12 +205,16 @@ export default function SolutionExplorer({
   const hasWorkspace = workspace.kind !== 'none'
 
   const filteredSharedScripts = useMemo(
-    () => sharedScripts.filter(entry => matchesQuery(query, entry.name, entry.sourcePath, entry.usageSummary)),
+    () => sortSsisByName(
+      sharedScripts.filter(entry => matchesQuery(query, entry.name, entry.sourcePath, entry.usageSummary))
+    ),
     [sharedScripts, query]
   )
 
   const filteredBlueprints = useMemo(
-    () => blueprints.filter(bp => matchesQuery(query, bp.name, bp.description, bp.kind, bp.version)),
+    () => sortSsisByName(
+      blueprints.filter(bp => matchesQuery(query, bp.name, bp.description, bp.kind, bp.version))
+    ),
     [blueprints, query]
   )
 
@@ -209,11 +224,19 @@ export default function SolutionExplorer({
   }, [workspace.kind, workspace.standalonePackage, query])
 
   const filteredProjects = useMemo(() => {
-    return workspace.projects.map(project => {
-      const filteredPackages = project.packages.filter(pkg => matchesQuery(query, project.name, pkg.name, pkg.relativePath))
-      const filteredConns = project.connectionManagers.filter(conn => matchesQuery(query, project.name, conn.name, conn.creationName))
-      const filteredScripts = project.externalScripts.filter(script => matchesQuery(query, project.name, script.name, script.taskName, script.packageName))
-      const filteredLayouts = project.variaLayouts.filter(layout => matchesQuery(query, project.name, layout.name))
+    return sortSsisByName(workspace.projects).map(project => {
+      const filteredPackages = sortSsisByName(
+        project.packages.filter(pkg => matchesQuery(query, project.name, pkg.name, pkg.relativePath))
+      )
+      const filteredConns = sortSsisByName(
+        project.connectionManagers.filter(conn => matchesQuery(query, project.name, conn.name, conn.creationName))
+      )
+      const filteredScripts = sortSsisByName(
+        project.externalScripts.filter(script => matchesQuery(query, project.name, script.name, script.taskName, script.packageName))
+      )
+      const filteredLayouts = sortSsisByName(
+        project.variaLayouts.filter(layout => matchesQuery(query, project.name, layout.name))
+      )
       const paramsMatches = project.hasProjectParams && matchesQuery(query, project.name, 'Project.params')
       const projectMatches = matchesQuery(query, project.name, project.relativePath)
       const hasChildMatch = paramsMatches || filteredPackages.length > 0 || filteredConns.length > 0 || filteredScripts.length > 0 || filteredLayouts.length > 0
@@ -308,9 +331,15 @@ export default function SolutionExplorer({
     })
   }, [hasWorkspace, workspace.solutionId, workspace.projects])
 
-  const toggleNode = (key: string) => {
+  const toggleNode = useCallback((key: string) => {
     setExpanded(prev => ({ ...prev, [key]: !(prev[key] ?? (key === 'folder:shared-scripts' || key === 'folder:blueprints')) }))
-  }
+  }, [])
+
+  useEffect(() => {
+    if (!folderToggleRequest || folderToggleRequest.seq === lastFolderToggleSeqRef.current) return
+    lastFolderToggleSeqRef.current = folderToggleRequest.seq
+    toggleNode(folderToggleRequest.key)
+  }, [folderToggleRequest, toggleNode])
 
   const collapseAll = () => {
     setExpanded({
@@ -483,8 +512,13 @@ export default function SolutionExplorer({
     }
     const nodeKind = row.getAttribute('data-ssis-node-kind') as SsisExplorerTarget['nodeKind'] | null
     if (!nodeKind) return null
+    const folderKind = (row.getAttribute('data-ssis-folder-kind') ?? undefined) as SsisExplorerFolderKind | undefined
+    const folderKey = nodeKind === 'folder' ? (row.getAttribute('data-ssis-node-key') ?? undefined) : undefined
+    const folderExpanded = nodeKind === 'folder' ? row.getAttribute('aria-expanded') === 'true' : undefined
     const projectId = row.getAttribute('data-ssis-project-id') ?? undefined
     const packageId = row.getAttribute('data-ssis-package-id') ?? undefined
+    const packageEntryPoint = nodeKind === 'package' ? row.getAttribute('data-ssis-package-entry-point') === 'true' : undefined
+    const connectionId = row.getAttribute('data-ssis-connection-id') ?? undefined
     const blueprintName = row.getAttribute('data-ssis-blueprint-name') ?? undefined
     const relativePath = row.getAttribute('data-ssis-relative-path') ?? undefined
     const project = projectId ? workspace.projects.find(item => item.id === projectId) : undefined
@@ -492,8 +526,13 @@ export default function SolutionExplorer({
       kind: 'ssisExplorer',
       nodeKind,
       rootId,
+      ...(folderKind ? { folderKind } : {}),
+      ...(folderKey ? { folderKey } : {}),
+      ...(folderExpanded !== undefined ? { folderExpanded } : {}),
       ...(projectId ? { projectId } : {}),
       ...(packageId ? { packageId } : {}),
+      ...(packageEntryPoint !== undefined ? { packageEntryPoint } : {}),
+      ...(connectionId ? { connectionId } : {}),
       ...(blueprintName ? { blueprintName } : {}),
       ...(relativePath ? { relativePath } : {}),
       ...(project ? { projectState: project.state, isStartup: project.startup, trusted: project.trusted } : { trusted: workspace.trusted })
@@ -657,6 +696,7 @@ export default function SolutionExplorer({
               aria-expanded={sharedExpanded}
               aria-selected={selectedNodeKey === sharedFolderKey}
               data-ssis-node-kind="folder"
+              data-ssis-folder-kind="sharedScripts"
               title="Linked Shared Scripts (shared-scripts/)"
               onClick={() => { onSelectNode(sharedFolderKey); toggleNode(sharedFolderKey) }}
             >
@@ -719,6 +759,7 @@ export default function SolutionExplorer({
               aria-expanded={bpExpanded}
               aria-selected={selectedNodeKey === bpFolderKey}
               data-ssis-node-kind="folder"
+              data-ssis-folder-kind="blueprints"
               title="Cross-Project Control Flow & Data Flow Blueprints (blueprints/)"
               onClick={() => { onSelectNode(bpFolderKey); toggleNode(bpFolderKey) }}
             >
@@ -938,6 +979,7 @@ export default function SolutionExplorer({
                   aria-expanded={connExpanded}
                   aria-selected={selectedNodeKey === connFolderKey}
                   data-ssis-node-kind="folder"
+                  data-ssis-folder-kind="connections"
                   data-ssis-project-id={project.id}
                   onClick={() => { onSelectNode(connFolderKey); toggleNode(connFolderKey) }}
                 >
@@ -962,6 +1004,7 @@ export default function SolutionExplorer({
                     aria-selected={selectedNodeKey === key}
                     data-ssis-node-kind="connection"
                     data-ssis-project-id={project.id}
+                    data-ssis-connection-id={conn.id}
                     title={`${conn.name} (${conn.creationName})`}
                     onClick={() => onSelectNode(key)}
                   >
@@ -983,6 +1026,7 @@ export default function SolutionExplorer({
                   aria-expanded={pkgExpanded}
                   aria-selected={selectedNodeKey === pkgFolderKey}
                   data-ssis-node-kind="folder"
+                  data-ssis-folder-kind="packages"
                   data-ssis-project-id={project.id}
                   onClick={() => { onSelectNode(pkgFolderKey); toggleNode(pkgFolderKey) }}
                 >
@@ -1008,6 +1052,7 @@ export default function SolutionExplorer({
                     data-ssis-node-kind="package"
                     data-ssis-project-id={project.id}
                     data-ssis-package-id={pkg.id}
+                    data-ssis-package-entry-point={pkg.entryPoint ? 'true' : 'false'}
                     data-ssis-relative-path={pkg.relativePath}
                     title={`${pkg.relativePath} (${pkg.executableCount} executables)`}
                     onClick={() => onSelectNode(key)}
@@ -1032,6 +1077,7 @@ export default function SolutionExplorer({
                   aria-expanded={scriptExpanded}
                   aria-selected={selectedNodeKey === scriptFolderKey}
                   data-ssis-node-kind="folder"
+                  data-ssis-folder-kind="scripts"
                   data-ssis-project-id={project.id}
                   onClick={() => { onSelectNode(scriptFolderKey); toggleNode(scriptFolderKey) }}
                 >
@@ -1086,6 +1132,7 @@ export default function SolutionExplorer({
                   aria-expanded={layoutExpanded}
                   aria-selected={selectedNodeKey === layoutFolderKey}
                   data-ssis-node-kind="folder"
+                  data-ssis-folder-kind="layouts"
                   data-ssis-project-id={project.id}
                   onClick={() => { onSelectNode(layoutFolderKey); toggleNode(layoutFolderKey) }}
                 >

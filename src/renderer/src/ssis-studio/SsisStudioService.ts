@@ -28,10 +28,13 @@ import type {
 import { applyRemoteWinFormsEvent, type RemoteWinFormsSessionView } from './RemoteWinFormsModal'
 import type { ApiResult, OpenSsisLaunchFile, SsisStudioApi, VariaApi } from '../../../shared/contracts'
 import type {
+  SsisCreatePackageInput,
   SsisCreateProjectInput,
+  SsisDuplicatePackageInput,
   SsisPickedFolder,
   SsisProjectSummary,
   SsisRecentView,
+  SsisRenamePackageInput,
   SsisSetSecretInput,
   SsisUnlockProjectInput,
   SsisUnlockProjectResult,
@@ -310,6 +313,18 @@ export interface SsisStudioSnapshot {
   readonly remoteWinFormsSession: RemoteWinFormsSessionView | null
   readonly newProjectModalOpen: boolean
   readonly newProjectMode: 'newSolution' | 'addToSolution'
+  readonly packageNameModal: {
+    readonly mode: 'create' | 'rename'
+    readonly projectId: string
+    readonly packageId?: string
+    readonly initialName: string
+  } | null
+  readonly deleteConfirmModal: (
+    | { readonly kind: 'package'; readonly projectId: string; readonly packageId: string; readonly name: string }
+    | { readonly kind: 'connection'; readonly input: SsisDeleteConnectionManagerInput; readonly name: string }
+  ) | null
+  readonly folderToggleRequest: { readonly seq: number; readonly key: string } | null
+  readonly openVariablesRequest: { readonly seq: number; readonly projectId?: string; readonly packageId: string; readonly packageName: string } | null
   readonly dirtyDocuments: readonly SsisDirtyDocument[]
   readonly activeTab: 'overview' | 'connections'
   readonly connectionsByProject: Readonly<Record<string, readonly SsisConnectionManagerView[]>>
@@ -591,6 +606,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       remoteWinFormsSession: null,
       newProjectModalOpen: false,
       newProjectMode: 'newSolution',
+      packageNameModal: null,
+      deleteConfirmModal: null,
+      folderToggleRequest: null,
+      openVariablesRequest: null,
       dirtyDocuments: [],
       activeTab: 'overview',
       connectionsByProject: {},
@@ -1512,6 +1531,191 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   clearNotice(): void { this.patch({ notice: '' }) }
   showNotice(notice: string): void { this.patch({ notice }) }
   setActiveTab(activeTab: 'overview' | 'connections'): void { this.patch({ activeTab }) }
+
+  openNewPackageModal(projectId: string): void {
+    this.workspace?.switchTo('ssis')
+    this.patch({
+      packageNameModal: { mode: 'create', projectId, initialName: '' },
+      error: ''
+    })
+  }
+
+  openRenamePackageModal(projectId: string, packageId: string, currentName: string): void {
+    this.workspace?.switchTo('ssis')
+    this.patch({
+      packageNameModal: { mode: 'rename', projectId, packageId, initialName: currentName },
+      error: ''
+    })
+  }
+
+  closePackageNameModal(): void {
+    this.patch({ packageNameModal: null })
+  }
+
+  requestDeletePackage(projectId: string, packageId: string, name: string): void {
+    this.workspace?.switchTo('ssis')
+    this.patch({ deleteConfirmModal: { kind: 'package', projectId, packageId, name }, error: '' })
+  }
+
+  requestDeleteConnection(input: SsisDeleteConnectionManagerInput, name: string): void {
+    this.workspace?.switchTo('ssis')
+    this.patch({ deleteConfirmModal: { kind: 'connection', input, name }, error: '' })
+  }
+
+  closeDeleteConfirmModal(): void {
+    this.patch({ deleteConfirmModal: null })
+  }
+
+  async confirmDeleteModal(): Promise<void> {
+    const modal = this.getSnapshot().deleteConfirmModal
+    if (!modal) return
+    this.patch({ deleteConfirmModal: null })
+    if (modal.kind === 'package') {
+      await this.deletePackage(modal.projectId, modal.packageId, modal.name)
+    } else {
+      await this.deleteConnection(modal.input)
+    }
+  }
+
+  requestToggleFolder(key: string): void {
+    const prev = this.getSnapshot().folderToggleRequest
+    this.patch({ folderToggleRequest: { seq: (prev?.seq ?? 0) + 1, key } })
+  }
+
+  requestOpenPackageVariables(projectId: string | undefined, packageId: string, packageName: string): void {
+    const prev = this.getSnapshot().openVariablesRequest
+    this.workspace?.switchTo('ssis')
+    this.patch({
+      openVariablesRequest: {
+        seq: (prev?.seq ?? 0) + 1,
+        ...(projectId ? { projectId } : {}),
+        packageId,
+        packageName
+      }
+    })
+  }
+
+  async refreshProject(projectId: string): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.refreshProject) return
+    await this.runBusy(async () => {
+      const workspace = unwrap(await ssis.refreshProject!(projectId))
+      this.applyWorkspace(workspace)
+      await this.refreshConnections(projectId)
+      this.patch({ notice: 'Refreshed project items.' })
+    })
+  }
+
+  async createPackage(input: SsisCreatePackageInput): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.createPackage) return
+    await this.runBusy(async () => {
+      const res = unwrap(await ssis.createPackage!(input))
+      this.applyWorkspace(res.workspace)
+      this.patch({
+        packageNameModal: null,
+      deleteConfirmModal: null,
+        selectedNodeKey: `pkg:${input.projectId}:${res.packageId}`,
+        notice: `Created package "${res.packageName}".`
+      })
+      this.openPackage({ id: res.packageId, name: res.packageName, projectId: input.projectId })
+    })
+  }
+
+  async addExistingPackage(projectId: string): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.addExistingPackageDialog) return
+    await this.runBusy(async () => {
+      const res = unwrap(await ssis.addExistingPackageDialog!(projectId))
+      if (!res) return
+      this.applyWorkspace(res.workspace)
+      this.patch({
+        selectedNodeKey: `pkg:${projectId}:${res.packageId}`,
+        notice: `Added package "${res.packageName}".`
+      })
+      this.openPackage({ id: res.packageId, name: res.packageName, projectId })
+    })
+  }
+
+  async renamePackage(input: SsisRenamePackageInput): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.renamePackage) return
+    const wasOpen = this.getSnapshot().openPackages.some(p => p.id === input.packageId)
+    await this.runBusy(async () => {
+      const res = unwrap(await ssis.renamePackage!(input))
+      this.applyWorkspace(res.workspace)
+      this.patch({
+        packageNameModal: null,
+      deleteConfirmModal: null,
+        selectedNodeKey: `pkg:${input.projectId}:${res.packageId}`,
+        notice: `Renamed package to "${res.packageName}".`
+      })
+      if (wasOpen) {
+        this.openPackage({ id: res.packageId, name: res.packageName, projectId: input.projectId })
+      }
+    })
+  }
+
+  async duplicatePackage(input: SsisDuplicatePackageInput): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.duplicatePackage) return
+    await this.runBusy(async () => {
+      const res = unwrap(await ssis.duplicatePackage!(input))
+      this.applyWorkspace(res.workspace)
+      this.patch({
+        selectedNodeKey: `pkg:${input.projectId}:${res.packageId}`,
+        notice: `Duplicated package as "${res.packageName}".`
+      })
+    })
+  }
+
+  async deletePackage(projectId: string, packageId: string, packageName: string): Promise<boolean> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.deletePackage) return false
+    let deleted = false
+    await this.runBusy(async () => {
+      const res = unwrap(await ssis.deletePackage!({ projectId, packageId }))
+      this.applyWorkspace(res.workspace)
+      this.patch({ notice: `Deleted package "${packageName}".` })
+      deleted = true
+    })
+    return deleted
+  }
+
+  async setEntryPointPackage(projectId: string, packageId: string, packageName?: string): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.setEntryPointPackage) return
+    await this.runBusy(async () => {
+      const workspace = unwrap(await ssis.setEntryPointPackage!({ projectId, packageId }))
+      this.applyWorkspace(workspace)
+      this.patch({ notice: packageName ? `Set "${packageName}" as project entry point.` : 'Updated project entry point.' })
+    })
+  }
+
+  async resolveConnectionView(projectId: string, connectionSummaryId: string): Promise<SsisConnectionManagerView | undefined> {
+    const matchFromList = (list: readonly SsisConnectionManagerView[]): SsisConnectionManagerView | undefined => {
+      const direct = list.find(c => c.id === connectionSummaryId)
+      if (direct) return direct
+      const project = this.projectById(projectId)
+      const summary = project?.connectionManagers.find(c => c.id === connectionSummaryId)
+      if (!summary) return undefined
+      const relLower = summary.relativePath.replaceAll('\\', '/').toLowerCase()
+      return list.find(c =>
+        c.scope === 'project' && (
+          (c.relativePath && c.relativePath.replaceAll('\\', '/').toLowerCase() === relLower)
+          || c.name.toLowerCase() === summary.name.toLowerCase()
+        )
+      )
+    }
+    const existing = this.getSnapshot().connectionsByProject[projectId]
+    if (existing) {
+      const found = matchFromList(existing)
+      if (found) return found
+    }
+    await this.refreshConnections(projectId)
+    const refreshed = this.getSnapshot().connectionsByProject[projectId] ?? []
+    return matchFromList(refreshed)
+  }
 
   openConnectionsTab(): void {
     this.workspace?.switchTo('ssis')

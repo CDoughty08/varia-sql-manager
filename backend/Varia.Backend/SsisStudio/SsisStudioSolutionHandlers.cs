@@ -156,7 +156,10 @@ internal static class SsisProjectInspector
 
         if (unlocked)
         {
-            foreach (var entry in project.Packages.Take(SsisStudioLimits.MaxPackagesPerProject))
+            foreach (var entry in project.Packages
+                .OrderBy(static p => p.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(static p => p.RelativePath, StringComparer.OrdinalIgnoreCase)
+                .Take(SsisStudioLimits.MaxPackagesPerProject))
             {
                 var rel = SsisPathGuard.NormalizeRelativeSsisPath(entry.RelativePath);
                 var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, rel);
@@ -196,7 +199,10 @@ internal static class SsisProjectInspector
                     hasSidecar));
             }
 
-            foreach (var conn in project.ConnectionManagers.Take(SsisStudioLimits.MaxConnectionsPerProject))
+            foreach (var conn in project.ConnectionManagers
+                .OrderBy(static c => c.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(static c => c.RelativePath, StringComparer.OrdinalIgnoreCase)
+                .Take(SsisStudioLimits.MaxConnectionsPerProject))
             {
                 var rel = SsisPathGuard.NormalizeRelativeSsisPath(conn.RelativePath);
                 var resolvedConn = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, rel);
@@ -367,7 +373,10 @@ internal static class SsisProjectInspector
             || !Directory.Exists(scriptsDir))
             return;
 
-        foreach (var file in Directory.EnumerateFiles(scriptsDir, "*.cs", SearchOption.AllDirectories))
+        var enumerated = Directory.EnumerateFiles(scriptsDir, "*.cs", SearchOption.AllDirectories)
+            .OrderBy(static f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)
+            .ThenBy(static f => f, StringComparer.OrdinalIgnoreCase);
+        foreach (var file in enumerated)
         {
             if (target.Count >= SsisStudioLimits.MaxScriptsPerProject) break;
             if (!SsisPathGuard.TryResolveContainedPath(canonicalProjectDir, file, out var safeFile, out _))
@@ -398,7 +407,7 @@ internal static class SsisProjectInspector
                 continue;
             }
 
-            foreach (var sub in subdirs)
+            foreach (var sub in subdirs.OrderBy(static d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase).ThenBy(static d => d, StringComparer.OrdinalIgnoreCase))
             {
                 var name = Path.GetFileName(sub);
                 if (name.Equals(".git", StringComparison.OrdinalIgnoreCase)) continue;
@@ -407,7 +416,10 @@ internal static class SsisProjectInspector
 
                 if (name.Equals(".varia", StringComparison.OrdinalIgnoreCase))
                 {
-                    foreach (var file in Directory.EnumerateFiles(safeSub, "*.varia.json", SearchOption.TopDirectoryOnly))
+                    var layoutFiles = Directory.EnumerateFiles(safeSub, "*.varia.json", SearchOption.TopDirectoryOnly)
+                        .OrderBy(static f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(static f => f, StringComparer.OrdinalIgnoreCase);
+                    foreach (var file in layoutFiles)
                     {
                         if (target.Count >= SsisStudioLimits.MaxLayoutsPerProject) break;
                         if (!SsisPathGuard.TryResolveContainedPath(canonicalProjectDir, file, out var safeFile, out _))
@@ -422,6 +434,11 @@ internal static class SsisProjectInspector
                 }
             }
         }
+        target.Sort(static (a, b) =>
+        {
+            var cmp = StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+            return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.RelativePath, b.RelativePath);
+        });
     }
 }
 
@@ -449,7 +466,10 @@ internal sealed class OpenSolutionHandler(SsisStudioWorkspaceState state) : ISsi
         var sessionId = state.CreateOrGetSession();
         var projects = new List<SsisStudioSolutionProjectEntryDto>();
 
-        foreach (var project in solution.SsisProjects.Take(SsisStudioLimits.MaxProjectsPerSolution))
+        foreach (var project in solution.SsisProjects
+            .OrderBy(static p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(static p => p.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .Take(SsisStudioLimits.MaxProjectsPerSolution))
         {
             var rel = project.RelativePath.Replace('\\', '/');
             var isExternal = rel.StartsWith("../", StringComparison.Ordinal)

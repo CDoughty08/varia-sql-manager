@@ -93,7 +93,7 @@ async function scaffoldMultiProjectSolution(rootDir) {
         </SSIS:Properties>
         <SSIS:Packages>
           <SSIS:Package SSIS:Name="LoadSales.dtsx" SSIS:EntryPoint="1" />
-          <SSIS:Package SSIS:Name="CrossPlatformDemo.dtsx" SSIS:EntryPoint="1" />
+          <SSIS:Package SSIS:Name="CrossPlatformDemo.dtsx" SSIS:EntryPoint="0" />
         </SSIS:Packages>
         <SSIS:ConnectionManagers>
           <SSIS:ConnectionManager SSIS:Name="WarehouseSql.conmgr" />
@@ -451,8 +451,15 @@ try {
   page.setDefaultTimeout(15000)
   page.on('pageerror', error => failures.push(error.message))
 
+  const screenshotDir = process.env.VARIA_PR4_SCREENSHOT_DIR
+  const captureShot = async name => {
+    if (!screenshotDir) return
+    await mkdir(screenshotDir, { recursive: true })
+    await page.screenshot({ path: join(screenshotDir, name) })
+  }
+
   await expect(backendReady(page)).toHaveText('Ready', { timeout: 30000 })
-  await resizeContent(application, page, 1440, 900)
+  await resizeContent(application, page, 1600, 1000)
   await expectEditorShown(page)
 
   // Mock Electron's native open dialog in main so opening our scaffolded multi-project .sln is deterministic.
@@ -566,7 +573,60 @@ try {
   await expect(remoteHostsDialog.getByRole('radio', { name: /Hardened OS-ssh Loopback Tunnel/ })).toBeVisible({ timeout: 15_000 })
   await clickToClose(remoteHostsDialog.getByRole('button', { name: 'Close', exact: true }))
   await dialogClosed(remoteHostsWin, 'SSIS Remote Execution Hosts')
-  console.log('SSIS Studio smoke [2/11]: Multi-project .sln, Load/Unload, Vault, Workspace Trust, Plugins (Restricted/Trusted) & Remote Hosts verified.')
+
+  // PR4 #6 & #9: Verify lexicographical ordering in Solution Explorer and SSIS Packages folder context menu CRUD.
+  const explorerTree = page.getByRole('tree', { name: 'Solution Explorer tree' })
+  await expect.poll(async () => {
+    const titles = await explorerTree.locator('[data-ssis-node-kind="project"]').evaluateAll(
+      els => els.map(el => (el.getAttribute('title') ?? '').split(' ')[0])
+    )
+    return titles
+  }).toEqual(['project-sensitive-aes256', 'SalesEtl'])
+  const salesPkgFolder = explorerTree.locator('[data-ssis-node-kind="folder"][data-ssis-folder-kind="packages"]').last()
+  await expect(salesPkgFolder).toBeVisible()
+  if ((await salesPkgFolder.getAttribute('aria-expanded')) !== 'true') {
+    await salesPkgFolder.click()
+  }
+  await expect.poll(async () => {
+    const rels = await explorerTree.locator('[data-ssis-node-kind="package"]').evaluateAll(
+      els => els.map(el => el.getAttribute('data-ssis-relative-path') ?? '')
+    )
+    return rels.filter(name => name === 'CrossPlatformDemo.dtsx' || name === 'LoadSales.dtsx')
+  }).toEqual(['CrossPlatformDemo.dtsx', 'LoadSales.dtsx'])
+
+  // Right-click SSIS Packages folder to verify SSDT context menu & capture live screenshot.
+  await salesPkgFolder.click({ button: 'right' })
+  const ctxMenu = page.getByRole('menu', { name: 'SSIS Solution Explorer' })
+  await expect(ctxMenu).toBeVisible()
+  await expect(ctxMenu.getByRole('menuitem', { name: /New SSIS Package/ })).toBeVisible()
+  await expect(ctxMenu.getByRole('menuitem', { name: /Add Existing Package/ })).toBeVisible()
+  await expect(ctxMenu.getByRole('menuitem', { name: /Import from SSISDB/ })).toBeVisible()
+  await expect(ctxMenu.getByRole('menuitem', { name: 'Refresh', exact: true })).toBeVisible()
+  await expect(ctxMenu.getByRole('menuitem', { name: /Compare with Git HEAD/ })).toBeVisible()
+  await captureShot('pr4-explorer-sorted-menu.png')
+
+  // Create a new package via context menu, verify alphabetical placement, then delete it via package context menu.
+  await ctxMenu.getByRole('menuitem', { name: /New SSIS Package/ }).click()
+  const pkgModal = page.getByRole('dialog', { name: 'New SSIS Package' })
+  await expect(pkgModal).toBeVisible()
+  await pkgModal.getByLabel('Package name', { exact: true }).fill('AlphaSmokePkg')
+  await pkgModal.getByRole('button', { name: 'Create Package', exact: true }).click()
+  await expect(pkgModal).toBeHidden({ timeout: 15_000 })
+  const alphaRow = explorerTree.getByRole('treeitem', { name: /AlphaSmokePkg\.dtsx/ }).first()
+  await expect(alphaRow).toBeVisible({ timeout: 15_000 })
+  await alphaRow.click({ button: 'right' })
+  const pkgMenu = page.getByRole('menu', { name: 'SSIS Solution Explorer' })
+  await expect(pkgMenu.getByRole('menuitem', { name: /Rename/ })).toBeVisible()
+  await expect(pkgMenu.getByRole('menuitem', { name: /Duplicate/ })).toBeVisible()
+  await pkgMenu.getByRole('menuitem', { name: /Delete/ }).click()
+  const delDialog = page.getByRole('dialog', { name: 'Delete SSIS Package' })
+  await expect(delDialog).toBeVisible()
+  await delDialog.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(delDialog).toBeHidden({ timeout: 15_000 })
+  await expect(explorerTree.getByRole('treeitem', { name: /AlphaSmokePkg\.dtsx/ })).toHaveCount(0, { timeout: 15_000 })
+  await expect(overview).toBeVisible()
+
+  console.log('SSIS Studio smoke [2/11]: Multi-project .sln, sorting (#6), Packages context menu CRUD (#9), Vault, Trust, Plugins & Remote Hosts verified.')
 
   // 3. Project.params (masked sensitive param), Scoped Package Variables, and live SSIS Expression Editor eval.
   await salesCard.getByRole('button', { name: 'Project.params', exact: true }).click()
@@ -576,6 +636,10 @@ try {
   await expect(paramsGrid.getByLabel('Parameter name ApiToken')).toHaveValue('ApiToken')
   await expect(paramsGrid.getByText('Masked (has value)', { exact: true })).toBeVisible()
   expect(await paramsGrid.textContent()).not.toContain('SUPER_SECRET_NEVER_EXPOSE_98765')
+  // PR4 #12: Verify Design Value input expands well past legacy 122px cap on wide 1600x1000 viewport.
+  const batchValBox = await paramsGrid.getByLabel('Value for BatchName').boundingBox()
+  expect(batchValBox && batchValBox.width >= 220).toBe(true)
+  await captureShot('pr4-params-widescreen.png')
 
   // Return to the Solution Overview panel (Dockview tab titled "Start Page") and open Scoped Package Variables.
   const startPageDockTab = page.locator('.dv-tab', { hasText: 'Start Page' }).first()
@@ -658,6 +722,16 @@ try {
   await expect(bpDialog).toBeVisible()
   await bpDialog.getByRole('button', { name: 'Insert Blueprint', exact: true }).click()
   await expect(bpDialog).toBeHidden()
+  // PR4 #11: Verify Ctrl+Z / Ctrl+Y keyboard undo & redo directly on Control Flow canvas.
+  const designerToolbar = page.getByRole('toolbar', { name: /LoadSales.*designer toolbar/ })
+  const undoBtn = designerToolbar.getByRole('button', { name: /Undo/ }).first()
+  const redoBtn = designerToolbar.getByRole('button', { name: /Redo/ }).first()
+  await expect(undoBtn).toBeEnabled()
+  await cfCanvasHost.focus()
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(redoBtn).toBeEnabled({ timeout: 10_000 })
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+y')
+  await expect(undoBtn).toBeEnabled({ timeout: 10_000 })
   const cfToolbar = page.getByRole('toolbar', { name: /LoadSales.*designer toolbar/ })
   await cfToolbar.getByRole('button', { name: 'Undo', exact: true }).click()
 
@@ -811,7 +885,30 @@ try {
   await diffView.getByRole('button', { name: 'Compare Offline', exact: true }).click()
   await expect(diffView.getByLabel('Diff overlay legend')).toBeVisible({ timeout: 15_000 })
   await expect(diffView.getByRole('region', { name: 'Semantic changes and property inspector' })).toContainText('Prepare Staging')
-  console.log('SSIS Studio smoke [10/11]: Semantic SSIS Diff (offline Local File mode, canvas overlay & inspector) verified.')
+  await expect(diffView.getByTestId('ssis-semantic-diff-close')).toBeVisible()
+  await captureShot('pr4-diff-open.png')
+
+  // PR4 #13: Switch to another SSIS tab AND switch to SQL Workbench via Ctrl+Shift+W proving zero diff bleed-through.
+  await startPageDockTab.click()
+  await expect(overview).toBeVisible()
+  await expect.poll(async () => diffView.evaluate(el => getComputedStyle(el).visibility)).toBe('hidden')
+  await captureShot('pr4-diff-switched-tab.png')
+
+  const diffTab = page.locator('.dv-tab', { hasText: 'Semantic Git Diff' }).first()
+  await diffTab.click()
+  await expect(diffView).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true')
+  await expect(editorSurface(page).first()).toBeVisible()
+  await expect.poll(async () => diffView.evaluate(el => getComputedStyle(el).visibility)).toBe('hidden')
+  await captureShot('pr4-diff-switched-sql.png')
+
+  // Switch back to SSIS Studio and close Semantic Diff via explicit header Close button.
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(diffView).toBeVisible()
+  await diffView.getByTestId('ssis-semantic-diff-close').click()
+  await expect(page.locator('[data-testid="ssis-semantic-diff-view"]')).toHaveCount(0, { timeout: 10_000 })
+  console.log('SSIS Studio smoke [10/11]: Semantic SSIS Diff, zero bleed-through on tab/workspace switch & Close button (#13) verified.')
 
   // 11. Pure-.NET .ispac Build Output Verification (without dirtying source .dtsx) & Deploy/Import OS DialogWindows.
   await startPageDockTab.click()

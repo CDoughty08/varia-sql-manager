@@ -201,12 +201,19 @@ export interface SsisCanvasTarget {
   readonly isDataFlow?: boolean
 }
 
+export type SsisExplorerFolderKind = 'packages' | 'connections' | 'scripts' | 'layouts' | 'sharedScripts' | 'blueprints'
+
 export interface SsisExplorerTarget {
   readonly kind: 'ssisExplorer'
   readonly nodeKind: 'solution' | 'project' | 'folder' | 'package' | 'param' | 'connection' | 'script' | 'sidecar' | 'blueprint'
   readonly rootId: string
+  readonly folderKind?: SsisExplorerFolderKind
+  readonly folderKey?: string
+  readonly folderExpanded?: boolean
   readonly projectId?: string
   readonly packageId?: string
+  readonly packageEntryPoint?: boolean
+  readonly connectionId?: string
   readonly blueprintName?: string
   readonly relativePath?: string
   readonly projectState?: 'loaded' | 'unloaded' | 'locked' | 'error'
@@ -268,6 +275,10 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     searchHitBracketed: target?.kind === 'searchHit' && searchHitNames(target.hit.object).bracketed !== undefined,
     searchHitBigQuery: target?.kind === 'searchHit' && target.hit.object.project !== undefined,
     ssisNodeKind: target?.kind === 'ssisExplorer' ? target.nodeKind : '',
+    ssisFolderKind: target?.kind === 'ssisExplorer' && target.nodeKind === 'folder' ? target.folderKind ?? '' : '',
+    ssisFolderExpanded: target?.kind === 'ssisExplorer' && target.nodeKind === 'folder' && !!target.folderExpanded,
+    ssisPackageEntryPoint: target?.kind === 'ssisExplorer' && target.nodeKind === 'package' && !!target.packageEntryPoint,
+    ssisPackageHasProject: target?.kind === 'ssisExplorer' && target.nodeKind === 'package' && !!target.projectId,
     ssisProjectState: target?.kind === 'ssisExplorer' ? target.projectState ?? '' : '',
     ssisProjectStartup: target?.kind === 'ssisExplorer' && !!target.isStartup,
     ssisProjectTrusted: target?.kind === 'ssisExplorer' && !!target.trusted,

@@ -11,6 +11,7 @@ import ConnectionManagersTab from './ConnectionManagersTab'
 import ConnectionManagersTray from './ConnectionManagersTray'
 import ExpressionEditorModal from './ExpressionEditorModal'
 import NewProjectModal from './NewProjectModal'
+import PackageNameModal from './PackageNameModal'
 import ProjectParamsTab from './ProjectParamsTab'
 import EnvMatrixTab from './EnvMatrixTab'
 import PackageDesignerTab from './canvas/PackageDesignerTab'
@@ -34,6 +35,7 @@ import DeployModal from './DeployModal'
 import ImportSsisdbModal from './ImportSsisdbModal'
 import SemanticDiffView from './SemanticDiffView'
 import BlueprintUpdateModal from './BlueprintUpdateModal'
+import { sortSsisByName } from './sort'
 
 export interface SsisStudioShellProps {
   /** Whether SSIS Studio is the currently active workspace root; layout persistence is suppressed while inactive. */
@@ -50,6 +52,7 @@ export interface SsisStudioShellProps {
 }
 
 interface SsisShellState {
+  readonly active: boolean
   readonly platform: ReturnType<typeof useWorkbench>['platform']
   readonly workspace: SsisWorkspaceSnapshot
   readonly recent: readonly SsisRecentView[]
@@ -79,6 +82,7 @@ interface SsisShellState {
   readonly closeScript: () => void
   readonly openDeployModal: (projectId?: string) => void
   readonly openSemanticDiff: (target?: { readonly projectId?: string; readonly packageId?: string; readonly relativePath?: string }) => void
+  readonly closeSemanticDiff: () => void
 }
 
 const SsisShellContext = createContext<SsisShellState | null>(null)
@@ -271,7 +275,7 @@ function SsisWorkspaceOverview() {
           <h2>Solution Projects</h2>
         </div>
         <div className="ssis-project-cards">
-          {workspace.projects.map(project => <article key={project.id} className={`ssis-project-card state-${project.state}`}>
+          {sortSsisByName(workspace.projects).map(project => <article key={project.id} className={`ssis-project-card state-${project.state}`}>
             <div className="ssis-project-card-top">
               <span className={`ssis-tree-ico state-${project.state}`} aria-hidden="true">
                 <Icon name={project.state === 'locked' ? 'lock' : project.state === 'unloaded' ? 'circle-slash' : project.state === 'error' ? 'warning' : 'ssis-package'} />
@@ -305,7 +309,8 @@ function SsisWorkspaceOverview() {
                 <span>Unload</span>
               </button>}
               {project.state === 'loaded' && project.packages.length > 0 && <button type="button" className="ui-button primary" disabled={state.busy} onClick={() => {
-                const entry = project.packages.find(p => p.entryPoint) ?? project.packages[0]!
+                const sortedPkgs = sortSsisByName(project.packages)
+                const entry = sortedPkgs.find(p => p.entryPoint) ?? sortedPkgs[0]!
                 shell.openPackage({ id: entry.id, name: entry.name, projectId: project.id })
               }}>
                 <Icon name="ssis-controlflow" />
@@ -921,15 +926,26 @@ function SsisScriptTab({ api }: IDockviewPanelHeaderProps) {
   </div>
 }
 
-function SsisSemanticDiffPanel(_props: IDockviewPanelProps) {
+function SsisSemanticDiffPanel(props: IDockviewPanelProps) {
   const shell = useContext(SsisShellContext)!
   const { ssisStudio } = useWorkbench()
   const workspace = useServiceSelector(ssisStudio, s => s.workspace)
   const semanticDiffSeq = useServiceSelector(ssisStudio, s => s.semanticDiffSeq)
   const semanticDiffTarget = useServiceSelector(ssisStudio, s => s.semanticDiffTarget)
+  const [panelVisible, setPanelVisible] = useState(() => props.api.isVisible)
+
+  useEffect(() => {
+    setPanelVisible(props.api.isVisible)
+    const disposable = props.api.onDidVisibilityChange(event => {
+      setPanelVisible(event.isVisible)
+    })
+    return () => { disposable.dispose() }
+  }, [props.api])
+
   return <SemanticDiffView
     key={semanticDiffSeq}
     workspace={workspace}
+    visible={panelVisible && shell.active}
     initialTarget={semanticDiffTarget ?? undefined}
     onGetContext={input => ssisStudio.getDiffContext(input)}
     onListBranchFiles={input => ssisStudio.listBranchDiffFiles(input)}
@@ -938,7 +954,29 @@ function SsisSemanticDiffPanel(_props: IDockviewPanelProps) {
     onCompare={input => ssisStudio.computeSemanticDiff(input)}
     onTrustWorkspace={shell.trustWorkspace}
     onUnlockProject={shell.openUnlockModal}
+    onClose={shell.closeSemanticDiff}
   />
+}
+
+function SsisSemanticDiffTab({ api }: IDockviewPanelHeaderProps) {
+  const shell = useContext(SsisShellContext)!
+  const title = api.title ?? 'Semantic Git Diff'
+  return <div className="ssis-pkg-tab">
+    <span className="ssis-pkg-tab-title">{title}</span>
+    <button
+      type="button"
+      className="ssis-pkg-tab-close"
+      aria-label={`Close ${title}`}
+      title={`Close ${title}`}
+      onPointerDown={event => event.stopPropagation()}
+      onClick={event => {
+        event.stopPropagation()
+        shell.closeSemanticDiff()
+      }}
+    >
+      <Icon name="close" />
+    </button>
+  </div>
 }
 
 const components = {
@@ -957,14 +995,15 @@ const tabComponents = {
   ssisPackageTab: SsisPackageTab,
   ssisScriptTab: SsisScriptTab,
   ssisProjectParamsTab: SsisProjectParamsTab,
-  ssisVariablesTab: SsisVariablesTab
+  ssisVariablesTab: SsisVariablesTab,
+  ssisSemanticDiffTab: SsisSemanticDiffTab
 }
 
 function syncSinglePanelHeaders(api: DockviewApi): void {
   for (const group of api.groups) {
-    // Keep bottom tool dock headers (Variables / Search) visible so dirty dots and close buttons remain accessible (P1-08).
-    const isBottomToolGroup = group.panels.some(p => p.id === 'ssis-variables-dock' || p.id === 'ssis-search-dock')
-    const hide = group.panels.length <= 1 && !isBottomToolGroup
+    // Keep bottom tool dock headers (Variables / Search) and Semantic Diff tab headers visible so close buttons remain accessible.
+    const keepHeaderVisible = group.panels.some(p => p.id === 'ssis-variables-dock' || p.id === 'ssis-search-dock' || p.id === 'ssis-semantic-diff')
+    const hide = group.panels.length <= 1 && !keepHeaderVisible
     if (group.header.hidden !== hide) {
       group.header.hidden = hide
       group.relayout()
@@ -981,6 +1020,9 @@ function SsisStudioModals({ liveConnections }: { readonly liveConnections: Retur
   const vault = useServiceSelector(ssisStudio, s => s.vault)
   const newProjectModalOpen = useServiceSelector(ssisStudio, s => s.newProjectModalOpen)
   const newProjectMode = useServiceSelector(ssisStudio, s => s.newProjectMode)
+  const packageNameModal = useServiceSelector(ssisStudio, s => s.packageNameModal)
+  const deleteConfirmModal = useServiceSelector(ssisStudio, s => s.deleteConfirmModal)
+  const error = useServiceSelector(ssisStudio, s => s.error)
   const connectionEditor = useServiceSelector(ssisStudio, s => s.connectionEditor)
   const winFormsSession = useServiceSelector(ssisStudio, s => s.winFormsSession)
   const deployModalOpen = useServiceSelector(ssisStudio, s => s.deployModalOpen)
@@ -1061,6 +1103,67 @@ function SsisStudioModals({ liveConnections }: { readonly liveConnections: Retur
       onCreate={async input => { await ssisStudio.createProject(input) }}
       onClose={() => ssisStudio.closeNewProjectModal()}
     />}
+    {packageNameModal && <PackageNameModal
+      open
+      mode={packageNameModal.mode}
+      projectName={workspace.projects.find(p => p.id === packageNameModal.projectId)?.name ?? 'Project'}
+      initialName={packageNameModal.initialName}
+      busy={busy}
+      error={error}
+      onSubmit={name => {
+        if (packageNameModal.mode === 'create') {
+          void ssisStudio.createPackage({ projectId: packageNameModal.projectId, packageName: name })
+        } else if (packageNameModal.packageId) {
+          void ssisStudio.renamePackage({
+            projectId: packageNameModal.projectId,
+            packageId: packageNameModal.packageId,
+            newName: name
+          })
+        }
+      }}
+      onClose={() => { ssisStudio.clearError(); ssisStudio.closePackageNameModal() }}
+    />}
+    {deleteConfirmModal && <div
+      className="modal-backdrop"
+      role="presentation"
+      onMouseDown={event => { if (event.target === event.currentTarget && !busy) ssisStudio.closeDeleteConfirmModal() }}
+      onKeyDown={event => { if (event.key === 'Escape' && !busy) ssisStudio.closeDeleteConfirmModal() }}
+    >
+      <div
+        className="modal-card ssis-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ssis-del-confirm-title"
+        data-ssis-delete-confirm-modal=""
+      >
+        <div className="modal-header">
+          <div className="modal-title-row">
+            <Icon name="trash" />
+            <h2 id="ssis-del-confirm-title">
+              {deleteConfirmModal.kind === 'package' ? 'Delete SSIS Package' : 'Delete Connection Manager'}
+            </h2>
+          </div>
+          <button type="button" className="ui-button icon-button" aria-label="Close dialog" disabled={busy} onClick={() => ssisStudio.closeDeleteConfirmModal()}>
+            <Icon name="close" />
+          </button>
+        </div>
+        <div className="ssis-modal-body">
+          <p className="ssis-modal-intro">
+            {deleteConfirmModal.kind === 'package'
+              ? <>Delete <strong>{deleteConfirmModal.name}</strong> from disk and remove it from the project? This permanently removes the <code>.dtsx</code> file and any <code>.varia</code> layout sidecar.</>
+              : <>Delete connection manager <strong>{deleteConfirmModal.name}</strong> from the project?</>}
+          </p>
+          <div className="modal-footer">
+            <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => ssisStudio.closeDeleteConfirmModal()}>
+              Cancel
+            </button>
+            <button type="button" className="ui-button ssis-cm-danger-btn" disabled={busy} onClick={() => { void ssisStudio.confirmDeleteModal() }}>
+              Delete
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>}
     {connectionEditor && (() => {
       const editor = connectionEditor
       const isStandalone = workspace.kind === 'standalone'
@@ -1239,6 +1342,7 @@ export default function SsisStudioShell({
   const searchDockOpen = useServiceSelector(ssisStudio, s => s.searchDockOpen)
   const searchMode = useServiceSelector(ssisStudio, s => s.searchMode)
   const pendingNavigationTarget = useServiceSelector(ssisStudio, s => s.pendingNavigationTarget)
+  const openVariablesRequest = useServiceSelector(ssisStudio, s => s.openVariablesRequest)
   const [localNotice, setLocalNotice] = useState('')
   const [dockReady, setDockReady] = useState(false)
   const dockApiRef = useRef<DockviewApi | null>(null)
@@ -1486,6 +1590,7 @@ export default function SsisStudioShell({
   }, [workspace])
 
   const contextValue = useMemo<SsisShellState>(() => ({
+    active,
     platform,
     workspace,
     recent: recentViews,
@@ -1523,8 +1628,10 @@ export default function SsisStudioShell({
     },
     closeScript: () => { void ssisStudio.closeScript() },
     openDeployModal: projectId => { ssisStudio.openDeployModal(projectId) },
-    openSemanticDiff: target => { ssisStudio.openSemanticDiff(target) }
+    openSemanticDiff: target => { ssisStudio.openSemanticDiff(target) },
+    closeSemanticDiff: () => { ssisStudio.closeSemanticDiff() }
   }), [
+    active,
     platform,
     workspace,
     recentViews,
@@ -1624,6 +1731,7 @@ export default function SsisStudioShell({
         id: 'ssis-semantic-diff',
         title: 'Semantic Git Diff',
         component: 'ssisSemanticDiff',
+        tabComponent: 'ssisSemanticDiffTab',
         renderer: 'always',
         ...(ref ? { position: { referencePanel: ref.id, direction: 'within' } } : {})
       })
@@ -1760,6 +1868,13 @@ export default function SsisStudioShell({
       }
     }
   }, [openPackageVariables, openProjectParams, ssisStudio, pendingNavigationTarget])
+
+  const lastOpenVarsSeqRef = useRef(0)
+  useEffect(() => {
+    if (!openVariablesRequest || openVariablesRequest.seq === lastOpenVarsSeqRef.current) return
+    lastOpenVarsSeqRef.current = openVariablesRequest.seq
+    openPackageVariables(openVariablesRequest.projectId, openVariablesRequest.packageId, openVariablesRequest.packageName)
+  }, [openVariablesRequest, openPackageVariables])
 
   useEffect(() => () => { subscriptionRef.current?.dispose() }, [])
 

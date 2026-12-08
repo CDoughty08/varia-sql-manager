@@ -168,7 +168,9 @@ export default function DataFlowView({
   focusComponentSeq,
   onDirtyStateChange,
   flushDirtySessionsRef,
-  externalReloadSeq = 0
+  externalReloadSeq = 0,
+  onRunPackage,
+  onStopExecution
 }: SsisDataFlowSlotProps) {
   const { platform, gestures, ssisStudio, connections } = useWorkbench()
   const ownerProject = useServiceSelector(ssisStudio, s => (
@@ -1853,13 +1855,24 @@ export default function DataFlowView({
     return options
   }, [model])
 
+  const saveAllDataFlowAndPackage = useCallback(async () => {
+    if (packageDirty && onEnsurePackageSaved) {
+      const ok = await onEnsurePackageSaved()
+      if (!ok) return
+    }
+    await saveLogicalDataFlow()
+  }, [packageDirty, onEnsurePackageSaved, saveLogicalDataFlow])
+
   // P1-05 + H-09: Register Data Flow controller ONCE per [active, controllerKey] via stable ref so background slice updates never hijack activeController!
   const controllerActionsRef = useRef({
     handleUndo,
     handleRedo,
-    saveLogicalDataFlow,
+    saveAllDataFlowAndPackage,
     handleDeleteSelection,
     handleSelectAll,
+    handleCommitDrag,
+    onRunPackage,
+    onStopExecution,
     handleAutoLayout,
     startRename,
     openComponentEditor,
@@ -1872,9 +1885,12 @@ export default function DataFlowView({
   controllerActionsRef.current = {
     handleUndo,
     handleRedo,
-    saveLogicalDataFlow,
+    saveAllDataFlowAndPackage,
     handleDeleteSelection,
     handleSelectAll,
+    handleCommitDrag,
+    onRunPackage,
+    onStopExecution,
     handleAutoLayout,
     startRename,
     openComponentEditor,
@@ -1891,12 +1907,16 @@ export default function DataFlowView({
       packageId: controllerKey,
       undo: () => controllerActionsRef.current.handleUndo(),
       redo: () => controllerActionsRef.current.handleRedo(),
-      save: () => { void controllerActionsRef.current.saveLogicalDataFlow() },
+      save: () => { void controllerActionsRef.current.saveAllDataFlowAndPackage() },
       deleteSelection: (nodeId, pathId) => controllerActionsRef.current.handleDeleteSelection(nodeId, pathId),
       selectAll: () => controllerActionsRef.current.handleSelectAll(),
       zoomFit: () => engineRef.current?.zoomToFit(),
       zoomIn: () => engineRef.current?.zoom(1.2),
       zoomOut: () => engineRef.current?.zoom(1 / 1.2),
+      resetZoom: () => engineRef.current?.resetZoom(),
+      nudgeSelection: (dx, dy) => controllerActionsRef.current.handleCommitDrag(dx, dy),
+      runPackage: () => controllerActionsRef.current.onRunPackage?.(),
+      stopExecution: () => controllerActionsRef.current.onStopExecution?.(),
       autoLayout: () => controllerActionsRef.current.handleAutoLayout(),
       renameSelected: nodeId => controllerActionsRef.current.startRename(nodeId),
       toggleDisable: () => {},
@@ -2644,6 +2664,20 @@ export default function DataFlowView({
           ref={menuTargetRef}
           className={`ssis-canvas-shell${dropActive ? ' is-drop-active' : ''}`}
           data-ssis-canvas="true"
+          onKeyDown={event => {
+            if (event.key !== 'Escape' || event.defaultPrevented) return
+            const target = event.target instanceof HTMLElement ? event.target : null
+            if (target && (target.matches('input, textarea, select') || target.isContentEditable || target.closest('[aria-modal="true"]'))) return
+            if (engineRef.current?.cancelInteraction()) {
+              event.preventDefault()
+              return
+            }
+            if (selectedComponents.size > 0 || selectedPaths.size > 0) {
+              event.preventDefault()
+              setSelectedComponents(new Set())
+              setSelectedPaths(new Set())
+            }
+          }}
           onContextMenuCapture={event => {
             lastPointerRef.current = { x: event.clientX, y: event.clientY }
           }}

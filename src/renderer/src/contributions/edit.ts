@@ -79,7 +79,7 @@ export function editContribution(
       otherMonaco.trigger('menu', action, null)
       return
     }
-    if (isElement(activeElement) && activeElement.closest('[data-ssis-canvas="true"]')) {
+    if (isElement(activeElement) && activeElement.closest('[data-ssis-canvas="true"], [data-ssis-designer="canvas"]')) {
       const ssisCanvas = getSsisCanvasController()
       if (ssisCanvas) {
         if (fallback === 'delete') ssisCanvas.deleteSelection()

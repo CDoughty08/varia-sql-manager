@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### New and improved
+
+#### SSIS Studio
+
+- **Lexicographical Solution Explorer ordering:** Projects, packages, connection managers, externalized scripts, `.varia` layouts, shared scripts, and blueprints now display in natural case-insensitive alphabetical order across Solution Explorer, the Start overview, and Semantic Diff while keeping `.sln` and `.dtproj` file write order untouched for clean Git diffs.
+- **Full Solution Explorer context menus and package CRUD:** Added right-click menus on the **SSIS Packages** folder (**New SSIS Package…**, **Add Existing Package…**, **Import from SSISDB / .ispac…**, **Refresh**, **Compare with Git HEAD / Branch / PR…**, **Expand / Collapse**), **Connection Managers** and **Blueprints** folders, and individual package, connection, and `Project.params` nodes (**Open**, **Variables**, **Rename…**, **Duplicate**, **Delete…** with confirmation, **Set as Entry Point**, **Edit…**, **Test Connection**, **Open in SQL Workbench**, **Find All References**).
+- **Package designer keyboard shortcuts and SSIS Canvas scope:** Hooked up `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z` (`⌘Z` / `⌘⇧Z` on macOS) Undo/Redo on Control Flow, Data Flow, and Event Handlers canvases, fixed Edit menu routing and `Ctrl+S` saving across sub-tabs and text inputs, and added `Enter` (Edit), `Escape` (cancel drag/connect or clear selection), `F5` / `Shift+F5` (Run / Stop), `Ctrl+Alt+0` (Reset Zoom 100%), Arrow / `Shift+Arrow` nudging, and a dedicated **SSIS Canvas** shortcut scope.
+- **Wide-screen parameter and variable editor widths:** Replaced fixed narrow inputs in `Project.params` and **Package Variables** with proportional column layouts and full-width fluid inputs so long names, design values, expressions, and previews remain readable on wide displays.
+
+### Fixes
+
+- **SSIS Semantic / PR Diff containment and Close controls:** Hardened inactive workspace layers and Dockview panel overlays so an open Semantic / PR Diff view no longer stays visible over other SSIS Studio tabs or SQL Workbench after switching workspaces (`Ctrl+Shift+W`), and added a dedicated closeable tab header plus an explicit **Close** button in the diff header.
+
 ## [0.11.0] - 2026-12-07
 
 SSIS Studio for cross\-platform SSIS authoring, packaging, deployment and local, \.NET, remote Windows and hybrid execution; proxy settings and Linux \.deb packaging; virtualized Monaco Messages and T\-SQL syntax parsing; execution plan cost percentages and retained canvas geometry; Table Designer hot exit; expired password changes and Reconnect All; and a broad reliability and performance pass across the workbench\.

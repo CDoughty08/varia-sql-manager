@@ -93,7 +93,7 @@ function edit(
       // Inside a Monaco editor belonging to SSIS Studio (e.g. ScriptEditorTab without monaco registry): never fall through to SQL Workbench.
       if (focused.closest('[data-workspace="ssis"]')) return
     }
-    if (!modal && isElement(focused) && focused.closest('[data-ssis-canvas="true"]')) {
+    if (!modal && isElement(focused) && focused.closest('[data-ssis-canvas="true"], [data-ssis-designer="canvas"]')) {
       const ssisCanvas = getSsisCanvasController()
       if (ssisCanvas) {
         if (command === 'undo') ssisCanvas.undo()
