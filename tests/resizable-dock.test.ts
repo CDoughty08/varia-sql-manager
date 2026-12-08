@@ -486,6 +486,95 @@ describe('SplitSash horizontal orientation and popout rAF cleanup', () => {
     expect(onDragPreview).toHaveBeenLastCalledWith(undefined)
     expect(onCommit).not.toHaveBeenCalled()
   })
+
+  it('invokes updated onCommit/onSizeChange after mid-drag rerender and suppresses zero-delta/locked-bounds preview churn', () => {
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame')
+    const onDragPreview = vi.fn()
+    const firstCommit = vi.fn()
+    const updatedCommit = vi.fn()
+
+    // 1. Cross-axis jitter (clientX moves, clientY unchanged) fires neither onDragPreview, rAF, nor onCommit.
+    const view = mountWithRender(createElement(ResizableDock, makeDockProps({
+      size: 280,
+      effectiveMin: 140,
+      effectiveMax: 420,
+      onDragPreview,
+      onSizeChange: firstCommit
+    })))
+    const sash = view.host.querySelector<HTMLElement>('.varia-sash')!
+    sash.setPointerCapture = vi.fn()
+    rafSpy.mockClear()
+
+    act(() => {
+      sash.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 20, clientX: 100, clientY: 500, bubbles: true }))
+      sash.dispatchEvent(new PointerEvent('pointermove', { pointerId: 20, clientX: 140, clientY: 500, bubbles: true }))
+      sash.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 20, clientX: 140, clientY: 500, bubbles: true }))
+    })
+    expect(onDragPreview).not.toHaveBeenCalled()
+    expect(rafSpy).not.toHaveBeenCalled()
+    expect(firstCommit).not.toHaveBeenCalled()
+
+    // 2. Dragging away, rerendering with a new onSizeChange closure mid-drag, then releasing invokes the latest callback.
+    act(() => {
+      sash.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 21, clientY: 500, bubbles: true }))
+      sash.dispatchEvent(new PointerEvent('pointermove', { pointerId: 21, clientY: 440, bubbles: true }))
+    })
+    expect(onDragPreview).toHaveBeenLastCalledWith(340)
+    view.rerender(createElement(ResizableDock, makeDockProps({
+      size: 340,
+      effectiveMin: 140,
+      effectiveMax: 420,
+      onDragPreview,
+      onSizeChange: updatedCommit
+    })))
+    act(() => {
+      sash.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 21, clientY: 440, bubbles: true }))
+    })
+    expect(firstCommit).not.toHaveBeenCalled()
+    expect(updatedCommit).toHaveBeenCalledTimes(1)
+    expect(updatedCommit).toHaveBeenCalledWith(340)
+
+    // 3. Dragging away and returning back to startSize still previews startSize cleanly without committing.
+    const queued: FrameRequestCallback[] = []
+    let nextRafId = 1
+    rafSpy.mockImplementation(cb => { queued.push(cb); return nextRafId++ })
+    onDragPreview.mockClear()
+    updatedCommit.mockClear()
+    act(() => {
+      sash.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 22, clientY: 500, bubbles: true }))
+      sash.dispatchEvent(new PointerEvent('pointermove', { pointerId: 22, clientY: 460, bubbles: true }))
+      sash.dispatchEvent(new PointerEvent('pointermove', { pointerId: 22, clientY: 500, bubbles: true }))
+    })
+    expect(onDragPreview).toHaveBeenLastCalledWith(380)
+    act(() => { queued.shift()?.(16) })
+    expect(onDragPreview).toHaveBeenLastCalledWith(340)
+    act(() => {
+      sash.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 22, clientY: 500, bubbles: true }))
+    })
+    expect(onDragPreview).toHaveBeenLastCalledWith(undefined)
+    expect(updatedCommit).not.toHaveBeenCalled()
+
+    // 4. Locked compressed [34, 34] drag attempt fires neither onDragPreview, rAF, nor onSizeChange.
+    onDragPreview.mockClear()
+    updatedCommit.mockClear()
+    rafSpy.mockClear()
+    view.rerender(createElement(ResizableDock, makeDockProps({
+      size: 34,
+      effectiveMin: 34,
+      effectiveMax: 34,
+      onDragPreview,
+      onSizeChange: updatedCommit
+    })))
+    act(() => {
+      sash.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 23, clientY: 300, bubbles: true }))
+      sash.dispatchEvent(new PointerEvent('pointermove', { pointerId: 23, clientY: 220, bubbles: true }))
+      sash.dispatchEvent(new PointerEvent('pointermove', { pointerId: 23, clientY: 380, bubbles: true }))
+      sash.dispatchEvent(new PointerEvent('pointerup', { button: 0, pointerId: 23, clientY: 380, bubbles: true }))
+    })
+    expect(onDragPreview).not.toHaveBeenCalled()
+    expect(rafSpy).not.toHaveBeenCalled()
+    expect(updatedCommit).not.toHaveBeenCalled()
+  })
 })
 
 describe('ResizableDock component', () => {

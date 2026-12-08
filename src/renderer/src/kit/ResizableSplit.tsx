@@ -69,6 +69,8 @@ export function SplitSash({
   onDragPreviewRef.current = onDragPreview
   const onDragCancelRef = useRef(onDragCancel)
   onDragCancelRef.current = onDragCancel
+  const onCommitRef = useRef(onCommit)
+  onCommitRef.current = onCommit
   const revertOnCancelRef = useRef(revertOnCancel)
   revertOnCancelRef.current = revertOnCancel
   useEffect(() => {
@@ -165,6 +167,7 @@ export function SplitSash({
         const raw = (side === 'left' || side === 'top') ? startSize + delta : startSize - delta
         const next = clampSplitSize(raw, norm, liveContainerSize, { minOverride: resolvedMin, maxOverride: dragMax })
         if (next !== startSize) moved = true
+        if (!moved) return
         latest = next
         if (drag.rafId === undefined) {
           if (next === drag.lastPreview) return
@@ -188,7 +191,7 @@ export function SplitSash({
           return
         }
         // A click with no drag movement must never overwrite a persisted larger size with a temporarily clamped value.
-        if (moved && latest !== startSize) onCommit(latest)
+        if (moved && latest !== startSize) onCommitRef.current(latest)
       }
     )
     if (started) {
