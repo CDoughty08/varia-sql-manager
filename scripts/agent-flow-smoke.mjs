@@ -8,7 +8,7 @@ import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
-import { connectDialogWindow, documentFrame, documentTab, documentVerb, gridPart, inspectorTab, liveGrid, openMenus, pane, paneMenuButton, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { connectDialogWindow, documentFrame, documentTab, documentVerb, gridPart, inspectorTab, liveGrid, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -102,10 +102,11 @@ try {
   }
   const [origW, origH] = await page.evaluate(() => [window.innerWidth, window.innerHeight])
   const flowToolbar = job.getByRole('toolbar', { name: 'Steps flow', exact: true })
-  // Close Object Explorer so the flow pane fits > 1040 px in edit mode even on 1600x1000 headless displays.
-  await paneMenuButton(page, 'explorer').click()
-  await openMenus(page).first().getByRole('menuitem', { name: 'Close', exact: true }).click()
-  await expect(pane(page, 'explorer')).toBeHidden()
+  // Temporarily hide Vitals (instead of closing Dockview panes) so the flow pane fits > 1040 px in edit mode
+  // without disturbing Dockview's root grid or reducing the Job document height on 1024x768 displays.
+  await job.getByRole('button', { name: 'Hide Vitals panel', exact: true }).first().click()
+  const showVitals = job.getByRole('button', { name: 'Show Vitals panel', exact: true })
+  await expect(showVitals).toBeVisible()
   const initialFlowBox = await flowToolbar.boundingBox()
   const chromeDelta = Math.max(0, origW - Math.round(initialFlowBox.width))
   const wideW = Math.min(1560, Math.max(origW, 1120 + chromeDelta))
@@ -155,9 +156,17 @@ try {
   await expect(summarySash).toBeHidden()
   await expect.poll(async () => (await tree.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(260)
 
-  await resizeContent(app, page, origW, origH)
+  // Return above 760 px to verify unstacking and reset summary width, then restore the initial window size and Vitals rail.
+  const unstackedW = Math.max(origW, 900 + exactDelta)
+  await resizeContent(app, page, unstackedW, origH)
   await expect(summarySash).toBeVisible()
   await summarySash.dblclick()
+  await expect.poll(async () => page.evaluate(() => localStorage.getItem('varia.split.agent.jobFlow.side'))).toBe('380')
+  if (unstackedW !== origW) await resizeContent(app, page, origW, origH)
+  await showVitals.click()
+  await expect(job.getByRole('button', { name: 'Hide Vitals panel', exact: true }).first()).toBeVisible()
+  await job.getByRole('button', { name: 'Fit', exact: true }).click()
+  await tree.scrollIntoViewIfNeeded()
 
   step = 'drag'
   // A ✗ port dragged onto a step sets Go to step: step 3's failure port (70 % across, at the node's foot) onto step 1. The tree items sit
