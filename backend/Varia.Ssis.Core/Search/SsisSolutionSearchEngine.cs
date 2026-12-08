@@ -2836,7 +2836,7 @@ public static class SsisSolutionSearchEngine
             foreach (var (name, value) in prop.UnknownAttributes)
             {
                 if (name.LocalName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase)
-                    && (value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase)))
+                    && (value.Trim() is "1" or "-1" || value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase)))
                 {
                     return true;
                 }
@@ -2885,7 +2885,7 @@ public static class SsisSolutionSearchEngine
             foreach (var attr in element.Attributes())
             {
                 if (attr.Name.LocalName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase)
-                    && (attr.Value == "1" || attr.Value.Equals("true", StringComparison.OrdinalIgnoreCase)))
+                    && (attr.Value.Trim() is "1" or "-1" || attr.Value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase)))
                 {
                     return true;
                 }

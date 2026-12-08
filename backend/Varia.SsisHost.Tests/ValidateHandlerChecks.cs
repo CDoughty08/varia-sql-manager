@@ -714,7 +714,34 @@ internal static class ValidateHandlerChecks
     </SSIS:PackageInfo>
   </SSIS:DeploymentInfo>
 </SSIS:Project>";
-                var ispacBytes = BuildRawIspac(manifestWithNormalizedBoolAndDate, "Main.dtsx", CleanPackageXml);
+                const string projectParamsWithNormalizedBoolAndDate = @"<?xml version=""1.0"" encoding=""utf-8""?>
+<SSIS:Parameters xmlns:SSIS=""www.microsoft.com/SqlServer/SSIS"">
+  <SSIS:Parameter SSIS:Name=""ProjectRunFull"">
+    <SSIS:Properties>
+      <SSIS:Property SSIS:Name=""ID"">{55555555-5555-5555-5555-555555555555}</SSIS:Property>
+      <SSIS:Property SSIS:Name=""CreationName""></SSIS:Property>
+      <SSIS:Property SSIS:Name=""Description""></SSIS:Property>
+      <SSIS:Property SSIS:Name=""IncludeInDebugDump"">0</SSIS:Property>
+      <SSIS:Property SSIS:Name=""Required"">0</SSIS:Property>
+      <SSIS:Property SSIS:Name=""Sensitive"">0</SSIS:Property>
+      <SSIS:Property SSIS:Name=""Value"">true</SSIS:Property>
+      <SSIS:Property SSIS:Name=""DataType"">3</SSIS:Property>
+    </SSIS:Properties>
+  </SSIS:Parameter>
+  <SSIS:Parameter SSIS:Name=""ProjectCutoffUtc"">
+    <SSIS:Properties>
+      <SSIS:Property SSIS:Name=""ID"">{66666666-6666-6666-6666-666666666666}</SSIS:Property>
+      <SSIS:Property SSIS:Name=""CreationName""></SSIS:Property>
+      <SSIS:Property SSIS:Name=""Description""></SSIS:Property>
+      <SSIS:Property SSIS:Name=""IncludeInDebugDump"">0</SSIS:Property>
+      <SSIS:Property SSIS:Name=""Required"">0</SSIS:Property>
+      <SSIS:Property SSIS:Name=""Sensitive"">0</SSIS:Property>
+      <SSIS:Property SSIS:Name=""Value"">2026-01-15T14:30:45.123Z</SSIS:Property>
+      <SSIS:Property SSIS:Name=""DataType"">16</SSIS:Property>
+    </SSIS:Properties>
+  </SSIS:Parameter>
+</SSIS:Parameters>";
+                var ispacBytes = BuildRawIspac(manifestWithNormalizedBoolAndDate, "Main.dtsx", CleanPackageXml, projectParamsWithNormalizedBoolAndDate);
                 using var ms = new MemoryStream(ispacBytes, writable: false);
                 var ps = openMethod.GetParameters();
                 var invokeArgs = new object?[ps.Length];
@@ -724,6 +751,24 @@ internal static class ValidateHandlerChecks
                 try
                 {
                     check(opened is not null, $"Live Windows ManagedDTS ({band}) Project.OpenProject opened normalized Boolean+DateTime .ispac");
+                    // Also eagerly read project.Parameters (which triggers lazy Project.params parsing in ManagedDTS)!
+                    var parametersObj = opened?.GetType().GetProperty("Parameters")?.GetValue(opened) as System.Collections.IEnumerable;
+                    var loadedNames = new List<string>();
+                    if (parametersObj is not null)
+                    {
+                        foreach (var p in parametersObj)
+                        {
+                            var name = p?.GetType().GetProperty("Name")?.GetValue(p)?.ToString();
+                            var val = p?.GetType().GetProperty("Value")?.GetValue(p);
+                            if (name is not null)
+                            {
+                                loadedNames.Add($"{name}={val}");
+                            }
+                        }
+                    }
+                    check(loadedNames.Any(s => s.StartsWith("ProjectRunFull=True", StringComparison.OrdinalIgnoreCase))
+                        && loadedNames.Any(s => s.StartsWith("ProjectCutoffUtc=", StringComparison.OrdinalIgnoreCase)),
+                        $"Live Windows ManagedDTS ({band}) project.Parameters loaded normalized Project.params Boolean+DateTime ({string.Join(", ", loadedNames)})");
                 }
                 finally
                 {
@@ -733,13 +778,23 @@ internal static class ValidateHandlerChecks
         }
     }
 
-    private static byte[] BuildRawIspac(string manifestXml, string packageEntryName, string packageXml)
+    private static byte[] BuildRawIspac(string manifestXml, string packageEntryName, string packageXml, string? projectParamsXml = null)
     {
         using var ms = new MemoryStream();
         using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
             const string contentTypes = "<?xml version=\"1.0\" encoding=\"utf-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"dtsx\" ContentType=\"text/xml\" /><Default Extension=\"conmgr\" ContentType=\"text/xml\" /><Default Extension=\"params\" ContentType=\"text/xml\" /><Default Extension=\"manifest\" ContentType=\"text/xml\" /></Types>";
-            foreach (var (name, content) in new[] { ("[Content_Types].xml", contentTypes), ("@Project.manifest", manifestXml), (packageEntryName, packageXml) })
+            var entries = new List<(string Name, string Content)>
+            {
+                ("[Content_Types].xml", contentTypes),
+                ("@Project.manifest", manifestXml),
+                (packageEntryName, packageXml)
+            };
+            if (projectParamsXml is not null)
+            {
+                entries.Add(("Project.params", projectParamsXml));
+            }
+            foreach (var (name, content) in entries)
             {
                 var entry = archive.CreateEntry(name);
                 using var w = new StreamWriter(entry.Open(), new UTF8Encoding(false));

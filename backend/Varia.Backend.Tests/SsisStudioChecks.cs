@@ -1325,6 +1325,58 @@ internal static class SsisStudioChecks
             check(downgradeErr == SsisCryptoErrorCodes.UnsupportedProtectionLevel,
                 $"applyPackageXml refuses downgrading UserKey package to DontSaveSensitive ({downgradeErr})");
 
+            // 2c (Round 1 Finding #1): Omitted DTS:ProtectionLevel on <DTS:Executable> defaults to EncryptSensitiveWithUserKey,
+            // and Format 2/6 <DTS:Property DTS:Name="ProtectionLevel">0</DTS:Property> downgrade is refused.
+            const string omittedPlXml = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:ObjectName="ImplicitUserKey" DTS:DTSID="{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCC10}">
+                  <DTS:Property DTS:Name="PackageFormatVersion">8</DTS:Property>
+                </DTS:Executable>
+                """;
+            var omittedPlPath = Path.Combine(tempDir, "ImplicitUserKey.dtsx");
+            File.WriteAllText(omittedPlPath, omittedPlXml);
+
+            string? omittedBlockedErr = null;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.readPackageXml",
+                    JsonSerializer.SerializeToElement(new SsisStudioReadPackageXmlArgs(tempDir, omittedPlPath), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) { omittedBlockedErr = ex.Code; }
+            check(omittedBlockedErr == SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                $"readPackageXml treats omitted DTS:ProtectionLevel as EncryptSensitiveWithUserKey and fails closed without AllowUserKeyForLocalHost ({omittedBlockedErr})");
+
+            var omittedLocalRead = (SsisStudioReadPackageXmlResult)await dispatcher.DispatchAsync(
+                "ssisStudio.readPackageXml",
+                JsonSerializer.SerializeToElement(new SsisStudioReadPackageXmlArgs(tempDir, omittedPlPath, AllowUserKeyForLocalHost: true), json),
+                json,
+                CancellationToken.None);
+            check(omittedLocalRead.ProtectionLevel == "EncryptSensitiveWithUserKey",
+                "readPackageXml with AllowUserKeyForLocalHost=true allows omitted-ProtectionLevel UserKey package");
+
+            string? format2DowngradeErr = null;
+            try
+            {
+                const string format2DowngradeXml = """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:ObjectName="ImplicitUserKey" DTS:DTSID="{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCC10}">
+                      <DTS:Property DTS:Name="PackageFormatVersion">6</DTS:Property>
+                      <DTS:Property DTS:Name="ProtectionLevel">0</DTS:Property>
+                    </DTS:Executable>
+                    """;
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.applyPackageXml",
+                    JsonSerializer.SerializeToElement(new SsisStudioApplyPackageXmlArgs(tempDir, omittedPlPath, PackageXml: format2DowngradeXml, AllowUserKeyForLocalHost: true), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) { format2DowngradeErr = ex.Code; }
+            check(format2DowngradeErr == SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                $"applyPackageXml refuses Format 2/6 ProtectionLevel=0 downgrade on UserKey package ({format2DowngradeErr})");
+
             // 3. Fail closed on locked password-protected package, and prevent downgrade when unlocked!
             var pwdPkg = new DtsxPackage
             {

@@ -325,7 +325,7 @@ export class RemoteWinFormsClient {
     }
 
     if (input.mode === 'rdp-remoteapp') {
-      return this.openTier2BRemoteApp(input, provider, targetBand, targetName, readRes.packageXml, applyUpdatedXml)
+      return this.openTier2BRemoteApp(input, provider, targetBand, targetName, readRes.packageXml, packagePassword, applyUpdatedXml)
     }
     return this.openTier2AEmbeddedStream(input, provider, targetBand, targetName, readRes.packageXml, packagePassword, applyUpdatedXml)
   }
@@ -477,6 +477,7 @@ export class RemoteWinFormsClient {
     targetBand: SsisHostTargetBand,
     _targetName: string,
     packageXml: string,
+    packagePassword: string | undefined,
     applyUpdatedXml: (updatedXml: string) => Promise<number | undefined>
   ): Promise<SsisRemoteWinFormsOpenResult> {
     const hostId = extractHostIdFromTargetId(provider.targetId)
@@ -511,6 +512,7 @@ export class RemoteWinFormsClient {
         targetKind: input.targetKind,
         targetBand,
         packageXmlBase64: xmlBytes.toString('base64'),
+        ...(packagePassword ? { packagePassword } : {}),
         ...(input.taskId ? { taskId: input.taskId } : {}),
         ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
         ...(input.taskName ? { taskName: input.taskName } : {}),

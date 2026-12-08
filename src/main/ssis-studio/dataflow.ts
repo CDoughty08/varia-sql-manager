@@ -25,6 +25,7 @@ import {
 } from '../../shared/ssis-studio/dataflow.ts'
 import type { SsisHostMetadataClient } from '../ssis-host/metadata-client'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
+import type { SsisExecutionRouter } from './execution-router'
 import type { SsisStudioSessionService } from './session'
 
 export interface SsisStudioDataFlowIpcDeps {
@@ -32,6 +33,7 @@ export interface SsisStudioDataFlowIpcDeps {
   readonly trusted: (event: IpcMainInvokeEvent) => boolean
   readonly session: SsisStudioSessionService
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
+  readonly router?: Pick<SsisExecutionRouter, 'resolveExecutableProvider'>
   readonly hostMetadata?: Pick<SsisHostMetadataClient, 'supported' | 'refreshMetadata'>
     & Partial<Pick<SsisHostMetadataClient, 'supportsMetadataRefresh'>>
   readonly providerOfConnection?: (connectionId: string) => ProviderId | undefined
@@ -139,7 +141,7 @@ export async function saveSsisDataFlow(
  *    cross-platform `Varia.Backend` (`sp_describe_first_result_set` or Flat File inference).
  */
 export async function refreshSsisMetadata(
-  deps: Pick<SsisStudioDataFlowIpcDeps, 'session' | 'trust' | 'hostMetadata' | 'providerOfConnection'>,
+  deps: Pick<SsisStudioDataFlowIpcDeps, 'session' | 'trust' | 'router' | 'hostMetadata' | 'providerOfConnection'>,
   input: SsisRefreshMetadataInput
 ): Promise<SsisRefreshMetadataResult> {
   const target = deps.session.resolvePackageTarget(input.packageId)
@@ -218,13 +220,17 @@ export async function refreshSsisMetadata(
   if (shouldTryHost && deps.hostMetadata) {
     try {
       const packagePassword = target.projectId ? deps.session.getUnlockedProjectPassword?.(target.projectId) : undefined
+      const activeProvider = deps.router?.resolveExecutableProvider()
+      const isLocalWindows = activeProvider
+        ? activeProvider.kind === 'localWindows'
+        : (!deps.router && process.platform === 'win32')
       const hostResult = await deps.hostMetadata.refreshMetadata({
         trusted: true,
         canonicalPackagePath: target.canonicalPath,
         taskId: input.taskId,
         ...(input.componentId ? { componentId: input.componentId } : {}),
         ...(packagePassword ? { packagePassword } : {}),
-        allowUserKey: true,
+        ...(isLocalWindows ? { allowUserKey: true } : {}),
         ...(targetBand ? { targetBand } : {}),
         ...(input.timeoutSeconds !== undefined ? { timeoutSeconds: input.timeoutSeconds } : {})
       })

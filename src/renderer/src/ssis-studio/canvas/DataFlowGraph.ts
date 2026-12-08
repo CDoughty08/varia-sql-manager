@@ -411,10 +411,14 @@ export function buildDataFlowScene(
     if (comp.refId && comp.refId !== comp.id) componentById.set(comp.refId, placed)
   }
 
-  // Gently separate overlapping components (e.g. compact SSDT 150x42 vertical Data Flows expanded to Varia's
-  // taller column-pill cards) without disturbing already non-overlapping layouts.
+  // Gently separate overlapping or overly cramped components (e.g. compact SSDT 150x42 vertical Data Flows
+  // and side-branch error destinations expanded to Varia's 246px column-pill cards) without disturbing already
+  // well-spaced layouts.
   if (placedComponents.length >= 2) {
-    const DF_DEOVERLAP_GAP = 44
+    const MIN_H_CLEARANCE = 56
+    const TARGET_H_GAP = 136
+    const MIN_V_CLEARANCE = 36
+    const TARGET_V_GAP = 44
     const indices = placedComponents.map((_, idx) => idx).sort((ia, ib) => {
       const a = placedComponents[ia]!
       const b = placedComponents[ib]!
@@ -451,18 +455,20 @@ export function buildDataFlowScene(
           const b = placedComponents[indices[j]!]!
           const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)
           const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y)
-          if (overlapX <= 0 || overlapY <= 0) continue
+          const tooCloseVertically = overlapX > 0 && overlapY > -MIN_V_CLEARANCE
+          const tooCloseHorizontally = overlapY > 0 && overlapX > -MIN_H_CLEARANCE
+          if (!tooCloseVertically && !tooCloseHorizontally) continue
 
           const dxCenter = (b.x + b.width / 2) - (a.x + a.width / 2)
           const dyCenter = (b.y + b.height / 2) - (a.y + a.height / 2)
-          if (Math.abs(dyCenter) >= Math.abs(dxCenter) * 0.6) {
-            const ny = Math.round(a.y + a.height + DF_DEOVERLAP_GAP)
+          if (tooCloseVertically && (!tooCloseHorizontally || Math.abs(dyCenter) >= Math.abs(dxCenter) * 0.6)) {
+            const ny = Math.round(a.y + a.height + TARGET_V_GAP)
             if (ny > b.y) {
               repositionAt(indices[j]!, b.x, ny)
               moved = true
             }
           } else {
-            const nx = Math.round(a.x + a.width + DF_DEOVERLAP_GAP)
+            const nx = Math.round(a.x + a.width + TARGET_H_GAP)
             if (nx > b.x) {
               repositionAt(indices[j]!, nx, b.y)
               moved = true
@@ -474,12 +480,19 @@ export function buildDataFlowScene(
     }
   }
 
-  // Track which components actually emit an outgoing error path so vertical data paths offset cleanly from error ports.
-  const hasOutgoingErrorPath = new Set<string>()
+  // Track which components emit a bottom-exiting error path (as opposed to a right-side error branch)
+  // so vertical downward data paths offset only when a bottom error path shares the bottom edge.
+  const isSideErrorBranch = (src: PlacedDataFlowComponent, dst: PlacedDataFlowComponent): boolean =>
+    dst.x >= src.x + src.width && dst.y < src.y + src.height - 8
+
+  const hasBottomOutgoingErrorPath = new Set<string>()
   for (const path of paths) {
     if (path.isErrorOutput) {
       const src = componentById.get(path.sourceComponentId)
-      if (src) hasOutgoingErrorPath.add(src.id)
+      const dst = componentById.get(path.targetComponentId)
+      if (src && dst && !isSideErrorBranch(src, dst)) {
+        hasBottomOutgoingErrorPath.add(src.id)
+      }
     }
   }
 
@@ -518,9 +531,7 @@ export function buildDataFlowScene(
 
     // Side-branch error output (dst sits to the right and above src's bottom): exit from right-bottom edge
     // so the red dashed error curve and label never cross back over the source component card.
-    const isSideError = isError
-      && dst.x >= src.x + src.width
-      && dst.y < src.y + src.height - 8
+    const isSideError = isError && isSideErrorBranch(src, dst)
 
     const baseP0: Point = isSideError
       ? { x: src.x + src.width, y: Math.max(src.y + DF_CARD_HEADER_HEIGHT, src.y + src.height - 18) }
@@ -528,7 +539,7 @@ export function buildDataFlowScene(
         ? (src.errorOutputPort ?? { x: src.x + src.width / 2, y: src.y + src.height })
         : isVerticalForward
           ? {
-              x: Math.round(src.x + src.width * (hasOutgoingErrorPath.has(src.id) && !isSideError ? 0.36 : 0.5)),
+              x: Math.round(src.x + src.width * (hasBottomOutgoingErrorPath.has(src.id) ? 0.36 : 0.5)),
               y: src.y + src.height
             }
           : (src.dataOutputPort ?? { x: src.x + src.width, y: src.y + DF_CARD_HEADER_HEIGHT / 2 })
@@ -557,7 +568,9 @@ export function buildDataFlowScene(
     let endAngle: number
 
     if (isSideError) {
-      const dx = Math.max(40, (p3.x - p0.x) * 0.48)
+      // Clamp horizontal handle length below half the gap so the curve never folds backward into an S-loop.
+      const spanX = Math.max(0, p3.x - p0.x)
+      const dx = Math.min(64, spanX * 0.45)
       cp1 = { x: p0.x + dx, y: p0.y + parallelOffset }
       cp2 = { x: p3.x - dx, y: p3.y + parallelOffset }
       samples = []

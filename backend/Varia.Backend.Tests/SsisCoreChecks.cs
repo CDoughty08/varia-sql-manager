@@ -1215,7 +1215,9 @@ internal static class SsisCoreChecks
                     <ContainerLayout HeaderHeight="50" IsExpanded="True" PanelSize="340,240" Size="340,290" Id="Package\Outer" TopLeft="100,80" />
                     <ContainerLayout HeaderHeight="43" IsExpanded="False" PanelSize="310,210" Size="200,43" Id="Package\CollapsedSeq" TopLeft="480,80" />
                     <NodeLayout Size="150,42" Id="Package\GroupOne\GroupedTask" TopLeft="12,14" />
-                    <GroupLayout HeaderHeight="30" IsExpanded="True" Size="220,120" Id="Package\GroupOne" TopLeft="480,220" />
+                    <GroupLayout HeaderHeight="30" IsExpanded="True" Size="220,120" Id="Package\GroupOne" TopLeft="480,220">
+                      <NodeLayout Size="150,42" Id="Package\VisualGroupedTask" TopLeft="25,16" />
+                    </GroupLayout>
                     <AnnotationLayout Text="Inside outer note" ParentId="Package\Outer" Size="160,40" Id="ann-inner" TopLeft="10,5" />
                     <AnnotationLayout Text="Package note" ParentId="Package" Size="160,40" Id="ann-root" TopLeft="20,10" />
                   </GraphLayout>
@@ -1259,20 +1261,26 @@ internal static class SsisCoreChecks
         check(innerGeom.X == 115 && innerGeom.Y == 140, $"Inner container translated to (115,140), got ({innerGeom.X},{innerGeom.Y})");
         check(leafGeom.X == 135 && leafGeom.Y == 198, $"Child-before-parent LeafTask translated to (135,198), got ({leafGeom.X},{leafGeom.Y})");
 
-        // Collapsed container retains Collapsed=true AND expanded PanelSize (310, 210)
+        // Collapsed container retains Collapsed=true AND expanded PanelSize + HeaderHeight (310, 210 + 43 = 253)
         var collapsedGeom = sidecar.ControlFlow.Nodes["Package\\CollapsedSeq"];
-        check(collapsedGeom.Collapsed && collapsedGeom.Width == 310 && collapsedGeom.Height == 210,
-            $"Collapsed container preserves PanelSize 310x210 (got collapsed={collapsedGeom.Collapsed}, {collapsedGeom.Width}x{collapsedGeom.Height})");
+        check(collapsedGeom.Collapsed && collapsedGeom.Width == 310 && collapsedGeom.Height == 253,
+            $"Collapsed container preserves PanelSize+HeaderHeight 310x253 (got collapsed={collapsedGeom.Collapsed}, {collapsedGeom.Width}x{collapsedGeom.Height})");
 
-        // GroupLayout child offset: (480+12, 220+30+14) = (492, 264)
+        // GroupLayout child offset (both \ prefix and XML-nested visual group without prefix):
+        // (480+12, 220+30+14) = (492, 264) and (480+25, 220+30+16) = (505, 266)
         var groupedGeom = sidecar.ControlFlow.Nodes["Package\\GroupOne\\GroupedTask"];
         check(groupedGeom.X == 492 && groupedGeom.Y == 264, $"GroupLayout child translated to (492,264), got ({groupedGeom.X},{groupedGeom.Y})");
+        var visualGroupedGeom = sidecar.ControlFlow.Nodes["Package\\VisualGroupedTask"];
+        check(visualGroupedGeom.X == 505 && visualGroupedGeom.Y == 266,
+            $"XML-nested GroupLayout child without refId prefix translated to (505,266), got ({visualGroupedGeom.X},{visualGroupedGeom.Y})");
 
-        // Container-scoped AnnotationLayout ParentId="Package\Outer": (100+10, 80+50+5) = (110, 135)
+        // Container-scoped AnnotationLayout ParentId="Package\Outer": (100+10, 80+50+5) = (110, 135) + ParentId preserved
         var innerAnn = sidecar.ControlFlow.Annotations.Single(a => a.Id == "ann-inner");
         var rootAnn = sidecar.ControlFlow.Annotations.Single(a => a.Id == "ann-root");
-        check(innerAnn.X == 110 && innerAnn.Y == 135, $"Container-scoped annotation translated to (110,135), got ({innerAnn.X},{innerAnn.Y})");
-        check(rootAnn.X == 20 && rootAnn.Y == 10, $"Root annotation stays at (20,10), got ({rootAnn.X},{rootAnn.Y})");
+        check(innerAnn.X == 110 && innerAnn.Y == 135 && innerAnn.ParentId == "Package\\Outer",
+            $"Container-scoped annotation translated to (110,135) with ParentId='Package\\Outer', got ({innerAnn.X},{innerAnn.Y}, parent='{innerAnn.ParentId}')");
+        check(rootAnn.X == 20 && rootAnn.Y == 10 && rootAnn.ParentId is null,
+            $"Root annotation stays at (20,10) with null ParentId, got ({rootAnn.X},{rootAnn.Y}, parent='{rootAnn.ParentId}')");
 
         // EventHandler nested container offset: (60+18, 40+43+22) = (78, 105)
         var ehLayout = sidecar.EventHandlers["Package.EventHandlers[OnError]"];
@@ -1339,6 +1347,26 @@ internal static class SsisCoreChecks
 
         check(SsisValue.TryParseDesignValue("-1", SsisDataType.Bool, out var boolNegOne) && boolNegOne.RawValue is true,
             "SsisValue.TryParseDesignValue parses '-1' as boolean true");
+
+        // Round 1 Finding #5: Consistent '-1' Boolean parsing in Expression Evaluator, EnvSyncScriptGenerator, and Crypto Sensitive="-1"
+        var evalNegOne = Varia.Ssis.Core.Expressions.SsisExpressionEngine.Evaluate("(DT_BOOL) \"-1\"");
+        check(evalNegOne.Valid && evalNegOne.Value?.RawValue is true,
+            $"SsisExpressionEngine casts \"-1\" to DT_BOOL true (got {evalNegOne.Value?.RawValue})");
+
+        const string negOneSensitivePkg = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:ObjectName="NegOneSens" DTS:ProtectionLevel="2">
+              <DTS:Property DTS:Name="PackageFormatVersion">8</DTS:Property>
+              <DTS:PackageParameters>
+                <DTS:PackageParameter DTS:DataType="8" DTS:DTSID="{33333333-3333-3333-3333-333333333333}" DTS:ObjectName="ApiSecret" DTS:Sensitive="-1">
+                  <DTS:Property DTS:DataType="8" DTS:Name="ParameterValue" DTS:Sensitive="-1">TopSecretValue123</DTS:Property>
+                </DTS:PackageParameter>
+              </DTS:PackageParameters>
+            </DTS:Executable>
+            """;
+        var encNegOneSens = SsisPasswordCrypto.Default.EncryptPackageXml(negOneSensitivePkg, "Pass!234".AsSpan(), SsisProtectionLevel.EncryptSensitiveWithPassword);
+        check(!encNegOneSens.Contains("TopSecretValue123", StringComparison.Ordinal) && encNegOneSens.Contains("EncryptedData", StringComparison.Ordinal),
+            "SsisPasswordCrypto encrypts DTS:Sensitive='-1' nodes cleanly");
     }
 
     private sealed class StubCrypto : ISsisPasswordCrypto

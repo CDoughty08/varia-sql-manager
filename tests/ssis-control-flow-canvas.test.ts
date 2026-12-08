@@ -483,4 +483,59 @@ describe('SSIS Control Flow graph engine (PR 3A)', () => {
     expect(scene.constraintById.get('{C1}')!.p0.y).toBe(placedT1.outputPort.y)
     expect(scene.constraintById.get('{C1}')!.p3.y).toBe(placedT2.inputPort.y)
   })
+
+  it('keeps container-scoped SSDT annotations strictly inside expanded containers without colliding with children or arrows, and hides them when collapsed', () => {
+    const t1 = makeTask('{T1}', 'Extract A', 'ExecuteSql', 'Package\\Outer Seq\\Inner Seq')
+    const t2 = makeTask('{T2}', 'Transform B', 'DataFlow', 'Package\\Outer Seq\\Inner Seq')
+    const edge = makeConstraint('{C1}', t1.refId, t2.refId)
+    const inner = makeContainer('{INNER}', 'Inner Seq', 'Sequence', [t1, t2], [edge], 'Package\\Outer Seq')
+    const outer = makeContainer('{OUTER}', 'Outer Seq', 'Sequence', [inner], [], 'Package')
+    const after = makeTask('{T3}', 'Log Batch Completion', 'ExecuteSql', 'Package')
+    const outerEdge = makeConstraint('{C2}', outer.refId, after.refId)
+
+    // Annotation seeded inside Package\Outer Seq at y=240 (which collides once Inner Seq expands to fit Varia 64px cards).
+    const ssdtLayout: SsisCanvasLayoutDto = {
+      nodes: {
+        'Package\\Outer Seq': { x: 40, y: 40, width: 320, height: 260 },
+        'Package\\Outer Seq\\Inner Seq': { x: 64, y: 88, width: 220, height: 150 },
+        'Package\\Outer Seq\\Inner Seq\\Extract A': { x: 80, y: 136, width: 150, height: 42 },
+        'Package\\Outer Seq\\Inner Seq\\Transform B': { x: 80, y: 192, width: 150, height: 42 },
+        'Package\\Log Batch Completion': { x: 40, y: 330, width: 180, height: 42 }
+      },
+      annotations: [
+        {
+          id: 'ann-outer',
+          text: 'Container-scoped nightly ETL pipeline note',
+          x: 64,
+          y: 240,
+          width: 240,
+          height: 52,
+          parentId: 'Package\\Outer Seq'
+        }
+      ]
+    }
+
+    const scene = buildControlFlowScene([outer, after], [outerEdge], ssdtLayout)
+    const placedOuter = scene.nodeById.get('{OUTER}')!
+    const placedInner = scene.nodeById.get('{INNER}')!
+    const placedAfter = scene.nodeById.get('{T3}')!
+    const ann = scene.annotations!.find(a => a.id === 'ann-outer')!
+
+    expect(ann).toBeDefined()
+    // Annotation shifted cleanly below expanded Inner Seq (no overlap!)
+    expect(ann.y).toBeGreaterThanOrEqual(placedInner.y + placedInner.height + 14)
+    // Outer Seq strictly encloses the annotation with bottom padding
+    expect(ann.x).toBeGreaterThanOrEqual(placedOuter.x)
+    expect(ann.x + ann.width).toBeLessThanOrEqual(placedOuter.x + placedOuter.width)
+    expect(ann.y + ann.height).toBeLessThanOrEqual(placedOuter.y + placedOuter.height)
+    // Following top-level task & arrow sit strictly below Outer Seq (never crossing the annotation!)
+    expect(placedAfter.y).toBeGreaterThanOrEqual(placedOuter.y + placedOuter.height)
+    const c2 = scene.constraintById.get('{C2}')!
+    expect(c2.p0.y).toBe(placedOuter.y + placedOuter.height)
+    expect(c2.p0.y).toBeGreaterThan(ann.y + ann.height)
+
+    // When Outer Seq is collapsed, its scoped annotation is hidden
+    const collapsedScene = buildControlFlowScene([outer, after], [outerEdge], ssdtLayout, 'Package', new Set(['{OUTER}']))
+    expect(collapsedScene.annotations!.find(a => a.id === 'ann-outer')).toBeUndefined()
+  })
 })

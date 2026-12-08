@@ -792,4 +792,118 @@ describe('SSIS Data Flow canvas, lineage engine & metadata refresh (PR 3B)', () 
     expect(p2.mid.y).toBeGreaterThan(trf.y + trf.height)
     expect(p2.mid.y).toBeLessThan(dst.y)
   })
+
+  it('opens cramped SSDT side-branch error destinations cleanly without backward S-loop folding and keeps vertical downward paths centered', () => {
+    const baseComps = makeSampleComponents()
+    const rejectDest: SsisDataFlowComponentDto = {
+      id: '4',
+      refId: 'Package\\DFT Load\\Reject Rows Flat File',
+      name: 'Reject Rows Flat File',
+      componentClassId: 'Microsoft.FlatFileDestination',
+      kind: 'FlatFileDestination',
+      displayLabel: 'Flat File Destination',
+      role: 'Destination',
+      description: 'Error rows',
+      connections: [],
+      inputs: [{ id: '40', refId: 'Package\\DFT Load\\Reject Rows Flat File.Inputs[In]', name: 'Flat File Destination Input', isErrorOut: false, columnCount: 1 }],
+      outputs: [],
+      columns: []
+    }
+    const components = [...baseComps, rejectDest]
+    const paths: SsisDataFlowPathDto[] = [
+      ...makeSamplePaths(),
+      {
+        id: 'pErr',
+        refId: 'Package\\DFT Load.Paths[Error Output]',
+        name: 'Lookup Error Output',
+        startId: 'Package\\DFT Load\\Derived Column.Outputs[Lookup Error Output]',
+        endId: 'Package\\DFT Load\\Reject Rows Flat File.Inputs[In]',
+        sourceComponentId: '2',
+        sourceOutputId: '22',
+        sourceOutputName: 'Lookup Error Output',
+        targetComponentId: '4',
+        targetInputId: '40',
+        targetInputName: 'Flat File Destination Input',
+        isErrorOutput: true,
+        carriedLineageIds: ['101']
+      }
+    ]
+    // Compact SSDT layout where Lookup sits at x=180 (width expands to 246 -> right edge 426) and Reject sits at x=440 (only 14px gap!)
+    const crampedLayout: SsisCanvasLayoutDto = {
+      nodes: {
+        'Package\\DFT Load\\OLE DB Source': { x: 180, y: 30, width: 150, height: 42 },
+        'Package\\DFT Load\\Derived Column': { x: 180, y: 120, width: 150, height: 42 },
+        'Package\\DFT Load\\OLE DB Destination': { x: 180, y: 210, width: 150, height: 42 },
+        'Package\\DFT Load\\Reject Rows Flat File': { x: 440, y: 120, width: 150, height: 42 }
+      },
+      annotations: []
+    }
+
+    const scene = buildDataFlowScene(components, paths, crampedLayout)
+    const lookup = scene.componentById.get('2')!
+    const reject = scene.componentById.get('4')!
+    const pDown = scene.pathById.get('p2')!
+    const pErr = scene.pathById.get('pErr')!
+
+    // Side-branch error destination must have generous horizontal clearance (>= 56px)
+    expect(reject.x - (lookup.x + lookup.width)).toBeGreaterThanOrEqual(56)
+    // Side error Bézier control points must NEVER fold backward (cp1.x <= cp2.x)
+    expect(pErr.p0.x).toBe(lookup.x + lookup.width)
+    expect(pErr.cp1.x).toBeLessThanOrEqual(pErr.cp2.x)
+    expect(pErr.cp2.x).toBeLessThanOrEqual(pErr.p3.x)
+    // Downward vertical path from Lookup exits dead-center since its error output is a side branch
+    expect(pDown.p0.x).toBe(Math.round(lookup.x + lookup.width * 0.5))
+  })
+
+  it('Main refreshSsisMetadata gates allowUserKey on localWindows router provider and omits it on remoteWindows', async () => {
+    const pkgId = crypto.randomUUID()
+    const refreshMetadata = vi.fn(async () => ({
+      ok: true,
+      status: 'succeeded' as const,
+      columns: [{ name: 'Id', dataType: 'i4' }],
+      elapsedMs: 5,
+      message: 'ok'
+    }))
+    const invokeBackend = vi.fn(async () => ({
+      ok: true,
+      status: 'succeeded' as const,
+      engine: 'ssishost' as const,
+      elapsedMs: 5,
+      componentId: '1',
+      componentName: 'Src',
+      updatedColumnCount: 1,
+      savedToDisk: false,
+      message: 'ok',
+      warnings: []
+    }))
+    const baseDeps = {
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: pkgId,
+          canonicalRoot: '/ws',
+          canonicalPath: '/ws/Pkg.dtsx',
+          projectId: 'proj-1'
+        }),
+        resolveConnectionProject: () => ({ canonicalPath: '/ws/Proj.dtproj', isStandalone: false }),
+        getUnlockedProjectPassword: () => undefined,
+        invokeBackend
+      } as never,
+      trust: { isTrusted: vi.fn(async () => true) },
+      hostMetadata: { supported: true, supportsMetadataRefresh: true, refreshMetadata }
+    }
+
+    // Remote Windows provider selected -> must NOT pass allowUserKey
+    await refreshSsisMetadata({
+      ...baseDeps,
+      router: { resolveExecutableProvider: () => ({ kind: 'remoteWindows' }) as never }
+    }, { packageId: pkgId, taskId: 'Package\\DFT', componentId: '1' })
+    expect(refreshMetadata).toHaveBeenLastCalledWith(expect.not.objectContaining({ allowUserKey: true }))
+
+    // Local Windows provider selected -> passes allowUserKey: true
+    await refreshSsisMetadata({
+      ...baseDeps,
+      router: { resolveExecutableProvider: () => ({ kind: 'localWindows' }) as never }
+    }, { packageId: pkgId, taskId: 'Package\\DFT', componentId: '1' })
+    expect(refreshMetadata).toHaveBeenLastCalledWith(expect.objectContaining({ allowUserKey: true }))
+  })
 })

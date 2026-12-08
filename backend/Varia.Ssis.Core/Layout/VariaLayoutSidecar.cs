@@ -19,7 +19,8 @@ public sealed record VariaCanvasAnnotation(
     double X,
     double Y,
     double Width,
-    double Height);
+    double Height,
+    string? ParentId = null);
 
 public sealed record VariaViewport(double X, double Y, double Zoom);
 
@@ -129,6 +130,7 @@ public static class VariaLayoutSerializer
             }
             ValidateScriptBindings(sidecar);
             ValidateBlueprintInstances(sidecar);
+            ValidateAnnotations(sidecar);
             return sidecar;
         }
         catch (JsonException error)
@@ -142,6 +144,7 @@ public static class VariaLayoutSerializer
         ArgumentNullException.ThrowIfNull(sidecar);
         ValidateScriptBindings(sidecar);
         ValidateBlueprintInstances(sidecar);
+        ValidateAnnotations(sidecar);
         var normalized = JsonSerializer.Serialize(sidecar, JsonOptions).Replace("\r\n", "\n");
         return normalized.EndsWith('\n') ? normalized : normalized + "\n";
     }
@@ -151,6 +154,7 @@ public static class VariaLayoutSerializer
         ArgumentNullException.ThrowIfNull(sidecar);
         ValidateScriptBindings(sidecar);
         ValidateBlueprintInstances(sidecar);
+        ValidateAnnotations(sidecar);
 
         var sidecarPath = GetSidecarContainedPath(rootPath, packagePath);
         if (Directory.Exists(sidecarPath))
@@ -302,6 +306,30 @@ public static class VariaLayoutSerializer
                         throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Blueprint instance contains an invalid memberId.");
                     }
                 }
+            }
+        }
+    }
+
+    private static void ValidateAnnotations(VariaLayoutSidecar sidecar)
+    {
+        ValidateCanvasAnnotations(sidecar.ControlFlow);
+        foreach (var df in sidecar.DataFlows.Values)
+        {
+            ValidateCanvasAnnotations(df);
+        }
+        foreach (var eh in sidecar.EventHandlers.Values)
+        {
+            ValidateCanvasAnnotations(eh);
+        }
+    }
+
+    private static void ValidateCanvasAnnotations(VariaCanvasLayout canvas)
+    {
+        foreach (var ann in canvas.Annotations)
+        {
+            if (ann.ParentId is not null && (ann.ParentId.Length > 1024 || ann.ParentId.Contains('\0')))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Canvas annotation 'parentId' is invalid.");
             }
         }
     }
@@ -538,16 +566,6 @@ public static class VariaLayoutSerializer
                 var collapsed = isContainer
                     && string.Equals(element.Attribute("IsExpanded")?.Value, "False", StringComparison.OrdinalIgnoreCase);
 
-                if (collapsed)
-                {
-                    var (pw, ph) = ParsePair(element.Attribute("PanelSize")?.Value);
-                    if (pw > 0 && ph > 0)
-                    {
-                        w = Math.Max(w, pw);
-                        h = Math.Max(h, ph);
-                    }
-                }
-
                 var headerHeight = 0.0;
                 if (isContainer)
                 {
@@ -567,7 +585,18 @@ public static class VariaLayoutSerializer
                     }
                 }
 
-                var parentId = element.Attribute("ParentId")?.Value;
+                if (collapsed)
+                {
+                    var (pw, ph) = ParsePair(element.Attribute("PanelSize")?.Value);
+                    if (pw > 0 && ph > 0)
+                    {
+                        w = Math.Max(w, pw);
+                        // In SSDT design-time XML, PanelSize is the inner body height excluding HeaderHeight.
+                        h = Math.Max(h, ph + headerHeight);
+                    }
+                }
+
+                var parentId = ResolveExplicitOrXmlParentId(element, id);
                 var raw = new RawDesignNode(id, parentId, x, y, w, h, headerHeight, isContainer, collapsed);
                 rawNodes.Add(raw);
                 if (isContainer)
@@ -578,7 +607,7 @@ public static class VariaLayoutSerializer
             else if (localName == "AnnotationLayout")
             {
                 var id = element.Attribute("Id")?.Value ?? $"annotation-{canvas.Annotations.Count + rawAnnotations.Count + 1}";
-                var parentId = element.Attribute("ParentId")?.Value;
+                var parentId = ResolveExplicitOrXmlParentId(element, id);
                 var text = element.Attribute("Text")?.Value ?? element.Value ?? string.Empty;
                 var (x, y) = ParsePair(element.Attribute("TopLeft")?.Value);
                 var (w, h) = ParsePair(element.Attribute("Size")?.Value);
@@ -672,10 +701,36 @@ public static class VariaLayoutSerializer
                 absY = py + parentContainer.HeaderHeight + ann.Y;
             }
 
-            canvas.Annotations.Add(new VariaCanvasAnnotation(ann.Id, ann.Text, absX, absY, ann.Width, ann.Height));
+            canvas.Annotations.Add(new VariaCanvasAnnotation(ann.Id, ann.Text, absX, absY, ann.Width, ann.Height, parentId));
         }
 
         return true;
+    }
+
+    private static string? ResolveExplicitOrXmlParentId(XElement element, string nodeId)
+    {
+        var attrParent = element.Attribute("ParentId")?.Value;
+        if (!string.IsNullOrWhiteSpace(attrParent))
+        {
+            return attrParent;
+        }
+
+        // Visual-only <GroupLayout> (and nested XML <ContainerLayout>) children do not include the group name
+        // in their DTS:refId, so fall back to the nearest enclosing XML container/group ancestor's Id attribute.
+        foreach (var ancestor in element.Ancestors())
+        {
+            if (ancestor.Name.LocalName is "ContainerLayout" or "GroupLayout")
+            {
+                var ancestorId = ancestor.Attribute("Id")?.Value;
+                if (!string.IsNullOrWhiteSpace(ancestorId)
+                    && !ancestorId.Equals(nodeId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return ancestorId;
+                }
+            }
+        }
+
+        return null;
     }
 
     private static string? FindParentContainerId(

@@ -2109,7 +2109,7 @@ internal sealed record SsisStudioExecutableDto(
     string? ForEachXml = null,
     string? UiTypeName = null);
 internal sealed record SsisStudioNodeGeometryDto(double X, double Y, double Width, double Height, bool? Collapsed = null);
-internal sealed record SsisStudioCanvasAnnotationDto(string Id, string Text, double X, double Y, double Width, double Height);
+internal sealed record SsisStudioCanvasAnnotationDto(string Id, string Text, double X, double Y, double Width, double Height, string? ParentId = null);
 internal sealed record SsisStudioViewportDto(double X, double Y, double Zoom);
 internal sealed record SsisStudioCanvasLayoutDto(
     Dictionary<string, SsisStudioNodeGeometryDto> Nodes,

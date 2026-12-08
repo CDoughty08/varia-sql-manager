@@ -1,11 +1,49 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using System.Xml.Linq;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.Packaging;
 
 namespace Varia.Backend.SsisStudio;
+
+internal static class WinFormsProtectionInspector
+{
+    /// <summary>
+    /// Reads declared SSIS <c>ProtectionLevel</c> from either the Format 8 root attribute
+    /// (<c>DTS:ProtectionLevel</c>) or the Format 2/6 direct-child element
+    /// (<c>&lt;DTS:Property DTS:Name="ProtectionLevel"&gt;</c>).
+    /// </summary>
+    public static bool TryReadDeclaredProtectionLevel(XDocument doc, out SsisProtectionLevel level)
+    {
+        level = default;
+        var root = doc.Root;
+        if (root is null) return false;
+
+        var attrVal = root.Attribute(SsisNamespaces.Dts + "ProtectionLevel")?.Value
+            ?? root.Attribute("ProtectionLevel")?.Value;
+        if (SsisEnumParsing.TryParseProtectionLevel(attrVal, out level))
+            return true;
+
+        foreach (var child in root.Elements())
+        {
+            if (!child.Name.LocalName.Equals("Property", StringComparison.Ordinal)) continue;
+            var propName = child.Attribute(SsisNamespaces.Dts + "Name")?.Value
+                ?? child.Attribute("Name")?.Value;
+            if (string.Equals(propName, "ProtectionLevel", StringComparison.OrdinalIgnoreCase))
+            {
+                if (SsisEnumParsing.TryParseProtectionLevel(child.Value.Trim(), out level))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool IsUserKey(SsisProtectionLevel level) =>
+        level is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey;
+}
 
 /// <summary>
 /// Reads a package's logical XML for in-memory Windows WinForms IDtsTaskUI/IDtsComponentUI editing,
@@ -36,15 +74,17 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
 
         var doc = SsisXml.LoadFile(canonicalRoot, resolvedPkg);
         var xml = SsisXml.WriteCanonical(doc);
-        var rawProt = doc.Root?.Attribute(SsisNamespaces.Dts + "ProtectionLevel")?.Value;
-        var hasDeclaredProt = SsisEnumParsing.TryParseProtectionLevel(rawProt, out var declaredProt);
+        var hasDeclaredProt = WinFormsProtectionInspector.TryReadDeclaredProtectionLevel(doc, out var declaredProt);
         var rootIsEncrypted = doc.Root is not null
             && doc.Root.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase);
         var looksPasswordEncrypted = IspacBuilder.LooksPasswordEncrypted(xml);
         var isRootDpapi = rootIsEncrypted && !looksPasswordEncrypted;
-        var isDeclaredUserKey = hasDeclaredProt
-            && declaredProt is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey;
-        var isUserKey = isRootDpapi || isDeclaredUserKey || IspacBuilder.HasDpapiEncryptedPayload(doc);
+        var isRootExecutable = doc.Root is not null
+            && doc.Root.Name.LocalName.Equals("Executable", StringComparison.Ordinal);
+        // ManagedDTS and DtsxSerializer.Parse default an omitted ProtectionLevel on <DTS:Executable> to EncryptSensitiveWithUserKey (1).
+        var isDefaultOmittedUserKey = !hasDeclaredProt && isRootExecutable && !rootIsEncrypted && !looksPasswordEncrypted;
+        var isDeclaredUserKey = hasDeclaredProt && WinFormsProtectionInspector.IsUserKey(declaredProt);
+        var isUserKey = isRootDpapi || isDeclaredUserKey || isDefaultOmittedUserKey || IspacBuilder.HasDpapiEncryptedPayload(doc);
 
         if (isUserKey)
         {
@@ -154,15 +194,16 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
         // 1. Inspect existing on-disk package to enforce fail-closed encryption invariants BEFORE accepting edits.
         var existingDoc = SsisXml.LoadFile(canonicalRoot, resolvedPkg);
         var existingCanonicalXml = SsisXml.WriteCanonical(existingDoc);
-        var existingProtRaw = existingDoc.Root?.Attribute(SsisNamespaces.Dts + "ProtectionLevel")?.Value;
-        var hasExistingProt = SsisEnumParsing.TryParseProtectionLevel(existingProtRaw, out var existingProt);
+        var hasExistingProt = WinFormsProtectionInspector.TryReadDeclaredProtectionLevel(existingDoc, out var existingProt);
         var existingRootEncrypted = existingDoc.Root is not null
             && existingDoc.Root.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase);
         var existingLooksPassword = IspacBuilder.LooksPasswordEncrypted(existingCanonicalXml);
         var existingIsRootDpapi = existingRootEncrypted && !existingLooksPassword;
-        var existingIsDeclaredUserKey = hasExistingProt
-            && existingProt is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey;
-        var existingIsUserKey = existingIsRootDpapi || existingIsDeclaredUserKey || IspacBuilder.HasDpapiEncryptedPayload(existingDoc);
+        var existingIsRootExecutable = existingDoc.Root is not null
+            && existingDoc.Root.Name.LocalName.Equals("Executable", StringComparison.Ordinal);
+        var existingIsDefaultOmittedUserKey = !hasExistingProt && existingIsRootExecutable && !existingRootEncrypted && !existingLooksPassword;
+        var existingIsDeclaredUserKey = hasExistingProt && WinFormsProtectionInspector.IsUserKey(existingProt);
+        var existingIsUserKey = existingIsRootDpapi || existingIsDeclaredUserKey || existingIsDefaultOmittedUserKey || IspacBuilder.HasDpapiEncryptedPayload(existingDoc);
 
         if (existingIsUserKey)
         {
@@ -186,8 +227,7 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
                 && incomingDoc.Root.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase);
             var incomingLooksPassword = IspacBuilder.LooksPasswordEncrypted(incomingUserKeyXml);
             var incomingIsRootDpapi = incomingRootEncrypted && !incomingLooksPassword;
-            var incomingProtRaw = incomingDoc.Root?.Attribute(SsisNamespaces.Dts + "ProtectionLevel")?.Value;
-            var hasIncomingProt = SsisEnumParsing.TryParseProtectionLevel(incomingProtRaw, out var incomingProt);
+            var hasIncomingProt = WinFormsProtectionInspector.TryReadDeclaredProtectionLevel(incomingDoc, out var incomingProt);
 
             // Never allow WinForms round-trip to downgrade EncryptAllWithUserKey or EncryptSensitiveWithUserKey to plaintext!
             if (existingIsRootDpapi || (hasExistingProt && existingProt == SsisProtectionLevel.EncryptAllWithUserKey))

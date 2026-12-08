@@ -71,6 +71,7 @@ export interface PlacedConstraint {
 export interface PlacedCanvasAnnotation extends Rect {
   readonly id: string
   readonly text: string
+  readonly parentId?: string
 }
 
 export interface ControlFlowScene {
@@ -107,7 +108,8 @@ export function placeCanvasAnnotations(layout: SsisCanvasLayoutDto): readonly Pl
       x: Math.round(ann.x),
       y: Math.round(ann.y),
       width,
-      height
+      height,
+      ...(ann.parentId ? { parentId: ann.parentId } : {})
     })
   }
   return placed
@@ -455,11 +457,44 @@ export function buildControlFlowScene(
   }
   measureSubtree(executables, constraints)
 
-  // Track placed indices and subtree index ranges so gentle intra-scope de-overlap shifts containers
-  // together with all descendants rigidly before constraints are routed.
+  // Track placed indices, subtree index ranges, and container-scoped annotations so gentle intra-scope
+  // de-overlap shifts containers together with all descendants AND owned annotations rigidly before routing.
   const indexById = new Map<string, number>()
   const subtreeRangeById = new Map<string, { start: number; end: number }>()
   const pendingConstraintScopes: { readonly scopeConstraints: readonly SsisPrecedenceConstraintDto[]; readonly scopeKey: string }[] = []
+  const annotationList: PlacedCanvasAnnotation[] = [...placeCanvasAnnotations(layout)]
+  const claimedAnnotationIndices = new Set<number>()
+  const hiddenAnnotationIndices = new Set<number>()
+  const annotationsByContainerId = new Map<string, number[]>()
+
+  const claimContainerAnnotations = (
+    exec: SsisExecutableDto,
+    geom: SsisNodeGeometryDto | undefined
+  ): number[] => {
+    const owned: number[] = []
+    const matchKeys = new Set<string>()
+    if (exec.refId) matchKeys.add(exec.refId.toLowerCase())
+    if (exec.dtsId) matchKeys.add(exec.dtsId.toLowerCase())
+    if (exec.id) matchKeys.add(exec.id.toLowerCase())
+
+    for (let i = 0; i < annotationList.length; i++) {
+      if (claimedAnnotationIndices.has(i)) continue
+      const ann = annotationList[i]!
+      if (ann.parentId) {
+        if (matchKeys.has(ann.parentId.toLowerCase())) {
+          claimedAnnotationIndices.add(i)
+          owned.push(i)
+        }
+      } else if (geom && geom.width > 0 && geom.height > 0) {
+        // Legacy sidecar fallback (before parentId was persisted): claim annotations seeded strictly inside the container's initial SSDT rect.
+        if (ann.x >= geom.x && ann.x <= geom.x + geom.width && ann.y >= geom.y && ann.y <= geom.y + geom.height) {
+          claimedAnnotationIndices.add(i)
+          owned.push(i)
+        }
+      }
+    }
+    return owned
+  }
 
   const shiftPlacedSubtree = (rootNodeId: string, dx: number, dy: number): void => {
     if (dx === 0 && dy === 0) return
@@ -486,6 +521,13 @@ export function buildControlFlowScene(
       placedList[i] = updated
       nodeById.set(updated.id, updated)
       nodeByRefId.set(updated.refId, updated)
+      const ownedAnns = annotationsByContainerId.get(updated.id)
+      if (ownedAnns) {
+        for (const annIdx of ownedAnns) {
+          const ann = annotationList[annIdx]!
+          annotationList[annIdx] = { ...ann, x: Math.round(ann.x + dx), y: Math.round(ann.y + dy) }
+        }
+      }
     }
   }
 
@@ -571,8 +613,9 @@ export function buildControlFlowScene(
       const placeholderIndex = placedList.length
       placedList.push(null as unknown as PlacedControlFlowNode)
 
+      let childPlaced: PlacedControlFlowNode[] = []
       if (isContainer && !collapsed && exec.executables.length > 0) {
-        const childPlaced = placeScope(
+        childPlaced = placeScope(
           exec.executables,
           exec.precedenceConstraints,
           exec.id,
@@ -581,7 +624,18 @@ export function buildControlFlowScene(
           x + CONTAINER_PAD_X,
           y + CONTAINER_PAD_TOP
         )
-        // Auto-size expanded container to enclose all placed children with clean padding!
+      }
+
+      // Claim container-scoped SSDT annotations after inner containers have claimed theirs.
+      const ownedAnnotationIndices = isContainer ? claimContainerAnnotations(exec, geom) : []
+      if (isContainer && collapsed) {
+        for (const annIdx of ownedAnnotationIndices) {
+          hiddenAnnotationIndices.add(annIdx)
+        }
+      }
+
+      if (isContainer && !collapsed && (childPlaced.length > 0 || ownedAnnotationIndices.length > 0)) {
+        // Auto-size expanded container to enclose all placed children AND container-scoped annotations with clean padding!
         let minChildX = Infinity
         let minChildY = Infinity
         let maxChildR = -Infinity
@@ -592,6 +646,45 @@ export function buildControlFlowScene(
           maxChildR = Math.max(maxChildR, child.x + child.width)
           maxChildB = Math.max(maxChildB, child.y + child.height)
         }
+
+        if (ownedAnnotationIndices.length > 0) {
+          const ANN_CLEARANCE = 14
+          const ANN_GAP = 18
+          const placedAnnsInContainer: Rect[] = []
+          for (const annIdx of ownedAnnotationIndices) {
+            let ann = annotationList[annIdx]!
+            const collidesWithContent = (rect: Rect): boolean => {
+              for (const child of childPlaced) {
+                const ox = Math.min(rect.x + rect.width, child.x + child.width) - Math.max(rect.x, child.x)
+                const oy = Math.min(rect.y + rect.height, child.y + child.height) - Math.max(rect.y, child.y)
+                if (ox > -ANN_CLEARANCE && oy > -ANN_CLEARANCE) return true
+              }
+              for (const prev of placedAnnsInContainer) {
+                const ox = Math.min(rect.x + rect.width, prev.x + prev.width) - Math.max(rect.x, prev.x)
+                const oy = Math.min(rect.y + rect.height, prev.y + prev.height) - Math.max(rect.y, prev.y)
+                if (ox > -ANN_CLEARANCE && oy > -ANN_CLEARANCE) return true
+              }
+              return false
+            }
+
+            if (collidesWithContent(ann)) {
+              const anchorBottom = Math.max(
+                Number.isFinite(maxChildB) ? maxChildB : boxY + CONTAINER_PAD_TOP,
+                ...placedAnnsInContainer.map(r => r.y + r.height)
+              )
+              const targetX = Math.max(ann.x, Number.isFinite(minChildX) ? minChildX : boxX + CONTAINER_PAD_X)
+              ann = { ...ann, x: Math.round(targetX), y: Math.round(anchorBottom + ANN_GAP) }
+              annotationList[annIdx] = ann
+            }
+
+            placedAnnsInContainer.push(ann)
+            minChildX = Math.min(minChildX, ann.x)
+            minChildY = Math.min(minChildY, ann.y)
+            maxChildR = Math.max(maxChildR, ann.x + ann.width)
+            maxChildB = Math.max(maxChildB, ann.y + ann.height)
+          }
+        }
+
         if (Number.isFinite(minChildX)) {
           const neededLeft = minChildX - CONTAINER_PAD_X
           const neededTop = minChildY - CONTAINER_PAD_TOP
@@ -635,6 +728,9 @@ export function buildControlFlowScene(
       placedList[placeholderIndex] = placed
       indexById.set(placed.id, placeholderIndex)
       subtreeRangeById.set(placed.id, { start: placeholderIndex, end: placedList.length })
+      if (ownedAnnotationIndices.length > 0) {
+        annotationsByContainerId.set(placed.id, ownedAnnotationIndices)
+      }
       nodeById.set(placed.id, placed)
       nodeByRefId.set(placed.refId, placed)
       scopeIds.push(placed.id)
@@ -672,7 +768,7 @@ export function buildControlFlowScene(
       constraintById.set(routed.id, routed)
     }
   }
-  const placedAnnotations = placeCanvasAnnotations(layout)
+  const placedAnnotations = annotationList.filter((_, idx) => !hiddenAnnotationIndices.has(idx))
 
   // Compute overall scene bounding box (including read-only SSDT annotations, L-01)
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
