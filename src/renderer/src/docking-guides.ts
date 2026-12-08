@@ -145,6 +145,7 @@ export class DockingGuides implements PositionResolver {
     this.preview = this.doc.createElement('div')
     this.compass = this.doc.createElement('div')
     this.layer.className = 'docking-guides'; this.layer.hidden = true; this.layer.setAttribute('aria-hidden', 'true')
+    this.layer.dataset.paneWorkspace = root.closest('[data-workspace="ssis"], [data-workspace="ssis-popout"]') ? 'ssis' : 'sql'
     this.preview.className = 'docking-preview'; this.preview.hidden = true
     this.compass.className = 'docking-compass'; this.compass.hidden = true
     // Pre-create the 9 guide cells (and parse their SVG glyphs) once; attach them only while this compass is visible

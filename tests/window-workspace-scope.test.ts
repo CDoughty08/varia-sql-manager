@@ -4,9 +4,12 @@ import { CommandService } from '../src/renderer/src/core/commands'
 import { ContextKeyService } from '../src/renderer/src/core/contextkeys'
 import { MenuStatePublisher } from '../src/renderer/src/core/menu-state'
 import { WindowRegistry, windows } from '../src/renderer/src/core/windows'
+import { observeWorkspaceFocusChanges } from '../src/renderer/src/core/workbench'
 import { editContribution } from '../src/renderer/src/contributions/edit'
 import { shellContribution, type SsisShellHost } from '../src/renderer/src/contributions/shell'
 import { MenuService } from '../src/renderer/src/menus/MenuService'
+import { WorkspaceService } from '../src/renderer/src/services/workspace'
+import { popoutLimits } from '../src/shared/popouts'
 import type { WorkspaceId } from '../src/shared/workspace'
 import { workbenchFixture } from './fixtures/workbench'
 
@@ -302,5 +305,84 @@ describe('Workspace-scoped ContextKeyService, CommandService, MenuService, and M
     await commands.execute('edit.selectAll', undefined, 'menu')
     expect(runRole).not.toHaveBeenCalled()
     expect(triggerSpy).not.toHaveBeenCalled()
+  })
+
+  it('notifies CommandService when Main switches sql -> ssis and then a sql popout gains focus', () => {
+    const main = makeFakeWindow('main')
+    const sqlPop = makeFakeWindow('varia-popout-sql-focus')
+    const registry = new WindowRegistry(main.window)
+    const workspace = new WorkspaceService()
+    const bindMain = registry.setMainWorkspace(() => workspace.active)
+    const commands = new CommandService({ workspace: () => registry.activeWorkspace() })
+    const onMainSsis = vi.fn()
+    const observer = observeWorkspaceFocusChanges(registry, workspace, commands, onMainSsis)
+    const dPop = registry.add(sqlPop.window, { workspace: 'sql', popoutKind: 'panel' })
+    cleanups.push(() => { dPop.dispose(); observer.dispose(); commands.dispose(); bindMain.dispose(); workspace.dispose() })
+
+    main.setFocused(true)
+    const notifySpy = vi.spyOn(commands, 'notifyWorkspaceChanged')
+
+    // Switch Main from 'sql' -> 'ssis' while Main stays focused.
+    expect(workspace.switchTo('ssis')).toBe(true)
+    expect(registry.activeWorkspace()).toBe('ssis')
+    expect(onMainSsis).toHaveBeenCalledTimes(1)
+
+    // Focus the SQL popout: effective workspace transitions 'ssis' -> 'sql' and MUST notify commands.
+    main.setFocused(false)
+    sqlPop.setFocused(true)
+    expect(registry.activeWorkspace()).toBe('sql')
+    expect(notifySpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('enforces pane.close when SSIS host is null, rejects foreign pane ids in sqlPaneOf, caps pane.moveToNewWindow at maxWindows, and reads injected windows.activeElement in ContextKeyService.get()', () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    let currentSsisHost: SsisShellHost | null = null
+    const commands = new CommandService({
+      state: ws => f.context.getState(ws),
+      workspace: () => windows.activeWorkspace()
+    })
+    cleanups.push(() => commands.dispose())
+    const reg = shellContribution({ ...f, commands } as unknown as Parameters<typeof shellContribution>[0], f.host, () => currentSsisHost)
+    cleanups.push(() => reg.dispose())
+
+    // 1. pane.close disabled when SSIS host is null.
+    expect(commands.isEnabled('pane.close', { target: { kind: 'dockTab', pane: 'solutionExplorer', popout: false, workspace: 'ssis' }, state: { activeWorkspace: 'ssis' } })).toBe(false)
+
+    // 2. sqlPaneOf rejects non-SQL pane IDs (e.g. 'variables' without workspace: 'ssis').
+    expect(commands.isEnabled('pane.close', { target: { kind: 'dockTab', pane: 'variables', popout: false } })).toBe(false)
+    expect(commands.isEnabled('pane.moveToNewWindow', { target: { kind: 'dockTab', pane: 'variables', popout: false } })).toBe(false)
+
+    // 3. pane.moveToNewWindow disables once global panel popout count reaches popoutLimits.maxWindows.
+    expect(commands.isEnabled('pane.moveToNewWindow', { target: { kind: 'dockTab', pane: 'explorer', popout: false, workspace: 'sql' } })).toBe(true)
+    const disposables: { dispose(): void }[] = []
+    for (let i = 0; i < popoutLimits.maxWindows; i++) {
+      const pop = makeFakeWindow(`varia-popout-cap-${i}`)
+      disposables.push(windows.add(pop.window, { workspace: i % 2 === 0 ? 'sql' : 'ssis', popoutKind: 'panel' }))
+    }
+    cleanups.push(() => disposables.forEach(d => d.dispose()))
+    expect(windows.popoutCount('panel')).toBe(popoutLimits.maxWindows)
+    expect(commands.isEnabled('pane.moveToNewWindow', { target: { kind: 'dockTab', pane: 'explorer', popout: false, workspace: 'sql' } })).toBe(false)
+
+    // 4. ContextKeyService.get() reads injected options.windows.activeElement(), not global windows.activeElement().
+    const injectedMain = makeFakeWindow('injected-main')
+    const injectedChild = makeFakeWindow('injected-child')
+    const injectedInput = injectedChild.doc.createElement('input')
+    injectedChild.doc.body.append(injectedInput)
+    Object.defineProperty(injectedChild.doc, 'activeElement', { value: injectedInput, configurable: true })
+    const regWin = new WindowRegistry(injectedMain.window)
+    const dInjected = regWin.add(injectedChild.window, { workspace: 'sql', popoutKind: 'panel' })
+    injectedChild.setFocused(true)
+    const ctx = new ContextKeyService({
+      platform: 'win32',
+      documents: f.documents,
+      queries: f.queries,
+      connections: f.connections,
+      backend: f.backend,
+      editorOptions: f.editorOptions,
+      windows: regWin
+    })
+    cleanups.push(() => { ctx.dispose(); dInjected.dispose() })
+    expect(ctx.get().inputFocus).toBe(true)
   })
 })

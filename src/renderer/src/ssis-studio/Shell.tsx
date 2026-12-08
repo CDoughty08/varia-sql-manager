@@ -1638,8 +1638,8 @@ export default function SsisStudioShell({
     const api = dockApiRef.current
     if (!api) return
     const nextSolutionKey = workspace.kind === 'none' ? '' : `${workspace.kind}:${workspace.solutionId ?? ''}`
-    const solutionSwitched = workspace.kind === 'none'
-      || (prevSolutionKeyRef.current !== '' && prevSolutionKeyRef.current !== nextSolutionKey)
+    const leftOpenSolution = prevSolutionKeyRef.current !== '' && prevSolutionKeyRef.current !== nextSolutionKey
+    const solutionSwitched = workspace.kind === 'none' || leftOpenSolution
     prevSolutionKeyRef.current = nextSolutionKey
     const loadedProjectIds = new Set(workspace.projects.filter(p => p.state === 'loaded').map(p => p.id))
     const validPackageIds = new Set<string>()
@@ -1650,8 +1650,8 @@ export default function SsisStudioShell({
       }
     }
 
-    // Prune stale outer tool panes (Variables / Search) on solution switch or project unload/lock.
-    if (solutionSwitched) {
+    // Prune stale outer tool panes (Variables / Search) on actual solution switch/close or project unload/lock.
+    if (leftOpenSolution) {
       outerShellRef.current?.forceClose('variables')
       setVariablesTarget(null)
       outerShellRef.current?.forceClose('search')

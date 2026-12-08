@@ -176,7 +176,7 @@ import { MenuStatePublisher } from './menu-state'
 import { focusHeld, focusWhenDrawn, modalOpen, openModal } from './modal'
 import { nextFrame as frame } from './frame'
 import { registerMonacoWindow } from './monaco-windows'
-import { requestFrame, windows, type PopoutWindowKind } from './windows'
+import { requestFrame, windows, type PopoutWindowKind, type WindowRegistry } from './windows'
 import type { WorkspaceId } from '../../../shared/workspace'
 import { peekEditorHasTextFocus } from '../explorer/peek-editor'
 import type { Disposable } from './types'
@@ -411,6 +411,31 @@ export function guardChildWindowModals(target: Window): Disposable {
     ? { directRoots: [doc.body], ...dialogRoot ? { subtreeRoots: [dialogRoot] } : {} }
     : undefined
   return guardModals(doc, options)
+}
+
+/**
+ * Keeps `CommandService` workspace-change notifications aligned across both main-window workspace switches
+ * and active OS popout focus transitions, so switching Main `sql -> ssis` and then focusing a SQL popout
+ * never suppresses `commands.notifyWorkspaceChanged()`.
+ */
+export function observeWorkspaceFocusChanges(
+  registry: Pick<WindowRegistry, 'activeWorkspace' | 'onDidChangeActive'>,
+  workspace: Pick<WorkspaceService, 'active' | 'subscribe'>,
+  commands: Pick<CommandService, 'notifyWorkspaceChanged'>,
+  onMainSsis?: () => void
+): Disposable {
+  let lastActiveWorkspace = registry.activeWorkspace()
+  const popoutSub = registry.onDidChangeActive(() => {
+    const nextWorkspace = registry.activeWorkspace()
+    if (nextWorkspace === lastActiveWorkspace) return
+    lastActiveWorkspace = nextWorkspace
+    commands.notifyWorkspaceChanged()
+  })
+  const stopWorkspace = workspace.subscribe(() => {
+    lastActiveWorkspace = registry.activeWorkspace()
+    if (workspace.active === 'ssis') onMainSsis?.()
+  })
+  return { dispose: () => { popoutSub.dispose(); stopWorkspace() } }
 }
 
 export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: ThemeService, settings: SettingsService, shortcuts?: ShortcutsService): Workbench {
@@ -1269,23 +1294,12 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // Main hands over files from the command line and drops once the page subscribes to commands, so onFilesOpened comes
   // first; both stay subscribed for the workbench's lifetime so a React render fault never drops rendererReady or window.close.
   // Capture on window runs before Monaco's own listeners and React's handlers.
-  let lastActiveWorkspace = windows.activeWorkspace()
-  const popoutWorkspaceListener = windows.onDidChangeActive(() => {
-    const nextWorkspace = windows.activeWorkspace()
-    if (nextWorkspace === lastActiveWorkspace) return
-    lastActiveWorkspace = nextWorkspace
-    commands.notifyWorkspaceChanged()
+  const workspaceFocusListeners = observeWorkspaceFocusChanges(windows, workspace, commands, () => {
+    const bar = menus.controller.view.menubar
+    if (bar.open === 'query' || bar.focused === 'query') menus.close('command')
   })
-  const menubarWorkspaceListener: Disposable = {
-    dispose: workspace.subscribe(() => {
-      if (workspace.active !== 'ssis') return
-      const bar = menus.controller.view.menubar
-      if (bar.open === 'query' || bar.focused === 'query') menus.close('command')
-    })
-  }
   const listeners = [
-    popoutWorkspaceListener,
-    menubarWorkspaceListener,
+    workspaceFocusListeners,
     bindMainChannel(api, { commands, files }, () => shellFaulted),
     menuState.start(),
     keybindings.attach(window),

@@ -260,7 +260,7 @@ export const part = {
   dropCaret: '.dnd-target',
   // Docking
   /** The shown compass: the workspace and the editor area each have one, hidden while no drag is over it. */
-  dockingGuides: '.docking-guides:not([hidden])',
+  dockingGuides: '.docking-guides[data-pane-workspace="sql"]:not([hidden])',
   dockingGuideCell: '.docking-guide-cell',
   activeDockingGuideCell: '.docking-guide-cell.active',
   dockingPreview: '.docking-preview:not([hidden])',
@@ -676,6 +676,7 @@ export const ssisPaneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][d
 export const ssisClosePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="ssis"]').getByRole('button', { name: 'Close ' + ssisPaneTitles[id], exact: true })
 export const ssisPaneMenuButton = (page, id) => page.getByRole('button', { name: ssisPaneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="ssis"]'))
 export const ssisDockEmpty = page => page.locator(`${ssisScope} .dock-empty`)
+export const ssisDockingGuides = page => page.locator('.docking-guides[data-pane-workspace="ssis"]:not([hidden])')
 /** Moves a pane through its ⋯ menu: left, right, top, bottom, close, window, main, or tab:<pane>. */
 export const movePane = async (page, id, where) => {
   const button = paneMenuButton(page, id)

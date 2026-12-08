@@ -1,6 +1,7 @@
 import { isCommandId, type CommandId } from '../../../shared/commands/catalog'
 import type { VariaApi } from '../../../shared/contracts'
-import { canPopOut, outputPaneIds, type PaneId } from '../../../shared/layouts'
+import { canPopOut, outputPaneIds, paneIds, type PaneId } from '../../../shared/layouts'
+import { popoutLimits } from '../../../shared/popouts'
 import { isSsisPaneId, type SsisPaneId } from '../../../shared/ssis-studio/layouts'
 import { focusWindowOf, isElement, pendingFocusedWindow } from '../core/focus'
 import { modalOpen } from '../core/modal'
@@ -141,7 +142,9 @@ const rawPaneOf = (args?: CommandArgs): PaneId | SsisPaneId | undefined =>
   args?.target?.kind === 'dockTab' || args?.target?.kind === 'explorerTools' ? args.target.pane : undefined
 const sqlPaneOf = (args?: CommandArgs): PaneId | undefined => {
   if (args?.target?.kind === 'explorerTools') return args.target.pane
-  if (args?.target?.kind === 'dockTab' && args.target.workspace !== 'ssis') return args.target.pane as PaneId
+  if (args?.target?.kind === 'dockTab' && args.target.workspace !== 'ssis' && (paneIds as readonly string[]).includes(args.target.pane)) {
+    return args.target.pane as PaneId
+  }
   return undefined
 }
 const ssisPaneOf = (args?: CommandArgs): SsisPaneId | undefined => {
@@ -391,6 +394,7 @@ export function shellContribution(
     commands.register('connection.removeLost', remove),
     commands.register('pane.moveToNewWindow', {
       when: args => {
+        if (windows.popoutCount('panel') >= popoutLimits.maxWindows) return false
         if (isSsisTarget(args)) {
           const ssis = getSsisHost?.(), pane = ssisPaneOf(args)
           return !!ssis && !!pane && ssis.canPopOut(pane) && ssis.paneLocation(pane) === 'grid'
@@ -421,7 +425,7 @@ export function shellContribution(
       }
     }),
     commands.register('pane.close', {
-      when: args => !!rawPaneOf(args) && !located(args, 'closed'),
+      when: open,
       run: args => {
         if (isSsisTarget(args)) {
           const ssis = getSsisHost?.(), pane = ssisPaneOf(args)

@@ -12,23 +12,7 @@ import Icon from '../Icon'
 import { paneDrag } from '../popouts/drag'
 import PopoutFrame, { type PopoutCommands } from '../popouts/PopoutFrame'
 import type { PaneLocation } from '../services/panes'
-import {
-  computeReturnLocation,
-  dockComponents,
-  dockThemes,
-  EmptyWorkspace,
-  PaneContext,
-  paneHost,
-  PaneShellContext,
-  PaneTab,
-  RestoredContext,
-  type DockShellProps,
-  type PanelPlacementDefaults,
-  type PaneHosts,
-  type PaneShellContextValue,
-  type ReturnLocation,
-  type WorkspaceShellHandle
-} from './dock-chrome'
+import { computeReturnLocation, dockComponents, dockThemes, EmptyWorkspace, PaneContext, paneHost, PaneShellContext, PaneTab, RestoredContext, type DockShellProps, type PanelPlacementDefaults, type PaneHosts, type PaneShellContextValue, type ReturnLocation, type WorkspaceShellHandle } from './dock-chrome'
 import { DockPopoutManager, type DockPopoutRecord } from './DockPopoutManager'
 import LayoutManagerDialog from './LayoutManagerDialog'
 
@@ -321,23 +305,30 @@ function DockShellInner<
       applyImmediate(validated)
       return true
     }
+    if (applyInFlight.current) return false
     const targetOpen = new Set<string>([
       ...Object.keys(validated.panels),
       ...(validated.windows ?? []).flatMap(item => item.panes)
     ])
-    const currentOpen = [
+    const openNotInTarget = (confirmed: ReadonlySet<TPaneId>) => [
       ...api.panels.map(panel => panel.id as TPaneId),
       ...popoutManager.records.flatMap(record => record.panes as readonly TPaneId[])
-    ]
-    const dropped = currentOpen.filter(id => !targetOpen.has(id))
-    if (dropped.length === 0) {
+    ].filter(id => !targetOpen.has(id) && !confirmed.has(id))
+    const initialDropped = openNotInTarget(new Set())
+    if (initialDropped.length === 0) {
       applyImmediate(validated)
       return true
     }
-    if (applyInFlight.current) return false
     applyInFlight.current = true
     try {
-      if (!await confirmClosePanes(dropped)) return false
+      const confirmed = new Set<TPaneId>()
+      let pending = initialDropped
+      while (pending.length > 0) {
+        if (!await confirmClosePanes(pending)) return false
+        if (apiRef.current !== api || !ready.current) return false
+        for (const id of pending) confirmed.add(id)
+        pending = openNotInTarget(confirmed)
+      }
       applyImmediate(validated)
       return true
     } finally {
@@ -465,6 +456,7 @@ function DockShellInner<
       const dragging = () => shellRoot.classList.add('dock-dragging')
       const passThrough = [api.onWillDragPanel(dragging), api.onWillDragGroup(dragging)]
       const carried = (ev: DragEvent) => {
+        if (hiddenRef.current) return undefined
         const pane = paneDrag.carried(ev.dataTransfer, workspace) as TPaneId | undefined
         return pane && popoutManager.recordOf(pane) ? pane : undefined
       }

@@ -364,7 +364,7 @@ export interface ContextKeyOptions {
   readonly editor?: () => FocusEditor<Element> | readonly FocusEditor<Element>[] | undefined
   readonly editors?: () => readonly FocusEditor<Element>[]
   readonly activeElement?: () => Element | null
-  readonly windows?: Pick<WindowRegistry, 'main' | 'active' | 'workspaceOf' | 'onDidChangeActive' | 'hasMainWorkspace'>
+  readonly windows?: Pick<WindowRegistry, 'main' | 'active' | 'activeElement' | 'workspaceOf' | 'onDidChangeActive' | 'hasMainWorkspace'>
 }
 
 function contextKeysEqual(a: ContextKeys, b: ContextKeys): boolean {
@@ -431,7 +431,7 @@ export class ContextKeyService implements Disposable {
   /** Every key, focus included, for keybinding `when` clauses. */
   get(workspaceOverride?: WorkspaceId): ContextKeys {
     // The focused element of the window the user is in (a popout's, when one has focus).
-    const element = this.options.activeElement ? this.options.activeElement() : typeof document === 'undefined' ? null : windows.activeElement()
+    const element = this.options.activeElement ? this.options.activeElement() : typeof document === 'undefined' ? null : (this.options.windows ?? windows).activeElement()
     return computeContextKeys(this.inputs(focusFacts(element, this.options.editors ? this.options.editors() : this.options.editor?.()), workspaceOverride))
   }
   private changed(): void {

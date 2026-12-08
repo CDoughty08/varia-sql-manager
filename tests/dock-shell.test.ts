@@ -36,6 +36,7 @@ function mountSsisDockShell(options?: {
   beforeClose?: (id: SsisPaneId) => boolean | Promise<boolean>
   allowPopout?: boolean
   initialLayout?: SsisWorkspaceLayout | null
+  saved?: readonly { id: string; name: string; layout: SsisWorkspaceLayout }[]
 }) {
   const f = Object.assign(workbenchFixture(), {
     theme: new SnapshotStore({ active: { id: 'varia-dark', type: 'dark' as const } }),
@@ -45,7 +46,7 @@ function mountSsisDockShell(options?: {
   const saveLayouts = vi.fn(async () => ({ ok: true as const, value: undefined }))
   const loadLayouts = vi.fn(async () => ({
     ok: true as const,
-    value: { state: { version: 1 as const, current: options?.initialLayout ?? null, saved: [] } }
+    value: { state: { version: 1 as const, current: options?.initialLayout ?? null, saved: [...(options?.saved ?? [])] } }
   }))
 
   const handleRef: RefObject<WorkspaceShellHandle<SsisPaneId> | null> = { current: null }
@@ -53,7 +54,14 @@ function mountSsisDockShell(options?: {
   host.style.width = '1280px'
   host.style.height = '800px'
   const root = createRoot(host)
-  cleanups.push(() => { act(() => root.unmount()); host.remove() })
+  let unmounted = false
+  const unmount = () => {
+    if (unmounted) return
+    unmounted = true
+    act(() => root.unmount())
+    host.remove()
+  }
+  cleanups.push(unmount)
 
   act(() => {
     root.render(createElement(WorkbenchProvider, {
@@ -104,7 +112,7 @@ function mountSsisDockShell(options?: {
       })
     }))
   })
-  return { f, host, handleRef, saveLayouts }
+  return { f, host, handleRef, saveLayouts, unmount }
 }
 
 describe('DockShell shared outer dock', () => {
@@ -281,5 +289,68 @@ describe('DockShell shared outer dock', () => {
     expect(ssisHost.flushLayout).toHaveBeenCalledTimes(1)
     expect(sqlHost.layoutCloseCancelled).toHaveBeenCalledTimes(1)
     expect(ssisHost.layoutCloseCancelled).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks concurrent zero-drop applyAsync, re-checks mid-prompt opened panes, and bails safely on unmount', async () => {
+    const firstGate = deferred<boolean>()
+    const secondGate = deferred<boolean>()
+    const prompts: SsisPaneId[] = []
+    const beforeClose = vi.fn((id: SsisPaneId) => {
+      prompts.push(id)
+      return id === 'variables' ? firstGate.promise : secondGate.promise
+    })
+    const { handleRef } = mountSsisDockShell({
+      beforeClose,
+      saved: [{ id: crypto.randomUUID(), name: 'AllOpen', layout: defaultSsisLayout(1280, 800) }]
+    })
+    await flushMicrotasks()
+
+    // Reveal both variables and search, save a 4-pane layout snapshot so loading it drops 0 panes.
+    act(() => { handleRef.current?.reveal('variables') })
+    expect(handleRef.current?.location('variables')).toBe('grid')
+
+    // Start reset() which prompts for 'variables'.
+    act(() => { handleRef.current?.reset() })
+    expect(prompts).toEqual(['variables'])
+
+    // Open a second pane ('search') while the prompt is pending, save a 4-pane layout (0 dropped panes), and try to Load it.
+    act(() => { handleRef.current?.reveal('search') })
+    act(() => { handleRef.current?.manage('save') })
+    const nameInput = document.body.querySelector<HTMLInputElement>('#layout-name')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'AllFour')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const saveBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent === 'Save layout')!
+    await act(async () => { saveBtn.click(); await Promise.resolve() })
+    expect(document.body.querySelector('.layout-notice')?.textContent).toContain('Layout saved.')
+
+    const loadBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent === 'Load layout')!
+    expect(loadBtn.disabled).toBe(false)
+    await act(async () => { loadBtn.click(); await Promise.resolve() })
+    // Concurrent zero-drop applyAsync returns false while first reset is still in flight (no 'Layout loaded.' notice).
+    expect(document.body.querySelector('.layout-notice')).toBeNull()
+    expect(prompts).toEqual(['variables'])
+
+    // Resolving 'variables' must now re-check and prompt for the newly opened 'search' pane before applying.
+    firstGate.resolve(true)
+    await flushMicrotasks()
+    expect(prompts).toEqual(['variables', 'search'])
+    expect(handleRef.current?.location('search')).toBe('grid')
+
+    secondGate.resolve(true)
+    await flushMicrotasks()
+    expect(handleRef.current?.location('variables')).toBe('closed')
+    expect(handleRef.current?.location('search')).toBe('closed')
+
+    // Unmounting while beforeClose is pending must bail out cleanly without throwing.
+    const unmountGate = deferred<boolean>()
+    const mounted2 = mountSsisDockShell({ beforeClose: () => unmountGate.promise })
+    await flushMicrotasks()
+    act(() => { mounted2.handleRef.current?.reveal('variables') })
+    act(() => { mounted2.handleRef.current?.reset() })
+    mounted2.unmount()
+    unmountGate.resolve(true)
+    await flushMicrotasks()
   })
 })
