@@ -8,6 +8,7 @@ import {
   clickToClose,
   dialogClosed,
   dialogWindow,
+  dockQueryPopoutBack,
   editorSurface,
   editorText,
   expectEditorShown,
@@ -17,6 +18,8 @@ import {
   ssisDocumentTab,
   ssisDocumentTabs,
   ssisEditorGroups,
+  ssisExplorerFooter,
+  ssisExplorerHeader,
   ssisPane,
   ssisPaneMenuButton,
   ssisPaneTab
@@ -1022,6 +1025,91 @@ try {
   await solutionWatermark.getByRole('button', { name: 'Solution Overview', exact: true }).click()
   await expect(overview).toBeVisible({ timeout: 10_000 })
   console.log('SSIS Studio smoke [10b/12]: Unified TabShelves pin/split/context menu & zero-stuck-tab close-all watermark verified.')
+
+  // 10c. PR 5: Solution Explorer chrome parity (.explorer-header/.explorer-footer) & Unified SSIS Popouts (.dtsx + .cs)
+  // working live while Main Window switches to SQL Workbench, then docking back.
+  await expect(ssisExplorerHeader(page)).toBeVisible()
+  await expect(ssisExplorerFooter(page)).toBeVisible()
+  await ssisPaneMenuButton(page, 'solutionExplorer').click()
+  const sePopoutMenu = openMenus(page).first()
+  await expect(sePopoutMenu.getByRole('menuitem', { name: 'Move into New Window', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(openMenus(page)).toHaveCount(0)
+
+  // Reopen LoadSales.dtsx and ScriptMain.cs, then pop both out into OS popout windows.
+  await salesCard.getByRole('button', { name: 'Open LoadSales.dtsx', exact: true }).click()
+  const loadSalesTabForPopout = ssisDocumentTab(page, /LoadSales\.dtsx/).first()
+  await expect(loadSalesTabForPopout).toBeVisible({ timeout: 15_000 })
+  const dtsxPopoutPromise = application.waitForEvent('window', { timeout: 30_000 })
+  dtsxPopoutPromise.catch(() => {})
+  await loadSalesTabForPopout.click({ button: 'right' })
+  const dtsxTabMenu = openMenus(page).first()
+  await expect(dtsxTabMenu).toBeVisible()
+  await dtsxTabMenu.getByRole('menuitem', { name: 'Move into New Window', exact: true }).click()
+  const dtsxPopout = await dtsxPopoutPromise
+  dtsxPopout.setDefaultTimeout(20_000)
+  dtsxPopout.on('pageerror', error => failures.push(error.message))
+  await expect(dtsxPopout.locator('[data-workspace="ssis-popout"]').first()).toBeVisible({ timeout: 20_000 })
+  const popoutCfCanvas = dtsxPopout.getByRole('application', { name: 'SSIS Control Flow Canvas' })
+  await expect(popoutCfCanvas).toBeVisible({ timeout: 20_000 })
+  await expect.poll(async () => {
+    const box = await popoutCfCanvas.locator('canvas').first().boundingBox()
+    return !!box && box.width > 100 && box.height > 100
+  }, { timeout: 20_000 }).toBe(true)
+
+  // Open ScriptMain.cs and pop it out into its own OS popout window as well.
+  const popoutScriptsFolder = page.getByRole('treeitem', { name: /Externalized Scripts/ }).first()
+  if ((await popoutScriptsFolder.getAttribute('aria-expanded')) !== 'true') {
+    await popoutScriptsFolder.click()
+  }
+  const popoutScriptRow = page.getByRole('treeitem', { name: /ScriptMain\.cs/ }).first()
+  await expect(popoutScriptRow).toBeVisible({ timeout: 10_000 })
+  await popoutScriptRow.dblclick()
+  await expect(page.getByRole('region', { name: /C# Script Editor:/ })).toBeVisible({ timeout: 15_000 })
+  const scriptTabForPopout = ssisDocumentTab(page, /EnrichRates/).first()
+  await expect(scriptTabForPopout).toBeVisible({ timeout: 15_000 })
+  const csPopoutPromise = application.waitForEvent('window', { timeout: 30_000 })
+  csPopoutPromise.catch(() => {})
+  await scriptTabForPopout.click({ button: 'right' })
+  const csTabMenu = openMenus(page).first()
+  await expect(csTabMenu).toBeVisible()
+  await csTabMenu.getByRole('menuitem', { name: 'Move into New Window', exact: true }).click()
+  const csPopout = await csPopoutPromise
+  csPopout.setDefaultTimeout(20_000)
+  csPopout.on('pageerror', error => failures.push(error.message))
+  await expect(csPopout.locator('[data-workspace="ssis-popout"]').first()).toBeVisible({ timeout: 20_000 })
+  await expect(csPopout.getByRole('region', { name: /C# Script Editor:/ })).toBeVisible({ timeout: 20_000 })
+
+  // Switch Main Window to SQL Workbench while the popped-out LoadSales.dtsx stays live & interactive!
+  await page.bringToFront()
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
+  await expect(editorSurface(page).first()).toBeVisible()
+
+  // Edit & keyboard-undo inside the popped-out LoadSales.dtsx while Main Window stays on SQL Workbench.
+  await dtsxPopout.bringToFront()
+  const popoutToolbox = dtsxPopout.getByRole('complementary', { name: 'SSIS Toolbox' })
+  await expect(popoutToolbox).toBeVisible({ timeout: 10_000 })
+  await popoutToolbox.locator('[data-ssis-toolbox-kind="ExecuteSql"]').dblclick()
+  const popoutDesignerToolbar = dtsxPopout.getByRole('toolbar', { name: /LoadSales.*designer toolbar/ })
+  const popoutUndoBtn = popoutDesignerToolbar.getByRole('button', { name: /Undo/ }).first()
+  const popoutRedoBtn = popoutDesignerToolbar.getByRole('button', { name: /Redo/ }).first()
+  await expect(popoutUndoBtn).toBeEnabled({ timeout: 10_000 })
+  await popoutCfCanvas.focus()
+  await dtsxPopout.keyboard.press('ControlOrMeta+z')
+  await expect(popoutRedoBtn).toBeEnabled({ timeout: 10_000 })
+  // Main Window must still be on SQL Workbench untouched.
+  await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true')
+
+  // Dock both SSIS popouts back into Main Window and switch Main back to SSIS Studio.
+  await dockQueryPopoutBack(dtsxPopout)
+  await dockQueryPopoutBack(csPopout)
+  await page.bringToFront()
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(page.locator('[data-workspace="ssis"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
+  await expect(ssisDocumentTab(page, /LoadSales\.dtsx/).first()).toBeVisible({ timeout: 10_000 })
+  await expect(ssisDocumentTab(page, /EnrichRates/).first()).toBeVisible({ timeout: 10_000 })
+  console.log('SSIS Studio smoke [10c/12]: Solution Explorer chrome parity & live SSIS .dtsx/.cs OS popouts alongside SQL Workbench verified.')
 
   // 11. Pure-.NET .ispac Build Output Verification (without dirtying source .dtsx) & Deploy/Import OS DialogWindows.
   await overviewTab.click()

@@ -40,6 +40,7 @@ export interface SsisLiveDataViewerState {
 
 export interface DataViewerPanelProps {
   readonly open: boolean
+  readonly packageId?: string
   readonly packageName: string
   readonly runId?: string
   readonly executionActive: boolean
@@ -70,6 +71,7 @@ function viewerStatusBadge(state: string, paused: boolean): { readonly label: st
 
 export default function DataViewerPanel({
   open,
+  packageId,
   packageName,
   runId,
   executionActive,
@@ -490,6 +492,7 @@ export default function DataViewerPanel({
     <div className="ssis-dv-body">
       {activeEntry ? <DataViewerGrid
         key={activeEntry.viewerId}
+        packageId={packageId}
         viewerId={activeEntry.viewerId}
         label={`Data Viewer: ${activeEntry.pathName}`}
         columns={activeLive?.columns ?? []}

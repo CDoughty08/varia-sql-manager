@@ -111,7 +111,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   canPopOut(id: string): boolean {
     const doc = this.get(id)
     if (!doc) return false
-    return this.deps.canPopOutDocument ? this.deps.canPopOutDocument(doc) : false
+    return this.deps.canPopOutDocument ? this.deps.canPopOutDocument(doc) : true
   }
 
   useCloseSuccessor(successor: (closingId: string) => string | undefined): Disposable {

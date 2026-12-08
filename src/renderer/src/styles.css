@@ -6244,19 +6244,15 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-diff-view.is-hidden * { visibility: hidden !important; pointer-events: none !important; }
 .ssis-diff-header-actions { display: inline-flex; align-items: center; gap: var(--varia-space-2); flex: none; }
 
-/* Left Solution Explorer empty-state sidebar */
-.ssis-explorer { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--varia-sideBar-background); color: var(--varia-foreground); }
-.ssis-pane-header { height: var(--varia-documentTab); flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-1); padding: 0 var(--varia-space-1) 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); }
-.ssis-pane-title { font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-sideBarTitle-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ssis-pane-actions { display: inline-flex; align-items: center; gap: 1px; flex: none; }
-.ssis-pane-actions .icon-button { width: 22px; height: 22px; min-width: 22px; padding: 0; }
+/* Left Solution Explorer sidebar aligned with Object Explorer chrome */
+.ssis-explorer { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--varia-sideBar-background); color: var(--varia-foreground); container: explorer / inline-size; }
 .ssis-pane-actions .icon-button.has-badge { position: relative; }
 .ssis-icon-count { position: absolute; top: 1px; right: 1px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: var(--varia-radius-pill); background: var(--varia-button-background); color: var(--varia-button-foreground); font-size: var(--varia-size-xs); line-height: 14px; font-weight: 700; text-align: center; pointer-events: none; }
 
 .ssis-explorer-error { display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-2) var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-statusPill-errorBackground, var(--varia-banner-warningBackground)); color: var(--varia-errorForeground); font-size: var(--varia-size-xs); }
 .ssis-explorer-error > span { flex: 1; min-width: 0; }
 
-.ssis-search-row { height: 36px; flex: none; padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-editorGroup-border); display: flex; align-items: center; }
+.ssis-search-row { height: 36px; flex: none; padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-editorGroup-border); display: flex; align-items: center; gap: var(--varia-space-1); }
 .ssis-search-box { flex: 1; min-width: 0; height: 26px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-input-background); border: 1px solid var(--varia-input-border); display: flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-input-placeholderForeground); }
 .ssis-search-box:focus-within { border-color: var(--varia-focusBorder); }
 .ssis-search-box > input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; padding: 0; font-size: var(--varia-size-xs); color: var(--varia-input-foreground); }
@@ -6331,8 +6327,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-explorer-recent-list { display: flex; flex-direction: column; gap: var(--varia-space-0); }
 .ssis-explorer-recent-item { width: 100%; justify-content: flex-start; padding: var(--varia-space-1) var(--varia-space-2); text-align: left; }
 .ssis-explorer-recent-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ssis-pane-footer { height: 28px; flex: none; padding: 0 var(--varia-space-3); border-top: 1px solid var(--varia-sideBarSectionHeader-border); display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
-.ssis-pane-footer-meta { color: var(--varia-disabledForeground); }
+.ssis-pane-footer-label { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ssis-pane-footer-meta { color: var(--varia-disabledForeground); font-variant-numeric: tabular-nums; }
 
 /* Center Start Surface */
 .ssis-start-page { height: 100%; min-height: 0; overflow: auto; background: var(--varia-editor-background); color: var(--varia-foreground); padding: var(--varia-space-5) var(--varia-space-6) var(--varia-space-6); display: flex; flex-direction: column; align-items: center; }
@@ -6962,7 +6958,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-pill.err { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
 
 /* Native Windows WinForms Host Interactive In-Page Modal Overlay (PR 3C-2) */
-.ssis-winforms-backdrop { position: absolute; inset: 0; isolation: isolate; display: grid; place-items: center; background: var(--varia-dialog-backdropBackground); z-index: 15000; padding: var(--varia-space-4); }
+.ssis-winforms-backdrop { position: fixed; inset: 0; isolation: isolate; display: grid; place-items: center; background: var(--varia-dialog-backdropBackground); z-index: 15000; padding: var(--varia-space-4); }
 .ssis-winforms-modal { position: relative; z-index: 1; width: min(560px, calc(100% - 24px)); animation: none; }
 .ssis-winforms-target-card { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-3); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); border: 1px solid var(--varia-panel-border); }
 .ssis-winforms-target-head { display: flex; align-items: flex-start; gap: var(--varia-space-2); min-width: 0; }

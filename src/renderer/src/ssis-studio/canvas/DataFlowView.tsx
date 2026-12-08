@@ -2022,9 +2022,10 @@ export default function DataFlowView({
     }, { activate: true })
   }, [active, controllerKey])
 
-  // Resync WebGL surface when DataFlowView becomes visible again after being hidden across sub-tab switches (P0-02).
+  // Path A WebGL budget: release hidden Data Flow sub-tab WebGL context immediately on inactive, rehydrate on active.
   useEffect(() => {
-    if (active) engineRef.current?.syncSurface()
+    engineRef.current?.setActive?.(active)
+    if (active) engineRef.current?.syncSurface?.()
   }, [active])
 
   const latestRef = useRef({
@@ -2045,7 +2046,8 @@ export default function DataFlowView({
     handleClickColumnPill,
     startRename,
     openComponentEditor,
-    handleViewportChanged
+    handleViewportChanged,
+    active
   })
   latestRef.current = {
     scene,
@@ -2065,7 +2067,8 @@ export default function DataFlowView({
     handleClickColumnPill,
     startRename,
     openComponentEditor,
-    handleViewportChanged
+    handleViewportChanged,
+    active
   }
 
   // Native Varia context menu via MenuService (`useMenuTarget`)
@@ -2167,6 +2170,7 @@ export default function DataFlowView({
         ...(initialCamera ? { camera: initialCamera } : {}),
         interactionMode: cur.interactionMode,
         platform,
+        initialActive: cur.active,
         onSelectNodes: () => {},
         onSelectConstraint: () => {},
         onToggleContainerCollapse: () => {},

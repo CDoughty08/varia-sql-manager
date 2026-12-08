@@ -9,6 +9,8 @@ import type {
 } from '../../../../shared/ssis-studio/graph'
 import type { SsisNodeHeatMetric } from '../../../../shared/ssis-studio/perf'
 import type { SsisPortabilityTier } from '../../../../shared/ssis-studio/portability'
+import { isElement } from '../../core/focus'
+import { windowOf, windows } from '../../core/windows'
 import type { PackageDesignerSessionStore } from './PackageDesignerSessionStore'
 
 export interface SsisCanvasCommandHandler {
@@ -45,17 +47,119 @@ export interface SsisCanvasCommandHandler {
   isEventHandlerScope?(): boolean
 }
 
-let activeDataViewerFindHandler: (() => void) | undefined
+export interface DataViewerFindScope {
+  readonly packageId?: string
+  readonly window?: Window | null
+  readonly element?: Element | null
+}
 
-export function registerSsisDataViewerFindHandler(handler: () => void): () => void {
-  activeDataViewerFindHandler = handler
+interface DataViewerFindEntry {
+  readonly handler: () => void
+  readonly packageId?: string
+  readonly window?: Window
+  readonly element?: Element | null
+}
+
+const dataViewerFindEntries: DataViewerFindEntry[] = []
+
+function resolveEntryWindow(scope?: DataViewerFindScope): Window | undefined {
+  if (scope?.window) return scope.window
+  if (scope?.element) return windowOf(scope.element)
+  return windows.active?.() ?? (typeof window !== 'undefined' ? window : undefined)
+}
+
+function resolveScopePackageId(scope?: DataViewerFindScope): string | undefined {
+  if (scope?.packageId) return scope.packageId
+  const host = scope?.element?.closest?.('[data-ssis-package-id]')
+  return host?.getAttribute('data-ssis-package-id') ?? undefined
+}
+
+export function registerSsisDataViewerFindHandler(
+  handler: () => void,
+  scope?: DataViewerFindScope
+): () => void {
+  const packageId = resolveScopePackageId(scope)
+  const win = resolveEntryWindow(scope)
+  // Replace any prior registration for the exact same (packageId, window) tuple so re-renders stay 1:1.
+  for (let i = dataViewerFindEntries.length - 1; i >= 0; i--) {
+    const existing = dataViewerFindEntries[i]!
+    if (existing.packageId === packageId && existing.window === win) {
+      dataViewerFindEntries.splice(i, 1)
+    }
+  }
+  const entry: DataViewerFindEntry = { handler, packageId, window: win, element: scope?.element }
+  dataViewerFindEntries.push(entry)
   return () => {
-    if (activeDataViewerFindHandler === handler) activeDataViewerFindHandler = undefined
+    const idx = dataViewerFindEntries.indexOf(entry)
+    if (idx >= 0) dataViewerFindEntries.splice(idx, 1)
   }
 }
 
-export function triggerSsisDataViewerFind(): void {
-  activeDataViewerFindHandler?.()
+export function triggerSsisDataViewerFind(packageId?: string): void {
+  if (dataViewerFindEntries.length === 0) return
+  const activeWin = windows.active?.() ?? (typeof window !== 'undefined' ? window : undefined)
+  const entryWindow = (entry: DataViewerFindEntry): Window | undefined => (
+    entry.element ? windowOf(entry.element) : entry.window
+  )
+
+  if (packageId) {
+    for (let i = dataViewerFindEntries.length - 1; i >= 0; i--) {
+      const entry = dataViewerFindEntries[i]!
+      if (entry.packageId === packageId && entryWindow(entry) === activeWin) {
+        entry.handler()
+        return
+      }
+    }
+    for (let i = dataViewerFindEntries.length - 1; i >= 0; i--) {
+      const entry = dataViewerFindEntries[i]!
+      if (entry.packageId === packageId) {
+        entry.handler()
+        return
+      }
+    }
+    return
+  }
+
+  const activeEl = windows.activeElement?.() ?? (typeof document !== 'undefined' ? document.activeElement : null)
+  if (isElement(activeEl)) {
+    const focusedWin = windowOf(activeEl)
+    const focusedPkgId = activeEl.closest('[data-ssis-package-id]')?.getAttribute('data-ssis-package-id') ?? undefined
+    if (focusedPkgId) {
+      for (let i = dataViewerFindEntries.length - 1; i >= 0; i--) {
+        const entry = dataViewerFindEntries[i]!
+        if (entry.packageId === focusedPkgId && entryWindow(entry) === focusedWin) {
+          entry.handler()
+          return
+        }
+      }
+      for (let i = dataViewerFindEntries.length - 1; i >= 0; i--) {
+        const entry = dataViewerFindEntries[i]!
+        if (entry.packageId === focusedPkgId) {
+          entry.handler()
+          return
+        }
+      }
+    }
+    for (let i = dataViewerFindEntries.length - 1; i >= 0; i--) {
+      const entry = dataViewerFindEntries[i]!
+      if (entryWindow(entry) === focusedWin) {
+        entry.handler()
+        return
+      }
+    }
+  }
+
+  if (activeWin) {
+    for (let i = dataViewerFindEntries.length - 1; i >= 0; i--) {
+      const entry = dataViewerFindEntries[i]!
+      if (entryWindow(entry) === activeWin) {
+        entry.handler()
+        return
+      }
+    }
+  }
+
+  dataViewerFindEntries[dataViewerFindEntries.length - 1]?.handler()
 }
 
 let activeController: SsisCanvasCommandHandler | undefined
@@ -87,9 +191,8 @@ export function activateSsisCanvasController(packageId: string): void {
 }
 
 function resolveFocusedController(): SsisCanvasCommandHandler | undefined {
-  if (typeof document === 'undefined') return undefined
-  const active = document.activeElement
-  if (!(active instanceof Element)) return undefined
+  const active = windows.activeElement?.() ?? (typeof document !== 'undefined' ? document.activeElement : null)
+  if (!isElement(active)) return undefined
   // Prefer inner Data Flow controller when focus is inside a Data Flow surface, then enclosing package tab (H-09).
   const controllerHost = active.closest('[data-ssis-controller-id]')
   const controllerId = controllerHost?.getAttribute('data-ssis-controller-id')
@@ -107,7 +210,7 @@ function resolveFocusedController(): SsisCanvasCommandHandler | undefined {
 }
 
 export function getSsisCanvasController(packageId?: string): SsisCanvasCommandHandler | undefined {
-  if (packageId) return controllersByPackage.get(packageId) ?? activeController
+  if (packageId) return controllersByPackage.get(packageId)
   return resolveFocusedController() ?? activeController
 }
 
