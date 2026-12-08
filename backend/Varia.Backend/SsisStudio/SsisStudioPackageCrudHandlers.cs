@@ -11,6 +11,7 @@ namespace Varia.Backend.SsisStudio;
 internal static class SsisPackageCrudHelpers
 {
     private const long MaxImportDtsxBytes = 32L * 1024 * 1024;
+    private const long MaxSidecarBytes = 8L * 1024 * 1024;
     private static readonly Regex InvalidNameChars = new(@"[\\/:*?""<>|\u0000-\u001f]", RegexOptions.Compiled);
     private static readonly Regex ReservedWindowsName = new(@"^(con|prn|aux|nul|com[0-9\u00B9\u00B2\u00B3]|lpt[0-9\u00B9\u00B2\u00B3])(\.|$)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
@@ -74,15 +75,9 @@ internal static class SsisPackageCrudHelpers
 
         var password = state.TryGetProjectPassword(sessionId, projectKey, out var cachedPassword) ? cachedPassword : null;
 
-        // Handle root-encrypted <EncryptedData> .dtproj before calling SsisProjectSerializer.Parse.
-        var rootEncrypted = dtprojDoc.Root?.Name.LocalName.Equals("EncryptedData", StringComparison.Ordinal) == true;
-        if (rootEncrypted)
+        if (dtprojDoc.Root?.Name.LocalName.Equals("Project", StringComparison.Ordinal) != true)
         {
-            if (string.IsNullOrEmpty(password))
-                throw new RequestException("SSIS_LOCKED_PROJECT", "Unlock this password-protected SSIS project before modifying its packages.");
-
-            dtprojXml = state.PasswordCrypto.DecryptPackageXml(dtprojXml, password.AsSpan());
-            dtprojDoc = SsisXml.Parse(dtprojXml);
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Root element of .dtproj must be <Project>.");
         }
 
         var project = SsisProjectSerializer.Parse(dtprojXml, fallbackName);
@@ -107,7 +102,7 @@ internal static class SsisPackageCrudHelpers
             needsPassword = SsisProjectInspector.RequiresPassword(project.ProtectionLevel);
         }
 
-        return (project, password, (needsPassword || rootEncrypted) && !string.IsNullOrEmpty(password));
+        return (project, password, needsPassword && !string.IsNullOrEmpty(password));
     }
 
     public static void SaveProject(
@@ -187,6 +182,18 @@ internal static class SsisPackageCrudHelpers
     {
         var normalized = SsisPathGuard.NormalizeRelativeSsisPath(relativePackagePath);
         return SsisPathGuard.ResolveContainedPath(canonicalProjectDir, $".varia/{normalized}.varia.json");
+    }
+
+    public static string? TryReadBoundedSidecarText(string canonicalProjectDir, string sidecarPath)
+    {
+        var safePath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, sidecarPath);
+        var info = new FileInfo(safePath);
+        if (!info.Exists) return null;
+        if (info.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new RequestException("SSIS_PATH_VIOLATION", "Symlinked layout sidecar files are not allowed.");
+        if (info.Length > MaxSidecarBytes)
+            throw new RequestException("TOO_LARGE", "Layout sidecar file exceeds maximum allowed size.");
+        return File.ReadAllText(safePath, Encoding.UTF8);
     }
 
     public static (string CanonicalSourceDir, string ResolvedSourcePath, string FileName) ValidateExternalSourceDtsx(string sourcePath)
@@ -500,8 +507,8 @@ internal sealed class RenamePackageHandler(SsisStudioWorkspaceState state) : ISs
         }
 
         // Update DTS:ObjectName inside the package XML while preserving unknown XML & encryption.
-        var originalPkgText = File.ReadAllText(resolvedOldPkg, Encoding.UTF8);
         var (decryptedXml, wasPasswordEncrypted) = SsisPackageCrudHelpers.ReadPackageXmlDecrypted(state, canonicalProjectDir, resolvedOldPkg, password);
+        var originalPkgText = File.ReadAllText(resolvedOldPkg, Encoding.UTF8);
         var pkgDoc = SsisXml.Parse(decryptedXml);
         if (pkgDoc.Root is not null)
         {
@@ -516,8 +523,8 @@ internal sealed class RenamePackageHandler(SsisStudioWorkspaceState state) : ISs
 
         var oldSidecarPath = SsisPackageCrudHelpers.ResolveSidecarPath(canonicalProjectDir, oldRel);
         var newSidecarPath = SsisPackageCrudHelpers.ResolveSidecarPath(canonicalProjectDir, newRel);
-        var hadSidecar = File.Exists(oldSidecarPath);
-        string? originalSidecarText = hadSidecar ? File.ReadAllText(oldSidecarPath, Encoding.UTF8) : null;
+        string? originalSidecarText = SsisPackageCrudHelpers.TryReadBoundedSidecarText(canonicalProjectDir, oldSidecarPath);
+        var hadSidecar = originalSidecarText is not null;
 
         var oldEntryName = entry.Name;
         var oldEntryRel = entry.RelativePath;
@@ -633,8 +640,11 @@ internal sealed class DuplicatePackageHandler(SsisStudioWorkspaceState state) : 
             var suffix = 1;
             while (true)
             {
-                var candidateBase = suffix == 1 ? $"{srcBase}_Copy" : $"{srcBase}_Copy{suffix}";
-                if (candidateBase.Length > 120) candidateBase = candidateBase[..120];
+                var suffixText = suffix == 1 ? "_Copy" : $"_Copy{suffix}";
+                var maxPrefixLen = Math.Max(1, 120 - suffixText.Length);
+                var prefix = (srcBase.Length > maxPrefixLen ? srcBase[..maxPrefixLen] : srcBase).TrimEnd('.', ' ');
+                if (string.IsNullOrWhiteSpace(prefix)) prefix = "Package";
+                var candidateBase = $"{prefix}{suffixText}";
                 var candidateFile = $"{candidateBase}.dtsx";
                 var candidateRel = SsisPackageCrudHelpers.CombineRelative(relDir, candidateFile);
                 var candidatePath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, candidateRel);
@@ -675,10 +685,11 @@ internal sealed class DuplicatePackageHandler(SsisStudioWorkspaceState state) : 
         try
         {
             var srcSidecar = SsisPackageCrudHelpers.ResolveSidecarPath(canonicalProjectDir, srcRel);
-            if (File.Exists(srcSidecar))
+            var srcSidecarText = SsisPackageCrudHelpers.TryReadBoundedSidecarText(canonicalProjectDir, srcSidecar);
+            if (srcSidecarText is not null)
             {
                 var destSidecar = SsisPackageCrudHelpers.ResolveSidecarPath(canonicalProjectDir, newRel);
-                var sidecar = VariaLayoutSerializer.ParseJson(File.ReadAllText(srcSidecar, Encoding.UTF8));
+                var sidecar = VariaLayoutSerializer.ParseJson(srcSidecarText);
                 sidecar.PackageName = newBaseName;
                 PackageGraphMapper.WriteTextAtomic(canonicalProjectDir, destSidecar, VariaLayoutSerializer.WriteJson(sidecar));
                 createdSidecarPath = destSidecar;

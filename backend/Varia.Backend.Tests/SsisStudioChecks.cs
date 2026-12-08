@@ -2342,6 +2342,33 @@ internal static class SsisStudioChecks
                 dpapiProjFailedClosed = true;
             }
             check(dpapiProjFailedClosed, "#9: DPAPI UserKey .dtproj fails closed with SSIS_UNSUPPORTED_PROTECTION_LEVEL");
+
+            // Duplicating a 120-char package twice slices prefix BEFORE appending _Copy/_Copy2
+            var maxLenBase = new string('A', 120);
+            var maxLenCreated = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.createPackage",
+                JsonSerializer.SerializeToElement(new SsisStudioCreatePackageArgs(
+                    openedSln.SolutionSessionId, slnRoot, projPath, projKey, maxLenBase, CleanGitMode: true), json),
+                json,
+                CancellationToken.None);
+            var maxLenDup1 = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.duplicatePackage",
+                JsonSerializer.SerializeToElement(new SsisStudioDuplicatePackageArgs(
+                    openedSln.SolutionSessionId, slnRoot, projPath, projKey, maxLenCreated.RelativePath), json),
+                json,
+                CancellationToken.None);
+            var maxLenDup2 = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.duplicatePackage",
+                JsonSerializer.SerializeToElement(new SsisStudioDuplicatePackageArgs(
+                    openedSln.SolutionSessionId, slnRoot, projPath, projKey, maxLenCreated.RelativePath), json),
+                json,
+                CancellationToken.None);
+            check(maxLenDup1.Name.EndsWith("_Copy.dtsx", StringComparison.Ordinal)
+                  && maxLenDup2.Name.EndsWith("_Copy2.dtsx", StringComparison.Ordinal)
+                  && Path.GetFileNameWithoutExtension(maxLenDup1.Name).Length == 120
+                  && Path.GetFileNameWithoutExtension(maxLenDup2.Name).Length == 120
+                  && maxLenDup1.Name != maxLenDup2.Name,
+                "#9: duplicatePackage handles 120-char package names across multiple copies without truncation collision");
         }
         finally
         {
