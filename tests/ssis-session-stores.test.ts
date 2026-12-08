@@ -592,10 +592,10 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
       })
       cleanups.push(() => { host.reset() })
 
-      // Concurrent + path-variant deduplication
+      // Concurrent + path-variant deduplication (POSIX-safe path variant that resolves on case-sensitive Linux too)
       const [first, second] = await Promise.all([
         host.openScript({ projectId: 'proj-1', sourcePath: 'Script1', scriptName: 'Script1' }),
-        host.openScript({ projectId: 'proj-1', sourcePath: 'script1\\', scriptName: 'Script1' })
+        host.openScript({ projectId: 'proj-1', sourcePath: './Script1/', scriptName: 'Script1' })
       ])
       expect(first.sessionId).toBe(second.sessionId)
       expect(openCalls).toBe(1)
