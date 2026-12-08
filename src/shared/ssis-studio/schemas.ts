@@ -49,11 +49,13 @@ export const ssisUpdateSolutionMetaSchema = z.object({
   recentId: opaqueId.optional(),
   solutionId: opaqueId.optional(),
   alias: z.string()
+    .max(256)
     .trim()
     .max(ssisStudioLimits.maxAliasChars)
     .refine(v => !/[\x00-\x1f\x7f]/.test(v), 'Alias contains forbidden control characters.')
     .nullable().optional(),
   color: z.string()
+    .max(7)
     .regex(/^#[0-9a-fA-F]{6}$/, 'Solution color must be a #rrggbb hex string.')
     .nullable().optional(),
   favorite: z.boolean().optional()

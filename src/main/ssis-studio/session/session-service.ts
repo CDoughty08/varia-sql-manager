@@ -162,6 +162,7 @@ export class SsisStudioSessionService {
   }
 
   getReplaceEpoch(): number { return this.replaceEpoch }
+  getUserOpenEpoch(): number { return this.userOpenEpoch }
   async getWorkspace(): Promise<SsisWorkspaceSnapshot> { return this.buildSnapshot() }
   getActiveWorkspaceRoot(): string | undefined { return activeSolutionOf(this.sessions, this.activeSolutionId)?.canonicalRoot }
   getWorkspaceRoot(solutionId?: string): string | undefined {
@@ -199,20 +200,27 @@ export class SsisStudioSessionService {
     return this.deps.registry.registerFromRecent(kind, savedPath)
   }
 
-  async openPreparedRestoreHandle(handle: RegisteredSsisHandle, batchEpoch?: number): Promise<SsisWorkspaceSnapshot | null> {
+  async openPreparedRestoreHandle(
+    handle: RegisteredSsisHandle,
+    batchEpoch?: number,
+    batchUserOpenEpoch?: number
+  ): Promise<SsisWorkspaceSnapshot | null> {
     const effectiveEpoch = batchEpoch ?? this.replaceEpoch
-    const startUserEpoch = this.userOpenEpoch
-    if (this.replaceEpoch !== effectiveEpoch || this.pendingUserOpens > 0) {
+    const expectedUserEpoch = batchUserOpenEpoch ?? this.userOpenEpoch
+    if (this.replaceEpoch !== effectiveEpoch || this.pendingUserOpens > 0 || this.userOpenEpoch !== expectedUserEpoch) {
       this.deps.registry.deleteHandles([handle.id])
       return null
     }
     return this.serializeWorkspaceOp(async () => {
-      if (this.replaceEpoch !== effectiveEpoch || this.pendingUserOpens > 0 || this.userOpenEpoch !== startUserEpoch) {
+      if (this.replaceEpoch !== effectiveEpoch || this.pendingUserOpens > 0 || this.userOpenEpoch !== expectedUserEpoch) {
         this.deps.registry.deleteHandles([handle.id])
         return null
       }
       try {
-        return await this.runOpenRegisteredHandle(handle, 'add', effectiveEpoch, undefined, { isRestore: true })
+        return await this.runOpenRegisteredHandle(handle, 'add', effectiveEpoch, undefined, {
+          isRestore: true,
+          expectedUserOpenEpoch: expectedUserEpoch
+        })
       } catch (error) {
         if (error instanceof SsisWorkspaceOpenSupersededError) return null
         throw error
@@ -222,20 +230,9 @@ export class SsisStudioSessionService {
 
   discardPreparedHandle(handleId: string): void { this.deps.registry.deleteHandles([handleId]) }
 
-  async listRecent(): Promise<readonly SsisRecentView[]> {
-    await this.deps.recent.load()
-    return this.hydrator.recentViews()
-  }
-
-  async pinRecent(id: string, pinned: boolean): Promise<readonly SsisRecentView[]> {
-    await this.deps.recent.setPinned(id, pinned)
-    return this.hydrator.recentViews()
-  }
-
-  async removeRecent(id: string): Promise<readonly SsisRecentView[]> {
-    await this.deps.recent.remove(id)
-    return this.hydrator.recentViews()
-  }
+  async listRecent(): Promise<readonly SsisRecentView[]> { await this.deps.recent.load(); return this.hydrator.recentViews() }
+  async pinRecent(id: string, pinned: boolean): Promise<readonly SsisRecentView[]> { await this.deps.recent.setPinned(id, pinned); return this.hydrator.recentViews() }
+  async removeRecent(id: string): Promise<readonly SsisRecentView[]> { await this.deps.recent.remove(id); return this.hydrator.recentViews() }
 
   async updateSolutionMeta(input: SsisUpdateSolutionMetaInput): Promise<SsisUpdateSolutionMetaResult> {
     await updateSolutionMetaInStore(this.sessions, this.deps, input)
@@ -244,7 +241,7 @@ export class SsisStudioSessionService {
   }
 
   openRecent(id: string, requestId?: string, mode: SsisWorkspaceOpenMode = 'replace'): Promise<SsisWorkspaceSnapshot | null> {
-    return this.withUserOpen(mode, async epoch => {
+    return this.withUserOpen(mode, epoch => this.serializeWorkspaceOp(async () => {
       await this.deps.recent.load()
       if (epoch !== this.replaceEpoch) throw new SsisWorkspaceOpenSupersededError()
       const entry = this.deps.recent.list().find(item => item.id === id)
@@ -252,24 +249,26 @@ export class SsisStudioSessionService {
       if (!entry || !path) return null
       const kind = entry.kind === 'sln' || entry.kind === 'slnx' ? 'solution' : entry.kind === 'dtproj' ? 'project' : 'standalone'
       const handle = await this.deps.registry.registerFromRecent(kind, path)
-      return this.openRegisteredHandle(handle, mode, requestId, epoch)
-    })
+      return this.runOpenRegisteredHandle(handle, mode, epoch, requestId)
+    }))
   }
 
   openFromDialogPath(selectedPath: string, requestId?: string, mode: SsisWorkspaceOpenMode = 'replace'): Promise<SsisWorkspaceSnapshot> {
-    return this.withUserOpen(mode, async epoch => {
+    return this.withUserOpen(mode, epoch => this.serializeWorkspaceOp(async () => {
+      if (epoch !== this.replaceEpoch) throw new SsisWorkspaceOpenSupersededError()
       const ext = extname(selectedPath).toLowerCase()
       const kind = ext === '.sln' || ext === '.slnx' ? 'solution' : ext === '.dtproj' ? 'project' : 'standalone'
       const handle = await this.deps.registry.registerFromDialog(kind, selectedPath)
-      return this.openRegisteredHandle(handle, mode, requestId, epoch)
-    })
+      return this.runOpenRegisteredHandle(handle, mode, epoch, requestId)
+    }))
   }
 
   openStandaloneFromDialogPath(selectedPath: string, requestId?: string, mode: SsisWorkspaceOpenMode = 'replace'): Promise<SsisWorkspaceSnapshot> {
-    return this.withUserOpen(mode, async epoch => {
+    return this.withUserOpen(mode, epoch => this.serializeWorkspaceOp(async () => {
+      if (epoch !== this.replaceEpoch) throw new SsisWorkspaceOpenSupersededError()
       const handle = await this.deps.registry.registerFromDialog('standalone', selectedPath)
-      return this.openRegisteredHandle(handle, mode, requestId, epoch)
-    })
+      return this.runOpenRegisteredHandle(handle, mode, epoch, requestId)
+    }))
   }
 
   async registerPickedFolder(selectedDir: string): Promise<SsisPickedFolder> {
@@ -292,7 +291,7 @@ export class SsisStudioSessionService {
         await this.loader.addProjectToSolution(target, input, () => (
           this.replaceEpoch === startReplaceEpoch
           && (this.solutionEpochs.get(targetId) ?? 0) === startSolutionEpoch
-          && this.sessions.get(targetId)?.solutionSessionId === targetSessionId
+          && this.isSessionLive(targetId, targetSessionId)
         ))
         return this.emitWorkspaceChanged()
       })
@@ -313,12 +312,10 @@ export class SsisStudioSessionService {
           if (needsPassword && input.password && epoch === this.replaceEpoch && committedSol) {
             const committedSessionId = committedSol.solutionSessionId
             const match = [...committedSol.projects.values()].find(p => p.projectKey === created.projectKey)
+            const isStillOpen = () => epoch === this.replaceEpoch && this.isSessionLive(created.handle.id, committedSessionId)
             if (match && match.summary.state === 'locked') {
-              await this.hydrator.unlockSingleProject(match, input.password, created.savedToVault, committedSessionId, input.requestId)
-              if (epoch !== this.replaceEpoch || this.sessions.get(created.handle.id)?.solutionSessionId !== committedSessionId) {
-                this.deps.vault.scrubProjectSession(match.handle.id)
-                return snapshot
-              }
+              const unlocked = await this.hydrator.unlockSingleProject(match, input.password, created.savedToVault, committedSessionId, input.requestId, isStillOpen)
+              if (!unlocked || !isStillOpen()) return snapshot
               this.hydrator.recordProjectSummaryHandles(match.summary, committedSol.ownedHandleIds)
               return this.emitWorkspaceChanged()
             }
@@ -326,7 +323,7 @@ export class SsisStudioSessionService {
           return snapshot
         })
       }
-      return this.openRegisteredHandle(created.handle, openMode, input.requestId, epoch)
+      return this.serializeWorkspaceOp(() => this.runOpenRegisteredHandle(created.handle, openMode, epoch, input.requestId))
     })
   }
 
@@ -334,16 +331,20 @@ export class SsisStudioSessionService {
     if (options.solutionId && !options.all) {
       const targetId = options.solutionId
       this.solutionEpochs.set(targetId, (this.solutionEpochs.get(targetId) ?? 0) + 1)
-      this.cancelInFlightForSolution(targetId)
+      this.cancelInFlight(entry => entry.targetSolutionId === targetId)
       return this.serializeWorkspaceOp(async () => {
         const target = this.sessions.get(targetId)
-        if (!target) return this.buildSnapshot()
+        if (!target) {
+          if (![...this.inFlightOpens.values()].some(e => e.targetSolutionId === targetId)) this.solutionEpochs.delete(targetId)
+          return this.buildSnapshot()
+        }
         this.sessions.delete(targetId)
         if (this.activeSolutionId === targetId) {
           const keys = [...this.sessions.keys()]
           this.activeSolutionId = keys.length > 0 ? keys[keys.length - 1]! : null
         }
         await teardownSingleSolution(target, this.sessions.size, this.deps, this.secretStaging, this.requests.request.bind(this.requests))
+        if (![...this.inFlightOpens.values()].some(e => e.targetSolutionId === targetId)) this.solutionEpochs.delete(targetId)
         return this.emitWorkspaceChanged()
       })
     }
@@ -414,8 +415,11 @@ export class SsisStudioSessionService {
   async refreshProjectSummary(projectId: string): Promise<void> {
     const found = findProjectWithSolution(this.sessions, projectId)
     if (!found) return
-    await this.hydrator.refreshProjectSummary(found.solution, found.record)
-    await this.emitWorkspaceChanged()
+    const { solution, record } = found
+    const isStillOpen = () => this.isSessionLive(solution.solutionId, solution.solutionSessionId)
+    if (await this.hydrator.refreshProjectSummary(solution, record, isStillOpen)) {
+      await this.emitWorkspaceChanged()
+    }
   }
 
   async refreshProject(projectId: string): Promise<SsisWorkspaceSnapshot> {
@@ -484,9 +488,15 @@ export class SsisStudioSessionService {
     for (const dispose of this.disposers.splice(0)) dispose()
   }
 
+  private isSessionLive(solutionId: string, solutionSessionId: string): boolean {
+    const live = this.sessions.get(solutionId)
+    return live !== undefined && live.solutionSessionId === solutionSessionId
+  }
+
   private async withUserOpen<T>(mode: SsisWorkspaceOpenMode, task: (epoch: number) => Promise<T>): Promise<T> {
     this.pendingUserOpens++
     this.userOpenEpoch++
+    this.cancelInFlight(entry => entry.isRestore === true)
     try {
       const epoch = mode === 'replace' ? this.advanceReplaceEpoch() : this.replaceEpoch
       return await task(epoch)
@@ -502,16 +512,14 @@ export class SsisStudioSessionService {
   }
 
   private advanceReplaceEpoch(): number {
-    const keys = [...this.inFlightOpens.keys()]
-    this.inFlightOpens.clear()
-    if (keys.length > 0) this.requests.cancel(keys)
+    this.cancelInFlight(() => true)
     return ++this.replaceEpoch
   }
 
-  private cancelInFlightForSolution(solutionId: string): void {
+  private cancelInFlight(predicate: (entry: InFlightOpenEntry) => boolean): void {
     const keys: string[] = []
     for (const [key, entry] of [...this.inFlightOpens.entries()]) {
-      if (entry.targetSolutionId === solutionId) {
+      if (predicate(entry)) {
         keys.push(key)
         this.inFlightOpens.delete(key)
       }
@@ -519,23 +527,19 @@ export class SsisStudioSessionService {
     if (keys.length > 0) this.requests.cancel(keys)
   }
 
-  private openRegisteredHandle(handle: RegisteredSsisHandle, mode: SsisWorkspaceOpenMode, requestId?: string, preallocatedEpoch?: number): Promise<SsisWorkspaceSnapshot> {
-    const epoch = preallocatedEpoch ?? (mode === 'replace' ? this.advanceReplaceEpoch() : this.replaceEpoch)
-    return this.serializeWorkspaceOp(() => this.runOpenRegisteredHandle(handle, mode, epoch, requestId))
-  }
-
   private async runOpenRegisteredHandle(
     handle: RegisteredSsisHandle,
     mode: SsisWorkspaceOpenMode,
     expectedReplaceEpoch: number,
     requestId?: string,
-    options: { readonly isRestore?: boolean } = {}
+    options: { readonly isRestore?: boolean; readonly expectedUserOpenEpoch?: number } = {}
   ): Promise<SsisWorkspaceSnapshot> {
     const opKey = requestId ?? `open:${expectedReplaceEpoch}:${randomUUID()}`
     const startSolutionEpoch = this.solutionEpochs.get(handle.id) ?? 0
     const isSuperseded = (): boolean => (
       expectedReplaceEpoch !== this.replaceEpoch
       || (this.solutionEpochs.get(handle.id) ?? 0) !== startSolutionEpoch
+      || (Boolean(options.isRestore) && (this.pendingUserOpens > 0 || (options.expectedUserOpenEpoch !== undefined && this.userOpenEpoch !== options.expectedUserOpenEpoch)))
     )
     if (isSuperseded()) {
       this.deps.registry.deleteHandles([handle.id])
@@ -568,7 +572,6 @@ export class SsisStudioSessionService {
         await commitReplacementSolutions(
           priorSolutions,
           loaded.record,
-          handle.id,
           this.sessions,
           this.deps,
           this.secretStaging,
@@ -586,10 +589,7 @@ export class SsisStudioSessionService {
     }
   }
 
-  private buildSnapshot(): Promise<SsisWorkspaceSnapshot> {
-    return buildWorkspaceSnapshot(this.sessions, this.activeSolutionId, this.deps, this.installedBands)
-  }
-
+  private buildSnapshot(): Promise<SsisWorkspaceSnapshot> { return buildWorkspaceSnapshot(this.sessions, this.activeSolutionId, this.deps, this.installedBands) }
   private async emitWorkspaceChanged(): Promise<SsisWorkspaceSnapshot> {
     const snapshot = await this.buildSnapshot()
     this.deps.onWorkspaceChanged?.(snapshot)

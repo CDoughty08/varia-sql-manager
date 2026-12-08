@@ -29,8 +29,14 @@ export class SsisProjectHydrator {
   async applyLoadedProject(
     record: ActiveProjectRecord,
     loaded: BackendSsisProjectResult,
-    options: { readonly allowVaultAutoUnlock: boolean; readonly solutionSessionId: string; readonly requestId?: string }
-  ): Promise<void> {
+    options: {
+      readonly allowVaultAutoUnlock: boolean
+      readonly solutionSessionId: string
+      readonly requestId?: string
+      readonly isStillOpen?: () => boolean
+    }
+  ): Promise<boolean> {
+    if (options.isStillOpen && !options.isStillOpen()) return false
     if (loaded.locked && options.allowVaultAutoUnlock) {
       let savedPassword: string | undefined
       try {
@@ -41,10 +47,10 @@ export class SsisProjectHydrator {
       } catch {
         savedPassword = undefined
       }
+      if (options.isStillOpen && !options.isStillOpen()) return false
       if (savedPassword) {
         try {
-          await this.unlockSingleProject(record, savedPassword, true, options.solutionSessionId, options.requestId)
-          return
+          return await this.unlockSingleProject(record, savedPassword, true, options.solutionSessionId, options.requestId, options.isStillOpen)
         } catch {
           // Wrong or outdated saved password: fall back cleanly to non-blocking Locked inline state.
         }
@@ -52,11 +58,18 @@ export class SsisProjectHydrator {
     }
 
     const trusted = await this.deps.trust.isTrusted(record.handle.canonicalRoot)
-    record.name = loaded.name
-    record.summary = await this.projectResultToSummary(record, loaded, {
+    if (options.isStillOpen && !options.isStillOpen()) return false
+    const summary = await this.projectResultToSummary(record, loaded, {
       trusted,
       vaultUnlocked: false
     })
+    if (options.isStillOpen && !options.isStillOpen()) {
+      this.rollbackSummaryHandles(summary)
+      return false
+    }
+    record.name = loaded.name
+    record.summary = summary
+    return true
   }
 
   async unlockSingleProject(
@@ -64,8 +77,9 @@ export class SsisProjectHydrator {
     password: string,
     fromVault: boolean,
     solutionSessionId: string,
-    requestId?: string
-  ): Promise<void> {
+    requestId?: string,
+    isStillOpen?: () => boolean
+  ): Promise<boolean> {
     const unlocked = await this.requestBackend('ssisStudio.unlockProject', {
       solutionSessionId,
       rootPath: record.handle.canonicalRoot,
@@ -73,13 +87,40 @@ export class SsisProjectHydrator {
       projectKey: record.projectKey,
       password
     }, requestId)
+    if (isStillOpen && !isStillOpen()) return false
     this.deps.vault.rememberSessionPassword(record.handle.id, password)
     const trusted = await this.deps.trust.isTrusted(record.handle.canonicalRoot)
+    if (isStillOpen && !isStillOpen()) {
+      this.deps.vault.scrubProjectSession(record.handle.id)
+      return false
+    }
+    let summary: SsisProjectSummary
+    try {
+      summary = await this.projectResultToSummary(record, unlocked, {
+        trusted,
+        vaultUnlocked: fromVault || record.summary.vaultUnlocked
+      })
+    } catch (error) {
+      if (isStillOpen && !isStillOpen()) {
+        this.deps.vault.scrubProjectSession(record.handle.id)
+        return false
+      }
+      throw error
+    }
+    if (isStillOpen && !isStillOpen()) {
+      this.deps.vault.scrubProjectSession(record.handle.id)
+      this.rollbackSummaryHandles(summary)
+      return false
+    }
     record.name = unlocked.name
-    record.summary = await this.projectResultToSummary(record, unlocked, {
-      trusted,
-      vaultUnlocked: fromVault || record.summary.vaultUnlocked
-    })
+    record.summary = summary
+    return true
+  }
+
+  private rollbackSummaryHandles(summary: SsisProjectSummary): void {
+    const ids = new Set<string>()
+    this.recordProjectSummaryHandles(summary, ids)
+    if (ids.size > 0) this.deps.registry.deleteHandles(ids)
   }
 
   async projectResultToSummary(
@@ -178,8 +219,12 @@ export class SsisProjectHydrator {
     }
   }
 
-  async refreshProjectSummary(solution: OpenSolutionRecord, rec: ActiveProjectRecord): Promise<void> {
-    if (rec.summary.state !== 'loaded') return
+  async refreshProjectSummary(
+    solution: OpenSolutionRecord,
+    rec: ActiveProjectRecord,
+    isStillOpen?: () => boolean
+  ): Promise<boolean> {
+    if (rec.summary.state !== 'loaded') return false
     const prev = rec.summary
     const refreshed = await this.requestBackend('ssisStudio.openProject', {
       solutionSessionId: solution.solutionSessionId,
@@ -187,18 +232,26 @@ export class SsisProjectHydrator {
       projectPath: rec.handle.canonicalPath,
       projectKey: rec.projectKey
     })
+    if (isStillOpen && !isStillOpen()) return false
     const trusted = await this.deps.trust.isTrusted(rec.handle.canonicalRoot)
+    if (isStillOpen && !isStillOpen()) return false
     const keyOf = (rel: string): string => {
       const norm = rel.replaceAll('\\', '/')
       return this.deps.registry.platform === 'linux' ? norm : norm.toLowerCase()
     }
+    const newlyRegistered = new Set<string>()
     const resolveOrRegister = async (prevMap: Map<string, string>, relPath: string): Promise<string | undefined> => {
       const existingId = prevMap.get(keyOf(relPath))
-      const id = existingId && this.deps.registry.get(existingId)
-        ? existingId
-        : (await this.deps.registry.registerContainedFile(rec.handle.id, relPath).catch(() => null))?.id
-      if (id) solution.ownedHandleIds.add(id)
-      return id
+      if (existingId && this.deps.registry.get(existingId)) {
+        solution.ownedHandleIds.add(existingId)
+        return existingId
+      }
+      const created = (await this.deps.registry.registerContainedFile(rec.handle.id, relPath).catch(() => null))?.id
+      if (created) {
+        newlyRegistered.add(created)
+        solution.ownedHandleIds.add(created)
+      }
+      return created
     }
 
     const prevPkgIds = new Map(prev.packages.map(p => [keyOf(p.relativePath), p.id]))
@@ -255,6 +308,11 @@ export class SsisProjectHydrator {
       variaLayouts.push({ id, name: layout.name, relativePath: layout.relativePath })
     }
 
+    if (isStillOpen && !isStillOpen()) {
+      if (newlyRegistered.size > 0) this.deps.registry.deleteHandles(newlyRegistered)
+      return false
+    }
+
     rec.summary = {
       ...prev,
       name: refreshed.name,
@@ -273,6 +331,7 @@ export class SsisProjectHydrator {
       externalScripts,
       variaLayouts
     }
+    return true
   }
 
   recordProjectSummaryHandles(summary: SsisProjectSummary, target: Set<string>): void {

@@ -31,19 +31,27 @@ export interface SsisProjectLifecycleHost {
 export class SsisProjectLifecycle {
   constructor(private readonly host: SsisProjectLifecycleHost) {}
 
+  private isSolutionStillOpen(solutionId: string, solutionSessionId: string): boolean {
+    const live = this.host.sessions.get(solutionId)
+    return live !== undefined && live.solutionSessionId === solutionSessionId
+  }
+
   async loadProject(projectId: string, requestId?: string): Promise<SsisWorkspaceSnapshot> {
     const { solution, record } = requireProjectWithSolution(this.host.sessions, projectId)
+    const isStillOpen = () => this.isSolutionStillOpen(solution.solutionId, solution.solutionSessionId)
     const loaded = await this.host.requestBackend('ssisStudio.loadProject', {
       solutionSessionId: solution.solutionSessionId,
       rootPath: record.handle.canonicalRoot,
       projectPath: record.handle.canonicalPath,
       projectKey: record.projectKey
     }, requestId)
-    await this.host.hydrator.applyLoadedProject(record, loaded, {
+    const applied = await this.host.hydrator.applyLoadedProject(record, loaded, {
       allowVaultAutoUnlock: true,
       solutionSessionId: solution.solutionSessionId,
-      requestId
+      requestId,
+      isStillOpen
     })
+    if (!applied || !isStillOpen()) return this.host.emitWorkspaceChanged()
     this.host.hydrator.recordProjectSummaryHandles(record.summary, solution.ownedHandleIds)
     return this.host.emitWorkspaceChanged()
   }
@@ -74,12 +82,17 @@ export class SsisProjectLifecycle {
 
   async unlockProject(input: SsisUnlockProjectInput): Promise<SsisUnlockProjectResult> {
     const { solution, record: target } = requireProjectWithSolution(this.host.sessions, input.projectId)
+    const isStillOpen = () => this.isSolutionStillOpen(solution.solutionId, solution.solutionSessionId)
     const unlockedProjectIds: string[] = []
     const failedProjectIds: string[] = []
     let savedToVault = false
     let warning: string | undefined
 
-    await this.host.hydrator.unlockSingleProject(target, input.password, false, solution.solutionSessionId, input.requestId)
+    const unlockedTarget = await this.host.hydrator.unlockSingleProject(target, input.password, false, solution.solutionSessionId, input.requestId, isStillOpen)
+    if (!unlockedTarget || !isStillOpen()) {
+      const workspace = await this.host.emitWorkspaceChanged()
+      return { workspace, unlockedProjectIds, failedProjectIds, savedToVault }
+    }
     this.host.hydrator.recordProjectSummaryHandles(target.summary, solution.ownedHandleIds)
     unlockedProjectIds.push(target.handle.id)
 
@@ -91,17 +104,19 @@ export class SsisProjectLifecycle {
           projectName: target.name
         }, input.password)
         savedToVault = true
-        target.summary = { ...target.summary, vaultUnlocked: true }
+        if (isStillOpen()) target.summary = { ...target.summary, vaultUnlocked: true }
       } catch (error) {
         warning = error instanceof Error ? error.message : 'The project unlocked, but the password could not be saved.'
       }
     }
 
-    if (input.tryOtherLocked) {
+    if (input.tryOtherLocked && isStillOpen()) {
       const others = [...solution.projects.values()].filter(p => p.handle.id !== target.handle.id && p.summary.state === 'locked')
       for (const other of others) {
+        if (!isStillOpen()) break
         try {
-          await this.host.hydrator.unlockSingleProject(other, input.password, false, solution.solutionSessionId, input.requestId)
+          const ok = await this.host.hydrator.unlockSingleProject(other, input.password, false, solution.solutionSessionId, input.requestId, isStillOpen)
+          if (!ok || !isStillOpen()) break
           this.host.hydrator.recordProjectSummaryHandles(other.summary, solution.ownedHandleIds)
           unlockedProjectIds.push(other.handle.id)
           if (input.rememberInVault) {
@@ -110,7 +125,7 @@ export class SsisProjectLifecycle {
               projectKey: other.projectKey,
               projectName: other.name
             }, input.password).then(() => {
-              other.summary = { ...other.summary, vaultUnlocked: true }
+              if (isStillOpen()) other.summary = { ...other.summary, vaultUnlocked: true }
             }, () => {})
           }
         } catch {

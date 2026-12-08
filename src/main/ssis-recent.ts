@@ -24,12 +24,14 @@ export const ssisRecentLimits = {
 } as const
 
 const aliasSchema = z.string()
+  .max(256)
   .trim()
   .min(1)
   .max(ssisRecentLimits.aliasChars)
   .refine(v => !/[\x00-\x1f\x7f]/.test(v), 'Alias contains forbidden control characters.')
 
 const colorSchema = z.string()
+  .max(7)
   .regex(ssisSolutionColorRegex, 'Color must be a #rrggbb hex string.')
   .transform(v => v.toLowerCase())
 
@@ -268,12 +270,19 @@ export class SsisRecentStore {
     return this.update(entries => {
       const path = this.pathOf(id)
       if (path === undefined) return undefined
-      return entries.map(entry => {
-        if (!samePath(entry.path, path, this.platform)) return entry
-        if (favorite) return { ...entry, favorite: true }
-        const { favorite: _removed, ...rest } = entry
-        return rest
-      })
+      const match = entries.find(entry => samePath(entry.path, path, this.platform))
+      if (!match) return undefined
+      const wasFavorite = !!match.favorite
+      if (favorite && !wasFavorite && entries.filter(e => e.favorite).length >= ssisRecentLimits.maxFavorites) {
+        throw new Error(`At most ${ssisRecentLimits.maxFavorites} favorite SSIS solutions can be saved. Unfavorite one before adding another.`)
+      }
+      const updated: SsisRecentEntry = favorite
+        ? { ...match, favorite: true }
+        : (() => { const { favorite: _removed, ...rest } = match; return rest })()
+      if (favorite !== wasFavorite) {
+        return [updated, ...entries.filter(entry => !samePath(entry.path, path, this.platform))]
+      }
+      return entries.map(entry => samePath(entry.path, path, this.platform) ? updated : entry)
     })
   }
 
@@ -285,11 +294,19 @@ export class SsisRecentStore {
     await this.update(entries => {
       const path = this.pathOf(id)
       if (path === undefined) return undefined
+      const match = entries.find(entry => samePath(entry.path, path, this.platform))
+      if (!match) return undefined
+      const wasFavorite = !!match.favorite
+      const willFavorite = patch.favorite !== undefined ? patch.favorite : wasFavorite
+      if (willFavorite && !wasFavorite && entries.filter(e => e.favorite).length >= ssisRecentLimits.maxFavorites) {
+        throw new Error(`At most ${ssisRecentLimits.maxFavorites} favorite SSIS solutions can be saved. Unfavorite one before adding another.`)
+      }
       updatedPath = path
-      return entries.map(entry => {
-        if (!samePath(entry.path, path, this.platform)) return entry
-        return this.applyMetaPatch(entry, patch, nextAlias, nextColor)
-      })
+      const updated = this.applyMetaPatch(match, patch, nextAlias, nextColor)
+      if (willFavorite !== wasFavorite) {
+        return [updated, ...entries.filter(entry => !samePath(entry.path, path, this.platform))]
+      }
+      return entries.map(entry => samePath(entry.path, path, this.platform) ? updated : entry)
     })
     return updatedPath ? this.findByPath(updatedPath) : undefined
   }
@@ -313,9 +330,19 @@ export class SsisRecentStore {
     await this.update(entries => {
       const existing = entries.find(entry => samePath(entry.path, entryInfo.path, this.platform))
       if (existing) {
-        return entries.map(entry => samePath(entry.path, entryInfo.path, this.platform)
-          ? this.applyMetaPatch(entry, patch, nextAlias, nextColor)
-          : entry)
+        const wasFavorite = !!existing.favorite
+        const willFavorite = patch.favorite !== undefined ? patch.favorite : wasFavorite
+        if (willFavorite && !wasFavorite && entries.filter(e => e.favorite).length >= ssisRecentLimits.maxFavorites) {
+          throw new Error(`At most ${ssisRecentLimits.maxFavorites} favorite SSIS solutions can be saved. Unfavorite one before adding another.`)
+        }
+        const updated = this.applyMetaPatch(existing, patch, nextAlias, nextColor)
+        if (willFavorite !== wasFavorite) {
+          return [updated, ...entries.filter(entry => !samePath(entry.path, entryInfo.path, this.platform))]
+        }
+        return entries.map(entry => samePath(entry.path, entryInfo.path, this.platform) ? updated : entry)
+      }
+      if (patch.favorite && entries.filter(e => e.favorite).length >= ssisRecentLimits.maxFavorites) {
+        throw new Error(`At most ${ssisRecentLimits.maxFavorites} favorite SSIS solutions can be saved. Unfavorite one before adding another.`)
       }
       const created: SsisRecentEntry = {
         path: entryInfo.path,

@@ -445,6 +445,7 @@ export class SsisHostSupervisor {
   get readyGeneration(): number | undefined { return this.connection?.isReady ? this.connection.generation : undefined }
   get targetBand(): SsisHostTargetBand | undefined { return this.activeBand }
   get hasActiveExecution(): boolean { return this.connection ? !this.connection.lost && this.connection.hasActiveExecution() : false }
+  get hasActiveBandOperation(): boolean { return this.connection ? !this.connection.lost && this.connection.hasActiveBandOperation() : false }
   get stderr(): readonly string[] { return this.connection?.stderr ?? this.retired?.connection?.stderr ?? [] }
 
   onState(listener: (state: SsisHostState) => void): () => void {
@@ -694,7 +695,7 @@ export class SsisHostSupervisor {
     // re-checking lifecycle invariants after each await so concurrent stop()/crash/band switches never orphan a process.
     // Cross-platform Varia.Ssis.Runner handles all target bands in-process without restarting.
     while (!this.crossPlatform && options.targetBand !== undefined && this.connection && !this.connection.lost && this.activeBand !== options.targetBand) {
-      if (this.connection.hasActiveExecution()) {
+      if (this.connection.hasActiveBandOperation()) {
         throw new SsisHostError('SSIS_HOST_BAND_BUSY', ssisHostSentences.bandBusy(this.activeBand, options.targetBand))
       }
       await this.retireActive('bandSwitch')

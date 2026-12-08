@@ -638,7 +638,11 @@ function openError(error: unknown): string {
  * package the Open dialog returned).
  */
 const pendingSsisLaunchFiles = new Map<string, { readonly path: string; readonly kind: 'solution' | 'project' | 'package' }>()
-const pendingSsisSessionRestores = new Map<string, { readonly handle: RegisteredSsisHandle; readonly batchEpoch: number }>()
+const pendingSsisSessionRestores = new Map<string, {
+  readonly handle: RegisteredSsisHandle
+  readonly batchEpoch: number
+  readonly batchUserOpenEpoch: number
+}>()
 const ssisLaunchTokenSchema = z.object({
   token: z.string().min(1).max(128),
   mode: z.enum(['add', 'replace']).optional()
@@ -1566,7 +1570,10 @@ app.whenReady().then(async () => {
         : await ssisStudioSession.openFromDialogPath(entry.path, undefined, mode)
       return { ok: true, value: snapshot }
     } catch (error) {
-      return { ok: false, error: errorMessage(error, 'Could not open the SSIS file.') }
+      const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+        ? (error as { code: string }).code
+        : undefined
+      return { ok: false, error: errorMessage(error, 'Could not open the SSIS file.'), ...(code ? { code } : {}) }
     }
   })
   ipcMain.handle('varia:ssis-studio-discard-launch', async (event, arg) => {
@@ -1586,7 +1593,7 @@ app.whenReady().then(async () => {
       const entry = pendingSsisSessionRestores.get(token)
       pendingSsisSessionRestores.delete(token)
       if (!entry || !ssisStudioSession) return { ok: true, value: null }
-      const snapshot = await ssisStudioSession.openPreparedRestoreHandle(entry.handle, entry.batchEpoch)
+      const snapshot = await ssisStudioSession.openPreparedRestoreHandle(entry.handle, entry.batchEpoch, entry.batchUserOpenEpoch)
       return { ok: true, value: snapshot }
     } catch (error) {
       return { ok: false, error: errorMessage(error, 'Could not restore the previous SSIS Studio workspace.') }
@@ -2307,11 +2314,12 @@ app.whenReady().then(async () => {
     let ssisRestoreName: string | undefined
     if (record?.ssisWorkspace && !pathsRefused && ssisStudioSession && generation === rendererGeneration && generation === pageGeneration) {
       const batchEpoch = ssisStudioSession.getReplaceEpoch()
+      const batchUserOpenEpoch = ssisStudioSession.getUserOpenEpoch()
       try {
         const handle = await ssisStudioSession.prepareSessionRestoreHandle(record.ssisWorkspace.kind, record.ssisWorkspace.path)
         if (generation === rendererGeneration && generation === pageGeneration) {
           const token = randomUUID()
-          pendingSsisSessionRestores.set(token, { handle, batchEpoch })
+          pendingSsisSessionRestores.set(token, { handle, batchEpoch, batchUserOpenEpoch })
           if (pendingSsisSessionRestores.size > 16) {
             const oldestKey = pendingSsisSessionRestores.keys().next().value
             if (oldestKey !== undefined) {

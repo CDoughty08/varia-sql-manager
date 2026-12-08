@@ -299,5 +299,23 @@ describe('SsisRecentStore', () => {
     expect(bulk.list().filter(e => e.favorite)).toHaveLength(100)
     expect(bulk.list().filter(e => !e.favorite)).toHaveLength(50)
     expect(bulk.list()).toHaveLength(150)
+
+    // At the 100-favorite cap, favoriting a 101st entry rejects explicitly without silently deleting any entry.
+    const recentEntry = bulk.list().find(e => !e.favorite)!
+    await expect(bulk.setFavorite(recentEntry.id, true)).rejects.toThrow(/100 favorite/)
+    await expect(bulk.updateMeta(recentEntry.id, { favorite: true })).rejects.toThrow(/100 favorite/)
+    await expect(bulk.upsertMetaByPath({ path: recentEntry.path, kind: 'dtproj' }, { favorite: true })).rejects.toThrow(/100 favorite/)
+    await expect(bulk.upsertMetaByPath({ path: '/repos/brand-new-fav.sln', kind: 'sln' }, { favorite: true })).rejects.toThrow(/100 favorite/)
+    expect(bulk.findByPath(recentEntry.path)).toBeDefined()
+    expect(bulk.list().filter(e => e.favorite)).toHaveLength(100)
+
+    // Unfavoriting an existing favorite when 50 recents exist moves it to the front rather than silently dropping it.
+    const favToUnstar = bulk.list().find(e => e.favorite)!
+    await bulk.setFavorite(favToUnstar.id, false)
+    const afterUnstar = bulk.findByPath(favToUnstar.path)
+    expect(afterUnstar).toBeDefined()
+    expect(afterUnstar?.favorite).toBe(false)
+    expect(bulk.list().filter(e => e.favorite)).toHaveLength(99)
+    expect(bulk.list().filter(e => !e.favorite)).toHaveLength(50)
   })
 })

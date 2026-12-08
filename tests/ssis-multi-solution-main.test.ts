@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BackendState } from '../src/shared/contracts'
 import { ssisStudioLimits, type SsisStudioBackendMethod, type SsisStudioMainMethods } from '../src/shared/ssis-studio/contracts'
 import { ssisUpdateSolutionMetaSchema } from '../src/shared/ssis-studio/schemas'
-import { SsisHostSupervisor, type SsisHostSpawnSpec } from '../src/main/ssis-host'
+import { SsisHostError, SsisHostExtensionsClient, SsisHostSupervisor, SsisHostValidateClient, type SsisHostSpawnSpec } from '../src/main/ssis-host'
 import { SsisProjectVault } from '../src/main/ssis-project-vault'
 import { SsisRecentStore } from '../src/main/ssis-recent'
 import { SsisWorkspaceRegistry, SsisPathViolationError } from '../src/main/ssis-workspace-registry'
@@ -138,8 +138,9 @@ function createMockBackend(): MockBackendHarness {
       calls.push({ method, params: p })
 
       const targetPath = String(p.solutionPath ?? p.projectPath ?? p.packagePath ?? p.path ?? '')
+      const targetKey = `${method}:${String(p.ownerId ?? '')}:${targetPath}`
       for (const [frag, gate] of delays.entries()) {
-        if (targetPath && norm(targetPath).includes(norm(frag))) {
+        if (norm(targetKey).includes(norm(frag))) {
           await gate
         }
       }
@@ -165,11 +166,12 @@ function createMockBackend(): MockBackendHarness {
           projectName: projPath.split(/[\\/]/).pop()?.replace(/\.dtproj$/i, '') ?? 'Proj',
           packages: ['Main.dtsx']
         }
-        const sessionId = String(p.solutionSessionId)
+        const sessionId = typeof p.solutionSessionId === 'string' && p.solutionSessionId ? p.solutionSessionId : `sess-${randomUUID()}`
         const projectKey = String(p.projectKey ?? `${spec.projectName}::key`)
         const isUnlocked = unlockedBySession.get(sessionId)?.has(projectKey) ?? false
         const locked = Boolean(spec.locked) && !isUnlocked
         return {
+          solutionSessionId: sessionId,
           projectKey,
           name: spec.projectName,
           deploymentModel: 'Project',
@@ -776,9 +778,11 @@ describe('PR 6 — Multi-Solution Main Process, Scoped Teardown & Band Contentio
     expect(listExtMock).toHaveBeenCalledWith(expect.objectContaining({ targetBand: '15.0' }))
     expect(session.findProjectSummary(projBId)?.targetServerVersion).toBe('SQLServer2025')
 
-    // 6. updateSolutionMeta: Zod validation + live snapshot propagation onto workspaces[].
+    // 6. updateSolutionMeta: Zod validation (including raw pre-trim bounds) + live snapshot propagation onto workspaces[].
     expect(() => ssisUpdateSolutionMetaSchema.parse({ solutionId: solAId, color: 'blue' })).toThrow()
+    expect(() => ssisUpdateSolutionMetaSchema.parse({ solutionId: solAId, color: '#11223344' })).toThrow()
     expect(() => ssisUpdateSolutionMetaSchema.parse({ solutionId: solAId, alias: 'bad\u0007alias' })).toThrow()
+    expect(() => ssisUpdateSolutionMetaSchema.parse({ solutionId: solAId, alias: `${' '.repeat(260)}ok` })).toThrow()
     expect(() => ssisUpdateSolutionMetaSchema.parse({ alias: 'missing-id' })).toThrow()
 
     const updated = await session.updateSolutionMeta(ssisUpdateSolutionMetaSchema.parse({
@@ -864,5 +868,195 @@ describe('PR 6 — Multi-Solution Main Process, Scoped Teardown & Band Contentio
     await store.add({ path: '/tmp/smoke.dtsx', kind: 'dtsx' })
     expect(store.list()).toHaveLength(1)
     expect(await readFile(recentPath, 'utf8')).toBe(planted)
+  })
+
+  it('preserves queued post-replace mode: "add" handles, aborts mid-flight & between-batch restores on mode: "add" user opens, and cleans up solutionEpochs', async () => {
+    const { root, mock, registry, session } = createHarness()
+    const sol1 = makeFixtureSolution(root, 'RepOne', { projectName: 'RepOneP' })
+    const sol2 = makeFixtureSolution(root, 'AddTwo', { projectName: 'AddTwoP' })
+    const sol3 = makeFixtureSolution(root, 'RestThree', { projectName: 'RestThreeP' })
+    const sol4 = makeFixtureSolution(root, 'RestFour', { projectName: 'RestFourP' })
+    const userAdd = makeStandaloneDtsx(root, 'UserAdd.dtsx')
+
+    mock.setSolutionSpec(sol1.slnPath, [{ name: 'RepOneP', relativePath: 'RepOneP/RepOneP.dtproj', projectPath: sol1.projPath }])
+    mock.setProjectSpec(sol1.projPath, { projectName: 'RepOneP', packages: ['Main.dtsx'] })
+    mock.setSolutionSpec(sol2.slnPath, [{ name: 'AddTwoP', relativePath: 'AddTwoP/AddTwoP.dtproj', projectPath: sol2.projPath }])
+    mock.setProjectSpec(sol2.projPath, { projectName: 'AddTwoP', packages: ['Main.dtsx'] })
+    mock.setSolutionSpec(sol3.slnPath, [{ name: 'RestThreeP', relativePath: 'RestThreeP/RestThreeP.dtproj', projectPath: sol3.projPath }])
+    mock.setSolutionSpec(sol4.slnPath, [{ name: 'RestFourP', relativePath: 'RestFourP/RestFourP.dtproj', projectPath: sol4.projPath }])
+
+    // Seed an initial solution, register an extra handle in registry, then synchronously queue mode: 'replace' + mode: 'add'.
+    await session.openStandaloneFromDialogPath(makeStandaloneDtsx(root, 'Seed.dtsx'), undefined, 'add')
+    const unrelatedHandle = await registry.registerFromDialog('standalone', userAdd)
+    let releaseReplace!: () => void
+    mock.setDelay('RepOne.sln', new Promise<void>(r => { releaseReplace = r }))
+    const pReplace = session.openFromDialogPath(sol1.slnPath, undefined, 'replace')
+    const pQueuedAdd = session.openFromDialogPath(sol2.slnPath, undefined, 'add')
+    releaseReplace()
+
+    const [sRep, sAdd] = await Promise.all([pReplace, pQueuedAdd])
+    expect(sRep.projects).toHaveLength(1)
+    expect(sAdd.projects).toHaveLength(1)
+    expect(sAdd.workspaces).toHaveLength(2)
+    expect(sAdd.workspaces?.map(w => w.name).sort()).toEqual(['AddTwo.sln', 'RepOne.sln'])
+    expect(registry.get(sAdd.projects[0]!.id)).toBeDefined()
+    expect(registry.get(unrelatedHandle.id)).toBeDefined()
+    registry.deleteHandles([unrelatedHandle.id])
+
+    // Close one solution and verify solutionEpochs does not retain the closed solutionId.
+    const epochsMap = (session as unknown as { solutionEpochs: Map<string, number> }).solutionEpochs
+    await session.closeSolution({ solutionId: sAdd.solutionId! })
+    expect(epochsMap.has(sAdd.solutionId!)).toBe(false)
+
+    // Mid-flight restore preemption by user mode: 'add' open.
+    await session.closeSolution({ all: true })
+    const batchEpoch1 = session.getReplaceEpoch()
+    const batchUser1 = session.getUserOpenEpoch()
+    const hMid = await session.prepareSessionRestoreHandle('solution', sol3.slnPath)
+    let releaseMid!: () => void
+    mock.setDelay('RestThree.sln', new Promise<void>(r => { releaseMid = r }))
+    const midRestore = session.openPreparedRestoreHandle(hMid, batchEpoch1, batchUser1)
+    // Yield once so midRestore enters backend delay before user open arrives.
+    await new Promise(r => setTimeout(r, 10))
+    const userMidPromise = session.openStandaloneFromDialogPath(userAdd, undefined, 'add')
+    releaseMid()
+    const [midRes, userMidRes] = await Promise.all([midRestore, userMidPromise])
+    expect(midRes).toBeNull()
+    expect(userMidRes.name).toBe('UserAdd.dtsx')
+    expect(registry.get(hMid.id)).toBeUndefined()
+
+    // Between-batch restore preemption: user mode: 'add' finishes between Restore 1 and Restore 2.
+    await session.closeSolution({ all: true })
+    const batchEpoch2 = session.getReplaceEpoch()
+    const batchUser2 = session.getUserOpenEpoch()
+    const hBatch1 = await session.prepareSessionRestoreHandle('solution', sol3.slnPath)
+    const hBatch2 = await session.prepareSessionRestoreHandle('solution', sol4.slnPath)
+    expect(await session.openPreparedRestoreHandle(hBatch1, batchEpoch2, batchUser2)).not.toBeNull()
+    await session.openStandaloneFromDialogPath(userAdd, undefined, 'add')
+    expect(await session.openPreparedRestoreHandle(hBatch2, batchEpoch2, batchUser2)).toBeNull()
+    expect(registry.get(hBatch2.id)).toBeUndefined()
+  })
+
+  it('prevents stale-session unlock leaks, avoids replaying zeroed secret buffers on mid-rehydration clear, and rejects standalone diff mismatches', async () => {
+    const { root, mock, registry, vault, session } = createHarness()
+    const solA = makeFixtureSolution(root, 'LockedRace', { projectName: 'LockedRaceP', locked: true })
+    const solB = makeFixtureSolution(root, 'OtherSln', { projectName: 'OtherP' })
+    const standalone = makeStandaloneDtsx(root, 'SoloDiff.dtsx')
+    mock.setProjectSpec(solA.projPath, { projectName: 'LockedRaceP', packages: ['R1.dtsx'], locked: true })
+    mock.setSolutionSpec(solB.slnPath, [{ name: 'OtherP', relativePath: 'OtherP/OtherP.dtproj', projectPath: solB.projPath }])
+    mock.setProjectSpec(solB.projPath, { projectName: 'OtherP', packages: ['O1.dtsx'] })
+
+    const snapA = await session.openFromDialogPath(solA.projPath, undefined, 'add')
+    const solAId = snapA.solutionId!
+    const projAId = snapA.projects[0]!.id
+
+    // 1. Close Solution A while unlockProject is awaiting backend: zero leaked vault session passwords or child handles.
+    let releaseUnlock!: () => void
+    mock.setDelay('ssisStudio.unlockProject:', new Promise<void>(r => { releaseUnlock = r }))
+    const unlockPromise = session.unlockProject({ projectId: projAId, password: 's3cr3t!', rememberInVault: false, tryOtherLocked: false })
+    await new Promise(r => setTimeout(r, 10))
+    await session.closeSolution({ solutionId: solAId })
+    releaseUnlock()
+    const unlockRes = await unlockPromise
+    expect(unlockRes.unlockedProjectIds).toEqual([])
+    expect(vault.getSessionPassword(projAId)).toBeUndefined()
+    expect(registry.get(solAId)).toBeUndefined()
+
+    // 2. Mid-rehydration secret clear never replays zeroed NUL-byte buffers.
+    mock.setDelay('ssisStudio.unlockProject:', Promise.resolve())
+    const snapB = await session.openFromDialogPath(solB.slnPath, undefined, 'add')
+    const projBId = snapB.projects[0]!.id
+    await session.setSecret({ projectId: projBId, slotKind: 'connectionPassword', ownerId: 'cm-first', secretName: 'Password', value: 'first-pw' })
+    await session.setSecret({ projectId: projBId, slotKind: 'connectionPassword', ownerId: 'cm-cleared', secretName: 'Password', value: 'second-pw' })
+
+    mock.emitState({ status: 'ready', generation: 1, pid: 2001, runtime: '.NET 10', platform: 'win32' })
+    mock.calls.length = 0
+    let releaseFirstSecret!: () => void
+    mock.setDelay('ssisStudio.setSecret:cm-first:', new Promise<void>(r => { releaseFirstSecret = r }))
+    mock.emitState({ status: 'ready', generation: 2, pid: 2002, runtime: '.NET 10', platform: 'win32' })
+    await new Promise(r => setTimeout(r, 10))
+    session.clearStagedSecret(projBId, 'connectionPassword', 'cm-cleared', 'Password')
+    releaseFirstSecret()
+    await session.invokeBackend('ssisStudio.setSecret', {
+      solutionSessionId: 'sync-wait-2',
+      projectKey: 'sync',
+      slotKind: 'connectionPassword',
+      ownerId: 'sync-2',
+      secretName: 'Password',
+      value: 'sync'
+    })
+    const clearedReplays = mock.calls.filter(c => c.method === 'ssisStudio.setSecret' && c.params.ownerId === 'cm-cleared')
+    expect(clearedReplays).toEqual([])
+
+    // 3. Standalone package + mismatched projectId from Solution B is rejected by SsisDiffService.
+    const snapSolo = await session.openStandaloneFromDialogPath(standalone, undefined, 'add')
+    const soloPkgId = snapSolo.standalonePackage!.id
+    const diff = new SsisDiffService({ session, gitRunner: {} as never, getWindow: () => null })
+    await expect(diff.compare({
+      mode: 'workingTree',
+      relativePath: 'SoloDiff.dtsx',
+      projectId: projBId,
+      packageId: soloPkgId
+    })).rejects.toBeInstanceOf(SsisPathViolationError)
+  })
+
+  it('blocks Varia.SsisHost band switch during active WinForms modal and rethrows SSIS_HOST_BAND_BUSY in validate/extensions clients', async () => {
+    const busyError = new SsisHostError('SSIS_HOST_BAND_BUSY', 'Host busy on band 15.0')
+    const busyHost = {
+      supported: true,
+      probe: vi.fn(async () => { throw busyError }),
+      stageSnapshot: vi.fn(),
+      validatePackage: vi.fn(),
+      request: vi.fn(async () => { throw busyError })
+    }
+
+    const validateClient = new SsisHostValidateClient({ host: busyHost as never })
+    await expect(validateClient.validateStandalone({
+      packageId: randomUUID(),
+      packageName: 'Pkg.dtsx',
+      packageXml: '<DTS:Executable />',
+      trusted: true,
+      targetBand: '17.0'
+    })).rejects.toMatchObject({ code: 'SSIS_HOST_BAND_BUSY' })
+
+    const extClient = new SsisHostExtensionsClient({ host: busyHost as never })
+    await expect(extClient.listExtensions({ targetBand: '17.0' })).rejects.toMatchObject({ code: 'SSIS_HOST_BAND_BUSY' })
+
+    // Active WinForms modal on band 15.0 blocks cross-band 17.0 switch with SSIS_HOST_BAND_BUSY.
+    const mockScript = resolve('tests/fixtures/ssis-host-mock.mjs')
+    const supervisor = new SsisHostSupervisor({
+      command: process.execPath,
+      args: ['--disable-warning=ExperimentalWarning', mockScript, 'winforms-stream-hold'],
+      cwd: process.cwd(),
+      packaged: false
+    }, { platform: 'win32' })
+    supervisors.push(supervisor)
+
+    await supervisor.probe('15.0')
+    let onReady!: () => void
+    const readyPromise = new Promise<void>(r => { onReady = r })
+    let openId = 0
+    let openGen = 0
+    const openPromise = supervisor.openWinForms({
+      sessionId: 'wf-band-15',
+      stream: true,
+      targetKind: 'task',
+      taskId: '{22222222-2222-2222-2222-222222222222}',
+      packageXmlBase64: Buffer.from('<DTS:Executable />', 'utf8').toString('base64'),
+      targetBand: '15.0'
+    }, {
+      onSent: (id, gen) => { openId = id; openGen = gen },
+      onEvent: payload => {
+        if ((payload as { type?: string })?.type === 'winforms.sessionReady') onReady()
+      }
+    })
+    await readyPromise
+    expect(supervisor.hasActiveBandOperation).toBe(true)
+    await expect(supervisor.probe('17.0')).rejects.toMatchObject({ code: 'SSIS_HOST_BAND_BUSY' })
+    expect(supervisor.currentGeneration).toBe(1)
+
+    // Cancel the held WinForms request cleanly and verify host settles.
+    supervisor.cancel(openGen, openId, 1)
+    await expect(openPromise).rejects.toThrow()
   })
 })

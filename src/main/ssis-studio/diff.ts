@@ -150,7 +150,9 @@ export class SsisDiffService {
       if (solutionId && pkgTarget.solutionId && pkgTarget.solutionId !== solutionId) {
         throw new SsisPathViolationError('Package handle does not belong to the specified SSIS solution.')
       }
-      if (projectId && pkgTarget.projectId && pkgTarget.projectId !== projectId) {
+      if (projectId && (pkgTarget.projectId
+        ? pkgTarget.projectId !== projectId
+        : (projectId !== pkgTarget.packageId && projectId !== pkgTarget.solutionId))) {
         throw new SsisPathViolationError('Package handle does not belong to the specified SSIS project.')
       }
       const ws = await this.getSolutionSnapshotOrActive(pkgTarget.solutionId)

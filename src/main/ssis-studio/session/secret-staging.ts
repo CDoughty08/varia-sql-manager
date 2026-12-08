@@ -219,11 +219,13 @@ export class SsisSecretStagingManager {
     requestBackend: SsisRequestBackendFn
   ): Promise<void> {
     const snapshotSolutions = [...sessions.values()]
-    const isStillOpen = (sol: OpenSolutionRecord): boolean =>
-      sessions.get(sol.solutionId)?.solutionSessionId === sol.solutionSessionId
+    const isStillOpen = (sol: OpenSolutionRecord): boolean => {
+      const live = sessions.get(sol.solutionId)
+      return live !== undefined && live.solutionSessionId === sol.solutionSessionId
+    }
 
     const passwordEntries = [...deps.vault.sessionPasswordEntries()]
-    const slotSnapshot = [...this.stagedSecrets.values()]
+    const slotSnapshot = [...this.stagedSecrets.entries()]
     const connectionSecrets = deps.getConnectionSecretEntries ? [...deps.getConnectionSecretEntries()] : []
 
     for (const solution of snapshotSolutions) {
@@ -232,6 +234,7 @@ export class SsisSecretStagingManager {
 
       for (const [projectId, password] of passwordEntries) {
         if (!isStillOpen(solution)) break
+        if (deps.vault.getSessionPassword(projectId) !== password) continue
         const rec = solution.projects.get(projectId)
         if (!rec || rec.summary.state !== 'loaded') continue
         await requestBackend('ssisStudio.unlockProject', {
@@ -244,10 +247,10 @@ export class SsisSecretStagingManager {
       }
 
       const replayedConnectionOwners = new Set<string>()
-      for (const slot of slotSnapshot) {
+      for (const [key, slot] of slotSnapshot) {
         if (!isStillOpen(solution)) break
         if (slot.solutionId !== solution.solutionId) continue
-        if (slot.buffer.byteLength === 0) continue
+        if (this.stagedSecrets.get(key) !== slot || slot.buffer.byteLength === 0) continue
         const isStandaloneActive = solution.kind === 'standalone'
           && (slot.projectId === solution.standalonePackage?.id || slot.projectId === solution.solutionId)
         const projectRec = solution.projects.get(slot.projectId)

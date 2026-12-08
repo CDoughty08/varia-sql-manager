@@ -204,6 +204,10 @@ export class SsisHostConnection {
     return this.hasPendingMethod('ssisHost.exec.run')
   }
 
+  hasActiveBandOperation(): boolean {
+    return this.hasPendingMethod('ssisHost.exec.run') || this.hasPendingMethod('ssisHost.winforms.open')
+  }
+
   isMethodSupported(method: string): boolean {
     return this.hello ? this.hello.methods.includes(method) : false
   }

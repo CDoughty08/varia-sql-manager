@@ -44,7 +44,10 @@ export async function teardownAllSolutions(
   deps.vault.scrubAllSessions()
   secretStaging.scrubAll()
   deps.onProjectSecretsCleared?.()
-  deps.registry.clearWorkspaceHandles()
+  for (const sol of priorSolutions) {
+    deps.registry.deleteHandles(collectSolutionHandleIds(sol))
+    deps.registry.deleteHandlesForSolution?.(sol.solutionId)
+  }
 
   if (deps.onSolutionClosed && priorSolutions.length > 0) {
     for (let i = 0; i < priorSolutions.length; i++) {
@@ -66,7 +69,6 @@ export async function teardownAllSolutions(
 export async function commitReplacementSolutions(
   priorSolutions: readonly OpenSolutionRecord[],
   nextRecord: OpenSolutionRecord,
-  rootHandleId: string,
   sessions: Map<string, OpenSolutionRecord>,
   deps: SsisStudioSessionDeps,
   secretStaging: SsisSecretStagingManager,
@@ -80,10 +82,9 @@ export async function commitReplacementSolutions(
       deps.onProjectSecretsCleared?.(pid)
     }
     secretStaging.scrubForSolution(prior.solutionId)
+    deps.registry.deleteHandles(collectSolutionHandleIds(prior))
+    deps.registry.deleteHandlesForSolution?.(prior.solutionId)
   }
-  const keepIds = collectSolutionHandleIds(nextRecord)
-  keepIds.add(rootHandleId)
-  deps.registry.clearWorkspaceHandles(keepIds)
   sessions.clear()
   sessions.set(nextRecord.solutionId, nextRecord)
 
