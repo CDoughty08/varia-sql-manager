@@ -9,16 +9,19 @@ import {
   type SsisSolutionSearchResult,
   type SsisSymbolKind
 } from '../../../shared/ssis-studio/search'
-import type { SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
+import type { SsisProjectSummary, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
 import type { IconId } from '../../../shared/icons'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import PaneMenuButton from '../PaneMenuButton'
+import { solutionDisplayName } from './services/workspace-collection'
 
 export interface SsisSearchDockProps {
   readonly mode: 'search' | 'references'
   readonly query: string
   readonly categories: readonly SsisSearchCategory[]
+  readonly solutionId?: string | null
+  readonly workspaces?: readonly SsisWorkspaceSnapshot[]
   readonly projectId: string | null
   readonly projects: readonly SsisProjectSummary[]
   readonly caseSensitive: boolean
@@ -35,6 +38,7 @@ export interface SsisSearchDockProps {
     readonly mode?: 'search' | 'references'
     readonly query?: string
     readonly categories?: readonly SsisSearchCategory[]
+    readonly solutionId?: string | null
     readonly projectId?: string | null
     readonly caseSensitive?: boolean
     readonly wholeWord?: boolean
@@ -174,6 +178,8 @@ export default function SsisSearchDock({
   mode,
   query,
   categories,
+  solutionId,
+  workspaces,
   projectId,
   projects,
   caseSensitive,
@@ -434,6 +440,27 @@ export default function SsisSearchDock({
           }}
         >
           {ssisSymbolKinds.map(kind => <option key={kind} value={kind}>{symbolKindLabels[kind]}</option>)}
+        </select>
+      </label>}
+
+      {workspaces && workspaces.length > 1 && <label className="ssis-toolbar-field">
+        <span>Solution</span>
+        <select
+          className="ui-field ssis-compact-select"
+          aria-label="Filter by solution"
+          value={solutionId ?? ''}
+          onChange={e => {
+            const nextSolId = e.target.value || null
+            const nextProjects = nextSolId
+              ? (workspaces.find(w => w.solutionId === nextSolId)?.projects ?? [])
+              : workspaces.flatMap(w => w.projects)
+            const keepProject = projectId && nextProjects.some(p => p.id === projectId)
+            onOptionsChange({ solutionId: nextSolId, projectId: keepProject ? projectId : null })
+            if (query.trim()) onRunSearch()
+          }}
+        >
+          <option value="">All Solutions ({workspaces.length})</option>
+          {workspaces.map(ws => ws.solutionId && <option key={ws.solutionId} value={ws.solutionId}>{solutionDisplayName(ws)}</option>)}
         </select>
       </label>}
 

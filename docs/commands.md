@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (613)
+## Commands (620)
 
 ### File
 
@@ -499,6 +499,13 @@ keys it uses are listed below.
 | Open SSIS Solution / Project… | `ssisStudio.openSolution` | — | — | — | `ssisStudioEnabled` | File › Open SSIS Solution / Project… |
 | New SSIS Project… | `ssisStudio.newProject` | — | — | — | `ssisStudioEnabled` | File › New SSIS Project…; SSIS Solution Explorer context menu › Add New SSIS Project… |
 | Open Standalone .dtsx Package… | `ssisStudio.openStandalone` | — | — | — | `ssisStudioEnabled` | File › Open Standalone .dtsx Package… |
+| Open Solution Overview | `ssisStudio.openOverview` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open Overview |
+| Open Favorite SSIS Solution (not in the palette) | `ssisStudio.openFavoriteItem` | — | — | — | `ssisStudioEnabled` | SSIS Solution Explorer context menu › Open Solution |
+| Set Solution Color and Alias… | `ssisStudio.setSolutionAppearance` | — | — | — | `ssisStudioEnabled` | SSIS Solution Explorer context menu › Set Color and Alias… |
+| Add Solution to Favorites (not in the palette) | `ssisStudio.addSolutionFavorite` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Add to Favorites |
+| Remove Solution from Favorites (not in the palette) | `ssisStudio.removeSolutionFavorite` | — | — | — | `ssisStudioEnabled` | SSIS Solution Explorer context menu › Remove from Favorites |
+| Open Favorite Solution… | `ssisStudio.openFavoriteSolution` | — | — | — | `ssisStudioEnabled` | — |
+| Build and Deploy to SSISDB… | `ssisStudio.buildDeploy` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Build and Deploy… |
 | Close SSIS Solution | `ssisStudio.closeSolution` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | File › Close SSIS Solution; SSIS Solution Explorer context menu › Close Solution |
 | Manage Saved SSIS Passwords… | `ssisStudio.manageVault` | — | — | — | `ssisStudioEnabled` | Tools › SSIS Saved Passwords…; SSIS Solution Explorer context menu › Manage Saved Passwords… |
 | Remote Execution Hosts… | `ssisStudio.manageRemoteHosts` | — | — | — | `ssisStudioEnabled` | Tools › SSIS Remote Execution Hosts…; SSIS Solution Explorer context menu › Remote Execution Hosts… |
@@ -1384,7 +1391,12 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
+| `0_solution` | **O**pen Overview | `ssisStudio.openOverview` | `ssisNodeKind == 'solution'` |
+| `0_solution` | **O**pen Solution | `ssisStudio.openFavoriteItem` | `ssisNodeKind == 'favorite'` |
 | `0_solution` | **A**dd New SSIS Project… | `ssisStudio.newProject` | `ssisNodeKind == 'solution'` |
+| `0_solution` | Set Co**l**or and Alias… | `ssisStudio.setSolutionAppearance` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'favorite'` |
+| `0_solution` | Add to **F**avorites | `ssisStudio.addSolutionFavorite` | `ssisNodeKind == 'solution' && !ssisSolutionFavorite` |
+| `0_solution` | Remove **f**rom Favorites | `ssisStudio.removeSolutionFavorite` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'favorite') && ssisSolutionFavorite` |
 | `1_connection` | **E**dit… | `ssisStudio.editConnectionManager` | `ssisNodeKind == 'connection'` |
 | `1_connection` | **T**est Connection | `ssisStudio.testConnectionManager` | `ssisNodeKind == 'connection'` |
 | `1_connections` | **N**ew Connection Manager… | `ssisStudio.newConnectionManager` | `ssisNodeKind == 'folder' && ssisFolderKind == 'connections'` |
@@ -1404,6 +1416,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `2_edit` | **D**elete… | `ssisStudio.deletePackage` | `ssisNodeKind == 'package' && ssisPackageHasProject` |
 | `2_refresh` | **R**efresh | `ssisStudio.refreshProject` | `ssisNodeKind == 'folder' && (ssisFolderKind == 'packages' \|\| ssisFolderKind == 'connections')` |
 | `2_startup` | **S**et as Startup Project | `ssisStudio.setStartupProject` | `ssisNodeKind == 'project' && !ssisProjectStartup && ssisProjectState != 'unloaded'` |
+| `3_deploy` | Build and **D**eploy… | `ssisStudio.buildDeploy` | `ssisNodeKind == 'solution' \|\| (ssisNodeKind == 'project' && ssisProjectState == 'loaded')` |
 | `3_entry` | Set as **E**ntry Point | `ssisStudio.setEntryPointPackage` | `ssisNodeKind == 'package' && ssisPackageHasProject && !ssisPackageEntryPoint` |
 | `3_refs` | **F**ind All References | `ssis.findAllReferences` | `ssisNodeKind == 'connection'` |
 | `4_blueprints` | Check for **B**lueprint Updates… | `ssisStudio.checkBlueprintUpdates` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'blueprint' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'blueprints')` |
@@ -1656,7 +1669,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (247)
+## Context keys (248)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1890,7 +1903,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `searchHitQualified` | boolean | target | The Search Objects result the menu is for has a fully qualified name (schema-qualified SQL object, BigQuery path, SSIS Catalog path, or Agent job step). |
 | `searchHitBracketed` | boolean | target | The Search Objects result the menu is for has a bracketed T-SQL name. |
 | `searchHitBigQuery` | boolean | target | The Search Objects result the menu is for is a BigQuery object, whose full name is its backtick-quoted path rather than a bracketed one. |
-| `ssisNodeKind` | `''`, `'solution'`, `'project'`, `'folder'`, `'package'`, `'param'`, `'connection'`, `'script'`, `'sidecar'`, `'blueprint'` | target | The kind of SSIS Studio Solution Explorer node the context menu is for, or '' for none. |
+| `ssisNodeKind` | `''`, `'solution'`, `'project'`, `'folder'`, `'package'`, `'param'`, `'connection'`, `'script'`, `'sidecar'`, `'blueprint'`, `'favorite'` | target | The kind of SSIS Studio Solution Explorer node the context menu is for, or '' for none. |
 | `ssisFolderKind` | `''`, `'packages'`, `'connections'`, `'scripts'`, `'layouts'`, `'sharedScripts'`, `'blueprints'` | target | The kind of SSIS Studio Solution Explorer folder the context menu is for ('packages', 'connections', 'scripts', 'layouts', 'sharedScripts', or 'blueprints'), or '' for non-folder nodes. |
 | `ssisFolderExpanded` | boolean | target | The SSIS Studio Solution Explorer folder node the context menu is for is currently expanded. |
 | `ssisPackageEntryPoint` | boolean | target | The SSIS package node the context menu is for is marked as the project entry point. |
@@ -1898,6 +1911,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisProjectState` | `''`, `'loaded'`, `'unloaded'`, `'locked'`, `'error'` | target | The load state of the SSIS project node the context menu is for ('loaded', 'unloaded', 'locked', or 'error'), or '' for non-project nodes. |
 | `ssisProjectStartup` | boolean | target | The SSIS project node the context menu is for is the solution startup project. |
 | `ssisProjectTrusted` | boolean | target | The SSIS solution or project node the context menu is for belongs to a trusted workspace folder. |
+| `ssisSolutionFavorite` | boolean | target | The SSIS solution or favorite row the context menu is for is saved in Favorites. |
 | `ssisCanvasTargetKind` | `''`, `'canvas'`, `'task'`, `'container'`, `'constraint'` | target | What an SSIS Studio canvas context menu opened on ('canvas', 'task', 'container', or 'constraint'), or '' for none. |
 | `ssisCanvasMultiSelected` | boolean | target | Multiple nodes are selected in the SSIS Studio canvas when the context menu opens. |
 | `ssisCanvasNodeDisabled` | boolean | target | The SSIS Studio canvas node or constraint the context menu is for is disabled. |

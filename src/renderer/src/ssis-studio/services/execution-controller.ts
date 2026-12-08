@@ -1,0 +1,518 @@
+import {
+  ssisDataViewerLimits,
+  type SsisDataViewerAttachSpec,
+  type SsisDataViewerControlInput,
+  type SsisDataViewerControlResult,
+  type SsisDataViewerExportInput,
+  type SsisDataViewerExportResult,
+  type SsisResumeExecutionResult,
+  type SsisStartExecutionInput,
+  type SsisStartExecutionResult,
+  type SsisStopExecutionResult
+} from '../../../../shared/ssis-studio/execution'
+import {
+  buildSsisDbPerfSnapshot,
+  type SsisPerfListRunsInput,
+  type SsisPerfListRunsView,
+  type SsisPerfLoadRunInput,
+  type SsisPerfSnapshot
+} from '../../../../shared/ssis-studio/perf'
+import type {
+  SsisExecutionTargetsSnapshot,
+  SsisPortabilityReport,
+  SsisTierBMigrationApplyInput,
+  SsisTierBMigrationApplyResult,
+  SsisTierBMigrationPreview,
+  SsisTierBMigrationPreviewInput
+} from '../../../../shared/ssis-studio/portability'
+import type { Disposable } from '../../core/types'
+import type { LongRunService } from '../../services/long-runs'
+import type { SsisExecutionEventReducer } from './execution-reducer'
+import { unwrap, type SsisPackageExecutionState, type SsisServiceHost } from './types'
+import { activeWorkspacesFromSnapshot, projectByIdInWorkspaces } from './workspace-collection'
+
+export interface ExecutionScopeFilter {
+  readonly projectId?: string
+  readonly projectIds?: ReadonlySet<string>
+  readonly packageIds?: ReadonlySet<string>
+}
+
+/**
+ * Coordinates local & remote SSIS executions, LongRun handles, Data Viewers, Performance History,
+ * Execution Targets, and Portability analysis across all open solutions.
+ */
+export class SsisExecutionController {
+  private longRunsService: Pick<LongRunService, 'begin'> | undefined
+  private readonly activeLocalLongRuns = new Map<string, Disposable>()
+  readonly portabilityGenByPackage = new Map<string, number>()
+
+  constructor(
+    private readonly host: SsisServiceHost,
+    private readonly reducer: SsisExecutionEventReducer
+  ) {}
+
+  useLongRuns(longRuns: Pick<LongRunService, 'begin'>): Disposable {
+    this.longRunsService = longRuns
+    return {
+      dispose: () => {
+        if (this.longRunsService === longRuns) this.longRunsService = undefined
+        this.releaseAllLocalLongRuns()
+      }
+    }
+  }
+
+  trackLocalLongRun(runId: string, packageName: string): void {
+    if (!this.longRunsService || this.activeLocalLongRuns.has(runId)) return
+    const handle = this.longRunsService.begin({
+      kind: 'ssis.localRun',
+      connectionId: '',
+      server: packageName || 'SSIS Package',
+      scope: 'local'
+    })
+    this.activeLocalLongRuns.set(runId, handle)
+  }
+
+  releaseLocalLongRun(runId: string): void {
+    const handle = this.activeLocalLongRuns.get(runId)
+    if (!handle) return
+    this.activeLocalLongRuns.delete(runId)
+    handle.dispose()
+  }
+
+  releaseAllLocalLongRuns(): void {
+    for (const handle of this.activeLocalLongRuns.values()) handle.dispose()
+    this.activeLocalLongRuns.clear()
+  }
+
+  private resolveTargetPackages(scope?: ExecutionScopeFilter): ReadonlySet<string> | null {
+    if (!scope) return null
+    const target = new Set<string>()
+    let filtered = false
+    if (scope.packageIds) {
+      filtered = true
+      for (const id of scope.packageIds) target.add(id)
+    }
+    const workspaces = activeWorkspacesFromSnapshot(this.host.getSnapshot())
+    if (scope.projectId) {
+      filtered = true
+      const proj = projectByIdInWorkspaces(workspaces, scope.projectId)
+      if (proj) for (const pkg of proj.packages) target.add(pkg.id)
+      for (const ws of workspaces) {
+        if (ws.kind === 'standalone' && (ws.solutionId === scope.projectId || ws.standalonePackage?.id === scope.projectId)) {
+          if (ws.standalonePackage) target.add(ws.standalonePackage.id)
+        }
+      }
+    }
+    if (scope.projectIds) {
+      filtered = true
+      for (const pid of scope.projectIds) {
+        const proj = projectByIdInWorkspaces(workspaces, pid)
+        if (proj) for (const pkg of proj.packages) target.add(pkg.id)
+        for (const ws of workspaces) {
+          if (ws.kind === 'standalone' && (ws.solutionId === pid || ws.standalonePackage?.id === pid)) {
+            if (ws.standalonePackage) target.add(ws.standalonePackage.id)
+          }
+        }
+      }
+    }
+    return filtered ? target : null
+  }
+
+  activeExecutionEntries(scope?: ExecutionScopeFilter): [string, SsisPackageExecutionState][] {
+    const snap = this.host.getSnapshot()
+    const targetPackages = this.resolveTargetPackages(scope)
+    return Object.entries(snap.executionsByPackage).filter(([pkgId, exec]) => (
+      (!targetPackages || targetPackages.has(pkgId))
+      && (exec.status === 'running' || exec.status === 'paused' || exec.status === 'starting')
+    ))
+  }
+
+  packageDisplayName(packageId: string): string {
+    const snap = this.host.getSnapshot()
+    const open = snap.openPackages.find(p => p.id === packageId)
+    if (open) return open.name
+    for (const ws of activeWorkspacesFromSnapshot(snap)) {
+      if (ws.standalonePackage?.id === packageId) return ws.standalonePackage.name
+      for (const proj of ws.projects) {
+        const found = proj.packages.find(p => p.id === packageId)
+        if (found) return found.name
+      }
+    }
+    return packageId
+  }
+
+  async confirmActiveExecutions(scope?: ExecutionScopeFilter): Promise<boolean> {
+    const active = this.activeExecutionEntries(scope)
+    if (active.length === 0) return true
+    if (!this.host.api.confirmAction) return true
+    const names: string[] = []
+    for (const [pkgId] of active) {
+      const label = this.packageDisplayName(pkgId)
+      if (label && !names.includes(label)) names.push(label)
+      if (names.length >= 5) break
+    }
+    const result = await this.host.api.confirmAction({ prompt: 'ssisStopRuns', facts: { count: active.length, names } })
+    return !this.host.isDisposed() && result.ok && result.value === 'stop'
+  }
+
+  async stopActiveExecutions(scope?: ExecutionScopeFilter): Promise<void> {
+    const toStop = this.activeExecutionEntries(scope)
+    if (toStop.length === 0) return
+    const stopCalls: Promise<unknown>[] = []
+    for (const [pkgId, exec] of toStop) {
+      this.reducer.tombstonedRunPackages.add(`${exec.runId}\0${pkgId}`)
+      this.detachActiveDataViewers(pkgId)
+      this.scrubDataViewers(pkgId)
+      this.releaseLocalLongRun(exec.runId)
+      if (this.host.api.ssisStudio?.stopExecution) {
+        stopCalls.push(this.host.api.ssisStudio.stopExecution({ runId: exec.runId }).catch(() => {}))
+      }
+    }
+    if (stopCalls.length > 0) await Promise.allSettled(stopCalls)
+  }
+
+  async startLocalExecution(input: SsisStartExecutionInput, packageName: string): Promise<SsisStartExecutionResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.startExecution) {
+      return {
+        supported: false,
+        reason: 'host-unavailable',
+        message: 'Local SSIS execution bridge is unavailable in this session.'
+      }
+    }
+    const attached = input.dataViewers ?? this.host.getSnapshot().attachedViewersByPackage[input.packageId]
+    const effectiveInput: SsisStartExecutionInput = attached && attached.length > 0
+      ? { ...input, dataViewers: attached }
+      : input
+    const prevLive = this.host.getSnapshot().liveViewersByPackage
+    if (prevLive[input.packageId]) {
+      const nextLive = { ...prevLive }
+      delete nextLive[input.packageId]
+      this.host.patch({ liveViewersByPackage: nextLive })
+    }
+    const result = unwrap(await ssis.startExecution(effectiveInput))
+    if (this.host.isDisposed()) return result
+    if (result.supported) {
+      const curSnap = this.host.getSnapshot()
+      const existing = curSnap.executionsByPackage[input.packageId]
+      const alreadyTerminal = !!existing
+        && existing.runId === result.runId
+        && (existing.status === 'succeeded' || existing.status === 'failed' || existing.status === 'cancelled')
+      if (!alreadyTerminal) this.trackLocalLongRun(result.runId, result.packageName || packageName)
+      if (!existing || existing.runId !== result.runId) {
+        const startedAtMs = Date.now()
+        const effectiveName = result.packageName || packageName
+        const tracker = this.reducer.ensureLivePerfTracker(input.packageId, result.runId, effectiveName, startedAtMs, 'starting')
+        const livePerfSnapshot = this.reducer.buildLiveSnapshotFromTracker(tracker, undefined, startedAtMs)
+        this.host.patch({
+          executionsByPackage: {
+            ...curSnap.executionsByPackage,
+            [input.packageId]: {
+              runId: result.runId,
+              packageId: input.packageId,
+              packageName: effectiveName,
+              scope: result.scope,
+              status: 'starting',
+              targetBand: result.targetBand,
+              startedAtMs,
+              nodeStatuses: {},
+              pathRowCounts: {},
+              logs: [],
+              errorCount: 0,
+              warningCount: 0,
+              droppedCount: 0
+            }
+          },
+          perfByPackage: { ...curSnap.perfByPackage, [input.packageId]: livePerfSnapshot }
+        })
+      }
+    }
+    return result
+  }
+
+  async resumeLocalExecution(runId: string): Promise<SsisResumeExecutionResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.resumeExecution) return { runId, resumed: false, found: false }
+    return unwrap(await ssis.resumeExecution({ runId }))
+  }
+
+  async stopLocalExecution(runId: string): Promise<SsisStopExecutionResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.stopExecution) return { runId, stopped: false, found: false }
+    return unwrap(await ssis.stopExecution({ runId }))
+  }
+
+  toggleAttachedDataViewer(packageId: string, spec: SsisDataViewerAttachSpec): boolean {
+    const cur = this.host.getSnapshot().attachedViewersByPackage[packageId] ?? []
+    const existing = cur.find(item => item.pathId === spec.pathId && item.taskId === spec.taskId)
+    let next: readonly SsisDataViewerAttachSpec[]
+    let attached: boolean
+    if (existing) {
+      next = cur.filter(item => !(item.pathId === spec.pathId && item.taskId === spec.taskId))
+      attached = false
+    } else {
+      if (cur.length >= ssisDataViewerLimits.maxViewersPerRun) {
+        this.host.patch({ error: `At most ${ssisDataViewerLimits.maxViewersPerRun} Data Viewers may be attached per package run.` })
+        return false
+      }
+      next = [...cur, spec]
+      attached = true
+    }
+    this.host.patch({
+      attachedViewersByPackage: { ...this.host.getSnapshot().attachedViewersByPackage, [packageId]: next }
+    })
+    return attached
+  }
+
+  detachAttachedDataViewer(packageId: string, pathId: string): void {
+    const cur = this.host.getSnapshot().attachedViewersByPackage[packageId]
+    if (!cur) return
+    this.host.patch({
+      attachedViewersByPackage: {
+        ...this.host.getSnapshot().attachedViewersByPackage,
+        [packageId]: cur.filter(item => item.pathId !== pathId)
+      }
+    })
+  }
+
+  async controlDataViewer(input: SsisDataViewerControlInput): Promise<SsisDataViewerControlResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.controlDataViewer) {
+      return { runId: input.runId, viewerId: input.viewerId, action: input.action, applied: false, found: false, state: 'unsupported' }
+    }
+    return unwrap(await ssis.controlDataViewer(input))
+  }
+
+  detachActiveDataViewers(packageId: string): void {
+    const snap = this.host.getSnapshot()
+    const exec = snap.executionsByPackage[packageId]
+    if (exec?.status !== 'starting' && exec?.status !== 'paused' && exec?.status !== 'running') return
+    const pkgViewers = snap.liveViewersByPackage[packageId]
+    if (!pkgViewers) return
+    for (const viewer of Object.values(pkgViewers)) {
+      if (viewer.runId && viewer.state !== 'detached' && viewer.state !== 'completed') {
+        void this.controlDataViewer({ runId: viewer.runId, viewerId: viewer.viewerId, action: 'detach' }).catch(() => {})
+      }
+    }
+  }
+
+  scrubDataViewers(packageId: string, viewerId?: string): void {
+    const snap = this.host.getSnapshot()
+    const cur = snap.liveViewersByPackage
+    const pkgMap = cur[packageId]
+    const activeRunId = snap.executionsByPackage[packageId]?.runId
+    if (viewerId) {
+      const existing = pkgMap?.[viewerId]
+      if (existing?.runId) this.reducer.rememberViewerTombstone(existing.runId, viewerId)
+      if (activeRunId) this.reducer.rememberViewerTombstone(activeRunId, viewerId)
+    } else {
+      if (pkgMap) {
+        for (const viewer of Object.values(pkgMap)) {
+          if (viewer.runId) this.reducer.rememberViewerTombstone(viewer.runId, viewer.viewerId)
+        }
+      }
+      if (activeRunId) this.reducer.rememberViewerTombstone(activeRunId, undefined, packageId)
+    }
+    if (pkgMap) {
+      const nextAll = { ...cur }
+      if (viewerId) {
+        const nextPkg = { ...pkgMap }
+        delete nextPkg[viewerId]
+        nextAll[packageId] = nextPkg
+      } else {
+        delete nextAll[packageId]
+      }
+      this.host.patch({ liveViewersByPackage: nextAll })
+    }
+    if (this.host.api.ssisStudio?.scrubDataViewers) {
+      void this.host.api.ssisStudio.scrubDataViewers({ packageId, ...(viewerId ? { viewerId } : {}) }).catch(() => {})
+    }
+  }
+
+  async exportDataViewer(input: SsisDataViewerExportInput): Promise<SsisDataViewerExportResult | null> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.exportDataViewer) throw new Error('Data Viewer export is unavailable in this session.')
+    return unwrap(await ssis.exportDataViewer(input))
+  }
+
+  clearExecutionOutput(packageId: string): void {
+    const current = this.host.getSnapshot().executionsByPackage[packageId]
+    if (!current) return
+    this.host.patch({
+      executionsByPackage: {
+        ...this.host.getSnapshot().executionsByPackage,
+        [packageId]: { ...current, logs: [], errorCount: 0, warningCount: 0, droppedCount: 0 }
+      }
+    })
+  }
+
+  async listPerfRuns(input: SsisPerfListRunsInput): Promise<SsisPerfListRunsView> {
+    const fn = this.host.api.ssisStudio?.listPerfRuns
+    if (!fn) throw new Error('SSISDB Performance History bridge is unavailable.')
+    return unwrap(await fn(input))
+  }
+
+  async loadPerfRun(input: SsisPerfLoadRunInput, meta?: { readonly serverLabel?: string }): Promise<SsisPerfSnapshot> {
+    const fn = this.host.api.ssisStudio?.loadPerfRun
+    if (!fn) throw new Error('SSISDB Performance History bridge is unavailable.')
+    const loaded = unwrap(await fn(input))
+    if (!loaded.catalogAvailable) throw new Error(loaded.error || 'Could not load SSISDB execution telemetry.')
+    const snapshot = buildSsisDbPerfSnapshot(input.packageId, loaded, {
+      connectionId: input.connectionId,
+      ...(meta?.serverLabel ? { serverLabel: meta.serverLabel } : {})
+    })
+    if (!this.host.isDisposed()) {
+      const cur = this.host.getSnapshot()
+      this.host.patch({
+        perfByPackage: { ...cur.perfByPackage, [input.packageId]: snapshot },
+        heatMapEnabledByPackage: { ...cur.heatMapEnabledByPackage, [input.packageId]: true }
+      })
+    }
+    return snapshot
+  }
+
+  setHeatMapEnabled(packageId: string, enabled: boolean): void {
+    const cur = this.host.getSnapshot()
+    if (cur.heatMapEnabledByPackage[packageId] === enabled) return
+    this.host.patch({ heatMapEnabledByPackage: { ...cur.heatMapEnabledByPackage, [packageId]: enabled } })
+  }
+
+  setPerfSnapshot(packageId: string, snapshot: SsisPerfSnapshot | null, enableHeatMap?: boolean): void {
+    const cur = this.host.getSnapshot()
+    const nextPerf = { ...cur.perfByPackage }
+    const nextHeat = { ...cur.heatMapEnabledByPackage }
+    if (snapshot) {
+      nextPerf[packageId] = snapshot
+      if (enableHeatMap !== undefined) nextHeat[packageId] = enableHeatMap
+    } else {
+      this.reducer.livePerfRunsByPackage.delete(packageId)
+      delete nextPerf[packageId]
+      nextHeat[packageId] = false
+    }
+    this.host.patch({ perfByPackage: nextPerf, heatMapEnabledByPackage: nextHeat })
+  }
+
+  applyExecutionTargets(snapshot: SsisExecutionTargetsSnapshot): void {
+    const prev = this.host.getSnapshot().executionTargets
+    const prevResolved = prev?.resolvedTargetId ?? prev?.selectedTargetId
+    const nextResolved = snapshot.resolvedTargetId ?? snapshot.selectedTargetId
+    this.host.patch({ executionTargets: snapshot })
+    if (prevResolved && nextResolved && prevResolved !== nextResolved) {
+      for (const pkg of this.host.getSnapshot().openPackages) {
+        if (this.host.getSnapshot().portabilityByPackage[pkg.id]) {
+          void this.analyzePortability(pkg.id, nextResolved)
+        }
+      }
+    }
+  }
+
+  async refreshExecutionTargets(forceRefresh = false): Promise<SsisExecutionTargetsSnapshot | null> {
+    const fn = this.host.api.ssisStudio?.listExecutionTargets
+    if (!fn || this.host.isDisposed()) return null
+    try {
+      const res = await fn({ forceRefresh })
+      if (this.host.isDisposed() || !res.ok) return null
+      this.applyExecutionTargets(res.value)
+      return res.value
+    } catch {
+      return null
+    }
+  }
+
+  async selectExecutionTarget(targetId: string): Promise<SsisExecutionTargetsSnapshot | null> {
+    const fn = this.host.api.ssisStudio?.selectExecutionTarget
+    if (!fn || this.host.isDisposed()) return null
+    const snapshot = unwrap(await fn({ targetId }))
+    if (this.host.isDisposed()) return snapshot
+    this.applyExecutionTargets(snapshot)
+    return snapshot
+  }
+
+  async analyzePortability(packageId: string, targetId?: string): Promise<SsisPortabilityReport | null> {
+    const fn = this.host.api.ssisStudio?.analyzePortability
+    if (!fn || this.host.isDisposed()) return null
+    const gen = (this.portabilityGenByPackage.get(packageId) ?? 0) + 1
+    this.portabilityGenByPackage.set(packageId, gen)
+    const cur = this.host.getSnapshot()
+    const effectiveTargetId = targetId ?? cur.executionTargets?.resolvedTargetId ?? cur.executionTargets?.selectedTargetId
+    const prev = cur.portabilityByPackage[packageId]
+    const prevMatchesTarget = !effectiveTargetId || prev?.report?.resolvedTargetId === effectiveTargetId
+    this.host.patch({
+      portabilityByPackage: {
+        ...cur.portabilityByPackage,
+        [packageId]: {
+          packageId,
+          ...(effectiveTargetId ? { targetId: effectiveTargetId } : {}),
+          report: prevMatchesTarget ? (prev?.report ?? null) : null,
+          loading: true
+        }
+      }
+    })
+    try {
+      const res = await fn({ packageId, ...(targetId ? { targetId } : {}) })
+      if (this.host.isDisposed() || this.portabilityGenByPackage.get(packageId) !== gen) return null
+      if (!res.ok) {
+        const latest = this.host.getSnapshot()
+        const latestEntry = latest.portabilityByPackage[packageId]
+        const keepPrev = !effectiveTargetId || latestEntry?.report?.resolvedTargetId === effectiveTargetId
+        this.host.patch({
+          portabilityByPackage: {
+            ...latest.portabilityByPackage,
+            [packageId]: {
+              packageId,
+              ...(effectiveTargetId ? { targetId: effectiveTargetId } : {}),
+              report: keepPrev ? (latestEntry?.report ?? null) : null,
+              loading: false,
+              error: res.error
+            }
+          }
+        })
+        return null
+      }
+      const latest = this.host.getSnapshot()
+      const resolvedId = res.value.resolvedTargetId ?? effectiveTargetId
+      this.host.patch({
+        portabilityByPackage: {
+          ...latest.portabilityByPackage,
+          [packageId]: {
+            packageId,
+            ...(resolvedId ? { targetId: resolvedId } : {}),
+            report: res.value,
+            loading: false
+          }
+        }
+      })
+      return res.value
+    } catch (error) {
+      if (this.host.isDisposed() || this.portabilityGenByPackage.get(packageId) !== gen) return null
+      const latest = this.host.getSnapshot()
+      const latestEntry = latest.portabilityByPackage[packageId]
+      const keepPrev = !effectiveTargetId || latestEntry?.report?.resolvedTargetId === effectiveTargetId
+      this.host.patch({
+        portabilityByPackage: {
+          ...latest.portabilityByPackage,
+          [packageId]: {
+            packageId,
+            ...(effectiveTargetId ? { targetId: effectiveTargetId } : {}),
+            report: keepPrev ? (latestEntry?.report ?? null) : null,
+            loading: false,
+            error: error instanceof Error ? error.message : 'Could not analyze package portability.'
+          }
+        }
+      })
+      return null
+    }
+  }
+
+  async previewTierBMigration(input: SsisTierBMigrationPreviewInput): Promise<SsisTierBMigrationPreview> {
+    const fn = this.host.api.ssisStudio?.previewTierBMigration
+    if (!fn) throw new Error('Tier A -> Tier B migration preview bridge is unavailable.')
+    return unwrap(await fn(input))
+  }
+
+  async applyTierBMigration(input: SsisTierBMigrationApplyInput): Promise<SsisTierBMigrationApplyResult> {
+    const fn = this.host.api.ssisStudio?.applyTierBMigration
+    if (!fn) throw new Error('Tier A -> Tier B migration apply bridge is unavailable.')
+    return unwrap(await fn(input))
+  }
+}

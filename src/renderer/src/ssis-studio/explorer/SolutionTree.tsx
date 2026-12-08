@@ -4,38 +4,72 @@ import type { SsisSharedScriptIndexEntry } from '../../../../shared/ssis-studio/
 import type { SsisBlueprintSummaryView } from '../../../../shared/ssis-studio/blueprints'
 import { isElement } from '../../core/focus'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
+import Icon from '../../Icon'
 import type { SsisExplorerFolderKind, SsisExplorerTarget } from '../../menus/targets'
 import { useMenuTarget } from '../../menus/useMenuTarget'
 import { getSsisCanvasController } from '../canvas/canvas-registry'
-import { sortSsisByName } from '../sort'
+import { allProjectsOf, solutionDisplayName } from '../services/workspace-collection'
+import type { SsisSolutionAppearanceTarget } from '../services/types'
+import { useOptionalConnectionAccent } from './solution-accent'
+import { buildFilteredSolutions, collectVisibleRowKeys } from './solution-tree-model'
+import SolutionRootHeader from './SolutionRootHeader'
 import {
   BlueprintsSection,
   ProjectTreeGroup,
   SharedScriptsSection,
-  StandalonePackageRow,
-  type FilteredProjectEntry
+  StandalonePackageRow
 } from './SolutionTreeRows'
 
 const emptySharedScripts: readonly SsisSharedScriptIndexEntry[] = []
 const emptyBlueprints: readonly SsisBlueprintSummaryView[] = []
+const emptySharedMap: Readonly<Record<string, readonly SsisSharedScriptIndexEntry[]>> = {}
+const emptyBlueprintMap: Readonly<Record<string, readonly SsisBlueprintSummaryView[]>> = {}
 const noopSubscribe = (): (() => void) => () => {}
 
-function matchesQuery(query: string, ...fields: readonly string[]): boolean {
-  if (!query) return true
-  return fields.some(field => field.toLowerCase().includes(query))
+function StickySolutionBand({
+  workspace,
+  onJumpToRoot
+}: {
+  readonly workspace: SsisWorkspaceSnapshot
+  readonly onJumpToRoot: () => void
+}) {
+  const accent = useOptionalConnectionAccent(workspace.color)
+  const displayName = solutionDisplayName(workspace)
+  const iconName = workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'
+  return <button
+    type="button"
+    className="ssis-sticky-solution-band"
+    style={accent ? ({ '--ssis-sol-accent': accent } as React.CSSProperties) : undefined}
+    title={`Jump to ${displayName}`}
+    onClick={onJumpToRoot}
+  >
+    {accent && <span className="ssis-sol-color-dot" style={{ background: accent }} aria-hidden="true" />}
+    <Icon name={iconName} />
+    <span className="ssis-sticky-solution-name">{displayName}</span>
+    <Icon name="chevron-up" />
+  </button>
 }
 
 export interface SolutionTreeProps {
   readonly workspace: SsisWorkspaceSnapshot
+  readonly workspaces?: readonly SsisWorkspaceSnapshot[]
+  readonly activeSolutionId?: string | null
+  readonly sharedScriptsBySolution?: Readonly<Record<string, readonly SsisSharedScriptIndexEntry[]>>
+  readonly blueprintsBySolution?: Readonly<Record<string, readonly SsisBlueprintSummaryView[]>>
   readonly filter: string
   readonly selectedNodeKey: string | null
   readonly busy: boolean
   readonly collapseSeq: number
   readonly onSelectNode: (key: string) => void
+  readonly onSetActiveSolution?: (solutionId: string) => void
+  readonly onOpenOverview?: (solutionId?: string) => void
+  readonly onCloseSolution?: (solutionId?: string) => void
+  readonly onEditAppearance?: (target: SsisSolutionAppearanceTarget) => void
+  readonly onToggleFavorite?: (input: { readonly solutionId?: string; readonly recentId?: string; readonly favorite: boolean }) => void
   readonly onLoadProject: (projectId: string) => void
   readonly onUnloadProject: (projectId: string) => void
   readonly onUnlockProject: (projectId: string) => void
-  readonly onTrustWorkspace: (projectId?: string) => void
+  readonly onTrustWorkspace: (target?: string | { readonly projectId?: string; readonly solutionId?: string }) => void
   readonly onOpenPackage?: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
   readonly onOpenScript?: (projectId: string, script: SsisScriptNode) => void
   readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
@@ -47,16 +81,25 @@ export interface SolutionTreeProps {
 }
 
 /**
- * ARIA `role="tree"` for SSIS Studio Solution Explorer: roving focus, keyboard navigation
- * (cross-window safe via `isElement`), folder expansion state, and `MenuService` context menu binding.
+ * Multi-root ARIA `role="tree"` for SSIS Studio Solution Explorer: renders one or more open solutions
+ * simultaneously with per-solution accent stripes, sticky scrolled-out headers, roving focus, and `MenuService` targets.
  */
 export default function SolutionTree({
   workspace,
+  workspaces: workspacesProp,
+  activeSolutionId,
+  sharedScriptsBySolution: sharedScriptsBySolutionProp,
+  blueprintsBySolution: blueprintsBySolutionProp,
   filter,
   selectedNodeKey,
   busy,
   collapseSeq,
   onSelectNode,
+  onSetActiveSolution,
+  onOpenOverview,
+  onCloseSolution,
+  onEditAppearance,
+  onToggleFavorite,
   onLoadProject,
   onUnloadProject,
   onUnlockProject,
@@ -80,8 +123,16 @@ export default function SolutionTree({
     () => ssisStudio?.getSnapshot?.().sharedScripts ?? emptySharedScripts,
     [ssisStudio]
   )
+  const getSharedBySolSnapshot = useCallback(
+    () => ssisStudio?.getSnapshot?.().sharedScriptsBySolution ?? emptySharedMap,
+    [ssisStudio]
+  )
   const getBlueprintsSnapshot = useCallback(
     () => ssisStudio?.getSnapshot?.().blueprints ?? emptyBlueprints,
+    [ssisStudio]
+  )
+  const getBlueprintsBySolSnapshot = useCallback(
+    () => ssisStudio?.getSnapshot?.().blueprintsBySolution ?? emptyBlueprintMap,
     [ssisStudio]
   )
   const getFolderToggleSnapshot = useCallback(
@@ -89,76 +140,40 @@ export default function SolutionTree({
     [ssisStudio]
   )
   const storeSharedScripts = useSyncExternalStore(subscribeStudio, getSharedScriptsSnapshot, getSharedScriptsSnapshot)
+  const storeSharedBySol = useSyncExternalStore(subscribeStudio, getSharedBySolSnapshot, getSharedBySolSnapshot)
   const storeBlueprints = useSyncExternalStore(subscribeStudio, getBlueprintsSnapshot, getBlueprintsSnapshot)
+  const storeBlueprintsBySol = useSyncExternalStore(subscribeStudio, getBlueprintsBySolSnapshot, getBlueprintsBySolSnapshot)
   const folderToggleRequest = useSyncExternalStore(subscribeStudio, getFolderToggleSnapshot, getFolderToggleSnapshot)
   const lastFolderToggleSeqRef = useRef(folderToggleRequest?.seq ?? 0)
   const lastCollapseSeqRef = useRef(collapseSeq)
-  const sharedScripts = sharedScriptsProp ?? storeSharedScripts
-  const blueprints = blueprintsProp ?? storeBlueprints
 
-  const [expanded, setExpanded] = useState<Readonly<Record<string, boolean>>>({
-    'folder:shared-scripts': true,
-    'folder:blueprints': true
-  })
+  const openWorkspaces = useMemo<readonly SsisWorkspaceSnapshot[]>(() => {
+    if (workspacesProp && workspacesProp.length > 0) return workspacesProp.filter(w => w.kind !== 'none')
+    return workspace.kind !== 'none' ? [workspace] : []
+  }, [workspacesProp, workspace])
+  const multiRoot = openWorkspaces.length > 1
+  const sharedBySol = sharedScriptsBySolutionProp ?? storeSharedBySol
+  const blueprintsBySol = blueprintsBySolutionProp ?? storeBlueprintsBySol
+
+  const [expanded, setExpanded] = useState<Readonly<Record<string, boolean>>>({})
   const [focusedNodeKey, setFocusedNodeKey] = useState<string | null>(null)
-  const prevSolutionIdRef = useRef<string | undefined>(workspace.solutionId)
+  const [stickyRootId, setStickyRootId] = useState<string | null>(null)
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null)
   const query = filter.trim().toLowerCase()
-  const hasWorkspace = workspace.kind !== 'none'
-  const rootId = workspace.solutionId ?? 'workspace'
 
-  const filteredSharedScripts = useMemo(
-    () => sortSsisByName(
-      sharedScripts.filter(entry => matchesQuery(query, entry.name, entry.sourcePath, entry.usageSummary))
+  const filteredSolutions = useMemo(
+    () => buildFilteredSolutions(
+      openWorkspaces,
+      sharedBySol,
+      blueprintsBySol,
+      sharedScriptsProp ?? storeSharedScripts,
+      blueprintsProp ?? storeBlueprints,
+      query
     ),
-    [sharedScripts, query]
+    [openWorkspaces, sharedBySol, blueprintsBySol, sharedScriptsProp, storeSharedScripts, blueprintsProp, storeBlueprints, query]
   )
 
-  const filteredBlueprints = useMemo(
-    () => sortSsisByName(
-      blueprints.filter(bp => matchesQuery(query, bp.name, bp.description, bp.kind, bp.version))
-    ),
-    [blueprints, query]
-  )
-
-  const standaloneMatches = useMemo(() => {
-    if (workspace.kind !== 'standalone' || !workspace.standalonePackage) return false
-    return matchesQuery(query, workspace.standalonePackage.name, workspace.standalonePackage.relativePath)
-  }, [workspace.kind, workspace.standalonePackage, query])
-
-  const filteredProjects = useMemo<readonly FilteredProjectEntry[]>(() => {
-    return sortSsisByName(workspace.projects).map(project => {
-      const filteredPackages = sortSsisByName(
-        project.packages.filter(pkg => matchesQuery(query, project.name, pkg.name, pkg.relativePath))
-      )
-      const filteredConns = sortSsisByName(
-        project.connectionManagers.filter(conn => matchesQuery(query, project.name, conn.name, conn.creationName))
-      )
-      const filteredScripts = sortSsisByName(
-        project.externalScripts.filter(script => matchesQuery(query, project.name, script.name, script.taskName, script.packageName))
-      )
-      const filteredLayouts = sortSsisByName(
-        project.variaLayouts.filter(layout => matchesQuery(query, project.name, layout.name))
-      )
-      const paramsMatches = project.hasProjectParams && matchesQuery(query, project.name, 'Project.params')
-      const projectMatches = matchesQuery(query, project.name, project.relativePath)
-      const hasChildMatch = paramsMatches || filteredPackages.length > 0 || filteredConns.length > 0 || filteredScripts.length > 0 || filteredLayouts.length > 0
-      return {
-        project,
-        filteredPackages,
-        filteredConns,
-        filteredScripts,
-        filteredLayouts,
-        paramsMatches,
-        visible: !query || projectMatches || hasChildMatch
-      }
-    }).filter(entry => entry.visible)
-  }, [workspace.projects, query])
-
-  const hasAnyVisibleRow = filteredSharedScripts.length > 0
-    || filteredBlueprints.length > 0
-    || (!query && blueprints.length > 0)
-    || standaloneMatches
-    || filteredProjects.length > 0
+  const hasAnyVisibleRow = filteredSolutions.length > 0
 
   const handleInsertBlueprintEntry = (bp: SsisBlueprintSummaryView) => {
     if (onInsertBlueprint) { onInsertBlueprint(bp); return }
@@ -175,10 +190,10 @@ export default function SolutionTree({
     workbench?.ssisStudio?.openBlueprintUpdateModal?.(filterInput)
   }
 
-  const handleOpenSharedEntry = (entry: SsisSharedScriptIndexEntry) => {
+  const handleOpenSharedEntry = (ws: SsisWorkspaceSnapshot, entry: SsisSharedScriptIndexEntry) => {
     if (onOpenSharedScript) { onOpenSharedScript(entry); return }
     const targetProjectId = entry.usages[0]?.projectId
-      ?? workspace.projects.find(p => p.state === 'loaded')?.id
+      ?? ws.projects.find(p => p.state === 'loaded')?.id
     if (targetProjectId && onOpenScript) {
       onOpenScript(targetProjectId, {
         id: `shared:${entry.sourcePath}`,
@@ -192,36 +207,42 @@ export default function SolutionTree({
   }
 
   useEffect(() => {
-    if (!hasWorkspace) {
-      prevSolutionIdRef.current = undefined
+    if (openWorkspaces.length === 0) {
       setExpanded({})
       return
     }
-    const solutionSwitched = prevSolutionIdRef.current !== undefined && prevSolutionIdRef.current !== workspace.solutionId
-    prevSolutionIdRef.current = workspace.solutionId
     setExpanded(prev => {
-      const next: Record<string, boolean> = solutionSwitched
-        ? { 'folder:shared-scripts': true, 'folder:blueprints': true }
-        : { ...prev }
-      let changed = solutionSwitched
-      for (const project of workspace.projects) {
-        const projKey = `project:${project.id}`
-        if (project.state === 'loaded' && next[projKey] === undefined) {
-          next[projKey] = true
-          changed = true
-        }
-        const pkgFolder = `folder:${project.id}:packages`
-        if (project.state === 'loaded' && project.startup && next[pkgFolder] === undefined) {
-          next[pkgFolder] = true
-          changed = true
+      const next: Record<string, boolean> = { ...prev }
+      let changed = false
+      for (let i = 0; i < openWorkspaces.length; i++) {
+        const ws = openWorkspaces[i]!
+        const rootId = ws.solutionId ?? `workspace-${i}`
+        const solKey = `solution:${rootId}`
+        if (next[solKey] === undefined) { next[solKey] = true; changed = true }
+        const sharedKey = `folder:${rootId}:shared-scripts`
+        if (next[sharedKey] === undefined) { next[sharedKey] = true; changed = true }
+        const bpKey = `folder:${rootId}:blueprints`
+        if (next[bpKey] === undefined) { next[bpKey] = true; changed = true }
+        for (const project of ws.projects) {
+          const projKey = `project:${project.id}`
+          if (project.state === 'loaded' && next[projKey] === undefined) {
+            next[projKey] = true
+            changed = true
+          }
+          const pkgFolder = `folder:${project.id}:packages`
+          if (project.state === 'loaded' && project.startup && next[pkgFolder] === undefined) {
+            next[pkgFolder] = true
+            changed = true
+          }
         }
       }
       return changed ? next : prev
     })
-  }, [hasWorkspace, workspace.solutionId, workspace.projects])
+  }, [openWorkspaces])
 
   const toggleNode = useCallback((key: string) => {
-    setExpanded(prev => ({ ...prev, [key]: !(prev[key] ?? (key === 'folder:shared-scripts' || key === 'folder:blueprints')) }))
+    const defaultOpen = key.startsWith('solution:') || key.endsWith(':shared-scripts') || key.endsWith(':blueprints')
+    setExpanded(prev => ({ ...prev, [key]: !(prev[key] ?? defaultOpen) }))
   }, [])
 
   useEffect(() => {
@@ -233,66 +254,48 @@ export default function SolutionTree({
   useEffect(() => {
     if (collapseSeq === lastCollapseSeqRef.current) return
     lastCollapseSeqRef.current = collapseSeq
-    setExpanded({ 'folder:shared-scripts': false, 'folder:blueprints': false })
-  }, [collapseSeq])
+    const collapsed: Record<string, boolean> = {}
+    for (let i = 0; i < openWorkspaces.length; i++) {
+      const rootId = openWorkspaces[i]!.solutionId ?? `workspace-${i}`
+      collapsed[`solution:${rootId}`] = false
+      collapsed[`folder:${rootId}:shared-scripts`] = false
+      collapsed[`folder:${rootId}:blueprints`] = false
+    }
+    setExpanded(collapsed)
+  }, [collapseSeq, openWorkspaces])
 
-  const visibleRowKeys = useMemo(() => {
-    const keys: string[] = []
-    if (filteredSharedScripts.length > 0) {
-      const sharedFolderKey = 'folder:shared-scripts'
-      keys.push(sharedFolderKey)
-      if (query ? true : (expanded[sharedFolderKey] ?? true)) {
-        for (const entry of filteredSharedScripts) keys.push(`shared-script:${entry.sourcePath}`)
+  const updateStickySolution = useCallback(() => {
+    const scroller = scrollContainerRef.current
+    if (!scroller || openWorkspaces.length < 2 || scroller.scrollTop <= 4) {
+      setStickyRootId(prev => (prev === null ? prev : null))
+      return
+    }
+    const groups = scroller.querySelectorAll<HTMLElement>('[data-ssis-solution-group]')
+    const containerTop = scroller.getBoundingClientRect().top
+    let candidate: string | null = null
+    for (const group of groups) {
+      const rect = group.getBoundingClientRect()
+      if (rect.top < containerTop - 6 && rect.bottom > containerTop + 24) {
+        candidate = group.getAttribute('data-ssis-solution-group')
+        break
       }
     }
-    if (filteredBlueprints.length > 0 || (!query && blueprints.length > 0)) {
-      const bpFolderKey = 'folder:blueprints'
-      keys.push(bpFolderKey)
-      if (query ? true : (expanded[bpFolderKey] ?? true)) {
-        for (const bp of filteredBlueprints) keys.push(`blueprint:${bp.name}`)
-      }
-    }
-    if (standaloneMatches && workspace.standalonePackage) {
-      keys.push(`pkg:${workspace.standalonePackage.id}`)
-    }
-    for (const { project, filteredPackages, filteredConns, filteredScripts, filteredLayouts, paramsMatches } of filteredProjects) {
-      const projKey = `project:${project.id}`
-      keys.push(projKey)
-      const projExpanded = project.state === 'loaded' && (query ? true : !!expanded[projKey])
-      if (projExpanded) {
-        if (paramsMatches) keys.push(`params:${project.id}`)
-        if (!query || filteredConns.length > 0) {
-          const connKey = `folder:${project.id}:connections`
-          keys.push(connKey)
-          if (query ? filteredConns.length > 0 : !!expanded[connKey]) {
-            for (const conn of filteredConns) keys.push(`conn:${project.id}:${conn.id}`)
-          }
-        }
-        if (!query || filteredPackages.length > 0) {
-          const pkgKey = `folder:${project.id}:packages`
-          keys.push(pkgKey)
-          if (query ? filteredPackages.length > 0 : !!expanded[pkgKey]) {
-            for (const pkg of filteredPackages) keys.push(`pkg:${project.id}:${pkg.id}`)
-          }
-        }
-        if (filteredScripts.length > 0) {
-          const scrKey = `folder:${project.id}:scripts`
-          keys.push(scrKey)
-          if (query ? true : !!expanded[scrKey]) {
-            for (const script of filteredScripts) keys.push(`script:${project.id}:${script.id}`)
-          }
-        }
-        if (filteredLayouts.length > 0) {
-          const layKey = `folder:${project.id}:layouts`
-          keys.push(layKey)
-          if (query ? true : !!expanded[layKey]) {
-            for (const layout of filteredLayouts) keys.push(`layout:${project.id}:${layout.id}`)
-          }
-        }
-      }
-    }
-    return new Set(keys)
-  }, [filteredSharedScripts, filteredBlueprints, blueprints.length, standaloneMatches, workspace.standalonePackage, filteredProjects, expanded, query])
+    setStickyRootId(prev => (prev === candidate ? prev : candidate))
+  }, [openWorkspaces.length])
+
+  useEffect(() => {
+    updateStickySolution()
+  }, [updateStickySolution, openWorkspaces, expanded, query])
+
+  const stickyWorkspace = useMemo(
+    () => (stickyRootId ? openWorkspaces.find((w, idx) => (w.solutionId ?? `workspace-${idx}`) === stickyRootId) : undefined),
+    [openWorkspaces, stickyRootId]
+  )
+
+  const visibleRowKeys = useMemo(
+    () => collectVisibleRowKeys(filteredSolutions, expanded, query),
+    [filteredSolutions, expanded, query]
+  )
 
   const activeTabStopKey = useMemo(() => {
     if (focusedNodeKey && visibleRowKeys.has(focusedNodeKey)) return focusedNodeKey
@@ -318,19 +321,11 @@ export default function SolutionTree({
       if (key) setFocusedNodeKey(key)
       nextRow.focus()
     }
-    if (event.key === 'ArrowDown') {
-      event.preventDefault()
-      focusRow(idx + 1)
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault()
-      focusRow(idx - 1)
-    } else if (event.key === 'Home') {
-      event.preventDefault()
-      focusRow(0)
-    } else if (event.key === 'End') {
-      event.preventDefault()
-      focusRow(rows.length - 1)
-    } else if (event.key === 'ArrowRight') {
+    if (event.key === 'ArrowDown') { event.preventDefault(); focusRow(idx + 1) }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); focusRow(idx - 1) }
+    else if (event.key === 'Home') { event.preventDefault(); focusRow(0) }
+    else if (event.key === 'End') { event.preventDefault(); focusRow(rows.length - 1) }
+    else if (event.key === 'ArrowRight') {
       event.preventDefault()
       const isExpandedAttr = currentRow.getAttribute('aria-expanded')
       if (isExpandedAttr === 'false') currentRow.click()
@@ -347,10 +342,16 @@ export default function SolutionTree({
   }, [])
 
   const treeMenuRef = useMenuTarget<HTMLDivElement>((_registered, from) => {
-    if (!hasWorkspace) return null
+    if (openWorkspaces.length === 0) return null
     const row = from.closest<HTMLElement>('[data-ssis-node-kind]')
+    const rootAttr = row?.getAttribute('data-ssis-root-id')
+      ?? from.closest<HTMLElement>('[data-ssis-root-id]')?.getAttribute('data-ssis-root-id')
+      ?? undefined
+    const ownerSol = (rootAttr ? openWorkspaces.find((w, idx) => (w.solutionId ?? `workspace-${idx}`) === rootAttr) : undefined)
+      ?? openWorkspaces[0]!
+    const resolvedRootId = ownerSol.solutionId ?? rootAttr ?? 'workspace'
     if (!row) {
-      return { kind: 'ssisExplorer', nodeKind: 'solution', rootId, trusted: workspace.trusted }
+      return { kind: 'ssisExplorer', nodeKind: 'solution', rootId: resolvedRootId, trusted: ownerSol.trusted, favorite: Boolean(ownerSol.favorite) }
     }
     const nodeKind = row.getAttribute('data-ssis-node-kind') as SsisExplorerTarget['nodeKind'] | null
     if (!nodeKind) return null
@@ -363,11 +364,12 @@ export default function SolutionTree({
     const connectionId = row.getAttribute('data-ssis-connection-id') ?? undefined
     const blueprintName = row.getAttribute('data-ssis-blueprint-name') ?? undefined
     const relativePath = row.getAttribute('data-ssis-relative-path') ?? undefined
-    const project = projectId ? workspace.projects.find(item => item.id === projectId) : undefined
+    const project = projectId ? allProjectsOf(openWorkspaces).find(item => item.id === projectId) : undefined
     return {
       kind: 'ssisExplorer',
       nodeKind,
-      rootId,
+      rootId: resolvedRootId,
+      favorite: Boolean(ownerSol.favorite),
       ...(folderKind ? { folderKind } : {}),
       ...(folderKey ? { folderKey } : {}),
       ...(folderExpanded !== undefined ? { folderExpanded } : {}),
@@ -377,9 +379,14 @@ export default function SolutionTree({
       ...(connectionId ? { connectionId } : {}),
       ...(blueprintName ? { blueprintName } : {}),
       ...(relativePath ? { relativePath } : {}),
-      ...(project ? { projectState: project.state, isStartup: project.startup, trusted: project.trusted } : { trusted: workspace.trusted })
+      ...(project ? { projectState: project.state, isStartup: project.startup, trusted: project.trusted } : { trusted: ownerSol.trusted })
     }
   })
+
+  const setTreeRefs = useCallback((el: HTMLDivElement | null) => {
+    scrollContainerRef.current = el
+    treeMenuRef(el)
+  }, [treeMenuRef])
 
   let assignedTabStop = false
   const tabIndexFor = (key: string): number => {
@@ -388,65 +395,116 @@ export default function SolutionTree({
     return -1
   }
 
-  return <div
-    ref={treeMenuRef}
-    className="ssis-tree-scroll"
-    role="tree"
-    aria-label="Solution Explorer tree"
-    onKeyDown={handleTreeKeyDown}
-    onFocus={event => {
-      const row = isElement(event.target) ? event.target.closest<HTMLElement>('[role="treeitem"]') : null
-      const key = row?.getAttribute('data-ssis-node-key')
-      if (key) setFocusedNodeKey(key)
-    }}
-  >
-    {query && !hasAnyVisibleRow ? <div className="ssis-tree-empty" role="status">
-      No items match &ldquo;{filter.trim()}&rdquo;.
-    </div> : <>
-      {filteredSharedScripts.length > 0 && <SharedScriptsSection
-        entries={filteredSharedScripts}
-        expanded={query ? true : (expanded['folder:shared-scripts'] ?? true)}
-        selectedNodeKey={selectedNodeKey}
-        tabIndexFor={tabIndexFor}
-        onSelectNode={onSelectNode}
-        onToggleNode={toggleNode}
-        onOpenSharedEntry={handleOpenSharedEntry}
-      />}
-      {(filteredBlueprints.length > 0 || (!query && blueprints.length > 0)) && <BlueprintsSection
-        blueprints={filteredBlueprints}
-        expanded={query ? true : (expanded['folder:blueprints'] ?? true)}
-        selectedNodeKey={selectedNodeKey}
-        tabIndexFor={tabIndexFor}
-        onSelectNode={onSelectNode}
-        onToggleNode={toggleNode}
-        onInsertBlueprint={handleInsertBlueprintEntry}
-        onDeleteBlueprint={handleDeleteBlueprintEntry}
-        onCheckBlueprintUpdates={handleCheckBlueprintUpdates}
-      />}
-      {standaloneMatches && workspace.standalonePackage && <StandalonePackageRow
-        pkg={workspace.standalonePackage}
-        selectedNodeKey={selectedNodeKey}
-        tabIndexFor={tabIndexFor}
-        onSelectNode={onSelectNode}
-        onOpenPackage={onOpenPackage}
-      />}
-      {filteredProjects.map(entry => <ProjectTreeGroup
-        key={entry.project.id}
-        entry={entry}
-        query={query}
-        expanded={expanded}
-        selectedNodeKey={selectedNodeKey}
-        busy={busy}
-        tabIndexFor={tabIndexFor}
-        onSelectNode={onSelectNode}
-        onToggleNode={toggleNode}
-        onLoadProject={onLoadProject}
-        onUnloadProject={onUnloadProject}
-        onUnlockProject={onUnlockProject}
-        onTrustWorkspace={onTrustWorkspace}
-        onOpenPackage={onOpenPackage}
-        onOpenScript={onOpenScript}
-      />)}
-    </>}
+  return <div className="ssis-tree-container">
+    {stickyWorkspace && stickyRootId && <StickySolutionBand
+      workspace={stickyWorkspace}
+      onJumpToRoot={() => {
+        const el = scrollContainerRef.current?.querySelector<HTMLElement>(`[data-ssis-solution-group="${CSS.escape(stickyRootId)}"]`)
+        el?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      }}
+    />}
+    <div
+      ref={setTreeRefs}
+      className="ssis-tree-scroll"
+      role="tree"
+      aria-label="Solution Explorer tree"
+      onScroll={updateStickySolution}
+      onKeyDown={handleTreeKeyDown}
+      onFocus={event => {
+        const row = isElement(event.target) ? event.target.closest<HTMLElement>('[role="treeitem"]') : null
+        const key = row?.getAttribute('data-ssis-node-key')
+        if (key) setFocusedNodeKey(key)
+      }}
+    >
+      {query && !hasAnyVisibleRow ? <div className="ssis-tree-empty" role="status">
+        No items match &ldquo;{filter.trim()}&rdquo;.
+      </div> : filteredSolutions.map(sol => {
+        const solKey = `solution:${sol.rootId}`
+        const solExpanded = query ? true : (expanded[solKey] ?? true)
+        const sharedKey = `folder:${sol.rootId}:shared-scripts`
+        const bpKey = `folder:${sol.rootId}:blueprints`
+        const isSolActive = Boolean(activeSolutionId && sol.workspace.solutionId === activeSolutionId)
+        return <div key={sol.rootId} className="ssis-sol-group" data-ssis-solution-group={sol.rootId} data-ssis-root-id={sol.rootId} role="group">
+          <SolutionRootHeader
+            workspace={sol.workspace}
+            rootId={sol.rootId}
+            nodeKey={solKey}
+            expanded={solExpanded}
+            selected={selectedNodeKey === solKey}
+            active={isSolActive}
+            multiRoot={multiRoot}
+            busy={busy}
+            tabIndex={tabIndexFor(solKey)}
+            onSelect={() => {
+              onSelectNode(solKey)
+              if (sol.workspace.solutionId && onSetActiveSolution) onSetActiveSolution(sol.workspace.solutionId)
+            }}
+            onToggle={() => toggleNode(solKey)}
+            onOpenOverview={onOpenOverview}
+            onCloseSolution={onCloseSolution}
+            onEditAppearance={onEditAppearance}
+            onToggleFavorite={onToggleFavorite}
+            onTrustSolution={solId => onTrustWorkspace(solId ? { solutionId: solId } : undefined)}
+            onUnlockFirstLocked={onUnlockProject}
+          />
+          {solExpanded && <>
+            {sol.filteredSharedScripts.length > 0 && <SharedScriptsSection
+              entries={sol.filteredSharedScripts}
+              rootId={sol.rootId}
+              baseDepth={1}
+              folderKey={sharedKey}
+              expanded={query ? true : (expanded[sharedKey] ?? true)}
+              selectedNodeKey={selectedNodeKey}
+              tabIndexFor={tabIndexFor}
+              onSelectNode={onSelectNode}
+              onToggleNode={toggleNode}
+              onOpenSharedEntry={entry => handleOpenSharedEntry(sol.workspace, entry)}
+            />}
+            {(sol.filteredBlueprints.length > 0 || (!query && sol.blueprints.length > 0)) && <BlueprintsSection
+              blueprints={sol.filteredBlueprints}
+              rootId={sol.rootId}
+              baseDepth={1}
+              folderKey={bpKey}
+              expanded={query ? true : (expanded[bpKey] ?? true)}
+              selectedNodeKey={selectedNodeKey}
+              tabIndexFor={tabIndexFor}
+              onSelectNode={onSelectNode}
+              onToggleNode={toggleNode}
+              onInsertBlueprint={handleInsertBlueprintEntry}
+              onDeleteBlueprint={handleDeleteBlueprintEntry}
+              onCheckBlueprintUpdates={handleCheckBlueprintUpdates}
+            />}
+            {sol.standaloneMatches && sol.workspace.standalonePackage && <StandalonePackageRow
+              pkg={sol.workspace.standalonePackage}
+              rootId={sol.rootId}
+              baseDepth={1}
+              selectedNodeKey={selectedNodeKey}
+              tabIndexFor={tabIndexFor}
+              onSelectNode={onSelectNode}
+              onOpenPackage={onOpenPackage}
+            />}
+            {sol.filteredProjects.map(entry => <ProjectTreeGroup
+              key={entry.project.id}
+              entry={entry}
+              rootId={sol.rootId}
+              baseDepth={1}
+              query={query}
+              expanded={expanded}
+              selectedNodeKey={selectedNodeKey}
+              busy={busy}
+              tabIndexFor={tabIndexFor}
+              onSelectNode={onSelectNode}
+              onToggleNode={toggleNode}
+              onLoadProject={onLoadProject}
+              onUnloadProject={onUnloadProject}
+              onUnlockProject={onUnlockProject}
+              onTrustWorkspace={onTrustWorkspace}
+              onOpenPackage={onOpenPackage}
+              onOpenScript={onOpenScript}
+            />)}
+          </>}
+        </div>
+      })}
+    </div>
   </div>
 }

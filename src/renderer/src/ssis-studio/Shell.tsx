@@ -81,7 +81,10 @@ export default function SsisStudioShell({
         displayPath: entry.path,
         kind: entry.kind,
         openedAt: '',
-        pinned: !!entry.pinned,
+        pinned: Boolean(entry.favorite ?? entry.pinned),
+        ...(entry.favorite !== undefined ? { favorite: entry.favorite } : entry.pinned ? { favorite: true } : {}),
+        ...(entry.alias ? { alias: entry.alias } : {}),
+        ...(entry.color ? { color: entry.color } : {}),
         ...(entry.targetSqlVersion ? { targetSqlVersion: entry.targetSqlVersion } : {}),
         ...(entry.projectCount !== undefined ? { projectCount: entry.projectCount } : {})
       }))
@@ -96,7 +99,10 @@ export default function SsisStudioShell({
       name: entry.name,
       path: entry.displayPath,
       kind: entry.kind,
-      pinned: entry.pinned,
+      pinned: Boolean(entry.favorite ?? entry.pinned),
+      favorite: Boolean(entry.favorite ?? entry.pinned),
+      ...(entry.alias ? { alias: entry.alias } : {}),
+      ...(entry.color ? { color: entry.color } : {}),
       ...(entry.targetSqlVersion ? { targetSqlVersion: entry.targetSqlVersion } : {}),
       ...(entry.projectCount !== undefined ? { projectCount: entry.projectCount } : {})
     }))
@@ -113,43 +119,46 @@ export default function SsisStudioShell({
     ssisStudio.openImportModal()
   }, [onImportSsisdb, ssisStudio])
 
-  const openOverview = useCallback(() => {
-    const ws = workspaceRef.current
+  const openOverview = useCallback((solutionId?: string) => {
+    const ws = (solutionId ? ssisStudio.solutionById(solutionId) : undefined) ?? workspaceRef.current
     if (ws.kind === 'none') return
+    if (ws.solutionId) ssisStudio.setActiveSolution(ws.solutionId)
     ssisDocuments.openOverview(ws.solutionId, 'Overview')
-  }, [ssisDocuments])
+  }, [ssisDocuments, ssisStudio])
 
-  const openConnections = useCallback((projectId?: string) => {
-    const ws = workspaceRef.current
-    if (ws.kind === 'none') return
-    if (ws.kind === 'standalone') {
-      const id = ws.standalonePackage?.id ?? ws.solutionId ?? 'standalone'
-      ssisDocuments.openConnections(id, ws.standalonePackage?.name ?? ws.name, ws.solutionId)
+  const openConnections = useCallback((projectId?: string, solutionId?: string) => {
+    const ownerSol = (projectId ? ssisStudio.solutionForProject(projectId) : undefined)
+      ?? (solutionId ? ssisStudio.solutionById(solutionId) : undefined)
+      ?? workspaceRef.current
+    if (ownerSol.kind === 'none') return
+    if (ownerSol.kind === 'standalone') {
+      const id = ownerSol.standalonePackage?.id ?? ownerSol.solutionId ?? 'standalone'
+      ssisDocuments.openConnections(id, ownerSol.standalonePackage?.name ?? ownerSol.name, ownerSol.solutionId)
       void ssisStudio.refreshConnections(id)
       return
     }
     const targetId = projectId ?? ssisStudio.activeProjectId()
-    const proj = (targetId ? ws.projects.find(p => p.id === targetId) : undefined)
-      ?? ws.projects.find(p => p.state === 'loaded')
-      ?? ws.projects[0]
+    const proj = (targetId ? ownerSol.projects.find(p => p.id === targetId) : undefined)
+      ?? ownerSol.projects.find(p => p.state === 'loaded')
+      ?? ownerSol.projects[0]
     if (!proj) return
-    ssisDocuments.openConnections(proj.id, proj.name, ws.solutionId)
+    ssisDocuments.openConnections(proj.id, proj.name, ownerSol.solutionId)
     void ssisStudio.refreshConnections(proj.id)
   }, [ssisDocuments, ssisStudio])
 
   const openProjectParams = useCallback((projectId: string) => {
-    const ws = workspaceRef.current
-    const project = ws.projects.find(p => p.id === projectId)
+    const project = ssisStudio.projectById(projectId)
     if (!project) return
-    ssisDocuments.openProjectParams(project.id, project.name, ws.solutionId)
-  }, [ssisDocuments])
+    const ownerSol = ssisStudio.solutionForProject(projectId)
+    ssisDocuments.openProjectParams(project.id, project.name, ownerSol?.solutionId)
+  }, [ssisDocuments, ssisStudio])
 
   const openEnvMatrix = useCallback((projectId: string) => {
-    const ws = workspaceRef.current
-    const project = ws.projects.find(p => p.id === projectId)
+    const project = ssisStudio.projectById(projectId)
     if (!project) return
-    ssisDocuments.openEnvMatrix(project.id, project.name, ws.solutionId)
-  }, [ssisDocuments])
+    const ownerSol = ssisStudio.solutionForProject(projectId)
+    ssisDocuments.openEnvMatrix(project.id, project.name, ownerSol?.solutionId)
+  }, [ssisDocuments, ssisStudio])
 
   const openScriptTab = useCallback((projectId: string, input: {
     readonly sourcePath: string
@@ -157,14 +166,14 @@ export default function SsisStudioShell({
     readonly packageName?: string
     readonly packageId?: string
   }) => {
-    const ws = workspaceRef.current
+    const ownerSol = ssisStudio.solutionForProject(projectId) ?? workspaceRef.current
     void ssisDocuments.openScript({
       projectId,
       sourcePath: input.sourcePath,
       ...(input.scriptName ? { scriptName: input.scriptName } : {}),
       ...(input.packageName ? { packageName: input.packageName } : {}),
       ...(input.packageId ? { packageId: input.packageId } : {}),
-      ...(ws.solutionId ? { solutionId: ws.solutionId } : {})
+      ...(ownerSol.solutionId ? { solutionId: ownerSol.solutionId } : {})
     }).catch(error => {
       ssisStudio.showNotice(error instanceof Error ? error.message : 'Could not open C# script.')
     })
@@ -288,19 +297,25 @@ export default function SsisStudioShell({
     liveConnectionCount,
     statusNotice,
     dismissNotice,
-    openSolution: onOpenSolution ?? (() => { void ssisStudio.openSolution() }),
-    newProject: onNewProject ?? (() => { ssisStudio.openNewProjectModal() }),
+    openSolution: onOpenSolution ?? (() => { void ssisStudio.openSolution('add') }),
+    newProject: solutionId => {
+      if (onNewProject && !solutionId) { onNewProject(); return }
+      ssisStudio.openNewProjectModal(solutionId ? 'addToSolution' : undefined, solutionId)
+    },
     importSsisdb: importSsisdbHandler,
-    openStandalone: onOpenStandalone ?? (() => { void ssisStudio.openStandalone() }),
-    openRecent: onOpenRecent ?? (id => { void ssisStudio.openRecent(id) }),
+    openStandalone: onOpenStandalone ?? (() => { void ssisStudio.openStandalone('add') }),
+    openRecent: onOpenRecent ?? (id => { void ssisStudio.openRecent(id, 'add') }),
     pinRecent: (id, pinned) => { void ssisStudio.pinRecent(id, pinned) },
     removeRecent: id => { void ssisStudio.removeRecent(id) },
-    closeSolution: () => { void ssisStudio.closeSolution() },
+    editSolutionAppearance: target => { ssisStudio.openSolutionAppearanceModal(target) },
+    toggleSolutionFavorite: input => { void ssisStudio.updateSolutionMeta(input) },
+    setActiveSolution: solutionId => { ssisStudio.setActiveSolution(solutionId) },
+    closeSolution: solutionId => { void ssisStudio.closeSolution(solutionId ? { solutionId } : undefined) },
     loadProject: id => { void ssisStudio.loadProject(id) },
     unloadProject: id => { void ssisStudio.unloadProject(id) },
     openUnlockModal: id => { ssisStudio.openUnlockModal(id) },
     setStartupProject: id => { void ssisStudio.setStartupProject(id) },
-    trustWorkspace: projectId => { void ssisStudio.trustWorkspace(projectId) },
+    trustWorkspace: target => { void ssisStudio.trustWorkspace(target) },
     manageVault: onManageVault ?? (() => { ssisStudio.openVaultModal() }),
     openOverview,
     openConnections,
@@ -315,7 +330,7 @@ export default function SsisStudioShell({
         packageName: script.packageName
       })
     },
-    openDeployModal: projectId => { ssisStudio.openDeployModal(projectId) },
+    openDeployModal: (projectId, solutionId) => { ssisStudio.openDeployModal(projectId, solutionId) },
     openSemanticDiff: target => { ssisStudio.openSemanticDiff(target) }
   }), [
     active, recentStartEntries, liveConnectionCount, statusNotice, dismissNotice,

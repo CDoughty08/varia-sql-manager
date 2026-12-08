@@ -4,6 +4,14 @@ import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import type { WorkspaceShellHandle } from '../dock/DockShell'
 import { getSsisCanvasController } from './canvas/canvas-registry'
 import type { PackageSubTab, SsisPackageNavigationRequest } from './canvas/PackageDesignerTab'
+import {
+  activeWorkspacesFromSnapshot,
+  allProjectsOf,
+  collectMultiWorkspaceValidIds,
+  solutionForPackage,
+  solutionForProject,
+  solutionKeyOf
+} from './services/workspace-collection'
 import { ssisPackageDocId } from './SsisDocumentService'
 import type { SsisVariablesTarget } from './SsisOuterPanes'
 
@@ -11,7 +19,7 @@ export interface SsisDocumentSyncOptions {
   readonly outerShellRef: RefObject<WorkspaceShellHandle<SsisPaneId> | null>
   readonly variablesTargetRef: RefObject<SsisVariablesTarget | null>
   readonly setVariablesTarget: Dispatch<SetStateAction<SsisVariablesTarget | null>>
-  readonly openConnections: (projectId?: string) => void
+  readonly openConnections: (projectId?: string, solutionId?: string) => void
   readonly openProjectParams: (projectId: string) => void
   readonly openScriptTab: (projectId: string, input: {
     readonly sourcePath: string
@@ -37,6 +45,7 @@ export function useSsisDocumentSync({
 }: SsisDocumentSyncOptions): void {
   const { ssisStudio, ssisDocuments } = useWorkbench()
   const workspace = useServiceSelector(ssisStudio, s => s.workspace)
+  const workspaces = useServiceSelector(ssisStudio, s => activeWorkspacesFromSnapshot(s))
   const selectedNodeKey = useServiceSelector(ssisStudio, s => s.selectedNodeKey)
   const nodeActivationSeq = useServiceSelector(ssisStudio, s => s.nodeActivationSeq)
   const openPackages = useServiceSelector(ssisStudio, s => s.openPackages)
@@ -51,7 +60,9 @@ export function useSsisDocumentSync({
 
   const workspaceRef = useRef(workspace)
   workspaceRef.current = workspace
-  const prevSolutionKeyRef = useRef('')
+  const workspacesRef = useRef(workspaces)
+  workspacesRef.current = workspaces
+  const prevSolutionIdsRef = useRef<ReadonlySet<string>>(new Set())
   const prevOpenPackageIdsRef = useRef<ReadonlySet<string>>(new Set())
   const lastHandledPackageActivationRef = useRef(0)
   const lastHandledActivationSeqRef = useRef(0)
@@ -60,21 +71,20 @@ export function useSsisDocumentSync({
   const lastNavSeqRef = useRef(0)
   const lastOpenVarsSeqRef = useRef(0)
 
-  // Open initial Solution Overview tab when entering a new solution; prune outer Variables/Search on switch/close.
+  // Open an Overview tab whenever a brand-new solution joins; prune Variables/Search only when targets close or all solutions close.
   useEffect(() => {
-    const nextSolutionKey = workspace.kind === 'none' ? '' : `${workspace.kind}:${workspace.solutionId ?? ''}`
-    const prevKey = prevSolutionKeyRef.current
-    const leftOpenSolution = prevKey !== '' && prevKey !== nextSolutionKey
-    const enteredNewSolution = nextSolutionKey !== '' && nextSolutionKey !== prevKey
-    prevSolutionKeyRef.current = nextSolutionKey
+    const nextIds = new Set(workspaces.map(solutionKeyOf).filter(Boolean))
+    const prevIds = prevSolutionIdsRef.current
+    const addedSolutions = workspaces.filter(ws => {
+      const key = solutionKeyOf(ws)
+      return key !== '' && !prevIds.has(key)
+    })
+    const allClosed = prevIds.size > 0 && nextIds.size === 0
+    prevSolutionIdsRef.current = nextIds
 
-    const validPackageIds = new Set<string>()
-    if (workspace.standalonePackage) validPackageIds.add(workspace.standalonePackage.id)
-    for (const p of workspace.projects) {
-      if (p.state === 'loaded') for (const pkg of p.packages) validPackageIds.add(pkg.id)
-    }
+    const { validPackageIds } = collectMultiWorkspaceValidIds(workspaces)
 
-    if (leftOpenSolution) {
+    if (allClosed) {
       outerShellRef.current?.forceClose('variables')
       setVariablesTarget(null)
       outerShellRef.current?.forceClose('search')
@@ -84,10 +94,10 @@ export function useSsisDocumentSync({
       setVariablesTarget(null)
     }
 
-    if (enteredNewSolution) {
-      ssisDocuments.openOverview(workspace.solutionId, 'Overview')
+    for (const added of addedSolutions) {
+      ssisDocuments.openOverview(added.solutionId, 'Overview')
     }
-  }, [workspace, outerShellRef, variablesTargetRef, setVariablesTarget, ssisDocuments, ssisStudio])
+  }, [workspaces, outerShellRef, variablesTargetRef, setVariablesTarget, ssisDocuments, ssisStudio])
 
   // Sync package open/rename/close intents initiated through `SsisStudioService` into `SsisDocumentService`.
   useEffect(() => {
@@ -98,19 +108,23 @@ export function useSsisDocumentSync({
         if (ssisDocuments.get(docId)) void ssisDocuments.close(docId, { force: true })
       }
     }
-    const ws = workspaceRef.current
+    const openWorkspaces = workspacesRef.current
     const activationBumped = packageActivationSeq !== lastHandledPackageActivationRef.current
     lastHandledPackageActivationRef.current = packageActivationSeq
     for (const pkg of openPackages) {
       const docId = ssisPackageDocId(pkg.id)
       const existing = ssisDocuments.get(docId)
+      const ownerSol = (pkg.projectId ? solutionForProject(openWorkspaces, pkg.projectId) : undefined)
+        ?? solutionForPackage(openWorkspaces, pkg.id)
+        ?? workspaceRef.current
+      const solId = pkg.solutionId ?? ownerSol?.solutionId
       const shouldActivate = pkg.id === activePackageId && (activationBumped || !existing)
-      if (!existing || existing.name !== pkg.name || existing.projectId !== pkg.projectId || shouldActivate) {
+      if (!existing || existing.name !== pkg.name || existing.projectId !== pkg.projectId || existing.solutionId !== solId || shouldActivate) {
         ssisDocuments.openPackage({
           id: pkg.id,
           name: pkg.name,
           ...(pkg.projectId ? { projectId: pkg.projectId } : {}),
-          ...(ws.solutionId ? { solutionId: ws.solutionId } : {}),
+          ...(solId ? { solutionId: solId } : {}),
           activate: shouldActivate
         })
       }
@@ -128,12 +142,17 @@ export function useSsisDocumentSync({
     if (semanticDiffSeq === lastHandledSemanticDiffSeqRef.current) return
     lastHandledSemanticDiffSeqRef.current = semanticDiffSeq
     if (!semanticDiffOpen) return
+    const openWorkspaces = workspacesRef.current
     const ws = workspaceRef.current
     const target = ssisStudio.getSnapshot().semanticDiffTarget ?? undefined
+    const targetSolId = target?.solutionId
+      ?? (target?.projectId ? solutionForProject(openWorkspaces, target.projectId)?.solutionId : undefined)
+      ?? (target?.packageId ? solutionForPackage(openWorkspaces, target.packageId)?.solutionId : undefined)
+      ?? ws.solutionId
     ssisDocuments.openSemanticDiff({
       ...(target ?? {}),
       ...(ws.kind === 'none' && !target?.initialMode ? { initialMode: 'localFile' as const } : {}),
-      ...(ws.solutionId ? { solutionId: ws.solutionId } : {})
+      ...(targetSolId ? { solutionId: targetSolId } : {})
     })
   }, [semanticDiffOpen, semanticDiffSeq, ssisDocuments, ssisStudio])
 
@@ -145,7 +164,8 @@ export function useSsisDocumentSync({
     }
     if (nodeActivationSeq === lastHandledActivationSeqRef.current) return
     lastHandledActivationSeqRef.current = nodeActivationSeq
-    const ws = workspaceRef.current
+    const openWorkspaces = workspacesRef.current
+    const allProjects = allProjectsOf(openWorkspaces)
     if (key.startsWith('params:')) {
       openProjectParams(key.slice('params:'.length))
     } else if (key.startsWith('folder:') && key.endsWith(':connections')) {
@@ -161,10 +181,14 @@ export function useSsisDocumentSync({
       if (sep > 0) {
         const projectId = rest.slice(0, sep)
         const pkgId = rest.slice(sep + 1)
-        const pkg = ws.projects.find(p => p.id === projectId)?.packages.find(p => p.id === pkgId)
-        if (pkg) ssisStudio.openPackage({ id: pkg.id, name: pkg.name, projectId })
-      } else if (ws.standalonePackage?.id === rest) {
-        ssisStudio.openPackage({ id: rest, name: ws.standalonePackage.name })
+        const pkg = allProjects.find(p => p.id === projectId)?.packages.find(p => p.id === pkgId)
+        const ownerSol = solutionForProject(openWorkspaces, projectId)
+        if (pkg) ssisStudio.openPackage({ id: pkg.id, name: pkg.name, projectId, ...(ownerSol?.solutionId ? { solutionId: ownerSol.solutionId } : {}) })
+      } else {
+        const ownerSol = solutionForPackage(openWorkspaces, rest)
+        if (ownerSol?.standalonePackage?.id === rest) {
+          ssisStudio.openPackage({ id: rest, name: ownerSol.standalonePackage.name, ...(ownerSol.solutionId ? { solutionId: ownerSol.solutionId } : {}) })
+        }
       }
     } else if (key.startsWith('script:')) {
       const rest = key.slice('script:'.length)
@@ -172,7 +196,7 @@ export function useSsisDocumentSync({
       if (sep > 0) {
         const projectId = rest.slice(0, sep)
         const scriptId = rest.slice(sep + 1)
-        const script = ws.projects.find(p => p.id === projectId)?.externalScripts.find(s => s.id === scriptId)
+        const script = allProjects.find(p => p.id === projectId)?.externalScripts.find(s => s.id === scriptId)
         if (script) {
           openScriptTab(projectId, {
             sourcePath: script.relativePath,
@@ -195,7 +219,8 @@ export function useSsisDocumentSync({
     const nav = pendingNavigationTarget
     if (!nav || nav.seq === lastNavSeqRef.current) return
     lastNavSeqRef.current = nav.seq
-    const ws = workspaceRef.current
+    const openWorkspaces = workspacesRef.current
+    const allProjects = allProjectsOf(openWorkspaces)
     const { target, match } = nav
 
     if (target.surface === 'projectParams') {
@@ -204,14 +229,14 @@ export function useSsisDocumentSync({
     }
     if (target.surface === 'connections') {
       if (target.projectId) {
-        const proj = ws.projects.find(p => p.id === target.projectId)
+        const proj = allProjects.find(p => p.id === target.projectId)
         const symbolNorm = (match?.symbolName ?? '').replace(/\.conmgr$/i, '').toLowerCase()
         const matchedConn = symbolNorm
           ? proj?.connectionManagers.find(c => c.name.replace(/\.conmgr$/i, '').toLowerCase() === symbolNorm)
           : undefined
         ssisStudio.selectNode(matchedConn ? `conn:${target.projectId}:${matchedConn.id}` : `folder:${target.projectId}:connections`)
       }
-      openConnections(target.projectId)
+      openConnections(target.projectId, target.solutionId)
       return
     }
     if (target.surface === 'script') {
@@ -225,11 +250,13 @@ export function useSsisDocumentSync({
       return
     }
 
-    const ownerProject = target.projectId ? ws.projects.find(p => p.id === target.projectId) : undefined
+    const ownerProject = target.projectId ? allProjects.find(p => p.id === target.projectId) : undefined
+    const ownerSol = (target.projectId ? solutionForProject(openWorkspaces, target.projectId) : undefined)
+      ?? (target.packageId ? solutionForPackage(openWorkspaces, target.packageId) : undefined)
     const pkg = target.packageId
       ? (ownerProject?.packages.find(p => p.id === target.packageId)
-        ?? ws.projects.flatMap(p => p.packages).find(p => p.id === target.packageId)
-        ?? (ws.standalonePackage?.id === target.packageId ? ws.standalonePackage : undefined))
+        ?? allProjects.flatMap(p => p.packages).find(p => p.id === target.packageId)
+        ?? (ownerSol?.standalonePackage?.id === target.packageId ? ownerSol.standalonePackage : undefined))
       : undefined
 
     if (target.surface === 'variables') {
@@ -246,12 +273,18 @@ export function useSsisDocumentSync({
         ...(target.parentTaskId ? { dataFlowTaskId: target.parentTaskId } : {}),
         ...(target.nodeId ? { nodeId: target.nodeId } : {})
       }
-      ssisStudio.openPackage({ id: pkg.id, name: pkg.name, ...(ownerProject ? { projectId: ownerProject.id } : {}) })
+      const solId = target.solutionId ?? ownerSol?.solutionId ?? workspaceRef.current.solutionId
+      ssisStudio.openPackage({
+        id: pkg.id,
+        name: pkg.name,
+        ...(ownerProject ? { projectId: ownerProject.id } : {}),
+        ...(solId ? { solutionId: solId } : {})
+      })
       ssisDocuments.openPackage({
         id: pkg.id,
         name: pkg.name,
         ...(ownerProject ? { projectId: ownerProject.id } : {}),
-        ...(ws.solutionId ? { solutionId: ws.solutionId } : {}),
+        ...(solId ? { solutionId: solId } : {}),
         initialSubTab: desiredSubTab,
         navigationRequest
       })

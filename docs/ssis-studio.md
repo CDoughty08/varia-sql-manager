@@ -29,6 +29,14 @@ When no solution is open, **SSIS Studio** opens on the **Start Page** with four 
 - **Import from SSISDB / .ispac:** Stream a deployed project from a live SQL Server connection or unpack a local `.ispac` archive into a Clean-Git workspace.
 - **Open Standalone .dtsx:** Inspect, edit, trace column lineage, or run a single package without creating a solution.
 
+### Multi-Solution Workspaces, Root Coloring & Favorites
+
+SSIS Studio lets you open multiple solutions, standalone projects, or `.dtsx` packages simultaneously side by side:
+
+- **Multi-root Solution Explorer:** Opening a second solution via **Open Another Solution / Project…** (or from **Favorites** / **Recent**) adds it as a sibling root in Solution Explorer without closing existing workspaces or tabs. Sticky headers keep the scrolled-out solution root visible while navigating deep trees, and closing one solution tears down only its own tabs, runs, and connections while leaving sibling solutions untouched.
+- **Root-level color & alias:** Right-click any solution root (or favorite) and choose **Set Color and Alias…** (or click the **Color & Alias…** button on Solution Overview) to assign a friendly display alias (up to 64 characters) and a WCAG contrast-adjusted accent color from the shared palette or custom color picker. The root color and alias automatically flow to the Solution Explorer root stripe, every document tab belonging to that solution, multi-solution tab subtitles, and the SSIS status bar.
+- **Favorites pinned band:** Star any open or recent solution (**Add to Favorites** / **Remove from Favorites**) to pin it to the collapsible **Favorites** band at the top of Solution Explorer and the **Favorite Solutions** section of the Start Page. Clicking a favorite opens it additively or focuses it if already open, and favorited items are protected from accidental removal from Recent history. Use the **Open Favorite Solution…** command in the Command Palette for quick keyboard switching.
+
 ### Multi-Project Solutions, Load/Unload & Non-Blocking Encrypted Vault
 
 Solution Explorer supports multi-project `.sln` and `.slnx` files with per-project **Load** / **Unload**, **Startup Project** selection, live tree filtering, natural case-insensitive alphabetical ordering for projects, packages, connection managers, scripts, layouts, and blueprints (without rewriting `.sln` / `.dtproj` file order on disk), and full SSDT-aligned right-click context menus:

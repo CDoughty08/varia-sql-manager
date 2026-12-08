@@ -13,14 +13,19 @@ import type { IconId } from '../../../../shared/icons'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import PaneMenuButton from '../../PaneMenuButton'
-import { useMenuTarget } from '../../menus/useMenuTarget'
+import { allProjectsOf, solutionDisplayName } from '../services/workspace-collection'
+import type { SsisSolutionAppearanceTarget } from '../services/types'
 import TrustBanner from '../TrustBanner'
+import SolutionFavoritesBand from './SolutionFavoritesBand'
 import SolutionTree from './SolutionTree'
-import { formatSqlShort } from './SolutionTreeRows'
 
 export interface SolutionExplorerProps {
   readonly platform: Platform
   readonly workspace: SsisWorkspaceSnapshot
+  readonly workspaces?: readonly SsisWorkspaceSnapshot[]
+  readonly activeSolutionId?: string | null
+  readonly sharedScriptsBySolution?: Readonly<Record<string, readonly SsisSharedScriptIndexEntry[]>>
+  readonly blueprintsBySolution?: Readonly<Record<string, readonly SsisBlueprintSummaryView[]>>
   readonly recent: readonly SsisRecentView[]
   readonly vault: SsisVaultListResult
   readonly filter: string
@@ -31,20 +36,24 @@ export interface SolutionExplorerProps {
   readonly onFilterChange: (value: string) => void
   readonly onSelectNode: (key: string) => void
   readonly onOpenSolution: () => void
-  readonly onNewProject: () => void
+  readonly onNewProject: (solutionId?: string) => void
   readonly onImportSsisdb: () => void
   readonly onOpenRecent: (id: string) => void
-  readonly onCloseSolution: () => void
+  readonly onCloseSolution: (solutionId?: string) => void
+  readonly onSetActiveSolution?: (solutionId: string) => void
+  readonly onOpenOverview?: (solutionId?: string) => void
+  readonly onEditAppearance?: (target: SsisSolutionAppearanceTarget) => void
+  readonly onToggleFavorite?: (input: { readonly solutionId?: string; readonly recentId?: string; readonly favorite: boolean }) => void
   readonly onLoadProject: (projectId: string) => void
   readonly onUnloadProject: (projectId: string) => void
   readonly onUnlockProject: (projectId: string) => void
-  readonly onTrustWorkspace: (projectId?: string) => void
+  readonly onTrustWorkspace: (target?: string | { readonly projectId?: string; readonly solutionId?: string }) => void
   readonly onManageVault: () => void
   readonly onDismissError: () => void
   readonly onOpenPackage?: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
   readonly onOpenScript?: (projectId: string, script: SsisScriptNode) => void
-  readonly onDeploy?: (projectId?: string) => void
-  readonly onCompareGitDiff?: (target?: { readonly projectId?: string; readonly packageId?: string; readonly relativePath?: string }) => void
+  readonly onDeploy?: (projectId?: string, solutionId?: string) => void
+  readonly onCompareGitDiff?: (target?: { readonly projectId?: string; readonly packageId?: string; readonly relativePath?: string; readonly solutionId?: string }) => void
   readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
   readonly onOpenSharedScript?: (entry: SsisSharedScriptIndexEntry) => void
   readonly blueprints?: readonly SsisBlueprintSummaryView[]
@@ -79,13 +88,17 @@ function recentIcon(kind: SsisRecentView['kind']): IconId {
 }
 
 /**
- * Calm Pro Solution Explorer for SSIS Studio aligned with SQL Workbench's `ExplorerPane`:
- * shared `.explorer-header.pane-header`, `.pane-title`, `PaneMenuButton`, filter bar,
- * 44px Solution Band, ARIA `SolutionTree`, and shared `.explorer-footer`.
+ * Calm Pro Multi-Root Solution Explorer for SSIS Studio aligned with SQL Workbench's `ExplorerPane`:
+ * shared `.explorer-header.pane-header`, `.pane-title`, `PaneMenuButton`, collapsible Favorites pinned band,
+ * filter bar, multi-root ARIA `SolutionTree`, and shared `.explorer-footer`.
  */
 export default function SolutionExplorerPane({
   platform,
   workspace,
+  workspaces: workspacesProp,
+  activeSolutionId,
+  sharedScriptsBySolution,
+  blueprintsBySolution,
   recent,
   vault,
   filter,
@@ -100,6 +113,10 @@ export default function SolutionExplorerPane({
   onImportSsisdb,
   onOpenRecent,
   onCloseSolution,
+  onSetActiveSolution,
+  onOpenOverview,
+  onEditAppearance,
+  onToggleFavorite,
   onLoadProject,
   onUnloadProject,
   onUnlockProject,
@@ -119,44 +136,27 @@ export default function SolutionExplorerPane({
 }: SolutionExplorerProps) {
   const workbench = useOptionalWorkbench()
   const [collapseSeq, setCollapseSeq] = useState(0)
-  const hasWorkspace = workspace.kind !== 'none'
-  const rootId = workspace.solutionId ?? 'workspace'
 
-  const lockedProjects = useMemo(
-    () => workspace.projects.filter(project => project.state === 'locked'),
-    [workspace.projects]
+  const openWorkspaces = useMemo<readonly SsisWorkspaceSnapshot[]>(() => {
+    if (workspacesProp && workspacesProp.length > 0) return workspacesProp.filter(w => w.kind !== 'none')
+    return workspace.kind !== 'none' ? [workspace] : []
+  }, [workspacesProp, workspace])
+
+  const hasWorkspace = openWorkspaces.length > 0
+  const allProjects = useMemo(() => allProjectsOf(openWorkspaces), [openWorkspaces])
+  const lockedProjects = useMemo(() => allProjects.filter(project => project.state === 'locked'), [allProjects])
+  const untrustedWorkspace = useMemo(
+    () => (activeSolutionId ? openWorkspaces.find(w => w.solutionId === activeSolutionId && !w.trusted) : undefined)
+      ?? openWorkspaces.find(w => !w.trusted),
+    [openWorkspaces, activeSolutionId]
   )
-
-  const summaryMeta = useMemo(() => {
-    if (workspace.kind === 'standalone') return 'Standalone package'
-    const total = workspace.projects.length
-    const loaded = workspace.projects.filter(p => p.state === 'loaded').length
-    const locked = lockedProjects.length
-    const unloaded = workspace.projects.filter(p => p.state === 'unloaded').length
-    const parts = [`${total} ${total === 1 ? 'project' : 'projects'}`]
-    if (loaded > 0 && loaded < total) parts.push(`${loaded} loaded`)
-    if (locked > 0) parts.push(`${locked} locked`)
-    if (unloaded > 0) parts.push(`${unloaded} unloaded`)
-    return parts.join(' · ')
-  }, [workspace.kind, workspace.projects, lockedProjects.length])
-
-  const primarySqlVersion = useMemo(() => {
-    const startup = workspace.projects.find(p => p.startup) ?? workspace.projects[0]
-    return startup ? formatSqlShort(startup.targetServerVersion) : undefined
-  }, [workspace.projects])
-
-  const solutionBandMenuRef = useMenuTarget<HTMLDivElement>(() => {
-    if (!hasWorkspace) return null
-    return { kind: 'ssisExplorer', nodeKind: 'solution', rootId, trusted: workspace.trusted }
-  })
-
   const footer = hostFooterText(platform, workspace.hostState)
 
   const secondaryTools = <div className="explorer-toolbar explorer-inline-toolbar ssis-pane-actions" role="toolbar" aria-label="Solution Explorer actions">
     <button type="button" className="icon-button" title="Import from SSISDB or .ispac…" aria-label="Import from SSISDB or .ispac" disabled={busy} onClick={onImportSsisdb}>
       <Icon name="ssis-import" />
     </button>
-    {hasWorkspace && workspace.projects.some(p => p.state === 'loaded') && onDeploy && <button type="button" className="icon-button" title="Build & Deploy to SSISDB…" aria-label="Build and Deploy to SSISDB" disabled={busy} onClick={() => onDeploy()}>
+    {hasWorkspace && allProjects.some(p => p.state === 'loaded') && onDeploy && <button type="button" className="icon-button" title="Build & Deploy to SSISDB…" aria-label="Build and Deploy to SSISDB" disabled={busy} onClick={() => onDeploy()}>
       <Icon name="ssis-deploy" />
     </button>}
     {hasWorkspace && onCompareGitDiff && <button type="button" className="icon-button" title="Compare with Git HEAD / Branch / PR…" aria-label="Compare with Git HEAD, Branch, or PR" disabled={busy} onClick={() => onCompareGitDiff()}>
@@ -178,10 +178,17 @@ export default function SolutionExplorerPane({
     <div className="explorer-header pane-header">
       <span className="pane-title">Solution Explorer</span>
       <div className="explorer-toolbar ssis-pane-actions" role="toolbar" aria-label="Solution Explorer toolbar">
-        <button type="button" className="icon-button" title="New SSIS Project…" aria-label="New SSIS Project" disabled={busy} onClick={onNewProject}>
+        <button type="button" className="icon-button" title="New SSIS Project…" aria-label="New SSIS Project" disabled={busy} onClick={() => onNewProject()}>
           <Icon name="add" />
         </button>
-        <button type="button" className="icon-button" title="Open Solution / Project…" aria-label="Open Solution or Project" disabled={busy} onClick={onOpenSolution}>
+        <button
+          type="button"
+          className="icon-button"
+          title={hasWorkspace ? 'Open Another Solution / Project…' : 'Open Solution / Project…'}
+          aria-label={hasWorkspace ? 'Open Another Solution or Project' : 'Open Solution or Project'}
+          disabled={busy}
+          onClick={onOpenSolution}
+        >
           <Icon name="folder-opened" />
         </button>
         {hasWorkspace && <button type="button" className="icon-button" title="Collapse All" aria-label="Collapse All" onClick={() => setCollapseSeq(seq => seq + 1)}>
@@ -199,6 +206,16 @@ export default function SolutionExplorerPane({
       </button>
     </div>}
 
+    <SolutionFavoritesBand
+      recent={recent}
+      openWorkspaces={openWorkspaces}
+      busy={busy}
+      onOpenRecent={onOpenRecent}
+      onSetActiveSolution={onSetActiveSolution}
+      onEditAppearance={onEditAppearance}
+      onToggleFavorite={onToggleFavorite}
+    />
+
     {hasWorkspace ? <>
       <div className="ssis-search-row">
         <div className="ssis-search-box">
@@ -207,7 +224,7 @@ export default function SolutionExplorerPane({
             type="search"
             value={filter}
             aria-label="Filter solution items"
-            placeholder="Filter projects, packages, scripts…"
+            placeholder="Filter solutions, projects, packages…"
             onChange={event => onFilterChange(event.target.value)}
           />
           {filter && <button type="button" className="ui-button icon-button ssis-search-clear" aria-label="Clear filter" onClick={() => onFilterChange('')}>
@@ -217,44 +234,11 @@ export default function SolutionExplorerPane({
         {secondaryTools}
       </div>
 
-      <div
-        ref={solutionBandMenuRef}
-        className="ssis-sol-band"
-        data-ssis-node-kind="solution"
-        title={workspace.displayLocation}
-      >
-        <div className="ssis-sol-top">
-          <span className="ssis-sol-icon" aria-hidden="true">
-            <Icon name={workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'} />
-          </span>
-          <span className="ssis-sol-name">{workspace.name}</span>
-          <span className={`ssis-pill ${workspace.trusted ? 'ok' : 'warn'}`} title={workspace.trusted ? 'Trusted workspace folder' : 'Restricted Mode (Untrusted)'}>
-            <Icon name={workspace.trusted ? 'workspace-trusted' : 'warning'} />
-            <span>{workspace.trusted ? 'Trusted' : 'Restricted'}</span>
-          </span>
-          <button
-            type="button"
-            className="ui-button icon-button ssis-sol-close"
-            title="Close Solution"
-            aria-label="Close Solution"
-            disabled={busy}
-            onClick={onCloseSolution}
-          >
-            <Icon name="close" />
-          </button>
-        </div>
-        <div className="ssis-sol-sub">
-          <span>{summaryMeta}</span>
-          {primarySqlVersion && <span className="ssis-sol-tag">{primarySqlVersion}</span>}
-          {workspace.format && <span className="ssis-sol-tag">.{workspace.format}</span>}
-        </div>
-      </div>
-
-      {!workspace.trusted && <TrustBanner
+      {untrustedWorkspace && <TrustBanner
         compact
-        folderLabel={workspace.name}
+        folderLabel={solutionDisplayName(untrustedWorkspace)}
         busy={busy}
-        onTrust={() => onTrustWorkspace()}
+        onTrust={() => onTrustWorkspace(untrustedWorkspace.solutionId ? { solutionId: untrustedWorkspace.solutionId } : undefined)}
       />}
 
       {lockedProjects.length > 0 && <div className="ssis-locked-banner" role="region" aria-label="Encrypted projects notice">
@@ -268,7 +252,7 @@ export default function SolutionExplorerPane({
           type="button"
           className="ssis-inline-pill is-accent"
           disabled={busy}
-          onClick={() => onUnlockProject(lockedProjects[0].id)}
+          onClick={() => onUnlockProject(lockedProjects[0]!.id)}
         >
           <Icon name="unlock" />
           <span>Unlock</span>
@@ -277,11 +261,20 @@ export default function SolutionExplorerPane({
 
       <SolutionTree
         workspace={workspace}
+        workspaces={openWorkspaces}
+        activeSolutionId={activeSolutionId}
+        sharedScriptsBySolution={sharedScriptsBySolution}
+        blueprintsBySolution={blueprintsBySolution}
         filter={filter}
         selectedNodeKey={selectedNodeKey}
         busy={busy}
         collapseSeq={collapseSeq}
         onSelectNode={onSelectNode}
+        onSetActiveSolution={onSetActiveSolution}
+        onOpenOverview={onOpenOverview}
+        onCloseSolution={onCloseSolution}
+        onEditAppearance={onEditAppearance}
+        onToggleFavorite={onToggleFavorite}
         onLoadProject={onLoadProject}
         onUnloadProject={onUnloadProject}
         onUnlockProject={onUnlockProject}
@@ -298,55 +291,60 @@ export default function SolutionExplorerPane({
     </> : <>
       <div className="explorer-tools-bar">{secondaryTools}</div>
       <div className="ssis-explorer-body">
-      {restoringWorkspaceName ? <div className="ssis-empty-card ssis-restoring-card" role="status" aria-live="polite" data-ssis-restoring="true">
-        <div className="ssis-restoring-row">
-          <Icon name="loading" />
-          <strong className="ssis-empty-card-title">Restoring {restoringWorkspaceName}…</strong>
-        </div>
-        <p className="ssis-empty-card-desc">
-          Loading SSIS project metadata in the background. You can switch workspaces or open another solution anytime.
-        </p>
-      </div> : <div className="ssis-empty-card">
-        <strong className="ssis-empty-card-title">No solution or project open</strong>
-        <p className="ssis-empty-card-desc">
-          Open an existing <code>.sln</code> / <code>.dtproj</code>, create a new SSIS project, or pull a deployed project directly from <code>SSISDB</code>.
-        </p>
-        <button type="button" className="ui-button primary ssis-empty-action" disabled={busy} onClick={onOpenSolution}>
-          <Icon name="folder-opened" />
-          <span>Open Solution / Project…</span>
-        </button>
-        <button type="button" className="ui-button ssis-empty-action" data-control-variant="secondary" disabled={busy} onClick={onNewProject}>
-          <Icon name="add" />
-          <span>New SSIS Project…</span>
-        </button>
-        <button type="button" className="ui-button ssis-empty-action" data-control-variant="secondary" disabled={busy} onClick={onImportSsisdb}>
-          <Icon name="ssis-import" />
-          <span>Import from SSISDB…</span>
-        </button>
-      </div>}
-      <div className="ssis-explorer-section">Recent</div>
-      {recent.length === 0
-        ? <div className="ssis-explorer-recent-empty">No recent solutions or projects.</div>
-        : <div className="ssis-explorer-recent-list">
-          {recent.map(entry => <button
-            key={entry.id}
-            type="button"
-            className="ssis-explorer-recent-item"
-            title={entry.displayPath}
-            disabled={busy}
-            onClick={() => onOpenRecent(entry.id)}
-          >
-            <Icon name={recentIcon(entry.kind)} />
-            <span className="ssis-explorer-recent-name">{entry.name}</span>
-            {entry.pinned && <Icon name="pinned" />}
-          </button>)}
+        {restoringWorkspaceName ? <div className="ssis-empty-card ssis-restoring-card" role="status" aria-live="polite" data-ssis-restoring="true">
+          <div className="ssis-restoring-row">
+            <Icon name="loading" />
+            <strong className="ssis-empty-card-title">Restoring {restoringWorkspaceName}…</strong>
+          </div>
+          <p className="ssis-empty-card-desc">
+            Loading SSIS project metadata in the background. You can switch workspaces or open another solution anytime.
+          </p>
+        </div> : <div className="ssis-empty-card">
+          <strong className="ssis-empty-card-title">No solution or project open</strong>
+          <p className="ssis-empty-card-desc">
+            Open an existing <code>.sln</code> / <code>.dtproj</code>, create a new SSIS project, or pull a deployed project directly from <code>SSISDB</code>.
+          </p>
+          <button type="button" className="ui-button primary ssis-empty-action" disabled={busy} onClick={onOpenSolution}>
+            <Icon name="folder-opened" />
+            <span>Open Solution / Project…</span>
+          </button>
+          <button type="button" className="ui-button ssis-empty-action" data-control-variant="secondary" disabled={busy} onClick={() => onNewProject()}>
+            <Icon name="add" />
+            <span>New SSIS Project…</span>
+          </button>
+          <button type="button" className="ui-button ssis-empty-action" data-control-variant="secondary" disabled={busy} onClick={onImportSsisdb}>
+            <Icon name="ssis-import" />
+            <span>Import from SSISDB…</span>
+          </button>
         </div>}
+        <div className="ssis-explorer-section">Recent</div>
+        {recent.length === 0
+          ? <div className="ssis-explorer-recent-empty">No recent solutions or projects.</div>
+          : <div className="ssis-explorer-recent-list">
+            {recent.map(entry => {
+              const label = entry.alias?.trim() || entry.name
+              return <button
+                key={entry.id}
+                type="button"
+                className="ssis-explorer-recent-item"
+                title={entry.displayPath}
+                disabled={busy}
+                onClick={() => onOpenRecent(entry.id)}
+              >
+                <Icon name={recentIcon(entry.kind)} />
+                <span className="ssis-explorer-recent-name">{label}</span>
+                {(entry.favorite || entry.pinned) && <Icon name="star-full" />}
+              </button>
+            })}
+          </div>}
       </div>
     </>}
 
     <div className="explorer-footer">
       <span className="ssis-pane-footer-label">{footer.label}</span>
-      <span className="explorer-servers ssis-pane-footer-meta">{footer.meta}</span>
+      <span className="explorer-servers ssis-pane-footer-meta">
+        {openWorkspaces.length > 1 ? `${openWorkspaces.length} solutions · ${footer.meta}` : footer.meta}
+      </span>
     </div>
   </aside>
 }
