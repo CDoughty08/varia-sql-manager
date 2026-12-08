@@ -290,7 +290,7 @@ export const monacoAdvancedSettings = [
     ...base, key: 'textEditor.monaco.acceptSuggestionOnEnter', group: 'Editing, Auto-Closing & Find', label: 'Accept IntelliSense suggestion on Enter', type: 'enum', presentation: 'radio', default: 'smart',
     values: [{ value: 'off', label: 'Off' }, { value: 'smart', label: 'Smart' }, { value: 'on', label: 'On' }],
     keywords: ['intellisense', 'suggest', 'completion', 'enter', 'accept'],
-    description: 'Whether pressing Enter accepts the highlighted IntelliSense suggestion (Tab always accepts). Smart accepts it unless that would only keep what you typed: the suggestion is your word with different case or brackets, or your word may be a new name (such as the o in FROM dbo.Orders o) and you have not moved through the list. Enter then starts a new line. On always accepts; Off leaves Enter for new lines.'
+    description: 'Whether pressing Enter accepts the highlighted IntelliSense suggestion (Tab always accepts). Smart accepts it unless the list opened as you typed and accepting would only keep what you typed: the suggestion is your word with different case or brackets, or your word may be a new name (such as the o in FROM dbo.Orders o) and you have not moved through the list. Enter then starts a new line. A list you open yourself (Trigger Suggest) always accepts. On always accepts; Off leaves Enter for new lines.'
   },
   {
     ...base, key: 'textEditor.monaco.wordBasedSuggestions', group: 'Editing, Auto-Closing & Find', label: 'Document word suggestions', type: 'enum', presentation: 'radio', default: 'off',

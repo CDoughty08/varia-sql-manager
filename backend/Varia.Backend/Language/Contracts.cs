@@ -14,8 +14,9 @@ internal sealed record LanguageCloseResult(bool Closed);
 internal sealed record LanguageTextEdit(LanguageRange Range, string NewText);
 internal sealed record LanguageCompletionItem(string Label, int? Kind = null, string? Detail = null, string? Documentation = null,
     string? InsertText = null, int? InsertTextFormat = null, LanguageTextEdit? TextEdit = null, string? SortText = null, string? FilterText = null);
-// NewName: the word at the caret may be a new name (an alias), so Enter keeps it rather than accepting a suggestion.
-internal sealed record LanguageCompletionResult(IReadOnlyList<LanguageCompletionItem> Items, bool IsIncomplete, bool? NewName = null);
+// NameFollowers: a new name (an alias) may be written at the caret, and these keywords can follow there; the renderer decides
+// from them whether Enter keeps the typed word rather than accepting a suggestion.
+internal sealed record LanguageCompletionResult(IReadOnlyList<LanguageCompletionItem> Items, bool IsIncomplete, IReadOnlyList<string>? NameFollowers = null);
 internal sealed record LanguageHover(string Contents, LanguageRange? Range = null);
 internal sealed record LanguageDiagnostic(LanguageRange Range, string Message, int Severity = 1, string? Code = null, string? Source = null);
 internal sealed record LanguageDiagnosticResult(int Version, IReadOnlyList<LanguageDiagnostic> Items, bool IsIncomplete = false,

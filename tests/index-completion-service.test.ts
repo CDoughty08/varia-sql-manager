@@ -5,7 +5,7 @@ import type { BigQueryIndexScope, ObjectIndexProgress, ObjectIndexResult, Object
 import { languageHydrateLimits, type LanguageHydrateRequest, type LanguageHydrateResult, type LanguageLookupAnswer, type LanguageLookupPath, type LanguageLookupResult } from '../src/shared/language-lookup'
 import type { SettingKey, SettingValue } from '../src/shared/settings/catalog'
 import { googleSqlLanguageId } from '../src/renderer/src/languages/googlesql'
-import { keepsTypedWord } from '../src/renderer/src/languages/suggest-enter'
+import { keepsTypedWord, type SuggestFocus } from '../src/renderer/src/languages/suggest-enter'
 import { extractBigQueryRefreshScopes, formatBigQueryProjectDetail, hydrateTableCommandId, indexCompletionLimits, IndexCompletionService, starProjectCommandId } from '../src/renderer/src/languages/IndexCompletionService'
 import { definitionErrors } from '../src/renderer/src/languages/definition'
 import { ObjectSearchService } from '../src/renderer/src/search/ObjectSearchService'
@@ -397,28 +397,43 @@ describe('IndexCompletionService', () => {
     expect(partialClosedTick.suggestions.find(s => labelText(s.label) === 'a`b')?.insertText).toBe('a\\`b`')
   })
 
-  it('marks for Enter the suggestions that would only keep a possible new alias or the typed name', async () => {
+  it('marks for Enter where a new name may go and the typed name', async () => {
     const f = createFixture()
     const tab = f.documents.create('q1.sql', '', 'sales', bqConnId)
-    const keeps = (list: Monaco.languages.CompletionList, label: string, index: number) => keepsTypedWord(list.suggestions.find(s => labelText(s.label) === label)!, index)
-    // A table's alias: `t` never becomes TABLESAMPLE on the suggestion the list opens on; one the user arrows to is accepted.
+    const focus = (word: string, state: Partial<SuggestFocus> = {}): SuggestFocus => ({ word, manual: false, moved: false, ...state })
+    const keeps = (list: Monaco.languages.CompletionList, label: string, state: SuggestFocus) => keepsTypedWord(list.suggestions.find(s => labelText(s.label) === label)!, state)
+    // A table's alias: `t` never becomes TABLESAMPLE until the user moves through the list; `wh` starts WHERE, which can follow.
     const alias = await f.completeAt(tab.id, 'SELECT * FROM sales.orders t|')
-    expect(keeps(alias, 'TABLESAMPLE', 0)).toBe(true)
-    expect(keeps(alias, 'TABLESAMPLE', 1)).toBe(false)
-    // After an alias the word is the next clause's keyword, and a keyword typed in full is never an alias.
-    for (const source of ['SELECT * FROM sales.orders t WH|', 'SELECT * FROM sales.orders AS t WH|', 'SELECT * FROM sales.orders ORDER|']) {
+    expect(keeps(alias, 'TABLESAMPLE', focus('t'))).toBe(true)
+    expect(keeps(alias, 'TABLESAMPLE', focus('t', { moved: true }))).toBe(false)
+    expect(keeps(alias, 'TABLESAMPLE', focus('`t`'))).toBe(true)
+    const where = await f.completeAt(tab.id, 'SELECT * FROM sales.orders wh|')
+    expect(keeps(where, 'WHERE', focus('wh'))).toBe(false)
+    expect(keeps(where, 'WHERE', focus('who'))).toBe(true)
+    // A select item's alias, as in T-SQL.
+    const item = await f.completeAt(tab.id, 'SELECT COUNT(*) c|')
+    expect(item.suggestions.length).toBeGreaterThan(0)
+    expect(item.suggestions.every(s => keepsTypedWord(s, focus('c')))).toBe(true)
+    expect(item.suggestions.some(s => keepsTypedWord(s, focus('fr')))).toBe(false)
+    // After an alias, in an expression and for a keyword typed in full the word is no new name.
+    for (const [source, word] of [['SELECT * FROM sales.orders t WH|', 'WH'], ['SELECT * FROM sales.orders AS t WH|', 'WH'], ['SELECT * FROM sales.orders ORDER|', 'ORDER'],
+      ['SELECT a + b|', 'b'], ['SELECT x|', 'x'], ['SELECT CASE WHEN a THEN b E|', 'E']] as const) {
       const list = await f.completeAt(tab.id, source)
       expect(list.suggestions.length, source).toBeGreaterThan(0)
-      expect(list.suggestions.some(s => keepsTypedWord(s, 0)), source).toBe(false)
+      expect(list.suggestions.some(s => keepsTypedWord(s, focus(word))), source).toBe(false)
     }
-    // A prefix of a name accepts; the whole name, in any case or quoting, keeps what was typed wherever it is listed.
+    // A prefix of a name accepts; the whole name, quoted or not, keeps what was typed wherever it is listed, but a table's name
+    // in another case is another name to BigQuery, so Enter accepts it.
     const prefix = await f.completeAt(tab.id, 'SELECT * FROM te|')
-    expect(prefix.suggestions.some(s => keepsTypedWord(s, 0))).toBe(false)
+    expect(prefix.suggestions.some(s => keepsTypedWord(s, focus('te')))).toBe(false)
     const upper = await f.completeAt(tab.id, 'SELECT * FROM TEST|')
-    expect(keeps(upper, 'test', 2)).toBe(true)
-    expect(keeps(upper, 'test_summary', 0)).toBe(false)
+    expect(keeps(upper, 'test', focus('TEST'))).toBe(false)
+    const lower = await f.completeAt(tab.id, 'SELECT * FROM test|')
+    expect(keeps(lower, 'test', focus('test', { moved: true }))).toBe(true)
+    expect(keeps(upper, 'test_summary', focus('TEST'))).toBe(false)
     const backticked = await f.completeAt(tab.id, 'SELECT * FROM `varia-alpha.sales.test|`')
-    expect(keeps(backticked, 'test', 0)).toBe(true)
+    expect(keeps(backticked, 'test', focus('`varia-alpha.sales.test'))).toBe(false)
+    expect(keeps(backticked, 'test', focus('test'))).toBe(true)
   })
 
   it('does not treat keyword-only clause sites as needing index-building incomplete flags (F9)', async () => {

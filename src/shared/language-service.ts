@@ -44,8 +44,9 @@ export const languageCompletionItemSchema = z.object({
   sortText: z.string().max(16_384).optional(), filterText: z.string().max(16_384).optional(),
   textEdit: z.object({ range: languageRangeSchema, newText: z.string().max(65_536) }).strict().optional()
 }).strict()
-// newName: the word at the caret may be a new name (an alias), so Enter keeps it rather than accepting a suggestion.
-export const languageCompletionsSchema = z.object({ items: z.array(languageCompletionItemSchema).max(languageLimits.completionItems), isIncomplete: z.boolean(), newName: z.boolean().optional() }).strict()
+// nameFollowers: a new name (an alias) may be written at the caret, and these keywords can follow there; suggest-enter.ts
+// decides from them whether Enter keeps the typed word rather than accepting a suggestion.
+export const languageCompletionsSchema = z.object({ items: z.array(languageCompletionItemSchema).max(languageLimits.completionItems), isIncomplete: z.boolean(), nameFollowers: z.array(z.string().max(32)).max(64).optional() }).strict()
 export type LanguageCompletionItem = z.infer<typeof languageCompletionItemSchema>
 export type LanguageCompletions = z.infer<typeof languageCompletionsSchema>
 export const languageHoverSchema = z.object({ contents: z.string().max(65_536), range: languageRangeSchema.optional() }).strict().nullable()

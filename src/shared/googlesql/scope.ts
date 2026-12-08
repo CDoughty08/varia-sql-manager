@@ -820,6 +820,38 @@ function placeOf(statement: Statement, first: number, open: number): 'object' | 
   return 'expression'
 }
 
+/** Values that are reserved words, which a select item can end with (`SELECT NULL n`); END ends a CASE expression. */
+const valueWords = new Set(['NULL', 'TRUE', 'FALSE', 'END'])
+const endsValue = (statement: Statement, index: number, first: number): boolean => {
+  const token = statement.toks[index]
+  return isClosedGroup(statement, index, first) || (valueEnds.has(token.kind) && !(token.kind === 'word' && reserved.has(token.upper) && !valueWords.has(token.upper)))
+}
+
+/**
+ * Whether the word at `first` follows a complete select item without an alias (`SELECT COUNT(*) n`, `SELECT a.b x`), where
+ * it is that item's alias or the next clause's keyword. Inside a CASE expression the next word is WHEN, THEN, ELSE or END.
+ */
+function isSelectItemEnd(statement: Statement, first: number, open: number, wordStart: number): boolean {
+  const { toks } = statement
+  if (open >= 0 && !statement.isQuery(open)) return false
+  const before = prevAtLevel(statement, first, open)
+  // An alias stands apart from what it names: `x-1abc` is one expression.
+  if (before < 0 || toks[before].end >= wordStart || !endsValue(statement, before, first)) return false
+  const prevBefore = prevAtLevel(statement, before, open)
+  // After `x AS a` or `x a`, the item already has its alias; a dotted name's last part (`a.b`) follows a dot, and END a CASE.
+  if (prevBefore >= 0 && !isClosedGroup(statement, before, first) && !isWord(toks[before], 'END') && (isWord(toks[prevBefore], 'AS') || endsValue(statement, prevBefore, before))) return false
+  let ends = 0
+  for (let at = before; at >= 0; at = prevAtLevel(statement, at, open)) {
+    const token = toks[at]
+    if (token.kind !== 'word') continue
+    if (token.upper === 'END') ends++
+    else if (token.upper === 'CASE' && ends-- === 0) return false
+    else if (token.upper === 'SELECT') return true
+    else if (selectEnd.has(token.upper)) return false
+  }
+  return false
+}
+
 /** Whether `CROSS` or `NATURAL` (e.g. `CROSS JOIN`, `NATURAL LEFT OUTER JOIN`) forbids `ON`/`USING` for `JOIN` at `joinIndex`. */
 function isConditionlessJoin(statement: Statement, joinIndex: number, open: number): boolean {
   const { toks } = statement
@@ -1094,7 +1126,7 @@ export function readGoogleSqlCompletion(text: string, offset: number, preScanned
         site = { kind: 'expression' }
       }
     } else {
-      site = { kind: 'expression' }
+      site = isSelectItemEnd(statement, chain.first, open, word.start) ? { kind: 'expression', selectItemEnd: true } : { kind: 'expression' }
     }
   }
   word = withAheadFlags(text, offset, word)

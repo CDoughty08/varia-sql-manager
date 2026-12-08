@@ -2790,7 +2790,7 @@ async function workbench(id, method, params, credit) {
       if (await controlled('language-alias')) return respond(id, { items: [
         { label: 'ORDER BY', kind: 14, insertText: 'ORDER BY', sortText: '1' },
         { label: 'OPTION', kind: 14, insertText: 'OPTION', sortText: '2' }
-      ], isIncomplete: true, newName: true })
+      ], isIncomplete: false, nameFollowers: ['ORDER', 'OPTION', 'WHERE'] })
       const label = params.context.connectionId ? `Customer${params.context.database === 'AppData' ? 'AppData' : 'Master'}` : 'Customer'
       const items = [{ label, kind: 7, detail: `${params.context.database ?? 'offline'}.${label} (fake language service)`, insertText: label }]
       if (await controlled('language-widget-overflow')) items.push(...Array.from({ length: 9 }, (_, index) => ({ label: `${label}${index}`, kind: 5, insertText: `${label}${index}`, sortText: `z${index}` })))

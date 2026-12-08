@@ -13,7 +13,7 @@ import { BackendStateService } from '../src/renderer/src/services/backend'
 import { documentFixture, deferred, TestModel } from './fixtures/documents'
 import { PeekEditor, peekModelContext } from '../src/renderer/src/explorer/peek-editor'
 import type { QueryEditorInstance } from '../src/renderer/src/editor/create-editor'
-import { keepsTypedWord } from '../src/renderer/src/languages/suggest-enter'
+import { keepsTypedWord, type SuggestFocus } from '../src/renderer/src/languages/suggest-enter'
 // @ts-expect-error Monaco ships its internals without declarations; the suggest widget scores with this function.
 import { fuzzyScore } from 'monaco-editor/base/common/filters.js'
 
@@ -363,24 +363,31 @@ describe('SQL language editor integration', () => {
     expect(monacoOrder(result.suggestions, 'orderdetails')[0]).toBe('[OrderDetails]')
   })
 
-  it('marks for Enter the suggestions that would only keep a possible new alias or the typed name', async () => {
+  it('marks for Enter where a new name may go, decided against the word as it grows, and the typed name', async () => {
     const f = await fixture(), tab = f.documents.create('enter.sql', 'SELECT * FROM dbo.Orders o', 'master')
     const at = { lineNumber: 1, column: 27 } as Monaco.Position, range = { start: { line: 0, character: 25 }, end: { line: 0, character: 26 } }
-    const keyword = (label: string, end = 26) => ({ label, kind: 14, textEdit: { range: { ...range, end: { line: 0, character: end } }, newText: label } })
+    const keyword = (label: string) => ({ label, kind: 14, textEdit: { range, newText: label } })
     const byLabel = (list: Monaco.languages.CompletionList, label: string) => list.suggestions.find(item => labelText(item.label) === label)!
-    // A table's alias: Enter keeps `o` on the suggestion the list opens on, and accepts one the user arrows to.
-    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: true, newName: true, items: [keyword('ON'), keyword('ORDER BY')] } })
+    const focus = (word: string, state: Partial<SuggestFocus> = {}): SuggestFocus => ({ word, manual: false, moved: false, ...state })
+    // A table's alias: Enter keeps a single letter on any suggestion until the user moves through the list or opened it with
+    // Ctrl+Space; a longer word that starts a keyword which can follow there, or a reserved keyword, is accepted.
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, nameFollowers: ['ON', 'ORDER', 'WHERE'], items: [keyword('ON'), keyword('ORDER BY')] } })
     const alias = await f.complete(tab.id, at)
-    expect(keepsTypedWord(byLabel(alias, 'ON'), 0)).toBe(true)
-    expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), 0)).toBe(true)
-    expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), 1)).toBe(false)
-    // A site where a new name may go answers incomplete, so it is asked about again as the word grows (`ORDER` is a keyword).
-    f.model(tab.id).applyEdits([{ range: { startLineNumber: 1, startColumn: 27, endLineNumber: 1, endColumn: 27 }, text: 'rder' }])
-    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: true, items: [keyword('ORDER BY', 30)] } })
-    const grown = await f.completion.provideCompletionItems(f.model(tab.id), { lineNumber: 1, column: 31 } as Monaco.Position, { triggerKind: 2 }, token()) as Monaco.languages.CompletionList
-    expect(f.api.languageComplete).toHaveBeenCalledTimes(2)
-    expect(keepsTypedWord(byLabel(grown, 'ORDER BY'), 0)).toBe(false)
-    // A column typed in full keeps its spelling wherever it is in the list; a longer name, a snippet or a qualified name is accepted.
+    expect(keepsTypedWord(byLabel(alias, 'ON'), focus('o'))).toBe(true)
+    expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), focus('o'))).toBe(true)
+    expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), focus('o', { moved: true }))).toBe(false)
+    expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), focus('o', { manual: true }))).toBe(false)
+    expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), focus('or'))).toBe(false)
+    expect(keepsTypedWord(byLabel(alias, 'ON'), focus('od'))).toBe(true)
+    expect(keepsTypedWord(byLabel(alias, 'ON'), focus('[or'))).toBe(true)
+    expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), focus(''))).toBe(false)
+    // The site stays while the word grows, so a complete answer is re-ranked here with its site, not asked for again.
+    f.model(tab.id).applyEdits([{ range: { startLineNumber: 1, startColumn: 27, endLineNumber: 1, endColumn: 27 }, text: 'd' }])
+    const grown = await f.completion.provideCompletionItems(f.model(tab.id), { lineNumber: 1, column: 28 } as Monaco.Position, { triggerKind: 2 }, token()) as Monaco.languages.CompletionList
+    expect(f.api.languageComplete).toHaveBeenCalledTimes(1)
+    expect(keepsTypedWord(byLabel(grown, 'ON'), focus('od'))).toBe(true)
+    // A column typed in full keeps its spelling wherever it is in the list; a longer name, a snippet or a qualified name is
+    // accepted, and so is a suggestion no SQL list made.
     const columns = f.documents.create('columns.sql', 'SELECT total', 'master')
     const columnRange = { start: { line: 0, character: 7 }, end: { line: 0, character: 12 } }
     f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items: [
@@ -390,10 +397,23 @@ describe('SQL language editor integration', () => {
       { label: 'total', kind: 7, filterText: 'total', textEdit: { range: columnRange, newText: 'dbo.total' } }
     ] } })
     const typed = await f.complete(columns.id, { lineNumber: 1, column: 13 } as Monaco.Position)
-    expect(keepsTypedWord(byLabel(typed, '[Total]'), 3)).toBe(true)
-    expect(keepsTypedWord(byLabel(typed, '[TotalDue]'), 0)).toBe(false)
-    expect(keepsTypedWord(byLabel(typed, 'TOTAL'), 0)).toBe(false)
-    expect(keepsTypedWord(byLabel(typed, 'total'), 0)).toBe(false)
+    expect(keepsTypedWord(byLabel(typed, '[Total]'), focus('total', { moved: true }))).toBe(true)
+    expect(keepsTypedWord(byLabel(typed, '[Total]'), focus('total', { manual: true }))).toBe(false)
+    expect(keepsTypedWord(byLabel(typed, '[TotalDue]'), focus('total'))).toBe(false)
+    expect(keepsTypedWord(byLabel(typed, 'TOTAL'), focus('total'))).toBe(false)
+    expect(keepsTypedWord(byLabel(typed, 'total'), focus('total'))).toBe(false)
+    expect(keepsTypedWord({ ...byLabel(typed, '[Total]') }, focus('total'))).toBe(false)
+    // A name that needs its brackets is accepted with them: USER is reserved, and a name may not start with a digit.
+    const quoted = f.documents.create('quoted.sql', 'SELECT user', 'master')
+    const quotedRange = { start: { line: 0, character: 7 }, end: { line: 0, character: 11 } }
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items: [
+      { label: '[User]', kind: 5, filterText: 'User', textEdit: { range: quotedRange, newText: '[User]' } },
+      { label: '[2020Sales]', kind: 5, filterText: '2020Sales', textEdit: { range: quotedRange, newText: '[2020Sales]' } }
+    ] } })
+    const reservedList = await f.complete(quoted.id, { lineNumber: 1, column: 12 } as Monaco.Position)
+    expect(keepsTypedWord(byLabel(reservedList, '[User]'), focus('user'))).toBe(false)
+    expect(keepsTypedWord(byLabel(reservedList, '[User]'), focus('[user'))).toBe(true)
+    expect(keepsTypedWord(byLabel(reservedList, '[2020Sales]'), focus('2020sales'))).toBe(false)
   })
 
   it('re-ranks a complete answer as the word grows, without asking the backend again', async () => {

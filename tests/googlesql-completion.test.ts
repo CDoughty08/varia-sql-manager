@@ -465,6 +465,11 @@ describe('GoogleSQL scope reader', () => {
     expect(read('SELECT a-1abc.b| FROM t').site).toEqual({ kind: 'none' })
     expect(read('SELECT t.x-1abc| FROM t').site).toEqual({ kind: 'expression' })
     expect(read('SELECT gcp-123abc| FROM t').site).toEqual({ kind: 'expression' })
+    // A word after a complete select item is its alias or a keyword (Enter keeps a new alias, suggest-enter.ts).
+    for (const sql of ['SELECT COUNT(*) n|', 'SELECT a.b x|', 'SELECT DISTINCT a b|', "SELECT 'x' label|", 'SELECT a, NULL n|', 'SELECT CASE WHEN a THEN 1 END s|', 'SELECT (SELECT a b|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'expression', selectItemEnd: true })
+    for (const sql of ['SELECT a x y|', 'SELECT x|', 'SELECT a + b|', 'SELECT a, b|', 'SELECT a FROM t WHERE b c|', 'SELECT CASE WHEN a THEN b E|', 'SELECT a AS b c|', 'SELECT f(a b|'])
+      expect(read(sql).site, sql).not.toEqual({ kind: 'expression', selectItemEnd: true })
 
     // [Low 1] Scientific-notation-like segment after a dashed-digit project (`my-project-123456.2024e1`).
     expect(read('SELECT * FROM my-project-123456.2024e1|')).toMatchObject({

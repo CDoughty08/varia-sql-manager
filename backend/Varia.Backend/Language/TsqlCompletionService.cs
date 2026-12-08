@@ -237,10 +237,8 @@ internal static class TsqlCompletionService
                 break;
         }
 
-        // Whether the word is a new name changes as it grows (`or` is a keyword, `ord` an alias), so such a site's list is
-        // always asked for again rather than reused.
-        var result = FinalizeResult(candidates, ctx.Typed, incomplete || ctx.NewNameSite);
-        return ctx.NewName ? result with { NewName = true } : result;
+        var result = FinalizeResult(candidates, ctx.Typed, incomplete);
+        return ctx.NameFollowers is { } followers ? result with { NameFollowers = followers } : result;
     }
 
     private sealed record Candidate(LanguageCompletionItem Item, int GroupPriority, string MatchTarget);

@@ -15,7 +15,8 @@ import { isLiveConnection } from '../services/connection-availability'
 import type { BackendStateService } from '../services/backend'
 import type { IndexStateStore } from './IndexCompletionService'
 import { definitionErrors } from './definition'
-import { bareName, markNewName, markTypedWord, watchSuggestFocus } from './suggest-enter'
+import { reservedKeywords } from '../../../shared/sql/lexer'
+import { markListed, watchSuggestFocus } from './suggest-enter'
 
 type LanguageApi = Pick<VariaApi, 'languageStatus' | 'languageComplete' | 'languageHover' | 'languageClose' | 'languageRefresh'> & Partial<Pick<VariaApi, 'languageDiagnostics' | 'languageDefinition' | 'languageLookup' | 'languageCancel'>>
 interface SqlResolveMeta {
@@ -134,7 +135,7 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
         // Every list is returned as incomplete so Monaco asks again as the word grows; a complete backend answer is then
         // re-ranked against the longer word here instead of going back to the backend (see `reuseCompletion`).
         const reused = context.triggerKind === 2 ? reuseCompletion(this.completionCache, capture) : undefined
-        if (reused) return { incomplete: true, suggestions: listSuggestions(monaco, model, position, reused, false, resolveContext, this.resolveMeta) }
+        if (reused) return { incomplete: true, suggestions: listSuggestions(monaco, model, position, reused.items, reused.nameFollowers, resolveContext, this.resolveMeta) }
         this.completionCache = undefined
         const pending = this.begin(`${capture.request.documentId}:completion`, token)
         if (!pending) return { suggestions: [], incomplete: true }
@@ -179,13 +180,11 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
           }
           if (!result.ok) { this.failure(capture.request.documentId, result.error); return { suggestions: [] } }
           this.failure(capture.request.documentId)
-          // A site where a new name may go answers incomplete, so its list is asked for again as the word grows (suggest-enter.ts).
-          const newName = result.value.newName === true
           if (!result.value.isIncomplete && !(connId && this.isInitialIndexBuilding(connId))) {
             this.completionCache = { model, documentId: capture.request.documentId, key: capture.key, epoch: capture.epoch,
-              text: capture.request.text, position: capture.request.position, items: result.value.items }
+              text: capture.request.text, position: capture.request.position, items: result.value.items, nameFollowers: result.value.nameFollowers }
           }
-          return { incomplete: true, suggestions: listSuggestions(monaco, model, position, result.value.items, newName, resolveContext, this.resolveMeta) }
+          return { incomplete: true, suggestions: listSuggestions(monaco, model, position, result.value.items, result.value.nameFollowers, resolveContext, this.resolveMeta) }
         } catch (error) {
           if (this.current(capture, token)) this.failure(capture.request.documentId, message(error))
           return { suggestions: [] }
@@ -1076,6 +1075,8 @@ function toMonacoRange(range: LanguageRange): Monaco.IRange {
 interface CompletionCache {
   readonly model: Monaco.editor.ITextModel; readonly documentId: string; readonly key: string; readonly epoch: number
   readonly text: string; readonly position: LanguageRequest['position']; readonly items: readonly LanguageCompletionItem[]
+  /** Where a new name may be written at the cached word: the site stays the same while the word grows. */
+  readonly nameFollowers?: readonly string[]
 }
 // Whatever Monaco's default word pattern counts as part of a word, plus SQL's @, # and $: typing one keeps the cache.
 const identifierCharacters = /^[^\s`~!%^&*()\-=+[{\]}\\|;:'",.<>/?]*$/u
@@ -1092,18 +1093,19 @@ function offsetOf(text: string, position: LanguageRequest['position']): number {
  * The cached answer, still right for this request when the only edit since is identifier characters typed at its cursor
  * on the same line, in the same document, context and epoch. Its edit ranges then end that much further along.
  */
-function reuseCompletion(cache: CompletionCache | undefined, capture: Capture): LanguageCompletionItem[] | undefined {
+function reuseCompletion(cache: CompletionCache | undefined, capture: Capture): Pick<CompletionCache, 'items' | 'nameFollowers'> | undefined {
   const { documentId, text, position } = capture.request
   if (!cache || cache.model !== capture.model || cache.documentId !== documentId || cache.key !== capture.key || cache.epoch !== capture.epoch
     || position.line !== cache.position.line || position.character < cache.position.character) return
   const before = offsetOf(cache.text, cache.position), delta = position.character - cache.position.character
   if (before < 0 || text.length !== cache.text.length + delta || !text.startsWith(cache.text.slice(0, before))
     || !text.endsWith(cache.text.slice(before)) || !identifierCharacters.test(text.slice(before, before + delta))) return
-  return cache.items.map(item => {
+  const items = cache.items.map(item => {
     const range = item.textEdit?.range
     if (!range || range.end.line !== position.line || range.end.character < cache.position.character) return item
     return { ...item, textEdit: { ...item.textEdit!, range: { start: range.start, end: { line: range.end.line, character: range.end.character + delta } } } }
   })
+  return { items, nameFollowers: cache.nameFollowers }
 }
 /** A completion's name without SQL Server's brackets or double quotes, as the backend's `UnquoteCompletion` reads it. */
 function unquoteSqlName(value: string): string {
@@ -1282,21 +1284,18 @@ function sqlMetaForItem(
   return { ...context, database, schema, name, kind: item.kind }
 }
 
-/**
- * A list's suggestions, marked for Enter (`suggest-enter.ts`): every one when the backend read the word as a possible new
- * name, and any that is the typed word but for case and brackets.
- */
+/** A list's suggestions, marked for Enter (`suggest-enter.ts`) with the new-name site the backend read at the word, if any. */
 function listSuggestions(
   monaco: typeof Monaco,
   model: Monaco.editor.ITextModel,
   position: Monaco.Position,
   items: readonly LanguageCompletionItem[],
-  newName: boolean,
+  nameFollowers: readonly string[] | undefined,
   resolveContext?: { readonly connectionId: string; readonly connectionKey: string; readonly backendEpoch: number; readonly database: string },
   resolveMeta?: WeakMap<Monaco.languages.CompletionItem, SqlResolveMeta>
 ): Monaco.languages.CompletionItem[] {
   const suggestions = completionSuggestions(monaco, model, position, items, resolveContext, resolveMeta)
-  if (newName) markNewName(suggestions)
+  markListed(suggestions, reservedKeywords, nameFollowers && { followers: nameFollowers, reserved: reservedKeywords })
   watchSuggestFocus(monaco, model)
   return suggestions
 }
@@ -1346,8 +1345,6 @@ function completionSuggestions(
       const meta = sqlMetaForItem(item, qualifier, resolveContext)
       if (meta) resolveMeta.set(monacoItem, meta)
     }
-    // Accepting it would only re-case or bracket what was typed; a snippet or a qualified name inserts more.
-    if (exact && !monacoItem.insertTextRules && bareName(monacoItem.insertText) === bareName(typed)) markTypedWord(monacoItem)
     return [monacoItem]
   })
 }

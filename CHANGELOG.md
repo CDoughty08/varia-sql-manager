@@ -4,7 +4,7 @@
 
 #### Query editor
 
-- **Enter accepts IntelliSense suggestions:** Enter now accepts the highlighted suggestion in SQL and BigQuery editors, as Tab does. It still starts a new line when accepting would only keep what you typed: a name typed in full, or a new name such as the alias `o` in `FROM dbo.Orders o` (until you arrow to a suggestion). Tools › Options › Text Editor › Monaco Advanced › Accept IntelliSense suggestion on Enter switches it to On (always accept) or Off (Tab only).
+- **Enter accepts IntelliSense suggestions:** Enter now accepts the highlighted suggestion in SQL and BigQuery editors, as Tab does. In a list that opened as you typed, it still starts a new line when accepting would only keep what you typed: a name typed in full, or a new name such as the alias `o` in `FROM dbo.Orders o` (until you arrow to a suggestion); a longer word that starts a clause keyword, such as `wh`, still accepts `WHERE`, and a list opened with Ctrl+Space always accepts. Tools › Options › Text Editor › Monaco Advanced › Accept IntelliSense suggestion on Enter switches it to On (always accept) or Off (Tab only).
 
 ## [0.11.0] - 2026-12-07
 

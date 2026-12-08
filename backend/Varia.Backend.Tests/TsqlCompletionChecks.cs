@@ -199,9 +199,10 @@ internal static class TsqlCompletionChecks
                 && !Has(afterFrom, "INT"),
                 "AfterFromTable completes valid FROM/JOIN continuation keywords");
 
-            // A word that may be a new alias is marked, so Enter keeps it (`o` never becomes `ORDER BY`); a clause keyword after
-            // an alias, an expression or an empty word is not.
-            foreach (var aliasSite in new[]
+            // Where a new name may go, the answer names the keywords that can follow there, from which the renderer decides whether
+            // Enter keeps the word (`o` never becomes `ORDER BY`, while `wh` still accepts WHERE); the site does not change as the
+            // word grows, so the answer is not made incomplete for it.
+            foreach (var nameSite in new[]
             {
                 "SELECT * FROM dbo.Orders o|", "SELECT * FROM Orders o|", "SELECT * FROM [dbo].[Orders] o|", "SELECT * FROM @t x|",
                 "SELECT * FROM dbo.Orders o JOIN dbo.Customers c|", "SELECT * FROM dbo.Orders, dbo.Customers c|",
@@ -214,30 +215,33 @@ internal static class TsqlCompletionChecks
                 "DECLARE @tot|", "DECLARE @a INT, @tot|", "WITH c|", "WITH a AS (SELECT 1 AS n), b|",
                 "CREATE TABLE dbo.T (Id|", "CREATE TABLE dbo.T (a INT, b|", "DECLARE @t TABLE (a INT, b|",
                 "SELECT * FROM dbo.Orders ord|", "SELECT * FROM dbo.Orders [order|]", "SELECT x [Fr|]",
-                "SELECT CASE WHEN a = 1 THEN 'x' END status|", "SELECT NULL n|"
+                "SELECT CASE WHEN a = 1 THEN 'x' END status|", "SELECT NULL n|",
+                "SELECT * FROM dbo.Orders |", "SELECT * FROM dbo.Orders or|", "SELECT * FROM dbo.Orders ORDER|", "SELECT * FROM dbo.Orders group|",
+                "SELECT * FROM dbo.Orders LEFT|", "SELECT COUNT(*) c|", "SELECT a, b FR|", "SELECT COUNT(*) OV|", "WITH XMLN|",
+                "CREATE TABLE dbo.T (Id INT, CONS|", "CREATE TABLE dbo.T (i|",
+                "SELECT TOP 10 OrderId o|", "SELECT TOP (10) name n|", "SELECT TOP 5 WITH TIES name n|", "SELECT DISTINCT TOP 10 name n|",
+                "SELECT TOP 10 PERCENT name n|", "SELECT TOP (@n) PERCENT WITH TIES name n|"
             })
             {
-                var marked = Complete(aliasSite);
-                check(marked.NewName == true && marked.IsIncomplete, $"a possible new alias is marked so Enter keeps it, and asked for again as it grows: {aliasSite}");
+                var site = Complete(nameSite);
+                check(site.NameFollowers is not null, $"a site where a new name may go names the keywords that can follow there: {nameSite}");
             }
-            // Where a new name may go but the word is a keyword (or its start), or nothing is typed yet, the list is not marked
-            // but is still asked for again: `or` is a keyword, and `ord` that follows it an alias.
-            foreach (var keywordSite in new[]
-            {
-                "SELECT * FROM dbo.Orders |", "SELECT * FROM dbo.Orders or|", "SELECT COUNT(*) c|", "SELECT x AT|",
-                "WITH XMLN|", "CREATE TABLE dbo.T (Id INT, CONS|", "CREATE TABLE dbo.T (i|"
-            })
-            {
-                var keyword = Complete(keywordSite);
-                check(keyword.NewName is null && keyword.IsIncomplete, $"a keyword where a new name may go is not marked, and is asked for again: {keywordSite}");
-            }
+            static bool Follows(LanguageCompletionResult result, string keyword) => result.NameFollowers?.Contains(keyword) == true;
+            var sourceSite = Complete("SELECT * FROM dbo.Orders wh|");
+            check(!sourceSite.IsIncomplete && Follows(sourceSite, "WHERE") && Follows(sourceSite, "ORDER") && Follows(sourceSite, "LEFT") && Follows(sourceSite, "JOIN"),
+                "a source's alias site names the clauses that can follow it, and is not asked for again as the word grows");
+            var selectItemSite = Complete("SELECT COUNT(*) c|");
+            check(Follows(selectItemSite, "FROM") && Follows(selectItemSite, "OVER") && !Follows(selectItemSite, "COLLATE"),
+                "a select item's alias site names the common words that can follow it, not rare ones that would take short aliases");
+            check(Follows(Complete("WITH XMLN|"), "XMLNAMESPACES") && Follows(Complete("CREATE TABLE dbo.T (Id INT, CONS|"), "CONSTRAINT")
+                && Complete("DECLARE @tot|").NameFollowers is { Count: 0 },
+                "a CTE's and a column's name sites name what can follow them; a declared variable's site has nothing to follow");
             foreach (var notAlias in new[]
             {
                 "SELECT * FROM dbo.Orders o W|", "SELECT * FROM dbo.Orders AS o W|", "SELECT * FROM (SELECT 1 AS n) d W|",
                 "SELECT * FROM dbo.Orders o WITH (NOLOCK) W|", "SELECT * FROM dbo.Orders o |", "SELECT * FROM dbo.Ord|",
                 "SELECT o.to| FROM dbo.Orders o", "SELECT CAST(x AS IN|)", "SEL|", "CREATE VIEW v AS SEL|",
-                "SELECT * FROM dbo.Orders ORDER|", "SELECT * FROM dbo.Orders group|", "SELECT * FROM dbo.Orders LEFT|",
-                "SELECT a, b FR|", "SELECT COUNT(*) OV|", "SELECT a, b|", "SELECT a + b|", "SELECT x a b|",
+                "SELECT a, b|", "SELECT a + b|", "SELECT x a b|",
                 "SELECT TOP 10 na|", "SELECT TOP (10) na|", "SELECT TOP 5 WITH TIES na|", "SELECT CASE WHEN a = 1 THEN b E|",
                 "SELECT * FROM dbo.Orders WHERE a = b|", "DECLARE @a INT = @b|", "SET @a = @b|",
                 "WITH a AS (SELECT 1 AS n) SELECT * FROM a WHERE x|", "MERGE dbo.Orders AS t USING dbo.Stage AS s ON t.id = s|",
@@ -245,7 +249,7 @@ internal static class TsqlCompletionChecks
             })
             {
                 var plain = Complete(notAlias);
-                check(plain.NewName is null, $"a suggestion site that is not a new alias is not marked: {notAlias}");
+                check(plain.NameFollowers is null, $"a suggestion site where no new name goes names no followers: {notAlias}");
             }
 
             var stmtStart = Complete("|");

@@ -7,7 +7,7 @@ import { commandDescriptor } from '../src/shared/commands/catalog'
 import { loadMonaco, loadMonacoFor, monacoKeyRows, omittedContextKeys, renderMonacoKeys, reviewedImports, type LoadedMonaco } from './fixtures/monaco-runtime'
 import { monacoKeyRules, monacoRuleWhen } from '../src/shared/commands/monaco-keys.generated'
 import { closePeekCardCommand, peekCardContextKey, registerPeekCardEscape } from '../src/renderer/src/languages/EditorPeekService'
-import { markNewName, markTypedWord, registerSuggestEnter, suggestControllerId, suggestEnterNewLineCommand, suggestKeepsWordContextKey, watchSuggestFocus } from '../src/renderer/src/languages/suggest-enter'
+import { markListed, registerSuggestEnter, suggestControllerId, suggestEnterNewLineCommand, suggestKeepsWordContextKey, watchSuggestFocus } from '../src/renderer/src/languages/suggest-enter'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import { registerEditorBridge, shadowedMonacoChords, unbindShadowedMonacoChords } from '../src/renderer/src/editor/keybinding-bridge'
 import { bridgeRules, defaultRules, nativeChordPrefixes, parseKeySpec, platforms, reservedReason, workbenchRules, type Platform } from '../src/shared/commands/keybindings'
@@ -393,27 +393,53 @@ describe('Monaco runtime keybinding rules', () => {
     const model = monaco.editor.createModel('SELECT * FROM dbo.Orders o', 'sql')
     const editor = monaco.editor.create(node, { model, acceptSuggestionOnEnter: 'smart' })
     try {
-      // The widget's events are internal: this fails when a Monaco upgrade moves them.
-      const widget = (editor.getContribution(suggestControllerId) as unknown as { widget: { value: { _onDidFocus: { fire(event: unknown): void }; _onDidHide: { fire(event: unknown): void } } } }).widget.value
+      // The widget's events and the suggest model's state are internal: this fails when a Monaco upgrade moves them.
+      const controller = editor.getContribution(suggestControllerId) as unknown as { widget: { value: { _onDidFocus: { fire(event: unknown): void }; _onDidHide: { fire(event: unknown): void } } }; model: { state: number } }
+      const widget = controller.widget.value
       expect(typeof widget._onDidFocus.fire).toBe('function')
+      expect(controller.model.state).toBe(0)
       watchSuggestFocus(monaco, model)
       watchSuggestFocus(monaco, model)
+      editor.setPosition({ lineNumber: 1, column: 27 })
       const keyValue = () => (editor as unknown as { _contextKeyService: { getContextKeyValue(key: string): unknown } })._contextKeyService.getContextKeyValue(suggestKeepsWordContextKey)
-      const alias = { label: 'ON', insertText: 'ON' } as Monaco.languages.CompletionItem, typed = { label: 'o', insertText: 'o' } as Monaco.languages.CompletionItem
-      markNewName([alias])
-      markTypedWord(typed)
-      // The fields Monaco's own Smart reads from the focused item, beside the provider's suggestion.
+      const alias = { label: 'ON', insertText: 'ON' } as Monaco.languages.CompletionItem, typed = { label: 'O', insertText: 'O' } as Monaco.languages.CompletionItem
+      markListed([alias], new Set(['ON']), { followers: ['ON', 'ORDER'], reserved: new Set(['ON']) })
+      markListed([typed], new Set(['ON']))
+      // The fields Monaco's own Smart reads from the focused item, beside the provider's suggestion; the word runs from its
+      // edit's start to the caret.
       const at = { lineNumber: 1, column: 26 }, end = { lineNumber: 1, column: 27 }
       const focus = (completion: object, index: number) => widget._onDidFocus.fire({ item: { completion, editStart: at, editInsertEnd: end, editReplaceEnd: end, provider: {} }, index })
-      focus(alias, 0)
-      expect(keyValue()).toBe(true)
-      // A suggestion the user arrowed to is accepted, unless it is the typed word itself.
-      focus(alias, 1)
-      expect(keyValue()).toBe(false)
+      const type = (text: string) => editor.executeEdits('test', [{ range: monaco.Range.fromPositions(editor.getPosition()!), text }])
+      const replaceWord = (word: string) => {
+        editor.executeEdits('test', [{ range: new monaco.Range(1, 26, 1, model.getLineMaxColumn(1)), text: word }])
+        editor.setPosition({ lineNumber: 1, column: model.getLineMaxColumn(1) })
+      }
       focus(typed, 4)
       expect(keyValue()).toBe(true)
       widget._onDidHide.fire(widget)
       expect(keyValue()).toBe(false)
+      focus(alias, 0)
+      expect(keyValue()).toBe(true)
+      // Moving through the list accepts, also back on the first suggestion; typing starts over.
+      focus(alias, 1)
+      expect(keyValue()).toBe(false)
+      focus(alias, 0)
+      expect(keyValue()).toBe(false)
+      type('x')
+      focus(alias, 0)
+      expect(keyValue()).toBe(true)
+      // The word is read as it is now: `or` starts ORDER, which can follow.
+      replaceWord('or')
+      focus(alias, 0)
+      expect(keyValue()).toBe(false)
+      // A list opened with Ctrl+Space accepts, as with Monaco's own Smart.
+      replaceWord('o')
+      focus(alias, 0)
+      expect(keyValue()).toBe(true)
+      Object.defineProperty(controller.model, 'state', { configurable: true, get: () => 1 })
+      focus(alias, 0)
+      expect(keyValue()).toBe(false)
+      Reflect.deleteProperty(controller.model, 'state')
       focus({ label: 'x', insertText: 'x' }, 0)
       expect(keyValue()).toBe(false)
       // With Enter on On, Monaco's own rule always accepts; on Off it never does.

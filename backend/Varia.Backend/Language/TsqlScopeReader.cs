@@ -88,8 +88,7 @@ internal sealed record TsqlCompletionContext(
     IReadOnlyDictionary<string, LocalVariable> ScalarVariables,
     bool InOutputClause,
     bool InOrderBy,
-    bool NewNameSite = false,
-    bool NewName = false);
+    IReadOnlyList<string>? NameFollowers = null);
 
 /// <summary>Full in-process reading of a T-SQL document at a hover position.</summary>
 internal sealed record TsqlHoverContext(
@@ -236,7 +235,7 @@ internal static class TsqlScopeReader
         // 6. Classify the caret site from token context + statement scope.
         var (site, objHint, qualifierParts, memberIsObject, insertTarget, inOrderBy, inOutput) =
             ClassifySite(text, tokens, stmtFrom, stmtTo, replaceStart, typed, quoted, beforeWordIdx, stmtScope);
-        var (newNameSite, newName) = NewNameAt(tokens, site, beforeWordIdx, stmtFrom, typed, quoted);
+        var nameFollowers = NameFollowersAt(tokens, site, beforeWordIdx, stmtFrom);
 
         // If cursor is in a DML OUTPUT clause, expose inserted / deleted virtual tables with DML target's schema.
         var sources = stmtScope.Sources;
@@ -280,8 +279,7 @@ internal static class TsqlScopeReader
             scalarVars,
             inOutput,
             inOrderBy,
-            newNameSite,
-            newName);
+            nameFollowers);
     }
 
     internal static TsqlHoverContext? ReadHover(string text, LanguagePosition position, string? defaultDatabase, CancellationToken cancellationToken = default) =>
@@ -558,8 +556,10 @@ internal static class TsqlScopeReader
                 var isWithBody = activeStatement == TSqlTokenType.With && prevNonTrivia == TSqlTokenType.RightParenthesis;
                 var isSubClause = token.TokenType switch
                 {
+                    // `TOP 5 WITH TIES` belongs to its SELECT too.
                     TSqlTokenType.With => activeStatement != TSqlTokenType.None
-                        && prevNonTrivia is TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier or TSqlTokenType.AsciiStringOrQuotedIdentifier or TSqlTokenType.RightParenthesis,
+                        && (prevNonTrivia is TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier or TSqlTokenType.AsciiStringOrQuotedIdentifier or TSqlTokenType.RightParenthesis
+                            || (NextNonTrivia(tokens, i) is var ties and >= 0 && string.Equals(tokens[ties].Text, "TIES", StringComparison.OrdinalIgnoreCase))),
                     TSqlTokenType.Set => activeStatement is TSqlTokenType.Update or TSqlTokenType.Merge,
                     TSqlTokenType.Select => isWithBody || prevNonTrivia is TSqlTokenType.Union or TSqlTokenType.All or TSqlTokenType.Except or TSqlTokenType.Intersect or TSqlTokenType.As or TSqlTokenType.RightParenthesis or TSqlTokenType.Into or TSqlTokenType.Insert,
                     TSqlTokenType.Insert or TSqlTokenType.Update or TSqlTokenType.Delete => isWithBody || prevNonTrivia is TSqlTokenType.Then || (prevNonTriviaIdx >= 0 && IsContextKeyword(tokens[prevNonTriviaIdx], "MATCHED")),
@@ -2323,25 +2323,13 @@ internal static class TsqlScopeReader
     }
 
     /// <summary>
-    /// Whether the caret is where a new name may be written (<c>Site</c>) and the word there may be one (<c>Name</c>): a
-    /// source's alias (`FROM dbo.Orders o`, `JOIN (...) d`, `MERGE dbo.Target t`, `USING src s`), an alias after `AS`, a select
-    /// item's alias without `AS` (`SELECT COUNT(*) cnt`), a declared variable, a CTE's name or a table definition's column.
-    /// Enter keeps such a word instead of accepting a suggestion, so `o` never becomes `ORDER BY`. An unquoted reserved
-    /// keyword, or the start of a keyword that can follow there, is never a name; whether the word is one changes as it grows,
-    /// so a site's list is always asked for again.
+    /// The keywords that can follow where a new name may be written, or null where none goes: a source's alias
+    /// (`FROM dbo.Orders o`, `JOIN (...) d`, `MERGE dbo.Target t`, `USING src s`), an alias after `AS`, a select item's alias
+    /// without `AS` (`SELECT COUNT(*) cnt`), a declared variable, a CTE's name or a table definition's column. The renderer
+    /// decides from them, as the word grows, whether Enter keeps the word rather than accepting a suggestion (suggest-enter.ts):
+    /// the site does not change while the word grows, so a list made for it can be reused.
     /// </summary>
-    internal static (bool Site, bool Name) NewNameAt(IList<TSqlParserToken> tokens, TsqlSiteKind site, int prevIdx, int stmtFrom, string typed, bool quoted)
-    {
-        var followers = NewNameFollowers(tokens, site, prevIdx, stmtFrom);
-        if (followers is null) return (false, false);
-        if (typed.Length == 0) return (true, false);
-        var keyword = !quoted && (TsqlCatalog.ReservedKeywords.Contains(typed)
-            || followers.Any(follower => follower.StartsWith(typed, StringComparison.OrdinalIgnoreCase)));
-        return (true, !keyword);
-    }
-
-    /// <summary>The keywords that can follow at a new-name site (whose starts are not names), or null where no new name goes.</summary>
-    private static string[]? NewNameFollowers(IList<TSqlParserToken> tokens, TsqlSiteKind site, int prevIdx, int stmtFrom)
+    internal static IReadOnlyList<string>? NameFollowersAt(IList<TSqlParserToken> tokens, TsqlSiteKind site, int prevIdx, int stmtFrom)
     {
         if (prevIdx < 0 || tokens[prevIdx].Offset < stmtFrom || site is TsqlSiteKind.None or TsqlSiteKind.Member) return null;
         var prev = tokens[prevIdx];
@@ -2354,13 +2342,17 @@ internal static class TsqlScopeReader
         var mergeSource = site == TsqlSiteKind.Expression && InMergeSource(tokens, prevIdx, stmtFrom);
         if (prev.TokenType == TSqlTokenType.As)
             return site == TsqlSiteKind.Expression && (clause is TSqlTokenType.Select or TSqlTokenType.From or TSqlTokenType.Join || mergeSource) ? [] : null;
-        if (site == TsqlSiteKind.AfterFromTable || mergeSource) return IsSourceAliasSite(tokens, prevIdx, stmtFrom) ? [] : null;
+        if (site == TsqlSiteKind.AfterFromTable || mergeSource) return IsSourceAliasSite(tokens, prevIdx, stmtFrom) ? SourceFollowers : null;
         return site == TsqlSiteKind.Expression && clause == TSqlTokenType.Select && IsSelectItemEnd(tokens, prevIdx, stmtFrom) ? SelectItemFollowers : null;
     }
 
-    /// <summary>Words that can follow a select item: typing the start of one there is not taken for an alias (`SELECT a, b FR`).</summary>
+    /// <summary>Words that can follow a source: typing the start of one there is not taken for an alias (`FROM dbo.Orders wh`).</summary>
+    private static readonly string[] SourceFollowers =
+        ["WHERE", "GROUP", "HAVING", "ORDER", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "OUTER", "JOIN", "ON", "AS", "WITH", "PIVOT",
+         "UNPIVOT", "TABLESAMPLE", "FOR", "OPTION", "UNION", "EXCEPT", "INTERSECT", "USING", "OUTPUT", "WINDOW"];
+    /// <summary>Common words that can follow a select item: typing the start of one there is not taken for an alias (`SELECT a, b FR`).</summary>
     private static readonly string[] SelectItemFollowers =
-        ["FROM", "INTO", "WHERE", "GROUP", "HAVING", "ORDER", "UNION", "EXCEPT", "INTERSECT", "OPTION", "FOR", "COLLATE", "AS", "OVER", "WINDOW", "WITHIN", "AT"];
+        ["FROM", "INTO", "WHERE", "GROUP", "HAVING", "ORDER", "UNION", "OPTION", "FOR", "AS", "OVER", "END", "ELSE"];
     private static readonly string[] CteFollowers = ["XMLNAMESPACES"];
     private static readonly string[] ColumnFollowers = ["CONSTRAINT", "PRIMARY", "UNIQUE", "INDEX", "CHECK", "FOREIGN", "PERIOD"];
 
@@ -2396,8 +2388,9 @@ internal static class TsqlScopeReader
         var beforeType = before >= 0 && tokens[before].Offset >= stmtFrom ? tokens[before].TokenType : TSqlTokenType.None;
         if (IsQuotedOrPlainIdent(prev) || prev.TokenType == TSqlTokenType.Variable)
         {
-            // After `x AS a`, `x a`, `COUNT(*) a` or `TOP 5 WITH TIES`, `prev` is no expression's end.
-            if (before >= 0 && (IsQuotedOrPlainIdent(tokens[before]) || IsLiteral(beforeType)
+            // After `x AS a`, `x a`, `COUNT(*) a` or `TOP 5 WITH TIES`, `prev` is no expression's end; after TOP's argument
+            // (`TOP 10 name`, `TOP (10) name`, `TOP 5 PERCENT WITH TIES name`) it is the first item.
+            if (before >= 0 && !EndsTopArgument(tokens, before, stmtFrom) && (IsQuotedOrPlainIdent(tokens[before]) || IsLiteral(beforeType)
                 || beforeType is TSqlTokenType.Variable or TSqlTokenType.RightParenthesis or TSqlTokenType.As or TSqlTokenType.With)) return false;
         }
         else if (prev.TokenType == TSqlTokenType.RightParenthesis)
@@ -2422,6 +2415,23 @@ internal static class TsqlScopeReader
             else if (t == TSqlTokenType.Select) return true;
         }
         return false;
+    }
+
+    /// <summary>`idx` ends a SELECT's TOP clause: `TOP 10`, `TOP (10)`, with an optional PERCENT and WITH TIES.</summary>
+    private static bool EndsTopArgument(IList<TSqlParserToken> tokens, int idx, int stmtFrom)
+    {
+        if (string.Equals(tokens[idx].Text, "TIES", StringComparison.OrdinalIgnoreCase))
+        {
+            var with = PrevNonTrivia(tokens, idx);
+            if (with < 0 || tokens[with].Offset < stmtFrom || tokens[with].TokenType != TSqlTokenType.With) return false;
+            idx = PrevNonTrivia(tokens, with);
+        }
+        if (idx >= 0 && tokens[idx].Offset >= stmtFrom && string.Equals(tokens[idx].Text, "PERCENT", StringComparison.OrdinalIgnoreCase)) idx = PrevNonTrivia(tokens, idx);
+        if (idx < 0 || tokens[idx].Offset < stmtFrom) return false;
+        var argument = tokens[idx].TokenType == TSqlTokenType.RightParenthesis ? MatchingOpenParen(tokens, idx, stmtFrom)
+            : IsLiteral(tokens[idx].TokenType) ? idx : -1;
+        var top = argument < 0 ? -1 : PrevNonTrivia(tokens, argument);
+        return top >= 0 && tokens[top].Offset >= stmtFrom && tokens[top].TokenType == TSqlTokenType.Top;
     }
 
     private static bool IsLiteral(TSqlTokenType type) =>

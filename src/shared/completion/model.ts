@@ -53,7 +53,8 @@ export type CompletionSite =
   | { readonly kind: 'none' }
   | { readonly kind: 'object'; readonly qualifier: readonly string[] }
   | { readonly kind: 'member'; readonly qualifier: readonly string[] }
-  | { readonly kind: 'expression' }
+  /** selectItemEnd: the word follows a complete select item (`SELECT COUNT(*) n`), so it is that item's alias or a keyword. */
+  | { readonly kind: 'expression'; readonly selectItemEnd?: boolean }
   | { readonly kind: 'afterFromTable'; readonly hasAlias?: boolean; readonly inJoin?: boolean; readonly mergeUsing?: boolean }
   | { readonly kind: 'statementStart' }
   | { readonly kind: 'castType' }
