@@ -50,13 +50,13 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     const objectSearch = new FakeSearchStore({
       documents: {
         s1: {
-          id: 's1', connectionId: 'c1', text: 'Orders', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false,
-          asked: { text: 'Orders', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+          id: 's1', connectionId: 'c1', text: 'Orders', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true,
+          asked: { text: 'Orders', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true },
           result: { hits: sampleHits, total: sampleHits.length, partial: false, elapsedMs: 3, index: indexStatus },
           current: 0
         },
         s2: {
-          id: 's2', connectionId: 'c2', text: 'Other', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false
+          id: 's2', connectionId: 'c2', text: 'Other', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true
         }
       },
       indexes: {
@@ -168,8 +168,8 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     const objectSearch = new FakeSearchStore({
       documents: {
         s1: {
-          id: 's1', connectionId: 'c1', allServers: true, text: 'Table', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false,
-          asked: { text: 'Table', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+          id: 's1', connectionId: 'c1', allServers: true, text: 'Table', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true,
+          asked: { text: 'Table', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true },
           servers,
           result: { hits: mergedHits, total: mergedHits.length, partial: false, elapsedMs: 5, index: indexStatus },
           current: 0
@@ -252,8 +252,8 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     const objectSearch = new FakeSearchStore({
       documents: {
         s1: {
-          id: 's1', connectionId: 'c1', allServers: true, text: 'Orders', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false,
-          asked: { text: 'Orders', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+          id: 's1', connectionId: 'c1', allServers: true, text: 'Orders', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true,
+          asked: { text: 'Orders', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true },
           collapsed: ['c1', 'c2'],
           servers: [
             { connectionId: 'c1', label: 'srv-a', result: { hits: [hitA], total: 1, partial: false, elapsedMs: 1, index: indexStatus } },
@@ -324,8 +324,8 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     const objectSearch = new FakeSearchStore({
       documents: {
         s1: {
-          id: 's1', connectionId: 'c1', text: 'First', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false,
-          asked: { text: 'First', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+          id: 's1', connectionId: 'c1', text: 'First', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true,
+          asked: { text: 'First', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true },
           result: { hits: hitsA, total: hitsA.length, partial: false, elapsedMs: 3, index: indexStatus },
           current: 0
         }
@@ -410,7 +410,7 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
           s1: {
             ...snap.documents.s1!,
             text: 'None',
-            asked: { text: 'None', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+            asked: { text: 'None', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true },
             result: { hits: [], total: 0, partial: false, elapsedMs: 1, index: indexStatus },
             current: undefined
           }
@@ -429,7 +429,7 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
           s1: {
             ...snap.documents.s1!,
             text: 'Second',
-            asked: { text: 'Second', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+            asked: { text: 'Second', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true },
             result: { hits: hitsB, total: hitsB.length, partial: false, elapsedMs: 2, index: indexStatus },
             current: 0
           }
@@ -467,8 +467,8 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     const objectSearch = new FakeSearchStore({
       documents: {
         s1: {
-          id: 's1', connectionId: 'c1', text: 'Proc', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false,
-          asked: { text: 'Proc', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+          id: 's1', connectionId: 'c1', text: 'Proc', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true,
+          asked: { text: 'Proc', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true },
           result: { hits, total: hits.length, partial: false, elapsedMs: 3, index: indexStatus },
           current: 0
         }
@@ -537,5 +537,77 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     expect(objectSearch.getSnapshot().documents.s1?.text).toBe('')
     expect(document.activeElement).toBe(input)
     expect(host.querySelector('button[aria-label="Clear search"]')).toBeNull()
+  })
+
+  it('renders Ignore object declaration toggle in tab mode and checkbox in pane options, disabling it in Names scope', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const indexStatus = { state: 'ready' as const, objects: 10, modules: 2, databases: 1, indexed: 1, definitions: true, cut: 0, skipped: [] }
+    const objectSearch = new FakeSearchStore({
+      documents: {
+        s1: {
+          id: 's1', connectionId: 'c1', text: 'Sales', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true,
+          result: { hits: [], total: 0, partial: false, elapsedMs: 1, index: indexStatus }
+        }
+      },
+      indexes: { c1: { connectionId: 'c1', done: 1, total: 1, objects: 10, status: indexStatus } },
+      paneFocus: 0
+    })
+    const connections = new SnapshotStore([
+      { id: 'c1', server: 'srv-1', displayName: 'srv-1', database: 'master', options: { server: 'srv-1', database: 'master', authentication: 'sql', trustServerCertificate: false }, lost: false }
+    ])
+    const searchDetails = Object.assign(new SnapshotStore({ hidden: true, size: 0.35 }), { show: vi.fn(), setHidden: vi.fn(), setSize: vi.fn() })
+    const workbench = {
+      objectSearch,
+      theme: Object.assign(new SnapshotStore({ type: 'dark' }), { accent: (c: string | undefined) => c }),
+      connections: Object.assign(connections, { get: (id: string) => connections.getSnapshot().find(item => item.id === id), live: () => connections.getSnapshot(), isLive: () => true }),
+      explorer: {},
+      commands: { execute: vi.fn(), reportError: vi.fn() },
+      platform: 'win32',
+      searchDetails,
+      menuTargets: { register: vi.fn() }
+    } as unknown as Workbench
+
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    // 1. Tab layout: toggle button defaults pressed and enabled in 'all' scope; clicking toggles ignoreDeclaration to false.
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench, children: createElement(SearchPanel, { searchId: 's1', layout: 'tab' }) }))
+    })
+    const tabToggle = host.querySelector<HTMLButtonElement>('button[aria-label="Ignore object declaration"]')
+    expect(tabToggle).not.toBeNull()
+    expect(tabToggle?.getAttribute('aria-pressed')).toBe('true')
+    expect(tabToggle?.disabled).toBe(false)
+    await act(async () => { tabToggle!.click() })
+    expect(objectSearch.getSnapshot().documents.s1?.ignoreDeclaration).toBe(false)
+    expect(tabToggle?.getAttribute('aria-pressed')).toBe('false')
+
+    // Switching scope to 'names' disables the toggle while preserving its underlying boolean state.
+    await act(async () => { objectSearch.setQuery('s1', { scope: 'names', ignoreDeclaration: true }) })
+    expect(tabToggle?.disabled).toBe(true)
+    expect(tabToggle?.getAttribute('aria-pressed')).toBe('false')
+    await act(async () => { objectSearch.setQuery('s1', { scope: 'definitions' }) })
+    expect(tabToggle?.disabled).toBe(false)
+    expect(tabToggle?.getAttribute('aria-pressed')).toBe('true')
+
+    // 2. Pane layout: Search options button is NOT marked active for default ignoreDeclaration=true,
+    //    becomes active when unchecked in definitions/all scope, and is disabled in names scope.
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench, children: createElement(SearchPanel, { searchId: 's1', layout: 'pane' }) }))
+    })
+    const optionsBtn = host.querySelector<HTMLButtonElement>('button[aria-label^="Search options"]')
+    expect(optionsBtn?.getAttribute('aria-label')).toBe('Search options')
+    const checkbox = Array.from(host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
+      .find(el => el.parentElement?.textContent?.includes('Ignore object declaration'))
+    expect(checkbox).toBeDefined()
+    expect(checkbox?.checked).toBe(true)
+    expect(checkbox?.disabled).toBe(false)
+    await act(async () => { checkbox!.click() })
+    expect(objectSearch.getSnapshot().documents.s1?.ignoreDeclaration).toBe(false)
+    expect(host.querySelector<HTMLButtonElement>('button[aria-label^="Search options"]')?.getAttribute('aria-label')).toBe('Search options: active')
+    await act(async () => { objectSearch.setQuery('s1', { scope: 'names' }) })
+    expect(checkbox?.disabled).toBe(true)
+    expect(host.querySelector<HTMLButtonElement>('button[aria-label^="Search options"]')?.getAttribute('aria-label')).toBe('Search options')
   })
 })

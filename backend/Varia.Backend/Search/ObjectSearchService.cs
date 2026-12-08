@@ -1253,7 +1253,7 @@ internal sealed partial class ObjectSearchService : IDisposable
             kinds = list.ToHashSet(StringComparer.Ordinal);
         }
         return new(args.Text, args.CaseSensitive ?? false, args.WholeWord ?? false, args.Regex ?? false, scope != "definitions", scope != "names", kinds, args.Database, args.Limit ?? DefaultLimit, args.Match == "fuzzy",
-            args.Project, args.Dataset);
+            args.Project, args.Dataset, args.IgnoreDeclaration ?? true);
     }
 
     private static RequestException Invalid(string what) => new("INVALID_PARAMS", "Invalid object search request: " + what);

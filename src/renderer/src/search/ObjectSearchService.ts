@@ -47,6 +47,8 @@ export interface SearchQueryState {
   readonly regex: boolean
   /** Fuzzy Match: names also match approximately (typos, sound-alikes); off in effect while Regex is on. */
   readonly fuzzy: boolean
+  /** Skip a SQL module's own CREATE/ALTER name header when matching definitions (default true; off in effect when scope is Names). */
+  readonly ignoreDeclaration: boolean
   readonly scope: SearchScope
   /** The type filters chosen (searchTypes); none searches every kind. */
   readonly types: readonly SearchType[]
@@ -502,7 +504,7 @@ interface Fanout {
   /** Set by Stop so still-pending servers in this fanout do not start new cold scans when they land. */
   stoppedCold?: boolean
 }
-const emptyQuery: SearchQueryState = { text: '', caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, scope: 'all', types: [] }
+const emptyQuery: SearchQueryState = { text: '', caseSensitive: false, wholeWord: false, regex: false, fuzzy: false, ignoreDeclaration: true, scope: 'all', types: [] }
 /** A connected server Search Objects indexes: SQL Server's catalogs, or BigQuery's projects through its REST API. */
 const live = (connection: LiveConnection | undefined): connection is LiveConnection => isLiveConnection(connection)
 /** An index response with no hits, for a server none of a search's chosen types apply to (Models on a SQL Server). */
@@ -947,9 +949,9 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
    * Opens a Search Objects tab on the server (the first connected one when none is named), with `text` if given; `allServers`
    * searches every connected server instead, and the tab belongs to none of them. `scope` narrows a single-server tab to a SQL
    * Server database or a BigQuery project (and optional dataset). `fuzzy` opens it with Fuzzy Match on; `query` widens open to
-   * carry a full query (scope, types, caseSensitive, wholeWord, regex, fuzzy) from Ctrl+Q or Object Explorer's box (D15).
+   * carry a full query (scope, types, caseSensitive, wholeWord, regex, fuzzy, ignoreDeclaration) from Ctrl+Q or Object Explorer's box (D15).
    */
-  open(connectionId?: string, text?: string, allServers = false, scope?: SearchScopeTarget, fuzzy = false, query?: Partial<Pick<SearchQueryState, 'scope' | 'types' | 'caseSensitive' | 'wholeWord' | 'regex' | 'fuzzy'>>): string | undefined {
+  open(connectionId?: string, text?: string, allServers = false, scope?: SearchScopeTarget, fuzzy = false, query?: Partial<Pick<SearchQueryState, 'scope' | 'types' | 'caseSensitive' | 'wholeWord' | 'regex' | 'fuzzy' | 'ignoreDeclaration'>>): string | undefined {
     const connection = connectionId ? this.o.connections.get(connectionId) : this.o.connections.getSnapshot().find(live)
     if (!live(connection)) throw new Error('Connect to a server to search its objects.')
     const document = this.o.documents.openCustom('objectSearch', searchTitle, allServers ? undefined : connection.id, 'master')
@@ -968,7 +970,8 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
         ...query.caseSensitive !== undefined ? { caseSensitive: query.caseSensitive } : {},
         ...query.wholeWord !== undefined ? { wholeWord: query.wholeWord } : {},
         ...query.regex !== undefined ? { regex: query.regex } : {},
-        ...query.fuzzy !== undefined ? { fuzzy: query.fuzzy } : {}
+        ...query.fuzzy !== undefined ? { fuzzy: query.fuzzy } : {},
+        ...query.ignoreDeclaration !== undefined ? { ignoreDeclaration: query.ignoreDeclaration } : {}
       } : {},
       ...text ? { text } : {}
     }
@@ -1310,7 +1313,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   }
 
   private query(document: SearchDocumentState): SearchQueryState {
-    return { text: document.text, caseSensitive: document.caseSensitive, wholeWord: document.wholeWord, regex: document.regex, fuzzy: document.fuzzy, scope: document.scope, types: document.types,
+    return { text: document.text, caseSensitive: document.caseSensitive, wholeWord: document.wholeWord, regex: document.regex, fuzzy: document.fuzzy, ignoreDeclaration: document.ignoreDeclaration, scope: document.scope, types: document.types,
       ...document.database !== undefined ? { database: document.database } : {},
       ...document.project !== undefined ? { project: document.project, ...document.dataset !== undefined ? { dataset: document.dataset } : {} } : {},
       ...document.limit !== undefined ? { limit: document.limit } : {} }
@@ -1325,7 +1328,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     const own = typed && providerSearchKinds(bigQuery ? 'bigquery' : 'sqlserver', typed)
     if (own && !own.length) return Promise.resolve({ ok: true as const, value: noHits(this.getSnapshot().indexes[connectionId]?.status) })
     const answer = this.o.api.explorerSearch({
-      connectionId, requestId, surface: searchSurfaceOf(id), text: asked.text, caseSensitive: asked.caseSensitive, wholeWord: asked.wholeWord, regex: asked.regex, in: asked.scope, ...own ? { kinds: own } : {},
+      connectionId, requestId, surface: searchSurfaceOf(id), text: asked.text, caseSensitive: asked.caseSensitive, wholeWord: asked.wholeWord, regex: asked.regex, in: asked.scope, ignoreDeclaration: asked.ignoreDeclaration, ...own ? { kinds: own } : {},
       ...asked.fuzzy && !asked.regex ? { match: 'fuzzy' as const } : {},
       ...!bigQuery && asked.database !== undefined ? { database: asked.database } : {},
       ...bigQuery && asked.project !== undefined ? { project: asked.project, ...asked.dataset !== undefined ? { dataset: asked.dataset } : {} } : {},
