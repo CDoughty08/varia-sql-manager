@@ -165,7 +165,10 @@ internal static class SsisProjectInspector
 
             // Scan .conmgr entries first (typically few files) so any project-level encrypted connection
             // verifies the password before the parallel .dtsx header scan.
-            foreach (var conn in project.ConnectionManagers.Take(SsisStudioLimits.MaxConnectionsPerProject))
+            foreach (var conn in project.ConnectionManagers
+                .OrderBy(static c => c.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(static c => c.RelativePath, StringComparer.OrdinalIgnoreCase)
+                .Take(SsisStudioLimits.MaxConnectionsPerProject))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var rel = SsisPathGuard.NormalizeRelativeSsisPath(conn.RelativePath);
@@ -238,8 +241,12 @@ internal static class SsisProjectInspector
                 layoutRelativePaths.Add(layout.RelativePath);
             }
 
-            // Single-pass bounded-parallel streaming XmlReader scan over all packages (preserving exact .dtproj order).
-            var packageEntries = project.Packages.Take(SsisStudioLimits.MaxPackagesPerProject).ToArray();
+            // Single-pass bounded-parallel streaming XmlReader scan over all packages (sorted case-insensitively before applying cap).
+            var packageEntries = project.Packages
+                .OrderBy(static p => p.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(static p => p.RelativePath, StringComparer.OrdinalIgnoreCase)
+                .Take(SsisStudioLimits.MaxPackagesPerProject)
+                .ToArray();
             if (packageEntries.Length > 0)
             {
                 var packageResults = new SsisStudioPackageInfoDto[packageEntries.Length];
@@ -479,7 +486,10 @@ internal static class SsisProjectInspector
             || !Directory.Exists(scriptsDir))
             return;
 
-        foreach (var file in Directory.EnumerateFiles(scriptsDir, "*.cs", SearchOption.AllDirectories))
+        var enumerated = Directory.EnumerateFiles(scriptsDir, "*.cs", SearchOption.AllDirectories)
+            .OrderBy(static f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)
+            .ThenBy(static f => f, StringComparer.OrdinalIgnoreCase);
+        foreach (var file in enumerated)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (target.Count >= SsisStudioLimits.MaxScriptsPerProject) break;
@@ -513,7 +523,7 @@ internal static class SsisProjectInspector
                 continue;
             }
 
-            foreach (var sub in subdirs)
+            foreach (var sub in subdirs.OrderBy(static d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase).ThenBy(static d => d, StringComparer.OrdinalIgnoreCase))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var name = Path.GetFileName(sub);
@@ -524,7 +534,10 @@ internal static class SsisProjectInspector
 
                 if (name.Equals(".varia", StringComparison.OrdinalIgnoreCase))
                 {
-                    foreach (var file in Directory.EnumerateFiles(safeSub, "*.varia.json", SearchOption.TopDirectoryOnly))
+                    var layoutFiles = Directory.EnumerateFiles(safeSub, "*.varia.json", SearchOption.TopDirectoryOnly)
+                        .OrderBy(static f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(static f => f, StringComparer.OrdinalIgnoreCase);
+                    foreach (var file in layoutFiles)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         if (target.Count >= SsisStudioLimits.MaxLayoutsPerProject) break;
@@ -541,6 +554,11 @@ internal static class SsisProjectInspector
                 }
             }
         }
+        target.Sort(static (a, b) =>
+        {
+            var cmp = StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+            return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.RelativePath, b.RelativePath);
+        });
     }
 }
 
@@ -568,7 +586,10 @@ internal sealed class OpenSolutionHandler(SsisStudioWorkspaceState state) : ISsi
         var sessionId = state.CreateOrGetSession();
         var projects = new List<SsisStudioSolutionProjectEntryDto>();
 
-        foreach (var project in solution.SsisProjects.Take(SsisStudioLimits.MaxProjectsPerSolution))
+        foreach (var project in solution.SsisProjects
+            .OrderBy(static p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(static p => p.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .Take(SsisStudioLimits.MaxProjectsPerSolution))
         {
             var rel = project.RelativePath.Replace('\\', '/');
             var isExternal = rel.StartsWith("../", StringComparison.Ordinal)

@@ -123,6 +123,7 @@ const bothWorkspaces: readonly WorkspaceId[] = workspaceIds
 const sqlOnlyWorkspace: readonly WorkspaceId[] = ['sql']
 const ssisOnlyWorkspace: readonly WorkspaceId[] = ['ssis']
 const ssisCanvasKeys = 'ssisCanvasFocus && !textInputFocus'
+const ssisCanvasSurfaceKeys = 'ssisCanvasSurfaceFocus && !textInputFocus'
 const openFirst = 'Open a query first.'
 const tabKeys = 'documentTabFocus && !inputFocus'
 const noServer = 'No server is connected.'
@@ -1964,26 +1965,148 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
     menus: [{ menu: 'ssisExplorer.context', group: '5_security', order: 1, title: 'Revoke Folder Trust', mnemonic: 'r', when: "(ssisNodeKind == 'solution' || ssisNodeKind == 'project') && ssisProjectTrusted" }]
   },
-  // SSIS Studio Control Flow & Event Handlers Canvas commands (docs/ssis-studio-plan.md, PR 3A).
-  // Native Ctrl/Cmd+Z and Ctrl+Y/Cmd+Shift+Z flow through `edit.undo`/`edit.redo` into the focused SSIS canvas controller.
+  'ssisStudio.newPackage': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'New SSIS Package…', category: 'Integration Services', icon: 'add',
+    keywords: ['ssis', 'new', 'create', 'package', 'dtsx'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open and load an SSIS project first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_packages', order: 1, title: 'New SSIS Package…', mnemonic: 'n', when: "ssisNodeKind == 'folder' && ssisFolderKind == 'packages'" }]
+  },
+  'ssisStudio.addExistingPackage': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Add Existing SSIS Package…', category: 'Integration Services', icon: 'folder-opened',
+    keywords: ['ssis', 'add', 'existing', 'import', 'package', 'dtsx'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open and load an SSIS project first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_packages', order: 2, title: 'Add Existing Package…', mnemonic: 'a', when: "ssisNodeKind == 'folder' && ssisFolderKind == 'packages'" }]
+  },
+  'ssisStudio.importSsisdb': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Import from SSISDB / .ispac…', category: 'Integration Services', icon: 'ssis-import',
+    keywords: ['ssis', 'import', 'ssisdb', 'ispac', 'catalog', 'project'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_packages', order: 3, title: 'Import from SSISDB / .ispac…', mnemonic: 'i', when: "ssisNodeKind == 'folder' && ssisFolderKind == 'packages'" }]
+  },
+  'ssisStudio.refreshProject': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Refresh SSIS Project', category: 'Integration Services', icon: 'refresh', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS project first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '2_refresh', order: 1, title: 'Refresh', mnemonic: 'r', when: "ssisNodeKind == 'folder' && (ssisFolderKind == 'packages' || ssisFolderKind == 'connections')" }]
+  },
+  'ssisStudio.expandFolder': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Expand Explorer Folder', category: 'Integration Services', icon: 'chevron-down', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '8_tree', order: 1, title: 'Expand', mnemonic: 'e', when: "ssisNodeKind == 'folder' && !ssisFolderExpanded" }]
+  },
+  'ssisStudio.collapseFolder': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Collapse Explorer Folder', category: 'Integration Services', icon: 'chevron-right', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '8_tree', order: 1, title: 'Collapse', mnemonic: 'c', when: "ssisNodeKind == 'folder' && ssisFolderExpanded" }]
+  },
+  'ssisStudio.newConnectionManager': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'New SSIS Connection Manager…', category: 'Integration Services', icon: 'add',
+    keywords: ['ssis', 'new', 'connection', 'manager', 'conmgr'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open and load an SSIS project first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_connections', order: 1, title: 'New Connection Manager…', mnemonic: 'n', when: "ssisNodeKind == 'folder' && ssisFolderKind == 'connections'" }]
+  },
+  'ssisStudio.openConnectionManagers': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Open Connection Managers Tab', category: 'Integration Services', icon: 'plug', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_connections', order: 2, title: 'Open Connection Managers Tab', mnemonic: 'o', when: "ssisNodeKind == 'folder' && ssisFolderKind == 'connections'" }]
+  },
+  'ssisStudio.openPackage': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Open SSIS Package', category: 'Integration Services', icon: 'ssis-package', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_package', order: 1, title: 'Open', mnemonic: 'o', when: "ssisNodeKind == 'package'" }]
+  },
+  'ssisStudio.openPackageVariables': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Open SSIS Package Variables', category: 'Integration Services', icon: 'ssis-expression', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_package', order: 2, title: 'Variables', mnemonic: 'v', when: "ssisNodeKind == 'package'" }]
+  },
+  'ssisStudio.renamePackage': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Rename SSIS Package…', category: 'Integration Services', icon: 'edit', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '2_edit', order: 1, title: 'Rename…', mnemonic: 'r', when: "ssisNodeKind == 'package' && ssisPackageHasProject" }]
+  },
+  'ssisStudio.duplicatePackage': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Duplicate SSIS Package', category: 'Integration Services', icon: 'copy', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '2_edit', order: 2, title: 'Duplicate', mnemonic: 'u', when: "ssisNodeKind == 'package' && ssisPackageHasProject" }]
+  },
+  'ssisStudio.deletePackage': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Delete SSIS Package…', category: 'Integration Services', icon: 'trash', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '2_edit', order: 3, title: 'Delete…', mnemonic: 'd', when: "ssisNodeKind == 'package' && ssisPackageHasProject" }]
+  },
+  'ssisStudio.setEntryPointPackage': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Set Package as Entry Point', category: 'Integration Services', icon: 'star-full', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '3_entry', order: 1, title: 'Set as Entry Point', mnemonic: 'e', when: "ssisNodeKind == 'package' && ssisPackageHasProject && !ssisPackageEntryPoint" }]
+  },
+  'ssisStudio.editConnectionManager': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Edit Connection Manager…', category: 'Integration Services', icon: 'edit', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_connection', order: 1, title: 'Edit…', mnemonic: 'e', when: "ssisNodeKind == 'connection'" }]
+  },
+  'ssisStudio.testConnectionManager': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Test Connection Manager', category: 'Integration Services', icon: 'pass', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_connection', order: 2, title: 'Test Connection', mnemonic: 't', when: "ssisNodeKind == 'connection'" }]
+  },
+  'ssisStudio.openConnectionInSqlWorkbench': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Open Connection in SQL Workbench', category: 'Integration Services', icon: 'database', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '2_bridge', order: 1, title: 'Open in SQL Workbench', mnemonic: 'w', when: "ssisNodeKind == 'connection'" }]
+  },
+  'ssisStudio.deleteConnectionManager': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Delete Connection Manager', category: 'Integration Services', icon: 'trash', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '9_delete', order: 1, title: 'Delete', mnemonic: 'd', when: "ssisNodeKind == 'connection'" }]
+  },
+  'ssisStudio.openProjectParams': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Open Project.params', category: 'Integration Services', icon: 'ssis-parameters', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_params', order: 1, title: 'Open Project.params', mnemonic: 'o', when: "ssisNodeKind == 'param'" }]
+  },
+  // SSIS Studio Control Flow, Data Flow & Event Handlers Canvas commands (docs/ssis-studio-plan.md, PR 3A).
   'ssisCanvas.undo': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Undo Canvas Change', category: 'Integration Services', icon: 'discard',
-    keywords: ['ssis', 'canvas', 'undo', 'control', 'flow'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen'
+    keywords: ['ssis', 'canvas', 'undo', 'control', 'flow', 'data', 'flow'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'mod+z', when: ssisCanvasKeys }]
   },
   'ssisCanvas.redo': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Redo Canvas Change', category: 'Integration Services', icon: 'redo',
-    keywords: ['ssis', 'canvas', 'redo', 'control', 'flow'],
-    precondition: 'ssisStudioEnabled && ssisSolutionOpen'
+    keywords: ['ssis', 'canvas', 'redo', 'control', 'flow', 'data', 'flow'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [
+      { win: 'ctrl+y', linux: 'ctrl+y', mac: 'mod+shift+z', when: ssisCanvasKeys },
+      { win: 'ctrl+shift+z', linux: 'ctrl+shift+z', when: ssisCanvasKeys }
+    ]
   },
   'ssisCanvas.save': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Save SSIS Package', category: 'Integration Services', icon: 'save',
     keywords: ['ssis', 'package', 'dtsx', 'save'],
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    keybindings: [{ key: 'mod+s', when: ssisCanvasKeys }]
+    keybindings: [{ key: 'mod+s', when: 'ssisCanvasFocus' }]
   },
   'ssisCanvas.delete': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
@@ -2019,6 +2142,75 @@ export const commandCatalog = {
     title: 'Zoom Out SSIS Canvas', category: 'Integration Services', icon: 'zoom-out', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     keybindings: [{ key: 'mod+alt+-', when: ssisCanvasKeys }]
+  },
+  'ssisCanvas.resetZoom': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Reset SSIS Canvas Zoom to 100%', category: 'Integration Services',
+    keywords: ['ssis', 'canvas', 'zoom', 'reset', 'actual'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'mod+alt+0', when: ssisCanvasKeys }]
+  },
+  'ssisCanvas.runPackage': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Execute SSIS Package', category: 'Integration Services', icon: 'play',
+    keywords: ['ssis', 'run', 'execute', 'start', 'debug', 'package'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'f5', when: "activeWorkspace == 'ssis' && !textInputFocus" }]
+  },
+  'ssisCanvas.stopExecution': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Stop SSIS Package Execution', category: 'Integration Services', icon: 'debug-stop',
+    keywords: ['ssis', 'stop', 'cancel', 'abort', 'execution', 'package'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'shift+f5', when: "activeWorkspace == 'ssis' && !textInputFocus" }]
+  },
+  'ssisCanvas.nudgeUp': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Nudge Selected Nodes Up', category: 'Integration Services', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'up', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
+  },
+  'ssisCanvas.nudgeDown': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Nudge Selected Nodes Down', category: 'Integration Services', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'down', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
+  },
+  'ssisCanvas.nudgeLeft': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Nudge Selected Nodes Left', category: 'Integration Services', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'left', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
+  },
+  'ssisCanvas.nudgeRight': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Nudge Selected Nodes Right', category: 'Integration Services', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'right', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
+  },
+  'ssisCanvas.nudgeUpLarge': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Nudge Selected Nodes Up (Large)', category: 'Integration Services', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'shift+up', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
+  },
+  'ssisCanvas.nudgeDownLarge': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Nudge Selected Nodes Down (Large)', category: 'Integration Services', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'shift+down', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
+  },
+  'ssisCanvas.nudgeLeftLarge': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Nudge Selected Nodes Left (Large)', category: 'Integration Services', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'shift+left', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
+  },
+  'ssisCanvas.nudgeRightLarge': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Nudge Selected Nodes Right (Large)', category: 'Integration Services', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'shift+right', when: ssisCanvasSurfaceKeys, allowRepeat: true }]
   },
   'ssisCanvas.rename': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
@@ -2098,6 +2290,7 @@ export const commandCatalog = {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Edit SSIS Item…', category: 'Integration Services', icon: 'settings-gear', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'enter', when: ssisCanvasSurfaceKeys }],
     menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 1, title: 'Edit…', mnemonic: 'i', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || (ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow)) && !ssisCanvasMultiSelected" }]
   },
   'ssisCanvas.openWinFormsEditor': {
@@ -2124,7 +2317,10 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     unavailableHint: 'Open an SSIS solution, project, or package to find references.',
     keybindings: [{ key: 'shift+f12' }],
-    menus: [{ menu: 'ssisCanvas.context', group: '3_events', order: 2, title: 'Find All References', mnemonic: 'f', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected" }]
+    menus: [
+      { menu: 'ssisCanvas.context', group: '3_events', order: 2, title: 'Find All References', mnemonic: 'f', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected" },
+      { menu: 'ssisExplorer.context', group: '3_refs', order: 1, title: 'Find All References', mnemonic: 'f', when: "ssisNodeKind == 'connection'" }
+    ]
   },
   // SSIS Studio Solution Library & Cross-Project Blueprints commands (docs/ssis-studio-phase6-7-plan.md, PR 6B).
   'ssisCanvas.saveAsBlueprint': {
@@ -2173,7 +2369,7 @@ export const commandCatalog = {
     keywords: ['ssis', 'git', 'diff', 'compare', 'branch', 'pr', 'pull', 'request', 'semantic', 'head'],
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     unavailableHint: 'Open an SSIS solution, project, or package to run Semantic Git Diff.',
-    menus: [{ menu: 'ssisExplorer.context', group: '4_diff', order: 1, title: 'Compare with Git HEAD / Branch / PR…', mnemonic: 'g', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'project' || ssisNodeKind == 'package' || ssisNodeKind == 'param' || ssisNodeKind == 'script'" }]
+    menus: [{ menu: 'ssisExplorer.context', group: '4_diff', order: 1, title: 'Compare with Git HEAD / Branch / PR…', mnemonic: 'g', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'project' || (ssisNodeKind == 'folder' && ssisFolderKind == 'packages') || ssisNodeKind == 'package' || ssisNodeKind == 'param' || ssisNodeKind == 'script'" }]
   },
   // SSIS Studio Opt-in Blueprint Update Check & Semantic Diff Preview (PR 8D).
   'ssisStudio.checkBlueprintUpdates': {
@@ -2182,7 +2378,7 @@ export const commandCatalog = {
     keywords: ['ssis', 'blueprint', 'update', 'reapply', 'diff', 'template', 'version'],
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     unavailableHint: 'Open an SSIS solution, project, or package to check for blueprint updates.',
-    menus: [{ menu: 'ssisExplorer.context', group: '4_blueprints', order: 1, title: 'Check for Blueprint Updates…', mnemonic: 'b', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'project' || ssisNodeKind == 'package' || ssisNodeKind == 'blueprint'" }]
+    menus: [{ menu: 'ssisExplorer.context', group: '4_blueprints', order: 1, title: 'Check for Blueprint Updates…', mnemonic: 'b', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'project' || ssisNodeKind == 'package' || ssisNodeKind == 'blueprint' || (ssisNodeKind == 'folder' && ssisFolderKind == 'blueprints')" }]
   }
 } as const satisfies Record<string, CommandDescriptor>
 

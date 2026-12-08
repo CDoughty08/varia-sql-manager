@@ -31,7 +31,9 @@ When no solution is open, **SSIS Studio** opens on the **Start Page** with four 
 
 ### Multi-Project Solutions, Load/Unload & Non-Blocking Encrypted Vault
 
-Solution Explorer supports multi-project `.sln` and `.slnx` files with per-project **Load** / **Unload**, **Startup Project** selection, and live tree filtering:
+Solution Explorer supports multi-project `.sln` and `.slnx` files with per-project **Load** / **Unload**, **Startup Project** selection, live tree filtering, natural case-insensitive alphabetical ordering for projects, packages, connection managers, scripts, layouts, and blueprints (without rewriting `.sln` / `.dtproj` file order on disk), and full SSDT-aligned right-click context menus:
+
+- **Folder & item context menus:** Right-click **SSIS Packages** for **New SSIS Package…**, **Add Existing Package…**, **Import from SSISDB / .ispac…**, **Refresh**, **Compare with Git HEAD / Branch / PR…**, and **Expand / Collapse**; right-click any package for **Open**, **Variables**, **Rename…**, **Duplicate**, **Delete…** (with confirmation), and **Set as Entry Point**; right-click **Connection Managers** or individual connections for **New Connection Manager…**, **Edit…**, **Test Connection**, **Open in SQL Workbench**, **Find All References**, and **Delete**; right-click **Blueprints** to **Check for Blueprint Updates…** or `Project.params` to open it directly.
 
 - **Non-blocking encrypted unlock:** When a solution contains password-protected projects (`EncryptSensitiveWithPassword` or `EncryptAllWithPassword`, supporting both 3DES-CBC and AES-256-CBC), Varia attempts silent auto-unlock from the OS credential store first. Any project still needing a password opens inline in a **Locked** state without blocking the rest of the solution or chaining modal popups.
 - **OS-encrypted Password Vault:** Clicking **Unlock Project…** lets you unlock one project (and optionally try the same password against other locked projects) and save it in Varia's OS-encrypted vault (`Manage Saved SSIS Passwords…`). Passwords are encrypted via Electron `safeStorage` and sealed to the project's canonical path and GUID/key; plaintext passwords never reach disk or the renderer UI.
@@ -80,7 +82,7 @@ SSDT embeds volatile layout coordinates (`<DTS:DesignTimeProperties>`) and compi
 
 Opening a `.dtsx` package launches a hardware-accelerated PixiJS designer with three sub-tabs:
 
-- **Control Flow:** Collapsible Sequence, For Loop, and Foreach Loop containers, precedence constraints (`Success`, `Failure`, `Completion`, `fx` expression badges, `AND` / `OR` evaluation), categorized SSIS Toolbox (drag-and-drop or double-click insertion), `<canvas>` minimap, `Ctrl+Click` multi-select, Undo/Redo, Auto-Layout, and an inline Selection Bar.
+- **Control Flow:** Collapsible Sequence, For Loop, and Foreach Loop containers, precedence constraints (`Success`, `Failure`, `Completion`, `fx` expression badges, `AND` / `OR` evaluation), categorized SSIS Toolbox (drag-and-drop or double-click insertion), `<canvas>` minimap, `Ctrl+Click` multi-select, Undo/Redo (`Ctrl+Z` / `Ctrl+Y` or `Ctrl+Shift+Z`, `⌘Z` / `⌘⇧Z` on macOS), Save (`Ctrl+S` / `⌘S`), Edit (`Enter`), Rename (`F2`), Delete (`Delete` / `Backspace`), Cancel drag or clear selection (`Escape`), Run / Stop package (`F5` / `Shift+F5`), Zoom to Fit (`Ctrl+Shift+0`), Reset Zoom 100% (`Ctrl+Alt+0`), Arrow / `Shift+Arrow` node nudging (customizable under the **SSIS Canvas** shortcut scope), Auto-Layout, and an inline Selection Bar.
 - **Data Flow & Interactive Column Lineage:** Renders Sources, Transforms, Destinations, and Data vs. Error Output paths. Click any column in the **Column Lineage Inspector** to highlight its full upstream origin and downstream hops across the canvas — tracking renames, Derived Column expressions, Data Conversion type casts, error branches, and diagnostics (`CYCLE_DETECTED`, `BROKEN_LINEAGE_ID`, `DANGLING_PROPERTY_LINEAGE_ID`, `MISSING_EXTERNAL_COLUMN`).
 - **Explicit Metadata Refresh & One-Click Downstream Schema Propagation:** Never runs automatically on open. In Trusted Mode, click **Refresh Metadata** on a Data Flow task to invoke `Varia.SsisHost` `ReinitializeMetaData` on Windows, or cross-platform constant parameterized `sp_describe_first_result_set` / Flat File column inference. Whenever refreshed source or transform output columns change, the **Column Lineage Inspector** surfaces a *"N downstream schema changes detected — Review & Propagate"* banner that opens the **Schema Propagation** drawer:
   - Computes a pure in-memory topological propagation plan across `lineageId` hops (cycle-safe, with specialized rules for Pass-Through transforms, `Union All`, `Merge Join`, `Aggregate` / `Pivot` / `Unpivot`, `Data Conversion`, `Lookup`, `Script Component` rebuild warnings, Destination `ExternalMetadataColumn` drift, type-narrowing warnings, and breaking column removals that are flagged rather than silently deleted).
@@ -103,7 +105,7 @@ Double-clicking a task, precedence constraint, or Data Flow component (or clicki
 
 ## Project Parameters, Scoped Variables & Expression Editor
 
-- **`Project.params` tab:** Manage project-level parameters (`$Project::*`), data types, Required flags, protection levels, and simulated `SSISDB` environment override previews. Sensitive parameters (`SSIS:Sensitive="1"`) display as **Masked (has value)**; decrypted values are never sent from the backend to the UI, and edits travel strictly through write-only secret slots.
+- **`Project.params` tab:** Manage project-level parameters (`$Project::*`), data types, Required flags, protection levels, and simulated `SSISDB` environment override previews in a responsive proportional grid whose name, value, and description inputs expand across wide viewports. Sensitive parameters (`SSIS:Sensitive="1"`) display as **Masked (has value)**; decrypted values are never sent from the backend to the UI, and edits travel strictly through write-only secret slots.
 - **Scoped Package Variables dock:** Filter by Package, Container, or Data Flow scope, toggle read-only `System::` variables, inspect live evaluated previews, and launch the Expression Editor on any variable via its inline **fx** button.
 - **Re-Imagined Expression Editor:** Opens in a resizable, maximizable OS dialog window with syntax-highlighted SSIS expression input, **live evaluation on keystroke** via `Varia.Ssis.Core`, clickable error/warning diagnostics, an **Interactive Test Overrides** sandbox (including forced `NULL` propagation checks), and a searchable 3-column double-click picker for variables/parameters, functions, and `DT_*` type casts.
 
@@ -180,7 +182,7 @@ Open **Env Matrix** from a project card on the Start Page or from `Project.param
 
 ## Semantic SSIS Git & Pull Request Diff
 
-Compare SSIS packages, `.dtproj` projects, `Project.params`, `.conmgr` connection managers, and externalized `.cs` scripts semantically without wading through raw XML noise:
+Compare SSIS packages, `.dtproj` projects, `Project.params`, `.conmgr` connection managers, and externalized `.cs` scripts semantically without wading through raw XML noise, with a dedicated closeable tab and header **Close** button:
 
 - **Four comparison modes:**
   - **Working Tree:** Compare local workspace files against `HEAD` or any local/remote branch, tag, or commit (requires Trusted Workspace).

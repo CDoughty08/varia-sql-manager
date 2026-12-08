@@ -401,6 +401,20 @@ export class SsisCanvasEngine {
     this.zoomAbout(this.width / 2, this.height / 2, 1 / this.camera.scale)
   }
 
+  /** Cancels any active pan, node drag, connector drag, or marquee drag (e.g., on Escape). Returns true if an interaction was cancelled. */
+  cancelInteraction(): boolean {
+    let hadActiveDrag = false
+    if (this.panDrag) { this.panDrag = undefined; hadActiveDrag = true }
+    if (this.connectDrag) { this.connectDrag = undefined; hadActiveDrag = true }
+    if (this.nodeDrag) { this.nodeDrag = undefined; hadActiveDrag = true }
+    if (this.marqueeDrag) { this.marqueeDrag = undefined; hadActiveDrag = true }
+    if (!hadActiveDrag) return false
+    this.options.root.style.cursor = this.options.interactionMode === 'pan' ? 'grab' : ''
+    this.overlayDirty = true
+    this.invalidate()
+    return true
+  }
+
   zoomToFit(userInitiated = true): void {
     const b = this.options.dataFlow ? this.options.dataFlow.scene.bounds : this.options.scene.bounds
     const fitted = fit(b, Math.max(120, this.width), Math.max(120, this.height))

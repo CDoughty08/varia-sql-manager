@@ -104,6 +104,190 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
         return ssisStudio.revokeTrust(target?.nodeKind === 'project' ? target.projectId : undefined)
       }
     }),
+    commands.register('ssisStudio.newPackage', {
+      when: args => {
+        const id = projectIdFrom(args, ssisStudio) ?? ssisStudio.activeProjectId()
+        return !!id && ssisStudio.projectById(id)?.state === 'loaded'
+      },
+      run: args => {
+        const id = projectIdFrom(args, ssisStudio) ?? ssisStudio.activeProjectId()
+        if (id) ssisStudio.openNewPackageModal(id)
+      }
+    }),
+    commands.register('ssisStudio.addExistingPackage', {
+      when: args => {
+        const id = projectIdFrom(args, ssisStudio) ?? ssisStudio.activeProjectId()
+        return !!id && ssisStudio.projectById(id)?.state === 'loaded'
+      },
+      run: args => {
+        const id = projectIdFrom(args, ssisStudio) ?? ssisStudio.activeProjectId()
+        if (id) return ssisStudio.addExistingPackage(id)
+      }
+    }),
+    commands.register('ssisStudio.importSsisdb', {
+      run: () => { ssisStudio.openImportModal() }
+    }),
+    commands.register('ssisStudio.refreshProject', {
+      when: args => {
+        const id = projectIdFrom(args, ssisStudio) ?? ssisStudio.activeProjectId()
+        return !!id && ssisStudio.projectById(id)?.state === 'loaded'
+      },
+      run: args => {
+        const id = projectIdFrom(args, ssisStudio) ?? ssisStudio.activeProjectId()
+        if (id) return ssisStudio.refreshProject(id)
+      }
+    }),
+    commands.register('ssisStudio.expandFolder', {
+      run: args => {
+        const target = ssisExplorerOf(args)
+        if (target?.folderKey && !target.folderExpanded) {
+          ssisStudio.requestToggleFolder(target.folderKey)
+        }
+      }
+    }),
+    commands.register('ssisStudio.collapseFolder', {
+      run: args => {
+        const target = ssisExplorerOf(args)
+        if (target?.folderKey && target.folderExpanded) {
+          ssisStudio.requestToggleFolder(target.folderKey)
+        }
+      }
+    }),
+    commands.register('ssisStudio.newConnectionManager', {
+      when: args => {
+        const id = projectIdFrom(args, ssisStudio) ?? ssisStudio.activeProjectId()
+        return !!id && ssisStudio.projectById(id)?.state === 'loaded'
+      },
+      run: args => {
+        const id = projectIdFrom(args, ssisStudio) ?? ssisStudio.activeProjectId()
+        if (id) ssisStudio.openConnectionEditor({ mode: 'create', projectId: id, initialScope: 'project' })
+      }
+    }),
+    commands.register('ssisStudio.openConnectionManagers', {
+      run: args => {
+        const id = projectIdFrom(args, ssisStudio)
+        if (id) ssisStudio.selectNode(`folder:${id}:connections`)
+        ssisStudio.openConnectionsTab()
+      }
+    }),
+    commands.register('ssisStudio.openPackage', {
+      run: args => {
+        const target = ssisExplorerOf(args)
+        const pkgId = target?.packageId
+        if (!pkgId) return
+        const snap = ssisStudio.getSnapshot()
+        if (snap.workspace.standalonePackage?.id === pkgId) {
+          ssisStudio.openPackage({ id: pkgId, name: snap.workspace.standalonePackage.name })
+          return
+        }
+        const project = target.projectId ? ssisStudio.projectById(target.projectId) : undefined
+        const pkg = project?.packages.find(p => p.id === pkgId)
+        if (pkg) ssisStudio.openPackage({ id: pkg.id, name: pkg.name, projectId: project!.id })
+      }
+    }),
+    commands.register('ssisStudio.openPackageVariables', {
+      run: args => {
+        const target = ssisExplorerOf(args)
+        const pkgId = target?.packageId
+        if (!pkgId) return
+        const snap = ssisStudio.getSnapshot()
+        if (snap.workspace.standalonePackage?.id === pkgId) {
+          ssisStudio.requestOpenPackageVariables(undefined, pkgId, snap.workspace.standalonePackage.name)
+          return
+        }
+        const project = target.projectId ? ssisStudio.projectById(target.projectId) : undefined
+        const pkg = project?.packages.find(p => p.id === pkgId)
+        if (pkg) ssisStudio.requestOpenPackageVariables(project!.id, pkg.id, pkg.name)
+      }
+    }),
+    commands.register('ssisStudio.renamePackage', {
+      run: args => {
+        const target = ssisExplorerOf(args)
+        if (!target?.projectId || !target.packageId) return
+        const pkg = ssisStudio.projectById(target.projectId)?.packages.find(p => p.id === target.packageId)
+        if (pkg) ssisStudio.openRenamePackageModal(target.projectId, pkg.id, pkg.name)
+      }
+    }),
+    commands.register('ssisStudio.duplicatePackage', {
+      run: args => {
+        const target = ssisExplorerOf(args)
+        if (!target?.projectId || !target.packageId) return
+        return ssisStudio.duplicatePackage({ projectId: target.projectId, packageId: target.packageId })
+      }
+    }),
+    commands.register('ssisStudio.deletePackage', {
+      run: args => {
+        const target = ssisExplorerOf(args)
+        if (!target?.projectId || !target.packageId) return
+        const pkg = ssisStudio.projectById(target.projectId)?.packages.find(p => p.id === target.packageId)
+        if (pkg) ssisStudio.requestDeletePackage(target.projectId, pkg.id, pkg.name)
+      }
+    }),
+    commands.register('ssisStudio.setEntryPointPackage', {
+      run: args => {
+        const target = ssisExplorerOf(args)
+        if (!target?.projectId || !target.packageId) return
+        const pkg = ssisStudio.projectById(target.projectId)?.packages.find(p => p.id === target.packageId)
+        return ssisStudio.setEntryPointPackage(target.projectId, target.packageId, pkg?.name)
+      }
+    }),
+    commands.register('ssisStudio.editConnectionManager', {
+      run: async args => {
+        const target = ssisExplorerOf(args)
+        if (!target?.projectId || !target.connectionId) return
+        const conn = await ssisStudio.resolveConnectionView(target.projectId, target.connectionId)
+        if (conn) ssisStudio.openConnectionEditor({ mode: 'edit', projectId: conn.projectId, connection: conn })
+      }
+    }),
+    commands.register('ssisStudio.testConnectionManager', {
+      run: async args => {
+        const target = ssisExplorerOf(args)
+        if (!target?.projectId || !target.connectionId) return
+        const conn = await ssisStudio.resolveConnectionView(target.projectId, target.connectionId)
+        if (!conn) return
+        ssisStudio.openConnectionsTab()
+        await ssisStudio.testConnection({
+          projectId: conn.projectId,
+          scope: conn.scope,
+          ...(conn.packageId ? { packageId: conn.packageId } : {}),
+          connectionManagerId: conn.id
+        })
+      }
+    }),
+    commands.register('ssisStudio.openConnectionInSqlWorkbench', {
+      run: async args => {
+        const target = ssisExplorerOf(args)
+        if (!target?.projectId || !target.connectionId) return
+        const conn = await ssisStudio.resolveConnectionView(target.projectId, target.connectionId)
+        if (!conn) return
+        await ssisStudio.openInSqlWorkbench({
+          projectId: conn.projectId,
+          scope: conn.scope,
+          ...(conn.packageId ? { packageId: conn.packageId } : {}),
+          connectionManagerId: conn.id
+        })
+      }
+    }),
+    commands.register('ssisStudio.deleteConnectionManager', {
+      run: async args => {
+        const target = ssisExplorerOf(args)
+        if (!target?.projectId || !target.connectionId) return
+        const conn = await ssisStudio.resolveConnectionView(target.projectId, target.connectionId)
+        if (!conn) return
+        ssisStudio.requestDeleteConnection({
+          projectId: conn.projectId,
+          scope: conn.scope,
+          ...(conn.packageId ? { packageId: conn.packageId } : {}),
+          connectionManagerId: conn.id
+        }, conn.name)
+      }
+    }),
+    commands.register('ssisStudio.openProjectParams', {
+      run: args => {
+        const id = projectIdFrom(args, ssisStudio)
+        if (id) ssisStudio.selectNode(`params:${id}`)
+      }
+    }),
     // SSIS Studio Control Flow & Event Handlers Canvas commands (PR 3A)
     commands.register('ssisCanvas.undo', {
       run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.undo() }
@@ -131,6 +315,39 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
     }),
     commands.register('ssisCanvas.zoomOut', {
       run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.zoomOut() }
+    }),
+    commands.register('ssisCanvas.resetZoom', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.resetZoom?.() }
+    }),
+    commands.register('ssisCanvas.runPackage', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.runPackage?.() }
+    }),
+    commands.register('ssisCanvas.stopExecution', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.stopExecution?.() }
+    }),
+    commands.register('ssisCanvas.nudgeUp', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(0, -8) }
+    }),
+    commands.register('ssisCanvas.nudgeDown', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(0, 8) }
+    }),
+    commands.register('ssisCanvas.nudgeLeft', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(-8, 0) }
+    }),
+    commands.register('ssisCanvas.nudgeRight', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(8, 0) }
+    }),
+    commands.register('ssisCanvas.nudgeUpLarge', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(0, -32) }
+    }),
+    commands.register('ssisCanvas.nudgeDownLarge', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(0, 32) }
+    }),
+    commands.register('ssisCanvas.nudgeLeftLarge', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(-32, 0) }
+    }),
+    commands.register('ssisCanvas.nudgeRightLarge', {
+      run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.nudgeSelection?.(32, 0) }
     }),
     commands.register('ssisCanvas.rename', {
       run: args => {
@@ -255,6 +472,16 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
         if (canvasTarget?.nodeId) {
           void ssisStudio.runFindAllReferences(canvasTarget.nodeId, 'auto')
           return
+        }
+        const explorerTarget = ssisExplorerOf(args)
+        if (explorerTarget?.nodeKind === 'connection' && explorerTarget.projectId && explorerTarget.connectionId) {
+          const conn = snap.workspace.projects
+            .find(p => p.id === explorerTarget.projectId)
+            ?.connectionManagers.find(c => c.id === explorerTarget.connectionId)
+          if (conn) {
+            void ssisStudio.runFindAllReferences(conn.name, 'connection')
+            return
+          }
         }
         const selected = snap.selectedNodeKey
         if (selected?.startsWith('conn:')) {

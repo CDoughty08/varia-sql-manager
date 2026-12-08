@@ -7,15 +7,22 @@ import type { SsisHostState, SsisHostTargetBand } from '../../shared/ssis-host/m
 import type {
   BackendSsisProjectResult,
   SsisConnectionSummary,
+  SsisCreatePackageInput,
   SsisCreateProjectInput,
+  SsisDeletePackageInput,
+  SsisDeletePackageResult,
+  SsisDuplicatePackageInput,
   SsisHostStatusView,
   SsisLayoutNode,
+  SsisPackageCrudResult,
   SsisPackageNode,
   SsisPickedFolder,
   SsisProjectSummary,
   SsisRecentView,
+  SsisRenamePackageInput,
   SsisScriptNode,
   SsisSecretSlotKind,
+  SsisSetEntryPointPackageInput,
   SsisSetSecretInput,
   SsisStudioBackendMethod,
   SsisTargetServerVersion,
@@ -1012,6 +1019,144 @@ export class SsisStudioSessionService {
       variaLayouts
     }
     await this.emitWorkspaceChanged()
+  }
+
+  async refreshProject(projectId: string): Promise<SsisWorkspaceSnapshot> {
+    this.requireProject(projectId)
+    await this.refreshProjectSummary(projectId)
+    return this.buildSnapshot()
+  }
+
+  async createPackage(input: SsisCreatePackageInput): Promise<SsisPackageCrudResult> {
+    const rec = this.requireProject(input.projectId)
+    const sessionId = this.active.solutionSessionId
+    if (!sessionId) throw new Error('No SSIS workspace session is active.')
+    if (rec.summary.state !== 'loaded') throw new Error(`Project "${rec.name}" must be loaded and unlocked before creating packages.`)
+    const created = await this.requestBackend('ssisStudio.createPackage', {
+      solutionSessionId: sessionId,
+      rootPath: rec.handle.canonicalRoot,
+      projectPath: rec.handle.canonicalPath,
+      projectKey: rec.projectKey,
+      packageName: input.packageName,
+      ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {})
+    }, input.requestId)
+    await this.refreshProjectSummary(rec.handle.id)
+    const workspace = await this.buildSnapshot()
+    const match = rec.summary.packages.find(p => p.relativePath.replaceAll('\\', '/').toLowerCase() === created.relativePath.replaceAll('\\', '/').toLowerCase())
+    if (!match) throw new Error(`Created package "${created.name}" could not be registered.`)
+    return { workspace, packageId: match.id, packageName: match.name }
+  }
+
+  async addExistingPackageFromDialogPath(projectId: string, sourcePackagePath: string, requestId?: string): Promise<SsisPackageCrudResult> {
+    const rec = this.requireProject(projectId)
+    const sessionId = this.active.solutionSessionId
+    if (!sessionId) throw new Error('No SSIS workspace session is active.')
+    if (rec.summary.state !== 'loaded') throw new Error(`Project "${rec.name}" must be loaded and unlocked before adding packages.`)
+    const added = await this.requestBackend('ssisStudio.addExistingPackage', {
+      solutionSessionId: sessionId,
+      rootPath: rec.handle.canonicalRoot,
+      projectPath: rec.handle.canonicalPath,
+      projectKey: rec.projectKey,
+      sourcePackagePath
+    }, requestId)
+    await this.refreshProjectSummary(rec.handle.id)
+    const workspace = await this.buildSnapshot()
+    const match = rec.summary.packages.find(p => p.relativePath.replaceAll('\\', '/').toLowerCase() === added.relativePath.replaceAll('\\', '/').toLowerCase())
+    if (!match) throw new Error(`Added package "${added.name}" could not be registered.`)
+    return { workspace, packageId: match.id, packageName: match.name }
+  }
+
+  async renamePackage(input: SsisRenamePackageInput): Promise<SsisPackageCrudResult> {
+    const rec = this.requireProject(input.projectId)
+    const sessionId = this.active.solutionSessionId
+    if (!sessionId) throw new Error('No SSIS workspace session is active.')
+    if (rec.summary.state !== 'loaded') throw new Error(`Project "${rec.name}" must be loaded and unlocked before renaming packages.`)
+    const target = this.resolvePackageTarget(input.packageId)
+    if (target.projectId !== rec.handle.id) {
+      throw new SsisPathViolationError('Package does not belong to the specified SSIS project.')
+    }
+    const renamed = await this.requestBackend('ssisStudio.renamePackage', {
+      solutionSessionId: sessionId,
+      rootPath: rec.handle.canonicalRoot,
+      projectPath: rec.handle.canonicalPath,
+      projectKey: rec.projectKey,
+      packagePath: target.relativePath,
+      newName: input.newName
+    }, input.requestId)
+    if (target.relativePath.replaceAll('\\', '/').toLowerCase() !== renamed.relativePath.replaceAll('\\', '/').toLowerCase()) {
+      this.deps.registry.deleteHandles([input.packageId])
+    }
+    await this.refreshProjectSummary(rec.handle.id)
+    const workspace = await this.buildSnapshot()
+    const match = rec.summary.packages.find(p => p.relativePath.replaceAll('\\', '/').toLowerCase() === renamed.relativePath.replaceAll('\\', '/').toLowerCase())
+    if (!match) throw new Error(`Renamed package "${renamed.name}" could not be registered.`)
+    return { workspace, packageId: match.id, packageName: match.name, oldPackageId: input.packageId }
+  }
+
+  async duplicatePackage(input: SsisDuplicatePackageInput): Promise<SsisPackageCrudResult> {
+    const rec = this.requireProject(input.projectId)
+    const sessionId = this.active.solutionSessionId
+    if (!sessionId) throw new Error('No SSIS workspace session is active.')
+    if (rec.summary.state !== 'loaded') throw new Error(`Project "${rec.name}" must be loaded and unlocked before duplicating packages.`)
+    const target = this.resolvePackageTarget(input.packageId)
+    if (target.projectId !== rec.handle.id) {
+      throw new SsisPathViolationError('Package does not belong to the specified SSIS project.')
+    }
+    const duplicated = await this.requestBackend('ssisStudio.duplicatePackage', {
+      solutionSessionId: sessionId,
+      rootPath: rec.handle.canonicalRoot,
+      projectPath: rec.handle.canonicalPath,
+      projectKey: rec.projectKey,
+      packagePath: target.relativePath,
+      ...(input.newName ? { newName: input.newName } : {})
+    }, input.requestId)
+    await this.refreshProjectSummary(rec.handle.id)
+    const workspace = await this.buildSnapshot()
+    const match = rec.summary.packages.find(p => p.relativePath.replaceAll('\\', '/').toLowerCase() === duplicated.relativePath.replaceAll('\\', '/').toLowerCase())
+    if (!match) throw new Error(`Duplicated package "${duplicated.name}" could not be registered.`)
+    return { workspace, packageId: match.id, packageName: match.name }
+  }
+
+  async deletePackage(input: SsisDeletePackageInput): Promise<SsisDeletePackageResult> {
+    const rec = this.requireProject(input.projectId)
+    const sessionId = this.active.solutionSessionId
+    if (!sessionId) throw new Error('No SSIS workspace session is active.')
+    if (rec.summary.state !== 'loaded') throw new Error(`Project "${rec.name}" must be loaded and unlocked before deleting packages.`)
+    const target = this.resolvePackageTarget(input.packageId)
+    if (target.projectId !== rec.handle.id) {
+      throw new SsisPathViolationError('Package does not belong to the specified SSIS project.')
+    }
+    await this.requestBackend('ssisStudio.deletePackage', {
+      solutionSessionId: sessionId,
+      rootPath: rec.handle.canonicalRoot,
+      projectPath: rec.handle.canonicalPath,
+      projectKey: rec.projectKey,
+      packagePath: target.relativePath
+    }, input.requestId)
+    this.deps.registry.deleteHandles([input.packageId])
+    await this.refreshProjectSummary(rec.handle.id)
+    const workspace = await this.buildSnapshot()
+    return { workspace, deletedPackageId: input.packageId }
+  }
+
+  async setEntryPointPackage(input: SsisSetEntryPointPackageInput): Promise<SsisWorkspaceSnapshot> {
+    const rec = this.requireProject(input.projectId)
+    const sessionId = this.active.solutionSessionId
+    if (!sessionId) throw new Error('No SSIS workspace session is active.')
+    if (rec.summary.state !== 'loaded') throw new Error(`Project "${rec.name}" must be loaded and unlocked before updating the entry point.`)
+    const target = this.resolvePackageTarget(input.packageId)
+    if (target.projectId !== rec.handle.id) {
+      throw new SsisPathViolationError('Package does not belong to the specified SSIS project.')
+    }
+    await this.requestBackend('ssisStudio.setEntryPointPackage', {
+      solutionSessionId: sessionId,
+      rootPath: rec.handle.canonicalRoot,
+      projectPath: rec.handle.canonicalPath,
+      projectKey: rec.projectKey,
+      packagePath: target.relativePath
+    }, input.requestId)
+    await this.refreshProjectSummary(rec.handle.id)
+    return this.buildSnapshot()
   }
 
   /** Read-only workspace targets snapshot used by SSIS Studio Solution Search & Find All References (PR 7C). */

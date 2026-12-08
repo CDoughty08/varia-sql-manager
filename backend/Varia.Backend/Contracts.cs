@@ -1464,6 +1464,45 @@ internal sealed record SsisStudioLoadProjectArgs(string SolutionSessionId, strin
 internal sealed record SsisStudioUnloadProjectArgs(string SolutionSessionId, string ProjectKey);
 internal sealed record SsisStudioUnlockProjectArgs(string SolutionSessionId, string RootPath, string ProjectPath, string ProjectKey, string Password);
 internal sealed record SsisStudioOpenStandaloneArgs(string RootPath, string PackagePath);
+internal sealed record SsisStudioCreatePackageArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string PackageName,
+    bool? CleanGitMode = null);
+internal sealed record SsisStudioAddExistingPackageArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string SourcePackagePath);
+internal sealed record SsisStudioRenamePackageArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string PackagePath,
+    string NewName);
+internal sealed record SsisStudioDuplicatePackageArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string PackagePath,
+    string? NewName = null);
+internal sealed record SsisStudioDeletePackageArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string PackagePath);
+internal sealed record SsisStudioSetEntryPointPackageArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string PackagePath);
 internal sealed record SsisStudioSetSecretArgs(string SolutionSessionId, string ProjectKey, string SlotKind, string OwnerId, string SecretName, string Value);
 
 internal sealed record SsisStudioPackageInfoDto(
@@ -1531,6 +1570,9 @@ internal sealed record SsisStudioCloseSolutionResult(bool Closed);
 internal sealed record SsisStudioUnloadProjectResult(bool Unloaded);
 internal sealed record SsisStudioStandaloneResult(string SolutionSessionId, SsisStudioPackageInfoDto Package, bool RequiresPassword, bool Locked);
 internal sealed record SsisStudioSetSecretResult(bool Stored);
+internal sealed record SsisStudioPackageMutationResult(string Name, string RelativePath, string? DtsId);
+internal sealed record SsisStudioDeletePackageResult(bool Deleted, string RelativePath);
+internal sealed record SsisStudioSetEntryPointResult(bool Updated, string RelativePath);
 
 // SSIS Studio script staging/extract/inject RPC contracts (PR 4A-1; pure XML/staging only, never spawns dotnet/MSBuild)
 internal sealed record SsisStudioScriptsInspectArgs(

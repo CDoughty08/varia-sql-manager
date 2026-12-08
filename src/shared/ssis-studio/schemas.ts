@@ -69,3 +69,41 @@ export const ssisCancelSchema = z.object({
   requestIds: z.array(opaqueId).min(1).max(ssisStudioLimits.maxCancelIds)
     .refine(ids => new Set(ids).size === ids.length, 'Duplicate request id.')
 }).strict()
+
+const safePackageName = z.string()
+  .trim()
+  .min(1)
+  .max(128)
+  .transform(raw => raw.toLowerCase().endsWith('.dtsx') ? raw.slice(0, -5).trim() : raw)
+  .refine(name => name.length >= 1 && name.length <= 120, 'Package name must be 1 to 120 characters.')
+  .refine(name => projectNameRegex.test(name), 'Package name contains invalid characters.')
+  .refine(name => !name.endsWith('.') && !name.endsWith(' ') && name !== '.' && name !== '..', 'Package name cannot end with a dot or space.')
+  .refine(name => !/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)/i.test(name), 'Package name uses a reserved Windows device name.')
+  .refine(name => name.toLowerCase() !== '.git', 'Package name cannot be .git.')
+
+export const ssisCreatePackageSchema = z.object({
+  projectId: opaqueId,
+  packageName: safePackageName,
+  cleanGitMode: z.boolean().optional(),
+  requestId: opaqueId.optional()
+}).strict()
+
+export const ssisRenamePackageSchema = z.object({
+  projectId: opaqueId,
+  packageId: opaqueId,
+  newName: safePackageName,
+  requestId: opaqueId.optional()
+}).strict()
+
+export const ssisDuplicatePackageSchema = z.object({
+  projectId: opaqueId,
+  packageId: opaqueId,
+  newName: safePackageName.optional(),
+  requestId: opaqueId.optional()
+}).strict()
+
+export const ssisPackageTargetSchema = z.object({
+  projectId: opaqueId,
+  packageId: opaqueId,
+  requestId: opaqueId.optional()
+}).strict()

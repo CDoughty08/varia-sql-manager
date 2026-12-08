@@ -3,7 +3,7 @@
  * shortcut in"). There is no free `when` text: each preset is a fixed clause. A catalogue keybinding whose `when` is no
  * preset's shows as Custom, which can only be kept or reset.
  */
-export const scopeIds = ['global', 'queryEditor', 'resultsGrid', 'messages', 'objectExplorer', 'tableDesigner', 'activityMonitor', 'documentTabs'] as const
+export const scopeIds = ['global', 'queryEditor', 'resultsGrid', 'messages', 'objectExplorer', 'tableDesigner', 'activityMonitor', 'documentTabs', 'ssisCanvas'] as const
 export type ScopeId = typeof scopeIds[number]
 /** A preset, or Custom for a catalogue `when` that matches none. */
 export type ScopeKind = ScopeId | 'custom'
@@ -31,7 +31,8 @@ export const shortcutScopes: readonly PresetScope[] = [
   { id: 'objectExplorer', title: 'Object Explorer', when: "activePanel == 'explorer' && !inputFocus", rank: 1, typing: 'guard' },
   { id: 'tableDesigner', title: 'Table Designer', when: 'designerFocus', rank: 1, typing: 'guard' },
   { id: 'activityMonitor', title: 'Activity Monitor', when: 'activityMonitorFocus', rank: 1, typing: 'guard' },
-  { id: 'documentTabs', title: 'Document Tabs', when: 'documentTabFocus && !inputFocus', rank: 1, typing: 'guard' }
+  { id: 'documentTabs', title: 'Document Tabs', when: 'documentTabFocus && !inputFocus', rank: 1, typing: 'guard' },
+  { id: 'ssisCanvas', title: 'SSIS Canvas', when: 'ssisCanvasFocus', rank: 1, typing: 'guard' }
 ]
 export const customScope: ShortcutScope = { id: 'custom', title: 'Custom', rank: 1, typing: 'refuse' }
 
@@ -48,6 +49,15 @@ export function scopeWhen(scope: ScopeId, guarded: boolean): string | undefined 
   return when === undefined ? typingGuard : `(${when}) && ${typingGuard}`
 }
 
-const byWhen = new Map<string, ShortcutScope>(shortcutScopes.flatMap(scope => [[scopeWhen(scope.id, false) ?? '', scope], [scopeWhen(scope.id, true)!, scope]] as const))
+const byWhen = new Map<string, ShortcutScope>(shortcutScopes.flatMap(scope => {
+  const entries: (readonly [string, ShortcutScope])[] = [
+    [scopeWhen(scope.id, false) ?? '', scope],
+    [scopeWhen(scope.id, true)!, scope]
+  ]
+  if (scope.when && !scope.when.includes(' ')) {
+    entries.push([`${scope.when} && ${typingGuard}`, scope])
+  }
+  return entries
+}))
 /** The scope a rule's `when` source belongs to: Global without one, the preset whose clause it is, else Custom. */
 export const scopeOfWhen = (whenSource: string | undefined): ShortcutScope => byWhen.get(whenSource ?? '') ?? customScope

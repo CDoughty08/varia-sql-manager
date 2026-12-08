@@ -86,10 +86,17 @@ import type {
   SsisRemoteWinFormsResizeResult
 } from './ssis-studio/remote-winforms.ts'
 import type {
+  SsisCreatePackageInput,
   SsisCreateProjectInput,
+  SsisDeletePackageInput,
+  SsisDeletePackageResult,
+  SsisDuplicatePackageInput,
   SsisHostStatusView,
+  SsisPackageCrudResult,
   SsisPickedFolder,
   SsisRecentView,
+  SsisRenamePackageInput,
+  SsisSetEntryPointPackageInput,
   SsisSetSecretInput,
   SsisStudioMainMethods,
   SsisUnlockProjectInput,
@@ -1750,6 +1757,13 @@ export interface SsisStudioApi {
   createProject(input: SsisCreateProjectInput): Promise<ApiResult<SsisWorkspaceSnapshot>>
   closeSolution(): Promise<ApiResult<SsisWorkspaceSnapshot>>
   loadProject(projectId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  refreshProject?(projectId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  createPackage?(input: SsisCreatePackageInput): Promise<ApiResult<SsisPackageCrudResult>>
+  addExistingPackageDialog?(projectId: string): Promise<ApiResult<SsisPackageCrudResult | null>>
+  renamePackage?(input: SsisRenamePackageInput): Promise<ApiResult<SsisPackageCrudResult>>
+  duplicatePackage?(input: SsisDuplicatePackageInput): Promise<ApiResult<SsisPackageCrudResult>>
+  deletePackage?(input: SsisDeletePackageInput): Promise<ApiResult<SsisDeletePackageResult>>
+  setEntryPointPackage?(input: SsisSetEntryPointPackageInput): Promise<ApiResult<SsisWorkspaceSnapshot>>
   unloadProject(projectId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
   unlockProject(input: SsisUnlockProjectInput): Promise<ApiResult<SsisUnlockProjectResult>>
   setStartupProject(projectId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>

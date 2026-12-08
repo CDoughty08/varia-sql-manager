@@ -37,6 +37,7 @@ export interface ControlFlowCanvasHandle {
   zoomOut(): void
   zoomToFit(): void
   resetZoom(): void
+  cancelInteraction(): boolean
   getViewportCenterWorld(): Point
   panToNode(nodeId: string): boolean
 }
@@ -535,6 +536,7 @@ export default function ControlFlowCanvasView({
         eng.zoomToFit()
       },
       resetZoom: () => engineRef.current?.resetZoom(),
+      cancelInteraction: () => engineRef.current?.cancelInteraction() ?? false,
       getViewportCenterWorld: () => {
         const eng = engineRef.current
         if (!eng) return { x: 160, y: 120 }
@@ -575,6 +577,20 @@ export default function ControlFlowCanvasView({
     ref={menuTargetRef}
     className={`ssis-canvas-shell${dropActive ? ' is-drop-active' : ''}`}
     data-ssis-canvas="true"
+    onKeyDown={event => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      const target = event.target instanceof HTMLElement ? event.target : null
+      if (target && (target.matches('input, textarea, select') || target.isContentEditable || target.closest('[aria-modal="true"]'))) return
+      if (engineRef.current?.cancelInteraction()) {
+        event.preventDefault()
+        return
+      }
+      if (latestRef.current.selectedNodes.size > 0 || latestRef.current.selectedConstraints.size > 0) {
+        event.preventDefault()
+        latestRef.current.onSelectNodes(new Set())
+        latestRef.current.onSelectConstraint(null)
+      }
+    }}
     onContextMenuCapture={event => {
       lastPointerRef.current = { x: event.clientX, y: event.clientY }
     }}

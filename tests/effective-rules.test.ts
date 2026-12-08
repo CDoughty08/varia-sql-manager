@@ -19,8 +19,8 @@ const grid: Partial<ContextKeys> = { activePanel: 'output', outputGridFocus: tru
 
 describe('scope presets', () => {
   it('are ordered, Global first and broadest, with clauses that use only declared focus keys', () => {
-    expect(shortcutScopes.map(scope => scope.id)).toEqual(['global', 'queryEditor', 'resultsGrid', 'messages', 'objectExplorer', 'tableDesigner', 'activityMonitor', 'documentTabs'])
-    expect(shortcutScopes.map(scope => scope.title)).toEqual(['Global', 'SQL Query Editor', 'Results Grid', 'Messages', 'Object Explorer', 'Table Designer', 'Activity Monitor', 'Document Tabs'])
+    expect(shortcutScopes.map(scope => scope.id)).toEqual(['global', 'queryEditor', 'resultsGrid', 'messages', 'objectExplorer', 'tableDesigner', 'activityMonitor', 'documentTabs', 'ssisCanvas'])
+    expect(shortcutScopes.map(scope => scope.title)).toEqual(['Global', 'SQL Query Editor', 'Results Grid', 'Messages', 'Object Explorer', 'Table Designer', 'Activity Monitor', 'Document Tabs', 'SSIS Canvas'])
     expect(shortcutScope('global').rank).toBe(0)
     expect(shortcutScope('global').when).toBeUndefined()
     for (const scope of shortcutScopes.slice(1)) {

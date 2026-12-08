@@ -27,6 +27,7 @@ import { buildControlFlowScene } from './canvas/ControlFlowGraph'
 import { buildDataFlowScene } from './canvas/DataFlowGraph'
 import type { SsisCanvasColors, SsisCanvasEngine, SsisCanvasOptions } from './canvas/SsisCanvasEngine'
 import MonacoDiffField from './MonacoDiffField'
+import { sortSsisByName } from './sort'
 
 export interface SemanticDiffInitialTarget {
   readonly projectId?: string
@@ -48,6 +49,8 @@ export interface SemanticDiffViewProps {
   readonly onCompare?: (input: SsisDiffCompareInput) => Promise<SsisSemanticDiffResultDto>
   readonly onTrustWorkspace?: (projectId?: string) => void
   readonly onUnlockProject?: (projectId: string) => void
+  readonly visible?: boolean
+  readonly onClose?: () => void
 }
 
 const fallbackThemeStore = {
@@ -565,7 +568,9 @@ export default function SemanticDiffView({
   onPickLocalFile,
   onCompare,
   onTrustWorkspace,
-  onUnlockProject
+  onUnlockProject,
+  visible = true,
+  onClose
 }: SemanticDiffViewProps) {
   const [mode, setMode] = useState<SsisDiffMode>(initialTarget?.initialMode ?? (initialPrResolution ? 'prLink' : 'workingTree'))
   const [context, setContext] = useState<SsisGitDiffContextResult | null>(initialContext ?? null)
@@ -686,8 +691,8 @@ export default function SemanticDiffView({
         label: workspace.standalonePackage.name
       })
     }
-    for (const proj of workspace.projects) {
-      for (const pkg of proj.packages) {
+    for (const proj of sortSsisByName(workspace.projects)) {
+      for (const pkg of sortSsisByName(proj.packages)) {
         out.push({
           key: `${proj.id}:${pkg.id}`,
           projectId: proj.id,
@@ -1104,7 +1109,13 @@ export default function SemanticDiffView({
     ? `${fileOverrideScope}::${selectedItem.id}:${monacoTargetProp.path}`
     : ''
 
-  return <div className="ssis-diff-view" data-testid="ssis-semantic-diff-view" aria-label="Semantic SSIS Git Diff">
+  return <div
+    className={`ssis-diff-view${visible ? '' : ' is-hidden'}`}
+    data-testid="ssis-semantic-diff-view"
+    data-diff-visible={visible ? 'true' : 'false'}
+    aria-label="Semantic SSIS Git Diff"
+    aria-hidden={visible ? undefined : true}
+  >
     <div className="ssis-sdiff-header">
       <div className="ssis-diff-header-top">
         <div className="ssis-diff-title">
@@ -1114,23 +1125,37 @@ export default function SemanticDiffView({
           {diffResult?.hintsLoaded && <span className="ssis-pill info" title="Loaded .varia/component-hints.json (Layer 4)">Hints Active</span>}
           {diffResult?.wasEncrypted && <span className="ssis-pill warn" title="Sensitive values redacted"><Icon name="lock" />Secrets Redacted</span>}
         </div>
-        <div className="ssis-diff-mode-tabs" role="tablist" aria-label="Diff comparison mode">
-          <button type="button" role="tab" aria-selected={mode === 'workingTree'} className={`ssis-diff-mode-btn${mode === 'workingTree' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('workingTree')}>
-            <Icon name="git-compare" />
-            <span>Working Tree</span>
-          </button>
-          <button type="button" role="tab" aria-selected={mode === 'branchToBranch'} className={`ssis-diff-mode-btn${mode === 'branchToBranch' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('branchToBranch')}>
-            <Icon name="arrow-swap" />
-            <span>Branch vs Branch</span>
-          </button>
-          <button type="button" role="tab" aria-selected={mode === 'prLink'} className={`ssis-diff-mode-btn${mode === 'prLink' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('prLink')}>
-            <Icon name="link" />
-            <span>PR Link</span>
-          </button>
-          <button type="button" role="tab" aria-selected={mode === 'localFile'} className={`ssis-diff-mode-btn${mode === 'localFile' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('localFile')}>
-            <Icon name="file-code" />
-            <span>Local File</span>
-          </button>
+        <div className="ssis-diff-header-actions">
+          <div className="ssis-diff-mode-tabs" role="tablist" aria-label="Diff comparison mode">
+            <button type="button" role="tab" aria-selected={mode === 'workingTree'} className={`ssis-diff-mode-btn${mode === 'workingTree' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('workingTree')}>
+              <Icon name="git-compare" />
+              <span>Working Tree</span>
+            </button>
+            <button type="button" role="tab" aria-selected={mode === 'branchToBranch'} className={`ssis-diff-mode-btn${mode === 'branchToBranch' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('branchToBranch')}>
+              <Icon name="arrow-swap" />
+              <span>Branch vs Branch</span>
+            </button>
+            <button type="button" role="tab" aria-selected={mode === 'prLink'} className={`ssis-diff-mode-btn${mode === 'prLink' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('prLink')}>
+              <Icon name="link" />
+              <span>PR Link</span>
+            </button>
+            <button type="button" role="tab" aria-selected={mode === 'localFile'} className={`ssis-diff-mode-btn${mode === 'localFile' ? ' is-active' : ''}`} onClick={() => handleSwitchMode('localFile')}>
+              <Icon name="file-code" />
+              <span>Local File</span>
+            </button>
+          </div>
+          {onClose && <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            data-testid="ssis-semantic-diff-close"
+            aria-label="Close Semantic Diff"
+            title="Close Semantic Diff"
+            onClick={onClose}
+          >
+            <Icon name="close" />
+            <span>Close</span>
+          </button>}
         </div>
       </div>
 
@@ -1371,6 +1396,7 @@ export default function SemanticDiffView({
           {diffResult.fileKind === 'script' && diffResult.codeDocument ? <div className="ssis-diff-script-surface">
             <MonacoDiffField
               title={diffResult.relativePath || 'Script File'}
+              visible={visible}
               beforeLabel={diffResult.beforeLabel}
               afterLabel={diffResult.afterLabel}
               original={diffResult.codeDocument.beforeText}
@@ -1590,6 +1616,7 @@ export default function SemanticDiffView({
                     </div>}
                     <MonacoDiffField
                       title={`${selectedItem.name} · ${monacoTargetProp.label}`}
+                      visible={visible}
                       beforeLabel={diffResult.beforeLabel}
                       afterLabel={diffResult.afterLabel}
                       original={monacoTargetProp.beforeValue ?? ''}

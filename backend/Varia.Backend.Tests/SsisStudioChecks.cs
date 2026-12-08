@@ -47,6 +47,7 @@ internal static class SsisStudioChecks
         await CheckPackageGraphAndCleanGitSeparationAsync(check, json);
         await CheckWinFormsPackageXmlHandlersAsync(check, json);
         await CheckNativeEditorXmlRoundTripAsync(check, json);
+        await CheckSortingAndPackageCrudAsync(check, json);
     }
 
     private static void CheckLanesAndSensitivity(Action<bool, string> check)
@@ -160,10 +161,11 @@ internal static class SsisStudioChecks
             var openSolArgs = JsonSerializer.SerializeToElement(new SsisStudioOpenSolutionArgs(tempDir, createResult.SolutionPath!), json);
             var openSol = (SsisStudioOpenSolutionResult)(await dispatcher.DispatchAsync("ssisStudio.openSolution", openSolArgs, json, CancellationToken.None));
             check(openSol.Name == "SuiteAlpha", "openSolution returns solution name");
-            check(openSol.Projects.Count == 2 && openSol.Projects[0].Name == "WarehouseEtl" && openSol.Projects[1].Name == "FinanceEtl", "openSolution lists created projects");
+            check(openSol.Projects.Count == 2 && openSol.Projects[0].Name == "FinanceEtl" && openSol.Projects[1].Name == "WarehouseEtl", "openSolution lists created projects");
 
+            var warehouseProj = openSol.Projects.Single(p => p.Name == "WarehouseEtl");
             var openProjArgs = JsonSerializer.SerializeToElement(new SsisStudioOpenProjectArgs(
-                RootPath: tempDir, ProjectPath: createResult.ProjectPath, ProjectKey: openSol.Projects[0].ProjectGuid, SolutionSessionId: openSol.SolutionSessionId), json);
+                RootPath: tempDir, ProjectPath: createResult.ProjectPath, ProjectKey: warehouseProj.ProjectGuid, SolutionSessionId: openSol.SolutionSessionId), json);
             var openedProj = (SsisStudioProjectResult)(await dispatcher.DispatchAsync("ssisStudio.openProject", openProjArgs, json, CancellationToken.None));
             check(!openedProj.Locked && openedProj.Packages.Count == 2, "openProject loads package metadata");
 
@@ -1959,6 +1961,519 @@ internal static class SsisStudioChecks
         finally
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task CheckSortingAndPackageCrudAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"varia-ssis-ux-{Guid.NewGuid():N}");
+        var externalDir = Path.Combine(Path.GetTempPath(), $"varia-ssis-ext-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        Directory.CreateDirectory(externalDir);
+        try
+        {
+            using var dispatcher = new SsisStudioDispatcher();
+
+            // Create two projects in reverse alphabetical order in one solution to verify #6 DTO sorting without changing .sln order.
+            var createdZ = (SsisStudioCreateProjectResult)await dispatcher.DispatchAsync(
+                "ssisStudio.createProject",
+                JsonSerializer.SerializeToElement(new SsisStudioCreateProjectArgs(
+                    RootPath: tempDir,
+                    ProjectName: "ZetaProj",
+                    DeploymentModel: "Project",
+                    TargetServerVersion: "SQLServer2022",
+                    ProtectionLevel: "DontSaveSensitive",
+                    CleanGitMode: true,
+                    SolutionName: "SortSolution"), json),
+                json,
+                CancellationToken.None);
+
+            var slnPath = createdZ.SolutionPath!;
+            var slnRoot = Path.GetDirectoryName(slnPath)!;
+            var sessionId = createdZ.SolutionSessionId;
+
+            var createdA = (SsisStudioCreateProjectResult)await dispatcher.DispatchAsync(
+                "ssisStudio.createProject",
+                JsonSerializer.SerializeToElement(new SsisStudioCreateProjectArgs(
+                    RootPath: slnRoot,
+                    ProjectName: "AlphaProj",
+                    DeploymentModel: "Project",
+                    TargetServerVersion: "SQLServer2022",
+                    ProtectionLevel: "DontSaveSensitive",
+                    CleanGitMode: true,
+                    SolutionPath: slnPath,
+                    SolutionSessionId: sessionId), json),
+                json,
+                CancellationToken.None);
+
+            // Verify .sln file write order still has ZetaProj before AlphaProj (zero noisy diffs), while openSolution DTO sorts alphabetically.
+            var slnText = File.ReadAllText(slnPath);
+            check(slnText.IndexOf("ZetaProj", StringComparison.Ordinal) < slnText.IndexOf("AlphaProj", StringComparison.Ordinal),
+                "#6: .sln preserves original project write order on disk");
+
+            var openedSln = (SsisStudioOpenSolutionResult)await dispatcher.DispatchAsync(
+                "ssisStudio.openSolution",
+                JsonSerializer.SerializeToElement(new SsisStudioOpenSolutionArgs(slnRoot, slnPath), json),
+                json,
+                CancellationToken.None);
+            check(openedSln.Projects.Select(p => p.Name).SequenceEqual(["AlphaProj", "ZetaProj"]),
+                "#6: openSolution returns projects sorted case-insensitively");
+
+            // #9: Create, Duplicate, Rename, SetEntryPoint, AddExisting, Delete packages on AlphaProj
+            var projPath = createdA.ProjectPath;
+            var projKey = createdA.ProjectGuid;
+
+            var createdPkg = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.createPackage",
+                JsonSerializer.SerializeToElement(new SsisStudioCreatePackageArgs(
+                    openedSln.SolutionSessionId, slnRoot, projPath, projKey, "BetaLoad", CleanGitMode: true), json),
+                json,
+                CancellationToken.None);
+            check(createdPkg.Name == "BetaLoad.dtsx" && File.Exists(Path.Combine(Path.GetDirectoryName(projPath)!, "BetaLoad.dtsx")),
+                "#9: createPackage writes BetaLoad.dtsx and registers in .dtproj");
+            check(File.Exists(Path.Combine(Path.GetDirectoryName(projPath)!, ".varia", "BetaLoad.dtsx.varia.json")),
+                "#9: createPackage creates .varia sidecar in CleanGit mode");
+
+            var dupPkg = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.duplicatePackage",
+                JsonSerializer.SerializeToElement(new SsisStudioDuplicatePackageArgs(
+                    openedSln.SolutionSessionId, slnRoot, projPath, projKey, "BetaLoad.dtsx"), json),
+                json,
+                CancellationToken.None);
+            check(dupPkg.Name == "BetaLoad_Copy.dtsx" && dupPkg.DtsId != createdPkg.DtsId,
+                "#9: duplicatePackage creates unique copy with fresh DTSID");
+
+            var renamedPkg = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.renamePackage",
+                JsonSerializer.SerializeToElement(new SsisStudioRenamePackageArgs(
+                    openedSln.SolutionSessionId, slnRoot, projPath, projKey, "BetaLoad_Copy.dtsx", "AlphaExtract"), json),
+                json,
+                CancellationToken.None);
+            check(renamedPkg.Name == "AlphaExtract.dtsx"
+                  && File.Exists(Path.Combine(Path.GetDirectoryName(projPath)!, "AlphaExtract.dtsx"))
+                  && !File.Exists(Path.Combine(Path.GetDirectoryName(projPath)!, "BetaLoad_Copy.dtsx"))
+                  && File.Exists(Path.Combine(Path.GetDirectoryName(projPath)!, ".varia", "AlphaExtract.dtsx.varia.json")),
+                "#9: renamePackage moves .dtsx and .varia sidecar and updates .dtproj");
+
+            var entryRes = (SsisStudioSetEntryPointResult)await dispatcher.DispatchAsync(
+                "ssisStudio.setEntryPointPackage",
+                JsonSerializer.SerializeToElement(new SsisStudioSetEntryPointPackageArgs(
+                    openedSln.SolutionSessionId, slnRoot, projPath, projKey, "AlphaExtract.dtsx"), json),
+                json,
+                CancellationToken.None);
+            check(entryRes.Updated, "#9: setEntryPointPackage updates entry point");
+
+            // External .dtsx copy into project via addExistingPackage
+            var extDtsxPath = Path.Combine(externalDir, "GammaExternal.dtsx");
+            File.WriteAllText(extDtsxPath, DtsxSerializer.Write(new DtsxPackage
+            {
+                ObjectName = "GammaExternal",
+                DtsId = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}",
+                PackageFormatVersion = 8,
+            }, DtsxSaveMode.CleanGit));
+
+            var addedExt = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.addExistingPackage",
+                JsonSerializer.SerializeToElement(new SsisStudioAddExistingPackageArgs(
+                    openedSln.SolutionSessionId, slnRoot, projPath, projKey, extDtsxPath), json),
+                json,
+                CancellationToken.None);
+            check(addedExt.Name == "GammaExternal.dtsx"
+                  && File.Exists(Path.Combine(Path.GetDirectoryName(projPath)!, "GammaExternal.dtsx")),
+                "#9: addExistingPackage copies external .dtsx into project and registers in .dtproj");
+
+            // Verify #6 sorted packages in openProject DTO: AlphaExtract.dtsx, BetaLoad.dtsx, GammaExternal.dtsx, Package.dtsx
+            var reopened = (SsisStudioProjectResult)await dispatcher.DispatchAsync(
+                "ssisStudio.openProject",
+                JsonSerializer.SerializeToElement(new SsisStudioOpenProjectArgs(
+                    slnRoot, projPath, projKey, openedSln.SolutionSessionId), json),
+                json,
+                CancellationToken.None);
+            check(reopened.Packages.Select(p => p.Name).SequenceEqual(["AlphaExtract.dtsx", "BetaLoad.dtsx", "GammaExternal.dtsx", "Package.dtsx"]),
+                "#6: openProject returns packages sorted lexicographically");
+            check(reopened.Packages.Single(p => p.Name == "AlphaExtract.dtsx").EntryPoint
+                  && !reopened.Packages.Single(p => p.Name == "Package.dtsx").EntryPoint,
+                "#9: entry point moved cleanly to AlphaExtract.dtsx");
+
+            // Delete AlphaExtract.dtsx and verify entry point fallback + sidecar cleanup
+            var delRes = (SsisStudioDeletePackageResult)await dispatcher.DispatchAsync(
+                "ssisStudio.deletePackage",
+                JsonSerializer.SerializeToElement(new SsisStudioDeletePackageArgs(
+                    openedSln.SolutionSessionId, slnRoot, projPath, projKey, "AlphaExtract.dtsx"), json),
+                json,
+                CancellationToken.None);
+            check(delRes.Deleted
+                  && !File.Exists(Path.Combine(Path.GetDirectoryName(projPath)!, "AlphaExtract.dtsx"))
+                  && !File.Exists(Path.Combine(Path.GetDirectoryName(projPath)!, ".varia", "AlphaExtract.dtsx.varia.json")),
+                "#9: deletePackage removes .dtsx, .varia sidecar, and .dtproj entry");
+
+            // Traversal rejection check
+            var traversalRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.createPackage",
+                    JsonSerializer.SerializeToElement(new SsisStudioCreatePackageArgs(
+                        openedSln.SolutionSessionId, slnRoot, projPath, projKey, "../EscapePkg"), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code is "INVALID_PARAMS" or "SSIS_PATH_VIOLATION")
+            {
+                traversalRejected = true;
+            }
+            check(traversalRejected, "#9: createPackage rejects path traversal names");
+
+            // Superscript Windows reserved device names (COM¹ / LPT²) rejected
+            var superscriptRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.createPackage",
+                    JsonSerializer.SerializeToElement(new SsisStudioCreatePackageArgs(
+                        openedSln.SolutionSessionId, slnRoot, projPath, projKey, "COM\u00B9"), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+            {
+                superscriptRejected = true;
+            }
+            check(superscriptRejected, "#9: createPackage rejects superscript Windows reserved device names (COM¹)");
+
+            // Duplicate flat filename conflict across subfolders
+            var subDir = Path.Combine(Path.GetDirectoryName(projPath)!, "SubFolder");
+            Directory.CreateDirectory(subDir);
+            var subPkgPath = Path.Combine(subDir, "FlatConflict.dtsx");
+            File.WriteAllText(subPkgPath, DtsxSerializer.Write(new DtsxPackage
+            {
+                ObjectName = "FlatConflict",
+                DtsId = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}",
+                PackageFormatVersion = 8,
+            }, DtsxSaveMode.CleanGit));
+            _ = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.addExistingPackage",
+                JsonSerializer.SerializeToElement(new SsisStudioAddExistingPackageArgs(
+                    openedSln.SolutionSessionId, slnRoot, projPath, projKey, subPkgPath), json),
+                json,
+                CancellationToken.None);
+            var flatDupRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.createPackage",
+                    JsonSerializer.SerializeToElement(new SsisStudioCreatePackageArgs(
+                        openedSln.SolutionSessionId, slnRoot, projPath, projKey, "FlatConflict"), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "ALREADY_EXISTS")
+            {
+                flatDupRejected = true;
+            }
+            check(flatDupRejected, "#9: createPackage rejects flat filename collision with subfolder package");
+
+            // addExistingPackage rejects .git, ADS, NT device prefixes, and symlinked parents
+            var gitDir = Path.Combine(externalDir, ".git");
+            Directory.CreateDirectory(gitDir);
+            var gitDtsx = Path.Combine(gitDir, "Hidden.dtsx");
+            File.WriteAllText(gitDtsx, File.ReadAllText(extDtsxPath));
+            var gitRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.addExistingPackage",
+                    JsonSerializer.SerializeToElement(new SsisStudioAddExistingPackageArgs(
+                        openedSln.SolutionSessionId, slnRoot, projPath, projKey, gitDtsx), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "SSIS_PATH_VIOLATION")
+            {
+                gitRejected = true;
+            }
+            check(gitRejected, "#9: addExistingPackage rejects .git paths");
+
+            var adsRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.addExistingPackage",
+                    JsonSerializer.SerializeToElement(new SsisStudioAddExistingPackageArgs(
+                        openedSln.SolutionSessionId, slnRoot, projPath, projKey, extDtsxPath + ":stream.dtsx"), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (Exception ex) when ((ex is RequestException req && req.Code is "SSIS_PATH_VIOLATION" or "INVALID_PARAMS")
+                || (ex is SsisCoreException core && core.Code == SsisErrorCodes.PathViolation))
+            {
+                adsRejected = true;
+            }
+            check(adsRejected, "#9: addExistingPackage rejects NTFS ADS paths");
+
+            var deviceRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.addExistingPackage",
+                    JsonSerializer.SerializeToElement(new SsisStudioAddExistingPackageArgs(
+                        openedSln.SolutionSessionId, slnRoot, projPath, projKey, @"\\?\" + extDtsxPath), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (Exception ex) when ((ex is RequestException req && req.Code == "SSIS_PATH_VIOLATION")
+                || (ex is SsisCoreException core && core.Code == SsisErrorCodes.PathViolation))
+            {
+                deviceRejected = true;
+            }
+            check(deviceRejected, "#9: addExistingPackage rejects NT device prefix paths");
+
+            // Symlinked parent directory check (skip only when OS denies symlink privilege)
+            var symlinkParent = Path.Combine(tempDir, "link-parent");
+            var createdSymlink = false;
+            try
+            {
+                Directory.CreateSymbolicLink(symlinkParent, externalDir);
+                createdSymlink = true;
+            }
+            catch (UnauthorizedAccessException) { }
+            catch (IOException) { }
+            if (createdSymlink)
+            {
+                var symlinkRejected = false;
+                try
+                {
+                    await dispatcher.DispatchAsync(
+                        "ssisStudio.addExistingPackage",
+                        JsonSerializer.SerializeToElement(new SsisStudioAddExistingPackageArgs(
+                            openedSln.SolutionSessionId, slnRoot, projPath, projKey, Path.Combine(symlinkParent, "GammaExternal.dtsx")), json),
+                        json,
+                        CancellationToken.None);
+                }
+                catch (Exception ex) when ((ex is RequestException req && req.Code == "SSIS_PATH_VIOLATION")
+                    || (ex is SsisCoreException core && core.Code == SsisErrorCodes.PathViolation))
+                {
+                    symlinkRejected = true;
+                }
+                check(symlinkRejected, "#9: addExistingPackage rejects symlinked parent directory");
+            }
+
+            // EncryptAllWithPassword project CRUD round-trip (locked rejection + unlocked create/rename/duplicate)
+            const string encAllPassword = "AllSecret!42";
+            var encAllRoot = Path.Combine(tempDir, "enc-all");
+            Directory.CreateDirectory(encAllRoot);
+            var createdEncAll = (SsisStudioCreateProjectResult)await dispatcher.DispatchAsync(
+                "ssisStudio.createProject",
+                JsonSerializer.SerializeToElement(new SsisStudioCreateProjectArgs(
+                    RootPath: encAllRoot,
+                    ProjectName: "EncAllProj",
+                    DeploymentModel: "Project",
+                    TargetServerVersion: "SQLServer2022",
+                    ProtectionLevel: "EncryptAllWithPassword",
+                    CleanGitMode: true,
+                    Password: encAllPassword), json),
+                json,
+                CancellationToken.None);
+            var encAllDir = Path.GetDirectoryName(createdEncAll.ProjectPath)!;
+
+            var lockedSession = ((SsisStudioProjectResult)await dispatcher.DispatchAsync(
+                "ssisStudio.openProject",
+                JsonSerializer.SerializeToElement(new SsisStudioOpenProjectArgs(
+                    encAllRoot, createdEncAll.ProjectPath, createdEncAll.ProjectGuid), json),
+                json,
+                CancellationToken.None)).SolutionSessionId;
+
+            var encAllLockedRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.createPackage",
+                    JsonSerializer.SerializeToElement(new SsisStudioCreatePackageArgs(
+                        lockedSession, encAllRoot, createdEncAll.ProjectPath, createdEncAll.ProjectGuid, "ShouldFail"), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "SSIS_LOCKED_PROJECT")
+            {
+                encAllLockedRejected = true;
+            }
+            check(encAllLockedRejected, "#9: EncryptAllWithPassword project rejects createPackage while locked");
+
+            _ = (SsisStudioProjectResult)await dispatcher.DispatchAsync(
+                "ssisStudio.unlockProject",
+                JsonSerializer.SerializeToElement(new SsisStudioUnlockProjectArgs(
+                    lockedSession, encAllRoot, createdEncAll.ProjectPath, createdEncAll.ProjectGuid, encAllPassword), json),
+                json,
+                CancellationToken.None);
+
+            var encAllCreated = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.createPackage",
+                JsonSerializer.SerializeToElement(new SsisStudioCreatePackageArgs(
+                    lockedSession, encAllRoot, createdEncAll.ProjectPath, createdEncAll.ProjectGuid, "EncAllLoad", CleanGitMode: true), json),
+                json,
+                CancellationToken.None);
+            var encAllRenamed = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.renamePackage",
+                JsonSerializer.SerializeToElement(new SsisStudioRenamePackageArgs(
+                    lockedSession, encAllRoot, createdEncAll.ProjectPath, createdEncAll.ProjectGuid, encAllCreated.RelativePath, "EncAllRenamed"), json),
+                json,
+                CancellationToken.None);
+            var encAllDup = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.duplicatePackage",
+                JsonSerializer.SerializeToElement(new SsisStudioDuplicatePackageArgs(
+                    lockedSession, encAllRoot, createdEncAll.ProjectPath, createdEncAll.ProjectGuid, encAllRenamed.RelativePath), json),
+                json,
+                CancellationToken.None);
+            var decryptedRenamedXml = SsisPasswordCryptoProvider.Instance.DecryptPackageXml(
+                File.ReadAllText(Path.Combine(encAllDir, encAllRenamed.RelativePath)), encAllPassword.AsSpan());
+            var decryptedDupXml = SsisPasswordCryptoProvider.Instance.DecryptPackageXml(
+                File.ReadAllText(Path.Combine(encAllDir, encAllDup.RelativePath)), encAllPassword.AsSpan());
+            check(DtsxSerializer.Parse(decryptedRenamedXml).ObjectName == "EncAllRenamed"
+                  && DtsxSerializer.Parse(decryptedDupXml).ObjectName == "EncAllRenamed_Copy",
+                "#9: EncryptAllWithPassword create/rename/duplicate round-trips cleanly without corruption");
+
+            // Format 8 inline Salt+IV encrypted package rename & duplicate without double-encryption
+            const string sensPassword = "SensSecret!99";
+            var sensRoot = Path.Combine(tempDir, "enc-sens");
+            Directory.CreateDirectory(sensRoot);
+            var createdSens = (SsisStudioCreateProjectResult)await dispatcher.DispatchAsync(
+                "ssisStudio.createProject",
+                JsonSerializer.SerializeToElement(new SsisStudioCreateProjectArgs(
+                    RootPath: sensRoot,
+                    ProjectName: "SensInlineProj",
+                    DeploymentModel: "Project",
+                    TargetServerVersion: "SQLServer2022",
+                    ProtectionLevel: "EncryptSensitiveWithPassword",
+                    CleanGitMode: true,
+                    Password: sensPassword), json),
+                json,
+                CancellationToken.None);
+            var sensDir = Path.GetDirectoryName(createdSens.ProjectPath)!;
+            var sensPkg = new DtsxPackage
+            {
+                ObjectName = "InlineSecretPkg",
+                DtsId = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}",
+                ProtectionLevel = SsisProtectionLevel.EncryptSensitiveWithPassword,
+                PackageFormatVersion = 8,
+            };
+            sensPkg.PackageParameters.Add(new DtsxPackageParameter
+            {
+                ObjectName = "ApiSecret",
+                DtsId = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}",
+                DataType = 18,
+                Sensitive = true,
+                Value = "TOP_SECRET_INLINE_VALUE",
+            });
+            var sensPlainXml = DtsxSerializer.Write(sensPkg, DtsxSaveMode.CleanGit);
+            var sensEncryptedXml = SsisPasswordCryptoProvider.Instance.EncryptPackageXml(
+                sensPlainXml, sensPassword.AsSpan(), SsisProtectionLevel.EncryptSensitiveWithPassword);
+            check(sensEncryptedXml.Contains("Salt=\"", StringComparison.Ordinal) && !sensEncryptedXml.Contains("Encrypted=\"1\"", StringComparison.Ordinal),
+                "#9: EncryptSensitiveWithPassword emits Format 8 inline Salt+IV ciphertext");
+            var sensPkgPath = Path.Combine(sensDir, "InlineSecretPkg.dtsx");
+            File.WriteAllText(sensPkgPath, sensEncryptedXml);
+            _ = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.addExistingPackage",
+                JsonSerializer.SerializeToElement(new SsisStudioAddExistingPackageArgs(
+                    createdSens.SolutionSessionId, sensRoot, createdSens.ProjectPath, createdSens.ProjectGuid, sensPkgPath), json),
+                json,
+                CancellationToken.None);
+            var sensRenamed = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.renamePackage",
+                JsonSerializer.SerializeToElement(new SsisStudioRenamePackageArgs(
+                    createdSens.SolutionSessionId, sensRoot, createdSens.ProjectPath, createdSens.ProjectGuid, "InlineSecretPkg.dtsx", "InlineRenamed"), json),
+                json,
+                CancellationToken.None);
+            var sensDecrypted = SsisPasswordCryptoProvider.Instance.DecryptPackageXml(
+                File.ReadAllText(Path.Combine(sensDir, sensRenamed.RelativePath)), sensPassword.AsSpan());
+            var sensParsed = DtsxSerializer.Parse(sensDecrypted);
+            check(sensParsed.ObjectName == "InlineRenamed"
+                  && sensParsed.PackageParameters.Single(p => p.ObjectName == "ApiSecret").Value == "TOP_SECRET_INLINE_VALUE",
+                "#9: Format 8 inline Salt+IV package rename decrypts and re-encrypts cleanly without double-encryption");
+
+            // DPAPI UserKey fail-closed with SSIS_UNSUPPORTED_PROTECTION_LEVEL (not SSIS_LOCKED_PROJECT)
+            var dpapiPkgPath = Path.Combine(Path.GetDirectoryName(projPath)!, "DpapiPkg.dtsx");
+            File.WriteAllText(dpapiPkgPath,
+                """
+                <?xml version="1.0"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="DpapiPkg" DTS:ProtectionLevel="1">
+                  <DTS:Property DTS:Name="SensitiveProp" DTS:Sensitive="1"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>AAAA</CipherValue></CipherData></EncryptedData></DTS:Property>
+                </DTS:Executable>
+                """);
+            var projModelForDpapi = SsisProjectSerializer.LoadFile(slnRoot, projPath);
+            projModelForDpapi.Packages.Add(new SsisProjectPackageEntry { Name = "DpapiPkg.dtsx", RelativePath = "DpapiPkg.dtsx", EntryPoint = false });
+            File.WriteAllText(projPath, SsisProjectSerializer.Write(projModelForDpapi));
+            var dpapiFailedClosed = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.renamePackage",
+                    JsonSerializer.SerializeToElement(new SsisStudioRenamePackageArgs(
+                        openedSln.SolutionSessionId, slnRoot, projPath, projKey, "DpapiPkg.dtsx", "DpapiRenamed"), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == SsisCryptoErrorCodes.UnsupportedProtectionLevel)
+            {
+                dpapiFailedClosed = true;
+            }
+            check(dpapiFailedClosed, "#9: DPAPI UserKey .dtsx fails closed with SSIS_UNSUPPORTED_PROTECTION_LEVEL");
+
+            var dpapiProjRoot = Path.Combine(tempDir, "dpapi-proj");
+            Directory.CreateDirectory(dpapiProjRoot);
+            var dpapiDtproj = Path.Combine(dpapiProjRoot, "UserKeyProj.dtproj");
+            File.WriteAllText(dpapiDtproj, SsisProjectSerializer.Write(new SsisProject
+            {
+                Name = "UserKeyProj",
+                ProjectGuid = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}",
+                ProtectionLevel = SsisProtectionLevel.EncryptSensitiveWithUserKey,
+            }));
+            var dpapiProjFailedClosed = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.createPackage",
+                    JsonSerializer.SerializeToElement(new SsisStudioCreatePackageArgs(
+                        openedSln.SolutionSessionId, dpapiProjRoot, dpapiDtproj, "dpapi-key", "ShouldFail"), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == SsisCryptoErrorCodes.UnsupportedProtectionLevel)
+            {
+                dpapiProjFailedClosed = true;
+            }
+            check(dpapiProjFailedClosed, "#9: DPAPI UserKey .dtproj fails closed with SSIS_UNSUPPORTED_PROTECTION_LEVEL");
+
+            // Duplicating a 120-char package twice slices prefix BEFORE appending _Copy/_Copy2
+            var maxLenBase = new string('A', 120);
+            var maxLenCreated = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.createPackage",
+                JsonSerializer.SerializeToElement(new SsisStudioCreatePackageArgs(
+                    openedSln.SolutionSessionId, slnRoot, projPath, projKey, maxLenBase, CleanGitMode: true), json),
+                json,
+                CancellationToken.None);
+            var maxLenDup1 = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.duplicatePackage",
+                JsonSerializer.SerializeToElement(new SsisStudioDuplicatePackageArgs(
+                    openedSln.SolutionSessionId, slnRoot, projPath, projKey, maxLenCreated.RelativePath), json),
+                json,
+                CancellationToken.None);
+            var maxLenDup2 = (SsisStudioPackageMutationResult)await dispatcher.DispatchAsync(
+                "ssisStudio.duplicatePackage",
+                JsonSerializer.SerializeToElement(new SsisStudioDuplicatePackageArgs(
+                    openedSln.SolutionSessionId, slnRoot, projPath, projKey, maxLenCreated.RelativePath), json),
+                json,
+                CancellationToken.None);
+            check(maxLenDup1.Name.EndsWith("_Copy.dtsx", StringComparison.Ordinal)
+                  && maxLenDup2.Name.EndsWith("_Copy2.dtsx", StringComparison.Ordinal)
+                  && Path.GetFileNameWithoutExtension(maxLenDup1.Name).Length == 120
+                  && Path.GetFileNameWithoutExtension(maxLenDup2.Name).Length == 120
+                  && maxLenDup1.Name != maxLenDup2.Name,
+                "#9: duplicatePackage handles 120-char package names across multiple copies without truncation collision");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+            try { Directory.Delete(externalDir, recursive: true); } catch { }
         }
     }
 }

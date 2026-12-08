@@ -4,6 +4,13 @@
 
 ### New and improved
 
+#### SSIS Studio
+
+- **Lexicographical Solution Explorer ordering:** Projects, packages, connection managers, externalized scripts, `.varia` layouts, shared scripts, and blueprints now display in natural case-insensitive alphabetical order across Solution Explorer, the Start overview, and Semantic Diff while keeping `.sln` and `.dtproj` file write order untouched for clean Git diffs.
+- **Full Solution Explorer context menus and package CRUD:** Added right-click menus on the **SSIS Packages** folder (**New SSIS Package…**, **Add Existing Package…**, **Import from SSISDB / .ispac…**, **Refresh**, **Compare with Git HEAD / Branch / PR…**, **Expand / Collapse**), **Connection Managers** and **Blueprints** folders, and individual package, connection, and `Project.params` nodes (**Open**, **Variables**, **Rename…**, **Duplicate**, **Delete…** with confirmation, **Set as Entry Point**, **Edit…**, **Test Connection**, **Open in SQL Workbench**, **Find All References**).
+- **Package designer keyboard shortcuts and SSIS Canvas scope:** Hooked up `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z` (`⌘Z` / `⌘⇧Z` on macOS) Undo/Redo on Control Flow, Data Flow, and Event Handlers canvases, fixed Edit menu routing and `Ctrl+S` saving across sub-tabs and text inputs, and added `Enter` (Edit), `Escape` (cancel drag/connect or clear selection), `F5` / `Shift+F5` (Run / Stop), `Ctrl+Alt+0` (Reset Zoom 100%), Arrow / `Shift+Arrow` nudging, and a dedicated **SSIS Canvas** shortcut scope.
+- **Wide-screen parameter and variable editor widths:** Replaced fixed narrow inputs in `Project.params` and **Package Variables** with proportional column layouts and full-width fluid inputs so long names, design values, expressions, and previews remain readable on wide displays.
+
 #### Search Objects
 
 - **Ignore object declaration in definition searches:** Added an **Ignore object declaration** option \(on by default when searching definitions\) in Search Objects and Object Explorer's Search options so searching definitions skips each T\-SQL module's own `CREATE [OR ALTER] | ALTER <kind> <name>` header name across both hot and cold searches while keeping body references, comments, triggers' `ON` targets, parameters, and explicit `CREATE` queries searchable\.
@@ -17,6 +24,7 @@
 - **SSDT package layout translation:** Fixed nested SSDT `<DTS:DesignTimeProperties>` coordinate translation (two-pass ancestor `(X, Y + HeaderHeight)` accumulation for arbitrarily nested containers, child-before-parent order, `<GroupLayout>`, Event Handlers, collapsed `PanelSize`, container-scoped annotations, and non-CDATA XML), case-insensitive layout matching, gentle intra-scope de-overlap for compact SSDT cards, and vertical top-to-bottom Data Flow edge routing.
 - **SSIS project execution with Boolean (`-1`) and US-culture DateTime parameters:** Fixed *"The string '-1' is not a valid boolean value"* when running or validating packages in project mode by normalizing COM/SSDT Boolean (`-1`/`1`/`True` → `true`, `0`/`False` → `false`) and DateTime parameter values in `@Project.manifest` and `Project.params`, and accepting `-1` booleans across all SSIS XML and override parsers.
 - **Fast large-project SSIS loading and non-blocking Hot-Exit reopen:** Opening or reopening large SSIS solutions now scans `.dtsx` headers and connection managers in parallel with a hardened single-pass streaming XML reader (skipping heavy `<pipeline>` and `<DTS:DesignTimeProperties>` subtrees until a package is opened), batch-registers workspace handles in Electron Main, eliminates duplicate post-open refreshes, and defers Hot-Exit restoration until after first paint with an inline **Restoring…** status indicator in Solution Explorer and the Start Page.
+- **SSIS Semantic / PR Diff containment and Close controls:** Hardened inactive workspace layers and Dockview panel overlays so an open Semantic / PR Diff view no longer stays visible over other SSIS Studio tabs or SQL Workbench after switching workspaces (`Ctrl+Shift+W`), and added a dedicated closeable tab header plus an explicit **Close** button in the diff header.
 
 ## [0.11.0] - 2026-12-07
 

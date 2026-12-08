@@ -30,6 +30,7 @@ export interface MonacoDiffFieldProps {
   readonly afterLabel?: string
   readonly height?: number
   readonly ariaLabel?: string
+  readonly visible?: boolean
   readonly onClose?: () => void
   readonly closeLabel?: string
 }
@@ -45,6 +46,7 @@ export default function MonacoDiffField({
   afterLabel,
   height = 280,
   ariaLabel = 'Semantic property diff',
+  visible = true,
   onClose,
   closeLabel = 'Close Monaco diff'
 }: MonacoDiffFieldProps) {
@@ -71,6 +73,18 @@ export default function MonacoDiffField({
   useEffect(() => {
     setLocalOverride(undefined)
   }, [detectedLanguage, title])
+
+  // Re-layout embedded Monaco diff editor when returning from an inactive tab or workspace layer.
+  useEffect(() => {
+    if (!visible) return
+    const frame = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(() => { diffEditorRef.current?.layout() })
+      : null
+    if (frame === null) diffEditorRef.current?.layout()
+    return () => {
+      if (frame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame)
+    }
+  }, [visible])
 
   const hostRef = useRef<HTMLDivElement | null>(null)
   const diffEditorRef = useRef<Monaco.editor.IStandaloneDiffEditor | null>(null)
