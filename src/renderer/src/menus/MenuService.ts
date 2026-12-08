@@ -201,9 +201,10 @@ export class MenuService implements Disposable {
       (surface !== undefined && surface !== mainDocument())
       || (surface === undefined && this.inPopout())
       || (target?.kind === 'dockTab' && !!target.popout)
+      || (target?.kind === 'documentTab' && !!target.popout)
       || (target?.kind === 'explorerTools' && !!target.popout)
     )
-    const targetWorkspace: WorkspaceId | undefined = target?.kind === 'dockTab' && target.workspace
+    const targetWorkspace: WorkspaceId | undefined = (target?.kind === 'dockTab' || target?.kind === 'documentTab') && target.workspace
       ? target.workspace
       : target?.kind === 'explorerTools'
         ? 'sql'
@@ -223,7 +224,7 @@ export class MenuService implements Disposable {
     const activeWindowWs = this.options.context.getState().activeWorkspace
     const stampWorkspace = isMenubar
       ? (this.inPopout() || resolvedWorkspace !== 'sql')
-      : (isPopoutSurface || resolvedWorkspace !== activeWindowWs || (target?.kind === 'dockTab' && target.workspace !== undefined && target.workspace !== 'sql'))
+      : (isPopoutSurface || resolvedWorkspace !== activeWindowWs || ((target?.kind === 'dockTab' || target?.kind === 'documentTab') && target.workspace !== undefined && target.workspace !== 'sql'))
     const args = stampWorkspace
       ? { ...baseArgs, state: { ...baseArgs?.state, activeWorkspace: resolvedWorkspace } }
       : baseArgs

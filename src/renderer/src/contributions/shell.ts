@@ -191,7 +191,7 @@ export function bindMainChannel(
  * dock workspace; when unmounted, editorGroups' hooks still run and dock flush no-ops cleanly.
  */
 export function windowCloseContribution(
-  { commands, files, longRuns, startupReconnect, editorGroups, ssisStudio }: Pick<Workbench, 'commands' | 'files' | 'longRuns' | 'startupReconnect'> & Partial<Pick<Workbench, 'editorGroups' | 'ssisStudio'>>,
+  { commands, files, longRuns, startupReconnect, editorGroups, ssisEditorGroups, ssisStudio }: Pick<Workbench, 'commands' | 'files' | 'longRuns' | 'startupReconnect'> & Partial<Pick<Workbench, 'editorGroups' | 'ssisEditorGroups' | 'ssisStudio'>>,
   layoutHost: () => LayoutCloseHost | null | undefined
 ): Disposable {
   // Remembering the layout is best-effort; a failed preferences write must never prevent exit.
@@ -203,6 +203,7 @@ export function windowCloseContribution(
       await startupReconnect.whenActiveSettled()
       await files.closeWindow(async () => {
         editorGroups?.prepareClose()
+        ssisEditorGroups?.prepareClose()
         await layoutHost()?.flushLayout().catch(() => {})
       }, () => longRuns.closeRefusal(), ssisStudio?.dirtyCloseGuard)
     } finally {
@@ -211,6 +212,7 @@ export function windowCloseContribution(
         paused.dispose()
         layoutHost()?.layoutCloseCancelled()
         editorGroups?.closeCancelled()
+        ssisEditorGroups?.closeCancelled()
       }
     }
   } })

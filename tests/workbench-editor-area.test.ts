@@ -1,0 +1,399 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { editorPopoutLimits } from '../src/shared/popouts'
+import type { WorkspaceId } from '../src/shared/workspace'
+import { SnapshotStore } from '../src/renderer/src/core/store'
+import { windows } from '../src/renderer/src/core/windows'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import { EditorAreaController } from '../src/renderer/src/editor-groups/EditorAreaController'
+import type { TabDocumentAdapter, TabDocumentItem, TabDocumentSnapshot } from '../src/renderer/src/editor-groups/tab-document-host'
+import WorkbenchEditorArea from '../src/renderer/src/editor-groups/WorkbenchEditorArea'
+import { documentDrag, documentDragType } from '../src/renderer/src/popouts/drag'
+import { EditorGroupService, type EditorGroupHost } from '../src/renderer/src/services/editor-groups'
+import { workbenchFixture } from './fixtures/workbench'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+class GenericDocStore extends SnapshotStore<TabDocumentSnapshot> {
+  set(next: TabDocumentSnapshot): void { this.publish(next) }
+}
+
+function makeDoc(id: string, name: string, extra: Partial<TabDocumentItem> = {}): TabDocumentItem {
+  return {
+    id,
+    name,
+    dirty: false,
+    pinned: false,
+    icon: 'file',
+    iconLabel: 'SSIS Package',
+    tooltip: `${name} — Solution A`,
+    ariaDescription: 'Solution A package',
+    canPin: true,
+    canRename: false,
+    canPopOut: true,
+    ...extra
+  }
+}
+
+function createAdapterFixture(workspace: WorkspaceId = 'ssis', initialDocs: readonly TabDocumentItem[] = []) {
+  const fx = workbenchFixture({ platform: 'win32' })
+  const store = new GenericDocStore({
+    documents: [...initialDocs],
+    activeId: initialDocs[0]?.id ?? ''
+  })
+  const editorGroups = new EditorGroupService(
+    {
+      getSnapshot: () => ({ documents: store.getSnapshot().documents, activeId: store.getSnapshot().activeId }),
+      get: id => store.getSnapshot().documents.find(doc => doc.id === id),
+      move: () => {},
+      canPopOut: id => !!store.getSnapshot().documents.find(doc => doc.id === id)?.canPopOut
+    },
+    { globalEditorWindowCount: () => windows.popoutCount('editor') }
+  )
+  const closed: { id: string; source: 'toolbar' | 'keybinding' }[] = []
+  const focused: string[] = []
+  const adapter: TabDocumentAdapter = {
+    workspace,
+    tablistLabel: workspace === 'ssis' ? 'SSIS documents' : 'Query documents',
+    overflowNoun: workspace === 'ssis' ? 'SSIS' : 'query',
+    editorGroups,
+    store,
+    get: id => store.getSnapshot().documents.find(doc => doc.id === id),
+    activate: id => {
+      const snap = store.getSnapshot()
+      if (snap.activeId !== id) store.set({ ...snap, activeId: id })
+    },
+    reorder: ids => {
+      const snap = store.getSnapshot()
+      const byId = new Map(snap.documents.map(doc => [doc.id, doc]))
+      const next = ids.map(id => byId.get(id)).filter((doc): doc is TabDocumentItem => doc !== undefined)
+      if (next.length === snap.documents.length && next.every((doc, i) => doc.id === snap.documents[i].id)) return
+      store.set({ ...snap, documents: next })
+    },
+    close: (id, source) => {
+      closed.push({ id, source })
+      const snap = store.getSnapshot()
+      const remaining = snap.documents.filter(doc => doc.id !== id)
+      const activeId = snap.activeId === id ? (remaining[0]?.id ?? '') : snap.activeId
+      store.set({ ...snap, documents: remaining, activeId })
+    },
+    setPinned: (id, pinned) => {
+      const snap = store.getSnapshot()
+      if (!snap.documents.some(doc => doc.id === id)) return false
+      store.set({
+        ...snap,
+        documents: snap.documents.map(doc => doc.id === id ? { ...doc, pinned } : doc)
+      })
+      return true
+    },
+    focusDocument: id => { focused.push(id) },
+    canPopOut: id => !!store.getSnapshot().documents.find(doc => doc.id === id)?.canPopOut,
+    contextMenuTarget: (id, popout) => store.getSnapshot().documents.some(doc => doc.id === id)
+      ? { kind: 'documentTab', tabId: id, workspace, ...popout ? { popout: true } : {} }
+      : null,
+    popoutWindowTitle: doc => doc ? `${doc.dirty ? '* ' : ''}${doc.name} — SSIS Studio` : 'SSIS Studio',
+    popoutRootAttributes: windowId => ({ 'data-workspace': 'ssis-popout', 'data-editor-popout': windowId }),
+    renderPanel: id => createElement('div', { className: 'test-generic-panel', 'data-panel-doc': id }, `Panel ${id}`),
+    renderWatermark: ({ restored }) => restored
+      ? createElement('div', { className: 'test-watermark', 'data-watermark': workspace }, 'Empty watermark')
+      : null
+  }
+  const attachWindow = vi.fn((target: Window, scope: WorkspaceId = 'sql', popoutKind?: 'panel' | 'editor') =>
+    windows.add(target, { workspace: scope, ...(popoutKind ? { popoutKind } : {}) })
+  )
+  const themeSnapshot = { active: { type: 'dark' as const } }
+  const workbench = {
+    ...fx,
+    attachWindow,
+    theme: {
+      getSnapshot: () => themeSnapshot,
+      subscribe: () => () => {},
+      accent: (color?: string) => color
+    }
+  } as unknown as Workbench
+  return { fx, store, editorGroups, adapter, closed, focused, attachWindow, workbench }
+}
+
+function fakeChildWindow(): Window {
+  const childDoc = document.implementation.createHTMLDocument('Editor popout')
+  const listeners = new Map<string, Set<EventListener>>()
+  const win = {
+    document: childDoc,
+    closed: false,
+    screenX: 120,
+    screenY: 120,
+    innerWidth: 800,
+    innerHeight: 600,
+    screen: { availLeft: 0, availTop: 0, availWidth: 1920, availHeight: 1080 },
+    focus: vi.fn(),
+    close: vi.fn(() => { win.closed = true }),
+    requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(performance.now()), 0) as unknown as number,
+    cancelAnimationFrame: (id: number) => clearTimeout(id),
+    addEventListener: (type: string, fn: EventListener) => {
+      let set = listeners.get(type)
+      if (!set) { set = new Set(); listeners.set(type, set) }
+      set.add(fn)
+    },
+    removeEventListener: (type: string, fn: EventListener) => { listeners.get(type)?.delete(fn) },
+    dispatchEvent: (event: Event) => {
+      for (const fn of [...(listeners.get(event.type) ?? [])]) fn(event)
+      return true
+    }
+  }
+  Object.defineProperty(childDoc, 'defaultView', { value: win, configurable: true })
+  return win as unknown as Window
+}
+
+describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator', () => {
+  let host: HTMLDivElement
+  let root: Root
+  const cleanups: (() => void)[] = []
+
+  beforeEach(() => {
+    host = document.createElement('div')
+    host.style.width = '900px'
+    host.style.height = '600px'
+    document.body.append(host)
+    root = createRoot(host)
+  })
+
+  afterEach(() => {
+    documentDrag.end()
+    act(() => root.unmount())
+    host.remove()
+    cleanups.splice(0).forEach(fn => fn())
+    vi.restoreAllMocks()
+  })
+
+  it('renders watermark at 0 tabs, keeps tab header + close button on last tab, and stamps data-document-tab', async () => {
+    const f = createAdapterFixture('ssis', [])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f.workbench,
+        children: createElement(WorkbenchEditorArea, { adapter: f.adapter })
+      }))
+    })
+
+    // 0 tabs -> watermark visible.
+    expect(host.querySelector('[data-watermark="ssis"]')).not.toBeNull()
+
+    // Open two SSIS documents -> tab strip shows both with workspace tablistLabel & data-document-tab.
+    await act(async () => {
+      f.store.set({
+        documents: [makeDoc('pkg-1', 'Extract.dtsx', { accentColor: '#3b82f6' }), makeDoc('pkg-2', 'Load.dtsx')],
+        activeId: 'pkg-1'
+      })
+    })
+    expect(host.querySelector('[data-watermark="ssis"]')).toBeNull()
+    const strip = host.querySelector<HTMLElement>('.dv-tabs-container')!
+    expect(strip.getAttribute('aria-label')).toBe('SSIS documents')
+    const dvTabs = [...host.querySelectorAll<HTMLElement>('.dv-tab')]
+    expect(dvTabs).toHaveLength(2)
+    for (const tab of dvTabs) expect(tab.dataset.documentTab).toBe('')
+    expect(dvTabs[0].title).toBe('Extract.dtsx — Solution A')
+    expect(dvTabs[0].getAttribute('aria-description')).toBe('Solution A package')
+    expect(host.querySelector<HTMLElement>('[data-tab-id="pkg-1"]')?.style.getPropertyValue('--tab-accent')).toBe('#3b82f6')
+
+    // Close first tab -> single remaining tab STILL shows its header and close button (never hidden).
+    const closeFirst = host.querySelector<HTMLButtonElement>('[data-tab-id="pkg-1"] .tab-close')!
+    await act(async () => { closeFirst.click() })
+    expect(f.closed).toEqual([{ id: 'pkg-1', source: 'toolbar' }])
+    expect(host.querySelectorAll('.dv-tab')).toHaveLength(1)
+    const lastClose = host.querySelector<HTMLButtonElement>('[data-tab-id="pkg-2"] .tab-close')
+    expect(lastClose).not.toBeNull()
+
+    // Closing the last tab cleanly reveals the watermark.
+    await act(async () => { lastClose!.click() })
+    expect(host.querySelectorAll('.dv-tab')).toHaveLength(0)
+    expect(host.querySelector('[data-watermark="ssis"]')).not.toBeNull()
+  })
+
+  it('scopes tab-pin focus restoration to the enclosing .editor-groups-root when multiple workspaces are mounted', async () => {
+    const f = createAdapterFixture('ssis', [makeDoc('shared-id', 'Main.dtsx')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+
+    // Mount a decoy SQL editor-groups-root BEFORE the SSIS root with the exact same data-tab-id.
+    const decoyRoot = document.createElement('div')
+    decoyRoot.className = 'editor-groups-root'
+    decoyRoot.innerHTML = '<div class="editor-groups"><div class="dv-tab" tabindex="-1"><div data-tab-id="shared-id"></div></div></div>'
+    document.body.prepend(decoyRoot)
+    cleanups.push(() => decoyRoot.remove())
+    const decoyTab = decoyRoot.querySelector<HTMLElement>('.dv-tab')!
+    const decoyFocusSpy = vi.spyOn(decoyTab, 'focus')
+
+    const origRaf = window.requestAnimationFrame
+    const queued: FrameRequestCallback[] = []
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => { queued.push(cb); return queued.length }
+    cleanups.push(() => { window.requestAnimationFrame = origRaf })
+
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f.workbench,
+        children: createElement(WorkbenchEditorArea, { adapter: f.adapter })
+      }))
+    })
+    const ssisTab = host.querySelector<HTMLElement>('.dv-tab')!
+    const ssisFocusSpy = vi.spyOn(ssisTab, 'focus')
+    const pinBtn = host.querySelector<HTMLButtonElement>('[data-tab-id="shared-id"] .tab-pin')!
+
+    await act(async () => { pinBtn.click() })
+    for (const cb of queued.splice(0)) cb(performance.now())
+
+    expect(f.store.getSnapshot().documents[0].pinned).toBe(true)
+    expect(decoyFocusSpy).not.toHaveBeenCalled()
+    expect(ssisFocusSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns undefined from paneForWindowName("main") when the workspace is inactive and rejects cross-workspace documentDrag', async () => {
+    const f = createAdapterFixture('ssis', [makeDoc('pkg-1', 'Pkg1.dtsx')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    const controller = new EditorAreaController(f.workbench, f.adapter)
+
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f.workbench,
+        children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller })
+      }))
+    })
+
+    // Main workspace starts on 'sql' -> SSIS coordinator must refuse 'main' as a drop target.
+    expect(f.fx.workspace.active).toBe('sql')
+    expect(controller.popoutCoordinator.paneForWindowName('main')).toBeUndefined()
+    const crossHost = controller.popoutCoordinator.buildCrossWindowHost('varia-editor-other')
+    expect(crossHost.dragOverWindow('main', ['pkg-1'], 100, 100)).toBe(false)
+
+    // Switch active workspace to 'ssis' -> now 'main' resolves to SSIS's Main pane.
+    f.fx.workspace.switchTo('ssis')
+    expect(controller.popoutCoordinator.paneForWindowName('main')).toBe(controller.paneFor(undefined))
+
+    // Cross-workspace documentDrag isolation: SQL drag is invisible to SSIS and vice versa.
+    const types: string[] = []
+    const transfer = {
+      effectAllowed: '',
+      dropEffect: '',
+      types,
+      setData: (type: string) => { if (!types.includes(type)) types.push(type) }
+    } as unknown as DataTransfer
+    documentDrag.start('sql-win-1', transfer, 'sql')
+    expect(documentDrag.carried(transfer, 'sql')).toBe('sql-win-1')
+    expect(documentDrag.carried(transfer, 'ssis')).toBeUndefined()
+    expect(types).toContain(documentDragType)
+
+    // Dispatching dragover with a SQL popout drag onto the SSIS editor root is ignored.
+    const editorRoot = host.querySelector<HTMLElement>('.editor-groups-root')!
+    const dragOver = new Event('dragover', { bubbles: true, cancelable: true }) as DragEvent
+    Object.defineProperty(dragOver, 'dataTransfer', { value: transfer })
+    editorRoot.dispatchEvent(dragOver)
+    expect(dragOver.defaultPrevented).toBe(false)
+  })
+
+  it('tags popped-out editor windows with workspace + "editor" kind and enforces the global 16-window cap', async () => {
+    const f = createAdapterFixture('ssis', [makeDoc('pkg-1', 'Pkg1.dtsx'), makeDoc('pkg-2', 'Pkg2.dtsx')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    const controller = new EditorAreaController(f.workbench, f.adapter)
+
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f.workbench,
+        children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller })
+      }))
+    })
+
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => fakeChildWindow())
+
+    // Pop out 1 SSIS document -> attachWindow receives ('ssis', 'editor') and WindowRegistry counts it globally.
+    await act(async () => { f.editorGroups.popOut('pkg-1') })
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    expect(f.attachWindow).toHaveBeenCalledWith(expect.anything(), 'ssis', 'editor')
+    expect(windows.popoutCount('editor')).toBe(1)
+    const openedRecord = controller.popoutCoordinator.records[0]
+    expect(openedRecord.root.getAttribute('data-workspace')).toBe('ssis-popout')
+    expect(openedRecord.root.getAttribute('data-editor-popout')).toBe(openedRecord.id)
+
+    // Register 15 more editor popouts from the SQL workspace to hit the global 16-window cap.
+    const extraDisposables: { dispose(): void }[] = []
+    cleanups.push(() => extraDisposables.forEach(d => d.dispose()))
+    for (let i = 0; i < editorPopoutLimits.maxWindows - 1; i++) {
+      extraDisposables.push(windows.add(fakeChildWindow(), { workspace: 'sql', popoutKind: 'editor' }))
+    }
+    expect(windows.popoutCount('editor')).toBe(editorPopoutLimits.maxWindows)
+
+    // Both EditorGroupService.canPopOut and coordinator.popOutIds must refuse opening a 17th window.
+    expect(f.editorGroups.canPopOut('pkg-2')).toBe(false)
+    openSpy.mockClear()
+    controller.popoutCoordinator.popOutIds(['pkg-2'], 'pkg-2')
+    expect(openSpy).not.toHaveBeenCalled()
+  })
+
+  it('routes documentTab menu targets with workspace scope and invokes prepareClose/closeCancelled on both SQL and SSIS editorGroups', async () => {
+    const f = createAdapterFixture('ssis', [makeDoc('pkg-1', 'Pkg1.dtsx')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+
+    // Menu target carries workspace: 'ssis' and MenuService stamps activeWorkspace on resolved args.
+    const target = f.adapter.contextMenuTarget('pkg-1', true)
+    expect(target).toEqual({ kind: 'documentTab', tabId: 'pkg-1', workspace: 'ssis', popout: true })
+    expect(f.fx.workspace.active).toBe('sql')
+    const resolved = f.fx.menus.resolve('documentTab.context', target!)
+    const commandItem = resolved.find(item => item.kind === 'command')
+    expect(commandItem).toBeDefined()
+    if (commandItem?.kind === 'command') {
+      expect(commandItem.args?.state?.activeWorkspace).toBe('ssis')
+    }
+
+    // windowCloseContribution calls prepareClose & closeCancelled on both editorGroups and ssisEditorGroups.
+    const sqlPrepare = vi.fn(), sqlCancel = vi.fn()
+    const ssisPrepare = vi.fn(), ssisCancel = vi.fn()
+    const makeHost = (prepareClose: () => void, closeCancelled: () => void): EditorGroupHost => ({
+      move: () => {}, focusGroup: () => {}, join: () => {}, capture: () => undefined, restore: () => {},
+      focusedDocument: () => undefined, focusTab: () => {}, prepareClose, closeCancelled
+    })
+    f.fx.editorGroups.attach(makeHost(sqlPrepare, sqlCancel))
+    f.fx.ssisEditorGroups.attach(makeHost(ssisPrepare, ssisCancel))
+    // Fail api.closeWindow after beforeClose so prepareClose runs and closeCancelled fires on both.
+    f.fx.api.closeWindow.mockRejectedValueOnce(new Error('aborted'))
+
+    await f.fx.commands.execute('window.close', undefined, 'menu')
+    expect(sqlPrepare).toHaveBeenCalledTimes(1)
+    expect(ssisPrepare).toHaveBeenCalledTimes(1)
+    expect(sqlCancel).toHaveBeenCalledTimes(1)
+    expect(ssisCancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('stamps explicit workspace on DockingGuides layer and preserves focus when an aria-modal dialog is open', async () => {
+    const f = createAdapterFixture('ssis', [makeDoc('pkg-1', 'Pkg1.dtsx'), makeDoc('pkg-2', 'Pkg2.dtsx')])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+    const controller = new EditorAreaController(f.workbench, f.adapter)
+
+    const origRaf = window.requestAnimationFrame
+    const queued: FrameRequestCallback[] = []
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => { queued.push(cb); return queued.length }
+    cleanups.push(() => { window.requestAnimationFrame = origRaf })
+
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f.workbench,
+        children: createElement(WorkbenchEditorArea, { adapter: f.adapter, controller })
+      }))
+    })
+
+    // Even without an ancestor [data-workspace="ssis"], DockingGuides tags its layer with adapter.workspace.
+    const guideLayer = document.body.querySelector<HTMLElement>('.docking-guides[data-pane-workspace="ssis"]')
+    expect(guideLayer).not.toBeNull()
+
+    // While a generic [aria-modal="true"] dialog is open, focusGroup does not steal focus via focusDocument.
+    const modal = document.createElement('div')
+    modal.setAttribute('aria-modal', 'true')
+    document.body.append(modal)
+    cleanups.push(() => modal.remove())
+
+    const firstGroupId = f.editorGroups.getSnapshot().groups[0].id
+    controller.focusGroup(firstGroupId)
+    for (const cb of queued.splice(0)) cb(performance.now())
+    expect(f.focused).toEqual([])
+  })
+})

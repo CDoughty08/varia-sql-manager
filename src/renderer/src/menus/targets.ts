@@ -152,8 +152,8 @@ export type MenuTarget =
   | { readonly kind: 'editor'; readonly tabId: string }
   /** Without a node, the empty area below the servers. */
   | { readonly kind: 'explorer'; readonly node?: ExplorerMenuNode }
-  /** `popout` when the tab lives in a separate OS query window. */
-  | { readonly kind: 'documentTab'; readonly tabId: string; readonly popout?: boolean }
+  /** `popout` when the tab lives in a separate OS editor window; `workspace` scopes menu items and commands. */
+  | { readonly kind: 'documentTab'; readonly tabId: string; readonly popout?: boolean; readonly workspace?: WorkspaceId }
   /** A table designer's grid; its commands act on the designer's selected columns. */
   | { readonly kind: 'tableDesigner'; readonly tabId: string }
   /** An Integration Services Operations grid; its commands act on the selected operation. */

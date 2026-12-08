@@ -1,5 +1,6 @@
 import { positionToDirection, type DockviewApi, type DockviewGroupPanel, type IDockviewPanel, type Position, type PositionResolver, type PositionResolverArgs } from 'dockview-react'
 import type { WindowRect, WindowRectsSnapshot } from '../../shared/contracts'
+import type { WorkspaceId } from '../../shared/workspace'
 
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface GuideCell extends Rect { position: Position; edge: boolean }
@@ -138,14 +139,15 @@ export class DockingGuides implements PositionResolver {
     /** Moves the dragged panels into a new window at a screen point; false when they cannot go (the query editor). */
     private popOut: (ids: string[], at: { x: number; y: number }) => boolean = () => false,
     private dragEnded: () => void = () => {},
-    private readonly crossWindow?: CrossWindowDragHost) {
+    private readonly crossWindow?: CrossWindowDragHost,
+    workspace?: WorkspaceId) {
     this.doc = root.ownerDocument ?? document
     this.view = this.doc.defaultView ?? window
     this.layer = this.doc.createElement('div')
     this.preview = this.doc.createElement('div')
     this.compass = this.doc.createElement('div')
     this.layer.className = 'docking-guides'; this.layer.hidden = true; this.layer.setAttribute('aria-hidden', 'true')
-    this.layer.dataset.paneWorkspace = root.closest('[data-workspace="ssis"], [data-workspace="ssis-popout"]') ? 'ssis' : 'sql'
+    this.layer.dataset.paneWorkspace = workspace ?? (root.closest('[data-workspace="ssis"], [data-workspace="ssis-popout"]') ? 'ssis' : 'sql')
     this.preview.className = 'docking-preview'; this.preview.hidden = true
     this.compass.className = 'docking-compass'; this.compass.hidden = true
     // Pre-create the 9 guide cells (and parse their SVG glyphs) once; attach them only while this compass is visible
