@@ -234,7 +234,7 @@ internal static class TsqlCompletionChecks
             check(Follows(selectItemSite, "FROM") && Follows(selectItemSite, "OVER") && !Follows(selectItemSite, "COLLATE"),
                 "a select item's alias site names the common words that can follow it, not rare ones that would take short aliases");
             check(Follows(Complete("WITH XMLN|"), "XMLNAMESPACES") && Follows(Complete("CREATE TABLE dbo.T (Id INT, CONS|"), "CONSTRAINT")
-                && Complete("DECLARE @tot|").NameFollowers is { Count: 0 },
+                && Complete("DECLARE @tot|").NameFollowers is { Count: 0 } && Complete("WITH a AS (SELECT 1 AS n), xm|").NameFollowers is { Count: 0 },
                 "a CTE's and a column's name sites name what can follow them; a declared variable's site has nothing to follow");
             foreach (var notAlias in new[]
             {

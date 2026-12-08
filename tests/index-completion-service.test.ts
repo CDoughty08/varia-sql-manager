@@ -407,6 +407,10 @@ describe('IndexCompletionService', () => {
     expect(keeps(alias, 'TABLESAMPLE', focus('t'))).toBe(true)
     expect(keeps(alias, 'TABLESAMPLE', focus('t', { moved: true }))).toBe(false)
     expect(keeps(alias, 'TABLESAMPLE', focus('`t`'))).toBe(true)
+    expect(keeps(alias, 'TABLESAMPLE', focus('`t'))).toBe(false)
+    // A backtick starts a name, never a keyword, so none is listed inside one for Enter to put there.
+    const inBackticks = await f.completeAt(tab.id, 'SELECT * FROM sales.orders `t|`')
+    expect(inBackticks.suggestions.map(s => labelText(s.label)).filter(label => ['AS', 'WHERE', 'TABLESAMPLE'].includes(label))).toEqual([])
     const where = await f.completeAt(tab.id, 'SELECT * FROM sales.orders wh|')
     expect(keeps(where, 'WHERE', focus('wh'))).toBe(false)
     expect(keeps(where, 'WHERE', focus('who'))).toBe(true)
@@ -433,7 +437,9 @@ describe('IndexCompletionService', () => {
     expect(keeps(upper, 'test_summary', focus('TEST'))).toBe(false)
     const backticked = await f.completeAt(tab.id, 'SELECT * FROM `varia-alpha.sales.test|`')
     expect(keeps(backticked, 'test', focus('`varia-alpha.sales.test'))).toBe(false)
-    expect(keeps(backticked, 'test', focus('test'))).toBe(true)
+    // Inside backticks the suggestion also steps past the closing backtick, so Enter accepts rather than splitting the path.
+    expect(backticked.suggestions.find(s => labelText(s.label) === 'test')?.insertText).toBe('test`')
+    expect(keeps(backticked, 'test', focus('test'))).toBe(false)
   })
 
   it('does not treat keyword-only clause sites as needing index-building incomplete flags (F9)', async () => {

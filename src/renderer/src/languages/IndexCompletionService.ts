@@ -22,12 +22,14 @@ import { isBigQueryConnection, isLiveConnection } from '../services/connection-a
 import type { DocumentService } from '../services/documents'
 import { definitionErrors } from './definition'
 import { googleSqlLanguageId } from './googlesql'
-import { markExactCase, markListed, watchSuggestFocus, type NameSite } from './suggest-enter'
+import { markExactCase, markListed, watchSuggestFocus, type DialectNames, type NameSite } from './suggest-enter'
 
 const googleSqlReserved: ReadonlySet<string> = new Set(googleSqlReservedKeywords)
 /** Where a new name may be written in GoogleSQL, for Enter (suggest-enter.ts): a FROM item's alias or a select item's. */
 const sourceAliasSite: NameSite = { followers: googleSqlSourceFollowers, reserved: googleSqlReserved }
 const selectAliasSite: NameSite = { followers: googleSqlSelectItemFollowers, reserved: googleSqlReserved }
+/** GoogleSQL's names for Enter: an unquoted identifier is letters, digits and underscores, not starting with a digit. */
+const googleSqlNames: DialectNames = { reserved: googleSqlReserved, plain: /^[A-Za-z_][A-Za-z0-9_]*$/ }
 type LookupApi = Pick<VariaApi, 'languageLookup'> & Partial<Pick<VariaApi, 'languageHydrate' | 'languageCancel'>>
 /** Scoped Monaco command ids for one-click JIT hydration and starring on unstarred external BigQuery projects. */
 export const hydrateTableCommandId = 'varia.bigquery.hydrateTable'
@@ -281,7 +283,8 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
             endColumn: position.column + 1
           }) === '`'
 
-        const suggestions = list.items.map(item => {
+        // A typed backtick starts a name, never a keyword: listing TABLESAMPLE inside one would let Enter put it there.
+        const suggestions = (read.word.quoted ? list.items.filter(item => item.kind !== 'keyword') : list.items).map(item => {
           const monacoItem = suggestion(monaco, model, item, { insert, replace }, read.word, canExitBacktick, projectRanks)
           const meta = resolveMetaFor(item, read, target, projectRanks)
           if (meta) this.resolveMeta.set(monacoItem, meta)
@@ -325,7 +328,7 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
         // Every site that reads the index stays incomplete while building; non-empty lists stay incomplete so exact matches re-rank via LookupCache.
         const asksIndex = read.site.kind === 'object' || read.site.kind === 'member' || read.site.kind === 'expression' || read.site.kind === 'joinCondition' || read.site.kind === 'unnestArg'
         const building = target.key && asksIndex ? this.caches.get(target.key)?.index !== 'ready' : false
-        markListed(suggestions, googleSqlReserved, read.site.kind === 'afterFromTable' && !read.site.hasAlias ? sourceAliasSite
+        markListed(suggestions, googleSqlNames, read.site.kind === 'afterFromTable' && !read.site.hasAlias ? sourceAliasSite
           : read.site.kind === 'expression' && read.site.selectItemEnd ? selectAliasSite : undefined)
         watchSuggestFocus(monaco, model)
         return {

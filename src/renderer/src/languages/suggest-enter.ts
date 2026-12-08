@@ -60,26 +60,37 @@ export function registerSuggestEnter(monaco: SuggestEnterMonaco): Disposable {
 
 /** Where a new name may be written: the keywords that can follow there, and the dialect's reserved keywords. */
 export interface NameSite { readonly followers: readonly string[]; readonly reserved: ReadonlySet<string> }
-interface Listed { readonly reserved: ReadonlySet<string>; readonly site?: NameSite }
-/** The suggestions a SQL provider listed, with their dialect's reserved keywords and the new-name site they were listed at. */
+/** A dialect's names: its reserved keywords, and what a name that needs no quotes looks like. */
+export interface DialectNames { readonly reserved: ReadonlySet<string>; readonly plain: RegExp }
+interface Listed { readonly names: DialectNames; readonly site?: NameSite }
+/** The suggestions a SQL provider listed, with their dialect's names and the new-name site they were listed at. */
 const listed = new WeakMap<object, Listed>()
-/** Marks a SQL provider's list for Enter, with its dialect's reserved keywords and the new-name site it was made at, if any. */
-export function markListed(suggestions: readonly Monaco.languages.CompletionItem[], reserved: ReadonlySet<string>, site?: NameSite): void {
-  const entry: Listed = site ? { reserved, site } : { reserved }
+/** Marks a SQL provider's list for Enter, with its dialect's names and the new-name site it was made at, if any. */
+export function markListed(suggestions: readonly Monaco.languages.CompletionItem[], names: DialectNames, site?: NameSite): void {
+  const entry: Listed = site ? { names, site } : { names }
   for (const suggestion of suggestions) listed.set(suggestion, entry)
 }
 /** Suggestions whose name the dialect matches case-sensitively (BigQuery's tables and datasets): another case is another name. */
 const exactCase = new WeakSet<object>()
 /** Marks a suggestion whose name is matched case-sensitively, so a typed word in another case is not kept for it. */
 export function markExactCase<T extends Monaco.languages.CompletionItem>(suggestion: T): T { exactCase.add(suggestion); return suggestion }
-/** A name that needs no quotes: a plain identifier that is no reserved keyword. */
-const plainName = /^[\p{L}_@#][\p{L}\p{N}_@#$]*$/u
-const keepsSpelling = (word: string, reserved: ReadonlySet<string>) => /^[[`"]/.test(word) || (plainName.test(word) && !reserved.has(word.toUpperCase()))
+
+const quoted = (text: string) => /^[[`"]/.test(text)
+/**
+ * A word whose opening bracket, double quote or backtick is not closed yet (`[Tot` before an auto-closed `]`). Enter there
+ * never keeps the word: a new line would split the name, and accepting completes it and steps past the closing quote.
+ */
+export function unclosed(word: string): boolean {
+  if (word.startsWith('[')) return (/\]+$/.exec(word.slice(1))?.[0].length ?? 0) % 2 === 0
+  if (word.startsWith('"')) return (/"+$/.exec(word.slice(1))?.[0].length ?? 0) % 2 === 0
+  if (word.startsWith('`')) return word.length < 2 || !word.endsWith('`') || /(^|[^\\])(\\\\)*\\`$/.test(word.slice(1))
+  return false
+}
 
 /** Whether `word`, as typed (quotes included), reads as a new name at `site` rather than the start of a keyword. */
 export function readsAsNewName(site: NameSite, word: string): boolean {
   if (!word) return false
-  if (/^[[`"]/.test(word)) return true
+  if (quoted(word)) return !unclosed(word)
   const upper = word.toUpperCase()
   if (site.reserved.has(upper)) return false
   return [...upper].length === 1 || !site.followers.some(follower => follower.startsWith(upper))
@@ -94,21 +105,37 @@ export interface SuggestFocus {
   readonly moved: boolean
 }
 
+/**
+ * Whether accepting `completion` would only re-case or re-quote the typed word: the same name, inserting nothing else and
+ * adding no quotes the name needs (a typed `user` is accepted as `[User]`, since USER is reserved; a typed `select` keeps
+ * its spelling rather than becoming `SELECT`).
+ */
+function onlyRespells(completion: Monaco.languages.CompletionItem, word: string, names: DialectNames): boolean {
+  if (completion.insertTextRules || completion.additionalTextEdits?.length || unclosed(word)) return false
+  const keepCase = exactCase.has(completion)
+  if (bareName(completion.insertText, keepCase) !== bareName(word, keepCase)) return false
+  const addsQuotes = quoted(completion.insertText) && !quoted(word)
+  return !addsQuotes || (names.plain.test(word) && !names.reserved.has(word.toUpperCase()))
+}
+
 /** Whether Enter keeps the typed word rather than accepting this focused suggestion. */
 export function keepsTypedWord(completion: Monaco.languages.CompletionItem, focus: SuggestFocus): boolean {
   const entry = listed.get(completion)
   if (focus.manual || !focus.word || !entry) return false
-  const insertsOnlyText = !completion.insertTextRules && !completion.additionalTextEdits?.length
-  const keepCase = exactCase.has(completion)
-  if (insertsOnlyText && bareName(completion.insertText, keepCase) === bareName(focus.word, keepCase) && keepsSpelling(focus.word, entry.reserved)) return true
+  if (onlyRespells(completion, focus.word, entry.names)) return true
   return !!entry.site && !focus.moved && readsAsNewName(entry.site, focus.word)
 }
 
-/** The text the focused suggestion would replace, from where its edit starts to the caret. */
+/**
+ * The text the focused suggestion would replace, from where its edit starts to the caret, with the opening backtick when the
+ * edit starts just inside one (BigQuery's edits start after it), so a word inside backticks reads as quoted.
+ */
 function wordBeforeCaret(editor: SuggestEnterEditor, start: Monaco.IPosition | undefined): string {
   const position = editor.getPosition(), model = editor.getModel()
   if (!start || !position || !model || start.lineNumber !== position.lineNumber || start.column > position.column) return ''
-  return model.getValueInRange({ startLineNumber: start.lineNumber, startColumn: start.column, endLineNumber: position.lineNumber, endColumn: position.column })
+  const before = model.getLineContent(start.lineNumber).slice(0, start.column - 1)
+  const opens = before.endsWith('`') && (before.replace(/\\[\\`]/g, '').match(/`/g)?.length ?? 0) % 2 === 1
+  return (opens ? '`' : '') + model.getValueInRange({ startLineNumber: start.lineNumber, startColumn: start.column, endLineNumber: position.lineNumber, endColumn: position.column })
 }
 
 const watched = new WeakSet<SuggestEnterEditor>()
@@ -140,8 +167,12 @@ export function watchSuggestFocus(monaco: SuggestListMonaco, model: Monaco.edito
   }
 }
 
-/** A name without brackets, double quotes or backticks, for comparing what accepting inserts with what was typed. */
+/**
+ * A name without its enclosing brackets, double quotes or backticks, for comparing what accepting inserts with what was
+ * typed. Only a closed pair is removed: `[Tot`, and `test` followed by the backtick it steps past, are not bare names.
+ */
 export function bareName(value: string, keepCase = false): string {
-  const bare = value.replace(/^[[`"]|[\]`"]$/g, '').replaceAll(']]', ']').replaceAll('""', '"').replaceAll('\\`', '`')
+  const enclosed = value.length > 1 && ((value.startsWith('[') && value.endsWith(']')) || (value.startsWith('"') && value.endsWith('"')) || (value.startsWith('`') && value.endsWith('`')))
+  const bare = (enclosed ? value.slice(1, -1) : value).replaceAll(']]', ']').replaceAll('""', '"').replaceAll('\\`', '`')
   return keepCase ? bare : bare.toLowerCase()
 }

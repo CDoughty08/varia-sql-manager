@@ -403,8 +403,9 @@ describe('Monaco runtime keybinding rules', () => {
       editor.setPosition({ lineNumber: 1, column: 27 })
       const keyValue = () => (editor as unknown as { _contextKeyService: { getContextKeyValue(key: string): unknown } })._contextKeyService.getContextKeyValue(suggestKeepsWordContextKey)
       const alias = { label: 'ON', insertText: 'ON' } as Monaco.languages.CompletionItem, typed = { label: 'O', insertText: 'O' } as Monaco.languages.CompletionItem
-      markListed([alias], new Set(['ON']), { followers: ['ON', 'ORDER'], reserved: new Set(['ON']) })
-      markListed([typed], new Set(['ON']))
+      const names = { reserved: new Set(['ON']), plain: /^\w+$/ }
+      markListed([alias], names, { followers: ['ON', 'ORDER'], reserved: names.reserved })
+      markListed([typed], names)
       // The fields Monaco's own Smart reads from the focused item, beside the provider's suggestion; the word runs from its
       // edit's start to the caret.
       const at = { lineNumber: 1, column: 26 }, end = { lineNumber: 1, column: 27 }
@@ -440,6 +441,13 @@ describe('Monaco runtime keybinding rules', () => {
       focus(alias, 0)
       expect(keyValue()).toBe(false)
       Reflect.deleteProperty(controller.model, 'state')
+      // BigQuery's edit starts inside the backtick, which still makes the word quoted: a new line would split it.
+      editor.executeEdits('test', [{ range: model.getFullModelRange(), text: 'SELECT * FROM t `o`' }])
+      editor.setPosition({ lineNumber: 1, column: 19 })
+      widget._onDidFocus.fire({ item: { completion: alias, editStart: { lineNumber: 1, column: 18 }, editInsertEnd: { lineNumber: 1, column: 19 }, editReplaceEnd: { lineNumber: 1, column: 19 }, provider: {} }, index: 0 })
+      expect(keyValue()).toBe(false)
+      editor.executeEdits('test', [{ range: model.getFullModelRange(), text: 'SELECT * FROM dbo.Orders o' }])
+      editor.setPosition({ lineNumber: 1, column: 27 })
       focus({ label: 'x', insertText: 'x' }, 0)
       expect(keyValue()).toBe(false)
       // With Enter on On, Monaco's own rule always accepts; on Off it never does.

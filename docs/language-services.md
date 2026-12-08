@@ -18,15 +18,18 @@ separate installation, path setting, or first-launch download.
   unrelated words never pollute SQL lists. Accept suggestions with **Tab**, **Enter** or click. In a list that opened as
   you typed, Enter starts a new line instead when accepting would only keep what you typed:
   - the highlighted suggestion is the typed word but for case or brackets (a typed `total` stays `total` rather than
-    becoming `[Total]`; a function's parentheses, a qualified name and quotes the name needs, such as `[User]` for a
+    becoming `[Total]`, and a typed `select` stays `select`; a function's parentheses, a qualified name and quotes the name needs, such as `[User]` for a
     typed `user`, are still inserted; BigQuery matches dataset and table names case-sensitively, so there only the same
     case counts);
   - the typed word may be a new name and you have not moved through the list, so `FROM dbo.Orders o` never becomes
     `ORDER BY`. New names go after a table or a `MERGE`/`USING` source, after `AS`, after a select item, after `DECLARE`,
     as a CTE's name and as a table definition's column (in BigQuery, after a table and after a select item). A single
     letter is always taken for a name; a longer word that starts a keyword which can follow there (`wh` for `WHERE`,
-    `fr` for `FROM`, `gro` for `GROUP BY`) or a reserved keyword is not, so Enter accepts the keyword. A bracketed word is
-    always a name.
+    `fr` for `FROM`, `gro` for `GROUP BY`) or a reserved keyword is not, so Enter accepts the keyword. A word in closed
+    brackets or backticks is always a name.
+
+  Inside an unclosed bracket, double quote or backtick (`[Tot` before an auto-closed `]`), Enter always accepts, so the
+  name is completed and the caret steps past the closing quote instead of a new line splitting it.
 
   Enter accepts a suggestion you arrow to, and any suggestion in a list opened with **Ctrl+Space**; Tab always accepts.
   The renderer decides this against the word as it is when the suggestion is highlighted, from the place the language

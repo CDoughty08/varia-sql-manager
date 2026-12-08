@@ -2336,7 +2336,8 @@ internal static class TsqlScopeReader
         if (site == TsqlSiteKind.LocalVariable)
             return prev.TokenType == TSqlTokenType.Declare
                 || (prev.TokenType == TSqlTokenType.Comma && IsTopLevel(tokens, prevIdx, stmtFrom) && StatementStartsWith(tokens, stmtFrom, TSqlTokenType.Declare)) ? [] : null;
-        if (IsCteName(tokens, prevIdx, stmtFrom)) return CteFollowers;
+        // WITH XMLNAMESPACES can only open the list.
+        if (IsCteName(tokens, prevIdx, stmtFrom)) return prev.TokenType == TSqlTokenType.With ? CteFollowers : [];
         if (IsColumnDefinition(tokens, prevIdx, stmtFrom)) return ColumnFollowers;
         var clause = ActiveClauseKeyword(tokens, prevIdx, stmtFrom);
         var mergeSource = site == TsqlSiteKind.Expression && InMergeSource(tokens, prevIdx, stmtFrom);

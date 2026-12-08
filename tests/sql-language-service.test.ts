@@ -13,7 +13,7 @@ import { BackendStateService } from '../src/renderer/src/services/backend'
 import { documentFixture, deferred, TestModel } from './fixtures/documents'
 import { PeekEditor, peekModelContext } from '../src/renderer/src/explorer/peek-editor'
 import type { QueryEditorInstance } from '../src/renderer/src/editor/create-editor'
-import { keepsTypedWord, type SuggestFocus } from '../src/renderer/src/languages/suggest-enter'
+import { keepsTypedWord, unclosed, type SuggestFocus } from '../src/renderer/src/languages/suggest-enter'
 // @ts-expect-error Monaco ships its internals without declarations; the suggest widget scores with this function.
 import { fuzzyScore } from 'monaco-editor/base/common/filters.js'
 
@@ -379,13 +379,24 @@ describe('SQL language editor integration', () => {
     expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), focus('o', { manual: true }))).toBe(false)
     expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), focus('or'))).toBe(false)
     expect(keepsTypedWord(byLabel(alias, 'ON'), focus('od'))).toBe(true)
-    expect(keepsTypedWord(byLabel(alias, 'ON'), focus('[or'))).toBe(true)
+    expect(keepsTypedWord(byLabel(alias, 'ON'), focus('[or]'))).toBe(true)
+    // Inside an unclosed bracket a new line would split the name, so Enter accepts; a bracket starts a name, so no keyword
+    // is listed there to replace it.
+    expect(keepsTypedWord(byLabel(alias, 'ON'), focus('[or'))).toBe(false)
     expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), focus(''))).toBe(false)
     // The site stays while the word grows, so a complete answer is re-ranked here with its site, not asked for again.
     f.model(tab.id).applyEdits([{ range: { startLineNumber: 1, startColumn: 27, endLineNumber: 1, endColumn: 27 }, text: 'd' }])
     const grown = await f.completion.provideCompletionItems(f.model(tab.id), { lineNumber: 1, column: 28 } as Monaco.Position, { triggerKind: 2 }, token()) as Monaco.languages.CompletionList
     expect(f.api.languageComplete).toHaveBeenCalledTimes(1)
     expect(keepsTypedWord(byLabel(grown, 'ON'), focus('od'))).toBe(true)
+    const bracketed = f.documents.create('bracket.sql', 'SELECT * FROM dbo.Orders [o]', 'master')
+    const bracketRange = { start: { line: 0, character: 25 }, end: { line: 0, character: 28 } }
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, nameFollowers: ['ON', 'ORDER'], items: [
+      { label: 'ORDER BY', kind: 14, textEdit: { range: bracketRange, newText: 'ORDER BY' } },
+      { label: '[Orders]', kind: 7, filterText: 'Orders', textEdit: { range: bracketRange, newText: '[Orders]' } }
+    ] } })
+    const inBracket = await f.complete(bracketed.id, { lineNumber: 1, column: 28 } as Monaco.Position)
+    expect(inBracket.suggestions.map(item => labelText(item.label))).toEqual(['[Orders]'])
     // A column typed in full keeps its spelling wherever it is in the list; a longer name, a snippet or a qualified name is
     // accepted, and so is a suggestion no SQL list made.
     const columns = f.documents.create('columns.sql', 'SELECT total', 'master')
@@ -408,12 +419,19 @@ describe('SQL language editor integration', () => {
     const quotedRange = { start: { line: 0, character: 7 }, end: { line: 0, character: 11 } }
     f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items: [
       { label: '[User]', kind: 5, filterText: 'User', textEdit: { range: quotedRange, newText: '[User]' } },
-      { label: '[2020Sales]', kind: 5, filterText: '2020Sales', textEdit: { range: quotedRange, newText: '[2020Sales]' } }
+      { label: '[2020Sales]', kind: 5, filterText: '2020Sales', textEdit: { range: quotedRange, newText: '[2020Sales]' } },
+      { label: 'USER', kind: 14, textEdit: { range: quotedRange, newText: 'USER' } }
     ] } })
     const reservedList = await f.complete(quoted.id, { lineNumber: 1, column: 12 } as Monaco.Position)
     expect(keepsTypedWord(byLabel(reservedList, '[User]'), focus('user'))).toBe(false)
-    expect(keepsTypedWord(byLabel(reservedList, '[User]'), focus('[user'))).toBe(true)
+    expect(keepsTypedWord(byLabel(reservedList, '[User]'), focus('[user]'))).toBe(true)
+    expect(keepsTypedWord(byLabel(reservedList, '[User]'), focus('[user'))).toBe(false)
     expect(keepsTypedWord(byLabel(reservedList, '[2020Sales]'), focus('2020sales'))).toBe(false)
+    // A keyword typed in lower case keeps its spelling: accepting would only change its case.
+    expect(keepsTypedWord(byLabel(reservedList, 'USER'), focus('user'))).toBe(true)
+    // Only a closed bracket, quote or backtick ends a quoted word; a doubled or escaped closer does not.
+    expect(['[a', '[a]]', '"a""', '`a', '`a\\`'].filter(word => !unclosed(word))).toEqual([])
+    expect(['[a]', '[a]]]', '"a"', '`a`', '`a\\\\`', 'a'].filter(unclosed)).toEqual([])
   })
 
   it('re-ranks a complete answer as the word grows, without asking the backend again', async () => {

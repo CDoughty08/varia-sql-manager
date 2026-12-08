@@ -16,7 +16,10 @@ import type { BackendStateService } from '../services/backend'
 import type { IndexStateStore } from './IndexCompletionService'
 import { definitionErrors } from './definition'
 import { reservedKeywords } from '../../../shared/sql/lexer'
-import { markListed, watchSuggestFocus } from './suggest-enter'
+import { markListed, watchSuggestFocus, type DialectNames } from './suggest-enter'
+
+/** T-SQL's names for Enter (suggest-enter.ts): a regular identifier may also start with @ or # and hold $. */
+const tsqlNames: DialectNames = { reserved: reservedKeywords, plain: /^[\p{L}_@#][\p{L}\p{N}_@#$]*$/u }
 
 type LanguageApi = Pick<VariaApi, 'languageStatus' | 'languageComplete' | 'languageHover' | 'languageClose' | 'languageRefresh'> & Partial<Pick<VariaApi, 'languageDiagnostics' | 'languageDefinition' | 'languageLookup' | 'languageCancel'>>
 interface SqlResolveMeta {
@@ -1295,7 +1298,7 @@ function listSuggestions(
   resolveMeta?: WeakMap<Monaco.languages.CompletionItem, SqlResolveMeta>
 ): Monaco.languages.CompletionItem[] {
   const suggestions = completionSuggestions(monaco, model, position, items, resolveContext, resolveMeta)
-  markListed(suggestions, reservedKeywords, nameFollowers && { followers: nameFollowers, reserved: reservedKeywords })
+  markListed(suggestions, tsqlNames, nameFollowers && { followers: nameFollowers, reserved: reservedKeywords })
   watchSuggestFocus(monaco, model)
   return suggestions
 }
@@ -1326,6 +1329,8 @@ function completionSuggestions(
     const exact = typed.length > 0 && unquoteSqlName(name).toLowerCase() === unquoteSqlName(typed).toLowerCase()
     // A bare filter cannot match a typed opening bracket or quote; filter on the name with it.
     const quote = typed[0] === '[' || typed[0] === '"' ? typed[0] : undefined
+    // A typed bracket or quote starts a name, never a keyword: listing `[ORDER BY` would let Enter replace the bracket.
+    if (quote && item.kind === 14) return []
     const bare = item.filterText ?? unquoteSqlName(item.label)
     const filterText = exact ? typed : quote && !bare.startsWith(quote) ? quote + bare : item.filterText
     const description = item.detail?.trim() || undefined
