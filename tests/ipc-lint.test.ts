@@ -118,8 +118,10 @@ await import(${JSON.stringify(core)})`
     expect(main).toContain('const secureOnly = !feed')
     expect(main).toContain('const requestGuard = createUpdateRequestGuard(secureOnly)')
     expect(main).toContain('network.webRequest.onBeforeRequest((details, callback) => {')
-    expect(main).toContain("const testFirstCheckMs = feed ? Number(process.env.VARIA_TEST_UPDATE_FIRST_CHECK_MS) : NaN")
-    expect(main).toMatch(/fetch: async \(url, init\) => \{\s*await proxySet\s*requestGuard\.reset\(\)\s*try \{\s*return await network\.fetch\(url, \{ \.\.\.init, cache: 'no-store', redirect: 'follow' \}\)/)
+    expect(main).toContain('callback(requestGuard.beforeRequest(details.url, details.id))')
+    expect(main).toContain('const rawFirstCheckMs = feed ? process.env.VARIA_TEST_UPDATE_FIRST_CHECK_MS?.trim() : undefined')
+    expect(main).toContain('const testFirstCheckMs = rawFirstCheckMs && /^\\d+$/.test(rawFirstCheckMs) ? Number(rawFirstCheckMs) : NaN')
+    expect(main).toMatch(/fetch: async \(url, init\) => \{\s*await proxySet\s*const attempt = requestGuard\.begin\(\)\s*try \{\s*return await network\.fetch\(url, \{ \.\.\.init, cache: 'no-store', redirect: 'follow' \}\)[\s\S]*?finally \{\s*attempt\.end\(\)\s*\}/)
     expect(main).toContain('secureOnly,')
     // The fake backend is chosen in the spawn spec, after the packaged branch and only for smoke tests.
     const spec = readFileSync(join('src', 'main', 'backend', 'spawn-spec.ts'), 'utf8')

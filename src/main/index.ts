@@ -2585,9 +2585,10 @@ function startUpdater(settingsLoaded: Promise<unknown>): void {
   const secureOnly = !feed
   const requestGuard = createUpdateRequestGuard(secureOnly)
   network.webRequest.onBeforeRequest((details, callback) => {
-    callback(requestGuard.beforeRequest(details.url))
+    callback(requestGuard.beforeRequest(details.url, details.id))
   })
-  const testFirstCheckMs = feed ? Number(process.env.VARIA_TEST_UPDATE_FIRST_CHECK_MS) : NaN
+  const rawFirstCheckMs = feed ? process.env.VARIA_TEST_UPDATE_FIRST_CHECK_MS?.trim() : undefined
+  const testFirstCheckMs = rawFirstCheckMs && /^\d+$/.test(rawFirstCheckMs) ? Number(rawFirstCheckMs) : NaN
   const firstCheckMs = Number.isInteger(testFirstCheckMs) && testFirstCheckMs >= 0 && testFirstCheckMs <= updateLimits.firstCheckMs ? testFirstCheckMs : undefined
   updater = new Updater({
     currentVersion: app.getVersion(), kind: target.kind, arch: process.arch, enabled: app.isPackaged || !!feed,
@@ -2595,13 +2596,15 @@ function startUpdater(settingsLoaded: Promise<unknown>): void {
     assetUrl: feed ? (version, name) => new URL(`download/v${encodeURIComponent(version)}/${encodeURIComponent(name)}`, feed).href : assetUrl,
     fetch: async (url, init) => {
       await proxySet
-      requestGuard.reset()
+      const attempt = requestGuard.begin()
       try {
         return await network.fetch(url, { ...init, cache: 'no-store', redirect: 'follow' })
       } catch (error) {
-        const blocked = requestGuard.consumeBlocked()
+        const blocked = attempt.consumeBlocked()
         if (blocked) throw new UpdateFailure('blocked', blocked)
         throw error
+      } finally {
+        attempt.end()
       }
     },
     secureOnly,

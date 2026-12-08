@@ -197,9 +197,13 @@ try {
   about = aboutDialog(aboutWindow)
   await expect(about).toBeVisible()
   await expect(about).toContainText('Could not check for updates')
+  const beforeAboutRetry = served.length
   await about.getByRole('button', { name: 'Try Again', exact: true }).click()
+  await expect.poll(() => served.length).toBeGreaterThanOrEqual(beforeAboutRetry + 2)
   await expect(about).toContainText('Could not check for updates')
-  await expect(about.getByRole('button', { name: 'Try Again', exact: true })).toBeVisible()
+  const aboutRetryButton = about.getByRole('button', { name: 'Try Again', exact: true })
+  await expect(aboutRetryButton).toBeVisible()
+  await expect(aboutRetryButton).not.toHaveAttribute('aria-disabled', 'true')
   await pressToClose(aboutWindow, 'Escape')
   await dialogClosed(aboutWindow, 'About Varia')
 

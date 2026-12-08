@@ -29,25 +29,54 @@ const knownFetchErrors: readonly [RegExp, UpdateErrorCode, string][] = [
 ]
 const safeErrorCode = /^(?:E[A-Z0-9_]+|ERR_[A-Z0-9_]+)$/
 
-export type BlockedRedirectDetail = 'Redirected off https' | 'Invalid redirect'
+export type BlockedRedirectDetail = 'Redirected off https' | 'Invalid redirect' | 'Too many redirects'
+export const maxUpdateRedirects = 10
+export interface UpdateRequestAttempt {
+  /** Returns and clears the reason the guard cancelled a hop for this attempt, if any. */
+  readonly consumeBlocked: () => BlockedRedirectDetail | undefined
+  /** Marks this attempt finished so late callbacks for its request ID cannot poison a later attempt. */
+  readonly end: () => void
+}
 export interface UpdateRequestGuard {
   /** Validates an outgoing request or redirect hop before Chromium sends bytes on the wire. */
-  readonly beforeRequest: (url: string) => { readonly cancel: boolean }
-  /** Returns and clears the reason the guard cancelled a hop, if any. */
-  readonly consumeBlocked: () => BlockedRedirectDetail | undefined
-  /** Clears any recorded block before starting a new request. */
-  readonly reset: () => void
+  readonly beforeRequest: (url: string, requestId?: number) => { readonly cancel: boolean }
+  /** Starts tracking one fetch attempt; caller must invoke `end()` in `finally`. */
+  readonly begin: () => UpdateRequestAttempt
 }
 
 /**
  * Session-level request guard for Electron's `varia-updates` session (`webRequest.onBeforeRequest`).
  * Electron's `session.fetch` rejects redirects under `redirect: 'manual'`, so the session uses `redirect: 'follow'`
- * while this guard validates every hop before bytes leave the wire.
+ * while this guard validates every hop and enforces `maxRedirects` before bytes leave the wire.
  */
-export function createUpdateRequestGuard(secureOnly: boolean): UpdateRequestGuard {
+export function createUpdateRequestGuard(secureOnly: boolean, maxRedirects = maxUpdateRedirects): UpdateRequestGuard {
+  let generation = 0
+  let active = false
+  let activeRequestId: number | undefined
+  let seenInitial = false
+  let hops = 0
   let blocked: BlockedRedirectDetail | undefined
+  const endedRequestIds = new Set<number>()
+  const rememberEnded = (id: number | undefined) => {
+    if (id === undefined) return
+    endedRequestIds.add(id)
+    if (endedRequestIds.size > 64) endedRequestIds.delete(endedRequestIds.values().next().value!)
+  }
   return {
-    beforeRequest(url: string) {
+    beforeRequest(url: string, requestId?: number) {
+      if (requestId !== undefined && endedRequestIds.has(requestId)) return { cancel: true }
+      if (!active) { rememberEnded(requestId); return { cancel: true } }
+      if (requestId !== undefined) {
+        if (activeRequestId === undefined) { activeRequestId = requestId; seenInitial = true; hops = 0 }
+        else if (requestId !== activeRequestId) { rememberEnded(requestId); return { cancel: true } }
+        else hops++
+      } else if (!seenInitial) {
+        seenInitial = true
+        hops = 0
+      } else {
+        hops++
+      }
+      if (hops > maxRedirects) { blocked ??= 'Too many redirects'; return { cancel: true } }
       let parsed: URL
       try { parsed = new URL(url) } catch { blocked ??= 'Invalid redirect'; return { cancel: true } }
       if (secureOnly) {
@@ -57,12 +86,32 @@ export function createUpdateRequestGuard(secureOnly: boolean): UpdateRequestGuar
       if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') { blocked ??= 'Invalid redirect'; return { cancel: true } }
       return { cancel: false }
     },
-    consumeBlocked() {
-      const reason = blocked
+    begin() {
+      rememberEnded(activeRequestId)
+      const current = ++generation
+      active = true
+      activeRequestId = undefined
+      seenInitial = false
+      hops = 0
       blocked = undefined
-      return reason
-    },
-    reset() { blocked = undefined }
+      return {
+        consumeBlocked() {
+          if (generation !== current) return undefined
+          const reason = blocked
+          blocked = undefined
+          return reason
+        },
+        end() {
+          if (generation !== current) return
+          rememberEnded(activeRequestId)
+          active = false
+          activeRequestId = undefined
+          seenInitial = false
+          hops = 0
+          blocked = undefined
+        }
+      }
+    }
   }
 }
 
@@ -84,7 +133,7 @@ export function classifyUpdateError(error: unknown): { code: UpdateErrorCode; de
   for (let cause: unknown = error, depth = 0; cause && depth < 4; cause = (cause as { cause?: unknown }).cause, depth++) {
     const fsCode = (cause as { code?: unknown } | null)?.code
     if (typeof fsCode === 'string') {
-      if (fsErrors[fsCode]) return { code: fsErrors[fsCode], detail: fsCode }
+      if (Object.hasOwn(fsErrors, fsCode)) return { code: fsErrors[fsCode], detail: fsCode }
       if (!fallbackCode && fsCode.length <= 64 && safeErrorCode.test(fsCode)) fallbackCode = fsCode
     }
     const message = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : ''
@@ -480,7 +529,7 @@ export class Updater {
     }
     const clear = () => { if (timer) this.timers.clearTimeout(timer); timer = undefined }
     const redirectStatuses = new Set([301, 302, 303, 307, 308])
-    const maxRedirects = 10
+    const maxRedirects = maxUpdateRedirects
     const validateUrl = (candidate: string): URL => {
       let parsed: URL
       try { parsed = new URL(candidate) } catch { throw new UpdateFailure('blocked', 'Invalid redirect') }

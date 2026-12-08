@@ -400,6 +400,7 @@ public static partial class Program
     private const uint ShcnfIdList = 0x0000;
 
     [SupportedOSPlatform("windows")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("shell32.dll", ExactSpelling = true)]
     private static extern void SHChangeNotify(uint wEventId, uint uFlags, nint dwItem1, nint dwItem2);
 
