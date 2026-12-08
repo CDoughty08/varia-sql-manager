@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Xml.Linq;
 
@@ -15,6 +16,39 @@ public static class ScriptTaskProjectCodec
         return MatchesScriptTaskType(executable.CreationName)
             || MatchesScriptTaskType(executable.ExecutableType)
             || executable.RawObjectData?.Elements().Any(e => e.Name.LocalName == "ScriptProject") == true;
+    }
+
+    public static bool TryRead(DtsxExecutable executable, [NotNullWhen(true)] out ScriptTaskProject? project)
+    {
+        ArgumentNullException.ThrowIfNull(executable);
+        project = null;
+        if (executable.RawObjectData is null)
+        {
+            return false;
+        }
+
+        var scriptProjectEl = executable.RawObjectData.Elements().FirstOrDefault(e => e.Name.LocalName == "ScriptProject");
+        if (scriptProjectEl is null)
+        {
+            return false;
+        }
+
+        var name = scriptProjectEl.Attribute("Name")?.Value;
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return false;
+        }
+
+        try
+        {
+            project = ReadElement(scriptProjectEl);
+            return true;
+        }
+        catch (SsisCoreException)
+        {
+            project = null;
+            return false;
+        }
     }
 
     public static ScriptTaskProject Read(DtsxExecutable executable)

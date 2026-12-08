@@ -26,8 +26,14 @@ import {
 } from '../../shared/ssis-studio/expressions.ts'
 import {
   ssisScriptDetachSchema,
+  ssisScriptEnsureExternalizedSchema,
+  ssisScriptInspectTargetSchema,
+  ssisScriptLinkSharedSchema,
+  ssisScriptPromoteToSharedSchema,
   ssisScriptScanContractSchema,
-  ssisScriptUpdateBindingsSchema
+  ssisScriptSyncWrappersSchema,
+  ssisScriptUpdateBindingsSchema,
+  ssisScriptUpdateConfigSchema
 } from '../../shared/ssis-studio/scripts.ts'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../shared/ssis-studio/contracts.ts'
 import { canonicalizeWorkspaceRoot, resolveContainedPath, type ExternalProjectAuthorizationRequest } from '../ssis-workspace-registry'
@@ -357,6 +363,14 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
     if (ws.kind === 'none') {
       return { sharedScripts: [], totalUsages: 0, truncated: false }
     }
+    if (ws.kind === 'standalone') {
+      const rootPath = session.getActiveWorkspaceRoot()
+      if (!rootPath) return { sharedScripts: [], totalUsages: 0, truncated: false }
+      return session.invokeBackend('ssisStudio.scripts.indexShared', {
+        rootPath,
+        projects: []
+      })
+    }
     const loadedProjects = ws.projects.filter(p => p.state === 'loaded')
     if (loadedProjects.length === 0) {
       return { sharedScripts: [], totalUsages: 0, truncated: false }
@@ -431,9 +445,104 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
       ...(input.writeUpdatedPackage !== undefined ? { writeUpdatedPackage: input.writeUpdatedPackage } : {}),
       ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {})
     })
-    await session.refreshProjectSummary(input.projectId).catch(() => {})
+    await session.refreshAfterScriptMutation(input.projectId).catch(() => {})
     return detached
   }, 'Could not detach linked shared script to a local copy.')
+
+  register('varia:ssis-studio-scripts-inspect-target', async arg => {
+    const input = ssisScriptInspectTargetSchema.parse(arg)
+    const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
+    return session.invokeBackend('ssisStudio.scripts.inspectTarget', {
+      rootPath: resolved.rootPath,
+      packagePath: resolved.packagePath,
+      targetId: input.targetId,
+      ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
+      ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
+    })
+  }, 'Could not inspect script target metadata.')
+
+  register('varia:ssis-studio-scripts-ensure-externalized', async arg => {
+    const input = ssisScriptEnsureExternalizedSchema.parse(arg)
+    const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
+    const result = await session.invokeBackend('ssisStudio.scripts.ensureExternalized', {
+      rootPath: resolved.rootPath,
+      packagePath: resolved.packagePath,
+      targetId: input.targetId,
+      ...(resolved.targetServerVersion ? { targetServerVersion: resolved.targetServerVersion } : {}),
+      ...(input.tier ? { tier: input.tier } : {}),
+      ...(input.role ? { role: input.role } : {}),
+      ...(input.initialPackages ? { initialPackages: input.initialPackages } : {}),
+      ...(input.initialSharedLibraries ? { initialSharedLibraries: input.initialSharedLibraries } : {}),
+      ...(input.stripSourceBinaries !== undefined ? { stripSourceBinaries: input.stripSourceBinaries } : {}),
+      ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
+      ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
+      ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
+    })
+    await session.refreshAfterScriptMutation(resolved.projectId).catch(() => {})
+    return result
+  }, 'Could not externalize SSIS script.')
+
+  register('varia:ssis-studio-scripts-update-config', async arg => {
+    const input = ssisScriptUpdateConfigSchema.parse(arg)
+    const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
+    return session.invokeBackend('ssisStudio.scripts.updateConfig', {
+      rootPath: resolved.rootPath,
+      packagePath: resolved.packagePath,
+      targetId: input.targetId,
+      ...(input.language ? { language: input.language } : {}),
+      ...(input.entryPoint ? { entryPoint: input.entryPoint } : {}),
+      ...(input.readOnlyVariables ? { readOnlyVariables: input.readOnlyVariables } : {}),
+      ...(input.readWriteVariables ? { readWriteVariables: input.readWriteVariables } : {}),
+      ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
+      ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
+      ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
+    })
+  }, 'Could not update script configuration.')
+
+  register('varia:ssis-studio-scripts-sync-wrappers', async arg => {
+    const input = ssisScriptSyncWrappersSchema.parse(arg)
+    const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
+    return session.invokeBackend('ssisStudio.scripts.syncWrappers', {
+      rootPath: resolved.rootPath,
+      packagePath: resolved.packagePath,
+      targetId: input.targetId,
+      ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
+      ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
+    })
+  }, 'Could not synchronize script wrapper files.')
+
+  register('varia:ssis-studio-scripts-link-shared', async arg => {
+    const input = ssisScriptLinkSharedSchema.parse(arg)
+    const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
+    const result = await session.invokeBackend('ssisStudio.scripts.linkShared', {
+      rootPath: resolved.rootPath,
+      packagePath: resolved.packagePath,
+      targetId: input.targetId,
+      sharedSourcePath: input.sharedSourcePath,
+      ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
+      ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
+      ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
+    })
+    await session.refreshAfterScriptMutation(resolved.projectId).catch(() => {})
+    return result
+  }, 'Could not link shared script.')
+
+  register('varia:ssis-studio-scripts-promote-to-shared', async arg => {
+    const input = ssisScriptPromoteToSharedSchema.parse(arg)
+    const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
+    const result = await session.invokeBackend('ssisStudio.scripts.promoteToShared', {
+      rootPath: resolved.rootPath,
+      packagePath: resolved.packagePath,
+      targetId: input.targetId,
+      sharedName: input.sharedName,
+      ...(input.removeLocalFolder !== undefined ? { removeLocalFolder: input.removeLocalFolder } : {}),
+      ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
+      ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
+      ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
+    })
+    await session.refreshAfterScriptMutation(resolved.projectId).catch(() => {})
+    return result
+  }, 'Could not promote script to shared script.')
 
   if (deps.connections) {
     registerSsisConnectionsIpc({ register, connections: deps.connections })

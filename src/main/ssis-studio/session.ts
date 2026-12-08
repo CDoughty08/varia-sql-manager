@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { stat } from 'node:fs/promises'
 import { basename, dirname, extname } from 'node:path'
 import { mapBounded } from '../async-pool'
 import type { BackendState } from '../../shared/contracts'
@@ -977,9 +978,11 @@ export class SsisStudioSessionService {
     const externalScripts: SsisScriptNode[] = []
     for (const script of refreshed.externalScripts) {
       const existingId = prevScriptIds.get(keyOf(script.relativePath))
-      const id = existingId && this.deps.registry.get(existingId)
-        ? existingId
-        : (await this.deps.registry.registerContainedFile(rec.handle.id, script.relativePath).catch(() => null))?.id
+      let id: string | undefined = existingId && this.deps.registry.get(existingId) ? existingId : undefined
+      if (!id) {
+        const resolvedHandle = await this.registerExternalScriptHandle(rec.handle, script.relativePath)
+        id = resolvedHandle?.id
+      }
       if (!id) continue
       externalScripts.push({
         id,
@@ -1492,6 +1495,58 @@ export class SsisStudioSessionService {
       }
     }
     throw new SsisPathViolationError('Package does not belong to the active SSIS workspace.')
+  }
+
+  /**
+   * Resolves a script target's package handle (supporting both project-bound packages and standalone `.dtsx`
+   * files where `projectId` may be omitted or equal to the standalone package handle).
+   */
+  resolveScriptPackageTarget(packageId: string, projectId?: string): {
+    readonly rootPath: string
+    readonly packagePath: string
+    readonly isStandalone: boolean
+    readonly projectId?: string
+    readonly projectKey?: string
+    readonly solutionSessionId?: string
+    readonly targetServerVersion?: SsisTargetServerVersion
+  } {
+    const target = this.resolvePackageTarget(packageId)
+    if (this.active.kind === 'standalone' && this.active.standalonePackage?.id === packageId) {
+      if (projectId && projectId !== this.active.solutionId && projectId !== this.active.standalonePackage.id) {
+        throw new SsisPathViolationError('Package handle does not belong to the specified standalone package.')
+      }
+      return {
+        rootPath: target.canonicalRoot,
+        packagePath: target.canonicalPath,
+        isStandalone: true,
+        projectId: this.active.standalonePackage.id,
+        ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+        ...(target.targetServerVersion ? { targetServerVersion: target.targetServerVersion } : {})
+      }
+    }
+    if (projectId && target.projectId !== projectId) {
+      throw new SsisPathViolationError('Package handle does not belong to the specified SSIS project.')
+    }
+    return {
+      rootPath: target.canonicalRoot,
+      packagePath: target.canonicalPath,
+      isStandalone: false,
+      ...(target.projectId ? { projectId: target.projectId } : {}),
+      ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+      ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+      ...(target.targetServerVersion ? { targetServerVersion: target.targetServerVersion } : {})
+    }
+  }
+
+  /** Refreshes project externalScripts and notifies renderer subscribers (triggering sharedScripts refresh too). */
+  async refreshAfterScriptMutation(projectId?: string): Promise<void> {
+    if (projectId && this.active.projects.has(projectId)) {
+      await this.refreshProjectSummary(projectId)
+      return
+    }
+    if (this.active.kind === 'standalone') {
+      await this.emitWorkspaceChanged()
+    }
   }
 
   /** Returns the main-memory unlocked project password if available (never sent to renderer). */
@@ -2022,7 +2077,22 @@ export class SsisStudioSessionService {
 
     const externalScripts: SsisScriptNode[] = []
     for (const script of loaded.externalScripts) {
-      const fileHandle = allHandles[cursor++] ?? null
+      let fileHandle = allHandles[cursor++] ?? null
+      if (record.handle.parentSolutionId && !record.handle.isExternal) {
+        const existsInProject = fileHandle ? Boolean(await stat(fileHandle.canonicalPath).catch(() => null)) : false
+        if (!existsInProject) {
+          const solutionHandle = await this.deps.registry.registerContainedFile(record.handle.parentSolutionId, script.relativePath).catch(() => null)
+          if (solutionHandle) {
+            const existsInSolution = Boolean(await stat(solutionHandle.canonicalPath).catch(() => null))
+            if (!fileHandle || existsInSolution) {
+              if (fileHandle) this.deps.registry.deleteHandles([fileHandle.id])
+              fileHandle = solutionHandle
+            } else {
+              this.deps.registry.deleteHandles([solutionHandle.id])
+            }
+          }
+        }
+      }
       if (!fileHandle) continue
       externalScripts.push({
         id: fileHandle.id,
@@ -2255,6 +2325,28 @@ export class SsisStudioSessionService {
       const trusted = await this.deps.trust.isTrusted(rec.handle.canonicalRoot)
       rec.summary = { ...rec.summary, trusted }
     }
+  }
+
+  private async registerExternalScriptHandle(
+    projectHandle: RegisteredSsisHandle,
+    relativePath: string
+  ): Promise<RegisteredSsisHandle | null> {
+    const projHandle = await this.deps.registry.registerContainedFile(projectHandle.id, relativePath).catch(() => null)
+    if (projectHandle.parentSolutionId && !projectHandle.isExternal) {
+      const existsInProject = projHandle ? Boolean(await stat(projHandle.canonicalPath).catch(() => null)) : false
+      if (!existsInProject) {
+        const slnHandle = await this.deps.registry.registerContainedFile(projectHandle.parentSolutionId, relativePath).catch(() => null)
+        if (slnHandle) {
+          const existsInSolution = Boolean(await stat(slnHandle.canonicalPath).catch(() => null))
+          if (!projHandle || existsInSolution) {
+            if (projHandle) this.deps.registry.deleteHandles([projHandle.id])
+            return slnHandle
+          }
+          this.deps.registry.deleteHandles([slnHandle.id])
+        }
+      }
+    }
+    return projHandle
   }
 
   private requireProject(projectId: string): ActiveProjectRecord {
