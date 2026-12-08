@@ -5,18 +5,23 @@ import {
 import { observeResize, windowOf } from '../core/windows'
 import { followPointerDrag } from './pointer-drag'
 import {
-  clampSplitWidth, dynamicSplitMax, isSplitNarrowStacked, loadSplitWidth, saveSplitWidth,
-  splitWidthKey, type SplitBounds, type SplitSide
+  clampSplitSize, clampSplitWidth, dynamicSplitSizeMax, isSplitNarrowStacked, loadSplitWidth,
+  normalizeSplitBounds, saveSplitWidth, splitOrientation, splitSizeKey,
+  type SplitBounds, type SplitEdge, type SplitSide, type SplitSizeBounds
 } from './resizable-split'
 
 export interface SplitSashProps {
   readonly className?: string
-  readonly side: SplitSide
+  readonly side: SplitEdge
   readonly label: string
   readonly value: number
-  readonly bounds: SplitBounds
+  readonly bounds: SplitBounds | SplitSizeBounds
   readonly containerWidth?: number
   readonly getContainerWidth?: () => number | undefined
+  readonly containerSize?: number
+  readonly getContainerSize?: () => number | undefined
+  readonly effectiveMin?: number
+  readonly effectiveMax?: number
   readonly step?: number
   readonly shiftStep?: number
   readonly homeAction?: 'default' | 'min'
@@ -25,27 +30,27 @@ export interface SplitSashProps {
   readonly revertOnCancel?: boolean
   readonly focusOnPointerDown?: boolean
   readonly title?: string | null
-  readonly onDragPreview?: (width: number | undefined) => void
-  readonly onDragCancel?: (startWidth: number) => void
-  readonly onCommit: (width: number) => void
+  readonly onDragPreview?: (size: number | undefined) => void
+  readonly onDragCancel?: (startSize: number) => void
+  readonly onCommit: (size: number) => void
   readonly onReset?: () => void
 }
 
 /**
- * Shared vertical draggable and keyboard-accessible separator (`role="separator"`) powered by `followPointerDrag`.
- * Used by `ResizableSplit` and standalone split surfaces (such as dual-rail Plan Viewer and CSS-grid Connect Dialog).
+ * Shared vertical or horizontal draggable and keyboard-accessible separator (`role="separator"`) powered by `followPointerDrag`.
+ * Used by `ResizableSplit`, `ResizableDock`, and standalone split surfaces (such as dual-rail Plan Viewer and CSS-grid Connect Dialog).
  */
 export function SplitSash({
-  className, side, label, value, bounds, containerWidth, getContainerWidth, step, shiftStep,
-  homeAction = 'default', endToMax = false, disabled = false, revertOnCancel = false,
-  focusOnPointerDown = false, title, onDragPreview, onDragCancel, onCommit, onReset
+  className, side, label, value, bounds, containerWidth, getContainerWidth, containerSize, getContainerSize,
+  effectiveMin, effectiveMax, step, shiftStep, homeAction = 'default', endToMax = false, disabled = false,
+  revertOnCancel = false, focusOnPointerDown = false, title, onDragPreview, onDragCancel, onCommit, onReset
 }: SplitSashProps) {
   const [dragging, setDragging] = useState(false)
   const mountedRef = useRef(true)
   const activeDragRef = useRef<{
     target: HTMLDivElement
     pointerId: number
-    startWidth: number
+    startSize: number
     previewed: boolean
     aborted: boolean
     rafId: number | undefined
@@ -75,6 +80,10 @@ export function SplitSash({
         drag.aborted = true
         cancelPreviewFrame(drag)
         activeDragRef.current = undefined
+        try {
+          if (drag.target.hasPointerCapture?.(drag.pointerId)) drag.target.releasePointerCapture(drag.pointerId)
+        } catch { /* Pointer capture may already be released. */ }
+        if (drag.previewed) onDragPreviewRef.current?.(undefined)
       }
     }
   }, [])
@@ -90,15 +99,23 @@ export function SplitSash({
     } catch { /* Pointer capture may already be released. */ }
     setDragging(false)
     if (drag.previewed) onDragPreviewRef.current?.(undefined)
-    if (revertOnCancelRef.current) onDragCancelRef.current?.(drag.startWidth)
+    if (revertOnCancelRef.current) onDragCancelRef.current?.(drag.startSize)
   }, [disabled])
 
-  const dynamicMax = dynamicSplitMax(bounds, containerWidth)
+  const norm = normalizeSplitBounds(bounds)
+  const orientation = splitOrientation(side)
+  const activeContainerSize = containerSize ?? containerWidth
+  const resolvedMin = effectiveMin !== undefined && Number.isFinite(effectiveMin)
+    ? Math.min(norm.minSize, Math.max(0, Math.round(effectiveMin)))
+    : norm.minSize
+  const resolvedMax = effectiveMax !== undefined && Number.isFinite(effectiveMax)
+    ? Math.max(resolvedMin, Math.max(0, Math.round(effectiveMax)))
+    : Math.max(resolvedMin, dynamicSplitSizeMax(norm, activeContainerSize))
 
   const handleReset = () => {
     if (disabled) return
     if (onReset) onReset()
-    else onCommit(clampSplitWidth(bounds.defaultWidth, bounds))
+    else onCommit(clampSplitSize(norm.defaultSize, norm))
   }
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -108,13 +125,16 @@ export function SplitSash({
     if (focusOnPointerDown) event.currentTarget.focus()
     const target = event.currentTarget
     const pointerId = event.pointerId
-    const startX = event.clientX
-    const startWidth = value
-    const splitWidth = getContainerWidth?.() ?? containerWidth
+    const startCoord = orientation === 'horizontal' ? event.clientY : event.clientX
+    const startSize = value
+    const liveContainerSize = (getContainerSize ?? getContainerWidth)?.() ?? activeContainerSize
+    const dragMax = effectiveMax !== undefined && Number.isFinite(effectiveMax)
+      ? resolvedMax
+      : Math.max(resolvedMin, dynamicSplitSizeMax(norm, liveContainerSize))
     let moved = false
-    let latest = startWidth
+    let latest = startSize
     const drag: NonNullable<typeof activeDragRef.current> = {
-      target, pointerId, startWidth, previewed: false, aborted: false,
+      target, pointerId, startSize, previewed: false, aborted: false,
       rafId: undefined, rafView: undefined, pendingPreview: undefined, lastPreview: undefined
     }
     activeDragRef.current = drag
@@ -139,10 +159,12 @@ export function SplitSash({
       event.pointerId,
       moveEvent => {
         if (!mountedRef.current || drag.aborted || activeDragRef.current !== drag) return
-        const delta = moveEvent.clientX - startX
-        const raw = side === 'left' ? startWidth + delta : startWidth - delta
-        const next = clampSplitWidth(raw, bounds, splitWidth)
-        if (next !== startWidth) moved = true
+        const delta = orientation === 'horizontal'
+          ? moveEvent.clientY - startCoord
+          : moveEvent.clientX - startCoord
+        const raw = (side === 'left' || side === 'top') ? startSize + delta : startSize - delta
+        const next = clampSplitSize(raw, norm, liveContainerSize, { minOverride: resolvedMin, maxOverride: dragMax })
+        if (next !== startSize) moved = true
         latest = next
         if (drag.rafId === undefined) {
           if (next === drag.lastPreview) return
@@ -162,11 +184,11 @@ export function SplitSash({
         const cancelled = revertOnCancelRef.current && (ended.type === 'pointercancel' || ended.type === 'lostpointercapture')
         if (drag.previewed) onDragPreviewRef.current?.(undefined)
         if (cancelled) {
-          onDragCancelRef.current?.(startWidth)
+          onDragCancelRef.current?.(startSize)
           return
         }
-        // A click with no drag movement must never overwrite a persisted wider width with a temporarily clamped value.
-        if (moved && latest !== startWidth) onCommit(latest)
+        // A click with no drag movement must never overwrite a persisted larger size with a temporarily clamped value.
+        if (moved && latest !== startSize) onCommit(latest)
       }
     )
     if (started) {
@@ -178,9 +200,12 @@ export function SplitSash({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (disabled || event.altKey || event.ctrlKey || event.metaKey) return
-    if (event.shiftKey && event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-    const next = splitWidthKey(value, event.key, side, bounds, containerWidth, event.shiftKey, {
-      step, shiftStep, homeAction, endToMax
+    const isAxisArrow = orientation === 'horizontal'
+      ? (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+      : (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+    if (event.shiftKey && !isAxisArrow) return
+    const next = splitSizeKey(value, event.key, side, norm, activeContainerSize, event.shiftKey, {
+      step, shiftStep, homeAction, endToMax, minOverride: resolvedMin, maxOverride: resolvedMax
     })
     if (next === undefined) return
     event.preventDefault()
@@ -189,25 +214,26 @@ export function SplitSash({
       handleReset()
       return
     }
-    // Only commit when the key actually moved the rendered width (never shrink a persisted width when pinned at narrow max).
+    // Only commit when the key actually moved the rendered size (never shrink a persisted size when pinned at narrow max).
     if (next !== value) onCommit(next)
   }
 
   const resolvedTitle = disabled || title === null
     ? undefined
-    : (title ?? `Drag to resize · Double-click to reset (${bounds.defaultWidth} px)`)
+    : (title ?? `Drag to resize · Double-click to reset (${norm.defaultSize} px)`)
 
   return (
     <div
       className={['varia-sash', className].filter(Boolean).join(' ')}
       role="separator"
-      aria-orientation="vertical"
+      aria-orientation={orientation}
       aria-label={label}
-      aria-valuemin={bounds.minWidth}
-      aria-valuemax={dynamicMax}
+      aria-valuemin={resolvedMin}
+      aria-valuemax={resolvedMax}
       aria-valuenow={value}
       aria-disabled={disabled || undefined}
       tabIndex={0}
+      data-orientation={orientation}
       data-dragging={dragging || undefined}
       title={resolvedTitle}
       onPointerDown={handlePointerDown}

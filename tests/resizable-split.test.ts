@@ -708,4 +708,40 @@ describe('ResizableSplit CSS invariants', () => {
     expect(decl('.varia-sash:not([aria-disabled="true"]):hover::after, .varia-sash[data-dragging]::after, .varia-sash:focus-visible::after', 'background', ['@media (forced-colors: active)'])).toBe('Highlight')
     expect(decl('.plan-body:has(.plan-sql-view) > .plan-outline', 'border-right', ['@media (forced-colors: active)'])).toBe('1px solid CanvasText')
   })
+
+  it('defines .varia-dock and horizontal .varia-sash geometry with disabled cascade and forced-colors compatibility', () => {
+    expect(decl('.varia-dock', 'flex')).toBe('none')
+    expect(decl('.varia-dock', 'min-width')).toBe('0')
+    expect(decl('.varia-dock', 'min-height')).toBe('0')
+    expect(decl('.varia-dock', 'overflow')).toBe('hidden')
+
+    const horizSelector = '.varia-sash[aria-orientation="horizontal"]'
+    const disabledSelector = '.varia-sash[aria-disabled="true"]'
+    const horizIdx = rules.findIndex(rule => rule.selector === horizSelector && rule.at.length === 0)
+    const disabledIdx = rules.findIndex(rule => rule.selector === disabledSelector && rule.at.length === 0)
+    expect(horizIdx).toBeGreaterThan(-1)
+    expect(disabledIdx).toBeGreaterThan(horizIdx)
+
+    expect(decl(horizSelector, 'width')).toBe('auto')
+    expect(decl(horizSelector, 'align-self')).toBe('stretch')
+    expect(decl(horizSelector, 'height')).toBe('5px')
+    expect(decl(horizSelector, 'margin')).toBe('-2px 0')
+    expect(decl(horizSelector, 'cursor')).toBe('row-resize')
+
+    const horizAfter = '.varia-sash[aria-orientation="horizontal"]::after'
+    expect(decl(horizAfter, 'top')).toBe('2px')
+    expect(decl(horizAfter, 'bottom')).toBe('auto')
+    expect(decl(horizAfter, 'left')).toBe('0')
+    expect(decl(horizAfter, 'right')).toBe('0')
+    expect(decl(horizAfter, 'width')).toBe('auto')
+    expect(decl(horizAfter, 'height')).toBe('1px')
+    expect(decl(horizAfter, 'background')).toBeUndefined()
+
+    const horizActive = '.varia-sash[aria-orientation="horizontal"]:not([aria-disabled="true"]):hover::after, .varia-sash[aria-orientation="horizontal"][data-dragging]::after, .varia-sash[aria-orientation="horizontal"]:focus-visible::after'
+    expect(decl(horizActive, 'top')).toBe('1px')
+    expect(decl(horizActive, 'left')).toBe('0')
+    expect(decl(horizActive, 'width')).toBe('auto')
+    expect(decl(horizActive, 'height')).toBe('3px')
+    expect(decl(horizActive, 'background')).toBeUndefined()
+  })
 })

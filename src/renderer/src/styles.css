@@ -4817,17 +4817,21 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Main split and single-scroller pane archetypes. */
 .inspector-pane-flow { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--varia-space-4) var(--varia-space-4) var(--varia-space-5); container: inspector-pane / inline-size; }
 .inspector-pane-fill { flex: 1; min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: 0; }
-/* Shared ResizableSplit / SplitSash kit (5 px hit target, 1 px hairline, 3 px hover/focus/drag highlight). */
+/* Shared ResizableSplit / ResizableDock / SplitSash kit (5 px hit target, 1 px hairline, 3 px hover/focus/drag highlight). */
 .varia-split { flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
 .varia-split[data-stacked="true"] { flex-direction: column; overflow-y: auto; }
 .varia-split-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .varia-split-rail { flex: 0 0 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .varia-split[data-stacked="true"] > .varia-split-rail, .varia-split[data-stacked="true"] > .varia-split-main { flex: none; overflow: visible; }
+.varia-dock { flex: none; min-width: 0; min-height: 0; overflow: hidden; }
 .varia-sash { position: relative; z-index: 4; flex: none; width: 5px; margin-left: -2px; margin-right: -2px; cursor: col-resize; touch-action: none; user-select: none; outline: none; }
+.varia-sash[aria-orientation="horizontal"] { width: auto; align-self: stretch; height: 5px; margin: -2px 0; cursor: row-resize; }
 .varia-sash[aria-disabled="true"] { cursor: default; }
 .varia-sash::after { content: ''; position: absolute; top: 0; bottom: 0; left: 2px; width: 1px; background: var(--sash-border, var(--varia-panel-border)); }
+.varia-sash[aria-orientation="horizontal"]::after { top: 2px; bottom: auto; left: 0; right: 0; width: auto; height: 1px; }
 .varia-sash:not([aria-disabled="true"]):hover::after { left: 1px; width: 3px; background: var(--varia-sash-hoverBorder); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease); }
 .varia-sash[data-dragging]::after, .varia-sash:focus-visible::after { left: 1px; width: 3px; background: var(--varia-sash-hoverBorder); transition: none; }
+.varia-sash[aria-orientation="horizontal"]:not([aria-disabled="true"]):hover::after, .varia-sash[aria-orientation="horizontal"][data-dragging]::after, .varia-sash[aria-orientation="horizontal"]:focus-visible::after { top: 1px; left: 0; width: auto; height: 3px; }
 .inspector-vitals-rail { flex: 0 0 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--varia-sideBar-background); }
 .inspector-vitals-head { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); height: var(--varia-bar); padding: 0 var(--varia-space-2) 0 var(--varia-space-4); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); color: var(--varia-sideBarTitle-foreground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
 .inspector-vitals-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
