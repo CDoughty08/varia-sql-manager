@@ -14,8 +14,8 @@ import { pressToClose, clickToClose, aboutDialog, backendReady, memoryBreakdown,
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'updates-profile-'))
-// No automatic check: the suite runs each one itself.
-await writeFile(join(profile, 'settings.json'), JSON.stringify({ version: 1, values: { 'environment.updates.checkAutomatically': false } }))
+// Keep default checkAutomatically: true so the automatic startup check runs end-to-end against the redirecting feed.
+await writeFile(join(profile, 'settings.json'), JSON.stringify({ version: 1, values: {} }))
 
 const archive = await loadReleaseArchive()
 const packageVersion = JSON.parse(await readFile('package.json', 'utf8')).version
@@ -27,13 +27,24 @@ let mode = 'portal'
 const served = []
 const server = createServer(async (request, response) => {
   served.push(request.url)
+  // Exercise real 302 redirects (matching GitHub's /releases/latest/download/ -> /releases/download/ -> CDN hops).
   if (request.url === '/varia-update-v2.json') {
+    response.writeHead(302, { location: `/releases/download/v${version}/varia-update-v2.json` })
+    response.end()
+    return
+  }
+  if (request.url === `/releases/download/v${version}/varia-update-v2.json`) {
     if (mode === 'portal') { response.writeHead(200, { 'content-type': 'text/html' }); response.end('<html><body>This site is blocked by your organization.</body></html>'); return }
     response.writeHead(200, { 'content-type': 'application/octet-stream' })
     response.end(JSON.stringify(manifest))
     return
   }
   if (request.url === `/download/v${version}/${name}`) {
+    response.writeHead(302, { location: `/assets/${name}` })
+    response.end()
+    return
+  }
+  if (request.url === `/assets/${name}`) {
     // Slow enough for the status bar to show progress: 24 chunks, 100 ms apart.
     response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(payload.length) })
     const size = Math.ceil(payload.length / 24)
@@ -46,7 +57,7 @@ const server = createServer(async (request, response) => {
 await new Promise(resolveListen => server.listen(0, '127.0.0.1', resolveListen))
 const feed = `http://127.0.0.1:${server.address().port}/`
 
-const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profile, VARIA_TEST_UPDATE_FEED: feed, VARIA_TEST_UPDATE_KIND: 'nsis' }
+const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profile, VARIA_TEST_UPDATE_FEED: feed, VARIA_TEST_UPDATE_KIND: 'nsis', VARIA_TEST_UPDATE_FIRST_CHECK_MS: '200' }
 delete env.ELECTRON_RUN_AS_NODE
 const failures = []
 const application = await electron.launch({ args: ['.'], env, chromiumSandbox: process.getuid?.() !== 0 })
@@ -62,6 +73,14 @@ try {
     item.click()
   }, id)
   const bar = statusBar(page)
+  // Automatic startup check runs on its own, follows the 302 manifest redirect, and reports a quiet status-bar error (no toast).
+  const autoFailed = bar.getByRole('button', { name: 'Update check failed' })
+  await expect(autoFailed).toBeVisible({ timeout: 15000 })
+  await expect(autoFailed).toHaveAttribute('title', /content filter.*HTML page/)
+  await expect(toasts(page)).toHaveCount(0)
+  if (!served.includes('/varia-update-v2.json') || !served.includes(`/releases/download/v${version}/varia-update-v2.json`)) {
+    throw new Error(`Startup automatic update check did not follow the 302 redirect: ${served.join(', ')}`)
+  }
   await gettingStartedSmoke(page, menu, application)
 
   // About works through Help and the palette, follows update pushes, and exposes no arbitrary external-link API.
@@ -177,9 +196,14 @@ try {
   aboutWindow = await dialogWindow(application, 'About Varia')
   about = aboutDialog(aboutWindow)
   await expect(about).toBeVisible()
-  await about.getByRole('button', { name: 'Check for Updates', exact: true }).click()
   await expect(about).toContainText('Could not check for updates')
-  await expect(about.getByRole('button', { name: 'Try Again', exact: true })).toBeVisible()
+  const beforeAboutRetry = served.length
+  await about.getByRole('button', { name: 'Try Again', exact: true }).click()
+  await expect.poll(() => served.length).toBeGreaterThanOrEqual(beforeAboutRetry + 2)
+  await expect(about).toContainText('Could not check for updates')
+  const aboutRetryButton = about.getByRole('button', { name: 'Try Again', exact: true })
+  await expect(aboutRetryButton).toBeVisible()
+  await expect(aboutRetryButton).not.toHaveAttribute('aria-disabled', 'true')
   await pressToClose(aboutWindow, 'Escape')
   await dialogClosed(aboutWindow, 'About Varia')
 
@@ -227,7 +251,9 @@ try {
   if (state.status !== 'ready' || state.version !== version) throw new Error(`Unexpected update state: ${JSON.stringify(state)}`)
   const downloaded = await readFile(join(profile, 'updates', name))
   if (!downloaded.equals(payload)) throw new Error('The downloaded update differs from the served file.')
-  if (served.filter(url => url.startsWith('/download/')).length !== 1) throw new Error(`Downloaded more than once: ${served.join(', ')}`)
+  if (served.filter(url => url.startsWith('/download/')).length !== 1 || served.filter(url => url.startsWith('/assets/')).length !== 1) {
+    throw new Error(`Unexpected asset redirect/download count: ${served.join(', ')}`)
+  }
 
   // Restart to Update closes the app as File › Exit does, then installs.
   const exited = new Promise(resolveExit => application.process().once('exit', resolveExit))

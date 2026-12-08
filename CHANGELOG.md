@@ -2,9 +2,16 @@
 
 ## [Unreleased]
 
+### New and improved
+
 #### Query editor
 
 - **Enter accepts IntelliSense suggestions:** Enter now accepts the highlighted suggestion in SQL and BigQuery editors, as Tab does. In a list that opened as you typed, it still starts a new line when accepting would only keep what you typed: a name typed in full, or a new name such as the alias `o` in `FROM dbo.Orders o` (until you arrow to a suggestion); a longer word that starts a clause keyword, such as `wh`, still accepts `WHERE`, and a list opened with Ctrl+Space always accepts. Tools › Options › Text Editor › Monaco Advanced › Accept IntelliSense suggestion on Enter switches it to On (always accept) or Off (Tab only).
+
+### Fixes
+
+- **Auto-updater redirect checks and startup checks:** Fixed `UPDATE_UNKNOWN` (`Detail: Error`) when checking for updates on `0.11.0` caused by passing `redirect: 'manual'` to Electron's `session.fetch`; update requests now follow redirects while enforcing HTTPS-only hops via `webRequest.onBeforeRequest`, preserve safe non-path error codes/names in error details, and keep automatic startup checks wired across settings loads.
+- **Windows taskbar and window icons:** Packaged and development Windows builds now pass Varia's multi-size `icon.ico` to main, popout, and dialog `BrowserWindow` instances, set Windows `AppUserModelID` (`com.varia.sqlmanager`) to match `electron-builder.yml` shortcuts, explicitly configure NSIS installer/uninstaller icons, and notify Windows Shell to refresh cached icons after staged updates.
 
 ## [0.11.0] - 2026-12-07
 
