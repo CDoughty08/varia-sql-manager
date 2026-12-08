@@ -2286,18 +2286,27 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisCanvas.context', group: '2_logic', order: 2, title: 'Switch to Logical AND', mnemonic: 'n', when: "ssisCanvasTargetKind == 'constraint' && ssisCanvasConstraintOr && !ssisCanvasIsDataFlow" }]
   },
+  'ssisCanvas.editScript': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Edit Script…', category: 'Integration Services', icon: 'ssis-script',
+    keywords: ['ssis', 'script', 'csharp', 'code', 'edit', 'monaco', 'roslyn'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Select a Script Task or Data Flow Script Component to edit its C# script.',
+    keybindings: [{ key: 'f7', when: 'ssisCanvasFocus && !textInputFocus' }],
+    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 1, title: 'Edit Script…', mnemonic: 's', when: "ssisCanvasTargetKind == 'task' && ssisCanvasTargetIsScript && !ssisCanvasMultiSelected" }]
+  },
   'ssisCanvas.edit': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Edit SSIS Item…', category: 'Integration Services', icon: 'settings-gear', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     keybindings: [{ key: 'enter', when: ssisCanvasSurfaceKeys }],
-    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 1, title: 'Edit…', mnemonic: 'i', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || (ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow)) && !ssisCanvasMultiSelected" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 2, title: 'Edit…', mnemonic: 'i', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || (ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow)) && !ssisCanvasMultiSelected" }]
   },
   'ssisCanvas.openWinFormsEditor': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     title: 'Open Native SSIS Editor (WinForms)…', category: 'Integration Services', icon: 'ssis-host', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
-    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 2, title: 'Open Native SSIS Editor (WinForms)…', mnemonic: 'w', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 3, title: 'Open Native SSIS Editor (WinForms)…', mnemonic: 'w', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow" }]
   },
   // SSIS Studio Solution-Wide Impact Analysis & Find All References (docs/ssis-studio-phase6-7-plan.md, PR 7C).
   // Zero Ctrl+Q collision: Ctrl+Q stays bound to workbench.search on Windows (which plugs in SSIS search when in SSIS Studio)
@@ -2345,6 +2354,18 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisCanvas.context', group: '4_blueprints', order: 3, title: 'Detach to Local Copy', mnemonic: 'l', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected" }]
   },
+  'ssisCanvas.linkSharedScript': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Link Shared Script…', category: 'Integration Services', icon: 'link', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '4_blueprints', order: 4, title: 'Link Shared Script…', mnemonic: 'k', when: "ssisCanvasTargetKind == 'task' && ssisCanvasTargetIsScript && !ssisCanvasMultiSelected" }]
+  },
+  'ssisCanvas.promoteScriptToShared': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Promote to Shared Script…', category: 'Integration Services', icon: 'folder-library', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '4_blueprints', order: 5, title: 'Promote to Shared Script…', mnemonic: 'm', when: "ssisCanvasTargetKind == 'task' && ssisCanvasTargetIsScript && !ssisCanvasMultiSelected" }]
+  },
   // SSIS Studio Interactive Live Data Viewers (docs/ssis-studio-phase6-7-plan.md, PR 7B).
   'ssisCanvas.attachDataViewer': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
@@ -2352,7 +2373,7 @@ export const commandCatalog = {
     keywords: ['ssis', 'viewer', 'tap', 'inspect', 'rows', 'dataflow', 'path'],
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     unavailableHint: 'Open an SSIS Data Flow and select a path to attach a live Data Viewer.',
-    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 3, title: 'Attach Data Viewer', mnemonic: 'v', when: "ssisCanvasTargetKind == 'constraint' && ssisCanvasIsDataFlow" }]
+    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 4, title: 'Attach Data Viewer', mnemonic: 'v', when: "ssisCanvasTargetKind == 'constraint' && ssisCanvasIsDataFlow" }]
   },
   'ssisDataViewer.find': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,

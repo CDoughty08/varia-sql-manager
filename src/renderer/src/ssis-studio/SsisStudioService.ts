@@ -135,17 +135,37 @@ import type {
 import { getExpressionEditorHook, openExpressionEditor } from '../../../shared/ssis-studio/expression-hook'
 import type {
   ScriptLangDiagnosticItem,
+  SsisScriptCreateFileInput,
+  SsisScriptCreateFileResult,
   SsisScriptEditorSession,
+  SsisScriptListCSharpLibrariesInput,
+  SsisScriptListCSharpLibrariesResult,
   SsisScriptOpenInput,
-  SsisScriptTierABuildOutcome
+  SsisScriptTierABuildOutcome,
+  SsisScriptUpdateManifestRefsInput,
+  SsisScriptUpdateManifestRefsResult,
+  SsisScriptVerifyNuGetInput,
+  SsisScriptVerifyNuGetResult
 } from '../../../shared/ssis-studio/script-lang'
 import type {
   SsisScriptDetachInput,
   SsisScriptDetachView,
+  SsisScriptEnsureExternalizedInput,
+  SsisScriptEnsureExternalizedView,
+  SsisScriptInspectTargetInput,
+  SsisScriptInspectTargetView,
+  SsisScriptLinkSharedInput,
+  SsisScriptLinkSharedView,
+  SsisScriptPromoteToSharedInput,
+  SsisScriptPromoteToSharedView,
   SsisScriptScanContractInput,
   SsisScriptScanContractView,
+  SsisScriptSyncWrappersInput,
+  SsisScriptSyncWrappersView,
   SsisScriptUpdateBindingsInput,
   SsisScriptUpdateBindingsView,
+  SsisScriptUpdateConfigInput,
+  SsisScriptUpdateConfigView,
   SsisSharedScriptIndexEntry
 } from '../../../shared/ssis-studio/scripts'
 import type {
@@ -380,6 +400,7 @@ export interface SsisStudioSnapshot {
     readonly seq: number
     readonly target: SsisSearchJumpTarget
     readonly match?: SsisSolutionSearchMatch
+    readonly openEditor?: boolean
   } | null
   readonly envMatrixByProject: Readonly<Record<string, SsisEnvMatrixLoadView>>
   readonly envPreviewColumnByProject: Readonly<Record<string, string>>
@@ -2534,22 +2555,43 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     return unwrap(await ssis.evaluateExpression(input))
   }
 
-  async openScript(input: SsisScriptOpenInput): Promise<SsisScriptEditorSession | undefined> {
+  async openScript(
+    input: SsisScriptOpenInput,
+    options?: { readonly forceReopen?: boolean }
+  ): Promise<SsisScriptEditorSession | undefined> {
     const ssis = this.api.ssisStudio
     if (!ssis?.openScript) return undefined
     this.workspace?.switchTo('ssis')
+    const ownerKey = input.projectId ?? input.packageId ?? ''
     const current = this.getSnapshot().activeScriptSession
-    if (current && current.projectId === input.projectId && current.sourcePath === input.sourcePath) {
+    const sameSession = Boolean(
+      current
+      && current.projectId === ownerKey
+      && current.sourcePath === input.sourcePath
+      && (!input.targetId || current.targetId === input.targetId)
+    )
+    if (!options?.forceReopen && sameSession && current) {
+      if (this.getSnapshot().activePanelId !== 'ssis-script') {
+        this.patch({ activePanelId: 'ssis-script' })
+      }
       return current
     }
-    const targetKey = `${input.projectId}\0${input.sourcePath}`
+    const targetKey = `${ownerKey}\0${input.sourcePath}`
     if (this.openingScriptKey === targetKey) return undefined
     this.openingScriptKey = targetKey
     try {
       return await this.runBusy(async () => {
         const prev = this.getSnapshot().activeScriptSession
         if (prev) {
-          if (prev.projectId === input.projectId && prev.sourcePath === input.sourcePath) return prev
+          const prevMatches = prev.projectId === ownerKey
+            && prev.sourcePath === input.sourcePath
+            && (!input.targetId || prev.targetId === input.targetId)
+          if (!options?.forceReopen && prevMatches) {
+            if (this.getSnapshot().activePanelId !== 'ssis-script') {
+              this.patch({ activePanelId: 'ssis-script' })
+            }
+            return prev
+          }
           if (!await this.confirmDirtyScript(prev.sessionId)) return undefined
           if (ssis.closeScriptSession) {
             await ssis.closeScriptSession({ sessionId: prev.sessionId }).catch(() => {})
@@ -3781,6 +3823,29 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     })
   }
 
+  openScriptTargetSettings(opts: {
+    readonly projectId?: string
+    readonly packageId: string
+    readonly targetId: string
+    readonly kind: 'scriptTask' | 'scriptComponent'
+    readonly dataFlowTaskId?: string
+  }): void {
+    this.workspace?.switchTo('ssis')
+    this.patch({
+      pendingNavigationTarget: {
+        seq: ++this.navigationSeq,
+        target: {
+          surface: opts.kind === 'scriptComponent' ? 'dataFlow' : 'controlFlow',
+          ...(opts.projectId ? { projectId: opts.projectId } : {}),
+          packageId: opts.packageId,
+          nodeId: opts.targetId,
+          ...(opts.dataFlowTaskId ? { parentTaskId: opts.dataFlowTaskId } : {})
+        },
+        openEditor: true
+      }
+    })
+  }
+
   async cancelRequest(requestId: string): Promise<void> {
     const ssis = this.api.ssisStudio
     if (!ssis) return
@@ -3816,6 +3881,72 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const detached = unwrap(await ssis.detachSharedScript(input))
     void this.refreshSharedScripts()
     return detached
+  }
+
+  async inspectScriptTarget(input: SsisScriptInspectTargetInput): Promise<SsisScriptInspectTargetView> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.inspectScriptTarget) throw new Error('Script target inspection is unavailable in this session.')
+    return unwrap(await ssis.inspectScriptTarget(input))
+  }
+
+  async ensureScriptExternalized(input: SsisScriptEnsureExternalizedInput): Promise<SsisScriptEnsureExternalizedView> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.ensureScriptExternalized) throw new Error('Script externalization is unavailable in this session.')
+    const result = unwrap(await ssis.ensureScriptExternalized(input))
+    void this.refreshSharedScripts()
+    return result
+  }
+
+  async updateScriptConfig(input: SsisScriptUpdateConfigInput): Promise<SsisScriptUpdateConfigView> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.updateScriptConfig) throw new Error('Script configuration update is unavailable in this session.')
+    return unwrap(await ssis.updateScriptConfig(input))
+  }
+
+  async syncScriptWrappers(input: SsisScriptSyncWrappersInput): Promise<SsisScriptSyncWrappersView> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.syncScriptWrappers) throw new Error('Script wrapper sync is unavailable in this session.')
+    return unwrap(await ssis.syncScriptWrappers(input))
+  }
+
+  async linkSharedScript(input: SsisScriptLinkSharedInput): Promise<SsisScriptLinkSharedView> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.linkSharedScript) throw new Error('Link Shared Script is unavailable in this session.')
+    const result = unwrap(await ssis.linkSharedScript(input))
+    void this.refreshSharedScripts()
+    return result
+  }
+
+  async promoteScriptToShared(input: SsisScriptPromoteToSharedInput): Promise<SsisScriptPromoteToSharedView> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.promoteScriptToShared) throw new Error('Promote to Shared Script is unavailable in this session.')
+    const result = unwrap(await ssis.promoteScriptToShared(input))
+    void this.refreshSharedScripts()
+    return result
+  }
+
+  async updateScriptManifestReferences(input: SsisScriptUpdateManifestRefsInput): Promise<SsisScriptUpdateManifestRefsResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.updateScriptManifestReferences) throw new Error('Script reference editor is unavailable in this session.')
+    return unwrap(await ssis.updateScriptManifestReferences(input))
+  }
+
+  async createScriptFile(input: SsisScriptCreateFileInput): Promise<SsisScriptCreateFileResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.createScriptFile) throw new Error('Script file creation is unavailable in this session.')
+    return unwrap(await ssis.createScriptFile(input))
+  }
+
+  async listSolutionCSharpLibraries(input: SsisScriptListCSharpLibrariesInput): Promise<SsisScriptListCSharpLibrariesResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.listSolutionCSharpLibraries) throw new Error('Solution C# library discovery is unavailable in this session.')
+    return unwrap(await ssis.listSolutionCSharpLibraries(input))
+  }
+
+  async verifyNuGetPackage(input: SsisScriptVerifyNuGetInput): Promise<SsisScriptVerifyNuGetResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.verifyNuGetPackage) throw new Error('NuGet package verification is unavailable in this session.')
+    return unwrap(await ssis.verifyNuGetPackage(input))
   }
 
   async refreshBlueprints(): Promise<readonly SsisBlueprintSummaryView[]> {

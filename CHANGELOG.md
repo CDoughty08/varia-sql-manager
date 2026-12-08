@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### New and improved
+
+#### SSIS Studio
+
+- **Native Script Task & Data Flow Script Component editors and canvas authoring:** Added fixed-height Calm Pro native editors for Control Flow Script Tasks (Script & Source, searchable ReadOnly/ReadWrite Variable pickers, NuGet & Shared Library References with explicit Trusted-Mode NuGet Verify, and Property Expressions) and Data Flow Script Components (first-drop Source / Transformation / Destination role prompt, Input Columns, Sync/Async Inputs & Outputs, Connections, and References), plus canvas Selection Bar & right-click **Edit Script…** (**F7**), **Link Shared Script…**, and **Promote to Shared Script…** actions with transactional auto-save and Clean-Git scaffolding across both project and standalone `.dtsx` packages.
+- **Upgraded Monaco C# Script Editor sidebar & Blueprint script fidelity:** Added `+ File`, `+ NuGet` (offline Add + Trusted-Mode Verify), `+ Lib` (`.csproj` discovery), **Task / Component Settings…**, **Sync Wrappers**, and **Promote…** to the inline C# Script Editor with zero-loss dirty-buffer preservation across Roslyn reloads; Blueprint exports and instantiations now preserve full portable `varia.script.json` metadata (`packages`, `sharedLibraries`, Tier B settings, `contract`), generate typed `*.g.cs` wrappers immediately, and rebind linked shared-script contracts.
+
 ## [0.11.1] - 2026-12-07
 
 Fixes for 0\.11\.0 auto\-updater redirect checks and Windows taskbar icons; SSIS Studio Solution Explorer alphabetical sorting, full package and folder context menus, designer keyboard shortcuts, faster large\-project loading, SSDT layout translation, WinForms UserKey forwarding, Boolean \(\-1\) execution, and PR diff containment; Search Objects option to ignore module declarations in definition searches; and split\-pane Find close\-button hover stability\.

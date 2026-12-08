@@ -308,7 +308,8 @@ export default function ControlFlowCanvasView({
             nodeId: node.id,
             multiSelected: selNodes.size > 1,
             disabled: node.executable.disabled,
-            collapsed: node.collapsed
+            collapsed: node.collapsed,
+            isScript: node.executable.kind === 'ScriptTask'
           } satisfies SsisCanvasTarget
         }
       }
@@ -342,7 +343,8 @@ export default function ControlFlowCanvasView({
           nodeId: node.id,
           multiSelected: selNodes.size > 1,
           disabled: node.executable.disabled,
-          collapsed: node.collapsed
+          collapsed: node.collapsed,
+          isScript: node.executable.kind === 'ScriptTask'
         } satisfies SsisCanvasTarget
       }
     }

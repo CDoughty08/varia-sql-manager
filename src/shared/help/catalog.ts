@@ -125,6 +125,7 @@ export const guideCatalog = {
       { id: 'ssisStudio.manageVault', context: 'workbench' },
       { id: 'ssisStudio.manageRemoteHosts', context: 'workbench' },
       { id: 'ssisStudio.closeSolution', context: 'workbench' },
+      { id: 'ssisCanvas.editScript', context: 'ssisStudio' },
       { id: 'ssisCanvas.saveAsBlueprint', context: 'ssisStudio' },
       { id: 'ssisCanvas.insertBlueprint', context: 'ssisStudio' },
       { id: 'ssisCanvas.detachScriptToLocalCopy', context: 'ssisStudio' },

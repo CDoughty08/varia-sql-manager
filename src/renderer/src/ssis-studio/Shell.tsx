@@ -896,11 +896,12 @@ function SsisScriptPanel(_props: IDockviewPanelProps) {
   const activeScriptBuildOutcome = useServiceSelector(ssisStudio, s => s.activeScriptBuildOutcome)
   if (!activeScriptSession) return null
   return <ScriptEditorTab
-    key={activeScriptSession.sessionId}
+    key={`${activeScriptSession.projectId}:${activeScriptSession.sourcePath}`}
     session={activeScriptSession}
     initialDiagnostics={activeScriptDiagnostics}
     initialBuildOutcome={activeScriptBuildOutcome}
     onTrustWorkspace={() => shell.trustWorkspace(activeScriptSession.projectId)}
+    onOpenScriptSettings={target => { ssisStudio.openScriptTargetSettings(target) }}
     onClose={shell.closeScript}
   />
 }
@@ -1846,7 +1847,8 @@ export default function SsisStudioShell({
         seq: nav.seq,
         subTab: desiredSubTab,
         ...(target.parentTaskId ? { dataFlowTaskId: target.parentTaskId } : {}),
-        ...(target.nodeId ? { nodeId: target.nodeId } : {})
+        ...(target.nodeId ? { nodeId: target.nodeId } : {}),
+        ...(nav.openEditor ? { openEditor: true } : {})
       }
       ssisStudio.openPackage({ id: pkg.id, name: pkg.name, ...(ownerProject ? { projectId: ownerProject.id } : {}) })
       if (api) {

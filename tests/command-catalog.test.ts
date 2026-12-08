@@ -92,7 +92,7 @@ describe('command catalogue', () => {
   it('is the renderer\'s command id type', () => {
     expectTypeOf<CommandId>().toEqualTypeOf<RendererCommandId>()
     // Includes generated Script As commands and internal lifecycle commands.
-    expect(commandIds).toHaveLength(604)
+    expect(commandIds).toHaveLength(607)
     expect(commandIds.filter(id => id.startsWith('explorer.script') && id.includes('To'))).toEqual([...scriptCommandIds])
   })
   it('has a handler for every command once all contributions have run', () => {
@@ -279,7 +279,7 @@ describe('context keys', () => {
     expect(contextRecord('darwin')).toMatchObject({ isMac: true, isWindows: false, isLinux: false })
     expect(keysOfScope('target')).toEqual([
       'explorerNode', 'explorerServerLost', 'explorerMultiSelected', 'explorerSameEngineMultiple', 'explorerFolderFilterable', 'explorerFolderFiltered', 'explorerFolder', 'explorerNodePeekable', 'explorerNodeDependencies', 'explorerFolderInsertable', 'explorerNodeNameless', 'explorerNodeStatus', 'explorerPackageRunning', 'explorerServerEngine', 'explorerServerLinux', 'explorerProvider', 'explorerBigQueryProjectRole', 'agentRole',
-      'outputView', 'outputGridTransposable', 'outputGridBare', 'outputLiveFilterable', 'outputLiveRows', 'outputLiveSortable', 'pane', 'panePopout', 'explorerToolsLost', 'explorerToolsPopout', 'documentTabPopout', 'searchHitSchema', 'searchHitQualified', 'searchHitBracketed', 'searchHitBigQuery', 'ssisNodeKind', 'ssisFolderKind', 'ssisFolderExpanded', 'ssisPackageEntryPoint', 'ssisPackageHasProject', 'ssisProjectState', 'ssisProjectStartup', 'ssisProjectTrusted', 'ssisCanvasTargetKind', 'ssisCanvasMultiSelected', 'ssisCanvasNodeDisabled', 'ssisCanvasContainerCollapsed', 'ssisCanvasConstraintValue', 'ssisCanvasConstraintOr', 'ssisCanvasIsDataFlow', 'outputGridComparison'
+      'outputView', 'outputGridTransposable', 'outputGridBare', 'outputLiveFilterable', 'outputLiveRows', 'outputLiveSortable', 'pane', 'panePopout', 'explorerToolsLost', 'explorerToolsPopout', 'documentTabPopout', 'searchHitSchema', 'searchHitQualified', 'searchHitBracketed', 'searchHitBigQuery', 'ssisNodeKind', 'ssisFolderKind', 'ssisFolderExpanded', 'ssisPackageEntryPoint', 'ssisPackageHasProject', 'ssisProjectState', 'ssisProjectStartup', 'ssisProjectTrusted', 'ssisCanvasTargetKind', 'ssisCanvasMultiSelected', 'ssisCanvasNodeDisabled', 'ssisCanvasContainerCollapsed', 'ssisCanvasConstraintValue', 'ssisCanvasConstraintOr', 'ssisCanvasIsDataFlow', 'ssisCanvasTargetIsScript', 'outputGridComparison'
     ])
     expect(isContextKey('__proto__')).toBe(false)
     expect(isContextKey('constructor')).toBe(false)

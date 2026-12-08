@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (604)
+## Commands (607)
 
 ### File
 
@@ -549,6 +549,7 @@ keys it uses are listed below.
 | Set Constraint to Completion (not in the palette) | `ssisCanvas.constraintCompletion` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Completion |
 | Switch Constraint to Logical OR (not in the palette) | `ssisCanvas.constraintLogicalOr` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Switch to Logical OR |
 | Switch Constraint to Logical AND (not in the palette) | `ssisCanvas.constraintLogicalAnd` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Switch to Logical AND |
+| Edit Script… | `ssisCanvas.editScript` | F7 (`ssisCanvasFocus && !textInputFocus`) | F7 (`ssisCanvasFocus && !textInputFocus`) | F7 (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Edit Script… |
 | Edit SSIS Item… (not in the palette) | `ssisCanvas.edit` | Enter (`ssisCanvasSurfaceFocus && !textInputFocus`) | Enter (`ssisCanvasSurfaceFocus && !textInputFocus`) | ↩ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Edit… |
 | Open Native SSIS Editor (WinForms)… (not in the palette) | `ssisCanvas.openWinFormsEditor` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Open Native SSIS Editor (WinForms)… |
 | Find in SSIS Solution… | `ssis.findInSolution` | Ctrl+Shift+F | Ctrl+Shift+F | ⇧⌘F | `ssisStudioEnabled && ssisSolutionOpen` | — |
@@ -556,6 +557,8 @@ keys it uses are listed below.
 | Save Selection as SSIS Blueprint… | `ssisCanvas.saveAsBlueprint` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Save as Blueprint… |
 | Insert SSIS Blueprint… | `ssisCanvas.insertBlueprint` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Insert Blueprint… |
 | Detach Linked Script to Local Copy (not in the palette) | `ssisCanvas.detachScriptToLocalCopy` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Detach to Local Copy |
+| Link Shared Script… (not in the palette) | `ssisCanvas.linkSharedScript` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Link Shared Script… |
+| Promote to Shared Script… (not in the palette) | `ssisCanvas.promoteScriptToShared` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Promote to Shared Script… |
 | Attach Data Viewer to Path | `ssisCanvas.attachDataViewer` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Attach Data Viewer |
 | Find in Live Data Viewer | `ssisDataViewer.find` | Ctrl+F (`outputGridFocus`) | Ctrl+F (`outputGridFocus`) | ⌘F (`outputGridFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Compare with Git HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Compare with Git HEAD / Branch / PR… |
@@ -1405,6 +1408,7 @@ Right-click a task, container, precedence constraint, or empty background on an 
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
+| `0_editor` | Edit **S**cript… | `ssisCanvas.editScript` | `ssisCanvasTargetKind == 'task' && ssisCanvasTargetIsScript && !ssisCanvasMultiSelected` |
 | `0_editor` | Ed**i**t… | `ssisCanvas.edit` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| (ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow)) && !ssisCanvasMultiSelected` |
 | `0_editor` | Open Native SSIS Editor (**W**inForms)… | `ssisCanvas.openWinFormsEditor` | `ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow` |
 | `0_editor` | Attach Data **V**iewer | `ssisCanvas.attachDataViewer` | `ssisCanvasTargetKind == 'constraint' && ssisCanvasIsDataFlow` |
@@ -1426,6 +1430,8 @@ Right-click a task, container, precedence constraint, or empty background on an 
 | `4_blueprints` | Save as Blue**p**rint… | `ssisCanvas.saveAsBlueprint` | `ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container'` |
 | `4_blueprints` | Insert Bl**u**eprint… | `ssisCanvas.insertBlueprint` | `ssisCanvasTargetKind == 'canvas' \|\| ssisCanvasTargetKind == 'container'` |
 | `4_blueprints` | Detach to **L**ocal Copy | `ssisCanvas.detachScriptToLocalCopy` | `ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected` |
+| `4_blueprints` | Lin**k** Shared Script… | `ssisCanvas.linkSharedScript` | `ssisCanvasTargetKind == 'task' && ssisCanvasTargetIsScript && !ssisCanvasMultiSelected` |
+| `4_blueprints` | Pro**m**ote to Shared Script… | `ssisCanvas.promoteScriptToShared` | `ssisCanvasTargetKind == 'task' && ssisCanvasTargetIsScript && !ssisCanvasMultiSelected` |
 | `9_delete` | **D**elete | `ssisCanvas.delete` | `ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| ssisCanvasTargetKind == 'constraint'` |
 
 #### BigQuery Job History context menu (`bigquery.jobs.context`)
@@ -1638,7 +1644,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (247)
+## Context keys (248)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1887,6 +1893,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisCanvasConstraintValue` | `''`, `'Success'`, `'Failure'`, `'Completion'` | target | The outcome value of the SSIS precedence constraint the context menu is for ('Success', 'Failure', or 'Completion'), or ''. |
 | `ssisCanvasConstraintOr` | boolean | target | The SSIS precedence constraint the context menu is for uses Logical OR (LogicalAnd is false). |
 | `ssisCanvasIsDataFlow` | boolean | target | The SSIS Studio canvas the context menu opened on is a Data Flow designer canvas rather than Control Flow or Event Handlers. |
+| `ssisCanvasTargetIsScript` | boolean | target | The SSIS Studio canvas node the context menu is for is a Script Task or Data Flow Script Component. |
 | `resultsGridComparison` | boolean | state | The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is. |
 | `comparisonInputsOpen` | boolean | state | Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable. |
 | `outputGridComparison` | boolean | target | The menu is for a comparison's results grid. |

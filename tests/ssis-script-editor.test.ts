@@ -1749,3 +1749,412 @@ describe('SsisScriptEditorHost Phase 2 manifest refs, file creation, library dis
     }
   })
 })
+
+describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), header actions & dirty-buffer preservation', () => {
+  function setInputVal(input: HTMLInputElement, value: string): void {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    setter?.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  function makeBoundSession(overrides: Partial<SsisScriptEditorSession> = {}): SsisScriptEditorSession {
+    return {
+      ...sampleSession(true),
+      packageId: 'pkg-1',
+      targetId: 'task-1',
+      packages: [{ id: 'Newtonsoft.Json', version: '13.0.3' }],
+      ...overrides
+    }
+  }
+
+  it('validates + File names, creates a new C# file, and preserves dirty Monaco buffers across session reload', async () => {
+    const fake = createFakeMonaco()
+    const setActiveScriptSession = vi.fn()
+    const workbench = {
+      monaco: fake.monaco,
+      api: {},
+      ssisStudio: {
+        registerDirtyDocument: vi.fn(() => ({ dispose: vi.fn() })),
+        setActiveScriptSession,
+        refreshSharedScripts: vi.fn()
+      }
+    }
+
+    const base = makeBoundSession()
+    const reloadedAfterCreate: SsisScriptEditorSession = {
+      ...base,
+      sessionId: 'sess-after-create',
+      version: 2,
+      files: [
+        ...base.files,
+        {
+          projectId: 'primary',
+          projectName: 'FetchPartnerCsv',
+          isSharedLibrary: false,
+          relativePath: 'Helper.cs',
+          displayPath: 'scripts/DailyWarehouseLoad/FetchPartnerCsv/Helper.cs',
+          content: 'public static class Helper {}',
+          readOnly: false,
+          language: 'csharp'
+        }
+      ]
+    }
+
+    const updateScriptDocument = vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-after-create', version: 3, fileCount: 4 } }))
+    const createScriptFile = vi.fn(async () => ({
+      ok: true as const,
+      value: { createdRelativePath: 'Helper.cs', session: reloadedAfterCreate }
+    }))
+
+    const api: ScriptEditorApi = {
+      updateScriptDocument,
+      saveScriptFile: vi.fn(async () => ({ ok: true as const, value: { saved: true as const, version: 2 } })),
+      scriptDiagnostics: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, items: [], truncated: false } })),
+      scriptComplete: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, items: [], isIncomplete: false } })),
+      scriptHover: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+      scriptDefinition: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+      buildScriptTierA: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
+      closeScriptSession: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', closed: true } })),
+      createScriptFile
+    }
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(createElement(WorkbenchProvider, {
+        workbench: workbench as never,
+        children: createElement(ScriptEditorTab, { session: base, api })
+      }))
+    })
+
+    // Dirty ScriptMain.cs in Monaco BEFORE creating a new file
+    const mainModelBefore = [...fake.models.values()].find(m => m.uri.toString().includes('ScriptMain.cs'))!
+    const unsavedEdit = '// UNSAVED EDIT\npublic class ScriptMain {}'
+    await act(async () => { mainModelBefore.setValue(unsavedEdit) })
+
+    // Open + File inline form
+    const addFileBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Add C# file"]')!
+    await act(async () => { addFileBtn.click() })
+    const fileInput = container.querySelector<HTMLInputElement>('input[aria-label="New C# file name"]')!
+    const createBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Create') as HTMLButtonElement
+
+    // Rejects generated wrapper extension (.g.cs), Windows reserved name (CON.cs), and duplicate (ScriptMain.cs)
+    for (const bad of ['Custom.g.cs', 'CON.cs', 'scriptmain.cs', '../Escape.cs']) {
+      await act(async () => { setInputVal(fileInput, bad) })
+      await act(async () => { createBtn.click() })
+      expect(createScriptFile).not.toHaveBeenCalled()
+      expect(container.querySelector('[role="alert"]')?.textContent).toBeTruthy()
+    }
+
+    // Valid name succeeds and reloads session while preserving dirty ScriptMain.cs buffer + re-syncing to new sessionId
+    await act(async () => { setInputVal(fileInput, 'Helper.cs') })
+    await act(async () => { createBtn.click() })
+    expect(createScriptFile).toHaveBeenCalledWith({ sessionId: 'sess-1', fileName: 'Helper.cs' })
+    expect(container.textContent).toContain('Helper.cs')
+    const mainModelAfter = [...fake.models.values()].find(m => m.uri.toString().includes('sess-after-create') && m.uri.toString().includes('ScriptMain.cs'))!
+    expect(mainModelAfter.getValue()).toBe(unsavedEdit)
+    expect(updateScriptDocument).toHaveBeenCalledWith({
+      sessionId: 'sess-after-create',
+      projectId: 'primary',
+      relativePath: 'ScriptMain.cs',
+      content: unsavedEdit
+    })
+  })
+
+  it('supports + NuGet (Verify in Trusted Mode, disabled in Restricted Mode without blocking Add), + Lib, and remove with dirty preservation', async () => {
+    const fake = createFakeMonaco()
+    const workbench = {
+      monaco: fake.monaco,
+      api: {},
+      ssisStudio: {
+        registerDirtyDocument: vi.fn(() => ({ dispose: vi.fn() })),
+        setActiveScriptSession: vi.fn(),
+        refreshSharedScripts: vi.fn()
+      }
+    }
+
+    const base = makeBoundSession({ trusted: true })
+    const reloadedWithLib: SsisScriptEditorSession = {
+      ...base,
+      sessionId: 'sess-with-lib',
+      packages: [
+        { id: 'Newtonsoft.Json', version: '13.0.3' },
+        { id: 'CsvHelper', version: '33.0.1' }
+      ],
+      sharedLibraries: [
+        ...base.sharedLibraries,
+        { projectId: 'lib_DomainModels', name: 'Domain.Models', rootRelativePath: 'src/Domain.Models', manifestPath: 'src/Domain.Models/Domain.Models.csproj', fileCount: 2, targetFramework: 'netstandard2.0' }
+      ]
+    }
+
+    const updateScriptDocument = vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-with-lib', version: 3, fileCount: 4 } }))
+    const verifyNuGetPackage = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        ok: true,
+        packageId: 'CsvHelper',
+        version: '33.0.1',
+        exists: true,
+        targetFrameworks: ['netstandard2.0', 'net8.0'],
+        tierACompatible: true,
+        tierBCompatible: true
+      }
+    }))
+    const listSolutionCSharpLibraries = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        libraries: [
+          { name: 'Domain.Models', relativePath: 'src/Domain.Models/Domain.Models.csproj', directoryRelativePath: 'src/Domain.Models', targetFramework: 'netstandard2.0' }
+        ],
+        truncated: false
+      }
+    }))
+    const updateScriptManifestReferences = vi.fn(async input => {
+      if (input.sharedLibraries) {
+        return {
+          ok: true as const,
+          value: {
+            sourcePath: base.sourcePath,
+            packages: reloadedWithLib.packages ?? [],
+            sharedLibraries: input.sharedLibraries,
+            reloadedSession: reloadedWithLib
+          }
+        }
+      }
+      return {
+        ok: true as const,
+        value: {
+          sourcePath: base.sourcePath,
+          packages: input.packages ?? [],
+          sharedLibraries: [{ path: 'shared/SharedAnalytics' }]
+        }
+      }
+    })
+
+    const api: ScriptEditorApi = {
+      updateScriptDocument,
+      saveScriptFile: vi.fn(async () => ({ ok: true as const, value: { saved: true as const, version: 2 } })),
+      scriptDiagnostics: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, items: [], truncated: false } })),
+      scriptComplete: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, items: [], isIncomplete: false } })),
+      scriptHover: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+      scriptDefinition: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+      buildScriptTierA: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
+      closeScriptSession: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', closed: true } })),
+      verifyNuGetPackage,
+      listSolutionCSharpLibraries,
+      updateScriptManifestReferences
+    }
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(createElement(WorkbenchProvider, {
+        workbench: workbench as never,
+        children: createElement(ScriptEditorTab, { session: base, api })
+      }))
+    })
+
+    // Dirty ScriptMain.cs
+    const mainModel = [...fake.models.values()].find(m => m.uri.toString().includes('ScriptMain.cs'))!
+    const dirtyCode = '// keep me across lib reload\npublic class ScriptMain {}'
+    await act(async () => { mainModel.setValue(dirtyCode) })
+
+    // Open + NuGet, Verify, then Add
+    await act(async () => { container!.querySelector<HTMLButtonElement>('button[aria-label="Add NuGet package"]')!.click() })
+    const idInput = container.querySelector<HTMLInputElement>('input[aria-label="NuGet package ID"]')!
+    const verInput = container.querySelector<HTMLInputElement>('input[aria-label="NuGet package version"]')!
+    await act(async () => { setInputVal(idInput, 'CsvHelper'); setInputVal(verInput, '33.0.1') })
+
+    const verifyBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Verify') as HTMLButtonElement
+    expect(verifyBtn.disabled).toBe(false)
+    await act(async () => { verifyBtn.click() })
+    expect(verifyNuGetPackage).toHaveBeenCalledWith(expect.objectContaining({ packageId: 'CsvHelper', version: '33.0.1' }))
+    expect(container.textContent).toContain('Verified CsvHelper 33.0.1')
+
+    const addBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add') as HTMLButtonElement
+    await act(async () => { addBtn.click() })
+    expect(updateScriptManifestReferences).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'sess-1',
+      packages: [
+        { id: 'Newtonsoft.Json', version: '13.0.3' },
+        { id: 'CsvHelper', version: '33.0.1' }
+      ]
+    }))
+    expect(container.textContent).toContain('CsvHelper')
+
+    // Open + Lib, select Domain.Models, Link -> reloads Roslyn AND preserves dirty Monaco buffer!
+    await act(async () => { container!.querySelector<HTMLButtonElement>('button[aria-label="Link shared library"]')!.click() })
+    expect(listSolutionCSharpLibraries).toHaveBeenCalled()
+    const linkBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Link') as HTMLButtonElement
+    await act(async () => { linkBtn.click() })
+    expect(updateScriptManifestReferences).toHaveBeenLastCalledWith(expect.objectContaining({
+      sharedLibraries: expect.arrayContaining([
+        expect.objectContaining({ path: 'src/Domain.Models/Domain.Models.csproj' })
+      ])
+    }))
+    const reloadedMain = [...fake.models.values()].find(m => m.uri.toString().includes('sess-with-lib') && m.uri.toString().includes('ScriptMain.cs'))!
+    expect(reloadedMain.getValue()).toBe(dirtyCode)
+    expect(updateScriptDocument).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'sess-with-lib',
+      relativePath: 'ScriptMain.cs',
+      content: dirtyCode
+    }))
+
+    // Restricted Mode disables Verify but still allows offline Add!
+    await act(async () => {
+      root!.render(createElement(WorkbenchProvider, {
+        workbench: workbench as never,
+        children: createElement(ScriptEditorTab, { session: makeBoundSession({ trusted: false }), api })
+      }))
+    })
+    await act(async () => { container!.querySelector<HTMLButtonElement>('button[aria-label="Add NuGet package"]')!.click() })
+    const rId = container.querySelector<HTMLInputElement>('input[aria-label="NuGet package ID"]')!
+    const rVer = container.querySelector<HTMLInputElement>('input[aria-label="NuGet package version"]')!
+    await act(async () => { setInputVal(rId, 'Dapper'); setInputVal(rVer, '2.1.35') })
+    const rVerify = [...container.querySelectorAll('button')].find(b => b.textContent === 'Verify') as HTMLButtonElement
+    const rAdd = [...container.querySelectorAll('button')].find(b => b.textContent === 'Add') as HTMLButtonElement
+    expect(rVerify.disabled).toBe(true)
+    expect(rAdd.disabled).toBe(false)
+  })
+
+  it('preserves dirty buffers on Sync Wrappers, flushes & saves dirty files before Promote to Shared, and invokes Task Settings…', async () => {
+    const fake = createFakeMonaco()
+    const setActiveScriptSession = vi.fn()
+    const refreshSharedScripts = vi.fn()
+    const onOpenScriptSettings = vi.fn()
+    const cachedSnap = { workspace: { name: 'SalesEtl.sln', projects: [] }, sharedScripts: [] }
+    const workbench = {
+      monaco: fake.monaco,
+      api: {},
+      ssisStudio: {
+        registerDirtyDocument: vi.fn(() => ({ dispose: vi.fn() })),
+        setActiveScriptSession,
+        refreshSharedScripts,
+        getSnapshot: () => cachedSnap
+      }
+    }
+
+    const base = makeBoundSession()
+    const syncedSession: SsisScriptEditorSession = {
+      ...base,
+      sessionId: 'sess-synced',
+      files: base.files.map(f => f.relativePath === 'DtsVariables.g.cs'
+        ? { ...f, content: '// regenerated wrapper\npublic sealed class DtsVariables { public int BatchId { get; set; } }' }
+        : f)
+    }
+    const promotedSession: SsisScriptEditorSession = {
+      ...base,
+      sessionId: 'sess-promoted',
+      scriptName: 'SharedAudit',
+      sourcePath: 'shared-scripts/SharedAudit',
+      isLinked: true
+    }
+
+    const callOrder: string[] = []
+    const updateScriptDocument = vi.fn(async input => {
+      callOrder.push(`update:${input.sessionId}:${input.relativePath}`)
+      return { ok: true as const, value: { sessionId: input.sessionId, version: 2, fileCount: 3 } }
+    })
+    const saveScriptFile = vi.fn(async input => {
+      callOrder.push(`save:${input.sessionId}:${input.relativePath}`)
+      return { ok: true as const, value: { saved: true as const, version: 3 } }
+    })
+    const syncScriptWrappers = vi.fn(async () => ({
+      ok: true as const,
+      value: { sourcePath: base.sourcePath, writtenFiles: ['DtsVariables.g.cs'] }
+    }))
+    const promoteScriptToShared = vi.fn(async () => {
+      callOrder.push('promote')
+      return {
+        ok: true as const,
+        value: {
+          targetId: 'task-1',
+          vstaProjectName: 'ST_1',
+          newSourcePath: 'shared-scripts/SharedAudit',
+          previousSourcePath: base.sourcePath,
+          copiedFiles: ['ScriptMain.cs'],
+          removedLocalFolder: true,
+          tier: 'tierA' as const
+        }
+      }
+    })
+    let openCalls = 0
+    const openScript = vi.fn(async () => {
+      openCalls += 1
+      return { ok: true as const, value: openCalls === 1 ? syncedSession : promotedSession }
+    })
+
+    const api: ScriptEditorApi = {
+      updateScriptDocument,
+      saveScriptFile,
+      scriptDiagnostics: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, items: [], truncated: false } })),
+      scriptComplete: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, items: [], isIncomplete: false } })),
+      scriptHover: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+      scriptDefinition: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+      buildScriptTierA: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
+      closeScriptSession: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-1', closed: true } })),
+      syncScriptWrappers,
+      promoteScriptToShared,
+      openScript
+    }
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(createElement(WorkbenchProvider, {
+        workbench: workbench as never,
+        children: createElement(ScriptEditorTab, { session: base, api, onOpenScriptSettings })
+      }))
+    })
+
+    // 1. Task Settings… jumps back with binding target
+    const settingsBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Task Settings'))!
+    await act(async () => { settingsBtn.click() })
+    expect(onOpenScriptSettings).toHaveBeenCalledWith({
+      projectId: 'proj-1',
+      packageId: 'pkg-1',
+      targetId: 'task-1',
+      kind: 'scriptTask'
+    })
+
+    // 2. Sync Wrappers refreshes generated DtsVariables.g.cs while preserving dirty ScriptMain.cs in memory!
+    const mainModel = [...fake.models.values()].find(m => m.uri.toString().includes('ScriptMain.cs'))!
+    const dirtyEdit = '// unsaved edit preserved across sync\npublic class ScriptMain {}'
+    await act(async () => { mainModel.setValue(dirtyEdit) })
+
+    const syncBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Sync Wrappers'))!
+    await act(async () => { syncBtn.click() })
+    expect(syncScriptWrappers).toHaveBeenCalledWith({ projectId: 'proj-1', packageId: 'pkg-1', targetId: 'task-1' })
+    const syncedMain = [...fake.models.values()].find(m => m.uri.toString().includes('sess-synced') && m.uri.toString().includes('ScriptMain.cs'))!
+    expect(syncedMain.getValue()).toBe(dirtyEdit)
+    expect(callOrder).toContain('update:sess-synced:ScriptMain.cs')
+
+    // 3. Promote… flushes & saves dirty ScriptMain.cs BEFORE calling promoteScriptToShared, then reopens shared session!
+    callOrder.length = 0
+    const promoteBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Promote…'))!
+    await act(async () => { promoteBtn.click() })
+    const nameInput = document.querySelector<HTMLInputElement>('input[aria-label="Shared Script Name"]')!
+    expect(nameInput).toBeTruthy()
+    await act(async () => { setInputVal(nameInput, 'SharedAudit') })
+    const confirmPromoteBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Promote & Link Script')) as HTMLButtonElement
+    await act(async () => { confirmPromoteBtn.click() })
+
+    expect(callOrder.slice(0, 2)).toEqual(['save:sess-synced:ScriptMain.cs', 'promote'])
+    expect(promoteScriptToShared).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: 'proj-1',
+      packageId: 'pkg-1',
+      targetId: 'task-1',
+      sharedName: 'SharedAudit',
+      removeLocalFolder: true
+    }))
+    expect(setActiveScriptSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: 'sess-promoted',
+      sourcePath: 'shared-scripts/SharedAudit',
+      isLinked: true
+    }))
+    expect(refreshSharedScripts).toHaveBeenCalled()
+  })
+})

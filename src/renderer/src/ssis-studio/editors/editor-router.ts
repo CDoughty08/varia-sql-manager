@@ -14,6 +14,7 @@ import type { IconId } from '../../../../shared/icons.ts'
 
 export type ControlFlowEditorKind =
   | 'executeSql'
+  | 'scriptTask'
   | 'forLoop'
   | 'forEachLoop'
   | 'dataFlowCanvas'
@@ -24,6 +25,7 @@ export type DataFlowEditorKind =
   | 'derivedColumn'
   | 'lookup'
   | 'conditionalSplit'
+  | 'scriptComponent'
   | 'oleDbSource'
   | 'oleDbDestination'
   | 'flatFileSource'
@@ -62,6 +64,14 @@ export function resolveExecutableEditorRoute(
         title: 'Execute SQL Task Editor',
         subtitle: exec.objectName,
         icon: 'database',
+        isNativeEditor: true
+      }
+    case 'ScriptTask':
+      return {
+        editor: 'scriptTask',
+        title: 'Script Task Editor',
+        subtitle: exec.objectName,
+        icon: 'ssis-script',
         isNativeEditor: true
       }
     case 'ForLoop':
@@ -131,6 +141,14 @@ export function resolveDataFlowEditorRoute(
         title: 'Conditional Split Editor',
         subtitle: comp.name,
         icon: 'plan-parallel',
+        isNativeEditor: true
+      }
+    case 'ScriptComponent':
+      return {
+        editor: 'scriptComponent',
+        title: 'Script Component Editor',
+        subtitle: comp.name,
+        icon: 'ssis-script',
         isNativeEditor: true
       }
     case 'OleDbSource':

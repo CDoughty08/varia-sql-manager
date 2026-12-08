@@ -34,6 +34,9 @@ export interface SsisCanvasCommandHandler {
   toggleConstraintLogicalAnd(constraintId?: string): void
   setConstraintLogicalAnd?(logicalAnd: boolean, constraintId?: string): void
   openEventHandlers(targetNodeId?: string): void
+  editScript?(targetNodeId?: string): void
+  linkSharedScript?(targetNodeId?: string): void
+  promoteScriptToShared?(targetNodeId?: string): void
   editSelected?(targetNodeId?: string, targetConstraintId?: string): void
   openWinFormsEditor?(nodeId?: string): void
   saveAsBlueprint?(targetNodeId?: string): void
@@ -129,6 +132,7 @@ export interface SsisDataFlowSlotProps {
   readonly portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
   readonly focusComponentId?: string | null
   readonly focusComponentSeq?: number
+  readonly focusOpenEditor?: boolean
   readonly onDirtyStateChange?: (hasDirty: boolean) => void
   readonly flushDirtySessionsRef?: { current: (() => Promise<boolean>) | null }
   readonly externalReloadSeq?: number

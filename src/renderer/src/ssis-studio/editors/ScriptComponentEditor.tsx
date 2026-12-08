@@ -1,0 +1,1240 @@
+// Calm Pro native Data Flow Script Component Editor (Wave 2).
+// Fixed-height 5-tab editor: Script & Role (with safety lock when paths connected or externalized),
+// Input Columns (hidden for Source), Inputs & Outputs (Sync/Async + output column grid),
+// Connections (this.Connections.<Name>), and References (NuGet + Verify + Shared Libraries).
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
+import type {
+  SsisDataFlowColumnDto,
+  SsisDataFlowComponentDto,
+  SsisDataFlowRole
+} from '../../../../shared/ssis-studio/dataflow'
+import {
+  applyScriptComponentConfig,
+  extractScriptComponentConfig,
+  formatSsisDataTypeOptionLabel,
+  normalizeDerivedColumnFacets,
+  parseScriptVariableCsv,
+  ssisDataTypeFacetMeta,
+  ssisDataTypes,
+  type ScriptComponentConfig,
+  type ScriptComponentConnectionConfig,
+  type ScriptComponentInputColumnConfig,
+  type ScriptComponentInputUsage,
+  type ScriptComponentOutputColumnConfig,
+  type ScriptComponentOutputConfig
+} from '../../../../shared/ssis-studio/editor-codecs'
+import {
+  defaultTierATargetFramework,
+  defaultTierBDisplayName,
+  type SsisScriptInspectTargetView,
+  type SsisScriptNuGetPackageRef,
+  type SsisScriptSharedLibraryRef,
+  type SsisScriptTier,
+  type SsisSharedScriptIndexEntry
+} from '../../../../shared/ssis-studio/scripts'
+import Icon from '../../Icon'
+import ScriptReferencesEditor from './ScriptReferencesEditor'
+import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
+
+export interface ScriptComponentEditorProps {
+  readonly component: SsisDataFlowComponentDto
+  readonly upstreamColumns: readonly SsisDataFlowColumnDto[]
+  readonly connections: readonly SsisConnectionManagerView[]
+  readonly projectId?: string
+  readonly packageId: string
+  readonly trusted?: boolean
+  readonly availableVariables?: readonly SsisScriptVariableOption[]
+  readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
+  readonly hasConnectedPaths?: boolean
+  readonly initialTier?: SsisScriptTier
+  readonly onApply: (updated: SsisDataFlowComponentDto) => void
+  readonly onApplyAndEditScript?: (updated: SsisDataFlowComponentDto, opts: SsisEditScriptRequest) => Promise<void> | void
+  readonly onLinkSharedScript?: (sharedSourcePath: string) => Promise<void> | void
+  readonly onPromoteScript?: () => void
+  readonly onCancel: () => void
+  readonly onDirtyChange?: (dirty: boolean) => void
+}
+
+type ScriptCompTab = 'script' | 'inputColumns' | 'io' | 'connections' | 'references'
+type FacetField = 'length' | 'precision' | 'scale' | 'codePage'
+
+function toRowIdentifier(colName: string): string {
+  const cleaned = colName.replace(/[^A-Za-z0-9_]/g, '')
+  if (!cleaned) return 'Column'
+  return /^[0-9]/.test(cleaned) ? `_${cleaned}` : cleaned
+}
+
+function formatVarCsv(list: readonly string[]): string {
+  return list.join(', ')
+}
+
+export default function ScriptComponentEditor({
+  component,
+  upstreamColumns,
+  connections,
+  projectId,
+  packageId,
+  trusted = false,
+  availableVariables = [],
+  sharedScripts = [],
+  hasConnectedPaths = false,
+  initialTier = 'tierA',
+  onApply,
+  onApplyAndEditScript,
+  onLinkSharedScript,
+  onPromoteScript,
+  onCancel,
+  onDirtyChange
+}: ScriptComponentEditorProps) {
+  const [tab, setTab] = useState<ScriptCompTab>('script')
+  const [config, setConfig] = useState<ScriptComponentConfig>(() => extractScriptComponentConfig(component))
+  const [roVarsText, setRoVarsText] = useState(() => formatVarCsv(extractScriptComponentConfig(component).readOnlyVariables))
+  const [rwVarsText, setRwVarsText] = useState(() => formatVarCsv(extractScriptComponentConfig(component).readWriteVariables))
+  const [selectedOutputIdx, setSelectedOutputIdx] = useState(0)
+  const [facetDrafts, setFacetDrafts] = useState<Readonly<Record<string, string>>>({})
+
+  // Live backend inspection state
+  const [inspected, setInspected] = useState<SsisScriptInspectTargetView | null>(null)
+  const [inspectLoading, setInspectLoading] = useState(false)
+  const [tier, setTier] = useState<SsisScriptTier>(initialTier)
+  const [packages, setPackages] = useState<readonly SsisScriptNuGetPackageRef[]>([])
+  const [sharedLibraries, setSharedLibraries] = useState<readonly SsisScriptSharedLibraryRef[]>([])
+  const [refsDirty, setRefsDirty] = useState(false)
+  const [selectedSharedPath, setSelectedSharedPath] = useState('')
+  const [linkingBusy, setLinkingBusy] = useState(false)
+  const [actionBusy, setActionBusy] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [actionNotice, setActionNotice] = useState('')
+
+  const refsDirtyRef = useRef(false)
+  const aliveRef = useRef(true)
+
+  const targetId = component.refId || component.id
+  const compSharedScripts = useMemo(
+    () => sharedScripts.filter(s => s.kind === 'scriptComponent'),
+    [sharedScripts]
+  )
+
+  const refreshInspection = useCallback(async () => {
+    const api = window.varia?.ssisStudio?.inspectScriptTarget
+    if (!api) return
+    setInspectLoading(true)
+    try {
+      const res = await api({
+        ...(projectId ? { projectId } : {}),
+        packageId,
+        targetId
+      })
+      if (!aliveRef.current) return
+      if (res.ok) {
+        const data = res.value
+        setInspected(data)
+        if (!refsDirtyRef.current) {
+          if (data.externalized) {
+            setTier(data.tier)
+          }
+          if (data.externalized || data.packages.length > 0 || data.sharedLibraries.length > 0) {
+            setPackages(data.packages)
+            setSharedLibraries(data.sharedLibraries)
+          }
+        }
+        if (data.isLinked && data.sourcePath) {
+          setSelectedSharedPath(data.sourcePath)
+        }
+      }
+    } catch {
+      // Unsaved brand-new components may not be on disk yet.
+    } finally {
+      if (aliveRef.current) setInspectLoading(false)
+    }
+  }, [projectId, packageId, targetId])
+
+  useEffect(() => {
+    aliveRef.current = true
+    void refreshInspection()
+    return () => { aliveRef.current = false }
+  }, [refreshInspection])
+
+  const isExternalized = Boolean(inspected?.externalized)
+  const isLinked = Boolean(inspected?.isLinked)
+  const isVisualBasic = config.language.trim().toLowerCase() === 'visualbasic'
+  const roleLocked = hasConnectedPaths || isExternalized
+  const roleLockReason = hasConnectedPaths && isExternalized
+    ? 'Pipeline role is locked while paths are connected and an externalized script exists.'
+    : hasConnectedPaths
+      ? 'Pipeline role is locked while Data Flow paths are connected. Disconnect paths to change role.'
+      : isExternalized
+        ? 'Pipeline role is locked once the C# script has been externalized to preserve generated wrappers.'
+        : undefined
+
+  const linkedEntry = useMemo(
+    () => compSharedScripts.find(s => s.sourcePath.toLowerCase() === (inspected?.sourcePath || selectedSharedPath).toLowerCase()),
+    [compSharedScripts, inspected?.sourcePath, selectedSharedPath]
+  )
+
+  useEffect(() => {
+    if (config.role === 'Source' && tab === 'inputColumns') {
+      setTab('script')
+    }
+  }, [config.role, tab])
+
+  useEffect(() => {
+    if (selectedOutputIdx >= config.outputs.length && config.outputs.length > 0) {
+      setSelectedOutputIdx(0)
+    }
+  }, [selectedOutputIdx, config.outputs.length])
+
+  const updateConfig = (updater: (prev: ScriptComponentConfig) => ScriptComponentConfig) => {
+    onDirtyChange?.(true)
+    setConfig(updater)
+  }
+
+  const handleRoleChange = (nextRole: SsisDataFlowRole) => {
+    if (roleLocked || nextRole === config.role) return
+    updateConfig(prev => {
+      if (nextRole === 'Source') {
+        const baseOutputs: readonly ScriptComponentOutputConfig[] = prev.outputs.length > 0
+          ? prev.outputs.map(o => ({ ...o, isSynchronous: false, synchronousInputId: undefined }))
+          : [{ id: 'sc-out-0', name: 'Output 0', isSynchronous: false, columns: [] }]
+        return {
+          ...prev,
+          role: 'Source',
+          inputColumns: [],
+          outputs: baseOutputs
+        }
+      }
+      if (nextRole === 'Destination') {
+        return {
+          ...prev,
+          role: 'Destination',
+          outputs: []
+        }
+      }
+      // Transform
+      const baseOutputs: readonly ScriptComponentOutputConfig[] = prev.outputs.length > 0
+        ? prev.outputs
+        : [{ id: 'sc-out-0', name: 'Output 0', isSynchronous: true, columns: [] }]
+      return {
+        ...prev,
+        role: 'Transform',
+        outputs: baseOutputs
+      }
+    })
+  }
+
+  // Build unified Input Columns list from upstreamColumns + any already-selected inputColumns not in upstream.
+  const allUpstreamRows = useMemo(() => {
+    const byLid = new Map<string, {
+      readonly lineageId: string
+      readonly name: string
+      readonly formattedType: string
+      readonly dataType?: string
+      readonly length?: number
+      readonly precision?: number
+      readonly scale?: number
+      readonly codePage?: number
+    }>()
+    for (const col of upstreamColumns) {
+      if (col.isErrorColumn) continue
+      const key = (col.lineageId || col.name).toLowerCase()
+      if (!byLid.has(key)) {
+        byLid.set(key, {
+          lineageId: col.lineageId || col.name,
+          name: col.name,
+          formattedType: col.formattedType || col.dataType || 'wstr',
+          dataType: col.dataType,
+          length: col.length,
+          precision: col.precision,
+          scale: col.scale,
+          codePage: col.codePage
+        })
+      }
+    }
+    for (const selected of config.inputColumns) {
+      const key = selected.lineageId.toLowerCase()
+      if (!byLid.has(key)) {
+        byLid.set(key, {
+          lineageId: selected.lineageId,
+          name: selected.name,
+          formattedType: selected.dataType || 'wstr',
+          dataType: selected.dataType,
+          length: selected.length,
+          precision: selected.precision,
+          scale: selected.scale,
+          codePage: selected.codePage
+        })
+      }
+    }
+    return [...byLid.values()]
+  }, [upstreamColumns, config.inputColumns])
+
+  const selectedInByLid = useMemo(() => {
+    const map = new Map<string, ScriptComponentInputColumnConfig>()
+    for (const col of config.inputColumns) {
+      map.set(col.lineageId.toLowerCase(), col)
+    }
+    return map
+  }, [config.inputColumns])
+
+  const toggleInputColumn = (row: typeof allUpstreamRows[number]) => {
+    const key = row.lineageId.toLowerCase()
+    updateConfig(prev => {
+      const exists = prev.inputColumns.some(c => c.lineageId.toLowerCase() === key)
+      if (exists) {
+        return {
+          ...prev,
+          inputColumns: prev.inputColumns.filter(c => c.lineageId.toLowerCase() !== key)
+        }
+      }
+      const added: ScriptComponentInputColumnConfig = {
+        id: `sc-in-${crypto.randomUUID()}`,
+        lineageId: row.lineageId,
+        name: row.name,
+        cachedName: row.name,
+        usageType: 'readOnly',
+        ...(row.dataType ? { dataType: row.dataType } : {}),
+        ...(row.length !== undefined ? { length: row.length } : {}),
+        ...(row.precision !== undefined ? { precision: row.precision } : {}),
+        ...(row.scale !== undefined ? { scale: row.scale } : {}),
+        ...(row.codePage !== undefined ? { codePage: row.codePage } : {})
+      }
+      return { ...prev, inputColumns: [...prev.inputColumns, added] }
+    })
+  }
+
+  const setInputColumnUsage = (lineageId: string, usageType: ScriptComponentInputUsage) => {
+    const key = lineageId.toLowerCase()
+    updateConfig(prev => ({
+      ...prev,
+      inputColumns: prev.inputColumns.map(c => c.lineageId.toLowerCase() === key ? { ...c, usageType } : c)
+    }))
+  }
+
+  // Output & Output Column management
+  const activeOutput = config.outputs[selectedOutputIdx] ?? config.outputs[0]
+
+  const updateOutputAt = (idx: number, updater: (out: ScriptComponentOutputConfig) => ScriptComponentOutputConfig) => {
+    updateConfig(prev => ({
+      ...prev,
+      outputs: prev.outputs.map((o, i) => i === idx ? updater(o) : o)
+    }))
+  }
+
+  const addAsyncOutput = () => {
+    const existingNames = new Set(config.outputs.map(o => o.name.toLowerCase()))
+    let n = config.outputs.length
+    let name = `Output ${n}`
+    while (existingNames.has(name.toLowerCase())) {
+      n++
+      name = `Output ${n}`
+    }
+    const nextOut: ScriptComponentOutputConfig = {
+      id: `sc-out-${crypto.randomUUID()}`,
+      name,
+      isSynchronous: false,
+      columns: []
+    }
+    const nextIdx = config.outputs.length
+    updateConfig(prev => ({ ...prev, outputs: [...prev.outputs, nextOut] }))
+    setSelectedOutputIdx(nextIdx)
+  }
+
+  const removeOutputAt = (idx: number) => {
+    if (config.outputs.length <= 1) return
+    updateConfig(prev => ({
+      ...prev,
+      outputs: prev.outputs.filter((_, i) => i !== idx)
+    }))
+    setSelectedOutputIdx(prev => Math.max(0, Math.min(prev, config.outputs.length - 2)))
+  }
+
+  const addOutputColumn = () => {
+    if (!activeOutput) return
+    const targetIdx = Math.min(selectedOutputIdx, config.outputs.length - 1)
+    const existingNames = new Set(activeOutput.columns.map(c => c.name.trim().toLowerCase()))
+    let nextNum = activeOutput.columns.length + 1
+    let name = `OutputColumn${nextNum}`
+    while (existingNames.has(name.toLowerCase())) {
+      nextNum++
+      name = `OutputColumn${nextNum}`
+    }
+    const col: ScriptComponentOutputColumnConfig = {
+      id: `sc-col-${crypto.randomUUID()}`,
+      name,
+      dataType: 'wstr',
+      length: 50
+    }
+    updateOutputAt(targetIdx, out => ({ ...out, columns: [...out.columns, col] }))
+  }
+
+  const updateOutputColumn = (colId: string, patch: Partial<ScriptComponentOutputColumnConfig>) => {
+    const targetIdx = Math.min(selectedOutputIdx, config.outputs.length - 1)
+    updateOutputAt(targetIdx, out => ({
+      ...out,
+      columns: out.columns.map(c => c.id === colId ? { ...c, ...patch } : c)
+    }))
+  }
+
+  const removeOutputColumn = (colId: string) => {
+    const targetIdx = Math.min(selectedOutputIdx, config.outputs.length - 1)
+    setFacetDrafts(prev => {
+      const next = { ...prev }
+      delete next[`${colId}:length`]
+      delete next[`${colId}:precision`]
+      delete next[`${colId}:scale`]
+      delete next[`${colId}:codePage`]
+      return next
+    })
+    updateOutputAt(targetIdx, out => ({
+      ...out,
+      columns: out.columns.filter(c => c.id !== colId)
+    }))
+  }
+
+  const getFacetText = (row: ScriptComponentOutputColumnConfig, field: FacetField): string => {
+    const key = `${row.id}:${field}`
+    if (key in facetDrafts) return facetDrafts[key]!
+    return row[field] !== undefined ? String(row[field]) : ''
+  }
+
+  const handleFacetChange = (row: ScriptComponentOutputColumnConfig, field: FacetField, raw: string, min: number, max: number) => {
+    const key = `${row.id}:${field}`
+    setFacetDrafts(prev => ({ ...prev, [key]: raw }))
+    const trimmed = raw.trim()
+    if (trimmed === '') {
+      if (field !== 'codePage') updateOutputColumn(row.id, { [field]: undefined })
+      return
+    }
+    const parsed = Number.parseInt(trimmed, 10)
+    if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+      updateOutputColumn(row.id, { [field]: parsed })
+    }
+  }
+
+  const handleFacetBlur = (row: ScriptComponentOutputColumnConfig, field: FacetField, min: number, max: number, emptyDefault?: number) => {
+    const key = `${row.id}:${field}`
+    const raw = facetDrafts[key]
+    if (raw === undefined) return
+    const trimmed = raw.trim()
+    let nextVal: number | undefined
+    if (trimmed === '') {
+      nextVal = emptyDefault
+    } else {
+      const parsed = Number.parseInt(trimmed, 10)
+      nextVal = Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : (row[field] ?? emptyDefault)
+    }
+    updateOutputColumn(row.id, { [field]: nextVal })
+    setFacetDrafts(prev => {
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+  }
+
+  // Connections tab handlers
+  const addConnectionRow = () => {
+    const nextIdx = config.connections.length + 1
+    const firstConn = connections[0]
+    const row: ScriptComponentConnectionConfig = {
+      id: `sc-conn-${crypto.randomUUID()}`,
+      name: `Connection${nextIdx}`,
+      connectionManagerId: firstConn?.dtsId || firstConn?.id || undefined,
+      connectionManagerRefId: firstConn ? `${firstConn.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${firstConn.name}]` : ''
+    }
+    updateConfig(prev => ({ ...prev, connections: [...prev.connections, row] }))
+  }
+
+  const updateConnectionRow = (idx: number, patch: Partial<ScriptComponentConnectionConfig>) => {
+    updateConfig(prev => ({
+      ...prev,
+      connections: prev.connections.map((c, i) => i === idx ? { ...c, ...patch } : c)
+    }))
+  }
+
+  const removeConnectionRow = (idx: number) => {
+    updateConfig(prev => ({
+      ...prev,
+      connections: prev.connections.filter((_, i) => i !== idx)
+    }))
+  }
+
+  const buildUpdatedComponent = (): SsisDataFlowComponentDto => {
+    const finalConfig: ScriptComponentConfig = {
+      ...config,
+      readOnlyVariables: parseScriptVariableCsv(roVarsText),
+      readWriteVariables: parseScriptVariableCsv(rwVarsText)
+    }
+    return applyScriptComponentConfig(component, finalConfig)
+  }
+
+  const persistExternalizedRefsIfNeeded = async () => {
+    if (!isExternalized || !inspected?.sourcePath || !refsDirty) return
+    const api = window.varia?.ssisStudio?.updateScriptManifestReferences
+    if (!api) return
+    const res = await api({
+      ...(projectId ? { projectId } : { packageId }),
+      sourcePath: inspected.sourcePath,
+      packages: [...packages],
+      sharedLibraries: [...sharedLibraries]
+    })
+    if (!res.ok) {
+      throw new Error(res.error || 'Could not save script reference changes.')
+    }
+    refsDirtyRef.current = false
+    setRefsDirty(false)
+  }
+
+  const handleApplyOnly = async () => {
+    if (actionBusy) return
+    setActionBusy(true)
+    setActionError('')
+    try {
+      await persistExternalizedRefsIfNeeded()
+      if (!aliveRef.current) return
+      onApply(buildUpdatedComponent())
+    } catch (err) {
+      if (!aliveRef.current) return
+      setActionError(err instanceof Error ? err.message : 'Could not save Script Component changes.')
+    } finally {
+      if (aliveRef.current) setActionBusy(false)
+    }
+  }
+
+  const handleApplyAndEdit = async () => {
+    if (actionBusy || isVisualBasic || !onApplyAndEditScript) return
+    setActionBusy(true)
+    setActionError('')
+    try {
+      await persistExternalizedRefsIfNeeded()
+      const updated = buildUpdatedComponent()
+      await onApplyAndEditScript(updated, {
+        tier,
+        role: config.role,
+        initialPackages: packages,
+        initialSharedLibraries: sharedLibraries
+      })
+    } catch (err) {
+      if (!aliveRef.current) return
+      setActionError(err instanceof Error ? err.message : 'Could not open Script Editor.')
+    } finally {
+      if (aliveRef.current) setActionBusy(false)
+    }
+  }
+
+  const handleLinkShared = async (sourcePath: string) => {
+    if (!onLinkSharedScript || !sourcePath || linkingBusy) return
+    setLinkingBusy(true)
+    setActionError('')
+    setActionNotice('')
+    try {
+      await onLinkSharedScript(sourcePath)
+      if (!aliveRef.current) return
+      setActionNotice(`Linked to ${sourcePath}.`)
+      await refreshInspection()
+    } catch (err) {
+      if (!aliveRef.current) return
+      setActionError(err instanceof Error ? err.message : 'Could not link shared script.')
+    } finally {
+      if (aliveRef.current) setLinkingBusy(false)
+    }
+  }
+
+  const totalOutColCount = config.outputs.reduce((acc, o) => acc + o.columns.length, 0)
+  const totalRefCount = packages.length + sharedLibraries.length
+  const displayFolder = inspected?.sourcePath || `scripts/<Package>/${config.name.trim() || component.name}/`
+
+  const appendVarSuggestion = (which: 'ro' | 'rw', varName: string) => {
+    if (!varName) return
+    if (which === 'ro') {
+      const current = parseScriptVariableCsv(roVarsText)
+      if (current.some(v => v.toLowerCase() === varName.toLowerCase())) return
+      setRoVarsText(formatVarCsv([...current, varName]))
+      onDirtyChange?.(true)
+    } else {
+      const current = parseScriptVariableCsv(rwVarsText)
+      if (current.some(v => v.toLowerCase() === varName.toLowerCase())) return
+      setRwVarsText(formatVarCsv([...current, varName]))
+      onDirtyChange?.(true)
+    }
+  }
+
+  return <div className="ssis-ed-shell">
+    <div className="ssis-ed-tabs" role="tablist" aria-label="Script Component sections">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === 'script'}
+        className={`ssis-ed-tab${tab === 'script' ? ' is-active' : ''}`}
+        onClick={() => setTab('script')}
+      >
+        <Icon name="ssis-script" />
+        <span>Script &amp; Role</span>
+      </button>
+      {config.role !== 'Source' && <button
+        type="button"
+        role="tab"
+        aria-selected={tab === 'inputColumns'}
+        className={`ssis-ed-tab${tab === 'inputColumns' ? ' is-active' : ''}`}
+        onClick={() => setTab('inputColumns')}
+      >
+        <Icon name="list-flat" />
+        <span>Input Columns</span>
+        <span className="ssis-ed-badge">{config.inputColumns.length} / {allUpstreamRows.length}</span>
+      </button>}
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === 'io'}
+        className={`ssis-ed-tab${tab === 'io' ? ' is-active' : ''}`}
+        onClick={() => setTab('io')}
+      >
+        <Icon name="ssis-dataflow" />
+        <span>Inputs &amp; Outputs</span>
+        {totalOutColCount > 0 && <span className="ssis-ed-badge">{totalOutColCount}</span>}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === 'connections'}
+        className={`ssis-ed-tab${tab === 'connections' ? ' is-active' : ''}`}
+        onClick={() => setTab('connections')}
+      >
+        <Icon name="database" />
+        <span>Connections</span>
+        {config.connections.length > 0 && <span className="ssis-ed-badge">{config.connections.length}</span>}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === 'references'}
+        className={`ssis-ed-tab${tab === 'references' ? ' is-active' : ''}`}
+        onClick={() => setTab('references')}
+      >
+        <Icon name="package" />
+        <span>References</span>
+        {totalRefCount > 0 && <span className="ssis-ed-badge">{totalRefCount}</span>}
+      </button>
+    </div>
+
+    <div className="ssis-ed-body">
+      {isVisualBasic && <div className="ssis-ed-banner info" role="status">
+        <Icon name="info" />
+        <span>Visual Basic (.vb) Script Components are preserved losslessly on save and deploy; inline Roslyn editing requires C#.</span>
+      </div>}
+
+      {actionError && <div className="ssis-ed-banner err" role="alert">
+        <Icon name="error" />
+        <span>{actionError}</span>
+      </div>}
+
+      {actionNotice && <div className="ssis-ed-banner info" role="status">
+        <Icon name="check" />
+        <span>{actionNotice}</span>
+      </div>}
+
+      {tab === 'script' && <div className="ssis-ed-stack">
+        <div className="ssis-script-ed-cta">
+          <div className="ssis-script-ed-cta-copy">
+            <div className="ssis-script-ed-cta-head">
+              <strong>
+                {isLinked
+                  ? 'Linked Shared Component Script'
+                  : isExternalized
+                    ? 'Externalized Component Script'
+                    : 'Data Flow Script Component'}
+              </strong>
+              <span className="ssis-script-ed-path" title={displayFolder}>{displayFolder}</span>
+              <span className="ssis-pill info">{config.role}</span>
+              {inspectLoading && <span className="ssis-pill neutral">Loading…</span>}
+            </div>
+            <span className="ssis-ed-hint">
+              Regenerates <code className="ssis-ed-mono">BufferWrapper.g.cs</code>, <code className="ssis-ed-mono">ComponentWrapper.g.cs</code>, and <code className="ssis-ed-mono">DtsVariables.g.cs</code> automatically.
+            </span>
+          </div>
+          <button
+            type="button"
+            className="ui-button primary"
+            disabled={isVisualBasic || actionBusy || !onApplyAndEditScript}
+            title={isVisualBasic
+              ? 'Inline Roslyn editing requires C#'
+              : 'Apply changes and open Script Component code in Monaco + Roslyn'}
+            onClick={() => { void handleApplyAndEdit() }}
+          >
+            <Icon name={actionBusy ? 'loading' : 'ssis-script'} />
+            <span>Edit Script…</span>
+          </button>
+        </div>
+
+        <div className="ssis-ed-grid-2">
+          <label className="ssis-ed-field">
+            <span className="ssis-ed-label">Component Name</span>
+            <input
+              type="text"
+              className="ui-field"
+              aria-label="Script Component Name"
+              maxLength={260}
+              value={config.name}
+              onChange={event => updateConfig(prev => ({ ...prev, name: event.target.value }))}
+            />
+          </label>
+
+          <label className="ssis-ed-field">
+            <span className="ssis-ed-label-row">
+              <span className="ssis-ed-label">Pipeline Role</span>
+              {config.vstaProjectName && <span className="ssis-ed-mono ssis-ed-muted">{config.vstaProjectName}</span>}
+            </span>
+            <select
+              className="ui-field"
+              aria-label="Pipeline Role"
+              disabled={roleLocked}
+              title={roleLockReason}
+              value={config.role}
+              onChange={event => handleRoleChange(event.target.value as SsisDataFlowRole)}
+            >
+              <option value="Source">Source (CreateNewOutputRows)</option>
+              <option value="Transform">Transformation (ProcessInputRow)</option>
+              <option value="Destination">Destination (Consume rows)</option>
+            </select>
+            {roleLocked && <span className="ssis-script-ed-lock-hint">
+              <Icon name="lock" />
+              <span>{roleLockReason}</span>
+            </span>}
+          </label>
+
+          <div className="ssis-ed-field">
+            <span className="ssis-ed-label">Script Source</span>
+            <div className="ssis-ed-inline-add">
+              <select
+                className="ui-field ssis-ed-mono"
+                aria-label="Script Source"
+                data-ssis-non-dirty="true"
+                disabled={linkingBusy}
+                value={selectedSharedPath}
+                onChange={event => setSelectedSharedPath(event.target.value)}
+              >
+                <option value="">Package-Local · {displayFolder}</option>
+                {compSharedScripts.map(entry => (
+                  <option key={entry.sourcePath} value={entry.sourcePath}>
+                    Shared · {entry.sourcePath} ({entry.usageSummary})
+                  </option>
+                ))}
+              </select>
+              {selectedSharedPath && selectedSharedPath !== inspected?.sourcePath && onLinkSharedScript && <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                disabled={linkingBusy || isVisualBasic}
+                onClick={() => { void handleLinkShared(selectedSharedPath) }}
+              >
+                <Icon name={linkingBusy ? 'loading' : 'link'} />
+                <span>Link</span>
+              </button>}
+            </div>
+          </div>
+
+          <div className="ssis-ed-field">
+            <span className="ssis-ed-label">Execution Tier</span>
+            <div
+              className="ssis-script-ed-tier-switch"
+              role="radiogroup"
+              aria-label="Script Component Execution Tier"
+              title={isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined}
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={tier === 'tierA'}
+                disabled={isVisualBasic || isExternalized}
+                title={isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined}
+                className={`ssis-script-ed-tier-btn${tier === 'tierA' ? ' is-active' : ''}`}
+                onClick={() => { setTier('tierA'); onDirtyChange?.(true) }}
+              >
+                Tier A · {defaultTierATargetFramework}
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={tier === 'tierB'}
+                disabled={isVisualBasic || isExternalized}
+                title={isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined}
+                className={`ssis-script-ed-tier-btn${tier === 'tierB' ? ' is-active' : ''}`}
+                onClick={() => { setTier('tierB'); onDirtyChange?.(true) }}
+              >
+                Tier B · {defaultTierBDisplayName}
+              </button>
+            </div>
+            {isExternalized && !isVisualBasic && <span className="ssis-script-ed-lock-hint">
+              <Icon name="lock" />
+              <span>Switch Execution Tier in the C# Script Editor (Edit Script…)</span>
+            </span>}
+          </div>
+
+          <div className="ssis-ed-field">
+            <span className="ssis-ed-label-row">
+              <span className="ssis-ed-label">ReadOnlyVariables</span>
+              {availableVariables.length > 0 && <select
+                className="ui-field ssis-ed-mono"
+                aria-label="Insert ReadOnly variable"
+                data-ssis-non-dirty="true"
+                style={{ width: '140px', height: '22px', minHeight: '22px' }}
+                value=""
+                onChange={event => appendVarSuggestion('ro', event.target.value)}
+              >
+                <option value="">+ Insert var…</option>
+                {availableVariables.map(v => <option key={v.name} value={v.name}>{v.name}</option>)}
+              </select>}
+            </span>
+            <input
+              type="text"
+              className="ui-field ssis-ed-mono"
+              aria-label="ReadOnlyVariables"
+              placeholder="User::BatchId, $Project::Env"
+              value={roVarsText}
+              onChange={event => setRoVarsText(event.target.value)}
+            />
+          </div>
+
+          <div className="ssis-ed-field">
+            <span className="ssis-ed-label-row">
+              <span className="ssis-ed-label">ReadWriteVariables</span>
+              {availableVariables.some(v => !v.readOnly && !v.name.startsWith('$') && !/^System::/i.test(v.name)) && <select
+                className="ui-field ssis-ed-mono"
+                aria-label="Insert ReadWrite variable"
+                data-ssis-non-dirty="true"
+                style={{ width: '140px', height: '22px', minHeight: '22px' }}
+                value=""
+                onChange={event => appendVarSuggestion('rw', event.target.value)}
+              >
+                <option value="">+ Insert var…</option>
+                {availableVariables
+                  .filter(v => !v.readOnly && !v.name.startsWith('$') && !/^System::/i.test(v.name))
+                  .map(v => <option key={v.name} value={v.name}>{v.name}</option>)}
+              </select>}
+            </span>
+            <input
+              type="text"
+              className="ui-field ssis-ed-mono"
+              aria-label="ReadWriteVariables"
+              placeholder="User::ProcessedRows"
+              value={rwVarsText}
+              onChange={event => setRwVarsText(event.target.value)}
+            />
+          </div>
+        </div>
+
+        <label className="ssis-ed-field">
+          <span className="ssis-ed-label">Description</span>
+          <input
+            type="text"
+            className="ui-field"
+            aria-label="Script Component Description"
+            maxLength={4096}
+            placeholder="Optional description"
+            value={config.description}
+            onChange={event => updateConfig(prev => ({ ...prev, description: event.target.value }))}
+          />
+        </label>
+      </div>}
+
+      {tab === 'inputColumns' && config.role !== 'Source' && <div className="ssis-ed-stack">
+        <span className="ssis-ed-hint">
+          Choose which upstream columns appear on <code className="ssis-ed-mono">Input0Buffer</code> and whether the script can modify them in place.
+        </span>
+
+        <div className="ssis-ed-table-wrap">
+          <table className="ssis-ed-table ssis-script-ed-table-fixed" aria-label="Script Component input columns">
+            <colgroup>
+              <col style={{ width: '48px' }} />
+              <col style={{ width: '28%' }} />
+              <col style={{ width: '18%' }} />
+              <col style={{ width: '22%' }} />
+              <col style={{ width: '24%' }} />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Use</th>
+                <th>Upstream Column</th>
+                <th>SSIS Type</th>
+                <th>Usage Type</th>
+                <th>Buffer Property</th>
+              </tr>
+            </thead>
+            <tbody>
+              {allUpstreamRows.length === 0 ? <tr>
+                <td colSpan={5} className="ssis-ed-empty-cell">
+                  No upstream columns available yet. Connect an upstream component to Input 0 first.
+                </td>
+              </tr> : allUpstreamRows.map(row => {
+                const selected = selectedInByLid.get(row.lineageId.toLowerCase())
+                const checked = Boolean(selected)
+                return <tr key={row.lineageId}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`Include upstream column ${row.name}`}
+                      checked={checked}
+                      onChange={() => toggleInputColumn(row)}
+                    />
+                  </td>
+                  <td className="ssis-ed-mono ssis-script-ed-trunc" title={row.name}>{row.name}</td>
+                  <td className="ssis-ed-mono ssis-script-ed-trunc" title={row.formattedType}>{row.formattedType}</td>
+                  <td>
+                    <select
+                      className="ui-field"
+                      aria-label={`Usage type for ${row.name}`}
+                      disabled={!checked}
+                      value={selected?.usageType ?? 'readOnly'}
+                      onChange={event => setInputColumnUsage(row.lineageId, event.target.value as ScriptComponentInputUsage)}
+                    >
+                      <option value="readOnly">ReadOnly</option>
+                      <option value="readWrite">ReadWrite</option>
+                    </select>
+                  </td>
+                  <td className="ssis-ed-mono ssis-script-ed-trunc" title={checked ? `Row.${toRowIdentifier(row.name)}` : ''}>
+                    {checked ? `Row.${toRowIdentifier(row.name)}` : <span className="ssis-ed-muted">—</span>}
+                  </td>
+                </tr>
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>}
+
+      {tab === 'io' && <div className="ssis-ed-stack">
+        {config.role === 'Destination' ? <div className="ssis-ed-banner info" role="note">
+          <Icon name="info" />
+          <span>Destination Script Components consume <code className="ssis-ed-mono">Input 0</code> and emit no downstream data outputs.</span>
+        </div> : <>
+          <div className="ssis-ed-section-head">
+            <div className="ssis-script-ed-out-tabs">
+              {config.outputs.map((out, idx) => <button
+                key={out.id}
+                type="button"
+                className={`ui-button${idx === selectedOutputIdx ? ' primary' : ''}`}
+                data-control-variant={idx === selectedOutputIdx ? undefined : 'secondary'}
+                onClick={() => setSelectedOutputIdx(idx)}
+              >
+                <span>{out.name}</span>
+              </button>)}
+              {activeOutput && config.role === 'Transform' && <label className="ssis-ed-check">
+                <input
+                  type="checkbox"
+                  aria-label="Synchronous Output"
+                  checked={activeOutput.isSynchronous}
+                  onChange={event => updateOutputAt(selectedOutputIdx, o => ({
+                    ...o,
+                    isSynchronous: event.target.checked
+                  }))}
+                />
+                <span>{activeOutput.isSynchronous ? 'Synchronous (Input 0)' : 'Asynchronous'}</span>
+              </label>}
+              {activeOutput && config.role === 'Source' && <span className="ssis-pill info">Asynchronous · Source</span>}
+            </div>
+            <div className="ssis-ed-row-actions">
+              <button type="button" className="ui-button" data-control-variant="secondary" onClick={addOutputColumn}>
+                <Icon name="add" />
+                <span>Add Output Column</span>
+              </button>
+              <button type="button" className="ui-button" data-control-variant="secondary" onClick={addAsyncOutput}>
+                <Icon name="add" />
+                <span>Add Async Output</span>
+              </button>
+              {config.outputs.length > 1 && <button
+                type="button"
+                className="ui-button icon-button"
+                aria-label="Remove selected output"
+                title="Remove selected output"
+                onClick={() => removeOutputAt(selectedOutputIdx)}
+              >
+                <Icon name="trash" />
+              </button>}
+            </div>
+          </div>
+
+          <div className="ssis-ed-table-wrap">
+            <table className="ssis-ed-table" aria-label="Script Component output columns">
+              <thead>
+                <tr>
+                  <th>Output Column</th>
+                  <th>SSIS Data Type</th>
+                  <th>Len / Prec / Scale / CP</th>
+                  <th aria-label="Remove" />
+                </tr>
+              </thead>
+              <tbody>
+                {!activeOutput || activeOutput.columns.length === 0 ? <tr>
+                  <td colSpan={4} className="ssis-ed-empty-cell">
+                    No output columns defined on {activeOutput?.name ?? 'Output 0'}. Click Add Output Column to add one.
+                  </td>
+                </tr> : activeOutput.columns.map(col => {
+                  const dtMeta = ssisDataTypeFacetMeta(col.dataType)
+                  const hasKnownType = ssisDataTypes.some(d => d.code === col.dataType)
+                  const maxLen = dtMeta.maxLength ?? 4000
+                  return <tr key={col.id}>
+                    <td>
+                      <input
+                        type="text"
+                        className="ui-field ssis-ed-mono ssis-ed-col-name"
+                        aria-label="Output column name"
+                        value={col.name}
+                        onChange={event => updateOutputColumn(col.id, { name: event.target.value })}
+                      />
+                    </td>
+                    <td>
+                      <select
+                        className="ui-field ssis-ed-type-select"
+                        aria-label="Output column data type"
+                        value={col.dataType}
+                        onChange={event => {
+                          const nextType = event.target.value
+                          const nextMeta = ssisDataTypeFacetMeta(nextType)
+                          const facets = normalizeDerivedColumnFacets(nextType, col, true)
+                          const clampedLen = facets.length !== undefined && nextMeta.maxLength !== undefined
+                            ? Math.min(nextMeta.maxLength, facets.length)
+                            : facets.length
+                          updateOutputColumn(col.id, {
+                            dataType: nextType,
+                            length: clampedLen,
+                            precision: facets.precision,
+                            scale: facets.scale,
+                            codePage: facets.codePage
+                          })
+                        }}
+                      >
+                        {ssisDataTypes.map(dt => <option key={dt.code} value={dt.code}>{dt.label}</option>)}
+                        {!hasKnownType && col.dataType && <option value={col.dataType}>{formatSsisDataTypeOptionLabel(col.dataType)}</option>}
+                      </select>
+                    </td>
+                    <td>
+                      <div className="ssis-ed-type-nums">
+                        {dtMeta.hasLength && <input
+                          type="text"
+                          inputMode="numeric"
+                          className="ui-field ssis-ed-num-sm"
+                          aria-label="Output column length"
+                          placeholder="Len"
+                          value={getFacetText(col, 'length')}
+                          onChange={e => handleFacetChange(col, 'length', e.target.value, 0, maxLen)}
+                          onBlur={() => handleFacetBlur(col, 'length', 0, maxLen)}
+                        />}
+                        {dtMeta.hasPrecision && <input
+                          type="text"
+                          inputMode="numeric"
+                          className="ui-field ssis-ed-num-sm"
+                          aria-label="Output column precision"
+                          placeholder="Prec"
+                          value={getFacetText(col, 'precision')}
+                          onChange={e => handleFacetChange(col, 'precision', e.target.value, 1, 38)}
+                          onBlur={() => handleFacetBlur(col, 'precision', 1, 38)}
+                        />}
+                        {dtMeta.hasScale && <input
+                          type="text"
+                          inputMode="numeric"
+                          className="ui-field ssis-ed-num-sm"
+                          aria-label="Output column scale"
+                          placeholder="Scale"
+                          value={getFacetText(col, 'scale')}
+                          onChange={e => handleFacetChange(col, 'scale', e.target.value, 0, 38)}
+                          onBlur={() => handleFacetBlur(col, 'scale', 0, 38)}
+                        />}
+                        {dtMeta.hasCodePage && <input
+                          type="text"
+                          inputMode="numeric"
+                          className="ui-field ssis-ed-num-sm"
+                          aria-label="Output column code page"
+                          placeholder="1252"
+                          value={getFacetText(col, 'codePage')}
+                          onChange={e => handleFacetChange(col, 'codePage', e.target.value, 0, 65001)}
+                          onBlur={() => handleFacetBlur(col, 'codePage', 0, 65001, 1252)}
+                        />}
+                        {!dtMeta.hasLength && !dtMeta.hasPrecision && !dtMeta.hasScale && !dtMeta.hasCodePage && (
+                          <span className="ssis-ed-muted">—</span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="ssis-ed-actions-cell">
+                      <button
+                        type="button"
+                        className="ui-button icon-button"
+                        aria-label={`Remove output column ${col.name}`}
+                        onClick={() => removeOutputColumn(col.id)}
+                      >
+                        <Icon name="trash" />
+                      </button>
+                    </td>
+                  </tr>
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>}
+      </div>}
+
+      {tab === 'connections' && <div className="ssis-ed-stack">
+        <div className="ssis-ed-section-head">
+          <div>
+            <strong>Script Connection Managers</strong>
+            <span className="ssis-ed-hint">
+              Expose package or project Connection Managers via <code className="ssis-ed-mono">this.Connections.&lt;Name&gt;</code>.
+            </span>
+          </div>
+          <button type="button" className="ui-button" data-control-variant="secondary" onClick={addConnectionRow}>
+            <Icon name="add" />
+            <span>Add Connection</span>
+          </button>
+        </div>
+
+        <div className="ssis-ed-table-wrap">
+          <table className="ssis-ed-table ssis-script-ed-table-fixed" aria-label="Script Component connections">
+            <colgroup>
+              <col style={{ width: '36%' }} />
+              <col />
+              <col style={{ width: '54px' }} />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Script Connection Name</th>
+                <th>Connection Manager</th>
+                <th aria-label="Remove" />
+              </tr>
+            </thead>
+            <tbody>
+              {config.connections.length === 0 ? <tr>
+                <td colSpan={3} className="ssis-ed-empty-cell">
+                  No Connection Managers bound. Click Add Connection to expose a Connection Manager to C# code.
+                </td>
+              </tr> : config.connections.map((row, idx) => {
+                const matched = connections.find(c =>
+                  c.dtsId.toLowerCase() === (row.connectionManagerId ?? '').toLowerCase()
+                  || `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`.toLowerCase() === row.connectionManagerRefId.toLowerCase()
+                  || c.name.toLowerCase() === row.connectionManagerRefId.toLowerCase()
+                )
+                const matchedRef = matched
+                  ? `${matched.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${matched.name}]`
+                  : row.connectionManagerRefId
+                return <tr key={row.id || `conn-${idx}`}>
+                  <td>
+                    <input
+                      type="text"
+                      className="ui-field ssis-ed-mono"
+                      aria-label="Script connection name"
+                      value={row.name}
+                      onChange={event => updateConnectionRow(idx, { name: event.target.value })}
+                    />
+                  </td>
+                  <td>
+                    <select
+                      className="ui-field"
+                      aria-label={`Connection manager for ${row.name || 'connection'}`}
+                      value={matchedRef}
+                      onChange={event => {
+                        const val = event.target.value
+                        const hit = connections.find(c =>
+                          `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]` === val
+                        )
+                        updateConnectionRow(idx, {
+                          connectionManagerRefId: val,
+                          connectionManagerId: hit?.dtsId || hit?.id || val
+                        })
+                      }}
+                    >
+                      <option value="">(Select Connection Manager)</option>
+                      {connections.map(c => {
+                        const refVal = `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`
+                        return <option key={c.id} value={refVal}>
+                          {c.name} ({c.scope === 'project' ? 'Project' : 'Package'} · {c.kind.toUpperCase()})
+                        </option>
+                      })}
+                      {row.connectionManagerRefId && !matched && (
+                        <option value={row.connectionManagerRefId}>{row.connectionManagerRefId} (Unresolved)</option>
+                      )}
+                    </select>
+                  </td>
+                  <td className="ssis-ed-actions-cell">
+                    <button
+                      type="button"
+                      className="ui-button icon-button"
+                      aria-label={`Remove connection ${row.name}`}
+                      onClick={() => removeConnectionRow(idx)}
+                    >
+                      <Icon name="trash" />
+                    </button>
+                  </td>
+                </tr>
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>}
+
+      {tab === 'references' && <div className="ssis-ed-stack">
+        {!isExternalized && <div className="ssis-ed-banner info" role="note">
+          <Icon name="info" />
+          <span>
+            This component is not yet externalized. References configured here are drafted and written to <code className="ssis-ed-mono">varia.script.json</code> automatically when you click <strong>Apply &amp; Edit Script…</strong>
+          </span>
+        </div>}
+        <ScriptReferencesEditor
+          projectId={projectId}
+          packageId={packageId}
+          trusted={trusted}
+          tier={tier}
+          isLinked={isLinked}
+          sharedUsageSummary={linkedEntry?.usageSummary}
+          packages={packages}
+          sharedLibraries={sharedLibraries}
+          readOnly={isVisualBasic}
+          onChangePackages={next => {
+            refsDirtyRef.current = true
+            setRefsDirty(true)
+            setPackages(next)
+            onDirtyChange?.(true)
+          }}
+          onChangeSharedLibraries={next => {
+            refsDirtyRef.current = true
+            setRefsDirty(true)
+            setSharedLibraries(next)
+            onDirtyChange?.(true)
+          }}
+        />
+      </div>}
+    </div>
+
+    <div className="ssis-ed-footer">
+      {onPromoteScript && !isLinked && <button
+        type="button"
+        className="ui-button"
+        data-control-variant="secondary"
+        disabled={isVisualBasic || !isExternalized || actionBusy}
+        title={!isExternalized
+          ? 'Externalize the script first via Apply & Edit Script… before promoting to shared-scripts/'
+          : 'Promote this package-local script into shared-scripts/'}
+        onClick={onPromoteScript}
+      >
+        <Icon name="link-external" />
+        <span>Promote to Shared…</span>
+      </button>}
+      <div className="ssis-ed-spacer" />
+      <button type="button" className="ui-button" data-control-variant="secondary" disabled={actionBusy} onClick={onCancel}>
+        Cancel
+      </button>
+      <button type="button" className="ui-button" data-control-variant="secondary" disabled={actionBusy} onClick={() => { void handleApplyOnly() }}>
+        <Icon name="check" />
+        <span>Apply</span>
+      </button>
+      <button
+        type="button"
+        className="ui-button primary"
+        disabled={isVisualBasic || actionBusy || !onApplyAndEditScript}
+        title={isVisualBasic
+          ? 'Inline Roslyn editing requires C#'
+          : 'Apply changes, ensure externalized C# project, and open Script Editor'}
+        onClick={() => { void handleApplyAndEdit() }}
+      >
+        <Icon name={actionBusy ? 'loading' : 'ssis-script'} />
+        <span>{actionBusy ? 'Opening…' : 'Apply & Edit Script…'}</span>
+      </button>
+    </div>
+  </div>
+}
