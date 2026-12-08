@@ -415,9 +415,9 @@ export class PixiCanvasHost {
     this.cancelFrame()
     webglContextBudget.cancelPending(this.participant)
 
-    if (this._state === 'initializing') {
-      // Mark state so the in-flight runInitialize() destroys its context immediately on resolve.
-      this._state = targetState
+    if (this._state === 'initializing' || this.inFlightEpoch !== 0) {
+      // Mark state so the in-flight runInitialize() destroys its context and releases its budget slot on resolve.
+      if (this._state !== 'failed' && this._state !== 'disposed') this._state = targetState
       this._ready = false
       this._app = undefined
       if (!keepSnapshot) this.clearSnapshot()

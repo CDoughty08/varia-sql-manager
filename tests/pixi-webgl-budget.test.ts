@@ -632,18 +632,27 @@ describe('Path A shared WebGLContextBudget in PixiCanvasHost', () => {
   it('queues reactivation while a superseded init is still inFlight without double app.init() or slot corruption', async () => {
     gpu.deferInit = true
     const onFailed = vi.fn()
+    const ssisLayer = document.createElement('div')
+    ssisLayer.setAttribute('data-workspace', 'ssis')
+    document.body.append(ssisLayer)
     const root = sizedRoot()
+    ssisLayer.append(root)
     const host = new PixiCanvasHost({ root, onReady() {}, onDraw() {}, onFailed })
     try {
       expect(host.state).toBe('initializing')
       expect(gpu.createdApps).toBe(1)
       expect(getWebGLBudgetStats().inFlightInitCount).toBe(1)
 
-      // Cancel init while still pending, then immediately reactivate BEFORE app1.init() settles.
+      // Cancel init while still pending, then trigger a SECOND release via setWorkspaceHidden('ssis', true)
+      // before app1.init() settles -> inFlightInitCount must remain 1 until app1 resolves!
       host.setActive(false)
       expect(host.state).toBe('deferred')
+      setWorkspaceHidden('ssis', true)
+      expect(getWebGLBudgetStats().inFlightInitCount).toBe(1)
+
+      // Reactivate before app1.init() settles -> must queue without spawning a second concurrent Application.
+      setWorkspaceHidden('ssis', false)
       host.setActive(true)
-      // Must NOT spawn a second concurrent Application while app1 still holds the inFlight slot!
       expect(gpu.createdApps).toBe(1)
       expect(getWebGLBudgetStats().inFlightInitCount).toBe(1)
       expect(getWebGLBudgetStats().pendingQueueLength).toBe(1)
@@ -661,7 +670,9 @@ describe('Path A shared WebGLContextBudget in PixiCanvasHost', () => {
       expect(getWebGLBudgetStats().inFlightInitCount).toBe(0)
       expect(onFailed).not.toHaveBeenCalled()
     } finally {
+      setWorkspaceHidden('ssis', false)
       host.dispose()
+      ssisLayer.remove()
       expect(getWebGLBudgetStats().liveCount).toBe(0)
     }
   })
