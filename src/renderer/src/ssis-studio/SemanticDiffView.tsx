@@ -22,6 +22,8 @@ import type {
 import type { SsisExecutableDto, SsisExecutableKind, SsisPrecedenceConstraintDto, SsisConstraintEvalOp, SsisConstraintValue } from '../../../shared/ssis-studio/graph'
 import { resolveBuiltin } from '../../../shared/theme/resolve'
 import { useOptionalWorkbench, useServiceSnapshot } from '../core/WorkbenchContext'
+import ResizableDock from '../kit/ResizableDock'
+import ResizableSplit from '../kit/ResizableSplit'
 import Icon from '../Icon'
 import { buildControlFlowScene } from './canvas/ControlFlowGraph'
 import { buildDataFlowScene } from './canvas/DataFlowGraph'
@@ -1448,8 +1450,21 @@ export default function SemanticDiffView({
       </div>}
     </div>
 
-    <div className="ssis-diff-body">
-      {mode !== 'localFile' && <aside className="ssis-diff-files-pane" aria-label="Changed SSIS files">
+    <ResizableSplit
+      className="ssis-diff-body"
+      side="left"
+      railAs="aside"
+      railLabel="Changed SSIS files"
+      railClassName="ssis-diff-files-pane"
+      label="Resize Changed SSIS files"
+      storageKey="ssis.diff.files"
+      defaultWidth={248}
+      minWidth={180}
+      maxWidth={460}
+      minOtherWidth={360}
+      maxShare={0.38}
+      railOpen={mode !== 'localFile'}
+      rail={<>
         <div className="ssis-diff-files-hdr">
           <span>Changed SSIS Files</span>
           <span className="ssis-pill neutral">{activeChangedFiles.length}</span>
@@ -1492,8 +1507,8 @@ export default function SemanticDiffView({
             </button>
           })}
         </div>
-      </aside>}
-
+      </>}
+    >
       <main className="ssis-diff-main">
         {diffLoading ? <div className="ssis-diff-empty-state">
           <Icon name="loading" spin />
@@ -1551,7 +1566,19 @@ export default function SemanticDiffView({
               ariaLabel="Script diff editor"
             />
           </div> : <div className="ssis-diff-content-stack">
-            {(diffResult.controlFlowCanvas || diffResult.dataFlowCanvases.length > 0) && <section className="ssis-diff-canvas-section" aria-label="Visual package diff canvas">
+            {(diffResult.controlFlowCanvas || diffResult.dataFlowCanvases.length > 0) && <ResizableDock
+              as="section"
+              side="top"
+              className="ssis-diff-canvas-section"
+              aria-label="Visual package diff canvas"
+              label="Resize Visual package diff canvas"
+              storageKey="ssis.diff.canvas"
+              defaultSize={230}
+              minSize={140}
+              maxSize={520}
+              minOtherSize={160}
+              maxShare={0.55}
+            >
               <div className="ssis-diff-surface-tabs" role="tablist">
                 {diffResult.controlFlowCanvas && <button
                   type="button"
@@ -1587,54 +1614,65 @@ export default function SemanticDiffView({
                 selectedNodeId={selectedItem?.canvasNodeId ?? null}
                 onSelectNode={handleCanvasSelectNode}
               />
-            </section>}
+            </ResizableDock>}
 
             <section className="ssis-diff-inspector-split" aria-label="Semantic changes and property inspector">
-              <div className="ssis-diff-tree-pane">
-                <div className="ssis-diff-tree-hdr">
-                  <span>Semantic Changes</span>
-                  <div className="ssis-diff-filter-pills">
-                    {(['all', 'added', 'modified', 'removed'] as const).map(kind => (
-                      <button
-                        key={kind}
-                        type="button"
-                        className={`ssis-diff-filter-pill${changeFilter === kind ? ' is-active' : ''}`}
-                        onClick={() => setChangeFilter(kind)}
-                      >
-                        {kind === 'all' ? 'All' : kind}
-                      </button>
-                    ))}
+              <ResizableSplit
+                side="left"
+                railAs="div"
+                railClassName="ssis-diff-tree-pane"
+                label="Resize Semantic changes tree"
+                storageKey="ssis.diff.tree"
+                defaultWidth={310}
+                minWidth={220}
+                maxWidth={560}
+                minOtherWidth={280}
+                maxShare={0.5}
+                rail={<>
+                  <div className="ssis-diff-tree-hdr">
+                    <span>Semantic Changes</span>
+                    <div className="ssis-diff-filter-pills">
+                      {(['all', 'added', 'modified', 'removed'] as const).map(kind => (
+                        <button
+                          key={kind}
+                          type="button"
+                          className={`ssis-diff-filter-pill${changeFilter === kind ? ' is-active' : ''}`}
+                          onClick={() => setChangeFilter(kind)}
+                        >
+                          {kind === 'all' ? 'All' : kind}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
-                <div className="ssis-diff-tree-list" role="tree" aria-label="Semantic change list">
-                  {filteredItems.length === 0 ? <div className="ssis-diff-empty-list">No semantic changes in this view.</div>
-                    : filteredItems.map(item => {
-                      const active = selectedItem?.id === item.id
-                      return <button
-                        key={item.id}
-                        type="button"
-                        role="treeitem"
-                        aria-selected={active}
-                        className={`ssis-diff-item-row is-${item.changeKind}${active ? ' is-selected' : ''}`}
-                        onClick={() => selectDiffItem(item)}
-                      >
-                        <span className={`ssis-diff-change-badge is-${item.changeKind}`}>
-                          {item.changeKind === 'added' ? '+' : item.changeKind === 'removed' ? '-' : '~'}
-                        </span>
-                        <span className="ssis-diff-item-copy">
-                          <span className="ssis-diff-item-name">{item.name}</span>
-                          <span className="ssis-diff-item-meta">
-                            <span>{categoryLabel(item.category)}</span>
-                            {item.objectType && <span>{item.objectType}</span>}
-                            {item.summary && <span>{item.summary}</span>}
+                  <div className="ssis-diff-tree-list" role="tree" aria-label="Semantic change list">
+                    {filteredItems.length === 0 ? <div className="ssis-diff-empty-list">No semantic changes in this view.</div>
+                      : filteredItems.map(item => {
+                        const active = selectedItem?.id === item.id
+                        return <button
+                          key={item.id}
+                          type="button"
+                          role="treeitem"
+                          aria-selected={active}
+                          className={`ssis-diff-item-row is-${item.changeKind}${active ? ' is-selected' : ''}`}
+                          onClick={() => selectDiffItem(item)}
+                        >
+                          <span className={`ssis-diff-change-badge is-${item.changeKind}`}>
+                            {item.changeKind === 'added' ? '+' : item.changeKind === 'removed' ? '-' : '~'}
                           </span>
-                        </span>
-                      </button>
-                    })}
-                </div>
-              </div>
-
-              <div className="ssis-diff-detail-pane">
+                          <span className="ssis-diff-item-copy">
+                            <span className="ssis-diff-item-name">{item.name}</span>
+                            <span className="ssis-diff-item-meta">
+                              <span>{categoryLabel(item.category)}</span>
+                              {item.objectType && <span>{item.objectType}</span>}
+                              {item.summary && <span>{item.summary}</span>}
+                            </span>
+                          </span>
+                        </button>
+                      })}
+                  </div>
+                </>}
+              >
+                <div className="ssis-diff-detail-pane">
                 {!selectedItem ? <div className="ssis-diff-empty-list">Select a semantic change on the left to inspect properties.</div> : <>
                   <div className="ssis-diff-detail-hdr">
                     <strong>{selectedItem.name}</strong>
@@ -1774,11 +1812,12 @@ export default function SemanticDiffView({
                     />
                   </div>}
                 </>}
-              </div>
+                </div>
+              </ResizableSplit>
             </section>
           </div>}
         </>}
       </main>
-    </div>
+    </ResizableSplit>
   </div>
 }

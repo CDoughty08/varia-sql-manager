@@ -4,10 +4,11 @@
 // moves the selection, Shift+F10 opens the step's menu whose On failure › makes a loop (warned), Enter docks the List's editor, a ✗ port
 // dragged onto a step sets Go to step, List shows the same draft, and Save sends it. Screenshots in Dark and Light go to artifacts/.
 import { electron, expect } from './fixtures/smoke.mjs'
+import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
-import { connectDialogWindow, documentFrame, documentTab, documentVerb, gridPart, inspectorTab, liveGrid, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { connectDialogWindow, documentFrame, documentTab, documentVerb, gridPart, inspectorTab, liveGrid, openMenus, pane, paneMenuButton, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -89,13 +90,74 @@ try {
 
   step = 'editor'
   // Enter docks the List's step editor beside the graph; Close editor goes back to the summary.
+  // First verify summary-mode and edit-mode side panel resizing via the standalone SplitSash (PR 10).
+  const dragSash = async (sash, dx) => {
+    const box = await sash.boundingBox()
+    expect(box).toBeTruthy()
+    const cx = box.x + box.width / 2, cy = box.y + box.height / 2
+    await page.mouse.move(cx, cy)
+    await page.mouse.down()
+    await page.mouse.move(cx + dx, cy, { steps: 6 })
+    await page.mouse.up()
+  }
+  const [origW, origH] = await page.evaluate(() => [window.innerWidth, window.innerHeight])
+  const flowToolbar = job.getByRole('toolbar', { name: 'Steps flow', exact: true })
+  // Close Object Explorer so the flow pane fits > 1040 px in edit mode even on 1600x1000 headless displays.
+  await paneMenuButton(page, 'explorer').click()
+  await openMenus(page).first().getByRole('menuitem', { name: 'Close', exact: true }).click()
+  await expect(pane(page, 'explorer')).toBeHidden()
+  const initialFlowBox = await flowToolbar.boundingBox()
+  const chromeDelta = Math.max(0, origW - Math.round(initialFlowBox.width))
+  const wideW = Math.min(1560, Math.max(origW, 1120 + chromeDelta))
+  if (wideW > origW) await resizeContent(app, page, wideW, origH)
+  await expect.poll(async () => (await flowToolbar.boundingBox())?.width ?? 0).toBeGreaterThan(1040)
+
+  const summarySash = job.getByRole('separator', { name: 'Resize step details panel', exact: true })
+  await expect(summarySash).toBeVisible()
+  const selectedRegion = job.getByRole('region', { name: 'Selected step' })
+  const summaryBefore = await selectedRegion.boundingBox()
+  await dragSash(summarySash, -56)
+  await expect.poll(async () => (await selectedRegion.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(summaryBefore.width + 36)
+  const savedSummaryWidth = await page.evaluate(() => localStorage.getItem('varia.split.agent.jobFlow.side'))
+  expect(Number(savedSummaryWidth)).toBeGreaterThanOrEqual(416)
+
   await tree.focus()
   await page.keyboard.press('Enter')
   const editor = job.getByRole('group', { name: 'Step 2: Rebuild indexes', exact: true })
   await expect(editor.getByLabel('On failure', { exact: true })).toHaveValue(/^goto:/)
   await expect(job.getByText('Step 2 of 3')).toBeVisible()
+  // Edit mode has its own independently persisted SplitSash width when flow width > 1040 px.
+  const editSash = job.getByRole('separator', { name: 'Resize step editor panel', exact: true })
+  await expect(editSash).toBeVisible()
+  const editorBefore = await editor.boundingBox()
+  await dragSash(editSash, -48)
+  await expect.poll(async () => (await editor.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(editorBefore.width + 28)
+  const savedEditWidth = await page.evaluate(() => localStorage.getItem('varia.split.agent.jobFlow.editSide'))
+  expect(Number(savedEditWidth)).toBeGreaterThanOrEqual(588)
+  expect(await page.evaluate(() => localStorage.getItem('varia.split.agent.jobFlow.side'))).toBe(savedSummaryWidth)
+
+  // Verify narrow-pane @container agent-flow stacking: 761..1040 px stacks edit mode only while keeping summary mode's sash; <= 760 px stacks both.
+  const settledW = await page.evaluate(() => window.innerWidth)
+  const settledFlowW = Math.round((await flowToolbar.boundingBox()).width)
+  const exactDelta = Math.max(0, settledW - settledFlowW)
+  await resizeContent(app, page, Math.max(920, 900 + exactDelta), origH)
+  await expect.poll(async () => (await flowToolbar.boundingBox())?.width ?? 0).toBeGreaterThan(760)
+  await expect.poll(async () => (await flowToolbar.boundingBox())?.width ?? 9999).toBeLessThanOrEqual(1040)
+  await expect(editSash).toBeHidden()
+  await expect.poll(async () => (await tree.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(260)
+
   await job.getByRole('button', { name: 'Close editor' }).click()
   await expect(editor).toHaveCount(0)
+  await expect(summarySash).toBeVisible()
+
+  await resizeContent(app, page, Math.max(700, 680 + exactDelta), origH)
+  await expect.poll(async () => (await flowToolbar.boundingBox())?.width ?? 9999).toBeLessThanOrEqual(760)
+  await expect(summarySash).toBeHidden()
+  await expect.poll(async () => (await tree.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(260)
+
+  await resizeContent(app, page, origW, origH)
+  await expect(summarySash).toBeVisible()
+  await summarySash.dblclick()
 
   step = 'drag'
   // A ✗ port dragged onto a step sets Go to step: step 3's failure port (70 % across, at the node's foot) onto step 1. The tree items sit

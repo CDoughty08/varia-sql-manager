@@ -816,9 +816,76 @@ try {
   const portabilityDrawer = page.getByRole('region', { name: /Portability Report for LoadSales/ })
   await expect(portabilityDrawer).toBeVisible({ timeout: 15_000 })
   await expect(portabilityDrawer).toContainText('PORT003', { timeout: 15_000 })
+
+  // 6b. PR 10 Resizable SSIS inner panels: Timeline dock drag + tab-switch stability, Toolbox & Portability dual rails,
+  // stacked bottom docks keeping PixiJS canvas >= 160 px, and Connection Managers Tray collapse/expand persistence.
+  const dragSash = async (sash, dx, dy) => {
+    const box = await sash.boundingBox()
+    expect(box).toBeTruthy()
+    const startX = box.x + box.width / 2
+    const startY = box.y + box.height / 2
+    await page.mouse.move(startX, startY)
+    await page.mouse.down()
+    await page.mouse.move(startX + dx, startY + dy, { steps: 6 })
+    await page.mouse.up()
+  }
+
+  const outputSash = page.getByRole('separator', { name: 'Resize Build & Execution Output', exact: true })
+  await expect(outputSash).toBeVisible()
+  const timelineBefore = await timelineDock.boundingBox()
+  await dragSash(outputSash, 0, -68)
+  await expect.poll(async () => (await timelineDock.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(timelineBefore.height + 40)
+  const timelineAfter = await timelineDock.boundingBox()
+  // Switching Output / Problems / Timeline tabs keeps the user-chosen height with zero vertical jump.
+  await timelineDock.getByRole('tab', { name: /Build & Execution Output/ }).click()
+  const execOutDock = page.getByRole('region', { name: 'Build & Execution Output', exact: true })
+  await expect(execOutDock).toBeVisible()
+  expect(Math.abs((await execOutDock.boundingBox()).height - timelineAfter.height)).toBeLessThanOrEqual(3)
+  await execOutDock.getByRole('tab', { name: /^Timeline/ }).click()
+  await expect(timelineDock).toBeVisible()
+  expect(Math.abs((await timelineDock.boundingBox()).height - timelineAfter.height)).toBeLessThanOrEqual(3)
+
+  // Drag Control Flow Toolbox & Portability Drawer vertical sashes.
+  const cfToolbox = page.getByRole('complementary', { name: 'SSIS Toolbox', exact: true })
+  const cfToolboxSash = page.getByRole('separator', { name: 'Resize SSIS Toolbox', exact: true })
+  const toolboxBefore = await cfToolbox.boundingBox()
+  await dragSash(cfToolboxSash, 56, 0)
+  await expect.poll(async () => (await cfToolbox.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(toolboxBefore.width + 36)
+
+  const portSash = page.getByRole('separator', { name: 'Resize Portability Report', exact: true })
+  const portBefore = await portabilityDrawer.boundingBox()
+  await dragSash(portSash, -56, 0)
+  await expect.poll(async () => (await portabilityDrawer.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(portBefore.width + 36)
   await portabilityDrawer.getByRole('button', { name: 'Close Portability Report', exact: true }).click()
   await expect(portabilityDrawer).toBeHidden()
-  console.log('SSIS Studio smoke [6/12]: Solution Library, Execute SQL OS DialogWindow, Linter Problems, Timeline/Heat Map & RunBar Split-Pill/PortabilityDrawer verified.')
+
+  // Expand Connection Managers Tray, resize it, open Data Viewers so all 3 bottom docks are open, and verify PixiJS canvas stays >= 160 px.
+  const pkgConnTray = page.getByRole('region', { name: 'Connection Managers Tray', exact: true })
+  await pkgConnTray.getByRole('button', { name: 'Expand Connection Managers Tray', exact: true }).click()
+  const connTraySash = page.getByRole('separator', { name: 'Resize Connection Managers Tray', exact: true })
+  await expect(connTraySash).toBeVisible()
+  const trayBefore = await pkgConnTray.boundingBox()
+  await dragSash(connTraySash, 0, -44)
+  await expect.poll(async () => (await pkgConnTray.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(trayBefore.height + 24)
+  const persistedTraySize = await page.evaluate(() => localStorage.getItem('varia.split.ssis.connTray'))
+  expect(Number(persistedTraySize)).toBeGreaterThanOrEqual(Math.round(trayBefore.height + 24))
+
+  await cfToolbar.getByRole('button', { name: /Data Viewers/ }).click()
+  const dvPanel = page.getByRole('region', { name: 'Live Data Viewers', exact: true })
+  await expect(dvPanel).toBeVisible()
+  const cfCanvas = page.getByRole('application', { name: 'SSIS Control Flow Canvas', exact: true })
+  await expect.poll(async () => (await cfCanvas.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(158)
+
+  // Collapsing Connection Managers Tray hides its sash, shrinks to ~30 px, and preserves its expanded size in localStorage.
+  await pkgConnTray.getByRole('button', { name: 'Collapse Connection Managers Tray', exact: true }).click()
+  await expect(connTraySash).toHaveCount(0)
+  await expect.poll(async () => (await pkgConnTray.boundingBox())?.height ?? 999).toBeLessThanOrEqual(34)
+  expect(await page.evaluate(() => localStorage.getItem('varia.split.ssis.connTray'))).toBe(persistedTraySize)
+  await dvPanel.getByRole('button', { name: 'Close Data Viewers', exact: true }).click()
+  await expect(dvPanel).toBeHidden()
+  const persistedTimelineSize = await page.evaluate(() => localStorage.getItem('varia.split.ssis.pkg.outputDock'))
+  expect(Number(persistedTimelineSize)).toBeGreaterThanOrEqual(Math.round(timelineBefore.height + 40))
+  console.log('SSIS Studio smoke [6/12]: Solution Library, Execute SQL OS DialogWindow, Linter Problems, Timeline/Heat Map, RunBar Split-Pill & PR 10 Resizable Panels verified.')
 
   // 7. Live Cross-Platform execution on Local (.NET Cross-Platform) via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Container Gantt).
   const cpPkgItem = page.getByRole('treeitem', { name: /CrossPlatformDemo\.dtsx/ }).first()
@@ -851,6 +918,8 @@ try {
   await expect(cpTimeline).toContainText('Init BatchTag')
   await expect(cpTimeline).toContainText('Compute Score')
   await expect(cpTimeline).toContainText('Finalize Tag')
+  // Persisted Timeline dock height carries across package tab switches.
+  expect(Math.abs((await cpTimeline.boundingBox()).height - timelineAfter.height)).toBeLessThanOrEqual(4)
   console.log('SSIS Studio smoke [7/12]: Live Local (.NET Cross-Platform) execution via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Gantt) verified.')
 
   // 8. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn live diagnostics & Tier B .NET 11 selector).
@@ -1084,6 +1153,8 @@ try {
   const reopenedOverview = page.getByRole('main', { name: 'SSIS Solution Overview' })
   await expect(reopenedOverview).toBeVisible({ timeout: 20_000 })
   await expect(reopenedOverview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
+  // Persisted SSIS inner-panel split sizes survive full application reload.
+  expect(await page.evaluate(() => localStorage.getItem('varia.split.ssis.pkg.outputDock'))).toBe(persistedTimelineSize)
   const reopenElapsedMs = Date.now() - reopenStartMs
   console.log(`SSIS Studio smoke [12/12]: Hot-Exit SSIS reopen restored ContosoEtl non-blockingly in ${reopenElapsedMs}ms.`)
 

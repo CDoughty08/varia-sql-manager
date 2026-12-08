@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Resizable SSIS Studio panels & SQL Agent Job Steps Flow side pane:** Made all 14 fixed SSIS Studio inner docks, trays, drawers, and sidebar rails (Output/Problems/Timeline, Live Data Viewers, collapsible Connection Managers Tray, Downstream Schema Propagation drawer, Script Editor file tree / binding inspector / output dock, Control Flow & Data Flow Toolboxes, Column Lineage Inspector, Portability Drawer, scoped canvas Binding Inspector overlay, and Semantic Diff panes) plus SQL Server Agent's Job Steps Flow side panel draggable, keyboard-accessible, double-click resettable, and persistent across tabs and reloads, with single-pass stacked-dock and dual-rail clamping that keeps the primary canvas usable.
+
 ## [0.11.1] - 2026-12-07
 
 Fixes for 0\.11\.0 auto\-updater redirect checks and Windows taskbar icons; SSIS Studio Solution Explorer alphabetical sorting, full package and folder context menus, designer keyboard shortcuts, faster large\-project loading, SSDT layout translation, WinForms UserKey forwarding, Boolean \(\-1\) execution, and PR diff containment; Search Objects option to ignore module declarations in definition searches; and split\-pane Find close\-button hover stability\.
