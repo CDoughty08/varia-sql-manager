@@ -148,6 +148,7 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
 
   return <>
     {solutionAppearanceModal && <SolutionAppearanceDialog
+      key={`${solutionAppearanceModal.solutionId ?? ''}:${solutionAppearanceModal.recentId ?? ''}`}
       target={solutionAppearanceModal}
       busy={busy}
       onSave={async input => {

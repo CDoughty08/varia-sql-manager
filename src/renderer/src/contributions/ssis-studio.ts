@@ -5,7 +5,7 @@ import type { QuickInputService } from '../quickinput/QuickInputService'
 import { getSsisCanvasController, triggerSsisDataViewerFind } from '../ssis-studio/canvas/canvas-registry'
 import type { SsisDocumentService } from '../ssis-studio/SsisDocumentService'
 import type { SsisStudioService } from '../ssis-studio/SsisStudioService'
-import { activeWorkspacesFromSnapshot, allProjectsOf, solutionDisplayName } from '../ssis-studio/services/workspace-collection'
+import { activeWorkspacesFromSnapshot, allProjectsOf } from '../ssis-studio/services/workspace-collection'
 
 function projectIdFrom(args: CommandArgs | undefined, ssisStudio: SsisStudioService): string | undefined {
   const target = ssisExplorerOf(args)
@@ -79,7 +79,7 @@ export function ssisStudioContribution({
         const sol = ssisStudio.solutionById(solId) ?? ssisStudio.getSnapshot().workspace
         if (sol.kind === 'none') return
         if (sol.solutionId) ssisStudio.setActiveSolution(sol.solutionId)
-        ssisDocuments?.openOverview(sol.solutionId, solutionDisplayName(sol) || 'Overview')
+        ssisDocuments?.openOverview(sol.solutionId, 'Overview')
       }
     }),
     commands.register('ssisStudio.openFavoriteItem', {

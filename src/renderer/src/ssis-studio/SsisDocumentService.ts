@@ -593,6 +593,12 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       isDocDirty: doc => this.dirtyDocIdsFor(doc).length > 0
     })
     if (nextSnap) {
+      const keptIds = new Set(nextSnap.documents.map(doc => doc.id))
+      for (const removed of snap.documents) {
+        if (!keptIds.has(removed.id) && removed.kind === 'semanticDiff' && removed.diffId) {
+          this.semanticDiff.disposeDiff(removed.diffId)
+        }
+      }
       this.publish({ ...nextSnap, busy: this.openingScriptKeys.size > 0 })
     } else if (snap.busy !== (this.openingScriptKeys.size > 0)) {
       this.publish({ ...snap, busy: this.openingScriptKeys.size > 0 })

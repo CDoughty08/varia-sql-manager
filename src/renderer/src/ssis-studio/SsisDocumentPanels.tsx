@@ -99,14 +99,15 @@ function documentMeta(
   const owner = resolveDocSolution(doc, workspaces, fallbackWorkspace)
   const project = doc.projectId ? projectByIdInWorkspaces(workspaces, doc.projectId) ?? owner.projects.find(p => p.id === doc.projectId) : undefined
   const multi = workspaces.length > 1
+  const showSolLabel = multi || Boolean(owner.alias?.trim())
   const solLabel = solutionDisplayName(owner)
   const accentColor = owner.color
   const withSol = (sub: string | undefined): string | undefined => {
-    if (!multi || !solLabel) return sub
+    if (!showSolLabel || !solLabel) return sub
     if (!sub || sub === solLabel) return solLabel
     return `${solLabel} · ${sub}`
   }
-  const withSolTip = (tip: string): string => (multi && solLabel && !tip.includes(solLabel) ? `${solLabel} — ${tip}` : tip)
+  const withSolTip = (tip: string): string => (showSolLabel && solLabel && !tip.includes(solLabel) ? `${solLabel} — ${tip}` : tip)
 
   switch (doc.kind) {
     case 'package': {

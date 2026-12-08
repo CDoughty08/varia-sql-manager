@@ -130,6 +130,10 @@ export interface SolutionFavoritesBandProps {
  * Collapsible Favorites pinned band at the top of SSIS Solution Explorer, showing favorited solutions
  * with their color accent, alias, one-click open/focus, and appearance/unstar actions.
  */
+function normalizeLocation(value: string | undefined): string {
+  return (value ?? '').trim().replace(/\\/g, '/').toLowerCase()
+}
+
 export default function SolutionFavoritesBand({
   recent,
   openWorkspaces,
@@ -146,13 +150,15 @@ export default function SolutionFavoritesBand({
     [recent]
   )
 
-  const openByLocation = useMemo(() => {
-    const map = new Map<string, SsisWorkspaceSnapshot>()
+  const { openByLocation, openByBareName } = useMemo(() => {
+    const byLocation = new Map<string, SsisWorkspaceSnapshot>()
+    const byBareName = new Map<string, SsisWorkspaceSnapshot>()
     for (const ws of openWorkspaces) {
-      if (ws.displayLocation) map.set(ws.displayLocation.toLowerCase(), ws)
-      if (ws.name) map.set(`name:${ws.name.toLowerCase()}`, ws)
+      const loc = normalizeLocation(ws.displayLocation)
+      if (loc) byLocation.set(loc, ws)
+      else if (ws.name) byBareName.set(ws.name.trim().toLowerCase(), ws)
     }
-    return map
+    return { openByLocation: byLocation, openByBareName: byBareName }
   }, [openWorkspaces])
 
   if (favorites.length === 0) return null
@@ -173,8 +179,10 @@ export default function SolutionFavoritesBand({
     </button>
     {!collapsed && <div className="ssis-favorites-list" role="list">
       {favorites.map(entry => {
-        const openMatch = openByLocation.get(entry.displayPath.toLowerCase())
-          ?? openByLocation.get(`name:${entry.name.toLowerCase()}`)
+        const normPath = normalizeLocation(entry.displayPath)
+        const openMatch = normPath
+          ? openByLocation.get(normPath)
+          : openByBareName.get(entry.name.trim().toLowerCase())
         return <div key={entry.id} role="listitem">
           <FavoriteRow
             entry={entry}

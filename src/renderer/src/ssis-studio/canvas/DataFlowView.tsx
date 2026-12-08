@@ -27,7 +27,9 @@ import Icon from '../../Icon'
 import SsisComponentIcon from '../SsisComponentIcon'
 import {
   activeWorkspacesFromSnapshot,
+  blueprintsForSolution,
   projectByIdInWorkspaces,
+  sharedScriptsForSolution,
   solutionForPackage,
   solutionForProject
 } from '../services/workspace-collection'
@@ -195,8 +197,8 @@ export default function DataFlowView({
   const extensionsTargetKey = useServiceSelector(ssisStudio, s => s.extensionsTargetKey)
   const extensionsLoading = useServiceSelector(ssisStudio, s => s.extensionsLoading)
   const extensionsError = useServiceSelector(ssisStudio, s => s.extensionsError)
-  const sharedScripts = useServiceSelector(ssisStudio, s => (solutionId ? s.sharedScriptsBySolution[solutionId] : undefined) ?? s.sharedScripts)
-  const blueprints = useServiceSelector(ssisStudio, s => (solutionId ? s.blueprintsBySolution[solutionId] : undefined) ?? s.blueprints)
+  const sharedScripts = useServiceSelector(ssisStudio, s => sharedScriptsForSolution(s, solutionId))
+  const blueprints = useServiceSelector(ssisStudio, s => blueprintsForSolution(s, solutionId))
   const connectionsByProject = useServiceSelector(ssisStudio, s => s.connectionsByProject)
   const studioBusy = useServiceSelector(ssisStudio, s => s.busy)
 

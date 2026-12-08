@@ -76,8 +76,8 @@ export interface SolutionTreeProps {
   readonly onOpenSharedScript?: (entry: SsisSharedScriptIndexEntry) => void
   readonly blueprints?: readonly SsisBlueprintSummaryView[]
   readonly onInsertBlueprint?: (blueprint: SsisBlueprintSummaryView) => void
-  readonly onDeleteBlueprint?: (name: string) => void
-  readonly onCheckBlueprintUpdates?: (filter?: { readonly packageId?: string; readonly blueprintName?: string }) => void
+  readonly onDeleteBlueprint?: (name: string, solutionId?: string) => void
+  readonly onCheckBlueprintUpdates?: (filter?: { readonly packageId?: string; readonly blueprintName?: string; readonly solutionId?: string }) => void
 }
 
 /**
@@ -180,14 +180,20 @@ export default function SolutionTree({
     getSsisCanvasController()?.insertBlueprint?.(bp.name)
   }
 
-  const handleDeleteBlueprintEntry = (name: string) => {
-    if (onDeleteBlueprint) { onDeleteBlueprint(name); return }
-    void workbench?.ssisStudio?.deleteBlueprint?.({ name }).catch(() => {})
+  const handleDeleteBlueprintEntry = (name: string, solutionId?: string) => {
+    if (onDeleteBlueprint) { onDeleteBlueprint(name, solutionId); return }
+    void workbench?.ssisStudio?.deleteBlueprint?.({ name, ...(solutionId ? { solutionId } : {}) }).catch(() => {})
   }
 
-  const handleCheckBlueprintUpdates = (filterInput?: { readonly packageId?: string; readonly blueprintName?: string }) => {
-    if (onCheckBlueprintUpdates) { onCheckBlueprintUpdates(filterInput); return }
-    workbench?.ssisStudio?.openBlueprintUpdateModal?.(filterInput)
+  const handleCheckBlueprintUpdates = (
+    filterInput?: { readonly packageId?: string; readonly blueprintName?: string; readonly solutionId?: string },
+    solutionId?: string
+  ) => {
+    const merged = solutionId
+      ? { ...(filterInput ?? {}), solutionId: filterInput?.solutionId ?? solutionId }
+      : filterInput
+    if (onCheckBlueprintUpdates) { onCheckBlueprintUpdates(merged); return }
+    workbench?.ssisStudio?.openBlueprintUpdateModal?.(merged)
   }
 
   const handleOpenSharedEntry = (ws: SsisWorkspaceSnapshot, entry: SsisSharedScriptIndexEntry) => {
@@ -471,8 +477,8 @@ export default function SolutionTree({
               onSelectNode={onSelectNode}
               onToggleNode={toggleNode}
               onInsertBlueprint={handleInsertBlueprintEntry}
-              onDeleteBlueprint={handleDeleteBlueprintEntry}
-              onCheckBlueprintUpdates={handleCheckBlueprintUpdates}
+              onDeleteBlueprint={name => handleDeleteBlueprintEntry(name, sol.workspace.solutionId)}
+              onCheckBlueprintUpdates={filterInput => handleCheckBlueprintUpdates(filterInput, sol.workspace.solutionId)}
             />}
             {sol.standaloneMatches && sol.workspace.standalonePackage && <StandalonePackageRow
               pkg={sol.workspace.standalonePackage}

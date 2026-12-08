@@ -1,4 +1,6 @@
+import type { SsisBlueprintSummaryView } from '../../../../shared/ssis-studio/blueprints'
 import type { SsisProjectSummary, SsisWorkspaceSnapshot } from '../../../../shared/ssis-studio/contracts'
+import type { SsisSharedScriptIndexEntry } from '../../../../shared/ssis-studio/scripts'
 import { emptySsisWorkspace, type SsisSolutionClosedEvent, type SsisStudioSnapshot } from './types'
 
 export function solutionKeyOf(ws: SsisWorkspaceSnapshot): string {
@@ -249,6 +251,8 @@ export function pruneRecordByKeys<T>(
 }
 
 const emptyWorkspaceList: readonly SsisWorkspaceSnapshot[] = []
+const emptySharedScriptsList: readonly SsisSharedScriptIndexEntry[] = []
+const emptyBlueprintsList: readonly SsisBlueprintSummaryView[] = []
 const singleWorkspaceListCache = new WeakMap<SsisWorkspaceSnapshot, readonly SsisWorkspaceSnapshot[]>()
 
 /**
@@ -264,4 +268,40 @@ export function activeWorkspacesFromSnapshot(snap: Pick<SsisStudioSnapshot, 'wor
     singleWorkspaceListCache.set(snap.workspace, cached)
   }
   return cached
+}
+
+/**
+ * Resolves the shared scripts belonging strictly to `solutionId` without leaking another solution's
+ * scripts when multiple solutions are open or `solutionId` is not the active solution.
+ */
+export function sharedScriptsForSolution(
+  snap: Pick<SsisStudioSnapshot, 'workspace' | 'workspaces' | 'activeSolutionId' | 'sharedScripts' | 'sharedScriptsBySolution'>,
+  solutionId: string | undefined
+): readonly SsisSharedScriptIndexEntry[] {
+  if (solutionId) {
+    const scoped = snap.sharedScriptsBySolution?.[solutionId]
+    if (scoped) return scoped
+    if (activeWorkspacesFromSnapshot(snap).length > 1 || (snap.activeSolutionId && snap.activeSolutionId !== solutionId)) {
+      return emptySharedScriptsList
+    }
+  }
+  return snap.sharedScripts ?? emptySharedScriptsList
+}
+
+/**
+ * Resolves the blueprints belonging strictly to `solutionId` without leaking another solution's
+ * blueprints when multiple solutions are open or `solutionId` is not the active solution.
+ */
+export function blueprintsForSolution(
+  snap: Pick<SsisStudioSnapshot, 'workspace' | 'workspaces' | 'activeSolutionId' | 'blueprints' | 'blueprintsBySolution'>,
+  solutionId: string | undefined
+): readonly SsisBlueprintSummaryView[] {
+  if (solutionId) {
+    const scoped = snap.blueprintsBySolution?.[solutionId]
+    if (scoped) return scoped
+    if (activeWorkspacesFromSnapshot(snap).length > 1 || (snap.activeSolutionId && snap.activeSolutionId !== solutionId)) {
+      return emptyBlueprintsList
+    }
+  }
+  return snap.blueprints ?? emptyBlueprintsList
 }

@@ -58,8 +58,8 @@ export interface SolutionExplorerProps {
   readonly onOpenSharedScript?: (entry: SsisSharedScriptIndexEntry) => void
   readonly blueprints?: readonly SsisBlueprintSummaryView[]
   readonly onInsertBlueprint?: (blueprint: SsisBlueprintSummaryView) => void
-  readonly onDeleteBlueprint?: (name: string) => void
-  readonly onCheckBlueprintUpdates?: (filter?: { readonly packageId?: string; readonly blueprintName?: string }) => void
+  readonly onDeleteBlueprint?: (name: string, solutionId?: string) => void
+  readonly onCheckBlueprintUpdates?: (filter?: { readonly packageId?: string; readonly blueprintName?: string; readonly solutionId?: string }) => void
 }
 
 function hostFooterText(platform: Platform, hostState: SsisHostStatusView): { readonly label: string; readonly meta: string } {

@@ -30,6 +30,7 @@ import ScriptBindingInspector from './ScriptBindingInspector'
 import {
   activeWorkspacesFromSnapshot,
   projectByIdInWorkspaces,
+  sharedScriptsForSolution,
   solutionForProject
 } from './services/workspace-collection'
 import {
@@ -171,7 +172,7 @@ export default function ScriptEditorTab({
     const wsList = activeWorkspacesFromSnapshot(snap)
     const ownerSol = initialSession.projectId ? solutionForProject(wsList, initialSession.projectId) : undefined
     const solId = ownerSol?.solutionId ?? snap.workspace?.solutionId
-    return (solId ? snap.sharedScriptsBySolution?.[solId] : undefined) ?? snap.sharedScripts ?? emptySharedList
+    return sharedScriptsForSolution(snap, solId)
   }, [initialSession.projectId, workbench.ssisStudio])
 
   const readOwnerProjects = useCallback(() => {

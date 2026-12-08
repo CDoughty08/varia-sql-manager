@@ -22,7 +22,9 @@ import type { Camera } from '../../plans/geometry'
 import { isBigQueryConnection, isLiveConnection } from '../../services/connection-availability'
 import {
   activeWorkspacesFromSnapshot,
+  blueprintsForSolution,
   projectByIdInWorkspaces,
+  sharedScriptsForSolution,
   solutionForPackage,
   solutionForProject
 } from '../services/workspace-collection'
@@ -233,8 +235,8 @@ export default function PackageDesignerTab({
   const perfSnapshot = useServiceSelector(ssisStudio, s => s.perfByPackage[packageId] ?? null)
   const heatMapEnabled = useServiceSelector(ssisStudio, s => s.heatMapEnabledByPackage[packageId] === true)
   const portabilityEntry = useServiceSelector(ssisStudio, s => s.portabilityByPackage[packageId])
-  const sharedScripts = useServiceSelector(ssisStudio, s => (solutionId ? s.sharedScriptsBySolution[solutionId] : undefined) ?? s.sharedScripts)
-  const blueprints = useServiceSelector(ssisStudio, s => (solutionId ? s.blueprintsBySolution[solutionId] : undefined) ?? s.blueprints)
+  const sharedScripts = useServiceSelector(ssisStudio, s => sharedScriptsForSolution(s, solutionId))
+  const blueprints = useServiceSelector(ssisStudio, s => blueprintsForSolution(s, solutionId))
   const connectionsByProject = useServiceSelector(ssisStudio, s => s.connectionsByProject)
   const connectionsLoading = useServiceSelector(ssisStudio, s => s.connectionsLoading)
   const testResults = useServiceSelector(ssisStudio, s => s.testResults)
