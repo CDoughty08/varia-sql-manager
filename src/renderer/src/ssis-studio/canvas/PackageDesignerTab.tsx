@@ -307,6 +307,9 @@ export default function PackageDesignerTab({
   useEffect(() => {
     setRenamingNodeId(null)
   }, [subTab, ehTargetId, ehEventName, activeDataFlowId, packageReloadSeq])
+  useEffect(() => {
+    if (!active) setRenamingNodeId(null)
+  }, [active])
   // Local draft for constraint expression input so typing does not push an Undo entry per keystroke
   const [exprDraft, setExprDraft] = useState('')
   // Active PR 3C-1 Calm Pro native editor / GenericPropertyGrid modal target

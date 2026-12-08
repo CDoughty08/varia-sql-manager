@@ -24,8 +24,6 @@ export interface SsisStartPageProps {
   readonly onPinRecent?: (id: string, pinned: boolean) => void
   readonly onRemoveRecent?: (id: string) => void
   readonly onManageVault?: () => void
-  readonly statusNotice?: string
-  readonly onDismissNotice?: () => void
   readonly restoringWorkspaceName?: string | null
 }
 

@@ -210,6 +210,19 @@ describe('notification service', () => {
     notifications.clear()
     expect(notifications.getSnapshot().tucked).toBe(false)
   })
+  it('invokes onDismiss when a queued toast is evicted past the queue cap', () => {
+    const { notifications } = service()
+    const evicted: string[] = []
+    for (let i = 1; i <= notificationLimits.visible; i++) {
+      notifications.notify({ severity: 'error', message: `Visible ${i}.` })
+    }
+    notifications.notify({ severity: 'info', message: 'Oldest queued.', onDismiss: () => evicted.push('oldest') })
+    for (let i = 2; i <= notificationLimits.queued + 1; i++) {
+      notifications.notify({ severity: 'info', message: `Queued ${i}.` })
+    }
+    expect(evicted).toEqual(['oldest'])
+    expect(notifications.getSnapshot().queued).toBe(notificationLimits.queued)
+  })
 })
 
 describe('toast stack', () => {
@@ -242,6 +255,21 @@ describe('toast stack', () => {
     notifications.clear()
     expect(renderToStaticMarkup(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications: noop })))
       .toBe('<div class="toast-layer"><div class="visually-hidden" role="status"></div><div class="visually-hidden" role="alert"></div></div>')
+  })
+  it('renders success severity, data-toast-key, data-minimap-inset, and hides the stack while keeping live regions when tucked', () => {
+    const { notifications } = service()
+    notifications.notify({ severity: 'success', message: 'Metadata refreshed.', key: 'ssis:df-refresh:pkg-1' })
+    const expanded = renderToStaticMarkup(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications: noop, minimapVisible: true }))
+    expect(expanded).toContain('data-minimap-inset="true"')
+    expect(expanded).toContain('data-severity="success"')
+    expect(expanded).toContain('data-toast-key="ssis:df-refresh:pkg-1"')
+    expect(expanded).toContain('aria-label="Success"')
+    expect(expanded).toContain('codicon-pass')
+
+    notifications.setTucked(true)
+    const tucked = renderToStaticMarkup(createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications: noop, minimapVisible: true }))
+    expect(tucked).not.toContain('class="toast-stack"')
+    expect(tucked).toContain('<div class="visually-hidden" role="status"><span>Metadata refreshed.</span></div>')
   })
 })
 

@@ -127,8 +127,11 @@ export default function StateChipPopover({
     }
   }, [align, placement, popoverId])
 
+  const target = portalTarget === null ? null : (portalTarget ?? ownerBody)
+  const canRenderPopover = open && (portalTarget === null || target !== null)
+
   useLayoutEffect(() => {
-    if (!open) return
+    if (!canRenderPopover) return
     const trigger = triggerRef.current
     const popover = popoverRef.current
     const doc = trigger?.ownerDocument ?? popover?.ownerDocument ?? (typeof document !== 'undefined' ? document : undefined)
@@ -159,9 +162,9 @@ export default function StateChipPopover({
     if (dismissOnOutsideClick) {
       const onPointerDown = (event: PointerEvent) => {
         const path = typeof event.composedPath === 'function' ? event.composedPath() : []
-        const target = event.target as Node | null
-        const inTrigger = !!trigger && (path.includes(trigger) || (!!target && trigger.contains(target)))
-        const inPopover = !!popover && (path.includes(popover) || (!!target && popover.contains(target)))
+        const eventTarget = isNode(event.target) ? event.target : null
+        const inTrigger = !!trigger && (path.includes(trigger) || (!!eventTarget && trigger.contains(eventTarget)))
+        const inPopover = !!popover && (path.includes(popover) || (!!eventTarget && popover.contains(eventTarget)))
         if (inTrigger || inPopover) return
         close(false)
       }
@@ -189,7 +192,8 @@ export default function StateChipPopover({
       }
 
       const stopMenus = menus?.controller?.subscribe?.(() => {
-        if (menus.ownsKeyboard()) close(false)
+        const menuView = menus.controller.view
+        if (menus.ownsKeyboard?.() || (menuView && (menuView.levels.length > 0 || menuView.menubar.open !== null))) close(false)
       })
       if (stopMenus) disposers.push(stopMenus)
 
@@ -217,7 +221,7 @@ export default function StateChipPopover({
       resizeObs?.dispose()
       for (const dispose of disposers) dispose()
     }
-  }, [open, popoverId, placement, align, dismissOnOutsideClick, dismissOnModal, menus, positionPopover, close])
+  }, [canRenderPopover, target, popoverId, placement, align, dismissOnOutsideClick, dismissOnModal, menus, positionPopover, close])
 
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.key !== 'Escape' || !open) return
@@ -233,11 +237,7 @@ export default function StateChipPopover({
     close(true)
   }
 
-  const target = portalTarget === null
-    ? null
-    : (portalTarget ?? ownerBody ?? triggerRef.current?.ownerDocument.body ?? (typeof document !== 'undefined' ? document.body : null))
-
-  const popoverNode = open ? <div
+  const popoverNode = canRenderPopover ? <div
     ref={popoverRef}
     id={popoverId}
     className={popoverClassName ? `state-chip-popover ${popoverClassName}` : 'state-chip-popover'}

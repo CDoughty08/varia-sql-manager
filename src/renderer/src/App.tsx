@@ -89,7 +89,7 @@ export function canReattachTabOnReconnect(
 
 function resolveToastDocument(): Document | undefined {
   const activeDoc = windows.activeDocument()
-  if (!activeDoc) return typeof document !== 'undefined' ? document : undefined
+  if (!activeDoc || activeDoc.defaultView?.closed) return typeof document !== 'undefined' ? document : undefined
   if (typeof document !== 'undefined' && activeDoc === document) return document
   if (activeDoc.querySelector('.popout-window') && !activeDoc.querySelector('.dialog-window-root')) return activeDoc
   return typeof document !== 'undefined' ? document : activeDoc
@@ -118,7 +118,7 @@ function AppToasts() {
     target?.focus({ preventScroll: true })
   }, [documents, targetDoc])
 
-  const isMain = !targetDoc || (typeof document !== 'undefined' && targetDoc === document)
+  const isMain = !targetDoc || targetDoc.defaultView?.closed || (typeof document !== 'undefined' && targetDoc === document)
   const minimapVisible = isMain && activeWorkspace === 'ssis' && minimapCount > 0
   const element = <Toasts snapshot={toasts} notifications={notifications} focusFallback={focusFallback} minimapVisible={minimapVisible} />
   if (isMain || !targetDoc?.body) return element

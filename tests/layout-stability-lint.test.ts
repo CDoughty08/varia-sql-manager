@@ -45,11 +45,11 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
 
   it('keeps zero thick left-edge accent stripes on floating feedback chrome in styles.css', () => {
     const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
-    for (const selector of ['.toast', '.state-chip-popover', '.ssis-selection-hud']) {
+    for (const selector of ['.toast', '.state-chip-popover', '.ssis-selection-hud', '.ssis-inline-rename-error']) {
       const ruleMatches = [...css.matchAll(new RegExp(`\\${selector}(?:[\\.\\[][^\\{]*)?\\s*\\{([^}]*)\\}`, 'g'))]
       expect(ruleMatches.length, `${selector} rules present`).toBeGreaterThan(0)
       for (const [, body] of ruleMatches) {
-        expect(body, `${selector} must not use a thick left accent border`).not.toMatch(/border-left\s*:\s*[2-9]px/)
+        expect(body, `${selector} must not use a thick left accent border`).not.toMatch(/border-left(?:-width)?\s*:\s*(?:[2-9]|\d{2,})px/)
       }
     }
   })

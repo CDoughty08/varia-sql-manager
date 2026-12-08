@@ -58,8 +58,6 @@ interface SsisShellState {
   readonly recent: readonly SsisRecentView[]
   readonly recentStartEntries: readonly SsisStartRecentEntry[]
   readonly liveConnectionCount: number
-  readonly statusNotice: string
-  readonly dismissNotice: () => void
   readonly openSolution: () => void
   readonly newProject: () => void
   readonly importSsisdb: () => void
@@ -557,8 +555,6 @@ function SsisStartPanel(_props: IDockviewPanelProps) {
     onPinRecent={shell.pinRecent}
     onRemoveRecent={shell.removeRecent}
     onManageVault={shell.manageVault}
-    statusNotice={shell.statusNotice}
-    onDismissNotice={shell.dismissNotice}
     restoringWorkspaceName={restoringWorkspaceName}
   />
 }
@@ -1614,8 +1610,6 @@ export default function SsisStudioShell({
     recent: recentViews,
     recentStartEntries,
     liveConnectionCount,
-    statusNotice,
-    dismissNotice,
     openSolution: onOpenSolution ?? (() => { void ssisStudio.openSolution() }),
     newProject: onNewProject ?? (() => { ssisStudio.openNewProjectModal() }),
     importSsisdb: importSsisdbHandler,
@@ -1655,8 +1649,6 @@ export default function SsisStudioShell({
     recentViews,
     recentStartEntries,
     liveConnectionCount,
-    statusNotice,
-    dismissNotice,
     onOpenSolution,
     onNewProject,
     importSsisdbHandler,

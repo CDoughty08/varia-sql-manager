@@ -80,6 +80,7 @@ export class NotificationService extends SnapshotStore<NotificationSnapshot> imp
     const replaced = input.key === undefined ? -1 : this.toasts.findIndex(item => item.key === input.key)
     const id = replaced >= 0 ? this.toasts[replaced].id : this.nextId++
     const toast: Toast = { ...input, id, message: bounded(input.message), actions: input.actions?.slice(0, notificationLimits.actions) }
+    let dropped: Toast | undefined
     if (replaced >= 0) {
       // Its hold stays (the pointer or focus is still on it); only its time starts over, for the new sentence.
       this.clearTimer(id)
@@ -101,8 +102,11 @@ export class NotificationService extends SnapshotStore<NotificationSnapshot> imp
       // Over the bound, the oldest non-high toast still waiting for a place goes; the ones on screen stay.
       if (this.toasts.length > notificationLimits.visible + notificationLimits.queued) {
         const dropIndex = this.toasts.findIndex((item, idx) => idx >= notificationLimits.visible && item.priority !== 'high')
-        const [dropped] = this.toasts.splice(dropIndex >= 0 ? dropIndex : notificationLimits.visible, 1)
-        if (dropped) this.forget(dropped.id)
+        const [evicted] = this.toasts.splice(dropIndex >= 0 ? dropIndex : notificationLimits.visible, 1)
+        if (evicted) {
+          this.forget(evicted.id)
+          dropped = evicted
+        }
       }
     }
     const nowVisibleIds = new Set(this.toasts.slice(0, notificationLimits.visible).map(item => item.id))
@@ -112,6 +116,7 @@ export class NotificationService extends SnapshotStore<NotificationSnapshot> imp
     if (toast.severity === 'error' || toast.priority === 'high') this.tucked = false
     this.announcement = { id: this.nextAnnouncement++, toastId: id, text: toast.message, assertive: toast.severity === 'error' }
     this.update()
+    if (dropped) this.invokeOnDismiss([dropped])
     return id
   }
 

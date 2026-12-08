@@ -305,14 +305,17 @@ export default function DataFlowView({
   }, [notifications, packageGraph.packageId])
 
   useEffect(() => {
-    const key = `ssis:df-refresh:${packageGraph.packageId}`
     if (!active || !propagationPlan || propagationPlan.totalCount === 0) {
-      notifications?.dropActions(key)
+      notifications?.dropActions(`ssis:df-refresh:${packageGraph.packageId}`)
     }
+  }, [active, notifications, packageGraph.packageId, propagationPlan])
+
+  useEffect(() => {
+    const key = `ssis:df-refresh:${packageGraph.packageId}`
     return () => {
       notifications?.dropActions(key)
     }
-  }, [active, notifications, packageGraph.packageId, resolvedTaskId, propagationPlan])
+  }, [notifications, packageGraph.packageId, resolvedTaskId])
 
   // PR 6B: Data Flow Blueprint Save & Instantiate modals + Linked Shared Script Binding Inspector drawer
   const [saveBlueprintOpen, setSaveBlueprintOpen] = useState(false)
