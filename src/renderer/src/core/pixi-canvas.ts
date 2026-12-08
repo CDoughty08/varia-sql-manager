@@ -397,8 +397,10 @@ export class PixiCanvasHost {
     if (app) {
       this._releasing = true
       try {
-        app.canvas?.removeEventListener('webglcontextlost', this.contextLost)
-        if (wasReady) this.options.onRelease?.()
+        if (wasReady) {
+          try { app.canvas?.removeEventListener('webglcontextlost', this.contextLost) } catch { /* noop */ }
+          this.options.onRelease?.()
+        }
         destroyPixiApp(app, this.contextLost)
       } finally {
         this._releasing = false
@@ -484,7 +486,7 @@ export class PixiCanvasHost {
   }
 
   private contextLost = (event: Event) => {
-    if (event.target !== this._app?.canvas || this._releasing) return
+    if (this._releasing || !this._ready || !this._app || event.target !== this._app.canvas) return
     event.preventDefault()
     this.options.onSuspend?.()
     this.cancelFrame()
