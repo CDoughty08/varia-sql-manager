@@ -41,6 +41,14 @@ import {
   type RegisteredSsisHandle
 } from '../../ssis-workspace-registry'
 import { SsisPackageOps } from './package-ops'
+import {
+  resolveSsisSessionWrite,
+  validateRestoredSsisDocument,
+  type ResolvedSsisSessionWrite,
+  type ScriptSessionSourceInfo
+} from './hot-exit'
+import type { SessionWrite } from '../../../shared/files/session'
+import type { SessionRecordSsisDocument } from '../../session-store'
 import { SsisProjectHydrator } from './project-hydration'
 import { SsisProjectLifecycle } from './project-lifecycle'
 import { SsisBackendRequestTracker } from './request-tracker'
@@ -188,6 +196,20 @@ export class SsisStudioSessionService {
 
   getOpenSessionEntries(): readonly { readonly solutionId: string; readonly kind: 'solution' | 'project' | 'standalone'; readonly path: string }[] {
     return [...this.sessions.values()].map(sol => ({ solutionId: sol.solutionId, kind: sol.kind, path: sol.canonicalPath }))
+  }
+
+  resolveSessionWrite(
+    request: Pick<SessionWrite, 'ssisDocuments' | 'ssisActiveIndex' | 'ssisGroups' | 'keepAllSsisWorkspaces'>,
+    resolveScriptSession?: (sessionId: string) => ScriptSessionSourceInfo | undefined
+  ): ResolvedSsisSessionWrite {
+    return resolveSsisSessionWrite(this.sessions, this.activeSolutionId, request, resolveScriptSession)
+  }
+
+  validateRestoredDocument(
+    wsHandle: Pick<RegisteredSsisHandle, 'canonicalRoot' | 'kind'>,
+    doc: Pick<SessionRecordSsisDocument, 'kind' | 'projectRelativePath' | 'relativePath'>
+  ): Promise<boolean> {
+    return validateRestoredSsisDocument(wsHandle, doc)
   }
 
   async setActiveSolution(solutionId: string): Promise<SsisWorkspaceSnapshot> {

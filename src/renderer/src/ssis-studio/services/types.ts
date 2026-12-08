@@ -292,7 +292,7 @@ export interface SsisServiceHost {
   getSnapshot(): SsisStudioSnapshot
   patch(update: Partial<SsisStudioSnapshot>): void
   runBusy<T>(action: () => Promise<T>): Promise<T | undefined>
-  applyWorkspace(workspace: SsisWorkspaceSnapshot): void
+  applyWorkspace(workspace: SsisWorkspaceSnapshot, options?: { readonly fromSessionRestore?: boolean }): void
   syncDirtyList(): void
   syncContextStore(solutionOpen?: boolean, trusted?: boolean, hasDirty?: boolean): void
   confirmDirty(scope?: string | ReadonlySet<string>, options?: { readonly commitDiscard?: boolean; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>

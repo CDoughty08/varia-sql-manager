@@ -77,6 +77,8 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   private openEpoch = 0
   private diffCounter = 1
   private prevSolutionIds = new Set<string>()
+  private restoringExplicitDocuments = false
+  private readonly suppressedAutoOverviewKeys = new Set<string>()
   private disposed = false
 
   constructor(private readonly deps: SsisDocumentServiceDeps) {
@@ -254,15 +256,34 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     }, options?.activate ?? true)
   }
 
+  /** Toggles explicit-document Hot Exit restore mode so mid-batch workspace pushes never auto-open extra Overview tabs. */
+  setRestoringExplicitDocuments(active: boolean): void {
+    this.restoringExplicitDocuments = active
+  }
+
+  isRestoringExplicitDocuments(): boolean {
+    return this.restoringExplicitDocuments
+  }
+
+  /** Marks a newly restored solution so `useSsisDocumentSync` skips auto-opening an extra Overview tab when explicit restored tabs are present. */
+  markAutoOverviewSuppressed(solutionKey: string): void {
+    if (solutionKey) this.suppressedAutoOverviewKeys.add(solutionKey)
+  }
+
+  /** Consumes a one-shot auto-Overview suppression mark for `solutionKey`. */
+  consumeAutoOverviewSuppressed(solutionKey: string): boolean {
+    return solutionKey ? this.suppressedAutoOverviewKeys.delete(solutionKey) : false
+  }
+
   async openScript(
-    input: SsisScriptOpenInput & { readonly solutionId?: string }
+    input: SsisScriptOpenInput & { readonly solutionId?: string; readonly activate?: boolean }
   ): Promise<SsisDocument | undefined> {
     const normalizedPath = normalizeScriptSourcePath(input.sourcePath)
     const key = scriptSessionKey(input.projectId, normalizedPath)
     const docId = ssisScriptDocId(input.projectId, normalizedPath)
     const existingDoc = this.get(docId)
     if (existingDoc && this.scripts.has(key)) {
-      this.activate(docId)
+      if (input.activate !== false) this.activate(docId)
       return existingDoc
     }
     const existingInFlight = this.openingScriptKeys.get(key)
@@ -300,7 +321,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
         if (!res.ok) throw new Error(res.error)
         return this.registerScriptSession(res.value, {
           ...(input.solutionId ? { solutionId: input.solutionId } : {}),
-          activate: true
+          activate: input.activate ?? true
         })
       } finally {
         finished = true
@@ -368,7 +389,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     return nextDoc
   }
 
-  openProjectParams(projectId: string, projectName: string, solutionId?: string): SsisDocument {
+  openProjectParams(projectId: string, projectName: string, solutionId?: string, activate = true): SsisDocument {
     this.projectParams.ensure(projectId, projectName)
     return this.upsertDocument({
       id: ssisParamsDocId(projectId),
@@ -378,10 +399,10 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       projectId,
       pinned: false,
       dirty: false
-    })
+    }, activate)
   }
 
-  openEnvMatrix(projectId: string, projectName: string, solutionId?: string): SsisDocument {
+  openEnvMatrix(projectId: string, projectName: string, solutionId?: string, activate = true): SsisDocument {
     this.envMatrix.ensure(projectId, projectName)
     return this.upsertDocument({
       id: ssisEnvMatrixDocId(projectId),
@@ -391,10 +412,10 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       projectId,
       pinned: false,
       dirty: false
-    })
+    }, activate)
   }
 
-  openConnections(projectId: string, projectName: string, solutionId?: string): SsisDocument {
+  openConnections(projectId: string, projectName: string, solutionId?: string, activate = true): SsisDocument {
     return this.upsertDocument({
       id: ssisConnectionsDocId(projectId),
       kind: 'connections',
@@ -403,10 +424,10 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       projectId,
       pinned: false,
       dirty: false
-    })
+    }, activate)
   }
 
-  openOverview(solutionId: string | undefined, name: string): SsisDocument {
+  openOverview(solutionId: string | undefined, name: string, activate = true): SsisDocument {
     return this.upsertDocument({
       id: ssisOverviewDocId(solutionId),
       kind: 'overview',
@@ -414,7 +435,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       ...(solutionId ? { solutionId } : {}),
       pinned: false,
       dirty: false
-    })
+    }, activate)
   }
 
   openSemanticDiff(target?: SemanticDiffInitialTarget & {

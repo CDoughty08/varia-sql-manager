@@ -140,7 +140,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       getSnapshot: () => this.getSnapshot(),
       patch: update => this.patch(update),
       runBusy: action => this.runBusy(action),
-      applyWorkspace: ws => this.applyWorkspace(ws),
+      applyWorkspace: (ws, opts) => this.applyWorkspace(ws, opts),
       syncDirtyList: () => this.syncDirtyList(),
       syncContextStore: (open, trusted, dirty) => this.syncContextStore(open, trusted, dirty),
       confirmDirty: (scope, opts) => this.dirtyPanelsCtrl.confirmDirty(scope, opts),
@@ -259,8 +259,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   applyExecutionEvent(event: SsisExecutionEvent): void { this.execBatcher.applyImmediate(event) }
 
-  private applyWorkspace(workspace: SsisWorkspaceSnapshot): void {
-    if (workspace.kind !== 'none' || (workspace.workspaces && workspace.workspaces.length > 0)) this.workspaceEverOpened = true
+  private applyWorkspace(workspace: SsisWorkspaceSnapshot, options?: { readonly fromSessionRestore?: boolean }): void {
+    const hasOpen = workspace.kind !== 'none' || (workspace.workspaces && workspace.workspaces.length > 0)
+    if (hasOpen) {
+      this.workspaceEverOpened = true
+      if (!options?.fromSessionRestore && !this.lifecycleCtrl.isRestoreBatchActive()) this.lifecycleCtrl.bumpRestoreSeq()
+    }
     const current = this.getSnapshot()
     const reconciled = reconcileWorkspaceApply(current, workspace, this.api.platform, {
       tombstonedViewers: this.execReducer.tombstonedViewers,
@@ -459,7 +463,13 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   openStandalone(mode?: SsisWorkspaceOpenMode): Promise<SsisWorkspaceSnapshot | undefined> { return this.lifecycleCtrl.openStandalone(mode) }
   openRecent(id: string, mode?: SsisWorkspaceOpenMode): Promise<SsisWorkspaceSnapshot | undefined> { return this.lifecycleCtrl.openRecent(id, mode) }
   openLaunchFiles(files: readonly OpenSsisLaunchFile[]): Promise<void> { return this.lifecycleCtrl.openLaunchFiles(files) }
-  restoreSessionWorkspace(token: string, displayName?: string): Promise<void> { return this.lifecycleCtrl.restoreSessionWorkspace(token, displayName) }
+  restoreSessionWorkspace(token: string, displayName?: string): Promise<SsisWorkspaceSnapshot | null> { return this.lifecycleCtrl.restoreSessionWorkspace(token, displayName) }
+  restoreSessionToken(token: string, options?: { readonly beforeApply?: (snapshot: SsisWorkspaceSnapshot) => void }) { return this.lifecycleCtrl.restoreSessionToken(token, options) }
+  setRestoringWorkspaceName(name: string | null): void { this.lifecycleCtrl.setRestoringWorkspaceName(name) }
+  refreshSideLists(): Promise<void> { return this.lifecycleCtrl.refreshSideLists() }
+  getRestoreSeq(): number { return this.lifecycleCtrl.getRestoreSeq() }
+  bumpRestoreSeq(): void { this.lifecycleCtrl.bumpRestoreSeq() }
+  setRestoreBatchActive(active: boolean): void { this.lifecycleCtrl.setRestoreBatchActive(active) }
   pinRecent(id: string, pinned: boolean): Promise<void> { return this.lifecycleCtrl.pinRecent(id, pinned) }
   removeRecent(id: string): Promise<void> { return this.lifecycleCtrl.removeRecent(id) }
   closeSolution(options?: SsisCloseSolutionInput): Promise<void> { return this.lifecycleCtrl.closeSolution(options) }

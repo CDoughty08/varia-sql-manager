@@ -1,14 +1,22 @@
-import type { ApiResult, ReloadPins, RestoredSession, SessionDocumentWrite, SessionWrite, SqlFile, VariaApi } from '../../../shared/contracts'
+import type { ApiResult, ReloadPins, RestoredSession, SessionDocumentWrite, SessionWrite, SqlFile, SsisSessionDocumentWrite, VariaApi } from '../../../shared/contracts'
 import { documentMaxChars, isKeptCustomKind, keptCustomMaxChars, sessionLimits, type MultiTargetSessionEntry } from '../../../shared/files/session'
 import { withExplorerExpansion } from '../../../shared/connection-targets'
 import { keptAgentText } from '../../../shared/agent/kept'
 import { keptDesignerText } from '../../../shared/designer/kept'
 import type { WorkspaceId } from '../../../shared/workspace'
 import { isCustomKind, type QueryDocument } from '../documents'
+import type { SsisDocumentSnapshot } from '../ssis-studio/SsisDocumentService'
+import type { RestoredSsisSessionPayload } from '../ssis-studio/services/session-restore'
 import type { DocumentService } from './documents'
 import type { FileService } from './files'
 import type { EditorGroupService } from './editor-groups'
 import type { ConnectionTargetService } from './connection-targets'
+
+/** Narrow read-only view of SSIS Studio's open document tabs for opaque Hot Exit v5 capture. */
+export interface KeptSsisDocumentsSource {
+  getSnapshot(): SsisDocumentSnapshot
+  scriptSessionIdOf?: (scriptKey: string) => string | undefined
+}
 
 /** What hot exit keeps of the open tabs, and the tabs it keeps: a tab left out is asked about as without hot exit. */
 export interface KeptSession {
@@ -80,7 +88,7 @@ const associations = (documents: readonly QueryDocument[]) => JSON.stringify(doc
  * With editor groups, the documents are in group order, and the groups they are in are kept by each one's place.
  */
 export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'getModel' | 'isFilling'> & Partial<Pick<DocumentService, 'getText' | 'keepCustom' | 'closeRefusal' | 'editRevision'>>, server: (connectionId: string) => string | undefined,
-  { budget = sessionLimits.totalBytes - sessionLimits.slackBytes, pinnedOnly = false, groups, connectionTargets, explorerExpansion, assertConnectionsReady, cache, activeWorkspace }: {
+  { budget = sessionLimits.totalBytes - sessionLimits.slackBytes, pinnedOnly = false, groups, connectionTargets, explorerExpansion, assertConnectionsReady, cache, activeWorkspace, ssisDocuments, ssisGroups, hasOpenSsisWorkspaces }: {
     budget?: number; pinnedOnly?: boolean; groups?: Pick<EditorGroupService, 'capture'>; connectionTargets?: Pick<ConnectionTargetService, 'exportWorkspace'>
     /** Object Explorer's expanded nodes per target (`ExplorerService.savedExpansion`), kept with the workspace for the next start. */
     explorerExpansion?: () => ReadonlyMap<string, readonly string[] | null>
@@ -89,6 +97,12 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
     cache?: KeptSessionCache
     /** Active main-window workspace (`'sql' | 'ssis'`) kept for lightweight Hot Exit restore. */
     activeWorkspace?: WorkspaceId
+    /** Open SSIS Studio document tabs for opaque Hot Exit v5 capture. */
+    ssisDocuments?: KeptSsisDocumentsSource
+    /** SSIS Studio editor groups layout for split/popout persistence. */
+    ssisGroups?: Pick<EditorGroupService, 'capture'>
+    /** Whether any SSIS Studio solution/project/standalone workspace is open (sets `keepAllSsisWorkspaces: true` ONLY when Hot Exit is ON). */
+    hasOpenSsisWorkspaces?: boolean
   } = {}): KeptSession {
   assertConnectionsReady?.()
   const { documents: tabs, activeId } = documents.getSnapshot(), written: SessionDocumentWrite[] = [], kept = new Set<string>()
@@ -96,7 +110,73 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
   const targetsNow = connectionTargets?.exportWorkspace(), capturedWorkspace = JSON.stringify(targetsNow)
   const workspace = targetsNow && explorerExpansion ? withExplorerExpansion(targetsNow, explorerExpansion()) : targetsNow, targetIds = new Set(workspace?.targets.map(target => target.id))
   const capturedAssociations = associations(tabs)
-  let used = workspace ? jsonUtf8Bytes(workspace) : 0, activeIndex = -1
+
+  // Capture opaque SSIS Studio tabs + split layout and reserve Main's worst-case SSIS serialization budget before allocating SQL tabs.
+  const ssisWritten: SsisSessionDocumentWrite[] = []
+  const ssisPlaces = new Map<string, number>()
+  let ssisActiveIndex = -1
+  if (ssisDocuments) {
+    const ssisSnap = ssisDocuments.getSnapshot()
+    for (const tab of ssisSnap.documents) {
+      if (ssisWritten.length >= sessionLimits.ssisDocuments) break
+      if (pinnedOnly && !tab.pinned) continue
+      if (tab.kind === 'semanticDiff') continue
+      if (!tab.solutionId) continue
+      let entry: SsisSessionDocumentWrite | undefined
+      if (tab.kind === 'overview') {
+        entry = { solutionId: tab.solutionId, kind: 'overview', ...(tab.pinned ? { pinned: true } : {}) }
+      } else if (tab.kind === 'package') {
+        if (!tab.packageId) continue
+        entry = {
+          solutionId: tab.solutionId,
+          kind: 'package',
+          ...(tab.projectId ? { projectId: tab.projectId } : {}),
+          packageId: tab.packageId,
+          ...(tab.pinned ? { pinned: true } : {})
+        }
+      } else if (tab.kind === 'script') {
+        const scriptSessionId = tab.scriptKey ? ssisDocuments.scriptSessionIdOf?.(tab.scriptKey) : undefined
+        if (!tab.projectId || !scriptSessionId) continue
+        entry = {
+          solutionId: tab.solutionId,
+          kind: 'script',
+          projectId: tab.projectId,
+          scriptSessionId,
+          ...(tab.pinned ? { pinned: true } : {})
+        }
+      } else if (tab.kind === 'projectParams' || tab.kind === 'envMatrix') {
+        if (!tab.projectId) continue
+        entry = {
+          solutionId: tab.solutionId,
+          kind: tab.kind,
+          projectId: tab.projectId,
+          ...(tab.pinned ? { pinned: true } : {})
+        }
+      } else if (tab.kind === 'connections') {
+        entry = {
+          solutionId: tab.solutionId,
+          kind: 'connections',
+          ...(tab.projectId ? { projectId: tab.projectId } : {}),
+          ...(tab.pinned ? { pinned: true } : {})
+        }
+      }
+      if (!entry) continue
+      if (tab.id === ssisSnap.activeId) ssisActiveIndex = ssisWritten.length
+      ssisPlaces.set(tab.id, ssisWritten.length)
+      ssisWritten.push(entry)
+    }
+  }
+  const ssisLayout = ssisWritten.length > 0 ? ssisGroups?.capture(id => ssisPlaces.get(id)) : undefined
+  const keepAllSsisWorkspaces = !pinnedOnly && Boolean(hasOpenSsisWorkspaces)
+  const ssisBudgetBytes = (ssisWritten.length > 0
+    ? jsonUtf8Bytes(ssisWritten) + ssisWritten.length * (sessionLimits.ssisRelativePathChars * 2 + 96)
+    : 0)
+    + (ssisLayout ? jsonUtf8Bytes(ssisLayout) + 32 : 0)
+    + (keepAllSsisWorkspaces || ssisWritten.length > 0
+      ? sessionLimits.ssisWorkspaces * (sessionLimits.pathChars + 48) + 128
+      : 0)
+
+  let used = (workspace ? jsonUtf8Bytes(workspace) : 0) + ssisBudgetBytes, activeIndex = -1
   for (const document of tabs) {
     const model = documents.getModel(document.id)
     if (written.length >= sessionLimits.documents) break
@@ -226,7 +306,10 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
       activeIndex,
       ...layout ? { groups: layout } : {},
       ...workspace ? { workspace } : {},
-      ...activeWorkspace ? { activeWorkspace } : {}
+      ...activeWorkspace ? { activeWorkspace } : {},
+      ...ssisWritten.length ? { ssisDocuments: ssisWritten, ssisActiveIndex } : {},
+      ...ssisLayout ? { ssisGroups: ssisLayout } : {},
+      ...keepAllSsisWorkspaces ? { keepAllSsisWorkspaces: true } : {}
     },
     kept,
     checkpointCurrent
@@ -242,7 +325,13 @@ export function reloadSession(documents: Pick<DocumentService, 'getSnapshot' | '
   if (busy) throw new Error('Wait for the current document operation to finish before reloading.')
   const kept = keptSession(documents, server, { ...options, pinnedOnly: !restoreQueries })
   requireKeptPins(tabs, kept.kept)
-  if (!kept.session.documents.length && !kept.session.workspace?.targets.length && kept.session.activeWorkspace !== 'ssis' && !hasSsisWorkspace) return
+  if (
+    !kept.session.documents.length
+    && !kept.session.workspace?.targets.length
+    && kept.session.activeWorkspace !== 'ssis'
+    && !hasSsisWorkspace
+    && !kept.session.ssisDocuments?.length
+  ) return
   return { session: kept.session, recoveryIds: [...kept.kept].map(id => recoveryId(id) ?? null) }
 }
 
@@ -258,8 +347,10 @@ export interface SessionRestoreOptions {
   readonly restoredJobs?: (tabId: string, jobs: NonNullable<RestoredSession['documents'][number]['jobs']>) => void
   /** Restores the previously active main-window workspace (`'sql' | 'ssis'`). */
   readonly restoreWorkspace?: (workspace: WorkspaceId) => void
-  /** Restores the previously open SSIS Studio solution/project/package via its opaque main-validated token. */
+  /** Restores the previously open SSIS Studio solution/project/package via its opaque main-validated token (legacy singular callback). */
   readonly restoreSsisWorkspace?: (token: string, displayName?: string) => void | Promise<void>
+  /** Restores multi-solution SSIS workspaces and split/pinned SSIS document tabs from Main-validated tokens. */
+  readonly restoreSsisSession?: (payload: RestoredSsisSessionPayload) => void | Promise<void>
   /** Runs inside the restore's own file task when it reopened nothing (also when it failed): the welcome query, which
    *  must come before a file the command line hands over meanwhile, since that open waits for this task. */
   readonly otherwise?: () => void
@@ -270,7 +361,7 @@ export interface SessionRestoreOptions {
  * goes to the file banner, and files that are gone are named there as a warning.
  */
 /** How many tabs the restore reopened, or -1 when it failed. */
-export async function restoreSession({ api, documents, files, groups, connectionTargets, resumeRecovery, restoredJobs, restoreWorkspace, restoreSsisWorkspace, otherwise }: SessionRestoreOptions): Promise<number> {
+export async function restoreSession({ api, documents, files, groups, connectionTargets, resumeRecovery, restoredJobs, restoreWorkspace, restoreSsisWorkspace, restoreSsisSession, otherwise }: SessionRestoreOptions): Promise<number> {
   if (!api.hotExit) return 0
   let opened = 0, failed = false
   await files.later(async () => {
@@ -313,7 +404,21 @@ export async function restoreSession({ api, documents, files, groups, connection
       if (restored.groups && groups) groups.restore(restored.groups, place => ids[place])
       if (active) documents.activate(active)
       if (restored.activeWorkspace) restoreWorkspace?.(restored.activeWorkspace)
-      if (restored.ssisRestoreToken) void Promise.resolve(restoreSsisWorkspace?.(restored.ssisRestoreToken, restored.ssisRestoreName)).catch(() => {})
+      if (restored.ssisWorkspaces?.length || restored.ssisRestoreToken) {
+        if (restoreSsisSession) {
+          void Promise.resolve(restoreSsisSession({
+            ...(restored.ssisWorkspaces?.length ? { ssisWorkspaces: restored.ssisWorkspaces } : {}),
+            ...(restored.ssisActiveWorkspaceIndex !== undefined ? { ssisActiveWorkspaceIndex: restored.ssisActiveWorkspaceIndex } : {}),
+            ...(restored.ssisDocuments?.length ? { ssisDocuments: restored.ssisDocuments } : {}),
+            ...(restored.ssisActiveIndex !== undefined ? { ssisActiveIndex: restored.ssisActiveIndex } : {}),
+            ...(restored.ssisGroups ? { ssisGroups: restored.ssisGroups } : {}),
+            ...(restored.ssisRestoreToken ? { ssisRestoreToken: restored.ssisRestoreToken } : {}),
+            ...(restored.ssisRestoreName ? { ssisRestoreName: restored.ssisRestoreName } : {})
+          })).catch(() => {})
+        } else if (restored.ssisRestoreToken) {
+          void Promise.resolve(restoreSsisWorkspace?.(restored.ssisRestoreToken, restored.ssisRestoreName)).catch(() => {})
+        }
+      }
       if (restored.restoreGeneration !== undefined) unwrap(await api.finishSessionRestore(restored.restoreGeneration))
     } finally { await files.release(registered) }
     if (problems.length) files.reportError(problems.join(' '), 'warning')

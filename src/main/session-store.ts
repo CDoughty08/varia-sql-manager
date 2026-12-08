@@ -3,7 +3,7 @@ import { chmod, mkdir, readdir, rename, rm, stat, utimes } from 'node:fs/promise
 import { join } from 'node:path'
 import { z } from 'zod'
 import { documentKinds, type DocumentKind } from '../shared/contracts'
-import { isKeptCustomKind, keptCustomKinds, keptCustomMaxChars, sessionLimits, ssisSessionKinds, type KeptCustomKind, type RestoredDocument, type SessionWrite, type SsisSessionKind } from '../shared/files/session'
+import { isKeptCustomKind, isValidSsisRelativePath, keptCustomKinds, keptCustomMaxChars, sessionLimits, ssisSessionDocumentKinds, ssisSessionKinds, type KeptCustomKind, type RestoredDocument, type SessionWrite, type SsisSessionKind } from '../shared/files/session'
 import { workspaceIds } from '../shared/workspace'
 import { editorGroupsLayoutSchema, layoutViews, remapEditorGroups } from '../shared/editor-groups'
 import { connectionWorkspaceSchema } from '../shared/connection-targets'
@@ -61,6 +61,23 @@ const targetsPresent = (session: { documents: readonly { targetId?: string; mult
   return session.documents.every(document => (!document.targetId || providers.has(document.targetId))
     && (document.multiTargets ?? []).every(target => !target.targetId || providers.get(target.targetId) === target.provider))
 }
+const ssisRelativePathSchema = z.string().min(1).max(sessionLimits.ssisRelativePathChars).refine(isValidSsisRelativePath, 'Invalid SSIS relative path.')
+const ssisDocumentWriteSchema = z.object({
+  solutionId: z.uuid(),
+  kind: z.enum(ssisSessionDocumentKinds),
+  projectId: z.uuid().optional(),
+  packageId: z.uuid().optional(),
+  scriptSessionId: z.string().min(1).max(128).optional(),
+  pinned: z.boolean().optional()
+}).strict().refine(doc => {
+  if (doc.kind === 'overview') return doc.projectId === undefined && doc.packageId === undefined && doc.scriptSessionId === undefined
+  if (doc.kind === 'package') return doc.packageId !== undefined && doc.scriptSessionId === undefined
+  if (doc.kind === 'script') return doc.projectId !== undefined && doc.scriptSessionId !== undefined && doc.packageId === undefined
+  if (doc.kind === 'projectParams' || doc.kind === 'envMatrix') return doc.projectId !== undefined && doc.packageId === undefined && doc.scriptSessionId === undefined
+  if (doc.kind === 'connections') return doc.packageId === undefined && doc.scriptSessionId === undefined
+  return false
+}, 'Invalid SSIS session document reference.')
+
 /** varia:session-write: the tabs in strip order. Only a clean tab with a file may leave its text out (it reopens from the file). */
 export const sessionWriteSchema = z.object({
   documents: z.array(z.object({ ...providerFields, ...multiFields, fileId: z.uuid().optional() }).strict()
@@ -73,14 +90,35 @@ export const sessionWriteSchema = z.object({
   activeIndex: z.int().min(-1).max(sessionLimits.documents - 1),
   groups: editorGroupsLayoutSchema.optional(),
   workspace: connectionWorkspaceSchema.optional(),
-  activeWorkspace: z.enum(workspaceIds).optional()
+  activeWorkspace: z.enum(workspaceIds).optional(),
+  ssisDocuments: z.array(ssisDocumentWriteSchema).max(sessionLimits.ssisDocuments).optional(),
+  ssisActiveIndex: z.int().min(-1).max(sessionLimits.ssisDocuments - 1).optional(),
+  ssisGroups: editorGroupsLayoutSchema.optional(),
+  keepAllSsisWorkspaces: z.boolean().optional()
 }).strict().refine(session => !session.groups || layoutViews(session.groups).every(view => view < session.documents.length), 'An editor group names a query that is not kept.')
   .refine(targetsPresent, 'A query names a connection target that is not kept.')
+  .refine(session => session.ssisActiveIndex === undefined || session.ssisActiveIndex <= (session.ssisDocuments?.length ?? 0) - 1, 'The active SSIS document index is out of range.')
+  .refine(session => !session.ssisGroups || layoutViews(session.ssisGroups).every(view => view < (session.ssisDocuments?.length ?? 0)), 'An SSIS editor group names a document that is not kept.')
 
 const ssisWorkspaceRecordSchema = z.object({
   kind: z.enum(ssisSessionKinds),
   path: z.string().min(1).max(sessionLimits.pathChars)
 }).strict()
+
+const ssisDocumentRecordSchema = z.object({
+  workspaceIndex: z.int().min(0).max(sessionLimits.ssisWorkspaces - 1),
+  kind: z.enum(ssisSessionDocumentKinds),
+  projectRelativePath: ssisRelativePathSchema.optional(),
+  relativePath: ssisRelativePathSchema.optional(),
+  pinned: z.boolean().optional()
+}).strict().refine(doc => {
+  if (doc.kind === 'overview') return doc.projectRelativePath === undefined && doc.relativePath === undefined
+  if (doc.kind === 'package') return doc.relativePath !== undefined
+  if (doc.kind === 'script') return doc.projectRelativePath !== undefined && doc.relativePath !== undefined
+  if (doc.kind === 'projectParams' || doc.kind === 'envMatrix') return doc.projectRelativePath !== undefined && doc.relativePath === undefined
+  if (doc.kind === 'connections') return doc.relativePath === undefined
+  return false
+}, 'Invalid SSIS session document entry.')
 
 /** `session.json`: what main wrote at the last close, with each file's path in place of its id. */
 const recordFields = { savedAt: z.iso.datetime(),
@@ -109,8 +147,8 @@ const v3RecordSchema = z.object({
     .refine(document => document.text !== undefined || (!!document.path && !document.dirty))
     .refine(document => document.fileSha256 === undefined || (!!document.path && document.text !== undefined))).max(sessionLimits.documents),
 }).strict().refine(session => !session.groups || layoutViews(session.groups).every(view => view < session.documents.length)).refine(targetsPresent)
-/** Version 4: version 3 with multi-server / cross-engine tab targets (`multiMode`, `multiTargets`, `crossView`) and lightweight SSIS Studio workspace restore. */
-const recordSchema = z.object({
+/** Version 4: version 3 with multi-server / cross-engine tab targets (`multiMode`, `multiTargets`, `crossView`) and singular SSIS Studio workspace restore. */
+const v4RecordSchema = z.object({
   ...recordFields,
   version: z.literal(4),
   workspace: connectionWorkspaceSchema.optional(),
@@ -123,21 +161,59 @@ const recordSchema = z.object({
     .refine(document => document.text !== undefined || (!!document.path && !document.dirty))
     .refine(document => document.fileSha256 === undefined || (!!document.path && document.text !== undefined))).max(sessionLimits.documents),
 }).strict().refine(session => !session.groups || layoutViews(session.groups).every(view => view < session.documents.length)).refine(targetsPresent)
-/** Version 1 has only server hints. Migration cannot infer an account or manufacture a target association. Versions 1, 2
- *  and 3 read as version 4 (version 1 and 2 with every tab SQL Server's). */
+/** Version 5: version 4 with multi-solution SSIS workspaces (`ssisWorkspaces`, `ssisActiveWorkspaceIndex`) and SSIS document tabs/groups (`ssisDocuments`, `ssisActiveIndex`, `ssisGroups`). */
+const recordSchema = z.object({
+  ...recordFields,
+  version: z.literal(5),
+  workspace: connectionWorkspaceSchema.optional(),
+  seal: workspaceSealSchema.optional(),
+  activeWorkspace: z.enum(workspaceIds).optional(),
+  ssisWorkspaces: z.array(ssisWorkspaceRecordSchema).max(sessionLimits.ssisWorkspaces).optional(),
+  ssisActiveWorkspaceIndex: z.int().min(-1).max(sessionLimits.ssisWorkspaces - 1).optional(),
+  ssisDocuments: z.array(ssisDocumentRecordSchema).max(sessionLimits.ssisDocuments).optional(),
+  ssisActiveIndex: z.int().min(-1).max(sessionLimits.ssisDocuments - 1).optional(),
+  ssisGroups: editorGroupsLayoutSchema.optional(),
+  documents: z.array(z.object({
+    ...providerFields, ...multiFields, ...fileFields
+  }).strict().refine(fits).refine(associated).refine(databaseFits).refine(customShaped).refine(multiShaped)
+    .refine(document => document.text !== undefined || (!!document.path && !document.dirty))
+    .refine(document => document.fileSha256 === undefined || (!!document.path && document.text !== undefined))).max(sessionLimits.documents),
+}).strict()
+  .refine(session => !session.groups || layoutViews(session.groups).every(view => view < session.documents.length))
+  .refine(targetsPresent)
+  .refine(session => session.ssisActiveWorkspaceIndex === undefined || session.ssisActiveWorkspaceIndex <= (session.ssisWorkspaces?.length ?? 0) - 1, 'The active SSIS workspace index is out of range.')
+  .refine(session => (session.ssisDocuments ?? []).every(doc => doc.workspaceIndex < (session.ssisWorkspaces?.length ?? 0)), 'An SSIS document references a workspace that is not kept.')
+  .refine(session => session.ssisActiveIndex === undefined || session.ssisActiveIndex <= (session.ssisDocuments?.length ?? 0) - 1, 'The active SSIS document index is out of range.')
+  .refine(session => !session.ssisGroups || layoutViews(session.ssisGroups).every(view => view < (session.ssisDocuments?.length ?? 0)), 'An SSIS editor group names a document that is not kept.')
+/** Version 1 has only server hints. Migration cannot infer an account or manufacture a target association. Versions 1–4
+ *  read as version 5 (mapping v4 singular `ssisWorkspace` to `ssisWorkspaces: [ssisWorkspace]`). */
 export const storedSessionSchema = z.union([
   recordSchema,
-  v3RecordSchema.transform(record => ({ ...record, version: 4 as const })),
-  v2RecordSchema.transform(record => ({ ...record, version: 4 as const })),
-  legacyRecordSchema.transform(record => ({ ...record, version: 4 as const }))
+  v4RecordSchema.transform(record => {
+    const { ssisWorkspace, ...rest } = record
+    return {
+      ...rest,
+      version: 5 as const,
+      ...ssisWorkspace ? { ssisWorkspaces: [ssisWorkspace], ssisActiveWorkspaceIndex: 0 } : {}
+    }
+  }),
+  v3RecordSchema.transform(record => ({ ...record, version: 5 as const })),
+  v2RecordSchema.transform(record => ({ ...record, version: 5 as const })),
+  legacyRecordSchema.transform(record => ({ ...record, version: 5 as const }))
 ])
 export type SessionRecord = z.infer<typeof recordSchema>
 export type SessionRecordDocument = SessionRecord['documents'][number]
+export type SessionRecordSsisWorkspace = NonNullable<SessionRecord['ssisWorkspaces']>[number]
+export type SessionRecordSsisDocument = NonNullable<SessionRecord['ssisDocuments']>[number]
 /** What `write` takes: the page's request with main's paths and disk baselines in place of file ids. */
-export type SessionInput = Omit<SessionWrite, 'documents'> & {
+export type SessionInput = Omit<SessionWrite, 'documents' | 'ssisDocuments' | 'keepAllSsisWorkspaces'> & {
   readonly documents: readonly (Omit<SessionWrite['documents'][number], 'fileId'> & Pick<SessionRecordDocument, 'path' | 'fileSha256'>)[]
   readonly seal?: WorkspaceSeal
+  /** Legacy singular SSIS workspace input; normalized into `ssisWorkspaces` when `ssisWorkspaces` is omitted. */
   readonly ssisWorkspace?: { readonly kind: SsisSessionKind; readonly path: string }
+  readonly ssisWorkspaces?: readonly SessionRecordSsisWorkspace[]
+  readonly ssisActiveWorkspaceIndex?: number
+  readonly ssisDocuments?: readonly SessionRecordSsisDocument[]
 }
 
 /** Why a write was refused at the cap; a fixed sentence, as the banner shows it. */
@@ -205,8 +281,50 @@ export function encodeSession(session: SessionInput, options: SessionStoreOption
   // The groups follow their documents to their places in the record; a group of tabs left out goes.
   const places = new Map(reopens.map(({ index }, place) => [index, place]))
   const groups = session.groups ? remapEditorGroups(session.groups, index => places.get(index)) : undefined
+
+  const rawSsisWorkspaces = session.ssisWorkspaces ?? (session.ssisWorkspace ? [session.ssisWorkspace] : [])
+  const keptSsisWorkspaces: SessionRecordSsisWorkspace[] = []
+  const ssisWorkspacePlaces = new Map<number, number>()
+  for (let i = 0; i < rawSsisWorkspaces.length && keptSsisWorkspaces.length < sessionLimits.ssisWorkspaces; i++) {
+    const ws = rawSsisWorkspaces[i]!
+    if (!ws.path || ws.path.length > sessionLimits.pathChars) continue
+    ssisWorkspacePlaces.set(i, keptSsisWorkspaces.length)
+    keptSsisWorkspaces.push({ kind: ws.kind, path: ws.path })
+  }
+  const ssisActiveWorkspaceIndex = keptSsisWorkspaces.length > 0
+    ? (session.ssisActiveWorkspaceIndex !== undefined
+        ? (ssisWorkspacePlaces.get(session.ssisActiveWorkspaceIndex) ?? -1)
+        : (session.ssisWorkspace && !session.ssisWorkspaces ? 0 : undefined))
+    : undefined
+
+  const keptSsisDocuments: SessionRecordSsisDocument[] = []
+  const ssisDocPlaces = new Map<number, number>()
+  for (let i = 0; i < (session.ssisDocuments?.length ?? 0) && keptSsisDocuments.length < sessionLimits.ssisDocuments; i++) {
+    const doc = session.ssisDocuments![i]!
+    const wsPlace = ssisWorkspacePlaces.get(doc.workspaceIndex)
+    if (wsPlace === undefined) continue
+    if (doc.projectRelativePath !== undefined && !isValidSsisRelativePath(doc.projectRelativePath)) continue
+    if (doc.relativePath !== undefined && !isValidSsisRelativePath(doc.relativePath)) continue
+    const candidate: SessionRecordSsisDocument = {
+      workspaceIndex: wsPlace,
+      kind: doc.kind,
+      ...doc.projectRelativePath !== undefined ? { projectRelativePath: doc.projectRelativePath } : {},
+      ...doc.relativePath !== undefined ? { relativePath: doc.relativePath } : {},
+      ...doc.pinned ? { pinned: true } : {}
+    }
+    if (!ssisDocumentRecordSchema.safeParse(candidate).success) continue
+    ssisDocPlaces.set(i, keptSsisDocuments.length)
+    keptSsisDocuments.push(candidate)
+  }
+  const ssisGroups = session.ssisGroups && keptSsisDocuments.length > 0
+    ? remapEditorGroups(session.ssisGroups, index => ssisDocPlaces.get(index))
+    : undefined
+  const ssisActiveIndex = keptSsisDocuments.length > 0 && session.ssisActiveIndex !== undefined
+    ? (ssisDocPlaces.get(session.ssisActiveIndex) ?? -1)
+    : undefined
+
   const record: SessionRecord = {
-    version: 4, savedAt: (options.now?.() ?? new Date()).toISOString(), activeIndex: reopens.findIndex(({ index }) => index === session.activeIndex),
+    version: 5, savedAt: (options.now?.() ?? new Date()).toISOString(), activeIndex: reopens.findIndex(({ index }) => index === session.activeIndex),
     documents: reopens.map(({ document }) => ({
       name: document.name, ...document.baseName ? { baseName: document.baseName } : {}, kind: document.kind, eol: document.eol, dirty: document.dirty,
       ...document.pinned ? { pinned: true } : {},
@@ -230,7 +348,11 @@ export function encodeSession(session: SessionInput, options: SessionStoreOption
     ...groups ? { groups } : {},
     ...session.workspace ? { workspace: session.workspace, ...session.seal ? { seal: session.seal } : {} } : {},
     ...session.activeWorkspace ? { activeWorkspace: session.activeWorkspace } : {},
-    ...session.ssisWorkspace && session.ssisWorkspace.path.length <= sessionLimits.pathChars ? { ssisWorkspace: session.ssisWorkspace } : {}
+    ...keptSsisWorkspaces.length ? { ssisWorkspaces: keptSsisWorkspaces } : {},
+    ...ssisActiveWorkspaceIndex !== undefined ? { ssisActiveWorkspaceIndex } : {},
+    ...keptSsisDocuments.length ? { ssisDocuments: keptSsisDocuments } : {},
+    ...ssisActiveIndex !== undefined ? { ssisActiveIndex } : {},
+    ...ssisGroups ? { ssisGroups } : {}
   }
   recordSchema.parse(record)
   const bytes = Buffer.from(JSON.stringify(record) + '\n')
@@ -389,7 +511,14 @@ export class SessionStore {
       const data: SessionRecord = parsed.data
       const record: SessionRecord = this.options.pathsRefused
         ? (() => {
-            const { ssisWorkspace: _refusedSsis, ...rest } = data
+            const {
+              ssisWorkspaces: _refusedSsisWorkspaces,
+              ssisActiveWorkspaceIndex: _refusedSsisActiveWorkspaceIndex,
+              ssisDocuments: _refusedSsisDocuments,
+              ssisActiveIndex: _refusedSsisActiveIndex,
+              ssisGroups: _refusedSsisGroups,
+              ...rest
+            } = data
             return { ...rest, documents: data.documents.map(withoutFile) }
           })()
         : data

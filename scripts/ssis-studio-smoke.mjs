@@ -4,13 +4,16 @@ import { join, resolve } from 'node:path'
 import { variaScriptSdkDisplayName } from '../src/shared/backend-tfm.ts'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
+  activeGroupEditorText,
   backendReady,
   clickToClose,
   dialogClosed,
   dialogWindow,
   dockQueryPopoutBack,
+  documentTab,
   editorSurface,
   editorText,
+  editorTextbox,
   expectEditorShown,
   menubar,
   menuItemNames,
@@ -1368,15 +1371,67 @@ try {
   await dialogClosed(importWin, /Import SSIS Project/)
   console.log('SSIS Studio smoke [11/12]: Pure-.NET .ispac build, untouched .dtsx, and Deploy/Import OS DialogWindows verified.')
 
-  // 12. Hot-Exit SSIS reopen: reopen Finance Prod (ContosoEtl.sln), quit cleanly, relaunch on same profile, and verify non-blank restore with persisted alias.
+  // 12. PR 8 — Cross-Workspace SQL Isolation + Multi-Solution Hot Exit v5 (2 solutions + colors/aliases/favorites + split/pinned SSIS tabs),
+  //     plus Hot-Exit-OFF pinned-only parity & locked encrypted project graceful skip.
+  // 12a. Seed an edited, pinned SQL query in SQL Workbench and verify SSIS Studio multi-solution + split/pin + Hot Exit v5 never disturbs it.
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
+  const sqlIsolationMarker = "SELECT 'sql-isolation-intact' AS marker"
+  await editorTextbox(page).first().focus()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.insertText(sqlIsolationMarker)
+  await expect.poll(async () => (await activeGroupEditorText(page)).replaceAll('\u00a0', ' ')).toContain('sql-isolation-intact')
+  const firstSqlTab = documentTab(page, /.+/).first()
+  await firstSqlTab.getByRole('button', { name: /^Pin / }).click()
+  await expect(firstSqlTab.getByRole('button', { name: /^Unpin / })).toBeVisible({ timeout: 10_000 })
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(page.locator('[data-workspace="ssis"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
+
+  // Open BOTH Finance Prod (ContosoEtl) and Ops Staging (NorthwindOps) from Favorites.
   await startPage.getByRole('button', { name: /Finance Prod/ }).first().click()
   await expect(overview).toBeVisible({ timeout: 20_000 })
   await expect(overview.getByRole('heading', { level: 1 })).toHaveText('Finance Prod')
+  await expect(favBand).toBeVisible({ timeout: 10_000 })
+  await favBand.getByRole('button', { name: /Ops Staging/ }).first().click()
+  await expect(solutionRoots).toHaveCount(2, { timeout: 20_000 })
 
+  // Open LoadSales.dtsx (Finance Prod — expand SalesEtl's SSIS Packages folder if collapsed) and pin it, plus open RefreshOps.dtsx (Ops Staging) and split it right into Group 2.
+  const salesPkgsFolder12 = explorerPane.locator('[role="treeitem"]', { hasText: /^SSIS Packages\s*2/ }).first()
+  if ((await salesPkgsFolder12.getAttribute('aria-expanded')) !== 'true') {
+    await salesPkgsFolder12.click()
+  }
+  const loadSalesRow12 = explorerPane.locator('[role="treeitem"]', { hasText: 'LoadSales.dtsx' }).first()
+  await expect(loadSalesRow12).toBeVisible({ timeout: 10_000 })
+  await loadSalesRow12.dblclick()
+  const loadSalesTab12 = ssisDocumentTab(page, /LoadSales\.dtsx/).first()
+  await expect(loadSalesTab12).toBeVisible({ timeout: 15_000 })
+  await loadSalesTab12.getByRole('button', { name: /Pin LoadSales\.dtsx/ }).click()
+  await expect(loadSalesTab12.getByRole('button', { name: /Unpin LoadSales\.dtsx/ })).toBeVisible({ timeout: 10_000 })
+
+  const refreshOpsRow12 = explorerPane.locator('[role="treeitem"]', { hasText: 'RefreshOps.dtsx' }).first()
+  await expect(refreshOpsRow12).toBeVisible({ timeout: 10_000 })
+  await refreshOpsRow12.dblclick()
+  const refreshOpsTab12 = ssisDocumentTab(page, /RefreshOps\.dtsx/).first()
+  await expect(refreshOpsTab12).toBeVisible({ timeout: 15_000 })
+  await refreshOpsTab12.click({ button: 'right' })
+  const splitMenu12 = openMenus(page).first()
+  await expect(splitMenu12).toBeVisible()
+  await splitMenu12.getByRole('menuitem', { name: 'Split Right', exact: true }).click()
+  await expect(ssisEditorGroups(page)).toHaveCount(2, { timeout: 10_000 })
+
+  // Quit cleanly and verify on-disk WorkbenchSession/session.json is v5 with 2 solutions, split groups, and zero .dtsx XML blobs.
   const exited = new Promise(done => application.process().once('exit', done))
   await application.evaluate(({ app }) => { setImmediate(() => app.quit()) })
   await exited
   application = null
+
+  const sessionJsonRaw = await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8')
+  expect(sessionJsonRaw).not.toContain('<DTS:Executable')
+  const sessionJson = JSON.parse(sessionJsonRaw)
+  expect(sessionJson.version).toBe(5)
+  expect(sessionJson.ssisWorkspaces).toHaveLength(2)
+  expect(sessionJson.ssisDocuments.length).toBeGreaterThanOrEqual(2)
+  expect(sessionJson.ssisGroups).toBeDefined()
 
   const reopenStartMs = Date.now()
   application = await electron.launch(launchOptions)
@@ -1384,16 +1439,101 @@ try {
   page.setDefaultTimeout(15000)
   page.on('pageerror', error => failures.push(error.message))
 
-  // First paint / shell chrome must appear immediately (non-blank) while Hot-Exit restores the SSIS workspace.
+  // First paint / shell chrome must appear immediately (non-blank) while Hot Exit v5 restores BOTH solutions and split/pinned tabs.
   await expect(page.getByRole('banner')).toBeVisible({ timeout: 15_000 })
   await expect(page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { name: 'SSIS Studio' })).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 })
-  const reopenedOverview = page.getByRole('main', { name: 'SSIS Solution Overview' })
-  await expect(reopenedOverview).toBeVisible({ timeout: 20_000 })
-  await expect(reopenedOverview.getByRole('heading', { level: 1 })).toHaveText('Finance Prod')
+  const reopenedExplorer = ssisPane(page, 'solutionExplorer')
+  const reopenedRoots = reopenedExplorer.locator('[role="tree"] [data-ssis-node-kind="solution"]')
+  await expect(reopenedRoots).toHaveCount(2, { timeout: 25_000 })
+  await expect(reopenedExplorer.locator('[data-ssis-favorites-band]')).toContainText('Finance Prod')
+  await expect(reopenedExplorer.locator('[data-ssis-favorites-band]')).toContainText('Ops Staging')
+  await expect(ssisEditorGroups(page)).toHaveCount(2, { timeout: 20_000 })
+  const restoredLoadSalesTab = ssisDocumentTab(page, /LoadSales\.dtsx/).first()
+  const restoredRefreshOpsTab = ssisDocumentTab(page, /RefreshOps\.dtsx/).first()
+  await expect(restoredLoadSalesTab).toBeVisible({ timeout: 20_000 })
+  await expect(restoredRefreshOpsTab).toBeVisible({ timeout: 20_000 })
+  await expect(restoredLoadSalesTab.getByRole('button', { name: /Unpin LoadSales\.dtsx/ })).toBeVisible({ timeout: 10_000 })
+  // Distinct root colors survived Hot Exit v5 restore.
+  const restoredAccentA = await restoredLoadSalesTab.locator('[data-tab-accent]').first().evaluate(el => getComputedStyle(el).getPropertyValue('--tab-accent').trim())
+  const restoredAccentB = await restoredRefreshOpsTab.locator('[data-tab-accent]').first().evaluate(el => getComputedStyle(el).getPropertyValue('--tab-accent').trim())
+  expect(restoredAccentA).toBeTruthy()
+  expect(restoredAccentB).toBeTruthy()
+  expect(restoredAccentA).not.toBe(restoredAccentB)
   // Persisted SSIS inner-panel split sizes survive full application reload.
   expect(await page.evaluate(() => localStorage.getItem('varia.split.ssis.pkg.outputDock'))).toBe(persistedTimelineSize)
   const reopenElapsedMs = Date.now() - reopenStartMs
-  console.log(`SSIS Studio smoke [12/12]: Hot-Exit SSIS reopen restored ContosoEtl non-blockingly in ${reopenElapsedMs}ms.`)
+  console.log(`SSIS Studio smoke [12a/12]: Hot Exit v5 restored 2 colored solutions + split/pinned tabs in ${reopenElapsedMs}ms.`)
+
+  // Optional live visual sign-off screenshot capture (Dark & Light at 1920x1080) when VARIA_SSIS_SCREENSHOT_DIR is set.
+  if (process.env.VARIA_SSIS_SCREENSHOT_DIR) {
+    await resizeContent(application, page, 1920, 1080)
+    await expect(ssisEditorGroups(page)).toHaveCount(2, { timeout: 10_000 })
+    await page.screenshot({ path: join(process.env.VARIA_SSIS_SCREENSHOT_DIR, 'pr8-ssis-hot-exit-v5-dark.png') })
+    await page.evaluate(() => window.varia.setThemePreference({ mode: 'light' }))
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('light', { timeout: 10_000 })
+    await page.screenshot({ path: join(process.env.VARIA_SSIS_SCREENSHOT_DIR, 'pr8-ssis-hot-exit-v5-light.png') })
+    await page.evaluate(() => window.varia.setThemePreference({ mode: 'dark' }))
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('dark', { timeout: 10_000 })
+  }
+
+  // Verify SQL Workbench tab & pin survived SSIS multi-solution open/split/pin/Hot-Exit completely intact.
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
+  await expect.poll(async () => (await activeGroupEditorText(page)).replaceAll('\u00a0', ' ')).toContain('sql-isolation-intact')
+  await expect(documentTab(page, /.+/).first().getByRole('button', { name: /^Unpin / })).toBeVisible({ timeout: 10_000 })
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(page.locator('[data-workspace="ssis"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
+
+  // 12b. Hot-Exit-OFF pinned-only parity + locked encrypted project graceful skip.
+  // Open Project.params of unlocked encrypted project-sensitive-aes256 (sorted first under Finance Prod) and pin it (LoadSales.dtsx is also pinned; Ops Staging tabs stay unpinned).
+  const encProjNode = reopenedExplorer.locator('[role="treeitem"]', { hasText: 'project-sensitive-aes256' }).first()
+  await expect(encProjNode).toBeVisible({ timeout: 10_000 })
+  if ((await encProjNode.getAttribute('aria-expanded')) !== 'true') {
+    await encProjNode.click()
+  }
+  const encProjectParamsRow = reopenedExplorer.locator('[role="treeitem"]', { hasText: 'Project.params' }).first()
+  await expect(encProjectParamsRow).toBeVisible({ timeout: 10_000 })
+  await encProjectParamsRow.dblclick()
+  const encParamsTab = ssisDocumentTab(page, /Project\.params — project-sensitive-aes256/).first()
+  await expect(encParamsTab).toBeVisible({ timeout: 15_000 })
+  await encParamsTab.getByRole('button', { name: /Pin Project\.params/ }).click()
+  await expect(encParamsTab.getByRole('button', { name: /Unpin Project\.params/ })).toBeVisible({ timeout: 10_000 })
+
+  // Turn Hot Exit OFF (pinnedOnly) and quit cleanly.
+  expect(await page.evaluate(() => window.varia.updateSettings({ 'environment.documents.hotExit': false }))).toMatchObject({ ok: true })
+  const exitedPinnedOnly = new Promise(done => application.process().once('exit', done))
+  await application.evaluate(({ app }) => { setImmediate(() => app.quit()) })
+  await exitedPinnedOnly
+  application = null
+
+  // Fail-closed check: only ContosoEtl.sln (owning pinned tabs) was kept; unpinned NorthwindOps.sln was NOT written.
+  const pinnedOnlySession = JSON.parse(await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
+  expect(pinnedOnlySession.version).toBe(5)
+  expect(pinnedOnlySession.ssisWorkspaces).toHaveLength(1)
+  expect(pinnedOnlySession.ssisDocuments.every(d => d.pinned === true)).toBe(true)
+
+  // Delete saved vault passwords so project-sensitive-aes256 reopens in `state: 'locked'` and triggers graceful skip + single notice.
+  await rm(join(profile, 'ssis-project-passwords.json'), { force: true })
+
+  application = await electron.launch(launchOptions)
+  page = await application.firstWindow()
+  page.setDefaultTimeout(15000)
+  page.on('pageerror', error => failures.push(error.message))
+
+  // With Hot Exit OFF, Main opens on SQL Workbench (not hijacked by background pinned SSIS restore).
+  await expect(page.getByRole('banner')).toBeVisible({ timeout: 15_000 })
+  await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true', { timeout: 15_000 })
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(page.locator('[data-workspace="ssis"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
+
+  // Only Finance Prod restored; Ops Staging was excluded; LoadSales.dtsx is pinned; locked encrypted project tab skipped with a single non-blocking notice.
+  const pinnedExplorer = ssisPane(page, 'solutionExplorer')
+  await expect(pinnedExplorer.locator('[role="tree"] [data-ssis-node-kind="solution"]')).toHaveCount(1, { timeout: 25_000 })
+  await expect(ssisDocumentTab(page, /LoadSales\.dtsx/).first()).toBeVisible({ timeout: 20_000 })
+  await expect(ssisDocumentTab(page, /RefreshOps\.dtsx/)).toHaveCount(0)
+  await expect(ssisDocumentTab(page, /Project\.params — project-sensitive-aes256/)).toHaveCount(0)
+  await expect(page.locator('body')).toContainText(/Some SSIS Studio items could not be restored.*locked project/i, { timeout: 15_000 })
+  console.log('SSIS Studio smoke [12b/12]: Hot-Exit-OFF pinned-only parity, SQL isolation, and locked-project graceful skip verified.')
 
   expect(failures).toEqual([])
 } finally {
