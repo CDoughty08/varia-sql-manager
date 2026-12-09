@@ -1,6 +1,8 @@
 using System.Data;
 using System.Data.Common;
+using System.Globalization;
 using Microsoft.Data.SqlClient;
+using Varia.Ssis.Core.Expressions;
 using Varia.Ssis.Engine.DataFlow.Destinations;
 using Varia.Ssis.Engine.Tasks;
 
@@ -128,9 +130,25 @@ public sealed class LookupOperator : IPipelineOperator
             DbCommand? preparedLookupCmd = null;
             DbParameter[]? preparedLookupParams = null;
 
+            if (cacheType == CacheFull && joinKeys.Count == 1
+                && input.Schema[joinKeys[0].InputOrdinal].DataType.Kind is SsisDataTypeKind.Str or SsisDataTypeKind.Wstr or SsisDataTypeKind.I4 or SsisDataTypeKind.I8)
+            {
+                // P3 Fast Path: Single-key FullCache with typed Dictionary + pre-converted reference columns + zero-copy ShareAs when all rows in a batch match!
+                // If reference key metadata is incompatible, the already-open reader is handed directly to LoadFullCacheFromReaderAsync so sqlCommand runs strictly once.
+                var (fastMatched, fallbackCache) = await TryExecuteSingleKeyFullCacheAsync(
+                    conn, sqlCommand, joinKeys, copyCols, commandTimeout, maxFullCacheBytes,
+                    input, matchOut, noMatchOut, errorOut, matchSchema, noMatchSchema, errSchema,
+                    matchBaseMap, noMatchMap, errMap, noMatchBehavior, errDisp, context, cancellationToken).ConfigureAwait(false);
+                if (fastMatched.HasValue)
+                {
+                    return fastMatched.Value;
+                }
+                fullCache = fallbackCache;
+            }
+
             if (cacheType == CacheFull)
             {
-                fullCache = await LoadFullCacheAsync(
+                fullCache ??= await LoadFullCacheAsync(
                     conn,
                     sqlCommand,
                     joinKeys,
@@ -343,6 +361,10 @@ public sealed class LookupOperator : IPipelineOperator
                                 noMatchBatch = new PipelineBatch(noMatchSchema, batchCap);
                             }
                         }
+                        else if (noMatchBehavior == NoMatchRedirectToNoMatch)
+                        {
+                            // Drop unmatched row silently when NoMatch output is unconnected.
+                        }
                         else
                         {
                             var decision = ErrorDispositionEngine.Evaluate(
@@ -435,11 +457,23 @@ public sealed class LookupOperator : IPipelineOperator
         string componentName,
         CancellationToken ct)
     {
-        var map = new Dictionary<OrdinalKey, object?[]>();
         await using var cmd = conn.CreateCommand();
         if (commandTimeout >= 0) cmd.CommandTimeout = commandTimeout;
         cmd.CommandText = sqlCommand;
+        using var cancelReg = ct.Register(() => { try { cmd.Cancel(); } catch { } });
         await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.Default, ct).ConfigureAwait(false);
+        return await LoadFullCacheFromReaderAsync(reader, joinKeys, copyCols, maxCacheBytes, componentName, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<Dictionary<OrdinalKey, object?[]>> LoadFullCacheFromReaderAsync(
+        DbDataReader reader,
+        IReadOnlyList<JoinKeyBinding> joinKeys,
+        IReadOnlyList<CopyColBinding> copyCols,
+        long maxCacheBytes,
+        string componentName,
+        CancellationToken ct)
+    {
+        var map = new Dictionary<OrdinalKey, object?[]>();
 
         // H-43: Resolve ONLY join-key and copied-column reader ordinals ONCE before scanning rows,
         // avoiding per-row Dictionary allocations and discarding unused reference columns.
@@ -680,5 +714,660 @@ public sealed class LookupOperator : IPipelineOperator
         }
 
         return list;
+    }
+
+    private static bool IsExactIntegerCompatibleFieldType(Type t) =>
+        t == typeof(int) || t == typeof(long) || t == typeof(short) || t == typeof(byte)
+        || t == typeof(sbyte) || t == typeof(ushort) || t == typeof(uint) || t == typeof(ulong)
+        || t == typeof(decimal) || t == typeof(System.Data.SqlTypes.SqlDecimal);
+
+    private static bool TryExtractExactInt32(object? raw, out int value)
+    {
+        switch (raw)
+        {
+            case int i:
+                value = i;
+                return true;
+            case short s:
+                value = s;
+                return true;
+            case byte b:
+                value = b;
+                return true;
+            case sbyte sb:
+                value = sb;
+                return true;
+            case ushort us:
+                value = us;
+                return true;
+            case uint ui when ui <= int.MaxValue:
+                value = (int)ui;
+                return true;
+            case long l when l is >= int.MinValue and <= int.MaxValue:
+                value = (int)l;
+                return true;
+            case ulong ul when ul <= int.MaxValue:
+                value = (int)ul;
+                return true;
+            case decimal d when decimal.Truncate(d) == d && d is >= int.MinValue and <= int.MaxValue:
+                value = (int)d;
+                return true;
+            case System.Data.SqlTypes.SqlDecimal sd when !sd.IsNull:
+            {
+                var trunc = System.Data.SqlTypes.SqlDecimal.Truncate(sd, 0);
+                if (trunc == sd && trunc >= new System.Data.SqlTypes.SqlDecimal(int.MinValue) && trunc <= new System.Data.SqlTypes.SqlDecimal(int.MaxValue))
+                {
+                    value = trunc.ToSqlInt32().Value;
+                    return true;
+                }
+                value = 0;
+                return false;
+            }
+            default:
+                value = 0;
+                return false;
+        }
+    }
+
+    private static bool TryExtractExactInt64(object? raw, out long value)
+    {
+        switch (raw)
+        {
+            case long l:
+                value = l;
+                return true;
+            case int i:
+                value = i;
+                return true;
+            case short s:
+                value = s;
+                return true;
+            case byte b:
+                value = b;
+                return true;
+            case sbyte sb:
+                value = sb;
+                return true;
+            case ushort us:
+                value = us;
+                return true;
+            case uint ui:
+                value = ui;
+                return true;
+            case ulong ul when ul <= long.MaxValue:
+                value = (long)ul;
+                return true;
+            case decimal d when decimal.Truncate(d) == d && d is >= long.MinValue and <= long.MaxValue:
+                value = (long)d;
+                return true;
+            case System.Data.SqlTypes.SqlDecimal sd when !sd.IsNull:
+            {
+                var trunc = System.Data.SqlTypes.SqlDecimal.Truncate(sd, 0);
+                if (trunc == sd && trunc >= new System.Data.SqlTypes.SqlDecimal(long.MinValue) && trunc <= new System.Data.SqlTypes.SqlDecimal(long.MaxValue))
+                {
+                    value = trunc.ToSqlInt64().Value;
+                    return true;
+                }
+                value = 0;
+                return false;
+            }
+            default:
+                value = 0;
+                return false;
+        }
+    }
+
+    private static async Task<(long? FastMatchedCount, Dictionary<OrdinalKey, object?[]>? FallbackCache)> TryExecuteSingleKeyFullCacheAsync(
+        DbConnection conn,
+        string sqlCommand,
+        List<JoinKeyBinding> joinKeys,
+        List<CopyColBinding> copyCols,
+        int commandTimeout,
+        long maxCacheBytes,
+        PipelineChannel input,
+        PipelineChannel? matchOut,
+        PipelineChannel? noMatchOut,
+        PipelineChannel? errorOut,
+        PipelineSchema matchSchema,
+        PipelineSchema noMatchSchema,
+        PipelineSchema errSchema,
+        int[] matchBaseMap,
+        int[]? noMatchMap,
+        int[]? errMap,
+        int noMatchBehavior,
+        PipelineErrorDisposition errDisp,
+        PipelineOperatorContext context,
+        CancellationToken ct)
+    {
+        var joinKey = joinKeys[0];
+        var keyKind = input.Schema[joinKey.InputOrdinal].DataType.Kind;
+        var copyColsCount = copyCols.Count;
+        var copyRefOrds = new int[copyColsCount];
+        Dictionary<string, int>? strMap = keyKind is SsisDataTypeKind.Str or SsisDataTypeKind.Wstr ? new Dictionary<string, int>(StringComparer.Ordinal) : null;
+        Dictionary<int, int>? i4Map = keyKind == SsisDataTypeKind.I4 ? new Dictionary<int, int>() : null;
+        Dictionary<long, int>? i8Map = keyKind == SsisDataTypeKind.I8 ? new Dictionary<long, int>() : null;
+
+        // Pre-convert all copied reference columns into columnar typed lists ONCE during cache load.
+        // Rows with conversion errors or truncations retain their raw value lazily so ErrorDispositionEngine
+        // is evaluated only if an input row actually matches them (never aborting or re-executing the reference SQL!).
+        var refRowCount = 0;
+        var cap = 256;
+        var refColArrays = new object?[]?[copyColsCount];
+        var refI4Arrays = new int[]?[copyColsCount];
+        var refI8Arrays = new long[]?[copyColsCount];
+        var refStrArrays = new string?[]?[copyColsCount];
+        var refNullFlags = new bool[]?[copyColsCount];
+        bool[]? rowHasConvIssue = null;
+        object?[]?[]? rawFallbackCols = null;
+
+        void EnsureRefCap(int needed)
+        {
+            if (needed <= cap) return;
+            cap = Math.Max(needed, cap * 2);
+            for (var c = 0; c < copyColsCount; c++)
+            {
+                if (refNullFlags[c] is not null) Array.Resize(ref refNullFlags[c], cap);
+                if (refI4Arrays[c] is not null) Array.Resize(ref refI4Arrays[c], cap);
+                if (refI8Arrays[c] is not null) Array.Resize(ref refI8Arrays[c], cap);
+                if (refStrArrays[c] is not null) Array.Resize(ref refStrArrays[c], cap);
+                if (refColArrays[c] is not null) Array.Resize(ref refColArrays[c], cap);
+                if (rawFallbackCols is not null && rawFallbackCols[c] is not null)
+                {
+                    Array.Resize(ref rawFallbackCols[c], cap);
+                }
+            }
+            if (rowHasConvIssue is not null) Array.Resize(ref rowHasConvIssue, cap);
+        }
+
+        // Scope cmd, cancelReg, and reader strictly to cache loading so they are disposed BEFORE streaming input
+        // batches (avoiding open-DataReader conflicts when RetainSameConnection=true is shared across components).
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = sqlCommand;
+            if (commandTimeout >= 0) cmd.CommandTimeout = commandTimeout;
+
+            using var cancelReg = ct.Register(() =>
+            {
+                try { cmd.Cancel(); } catch { }
+            });
+
+            await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            var readerColByName = new Dictionary<string, int>(reader.FieldCount, StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < reader.FieldCount; i++) readerColByName.TryAdd(reader.GetName(i), i);
+
+            var keyRefOrd = readerColByName.TryGetValue(joinKey.ReferenceColumnName, out var ko) ? ko : -1;
+            if (keyRefOrd < 0)
+            {
+                var fb = await LoadFullCacheFromReaderAsync(reader, joinKeys, copyCols, maxCacheBytes, context.Component.Name, ct).ConfigureAwait(false);
+                return (null, fb);
+            }
+
+            // Verify reference key CLR type is strictly compatible BEFORE reading any rows;
+            // on mismatch, consume the already-open reader into the general FullCache so sqlCommand runs strictly once.
+            var keyRefType = reader.GetFieldType(keyRefOrd);
+            var compatible = keyKind is SsisDataTypeKind.Str or SsisDataTypeKind.Wstr
+                ? keyRefType == typeof(string)
+                : IsExactIntegerCompatibleFieldType(keyRefType);
+            if (!compatible)
+            {
+                var fb = await LoadFullCacheFromReaderAsync(reader, joinKeys, copyCols, maxCacheBytes, context.Component.Name, ct).ConfigureAwait(false);
+                return (null, fb);
+            }
+
+            for (var c = 0; c < copyColsCount; c++)
+            {
+                copyRefOrds[c] = readerColByName.TryGetValue(copyCols[c].ReferenceColumnName, out var co) ? co : -1;
+                if (copyRefOrds[c] < 0) continue;
+                var targetKind = matchSchema[copyCols[c].OutputOrdinal].DataType.Kind;
+                refNullFlags[c] = new bool[cap];
+                if (targetKind == SsisDataTypeKind.I4) refI4Arrays[c] = new int[cap];
+                else if (targetKind == SsisDataTypeKind.I8) refI8Arrays[c] = new long[cap];
+                else if (targetKind is SsisDataTypeKind.Str or SsisDataTypeKind.Wstr) refStrArrays[c] = new string?[cap];
+                else refColArrays[c] = new object?[cap];
+            }
+
+            long estimatedBytes = 0;
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (reader.IsDBNull(keyRefOrd)) continue;
+
+                var rowIdx = refRowCount;
+                long rowBytes = 64;
+                if (strMap is not null)
+                {
+                    var rawK = ReadReaderValue(reader, keyRefOrd);
+                    if (rawK is not string ks) continue;
+                    if (!strMap.TryAdd(ks, rowIdx)) continue;
+                    rowBytes += 24 + ks.Length * 2;
+                }
+                else if (i4Map is not null)
+                {
+                    var rawK = ReadReaderValue(reader, keyRefOrd);
+                    if (!TryExtractExactInt32(rawK, out var ki)) continue;
+                    if (!i4Map.TryAdd(ki, rowIdx)) continue;
+                    rowBytes += 16;
+                }
+                else
+                {
+                    var rawK = ReadReaderValue(reader, keyRefOrd);
+                    if (!TryExtractExactInt64(rawK, out var kl)) continue;
+                    if (!i8Map!.TryAdd(kl, rowIdx)) continue;
+                    rowBytes += 24;
+                }
+
+                refRowCount++;
+                EnsureRefCap(refRowCount);
+
+                for (var c = 0; c < copyColsCount; c++)
+                {
+                    var ord = copyRefOrds[c];
+                    if (ord < 0) continue;
+                    if (reader.IsDBNull(ord))
+                    {
+                        refNullFlags[c]![rowIdx] = true;
+                        continue;
+                    }
+                    var targetCol = matchSchema[copyCols[c].OutputOrdinal];
+                    var rawV = ReadReaderValue(reader, ord);
+                    rowBytes += EstimateValueBytes(rawV);
+                    var conv = PipelineTypeConverter.ConvertValue(rawV, targetCol.DataType);
+                    if (!conv.Succeeded || conv.Truncated)
+                    {
+                        rowHasConvIssue ??= new bool[cap];
+                        rowHasConvIssue[rowIdx] = true;
+                        rawFallbackCols ??= new object?[copyColsCount][];
+                        rawFallbackCols[c] ??= new object?[cap];
+                        rawFallbackCols[c]![rowIdx] = rawV;
+                        refNullFlags[c]![rowIdx] = true;
+                        continue;
+                    }
+                    if (conv.Value is null)
+                    {
+                        refNullFlags[c]![rowIdx] = true;
+                    }
+                    else if (refI4Arrays[c] is not null) refI4Arrays[c]![rowIdx] = (int)conv.Value;
+                    else if (refI8Arrays[c] is not null) refI8Arrays[c]![rowIdx] = (long)conv.Value;
+                    else if (refStrArrays[c] is not null) refStrArrays[c]![rowIdx] = (string)conv.Value;
+                    else refColArrays[c]![rowIdx] = conv.Value;
+                }
+
+                estimatedBytes += rowBytes;
+                if (estimatedBytes > maxCacheBytes)
+                {
+                    throw new SsisEngineException(
+                        SsisEngineErrorCodes.MemoryBudgetExceeded,
+                        $"Lookup '{context.Component.Name}' FullCache exceeded memory budget ({estimatedBytes} bytes > limit {maxCacheBytes} bytes). Reduce reference query columns/rows or switch to PartialCache/NoCache.");
+                }
+            }
+        }
+
+        // Probe input batches with zero key boxing and zero-copy ShareAs when all rows match cleanly!
+        var batchCap = context.ComputeBatchCapacity(matchSchema);
+        var matchBatch = matchOut is not null ? new PipelineBatch(matchSchema, batchCap) : null;
+        var noMatchBatch = noMatchOut is not null ? new PipelineBatch(noMatchSchema, batchCap) : null;
+        var errBatch = errorOut is not null ? new PipelineBatch(errSchema, Math.Min(batchCap, 2_048)) : null;
+
+        var copyTargetSet = new bool[matchSchema.Count];
+        for (var c = 0; c < copyColsCount; c++)
+        {
+            if (copyRefOrds[c] >= 0) copyTargetSet[copyCols[c].OutputOrdinal] = true;
+        }
+
+        var matchedRefIndices = new int[10_000];
+        var convertedFallbackVals = rowHasConvIssue is not null ? new object?[copyColsCount] : null;
+        long matchedCount = 0;
+
+        await foreach (var inBatch in input.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+        {
+            ct.ThrowIfCancellationRequested();
+            var rowCount = inBatch.RowCount;
+            if (rowCount == 0 && !inBatch.EndOfRowset) continue;
+            if (matchedRefIndices.Length < rowCount) matchedRefIndices = new int[rowCount];
+
+            var keyCol = inBatch.Columns[joinKey.InputOrdinal];
+            var allMatched = rowCount > 0;
+
+            if (strMap is not null)
+            {
+                var arr = keyCol.StringArray!;
+                for (var r = 0; r < rowCount; r++)
+                {
+                    if (!keyCol.IsNull(r) && strMap.TryGetValue(arr[r] ?? string.Empty, out var rIdx))
+                    {
+                        matchedRefIndices[r] = rIdx;
+                        if (rowHasConvIssue is not null && rowHasConvIssue[rIdx]) allMatched = false;
+                    }
+                    else
+                    {
+                        matchedRefIndices[r] = -1;
+                        allMatched = false;
+                    }
+                }
+            }
+            else if (i4Map is not null)
+            {
+                var arr = keyCol.I4Array!;
+                for (var r = 0; r < rowCount; r++)
+                {
+                    if (!keyCol.IsNull(r) && i4Map.TryGetValue(arr[r], out var rIdx))
+                    {
+                        matchedRefIndices[r] = rIdx;
+                        if (rowHasConvIssue is not null && rowHasConvIssue[rIdx]) allMatched = false;
+                    }
+                    else
+                    {
+                        matchedRefIndices[r] = -1;
+                        allMatched = false;
+                    }
+                }
+            }
+            else
+            {
+                var arr = keyCol.I8Array!;
+                for (var r = 0; r < rowCount; r++)
+                {
+                    if (!keyCol.IsNull(r) && i8Map!.TryGetValue(arr[r], out var rIdx))
+                    {
+                        matchedRefIndices[r] = rIdx;
+                        if (rowHasConvIssue is not null && rowHasConvIssue[rIdx]) allMatched = false;
+                    }
+                    else
+                    {
+                        matchedRefIndices[r] = -1;
+                        allMatched = false;
+                    }
+                }
+            }
+
+            if (allMatched && matchOut is not null)
+            {
+                // Flush any buffered partial matchBatch first to preserve order
+                if (matchBatch is not null && matchBatch.RowCount > 0)
+                {
+                    matchBatch.RecomputeEstimatedBytes();
+                    await matchOut.WriteBatchAsync(matchBatch, ct).ConfigureAwait(false);
+                    matchBatch = new PipelineBatch(matchSchema, batchCap);
+                }
+
+                // Zero-copy ShareAs batch: share all upstream columns, populate only copied reference columns!
+                var outCols = new PipelineColumnBuffer[matchSchema.Count];
+                for (var c = 0; c < matchSchema.Count; c++)
+                {
+                    var srcOrd = matchBaseMap[c];
+                    if (!copyTargetSet[c] && srcOrd >= 0 && srcOrd < inBatch.Columns.Length
+                        && inBatch.Columns[srcOrd].Column.DataType.Equals(matchSchema[c].DataType))
+                    {
+                        outCols[c] = inBatch.Columns[srcOrd].ShareAs(matchSchema[c]);
+                    }
+                    else
+                    {
+                        var buf = new PipelineColumnBuffer(matchSchema[c], rowCount);
+                        if (!copyTargetSet[c] && srcOrd >= 0 && srcOrd < inBatch.Columns.Length)
+                        {
+                            buf.CopyRangeFrom(0, inBatch.Columns[srcOrd], 0, rowCount);
+                        }
+                        outCols[c] = buf;
+                    }
+                }
+
+                for (var c = 0; c < copyColsCount; c++)
+                {
+                    if (copyRefOrds[c] < 0) continue;
+                    var dstCol = outCols[copyCols[c].OutputOrdinal];
+                    var nulls = refNullFlags[c]!;
+                    if (refI4Arrays[c] is int[] i4Vals)
+                    {
+                        for (var r = 0; r < rowCount; r++)
+                        {
+                            var ri = matchedRefIndices[r];
+                            if (nulls[ri]) dstCol.SetNull(r);
+                            else dstCol.SetInt32(r, i4Vals[ri]);
+                        }
+                    }
+                    else if (refI8Arrays[c] is long[] i8Vals)
+                    {
+                        for (var r = 0; r < rowCount; r++)
+                        {
+                            var ri = matchedRefIndices[r];
+                            if (nulls[ri]) dstCol.SetNull(r);
+                            else dstCol.SetInt64(r, i8Vals[ri]);
+                        }
+                    }
+                    else if (refStrArrays[c] is string?[] strVals)
+                    {
+                        for (var r = 0; r < rowCount; r++)
+                        {
+                            var ri = matchedRefIndices[r];
+                            if (nulls[ri]) dstCol.SetNull(r);
+                            else dstCol.SetString(r, strVals[ri]);
+                        }
+                    }
+                    else
+                    {
+                        var objVals = refColArrays[c]!;
+                        for (var r = 0; r < rowCount; r++)
+                        {
+                            var ri = matchedRefIndices[r];
+                            if (nulls[ri]) dstCol.SetNull(r);
+                            else dstCol.SetValueDirect(r, objVals[ri]);
+                        }
+                    }
+                }
+
+                var sharedBatch = new PipelineBatch(matchSchema, outCols, rowCount, rowCount, 0);
+                sharedBatch.RecomputeEstimatedBytes();
+                matchedCount += rowCount;
+                await matchOut.WriteBatchAsync(sharedBatch, ct).ConfigureAwait(false);
+                continue;
+            }
+
+            // Mixed match / no-match / conversion-issue batch
+            for (var r = 0; r < rowCount; r++)
+            {
+                var ri = matchedRefIndices[r];
+                if (ri >= 0)
+                {
+                    if (rowHasConvIssue is not null && rowHasConvIssue[ri])
+                    {
+                        var redirected = false;
+                        var redirectErrCode = 0;
+                        var redirectErrCol = 0;
+                        for (var c = 0; c < copyColsCount; c++)
+                        {
+                            if (copyRefOrds[c] < 0)
+                            {
+                                convertedFallbackVals![c] = null;
+                                continue;
+                            }
+                            var fallbackArr = rawFallbackCols?[c];
+                            if (fallbackArr is not null && fallbackArr[ri] is not null)
+                            {
+                                var cc = copyCols[c];
+                                var targetCol = matchSchema[cc.OutputOrdinal];
+                                var conv = PipelineTypeConverter.ConvertValue(fallbackArr[ri], targetCol.DataType);
+                                if (!conv.Succeeded)
+                                {
+                                    var colErrDisp = cc.ExplicitErrorDisposition != PipelineErrorDisposition.NotUsed
+                                        ? cc.ExplicitErrorDisposition
+                                        : errDisp;
+                                    var decision = ErrorDispositionEngine.Evaluate(
+                                        colErrDisp,
+                                        isTruncation: false,
+                                        conv.ErrorCode,
+                                        targetCol.NumericLineageId,
+                                        context.Component.Name,
+                                        conv.ErrorMessage ?? $"Lookup output column '{targetCol.Name}' conversion failed.",
+                                        hasErrorOutput: errorOut is not null);
+                                    if (decision.Action == ErrorRowAction.RedirectToError)
+                                    {
+                                        redirected = true;
+                                        redirectErrCode = decision.ErrorCode;
+                                        redirectErrCol = decision.ErrorColumn;
+                                        break;
+                                    }
+                                    convertedFallbackVals![c] = null;
+                                }
+                                else if (conv.Truncated)
+                                {
+                                    var colTruncDisp = cc.ExplicitTruncationDisposition != PipelineErrorDisposition.NotUsed
+                                        ? cc.ExplicitTruncationDisposition
+                                        : errDisp;
+                                    var decision = ErrorDispositionEngine.Evaluate(
+                                        colTruncDisp,
+                                        isTruncation: true,
+                                        ErrorDispositionEngine.TruncationErrorCode,
+                                        targetCol.NumericLineageId,
+                                        context.Component.Name,
+                                        $"Lookup output column '{targetCol.Name}' value truncated to {targetCol.DataType.ToSsisString()}.",
+                                        hasErrorOutput: errorOut is not null);
+                                    if (decision.Action == ErrorRowAction.RedirectToError)
+                                    {
+                                        redirected = true;
+                                        redirectErrCode = decision.ErrorCode;
+                                        redirectErrCol = decision.ErrorColumn;
+                                        break;
+                                    }
+                                    convertedFallbackVals![c] = conv.Value;
+                                }
+                                else
+                                {
+                                    convertedFallbackVals![c] = conv.Value;
+                                }
+                            }
+                            else if (refNullFlags[c]![ri])
+                            {
+                                convertedFallbackVals![c] = null;
+                            }
+                            else if (refI4Arrays[c] is int[] i4Vals) convertedFallbackVals![c] = i4Vals[ri];
+                            else if (refI8Arrays[c] is long[] i8Vals) convertedFallbackVals![c] = i8Vals[ri];
+                            else if (refStrArrays[c] is string?[] strVals) convertedFallbackVals![c] = strVals[ri];
+                            else convertedFallbackVals![c] = refColArrays[c]![ri];
+                        }
+
+                        if (redirected)
+                        {
+                            if (errorOut is not null && errBatch is not null && errMap is not null)
+                            {
+                                ErrorDispositionEngine.AppendErrorRow(errBatch, inBatch, r, errMap, redirectErrCode, redirectErrCol);
+                                if (errBatch.IsFull)
+                                {
+                                    await errorOut.WriteBatchAsync(errBatch, ct).ConfigureAwait(false);
+                                    errBatch = new PipelineBatch(errSchema, Math.Min(batchCap, 2_048));
+                                }
+                            }
+                            continue;
+                        }
+
+                        matchedCount++;
+                        if (matchBatch is not null && matchOut is not null)
+                        {
+                            var dstRow = matchBatch.AppendRowCopy(inBatch, r, matchBaseMap);
+                            for (var c = 0; c < copyColsCount; c++)
+                            {
+                                if (copyRefOrds[c] < 0) continue;
+                                matchBatch.SetCellValueAndUpdateEstimate(copyCols[c].OutputOrdinal, dstRow, convertedFallbackVals![c]);
+                            }
+                            if (matchBatch.IsFull)
+                            {
+                                matchBatch.RecomputeEstimatedBytes();
+                                await matchOut.WriteBatchAsync(matchBatch, ct).ConfigureAwait(false);
+                                matchBatch = new PipelineBatch(matchSchema, batchCap);
+                            }
+                        }
+                        continue;
+                    }
+
+                    matchedCount++;
+                    if (matchBatch is not null && matchOut is not null)
+                    {
+                        var dstRow = matchBatch.AppendRowCopy(inBatch, r, matchBaseMap);
+                        for (var c = 0; c < copyColsCount; c++)
+                        {
+                            if (copyRefOrds[c] < 0) continue;
+                            var dstCol = matchBatch.Columns[copyCols[c].OutputOrdinal];
+                            if (refNullFlags[c]![ri]) dstCol.SetNull(dstRow);
+                            else if (refI4Arrays[c] is int[] i4Vals) dstCol.SetInt32(dstRow, i4Vals[ri]);
+                            else if (refI8Arrays[c] is long[] i8Vals) dstCol.SetInt64(dstRow, i8Vals[ri]);
+                            else if (refStrArrays[c] is string?[] strVals) dstCol.SetString(dstRow, strVals[ri]);
+                            else dstCol.SetValueDirect(dstRow, refColArrays[c]![ri]);
+                        }
+                        if (matchBatch.IsFull)
+                        {
+                            matchBatch.RecomputeEstimatedBytes();
+                            await matchOut.WriteBatchAsync(matchBatch, ct).ConfigureAwait(false);
+                            matchBatch = new PipelineBatch(matchSchema, batchCap);
+                        }
+                    }
+                }
+                else if (noMatchBehavior == NoMatchRedirectToNoMatch && noMatchOut is not null && noMatchBatch is not null)
+                {
+                    noMatchBatch.AppendRowCopy(inBatch, r, noMatchMap);
+                    if (noMatchBatch.IsFull)
+                    {
+                        await noMatchOut.WriteBatchAsync(noMatchBatch, ct).ConfigureAwait(false);
+                        noMatchBatch = new PipelineBatch(noMatchSchema, batchCap);
+                    }
+                }
+                else if (noMatchBehavior == NoMatchRedirectToNoMatch)
+                {
+                    // Drop unmatched row silently when NoMatch output is unconnected.
+                }
+                else
+                {
+                    var decision = ErrorDispositionEngine.Evaluate(
+                        errDisp,
+                        isTruncation: false,
+                        ErrorDispositionEngine.LookupNoMatchErrorCode,
+                        errorColumnLineageId: 0,
+                        context.Component.Name,
+                        "Row yielded no match during Lookup.",
+                        hasErrorOutput: errorOut is not null);
+
+                    if (decision.Action == ErrorRowAction.RedirectToError && errorOut is not null && errBatch is not null && errMap is not null)
+                    {
+                        ErrorDispositionEngine.AppendErrorRow(errBatch, inBatch, r, errMap, decision.ErrorCode, decision.ErrorColumn);
+                        if (errBatch.IsFull)
+                        {
+                            await errorOut.WriteBatchAsync(errBatch, ct).ConfigureAwait(false);
+                            errBatch = new PipelineBatch(errSchema, Math.Min(batchCap, 2_048));
+                        }
+                    }
+                    else if (decision.Action == ErrorRowAction.IgnoreAndNull && matchBatch is not null && matchOut is not null)
+                    {
+                        var dstRow = matchBatch.AppendRowCopy(inBatch, r, matchBaseMap);
+                        for (var c = 0; c < copyColsCount; c++)
+                        {
+                            matchBatch.Columns[copyCols[c].OutputOrdinal].SetNull(dstRow);
+                        }
+                        if (matchBatch.IsFull)
+                        {
+                            matchBatch.RecomputeEstimatedBytes();
+                            await matchOut.WriteBatchAsync(matchBatch, ct).ConfigureAwait(false);
+                            matchBatch = new PipelineBatch(matchSchema, batchCap);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (matchOut is not null && matchBatch is not null)
+        {
+            matchBatch.RecomputeEstimatedBytes();
+            matchBatch.EndOfRowset = true;
+            await matchOut.WriteBatchAsync(matchBatch, ct).ConfigureAwait(false);
+        }
+        if (noMatchOut is not null && noMatchBatch is not null)
+        {
+            noMatchBatch.EndOfRowset = true;
+            await noMatchOut.WriteBatchAsync(noMatchBatch, ct).ConfigureAwait(false);
+        }
+        if (errorOut is not null && errBatch is not null && errBatch.RowCount > 0)
+        {
+            errBatch.EndOfRowset = true;
+            await errorOut.WriteBatchAsync(errBatch, ct).ConfigureAwait(false);
+        }
+
+        return (matchedCount, null);
     }
 }

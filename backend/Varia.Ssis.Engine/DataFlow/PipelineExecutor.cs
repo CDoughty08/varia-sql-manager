@@ -18,7 +18,16 @@ namespace Varia.Ssis.Engine.DataFlow;
 /// </summary>
 public sealed class PipelineExecutor
 {
-    private const long DefaultSpillMemoryBudgetBytes = 16L * 1024 * 1024; // 16 MiB default spill threshold
+    private const long MinAdaptiveSpillMemoryBudgetBytes = 64L * 1024 * 1024;  // 64 MiB floor
+    // Keep default RAM budget strictly <= half of SpillDiskQuota.DefaultMaxBytes (256 MiB) so first spill run fits cleanly.
+    private const long MaxAdaptiveSpillMemoryBudgetBytes = 128L * 1024 * 1024; // 128 MiB cap
+
+    public static long ComputeDefaultSpillMemoryBudgetBytes()
+    {
+        var totalAvailable = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        if (totalAvailable <= 0) return MinAdaptiveSpillMemoryBudgetBytes;
+        return Math.Clamp(totalAvailable / 8, MinAdaptiveSpillMemoryBudgetBytes, MaxAdaptiveSpillMemoryBudgetBytes);
+    }
 
     private sealed class ComponentNode
     {
@@ -223,7 +232,7 @@ public sealed class PipelineExecutor
 
             var defaultMaxRows = pipeline.DefaultBufferMaxRows ?? PipelineBatch.DefaultBufferMaxRows;
             var defaultBufSize = pipeline.DefaultBufferSize ?? PipelineBatch.DefaultBufferSize;
-            var spillMemBudget = options.SpillMemoryBudgetBytes ?? DefaultSpillMemoryBudgetBytes;
+            var spillMemBudget = options.SpillMemoryBudgetBytes ?? ComputeDefaultSpillMemoryBudgetBytes();
 
             // 6. Execute all component operators concurrently
             Exception? firstError = null;
@@ -511,19 +520,21 @@ public sealed class PipelineExecutor
             {
                 // Synchronous transform: carries upstream input columns + any added output columns.
                 // P2-28: Use monotonic synthetic lineageId seed across nodes so chained synchronous transforms never collide.
-                var cols = new List<PipelineColumnDef>(primaryInSchema.Columns);
-                if (output.OutputColumns.Count > 0)
+                if (output.OutputColumns.Count == 0)
                 {
-                    var added = PipelineSchema.FromOutputColumns(output.OutputColumns, lineageSeedStart: nextSyntheticLineageId);
-                    nextSyntheticLineageId += Math.Max(1, output.OutputColumns.Count);
-                    foreach (var addCol in added.Columns)
+                    node.OutputSchemas[outKey] = primaryInSchema;
+                    continue;
+                }
+                var cols = new List<PipelineColumnDef>(primaryInSchema.Columns);
+                var added = PipelineSchema.FromOutputColumns(output.OutputColumns, lineageSeedStart: nextSyntheticLineageId);
+                nextSyntheticLineageId += Math.Max(1, output.OutputColumns.Count);
+                foreach (var addCol in added.Columns)
+                {
+                    // Deduplicate by LineageId only so transforms adding a column with the same name
+                    // but a distinct LineageId (e.g., Data Conversion / Copy Column / Derived Column) are preserved.
+                    if (!primaryInSchema.TryGetOrdinalByLineageId(addCol.LineageId, out _))
                     {
-                        // Deduplicate by LineageId only so transforms adding a column with the same name
-                        // but a distinct LineageId (e.g., Data Conversion / Copy Column / Derived Column) are preserved.
-                        if (!primaryInSchema.TryGetOrdinalByLineageId(addCol.LineageId, out _))
-                        {
-                            cols.Add(addCol with { Index = cols.Count });
-                        }
+                        cols.Add(addCol with { Index = cols.Count });
                     }
                 }
                 node.OutputSchemas[outKey] = new PipelineSchema(cols);
