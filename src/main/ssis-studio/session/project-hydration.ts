@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises'
 import type {
   BackendSsisProjectResult,
   SsisConnectionSummary,
@@ -117,6 +118,28 @@ export class SsisProjectHydrator {
     return true
   }
 
+  private async registerExternalScriptHandle(
+    projectHandle: RegisteredSsisHandle,
+    relativePath: string
+  ): Promise<RegisteredSsisHandle | null> {
+    const projHandle = await this.deps.registry.registerContainedFile(projectHandle.id, relativePath).catch(() => null)
+    if (projectHandle.parentSolutionId && !projectHandle.isExternal) {
+      const existsInProject = projHandle ? Boolean(await stat(projHandle.canonicalPath).catch(() => null)) : false
+      if (!existsInProject) {
+        const slnHandle = await this.deps.registry.registerContainedFile(projectHandle.parentSolutionId, relativePath).catch(() => null)
+        if (slnHandle) {
+          const existsInSolution = Boolean(await stat(slnHandle.canonicalPath).catch(() => null))
+          if (!projHandle || existsInSolution) {
+            if (projHandle) this.deps.registry.deleteHandles([projHandle.id])
+            return slnHandle
+          }
+          this.deps.registry.deleteHandles([slnHandle.id])
+        }
+      }
+    }
+    return projHandle
+  }
+
   private rollbackSummaryHandles(summary: SsisProjectSummary): void {
     const ids = new Set<string>()
     this.recordProjectSummaryHandles(summary, ids)
@@ -177,7 +200,22 @@ export class SsisProjectHydrator {
 
     const externalScripts: SsisScriptNode[] = []
     for (const script of loaded.externalScripts) {
-      const fileHandle = allHandles[cursor++] ?? null
+      let fileHandle = allHandles[cursor++] ?? null
+      if (record.handle.parentSolutionId && !record.handle.isExternal) {
+        const existsInProject = fileHandle ? Boolean(await stat(fileHandle.canonicalPath).catch(() => null)) : false
+        if (!existsInProject) {
+          const solutionHandle = await this.deps.registry.registerContainedFile(record.handle.parentSolutionId, script.relativePath).catch(() => null)
+          if (solutionHandle) {
+            const existsInSolution = Boolean(await stat(solutionHandle.canonicalPath).catch(() => null))
+            if (!fileHandle || existsInSolution) {
+              if (fileHandle) this.deps.registry.deleteHandles([fileHandle.id])
+              fileHandle = solutionHandle
+            } else {
+              this.deps.registry.deleteHandles([solutionHandle.id])
+            }
+          }
+        }
+      }
       if (!fileHandle) continue
       externalScripts.push({
         id: fileHandle.id,
@@ -290,7 +328,18 @@ export class SsisProjectHydrator {
 
     const externalScripts: SsisScriptNode[] = []
     for (const script of refreshed.externalScripts) {
-      const id = await resolveOrRegister(prevScriptIds, script.relativePath)
+      const existingId = prevScriptIds.get(keyOf(script.relativePath))
+      let id: string | undefined = existingId && this.deps.registry.get(existingId) ? existingId : undefined
+      if (id) {
+        solution.ownedHandleIds.add(id)
+      } else {
+        const resolvedHandle = await this.registerExternalScriptHandle(rec.handle, script.relativePath)
+        id = resolvedHandle?.id
+        if (id) {
+          newlyRegistered.add(id)
+          solution.ownedHandleIds.add(id)
+        }
+      }
       if (!id) continue
       externalScripts.push({
         id,

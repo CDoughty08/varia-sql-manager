@@ -273,9 +273,18 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         if (!requestedAllowUserKey)
             return false;
         var underRemotePolicy = (effectivePolicy?.RemoteHostPolicyActive == true)
-            || string.Equals(Environment.GetEnvironmentVariable("VARIA_SSIS_REMOTE_HOST_POLICY"), "1", StringComparison.Ordinal);
+            || RemoteHostPolicyOptions.IsRemotePolicyEnvActive();
         return !underRemotePolicy;
     }
+
+    /// <summary>
+    /// Permits UserKey (DPAPI) forwarding strictly for an explicit Tier 2B RDS RemoteApp
+    /// (<c>--remote-winforms-session</c>) payload delivered over a server-SID-verified Named Pipe
+    /// inside the authenticated Windows AD user's own RDS session.
+    /// Never callable from Tier 2A embedded stream or generic <c>RemoteHostPolicyActive</c> RPCs.
+    /// </summary>
+    internal static bool ResolveAllowRemoteAppUserKey(bool isRemoteAppPipeSession, bool requestedAllowUserKey) =>
+        isRemoteAppPipeSession && requestedAllowUserKey;
 
     internal static void ValidatePackageEncryptionFailClosed(
         string packageXml,
@@ -292,20 +301,39 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
             IgnoreProcessingInstructions = true
         };
 
-        string? protectionLevelRaw = null;
+        var hasDeclaredProt = false;
+        var anyUserKeyProt = false;
+        var anyPasswordProt = false;
         var rootIsEncryptedData = false;
+        var rootIsExecutable = false;
         var rootHasSalt = false;
         var hasDpapiEncryptedData = false;
         var hasPasswordEncryptedData = false;
         var hasInlineSaltIv = false;
+        static bool IsUserKeyToken(string? v)
+        {
+            var t = (v ?? string.Empty).Trim();
+            return t == "1" || t == "4"
+                || t.Equals("EncryptSensitiveWithUserKey", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("EncryptAllWithUserKey", StringComparison.OrdinalIgnoreCase);
+        }
+        static bool IsPasswordToken(string? v)
+        {
+            var t = (v ?? string.Empty).Trim();
+            return t == "2" || t == "3"
+                || t.Equals("EncryptSensitiveWithPassword", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("EncryptAllWithPassword", StringComparison.OrdinalIgnoreCase);
+        }
         try
         {
             using var sr = new StringReader(packageXml);
             using var reader = XmlReader.Create(sr, settings);
             var rootSeen = false;
             var rootDepth = -1;
-            while (reader.Read())
+            var needRead = true;
+            while (!reader.EOF && (!needRead || reader.Read()))
             {
+                needRead = true;
                 if (reader.NodeType != XmlNodeType.Element) continue;
                 var currentDepth = reader.Depth;
                 var localName = reader.LocalName;
@@ -324,13 +352,19 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                     }
                     else if (localName == "Executable")
                     {
-                        protectionLevelRaw = reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/Dts")
+                        rootIsExecutable = true;
+                        var attrProt = (reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/Dts")
                             ?? reader.GetAttribute("DTS:ProtectionLevel")
-                            ?? reader.GetAttribute("ProtectionLevel");
+                            ?? reader.GetAttribute("ProtectionLevel"))?.Trim();
+                        if (!string.IsNullOrEmpty(attrProt))
+                        {
+                            hasDeclaredProt = true;
+                            if (IsUserKeyToken(attrProt)) anyUserKeyProt = true;
+                            else if (IsPasswordToken(attrProt)) anyPasswordProt = true;
+                        }
                     }
                 }
-                else if (protectionLevelRaw is null
-                    && !rootIsEncryptedData
+                else if (!rootIsEncryptedData
                     && rootDepth >= 0
                     && currentDepth == rootDepth + 1
                     && localName == "Property")
@@ -340,7 +374,16 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                         ?? reader.GetAttribute("Name");
                     if (string.Equals(propName, "ProtectionLevel", StringComparison.OrdinalIgnoreCase))
                     {
-                        protectionLevelRaw = reader.ReadElementContentAsString()?.Trim();
+                        var propProt = reader.ReadElementContentAsString()?.Trim();
+                        if (!string.IsNullOrEmpty(propProt))
+                        {
+                            hasDeclaredProt = true;
+                            if (IsUserKeyToken(propProt)) anyUserKeyProt = true;
+                            else if (IsPasswordToken(propProt)) anyPasswordProt = true;
+                        }
+                        // ReadElementContentAsString leaves the reader positioned on the next sibling node;
+                        // do not skip over an immediately following <EncryptedData> element in compact XML!
+                        needRead = false;
                         continue;
                     }
                 }
@@ -367,29 +410,28 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
             throw new RequestException("INVALID_PARAMS", "Package XML is malformed: " + ex.Message);
         }
 
-        var prot = (protectionLevelRaw ?? string.Empty).Trim();
-        var isPasswordProtected = prot == "2" || prot == "3"
-            || prot.Equals("EncryptSensitiveWithPassword", StringComparison.OrdinalIgnoreCase)
-            || prot.Equals("EncryptAllWithPassword", StringComparison.OrdinalIgnoreCase)
-            || (rootIsEncryptedData && rootHasSalt);
+        var isPasswordProtected = anyPasswordProt || (rootIsEncryptedData && rootHasSalt);
 
-        var isUserKeyProt = prot == "1" || prot == "4"
-            || prot.Equals("EncryptSensitiveWithUserKey", StringComparison.OrdinalIgnoreCase)
-            || prot.Equals("EncryptAllWithUserKey", StringComparison.OrdinalIgnoreCase)
-            || (rootIsEncryptedData && !rootHasSalt);
+        // ManagedDTS defaults an omitted ProtectionLevel on <DTS:Executable> to EncryptSensitiveWithUserKey (1).
+        var isDefaultOmittedUserKey = !hasDeclaredProt && rootIsExecutable && !rootIsEncryptedData && !hasPasswordEncryptedData && !hasInlineSaltIv;
+        var isUserKeyProt = anyUserKeyProt
+            || (rootIsEncryptedData && !rootHasSalt)
+            || isDefaultOmittedUserKey;
 
-        // UserKey (DPAPI) packages (1 = EncryptSensitiveWithUserKey, 4 = EncryptAllWithUserKey):
-        // Forward natively on local Windows Varia.SsisHost when explicitly allowed by the caller;
-        // fail closed on remote hosts and non-local callers so DPAPI encryption is never stripped.
-        if (isUserKeyProt || (hasDpapiEncryptedData && !isPasswordProtected))
+        // UserKey (DPAPI) packages (1 = EncryptSensitiveWithUserKey, 4 = EncryptAllWithUserKey, omitted default,
+        // or any saltless DPAPI <EncryptedData> even if ProtectionLevel claims password mode):
+        // Forward natively only on local Windows Varia.SsisHost or an explicit Tier 2B RDS RemoteApp
+        // Windows user session; fail closed on Tier 2A and service-hosted remote RPCs so DPAPI encryption is never stripped.
+        if (isUserKeyProt || hasDpapiEncryptedData)
         {
             if (!allowLocalUserKey)
             {
                 throw new RequestException(
                     "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
-                    $"Cannot complete {operationLabel}: UserKey (DPAPI) encrypted packages require local Windows SSIS on the same Windows user account; never strips encryption.");
+                    $"Cannot complete {operationLabel}: UserKey (DPAPI) encrypted packages require local Windows SSIS or Tier 2B RDS RemoteApp (Windows AD user session) on the same Windows user account; never strips encryption.");
             }
-            return;
+            if (!isPasswordProtected && !hasPasswordEncryptedData && !hasInlineSaltIv)
+                return;
         }
 
         // Password-protected packages (2 = EncryptSensitiveWithPassword, 3 = EncryptAllWithPassword) OR any

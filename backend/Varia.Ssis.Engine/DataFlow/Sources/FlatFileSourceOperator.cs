@@ -1,5 +1,8 @@
+using System.Data.SqlTypes;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Varia.Ssis.Core.Expressions;
 
 namespace Varia.Ssis.Engine.DataFlow.Sources;
 
@@ -34,6 +37,14 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
 
         var skipColumnHeaderRecord = spec.ColumnNamesInFirstDataRow && spec.Format != FlatFileFormatKind.FixedWidth;
         var batchCapacity = context.ComputeBatchCapacity(outSchema);
+
+        if (CanUseFastDelimitedPath(spec, outSchema, errorOut, out var fastDelim, out var fastQual))
+        {
+            return await ExecuteDelimitedFastPathAsync(
+                filePath, spec, outSchema, primaryOut, retainNulls, skipColumnHeaderRecord,
+                batchCapacity, fastDelim, fastQual, context.Component.Name, cancellationToken).ConfigureAwait(false);
+        }
+
         var batch = new PipelineBatch(outSchema, batchCapacity);
         PipelineBatch? errorBatch = errorOut is not null ? new PipelineBatch(errSchema, Math.Min(batchCapacity, 2_048)) : null;
 
@@ -181,6 +192,520 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
         }
 
         return totalRows;
+    }
+
+    private static bool CanUseFastDelimitedPath(
+        FlatFileFormatSpec spec,
+        PipelineSchema outSchema,
+        PipelineChannel? errorOut,
+        out char colDelim,
+        out char qualifier)
+    {
+        colDelim = ',';
+        qualifier = '\0';
+        if (spec.Format != FlatFileFormatKind.Delimited) return false;
+        if (outSchema.Count == 0 || spec.Columns.Count != outSchema.Count) return false;
+        var rd = string.IsNullOrEmpty(spec.RowDelimiter) ? "\r\n" : spec.RowDelimiter;
+        if (rd is not ("\r\n" or "\n")) return false;
+        if (spec.HeaderRowsToSkip > 0 && spec.HeaderRowDelimiter is not ("\r\n" or "\n")) return false;
+
+        var cd = string.IsNullOrEmpty(spec.ColumnDelimiter) ? "," : spec.ColumnDelimiter;
+        if (cd.Length != 1 || cd[0] is '\r' or '\n') return false;
+        colDelim = cd[0];
+
+        if (!string.IsNullOrEmpty(spec.TextQualifier))
+        {
+            if (spec.TextQualifier.Length != 1 || spec.TextQualifier[0] == colDelim || spec.TextQualifier[0] is '\r' or '\n') return false;
+            qualifier = spec.TextQualifier[0];
+        }
+
+        for (var i = 0; i < spec.Columns.Count; i++)
+        {
+            var cDelim = spec.Columns[i].ColumnDelimiter;
+            if (i < spec.Columns.Count - 1)
+            {
+                if (!string.IsNullOrEmpty(cDelim) && (cDelim.Length != 1 || cDelim[0] != colDelim)) return false;
+            }
+            else
+            {
+                if (!string.IsNullOrEmpty(cDelim) && cDelim is not ("\r\n" or "\n")) return false;
+            }
+        }
+
+        if (errorOut is not null)
+        {
+            for (var c = 0; c < outSchema.Count; c++)
+            {
+                if (outSchema[c].ErrorRowDisposition == PipelineErrorDisposition.RedirectRow
+                    || outSchema[c].TruncationRowDisposition == PipelineErrorDisposition.RedirectRow)
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static async Task<long> ExecuteDelimitedFastPathAsync(
+        string filePath,
+        FlatFileFormatSpec spec,
+        PipelineSchema outSchema,
+        PipelineChannel primaryOut,
+        bool retainNulls,
+        bool skipColumnHeaderRecord,
+        int batchCapacity,
+        char colDelim,
+        char qualifier,
+        string componentName,
+        CancellationToken cancellationToken)
+    {
+        var colCount = outSchema.Count;
+        var colQualified = new bool[colCount];
+        var strEncodings = new Encoding?[colCount];
+        var targetPrecisions = new byte[colCount];
+        var targetScales = new byte[colCount];
+        var hasQualifier = qualifier != '\0';
+
+        for (var c = 0; c < colCount; c++)
+        {
+            colQualified[c] = hasQualifier && (c < spec.Columns.Count ? spec.Columns[c].TextQualified : true);
+            var dt = outSchema[c].DataType;
+            if (dt.Kind == SsisDataTypeKind.Str)
+            {
+                strEncodings[c] = PipelineTypeConverter.ResolveEncodingFailClosed(dt.CodePage ?? 1252);
+            }
+            if (dt.IsDecimalLike)
+            {
+                var p = (byte)Math.Clamp(dt.Kind == SsisDataTypeKind.Cy ? 19 : dt.Kind == SsisDataTypeKind.Decimal ? 29 : (dt.Precision ?? 18), 1, 38);
+                var s = (byte)Math.Clamp(dt.Kind == SsisDataTypeKind.Cy ? 4 : (dt.Scale ?? 0), 0, p);
+                targetPrecisions[c] = p;
+                targetScales[c] = s;
+            }
+        }
+
+        using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 131_072, useAsync: false);
+        using var reader = new StreamReader(fs, spec.Encoding, detectEncodingFromByteOrderMarks: true, bufferSize: 131_072);
+
+        var buf = new char[131_072];
+        var pos = 0;
+        var len = 0;
+        var eof = false;
+
+        int Ensure(int minChars)
+        {
+            var avail = len - pos;
+            if (avail >= minChars || eof) return avail;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (avail > 0 && pos > 0)
+            {
+                Array.Copy(buf, pos, buf, 0, avail);
+            }
+            pos = 0;
+            len = avail;
+            while (len < buf.Length)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var n = reader.Read(buf, len, buf.Length - len);
+                if (n == 0) { eof = true; break; }
+                len += n;
+                if (len >= minChars) break;
+            }
+            return len;
+        }
+
+        // Skip raw header lines (HeaderRowsToSkip), splitting strictly on \r\n or \n (matching LookaheadCharScanner).
+        for (var h = 0; h < spec.HeaderRowsToSkip; h++)
+        {
+            while (Ensure(1) > 0)
+            {
+                var nl = buf.AsSpan(pos, len - pos).IndexOf('\n');
+                if (nl >= 0)
+                {
+                    pos += nl + 1;
+                    break;
+                }
+                pos = len;
+            }
+        }
+
+        var unescapeSb = new StringBuilder(256);
+        var batch = new PipelineBatch(outSchema, batchCapacity);
+        var cols = batch.Columns;
+        long totalRows = 0;
+        long recordIndex = -1;
+
+        while (true)
+        {
+            if (Ensure(1) == 0) break;
+            recordIndex++;
+            var skipThisRow = skipColumnHeaderRecord && recordIndex == 0;
+            if ((recordIndex & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
+
+            var dstRow = skipThisRow ? -1 : batch.AllocateRow();
+            var c = 0;
+            var rowEnded = false;
+
+            while (!rowEnded)
+            {
+                if (Ensure(1) == 0)
+                {
+                    rowEnded = true;
+                    break;
+                }
+
+                var isLastCol = c == colCount - 1;
+                var allowQual = c < colCount ? colQualified[c] : hasQualifier;
+                ReadOnlySpan<char> fieldSpan = default;
+
+                if (allowQual && buf[pos] == qualifier)
+                {
+                    pos++; // skip opening quote
+                    unescapeSb.Clear();
+                    var usedSb = false;
+                    var start = pos;
+                    while (true)
+                    {
+                        if (pos >= len)
+                        {
+                            if (pos > start) { unescapeSb.Append(buf, start, pos - start); usedSb = true; }
+                            if (Ensure(2) == 0)
+                            {
+                                fieldSpan = usedSb ? unescapeSb.ToString().AsSpan() : default;
+                                break;
+                            }
+                            start = pos;
+                        }
+                        var slice = buf.AsSpan(pos, len - pos);
+                        var qIdx = slice.IndexOf(qualifier);
+                        if (qIdx < 0)
+                        {
+                            if (len > start) unescapeSb.Append(buf, start, len - start);
+                            usedSb = true;
+                            pos = len;
+                            start = len;
+                            continue;
+                        }
+                        pos += qIdx;
+                        // Ensure at least 2 chars to check doubled quote ""
+                        if (pos + 1 >= len && !eof)
+                        {
+                            if (pos > start) { unescapeSb.Append(buf, start, pos - start); usedSb = true; }
+                            Ensure(2);
+                            start = pos;
+                        }
+                        if (pos + 1 < len && buf[pos + 1] == qualifier)
+                        {
+                            if (pos > start) unescapeSb.Append(buf, start, pos - start);
+                            unescapeSb.Append(qualifier);
+                            usedSb = true;
+                            pos += 2;
+                            start = pos;
+                            continue;
+                        }
+                        // Closing quote found
+                        if (usedSb)
+                        {
+                            if (pos > start) unescapeSb.Append(buf, start, pos - start);
+                            fieldSpan = unescapeSb.ToString().AsSpan();
+                        }
+                        else
+                        {
+                            fieldSpan = buf.AsSpan(start, pos - start);
+                        }
+                        pos++; // skip closing quote
+                        break;
+                    }
+
+                    // Before refilling buf, detach fieldSpan if it still aliases buf and refill will happen.
+                    if (!usedSb && len - pos < 2 && !eof)
+                    {
+                        unescapeSb.Clear();
+                        unescapeSb.Append(fieldSpan);
+                        usedSb = true;
+                        fieldSpan = unescapeSb.ToString().AsSpan();
+                    }
+
+                    // Consume trailing delimiter or \r\n / \n row terminator after closing quote (bare \r stays literal).
+                    if (Ensure(2) == 0)
+                    {
+                        rowEnded = true;
+                    }
+                    else if (!isLastCol && buf[pos] == colDelim)
+                    {
+                        pos++;
+                    }
+                    else if (buf[pos] == '\r' && pos + 1 < len && buf[pos + 1] == '\n')
+                    {
+                        pos += 2;
+                        rowEnded = true;
+                    }
+                    else if (buf[pos] == '\n')
+                    {
+                        pos++;
+                        rowEnded = true;
+                    }
+                    else
+                    {
+                        // Unquoted tail after closing quote until delimiter or \r\n / \n
+                        if (!usedSb) { unescapeSb.Clear(); unescapeSb.Append(fieldSpan); }
+                        while (Ensure(2) > 0)
+                        {
+                            var ch = buf[pos];
+                            if (!isLastCol && ch == colDelim) { pos++; break; }
+                            if (ch == '\r' && pos + 1 < len && buf[pos + 1] == '\n') { pos += 2; rowEnded = true; break; }
+                            if (ch == '\n') { pos++; rowEnded = true; break; }
+                            unescapeSb.Append(ch);
+                            pos++;
+                        }
+                        fieldSpan = unescapeSb.ToString().AsSpan();
+                    }
+                }
+                else
+                {
+                    // Unquoted field: SIMD scan for delimiter or \r\n / \n (preserving bare \r as field content)
+                    unescapeSb.Clear();
+                    var usedSb = false;
+                    var start = pos;
+                    while (true)
+                    {
+                        if (pos >= len)
+                        {
+                            if (pos > start) { unescapeSb.Append(buf, start, pos - start); usedSb = true; }
+                            if (Ensure(2) == 0)
+                            {
+                                fieldSpan = usedSb ? unescapeSb.ToString().AsSpan() : ReadOnlySpan<char>.Empty;
+                                rowEnded = true;
+                                break;
+                            }
+                            start = pos;
+                        }
+                        var slice = buf.AsSpan(pos, len - pos);
+                        var hit = isLastCol
+                            ? slice.IndexOfAny('\r', '\n')
+                            : slice.IndexOfAny(colDelim, '\r', '\n');
+                        if (hit < 0)
+                        {
+                            if (len > start) unescapeSb.Append(buf, start, len - start);
+                            usedSb = true;
+                            pos = len;
+                            start = len;
+                            continue;
+                        }
+                        pos += hit;
+                        var term = buf[pos];
+                        if (term == '\r')
+                        {
+                            if (pos + 1 >= len && !eof)
+                            {
+                                if (pos > start) { unescapeSb.Append(buf, start, pos - start); usedSb = true; }
+                                Ensure(2);
+                                start = pos;
+                            }
+                            if (pos + 1 < len && buf[pos + 1] == '\n')
+                            {
+                                fieldSpan = usedSb
+                                    ? (pos > start ? unescapeSb.Append(buf, start, pos - start).ToString().AsSpan() : unescapeSb.ToString().AsSpan())
+                                    : buf.AsSpan(start, pos - start);
+                                pos += 2;
+                                rowEnded = true;
+                                break;
+                            }
+                            // Bare \r not followed by \n is literal field data — keep scanning.
+                            pos++;
+                            continue;
+                        }
+
+                        fieldSpan = usedSb
+                            ? (pos > start ? unescapeSb.Append(buf, start, pos - start).ToString().AsSpan() : unescapeSb.ToString().AsSpan())
+                            : buf.AsSpan(start, pos - start);
+                        pos++;
+                        if (term == '\n')
+                        {
+                            rowEnded = true;
+                        }
+                        break;
+                    }
+                }
+
+                if (!skipThisRow && c < colCount)
+                {
+                    ParseSpanIntoColumn(
+                        fieldSpan,
+                        outSchema[c],
+                        cols[c],
+                        dstRow,
+                        retainNulls,
+                        strEncodings[c],
+                        targetPrecisions[c],
+                        targetScales[c],
+                        recordIndex,
+                        componentName);
+                }
+                c++;
+            }
+
+            if (skipThisRow) continue;
+
+            // Fill any missing trailing columns on short rows
+            for (; c < colCount; c++)
+            {
+                var col = outSchema[c];
+                if (retainNulls || !col.DataType.IsString) cols[c].SetNull(dstRow);
+                else cols[c].SetString(dstRow, string.Empty);
+            }
+
+            totalRows++;
+            if (batch.IsFull)
+            {
+                batch.RecomputeEstimatedBytes();
+                await primaryOut.WriteBatchAsync(batch, cancellationToken).ConfigureAwait(false);
+                batch = new PipelineBatch(outSchema, batchCapacity);
+                cols = batch.Columns;
+            }
+        }
+
+        if (batch.RowCount > 0)
+        {
+            batch.RecomputeEstimatedBytes();
+            batch.EndOfRowset = true;
+            await primaryOut.WriteBatchAsync(batch, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await primaryOut.WriteBatchAsync(new PipelineBatch(outSchema, 1) { EndOfRowset = true }, cancellationToken).ConfigureAwait(false);
+        }
+
+        return totalRows;
+    }
+
+    private static void ParseSpanIntoColumn(
+        ReadOnlySpan<char> span,
+        PipelineColumnDef col,
+        PipelineColumnBuffer dstCol,
+        int row,
+        bool retainNulls,
+        Encoding? strEncoding,
+        byte targetPrecision,
+        byte targetScale,
+        long recordIndex,
+        string componentName)
+    {
+        if (span.Length == 0 && (retainNulls || !col.DataType.IsString))
+        {
+            dstCol.SetNull(row);
+            return;
+        }
+
+        switch (col.DataType.Kind)
+        {
+            case SsisDataTypeKind.I4:
+                if (int.TryParse(span, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i4))
+                {
+                    dstCol.SetInt32(row, i4);
+                    return;
+                }
+                break;
+
+            case SsisDataTypeKind.I8:
+                if (long.TryParse(span, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i8))
+                {
+                    dstCol.SetInt64(row, i8);
+                    return;
+                }
+                break;
+
+            case SsisDataTypeKind.R8:
+                if (double.TryParse(span, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var r8) && double.IsFinite(r8))
+                {
+                    dstCol.SetDouble(row, r8);
+                    return;
+                }
+                break;
+
+            case SsisDataTypeKind.R4:
+                if (float.TryParse(span, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var r4) && float.IsFinite(r4))
+                {
+                    dstCol.SetSingle(row, r4);
+                    return;
+                }
+                break;
+
+            case SsisDataTypeKind.Cy or SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric:
+            {
+                var trimmed = span.Trim();
+                if (trimmed.Length <= 27 && decimal.TryParse(trimmed, NumberStyles.Number, CultureInfo.InvariantCulture, out var dec))
+                {
+                    try
+                    {
+                        var sd = new SqlDecimal(dec);
+                        if (sd.Precision != targetPrecision || sd.Scale != targetScale)
+                        {
+                            sd = SqlDecimal.ConvertToPrecScale(sd, targetPrecision, targetScale);
+                        }
+                        dstCol.SetSqlDecimal(row, sd);
+                        return;
+                    }
+                    catch (SqlTypeException) { }
+                }
+                break;
+            }
+
+            case SsisDataTypeKind.Date or SsisDataTypeKind.DbDate or SsisDataTypeKind.DbTimestamp
+                or SsisDataTypeKind.DbTimestamp2 or SsisDataTypeKind.FileTime:
+                if (DateTime.TryParse(span, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out var dt))
+                {
+                    if (col.DataType.Kind == SsisDataTypeKind.DbDate) dt = dt.Date;
+                    dstCol.SetDateTime(row, dt);
+                    return;
+                }
+                break;
+
+            case SsisDataTypeKind.Str:
+            {
+                var s = span.Length == 0 ? string.Empty : new string(span);
+                var maxBytes = col.DataType.Length ?? 8000;
+                var (res, _, _, trunc) = SsisCodePages.TruncateToCodePageBytes(s, strEncoding!, maxBytes);
+                if (trunc)
+                {
+                    ErrorDispositionEngine.Evaluate(col.TruncationRowDisposition, true, ErrorDispositionEngine.TruncationErrorCode, col.NumericLineageId, componentName, $"Row {recordIndex + 1}, column '{col.Name}' truncated to {col.DataType.ToSsisString()}.", false);
+                }
+                dstCol.SetString(row, res);
+                return;
+            }
+
+            case SsisDataTypeKind.Wstr:
+            {
+                var maxChars = col.DataType.Length ?? 4000;
+                if (maxChars > 0 && span.Length > maxChars)
+                {
+                    ErrorDispositionEngine.Evaluate(col.TruncationRowDisposition, true, ErrorDispositionEngine.TruncationErrorCode, col.NumericLineageId, componentName, $"Row {recordIndex + 1}, column '{col.Name}' truncated to {col.DataType.ToSsisString()}.", false);
+                    dstCol.SetString(row, new string(span[..maxChars]));
+                }
+                else
+                {
+                    dstCol.SetString(row, span.Length == 0 ? string.Empty : new string(span));
+                }
+                return;
+            }
+        }
+
+        // General fallback (preserves exact error/truncation semantics and 29-38 digit SqlDecimal strings)
+        var rawText = new string(span);
+        var conv = PipelineTypeConverter.ConvertValue(rawText, col.DataType);
+        if (!conv.Succeeded)
+        {
+            ErrorDispositionEngine.Evaluate(col.ErrorRowDisposition, false, ErrorDispositionEngine.FlatFileParseErrorCode, col.NumericLineageId, componentName, $"Row {recordIndex + 1}, column '{col.Name}': {conv.ErrorMessage}", false);
+            dstCol.SetNull(row);
+        }
+        else
+        {
+            if (conv.Truncated)
+            {
+                ErrorDispositionEngine.Evaluate(col.TruncationRowDisposition, true, ErrorDispositionEngine.TruncationErrorCode, col.NumericLineageId, componentName, $"Row {recordIndex + 1}, column '{col.Name}' truncated to {col.DataType.ToSsisString()}.", false);
+            }
+            dstCol.SetValueDirect(row, conv.Value);
+        }
     }
 
     internal static List<string[]> ParseRecords(string content, FlatFileFormatSpec spec)

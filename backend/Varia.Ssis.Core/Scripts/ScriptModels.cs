@@ -143,12 +143,20 @@ public static partial class SsisScriptManifestSerializer
 {
     private static readonly Regex SafeVstaProjectNameRegex = CreateSafeVstaProjectNameRegex();
     private static readonly Regex SafeEntryPointRegex = CreateSafeEntryPointRegex();
+    private static readonly Regex SafeNuGetPackageIdRegex = CreateSafeNuGetPackageIdRegex();
+    private static readonly Regex SafeNuGetPackageVersionRegex = CreateSafeNuGetPackageVersionRegex();
 
     [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_.-]{0,127}$", RegexOptions.CultureInvariant)]
     private static partial Regex CreateSafeVstaProjectNameRegex();
 
     [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]{0,127}$", RegexOptions.CultureInvariant)]
     private static partial Regex CreateSafeEntryPointRegex();
+
+    [GeneratedRegex(@"^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9])?$", RegexOptions.CultureInvariant)]
+    private static partial Regex CreateSafeNuGetPackageIdRegex();
+
+    [GeneratedRegex(@"^[A-Za-z0-9](?:[A-Za-z0-9.+-]{0,62}[A-Za-z0-9])?$", RegexOptions.CultureInvariant)]
+    private static partial Regex CreateSafeNuGetPackageVersionRegex();
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -282,11 +290,11 @@ public static partial class SsisScriptManifestSerializer
             {
                 throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, "Package reference id or version exceeds maximum length.");
             }
-            if (pkg.Id.Any(ch => !char.IsLetterOrDigit(ch) && ch is not ('.' or '_' or '-')))
+            if (!SafeNuGetPackageIdRegex.IsMatch(pkg.Id) || pkg.Id.Contains("..", StringComparison.Ordinal))
             {
                 throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Package reference id '{pkg.Id}' contains invalid characters.");
             }
-            if (pkg.Version.Any(ch => !char.IsLetterOrDigit(ch) && ch is not ('.' or '-' or '+')))
+            if (!SafeNuGetPackageVersionRegex.IsMatch(pkg.Version) || pkg.Version.Contains("..", StringComparison.Ordinal))
             {
                 throw new SsisCoreException(SsisErrorCodes.ScriptFormatError, $"Package reference version '{pkg.Version}' contains invalid characters.");
             }

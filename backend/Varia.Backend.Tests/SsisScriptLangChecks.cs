@@ -6,6 +6,8 @@ using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Varia.Backend.Protocol;
+using Varia.Ssis.Core;
+using Varia.Ssis.Core.Scripts;
 using Varia.Ssis.ScriptLangHost;
 
 namespace Varia.Backend.Tests;
@@ -1100,6 +1102,342 @@ static class SsisScriptLangChecks
         {
             TryDeleteTempTree(tempRoot);
         }
+
+        await CheckScaffoldedStarterTemplatesCompileCleanlyAsync(check);
+    }
+
+    private static async Task CheckScaffoldedStarterTemplatesCompileCleanlyAsync(Action<bool, string> check)
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "varia-ssis-scaffold-roslyn-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            // Emit clean-room allowlisted SSIS Tier A metadata stubs so Roslyn validates every Tier A starter + *.g.cs wrapper.
+            var stubDir = Path.Combine(tempRoot, "ssis-stubs");
+            Directory.CreateDirectory(stubDir);
+            var tierAStubPaths = EmitTierASsisMetadataStubs(stubDir);
+
+            using var tierAEngine = new ScriptLangWorkspaceEngine();
+
+            // 1. Tier A ScriptTask (with variables & without variables)
+            var taskVars = new List<DtsxVariable>
+            {
+                new() { ObjectName = "BatchId", Namespace = "User", DataType = 3 },
+                new() { ObjectName = "Status", Namespace = "User", DataType = 8 },
+            };
+            foreach (var withVars in new[] { true, false })
+            {
+                const string taskNs = "ST_11111111111111111111111111111111";
+                var starter = ScriptScaffoldTemplates.GenerateScriptTaskStarter(taskNs, "tierA", "Main", hasVariables: withVars);
+                var varsWrapper = WrapperGenerator.GenerateDtsVariables(
+                    taskVars,
+                    withVars ? ["User::BatchId"] : [],
+                    withVars ? ["User::Status"] : [],
+                    taskNs,
+                    isScriptComponent: false);
+
+                var files = starter
+                    .Select(s => new ScriptLangFileInput(s.RelativePath, s.Content, ReadOnly: false))
+                    .Append(new ScriptLangFileInput(varsWrapper.RelativePath, varsWrapper.Content, ReadOnly: true))
+                    .ToList();
+
+                var sess = await tierAEngine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+                    ProjectName: taskNs,
+                    Files: files,
+                    TargetFramework: "net472",
+                    Tier: "tierA",
+                    TargetServerVersion: "SQLServer2022",
+                    AllowlistedReferencePaths: tierAStubPaths));
+                var diags = await tierAEngine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(sess.SessionId));
+                var errors = diags.Items.Where(d => d.Severity == "error").ToList();
+                check(errors.Count == 0,
+                    $"Tier A ScriptTask starter (withVars={withVars}) compiles with 0 Roslyn errors ({string.Join("; ", errors.Select(e => $"{e.Id}:{e.Message}"))})");
+                tierAEngine.CloseSession(new ScriptLangCloseSessionRequest(sess.SessionId));
+            }
+
+            // 2. Tier A ScriptComponent: Source, Sync Transform, Async Transform, Destination
+            var roleCases = new (string Label, ScriptComponentRole Role, bool HasInput, bool HasSyncOut, bool HasAsyncOut)[]
+            {
+                ("Source", ScriptComponentRole.Source, false, false, true),
+                ("SyncTransform", ScriptComponentRole.Transform, true, true, false),
+                ("AsyncTransform", ScriptComponentRole.Transform, true, false, true),
+                ("Destination", ScriptComponentRole.Destination, true, false, false),
+            };
+
+            foreach (var (label, role, hasInput, hasSyncOut, hasAsyncOut) in roleCases)
+            {
+                const string compNs = "SC_22222222222222222222222222222222";
+                var comp = new DtsxPipelineComponent
+                {
+                    Id = "10",
+                    RefId = @"Package\DFT\Comp",
+                    Name = label,
+                    ComponentClassId = "Microsoft.ManagedComponentHost",
+                };
+                if (hasInput)
+                {
+                    var inp = new DtsxComponentInput { Id = "11", RefId = @"Package\DFT\Comp.Inputs[Input 0]", Name = "Input 0" };
+                    inp.InputColumns.Add(new DtsxPipelineColumn { Name = "OrderId", DataType = "i4", LineageId = "101", UsageType = "readWrite" });
+                    comp.Inputs.Add(inp);
+                }
+                if (hasSyncOut)
+                {
+                    var o = new DtsxComponentOutput { Id = "12", RefId = @"Package\DFT\Comp.Outputs[Output 0]", Name = "Output 0", SynchronousInputId = "11" };
+                    o.OutputColumns.Add(new DtsxPipelineColumn { Name = "Normalized", DataType = "wstr", LineageId = "102" });
+                    comp.Outputs.Add(o);
+                }
+                if (hasAsyncOut)
+                {
+                    var o = new DtsxComponentOutput { Id = "13", RefId = @"Package\DFT\Comp.Outputs[Output 0]", Name = "Output 0", SynchronousInputId = null };
+                    o.OutputColumns.Add(new DtsxPipelineColumn { Name = "GeneratedCode", DataType = "wstr", LineageId = "103" });
+                    comp.Outputs.Add(o);
+                }
+
+                var scProj = new ScriptComponentProject
+                {
+                    VstaProjectName = compNs,
+                    ReadOnlyVariables = ["User::BatchId"],
+                };
+                var starter = ScriptScaffoldTemplates.GenerateScriptComponentStarter(compNs, comp, "tierA", role);
+                var dtsVars = WrapperGenerator.GenerateDtsVariables(taskVars, scProj.ReadOnlyVariables, scProj.ReadWriteVariables, compNs, isScriptComponent: true);
+                var compWrappers = WrapperGenerator.GenerateScriptComponentWrappers(comp, taskVars, scProj, compNs);
+
+                var files = starter
+                    .Select(s => new ScriptLangFileInput(s.RelativePath, s.Content, ReadOnly: false))
+                    .Append(new ScriptLangFileInput(dtsVars.RelativePath, dtsVars.Content, ReadOnly: true))
+                    .Concat(compWrappers.Select(w => new ScriptLangFileInput(w.RelativePath, w.Content, ReadOnly: true)))
+                    .ToList();
+
+                var sess = await tierAEngine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+                    ProjectName: compNs,
+                    Files: files,
+                    TargetFramework: "net472",
+                    Tier: "tierA",
+                    TargetServerVersion: "SQLServer2022",
+                    AllowlistedReferencePaths: tierAStubPaths));
+                var diags = await tierAEngine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(sess.SessionId));
+                var errors = diags.Items.Where(d => d.Severity == "error").ToList();
+                check(errors.Count == 0,
+                    $"Tier A ScriptComponent {label} starter compiles with 0 Roslyn errors ({string.Join("; ", errors.Select(e => $"{e.Id}:{e.Message}"))})");
+                tierAEngine.CloseSession(new ScriptLangCloseSessionRequest(sess.SessionId));
+            }
+
+            // 3. Tier B starters against real Varia.Ssis.ScriptSdk.dll (ScriptTask + Source/SyncTransform/AsyncTransform/Destination)
+            var realSdkBytes = File.ReadAllBytes(typeof(Varia.Ssis.ScriptSdk.VariaScriptTask).Assembly.Location);
+            var tierBProvider = new CompositeScriptReferenceProvider(
+                new DefaultScriptReferenceProvider(),
+                new InMemorySdkReferenceProvider(realSdkBytes));
+            using var tierBEngine = new ScriptLangWorkspaceEngine(tierBProvider);
+
+            var tierBCases = new List<(string Label, IReadOnlyList<SsisScriptSourceItem> Files)>
+            {
+                ("TierB ScriptTask", ScriptScaffoldTemplates.GenerateScriptTaskStarter("ST_33333333333333333333333333333333", "tierB")),
+                ("TierB Source", ScriptScaffoldTemplates.GenerateScriptComponentStarter("SC_33333333333333333333333333333331", new DtsxPipelineComponent { ComponentClassId = "Microsoft.ManagedComponentHost", Name = "Src" }, "tierB", ScriptComponentRole.Source)),
+                ("TierB SyncTransform", ScriptScaffoldTemplates.GenerateScriptComponentStarter("SC_33333333333333333333333333333332", new DtsxPipelineComponent { ComponentClassId = "Microsoft.ManagedComponentHost", Name = "SyncTx" }, "tierB", ScriptComponentRole.Transform)),
+                ("TierB AsyncTransform", ScriptScaffoldTemplates.GenerateScriptComponentStarter("SC_33333333333333333333333333333333", new DtsxPipelineComponent
+                {
+                    ComponentClassId = "Microsoft.ManagedComponentHost",
+                    Name = "AsyncTx",
+                    Inputs = { new DtsxComponentInput { Id = "1", Name = "Input 0" } },
+                    Outputs = { new DtsxComponentOutput { Id = "2", Name = "Output 0", SynchronousInputId = null } },
+                }, "tierB", ScriptComponentRole.Transform)),
+                ("TierB Destination", ScriptScaffoldTemplates.GenerateScriptComponentStarter("SC_33333333333333333333333333333334", new DtsxPipelineComponent { ComponentClassId = "Microsoft.ManagedComponentHost", Name = "Dst" }, "tierB", ScriptComponentRole.Destination)),
+            };
+
+            foreach (var (label, items) in tierBCases)
+            {
+                var sess = await tierBEngine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+                    ProjectName: label.Replace(" ", "_"),
+                    Files: items.Select(i => new ScriptLangFileInput(i.RelativePath, i.Content, ReadOnly: false)).ToList(),
+                    TargetFramework: SdkRefsProvider.DefaultSdkTargetFramework,
+                    Tier: "tierB"));
+                var diags = await tierBEngine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(sess.SessionId));
+                var errors = diags.Items.Where(d => d.Severity == "error").ToList();
+                check(errors.Count == 0,
+                    $"{label} starter compiles against real Varia.Ssis.ScriptSdk with 0 Roslyn errors ({string.Join("; ", errors.Select(e => $"{e.Id}:{e.Message}"))})");
+                tierBEngine.CloseSession(new ScriptLangCloseSessionRequest(sess.SessionId));
+            }
+        }
+        finally
+        {
+            TryDeleteTempTree(tempRoot);
+        }
+    }
+
+    private static List<string> EmitTierASsisMetadataStubs(string stubDir)
+    {
+        var bclRefs = new DefaultScriptReferenceProvider()
+            .ResolveReferences(new ScriptReferenceRequest("tierA", "net472", "SQLServer2022", []))
+            .References;
+
+        byte[] Emit(string asmName, string source, IEnumerable<MetadataReference> extraRefs)
+        {
+            var compilation = CSharpCompilation.Create(
+                assemblyName: asmName,
+                syntaxTrees: [CSharpSyntaxTree.ParseText(source)],
+                references: bclRefs.Concat(extraRefs),
+                options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            using var ms = new MemoryStream();
+            var res = compilation.Emit(ms);
+            if (!res.Success)
+            {
+                throw new InvalidOperationException($"Failed to emit stub {asmName}: " + string.Join("; ", res.Diagnostics));
+            }
+            return ms.ToArray();
+        }
+
+        var runtimeWrapBytes = Emit("Microsoft.SqlServer.DTSRuntimeWrap", """
+            namespace Microsoft.SqlServer.Dts.Runtime.Wrapper
+            {
+                public interface IDTSVariable100 { object Value { get; set; } bool ReadOnly { get; } }
+                public interface IDTSVariables100
+                {
+                    IDTSVariable100 this[object index] { get; }
+                    bool Contains(object index);
+                    void Unlock();
+                }
+                public interface IDTSVariableDispenser100
+                {
+                    void LockOneForRead(string variable, ref IDTSVariables100 variables);
+                    void LockOneForWrite(string variable, ref IDTSVariables100 variables);
+                }
+                public interface IDTSConnectionManager100 { }
+            }
+            """, []);
+        var runtimeWrapRef = MetadataReference.CreateFromImage(runtimeWrapBytes);
+
+        var managedDtsBytes = Emit("Microsoft.SqlServer.ManagedDTS", """
+            namespace Microsoft.SqlServer.Dts.Runtime
+            {
+                public enum DTSExecResult { Success = 0, Failure = 1, Completion = 2, Canceled = 3 }
+                public sealed class Variable { public object Value { get; set; } = null!; public bool ReadOnly { get; set; } }
+                public sealed class Variables
+                {
+                    public Variable this[object index] => new Variable();
+                    public bool Contains(object index) => true;
+                }
+            }
+            """, []);
+        var managedDtsRef = MetadataReference.CreateFromImage(managedDtsBytes);
+
+        var scriptTaskBytes = Emit("Microsoft.SqlServer.ScriptTask", """
+            using System;
+            using Microsoft.SqlServer.Dts.Runtime;
+            namespace Microsoft.SqlServer.Dts.Tasks.ScriptTask
+            {
+                [AttributeUsage(AttributeTargets.Class)]
+                public sealed class SSISScriptTaskEntryPointAttribute : Attribute { }
+                public sealed class ScriptObjectModel
+                {
+                    public Variables Variables { get; } = new Variables();
+                    public int TaskResult { get; set; }
+                }
+                public abstract class VSTARTScriptObjectModelBase
+                {
+                    public ScriptObjectModel Dts { get; set; } = new ScriptObjectModel();
+                }
+            }
+            """, [managedDtsRef]);
+
+        var pipelineWrapBytes = Emit("Microsoft.SqlServer.DTSPipelineWrap", """
+            using Microsoft.SqlServer.Dts.Runtime.Wrapper;
+            namespace Microsoft.SqlServer.Dts.Pipeline.Wrapper
+            {
+                public interface IDTSInput100 { int ID { get; } }
+                public interface IDTSInputCollection100 { int Count { get; } IDTSInput100 this[int index] { get; } }
+                public interface IDTSOutput100 { int ID { get; } }
+                public interface IDTSOutputCollection100 { int Count { get; } IDTSOutput100 this[int index] { get; } }
+                public interface IDTSRuntimeConnection100 { IDTSConnectionManager100 ConnectionManager { get; } }
+                public interface IDTSRuntimeConnectionCollection100 { IDTSRuntimeConnection100 this[object index] { get; } }
+                public interface IDTSComponentMetaData100
+                {
+                    IDTSInputCollection100 InputCollection { get; }
+                    IDTSOutputCollection100 OutputCollection { get; }
+                    IDTSRuntimeConnectionCollection100 RuntimeConnectionCollection { get; }
+                }
+            }
+            """, [runtimeWrapRef]);
+        var pipelineWrapRef = MetadataReference.CreateFromImage(pipelineWrapBytes);
+
+        var pipelineHostBytes = Emit("Microsoft.SqlServer.PipelineHost", """
+            using System;
+            namespace Microsoft.SqlServer.Dts.Pipeline
+            {
+                public sealed class PipelineBuffer
+                {
+                    public object this[int columnIndex] { get => null!; set { } }
+                    public int GetInt32(int columnIndex) => 0;
+                    public void SetInt32(int columnIndex, int value) { }
+                    public string GetString(int columnIndex) => "";
+                    public void SetString(int columnIndex, string value) { }
+                    public long GetBlobLength(int columnIndex) => 0;
+                    public byte[] GetBlobData(int columnIndex, int offset, int count) => Array.Empty<byte>();
+                    public void ResetBlobData(int columnIndex) { }
+                    public void AddBlobData(int columnIndex, byte[] data) { }
+                }
+                public sealed class OutputNameMap { }
+            }
+            """, []);
+        var pipelineHostRef = MetadataReference.CreateFromImage(pipelineHostBytes);
+
+        var txScriptBytes = Emit("Microsoft.SqlServer.TxScript", """
+            using System;
+            using Microsoft.SqlServer.Dts.Pipeline.Wrapper;
+            using Microsoft.SqlServer.Dts.Runtime.Wrapper;
+            namespace Microsoft.SqlServer.Dts.Pipeline
+            {
+                [AttributeUsage(AttributeTargets.Class)]
+                public sealed class SSISScriptComponentEntryPointAttribute : Attribute { }
+                public class ScriptBuffer
+                {
+                    protected PipelineBuffer Buffer;
+                    protected int[] BufferColumnIndexes;
+                    protected OutputNameMap OutputMap;
+                    public ScriptBuffer(PipelineBuffer buffer, int[] bufferColumnIndexes, OutputNameMap outputMap)
+                    {
+                        Buffer = buffer;
+                        BufferColumnIndexes = bufferColumnIndexes;
+                        OutputMap = outputMap;
+                    }
+                    public bool IsNull(int columnIndex) => false;
+                    public void SetNull(int columnIndex) { }
+                    public void DirectRow(string outputName) { }
+                    public void AddRow() { }
+                    public void SetEndOfRowset() { }
+                    public bool NextRow() => false;
+                    public bool EndOfRowset() => true;
+                }
+                public abstract class ScriptComponent
+                {
+                    public IDTSComponentMetaData100 ComponentMetaData { get; set; } = null!;
+                    public IDTSVariables100 ReadOnlyVariables { get; set; } = null!;
+                    public IDTSVariables100 ReadWriteVariables { get; set; } = null!;
+                    public IDTSVariableDispenser100 VariableDispenser { get; set; } = null!;
+                    public virtual void PreExecute() { }
+                    public virtual void PostExecute() { }
+                    public virtual void ProcessInput(int InputID, string InputName, PipelineBuffer Buffer, OutputNameMap OutputMap) { }
+                    public virtual void PrimeOutput(int Outputs, int[] OutputIDs, PipelineBuffer[] Buffers, OutputNameMap OutputMap) { }
+                    protected int[] GetColumnIndexes(int objectId) => Array.Empty<int>();
+                }
+            }
+            """, [runtimeWrapRef, pipelineWrapRef, pipelineHostRef]);
+
+        var paths = new List<string>();
+        foreach (var (fileName, bytes) in new[]
+        {
+            ("Microsoft.SqlServer.DTSRuntimeWrap.dll", runtimeWrapBytes),
+            ("Microsoft.SqlServer.ManagedDTS.dll", managedDtsBytes),
+            ("Microsoft.SqlServer.ScriptTask.dll", scriptTaskBytes),
+            ("Microsoft.SqlServer.DTSPipelineWrap.dll", pipelineWrapBytes),
+            ("Microsoft.SqlServer.PipelineHost.dll", pipelineHostBytes),
+            ("Microsoft.SqlServer.TxScript.dll", txScriptBytes),
+        })
+        {
+            var path = Path.Combine(stubDir, fileName);
+            File.WriteAllBytes(path, bytes);
+            paths.Add(path);
+        }
+        return paths;
     }
 
     private static byte[] EmitNamedAssemblyBytes(string assemblyName, string source)

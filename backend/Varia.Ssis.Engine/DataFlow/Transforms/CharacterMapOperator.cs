@@ -45,6 +45,12 @@ public sealed class CharacterMapOperator : IPipelineOperator
         var specs = BuildSpecs(context, input.Schema, outSchema);
         var batchCap = context.ComputeBatchCapacity(outSchema);
         var errBatch = errorOut is not null ? new PipelineBatch(errSchema, Math.Min(batchCap, 2_048)) : null;
+        var hasRedirectable = errorOut is not null && specs.Any(s =>
+            s.TargetColumn.ErrorRowDisposition == PipelineErrorDisposition.RedirectRow
+            || s.TargetColumn.TruncationRowDisposition == PipelineErrorDisposition.RedirectRow);
+        var specTargetSet = new bool[outSchema.Count];
+        for (var i = 0; i < specs.Count; i++) specTargetSet[specs[i].TargetOutputOrdinal] = true;
+        var mappedVals = hasRedirectable ? new object?[specs.Count] : null;
         long totalRows = 0;
 
         await foreach (var inBatch in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
@@ -52,20 +58,120 @@ public sealed class CharacterMapOperator : IPipelineOperator
             cancellationToken.ThrowIfCancellationRequested();
             if (inBatch.RowCount == 0 && !inBatch.EndOfRowset) continue;
 
+            if (!hasRedirectable)
+            {
+                var rowCount = inBatch.RowCount;
+                var outCols = new PipelineColumnBuffer[outSchema.Count];
+                for (var c = 0; c < outSchema.Count; c++)
+                {
+                    var srcOrd = baseMap[c];
+                    if (!specTargetSet[c] && srcOrd >= 0 && srcOrd < inBatch.Columns.Length
+                        && inBatch.Columns[srcOrd].Column.DataType.Equals(outSchema[c].DataType))
+                    {
+                        outCols[c] = inBatch.Columns[srcOrd].ShareAs(outSchema[c]);
+                    }
+                    else
+                    {
+                        var buf = new PipelineColumnBuffer(outSchema[c], Math.Max(1, rowCount));
+                        if (!specTargetSet[c] && srcOrd >= 0 && srcOrd < inBatch.Columns.Length && rowCount > 0)
+                        {
+                            buf.CopyRangeFrom(0, inBatch.Columns[srcOrd], 0, rowCount);
+                        }
+                        outCols[c] = buf;
+                    }
+                }
+
+                for (var i = 0; i < specs.Count; i++)
+                {
+                    var spec = specs[i];
+                    var srcCol = inBatch.Columns[spec.SourceInputOrdinal];
+                    var dstCol = outCols[spec.TargetOutputOrdinal];
+                    var srcStrings = srcCol.StringArray;
+                    var isStr = spec.TargetColumn.DataType.Kind == Varia.Ssis.Core.Expressions.SsisDataTypeKind.Str;
+                    var isWstr = spec.TargetColumn.DataType.Kind == Varia.Ssis.Core.Expressions.SsisDataTypeKind.Wstr;
+                    Encoding? enc = null;
+                    var maxLen = spec.TargetColumn.DataType.Length ?? (isWstr ? 4000 : 8000);
+
+                    for (var r = 0; r < rowCount; r++)
+                    {
+                        if (srcCol.IsNull(r)) { dstCol.SetNull(r); continue; }
+                        var raw = srcStrings is not null ? (srcStrings[r] ?? string.Empty) : (srcCol.GetValueAsObject(r)?.ToString() ?? string.Empty);
+                        var mapped = ApplyMapping(raw, spec.MappingFlags);
+
+                        if (isStr)
+                        {
+                            enc ??= PipelineTypeConverter.ResolveEncodingFailClosed(spec.TargetColumn.DataType.CodePage ?? 1252);
+                            var (res, _, _, truncated) = Varia.Ssis.Core.Expressions.SsisCodePages.TruncateToCodePageBytes(mapped, enc, maxLen);
+                            if (truncated)
+                            {
+                                ErrorDispositionEngine.Evaluate(
+                                    spec.TargetColumn.TruncationRowDisposition,
+                                    isTruncation: true,
+                                    ErrorDispositionEngine.TruncationErrorCode,
+                                    spec.TargetColumn.NumericLineageId,
+                                    context.Component.Name,
+                                    $"Character Map truncated column '{spec.TargetColumn.Name}'.",
+                                    hasErrorOutput: false);
+                            }
+                            dstCol.SetString(r, res);
+                        }
+                        else if (isWstr)
+                        {
+                            if (maxLen > 0 && mapped.Length > maxLen)
+                            {
+                                ErrorDispositionEngine.Evaluate(
+                                    spec.TargetColumn.TruncationRowDisposition,
+                                    isTruncation: true,
+                                    ErrorDispositionEngine.TruncationErrorCode,
+                                    spec.TargetColumn.NumericLineageId,
+                                    context.Component.Name,
+                                    $"Character Map truncated column '{spec.TargetColumn.Name}'.",
+                                    hasErrorOutput: false);
+                                dstCol.SetString(r, mapped[..maxLen]);
+                            }
+                            else
+                            {
+                                dstCol.SetString(r, mapped);
+                            }
+                        }
+                        else
+                        {
+                            var conv = PipelineTypeConverter.ConvertValue(mapped, spec.TargetColumn.DataType);
+                            if (!conv.Succeeded)
+                            {
+                                ErrorDispositionEngine.Evaluate(spec.TargetColumn.ErrorRowDisposition, false, conv.ErrorCode, spec.TargetColumn.NumericLineageId, context.Component.Name, conv.ErrorMessage ?? "Character Map failed.", false);
+                                dstCol.SetNull(r);
+                            }
+                            else
+                            {
+                                if (conv.Truncated) ErrorDispositionEngine.Evaluate(spec.TargetColumn.TruncationRowDisposition, true, ErrorDispositionEngine.TruncationErrorCode, spec.TargetColumn.NumericLineageId, context.Component.Name, $"Character Map truncated column '{spec.TargetColumn.Name}'.", false);
+                                dstCol.SetValueDirect(r, conv.Value);
+                            }
+                        }
+                    }
+                }
+
+                var outBatchFast = new PipelineBatch(outSchema, outCols, Math.Max(1, rowCount), rowCount, 0);
+                outBatchFast.RecomputeEstimatedBytes();
+                outBatchFast.EndOfRowset = inBatch.EndOfRowset;
+                totalRows += rowCount;
+                await primaryOut.WriteBatchAsync(outBatchFast, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
             var outBatch = new PipelineBatch(outSchema, Math.Max(1, inBatch.RowCount));
             for (var r = 0; r < inBatch.RowCount; r++)
             {
                 var redirected = false;
                 var errCode = 0;
                 var errCol = 0;
-                var mappedVals = new object?[specs.Count];
 
                 for (var i = 0; i < specs.Count; i++)
                 {
                     var spec = specs[i];
                     if (inBatch.Columns[spec.SourceInputOrdinal].IsNull(r))
                     {
-                        mappedVals[i] = null;
+                        mappedVals![i] = null;
                         continue;
                     }
 
@@ -90,7 +196,7 @@ public sealed class CharacterMapOperator : IPipelineOperator
                             errCol = decision.ErrorColumn;
                             break;
                         }
-                        mappedVals[i] = null;
+                        mappedVals![i] = null;
                     }
                     else if (conv.Truncated)
                     {
@@ -109,11 +215,11 @@ public sealed class CharacterMapOperator : IPipelineOperator
                             errCol = decision.ErrorColumn;
                             break;
                         }
-                        mappedVals[i] = conv.Value;
+                        mappedVals![i] = conv.Value;
                     }
                     else
                     {
-                        mappedVals[i] = conv.Value;
+                        mappedVals![i] = conv.Value;
                     }
                 }
 
@@ -131,13 +237,16 @@ public sealed class CharacterMapOperator : IPipelineOperator
                 var dstRow = outBatch.AppendRowCopy(inBatch, r, baseMap);
                 for (var i = 0; i < specs.Count; i++)
                 {
-                    outBatch.SetCellValueAndUpdateEstimate(specs[i].TargetOutputOrdinal, dstRow, mappedVals[i]);
+                    outBatch.SetCellValueAndUpdateEstimate(specs[i].TargetOutputOrdinal, dstRow, mappedVals![i]);
                 }
                 totalRows++;
             }
 
             outBatch.EndOfRowset = inBatch.EndOfRowset;
-            await primaryOut.WriteBatchAsync(outBatch, cancellationToken).ConfigureAwait(false);
+            if (outBatch.RowCount > 0 || outBatch.EndOfRowset)
+            {
+                await primaryOut.WriteBatchAsync(outBatch, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         if (errorOut is not null && errBatch is not null && errBatch.RowCount > 0)
@@ -241,7 +350,24 @@ public sealed class CharacterMapOperator : IPipelineOperator
                 if (inputSchema.TryResolveOrdinal(ic.LineageId, ic.CachedName ?? ic.Name, out var srcOrd)
                     && outSchema.TryResolveOrdinal(ic.LineageId, ic.CachedName ?? ic.Name, out var dstOrd))
                 {
-                    specs.Add(new CharMapSpec(srcOrd, dstOrd, flags, outSchema[dstOrd]));
+                    var targetCol = outSchema[dstOrd];
+                    var errDispRaw = PipelineSchema.GetUnknownAttr(ic, "errorRowDisposition");
+                    var truncDispRaw = PipelineSchema.GetUnknownAttr(ic, "truncationRowDisposition");
+                    if (!string.IsNullOrWhiteSpace(errDispRaw))
+                    {
+                        targetCol = targetCol with
+                        {
+                            ErrorRowDisposition = PipelineTypeConverter.ParseDisposition(errDispRaw, targetCol.ErrorRowDisposition),
+                        };
+                    }
+                    if (!string.IsNullOrWhiteSpace(truncDispRaw))
+                    {
+                        targetCol = targetCol with
+                        {
+                            TruncationRowDisposition = PipelineTypeConverter.ParseDisposition(truncDispRaw, targetCol.TruncationRowDisposition),
+                        };
+                    }
+                    specs.Add(new CharMapSpec(srcOrd, dstOrd, flags, targetCol));
                 }
             }
         }

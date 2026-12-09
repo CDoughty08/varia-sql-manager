@@ -55,7 +55,7 @@ if (!appImage) {
   }
   const runnerDll = resolve(resources, 'backend', 'Varia.Ssis.Runner.dll')
   if (!existsSync(runnerDll)) throw new Error('Packaged application is missing resources/backend/Varia.Ssis.Runner.dll.')
-  if (isReadyToRun(runnerDll)) throw new Error('Packaged Varia.Ssis.Runner.dll must remain IL-only (PublishReadyToRun=false).')
+  if (!isReadyToRun(runnerDll)) throw new Error('Packaged Varia.Ssis.Runner.dll must be ReadyToRun (PublishReadyToRun=true).')
   const sdkNupkgPath = resolve(resources, 'ssis-sdk', 'Varia.Ssis.ScriptSdk.nupkg')
   if (!existsSync(sdkNupkgPath)) {
     throw new Error('Packaged application is missing resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg.')

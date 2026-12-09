@@ -12,8 +12,12 @@
          self-contained publishes never fail with NETSDK1082. -->
     <EnableRuntimePackDownload Condition="'$(RuntimeIdentifier)' == ''">false</EnableRuntimePackDownload>
     <EnableAppHostPackDownload Condition="'$(RuntimeIdentifier)' == ''">false</EnableAppHostPackDownload>
-    <!-- IL-only: matches Varia.Ssis.ScriptLangHost and prevents R2R crossgen bloat / shared-project obj races. -->
-    <PublishReadyToRun>false</PublishReadyToRun>
+    <!-- Precompile ReadyToRun on RID-specific publishes (matching Varia.Backend) and disable Tier-0 QuickJIT so
+         short-lived CLI Data Flow runs execute full Tier-1 optimized code immediately with Server GC. -->
+    <PublishReadyToRun Condition="'$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
+    <TieredCompilationQuickJit>false</TieredCompilationQuickJit>
+    <TieredCompilationQuickJitForLoops>false</TieredCompilationQuickJitForLoops>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 

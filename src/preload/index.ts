@@ -481,7 +481,17 @@ const api: VariaApi = {
     listSharedScripts: input => ipcRenderer.invoke('varia:ssis-studio-scripts-index-shared', input ?? {}),
     scanScriptContract: input => ipcRenderer.invoke('varia:ssis-studio-scripts-scan-contract', input),
     updateScriptBindings: input => ipcRenderer.invoke('varia:ssis-studio-scripts-update-bindings', input),
-    detachSharedScript: input => ipcRenderer.invoke('varia:ssis-studio-scripts-detach', input)
+    detachSharedScript: input => ipcRenderer.invoke('varia:ssis-studio-scripts-detach', input),
+    inspectScriptTarget: input => ipcRenderer.invoke('varia:ssis-studio-scripts-inspect-target', input),
+    ensureScriptExternalized: input => ipcRenderer.invoke('varia:ssis-studio-scripts-ensure-externalized', input),
+    updateScriptConfig: input => ipcRenderer.invoke('varia:ssis-studio-scripts-update-config', input),
+    syncScriptWrappers: input => ipcRenderer.invoke('varia:ssis-studio-scripts-sync-wrappers', input),
+    linkSharedScript: input => ipcRenderer.invoke('varia:ssis-studio-scripts-link-shared', input),
+    promoteScriptToShared: input => ipcRenderer.invoke('varia:ssis-studio-scripts-promote-to-shared', input),
+    updateScriptManifestReferences: input => ipcRenderer.invoke('varia:ssis-studio-script-update-refs', input),
+    createScriptFile: input => ipcRenderer.invoke('varia:ssis-studio-script-create-file', input),
+    listSolutionCSharpLibraries: input => ipcRenderer.invoke('varia:ssis-studio-script-list-libs', input),
+    verifyNuGetPackage: input => ipcRenderer.invoke('varia:ssis-studio-script-verify-nuget', input)
   }
 }
 contextBridge.exposeInMainWorld('varia', api)

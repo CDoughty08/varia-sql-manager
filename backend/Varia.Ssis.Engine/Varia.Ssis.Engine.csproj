@@ -17,7 +17,6 @@
   <Import Project="../Varia.Ssis.Engine.DtsFacade/DtsFacadeShims.targets" />
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.SqlClient" />
-    <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" />
     <PackageReference Include="System.Data.Odbc" />
   </ItemGroup>
   <ItemGroup>

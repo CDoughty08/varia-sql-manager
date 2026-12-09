@@ -87,7 +87,10 @@ public sealed record BlueprintScriptRef(
     string? SharedSourcePath = null,
     string? EmbeddedFolder = null,
     string? OriginalVstaProjectName = null,
-    string Tier = "tierA");
+    string Tier = "tierA",
+    SortedDictionary<string, string>? VariableBindings = null,
+    SortedDictionary<string, string>? InputColumnBindings = null,
+    SortedDictionary<string, string>? OutputColumnBindings = null);
 
 public sealed class BlueprintManifest
 {
