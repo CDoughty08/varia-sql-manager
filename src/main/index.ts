@@ -72,8 +72,8 @@ import { JobRecordStore, noteJobConnection, profileDeleteJobs } from './job-reco
 import { cancelJobsResultSchema, jobKeySchema, jobLimits, jobsByProject, jobsWithoutTabRequestSchema, restoredJobs, type JobRecord, type RecordedJobsCancel } from '../shared/bigquery/jobs'
 import { connectionKey } from '../shared/connections'
 import { encodeReloadSession, legacyBigQueryExtraProjects, restoreSessionDocuments, SessionStore, sessionWriteSchema, type SessionInput, type SessionRecord, type SessionRecordDocument } from './session-store'
-import { sessionLimits, type ReloadPins, type RestoredDocument, type RestoredSession, type SessionWrite } from '../shared/files/session'
-import { remapEditorGroups } from '../shared/editor-groups'
+import { sessionLimits, type ReloadPins, type RestoredDocument, type RestoredSession, type RestoredSsisDocument, type RestoredSsisWorkspace, type SessionWrite } from '../shared/files/session'
+import { remapEditorGroups, type EditorGroupsLayout } from '../shared/editor-groups'
 import { lossDetails } from '../shared/files/recovery'
 import { commandTitle } from '../shared/settings/catalog'
 import { anyPopoutWindowName, dialogWindowKind, dialogWindowName } from '../shared/popouts'
@@ -93,6 +93,7 @@ import { readStepScript } from './step-script-file'
 import { contentSecurityPolicy } from '../shared/csp'
 import { homedir, userInfo } from 'node:os'
 import { parseWorkspaceLayout } from '../shared/layouts'
+import { emptySsisLayoutState, parseSsisLayout, parseSsisLayoutFile, parseSsisLayoutState, ssisLayoutFile, type SsisLayoutState, type SsisWorkspaceLayout } from '../shared/ssis-studio/layouts'
 import { cancelNotesText, jobPromptAnswer, rememberedJobAnswer, runningJobPrompt, runningJobRequestSchema, sessionPrompt, sessionPromptRequestSchema } from '../shared/sessions'
 import { confirmOpenConnectionsSchema, openConnectionsAnswer, openConnectionsBox } from './open-connections'
 import { actionMessageBox, actionPromptAnswer, confirmActionBox, noLongRuns, parseLongRuns, reloadDetail, restartDetail, ssisReloadWarningSuffix } from './action-prompts'
@@ -289,6 +290,7 @@ function activeWindow(): { window: BrowserWindow; activation: UserActivation } |
   return main ? { window: main, activation: userActivation } : undefined
 }
 let layouts: LayoutStore
+let ssisLayouts: LayoutStore<SsisWorkspaceLayout, SsisLayoutState>
 let appearance: AppearanceService
 // Help › Check for Updates; created once the app is ready (its network session needs that).
 let updater: Updater | undefined
@@ -521,7 +523,8 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
     || checkpoint.record.documents.length
     || checkpoint.record.workspace?.targets.length
     || checkpoint.record.activeWorkspace === 'ssis'
-    || Boolean(checkpoint.record.ssisWorkspace)
+    || Boolean(checkpoint.record.ssisWorkspaces?.length)
+    || Boolean(checkpoint.record.ssisDocuments?.length)
   )
     ? { ...checkpoint, generation: rendererGeneration } : undefined
   longRuns = noLongRuns
@@ -557,8 +560,8 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   ssisDiff?.reset()
   ssisDeployCoordinator?.clear()
   pendingSsisLaunchFiles.clear()
-  for (const handle of pendingSsisSessionRestores.values()) {
-    ssisStudioSession?.discardPreparedHandle(handle.id)
+  for (const entry of pendingSsisSessionRestores.values()) {
+    ssisStudioSession?.discardPreparedHandle(entry.handle.id)
   }
   pendingSsisSessionRestores.clear()
   ssisStudioSession?.reset()
@@ -638,8 +641,16 @@ function openError(error: unknown): string {
  * package the Open dialog returned).
  */
 const pendingSsisLaunchFiles = new Map<string, { readonly path: string; readonly kind: 'solution' | 'project' | 'package' }>()
-const pendingSsisSessionRestores = new Map<string, RegisteredSsisHandle>()
-const ssisLaunchTokenSchema = z.object({ token: z.string().min(1).max(128) }).strict()
+const pendingSsisSessionRestores = new Map<string, {
+  readonly handle: RegisteredSsisHandle
+  readonly batchEpoch: number
+  readonly batchUserOpenEpoch: number
+}>()
+const ssisLaunchTokenSchema = z.object({
+  token: z.string().min(1).max(128),
+  mode: z.enum(['add', 'replace']).optional()
+}).strict()
+const ssisRestoreTokenSchema = z.object({ token: z.string().min(1).max(128) }).strict()
 const ssisDiscardLaunchSchema = z.object({ tokens: z.array(z.string().min(1).max(128)).max(64) }).strict()
 
 const droppedPathPolicy = () => ({ userData: app.getPath('userData'), home: homedir(), env: process.env, platform: process.platform })
@@ -693,14 +704,18 @@ function sessionInput(request: SessionWrite): SessionInput {
   const documents = request.documents.map(({ fileId, ...document }) => ({
     ...document, ...fileId ? files.sessionFile(fileId) : undefined
   }))
-  const ssisWorkspace = request.activeWorkspace !== undefined ? ssisStudioSession?.getActiveSessionEntry() : undefined
+  const ssis = ssisStudioSession?.resolveSessionWrite(request, id => ssisScriptEditorHost?.getSessionSourceInfo(id))
   return {
     documents,
     activeIndex: request.activeIndex,
     ...request.groups ? { groups: request.groups } : {},
     ...request.workspace ? { workspace: connectionAuthentication.project(request.workspace) } : {},
     ...request.activeWorkspace ? { activeWorkspace: request.activeWorkspace } : {},
-    ...ssisWorkspace ? { ssisWorkspace } : {}
+    ...ssis?.ssisWorkspaces?.length ? { ssisWorkspaces: ssis.ssisWorkspaces } : {},
+    ...ssis?.ssisActiveWorkspaceIndex !== undefined ? { ssisActiveWorkspaceIndex: ssis.ssisActiveWorkspaceIndex } : {},
+    ...ssis?.ssisDocuments?.length ? { ssisDocuments: ssis.ssisDocuments } : {},
+    ...ssis?.ssisActiveIndex !== undefined ? { ssisActiveIndex: ssis.ssisActiveIndex } : {},
+    ...ssis?.ssisGroups ? { ssisGroups: ssis.ssisGroups } : {}
   }
 }
 
@@ -1300,6 +1315,15 @@ app.whenReady().then(async () => {
   if (testSeams) testHooks = installTestHooks(backend, results)
   backend.start()
   layouts = new LayoutStore(join(app.getPath('userData'), 'workspace-layouts.json'))
+  ssisLayouts = new LayoutStore<SsisWorkspaceLayout, SsisLayoutState>(join(app.getPath('userData'), 'ssis-layouts.json'), {
+    emptyState: emptySsisLayoutState,
+    parseState: parseSsisLayoutState,
+    parseFile: parseSsisLayoutFile,
+    formatFile: ssisLayoutFile,
+    invalidStateWarning: 'Saved SSIS Studio layout preferences were invalid. The original file was preserved; the default SSIS Studio layout has been restored.',
+    invalidFileError: 'Invalid or unsupported Varia SSIS Studio layout file.',
+    smokeProfile
+  })
   const inspectorVitals = new InspectorVitalsStore(join(app.getPath('userData'), 'inspector-vitals.json'))
   const connectionStore = new ConnectionStore(join(app.getPath('userData'), profileFiles.connections.current))
   bigQueryStore = new BigQueryConnectionStore(join(app.getPath('userData'), profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })
@@ -1334,23 +1358,46 @@ app.whenReady().then(async () => {
     onConnectionSecretSet: (projectId, ownerId, value) => ssisConnections?.rememberSessionSecret(projectId, ownerId, value),
     onProjectSecretsCleared: projectId => projectId ? ssisConnections?.scrubProjectSecrets(projectId) : ssisConnections?.scrubAllSecrets(),
     getConnectionSecretEntries: () => ssisConnections?.sessionSecretEntries() ?? [],
-    onWorkspaceClosed: async () => {
-      const remoteProviders = ssisExecutionRouterRef?.listProviders() ?? []
-      await Promise.allSettled([
-        ssisExecution?.reset(),
-        ssisRunner?.reset(),
-        shutdownRemoteSsisResources({
-          hybridProviders: remoteProviders.filter((provider): provider is HybridExecutionCoordinator => provider instanceof HybridExecutionCoordinator),
-          remoteWinForms: ssisRemoteWinFormsClient,
-          remoteProviders: remoteProviders.filter(provider => provider.kind === 'remoteWindows')
-        }),
-        ssisWinForms?.reset(),
-        ssisScriptBuildRunner?.killAll(false)
-      ])
-      ssisExecution?.scrubDataViewers()
-      ssisDiff?.reset()
-      ssisDeployCoordinator?.clear()
-      ssisScriptEditorHost?.reset()
+    onSolutionClosed: async (solutionId, projectIds, packageIds, remainingSolutions) => {
+      if (remainingSolutions === 0) {
+        const remoteProviders = ssisExecutionRouterRef?.listProviders() ?? []
+        await Promise.allSettled([
+          ssisExecution?.reset(),
+          ssisRunner?.reset(),
+          shutdownRemoteSsisResources({
+            hybridProviders: remoteProviders.filter((provider): provider is HybridExecutionCoordinator => provider instanceof HybridExecutionCoordinator),
+            remoteWinForms: ssisRemoteWinFormsClient,
+            remoteProviders: remoteProviders.filter(provider => provider.kind === 'remoteWindows')
+          }),
+          ssisWinForms?.reset(),
+          ssisScriptBuildRunner?.killAll(false)
+        ])
+        ssisExecution?.scrubDataViewers()
+        ssisDiff?.reset()
+        ssisDeployCoordinator?.clear()
+        ssisScriptEditorHost?.reset()
+        return
+      }
+      const pkgSet = new Set(packageIds)
+      const tasks: Promise<unknown>[] = []
+      if (pkgSet.size > 0 && ssisExecution) {
+        const runs = ssisExecution.getActiveRuns().filter(run => pkgSet.has(run.packageId))
+        tasks.push(...runs.map(run => ssisExecution!.stop(run.runId)))
+        for (const pkgId of pkgSet) ssisExecution.scrubDataViewers({ packageId: pkgId })
+      }
+      if (projectIds.length > 0 && ssisScriptBuildRunner) {
+        tasks.push(ssisScriptBuildRunner.killForProjects(projectIds))
+      }
+      if (pkgSet.size > 0 && ssisWinForms) {
+        tasks.push(ssisWinForms.resetIfPackageIn(pkgSet))
+      }
+      if (pkgSet.size > 0 && ssisRemoteWinFormsClient) {
+        tasks.push(ssisRemoteWinFormsClient.cleanupForPackages(pkgSet))
+      }
+      if (tasks.length > 0) await Promise.allSettled(tasks)
+      for (const pid of projectIds) ssisScriptEditorHost?.closeSessionsForProject(pid)
+      if (projectIds.length > 0) ssisDeployCoordinator?.clearForProjects(projectIds)
+      ssisDiff?.resetForSolution(solutionId)
     },
     onProjectUnloaded: async (projectId, packageIds) => {
       const pkgSet = new Set(packageIds)
@@ -1360,10 +1407,11 @@ app.whenReady().then(async () => {
         tasks.push(...runs.map(run => ssisExecution!.stop(run.runId)))
         for (const pkgId of pkgSet) ssisExecution.scrubDataViewers({ packageId: pkgId })
       }
-      if (ssisScriptBuildRunner) tasks.push(ssisScriptBuildRunner.killAll(false))
-      if (ssisWinForms) tasks.push(ssisWinForms.reset())
-      if (ssisRemoteWinFormsClient) tasks.push(ssisRemoteWinFormsClient.cleanupAll())
+      if (ssisScriptBuildRunner) tasks.push(ssisScriptBuildRunner.killForProjects([projectId]))
+      if (pkgSet.size > 0 && ssisWinForms) tasks.push(ssisWinForms.resetIfPackageIn(pkgSet))
+      if (pkgSet.size > 0 && ssisRemoteWinFormsClient) tasks.push(ssisRemoteWinFormsClient.cleanupForPackages(pkgSet))
       if (tasks.length > 0) await Promise.allSettled(tasks)
+      ssisDeployCoordinator?.clearForProjects([projectId])
       ssisScriptEditorHost?.closeSessionsForProject(projectId)
     }
   })
@@ -1459,6 +1507,7 @@ app.whenReady().then(async () => {
   ssisHostExtensions = new SsisHostExtensionsClient({ host: routedSsisHost })
   const ssisExtensions = new SsisExtensionsService({
     client: ssisHostExtensions,
+    findProjectSummary: projectId => ssisStudioSession!.findProjectSummary(projectId),
     getWorkspace: () => ssisStudioSession!.getWorkspace()
   })
   const ssisBundledSdkDir = app.isPackaged ? join(process.resourcesPath, 'ssis-sdk') : join(root, 'artifacts', 'ssis-sdk')
@@ -1528,16 +1577,19 @@ app.whenReady().then(async () => {
   ipcMain.handle('varia:ssis-studio-open-launch', async (event, arg) => {
     if (!trusted(event)) return { ok: false, error: 'Untrusted IPC sender.' }
     try {
-      const { token } = ssisLaunchTokenSchema.parse(arg)
+      const { token, mode } = ssisLaunchTokenSchema.parse(arg)
       const entry = pendingSsisLaunchFiles.get(token)
       pendingSsisLaunchFiles.delete(token)
       if (!entry || !ssisStudioSession) return { ok: false, error: 'The SSIS file launch handle is no longer valid.' }
       const snapshot = entry.kind === 'package'
-        ? await ssisStudioSession.openStandaloneFromDialogPath(entry.path)
-        : await ssisStudioSession.openFromDialogPath(entry.path)
+        ? await ssisStudioSession.openStandaloneFromDialogPath(entry.path, undefined, mode)
+        : await ssisStudioSession.openFromDialogPath(entry.path, undefined, mode)
       return { ok: true, value: snapshot }
     } catch (error) {
-      return { ok: false, error: errorMessage(error, 'Could not open the SSIS file.') }
+      const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+        ? (error as { code: string }).code
+        : undefined
+      return { ok: false, error: errorMessage(error, 'Could not open the SSIS file.'), ...(code ? { code } : {}) }
     }
   })
   ipcMain.handle('varia:ssis-studio-discard-launch', async (event, arg) => {
@@ -1553,11 +1605,11 @@ app.whenReady().then(async () => {
   ipcMain.handle('varia:ssis-studio-restore-session', async (event, arg) => {
     if (!trusted(event)) return { ok: false, error: 'Untrusted IPC sender.' }
     try {
-      const { token } = ssisLaunchTokenSchema.parse(arg)
-      const handle = pendingSsisSessionRestores.get(token)
+      const { token } = ssisRestoreTokenSchema.parse(arg)
+      const entry = pendingSsisSessionRestores.get(token)
       pendingSsisSessionRestores.delete(token)
-      if (!handle || !ssisStudioSession) return { ok: true, value: null }
-      const snapshot = await ssisStudioSession.openPreparedRestoreHandle(handle)
+      if (!entry || !ssisStudioSession) return { ok: true, value: null }
+      const snapshot = await ssisStudioSession.openPreparedRestoreHandle(entry.handle, entry.batchEpoch, entry.batchUserOpenEpoch)
       return { ok: true, value: snapshot }
     } catch (error) {
       return { ok: false, error: errorMessage(error, 'Could not restore the previous SSIS Studio workspace.') }
@@ -1566,10 +1618,10 @@ app.whenReady().then(async () => {
   ipcMain.handle('varia:ssis-studio-discard-session-restore', async (event, arg) => {
     if (!trusted(event)) return { ok: false, error: 'Untrusted IPC sender.' }
     try {
-      const { token } = ssisLaunchTokenSchema.parse(arg)
-      const handle = pendingSsisSessionRestores.get(token)
+      const { token } = ssisRestoreTokenSchema.parse(arg)
+      const entry = pendingSsisSessionRestores.get(token)
       pendingSsisSessionRestores.delete(token)
-      if (handle) ssisStudioSession?.discardPreparedHandle(handle.id)
+      if (entry) ssisStudioSession?.discardPreparedHandle(entry.handle.id)
       return { ok: true, value: undefined }
     } catch (error) {
       return { ok: false, error: errorMessage(error, 'Could not discard SSIS session restore handle.') }
@@ -1844,6 +1896,8 @@ app.whenReady().then(async () => {
   handle('varia:shortcuts-export', shortcutIpc.exportFile)
   handle('varia:layouts-load', () => layouts.load())
   handle('varia:layouts-save', value => layouts.save(value))
+  handle('varia:ssis-layouts-load', () => ssisLayouts.load())
+  handle('varia:ssis-layouts-save', value => ssisLayouts.save(value))
   handle('varia:inspector-vitals-load', () => inspectorVitals.load())
   handle('varia:inspector-vitals-save', value => inspectorVitals.save(value))
   handle('varia:layout-import', async () => {
@@ -1855,6 +1909,17 @@ app.whenReady().then(async () => {
     const selection = await pageDialog(window => dialog.showSaveDialog(window, { title: 'Save workspace layout', defaultPath: join(app.getPath('documents'), 'workspace.varia-layout.json'), filters: [{ name: 'Varia layout', extensions: ['json'] }], properties: ['showOverwriteConfirmation', 'createDirectory'] }), { canceled: true, filePath: '' })
     if (selection.canceled || !selection.filePath) return false
     await layouts.export(selection.filePath, layout)
+    return true
+  })
+  handle('varia:ssis-layout-import', async () => {
+    const selection = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Load SSIS Studio layout', filters: [{ name: 'Varia SSIS layout', extensions: ['json'] }], properties: ['openFile'] }), { canceled: true, filePaths: [] })
+    return selection.canceled || !selection.filePaths[0] ? null : ssisLayouts.import(selection.filePaths[0])
+  })
+  handle('varia:ssis-layout-export', async value => {
+    const layout = parseSsisLayout(value)
+    const selection = await pageDialog(window => dialog.showSaveDialog(window, { title: 'Save SSIS Studio layout', defaultPath: join(app.getPath('documents'), 'ssis.varia-layout.json'), filters: [{ name: 'Varia SSIS layout', extensions: ['json'] }], properties: ['showOverwriteConfirmation', 'createDirectory'] }), { canceled: true, filePath: '' })
+    if (selection.canceled || !selection.filePath) return false
+    await ssisLayouts.export(selection.filePath, layout)
     return true
   })
   // Custom menus and the palette run Electron's roles on the trusted window: a fixed set of window methods, never quit.
@@ -2276,28 +2341,107 @@ app.whenReady().then(async () => {
     const groups = record?.groups ? remapEditorGroups(record.groups, index => places.get(index)) : undefined
     let ssisRestoreToken: string | undefined
     let ssisRestoreName: string | undefined
-    if (record?.ssisWorkspace && !pathsRefused && ssisStudioSession && generation === rendererGeneration && generation === pageGeneration) {
-      try {
-        const handle = await ssisStudioSession.prepareSessionRestoreHandle(record.ssisWorkspace.kind, record.ssisWorkspace.path)
-        if (generation === rendererGeneration && generation === pageGeneration) {
-          const token = randomUUID()
-          pendingSsisSessionRestores.set(token, handle)
-          if (pendingSsisSessionRestores.size > 16) {
+    let ssisWorkspaces: RestoredSsisWorkspace[] | undefined
+    let ssisActiveWorkspaceIndex: number | undefined
+    let ssisDocuments: RestoredSsisDocument[] | undefined
+    let ssisActiveIndex: number | undefined
+    let ssisGroups: EditorGroupsLayout | undefined
+    const ssisProblems: string[] = []
+    if (record?.ssisWorkspaces?.length && !pathsRefused && ssisStudioSession && generation === rendererGeneration && generation === pageGeneration) {
+      const batchEpoch = ssisStudioSession.getReplaceEpoch()
+      const batchUserOpenEpoch = ssisStudioSession.getUserOpenEpoch()
+      const preparedWorkspaces: {
+        readonly token: string
+        readonly handle: RegisteredSsisHandle
+        readonly name: string
+        readonly kind: RestoredSsisWorkspace['kind']
+      }[] = []
+      const wsIndexMap = new Map<number, number>()
+      let aborted = false
+
+      for (let i = 0; i < record.ssisWorkspaces.length; i++) {
+        if (generation !== rendererGeneration || generation !== pageGeneration) { aborted = true; break }
+        const ws = record.ssisWorkspaces[i]!
+        try {
+          const handle = await ssisStudioSession.prepareSessionRestoreHandle(ws.kind, ws.path)
+          if (generation !== rendererGeneration || generation !== pageGeneration) {
+            ssisStudioSession.discardPreparedHandle(handle.id)
+            aborted = true
+            break
+          }
+          wsIndexMap.set(i, preparedWorkspaces.length)
+          preparedWorkspaces.push({
+            token: randomUUID(),
+            handle,
+            name: basename(handle.canonicalPath) || ws.kind,
+            kind: ws.kind
+          })
+        } catch {
+          if (ssisProblems.length < 32) {
+            ssisProblems.push(basename(ws.path) || ws.kind)
+          }
+        }
+      }
+
+      const validatedDocs: RestoredSsisDocument[] = []
+      const docIndexMap = new Map<number, number>()
+      if (!aborted && preparedWorkspaces.length > 0 && record.ssisDocuments?.length) {
+        for (let i = 0; i < record.ssisDocuments.length; i++) {
+          if (generation !== rendererGeneration || generation !== pageGeneration) { aborted = true; break }
+          const doc = record.ssisDocuments[i]!
+          const newWsIdx = wsIndexMap.get(doc.workspaceIndex)
+          if (newWsIdx === undefined) continue
+          const wsEntry = preparedWorkspaces[newWsIdx]!
+          const valid = await ssisStudioSession.validateRestoredDocument(wsEntry.handle, doc)
+          if (generation !== rendererGeneration || generation !== pageGeneration) { aborted = true; break }
+          if (!valid) {
+            if (ssisProblems.length < 32) {
+              ssisProblems.push(doc.relativePath ?? doc.projectRelativePath ?? wsEntry.name)
+            }
+            continue
+          }
+          docIndexMap.set(i, validatedDocs.length)
+          validatedDocs.push({
+            workspaceIndex: newWsIdx,
+            kind: doc.kind,
+            ...(doc.projectRelativePath !== undefined ? { projectRelativePath: doc.projectRelativePath } : {}),
+            ...(doc.relativePath !== undefined ? { relativePath: doc.relativePath } : {}),
+            ...(doc.pinned ? { pinned: true } : {})
+          })
+        }
+      }
+
+      if (aborted || generation !== rendererGeneration || generation !== pageGeneration) {
+        ssisProblems.length = 0
+        for (const ws of preparedWorkspaces) {
+          ssisStudioSession.discardPreparedHandle(ws.handle.id)
+        }
+      } else if (preparedWorkspaces.length > 0) {
+        for (const ws of preparedWorkspaces) {
+          pendingSsisSessionRestores.set(ws.token, { handle: ws.handle, batchEpoch, batchUserOpenEpoch })
+          if (pendingSsisSessionRestores.size > 64) {
             const oldestKey = pendingSsisSessionRestores.keys().next().value
             if (oldestKey !== undefined) {
               const evicted = pendingSsisSessionRestores.get(oldestKey)
               pendingSsisSessionRestores.delete(oldestKey)
-              if (evicted) ssisStudioSession.discardPreparedHandle(evicted.id)
+              if (evicted) ssisStudioSession.discardPreparedHandle(evicted.handle.id)
             }
           }
-          ssisRestoreToken = token
-          ssisRestoreName = basename(handle.canonicalPath) || undefined
-        } else {
-          ssisStudioSession.discardPreparedHandle(handle.id)
         }
-      } catch {
-        if (problems.length < 32) {
-          problems.push('The SSIS workspace open when Varia SQL Manager last closed could not be reopened.')
+        ssisWorkspaces = preparedWorkspaces.map(({ token, name, kind }) => ({ token, name, kind }))
+        ssisRestoreToken = ssisWorkspaces[0]?.token
+        ssisRestoreName = ssisWorkspaces[0]?.name
+        if (record.ssisActiveWorkspaceIndex !== undefined) {
+          ssisActiveWorkspaceIndex = wsIndexMap.get(record.ssisActiveWorkspaceIndex) ?? 0
+        }
+        if (validatedDocs.length > 0) {
+          ssisDocuments = validatedDocs
+          if (record.ssisActiveIndex !== undefined) {
+            ssisActiveIndex = docIndexMap.get(record.ssisActiveIndex) ?? -1
+          }
+          if (record.ssisGroups) {
+            ssisGroups = remapEditorGroups(record.ssisGroups, index => docIndexMap.get(index))
+          }
         }
       }
     }
@@ -2309,6 +2453,12 @@ app.whenReady().then(async () => {
       ...record?.activeWorkspace ? { activeWorkspace: record.activeWorkspace } : {},
       ...ssisRestoreToken ? { ssisRestoreToken } : {},
       ...ssisRestoreName ? { ssisRestoreName } : {},
+      ...ssisWorkspaces?.length ? { ssisWorkspaces } : {},
+      ...ssisActiveWorkspaceIndex !== undefined ? { ssisActiveWorkspaceIndex } : {},
+      ...ssisDocuments?.length ? { ssisDocuments } : {},
+      ...ssisActiveIndex !== undefined ? { ssisActiveIndex } : {},
+      ...ssisGroups ? { ssisGroups } : {},
+      ...ssisProblems.length ? { ssisProblems } : {},
       problems,
       restoreGeneration: generation
     }

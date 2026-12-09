@@ -3,10 +3,14 @@ import { ssisProtectionLevels, type SsisProtectionLevel } from '../../../shared/
 import {
   ssisProjectParamTypes,
   type SsisProjectParamSaveItem,
-  type SsisProjectParamsSnapshot,
-  type SsisProjectParamView
+  type SsisProjectParamsSnapshot
 } from '../../../shared/ssis-studio/expressions'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import {
+  ProjectParamsSessionStore,
+  type EditableParamRow
+} from './params/ProjectParamsSessionStore'
 
 export interface ProjectParamsTabProps {
   readonly projectId: string
@@ -24,50 +28,13 @@ export interface ProjectParamsTabProps {
     readonly secretName: string
     readonly value: string
   }) => Promise<boolean>
+  readonly sessionStore?: ProjectParamsSessionStore
   readonly onDirtyChange?: (dirty: boolean, save: () => Promise<boolean>, revision?: number) => void
   readonly onConfirmDirtyReload?: () => Promise<boolean>
   readonly ssisdbEnvName?: string
   readonly ssisdbOverrides?: Readonly<Record<string, string>>
   readonly ssisdbOverrideStatuses?: Readonly<Record<string, { readonly status: string; readonly detail: string }>>
   readonly onOpenEnvMatrix?: () => void
-}
-
-interface EditableParamRow {
-  readonly localKey: string
-  readonly id?: string
-  readonly originalName?: string
-  readonly stagedSecretName?: string
-  readonly persistedSensitive: boolean
-  readonly persistedHasValue: boolean
-  readonly name: string
-  readonly dataType: number
-  readonly sensitive: boolean
-  readonly required: boolean
-  readonly hasValue: boolean
-  /** Always null when sensitive is true; non-sensitive values live here. */
-  readonly value: string | null
-  readonly secretStaged: boolean
-  readonly clearSecret: boolean
-  readonly description: string
-}
-
-function toEditableRow(p: SsisProjectParamView, index: number): EditableParamRow {
-  return {
-    localKey: p.id || `param-${index}-${p.name}`,
-    id: p.id,
-    originalName: p.name,
-    persistedSensitive: p.sensitive,
-    persistedHasValue: p.hasValue,
-    name: p.name,
-    dataType: p.dataType,
-    sensitive: p.sensitive,
-    required: p.required,
-    hasValue: p.hasValue,
-    value: p.sensitive ? null : (p.value ?? ''),
-    secretStaged: false,
-    clearSecret: false,
-    description: p.description
-  }
 }
 
 function protectionBadge(level: SsisProtectionLevel): { readonly label: string; readonly tone: 'ok' | 'warn' | 'info' | 'neutral' } {
@@ -87,6 +54,7 @@ export default function ProjectParamsTab({
   loadParams,
   saveParams,
   setSecret,
+  sessionStore,
   onDirtyChange,
   onConfirmDirtyReload,
   ssisdbEnvName,
@@ -94,31 +62,7 @@ export default function ProjectParamsTab({
   ssisdbOverrideStatuses,
   onOpenEnvMatrix
 }: ProjectParamsTabProps) {
-  const [snapshot, setSnapshot] = useState<SsisProjectParamsSnapshot | null>(null)
-  const [rows, setRows] = useState<readonly EditableParamRow[]>([])
-  const [protectionLevel, setProtectionLevel] = useState<SsisProtectionLevel>('DontSaveSensitive')
-  const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-  const [dirty, setDirty] = useState(false)
-  const [dirtyRevision, setDirtyRevision] = useState(0)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const [filter, setFilter] = useState('')
-  const [envPreset, setEnvPreset] = useState<string>(ssisdbEnvName && ssisdbOverrides ? 'custom' : 'none')
-  const prevEnvNameRef = useRef<string | undefined>(ssisdbEnvName)
-  useEffect(() => {
-    if (ssisdbEnvName && ssisdbOverrides && ssisdbEnvName !== prevEnvNameRef.current) {
-      setEnvPreset('custom')
-    } else if ((!ssisdbEnvName || !ssisdbOverrides) && envPreset === 'custom') {
-      setEnvPreset('none')
-    }
-    prevEnvNameRef.current = ssisdbEnvName
-  }, [envPreset, ssisdbEnvName, ssisdbOverrides])
-  const [editingSecretKey, setEditingSecretKey] = useState<string | null>(null)
-  const [secretDraft, setSecretDraft] = useState('')
-  const [secretBusy, setSecretBusy] = useState(false)
-  const counterRef = useRef(1)
-  const loadSeqRef = useRef(0)
+  const workbench = useOptionalWorkbench()
   const loadParamsRef = useRef(loadParams)
   loadParamsRef.current = loadParams
   const saveParamsRef = useRef(saveParams)
@@ -127,201 +71,142 @@ export default function ProjectParamsTab({
   setSecretRef.current = setSecret
   const onDirtyChangeRef = useRef(onDirtyChange)
   onDirtyChangeRef.current = onDirtyChange
-  const rowsRef = useRef(rows)
-  rowsRef.current = rows
-  const dirtyRef = useRef(dirty)
-  dirtyRef.current = dirty
-  const projectIdRef = useRef(projectId)
-  projectIdRef.current = projectId
 
-  const discardStagedSecrets = useCallback((targetProjectId: string, list: readonly EditableParamRow[]) => {
-    for (const row of list) {
-      if (row.secretStaged && row.stagedSecretName) {
-        void setSecretRef.current({
-          projectId: targetProjectId,
-          slotKind: 'projectParam',
-          ownerId: 'Project.params',
-          secretName: row.stagedSecretName,
-          value: ''
-        }).catch(() => {})
-      }
-    }
-  }, [])
+  const durableStore = sessionStore ?? workbench?.ssisDocuments?.projectParams
+  const localStoreRef = useRef<ProjectParamsSessionStore | null>(null)
+  if (!durableStore && !localStoreRef.current) {
+    localStoreRef.current = new ProjectParamsSessionStore({
+      loadParams: id => loadParamsRef.current(id),
+      saveParams: input => saveParamsRef.current(input),
+      setSecret: input => setSecretRef.current(input),
+      registerDirtyDocument: () => ({ dispose: () => {} }),
+      markDocumentClean: () => {}
+    })
+  }
+  const activeStore = durableStore ?? localStoreRef.current!
+  const isDurable = Boolean(durableStore)
 
-  // Discard any unsaved staged secrets if the tab unmounts while dirty (P2-29).
-  useEffect(() => () => {
-    if (dirtyRef.current) {
-      discardStagedSecrets(projectIdRef.current, rowsRef.current)
-    }
-  }, [discardStagedSecrets])
-
-  const markDirty = useCallback(() => {
-    setDirty(true)
-    setDirtyRevision(rev => rev + 1)
-  }, [])
-
-  const refresh = useCallback(async () => {
-    const seq = ++loadSeqRef.current
-    setLoading(true)
-    setError('')
-    try {
-      const loaded = await loadParamsRef.current(projectId)
-      if (seq !== loadSeqRef.current) return
-      setSnapshot(loaded)
-      setProtectionLevel(loaded.protectionLevel)
-      setRows(loaded.parameters.map(toEditableRow))
-      setDirty(false)
-      setDirtyRevision(0)
-      setEditingSecretKey(null)
-      setSecretDraft('')
-    } catch (err) {
-      if (seq !== loadSeqRef.current) return
-      setError(err instanceof Error ? err.message : 'Failed to load Project.params.')
-    } finally {
-      if (seq === loadSeqRef.current) setLoading(false)
-    }
-  }, [projectId])
+  const [, setStoreTick] = useState(0)
+  const defaultEnvPreset = ssisdbEnvName && ssisdbOverrides ? 'custom' : 'none'
+  const session = activeStore.ensure(projectId, projectName, defaultEnvPreset)
 
   useEffect(() => {
-    void refresh()
-  }, [refresh])
+    const unsub = activeStore.subscribe(projectId, () => setStoreTick(t => t + 1))
+    return unsub
+  }, [activeStore, projectId])
+
+  // Ephemeral local-store cleanup ONLY for standalone renders without a durable store;
+  // durable store sessions (and staged secrets) survive React unmount until explicit discard/close.
+  useEffect(() => () => {
+    if (!isDurable && localStoreRef.current) {
+      localStoreRef.current.disposeAll()
+    }
+  }, [isDurable])
+
+  const prevEnvNameRef = useRef<string | undefined>(ssisdbEnvName)
+  useEffect(() => {
+    if (ssisdbEnvName && ssisdbOverrides && ssisdbEnvName !== prevEnvNameRef.current) {
+      activeStore.setEnvPreset(projectId, 'custom')
+    } else if ((!ssisdbEnvName || !ssisdbOverrides) && session.envPreset === 'custom') {
+      activeStore.setEnvPreset(projectId, 'none')
+    }
+    prevEnvNameRef.current = ssisdbEnvName
+  }, [activeStore, projectId, session.envPreset, ssisdbEnvName, ssisdbOverrides])
+
+  // Secret input draft stays strictly ephemeral in React local state and never enters the durable store.
+  const [editingSecretKey, setEditingSecretKey] = useState<string | null>(null)
+  const [secretDraft, setSecretDraft] = useState('')
+  const [secretBusy, setSecretBusy] = useState(false)
+
+  useEffect(() => () => {
+    setSecretDraft('')
+    setEditingSecretKey(null)
+  }, [])
+
+  const refresh = useCallback(async (force = false) => {
+    setEditingSecretKey(null)
+    setSecretDraft('')
+    await activeStore.load(projectId, projectName, {
+      force,
+      loadParams: id => loadParamsRef.current(id)
+    })
+  }, [activeStore, projectId, projectName])
+
+  useEffect(() => {
+    if (!activeStore.get(projectId)?.loaded) {
+      void refresh(false)
+    }
+  }, [activeStore, projectId, refresh])
 
   const handleReloadClick = useCallback(async () => {
-    if (dirtyRef.current) {
+    const current = activeStore.get(projectId)
+    if (current?.dirty) {
       if (onConfirmDirtyReload) {
         const ok = await onConfirmDirtyReload()
         if (!ok) return
       }
       // Only discard staged secrets on the Discard path; if the user chose Save in onConfirmDirtyReload,
-      // handleSave already persisted them and cleared dirtyRef.current synchronously.
-      if (dirtyRef.current) {
-        discardStagedSecrets(projectId, rowsRef.current)
+      // handleSave already persisted them and cleared dirty synchronously in the store.
+      if (activeStore.get(projectId)?.dirty) {
+        activeStore.discardStagedSecrets(projectId, { setSecret: input => setSecretRef.current(input) })
       }
     }
-    await refresh()
-  }, [discardStagedSecrets, onConfirmDirtyReload, projectId, refresh])
+    await refresh(true)
+  }, [activeStore, onConfirmDirtyReload, projectId, refresh])
 
   const handleSave = useCallback(async (): Promise<boolean> => {
-    setSaving(true)
-    setError('')
-    setNotice('')
-    try {
-      const payload: SsisProjectParamSaveItem[] = rows.map(row => {
-        const trimmedName = row.name.trim()
-        const previousName = row.stagedSecretName && row.stagedSecretName !== trimmedName
-          ? row.stagedSecretName
-          : (row.originalName && row.originalName !== trimmedName ? row.originalName : undefined)
-        return {
-          ...(row.id ? { id: row.id } : {}),
-          name: trimmedName,
-          ...(previousName ? { previousName } : {}),
-          dataType: row.dataType,
-          sensitive: row.sensitive,
-          required: row.required,
-          // SECURITY: Sensitive parameters never carry plaintext in saveProjectParams; edits route through write-only setSecret.
-          ...(row.sensitive ? {} : { value: row.value ?? '' }),
-          clearSecret: row.clearSecret,
-          description: row.description
-        }
-      })
-      const saved = await saveParamsRef.current({
-        projectId,
-        protectionLevel,
-        parameters: payload
-      })
-      const savedRows = saved.parameters.map(toEditableRow)
-      // Synchronously update refs before React commits so immediate reload or tab-close unmount never discards just-saved secrets.
-      dirtyRef.current = false
-      rowsRef.current = savedRows
-      setSnapshot(saved)
-      setProtectionLevel(saved.protectionLevel)
-      setRows(savedRows)
-      setDirty(false)
-      setDirtyRevision(0)
-      setNotice(`Saved ${saved.parameters.length} ${saved.parameters.length === 1 ? 'parameter' : 'parameters'} to Project.params.`)
-      return true
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save Project.params.')
-      return false
-    } finally {
-      setSaving(false)
-    }
-  }, [projectId, protectionLevel, rows])
+    return activeStore.save(projectId, { saveParams: input => saveParamsRef.current(input) })
+  }, [activeStore, projectId])
 
   const handleSaveRef = useRef(handleSave)
   handleSaveRef.current = handleSave
+
+  const {
+    snapshot,
+    rows,
+    protectionLevel,
+    loading,
+    saving,
+    dirty,
+    dirtyRevision,
+    error,
+    notice,
+    filter,
+    envPreset
+  } = session
 
   useEffect(() => {
     onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)
   }, [dirty, dirtyRevision])
 
   const updateRow = (localKey: string, patch: Partial<EditableParamRow>) => {
-    setRows(prev => prev.map(row => row.localKey === localKey ? { ...row, ...patch } : row))
-    markDirty()
+    activeStore.updateRow(projectId, localKey, patch)
   }
 
   const addRow = () => {
-    const idx = counterRef.current++
-    const existingNames = new Set(rows.map(r => r.name.toLowerCase()))
-    let candidate = `NewParam_${idx}`
-    while (existingNames.has(candidate.toLowerCase())) {
-      candidate = `NewParam_${counterRef.current++}`
-    }
-    setRows(prev => [...prev, {
-      localKey: `new-${Date.now()}-${idx}`,
-      persistedSensitive: false,
-      persistedHasValue: false,
-      name: candidate,
-      dataType: 18,
-      sensitive: false,
-      required: false,
-      hasValue: false,
-      value: '',
-      secretStaged: false,
-      clearSecret: false,
-      description: ''
-    }])
-    markDirty()
+    activeStore.addRow(projectId)
   }
 
   const removeRow = (localKey: string) => {
-    setRows(prev => prev.filter(row => row.localKey !== localKey))
+    activeStore.removeRow(projectId, localKey)
     if (editingSecretKey === localKey) {
       setEditingSecretKey(null)
       setSecretDraft('')
     }
-    markDirty()
   }
 
   const commitSecretDraft = async (row: EditableParamRow) => {
-    const trimmedName = row.name.trim()
-    if (!trimmedName) {
-      setError('Enter a parameter name before setting its secret value.')
-      return
-    }
+    const draftToStage = secretDraft
     setSecretBusy(true)
-    setError('')
     try {
-      await setSecretRef.current({
-        projectId,
-        slotKind: 'projectParam',
-        ownerId: 'Project.params',
-        secretName: trimmedName,
-        value: secretDraft
+      const ok = await activeStore.stageSecret(projectId, row.localKey, draftToStage, {
+        setSecret: input => setSecretRef.current(input)
       })
-      // Clear draft immediately from React state so secret never lingers in renderer memory.
-      setSecretDraft('')
-      setEditingSecretKey(null)
-      updateRow(row.localKey, {
-        hasValue: true,
-        secretStaged: true,
-        stagedSecretName: trimmedName,
-        clearSecret: false,
-        value: null
-      })
-      setNotice(`Staged encrypted secret for $Project::${trimmedName}. Save Project.params to persist.`)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to store secret value.')
+      if (ok) {
+        // Clear draft immediately from React state so secret never lingers in renderer memory.
+        setSecretDraft('')
+        setEditingSecretKey(null)
+      }
     } finally {
       setSecretBusy(false)
     }
@@ -330,13 +215,7 @@ export default function ProjectParamsTab({
   const clearRowSecret = (row: EditableParamRow) => {
     setSecretDraft('')
     setEditingSecretKey(null)
-    updateRow(row.localKey, {
-      hasValue: false,
-      secretStaged: false,
-      stagedSecretName: undefined,
-      clearSecret: true,
-      value: null
-    })
+    activeStore.clearRowSecret(projectId, row.localKey)
   }
 
   const resolveEnvOverride = useCallback((row: EditableParamRow): string | undefined => {
@@ -393,8 +272,7 @@ export default function ProjectParamsTab({
           value={protectionLevel}
           disabled={loading || saving || !!snapshot?.locked}
           onChange={event => {
-            setProtectionLevel(event.target.value as SsisProtectionLevel)
-            markDirty()
+            activeStore.setProtectionLevel(projectId, event.target.value as SsisProtectionLevel)
           }}
         >
           {ssisProtectionLevels.map(level => <option key={level} value={level}>{level}</option>)}
@@ -410,7 +288,7 @@ export default function ProjectParamsTab({
           className="ui-field ssis-compact-select"
           aria-label="SSISDB Environment Override Preview"
           value={envPreset}
-          onChange={event => setEnvPreset(event.target.value)}
+          onChange={event => activeStore.setEnvPreset(projectId, event.target.value)}
         >
           {ssisdbEnvName && ssisdbOverrides && <option value="custom">SSISDB Ref: {ssisdbEnvName}</option>}
           <option value="none">Design Defaults (Local)</option>
@@ -435,7 +313,7 @@ export default function ProjectParamsTab({
           value={filter}
           aria-label="Filter project parameters"
           placeholder="Filter parameters…"
-          onChange={event => setFilter(event.target.value)}
+          onChange={event => activeStore.setFilter(projectId, event.target.value)}
         />
       </div>
     </div>
@@ -443,7 +321,7 @@ export default function ProjectParamsTab({
     {error && <div className="ssis-inline-banner is-error" role="alert">
       <Icon name="error" />
       <span>{error}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={() => setError('')}>
+      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={() => activeStore.setError(projectId, '')}>
         <Icon name="close" />
       </button>
     </div>}
@@ -451,7 +329,7 @@ export default function ProjectParamsTab({
     {notice && !error && <div className="ssis-inline-banner is-info" role="status">
       <Icon name="info" />
       <span>{notice}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss notice" onClick={() => setNotice('')}>
+      <button type="button" className="ui-button icon-button" aria-label="Dismiss notice" onClick={() => activeStore.setNotice(projectId, '')}>
         <Icon name="close" />
       </button>
     </div>}

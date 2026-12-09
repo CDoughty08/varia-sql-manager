@@ -1,14 +1,19 @@
 import { outputPaneIds, paneIds, type OutputPaneId, type PaneId } from '../../../shared/layouts'
+import { ssisPaneIds, type SsisPaneId } from '../../../shared/ssis-studio/layouts'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 
-export type PaneVisibility = Readonly<Record<PaneId, boolean>>
+export type GenericPaneVisibility<TPaneId extends string> = Readonly<Record<TPaneId, boolean>>
+export type PaneVisibility = GenericPaneVisibility<PaneId>
+export type SsisPaneVisibility = GenericPaneVisibility<SsisPaneId>
 /** Where a panel is: docked in the grid, in a window of its own (a popout), or closed. */
 export type PaneLocation = 'grid' | 'window' | 'closed'
 /** For each open output panel, the output panels in its group in tab order (itself included); a closed one has none. */
 export type OutputPeers = Readonly<Record<OutputPaneId, readonly OutputPaneId[]>>
 
-const record = <T>(value: (id: PaneId) => T) => Object.fromEntries(paneIds.map(id => [id, value(id)])) as Record<PaneId, T>
+const buildRecord = <TPaneId extends string, T>(ids: readonly TPaneId[], value: (id: TPaneId) => T) =>
+  Object.fromEntries(ids.map(id => [id, value(id)])) as Record<TPaneId, T>
+
 const noPeers: OutputPeers = { results: [], messages: [], plan: [], statistics: [] }
 
 /** The peers store: which output panels share a group, which their toolbars tab between. */
@@ -22,24 +27,40 @@ class OutputPeerStore extends SnapshotStore<OutputPeers> {
 }
 
 /**
- * Which panels are showing, as the dock workspace reports it; context keys and the pane toggles read it. Where each
- * panel is (docked, in a popout window or closed) is kept beside it, notifying only when a panel moves into or
- * out of a popout window, which decides whether the main window's minimizing pauses its live views; a panel's ⋯ menu
- * reads the rest when it opens.
+ * Tracks panel visibility and dock locations (`'grid' | 'window' | 'closed'`) for any workspace's outer `DockShell`.
  */
-export class PaneService extends SnapshotStore<PaneVisibility> implements Disposable {
-  private locations: Readonly<Record<PaneId, PaneLocation>> = record(() => 'closed')
-  readonly peers = new OutputPeerStore()
-  constructor() { super(record(() => false)) }
-  set(visible: PaneVisibility, locations?: Readonly<Record<PaneId, PaneLocation>>, peers?: OutputPeers): void {
-    const before = this.locations
-    if (locations) this.locations = record(id => locations[id])
-    if (peers) this.peers.set(peers)
-    const current = this.getSnapshot()
-    const moved = paneIds.some(id => (before[id] === 'window') !== (this.locations[id] === 'window'))
-    if (moved || paneIds.some(id => current[id] !== visible[id])) this.publish(record(id => visible[id]))
+export class GenericPaneService<TPaneId extends string> extends SnapshotStore<GenericPaneVisibility<TPaneId>> implements Disposable {
+  protected readonly ids: readonly TPaneId[]
+  private locations: Readonly<Record<TPaneId, PaneLocation>>
+  constructor(ids: readonly TPaneId[]) {
+    super(buildRecord(ids, () => false))
+    this.ids = ids
+    this.locations = buildRecord(ids, () => 'closed')
   }
-  location(id: PaneId): PaneLocation { return this.locations[id] }
+  set(visible: GenericPaneVisibility<TPaneId>, locations?: Readonly<Record<TPaneId, PaneLocation>>): void {
+    const before = this.locations
+    if (locations) this.locations = buildRecord(this.ids, id => locations[id])
+    const current = this.getSnapshot()
+    const locationChanged = this.ids.some(id => before[id] !== this.locations[id])
+    if (locationChanged || this.ids.some(id => current[id] !== visible[id])) {
+      this.publish(buildRecord(this.ids, id => visible[id]))
+    }
+  }
+  location(id: TPaneId): PaneLocation { return this.locations[id] }
+  dispose(): void { this.clearListeners() }
+}
+
+/**
+ * SQL Workbench's panel visibility service: extends `GenericPaneService` with output-group peer tracking and
+ * output-tab selection.
+ */
+export class PaneService extends GenericPaneService<PaneId> {
+  readonly peers = new OutputPeerStore()
+  constructor() { super(paneIds) }
+  override set(visible: PaneVisibility, locations?: Readonly<Record<PaneId, PaneLocation>>, peers?: OutputPeers): void {
+    if (peers) this.peers.set(peers)
+    super.set(visible, locations)
+  }
   private selector?: (id: OutputPaneId) => void
   /** The dock workspace's way to show an output panel's tab in its group (`select`), set while it is mounted. */
   bindSelector(selector: (id: OutputPaneId) => void): Disposable {
@@ -53,5 +74,9 @@ export class PaneService extends SnapshotStore<PaneVisibility> implements Dispos
   select(id: OutputPaneId): void { this.selector?.(id) }
   /** Whether any output panel is showing. */
   outputShowing(): boolean { const visible = this.getSnapshot(); return outputPaneIds.some(id => visible[id]) }
-  dispose(): void { this.clearListeners(); this.peers.dispose() }
+  override dispose(): void { super.dispose(); this.peers.dispose() }
+}
+
+export class SsisPaneService extends GenericPaneService<SsisPaneId> {
+  constructor() { super(ssisPaneIds) }
 }

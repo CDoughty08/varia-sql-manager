@@ -44,6 +44,8 @@ export interface EventHandlersViewProps {
   readonly onDoubleClickNode: (nodeId: string) => void
   readonly onDoubleClickConstraint: (constraintId: string) => void
   readonly onViewportChanged: (camera: Camera, scopeKey: string) => void
+  readonly getInitialCamera?: (scopeKey: string) => Camera | undefined
+  readonly onCameraLiveChanged?: (camera: Camera, scopeKey: string) => void
   readonly canvasHandleRef?: React.MutableRefObject<ControlFlowCanvasHandle | null>
   readonly renamingNodeId?: string | null
   readonly onCommitRename?: (nodeId: string, nextName: string) => void
@@ -83,6 +85,8 @@ export default function EventHandlersView({
   onDoubleClickNode,
   onDoubleClickConstraint,
   onViewportChanged,
+  getInitialCamera,
+  onCameraLiveChanged,
   canvasHandleRef,
   renamingNodeId = null,
   onCommitRename,
@@ -208,6 +212,8 @@ export default function EventHandlersView({
         onDoubleClickNode={onDoubleClickNode}
         onDoubleClickConstraint={onDoubleClickConstraint}
         onViewportChanged={onViewportChanged}
+        initialCamera={getInitialCamera?.(handlerScopeKey)}
+        onCameraLiveChanged={onCameraLiveChanged}
         canvasHandleRef={canvasHandleRef}
         renamingNodeId={renamingNodeId}
         onCommitRename={onCommitRename}

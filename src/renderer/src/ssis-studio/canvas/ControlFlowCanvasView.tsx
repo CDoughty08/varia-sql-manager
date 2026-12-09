@@ -72,6 +72,8 @@ export interface ControlFlowCanvasViewProps {
   readonly onDoubleClickNode: (nodeId: string) => void
   readonly onDoubleClickConstraint: (constraintId: string) => void
   readonly onViewportChanged: (camera: Camera, scopeKey: string) => void
+  readonly initialCamera?: Camera
+  readonly onCameraLiveChanged?: (camera: Camera, scopeKey: string) => void
   readonly canvasHandleRef?: React.MutableRefObject<ControlFlowCanvasHandle | null>
   readonly active?: boolean
   readonly emptyMessage?: string
@@ -164,6 +166,8 @@ export default function ControlFlowCanvasView({
   onDoubleClickNode,
   onDoubleClickConstraint,
   onViewportChanged,
+  initialCamera,
+  onCameraLiveChanged,
   canvasHandleRef,
   active = true,
   emptyMessage,
@@ -188,9 +192,10 @@ export default function ControlFlowCanvasView({
 
   // M-01: Keep live camera/viewport in refs + subscription set so pan/zoom frames trigger ZERO React re-renders.
   const cameraRef = useRef<Camera>(
-    layout.viewport
-      ? { x: layout.viewport.x, y: layout.viewport.y, scale: layout.viewport.zoom }
-      : { x: 0, y: 0, scale: 1 }
+    initialCamera
+      ?? (layout.viewport
+        ? { x: layout.viewport.x, y: layout.viewport.y, scale: layout.viewport.zoom }
+        : { x: 0, y: 0, scale: 1 })
   )
   const viewportSizeRef = useRef<{ readonly width: number; readonly height: number }>({ width: 960, height: 600 })
   const cameraListenersRef = useRef<Set<() => void>>(new Set())
@@ -238,7 +243,10 @@ export default function ControlFlowCanvasView({
     onConnect,
     onDoubleClickNode,
     onDoubleClickConstraint,
-    onViewportChanged
+    onViewportChanged,
+    initialCamera,
+    onCameraLiveChanged,
+    active
   })
   latestRef.current = {
     packageId,
@@ -262,7 +270,10 @@ export default function ControlFlowCanvasView({
     onConnect,
     onDoubleClickNode,
     onDoubleClickConstraint,
-    onViewportChanged
+    onViewportChanged,
+    initialCamera,
+    onCameraLiveChanged,
+    active
   }
 
   const flushViewportTimer = useCallback(() => {
@@ -455,9 +466,10 @@ export default function ControlFlowCanvasView({
     void import('./SsisCanvasEngine').then(({ SsisCanvasEngine }) => {
       if (disposed) return
       const cur = latestRef.current
-      const initialCamera = cur.layout.viewport
-        ? { x: cur.layout.viewport.x, y: cur.layout.viewport.y, scale: cur.layout.viewport.zoom }
-        : undefined
+      const restoredCamera = cur.initialCamera
+        ?? (cur.layout.viewport
+          ? { x: cur.layout.viewport.x, y: cur.layout.viewport.y, scale: cur.layout.viewport.zoom }
+          : undefined)
       engineRef.current = new SsisCanvasEngine({
         root: element,
         scene: cur.scene,
@@ -470,9 +482,10 @@ export default function ControlFlowCanvasView({
         resolveTaskIcon: cur.resolveTaskIcon,
         renamingNodeId: cur.renamingNodeId,
         fitTopInset: 48,
-        ...(initialCamera ? { camera: initialCamera } : {}),
+        ...(restoredCamera ? { camera: restoredCamera } : {}),
         interactionMode: cur.interactionMode,
         platform,
+        initialActive: cur.active,
         onSelectNodes: ids => latestRef.current.onSelectNodes(ids),
         onSelectConstraint: id => latestRef.current.onSelectConstraint(id),
         onToggleContainerCollapse: id => latestRef.current.onToggleContainerCollapse(id),
@@ -489,6 +502,7 @@ export default function ControlFlowCanvasView({
             viewportSizeRef.current = { width: w, height: h }
           }
           notifyCameraListeners()
+          latestRef.current.onCameraLiveChanged?.(nextCam, latestRef.current.scopeKey)
           if (userInitiated) scheduleViewportCommit(nextCam)
         },
         onInitialized: () => {
@@ -559,11 +573,12 @@ export default function ControlFlowCanvasView({
     }
   }, [packageId, scopeKey, flushViewportTimer, notifyCameraListeners])
 
-  // M-02: Resync PixiJS surface cleanly when hidden Control Flow canvas becomes visible again,
-  // and flush any pending viewport commit immediately when hiding.
+  // M-02 & Path A WebGL budget: immediately release hidden sub-tab WebGL contexts to 2D snapshots on inactive,
+  // and rehydrate + resync cleanly when active again.
   useEffect(() => {
+    engineRef.current?.setActive?.(active)
     if (active) {
-      engineRef.current?.syncSurface()
+      engineRef.current?.syncSurface?.()
     } else {
       flushViewportTimer()
     }

@@ -1,6 +1,6 @@
 import { editorGroupLimits } from '../../../shared/editor-groups'
-import { isTextDocument } from '../documents'
-import type { Disposable } from '../core/types'
+import { isTextDocument, type QueryTab } from '../documents'
+import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { triggerEditorAction } from '../editor/actions'
 
@@ -20,84 +20,168 @@ const editorActions = [
   ['edit.addCursorBelow', 'editor.action.insertCursorBelow'], ['edit.addCursorsToLineEnds', 'editor.action.insertCursorAtEndOfEachLineSelected']
 ] as const
 
+interface SharedTabDocs {
+  getSnapshot(): { readonly documents: readonly { readonly id: string; readonly pinned?: boolean }[]; readonly activeId: string; readonly busy?: boolean }
+  get(id: string): { readonly id: string; readonly pinned?: boolean } | undefined
+  activate(id: string): void
+  setPinned(id: string, pinned: boolean): boolean
+  canPopOut?(id: string): boolean
+  focusActive?(): void
+}
+
 /**
- * Query editor commands: the Monaco action wrappers, word wrap, insert or overtype, moving between open queries in tab
- * order (each editor group's tabs in turn), and the editor groups' splits and moves (docs/editor-groups.md).
+ * Document & editor-group commands: Monaco action wrappers, word wrap, insert or overtype, workspace-aware moving
+ * between open documents in tab order, pinning, and editor groups' splits and moves (docs/editor-groups.md).
  */
-export function editorContribution({ commands, documents, editorOptions, editorGroups, inputMode, tabRename }: Pick<Workbench, 'commands' | 'documents' | 'editorOptions' | 'editorGroups' | 'inputMode' | 'tabRename'>): Disposable {
-  const step = (delta: 1 | -1) => {
-    const { documents: list, activeId } = documents.getSnapshot()
+export function editorContribution({ commands, documents, editorOptions, editorGroups, inputMode, tabRename, ssisDocuments, ssisEditorGroups }: Pick<Workbench, 'commands' | 'documents' | 'editorOptions' | 'editorGroups' | 'inputMode' | 'tabRename'> & {
+  readonly ssisDocuments?: Workbench['ssisDocuments']
+  readonly ssisEditorGroups?: Workbench['ssisEditorGroups']
+}): Disposable {
+  const isSsis = (args?: CommandArgs): boolean =>
+    (typeof commands.effectiveWorkspace === 'function' ? commands.effectiveWorkspace(args) : args?.state?.activeWorkspace) === 'ssis'
+  const activeContext = (args?: CommandArgs) => {
+    if (isSsis(args) && ssisDocuments && ssisEditorGroups) {
+      return { ssis: true as const, docs: ssisDocuments as SharedTabDocs, groups: ssisEditorGroups }
+    }
+    return { ssis: false as const, docs: documents as SharedTabDocs, groups: editorGroups }
+  }
+  const tab = (args?: CommandArgs) => {
+    const { docs } = activeContext(args)
+    return args?.tabId ?? docs.getSnapshot().activeId
+  }
+  const step = (args: CommandArgs | undefined, delta: 1 | -1) => {
+    const { docs, groups } = activeContext(args)
+    const { documents: list, activeId } = docs.getSnapshot()
     if (list.length < 2) return
     const index = Math.max(0, list.findIndex(document => document.id === activeId))
-    const next = list[(index + delta + list.length) % list.length].id, fromTab = editorGroups.focusedDocument() !== undefined
-    const crossedWindow = editorGroups.windowOf(activeId) !== editorGroups.windowOf(next)
-    documents.activate(next)
-    if (fromTab) editorGroups.focusTab(next)
-    else if (crossedWindow) documents.focusActive()
+    const next = list[(index + delta + list.length) % list.length].id, fromTab = groups.focusedDocument() !== undefined
+    const crossedWindow = groups.windowOf(activeId) !== groups.windowOf(next)
+    docs.activate(next)
+    if (fromTab) groups.focusTab(next)
+    else if (crossedWindow) docs.focusActive?.()
   }
-  // Go to Query N, as a browser's Ctrl+1 to Ctrl+9: the query at that place in tab order (each group's tabs in turn).
-  const jump = (index: number) => {
-    const { documents: list, activeId } = documents.getSnapshot()
+  // Go to Document N, as a browser's Ctrl+1 to Ctrl+9: the document at that place in tab order (each group's tabs in turn).
+  const jump = (args: CommandArgs | undefined, index: number) => {
+    const { docs, groups } = activeContext(args)
+    const { documents: list, activeId } = docs.getSnapshot()
     const target = list[index]?.id
     if (target === undefined) return
-    const fromTab = editorGroups.focusedDocument() !== undefined
-    const crossedWindow = editorGroups.windowOf(activeId) !== editorGroups.windowOf(target)
-    documents.activate(target)
-    if (fromTab) editorGroups.focusTab(target)
-    else if (crossedWindow || target === activeId) documents.focusActive()
+    const fromTab = groups.focusedDocument() !== undefined
+    const crossedWindow = groups.windowOf(activeId) !== groups.windowOf(target)
+    docs.activate(target)
+    if (fromTab) groups.focusTab(target)
+    else if (crossedWindow || target === activeId) docs.focusActive?.()
   }
-  // The query tab menu, or a key pressed on a focused tab, names its tab (`tabId`); otherwise the active document. The moved
-  // tab stays the one shown, in its own group.
-  const tab = (tabId: string | undefined) => tabId ?? documents.getSnapshot().activeId
-  const move = (tabId: string | undefined, delta: 1 | -1) => editorGroups.moveInGroup(tab(tabId), delta)
-  const canMove = (tabId: string | undefined, delta: 1 | -1) => editorGroups.canMoveInGroup(tab(tabId), delta)
+  const move = (args: CommandArgs | undefined, delta: 1 | -1) => {
+    const { groups } = activeContext(args)
+    groups.moveInGroup(tab(args), delta)
+  }
+  const canMove = (args: CommandArgs | undefined, delta: 1 | -1) => {
+    const { groups } = activeContext(args)
+    return groups.canMoveInGroup(tab(args), delta)
+  }
   // Split needs another tab in the document's own group, which the precondition (two documents anywhere) cannot see.
-  const unsplittable = (id: string) => editorGroups.groupOf(id)?.documents.length === 1 ? 'Open a second query in its editor group first.' : undefined
+  const unsplittable = (args: CommandArgs | undefined) => {
+    const { ssis, groups } = activeContext(args)
+    return groups.groupOf(tab(args))?.documents.length === 1
+      ? (ssis ? 'Open a second document in its editor group first.' : 'Open a second query in its editor group first.')
+      : undefined
+  }
   const registrations = [
     ...editorActions.map(([id, action]) => commands.register(id, { run: () => triggerEditorAction(documents, action) })),
     commands.register('editor.toggleWordWrap', { run: () => editorOptions.toggleWordWrap() }),
     // Disabled when a Monaco upgrade took away what the toggle relies on.
     commands.register('editor.toggleOvertype', { when: () => inputMode.getSnapshot().available, run: () => inputMode.toggle() }),
-    commands.register('document.next', { run: () => step(1) }),
-    commands.register('document.previous', { run: () => step(-1) }),
+    commands.register('document.next', {
+      title: args => isSsis(args) ? 'Next Tab' : undefined,
+      run: args => step(args, 1)
+    }),
+    commands.register('document.previous', {
+      title: args => isSsis(args) ? 'Previous Tab' : undefined,
+      run: args => step(args, -1)
+    }),
     ...([1, 2, 3, 4, 5, 6, 7, 8] as const).map(place => commands.register(`document.goToQuery${place}`, {
-      when: () => documents.getSnapshot().documents.length >= place,
-      // With a query open but not that many (the catalogue's hint says to open one).
-      unavailable: () => documents.getSnapshot().documents.length ? `Open ${place} queries first.` : undefined,
-      run: () => jump(place - 1)
+      when: args => activeContext(args).docs.getSnapshot().documents.length >= place,
+      // With a document open but not that many (the catalogue's hint says to open one).
+      unavailable: args => {
+        const { ssis, docs } = activeContext(args)
+        return docs.getSnapshot().documents.length ? `Open ${place} ${ssis ? 'tabs' : 'queries'} first.` : undefined
+      },
+      run: args => jump(args, place - 1)
     })),
-    commands.register('document.goToLastQuery', { run: () => jump(documents.getSnapshot().documents.length - 1) }),
-    commands.register('document.moveLeft', { when: context => canMove(context?.tabId, -1), run: context => move(context?.tabId, -1) }),
-    commands.register('document.moveRight', { when: context => canMove(context?.tabId, 1), run: context => move(context?.tabId, 1) }),
-    commands.register('editor.splitRight', { when: context => editorGroups.canSplit(tab(context?.tabId)), unavailable: context => unsplittable(tab(context?.tabId)), run: context => editorGroups.split(tab(context?.tabId), 'right') }),
-    commands.register('editor.splitDown', { when: context => editorGroups.canSplit(tab(context?.tabId)), unavailable: context => unsplittable(tab(context?.tabId)), run: context => editorGroups.split(tab(context?.tabId), 'down') }),
-    commands.register('editor.moveToNextGroup', { when: context => editorGroups.canMoveToGroup(tab(context?.tabId), 1), run: context => editorGroups.moveToGroup(tab(context?.tabId), 1) }),
-    commands.register('editor.moveToPreviousGroup', { when: context => editorGroups.canMoveToGroup(tab(context?.tabId), -1), run: context => editorGroups.moveToGroup(tab(context?.tabId), -1) }),
-    commands.register('editor.focusNextGroup', { run: () => editorGroups.focusGroup(1) }),
-    commands.register('editor.focusPreviousGroup', { run: () => editorGroups.focusGroup(-1) }),
-    commands.register('editor.joinGroups', { when: () => editorGroups.canJoin(), unavailable: () => editorGroups.count >= 2 ? 'Split the editor in this window first.' : undefined, run: () => editorGroups.join() }),
-    commands.register('editor.increaseTabRows', { when: context => editorGroups.canChangeTabRows(tab(context?.tabId), 1), run: context => editorGroups.changeTabRows(tab(context?.tabId), 1) }),
-    commands.register('editor.decreaseTabRows', { when: context => editorGroups.canChangeTabRows(tab(context?.tabId), -1), run: context => editorGroups.changeTabRows(tab(context?.tabId), -1) }),
+    commands.register('document.goToLastQuery', {
+      run: args => jump(args, activeContext(args).docs.getSnapshot().documents.length - 1)
+    }),
+    commands.register('document.pin', {
+      title: args => activeContext(args).docs.get(tab(args))?.pinned ? 'Unpin Tab' : 'Pin Tab',
+      when: args => {
+        const { ssis, docs } = activeContext(args)
+        const doc = docs.get(tab(args))
+        return !!doc && !docs.getSnapshot().busy && (ssis ? true : isTextDocument(doc as QueryTab))
+      },
+      run: args => {
+        const { docs } = activeContext(args)
+        const id = tab(args), doc = docs.get(id)
+        if (doc) docs.setPinned(id, !doc.pinned)
+      }
+    }),
+    commands.register('document.moveLeft', { when: args => canMove(args, -1), run: args => move(args, -1) }),
+    commands.register('document.moveRight', { when: args => canMove(args, 1), run: args => move(args, 1) }),
+    commands.register('editor.splitRight', {
+      when: args => activeContext(args).groups.canSplit(tab(args)),
+      unavailable: args => unsplittable(args),
+      run: args => activeContext(args).groups.split(tab(args), 'right')
+    }),
+    commands.register('editor.splitDown', {
+      when: args => activeContext(args).groups.canSplit(tab(args)),
+      unavailable: args => unsplittable(args),
+      run: args => activeContext(args).groups.split(tab(args), 'down')
+    }),
+    commands.register('editor.moveToNextGroup', {
+      when: args => activeContext(args).groups.canMoveToGroup(tab(args), 1),
+      run: args => activeContext(args).groups.moveToGroup(tab(args), 1)
+    }),
+    commands.register('editor.moveToPreviousGroup', {
+      when: args => activeContext(args).groups.canMoveToGroup(tab(args), -1),
+      run: args => activeContext(args).groups.moveToGroup(tab(args), -1)
+    }),
+    commands.register('editor.focusNextGroup', { run: args => activeContext(args).groups.focusGroup(1) }),
+    commands.register('editor.focusPreviousGroup', { run: args => activeContext(args).groups.focusGroup(-1) }),
+    commands.register('editor.joinGroups', {
+      when: args => activeContext(args).groups.canJoin(),
+      unavailable: args => activeContext(args).groups.count >= 2 ? 'Split the editor in this window first.' : undefined,
+      run: args => activeContext(args).groups.join()
+    }),
+    commands.register('editor.increaseTabRows', {
+      when: args => activeContext(args).groups.canChangeTabRows(tab(args), 1),
+      run: args => activeContext(args).groups.changeTabRows(tab(args), 1)
+    }),
+    commands.register('editor.decreaseTabRows', {
+      when: args => activeContext(args).groups.canChangeTabRows(tab(args), -1),
+      run: args => activeContext(args).groups.changeTabRows(tab(args), -1)
+    }),
     commands.register('editor.moveToNewWindow', {
-      when: context => editorGroups.canPopOut(tab(context?.tabId)),
-      unavailable: context => {
-        const id = tab(context?.tabId), doc = documents.get(id)
-        if (doc && !isTextDocument(doc)) return 'Only queries and text documents can move into a new window.'
-        if (editorGroups.windowCount() >= editorGroupLimits.windows) return `At most ${editorGroupLimits.windows} query windows can be open at once.`
-        const group = editorGroups.groupOf(id)
-        if (group && group.documents.length > 1 && editorGroups.count >= editorGroupLimits.maxTotalGroups) return `At most ${editorGroupLimits.maxTotalGroups} editor groups can be open at once.`
-        if (editorGroups.isPoppedOut(id)) return 'Open a second query in this window first.'
+      when: args => activeContext(args).groups.canPopOut(tab(args)),
+      unavailable: args => {
+        const { ssis, docs, groups } = activeContext(args)
+        const id = tab(args), doc = docs.get(id)
+        if (ssis && doc && !docs.canPopOut?.(id)) return 'Moving SSIS documents into a new window is not available yet.'
+        if (!ssis && doc && !isTextDocument(doc as QueryTab)) return 'Only queries and text documents can move into a new window.'
+        if (groups.globalWindowCount() >= editorGroupLimits.windows) return `At most ${editorGroupLimits.windows} editor windows can be open at once.`
+        const group = groups.groupOf(id)
+        if (group && group.documents.length > 1 && groups.count >= editorGroupLimits.maxTotalGroups) return `At most ${editorGroupLimits.maxTotalGroups} editor groups can be open at once.`
+        if (groups.isPoppedOut(id)) return 'Open a second document in this window first.'
         return undefined
       },
-      run: context => editorGroups.popOut(tab(context?.tabId))
+      run: args => activeContext(args).groups.popOut(tab(args))
     }),
     commands.register('editor.moveToMainWindow', {
-      when: context => editorGroups.isPoppedOut(tab(context?.tabId)),
-      unavailable: context => documents.get(tab(context?.tabId)) ? 'Move an editor into a new window first.' : undefined,
-      run: context => editorGroups.moveToMainWindow(tab(context?.tabId))
+      when: args => activeContext(args).groups.isPoppedOut(tab(args)),
+      unavailable: args => activeContext(args).docs.get(tab(args)) ? 'Move an editor into a new window first.' : undefined,
+      run: args => activeContext(args).groups.moveToMainWindow(tab(args))
     }),
     // The tab menu names its tab; F2 renames the focused tab (it runs only while one has focus); the palette, the active one.
-    commands.register('document.rename', { when: context => !!documents.get(tab(context?.tabId)), run: context => { tabRename.start(tab(context?.tabId)) } })
+    commands.register('document.rename', { when: args => !!documents.get(args?.tabId ?? documents.getSnapshot().activeId), run: args => { tabRename.start(args?.tabId ?? documents.getSnapshot().activeId) } })
   ]
   return { dispose: () => registrations.forEach(registration => registration.dispose()) }
 }

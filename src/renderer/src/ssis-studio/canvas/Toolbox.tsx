@@ -41,6 +41,7 @@ export interface SsisToolboxProps {
   readonly extensionsError?: string
   readonly onScanExtensions?: (forceRefresh?: boolean) => void
   readonly disabled?: boolean
+  readonly width?: number
 }
 
 const categoryOrder: readonly SsisToolboxCategory[] = ['Common', 'Containers', 'Other Tasks']
@@ -66,7 +67,8 @@ const Toolbox = memo(function Toolbox({
   extensionsLoading = false,
   extensionsError = '',
   onScanExtensions,
-  disabled
+  disabled,
+  width
 }: SsisToolboxProps) {
   const gestures = useOptionalWorkbench()?.gestures ?? gesturesFor('win32')
   const [query, setQuery] = useState('')
@@ -173,6 +175,7 @@ const Toolbox = memo(function Toolbox({
     ref={asideRef}
     className="ssis-toolbox"
     aria-label="SSIS Toolbox"
+    style={width !== undefined ? { width: `${width}px` } : undefined}
     onKeyDown={event => {
       if (event.key === 'Escape' && openPopoverKey) {
         event.stopPropagation()

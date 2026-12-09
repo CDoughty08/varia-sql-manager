@@ -94,9 +94,12 @@ export function editContribution(
         return
       }
     }
-    // Never fall through to Chromium's page-wide Delete/Select All on SSIS Studio window chrome.
+    // Never fall through to Chromium's page-wide Delete/Select All on SSIS Studio window chrome (Main or SSIS popout).
     const main = mainDocument()
-    if (workspace && workspace.active !== 'sql' && (!activeDoc || !main || activeDoc === main)) return
+    const surfaceWorkspace = activeDoc?.defaultView
+      ? (activeDoc === main ? workspace?.active : windows.workspaceOf(activeDoc.defaultView))
+      : workspace?.active
+    if (surfaceWorkspace && surfaceWorkspace !== 'sql') return
     await role(fallback)(args)
   }
   const registrations = [
