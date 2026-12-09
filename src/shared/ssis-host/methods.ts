@@ -268,6 +268,12 @@ export interface SsisHostMethods {
       readonly viewportWidth?: number
       readonly viewportHeight?: number
       readonly clientDpiScale?: number
+      readonly ownerBounds?: {
+        readonly x: number
+        readonly y: number
+        readonly width: number
+        readonly height: number
+      }
     }
     result: {
       readonly changed: boolean

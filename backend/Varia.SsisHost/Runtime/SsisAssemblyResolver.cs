@@ -73,6 +73,20 @@ internal sealed class SsisAssemblyResolver
         "Microsoft.SqlServer.FtpTask"
     };
 
+    /// <summary>
+    /// Core SSIS runtime assemblies whose managed wrappers bind directly to native 64-bit SQL Server COM classes
+    /// (<c>DTS.dll</c> / <c>DTSPipeline.dll</c>). These MUST only resolve from the GAC or an installed SQL Server
+    /// x64 band root — never from Visual Studio or SSMS IDE directories, which ship design-time copies even when
+    /// the native SQL Server Integration Services COM runtime is not installed.
+    /// </summary>
+    private static readonly HashSet<string> CoreRuntimeOnlyAssemblies = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Microsoft.SqlServer.ManagedDTS",
+        "Microsoft.SqlServer.DTSRuntimeWrap",
+        "Microsoft.SqlServer.DTSPipelineWrap",
+        "Microsoft.SqlServer.PipelineHost"
+    };
+
     private static readonly (string SubPath, int MaxSubdirDepth)[] DtsProbeSubfolders =
     {
         (@"DTS\PipelineComponents", 1),
@@ -88,6 +102,9 @@ internal sealed class SsisAssemblyResolver
 
     private const int MaxSubdirsPerDirectory = 64;
     internal const int MaxTotalProbeDirs = 256;
+    internal const int MaxTotalIdeProbeDirs = 256;
+    private const int MaxIdeInstallRoots = 16;
+    private const int MaxVsExtensionScanDirs = 512;
 
     // PE / COR20 constants for strict x64/AnyCPU binary verification.
     private const ushort ImageFileMachineI386 = 0x014C;
@@ -101,8 +118,10 @@ internal sealed class SsisAssemblyResolver
 
     private readonly object gate = new();
     private readonly Func<string, string?> resolveBandRoot;
+    private readonly Func<IReadOnlyList<string>> resolveIdeRoots;
     private readonly Func<string, AssemblyName?> readAssemblyName;
     private readonly Func<string, bool> isValidX64Image;
+    private readonly bool usesRealPeVerifier;
     private readonly Func<string, Assembly?> loadFromPath;
     private readonly Func<string, Assembly?> loadByStrongName;
     private readonly Func<Assembly[]> getLoadedAssemblies;
@@ -115,6 +134,8 @@ internal sealed class SsisAssemblyResolver
     private int activeMajor;
     private string? activeCanonicalRoot;
     private List<string> activeProbeDirs = new();
+    private List<string> activeIdeRoots = new();
+    private List<string> activeIdeProbeDirs = new();
 
     [ThreadStatic]
     private static HashSet<string>? inFlightSimpleNames;
@@ -129,10 +150,13 @@ internal sealed class SsisAssemblyResolver
         Func<string, Assembly?>? loadByStrongName = null,
         Func<Assembly[]>? getLoadedAssemblies = null,
         Func<string, string>? canonicalizePath = null,
-        Func<string, bool>? isValidX64Image = null)
+        Func<string, bool>? isValidX64Image = null,
+        Func<IReadOnlyList<string>>? resolveIdeRoots = null)
     {
         this.resolveBandRoot = resolveBandRoot ?? DefaultResolveBandRoot;
+        this.resolveIdeRoots = resolveIdeRoots ?? (resolveBandRoot is null ? DefaultDiscoverIdeRoots : static () => Array.Empty<string>());
         this.readAssemblyName = readAssemblyName ?? DefaultReadAssemblyName;
+        this.usesRealPeVerifier = isValidX64Image is null && readAssemblyName is null;
         this.isValidX64Image = isValidX64Image ?? (readAssemblyName is null ? IsValidX64OrAnyCpuManagedImage : static _ => true);
         this.loadFromPath = loadFromPath ?? DefaultLoadFromPath;
         this.loadByStrongName = loadByStrongName ?? DefaultLoadByStrongName;
@@ -170,6 +194,20 @@ internal sealed class SsisAssemblyResolver
         if (!TryMapBand(band, out var sqlFolder, out var major))
             return;
 
+        // L1: Short-circuit redundant directory scans when the requested band is already active.
+        lock (gate)
+        {
+            if (string.Equals(activeBand, band, StringComparison.Ordinal))
+            {
+                if (registerAppDomainHook && !hooked)
+                {
+                    AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
+                    hooked = true;
+                }
+                return;
+            }
+        }
+
         var bandRoot = resolveBandRoot(sqlFolder);
         string? canonicalRoot = null;
         var probeDirs = new List<string>();
@@ -186,6 +224,10 @@ internal sealed class SsisAssemblyResolver
             }
         }
 
+        var ideRoots = new List<string>();
+        var ideProbeDirs = new List<string>();
+        BuildIdeProbeDirectories(sqlFolder, ideRoots, ideProbeDirs);
+
         lock (gate)
         {
             activeBand = band;
@@ -193,6 +235,8 @@ internal sealed class SsisAssemblyResolver
             activeMajor = major;
             activeCanonicalRoot = canonicalRoot;
             activeProbeDirs = probeDirs;
+            activeIdeRoots = ideRoots;
+            activeIdeProbeDirs = ideProbeDirs;
             if (registerAppDomainHook && !hooked)
             {
                 AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
@@ -209,6 +253,11 @@ internal sealed class SsisAssemblyResolver
     internal IReadOnlyList<string> GetActiveProbeDirectories()
     {
         lock (gate) return activeProbeDirs.ToArray();
+    }
+
+    internal IReadOnlyList<string> GetActiveIdeProbeDirectories()
+    {
+        lock (gate) return activeIdeProbeDirs.ToArray();
     }
 
     private Assembly? OnAssemblyResolve(object? sender, ResolveEventArgs args)
@@ -243,6 +292,8 @@ internal sealed class SsisAssemblyResolver
             int major;
             string? canonicalRoot;
             List<string> probeDirs;
+            List<string> ideRoots;
+            List<string> ideProbeDirs;
             lock (gate)
             {
                 band = activeBand;
@@ -250,6 +301,8 @@ internal sealed class SsisAssemblyResolver
                 major = activeMajor;
                 canonicalRoot = activeCanonicalRoot;
                 probeDirs = activeProbeDirs;
+                ideRoots = activeIdeRoots;
+                ideProbeDirs = activeIdeProbeDirs;
             }
 
             if (string.IsNullOrEmpty(band) || major <= 0)
@@ -258,6 +311,11 @@ internal sealed class SsisAssemblyResolver
             var pktReq = PublicKeyRequirement.FromAssemblyName(parsed);
             var suppressRedirects = s_suppressCoreRedirects > 0;
             var isCoreAssembly = CoreSsisRedirectAssemblies.Contains(simpleName);
+            var isRuntimeOnlyAssembly = CoreRuntimeOnlyAssemblies.Contains(simpleName);
+
+            // Never intercept WindowsManagedDtsLocator.ProbeBands() / LoadBand() while they probe GAC and SQL Server SDK directly.
+            if (suppressRedirects && string.Equals(simpleName, WindowsManagedDtsLocator.ManagedDtsSimpleName, StringComparison.OrdinalIgnoreCase))
+                return null;
 
             // 1. Core Microsoft SSIS band redirect (matches DTExec.exe.config 10.0-17.0 -> active band).
             if (!suppressRedirects
@@ -278,16 +336,26 @@ internal sealed class SsisAssemblyResolver
             if (loaded is not null)
                 return loaded;
 
-            // 3. Probe requesting assembly's directory ONLY when strictly contained under the trusted SQL band root or AppBase.
-            var candidateDirs = new List<string>(probeDirs.Count + 1);
-            var reqDir = TryGetTrustedRequestingDirectory(requestingAssembly, canonicalRoot);
+            // 3. Probe requesting assembly's directory (when contained under trusted roots), then band DTS/SDK dirs, then x64 SSMS/VS IDE dirs.
+            // Core runtime COM wrappers (ManagedDTS, DTSRuntimeWrap, DTSPipelineWrap, PipelineHost) must NEVER resolve from IDE roots.
+            IReadOnlyList<string> effectiveIdeRoots = isRuntimeOnlyAssembly ? Array.Empty<string>() : ideRoots;
+            var candidateDirs = new List<string>(probeDirs.Count + (isRuntimeOnlyAssembly ? 0 : ideProbeDirs.Count) + 1);
+            var reqDir = TryGetTrustedRequestingDirectory(requestingAssembly, canonicalRoot, effectiveIdeRoots);
             if (reqDir is not null)
                 candidateDirs.Add(reqDir);
             candidateDirs.AddRange(probeDirs);
+            if (!isRuntimeOnlyAssembly)
+                candidateDirs.AddRange(ideProbeDirs);
 
             string? bestPath = null;
             Version? bestVersion = null;
+            var bestSameMajor = false;
             var requireNonDowngrade = parsed.Version is not null && pktReq.Kind == PublicKeyRequirementKind.ExactToken;
+            // H2: Microsoft SQL/SSIS-banded assemblies (PKT 89845dcd8080cc91, major 10..17) must stay within the
+            // requested major band so a 16.0 session never silently loads 17.100.0.0 DLLs from unversioned SSMS 22 dirs.
+            var requireSameMicrosoftBandMajor = parsed.Version is { Major: >= 10 and <= 17 }
+                && pktReq.Kind == PublicKeyRequirementKind.ExactToken
+                && string.Equals(pktReq.TokenHex, WindowsManagedDtsLocator.PublicKeyToken, StringComparison.Ordinal);
 
             foreach (var dir in candidateDirs)
             {
@@ -296,14 +364,19 @@ internal sealed class SsisAssemblyResolver
 
                 var realPath = TryCanonicalize(dllPath);
                 if (realPath is null) continue;
-                if (!IsWithinTrustedRoots(realPath, canonicalRoot)) continue;
+                if (!IsWithinTrustedRoots(realPath, canonicalRoot, effectiveIdeRoots)) continue;
                 if (!isValidX64Image(realPath)) continue;
 
                 var candidateName = readAssemblyName(realPath);
-                if (!IsCompatibleCandidate(candidateName, simpleName, pktReq))
+                // Legacy .NET 1.x/2.0 PIAs (such as ADODB.dll in SSMS PublicAssemblies) report ProcessorArchitecture.None
+                // even though their PE/COR20 header is pure IL-only AnyCPU; allow None strictly after real PE verification.
+                if (!IsCompatibleCandidate(candidateName, simpleName, pktReq, allowPeVerifiedNone: usesRealPeVerifier))
                     continue;
 
                 if (suppressRedirects && isCoreAssembly && parsed.Version is not null && candidateName!.Version?.Major != parsed.Version.Major)
+                    continue;
+
+                if (requireSameMicrosoftBandMajor && candidateName!.Version?.Major != parsed.Version!.Major)
                     continue;
 
                 if (requireNonDowngrade && (candidateName!.Version is null || candidateName.Version < parsed.Version))
@@ -315,10 +388,17 @@ internal sealed class SsisAssemblyResolver
                     break;
                 }
 
-                if (bestPath is null || (candidateName!.Version is not null && (bestVersion is null || candidateName.Version > bestVersion)))
+                var candidateSameMajor = parsed.Version is not null && candidateName!.Version is not null && candidateName.Version.Major == parsed.Version.Major;
+                var isBetter = bestPath is null
+                    || (candidateSameMajor && !bestSameMajor)
+                    || (candidateSameMajor == bestSameMajor
+                        && candidateName!.Version is not null
+                        && (bestVersion is null || candidateName.Version > bestVersion));
+                if (isBetter)
                 {
                     bestPath = realPath;
                     bestVersion = candidateName!.Version;
+                    bestSameMajor = candidateSameMajor;
                 }
             }
 
@@ -406,7 +486,8 @@ internal sealed class SsisAssemblyResolver
             if (asm.IsDynamic) continue;
             AssemblyName? name;
             try { name = asm.GetName(); } catch { continue; }
-            if (!IsCompatibleCandidate(name, simpleName, pktReq))
+            // L1: Assemblies already loaded in this x64 process (including legacy PIAs like ADODB.dll) are already verified.
+            if (!IsCompatibleCandidate(name, simpleName, pktReq, allowPeVerifiedNone: true))
                 continue;
 
             // Never reuse a non-GAC assembly loaded from a different SQL Server band root (e.g. 160\DTS when 170 is active).
@@ -416,9 +497,14 @@ internal sealed class SsisAssemblyResolver
             if (requestedVersion is not null && name!.Version == requestedVersion)
                 return asm;
 
-            // For non-version-exact matches, only reuse already-loaded core SSIS assemblies on the active major
-            // (when redirects are not suppressed) or unpinned requests.
+            // Reuse already-loaded same-major >= requestedVersion assemblies (e.g. SQLTaskUI 17.100.0.0 for 17.0.0.0),
+            // core SSIS assemblies on the active major (when redirects are not suppressed), or unpinned requests.
+            var sameMajorNonDowngrade = requestedVersion is not null
+                && name!.Version is not null
+                && name.Version.Major == requestedVersion.Major
+                && name.Version >= requestedVersion;
             if (requestedVersion is null
+                || sameMajorNonDowngrade
                 || (!suppressRedirects && isCore && name!.Version?.Major == snapshottedMajor))
             {
                 if (best is null || (name!.Version is not null && (bestVersion is null || name.Version > bestVersion)))
@@ -458,12 +544,14 @@ internal sealed class SsisAssemblyResolver
     internal static bool IsCompatibleManagedArchitecture(ProcessorArchitecture architecture)
         => architecture == ProcessorArchitecture.Amd64 || architecture == ProcessorArchitecture.MSIL;
 
-    internal static bool IsCompatibleCandidate(AssemblyName? candidate, string expectedSimpleName, PublicKeyRequirement pktReq)
+    internal static bool IsCompatibleCandidate(AssemblyName? candidate, string expectedSimpleName, PublicKeyRequirement pktReq, bool allowPeVerifiedNone = false)
     {
         if (candidate is null) return false;
         if (!string.Equals(candidate.Name, expectedSimpleName, StringComparison.OrdinalIgnoreCase))
             return false;
-        if (!IsCompatibleManagedArchitecture(candidate.ProcessorArchitecture))
+        var archOk = IsCompatibleManagedArchitecture(candidate.ProcessorArchitecture)
+            || (allowPeVerifiedNone && candidate.ProcessorArchitecture == ProcessorArchitecture.None);
+        if (!archOk)
             return false;
 
         var candidateToken = candidate.GetPublicKeyToken();
@@ -642,7 +730,140 @@ internal sealed class SsisAssemblyResolver
         }
     }
 
-    private string? TryGetTrustedRequestingDirectory(Assembly? requestingAssembly, string? canonicalBandRoot)
+    private void BuildIdeProbeDirectories(string sqlFolder, List<string> canonicalRootsOut, List<string> dirsOut)
+    {
+        IReadOnlyList<string> rawRoots;
+        try { rawRoots = resolveIdeRoots(); }
+        catch { return; }
+        if (rawRoots is null || rawRoots.Count == 0) return;
+
+        var seenDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var rawRoot in rawRoots)
+        {
+            if (canonicalRootsOut.Count >= MaxIdeInstallRoots)
+                break;
+            if (string.IsNullOrWhiteSpace(rawRoot) || !Directory.Exists(rawRoot))
+                continue;
+
+            var canonicalIdeRoot = TryCanonicalize(rawRoot);
+            if (canonicalIdeRoot is null || IsUnderProgramFilesX86(canonicalIdeRoot))
+                continue;
+            if (!seenRoots.Add(canonicalIdeRoot))
+                continue;
+            canonicalRootsOut.Add(canonicalIdeRoot);
+        }
+
+        // M1: Two-pass discovery across ALL canonical IDE roots so SSIS-specific UI folders in Visual Studio 2022/2026
+        // are never starved by PublicAssemblies/PrivateAssemblies subdirectories in SSMS 21/22.
+        foreach (var canonicalIdeRoot in canonicalRootsOut)
+        {
+            if (dirsOut.Count >= MaxTotalIdeProbeDirs) break;
+
+            var ssisBandBase = Path.Combine(canonicalIdeRoot, "CommonExtensions", "Microsoft", "SSIS", sqlFolder);
+            AddIdeDirIfContained(Path.Combine(ssisBandBase, "UI"), canonicalIdeRoot, 0, seenDirs, dirsOut);
+            AddIdeDirIfContained(Path.Combine(ssisBandBase, "Binn"), canonicalIdeRoot, 0, seenDirs, dirsOut);
+            AddIdeDirIfContained(Path.Combine(ssisBandBase, "BIShared"), canonicalIdeRoot, 0, seenDirs, dirsOut);
+            AddIdeDirIfContained(Path.Combine(ssisBandBase, "Tasks"), canonicalIdeRoot, 0, seenDirs, dirsOut);
+            AddIdeDirIfContained(Path.Combine(ssisBandBase, "PipelineComponents"), canonicalIdeRoot, 0, seenDirs, dirsOut);
+            AddIdeDirIfContained(Path.Combine(ssisBandBase, "Connections"), canonicalIdeRoot, 0, seenDirs, dirsOut);
+            AddIdeDirIfContained(Path.Combine(ssisBandBase, "Extensions"), canonicalIdeRoot, 1, seenDirs, dirsOut);
+            AddIdeDirIfContained(ssisBandBase, canonicalIdeRoot, 0, seenDirs, dirsOut);
+            AddIdeDirIfContained(Path.Combine(canonicalIdeRoot, "CommonExtensions", "Microsoft", "SSIS"), canonicalIdeRoot, 0, seenDirs, dirsOut);
+
+            // Visual Studio Marketplace SSIS Projects extension installs under Common7\IDE\Extensions\<hash>\...
+            var vsExtensionsDir = Path.Combine(canonicalIdeRoot, "Extensions");
+            if (Directory.Exists(vsExtensionsDir) && dirsOut.Count < MaxTotalIdeProbeDirs)
+            {
+                string[] extSubDirs;
+                try { extSubDirs = Directory.GetDirectories(vsExtensionsDir); }
+                catch { extSubDirs = Array.Empty<string>(); }
+                Array.Sort(extSubDirs, StringComparer.OrdinalIgnoreCase);
+                var limit = Math.Min(extSubDirs.Length, MaxVsExtensionScanDirs);
+                for (var i = 0; i < limit && dirsOut.Count < MaxTotalIdeProbeDirs; i++)
+                {
+                    var extDir = extSubDirs[i];
+                    var bandUi = Path.Combine(extDir, sqlFolder, "UI");
+                    var hasSsisMarker = Directory.Exists(bandUi)
+                        || File.Exists(Path.Combine(extDir, "Microsoft.DataTransformationServices.Design.dll"))
+                        || File.Exists(Path.Combine(extDir, "Microsoft.SqlServer.Dts.Design.dll"))
+                        || File.Exists(Path.Combine(extDir, "Microsoft.SqlServer.SQLTaskUI.dll"));
+                    if (!hasSsisMarker) continue;
+
+                    AddIdeDirIfContained(bandUi, canonicalIdeRoot, 0, seenDirs, dirsOut);
+                    AddIdeDirIfContained(Path.Combine(extDir, sqlFolder, "Binn"), canonicalIdeRoot, 0, seenDirs, dirsOut);
+                    AddIdeDirIfContained(Path.Combine(extDir, sqlFolder), canonicalIdeRoot, 0, seenDirs, dirsOut);
+                    AddIdeDirIfContained(extDir, canonicalIdeRoot, 0, seenDirs, dirsOut);
+                }
+            }
+        }
+
+        // Pass 2: Shared IDE dependency directories (PublicAssemblies, PrivateAssemblies, Common7\IDE),
+        // skipping locale-only satellite subdirectories (e.g. cs, de, zh-Hans, 1033) since .resources are skipped.
+        foreach (var canonicalIdeRoot in canonicalRootsOut)
+        {
+            if (dirsOut.Count >= MaxTotalIdeProbeDirs) break;
+
+            AddIdeDirIfContained(Path.Combine(canonicalIdeRoot, "PublicAssemblies", "SSIS", sqlFolder), canonicalIdeRoot, 0, seenDirs, dirsOut);
+            AddIdeDirIfContained(Path.Combine(canonicalIdeRoot, "PublicAssemblies"), canonicalIdeRoot, 1, seenDirs, dirsOut, skipLocaleChildren: true);
+            AddIdeDirIfContained(Path.Combine(canonicalIdeRoot, "PrivateAssemblies"), canonicalIdeRoot, 1, seenDirs, dirsOut, skipLocaleChildren: true);
+            AddIdeDirIfContained(canonicalIdeRoot, canonicalIdeRoot, 0, seenDirs, dirsOut);
+        }
+    }
+
+    private void AddIdeDirIfContained(
+        string directory,
+        string canonicalIdeRoot,
+        int remainingDepth,
+        HashSet<string> seen,
+        List<string> target,
+        bool skipLocaleChildren = false)
+    {
+        if (target.Count >= MaxTotalIdeProbeDirs || !Directory.Exists(directory))
+            return;
+
+        var canonical = TryCanonicalize(directory);
+        if (canonical is null || !IsContainedUnder(canonical, canonicalIdeRoot))
+            return;
+        if (!seen.Add(canonical))
+            return;
+        target.Add(canonical);
+
+        if (remainingDepth <= 0 || target.Count >= MaxTotalIdeProbeDirs) return;
+
+        string[] children;
+        try { children = Directory.GetDirectories(canonical); }
+        catch { return; }
+
+        Array.Sort(children, StringComparer.OrdinalIgnoreCase);
+        var limit = Math.Min(children.Length, MaxSubdirsPerDirectory);
+        for (var i = 0; i < limit && target.Count < MaxTotalIdeProbeDirs; i++)
+        {
+            if (skipLocaleChildren && IsLikelyLocaleDirectoryName(Path.GetFileName(children[i])))
+                continue;
+            AddIdeDirIfContained(children[i], canonicalIdeRoot, remainingDepth - 1, seen, target, skipLocaleChildren);
+        }
+    }
+
+    internal static bool IsLikelyLocaleDirectoryName(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return false;
+        var n = name!;
+        // Numeric LCID folders (e.g. "1033", "1041")
+        if (n.Length == 4 && char.IsDigit(n[0]) && char.IsDigit(n[1]) && char.IsDigit(n[2]) && char.IsDigit(n[3]))
+            return true;
+        // 2-letter ISO language folders (e.g. "cs", "de", "en", "fr", "ja")
+        if (n.Length == 2 && char.IsLetter(n[0]) && char.IsLetter(n[1]))
+            return true;
+        // Language-region / script folders (e.g. "pt-BR", "zh-Hans", "zh-Hant", "sr-Latn-CS")
+        var dash = n.IndexOf('-');
+        if (dash == 2 && char.IsLetter(n[0]) && char.IsLetter(n[1]) && n.Length <= 10)
+            return true;
+        return false;
+    }
+
+    private string? TryGetTrustedRequestingDirectory(Assembly? requestingAssembly, string? canonicalBandRoot, IReadOnlyList<string> ideRoots)
     {
         if (requestingAssembly is null || requestingAssembly.IsDynamic) return null;
         string? location;
@@ -653,15 +874,20 @@ internal sealed class SsisAssemblyResolver
         if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return null;
         var canonicalDir = TryCanonicalize(dir!);
         if (canonicalDir is null) return null;
-        return IsWithinTrustedRoots(canonicalDir, canonicalBandRoot) ? canonicalDir : null;
+        return IsWithinTrustedRoots(canonicalDir, canonicalBandRoot, ideRoots) ? canonicalDir : null;
     }
 
-    private bool IsWithinTrustedRoots(string canonicalCandidate, string? canonicalBandRoot)
+    private bool IsWithinTrustedRoots(string canonicalCandidate, string? canonicalBandRoot, IReadOnlyList<string> ideRoots)
     {
         if (canonicalBandRoot is not null && IsContainedUnder(canonicalCandidate, canonicalBandRoot))
             return true;
         if (canonicalAppBase is not null && IsContainedUnder(canonicalCandidate, canonicalAppBase))
             return true;
+        for (var i = 0; i < ideRoots.Count; i++)
+        {
+            if (IsContainedUnder(canonicalCandidate, ideRoots[i]))
+                return true;
+        }
         return false;
     }
 
@@ -764,6 +990,115 @@ internal sealed class SsisAssemblyResolver
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Discovers installed x64 SSMS (21/22+) and Visual Studio (2022/2026+) <c>Common7\IDE</c> roots strictly under
+    /// admin-protected x64 <c>%ProgramFiles%</c> (never <c>%ProgramFiles(x86)%</c> or user-writable folders).
+    /// </summary>
+    internal static IReadOnlyList<string> DefaultDiscoverIdeRoots()
+    {
+        var results = new List<string>();
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (string.IsNullOrWhiteSpace(programFiles) || !Directory.Exists(programFiles))
+            return results;
+
+        string canonicalPf;
+        try { canonicalPf = SafeCanonicalizePath(programFiles); }
+        catch { return results; }
+
+        void TryAddIdeRoot(string candidate)
+        {
+            if (results.Count >= MaxIdeInstallRoots || !Directory.Exists(candidate)) return;
+            try
+            {
+                var canonical = SafeCanonicalizePath(candidate);
+                if (!IsContainedUnder(canonical, canonicalPf) || IsUnderProgramFilesX86(canonical))
+                    return;
+                for (var i = 0; i < results.Count; i++)
+                {
+                    if (string.Equals(results[i], canonical, StringComparison.OrdinalIgnoreCase))
+                        return;
+                }
+                results.Add(canonical);
+            }
+            catch
+            {
+            }
+        }
+
+        // 1. x64 SQL Server Management Studio installs (SSMS 21, 22, ...), newest GA major first, Preview after GA.
+        try
+        {
+            var ssmsDirs = Directory.GetDirectories(canonicalPf, "Microsoft SQL Server Management Studio*");
+            Array.Sort(ssmsDirs, CompareSsmsInstallDirsDescending);
+            for (var i = 0; i < ssmsDirs.Length && results.Count < MaxIdeInstallRoots; i++)
+            {
+                TryAddIdeRoot(Path.Combine(ssmsDirs[i], "Release", "Common7", "IDE"));
+                TryAddIdeRoot(Path.Combine(ssmsDirs[i], "Common7", "IDE"));
+            }
+        }
+        catch { }
+
+        // 2. x64 Visual Studio installs (2026 / 18 / 2022), newest first across editions (Enterprise/Professional/Community/Preview).
+        var vsBase = Path.Combine(canonicalPf, "Microsoft Visual Studio");
+        if (Directory.Exists(vsBase))
+        {
+            var vsYears = new[] { "2026", "18", "2022" };
+            foreach (var year in vsYears)
+            {
+                var yearDir = Path.Combine(vsBase, year);
+                if (!Directory.Exists(yearDir)) continue;
+                try
+                {
+                    var editions = Directory.GetDirectories(yearDir);
+                    Array.Sort(editions, StringComparer.OrdinalIgnoreCase);
+                    for (var i = 0; i < editions.Length && results.Count < MaxIdeInstallRoots; i++)
+                    {
+                        TryAddIdeRoot(Path.Combine(editions[i], "Common7", "IDE"));
+                    }
+                }
+                catch { }
+            }
+        }
+
+        return results;
+    }
+
+    private static int CompareSsmsInstallDirsDescending(string a, string b)
+    {
+        var nameA = Path.GetFileName(a) ?? string.Empty;
+        var nameB = Path.GetFileName(b) ?? string.Empty;
+        var verA = ParseLeadingVersionNumber(nameA);
+        var verB = ParseLeadingVersionNumber(nameB);
+        var cmpVer = verB.CompareTo(verA); // Descending by major version
+        if (cmpVer != 0) return cmpVer;
+        var previewA = nameA.IndexOf("Preview", StringComparison.OrdinalIgnoreCase) >= 0 ? 1 : 0;
+        var previewB = nameB.IndexOf("Preview", StringComparison.OrdinalIgnoreCase) >= 0 ? 1 : 0;
+        var cmpPreview = previewA.CompareTo(previewB); // GA (0) before Preview (1)
+        if (cmpPreview != 0) return cmpPreview;
+        return StringComparer.OrdinalIgnoreCase.Compare(nameA, nameB);
+    }
+
+    private static int ParseLeadingVersionNumber(string folderName)
+    {
+        var num = 0;
+        var found = false;
+        for (var i = 0; i < folderName.Length; i++)
+        {
+            var ch = folderName[i];
+            if (char.IsDigit(ch))
+            {
+                found = true;
+                num = num * 10 + (ch - '0');
+                if (num > 9999) break;
+            }
+            else if (found)
+            {
+                break;
+            }
+        }
+        return found ? num : 0;
     }
 
     private static string SafeCanonicalizePath(string path)

@@ -168,6 +168,10 @@ function handleRequest(id, envelope) {
 
       if (mode === 'winforms-hang') {
         activeWinFormsSessionId = params.sessionId ?? 'active'
+        send(FrameKind.EVENT, id, 0, {
+          type: 'winforms.windowReady',
+          sessionId: activeWinFormsSessionId
+        })
         process.stderr.write(`mock-ssishost: winforms open hanging (${activeWinFormsSessionId})\n`)
         return
       }
@@ -212,6 +216,10 @@ function handleRequest(id, envelope) {
         }
         activeWinFormsSessionId = null
       }
+      send(FrameKind.EVENT, id, 0, {
+        type: 'winforms.windowReady',
+        sessionId: params.sessionId ?? 'active'
+      })
       const updatedXml = xml.replace('</DTS:Executable>', '<!-- winforms-edited --></DTS:Executable>')
       respondOk(id, {
         changed: true,
