@@ -77,6 +77,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   // Disk-backed load state for .dtproj, closed .dtsx, .conmgr
   const [loadingKey, setLoadingKey] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string>('')
+  const paneRef = useRef<HTMLElement>(null)
   const loadedProjectSigRef = useRef<Map<string, string>>(new Map())
 
   const draft = useMemo(() => {
@@ -574,6 +575,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   }, [ssisStudio])
 
   return <section
+    ref={paneRef}
     className="ssis-properties-pane"
     aria-label="Properties"
     tabIndex={-1}
@@ -719,6 +721,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       vaultAvailable={vaultAvailable}
       busy={Boolean(passwordPrompt?.busy)}
       error={passwordPrompt?.error ?? ''}
+      portalContainer={paneRef.current?.ownerDocument?.body ?? null}
       onSubmit={opts => {
         if (!passwordPrompt) return
         void store.saveDraft(passwordPrompt.targetKey, opts)

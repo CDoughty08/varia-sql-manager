@@ -15,6 +15,7 @@ export interface SsisProjectPasswordModalProps {
   readonly vaultAvailable: boolean
   readonly busy: boolean
   readonly error: string
+  readonly portalContainer?: HTMLElement | null
   readonly onSubmit: (result: { readonly password: string; readonly rememberInVault: boolean }) => void
   readonly onCancel: () => void
 }
@@ -28,6 +29,7 @@ export default function SsisProjectPasswordModal({
   vaultAvailable,
   busy,
   error,
+  portalContainer,
   onSubmit,
   onCancel
 }: SsisProjectPasswordModalProps) {
@@ -36,7 +38,6 @@ export default function SsisProjectPasswordModal({
   const [rememberInVault, setRememberInVault] = useState(false)
   const [localError, setLocalError] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
-  const dialogRef = useRef<HTMLDivElement>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
@@ -106,7 +107,7 @@ export default function SsisProjectPasswordModal({
   }
 
   const displayError = localError || error
-  const portalHost = returnFocusRef.current?.ownerDocument?.body ?? document.body
+  const portalHost = portalContainer ?? returnFocusRef.current?.ownerDocument?.body ?? document.body
 
   return createPortal(<div
     className="modal-backdrop"
@@ -115,7 +116,6 @@ export default function SsisProjectPasswordModal({
     onKeyDown={handleKeyDown}
   >
     <div
-      ref={dialogRef}
       className="modal-card ssis-modal"
       role="dialog"
       aria-modal="true"

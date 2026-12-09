@@ -451,13 +451,11 @@ function PropertyValueEditor({
   const committedText = descriptor.isMixed ? '' : descriptor.value
   const [draft, setDraft] = useState(committedText)
   const [edited, setEdited] = useState(false)
-  const [invalid, setInvalid] = useState(false)
   const [secretDraft, setSecretDraft] = useState('')
 
   useEffect(() => {
     setDraft(committedText)
     setEdited(false)
-    setInvalid(false)
   }, [committedText, targetKey, descriptor.id])
 
   useEffect(() => {
@@ -546,13 +544,11 @@ function PropertyValueEditor({
       if (locked || !edited) return
       const parsed = parseStrictInt(draft, descriptor.min, descriptor.max)
       if (parsed === null) {
-        setInvalid(false)
         setDraft(committedText)
         setEdited(false)
         return
       }
       const canonical = String(parsed)
-      setInvalid(false)
       setEdited(false)
       setDraft(canonical)
       if (descriptor.isMixed || canonical !== descriptor.value) {
@@ -570,12 +566,8 @@ function PropertyValueEditor({
       value={draft}
       onChange={event => {
         if (locked) return
-        const next = event.target.value
-        setDraft(next)
+        setDraft(event.target.value)
         setEdited(true)
-        if (invalid && parseStrictInt(next, descriptor.min, descriptor.max) !== null) {
-          setInvalid(false)
-        }
       }}
       onBlur={commitNumber}
       onKeyDown={event => {
@@ -583,10 +575,9 @@ function PropertyValueEditor({
           event.preventDefault()
           commitNumber()
         } else if (event.key === 'Escape') {
-          const hadEdits = edited || invalid
+          const hadEdits = edited
           setDraft(committedText)
           setEdited(false)
-          setInvalid(false)
           if (hadEdits) {
             event.preventDefault()
             event.stopPropagation()

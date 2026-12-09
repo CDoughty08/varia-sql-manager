@@ -531,7 +531,8 @@ export class SsisConnectionsAndPackagesController {
     if (willCascade) {
       const pkgIds = new Set(this.host.projectById(input.projectId)?.packages.map(p => p.id) ?? [])
       const dirtyMemberDocs = [...this.host.dirtyMap.values()].map(e => e.doc).filter(doc =>
-        doc.id.startsWith(`ssis-props:conn:${input.projectId}:`)
+        doc.id === `ssis-params:${input.projectId}`
+        || doc.id.startsWith(`ssis-props:conn:${input.projectId}:`)
         || [...pkgIds].some(id => doc.id === `pkg:${id}` || doc.id === `ssis-vars:${id}` || doc.id === `ssis-props:package:${id}` || doc.id.startsWith(`df:${id}:`))
       )
       if (dirtyMemberDocs.length > 0) {

@@ -453,7 +453,8 @@ describe('PR 2 round-1 review regression guards', () => {
       }
     })
     const dirtyMap = new Map<string, DirtyEntry>([
-      ['pkg:pkg-1', { doc: { id: 'pkg:pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', revision: 1 }, onSave: async () => true }]
+      ['pkg:pkg-1', { doc: { id: 'pkg:pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', revision: 1 }, onSave: async () => true }],
+      ['ssis-params:proj-1', { doc: { id: 'ssis-params:proj-1', name: 'Project.params', projectId: 'proj-1', revision: 1 }, onSave: async () => true }]
     ])
     const confirmDirtyDocs = vi.fn().mockResolvedValue(false)
     const snapshot = {
@@ -484,6 +485,10 @@ describe('PR 2 round-1 review regression guards', () => {
       cascadeProtectionLevel: true
     })).rejects.toThrow(/unsaved member packages/i)
     expect(confirmDirtyDocs).toHaveBeenCalledTimes(1)
+    expect(confirmDirtyDocs.mock.calls[0]![0].map((d: { readonly id: string }) => d.id)).toEqual([
+      'pkg:pkg-1',
+      'ssis-params:proj-1'
+    ])
     expect(saveProjectPropertiesApi).not.toHaveBeenCalled()
 
     // Confirming allows cascade and triggers open package reload bump

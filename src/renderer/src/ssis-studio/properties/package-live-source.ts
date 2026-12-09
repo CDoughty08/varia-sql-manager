@@ -530,18 +530,6 @@ export function createPackageLivePropertySource(deps: PackageLivePropertySourceD
           const next = applyExecutableExpressionChange(found.executable, expressionName, expression)
           return commitExecReplacement(model, found.executable, next, found.eventHandler)
         }
-        case 'constraint': {
-          const found = findConstraintAnywhere(model, target.constraintId)
-          if (!found) return false
-          const next = applyConstraintPropertyChange(found.constraint, 'pc:expression', expression ?? '')
-          if (next === found.constraint) return false
-          const nextModel = found.eventHandler
-            ? updateEventHandlerScopeInModel(model, found.eventHandler, authDataFlows, scope => replaceConstraintInScope(scope, next))
-            : updateRootScopeInModel(model, authDataFlows, scope => replaceConstraintInScope(scope, next))
-          if (!nextModel) return false
-          deps.commitModel(nextModel)
-          return true
-        }
         case 'eventHandler': {
           const found = findEventHandlerInModel(model, target.eventHandlerId, meta.packageName)
           if (!found) return false
