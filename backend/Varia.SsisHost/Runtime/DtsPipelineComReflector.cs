@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Security;
 
 namespace Varia.SsisHost.Runtime;
 
@@ -58,24 +59,31 @@ internal static class DtsPipelineComReflector
         var getAsmName = readAssemblyName ?? DefaultReadAssemblyName;
         var loadFrom = loadFromPath ?? DefaultLoadFrom;
 
-        foreach (var entry in WindowsManagedDtsLocator.SupportedBands)
+        using (SsisAssemblyResolver.Shared.BeginSuppressCoreRedirects())
         {
-            if (!string.Equals(entry.Band, band, StringComparison.Ordinal)) continue;
-            var strongName = $"{simpleName}, Version={entry.AssemblyVersion}, Culture=neutral, PublicKeyToken={WindowsManagedDtsLocator.PublicKeyToken}";
-            var gacAssembly = loadGac(strongName);
-            if (gacAssembly is not null) return gacAssembly;
-
-            // H-46: Fallback to SSIS SDK Assemblies folder when the companion assembly is not installed in the GAC.
-            var sdkPath = locateSdk(entry.SqlFolder, simpleName);
-            if (sdkPath is not null)
+            foreach (var entry in WindowsManagedDtsLocator.SupportedBands)
             {
-                var identity = getAsmName(sdkPath);
-                if (IsVerifiedCompanionIdentity(identity, simpleName, entry.MajorVersion))
+                if (!string.Equals(entry.Band, band, StringComparison.Ordinal)) continue;
+                var strongName = $"{simpleName}, Version={entry.AssemblyVersion}, Culture=neutral, PublicKeyToken={WindowsManagedDtsLocator.PublicKeyToken}";
+                var gacAssembly = loadGac(strongName);
+                if (gacAssembly is not null
+                    && (tryLoadByFullName is not null || IsVerifiedCompanionIdentity(gacAssembly.GetName(), simpleName, entry.MajorVersion)))
                 {
-                    return loadFrom(sdkPath);
+                    return gacAssembly;
                 }
+
+                // H-46: Fallback to SSIS SDK Assemblies folder when the companion assembly is not installed in the GAC.
+                var sdkPath = locateSdk(entry.SqlFolder, simpleName);
+                if (sdkPath is not null)
+                {
+                    var identity = getAsmName(sdkPath);
+                    if (IsVerifiedCompanionIdentity(identity, simpleName, entry.MajorVersion))
+                    {
+                        return loadFrom(sdkPath);
+                    }
+                }
+                return null;
             }
-            return null;
         }
         return null;
     }
@@ -85,7 +93,7 @@ internal static class DtsPipelineComReflector
         if (name is null) return false;
         if (!string.Equals(name.Name, expectedSimpleName, StringComparison.OrdinalIgnoreCase)) return false;
         if (name.Version is null || name.Version.Major != expectedMajor) return false;
-        if (name.ProcessorArchitecture == ProcessorArchitecture.X86) return false;
+        if (!SsisAssemblyResolver.IsCompatibleManagedArchitecture(name.ProcessorArchitecture)) return false;
         var token = name.GetPublicKeyToken();
         if (token is null || token.Length != 8) return false;
         var hex = BitConverter.ToString(token).Replace("-", string.Empty).ToLowerInvariant();
@@ -103,18 +111,25 @@ internal static class DtsPipelineComReflector
 
     private static string? DefaultFindSdkCompanionFile(string sqlFolder, string simpleName)
     {
-        var roots = new[]
+        // Strictly x64 SQL Server band root with symlink containment and PE/COR20 verification.
+        var bandRoot = SsisAssemblyResolver.DefaultResolveBandRoot(sqlFolder);
+        if (string.IsNullOrEmpty(bandRoot) || !Directory.Exists(bandRoot)) return null;
+        var candidate = Path.Combine(bandRoot, "SDK", "Assemblies", simpleName + ".dll");
+        if (!File.Exists(candidate)) return null;
+        try
         {
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
-        };
-        foreach (var root in roots)
-        {
-            if (string.IsNullOrEmpty(root)) continue;
-            var candidate = Path.Combine(root, "Microsoft SQL Server", sqlFolder, "SDK", "Assemblies", simpleName + ".dll");
-            if (File.Exists(candidate)) return candidate;
+            var canonicalRoot = RemoteHostPolicyGuard.CanonicalizeRealPath(bandRoot!);
+            var canonicalFile = RemoteHostPolicyGuard.CanonicalizeRealPath(candidate);
+            if (!SsisAssemblyResolver.IsContainedUnder(canonicalFile, canonicalRoot))
+                return null;
+            if (!SsisAssemblyResolver.IsValidX64OrAnyCpuManagedImage(canonicalFile))
+                return null;
+            return canonicalFile;
         }
-        return null;
+        catch
+        {
+            return null;
+        }
     }
 
     private static AssemblyName? DefaultReadAssemblyName(string path)
@@ -129,7 +144,7 @@ internal static class DtsPipelineComReflector
     private static Assembly? DefaultLoadFrom(string path)
     {
         try { return Assembly.LoadFrom(path); }
-        catch (Exception ex) when (ex is FileNotFoundException || ex is FileLoadException || ex is BadImageFormatException || ex is IOException)
+        catch (Exception ex) when (ex is FileNotFoundException || ex is FileLoadException || ex is BadImageFormatException || ex is IOException || ex is UnauthorizedAccessException || ex is SecurityException)
         {
             return null;
         }

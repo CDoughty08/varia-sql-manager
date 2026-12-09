@@ -1543,8 +1543,8 @@
         },
         "queryStatusBar.background": {
           "$ref": "#/definitions/value",
-          "description": "(Varia) Status bar of the query window, below or above the query (as in SSMS), while its query is idle. Default $canvas (Dark #16181d, Light #ffffff).",
-          "markdownDescription": "(Varia) Status bar of the query window, below or above the query (as in SSMS), while its query is idle. Default `$canvas` (Dark `#16181d`, Light `#ffffff`)."
+          "description": "(Varia) Status bar of the query window, below or above the query, while its query is idle. Default $canvas (Dark #16181d, Light #ffffff).",
+          "markdownDescription": "(Varia) Status bar of the query window, below or above the query, while its query is idle. Default `$canvas` (Dark `#16181d`, Light `#ffffff`)."
         },
         "queryStatusBar.foreground": {
           "$ref": "#/definitions/value",

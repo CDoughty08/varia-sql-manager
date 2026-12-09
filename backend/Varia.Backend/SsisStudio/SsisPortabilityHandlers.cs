@@ -249,7 +249,6 @@ internal sealed class AnalyzePortabilityHandler(SsisStudioWorkspaceState state) 
             Os: dto.Os,
             Arch: dto.Arch,
             SsisBand: dto.SsisBand,
-            Supports32BitRuntime: dto.Supports32BitRuntime,
             InstalledProviders: ValidateBoundedList(dto.InstalledProviders, "targetCapabilities.installedProviders"),
             InstalledExtensions: ValidateBoundedList(dto.InstalledExtensions, "targetCapabilities.installedExtensions"),
             InstalledTools: ValidateBoundedList(dto.InstalledTools, "targetCapabilities.installedTools"),

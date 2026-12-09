@@ -26,7 +26,7 @@ internal sealed class ExtensionInspectHandler : ISsisHostHandler
     public const string MethodName = "ssisHost.extensions.inspect";
     public const int MaxInlineXmlBytes = 2 * 1024 * 1024;
     public const int MaxIdChars = 260;
-    public const int MaxRefIdChars = 1024;
+    public const int MaxRefIdChars = 4096;
     public const int MaxPasswordChars = 1024;
     public const int MaxExtractedPackageBytes = 16 * 1024 * 1024;
     public const int MaxProperties = 512;

@@ -1424,11 +1424,17 @@ internal static class ErrorDetailsLimits
     /// hold paths, names or SQL text.</summary>
     internal static string Summary(Exception error)
     {
-        var parts = new List<string>();
-        for (Exception? current = error; current is not null && parts.Count < 4; current = current.InnerException)
-            parts.Add($"{current.GetType().FullName} (0x{current.HResult:X8})");
-        var text = string.Join(" > ", parts);
-        return text.Length > MaxExceptionLength ? text[..MaxExceptionLength] : text;
+        var sb = new System.Text.StringBuilder();
+        var count = 0;
+        for (Exception? current = error; current is not null && count < 4; current = current.InnerException, count++)
+        {
+            var segment = $"{current.GetType().FullName} (0x{current.HResult:X8})";
+            var addedLen = (sb.Length > 0 ? 3 : 0) + segment.Length;
+            if (sb.Length > 0 && sb.Length + addedLen > MaxExceptionLength) break;
+            if (sb.Length > 0) sb.Append(" > ");
+            sb.Append(segment);
+        }
+        return sb.Length > MaxExceptionLength ? sb.ToString(0, MaxExceptionLength) : sb.ToString();
     }
 }
 
@@ -2260,7 +2266,26 @@ internal sealed record SsisStudioEventHandlerDto(
     string? EventId,
     bool Disabled,
     List<SsisStudioExecutableDto> Executables,
-    List<SsisStudioPrecedenceConstraintDto> PrecedenceConstraints);
+    List<SsisStudioPrecedenceConstraintDto> PrecedenceConstraints,
+    bool? DelayValidation = null,
+    List<SsisStudioPropertyExpressionDto>? PropertyExpressions = null,
+    Dictionary<string, string>? Attributes = null);
+internal sealed record SsisStudioPackagePropertiesDto(
+    string ObjectName,
+    string? Description,
+    int? LocaleId,
+    int? VersionBuild,
+    string? VersionGuid,
+    string? CreatorName,
+    string? CreatorComputerName,
+    string? CreationDate,
+    string DtsId,
+    string ProtectionLevel,
+    bool DelayValidation,
+    bool DisableEventHandlers,
+    int? MaxConcurrentExecutables,
+    List<SsisStudioPropertyExpressionDto> PropertyExpressions,
+    Dictionary<string, string>? Attributes = null);
 internal sealed record SsisStudioExecutableDto(
     string Id,
     string RefId,
@@ -2308,6 +2333,7 @@ internal sealed record SsisStudioLoadPackageGraphResult(
     string DtsId,
     string RefId,
     string ProtectionLevel,
+    SsisStudioPackagePropertiesDto PackageProperties,
     List<SsisStudioExecutableDto> Executables,
     List<SsisStudioPrecedenceConstraintDto> PrecedenceConstraints,
     List<SsisStudioEventHandlerDto> EventHandlers,
@@ -2321,10 +2347,87 @@ internal sealed record SsisStudioSavePackageGraphArgs(
     SsisStudioLayoutSidecarDto? Layout = null,
     bool? CleanGitMode = null,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
-internal sealed record SsisStudioSavePackageGraphResult(bool Saved, bool LayoutSaved, int ExecutableCount);
+    string? ProjectKey = null,
+    SsisStudioPackagePropertiesDto? PackageProperties = null);
+internal sealed record SsisStudioSavePackageGraphResult(
+    bool Saved,
+    bool LayoutSaved,
+    int ExecutableCount,
+    string? ProtectionLevel = null);
 internal sealed record SsisStudioSavePackageLayoutArgs(string RootPath, string PackagePath, SsisStudioLayoutSidecarDto Layout);
 internal sealed record SsisStudioSavePackageLayoutResult(bool Saved);
+
+// SSIS Studio Unified Properties RPC contracts (Project & Closed-Package properties)
+internal sealed record SsisStudioProjectConfigurationDto(
+    string Name,
+    string TargetServerVersion,
+    string ProtectionLevel);
+internal sealed record SsisStudioProjectPropertiesDto(
+    string ProjectKey,
+    string Name,
+    string ProjectGuid,
+    string ProductVersion,
+    string SchemaVersion,
+    string Description,
+    string DeploymentModel,
+    string TargetServerVersion,
+    string ActiveConfiguration,
+    List<SsisStudioProjectConfigurationDto> Configurations,
+    string ProtectionLevel,
+    bool RequiresPassword,
+    bool Locked,
+    int PackageCount,
+    int ConnectionCount,
+    Dictionary<string, string> Properties,
+    Dictionary<string, string> ManifestProperties);
+internal sealed record SsisStudioGetProjectPropertiesArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey);
+internal sealed record SsisStudioSaveProjectPropertiesArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string? Description = null,
+    string? DeploymentModel = null,
+    string? TargetServerVersion = null,
+    string? ActiveConfiguration = null,
+    string? ProtectionLevel = null,
+    bool? CascadeProtectionLevel = null,
+    string? Password = null,
+    Dictionary<string, string>? Properties = null);
+internal sealed record SsisStudioSaveProjectPropertiesResult(
+    SsisStudioProjectPropertiesDto Properties,
+    int CascadedPackages,
+    int CascadedConnections,
+    bool CascadedProjectParams,
+    bool PasswordChanged = false,
+    bool ProtectionChanged = false);
+internal sealed record SsisStudioGetPackagePropertiesArgs(
+    string RootPath,
+    string PackagePath,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioGetPackagePropertiesResult(
+    string PackageName,
+    string DtsId,
+    string RefId,
+    SsisStudioPackagePropertiesDto Properties);
+internal sealed record SsisStudioSavePackagePropertiesArgs(
+    string RootPath,
+    string PackagePath,
+    SsisStudioPackagePropertiesDto PackageProperties,
+    bool? CleanGitMode = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioSavePackagePropertiesResult(
+    bool Saved,
+    string PackageName,
+    string DtsId,
+    string RefId,
+    SsisStudioPackagePropertiesDto Properties);
 internal sealed record SsisStudioReadPackageXmlArgs(
     string RootPath,
     string PackagePath,
@@ -3579,7 +3682,6 @@ internal sealed record SsisStudioTargetCapabilitiesDto(
     string Os,
     string Arch,
     string? SsisBand = null,
-    bool Supports32BitRuntime = false,
     List<string>? InstalledProviders = null,
     List<string>? InstalledExtensions = null,
     List<string>? InstalledTools = null,

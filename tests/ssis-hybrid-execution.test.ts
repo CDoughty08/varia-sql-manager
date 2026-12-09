@@ -60,7 +60,6 @@ function makeCaps(overrides: Partial<SsisExecutionTargetCapabilities>): SsisExec
     kind: 'localCrossPlatform',
     os: 'linux',
     arch: 'x64',
-    supports32BitRuntime: false,
     installedProviders: ['Microsoft.Data.SqlClient'],
     supportsWindowsAuth: false,
     supportsMsdtc: false,

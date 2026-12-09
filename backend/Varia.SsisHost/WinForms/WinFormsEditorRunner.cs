@@ -12,6 +12,22 @@ using Varia.SsisHost.Runtime;
 
 namespace Varia.SsisHost.WinForms;
 
+internal readonly struct WinFormsOwnerBounds
+{
+    public WinFormsOwnerBounds(int x, int y, int width, int height)
+    {
+        X = x;
+        Y = y;
+        Width = width;
+        Height = height;
+    }
+
+    public int X { get; }
+    public int Y { get; }
+    public int Width { get; }
+    public int Height { get; }
+}
+
 internal sealed class WinFormsOpenRequest
 {
     public WinFormsOpenRequest(
@@ -24,7 +40,9 @@ internal sealed class WinFormsOpenRequest
         string? taskName,
         string? componentId,
         string? componentName,
-        string? packagePassword = null)
+        string? packagePassword = null,
+        WinFormsOwnerBounds? ownerBounds = null,
+        Action<string>? onWindowReady = null)
     {
         SessionId = sessionId;
         TargetKind = targetKind;
@@ -36,6 +54,8 @@ internal sealed class WinFormsOpenRequest
         ComponentId = componentId;
         ComponentName = componentName;
         PackagePassword = packagePassword;
+        OwnerBounds = ownerBounds;
+        OnWindowReady = onWindowReady;
     }
 
     public string SessionId { get; }
@@ -48,6 +68,8 @@ internal sealed class WinFormsOpenRequest
     public string? ComponentId { get; }
     public string? ComponentName { get; }
     public string? PackagePassword { get; }
+    public WinFormsOwnerBounds? OwnerBounds { get; }
+    public Action<string>? OnWindowReady { get; }
 }
 
 internal sealed class WinFormsOpenOutcome
@@ -116,7 +138,7 @@ internal sealed class WinFormsEditorRunner
         if (request is null) throw new ArgumentNullException(nameof(request));
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (!modalTracker.TryBeginSession(request.SessionId))
+        if (!modalTracker.TryBeginSession(request.SessionId, staDispatcher.NativeThreadId))
             throw new RequestException("BUSY", "Another native Windows SSIS editor dialog is already open.");
 
         try
@@ -158,7 +180,8 @@ internal sealed class WinFormsEditorRunner
                         var formatted = Handlers.DtsLoadErrorFormatter.TryFormatDpapiFailure(tie.InnerException, Array.Empty<string>(), secrets);
                         if (formatted is not null)
                             throw new RequestException("SSIS_UNSUPPORTED_PROTECTION_LEVEL", formatted);
-                        throw new RequestException("BACKEND_ERROR", $"Native SSIS editor failed ({tie.InnerException.GetType().Name}).");
+                        var detail = FormatSafeAssemblyLoadDetail(tie.InnerException, request.TargetBand, request.PackagePassword);
+                        throw new RequestException("BACKEND_ERROR", $"Native SSIS editor failed ({tie.InnerException.GetType().Name}).{detail}");
                     }
                     catch (Exception ex) when (ex is not RequestException && ex is not OperationCanceledException)
                     {
@@ -215,38 +238,41 @@ internal sealed class WinFormsEditorRunner
         // P0-06: Enforce remote-host AllowedRoots and AllowExecuteProcess on decrypted package BEFORE UI instantiation.
         var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
         RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(package, effectivePolicy);
+        VsShellThemeShim.EnsureInitialized(adapterEmitter, request.TargetBand);
         var serviceProvider = new DtsDesignServiceProvider(adapterEmitter, package);
-
         bool accepted;
         string dialogResultName;
 
-        if (string.Equals(request.TargetKind, "component", StringComparison.Ordinal))
+        using (DtsDesignServiceProvider.AttachTemporarySite(package, serviceProvider))
         {
-            var dataFlowHost = FindExecutable(package, request.TaskId, request.TaskRefId, request.TaskName)
-                ?? throw new RequestException("NOT_FOUND", "Target Data Flow task was not found in the SSIS package.");
-            var component = FindPipelineComponent(dataFlowHost, request.ComponentId, request.ComponentName, pipelineWrapAssembly)
-                ?? throw new RequestException("NOT_FOUND", "Target Data Flow component was not found in the SSIS package.");
+            if (string.Equals(request.TargetKind, "component", StringComparison.Ordinal))
+            {
+                var dataFlowHost = FindExecutable(package, request.TaskId, request.TaskRefId, request.TaskName)
+                    ?? throw new RequestException("NOT_FOUND", "Target Data Flow task was not found in the SSIS package.");
+                var component = FindPipelineComponent(dataFlowHost, request.ComponentId, request.ComponentName, pipelineWrapAssembly)
+                    ?? throw new RequestException("NOT_FOUND", "Target Data Flow component was not found in the SSIS package.");
 
-            var registeredUiTypes = CollectRegisteredUiTypeNames(app, "PipelineComponentInfos");
-            var uiTypeName = ResolveComponentUiTypeName(app, component, pipelineWrapAssembly);
-            if (string.IsNullOrWhiteSpace(uiTypeName))
-                throw new RequestException("NOT_FOUND", "This Data Flow component does not declare a native WinForms IDtsComponentUI editor.");
+                var registeredUiTypes = CollectRegisteredUiTypeNames(app, "PipelineComponentInfos");
+                var uiTypeName = ResolveComponentUiTypeName(app, component, pipelineWrapAssembly);
+                if (string.IsNullOrWhiteSpace(uiTypeName))
+                    throw new RequestException("NOT_FOUND", "This Data Flow component does not declare a native WinForms IDtsComponentUI editor.");
 
-            var uiInstance = InstantiateUi(uiTypeName!, "component", managedDts, designAssembly, registeredUiTypes);
-            (accepted, dialogResultName) = RunComponentUiOnSta(request.SessionId, uiInstance, component, package, serviceProvider, cancellationToken);
-        }
-        else
-        {
-            var taskHost = FindExecutable(package, request.TaskId, request.TaskRefId, request.TaskName)
-                ?? throw new RequestException("NOT_FOUND", "Target task was not found in the SSIS package.");
+                var uiInstance = InstantiateUi(uiTypeName!, "component", request.TargetBand, managedDts, designAssembly, registeredUiTypes);
+                (accepted, dialogResultName) = RunComponentUiOnSta(request, uiInstance, component, package, serviceProvider, cancellationToken);
+            }
+            else
+            {
+                var taskHost = FindExecutable(package, request.TaskId, request.TaskRefId, request.TaskName)
+                    ?? throw new RequestException("NOT_FOUND", "Target task was not found in the SSIS package.");
 
-            var registeredUiTypes = CollectRegisteredUiTypeNames(app, "TaskInfos");
-            var uiTypeName = ResolveTaskUiTypeName(app, taskHost);
-            if (string.IsNullOrWhiteSpace(uiTypeName))
-                throw new RequestException("NOT_FOUND", "This task does not declare a native WinForms IDtsTaskUI editor.");
+                var registeredUiTypes = CollectRegisteredUiTypeNames(app, "TaskInfos");
+                var uiTypeName = ResolveTaskUiTypeName(app, taskHost);
+                if (string.IsNullOrWhiteSpace(uiTypeName))
+                    throw new RequestException("NOT_FOUND", "This task does not declare a native WinForms IDtsTaskUI editor.");
 
-            var uiInstance = InstantiateUi(uiTypeName!, "task", managedDts, designAssembly, registeredUiTypes);
-            (accepted, dialogResultName) = RunTaskUiOnSta(request.SessionId, uiInstance, taskHost, serviceProvider, cancellationToken);
+                var uiInstance = InstantiateUi(uiTypeName!, "task", request.TargetBand, managedDts, designAssembly, registeredUiTypes);
+                (accepted, dialogResultName) = RunTaskUiOnSta(request, uiInstance, taskHost, serviceProvider, cancellationToken);
+            }
         }
 
         var allWarnings = new List<string>(eventWarnings);
@@ -289,13 +315,15 @@ internal sealed class WinFormsEditorRunner
     }
 
     private (bool Accepted, string DialogResultName) RunTaskUiOnSta(
-        string sessionId,
+        WinFormsOpenRequest request,
         object uiInstance,
         object taskHost,
         IServiceProvider serviceProvider,
         CancellationToken cancellationToken)
     {
+        var sessionId = request.SessionId;
         cancellationToken.ThrowIfCancellationRequested();
+        using var taskSite = DtsDesignServiceProvider.AttachTemporarySite(taskHost, serviceProvider);
         InvokeInitialize(uiInstance, taskHost, serviceProvider);
 
         var getView = FindGetViewMethod(uiInstance.GetType())
@@ -329,6 +357,17 @@ internal sealed class WinFormsEditorRunner
             throw new RequestException("BACKEND_ERROR", $"IDtsTaskUI.GetView() returned unsupported type '{view.GetType().Name}'.");
         }
 
+        // Center initial dialog cleanly over the invoking Varia window (when provided and on a real monitor).
+        PositionDialogOverOwnerIfAvailable(dialogForm, request.OwnerBounds);
+
+        var windowReadyNotified = false;
+        void NotifyWindowReadyOnce(IntPtr hwnd)
+        {
+            if (windowReadyNotified || hwnd == IntPtr.Zero) return;
+            windowReadyNotified = true;
+            try { request.OnWindowReady?.Invoke(sessionId); } catch { }
+        }
+
         EventHandler onHandleCreated = (_, _) =>
         {
             if (dialogForm.IsHandleCreated)
@@ -341,7 +380,11 @@ internal sealed class WinFormsEditorRunner
         EventHandler onShown = (_, _) =>
         {
             if (dialogForm.IsHandleCreated)
+            {
                 modalTracker.UpdateHandle(sessionId, dialogForm.Handle);
+                NotifyWindowReadyOnce(dialogForm.Handle);
+                windowFocus.BringToFront(dialogForm.Handle);
+            }
             if (cancellationToken.IsCancellationRequested)
             {
                 dialogForm.DialogResult = DialogResult.Cancel;
@@ -396,41 +439,58 @@ internal sealed class WinFormsEditorRunner
     }
 
     private (bool Accepted, string DialogResultName) RunComponentUiOnSta(
-        string sessionId,
+        WinFormsOpenRequest request,
         object uiInstance,
         object componentMetaData,
         object package,
         IServiceProvider serviceProvider,
         CancellationToken cancellationToken)
     {
+        var sessionId = request.SessionId;
         cancellationToken.ThrowIfCancellationRequested();
         InvokeInitialize(uiInstance, componentMetaData, serviceProvider);
 
         var editMethod = FindEditMethod(uiInstance.GetType())
             ?? throw new RequestException("BACKEND_ERROR", "Component UI does not implement IDtsComponentUI.Edit(...).");
 
+        // Position the invisible 1x1 owner anchor at the visible center of Varia's window (or primary screen working area)
+        // instead of (-32000, -32000), so CenterParent Data Flow component dialogs always open on-screen!
+        var anchor = ComputeVisibleAnchorPoint(request.OwnerBounds);
         using var ownerHost = new Form
         {
             ShowInTaskbar = false,
             FormBorderStyle = FormBorderStyle.None,
             StartPosition = FormStartPosition.Manual,
+            Opacity = 0,
             Width = 1,
             Height = 1,
-            Left = -32000,
-            Top = -32000
+            Left = anchor.X,
+            Top = anchor.Y
         };
-        _ = ownerHost.Handle;
+        var ownerHwnd = ownerHost.Handle;
+        modalTracker.SetExcludedOwnerHandle(sessionId, ownerHwnd);
 
-        // Track whichever modal WinForms dialog the 3rd-party IDtsComponentUI.Edit opens so Bring to Front / Cancel can reach it.
+        var windowReadyNotified = false;
+        void NotifyWindowReadyOnce(IntPtr hwnd)
+        {
+            if (windowReadyNotified || hwnd == IntPtr.Zero) return;
+            windowReadyNotified = true;
+            try { request.OnWindowReady?.Invoke(sessionId); } catch { }
+            windowFocus.BringToFront(hwnd);
+        }
+
+        // Track whichever modal dialog (WinForms, Win32, COM, WPF, or MessageBox) IDtsComponentUI.Edit opens so
+        // Bring to Front / Cancel can always reach it.
         using var handleWatcher = new System.Windows.Forms.Timer { Interval = 50 };
         handleWatcher.Tick += (_, _) =>
         {
             for (var i = Application.OpenForms.Count - 1; i >= 0; i--)
             {
                 var open = Application.OpenForms[i];
-                if (open is not null && !ReferenceEquals(open, ownerHost) && !open.IsDisposed && open.IsHandleCreated)
+                if (open is not null && !ReferenceEquals(open, ownerHost) && !open.IsDisposed && open.IsHandleCreated && open.Visible)
                 {
                     modalTracker.UpdateHandle(sessionId, open.Handle);
+                    NotifyWindowReadyOnce(open.Handle);
                     if (cancellationToken.IsCancellationRequested)
                     {
                         windowFocus.RequestClose(open.Handle);
@@ -443,6 +503,16 @@ internal sealed class WinFormsEditorRunner
                     }
                     return;
                 }
+            }
+
+            // Fallback for non-WinForms native dialogs (COM/Win32/WPF/MessageBox) on the STA thread.
+            var nativeHwnd = windowFocus.FindVisibleThreadWindow(staDispatcher.NativeThreadId, ownerHwnd);
+            if (nativeHwnd != IntPtr.Zero)
+            {
+                modalTracker.UpdateHandle(sessionId, nativeHwnd);
+                NotifyWindowReadyOnce(nativeHwnd);
+                if (cancellationToken.IsCancellationRequested)
+                    windowFocus.RequestClose(nativeHwnd);
             }
         };
         handleWatcher.Start();
@@ -468,7 +538,71 @@ internal sealed class WinFormsEditorRunner
         finally
         {
             handleWatcher.Stop();
+            modalTracker.SetExcludedOwnerHandle(sessionId, IntPtr.Zero);
             modalTracker.UpdateHandle(sessionId, IntPtr.Zero);
+        }
+    }
+
+    internal static System.Drawing.Point ComputeVisibleAnchorPoint(WinFormsOwnerBounds? ownerBounds)
+    {
+        if (ownerBounds is { Width: > 0, Height: > 0 } ob)
+        {
+            var rect = new System.Drawing.Rectangle(ob.X, ob.Y, ob.Width, ob.Height);
+            var work = Screen.FromRectangle(rect).WorkingArea;
+            if (work.Width > 0 && work.Height > 0)
+            {
+                var padX = Math.Min(64, work.Width / 4);
+                var padY = Math.Min(64, work.Height / 4);
+                var cx = Math.Max(work.Left + padX, Math.Min(ob.X + ob.Width / 2, work.Right - padX));
+                var cy = Math.Max(work.Top + padY, Math.Min(ob.Y + ob.Height / 2, work.Bottom - padY));
+                return new System.Drawing.Point(cx, cy);
+            }
+        }
+        var primary = Screen.PrimaryScreen?.WorkingArea ?? new System.Drawing.Rectangle(0, 0, 1280, 720);
+        return new System.Drawing.Point(primary.Left + primary.Width / 2, primary.Top + primary.Height / 2);
+    }
+
+    internal static (int X, int Y) ComputeStrictCenteredDialogPosition(
+        int ownerX,
+        int ownerY,
+        int ownerWidth,
+        int ownerHeight,
+        int dialogWidth,
+        int dialogHeight,
+        int workLeft,
+        int workTop,
+        int workRight,
+        int workBottom)
+    {
+        var w = Math.Max(1, dialogWidth);
+        var h = Math.Max(1, dialogHeight);
+        var targetX = ownerX + (ownerWidth - w) / 2;
+        var targetY = ownerY + (ownerHeight - h) / 2;
+        var maxX = Math.Max(workLeft, workRight - w);
+        var maxY = Math.Max(workTop, workBottom - h);
+        var clampedX = Math.Max(workLeft, Math.Min(targetX, maxX));
+        var clampedY = Math.Max(workTop, Math.Min(targetY, maxY));
+        return (clampedX, clampedY);
+    }
+
+    private static void PositionDialogOverOwnerIfAvailable(Form dialogForm, WinFormsOwnerBounds? ownerBounds)
+    {
+        if (ownerBounds is not { Width: > 0, Height: > 0 } ob) return;
+        try
+        {
+            var rect = new System.Drawing.Rectangle(ob.X, ob.Y, ob.Width, ob.Height);
+            var work = Screen.FromRectangle(rect).WorkingArea;
+            if (work.Width <= 0 || work.Height <= 0) return;
+
+            var w = dialogForm.Width > 0 ? dialogForm.Width : 640;
+            var h = dialogForm.Height > 0 ? dialogForm.Height : 480;
+            var (clampedX, clampedY) = ComputeStrictCenteredDialogPosition(
+                ob.X, ob.Y, ob.Width, ob.Height, w, h, work.Left, work.Top, work.Right, work.Bottom);
+            dialogForm.StartPosition = FormStartPosition.Manual;
+            dialogForm.Location = new System.Drawing.Point(clampedX, clampedY);
+        }
+        catch
+        {
         }
     }
 
@@ -929,6 +1063,7 @@ internal sealed class WinFormsEditorRunner
     private static object InstantiateUi(
         string uiTypeName,
         string targetKind,
+        string targetBand,
         Assembly managedDts,
         Assembly? designAssembly,
         IReadOnlyCollection<string>? registeredUiTypes = null)
@@ -961,10 +1096,8 @@ internal sealed class WinFormsEditorRunner
         }
         if (uiType is null)
         {
-            var missingDesignNote = loadError is not null && loadError.Message.IndexOf("Microsoft.DataTransformationServices.Design", StringComparison.OrdinalIgnoreCase) >= 0
-                ? " This component UI requires Microsoft.DataTransformationServices.Design (installed with Visual Studio SSIS / SSDT)."
-                : string.Empty;
-            throw new RequestException("HOST_UNAVAILABLE", $"Could not load native WinForms editor UI type '{uiTypeName}'.{missingDesignNote}");
+            var detail = FormatSafeAssemblyLoadDetail(loadError, targetBand);
+            throw new RequestException("HOST_UNAVAILABLE", $"Could not load native WinForms editor UI type '{uiTypeName}'.{detail}");
         }
 
         // Validate the SSIS UI contract strictly BEFORE invoking any constructor so a crafted UITypeName
@@ -998,8 +1131,121 @@ internal sealed class WinFormsEditorRunner
         }
     }
 
-    private static Assembly? TryLoadCompanionAssembly(string simpleName, string band) =>
-        DtsPipelineComReflector.TryLoadCompanionAssembly(simpleName, band);
+    private static Assembly? TryLoadCompanionAssembly(string simpleName, string band)
+    {
+        var loaded = DtsPipelineComReflector.TryLoadCompanionAssembly(simpleName, band);
+        if (loaded is not null) return loaded;
+
+        // Fall back to SsisAssemblyResolver (which probes x64 SSMS 21/22+ and VS 2022/2026 SSIS IDE folders
+        // with same-major version tolerance, e.g., 17.0.0.0 -> 17.100.0.0), strictly enforcing same major band (H2).
+        foreach (var entry in WindowsManagedDtsLocator.SupportedBands)
+        {
+            if (string.Equals(entry.Band, band, StringComparison.Ordinal))
+            {
+                using (SsisAssemblyResolver.Shared.BeginSuppressCoreRedirects())
+                {
+                    var resolved = SsisAssemblyResolver.Shared.Resolve(
+                        $"{simpleName}, Version={entry.AssemblyVersion}, Culture=neutral, PublicKeyToken={WindowsManagedDtsLocator.PublicKeyToken}");
+                    if (resolved is null) return null;
+                    try
+                    {
+                        return resolved.GetName().Version?.Major == entry.MajorVersion ? resolved : null;
+                    }
+                    catch
+                    {
+                        return null;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    internal static string FormatSafeAssemblyLoadDetail(Exception? error, string targetBand, string? secretToScrub = null)
+    {
+        if (error is null)
+            return $" Ensure 64-bit SSMS or Visual Studio SSIS / SSDT design assemblies for band {targetBand} are installed, or use Varia's built-in Property Grid.";
+
+        var current = error;
+        while (current is TargetInvocationException || current is TypeInitializationException)
+        {
+            if (current.InnerException is null) break;
+            current = current.InnerException;
+        }
+        if (current is ReflectionTypeLoadException rtle && rtle.LoaderExceptions is { Length: > 0 } && rtle.LoaderExceptions[0] is not null)
+        {
+            current = rtle.LoaderExceptions[0]!;
+        }
+
+        if (current is FileNotFoundException fnf)
+        {
+            var asmName = ExtractSafeAssemblyDisplayName(fnf.FileName, secretToScrub);
+            var ideHint = SsisAssemblyResolver.Shared.GetActiveIdeProbeDirectories().Count == 0
+                ? " No 64-bit SSMS or Visual Studio SSIS UI folder was detected on this machine."
+                : string.Empty;
+            var missing = asmName is not null ? $" Missing assembly '{asmName}'." : string.Empty;
+            return $"{missing}{ideHint} Native SSIS UI editors require 64-bit SSMS (21/22+) or Visual Studio SSIS / SSDT for band {targetBand}; otherwise use Varia's built-in Property Grid.";
+        }
+        if (current is BadImageFormatException bife)
+        {
+            var asmName = ExtractSafeAssemblyDisplayName(bife.FileName, secretToScrub);
+            var target = asmName is not null ? $" ('{asmName}')" : string.Empty;
+            return $" Incompatible 32-bit/non-x64 UI assembly{target}; Varia requires 64-bit SSIS / SSMS / Visual Studio UI assemblies.";
+        }
+        if (current is FileLoadException fle)
+        {
+            var asmName = ExtractSafeAssemblyDisplayName(fle.FileName, secretToScrub);
+            var target = asmName is not null ? $" '{asmName}'" : string.Empty;
+            return $" Failed to load assembly{target} for band {targetBand} (version or strong-name mismatch).";
+        }
+        return $" ({current.GetType().Name}).";
+    }
+
+    private static string? ExtractSafeAssemblyDisplayName(string? fileName, string? secretToScrub = null)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return null;
+        var trimmed = fileName!.Trim();
+        var hadPathSeparator = trimmed.IndexOf('\\') >= 0 || trimmed.IndexOf('/') >= 0 || trimmed.IndexOf(':') >= 0;
+        // Never leak user filesystem paths or data filenames (e.g. .csv/.xlsx/.dtsx): only emit assembly/DLL identifiers.
+        if (hadPathSeparator)
+        {
+            try { trimmed = Path.GetFileName(trimmed); }
+            catch { return null; }
+        }
+        var comma = trimmed.IndexOf(',');
+        if (comma > 0) trimmed = trimmed.Substring(0, comma).Trim();
+        if (trimmed.Length == 0 || trimmed.Length > 160) return null;
+
+        // If the name came from a filesystem path, require .dll/.exe so arbitrary user data files are never echoed.
+        var ext = Path.GetExtension(trimmed);
+        if (hadPathSeparator && !string.Equals(ext, ".dll", StringComparison.OrdinalIgnoreCase) && !string.Equals(ext, ".exe", StringComparison.OrdinalIgnoreCase))
+            return null;
+        // Even without path separators, reject obvious non-assembly data extensions.
+        if (!string.IsNullOrEmpty(ext)
+            && (string.Equals(ext, ".csv", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ext, ".txt", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ext, ".xml", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ext, ".dtsx", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ext, ".xlsx", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ext, ".json", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ext, ".ispac", StringComparison.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+
+        // Strict assembly simple-name allowlist: [A-Za-z0-9._-]+ only (zero spaces, '=', ';', quotes, or secrets).
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            var ch = trimmed[i];
+            if (!(char.IsLetterOrDigit(ch) || ch == '.' || ch == '_' || ch == '-'))
+                return null;
+        }
+
+        if (!string.IsNullOrEmpty(secretToScrub) && trimmed.IndexOf(secretToScrub!, StringComparison.OrdinalIgnoreCase) >= 0)
+            return null;
+
+        return trimmed;
+    }
 
     private static bool IsMissingSsdtDesignAssembly(string message) =>
         message.IndexOf("Microsoft.DataTransformationServices.Design", StringComparison.OrdinalIgnoreCase) >= 0

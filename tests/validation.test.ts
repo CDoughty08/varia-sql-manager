@@ -676,6 +676,10 @@ describe('IPC validation', () => {
       'ssisStudio.loadPackageGraph',
       'ssisStudio.savePackageGraph',
       'ssisStudio.savePackageLayout',
+      'ssisStudio.getProjectProperties',
+      'ssisStudio.saveProjectProperties',
+      'ssisStudio.getPackageProperties',
+      'ssisStudio.savePackageProperties',
       'ssisStudio.readPackageXml',
       'ssisStudio.applyPackageXml',
       'ssisStudio.loadDataFlow',
@@ -729,6 +733,10 @@ describe('IPC validation', () => {
     expect(methodPolicies['ssisStudio.createProject'].sensitive).toBe(true)
     expect(methodPolicies['ssisStudio.unlockProject'].sensitive).toBe(true)
     expect(methodPolicies['ssisStudio.setSecret'].sensitive).toBe(true)
+    expect(methodPolicies['ssisStudio.saveProjectProperties'].sensitive).toBe(true)
+    expect(methodPolicies['ssisStudio.getProjectProperties'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.getPackageProperties'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.savePackageProperties'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.openProject'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.loadProject'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.openStandalonePackage'].sensitive).toBeUndefined()

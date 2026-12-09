@@ -72,6 +72,7 @@ public sealed class DtsxEventHandler
     public string CreationName { get; set; } = string.Empty;
     public string? EventId { get; set; }
     public bool Disabled { get; set; }
+    public bool DelayValidation { get; set; }
     public List<DtsxVariable> Variables { get; init; } = [];
     public List<SsisPropertyExpression> PropertyExpressions { get; init; } = [];
     public List<DtsxExecutable> Executables { get; init; } = [];
@@ -1137,6 +1138,7 @@ public static class DtsxSerializer
             SsisNamespaces.Dts + "EventID",
             SsisNamespaces.Dts + "EventName",
             SsisNamespaces.Dts + "Disabled",
+            SsisNamespaces.Dts + "DelayValidation",
         };
 
         foreach (var ehEl in container.Elements(SsisNamespaces.Dts + "EventHandler"))
@@ -1149,6 +1151,7 @@ public static class DtsxSerializer
                 EventId = ehEl.Attribute(SsisNamespaces.Dts + "EventID")?.Value,
                 EventName = ehEl.Attribute(SsisNamespaces.Dts + "EventName")?.Value ?? string.Empty,
                 Disabled = ParseBool(ehEl.Attribute(SsisNamespaces.Dts + "Disabled")?.Value),
+                DelayValidation = ParseBool(ehEl.Attribute(SsisNamespaces.Dts + "DelayValidation")?.Value),
             };
 
             foreach (var attr in ehEl.Attributes())
@@ -1203,6 +1206,7 @@ public static class DtsxSerializer
             AddAttrIfPresent(el, SsisNamespaces.Dts + "EventID", handler.EventId);
             el.Add(new XAttribute(SsisNamespaces.Dts + "EventName", handler.EventName));
             if (handler.Disabled) el.Add(new XAttribute(SsisNamespaces.Dts + "Disabled", "True"));
+            if (handler.DelayValidation) el.Add(new XAttribute(SsisNamespaces.Dts + "DelayValidation", "True"));
 
             foreach (var (name, value) in handler.UnknownAttributes.OrderBy(pair => pair.Key.ToString(), StringComparer.Ordinal))
             {

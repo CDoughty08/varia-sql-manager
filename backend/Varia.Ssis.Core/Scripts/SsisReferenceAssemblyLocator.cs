@@ -545,13 +545,12 @@ public static class SsisReferenceAssemblyLocator
         var numericBand = ((int)targetVersion).ToString(System.Globalization.CultureInfo.InvariantCulture); // "150", "160", "170"
         var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         var pf64 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
 
         var candidateDirs = new List<string>();
         if (!string.IsNullOrWhiteSpace(winDir))
         {
             var gacRoot = Path.Combine(winDir, "Microsoft.NET", "assembly");
-            foreach (var gacSub in new[] { "GAC_MSIL", "GAC_64", "GAC_32" })
+            foreach (var gacSub in new[] { "GAC_MSIL", "GAC_64" })
             {
                 foreach (var asm in CoreReferenceAssemblies.Concat(OptionalReferenceAssemblies))
                 {
@@ -576,11 +575,11 @@ public static class SsisReferenceAssemblyLocator
             }
         }
 
-        foreach (var pf in new[] { pf64, pf86 }.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(pf64))
         {
-            foreach (var sub in new[] { @"DTS\Binn", @"DTS\Tasks", @"DTS\PipelineComponents", @"SDK\Assemblies" })
+            foreach (var sub in new[] { @"DTS\Binn", @"DTS\Tasks", @"DTS\PipelineComponents", @"DTS\Connections", @"SDK\Assemblies" })
             {
-                var dir = Path.Combine(pf, "Microsoft SQL Server", numericBand, sub);
+                var dir = Path.Combine(pf64, "Microsoft SQL Server", numericBand, sub);
                 if (Directory.Exists(dir))
                 {
                     candidateDirs.Add(dir);

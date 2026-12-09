@@ -62,7 +62,6 @@ export interface SsisRemoteHostCachedCapabilities {
   readonly ssisBands: readonly SsisRemoteHostBandInfo[]
   readonly highestSsisBand?: string
   readonly supports64BitRuntime: boolean
-  readonly supports32BitRuntime: boolean
   readonly installedOleDbProviders: readonly string[]
   readonly installedExtensions: readonly string[]
   readonly msdtcAvailable: boolean
@@ -126,7 +125,6 @@ export interface SsisLocalRemoteHostPolicy {
   readonly port: number
   readonly mode: SsisRemoteHostMode
   readonly allowLanBind: boolean
-  readonly allow32BitRuntime: boolean
   readonly allowRemoteWinForms: boolean
   readonly allowExecuteProcess: boolean
   readonly maxConcurrentRuns: number
@@ -248,7 +246,6 @@ export function toExecutionTargetCapabilities(
     os,
     arch: caps?.arch ?? 'x64',
     ...(caps?.highestSsisBand ? { ssisBand: caps.highestSsisBand } : {}),
-    supports32BitRuntime: caps?.supports32BitRuntime ?? false,
     ...(caps && caps.installedOleDbProviders.length > 0 ? { installedProviders: caps.installedOleDbProviders } : {}),
     ...(caps && caps.installedExtensions.length > 0 ? { installedExtensions: caps.installedExtensions } : {}),
     supportsWindowsAuth: true,
@@ -395,7 +392,6 @@ export const ssisLocalRemoteHostPolicyUpdateSchema = z.object({
   port: z.number().int().min(1).max(65535).optional(),
   mode: z.enum(ssisRemoteHostModes).optional(),
   allowLanBind: z.boolean().optional(),
-  allow32BitRuntime: z.boolean().optional(),
   allowRemoteWinForms: z.boolean().optional(),
   allowExecuteProcess: z.boolean().optional(),
   maxConcurrentRuns: z.number().int().min(1).max(16).optional(),
@@ -430,7 +426,7 @@ export const ssisRemoteExtInspectSchema = z.object({
   packageId: z.string().min(1).max(256),
   targetKind: z.enum(['task', 'component']),
   taskId: z.string().min(1).max(260).optional(),
-  taskRefId: z.string().min(1).max(1024).optional(),
+  taskRefId: z.string().min(1).max(4096).optional(),
   taskName: z.string().min(1).max(260).optional(),
   componentId: z.string().min(1).max(260).optional(),
   componentName: z.string().min(1).max(260).optional(),
@@ -441,7 +437,7 @@ export const ssisRemoteExtApplySchema = z.object({
   packageId: z.string().min(1).max(256),
   targetKind: z.enum(['task', 'component']),
   taskId: z.string().min(1).max(260).optional(),
-  taskRefId: z.string().min(1).max(1024).optional(),
+  taskRefId: z.string().min(1).max(4096).optional(),
   taskName: z.string().min(1).max(260).optional(),
   componentId: z.string().min(1).max(260).optional(),
   componentName: z.string().min(1).max(260).optional(),

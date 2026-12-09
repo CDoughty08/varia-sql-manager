@@ -11,7 +11,7 @@ export const textEditorSettings = [
     keywords: ['drag', 'drop'], description: 'Selected text can be dragged to move it, or copied with Ctrl held (Option on macOS).'
   },
   {
-    key: 'textEditor.multiCursorModifier', page: 'textEditor.general', group: 'Settings', label: 'Add a cursor with', type: 'enum', varia: true, default: 'alt',
+    key: 'textEditor.multiCursorModifier', page: 'textEditor.general', group: 'Settings', label: 'Add a cursor with', type: 'enum', default: 'alt',
     values: [{ value: 'alt', label: 'Alt+Click (Option on macOS)' }, { value: 'ctrlCmd', label: 'Ctrl+Click (Command on macOS)' }], keywords: ['multi-cursor', 'multiple cursors', 'caret', 'mouse'],
     description: 'The modifier that adds another cursor where you click in the query editor. The mouse gestures list shows it too.'
   },
@@ -29,11 +29,11 @@ export const textEditorSettings = [
   },
   {
     key: 'textEditor.sql.viewWhiteSpace', page: 'textEditor.transactSql.general', group: 'Display', label: 'View white space', type: 'boolean', default: false, hidden: true,
-    keywords: ['whitespace', 'tabs', 'spaces'], description: 'Shows spaces as dots and tabs as arrows. Edit › Advanced › View White Space changes it; as in SSMS, Options has no row for it.'
+    keywords: ['whitespace', 'tabs', 'spaces'], description: 'Shows spaces as dots and tabs as arrows. Edit › Advanced › View White Space changes it; Options has no row for it.'
   },
   {
     key: 'textEditor.sql.lineNumbers', page: 'textEditor.transactSql.general', group: 'Display', label: 'Line numbers', type: 'boolean', default: true,
-    ssmsDefault: 'False (SSMS 18–20; SSMS 22 not verified)', keywords: ['gutter'], description: 'Shows line numbers beside the query text.'
+    keywords: ['gutter'], description: 'Shows line numbers beside the query text.'
   },
   {
     key: 'textEditor.sql.tabSize', page: 'textEditor.transactSql.tabs', group: 'Tab', label: 'Tab size', type: 'integer', min: 1, max: 60, default: 4,
@@ -46,6 +46,6 @@ export const textEditorSettings = [
   {
     key: 'textEditor.sql.tabs', page: 'textEditor.transactSql.tabs', group: 'Tab', label: 'Tab characters', type: 'enum', presentation: 'radio', default: 'tabs',
     values: [{ value: 'spaces', label: 'Insert spaces' }, { value: 'tabs', label: 'Keep tabs' }], keywords: ['indent', 'indentation', 'spaces', 'insert spaces', 'keep tabs'],
-    description: 'Whether Tab and indentation insert spaces or tab characters, as SSMS\'s Insert spaces and Keep tabs. The indentation already in a query is not detected.'
+    description: 'Whether Tab and indentation insert spaces or tab characters. The indentation already in a query is not detected.'
   }
 ] as const satisfies readonly SettingDef[]

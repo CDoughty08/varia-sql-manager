@@ -341,27 +341,72 @@ export function normalizeSsisServerName(raw: string): string {
   return noPrefix
 }
 
-function splitConnectionSegments(input: string): string[] {
+export function splitConnectionSegments(input: string): string[] {
   const segments: string[] = []
   let current = ''
+  let seenEquals = false
+  let atValueStart = false
   let quote: '"' | '\'' | null = null
+  let inBrace = false
   for (let i = 0; i < input.length; i++) {
-    const ch = input[i]
+    const ch = input[i]!
+    if (inBrace) {
+      current += ch
+      if (ch === '}') {
+        if (i + 1 < input.length && input[i + 1] === '}') {
+          current += input[++i]!
+        } else {
+          inBrace = false
+        }
+      }
+      continue
+    }
     if (quote !== null) {
       current += ch
       if (ch === quote) {
         if (i + 1 < input.length && input[i + 1] === quote) {
-          current += input[++i]
+          current += input[++i]!
         } else {
           quote = null
         }
       }
-    } else if (ch === '"' || ch === '\'') {
-      quote = ch
-      current += ch
-    } else if (ch === ';') {
+      continue
+    }
+    if (!seenEquals) {
+      if (ch === '=') {
+        seenEquals = true
+        atValueStart = true
+        current += ch
+      } else if (ch === ';') {
+        segments.push(current)
+        current = ''
+      } else {
+        current += ch
+      }
+      continue
+    }
+    if (atValueStart) {
+      if (/\s/.test(ch)) {
+        current += ch
+        continue
+      }
+      atValueStart = false
+      if (ch === '{') {
+        inBrace = true
+        current += ch
+        continue
+      }
+      if (ch === '"' || ch === '\'') {
+        quote = ch
+        current += ch
+        continue
+      }
+    }
+    if (ch === ';') {
       segments.push(current)
       current = ''
+      seenEquals = false
+      atValueStart = false
     } else {
       current += ch
     }

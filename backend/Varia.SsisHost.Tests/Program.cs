@@ -29,6 +29,7 @@ public static class Program
         RunSuite("Non-STA Protocol I/O isolated from [STAThread] WinForms pump", CheckNonStaIsolationAndHeartbeat);
         RunSuite("Runtime Assembly.Load + Reflection.Emit.TypeBuilder mock ManagedDTS", CheckRuntimeAssemblyAndTypeBuilder);
         RunSuite("ManagedDTS SDK identity & x64 architecture verification", CheckManagedDtsIdentityVerification);
+        RunSuite("SsisAssemblyResolver (x64 DTS subfolders, PKT match, x86 rejection, symlink containment, band redirect)", () => SsisAssemblyResolverChecks.Run(Check));
         RunSuite("ProbeHandler band detection", CheckProbeHandler);
         RunSuite("StageStore bounded chunked upload & zeroing", CheckStageStore);
         RunSuite("Windows DPAPI UserKey protect/unprotect", CheckDpapiHandlers);

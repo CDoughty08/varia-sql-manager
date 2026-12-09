@@ -44,10 +44,10 @@ internal enum MsgPackType : byte { Nil, Boolean, Integer, Float, String, Binary,
 internal sealed class MsgPackReader
 {
     public const long MaxSafeInteger = 9_007_199_254_740_991;
-    public const int MaxDepth = 16;
-    public const int MaxMapEntries = 4096;
+    public const int MaxDepth = 128;
+    public const int MaxMapEntries = 32_768;
     public const int MaxArrayLength = 1_048_576;
-    public const int MaxKeyBytes = 128;
+    public const int MaxKeyBytes = 4096;
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 

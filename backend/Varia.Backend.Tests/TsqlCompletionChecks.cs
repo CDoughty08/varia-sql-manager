@@ -607,6 +607,99 @@ internal static class TsqlCompletionChecks
             check(!Has(Complete("ALTER DATABASE SCOPED CONFIGURATION SET cl|"), "CLEAR PROCEDURE_CACHE") && Has(Complete("ALTER DATABASE SCOPED CONFIGURATION cl|"), "CLEAR PROCEDURE_CACHE")
                 && Has(Complete("ALTER DATABASE SCOPED CONFIGURATION se|"), "SET") && Has(Complete("ALTER DATABASE SCOPED CONFIGURATION FOR SECONDARY se|"), "SET")
                 && !Has(Complete("ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = o|"), "ON"), "CLEAR PROCEDURE_CACHE follows CONFIGURATION, not SET");
+            // Each statement's own words, listed alone (the catalogue gaps that once listed functions or nothing).
+            foreach (var (source, keyword) in new[]
+            {
+                ("ALTER DATABASE db SET READ_ONLY, re|", "RECOVERY"), ("ALTER DATABASE db SET READ_ONLY, RECOVERY s|", "SIMPLE"),
+                ("ALTER DATABASE db SET SINGLE_USER WITH ro|", "ROLLBACK IMMEDIATE"), ("ALTER DATABASE db SET SINGLE_USER WITH no|", "NO_WAIT"),
+                ("ALTER DATABASE db SET SINGLE_USER WITH ROLLBACK im|", "IMMEDIATE"), ("ALTER DATABASE db SET SINGLE_USER WITH ROLLBACK AFTER 10 se|", "SECONDS"),
+                ("KILL 53 wi|", "WITH STATUSONLY"), ("KILL 53 WITH st|", "STATUSONLY"), ("SELECT 1\nKILL 53 WITH st|", "STATUSONLY"),
+                ("DBCC ch|", "CHECKDB"), ("DBCC CHECKDB WITH no|", "NO_INFOMSGS"), ("DBCC CHECKDB (db) WITH NO_INFOMSGS, ph|", "PHYSICAL_ONLY"),
+                ("SELECT 1\nDBCC CHECKTABLE ('dbo.T') WITH ta|", "TABLERESULTS"), ("BEGIN DISTRIBUTED tr|", "TRANSACTION"),
+                ("ALTER AUTHORIZATION o|", "ON"), ("ALTER AUTHORIZATION ON SCHEMA::app t|", "TO"), ("ALTER AUTHORIZATION ON ASYMMETRIC k|", "KEY::"),
+                ("ALTER AUTHORIZATION ON dbo.T t|", "TO"), ("ALTER AUTHORIZATION ON dbo.Send TO sc|", "SCHEMA OWNER"),
+                ("ALTER AUTHORIZATION ON OBJECT::dbo.Move TO sc|", "SCHEMA OWNER"), ("ALTER AUTHORIZATION ON OBJECT::db..T t|", "TO"),
+                ("ALTER AUTHORIZATION ON Send t|", "TO"), ("ALTER LOGIN app WITH NAME = Send, pa|", "PASSWORD"), ("GRANT SELECT ON dbo.T (a, b) TO app WITH gr|", "GRANT OPTION"), ("ALTER DATABASE db SET RECOVERY FULL WITH ro|", "ROLLBACK IMMEDIATE"),
+                ("ALTER DATABASE db SET AUTO_CLOSE OFF WITH no|", "NO_WAIT"), ("ALTER DATABASE db SET RECOVERY FULL WITH ROLLBACK AFTER 5 se|", "SECONDS"),
+                ("ALTER DATABASE db SET SINGLE_USER WITH ROLLBACK IMMEDIATE\nDBCC CHECKDB (db, REPAIR_ALLOW_DATA_LOSS) WITH no|", "NO_INFOMSGS"),
+                ("ALTER DATABASE db SET OFFLINE\nDBCC CHECKDB WITH NO_INFOMSGS, ph|", "PHYSICAL_ONLY"), ("GRANT VIEW SERVER STATE TO app\nDBCC SQLPERF(LOGSPACE) WITH no|", "NO_INFOMSGS"),
+                ("DBCC SHRINKFILE (1) WITH wa|", "WAIT_AT_LOW_PRIORITY"), ("DECLARE c CURSOR FOR SELECT a FROM dbo.T FOR sy|", "SYSTEM_TIME"), ("CREATE js|", "JSON INDEX"),
+                ("SELECT a COLLATE Latin1_General_100_BIN2|", "Latin1_General_100_BIN2"), ("GRANT VIEW an|", "ANY DEFINITION"), ("GRANT VIEW ANY de|", "DEFINITION"),
+                ("GRANT CREATE ANY d|", "DATABASE"), ("GRANT ADMINISTER bu|", "BULK OPERATIONS"), ("GRANT ALTER ANY DATABASE dd|", "DDL TRIGGER"),
+                ("GRANT ALTER ANY DATABASE o|", "ON"), ("GRANT ALTER ANY EVENT se|", "SESSION"), ("GRANT CONNECT re|", "REPLICATION"),
+                ("GRANT SELECT ON dbo.T TO app, public WITH gr|", "GRANT OPTION"),
+                ("ALTER AUTHORIZATION ON XML SCHEMA c|", "COLLECTION::"), ("ALTER AUTHORIZATION ON REMOTE SERVICE b|", "BINDING::"),
+                ("ALTER AUTHORIZATION ON dbo.T TO SCHEMA o|", "OWNER"), ("GRANT ALTER ANY DATABASE SCOPED co|", "CONFIGURATION"),
+                ("GRANT VIEW ANY er|", "ERROR LOG"), ("DBCC CHECKCONSTRAINTS WITH al|", "ALL_CONSTRAINTS"), ("CREATE APPLICATION ROLE r WITH pa|", "PASSWORD"),
+                ("DBCC sh|", "SHOWCONTIG"), ("GRANT VIEW ANY ERROR l|", "LOG"), ("GRANT ADMINISTER BULK o|", "OPERATIONS"), ("GRANT AUTHENTICATE se|", "SERVER"), ("GRANT AUTHENTICATE SERVER t|", "TO"),
+                ("GRANT VIEW ANY COLUMN ENCRYPTION KEY DEFINITION t|", "TO"), ("DECLARE c CURSOR FOR SELECT a FROM dbo.T FOR SYSTEM_TIME AS OF '2020-01-01' FOR up|", "UPDATE"),
+                ("GRANT VIEW ANY COLUMN ma|", "MASTER KEY DEFINITION"), ("CREATE cr|", "CRYPTOGRAPHIC PROVIDER"),
+                ("ALTER AUTHORIZATION ON OBJECT::dbo.T TO sc|", "SCHEMA OWNER"), ("CREATE un|", "UNIQUE"), ("CREATE ta|", "TABLE"), ("CREATE UNIQUE no|", "NONCLUSTERED"),
+                ("CREATE UNIQUE CLUSTERED in|", "INDEX"), ("CREATE OR al|", "ALTER"), ("CREATE OR ALTER pr|", "PROCEDURE"),
+                ("GRANT SELECT ON dbo.T TO app WITH gr|", "GRANT OPTION"), ("GRANT SELECT ON dbo.T TO app WITH GRANT op|", "OPTION"),
+                ("SELECT a COLLATE la|", "Latin1_General_CI_AS"), ("CREATE TABLE dbo.T (a varchar(10) COLLATE da|", "DATABASE_DEFAULT"),
+                ("ALTER LOGIN app en|", "ENABLE"), ("ALTER APPLICATION ROLE r WITH pa|", "PASSWORD"), ("CREATE USER u FOR lo|", "LOGIN"),
+                ("CREATE USER u FROM ex|", "EXTERNAL PROVIDER"), ("DECLARE c CURSOR FOR SELECT a FROM dbo.T FOR up|", "UPDATE"),
+                ("DECLARE c CURSOR LOCAL FAST_FORWARD FOR SELECT a FROM dbo.T WHERE b IN (SELECT c FROM dbo.U) FOR re|", "READ ONLY"),
+                ("DECLARE c CURSOR FOR SELECT a FROM dbo.T FOR UPDATE o|", "OF"), ("GRANT ba|", "BACKUP DATABASE"), ("GRANT ba|", "BACKUP LOG"),
+                ("GRANT co|", "CONNECT SQL"), ("GRANT co|", "CONNECT ANY DATABASE"), ("GRANT co|", "CONTROL SERVER"), ("GRANT BACKUP d|", "DATABASE"),
+                ("GRANT BACKUP DATABASE t|", "TO"), ("GRANT CONNECT s|", "SQL"), ("GRANT CONNECT ANY d|", "DATABASE"), ("GRANT CONNECT ANY DATABASE t|", "TO"),
+                ("GRANT CONTROL s|", "SERVER"), ("GRANT CONTROL SERVER t|", "TO"), ("GRANT IMPERSONATE an|", "ANY LOGIN"), ("GRANT IMPERSONATE ANY l|", "LOGIN"),
+                ("GRANT ALTER ANY ap|", "APPLICATION ROLE"), ("GRANT ALTER an|", "ANY CREDENTIAL"), ("GRANT ALTER ANY APPLICATION ROLE t|", "TO")
+            })
+            {
+                var listed = Complete(source);
+                check(Has(listed, keyword) && listed.KeywordsOnly == true, $"only the keywords that can follow are listed: {source}: {keyword}");
+            }
+            // ALTER AUTHORIZATION ON |: an object (the default class) or a class; TO |: a principal or SCHEMA OWNER, a typed name kept on Enter.
+            var authorizationOn = Complete("ALTER AUTHORIZATION ON sc|");
+            var authorizationTo = Complete("ALTER AUTHORIZATION ON OBJECT::dbo.T TO sc|");
+            check(Has(authorizationOn, "SCHEMA::") && Has(Complete("ALTER AUTHORIZATION ON |"), "[dbo].[Orders]") && authorizationOn.KeywordsOnly is null
+                && Has(authorizationTo, "SCHEMA OWNER") && authorizationTo.NameFollowers?.Contains("SCHEMA") == true,
+                "ALTER AUTHORIZATION's ON takes an object or a class, and its TO a principal or SCHEMA OWNER");
+            check(!Has(Complete("ALTER DATABASE db SET SINGLE_USER WITH ROLLBACK IMMEDIATE\nDBCC CHECKDB (db, REPAIR_ALLOW_DATA_LOSS) WITH ro|"), "ROLLBACK IMMEDIATE")
+                && !Has(Complete("GRANT VIEW SERVER STATE TO app\nDBCC SQLPERF(LOGSPACE) WITH gr|"), "GRANT OPTION"),
+                "a later DBCC's WITH takes neither ALTER DATABASE's termination nor GRANT OPTION");
+            // Every collation that a listed one starts with is listed too, so Enter never lengthens a typed collation.
+            var collationEnds = new[] { "_CI_AS", "_CS_AS", "_CI_AI", "_CS_AI", "_BIN", "_BIN2", "_SC" };
+            check(TsqlCatalog.CollationKeywords.All(name => Enumerable.Range(1, name.Length - 1).Where(cut => name[cut] == '_').Select(cut => name[..cut])
+                    .Where(prefix => collationEnds.Any(end => prefix.EndsWith(end, StringComparison.Ordinal))).All(TsqlCatalog.CollationKeywords.Contains)),
+                "each listed collation's shorter collations are listed");
+            check(!Has(Complete("CREATE APPLICATION ROLE r WITH na|"), "NAME") && Has(Complete("ALTER APPLICATION ROLE r WITH na|"), "NAME"),
+                "only ALTER APPLICATION ROLE renames");
+            check(!Has(Complete("DECLARE c CURSOR FOR SELECT a FROM dbo.T FOR x|"), "XML"), "a cursor's query takes no FOR XML or FOR JSON");
+            check(!Has(Complete("DECLARE c CURSOR FOR SELECT a FROM dbo.T WHERE b = 1 FOR sy|"), "SYSTEM_TIME") && Complete("ALTER AUTHORIZATION ON ASYMMETRIC KEY |") is { KeywordsOnly: true } key && key.Items.Count == 0,
+                "FOR SYSTEM_TIME only after a table, and a whole class takes only its ::");
+            check(!Has(Complete("CREATE un|"), "UNICODE") && Has(Complete("BEGIN di|"), "DISTRIBUTED TRANSACTION") && Has(Complete("BEGIN di|"), "DECLARE"),
+                "CREATE lists its kinds, not functions; BEGIN takes a transaction as well as a block's statement");
+            foreach (var nameOnly in new[] { "BEGIN DISTRIBUTED TRAN tr|", "ALTER AUTHORIZATION ON SCHEMA::ap|" })
+            {
+                var listed = Complete(nameOnly);
+                check(listed.Items.Count == 0 && listed.KeywordsOnly == true, $"only a name can go here, so nothing is listed: {nameOnly}");
+            }
+            // The same words never reach a following statement, nor a place inside the statement where they do not go.
+            foreach (var elsewhere in new[]
+            {
+                "ALTER DATABASE db SET READ_ONLY;\nSELECT a, ro|", "ALTER DATABASE db SET QUERY_STORE = ON (OPERATION_MODE = READ_WRITE, ro|", "KILL 53\nSELECT a FROM dbo.T WITH (no|",
+                "KILL 53\nSELECT ro|", "DBCC CHECKDB\nSELECT a, ro|", "DBCC CHECKDB WITH NO_INFOMSGS\nSELECT a, ro|", "BEGIN TRAN\nSELECT di|", "ALTER AUTHORIZATION ON dbo.T TO dbo\nSELECT ro|",
+                "CREATE TABLE dbo.T (a int)\nSELECT a, un|", "GRANT SELECT ON dbo.T TO app\nSELECT a FROM dbo.U WITH (no|", "ALTER LOGIN app ENABLE\nSELECT a FROM dbo.T t WHERE t.x = en|",
+                "CREATE USER u FOR LOGIN l\nSELECT a FROM dbo.T WHERE b = ro|", "DECLARE c CURSOR FOR SELECT a FROM dbo.T\nSELECT b FROM dbo.U WHERE c = up|",
+                "SELECT a FROM dbo.T WHERE b IN (SELECT c FROM dbo.U FOR up|", "ALTER DATABASE db SET SINGLE_USER WITH ROLLBACK AFTER 10\nSELECT se|",
+                "ALTER DATABASE db SET RECOVERY FULL\nBACKUP DATABASE db TO DISK = 'a.bak', ro|", "ALTER DATABASE db SET RECOVERY FULL\nRESTORE DATABASE db FROM DISK = 'a', ro|",
+                "ALTER DATABASE db SET RECOVERY SIMPLE\nBACKUP LOG db TO MyDevice WITH ro|", "ALTER AUTHORIZATION ON DATABASE::db TO sa\nBACKUP DATABASE db TO sc|",
+                "ALTER DATABASE db SET RECOVERY FULL\nTHROW 50000, |", "ALTER DATABASE db SET OFFLINE\nTHROW 50000, 'x', |",
+                "ALTER DATABASE db SET OFFLINE\nRECEIVE conversation_handle, |",
+                "DBCC CHECKDB WITH NO_INFOMSGS\nRECEIVE conversation_handle, m|", "DBCC CHECKDB WITH NO_INFOMSGS\nTHROW 50000, |",
+                "DBCC CHECKDB (db) WITH NO_INFOMSGS, TABLERESULTS\nTHROW 50000, 'x', |", "ALTER APPLICATION ROLE r WITH NAME = n\nTHROW 50000, |",
+                "ALTER LOGIN app WITH PASSWORD = 'x'\nTHROW 50000, |", "CREATE STATISTICS s ON dbo.T (a) WITH FULLSCAN\nTHROW 50000, |",
+                "DECLARE c CURSOR FOR SELECT a FROM dbo.T\nSELECT b FROM dbo.U FOR |",
+                "ALTER AUTHORIZATION ON dbo.T\nMOVE CONVERSATION @h TO |",
+                "ALTER AUTHORIZATION ON dbo.T\nBACKUP DATABASE db TO |", "ALTER AUTHORIZATION ON dbo.T\nADD SENSITIVITY CLASSIFICATION TO |",
+                "GRANT SELECT ON dbo.T TO app\nBACKUP DATABASE db TO MyDevice WITH |", "GRANT SELECT ON dbo.T TO app\nRESTORE DATABASE db FROM MyDevice WITH |",
+                "GRANT SELECT ON dbo.T\nBACKUP DATABASE db TO MyDevice WITH |"
+            })
+                check(Complete(elsewhere).KeywordsOnly is null, $"a statement's own words stay in that statement: {elsewhere}");
+            check(Has(Complete("KILL 53\nse|"), "SELECT") && Has(Complete("ALTER AUTHORIZATION ON dbo.T TO dbo\nse|"), "SELECT"), "a statement may start on the line after KILL or ALTER AUTHORIZATION");
             // SET STATISTICS IO ON is a session option, not CREATE STATISTICS' ON; a join on a table named Statistics is a join.
             foreach (var sql in new[] { "SET STATISTICS IO ON\nse|", "SET STATISTICS TIME ON\nse|", "SET STATISTICS IO, TIME ON\nse|" })
                 check(Has(Complete(sql), "SELECT") && MayStart(sql), "a statement follows " + sql);

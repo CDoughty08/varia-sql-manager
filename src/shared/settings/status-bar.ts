@@ -29,9 +29,9 @@ export const statusBarSettings = [
     description: 'Include server name on the status bar, with the server\'s major and minor version.'
   },
   {
-    key: 'textEditor.statusBar.queryWindow', page: 'textEditor.editorTabAndStatusBar', group: 'Status Bar Layout and Colors', label: 'Show query window status bar', type: 'boolean', default: false, varia: true,
+    key: 'textEditor.statusBar.queryWindow', page: 'textEditor.editorTabAndStatusBar', group: 'Status Bar Layout and Colors', label: 'Show query window status bar', type: 'boolean', default: false,
     keywords: ['classic', 'legacy', 'query status bar', 'spid'],
-    description: 'Shows SSMS\'s status bar in the query window again, below or above the query (Status bar location), with the query\'s state, server, login, database, time and rows. Without it the window\'s status bar shows the active query\'s server, login and database, and the results head how its last execution went, its time and its rows. This option will be removed in a later release.'
+    description: 'Shows a status bar in the query window, below or above the query (Status bar location), with the query\'s state, server, login, database, time and rows. Without it the window\'s status bar shows the active query\'s server, login and database, and the results head how its last execution went, its time and its rows. This option will be removed in a later release.'
   },
   {
     key: 'textEditor.statusBar.location', page: 'textEditor.editorTabAndStatusBar', group: 'Status Bar Layout and Colors', label: 'Status bar location', type: 'enum', default: 'bottom', enabledBy: 'textEditor.statusBar.queryWindow',

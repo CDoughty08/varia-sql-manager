@@ -18,7 +18,7 @@ export type SsisExecutionLogLevel = typeof ssisExecutionLogLevels[number]
 
 export const ssisExecutionLimits = {
   maxSelectedExecutables: 512,
-  maxIdChars: 1024,
+  maxIdChars: 4096,
   maxRunIdChars: 64,
   maxLogEntries: 2000,
   maxMessageChars: 2048,

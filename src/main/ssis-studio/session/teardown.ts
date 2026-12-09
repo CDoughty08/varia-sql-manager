@@ -1,4 +1,4 @@
-import type { SsisUpdateSolutionMetaInput } from '../../../shared/ssis-studio/contracts.ts'
+import type { SsisProtectionLevel, SsisUpdateSolutionMetaInput } from '../../../shared/ssis-studio/contracts.ts'
 import type { SsisRecentKind } from '../../ssis-recent'
 import { SsisPathViolationError } from '../../ssis-workspace-registry'
 import type { SsisBackendRequestTracker } from './request-tracker'
@@ -106,13 +106,13 @@ export async function commitReplacementSolutions(
 export function applyPackageMetadataPatch(
   sessions: ReadonlyMap<string, OpenSolutionRecord>,
   packageId: string,
-  patch: { readonly executableCount?: number; readonly hasLayoutSidecar?: boolean }
+  patch: { readonly executableCount?: number; readonly hasLayoutSidecar?: boolean; readonly protectionLevel?: SsisProtectionLevel }
 ): boolean {
   for (const sol of sessions.values()) {
     if (sol.standalonePackage?.id === packageId) {
       const cur = sol.standalonePackage
       const next = { ...cur, ...patch }
-      if (next.executableCount !== cur.executableCount || next.hasLayoutSidecar !== cur.hasLayoutSidecar) {
+      if (next.executableCount !== cur.executableCount || next.hasLayoutSidecar !== cur.hasLayoutSidecar || next.protectionLevel !== cur.protectionLevel) {
         sol.standalonePackage = next
         return true
       }
@@ -123,7 +123,7 @@ export function applyPackageMetadataPatch(
       if (index < 0) continue
       const cur = rec.summary.packages[index]
       const next = { ...cur, ...patch }
-      if (next.executableCount !== cur.executableCount || next.hasLayoutSidecar !== cur.hasLayoutSidecar) {
+      if (next.executableCount !== cur.executableCount || next.hasLayoutSidecar !== cur.hasLayoutSidecar || next.protectionLevel !== cur.protectionLevel) {
         const packages = [...rec.summary.packages]
         packages[index] = next
         rec.summary = { ...rec.summary, packages }

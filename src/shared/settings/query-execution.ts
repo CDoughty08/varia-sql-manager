@@ -9,7 +9,7 @@ export const queryExecutionSettings = [
   },
   {
     key: 'queryExecution.stopOnError', page: 'queryExecution.sqlServer.advanced', label: 'Stop the script at the first batch that raises an error', type: 'boolean', default: false,
-    varia: true, applies: 'nextExecution', keywords: ['error', 'batch', 'abort'],
-    description: 'Skips the remaining batches of a script after a batch fails. Otherwise every batch runs, as in SSMS.'
+    applies: 'nextExecution', keywords: ['error', 'batch', 'abort'],
+    description: 'Skips the remaining batches of a script after a batch fails. Otherwise every batch runs.'
   }
 ] as const satisfies readonly SettingDef[]

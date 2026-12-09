@@ -6,6 +6,7 @@ const { join } = require('node:path')
 // so headless Windows Servers can run it without Varia Desktop installed.
 const remoteHostExe = ['artifacts', 'remote-host', 'Varia.SsisRemoteHost.exe']
 const bundledSsisHostExe = ['artifacts', 'remote-host', 'ssis-host', 'Varia.SsisHost.exe']
+const bundledSsisHostConfig = ['artifacts', 'remote-host', 'ssis-host', 'Varia.SsisHost.exe.config']
 
 /** Validates any standalone remote-host output directory directly (supports custom --output paths). */
 function remoteHostProblemForDir(platform, remoteHostDir) {
@@ -18,6 +19,10 @@ function remoteHostProblemForDir(platform, remoteHostDir) {
   if (!existsSync(ssisHostPath) || statSync(ssisHostPath).size === 0) {
     return `The Windows SSIS remote host bundle is missing ${bundledSsisHostExe.join('/')}. Stage artifacts/ssis-host first and re-run scripts/build-ssis-remote-host.mjs.`
   }
+  const ssisHostConfigPath = join(remoteHostDir, 'ssis-host', 'Varia.SsisHost.exe.config')
+  if (!existsSync(ssisHostConfigPath) || statSync(ssisHostConfigPath).size === 0) {
+    return `The Windows SSIS remote host bundle is missing ${bundledSsisHostConfig.join('/')}. Stage artifacts/ssis-host first and re-run scripts/build-ssis-remote-host.mjs.`
+  }
   return null
 }
 
@@ -26,4 +31,4 @@ function remoteHostProblem(platform, projectDir) {
   return remoteHostProblemForDir(platform, join(projectDir, 'artifacts', 'remote-host'))
 }
 
-module.exports = { remoteHostProblem, remoteHostProblemForDir, remoteHostExe, bundledSsisHostExe }
+module.exports = { remoteHostProblem, remoteHostProblemForDir, remoteHostExe, bundledSsisHostExe, bundledSsisHostConfig }

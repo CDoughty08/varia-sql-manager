@@ -1555,7 +1555,7 @@ internal sealed partial class ActionService : IDisposable
 
     /// <summary>SSMS's script leaves @skipchecks out when Update Statistics is cleared, so sp_detach_db's default runs UPDATE STATISTICS
     /// anyway; Varia writes 'true' so the script does what the dialog does (owner decision, D3 spec §6). It names no object.</summary>
-    internal static string DetachSkipChecksComment => "-- Update Statistics is cleared: @skipchecks = 'true' skips UPDATE STATISTICS (SSMS's script leaves it out)." + ActionSql.NL;
+    internal static string DetachSkipChecksComment => "-- Update Statistics is cleared: @skipchecks = 'true' skips UPDATE STATISTICS." + ActionSql.NL;
 
     /// <summary>Script Action's text of a plan: its main statements only, as a success runs them. Compensation and cleanup run only
     /// after a failure or Stop, so they are never scripted.</summary>

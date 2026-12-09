@@ -81,6 +81,7 @@ import {
   resolveExtensionTaskIcon,
   type SsisExtensionTaskView
 } from '../../../../shared/ssis-studio/extensions'
+import type { PackageGraphMeta } from './package-designer-session-types'
 import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
 import CanvasSelectionOverflow, { buildSingleExecOverflowItems, type SelectionOverflowItem } from './CanvasSelectionOverflow'
 import EventHandlersView from './EventHandlersView'
@@ -261,7 +262,7 @@ export default function PackageDesignerTab({
   active = true,
   sessionStore
 }: PackageDesignerTabProps) {
-  const { platform, ssisStudio, ssisDocuments, connections, notifications } = useWorkbench()
+  const { platform, ssisStudio, ssisDocuments, connections, commands, notifications } = useWorkbench()
   const durableStore = sessionStore ?? ssisDocuments?.packages
   const durableSession = durableStore ? durableStore.ensure(packageId, packageName, projectId, initialSubTab) : null
   const packageReloadSeq = useServiceSelector(ssisStudio, s => s.packageReloadSeqByPackage[packageId] ?? 0)
@@ -308,6 +309,8 @@ export default function PackageDesignerTab({
   )
   const [loading, setLoading] = useState(() => !(durableSession?.loaded && durableSession.history))
   const [loadError, setLoadError] = useState('')
+  const [loadErrorCode, setLoadErrorCode] = useState('')
+  const [loadRetrySeq, setLoadRetrySeq] = useState(0)
   const setSaveError = useCallback((message: string) => {
     if (message) notifications?.notify({ key: `ssis:save:${packageId}`, severity: 'error', message })
     else notifications?.dismissByKey(`ssis:save:${packageId}`, { silent: true })
@@ -322,7 +325,7 @@ export default function PackageDesignerTab({
   }, [notifications, packageId])
   const [saving, setSaving] = useState(() => durableSession?.saving ?? false)
   const [layoutSaving, setLayoutSaving] = useState(() => durableSession?.layoutSaving ?? false)
-  const [graphMeta, setGraphMeta] = useState<Pick<SsisPackageGraphDto, 'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel'> | null>(() => durableSession?.graphMeta ?? null)
+  const [graphMeta, setGraphMeta] = useState<PackageGraphMeta | null>(() => durableSession?.graphMeta ?? null)
 
   const historyRef = useRef<ControlFlowHistory | null>(durableSession?.history ?? null)
   const [model, setModel] = useState<PackageDesignerModel | null>(() => durableSession?.history?.current ?? null)
@@ -617,16 +620,19 @@ export default function PackageDesignerTab({
       eventHandlers: loaded.eventHandlers,
       layout: loaded.layout
     }
-    const nextMeta = {
+    const nextMeta: PackageGraphMeta = {
       packageName: loaded.packageName,
       relativePath: loaded.relativePath,
       dtsId: loaded.dtsId,
       refId: loaded.refId,
-      protectionLevel: loaded.protectionLevel
+      protectionLevel: loaded.protectionLevel,
+      packageProperties: loaded.packageProperties
     }
     const nextHistory = new ControlFlowHistory(nextModel)
     authoritativeLayoutRef.current = loaded.layout
     historyRef.current = nextHistory
+    setLoadError('')
+    setLoadErrorCode('')
     const dfTasks = collectDataFlowTasks(loaded.executables, loaded.eventHandlers)
     if (durableStore) {
       const sess = durableStore.ensure(packageId, packageName, projectId)
@@ -668,6 +674,7 @@ export default function PackageDesignerTab({
     }).catch(error => {
       if (mountedRef.current) {
         setLoadError(error instanceof Error ? error.message : 'Could not reload updated SSIS package.')
+        setLoadErrorCode(error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : '')
       }
     })
   }, [durableSession, durableStore, packageReloadSeq, packageId, reloadPackageGraph, ssisStudio, schedulePortabilityAnalyze])
@@ -696,6 +703,7 @@ export default function PackageDesignerTab({
       setLayoutSaving(existing.layoutSaving)
       setSaveError(existing.saveError)
       setLoadError('')
+      setLoadErrorCode('')
       setLoading(false)
       durableStore!.syncControlFlowDirty(packageId)
       setRevisionTick(t => t + 1)
@@ -705,6 +713,7 @@ export default function PackageDesignerTab({
     let cancelled = false
     setLoading(true)
     setLoadError('')
+    setLoadErrorCode('')
     void ssisStudio.loadPackageGraph(packageId).then(loaded => {
       if (cancelled) return
       const initial: PackageDesignerModel = {
@@ -713,12 +722,13 @@ export default function PackageDesignerTab({
         eventHandlers: loaded.eventHandlers,
         layout: loaded.layout
       }
-      const nextMeta = {
+      const nextMeta: PackageGraphMeta = {
         packageName: loaded.packageName,
         relativePath: loaded.relativePath,
         dtsId: loaded.dtsId,
         refId: loaded.refId,
-        protectionLevel: loaded.protectionLevel
+        protectionLevel: loaded.protectionLevel,
+        packageProperties: loaded.packageProperties
       }
       const nextHistory = new ControlFlowHistory(initial)
       authoritativeLayoutRef.current = loaded.layout
@@ -750,10 +760,11 @@ export default function PackageDesignerTab({
     }).catch(error => {
       if (cancelled) return
       setLoadError(error instanceof Error ? error.message : 'Could not load SSIS package.')
+      setLoadErrorCode(error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : '')
       setLoading(false)
     })
     return () => { cancelled = true }
-  }, [durableStore, initialSubTab, packageId, packageName, projectId, ssisStudio, schedulePortabilityAnalyze])
+  }, [durableStore, initialSubTab, packageId, packageName, projectId, loadRetrySeq, ssisStudio, schedulePortabilityAnalyze])
 
   // Debounced Clean-Git layout-only save (writes strictly to .varia/<Package>.dtsx.varia.json, NEVER touches .dtsx!)
   const scheduleLayoutSave = useCallback((nextLayout: SsisLayoutSidecarDto, options?: { readonly replaceDataFlows?: boolean }) => {
@@ -2896,8 +2907,21 @@ export default function PackageDesignerTab({
 
   if (loadError || !model || !graphMeta) {
     return <div className="ssis-designer-state is-error" role="alert">
-      <Icon name="warning" />
-      <span>{loadError || 'Package could not be loaded.'}</span>
+      <div className="ssis-designer-state-title">
+        <Icon name="warning" />
+        <span>{loadError || 'Package could not be loaded.'}</span>
+      </div>
+      {loadErrorCode && <span className="ssis-designer-state-meta">Error code: {loadErrorCode}</span>}
+      <div className="ssis-designer-state-actions">
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setLoadRetrySeq(s => s + 1)}>
+          <Icon name="refresh" />
+          <span>Retry</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { void commands.execute('help.copyDiagnostics', undefined, 'toolbar') }}>
+          <Icon name="copy" />
+          <span>Copy Diagnostics</span>
+        </button>
+      </div>
     </div>
   }
 
@@ -2909,6 +2933,7 @@ export default function PackageDesignerTab({
     dtsId: graphMeta.dtsId,
     refId: graphMeta.refId,
     protectionLevel: graphMeta.protectionLevel,
+    packageProperties: graphMeta.packageProperties,
     executables: model.executables,
     precedenceConstraints: model.precedenceConstraints,
     eventHandlers: model.eventHandlers,
