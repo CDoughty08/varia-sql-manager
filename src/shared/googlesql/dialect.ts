@@ -45,6 +45,10 @@ function afterFromKeywords(hasAlias = false, inJoin = false, mergeUsing = false)
   )
   return list
 }
+/** Words that can follow a FROM item without an alias, so the start of one there is not taken for its alias (`FROM t wh`). */
+export const googleSqlSourceFollowers: readonly string[] = [...new Set(afterFromKeywords(false, true).map(keyword => keyword.split(' ')[0]))]
+/** Common words that can follow a select item, so the start of one there is not taken for its alias (`SELECT a, b fr`). */
+export const googleSqlSelectItemFollowers: readonly string[] = ['FROM', 'WHERE', 'GROUP', 'HAVING', 'QUALIFY', 'ORDER', 'LIMIT', 'UNION', 'AS', 'OVER']
 const functions: readonly DialectFunction[] = googleSqlFunctions.map(entry => ({
   name: entry.name,
   summary: entry.summary,
@@ -62,7 +66,9 @@ const subtypeLabels: Readonly<Record<string, string>> = { snapshot: 'Snapshot', 
 const kinds: Readonly<Record<string, CompletionKind>> = {
   bqProject: 'container', bqDataset: 'container', bqTable: 'table', bqExternalTable: 'table', bqView: 'view', bqMaterializedView: 'view', bqRoutine: 'routine', bqModel: 'model', bqColumn: 'column'
 }
-const caseSensitiveKinds = new Set<CompletionKind>(['container', 'table', 'view', 'routine', 'model'])
+/** Kinds whose names BigQuery matches case-sensitively (datasets, tables, routines...), unlike columns and keywords. */
+export const googleSqlCaseSensitiveKinds: ReadonlySet<CompletionKind> = new Set<CompletionKind>(['container', 'table', 'view', 'routine', 'model'])
+const caseSensitiveKinds = googleSqlCaseSensitiveKinds
 
 function shardSummary(shards: NonNullable<LanguageLookupItem['shards']>): string {
   const count = shards.count === 1 ? '1 shard' : `${shards.count.toLocaleString('en-US')} shards`

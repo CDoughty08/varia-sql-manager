@@ -610,6 +610,8 @@ export const editorTextbox = page => page.locator('.monaco-editor [role="textbox
 export const editorViewLines = page => page.locator('.monaco-editor .view-lines:not([data-messages-editor] *)')
 export const editorFindWidget = page => page.locator('.monaco-editor .find-widget:not([data-messages-editor] *)')
 export const editorText = page => editorViewLines(page).innerText()
+/** The query editor's rendered lines (one each, whatever their text). */
+export const editorLines = page => editorViewLines(page).locator('.view-line')
 /** A real Monaco editor view, excluding detached overflow widget hosts and the read-only Messages Monaco viewer. */
 export const editorSurface = scope => scope.locator('.monaco-editor[role="code"]:not([data-messages-editor] *)')
 export const editorOverflowHosts = scope => scope.locator('.editor-overflow-widgets')

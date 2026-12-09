@@ -199,6 +199,547 @@ internal static class TsqlCompletionChecks
                 && !Has(afterFrom, "INT"),
                 "AfterFromTable completes valid FROM/JOIN continuation keywords");
 
+            // Where a new name may go, the answer names the keywords that can follow there, from which the renderer decides whether
+            // Enter keeps the word (`o` never becomes `ORDER BY`, while `wh` still accepts WHERE); the site does not change as the
+            // word grows, so the answer is not made incomplete for it.
+            foreach (var nameSite in new[]
+            {
+                "SELECT * FROM dbo.Orders o|", "SELECT * FROM Orders o|", "SELECT * FROM [dbo].[Orders] o|", "SELECT * FROM @t x|",
+                "SELECT * FROM dbo.Orders o JOIN dbo.Customers c|", "SELECT * FROM dbo.Orders, dbo.Customers c|",
+                "SELECT * FROM (SELECT 1 AS n) d|", "SELECT * FROM dbo.Orders o CROSS APPLY dbo.fn(o.id) f|",
+                "SELECT * FROM dbo.Orders AS o|", "SELECT o.total AS t|", "SELECT COUNT(*) OVER (ORDER BY id) AS r|",
+                "SELECT COUNT(*) cnt|", "SELECT o.total tot|", "SELECT 1 n|", "SELECT (SELECT o.total tot|",
+                "SELECT * FROM OPENJSON(@j) WITH (a INT) j|", "SELECT * FROM dbo.Orders [o|]",
+                "MERGE dbo.Orders t|", "MERGE INTO dbo.Orders AS t|", "MERGE dbo.Orders AS t USING dbo.Stage s|",
+                "MERGE dbo.Orders AS t USING (SELECT 1 AS id) s|",
+                "DECLARE @tot|", "DECLARE @a INT, @tot|", "WITH c|", "WITH a AS (SELECT 1 AS n), b|",
+                "CREATE TABLE dbo.T (Id|", "CREATE TABLE dbo.T (a INT, b|", "DECLARE @t TABLE (a INT, b|",
+                "SELECT * FROM dbo.Orders ord|", "SELECT * FROM dbo.Orders [order|]", "SELECT x [Fr|]",
+                "SELECT CASE WHEN a = 1 THEN 'x' END status|", "SELECT NULL n|",
+                "SELECT * FROM dbo.Orders |", "SELECT * FROM dbo.Orders or|", "SELECT * FROM dbo.Orders ORDER|", "SELECT * FROM dbo.Orders group|",
+                "SELECT * FROM dbo.Orders LEFT|", "SELECT COUNT(*) c|", "SELECT a, b FR|", "SELECT COUNT(*) OV|", "WITH XMLN|",
+                "CREATE TABLE dbo.T (Id INT, CONS|", "CREATE TABLE dbo.T (i|",
+                "SELECT TOP 10 OrderId o|", "SELECT TOP (10) name n|", "SELECT TOP 5 WITH TIES name n|", "SELECT DISTINCT TOP 10 name n|",
+                "SELECT TOP 10 PERCENT name n|", "SELECT TOP (@n) PERCENT WITH TIES name n|",
+                "SELECT CURRENT_TIMESTAMP ts|", "SELECT CURRENT_USER cu|", "SELECT 0x01 al|", "SELECT $ROWGUID al|",
+                "ALTER TABLE dbo.T ADD co|", "ALTER TABLE dbo.T ADD a INT, co|", "SELECT * FROM OPENJSON(@j) WITH (a INT, co|"
+            })
+            {
+                var site = Complete(nameSite);
+                check(site.NameFollowers is not null, $"a site where a new name may go names the keywords that can follow there: {nameSite}");
+            }
+            static bool Follows(LanguageCompletionResult result, string keyword) => result.NameFollowers?.Contains(keyword) == true;
+            var sourceSite = Complete("SELECT * FROM dbo.Orders wh|");
+            check(!sourceSite.IsIncomplete && Follows(sourceSite, "WHERE") && Follows(sourceSite, "ORDER") && Follows(sourceSite, "LEFT") && Follows(sourceSite, "JOIN"),
+                "a source's alias site names the clauses that can follow it, and is not asked for again as the word grows");
+            var selectItemSite = Complete("SELECT COUNT(*) c|");
+            check(Follows(selectItemSite, "FROM") && Follows(selectItemSite, "OVER") && !Follows(selectItemSite, "COLLATE"),
+                "a select item's alias site names the common words that can follow it, not rare ones that would take short aliases");
+            check(Follows(Complete("WITH XMLN|"), "XMLNAMESPACES") && Follows(Complete("CREATE TABLE dbo.T (Id INT, CONS|"), "CONSTRAINT")
+                && Complete("DECLARE @tot|").NameFollowers is { Count: 0 } && Complete("WITH a AS (SELECT 1 AS n), xm|").NameFollowers is { Count: 0 },
+                "a CTE's and a column's name sites name what can follow them; a declared variable's site has nothing to follow");
+            check(Follows(Complete("ALTER TABLE dbo.T ADD co|"), "CONSTRAINT") && Follows(Complete("ALTER TABLE dbo.T ADD a INT NULL, co|"), "CONSTRAINT")
+                && Complete("SELECT * FROM OPENJSON(@j) WITH (a INT, co|").NameFollowers is { Count: 0 },
+                "a column added by ALTER TABLE names a table column's followers; OPENJSON's WITH list holds only columns");
+            foreach (var notAlias in new[]
+            {
+                "SELECT * FROM dbo.Orders o W|", "SELECT * FROM dbo.Orders AS o W|", "SELECT * FROM (SELECT 1 AS n) d W|",
+                "SELECT * FROM dbo.Orders o WITH (NOLOCK) W|", "SELECT * FROM dbo.Orders o |", "SELECT * FROM dbo.Ord|",
+                "SELECT o.to| FROM dbo.Orders o", "SELECT CAST(x AS IN|)", "SEL|", "CREATE VIEW v AS SEL|",
+                "SELECT a, b|", "SELECT a + b|", "SELECT x a b|",
+                "SELECT TOP 10 na|", "SELECT TOP (10) na|", "SELECT TOP 5 WITH TIES na|", "SELECT CASE WHEN a = 1 THEN b E|",
+                "SELECT * FROM dbo.Orders WHERE a = b|", "DECLARE @a INT = @b|", "SET @a = @b|",
+                "WITH a AS (SELECT 1 AS n) SELECT * FROM a WHERE x|", "MERGE dbo.Orders AS t USING dbo.Stage AS s ON t.id = s|",
+                "CREATE TABLE dbo.T (a DECIMAL(18, x|", "INSERT INTO dbo.Orders (i|"
+            })
+            {
+                var plain = Complete(notAlias);
+                check(plain.NameFollowers is null, $"a suggestion site where no new name goes names no followers: {notAlias}");
+            }
+            foreach (var (source, namesOnly) in new[]
+            {
+                ("SELECT * FROM or|", true), ("SELECT * FROM dbo.Orders o JOIN user|", true), ("SELECT o.or| FROM dbo.Orders o", true),
+                ("USE ma|", true), ("INSERT INTO dbo.Orders (or|", true),
+                ("SELECT or|", false), ("SELECT * FROM dbo.Orders o WHERE or|", false), ("SELECT * FROM dbo.Orders o|", false), ("CREATE TABLE dbo.T (a DATE|", false)
+            })
+                check(Complete(source).NamesOnly == (namesOnly ? true : null), $"only a name can go at {source}: {namesOnly}");
+            foreach (var (source, typesOnly) in new[]
+            {
+                ("DECLARE @x in|", true), ("SELECT CAST(a AS in|", true), ("SELECT CONVERT(in|", true), ("CREATE TABLE dbo.T (a dat|", true),
+                ("DECLARE @t TABLE (a INT, b in|", true), ("ALTER TABLE dbo.T ADD b in|", true), ("ALTER TABLE dbo.T ALTER COLUMN a in|", true),
+                ("CREATE FUNCTION dbo.f() RETURNS in|", true), ("ALTER TABLE dbo.T ADD a INT, b in|", true),
+                ("ALTER TABLE dbo.T ADD a DECIMAL(18, 2) NOT NULL, b in|", true), ("SELECT * FROM OPENJSON(@j) WITH (a INT, b in|", true),
+                ("SELECT * FROM OPENJSON(@j) WITH (b in|", true), ("SELECT 1; CREATE TABLE dbo.T (a INT); SELECT x, b in|", false),
+                ("ALTER TABLE dbo.T ADD CONSTRAINT pk PRIMARY KEY (a, b|", false), ("SELECT f(a, b in|", false),
+                ("SELECT in|", false), ("CREATE TABLE dbo.T (i|", false), ("CREATE TABLE dbo.T (a INT, b|", false), ("CREATE TABLE dbo.T (a INT NOT nu|", false),
+                ("CREATE FUNCTION dbo.f(@a INT) RETURNS in|", true), ("SELECT * FROM dbo.Returns in|", false), ("SELECT * FROM Returns re|", false),
+                ("INSERT INTO dbo.Returns va|", false), ("SELECT o.returns in| FROM dbo.Orders o", false),
+                ("CREATE TABLE dbo.T (a INT REFERENCES dbo.U (id) ON DELETE CASCADE, b in|", true), ("CREATE PROCEDURE dbo.p @a in|", true), ("CREATE PROCEDURE dbo.p @a INT, @b da|", true), ("CREATE FUNCTION dbo.f (@a in|", true),
+                ("CREATE PROCEDURE dbo.p @a AS in|", true), ("ALTER PROCEDURE dbo.p\n    @a INT = 1,\n    @b in|", true),
+                ("CREATE PROCEDURE dbo.p AS SELECT @a in|", false), ("CREATE PROCEDURE dbo.p AS DECLARE @a INT; SET @a = @a in|", false)
+            })
+                check(Complete(source).TypesOnly == (typesOnly ? true : null), $"only a type can go at {source}: {typesOnly}");
+
+            foreach (var optionSite in new[]
+            {
+                "CREATE TABLE dbo.T (a INT |", "CREATE TABLE dbo.T (a INT, b DECIMAL(18, 2) |", "CREATE TABLE dbo.T (a INT NOT nu|",
+                "DECLARE @t TABLE (a VARCHAR(MAX) NULL |", "ALTER TABLE dbo.T ADD a INT |", "ALTER TABLE dbo.T ALTER COLUMN a INT |",
+                "CREATE TABLE dbo.T (a INT IDENTITY(1, 1) NOT nu|", "CREATE TABLE dbo.T (a INT DEFAULT (0) NOT nu|", "CREATE TABLE dbo.T (a INT PRIMARY KEY id|",
+                "CREATE TABLE dbo.T (a INT SPARSE nu|", "CREATE TABLE dbo.T (a dbo.MyType nu|", "CREATE TABLE dbo.T (a AS (b + 1) pe|",
+                "CREATE TABLE dbo.T (a INT DEFAULT 0 |", "CREATE TABLE dbo.T (a INT CONSTRAINT df DEFAULT 0 NOT nu|"
+            })
+            {
+                var options = Complete(optionSite);
+                check(options.Items.Count > 0 && options.Items.All(item => item.Kind == 14) && options.TypesOnly is null && options.NameFollowers is null,
+                    $"after a column's type only the column's options are listed: {optionSite}");
+            }
+            check(Has(Complete("CREATE TABLE dbo.T (a INT |"), "NOT NULL") && Has(Complete("CREATE TABLE dbo.T (a INT pr|"), "PRIMARY KEY"),
+                "the column options include NOT NULL and PRIMARY KEY");
+            foreach (var notOptions in new[]
+            {
+                "SELECT * FROM OPENJSON(@j) WITH (a INT |", "SELECT f(a INT |", "CREATE TABLE dbo.T (a INT, CONSTRAINT pk |", "CREATE TABLE dbo.T (a INT DEFAULT |",
+                "CREATE TABLE dbo.T (a INT DEFAULT 1 + |", "CREATE TABLE dbo.T (a INT CHECK (a > |", "CREATE TABLE dbo.T (a INT) |", "CREATE TABLE dbo.T (a |"
+            })
+                check(!Complete(notOptions).Items.Any(item => item.Label == "NOT NULL"), $"no column options where no column's type ends: {notOptions}");
+            var alterColumn = Complete("ALTER TABLE dbo.T ALTER COLUMN a INT |");
+            check(Has(alterColumn, "NOT NULL") && Has(alterColumn, "COLLATE") && !Has(alterColumn, "DEFAULT") && !Has(alterColumn, "IDENTITY"),
+                "ALTER COLUMN lists only the options it takes");
+            var mergeAction = Complete("MERGE dbo.T AS t USING dbo.S AS s ON t.id = s.id WHEN MATCHED THEN up|");
+            check(Has(mergeAction, "UPDATE SET") && Has(mergeAction, "DELETE") && mergeAction.Items.All(item => item.Kind == 14)
+                && Has(Complete("MERGE dbo.T AS t USING dbo.S AS s ON t.id = s.id WHEN NOT MATCHED BY TARGET AND s.x > 0 THEN in|"), "INSERT")
+                && !Has(Complete("MERGE dbo.T AS t USING dbo.S AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = CASE WHEN b = 1 THEN up|"), "UPDATE SET"),
+                "a MERGE's THEN lists its actions; a CASE's THEN does not");
+
+            bool MayStart(string source) => Complete(source).StatementMayStart == true;
+            check(Has(Complete("SELECT * FROM dbo.Orders WHERE a = 1\nde|"), "DECLARE") && Has(Complete("SELECT * FROM dbo.Orders WHERE a = b\r\n  ins|"), "INSERT")
+                && !Has(Complete("SELECT * FROM dbo.Orders WHERE a = 1 de|"), "DECLARE") && !Has(Complete("SELECT f(a,\nde|"), "DECLARE")
+                && !Has(Complete("SELECT * FROM dbo.Orders WHERE a =\nde|"), "DECLARE") && MayStart("SELECT * FROM dbo.Orders WHERE a = 1\nde|"),
+                "a word that starts its line after a finished value may start the next statement, as T-SQL's semicolon is optional");
+            foreach (var mayStart in new[]
+            {
+                "SET @x = GETDATE()\nse|", "DECLARE @x VARCHAR(10)\nse|", "INSERT INTO dbo.T (a) VALUES (1)\nse|", "SELECT a FROM dbo.T WHERE x IN (1, 2)\nse|",
+                "SET NOCOUNT ON\nse|", "BEGIN TRAN\nup|", "COMMIT\nse|", "SELECT a FROM dbo.T ORDER BY a DESC\nse|", "SET NOCOUNT OFF\nse|",
+                "SET IDENTITY_INSERT dbo.T OFF\nse|", "RETURN\nse|", "BREAK\nse|", "CONTINUE\nse|", "CHECKPOINT\nse|", "done:\nse|",
+                "INSERT INTO dbo.T DEFAULT VALUES\nse|", "ALTER TABLE dbo.T ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES dbo.U (a) ON DELETE CASCADE\nse|",
+                "ALTER TABLE dbo.T NOCHECK CONSTRAINT ALL\nse|", "UPDATE dbo.T SET a = DEFAULT\nse|", "IF @a = 1 RETURN\nup|"
+            })
+                check(MayStart(mayStart) && Has(Complete(mayStart), "SELECT"), $"a statement may start on the line after a finished statement: {mayStart}");
+            foreach (var mayNot in new[] { "SELECT f(a\nse|", "SELECT (SELECT a FROM dbo.T\nse|", "SELECT a +\nse|", "SELECT TOP 10\nco|", "SELECT TOP (10)\nco|", "SELECT TOP 5 WITH TIES\nsu|" })
+                check(!MayStart(mayNot), $"no statement starts inside an open parenthesis or after an operator: {mayNot}");
+            check(Complete("SELECT a FROM dbo.T WHERE a = 1\nse|").ContinuesQuery == true && Complete("IF @x = 1\nbe|").ContinuesQuery is null
+                && Complete("UPDATE dbo.T SET a = 1\nwh|").ContinuesQuery == true,
+                "a query or DML statement that may go on says so beside a new statement's start; IF's does not");
+            foreach (var body in new[]
+            {
+                "CREATE PROCEDURE dbo.p @a INT AS\nbe|", "CREATE VIEW dbo.v AS\nse|", "CREATE FUNCTION dbo.f() RETURNS INT AS\nbe|", "ALTER PROCEDURE dbo.p AS se|",
+                "CREATE TRIGGER dbo.tr ON dbo.T AFTER INSERT AS\nse|", "CREATE TRIGGER dbo.tr ON dbo.T AFTER INSERT, UPDATE AS\nbe|",
+                "CREATE PROCEDURE dbo.p WITH EXECUTE AS OWNER AS\nse|", "CREATE PROCEDURE dbo.p @a AS INT, @b AS INT AS\nbe|"
+            })
+                check(Has(Complete(body), "BEGIN") && Has(Complete(body), "SELECT") && !Has(Complete(body), "WHERE"), $"a module's body starts with a statement: {body}");
+            check(!Has(Complete("CREATE PROCEDURE dbo.p @a AS IN|"), "BEGIN") && !Has(Complete("CREATE PROCEDURE dbo.p AS SELECT a AS b|"), "BEGIN"),
+                "a parameter's AS and a select item's AS in the body open no statement");
+            // A module's body: a procedure's first query goes on like any other; a view or an inline function is one query.
+            foreach (var goesOn in new[]
+            {
+                "CREATE PROCEDURE dbo.p AS\nSELECT a FROM dbo.T WHERE b = 1\ngr|", "CREATE TRIGGER dbo.tr ON dbo.T AFTER INSERT AS\nSELECT a FROM dbo.T WHERE b = 1\ngr|",
+                "ALTER PROCEDURE dbo.p @a INT AS\nSELECT a FROM dbo.T t JOIN dbo.U u ON t.id = u.id\nwh|"
+            })
+                check(MayStart(goesOn) && Complete(goesOn).ContinuesQuery == true, $"a module's first query may go on beside a new statement: {goesOn}");
+            foreach (var single in new[]
+            {
+                "CREATE VIEW dbo.v AS\nSELECT a FROM dbo.T t JOIN dbo.U u ON t.id = u.id\nwh|", "CREATE OR ALTER VIEW dbo.v AS\nSELECT a FROM dbo.T WHERE b = 1\ngr|",
+                "CREATE FUNCTION dbo.f() RETURNS TABLE AS RETURN SELECT a FROM dbo.T WHERE b = 1\ngr|"
+            })
+                check(!MayStart(single) && !Has(Complete(single), "WHILE") && !Has(Complete(single), "GRANT"), $"no statement starts inside a view's or inline function's query: {single}");
+            // What is open at the word, which the renderer ranks keywords from; the real lexer reads strings and nesting.
+            foreach (var (source, caseOpen, mergeOpen, sortsFollow) in new[]
+            {
+                ("SELECT CASE WHEN a = 1 THEN 1 wh|", true, false, false), ("SELECT 'C:\\Temp\\' AS p, CASE WHEN a = 1 THEN 1 wh|", true, false, false),
+                ("SELECT t.[end], CASE WHEN a = 1 THEN 1 wh|", true, false, false), ("SELECT CASE WHEN a = 1 THEN 1 END wh|", false, false, false),
+                ("SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.U u JOIN dbo.V v ON u.id = v.id wh|", false, false, false),
+                ("SELECT CASE WHEN a = 1 THEN (SELECT MAX(x) FROM dbo.U u wh|", false, false, false),
+                ("MERGE dbo.T AS t USING dbo.S AS s ON t.id = s.id wh|", false, true, false), ("WITH c AS (SELECT 1 a) MERGE dbo.T AS t USING c ON t.id = c.a wh|", false, true, false),
+                ("MERGE dbo.T AS t USING (SELECT id FROM dbo.S s JOIN dbo.U u ON s.id = u.id wh|", false, false, false),
+                ("SELECT a FROM dbo.T t INNER MERGE JOIN dbo.U u ON t.id = u.id wh|", false, false, false),
+                ("SELECT a FROM dbo.T ORDER BY a de|", false, false, true), ("SELECT ROW_NUMBER() OVER (ORDER BY a de|", false, false, true),
+                ("CREATE INDEX ix ON dbo.T (a de|", false, false, true), ("CREATE TABLE dbo.T (a INT, PRIMARY KEY (a de|", false, false, true),
+                ("SELECT a FROM dbo.T WHERE (x = 1 de|", false, false, false), ("SELECT a FROM dbo.T WHERE x IN (1, 2 de|", false, false, false),
+                ("SELECT a FROM (SELECT a FROM dbo.T ORDER BY a) x WHERE b = 1 de|", false, false, false)
+            })
+            {
+                var open = Complete(source);
+                check(open.CaseOpen == (caseOpen ? true : null) && open.MergeOpen == (mergeOpen ? true : null) && open.SortsFollow == (sortsFollow ? true : null),
+                    $"what is open at the word: {source}: case {caseOpen}, merge {mergeOpen}, sorts {sortsFollow}");
+            }
+            // Keyword-only sites: OFFSET's and FETCH's count, a DML trigger's events, a foreign key's events and actions.
+            foreach (var (source, keyword) in new[]
+            {
+                ("SELECT a FROM dbo.T ORDER BY a OFFSET 5\nro|", "ROWS"), ("SELECT a FROM dbo.T ORDER BY a OFFSET 5 ROWS FETCH NEXT 5\nro|", "ROWS"),
+                ("CREATE TRIGGER tr ON dbo.T AFTER INSERT, up|", "UPDATE"), ("CREATE TRIGGER tr ON dbo.T FOR up|", "UPDATE"), ("CREATE TRIGGER tr ON dbo.T INSTEAD OF de|", "DELETE"),
+                ("ALTER TABLE dbo.T ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES dbo.U (a) ON de|", "DELETE"),
+                ("CREATE TABLE dbo.T (a INT REFERENCES dbo.U ON up|", "UPDATE"), ("ALTER TABLE dbo.T ADD FOREIGN KEY (a) REFERENCES dbo.U (a) ON DELETE ca|", "CASCADE"),
+                ("ALTER TABLE dbo.T ADD FOREIGN KEY (a) REFERENCES dbo.U (a) ON DELETE CASCADE ON up|", "UPDATE")
+            })
+            {
+                var listed = Complete(source);
+                check(Has(listed, keyword) && listed.Items.All(item => item.Kind == 14) && listed.StatementMayStart is null, $"only the keywords that can follow are listed: {source}");
+            }
+            check(Complete("CREATE TRIGGER tr ON DATABASE FOR cr|").Items.Count == 0, "a DDL trigger's events are not a DML trigger's");
+            check(Has(Complete("CREATE FUNCTION dbo.f (@a INT) RETURNS @t ta|"), "TABLE") && Complete("CREATE FUNCTION dbo.f (@a INT) RETURNS @t ta|").TypesOnly == true
+                && Has(Complete("DECLARE @t ta|"), "TABLE") && !Has(Complete("SELECT CAST(x AS ta|"), "TABLE"),
+                "a declared variable and a function's returned table may take TABLE; a cast may not");
+            check(!Has(Complete("SELECT CASE WHEN a = 1 THEN b ELSE co|"), "CONTINUE") && Has(Complete("IF @a = 1 SELECT 1 ELSE se|"), "SELECT"),
+                "a CASE's ELSE starts no statement; IF's does");
+            check(Has(Complete("SELECT a FROM dbo.T WHERE b = 2\nun|"), "UNION"), "a query's set operators follow a finished value");
+            foreach (var noSet in new[]
+            {
+                "UPDATE dbo.T SET a = 1 WHERE b = 2\nex|", "INSERT INTO dbo.T (a) VALUES (1)\nex|", "ALTER TABLE dbo.T ADD CONSTRAINT uq un|", "IF @x = 1 ex|",
+                "SET @a = 1 un|", "EXEC dbo.p @a = 1 un|", "DELETE FROM dbo.T WHERE a = 1\nun|"
+            })
+                check(!Has(Complete(noSet), "UNION") && !Has(Complete(noSet), "EXCEPT"), $"set operators follow only a query: {noSet}");
+            int IndexOf(LanguageCompletionResult result, string label) => result.Items.ToList().FindIndex(item => item.Label == label);
+            var lineAfterUpdate = Complete("BEGIN TRAN\nUPDATE dbo.T SET a = 1 WHERE b = 2\nco|");
+            check(IndexOf(lineAfterUpdate, "COMMIT") >= 0 && IndexOf(lineAfterUpdate, "COMMIT") < IndexOf(lineAfterUpdate, "CONTINUE"),
+                "COMMIT comes before CONTINUE among the statement keywords");
+            check(Complete("CREATE TRIGGER tr ON dbo.T FOR in|").KeywordsOnly == true && Complete("CREATE TABLE dbo.T (a INT |").KeywordsOnly == true
+                && Complete("SELECT a FROM dbo.T WHERE b = 1 |").KeywordsOnly is null, "a site that takes only its listed keywords says so");
+            foreach (var (source, sorts) in new[]
+            {
+                ("SELECT rows FROM sys.partitions ORDER BY rows de|", true), ("SELECT a FROM dbo.T ORDER BY name, range de|", true), ("SELECT a FROM dbo.T ORDER BY offset de|", true),
+                ("CREATE TABLE dbo.T (a INT, INDEX ix (a de|", true), ("CREATE TABLE dbo.T (a INT, INDEX ix (a, b de|", true),
+                ("SELECT a FROM dbo.T ORDER BY a OFFSET 5 ROWS de|", false)
+            })
+                check(Complete(source).SortsFollow == (sorts ? true : null), $"ASC and DESC follow a sort item or an index's column: {source}: {sorts}");
+            foreach (var (source, keyword) in new[]
+            {
+                ("SELECT a FROM dbo.T ORDER BY a OFFSET (@p - 1) * @s\nro|", "ROWS"), ("SELECT a FROM dbo.T ORDER BY a OFFSET @p * 10 ro|", "ROWS"),
+                ("SELECT a FROM dbo.T ORDER BY a OFFSET 5 ROWS FETCH NEXT @n * 2 ro|", "ROWS"), ("SELECT a FROM dbo.T ORDER BY a OFFSET 5 ROWS fe|", "FETCH"),
+                ("SELECT a FROM dbo.T ORDER BY a OFFSET 5 ROWS FETCH ne|", "NEXT"), ("SELECT a FROM dbo.T ORDER BY a OFFSET 5 ROWS FETCH NEXT 10 ROWS on|", "ONLY"),
+                ("SELECT a FROM dbo.T WHERE b = 1 UNION\nse|", "SELECT"), ("SELECT a FROM dbo.T UNION ALL se|", "SELECT"), ("SELECT a FROM dbo.T UNION al|", "ALL"),
+                ("FETCH NEXT FROM c in|", "INTO"), ("INSERT INTO dbo.T (a)\nva|", "VALUES"), ("INSERT INTO dbo.T va|", "VALUES"),
+                ("INSERT INTO #t\nex|", "EXEC"), ("ALTER TABLE dbo.T ADD FOREIGN KEY (a) REFERENCES dbo.U (a) ON DELETE NO ac|", "ACTION")
+            })
+            {
+                var listed = Complete(source);
+                check(Has(listed, keyword) && listed.Items.All(item => item.Kind == 14) && listed.KeywordsOnly == true, $"only the keywords that can follow are listed: {source}");
+            }
+            check(!Has(Complete("FETCH NEXT FROM c in|"), "INNER JOIN"), "a cursor's FETCH is no table source");
+            // Set operators follow a finished value in a SELECT at the word's own level, never an operand's start.
+            var operandStart = Complete("SELECT a FROM dbo.T WHERE ex|");
+            check(Has(operandStart, "EXISTS") && !Has(operandStart, "EXCEPT") && !Has(Complete("SELECT TOP 5 ex|"), "EXCEPT"),
+                "no set operator where an operand starts");
+            foreach (var withSet in new[]
+            {
+                "UPDATE dbo.T SET a = (SELECT b FROM dbo.U WHERE c = 1 un|", "INSERT INTO dbo.T SELECT a FROM dbo.U WHERE b = 1\nun|",
+                "WITH c AS (SELECT a FROM dbo.T) SELECT a FROM c WHERE a = 1 un|"
+            })
+                check(Has(Complete(withSet), "UNION"), $"set operators follow a SELECT's value at the word's level: {withSet}");
+            check(!Has(Complete("SELECT a FROM dbo.T WHERE b IN (SELECT c FROM dbo.U) AND d = (1 un|"), "UNION"), "a parenthesis that holds no query takes no set operator");
+            check(Has(Complete("SELECT a FROM dbo.T WHERE b IN (se|"), "SELECT") && Has(Complete("SELECT a FROM dbo.T WHERE EXISTS (se|"), "SELECT")
+                && !Has(Complete("SELECT a FROM dbo.T WHERE b = ABS(se|"), "SELECT"), "a subquery may open after IN ( or EXISTS (, not in a call");
+            // After OFFSET n ROWS: FETCH, OPTION or FOR on its line; a new line may also start a statement.
+            var offsetLine = Complete("SELECT a FROM dbo.T ORDER BY a OFFSET 5 ROWS\nse|");
+            check(Has(offsetLine, "SELECT") && Has(offsetLine, "FETCH") && Has(Complete("SELECT a FROM dbo.T ORDER BY a OFFSET 5 ROWS op|"), "OPTION"),
+                "after OFFSET n ROWS a new line may start a statement");
+            check(Complete("SELECT offset + 5\nro|").KeywordsOnly is null && Complete("SELECT t.offset 5 ro|").KeywordsOnly is null,
+                "a column named offset is no OFFSET clause");
+            check(Has(Complete("SELECT a FROM dbo.T ORDER BY a OFFSET dbo.f(1) ro|"), "ROWS"), "OFFSET's count may call a schema-qualified function");
+            var setAction = Complete("ALTER TABLE dbo.T ADD FOREIGN KEY (a) REFERENCES dbo.U (a) ON DELETE SET nu|");
+            check(Has(setAction, "NULL") && Has(setAction, "DEFAULT") && setAction.KeywordsOnly == true, "ON DELETE SET takes NULL or DEFAULT");
+            check(Complete("BULK INSERT dbo.T fr|").KeywordsOnly is null, "BULK INSERT takes no INSERT's source");
+            foreach (var (source, keyword) in new[]
+            {
+                ("INSERT TOP (5) INTO dbo.T (a)\nse|", "SELECT"), ("INSERT INTO dbo.T WITH (TABLOCK) (a) va|", "VALUES"),
+                ("MERGE dbo.T AS t USING dbo.U AS u ON t.a = u.a WHEN NOT MATCHED THEN INSERT (a) va|", "VALUES"),
+                ("FETCH RELATIVE -1 FROM c in|", "INTO"), ("FETCH ne|", "NEXT"), ("FETCH ab|", "ABSOLUTE")
+            })
+            {
+                var listed = Complete(source);
+                check(Has(listed, keyword) && listed.KeywordsOnly == true, $"only the keywords that can follow are listed: {source}");
+            }
+            check(Has(Complete("FETCH NEXT FROM c INTO @id\nwh|"), "WHILE"), "a statement may start after a cursor FETCH's INTO list");
+            // A cursor statement starts a statement even after one with no semicolon.
+            const string cursorScript = "DECLARE cur CURSOR FOR SELECT id FROM dbo.T\nOPEN cur\n";
+            check(Has(Complete(cursorScript + "FETCH NEXT FROM cur INTO @id\nwh|"), "WHILE") && Has(Complete(cursorScript + "FETCH ne|"), "NEXT")
+                && Has(Complete(cursorScript + "PRINT @id\nFETCH ne|"), "NEXT") && !Has(Complete(cursorScript + "FETCH ne|"), "NEWID"),
+                "a cursor FETCH after an unterminated statement is its own statement");
+            check(Has(Complete("SELECT a FROM dbo.T ORDER BY a OFFSET 5 ROWS\nFETCH ne|"), "NEXT") && !Has(Complete("SELECT a FROM dbo.T ORDER BY a OFFSET 5 ROWS\nFETCH ne|"), "PRIOR"),
+                "a query's paging FETCH is not a cursor's");
+            // On a new line after FETCH ... FROM c or OFFSET n ROWS, what may still follow is listed with the statement keywords.
+            var fetchLine = Complete("FETCH NEXT FROM cur\nin|");
+            check(Has(fetchLine, "INTO") && Has(Complete("FETCH NEXT FROM cur\nse|"), "SELECT")
+                && fetchLine.LineKeywords?.Contains("INTO") == true,
+                "INTO or a statement may follow a FETCH's cursor on a new line");
+            check(Has(Complete("SELECT a FROM dbo.T ORDER BY a OFFSET 5 ROWS\nop|"), "OPTION") && Has(Complete("SELECT a FROM dbo.T ORDER BY a OFFSET 5 ROWS\nfo|"), "FOR JSON"),
+                "OPTION and FOR may follow OFFSET n ROWS on a new line");
+            // Where only a name can go, nothing is listed (no function a word could turn into).
+            foreach (var nameOnly in new[]
+            {
+                "OPEN cu|", "CLOSE cu|", "DEALLOCATE cu|", "OPEN GLOBAL cu|", "FETCH NEXT FROM cu|", "SELECT 1\nFETCH NEXT FROM cu|", "GOTO er|", "IF @@ERROR <> 0 GOTO er|",
+                "BEGIN TRAN tr|", "COMMIT TRAN tr|", "SAVE TRAN sp|", "GRANT SELECT ON dbo.T TO ap|", "REVOKE SELECT ON dbo.T FROM in|", "CREATE SCHEMA ap|",
+                "CREATE DATABASE ap|", "DROP DATABASE IF EXISTS ap|", "ALTER USER ap|", "ALTER USER app WITH DEFAULT_SCHEMA = ap|", "ALTER ROLE r ADD MEMBER ap|",
+                "CREATE SCHEMA s AUTHORIZATION db|", "ALTER TABLE dbo.T DROP COLUMN id|", "ALTER TABLE dbo.T DROP CONSTRAINT IF EXISTS ty|"
+            })
+            {
+                var listed = Complete(nameOnly);
+                check(listed.Items.Count == 0 && listed.KeywordsOnly == true, $"only a name can go here, so nothing is listed: {nameOnly}");
+            }
+            check(Has(Complete("BEGIN TRAN\nse|"), "SELECT"), "a statement may start on the line after BEGIN TRAN");
+            foreach (var (source, keyword) in new[]
+            {
+                ("SET NOCOUNT o|", "ON"), ("SET DEADLOCK_PRIORITY lo|", "LOW"), ("SET STATISTICS i|", "IO"), ("SET STATISTICS IO o|", "ON"),
+                ("SELECT SUM(a) OVER (ORDER BY b ROWS be|", "BETWEEN"), ("SELECT SUM(a) OVER (ORDER BY b ROWS BETWEEN un|", "UNBOUNDED PRECEDING"),
+                ("SELECT SUM(a) OVER (ORDER BY b ROWS BETWEEN UNBOUNDED PRECEDING AND cu|", "CURRENT ROW"),
+                ("SELECT SUM(a) OVER (ORDER BY b ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ro|", "ROW"), ("SELECT SUM(a) OVER (ORDER BY b ROWS 2 pr|", "PRECEDING"),
+                ("MERGE dbo.T AS t USING dbo.U AS u ON t.a = u.a WHEN NOT MATCHED THEN INSERT (a) de|", "DEFAULT VALUES"),
+                ("INSERT INTO dbo.T (a) OUTPUT inserted.a va|", "VALUES"), ("INSERT INTO dbo.T (a) OUTPUT inserted.a INTO @t (a) va|", "VALUES"),
+                ("INSERT TOP (5) PERCENT INTO dbo.T se|", "SELECT")
+            })
+            {
+                var listed = Complete(source);
+                check(Has(listed, keyword) && listed.KeywordsOnly == true, $"only the keywords that can follow are listed: {source}");
+            }
+            check(Complete("SET DATEFIRST d|").Items.Count == 0 && Complete("SET IDENTITY_INSERT d|").KeywordsOnly is null, "a set option's value; IDENTITY_INSERT takes a table");
+            check(!Has(Complete("MERGE dbo.T AS t USING dbo.U AS u ON t.a = u.a WHEN NOT MATCHED THEN INSERT (a) se|"), "SELECT"), "a MERGE's INSERT takes only VALUES or DEFAULT VALUES");
+            check(!Has(Complete("GRANT SELECT ON dbo.T TO u\nun|"), "UNION") && !Has(Complete("DENY SELECT ON dbo.T TO u ex|"), "EXCEPT"), "a permission's SELECT is no query");
+            var afterSetDefault = Complete("CREATE TABLE dbo.T (a INT REFERENCES dbo.U (id) ON DELETE SET DEFAULT ch|");
+            check(Has(afterSetDefault, "CHECK") && !Has(afterSetDefault, "CHOOSE"), "ON DELETE SET DEFAULT is a finished action");
+            var subquery = Complete("SELECT a FROM dbo.T WHERE b IN (se|").Items;
+            check(subquery.Where(i => i.Label.StartsWith("SE", StringComparison.OrdinalIgnoreCase)).OrderBy(i => i.SortText, StringComparer.Ordinal).FirstOrDefault()?.Label == "SELECT",
+                "SELECT leads the words starting se where a subquery may open");
+            // A table or column named like a statement's word keeps its clause keywords.
+            check(Has(Complete("SELECT * FROM dbo.Member wh|"), "WHERE") && Has(Complete("SELECT member fr|"), "FROM") && Has(Complete("SELECT * FROM dbo.Member\nor|"), "ORDER BY")
+                && Complete("SELECT a FROM dbo.T t WHERE t.default_schema = ap|").KeywordsOnly is null, "MEMBER and DEFAULT_SCHEMA = are name places only in their own statements");
+            foreach (var withDesc in new[]
+            {
+                "SELECT SUM(p.rows) OVER (ORDER BY p.rows de|", "SELECT ROW_NUMBER() OVER (ORDER BY rows de|", "SELECT SUM(a) OVER (PARTITION BY range ORDER BY a + 1 de|"
+            })
+                check(Has(Complete(withDesc), "DESC"), $"a column named rows or range opens no window frame: {withDesc}");
+            check(Has(Complete("ALTER DATABASE db SET READ_ONLY\nse|"), "SELECT") && Has(Complete("ALTER DATABASE db SET RECOVERY si|"), "SIMPLE")
+                && Has(Complete("ALTER DATABASE db SET re|"), "RECOVERY") && Has(Complete("SET NOCOUNT\nse|"), "SELECT"), "ALTER DATABASE's SET is its own; a new line ends a session option");
+            var fetchNewLine = Complete("FETCH NEXT FROM cur\nwh|");
+            check(Complete("FETCH NEXT FROM cur\nin|").LineKeywords?.Contains("INTO") == true && !Has(fetchNewLine, "wh") && Has(fetchNewLine, "WHILE"),
+                "a cursor FETCH's FROM names no table, and INTO ranks first on the next line");
+            check(Has(Complete("IF @@TRANCOUNT > 0 ROLLBACK TRAN el|"), "ELSE"), "ELSE may follow a transaction on its line inside an IF");
+            check(Has(Complete("INSERT INTO dbo.T (a) OUTPUT inserted.a, inserted.b in|"), "INTO"), "an INSERT's OUTPUT clause may take INTO");
+            check(Has(Complete("SELECT a FROM dbo.T ORDER BY a OFFSET 5 ROWS\nFETCH NEXT FROM cur INTO @id\nwh|"), "WHILE"), "a cursor FETCH after OFFSET n ROWS is its own statement");
+            foreach (var nameOnly in new[]
+            {
+                "CREATE TRIGGER tr|", "CREATE OR ALTER VIEW re|", "DROP TRIGGER IF EXISTS tr|", "CREATE STATISTICS st|", "DECLARE cu|", "DROP DATABASE IF EXISTS app, ap|",
+                "GRANT SELECT ON dbo.T TO app, re|", "ALTER TABLE dbo.T DROP COLUMN a, id|", "BACKUP DATABASE Re|",
+                "ALTER LOGIN app WITH DEFAULT_DATABASE = ap|", "ALTER ROLE r WITH NAME = ap|"
+            })
+            {
+                var listed = Complete(nameOnly);
+                check(listed.Items.Count == 0 && listed.KeywordsOnly == true, $"only a name can go here, so nothing is listed: {nameOnly}");
+            }
+            check(Has(Complete("REVOKE SELECT ON dbo.T FROM app\nse|"), "SELECT") && Has(Complete("REVOKE SELECT ON dbo.T FROM app ca|"), "CASCADE")
+                && Has(Complete("GRANT SELECT ON dbo.T TO app wi|"), "WITH GRANT OPTION"), "a principal is no table, and what follows it is listed");
+            check(Has(Complete("SELECT 1\nope|"), "OPEN") && Has(Complete("|"), "DEALLOCATE") && Has(Complete("|"), "GOTO"), "the cursor statements and GOTO are statement keywords");
+            foreach (var (source, keyword) in new[]
+            {
+                ("GRANT se|", "SELECT"), ("GRANT SELECT, up|", "UPDATE"), ("GRANT SELECT o|", "ON"), ("GRANT SELECT ON dbo.T to|", "TO"), ("REVOKE SELECT ON dbo.T fr|", "FROM"),
+                ("SELECT a FROM dbo.T OPTION (re|", "RECOMPILE"), ("SELECT a FROM dbo.T OPTION (RECOMPILE, ma|", "MAXDOP"), ("SET no|", "NOCOUNT"),
+                ("SET TRANSACTION ISOLATION LEVEL READ un|", "UNCOMMITTED"), ("SET TRANSACTION is|", "ISOLATION LEVEL"), ("DECLARE cur CURSOR FAST_FORWARD FOR se|", "SELECT"),
+                ("SELECT a FROM dbo.T WINDOW w AS (ORDER BY b ROWS be|", "BETWEEN")
+            })
+            {
+                var listed = Complete(source);
+                check(Has(listed, keyword) && listed.KeywordsOnly == true, $"only the keywords that can follow are listed: {source}");
+            }
+            check(Has(Complete("DECLARE cur CURSOR FOR\nse|"), "SELECT") && Has(Complete("GRANT SELECT ON dbo.T TO u WITH GRANT OPTION\nse|"), "SELECT"),
+                "a statement or a cursor's query may start on the next line");
+            check(Complete("SELECT SUM(a) OVER (ORDER BY b ro|").LineKeywords?.Contains("ROWS") == true && Complete("SELECT SUM(a) OVER (ORDER BY b ROWS 1 PRECEDING) ro|").LineKeywords is null,
+                "ROWS and RANGE may follow a window's ORDER BY item");
+            // A column named name or login keeps its expression list in views, procedures, constraints and indexes.
+            foreach (var expression in new[]
+            {
+                "CREATE VIEW dbo.v AS SELECT o.id FROM sys.objects o WHERE o.name = up|", "CREATE VIEW dbo.v AS SELECT name = up|",
+                "CREATE PROCEDURE dbo.p AS\nSELECT id FROM sys.objects WHERE name = up|", "CREATE TABLE dbo.T (name varchar(10), CONSTRAINT ck CHECK (name = up|",
+                "CREATE INDEX ix ON dbo.T (a) WHERE name = up|", "ALTER TABLE dbo.T ADD CONSTRAINT ck CHECK (login = up|", "ALTER VIEW dbo.v AS SELECT id FROM dbo.T WHERE name = up|"
+            })
+                check(Has(Complete(expression), "UPPER"), $"name = takes an expression outside a principal's options: {expression}");
+            check(Complete("ALTER USER app WITH NAME = ap|").Items.Count == 0 && Complete("CREATE USER app WITH DEFAULT_SCHEMA = db|").Items.Count == 0
+                && Complete("ALTER LOGIN app WITH PASSWORD = 'x', DEFAULT_DATABASE = ma|").Items.Count == 0, "a principal's name options take only a name");
+            // ALTER DATABASE's SET is its own statement in the bounds: a new line after its option may start the next statement.
+            foreach (var afterOption in new[]
+            {
+                "ALTER DATABASE db SET TRUSTWORTHY ON\nse|", "ALTER DATABASE db SET ANSI_NULLS OFF\nse|", "ALTER DATABASE db SET QUERY_STORE = ON\nse|",
+                "ALTER DATABASE db SET READ_ONLY\nse|", "ALTER DATABASE db SET RECOVERY SIMPLE\nse|"
+            })
+                check(Has(Complete(afterOption), "SELECT"), $"a statement may start after ALTER DATABASE's option: {afterOption}");
+            check(Has(Complete("ALTER DATABASE db SET TRUSTWORTHY o|"), "ON") && !Has(Complete("ALTER DATABASE db SET no|"), "NOCOUNT")
+                && Complete("ALTER TABLE dbo.T SET |").KeywordsOnly is null && Has(Complete("ALTER TABLE dbo.T REBUILD\nSET no|"), "NOCOUNT"),
+                "ALTER DATABASE's options are not a session's, and ALTER TABLE's SET takes neither");
+            check(Has(Complete("SELECT a FROM dbo.T WHERE b = 2\nop|"), "OPTION") && Complete("SELECT a FROM dbo.T WHERE b = 2\nop|").LineKeywords?.Contains("OPTION") == true,
+                "OPTION ranks ahead of OPEN on a new line after a finished query clause");
+            check(!Has(Complete("GRANT SELECT (id, co|"), "CONTROL") && Has(Complete("GRANT CREATE ta|"), "TABLE") && Has(Complete("GRANT ALTER ANY sc|"), "SCHEMA")
+                && Has(Complete("GRANT VIEW de|"), "DEFINITION"), "a GRANT's column list and its permissions' second words");
+            check(Has(Complete("ALTER TABLE dbo.T ENABLE TRIGGER al|"), "ALL") && Has(Complete("ALTER TABLE dbo.T DISABLE TRIGGER ALL\nse|"), "SELECT"),
+                "ENABLE TRIGGER takes ALL, and a statement may follow it");
+            check(Complete("WITH a AS (SELECT 1 x), b AS (SELECT TOP 5 x FROM a ORDER BY x ro|").LineKeywords is null
+                && Has(Complete("SELECT a FROM dbo.T WINDOW v AS (ORDER BY a), w AS (ORDER BY b ROWS be|"), "BETWEEN"), "a second CTE is no window; a second window is");
+            foreach (var nameOnly in new[] { "CREATE UNIQUE NONCLUSTERED INDEX ap|", "CREATE INDEX ap|", "DROP VIEW dbo.a, re|" })
+            {
+                var listed = Complete(nameOnly);
+                check(listed.Items.Count == 0 && listed.KeywordsOnly == true, $"only a name can go here, so nothing is listed: {nameOnly}");
+            }
+            check(!Has(Complete("GRANT SELECT ON re|"), "REPLACE"), "a permission's ON is no join's");
+            // A query's tail keywords are keyed after its clauses, so one letter keeps FROM, OVER and ORDER BY first.
+            bool SortsBefore(LanguageCompletionResult result, string first, string second) =>
+                result.Items.FirstOrDefault(i => i.Label == first) is { } a && result.Items.FirstOrDefault(i => i.Label == second) is { } b
+                && string.CompareOrdinal(a.SortText, b.SortText) < 0;
+            check(SortsBefore(Complete("SELECT a, b\nf|"), "FROM", "FOR JSON") && SortsBefore(Complete("SELECT a, b\no|"), "ORDER BY", "OPTION"),
+                "one letter after a select list keeps FROM ahead of FOR JSON");
+            check(Complete("UPDATE dbo.T SET a = 1 WHERE b = 2\nop|").LineKeywords?.Contains("OPTION") == true
+                && Complete("SELECT CASE WHEN a = 1 THEN 'x'\nfo|").LineKeywords is null, "OPTION follows an UPDATE; no query tail inside an open CASE");
+            check(Complete("ALTER TABLE dbo.T ENABLE TRIGGER tr1, re|").Items.Count == 0 && Complete("DROP TABLE dbo.a, re|").Items.Count == 0
+                && Complete("DROP TABLE IF EXISTS dbo.a, re|").Items.Count == 0 && Complete("CREATE SPATIAL INDEX sp|").Items.Count == 0
+                && Complete("CREATE PRIMARY XML INDEX px|").Items.Count == 0 && Complete("GRANT SELECT ON SCHEMA::sa|").Items.Count == 0,
+                "later names of a list, and more index kinds, take only a name");
+            check(!Has(Complete("ALTER DATABASE SCOPED CONFIGURATION SET pa|"), "PARSEONLY"), "a database's scoped configuration takes no session options");
+            var scoped = Complete("ALTER DATABASE SCOPED CONFIGURATION SET ma|");
+            var secondary = Complete("ALTER DATABASE SCOPED CONFIGURATION FOR SECONDARY SET pa|");
+            var scopedValue = Complete("ALTER DATABASE SCOPED CONFIGURATION SET LEGACY_CARDINALITY_ESTIMATION = o|");
+            check(Has(scoped, "MAXDOP") && scoped.KeywordsOnly == true && Has(secondary, "PARAMETER_SNIFFING") && secondary.KeywordsOnly == true
+                && Has(scopedValue, "ON") && Has(scopedValue, "OFF") && scopedValue.KeywordsOnly == true && !Has(scopedValue, "OPENJSON"),
+                "a scoped configuration's options and values");
+            check(!Has(Complete("ALTER DATABASE SCOPED CONFIGURATION SET cl|"), "CLEAR PROCEDURE_CACHE") && Has(Complete("ALTER DATABASE SCOPED CONFIGURATION cl|"), "CLEAR PROCEDURE_CACHE")
+                && Has(Complete("ALTER DATABASE SCOPED CONFIGURATION se|"), "SET") && Has(Complete("ALTER DATABASE SCOPED CONFIGURATION FOR SECONDARY se|"), "SET")
+                && !Has(Complete("ALTER DATABASE SCOPED CONFIGURATION SET MAXDOP = o|"), "ON"), "CLEAR PROCEDURE_CACHE follows CONFIGURATION, not SET");
+            // SET STATISTICS IO ON is a session option, not CREATE STATISTICS' ON; a join on a table named Statistics is a join.
+            foreach (var sql in new[] { "SET STATISTICS IO ON\nse|", "SET STATISTICS TIME ON\nse|", "SET STATISTICS IO, TIME ON\nse|" })
+                check(Has(Complete(sql), "SELECT") && MayStart(sql), "a statement follows " + sql);
+            check(Has(Complete("SET STATISTICS IO ON se|"), "SERVERPROPERTY"), "SET STATISTICS IO ON se reads like SET NOCOUNT ON se, no object site");
+            check(Has(Complete("SELECT * FROM dbo.Orders o JOIN dbo.Statistics s ON re|"), "REPLACE"),
+                "a join on a table named Statistics");
+            check(Complete("DECLARE @t TABLE (id int)\nSELECT a FROM dbo.T WHERE b = 1\nop|").LineKeywords?.Contains("OPTION") == true,
+                "a query after an unsplit table variable's DECLARE takes OPTION");
+            check(!Has(Complete("DROP INDEX ix1 ON dbo.T, ix2 ON db|"), "DB_NAME") && Has(Complete("CREATE EVENT NOTIFICATION n ON DATABASE fo|"), "FOR")
+                && !Has(Complete("CREATE EVENT NOTIFICATION n ON DATABASE fo|"), "FORMAT"), "a dropped list's second ON and an event notification's FOR");
+            // A statement that ends in a keyword lets the next line start one, so Enter accepts the starter, not a function.
+            foreach (var (prefix, starter) in new[]
+            {
+                ("GRANT SELECT ON dbo.T TO public", "GRANT"), ("DENY SELECT ON dbo.T TO app, public", "DELETE"), ("REVOKE SELECT ON dbo.T FROM public", "SELECT"),
+                ("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", "BEGIN"), ("CREATE LOGIN app WITH PASSWORD = 'x', CHECK_POLICY = OFF", "USE"),
+                ("ALTER LOGIN app WITH CHECK_POLICY = OFF", "BEGIN"), ("ALTER LOGIN app WITH CHECK_EXPIRATION = ON", "SELECT"), ("REVERT", "SELECT"),
+                ("EXEC sp_configure 'show advanced options', 1\nRECONFIGURE", "EXEC"), ("ALTER DATABASE db SET RECOVERY FULL", "USE"),
+                ("UPDATE STATISTICS dbo.T WITH SAMPLE 50 PERCENT", "UPDATE"), ("ALTER INDEX ix ON dbo.T REBUILD PARTITION = ALL", "UPDATE"),
+                ("ALTER TABLE dbo.T REBUILD PARTITION = ALL", "SELECT"), ("CLOSE ALL", "SELECT"), ("CLOSE MASTER KEY", "SELECT"),
+                ("ALTER TABLE dbo.T ADD b int NULL DEFAULT 0 WITH VALUES", "SELECT"), ("SELECT a FROM dbo.T FOR BROWSE", "SELECT"),
+                ("ALTER DATABASE db MODIFY FILEGROUP fg DEFAULT", "SELECT"), ("CREATE FULLTEXT CATALOG ft AS DEFAULT", "SELECT"),
+                ("ALTER QUEUE q WITH STATUS = ON", "SELECT"), ("SHUTDOWN", "SELECT"),
+            })
+            {
+                var sql = prefix + "\n" + starter[..2].ToLowerInvariant() + "|";
+                check(Has(Complete(sql), starter) && MayStart(sql), "a statement may start after " + prefix);
+            }
+            check(!MayStart("SELECT TOP 10 PERCENT\nco|") && !MayStart("CREATE MASTER KEY\nen|"), "a TOP's PERCENT and an unfinished MASTER KEY go on");
+            check(Complete("CREATE FULLTEXT INDEX ON dbo.T (a) KEY INDEX pk ON ca|").Items.Count == 0 && Complete("CREATE FULLTEXT INDEX ON dbo.T (a) KEY INDEX p|").Items.Count == 0,
+                "a full-text index's KEY INDEX and catalogue take only a name");
+            check(Has(Complete("CREATE EVENT NOTIFICATION n ON SERVER fo|"), "FOR") && Has(Complete("CREATE EVENT NOTIFICATION n ON QUEUE q fo|"), "FOR")
+                && Has(Complete("CREATE EVENT NOTIFICATION n ON da|"), "DATABASE") && !Has(Complete("CREATE EVENT NOTIFICATION n ON da|"), "DATEADD")
+                && Has(Complete("CREATE EVENT NOTIFICATION n ON DATABASE WITH FAN_IN fo|"), "FOR"), "an event notification's scopes");
+            check(Has(Complete("ALTER DATABASE SCOPED CONFIGURATION FOR se|"), "SECONDARY") && Has(Complete("ALTER DATABASE SCOPED CONFIGURATION CLEAR p|"), "PROCEDURE_CACHE")
+                && Has(Complete("ALTER DATABASE SCOPED CONFIGURATION SET ELEVATE_ONLINE = w|"), "WHEN_SUPPORTED")
+                && !Has(Complete("ALTER DATABASE SCOPED CONFIGURATION SET PAUSED_RESUMABLE_INDEX_ABORT_DURATION_MINUTES = o|"), "ON"), "a scoped configuration's other words");
+            check(Has(Complete("SET STATISTICS IO, TIME o|"), "ON") && Has(Complete("SET ANSI_NULLS, QUOTED_IDENTIFIER of|"), "OFF"), "a list of switches takes ON or OFF");
+            check(Has(Complete("CREATE STATISTICS st ON dbo.T (a) WITH fu|"), "FULLSCAN") && Has(Complete("CREATE STATISTICS st ON dbo.T (a) WITH FULLSCAN, no|"), "NORECOMPUTE"),
+                "statistics' options");
+            check(Has(Complete("CREATE LOGIN app WITH PASSWORD = 'x', CHECK_EXPIRATION = ON, ch|"), "CHECK_POLICY") && !Has(Complete("CREATE LOGIN app WITH PASSWORD = 'x', ch|"), "CHOOSE"),
+                "a login's later options");
+            check(!Has(Complete("CREATE EVENT SESSION s ON SERVER fo|"), "FOR") && !Has(Complete("CREATE EVENT SESSION s ON SERVER wi|"), "WITH FAN_IN")
+                && Has(Complete("CREATE EVENT NOTIFICATION n ON QUEUE dbo.q fo|"), "FOR") && Has(Complete("DROP EVENT NOTIFICATION n ON da|"), "DATABASE")
+                && !Has(Complete("DROP EVENT NOTIFICATION n ON da|"), "DATEADD"), "an event notification's words, not an event session's");
+            // Another statement's WITH, which the bounds do not split from a login's or statistics', takes none of their options.
+            foreach (var sql in new[] { "ALTER LOGIN app ENABLE\nRAISERROR ('x', 16, 1) WITH no|", "CREATE STATISTICS st ON dbo.T (a)\nRAISERROR ('x', 16, 1) WITH no|",
+                "ALTER LOGIN app WITH PASSWORD = 'x'\nDBCC CHECKDB WITH no|", "ALTER LOGIN app WITH PASSWORD = 'x'\nBACKUP DATABASE db TO DISK = 'a', no|",
+                "CREATE STATISTICS st ON dbo.T (a) WITH FULLSCAN\nDBCC SHOW_STATISTICS ('dbo.T', st) WITH no|" })
+                check(!Has(Complete(sql), "NO CREDENTIAL") && !Has(Complete(sql), "NORECOMPUTE"), "another statement's WITH: " + sql);
+            foreach (var (prefix, starter) in new[] { ("ALTER DATABASE SCOPED CONFIGURATION SET PARAMETER_SNIFFING = PRIMARY", "SELECT"),
+                ("ALTER TABLE dbo.T ALTER COLUMN c DROP ROWGUIDCOL", "SELECT"), ("EXEC dbo.p DEFAULT", "SELECT"), ("DROP MASTER KEY", "SELECT"), ("SETUSER", "SELECT"),
+                ("ALTER TABLE dbo.T ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES dbo.U (a) NOT FOR REPLICATION", "SELECT") })
+                check(MayStart(prefix + "\nse|"), "a statement may start after " + prefix);
+            check(Has(Complete("SET ANSI_NULLS, qu|"), "QUOTED_IDENTIFIER") && Has(Complete("SET STATISTICS IO, ti|"), "TIME") && !Has(Complete("SET ANSI_NULLS, qu|"), "QUOTENAME"),
+                "a list of switches takes the next switch");
+            check(Has(Complete("UPDATE STATISTICS dbo.T WITH fu|"), "FULLSCAN") && Has(Complete("UPDATE STATISTICS dbo.T WITH FULLSCAN, no|"), "NORECOMPUTE")
+                && Has(Complete("CREATE STATISTICS st ON dbo.T (a) WHERE a > 1 WITH fu|"), "FULLSCAN"), "UPDATE STATISTICS' and a filtered statistics' options");
+            check(Has(Complete("CREATE LOGIN app WITH PASSWORD = 'x', CHECK_POLICY = o|"), "ON") && Has(Complete("CREATE USER u WITH de|"), "DEFAULT_SCHEMA")
+                && Has(Complete("ALTER USER u WITH DEFAULT_SCHEMA = dbo, na|"), "NAME"), "a login's switches and a user's options");
+            check(Complete("GRANT SELECT ON dbo.T TO public, re|").Items.Count == 0 && Complete("REVOKE SELECT ON dbo.T FROM public, re|").Items.Count == 0,
+                "a principal list after public takes only a name");
+            // A new line after a table source or a finished column definition may start a statement.
+            check(MayStart("SELECT * FROM dbo.T\nex|") && Has(Complete("SELECT * FROM dbo.T\nex|"), "EXEC") && Has(Complete("SELECT * FROM dbo.T\nin|"), "INNER JOIN")
+                && MayStart("ALTER TABLE dbo.T ADD c int NOT NULL\nin|") && Has(Complete("ALTER TABLE dbo.T ADD c int NOT NULL\nin|"), "INSERT")
+                && !MayStart("CREATE TABLE dbo.T (a int\nnu|") && !MayStart("CREATE VIEW v AS SELECT * FROM dbo.T\nex|"), "a statement after a table source or a column");
+            check(!MayStart("ALTER TABLE dbo.T ADD c int\nCONSTRAINT df\nde|") && !MayStart("ALTER TABLE dbo.T ADD CONSTRAINT pk\npr|"), "a constraint's name is followed by its kind");
+            foreach (var sql in new[] { "ALTER TABLE dbo.T NOCHECK CONSTRAINT fk", "ALTER TABLE dbo.T CHECK CONSTRAINT fk", "ALTER TABLE dbo.T DROP CONSTRAINT fk" })
+                check(MayStart(sql + Environment.NewLine + "se|"), "a statement may start after " + sql);
+            check(!Has(Complete("CREATE LOGIN app WITH PASSWORD = 'x'\nSHUTDOWN WITH no|"), "NO CREDENTIAL") && !Has(Complete("CREATE LOGIN app WITH PASSWORD = 'x'\nEND CONVERSATION @h WITH cl|"), "CHECK_POLICY")
+                && Has(Complete("ALTER LOGIN app WITH CHECK_POLICY = OFF, CHECK_EXPIRATION = of|"), "OFF"), "a login's options stop at another statement and go on after OFF");
+            check(Complete("CREATE STATISTICS st ON dbo.T (a) WHERE a > 1 WITH fu|").NameFollowers is null && Has(Complete("CREATE STATISTICS st ON dbo.T (a) WITH SAMPLE 10 pe|"), "PERCENT")
+                && Has(Complete("CREATE STATISTICS st ON dbo.T (a) WITH INCREMENTAL = o|"), "ON") && Has(Complete("UPDATE STATISTICS dbo.T WITH PERSIST_SAMPLE_PERCENT = o|"), "OFF"),
+                "statistics' sample units and switches");
+            check(Has(Complete("DROP EVENT NOTIFICATION n, m ON da|"), "DATABASE") && Complete("CREATE EVENT NOTIFICATION n ON QUEUE qu|").Items.Count == 0, "event notifications' lists and queues");
+            check(MayStart("ALTER TABLE dbo.T ADD c int PRIMARY KEY\nin|") && MayStart("ALTER TABLE dbo.T ADD c int IDENTITY\nin|") && MayStart("ALTER TABLE dbo.T ADD c int UNIQUE\nin|")
+                && !MayStart("ALTER TABLE dbo.T ADD CONSTRAINT pk PRIMARY KEY\ncl|") && Has(Complete("BEGIN ALTER TABLE dbo.T ADD c int NULL\nen|"), "END")
+                && MayStart("CREATE TABLE dbo.T (a int) ON PRIMARY\nse|"), "a column's last option, END and a filegroup end a statement");
+            foreach (var sql in new[] { "ALTER TABLE dbo.T ADD c int CONSTRAINT pk PRIMARY KEY", "ALTER TABLE dbo.T ADD c int CONSTRAINT uq UNIQUE",
+                "ALTER TABLE dbo.T ADD CONSTRAINT ck CHECK (c > 0), d int IDENTITY", "ALTER TABLE dbo.T DROP CONSTRAINT a, CONSTRAINT b", "ALTER TABLE dbo.T DROP COLUMN a, CONSTRAINT b",
+                "CREATE TABLE dbo.T (a int) ON PRIMARY TEXTIMAGE_ON PRIMARY" })
+                check(MayStart(sql + "\nse|"), "a statement may start after " + sql);
+            foreach (var sql in new[] { "ALTER TABLE dbo.T ADD PRIMARY KEY", "ALTER TABLE dbo.T ADD UNIQUE", "ALTER TABLE dbo.T ADD c int NULL, PRIMARY KEY" })
+                check(!MayStart(sql + "\ncl|"), "a table constraint's columns follow " + sql);
+            check(!Has(Complete("CREATE LOGIN app WITH PASSWORD = 'x'\nREVERT WITH co|"), "CHECK_POLICY"),
+                "REVERT's WITH is no login's");
+            check(Has(Complete("GRANT SELECT ON queue t|"), "TO") && Has(Complete("CREATE INDEX ix ON queue (a)\nwh|"), "WHERE"), "a table named queue is a table");
+            check(Complete("CREATE USER app FROM LOGIN app\ngr|").ContinuesQuery is null && Complete("SELECT a FROM dbo.T\ngr|").ContinuesQuery == true,
+                "a login's FROM is no query's");
+            check(MayStart("ALTER TABLE dbo.T ALTER COLUMN c ADD ROWGUIDCOL\nse|") && Has(Complete("CREATE USER send FOR LOGIN send WITH de|"), "DEFAULT_SCHEMA")
+                && Has(Complete("CREATE LOGIN go WITH pa|"), "PASSWORD"), "ADD ROWGUIDCOL ends a statement; a principal named like a statement word keeps its options");
+            foreach (var sql in new[] { "CREATE LOGIN [d\\u] FROM WINDOWS\ncr|", "RESTORE DATABASE d FROM bak\ngr|", "GET CONVERSATION GROUP @g FROM dbo.q\ncr|" })
+                check(Complete(sql).ContinuesQuery is null, "no query goes on after " + sql);
+            check(!Has(Complete("CREATE USER u WITHOUT LOGIN\nREVERT WITH |"), "DEFAULT_SCHEMA") && !Has(Complete("CREATE USER u WITHOUT LOGIN\nRAISERROR ('x', 16, 1) WITH |"), "DEFAULT_SCHEMA")
+                && Has(Complete("UPDATE STATISTICS dbo.send WITH fu|"), "FULLSCAN") && Has(Complete("CREATE STATISTICS st ON dbo.send (a) WITH fu|"), "FULLSCAN"),
+                "only an owner's own name skips the statement words");
+            check(Complete("DROP SIGNATURE FROM dbo.p BY CERTIFICATE c\ngr|").ContinuesQuery is null, "DROP SIGNATURE's FROM is no query's");
+            check(Complete("DROP TABLE #t\nRECEIVE * FROM dbo.q\nwh|").ContinuesQuery == true
+                && !Has(Complete("CREATE LOGIN app WITH PASSWORD = 'x'\nWAITFOR (RECEIVE TOP (1) * FROM dbo.q), TIMEOUT 100\nWITH |"), "DEFAULT_DATABASE"),
+                "a RECEIVE after DDL reads a queue, and WAITFOR is another statement");
+            check(Complete("CREATE STATISTICS st ON dbo.T (a)\nwh|").LineKeywords is { } statsLine && statsLine.Contains("WHERE") && !statsLine.Contains("INCLUDE"),
+                "statistics take WHERE, not INCLUDE");
+            // OPTION is an UPDATE's, DELETE's or MERGE's hint, not UPDATE STATISTICS', IF UPDATE()'s, a cursor's FOR UPDATE's or a cursor query's.
+            check(Complete("UPDATE STATISTICS dbo.T\nop|").LineKeywords is null && Complete("IF UPDATE(a)\nop|").LineKeywords is null
+                && Complete("DECLARE c CURSOR FOR SELECT a FROM dbo.T FOR UPDATE OF a\nop|").LineKeywords is null
+                && Complete("DECLARE c CURSOR FOR SELECT a FROM dbo.T WHERE b = 1\nop|").LineKeywords is null
+                && Complete("WITH c AS (SELECT 1 x) UPDATE dbo.T SET a = 1 WHERE b = 2\nop|").LineKeywords?.Contains("OPTION") == true
+                && Complete("WITH c AS (SELECT 1 x) SELECT x FROM c WHERE x = 1\nop|").LineKeywords?.Contains("OPTION") == true,
+                "OPTION follows only a statement that takes a hint");
+            check(Has(Complete("REVOKE CREATE TABLE fr|"), "FROM") && Has(Complete("REVOKE SELECT fr|"), "FROM") && Has(Complete("GRANT VIEW DATABASE st|"), "STATE")
+                && Has(Complete("GRANT VIEW SERVER st|"), "STATE") && Has(Complete("GRANT SELECT ON dbo.T (a, b) t|"), "TO") && Has(Complete("GRANT SELECT (a, b) o|"), "ON")
+                && Has(Complete("REVOKE SELECT ON dbo.T (a) fr|"), "FROM"), "REVOKE's FROM, VIEW ... STATE and a column list's ON or TO");
+            foreach (var sql in new[] { "CREATE TRIGGER dbo.tr ON db|", "CREATE OR ALTER TRIGGER dbo.tr ON db|", "DISABLE TRIGGER dbo.tr ON db|", "ALTER INDEX ALL ON db|",
+                "DROP INDEX IF EXISTS ix ON db|", "ENABLE TRIGGER tr1, tr2 ON db|", "CREATE STATISTICS st ON db|", "CREATE FULLTEXT INDEX ON db|" })
+                check(!Has(Complete(sql), "DB_NAME"), "a table follows this ON: " + sql);
+            check(Complete("DROP INDEX ix ON dbo.T, re|").Items.Count == 0 && Complete("CREATE JSON INDEX js|").Items.Count == 0
+                && Complete("CREATE SELECTIVE XML INDEX sx|").Items.Count == 0 && Complete("CREATE VECTOR INDEX ve|").Items.Count == 0,
+                "the next dropped index and more index kinds take only a name");
+            check(Complete("CREATE INDEX ix ON dbo.T (a)\nwh|").LineKeywords?.Contains("WHERE") == true
+                && Complete("CREATE INDEX ix ON dbo.T (a) INCLUDE (b)\nwh|").LineKeywords?.Contains("INCLUDE") == false
+                && Complete("CREATE TRIGGER tr ON dbo.T (a)\nwh|").LineKeywords is null
+                && Has(Complete("CREATE TRIGGER ddl ON DATABASE fo|"), "FOR") && !Has(Complete("CREATE TRIGGER ddl ON DATABASE fo|"), "FORMAT")
+                && Has(Complete("CREATE TRIGGER ddl ON ALL SERVER af|"), "AFTER"), "a filtered index's WHERE and a database trigger's FOR");
+            check(Has(Complete("GRANT cr|"), "CREATE TABLE") && Has(Complete("GRANT CREATE TABLE t|"), "TO") && Has(Complete("GRANT VIEW DATABASE STATE t|"), "TO"),
+                "GRANT's two- and three-word permissions");
+            check(Has(Complete("CREATE TABLE dbo.T (returns in|"), "INT") && Has(Complete("ALTER TABLE dbo.T ADD returns in|"), "INT"), "a column named returns takes a type");
+            check(!Has(Complete("CREATE INDEX ix ON db|"), "DB_NAME") && !Has(Complete("ALTER TABLE dbo.T DISABLE TRIGGER ALL ON da|"), "DATEADD")
+                && Has(Complete("DISABLE TRIGGER ALL ON DATABASE\nse|"), "SELECT"), "an index's or a trigger's ON names a table");
+            check(Has(Complete("CREATE FUNCTION dbo.f () RETURNS ta|"), "TABLE"), "an inline function's RETURNS may take TABLE");
+            check(MayStart("CREATE PROCEDURE dbo.p AS RETURN\nSELECT a FROM dbo.T WHERE b = 1\nse|"), "a procedure's RETURN is no inline function's query");
+            check(Has(Complete("SELECT a FROM (SELECT o.total AS Gross FROM dbo.Orders o) AS d INNER MERGE JOIN dbo.Lines l ON l.x = d.|"), "[Gross]")
+                && Has(Complete("SELECT a FROM (SELECT o.total AS Gross FROM dbo.Orders o) AS d LEFT OUTER MERGE JOIN dbo.Lines l ON l.x = d.|"), "[Gross]"),
+                "a MERGE join hint does not split the query, so its earlier sources stay in scope");
+
             var stmtStart = Complete("|");
             check(Has(stmtStart, "SELECT") && Has(stmtStart, "WITH") && Has(stmtStart, "DECLARE") && !Has(stmtStart, "WHERE"),
                 "StatementStart completes statement-starting keywords");

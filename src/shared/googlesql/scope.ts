@@ -3,7 +3,7 @@
 // by UNION, INTERSECT and EXCEPT, each block's FROM items (tables with their aliases, subqueries, UNNEST, joins), its select
 // list's column names, WITH queries, and the targets of UPDATE, DELETE, MERGE and INSERT. Text it does not understand gives
 // fewer names, never an error. The model it fills is src/shared/completion/model.ts, which every engine shares.
-import type { CompletionRead, CompletionSite, CompletionWord, CteScope, HoverRead, QueryScope, QueryShape, ScopeSource } from '../completion/model'
+import type { CompletionRead, CompletionSite, CompletionWord, CteScope, HoverRead, OpenBlocks, QueryScope, QueryShape, ScopeSource } from '../completion/model'
 import { googleSqlReservedKeywords } from './catalog'
 import { googleSqlCallContext, scanGoogleSql, type GoogleSqlToken } from './lexer'
 
@@ -11,7 +11,7 @@ interface Tok extends GoogleSqlToken { readonly text: string; readonly upper: st
 
 const reserved: ReadonlySet<string> = new Set(googleSqlReservedKeywords)
 /** Words after which a name is a table or routine: FROM and JOIN, CALL, and the targets of DML and TABLE statements. */
-const objectWords = new Set(['FROM', 'JOIN', 'UPDATE', 'INTO', 'TABLE', 'MERGE', 'CALL'])
+const objectWords = new Set(['FROM', 'JOIN', 'UPDATE', 'DELETE', 'INTO', 'TABLE', 'MERGE', 'CALL'])
 const joinWords = new Set(['JOIN', 'INNER', 'LEFT', 'RIGHT', 'FULL', 'CROSS', 'NATURAL', 'OUTER'])
 const setWords = new Set(['UNION', 'INTERSECT', 'EXCEPT'])
 /** Words that end a FROM clause at its block's level. */
@@ -800,6 +800,333 @@ function hasFromAlias(statement: Statement, before: number, open: number, first:
   return true
 }
 
+/** Whether `open` opens a table's column list (`CREATE TABLE d.t (`) or a routine's parameters (`CREATE FUNCTION d.f(`). */
+function opensDefinition(statement: Statement, open: number): 'table' | 'routine' | undefined {
+  const { toks } = statement
+  let at = open - 1
+  // Only the defined object's dotted name stands between the keyword and `(`: `d.t OPTIONS(` is an option list.
+  while (at >= 0 && !isWord(toks[at], 'TABLE', 'FUNCTION', 'PROCEDURE') && (isName(toks[at]) || isPunct(toks[at], '.') || isPunct(toks[at], '-'))) {
+    // CREATE TABLE IF NOT EXISTS d.t (
+    if (isName(toks[at]) && isWord(toks[at - 1], 'EXISTS') && isWord(toks[at - 2], 'NOT') && isWord(toks[at - 3], 'IF')) { at -= 4; break }
+    if (isName(toks[at]) && isName(toks[at - 1]) && !isWord(toks[at - 1], 'TABLE', 'FUNCTION', 'PROCEDURE')) return
+    at--
+  }
+  if (at < 0 || at === open - 1) return
+  return isWord(toks[at], 'TABLE') ? 'table' : isWord(toks[at], 'FUNCTION', 'PROCEDURE') ? 'routine' : undefined
+}
+
+/**
+ * Where a new column's name goes: first in a table's definition or after a comma there (`CREATE TABLE d.t (a INT64, |`), and
+ * after `ADD COLUMN` (`ALTER TABLE d.t ADD COLUMN |`, `ADD COLUMN IF NOT EXISTS |`); also a routine's parameter, a renamed name
+ * after `RENAME ... TO`, and an option's name at the start of an `OPTIONS(` entry.
+ */
+function columnNamePlace(statement: Statement, first: number, open: number): 'definition' | 'added' | 'parameter' | 'renamed' | 'option' | undefined {
+  const { toks } = statement
+  const before = prevAtLevel(statement, first, open)
+  if (open >= 0) {
+    // An option's name starts each entry of `OPTIONS(`: `OPTIONS(description = 'x', |`.
+    if (isWord(toks[open - 1], 'OPTIONS') && (before < 0 || isPunct(toks[before], ','))) return 'option'
+    const kind = opensDefinition(statement, open)
+    // A procedure's parameter may take its mode first: `CREATE PROCEDURE d.p(OUT x INT64)`.
+    const mode = kind === 'routine' && before >= 0 && isWord(toks[before], 'IN', 'OUT', 'INOUT') ? prevAtLevel(statement, before, open) : before
+    if (!(mode < 0 || isPunct(toks[mode], ','))) return
+    return kind === 'table' && mode === before ? 'definition' : kind === 'routine' ? 'parameter' : undefined
+  }
+  if (before < 0) return
+  if (isWord(toks[before], 'TO')) {
+    // RENAME TO |, RENAME COLUMN a TO |
+    const at = prevAtLevel(statement, before, open)
+    if (isWord(toks[at], 'RENAME')) return 'renamed'
+    let column = at >= 0 && isName(toks[at]) ? prevAtLevel(statement, at, open) : -1
+    // RENAME COLUMN IF EXISTS a TO |
+    if (column >= 0 && isWord(toks[column], 'EXISTS') && isWord(toks[prevAtLevel(statement, column, open)], 'IF')) column = prevAtLevel(statement, prevAtLevel(statement, column, open), open)
+    return column >= 0 && isWord(toks[column], 'COLUMN') && isWord(toks[prevAtLevel(statement, column, open)], 'RENAME') ? 'renamed' : undefined
+  }
+  if (isWord(toks[before], 'COLUMN')) return isWord(toks[prevAtLevel(statement, before, open)], 'ADD') ? 'added' : undefined
+  if (!isWord(toks[before], 'EXISTS')) return
+  const not = prevAtLevel(statement, before, open), ifWord = not >= 0 ? prevAtLevel(statement, not, open) : -1
+  const column = ifWord >= 0 ? prevAtLevel(statement, ifWord, open) : -1
+  return isWord(toks[not], 'NOT') && isWord(toks[ifWord], 'IF') && column >= 0 && isWord(toks[column], 'COLUMN') && isWord(toks[prevAtLevel(statement, column, open)], 'ADD') ? 'added' : undefined
+}
+
+/**
+ * Whether the name at `first` is a data type: after a declared variable (`DECLARE x |`, `DECLARE x, y |`), a column's name in a
+ * table's definition (`CREATE TABLE d.t (a INT64, b |`) or after `ADD COLUMN`, a routine's parameter (`CREATE FUNCTION d.f(x |`,
+ * `CREATE PROCEDURE d.p(OUT x |`), after RETURNS or `SET DATA TYPE`, and a field's name in `STRUCT<a |`.
+ */
+function isTypePosition(statement: Statement, first: number, open: number): boolean {
+  const { toks } = statement
+  const previous = prevAtLevel(statement, first, open)
+  if (previous < 0) return false
+  if (isWord(toks[previous], 'RETURNS')) {
+    // Only after a routine's parameter list: a table named returns (`FROM sales.returns in`) is no header.
+    const group = prevAtLevel(statement, previous, open)
+    const paren = isPunct(toks[group], '(') ? group : isPunct(toks[group], ')') ? statement.match[group] ?? -1 : -1
+    return paren >= 0 && opensDefinition(statement, paren) === 'routine'
+  }
+  if (isWord(toks[previous], 'TYPE')) {
+    const data = prevAtLevel(statement, previous, open)
+    return data >= 0 && isWord(toks[data], 'DATA') && isWord(toks[prevAtLevel(statement, data, open)], 'SET')
+  }
+  // ARRAY<| holds a type; STRUCT<| and TABLE<| a field's name first.
+  if (isPunct(toks[previous], '<')) return isWord(toks[prevAtLevel(statement, previous, open)], 'ARRAY')
+  const name = previous
+  if (!isName(toks[name])) return false
+  const before = prevAtLevel(statement, name, open)
+  if (before >= 0 && isPunct(toks[before], '<', ',') && inStructFields(statement, before, open)) return true
+  if (open < 0) {
+    if (columnNamePlace(statement, name, open) === 'added') return true
+    let at = before
+    while (at >= 0 && !isWord(toks[at], 'DECLARE') && (isPunct(toks[at], ',') || isName(toks[at]))) at = prevAtLevel(statement, at, open)
+    return at >= 0 && isWord(toks[at], 'DECLARE') && (before === at || isPunct(toks[before], ','))
+  }
+  const kind = opensDefinition(statement, open)
+  // A procedure's parameter mode comes before the name: `(OUT x` has its name next.
+  if (kind === 'routine' && isWord(toks[name], 'IN', 'OUT', 'INOUT') && (before < 0 || isPunct(toks[before], ','))) return false
+  if (kind === 'routine' && before >= 0 && isWord(toks[before], 'IN', 'OUT', 'INOUT')) {
+    const mode = prevAtLevel(statement, before, open)
+    return mode < 0 || isPunct(toks[mode], ',')
+  }
+  return (before < 0 || isPunct(toks[before], ',')) && kind !== undefined
+}
+
+/** Whether `at`, a `<` or a comma, is inside `STRUCT<`'s field list at its level: a field's name follows it. */
+function inStructFields(statement: Statement, at: number, open: number): boolean {
+  const { toks } = statement
+  let depth = 0
+  for (let i = at; i >= 0; i = prevAtLevel(statement, i, open)) {
+    if (isPunct(toks[i], '>')) depth++
+    else if (isPunct(toks[i], '<') && depth-- === 0) {
+      const before = prevAtLevel(statement, i, open)
+      return before >= 0 && isWord(toks[before], 'STRUCT', 'TABLE')
+    } else if (isPunct(toks[i], ';')) return false
+  }
+  return false
+}
+
+const columnOptions = ['NOT NULL', 'DEFAULT', 'OPTIONS', 'COLLATE', 'PRIMARY KEY', 'REFERENCES']
+const mergeActions = ['UPDATE SET', 'DELETE', 'INSERT']
+/** What follows a table constraint's column list: `PRIMARY KEY (a) NOT ENFORCED`. */
+const constraintTails = ['NOT ENFORCED', 'ENFORCED']
+/** Words after which a column's definition needs more before an option: an expression, a name, a parenthesis. */
+const optionBlockers = new Set(['DEFAULT', 'COLLATE', 'REFERENCES', 'OPTIONS', 'PRIMARY', 'FOREIGN', 'AS', 'AND', 'OR'])
+
+/**
+ * The only keywords that can come at `first`: a column's options after its type (`CREATE TABLE d.t (a INT64 |`,
+ * `ALTER TABLE d.t ADD COLUMN a STRING |`), NULL after its NOT, DEFAULT after a declared variable's type, ENFORCED after a
+ * table constraint's column list (`PRIMARY KEY (a) NOT |`), and a MERGE's actions after `WHEN [NOT] MATCHED ... THEN`.
+ */
+function keywordsAt(statement: Statement, first: number, open: number): readonly string[] | undefined {
+  const { toks } = statement
+  const previous = prevAtLevel(statement, first, open)
+  if (previous < 0) return
+  if (isWord(toks[previous], 'THEN') && open < 0 && isWord(toks[0], 'MERGE')) {
+    for (let at = prevAtLevel(statement, previous, open); at >= 0; at = prevAtLevel(statement, at, open)) {
+      if (isWord(toks[at], 'THEN', 'CASE', 'END')) return
+      if (isWord(toks[at], 'WHEN')) {
+        const next = isWord(toks[at + 1], 'NOT') ? at + 2 : at + 1
+        return isWord(toks[next], 'MATCHED') ? mergeActions : undefined
+      }
+    }
+    return
+  }
+  const token = toks[previous]
+  if (nameOnlyAt(statement, previous, open)) return []
+  const alterWords = alterTableKeywordsAt(statement, previous, open)
+  if (alterWords) return alterWords
+  const frame = windowFrameKeywordsAt(statement, previous, open)
+  if (frame) return frame
+  const columnTails = columnConstraintTailsAt(statement, previous, first, open)
+  if (columnTails) return columnTails
+  if (open < 0) {
+    const tails = addedConstraintTails(statement, previous, first)
+    if (tails) return tails
+  }
+  // A closed parenthesis shows at this level as its `(` (`NUMERIC(10, 2) |`).
+  if (token.kind === 'punctuation' && !isPunct(token, '>') && !isClosedGroup(statement, previous, first)) return
+  if (token.kind === 'word' && optionBlockers.has(token.upper)) return
+  // Walk back over the definition to its start: the column list's `(` or comma, ADD COLUMN [IF NOT EXISTS], or DECLARE's names.
+  let angles = 0, at = previous
+  for (; at >= 0; at = prevAtLevel(statement, at, open)) {
+    if (isPunct(toks[at], '>')) angles++
+    else if (isPunct(toks[at], '<')) angles--
+    else if (angles === 0 && (isPunct(toks[at], ',', ';') || isWord(toks[at], 'COLUMN', 'EXISTS', 'DECLARE'))) break
+  }
+  const name = at < 0 ? open + 1 : at + 1
+  const typeAt = name + 1
+  // A table constraint (`PRIMARY KEY (a)`, `CONSTRAINT fk FOREIGN KEY ...`) is no column; after its column list it is enforced or not.
+  if (isWord(toks[name], 'PRIMARY', 'FOREIGN', 'CONSTRAINT')) {
+    if (open < 0 || !(at < 0 || isPunct(toks[at], ',')) || opensDefinition(statement, open) !== 'table') return
+    return constraintTailsAt(statement, previous, first, open)
+  }
+  if (!isName(toks[name]) || typeAt > previous || !isName(toks[typeAt])) return
+  const options = isWord(token, 'NOT') ? ['NULL'] : columnOptions
+  if (open >= 0) return (at < 0 || isPunct(toks[at], ',')) && opensDefinition(statement, open) === 'table' ? options : undefined
+  if (at >= 0 && isWord(toks[at], 'DECLARE')) {
+    // DEFAULT once: `DECLARE a INT64 DEFAULT 1 |` takes no second one.
+    for (let i = typeAt; i <= previous; i++) if (isWord(toks[i], 'DEFAULT')) return
+    return isWord(token, 'NOT') ? undefined : ['DEFAULT']
+  }
+  return at >= 0 && columnNamePlace(statement, name, open) === 'added' ? options : undefined
+}
+
+/** After `ALTER TABLE ... ADD [CONSTRAINT c] PRIMARY KEY (a) |` or its FOREIGN KEY: REFERENCES, ENFORCED or NOT ENFORCED (`constraintTailsAt`). */
+function addedConstraintTails(statement: Statement, previous: number, first: number): readonly string[] | undefined {
+  const { toks } = statement
+  for (let at = previous; at >= 0; at = prevAtLevel(statement, at, -1)) {
+    if (isPunct(toks[at], ',', ';')) return
+    if (!isWord(toks[at], 'PRIMARY', 'FOREIGN', 'CONSTRAINT') || !isWord(toks[prevAtLevel(statement, at, -1)], 'ADD')) continue
+    return constraintTailsAt(statement, previous, first, -1)
+  }
+  return undefined
+}
+
+/**
+ * After a table constraint's closed column list: REFERENCES after a FOREIGN KEY's, and after a PRIMARY KEY's or the referenced
+ * table's (`REFERENCES d.t (a) |`) ENFORCED or NOT ENFORCED; ENFORCED after their NOT.
+ */
+function constraintTailsAt(statement: Statement, previous: number, first: number, open: number): readonly string[] | undefined {
+  const { toks } = statement
+  const not = isWord(toks[previous], 'NOT')
+  const group = not ? prevAtLevel(statement, previous, open) : previous
+  if (group < 0 || !isClosedGroup(statement, group, first)) return
+  const before = prevAtLevel(statement, group, open)
+  if (isWord(toks[before], 'KEY')) {
+    const kind = prevAtLevel(statement, before, open)
+    if (isWord(toks[kind], 'FOREIGN')) return not ? [] : ['REFERENCES']
+    return isWord(toks[kind], 'PRIMARY') ? (not ? ['ENFORCED'] : constraintTails) : undefined
+  }
+  let at = before
+  while (at >= 0 && !isWord(toks[at], 'REFERENCES') && (isName(toks[at]) || isPiece(toks[at]) || isPunct(toks[at], '.', '-'))) at = prevAtLevel(statement, at, open)
+  return at !== before && at >= 0 && isWord(toks[at], 'REFERENCES') ? (not ? ['ENFORCED'] : constraintTails) : undefined
+}
+
+/**
+ * Only a name can go after `previous`, so nothing is listed: a schema's after CREATE, ALTER or DROP SCHEMA [IF [NOT] EXISTS], a
+ * column's after DROP, ALTER or RENAME COLUMN [IF EXISTS], and a label after LEAVE, CONTINUE, ITERATE or BREAK where a statement
+ * starts (first, or after a block's LOOP, DO, BEGIN, THEN, ELSE or REPEAT, or a label's colon).
+ */
+function nameOnlyAt(statement: Statement, previous: number, open: number): boolean {
+  const { toks } = statement
+  if (open < 0 && isWord(toks[previous], 'LEAVE', 'CONTINUE', 'ITERATE', 'BREAK')) {
+    const opener = prevAtLevel(statement, previous, open)
+    // THEN and ELSE open a block in an IF or a CASE statement, not in a CASE expression.
+    if (opener < 0 || isWord(toks[opener], 'LOOP', 'DO', 'BEGIN') || isWord(toks[opener], 'REPEAT') || isPunct(toks[opener], ':')
+      || (isWord(toks[opener], 'THEN', 'ELSE') && !inCaseExpression(statement, opener, open))) return true
+  }
+  let named = previous
+  if (isWord(toks[named], 'EXISTS')) {
+    named = prevAtLevel(statement, named, open)
+    if (isWord(toks[named], 'NOT')) named = prevAtLevel(statement, named, open)
+    if (!isWord(toks[named], 'IF')) return false
+    named = prevAtLevel(statement, named, open)
+  }
+  const owner = named >= 0 ? prevAtLevel(statement, named, open) : -1
+  if (isWord(toks[named], 'SCHEMA') && owner === 0 && isWord(toks[0], 'CREATE', 'ALTER', 'DROP')) return true
+  return isWord(toks[named], 'COLUMN') && isWord(toks[owner], 'DROP', 'ALTER', 'RENAME') && isWord(toks[0], 'ALTER')
+}
+
+/** The `(` at `open` holds a window: `OVER (`, or a WINDOW clause's `w AS (` (a second CTE's `, b AS (` leads back to WITH instead). */
+function ownsWindow(toks: readonly Tok[], open: number): boolean {
+  if (open < 1) return false
+  if (isWord(toks[open - 1], 'OVER')) return true
+  let as = open - 1
+  for (;;) {
+    if (!isWord(toks[as], 'AS') || !isName(toks[as - 1])) return false
+    const clause = as - 2
+    if (isWord(toks[clause], 'WINDOW')) return true
+    if (!isPunct(toks[clause], ',') || !isPunct(toks[clause - 1], ')')) return false
+    let depth = 0, i = clause - 1
+    for (; i >= 0; i--) {
+      if (isPunct(toks[i], ')')) depth++
+      else if (isPunct(toks[i], '(') && --depth === 0) break
+    }
+    as = i - 1
+  }
+}
+
+/** The ROWS or RANGE at `unit` opens a frame. Both are reserved in GoogleSQL, so unquoted they are a column only after a dot (`o.rows`). */
+function endsFrameItem(statement: Statement, unit: number, open: number): boolean {
+  const item = prevAtLevel(statement, unit, open)
+  return !(item > open && isPunct(statement.toks[item], '.', ','))
+}
+
+/** `at` is inside a CASE expression: the nearest unclosed CASE before it does not start a statement or a block. */
+function inCaseExpression(statement: Statement, at: number, open: number): boolean {
+  const { toks } = statement
+  let ends = 0
+  for (let i = prevAtLevel(statement, at, open); i >= 0; i = prevAtLevel(statement, i, open)) {
+    // END IF, END LOOP and the like close blocks, not a CASE; END CASE closes a CASE statement.
+    if (isWord(toks[i], 'END') && !isWord(toks[i + 1], 'IF', 'LOOP', 'WHILE') && !isWord(toks[i + 1], 'REPEAT', 'FOR')) ends++
+    else if (isWord(toks[i], 'CASE') && !isWord(toks[i - 1], 'END')) {
+      if (ends > 0) { ends--; continue }
+      const before = prevAtLevel(statement, i, open)
+      if (before < 0 || isWord(toks[before], 'LOOP', 'DO', 'BEGIN', 'REPEAT') || isPunct(toks[before], ':')) return false
+      // A CASE after THEN or ELSE is a statement only when that THEN or ELSE is itself a statement's.
+      return isWord(toks[before], 'THEN', 'ELSE') ? inCaseExpression(statement, before, open) : true
+    }
+  }
+  return false
+}
+
+/** ALTER TABLE's words: COLUMN after DROP, ALTER or RENAME, and what ALTER COLUMN a SET takes. */
+function alterTableKeywordsAt(statement: Statement, previous: number, open: number): readonly string[] | undefined {
+  const { toks } = statement
+  if (open >= 0 || !isWord(toks[0], 'ALTER') || !isWord(toks[1], 'TABLE')) return
+  const before = prevAtLevel(statement, previous, open)
+  // ALTER COLUMN a DROP |: its default or NOT NULL.
+  if (isWord(toks[previous], 'DROP') && before >= 0 && isName(toks[before])) {
+    let column = prevAtLevel(statement, before, open)
+    // COLUMN IF EXISTS a DROP; an `ALTER TABLE IF EXISTS t DROP` is the table's.
+    if (isWord(toks[column], 'EXISTS') && isWord(toks[prevAtLevel(statement, column, open)], 'IF')) column = prevAtLevel(statement, prevAtLevel(statement, column, open), open)
+    if (isWord(toks[column], 'COLUMN')) return ['DEFAULT', 'NOT NULL']
+  }
+  // ALTER TABLE d.t DROP |: a column or a constraint. A table name ends before DROP, so DROP is not its first word.
+  if (isWord(toks[previous], 'DROP')) return ['COLUMN', 'CONSTRAINT', 'PRIMARY KEY']
+  if (isWord(toks[previous], 'ALTER', 'RENAME') && previous > 0) return isWord(toks[previous], 'ALTER') ? ['COLUMN'] : ['COLUMN', 'TO']
+  // ALTER COLUMN a SET |
+  if (isWord(toks[previous], 'SET') && before >= 0 && isName(toks[before]) && isWord(toks[prevAtLevel(statement, before, open)], 'COLUMN'))
+    return ['DATA TYPE', 'DEFAULT', 'OPTIONS']
+  return
+}
+
+/** A window frame's keywords in `OVER (... ROWS | RANGE ...)`: BETWEEN, UNBOUNDED, CURRENT ROW, PRECEDING, FOLLOWING. */
+function windowFrameKeywordsAt(statement: Statement, previous: number, open: number): readonly string[] | undefined {
+  const { toks } = statement
+  // OVER (, or a WINDOW clause's `w AS (`.
+  if (!ownsWindow(toks, open)) return
+  let unit = -1
+  for (let at = previous; at >= 0 && at > open; at = prevAtLevel(statement, at, open)) if (isWord(toks[at], 'ROWS', 'RANGE') && endsFrameItem(statement, at, open)) { unit = at; break }
+  if (unit < 0) return
+  const token = toks[previous]
+  if (previous === unit) return ['BETWEEN', 'UNBOUNDED PRECEDING', 'CURRENT ROW']
+  if (isWord(token, 'BETWEEN')) return ['UNBOUNDED PRECEDING', 'CURRENT ROW']
+  if (isWord(token, 'AND')) return ['UNBOUNDED FOLLOWING', 'CURRENT ROW']
+  if (isWord(token, 'UNBOUNDED') || token.kind === 'number') return ['PRECEDING', 'FOLLOWING']
+  if (isWord(token, 'CURRENT')) return ['ROW']
+  return
+}
+
+/** A column's own constraint tails: `a INT64 PRIMARY KEY |` and `a INT64 REFERENCES d.u (a) |` take ENFORCED or NOT ENFORCED. */
+function columnConstraintTailsAt(statement: Statement, previous: number, first: number, open: number): readonly string[] | undefined {
+  const { toks } = statement
+  const not = isWord(toks[previous], 'NOT')
+  const end = not ? prevAtLevel(statement, previous, open) : previous
+  if (isWord(toks[end], 'KEY')) {
+    const primary = prevAtLevel(statement, end, open)
+    if (!isWord(toks[primary], 'PRIMARY')) return
+    // A column's type before it, not a table constraint's start (`, PRIMARY KEY`, `ADD PRIMARY KEY`, `CONSTRAINT pk PRIMARY KEY`).
+    const type = prevAtLevel(statement, primary, open)
+    if (type < 0 || isPunct(toks[type], ',', '(') || isWord(toks[type], 'ADD') || isWord(toks[prevAtLevel(statement, type, open)], 'CONSTRAINT')) return
+    return not ? ['ENFORCED'] : constraintTails
+  }
+  const group = end
+  if (group < 0 || !isClosedGroup(statement, group, first)) return
+  const before = prevAtLevel(statement, group, open)
+  if (isWord(toks[before], 'KEY')) return
+  return constraintTailsAt(statement, previous, first, open)
+}
+
 /** Where a name that starts at token `first` (or the caret, when `first` is the next token) sits: a table name, an alias, or an expression. */
 function placeOf(statement: Statement, first: number, open: number): 'object' | 'alias' | 'afterFromTable' | 'expression' | 'statementStart' {
   const { toks } = statement
@@ -811,13 +1138,48 @@ function placeOf(statement: Statement, first: number, open: number): 'object' | 
   if (isWord(previous, 'AS')) return 'alias'
   // Inside a call or other parenthesis that holds no query, FROM is an argument's (EXTRACT(YEAR FROM placed)).
   if (open >= 0 && !statement.isQuery(open)) return 'expression'
-  if (previous.kind === 'word' && objectWords.has(previous.upper)) return 'object'
+  // MERGE's `WHEN MATCHED THEN DELETE` names no table.
+  if (previous.kind === 'word' && objectWords.has(previous.upper) && !(previous.upper === 'DELETE' && isWord(toks[prevAtLevel(statement, before, open)], 'THEN') && isWord(toks[open + 1] ?? toks[0], 'MERGE'))) return 'object'
   if (isWord(previous, 'USING') && isWord(toks[open + 1] ?? toks[0], 'MERGE')) return 'object'
   if (isPunct(previous, ',') && from) return 'object'
   // After a table, its alias, a subquery, or a table-operator/time-travel suffix in FROM: an alias or the next clause's keyword.
   const prevBefore = before >= 0 ? prevAtLevel(statement, before, open) : -1
   if (from?.kind === 'items' && (isName(previous) || (isPiece(previous) && prevBefore >= 0 && isPunct(toks[prevBefore], '-', '.')) || (before >= 0 && isPunct(toks[before], '*') && prevBefore >= 0 && isPiece(toks[prevBefore]) && toks[prevBefore].end === toks[before].start) || isClosedGroup(statement, before, first) || (before >= 0 && valueEnds.has(toks[before].kind) && systemTimeBefore(statement, before, open) >= 0))) return 'afterFromTable'
   return 'expression'
+}
+
+/** Values that are reserved words, which a select item can end with (`SELECT NULL n`); END ends a CASE expression. */
+const valueWords = new Set(['NULL', 'TRUE', 'FALSE', 'END'])
+const endsValue = (statement: Statement, index: number, first: number): boolean => {
+  const token = statement.toks[index]
+  return isClosedGroup(statement, index, first) || (valueEnds.has(token.kind) && !(token.kind === 'word' && reserved.has(token.upper) && !valueWords.has(token.upper)))
+}
+
+/**
+ * Whether the word at `first` follows a complete select item without an alias (`SELECT COUNT(*) n`, `SELECT a.b x`), where
+ * it is that item's alias or the next clause's keyword. Inside a CASE expression the next word is WHEN, THEN, ELSE or END.
+ */
+function isSelectItemEnd(statement: Statement, first: number, open: number, wordStart: number): boolean {
+  const { toks } = statement
+  if (open >= 0 && !statement.isQuery(open)) return false
+  const before = prevAtLevel(statement, first, open)
+  // An alias stands apart from what it names: `x-1abc` is one expression.
+  // An array literal or subscript (`[1, 2] arr`, `x[0] v`) ends a value too.
+  const closesBracket = before >= 0 && isPunct(toks[before], ']')
+  if (before < 0 || toks[before].end >= wordStart || !(closesBracket || endsValue(statement, before, first))) return false
+  const prevBefore = prevAtLevel(statement, before, open)
+  // After `x AS a` or `x a`, the item already has its alias; a dotted name's last part (`a.b`) follows a dot, and END a CASE.
+  if (prevBefore >= 0 && !closesBracket && !isClosedGroup(statement, before, first) && !isWord(toks[before], 'END') && (isWord(toks[prevBefore], 'AS') || isPunct(toks[prevBefore], ']') || endsValue(statement, prevBefore, before))) return false
+  let ends = 0
+  for (let at = before; at >= 0; at = prevAtLevel(statement, at, open)) {
+    const token = toks[at]
+    if (token.kind !== 'word') continue
+    if (token.upper === 'END') ends++
+    else if (token.upper === 'CASE' && ends-- === 0) return false
+    else if (token.upper === 'SELECT') return true
+    else if (selectEnd.has(token.upper)) return false
+  }
+  return false
 }
 
 /** Whether `CROSS` or `NATURAL` (e.g. `CROSS JOIN`, `NATURAL LEFT OUTER JOIN`) forbids `ON`/`USING` for `JOIN` at `joinIndex`. */
@@ -1059,7 +1421,8 @@ export function readGoogleSqlCompletion(text: string, offset: number, preScanned
   let site: CompletionSite
   let qualifierStart: number | undefined
   let preferArray: boolean | undefined
-  if (place === 'object') {
+  if (place !== 'object' && !parts.length && isTypePosition(statement, chain.first, open)) site = { kind: 'castType' }
+  else if (place === 'object') {
     if (current >= 0 && isPiece(toks[current])) word = { ...word, end: toks[segmentSpan(toks, current)[1]].end }
     site = parts.length >= 1 && parts.at(-1)!.toUpperCase() === 'INFORMATION_SCHEMA'
       ? { kind: 'infoSchema', qualifier: parts.slice(0, -1) }
@@ -1094,11 +1457,36 @@ export function readGoogleSqlCompletion(text: string, offset: number, preScanned
         site = { kind: 'expression' }
       }
     } else {
-      site = { kind: 'expression' }
+      const selectItemEnd = isSelectItemEnd(statement, chain.first, open, word.start)
+      const columnName = selectItemEnd ? undefined : columnNamePlace(statement, chain.first, open)
+      const keywords = selectItemEnd || columnName || parts.length ? undefined : keywordsAt(statement, chain.first, open)
+      site = selectItemEnd ? { kind: 'expression', selectItemEnd: true } : columnName ? { kind: 'expression', columnName } : keywords ? { kind: 'keywords', keywords } : { kind: 'expression' }
     }
   }
   word = withAheadFlags(text, offset, word)
-  return { site, scope, word, ...qualifierStart !== undefined ? { qualifierStart } : {}, ...preferArray ? { preferArray } : {} }
+  return { site, scope, word, blocks: openBlocksAt(statement, word.start), ...qualifierStart !== undefined ? { qualifierStart } : {}, ...preferArray ? { preferArray } : {} }
+}
+
+/** Words that end an ORDER BY at their level, after which ASC and DESC no longer follow. */
+const sortEnds = new Set(['LIMIT', 'OFFSET', 'UNION', 'EXCEPT', 'INTERSECT', 'ROWS', 'RANGE', 'SELECT', 'FROM', 'WHERE', 'GROUP', 'HAVING', 'QUALIFY', 'WINDOW'])
+/** What is open at `offset`, read from the statement's tokens before it (see OpenBlocks). */
+function openBlocksAt(statement: Statement, offset: number): OpenBlocks {
+  const { toks } = statement
+  const cases: number[] = [], sorts: boolean[] = [false]
+  let depth = 0
+  for (let index = 0; index < toks.length && toks[index].start < offset; index++) {
+    const token = toks[index]
+    if (isPunct(token, '(')) { depth++; sorts.push(false); continue }
+    if (isPunct(token, ')')) { if (depth > 0) { depth--; sorts.pop() } continue }
+    // A name after a dot (`t.end`) is no keyword.
+    if (token.kind !== 'word' || isPunct(toks[index - 1], '.')) continue
+    if (token.upper === 'CASE') cases.push(depth)
+    else if (token.upper === 'END') { if (cases.at(-1) === depth) cases.pop() }
+    else if (token.upper === 'BY' && isWord(toks[index - 1], 'ORDER')) sorts[depth] = true
+    // A word that starts a sort item (`ORDER BY offset`, `, rows`) is a column, not the clause's end.
+    else if (sortEnds.has(token.upper) && !isWord(toks[index - 1], 'BY') && !isPunct(toks[index - 1], ',')) sorts[depth] = false
+  }
+  return { caseOpen: cases.at(-1) === depth, mergeOpen: depth === 0 && isWord(toks[0], 'MERGE'), sortsFollow: sorts[depth] }
 }
 
 /** The name chain at `offset` for hover: every part, the one under the caret, and whether it names a table. */

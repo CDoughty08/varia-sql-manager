@@ -1,9 +1,31 @@
 import type {
   ScriptLangDiagnosticItem,
+  SsisScriptCreateFileInput,
+  SsisScriptCreateFileResult,
   SsisScriptEditorSession,
+  SsisScriptListCSharpLibrariesInput,
+  SsisScriptListCSharpLibrariesResult,
   SsisScriptOpenInput,
-  SsisScriptTierABuildOutcome
+  SsisScriptTierABuildOutcome,
+  SsisScriptUpdateManifestRefsInput,
+  SsisScriptUpdateManifestRefsResult,
+  SsisScriptVerifyNuGetInput,
+  SsisScriptVerifyNuGetResult
 } from '../../../../shared/ssis-studio/script-lang'
+import type {
+  SsisScriptEnsureExternalizedInput,
+  SsisScriptEnsureExternalizedView,
+  SsisScriptInspectTargetInput,
+  SsisScriptInspectTargetView,
+  SsisScriptLinkSharedInput,
+  SsisScriptLinkSharedView,
+  SsisScriptPromoteToSharedInput,
+  SsisScriptPromoteToSharedView,
+  SsisScriptSyncWrappersInput,
+  SsisScriptSyncWrappersView,
+  SsisScriptUpdateConfigInput,
+  SsisScriptUpdateConfigView
+} from '../../../../shared/ssis-studio/scripts'
 import type { Disposable } from '../../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../../services/files'
 import { unwrap, type SsisOpenPackageRef, type SsisServiceHost } from './types'
@@ -283,20 +305,43 @@ export class SsisDirtyAndPanelsController {
     return true
   }
 
-  async openScript(input: SsisScriptOpenInput): Promise<SsisScriptEditorSession | undefined> {
+  async openScript(
+    input: SsisScriptOpenInput,
+    options?: { readonly forceReopen?: boolean }
+  ): Promise<SsisScriptEditorSession | undefined> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.openScript) return undefined
     this.host.workspace?.switchTo('ssis')
+    const ownerKey = input.projectId ?? input.packageId ?? ''
     const current = this.host.getSnapshot().activeScriptSession
-    if (current && current.projectId === input.projectId && current.sourcePath === input.sourcePath) return current
-    const targetKey = `${input.projectId}\0${input.sourcePath}`
+    const sameSession = Boolean(
+      current
+      && current.projectId === ownerKey
+      && current.sourcePath === input.sourcePath
+      && (!input.targetId || current.targetId === input.targetId)
+    )
+    if (!options?.forceReopen && sameSession && current) {
+      if (this.host.getSnapshot().activePanelId !== 'ssis-script') {
+        this.host.patch({ activePanelId: 'ssis-script' })
+      }
+      return current
+    }
+    const targetKey = `${ownerKey}\0${input.sourcePath}`
     if (this.openingScriptKey === targetKey) return undefined
     this.openingScriptKey = targetKey
     try {
       return await this.host.runBusy(async () => {
         const prev = this.host.getSnapshot().activeScriptSession
         if (prev) {
-          if (prev.projectId === input.projectId && prev.sourcePath === input.sourcePath) return prev
+          const prevMatches = prev.projectId === ownerKey
+            && prev.sourcePath === input.sourcePath
+            && (!input.targetId || prev.targetId === input.targetId)
+          if (!options?.forceReopen && prevMatches) {
+            if (this.host.getSnapshot().activePanelId !== 'ssis-script') {
+              this.host.patch({ activePanelId: 'ssis-script' })
+            }
+            return prev
+          }
           if (!await this.confirmDirtyScript(prev.sessionId)) return undefined
           if (ssis.closeScriptSession) await ssis.closeScriptSession({ sessionId: prev.sessionId }).catch(() => {})
         }
@@ -324,5 +369,74 @@ export class SsisDirtyAndPanelsController {
     this.host.patch({ activeScriptSession: null, activeScriptDiagnostics: [], activeScriptBuildOutcome: null, activePanelId })
     if (this.host.api.ssisStudio?.closeScriptSession) await this.host.api.ssisStudio.closeScriptSession({ sessionId: prev.sessionId }).catch(() => {})
     return true
+  }
+
+  async inspectScriptTarget(input: SsisScriptInspectTargetInput): Promise<SsisScriptInspectTargetView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.inspectScriptTarget) throw new Error('Script target inspection is unavailable in this session.')
+    return unwrap(await ssis.inspectScriptTarget(input))
+  }
+
+  async ensureScriptExternalized(input: SsisScriptEnsureExternalizedInput): Promise<SsisScriptEnsureExternalizedView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.ensureScriptExternalized) throw new Error('Script externalization is unavailable in this session.')
+    const result = unwrap(await ssis.ensureScriptExternalized(input))
+    const owner = input.projectId ? this.host.solutionForProject(input.projectId) : this.host.solutionForPackage(input.packageId)
+    void this.host.refreshSharedScripts(owner?.solutionId)
+    return result
+  }
+
+  async updateScriptConfig(input: SsisScriptUpdateConfigInput): Promise<SsisScriptUpdateConfigView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.updateScriptConfig) throw new Error('Script configuration update is unavailable in this session.')
+    return unwrap(await ssis.updateScriptConfig(input))
+  }
+
+  async syncScriptWrappers(input: SsisScriptSyncWrappersInput): Promise<SsisScriptSyncWrappersView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.syncScriptWrappers) throw new Error('Script wrapper sync is unavailable in this session.')
+    return unwrap(await ssis.syncScriptWrappers(input))
+  }
+
+  async linkSharedScript(input: SsisScriptLinkSharedInput): Promise<SsisScriptLinkSharedView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.linkSharedScript) throw new Error('Link Shared Script is unavailable in this session.')
+    const result = unwrap(await ssis.linkSharedScript(input))
+    const owner = input.projectId ? this.host.solutionForProject(input.projectId) : this.host.solutionForPackage(input.packageId)
+    void this.host.refreshSharedScripts(owner?.solutionId)
+    return result
+  }
+
+  async promoteScriptToShared(input: SsisScriptPromoteToSharedInput): Promise<SsisScriptPromoteToSharedView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.promoteScriptToShared) throw new Error('Promote to Shared Script is unavailable in this session.')
+    const result = unwrap(await ssis.promoteScriptToShared(input))
+    const owner = input.projectId ? this.host.solutionForProject(input.projectId) : this.host.solutionForPackage(input.packageId)
+    void this.host.refreshSharedScripts(owner?.solutionId)
+    return result
+  }
+
+  async updateScriptManifestReferences(input: SsisScriptUpdateManifestRefsInput): Promise<SsisScriptUpdateManifestRefsResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.updateScriptManifestReferences) throw new Error('Script reference editor is unavailable in this session.')
+    return unwrap(await ssis.updateScriptManifestReferences(input))
+  }
+
+  async createScriptFile(input: SsisScriptCreateFileInput): Promise<SsisScriptCreateFileResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.createScriptFile) throw new Error('Script file creation is unavailable in this session.')
+    return unwrap(await ssis.createScriptFile(input))
+  }
+
+  async listSolutionCSharpLibraries(input: SsisScriptListCSharpLibrariesInput): Promise<SsisScriptListCSharpLibrariesResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.listSolutionCSharpLibraries) throw new Error('Solution C# library discovery is unavailable in this session.')
+    return unwrap(await ssis.listSolutionCSharpLibraries(input))
+  }
+
+  async verifyNuGetPackage(input: SsisScriptVerifyNuGetInput): Promise<SsisScriptVerifyNuGetResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.verifyNuGetPackage) throw new Error('NuGet package verification is unavailable in this session.')
+    return unwrap(await ssis.verifyNuGetPackage(input))
   }
 }

@@ -65,7 +65,6 @@ public static class CliModeRunner
         CancellationToken cancellationToken = default,
         Func<string, string?>? getEnvironmentVariable = null)
     {
-        SsisCodePages.EnsureRegistered();
         var envLookup = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
 
         ParsedCliArgs parsed;
@@ -104,6 +103,8 @@ public static class CliModeRunner
             await stderr.WriteLineAsync("Error: Missing path to .dtsx package or .ispac project archive.").ConfigureAwait(false);
             return ExitFailure;
         }
+
+        SsisCodePages.EnsureRegistered();
 
         var fullPath = Path.GetFullPath(parsed.TargetPath);
         if (!File.Exists(fullPath))
@@ -241,18 +242,36 @@ public static class CliModeRunner
             {
                 var xml = await File.ReadAllTextAsync(fullPath, linkedCts.Token).ConfigureAwait(false);
                 if (xml.Length > 0 && xml[0] == '\uFEFF') xml = xml[1..];
-                try
+                var mayBeEncrypted = xml.Contains("EncryptedData", StringComparison.OrdinalIgnoreCase)
+                    || xml.Contains("Salt", StringComparison.OrdinalIgnoreCase);
+                if (mayBeEncrypted)
                 {
-                    RunnerSubsetMutator.ValidatePackageEncryptionFailClosed(xml, password);
-                }
-                catch (RunnerRequestException rex) when (rex.Code is RunnerErrorCodes.UnsupportedProtectionLevel or RunnerErrorCodes.PasswordRequired)
-                {
-                    await WriteErrorResultAsync(stdout, stderr, parsed.JsonOutput, ExitBlocker, rex.Code, rex.Message, parsed.Secrets).ConfigureAwait(false);
-                    return ExitBlocker;
+                    try
+                    {
+                        RunnerSubsetMutator.ValidatePackageEncryptionFailClosed(xml, password);
+                    }
+                    catch (RunnerRequestException rex) when (rex.Code is RunnerErrorCodes.UnsupportedProtectionLevel or RunnerErrorCodes.PasswordRequired)
+                    {
+                        await WriteErrorResultAsync(stdout, stderr, parsed.JsonOutput, ExitBlocker, rex.Code, rex.Message, parsed.Secrets).ConfigureAwait(false);
+                        return ExitBlocker;
+                    }
                 }
 
-                var decryptedXml = RpcModeHandler.DecryptPackageXmlIfNeeded(xml, password);
+                var decryptedXml = mayBeEncrypted ? RpcModeHandler.DecryptPackageXmlIfNeeded(xml, password) : xml;
                 package = DtsxSerializer.Parse(decryptedXml);
+                if (!mayBeEncrypted && package.ProtectionLevel != SsisProtectionLevel.DontSaveSensitive)
+                {
+                    // Re-verify via authoritative DOM inspector (handles omitted ProtectionLevel and SQL-2008 <DTS:Property> elements cleanly).
+                    try
+                    {
+                        RunnerSubsetMutator.ValidatePackageEncryptionFailClosed(xml, password);
+                    }
+                    catch (RunnerRequestException rex) when (rex.Code is RunnerErrorCodes.UnsupportedProtectionLevel or RunnerErrorCodes.PasswordRequired)
+                    {
+                        await WriteErrorResultAsync(stdout, stderr, parsed.JsonOutput, ExitBlocker, rex.Code, rex.Message, parsed.Secrets).ConfigureAwait(false);
+                        return ExitBlocker;
+                    }
+                }
             }
 
             var pluginStore = new PluginBundleStore();

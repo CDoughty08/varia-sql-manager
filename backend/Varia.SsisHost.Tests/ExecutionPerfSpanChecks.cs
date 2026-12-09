@@ -287,7 +287,7 @@ internal static class ExecutionPerfSpanChecks
             new ExecutionRegistry());
 
         using var ctx = new RequestContext(1, ExecutionRunHandler.MethodName, 5000);
-        var xmlB64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" />"));
+        var xmlB64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\" />"));
         var res = handler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["trusted"] = true,

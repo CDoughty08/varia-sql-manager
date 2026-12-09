@@ -1041,12 +1041,13 @@ try {
   // 8. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn live diagnostics & Tier B .NET 11 selector).
   const scriptsFolder = page.getByRole('treeitem', { name: /Externalized Scripts/ }).first()
   await scriptsFolder.click()
-  const scriptRow = page.getByRole('treeitem', { name: /ScriptMain\.cs/ }).first()
+  const scriptRow = page.getByRole('treeitem', { name: /EnrichRates/ }).first()
   await expect(scriptRow).toBeVisible()
   await scriptRow.dblclick()
 
   const scriptSection = page.getByRole('region', { name: /C# Script Editor:/ })
   await expect(scriptSection).toBeVisible()
+  await expect(scriptSection.getByRole('button', { name: /ScriptMain\.cs/ })).toBeVisible()
   await expect(scriptSection.locator('.monaco-editor').first()).toBeVisible()
   // Wait for real Varia.Ssis.ScriptLangHost Roslyn diagnostics to settle with 0 errors.
   await expect(scriptSection.getByRole('status')).toHaveText('Roslyn: 0 errors', { timeout: 30000 })
@@ -1244,7 +1245,7 @@ try {
   if ((await popoutScriptsFolder.getAttribute('aria-expanded')) !== 'true') {
     await popoutScriptsFolder.click()
   }
-  const popoutScriptRow = page.getByRole('treeitem', { name: /ScriptMain\.cs/ }).first()
+  const popoutScriptRow = page.getByRole('treeitem', { name: /EnrichRates/ }).first()
   await expect(popoutScriptRow).toBeVisible({ timeout: 10_000 })
   await popoutScriptRow.dblclick()
   await expect(page.getByRole('region', { name: /C# Script Editor:/ })).toBeVisible({ timeout: 15_000 })

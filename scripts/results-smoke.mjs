@@ -1640,10 +1640,13 @@ try {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await rm(join(control, 'hold', 'query.execute'))
   await expect(status()).toContainText(/^Completed with errors · /)
-  const entries = await messageLines(page).evaluateAll((items, error) => items
+  const readEntries = () => messageLines(page).evaluateAll((items, error) => items
     .map(item => ({ top: Number.parseFloat(item.style.top) || 0, kind: item.matches(error) || !!item.querySelector(error) ? 'error' : 'info', text: (item.textContent ?? '').replaceAll('\u00a0', ' ') }))
     .sort((a, b) => a.top - b.top)
     .map(({ kind, text }) => [kind, text]), part.errorMessage)
+  // The completion line can be drawn a frame after the status bar says the run ended.
+  await expect.poll(async () => (await readEntries()).at(-1)?.[1] ?? '').toMatch(/^Completion time: \d{4}-\d\d-\d\dT/)
+  const entries = await readEntries()
   expect(entries.slice(0, 7)).toEqual([
     ['info', 'Message 1'],
     ['info', 'Message 2'],
@@ -1653,7 +1656,6 @@ try {
     ['error', 'Msg 50000, Level 16, State 1, Line 2'],
     ['error', 'Fake error 2.']
   ])
-  expect(entries.at(-1)[1]).toMatch(/^Completion time: \d{4}-\d\d-\d\dT/)
   expect((await computed(errorMessages(page).first())).color).toBe(await tokenColor('errorForeground'))
   await expect(outputTab(/^Messages/).locator(part.errorCount)).toHaveText('!')
   // The badges are drawn; the tabs' names say what they mean.

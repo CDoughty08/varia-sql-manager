@@ -22,12 +22,20 @@ public sealed class MergeOperator : IPipelineOperator
         {
             var singleMap = PipelineBatch.BuildColumnMap(context.Inputs[0].Channel.Schema, outSchema);
             long singleRows = 0;
+            var sawEos = false;
             await foreach (var b in context.Inputs[0].Channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (b.RowCount == 0 && !b.EndOfRowset) continue;
                 var outB = new PipelineBatch(outSchema, Math.Max(1, b.RowCount));
                 for (var r = 0; r < b.RowCount; r++) { outB.AppendRowCopy(b, r, singleMap); singleRows++; }
                 outB.EndOfRowset = b.EndOfRowset;
+                if (b.EndOfRowset) sawEos = true;
                 await primaryOut.WriteBatchAsync(outB, cancellationToken).ConfigureAwait(false);
+            }
+            if (!sawEos)
+            {
+                await primaryOut.WriteBatchAsync(new PipelineBatch(outSchema, 1) { EndOfRowset = true }, cancellationToken).ConfigureAwait(false);
             }
             return singleRows;
         }
@@ -88,13 +96,13 @@ public sealed class MergeOperator : IPipelineOperator
 
     internal static List<SortKeySpec> ExtractSortKeys(PipelineSchema schema)
     {
-        var list = new List<(int AbsPos, SortKeySpec Spec)>();
+        var list = new List<(long AbsPos, SortKeySpec Spec)>();
         for (var i = 0; i < schema.Count; i++)
         {
             var col = schema[i];
             if (col.SortKeyPosition != 0)
             {
-                list.Add((Math.Abs(col.SortKeyPosition), new SortKeySpec(i, Descending: col.SortKeyPosition < 0, IgnoreCase: (col.ComparisonFlags & 1) != 0)));
+                list.Add((Math.Abs((long)col.SortKeyPosition), new SortKeySpec(i, Descending: col.SortKeyPosition < 0, IgnoreCase: (col.ComparisonFlags & 1) != 0)));
             }
         }
         return list.OrderBy(x => x.AbsPos).Select(x => x.Spec).ToList();
@@ -128,27 +136,33 @@ public sealed class MergeOperator : IPipelineOperator
 
         public ChannelRowCursor(PipelineChannel channel) => _channel = channel;
 
-        public async ValueTask<bool> MoveNextAsync(CancellationToken ct)
+        public ValueTask<bool> MoveNextAsync(CancellationToken ct)
         {
+            if (Batch is not null && Row + 1 < Batch.RowCount)
+            {
+                Row++;
+                return new ValueTask<bool>(true);
+            }
+            return MoveNextSlowAsync(ct);
+        }
+
+        private async ValueTask<bool> MoveNextSlowAsync(CancellationToken ct)
+        {
+            Batch = null;
+            Row = -1;
             while (true)
             {
-                if (Batch is not null && Row + 1 < Batch.RowCount)
-                {
-                    Row++;
-                    return true;
-                }
                 if (!await _channel.Reader.WaitToReadAsync(ct).ConfigureAwait(false))
                 {
-                    Batch = null;
-                    Row = -1;
                     return false;
                 }
-                if (!_channel.Reader.TryRead(out var next))
+                if (!_channel.Reader.TryRead(out var next) || next.RowCount == 0)
                 {
                     continue;
                 }
                 Batch = next;
-                Row = -1;
+                Row = 0;
+                return true;
             }
         }
     }

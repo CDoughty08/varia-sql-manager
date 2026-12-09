@@ -16,7 +16,8 @@ public sealed class DerivedColumnOperator : IPipelineOperator
         SsisDataType TargetType,
         PipelineErrorDisposition ErrorDisp,
         PipelineErrorDisposition TruncDisp,
-        SsisExpressionParseResult Parsed);
+        SsisExpressionParseResult Parsed,
+        CompiledBatchExpression? FastExpr);
 
     public async Task<long> ExecuteAsync(PipelineOperatorContext context, CancellationToken cancellationToken)
     {
@@ -40,12 +41,90 @@ public sealed class DerivedColumnOperator : IPipelineOperator
 
         var batchCap = context.ComputeBatchCapacity(outSchema);
         var errBatch = errorOut is not null ? new PipelineBatch(errSchema, Math.Min(batchCap, 2_048)) : null;
+        var hasRedirectable = errorOut is not null && rules.Any(r =>
+            r.ErrorDisp == PipelineErrorDisposition.RedirectRow
+            || r.TruncDisp == PipelineErrorDisposition.RedirectRow);
+        var ruleTargetSet = new bool[outSchema.Count];
+        for (var i = 0; i < rules.Count; i++) ruleTargetSet[rules[i].TargetOutputOrdinal] = true;
+        var computed = hasRedirectable ? new object?[rules.Count] : null;
         long totalRows = 0;
 
         await foreach (var inBatch in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (inBatch.RowCount == 0 && !inBatch.EndOfRowset) continue;
+
+            if (!hasRedirectable)
+            {
+                // Zero-copy columnar fast path: share all unmodified upstream columns and evaluate compiled rules directly into output buffers.
+                var rowCount = inBatch.RowCount;
+                var outCols = new PipelineColumnBuffer[outSchema.Count];
+                for (var c = 0; c < outSchema.Count; c++)
+                {
+                    var srcOrd = baseMap[c];
+                    if (!ruleTargetSet[c] && srcOrd >= 0 && srcOrd < inBatch.Columns.Length
+                        && inBatch.Columns[srcOrd].Column.DataType.Equals(outSchema[c].DataType))
+                    {
+                        outCols[c] = inBatch.Columns[srcOrd].ShareAs(outSchema[c]);
+                    }
+                    else
+                    {
+                        var buf = new PipelineColumnBuffer(outSchema[c], Math.Max(1, rowCount));
+                        if (!ruleTargetSet[c] && srcOrd >= 0 && srcOrd < inBatch.Columns.Length && rowCount > 0)
+                        {
+                            buf.CopyRangeFrom(0, inBatch.Columns[srcOrd], 0, rowCount);
+                        }
+                        outCols[c] = buf;
+                    }
+                }
+
+                for (var i = 0; i < rules.Count; i++)
+                {
+                    var rule = rules[i];
+                    var dstCol = outCols[rule.TargetOutputOrdinal];
+                    var fast = rule.FastExpr;
+                    if (fast is not null)
+                    {
+                        for (var r = 0; r < rowCount; r++)
+                        {
+                            var fv = fast.Evaluate(inBatch, r);
+                            if (CompiledBatchExpression.TryWriteToColumn(fv, dstCol, r, rule.TargetType, out var truncated))
+                            {
+                                if (truncated)
+                                {
+                                    ErrorDispositionEngine.Evaluate(
+                                        rule.TruncDisp,
+                                        isTruncation: true,
+                                        ErrorDispositionEngine.TruncationErrorCode,
+                                        rule.TargetColumnLineageId,
+                                        context.Component.Name,
+                                        $"Derived column truncated to {rule.TargetType.ToSsisString()}.",
+                                        hasErrorOutput: false);
+                                }
+                                continue;
+                            }
+                            EvaluateRuleFallback(exprScope, inBatch, r, rule, dstCol, context.Component.Name);
+                        }
+                    }
+                    else
+                    {
+                        for (var r = 0; r < rowCount; r++)
+                        {
+                            EvaluateRuleFallback(exprScope, inBatch, r, rule, dstCol, context.Component.Name);
+                        }
+                    }
+                }
+
+                var outBatchFast = new PipelineBatch(outSchema, outCols, Math.Max(1, rowCount), rowCount, 0);
+                outBatchFast.RecomputeEstimatedBytes();
+                outBatchFast.EndOfRowset = inBatch.EndOfRowset;
+                totalRows += rowCount;
+                if (outBatchFast.RowCount > 0 || outBatchFast.EndOfRowset)
+                {
+                    await primaryOut.WriteBatchAsync(outBatchFast, cancellationToken).ConfigureAwait(false);
+                }
+                continue;
+            }
 
             var outBatch = new PipelineBatch(outSchema, Math.Max(1, inBatch.RowCount));
             for (var r = 0; r < inBatch.RowCount; r++)
@@ -55,7 +134,6 @@ public sealed class DerivedColumnOperator : IPipelineOperator
                 var redirected = false;
                 var errCode = 0;
                 var errCol = 0;
-                var computed = new object?[rules.Count];
 
                 for (var i = 0; i < rules.Count; i++)
                 {
@@ -80,7 +158,7 @@ public sealed class DerivedColumnOperator : IPipelineOperator
                             errCol = decision.ErrorColumn;
                             break;
                         }
-                        computed[i] = null;
+                        computed![i] = null;
                         continue;
                     }
 
@@ -102,7 +180,7 @@ public sealed class DerivedColumnOperator : IPipelineOperator
                             errCol = decision.ErrorColumn;
                             break;
                         }
-                        computed[i] = null;
+                        computed![i] = null;
                     }
                     else if (conv.Truncated)
                     {
@@ -121,11 +199,11 @@ public sealed class DerivedColumnOperator : IPipelineOperator
                             errCol = decision.ErrorColumn;
                             break;
                         }
-                        computed[i] = conv.Value;
+                        computed![i] = conv.Value;
                     }
                     else
                     {
-                        computed[i] = conv.Value;
+                        computed![i] = conv.Value;
                     }
                 }
 
@@ -143,7 +221,7 @@ public sealed class DerivedColumnOperator : IPipelineOperator
                 var dstRow = outBatch.AppendRowCopy(inBatch, r, baseMap);
                 for (var i = 0; i < rules.Count; i++)
                 {
-                    outBatch.SetCellValueAndUpdateEstimate(rules[i].TargetOutputOrdinal, dstRow, computed[i]);
+                    outBatch.SetCellValueAndUpdateEstimate(rules[i].TargetOutputOrdinal, dstRow, computed![i]);
                 }
                 totalRows++;
             }
@@ -162,6 +240,60 @@ public sealed class DerivedColumnOperator : IPipelineOperator
         }
 
         return totalRows;
+    }
+
+    private static void EvaluateRuleFallback(
+        RowExpressionScope exprScope,
+        PipelineBatch inBatch,
+        int row,
+        CompiledRule rule,
+        PipelineColumnBuffer dstCol,
+        string componentName)
+    {
+        exprScope.BindRow(inBatch, row);
+        var eval = exprScope.Evaluate(rule.Parsed);
+        if (!eval.Valid || eval.Value is null)
+        {
+            var errMsg = eval.Diagnostics.FirstOrDefault(d => d.Severity == SsisExpressionDiagnosticSeverity.Error)?.Message
+                ?? "Expression evaluation failed.";
+            ErrorDispositionEngine.Evaluate(
+                rule.ErrorDisp,
+                isTruncation: false,
+                ErrorDispositionEngine.ExpressionEvalErrorCode,
+                rule.TargetColumnLineageId,
+                componentName,
+                errMsg,
+                hasErrorOutput: false);
+            dstCol.SetNull(row);
+            return;
+        }
+
+        var conv = PipelineTypeConverter.ConvertValue(eval.Value.Value, rule.TargetType);
+        if (!conv.Succeeded)
+        {
+            ErrorDispositionEngine.Evaluate(
+                rule.ErrorDisp,
+                isTruncation: false,
+                conv.ErrorCode,
+                rule.TargetColumnLineageId,
+                componentName,
+                conv.ErrorMessage ?? "Derived column conversion failed.",
+                hasErrorOutput: false);
+            dstCol.SetNull(row);
+            return;
+        }
+        if (conv.Truncated)
+        {
+            ErrorDispositionEngine.Evaluate(
+                rule.TruncDisp,
+                isTruncation: true,
+                ErrorDispositionEngine.TruncationErrorCode,
+                rule.TargetColumnLineageId,
+                componentName,
+                $"Derived column truncated to {rule.TargetType.ToSsisString()}.",
+                hasErrorOutput: false);
+        }
+        dstCol.SetValueDirect(row, conv.Value);
     }
 
     private static List<CompiledRule> CompileRules(PipelineOperatorContext context, PipelineSchema inputSchema, PipelineSchema outSchema)
@@ -186,7 +318,7 @@ public sealed class DerivedColumnOperator : IPipelineOperator
                 var errDisp = PipelineTypeConverter.ParseDisposition(PipelineSchema.GetUnknownAttr(ic, "errorRowDisposition"), targetCol.ErrorRowDisposition);
                 var truncDisp = PipelineTypeConverter.ParseDisposition(PipelineSchema.GetUnknownAttr(ic, "truncationRowDisposition"), targetCol.TruncationRowDisposition);
                 var parsed = ParseOrThrow(expr, context.Component.Name, targetCol.Name);
-                rules.Add(new CompiledRule(targetOrd, targetCol.NumericLineageId, targetCol.DataType, errDisp, truncDisp, parsed));
+                rules.Add(new CompiledRule(targetOrd, targetCol.NumericLineageId, targetCol.DataType, errDisp, truncDisp, parsed, CompiledBatchExpression.TryCompile(parsed.Root, inputSchema)));
             }
         }
 
@@ -206,7 +338,7 @@ public sealed class DerivedColumnOperator : IPipelineOperator
                 }
                 var targetCol = outSchema[targetOrd];
                 var parsed = ParseOrThrow(expr, context.Component.Name, targetCol.Name);
-                rules.Add(new CompiledRule(targetOrd, targetCol.NumericLineageId, targetCol.DataType, targetCol.ErrorRowDisposition, targetCol.TruncationRowDisposition, parsed));
+                rules.Add(new CompiledRule(targetOrd, targetCol.NumericLineageId, targetCol.DataType, targetCol.ErrorRowDisposition, targetCol.TruncationRowDisposition, parsed, CompiledBatchExpression.TryCompile(parsed.Root, inputSchema)));
             }
         }
 

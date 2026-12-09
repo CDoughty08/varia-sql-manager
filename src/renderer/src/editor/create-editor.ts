@@ -41,7 +41,7 @@ const defaultEditorOptions: editor.IStandaloneEditorConstructionOptions = {
   scrollBeyondLastLine: false,
   find: { autoFindInSelection: 'multiline', seedSearchStringFromSelection: 'selection', loop: true, addExtraSpaceOnTop: false },
   wordBasedSuggestions: 'off',
-  acceptSuggestionOnEnter: 'off'
+  acceptSuggestionOnEnter: 'smart'
 }
 
 /** Compact cards (Peek, Agent Job Steps) omit chrome that crowds short or narrow editors. */

@@ -160,6 +160,14 @@ internal sealed class WinFormsEditorRunner
                             throw new RequestException("SSIS_UNSUPPORTED_PROTECTION_LEVEL", formatted);
                         throw new RequestException("BACKEND_ERROR", $"Native SSIS editor failed ({tie.InnerException.GetType().Name}).");
                     }
+                    catch (Exception ex) when (ex is not RequestException && ex is not OperationCanceledException)
+                    {
+                        var secrets = string.IsNullOrEmpty(request.PackagePassword) ? null : new[] { request.PackagePassword! };
+                        var formatted = Handlers.DtsLoadErrorFormatter.TryFormatDpapiFailure(ex, Array.Empty<string>(), secrets);
+                        if (formatted is not null)
+                            throw new RequestException("SSIS_UNSUPPORTED_PROTECTION_LEVEL", formatted);
+                        throw;
+                    }
                 },
                 cancellationToken).ConfigureAwait(false);
         }
@@ -189,7 +197,20 @@ internal sealed class WinFormsEditorRunner
         var eventErrors = new List<string>();
         var eventsProxy = CreateDtsEventsProxy(managedDts, eventWarnings, eventErrors);
 
-        var package = LoadPackageFromXmlInMemory(managedDts, app, request.PackageXml, request.PackagePassword, eventsProxy);
+        object package;
+        try
+        {
+            package = LoadPackageFromXmlInMemory(managedDts, app, request.PackageXml, request.PackagePassword, eventsProxy);
+        }
+        catch (Exception ex) when (ex is not RequestException && ex is not OperationCanceledException)
+        {
+            var inner = ex is TargetInvocationException tie && tie.InnerException is not null ? tie.InnerException : ex;
+            var secrets = string.IsNullOrEmpty(request.PackagePassword) ? null : new[] { request.PackagePassword! };
+            var dpapi = Handlers.DtsLoadErrorFormatter.TryFormatDpapiFailure(inner, eventErrors, secrets);
+            if (dpapi is not null)
+                throw new RequestException("SSIS_UNSUPPORTED_PROTECTION_LEVEL", dpapi);
+            throw;
+        }
         using var packageLifetime = package as IDisposable;
         // P0-06: Enforce remote-host AllowedRoots and AllowExecuteProcess on decrypted package BEFORE UI instantiation.
         var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
@@ -244,7 +265,20 @@ internal sealed class WinFormsEditorRunner
                 errors: allErrors);
         }
 
-        var updatedXml = SavePackageToXmlInMemory(app, package, eventsProxy);
+        string updatedXml;
+        try
+        {
+            updatedXml = SavePackageToXmlInMemory(app, package, eventsProxy);
+        }
+        catch (Exception ex) when (ex is not RequestException && ex is not OperationCanceledException)
+        {
+            var inner = ex is TargetInvocationException tie && tie.InnerException is not null ? tie.InnerException : ex;
+            var secrets = string.IsNullOrEmpty(request.PackagePassword) ? null : new[] { request.PackagePassword! };
+            var dpapi = Handlers.DtsLoadErrorFormatter.TryFormatDpapiFailure(inner, eventErrors, secrets);
+            if (dpapi is not null)
+                throw new RequestException("SSIS_UNSUPPORTED_PROTECTION_LEVEL", dpapi);
+            throw;
+        }
         return new WinFormsOpenOutcome(
             changed: true,
             cancelled: false,
