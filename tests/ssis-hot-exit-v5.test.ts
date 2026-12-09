@@ -14,6 +14,7 @@ import { isValidSsisRelativePath, sessionLimits } from '../src/shared/files/sess
 import type { EditorGroupsLayout } from '../src/shared/editor-groups'
 import { keptSession, reloadSession } from '../src/renderer/src/services/session'
 import { restoreSsisSession } from '../src/renderer/src/ssis-studio/services/session-restore'
+import { emptySsisWorkspace, SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import type { SsisDocument } from '../src/renderer/src/ssis-studio/SsisDocumentService'
 import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
 
@@ -577,6 +578,137 @@ describe('Hot Exit session.json v5 — multi-solution SSIS workspaces & tabs', (
     expect(toasts[0]).toContain('DeletedPkg.dtsx')
     expect(toasts[0]).toContain('Secret.dtsx')
     expect(toasts[0]).toContain('locked project')
+  })
+
+  it('delayed SsisStudioService.hydrate() and background onWorkspaceChanged preserve restoreSeq and do not abort group restore or wipe reopened solutions', async () => {
+    const sol1Id = randomUUID(), proj1Id = randomUUID(), pkg1Id = randomUUID()
+    const sol2Id = randomUUID(), proj2Id = randomUUID(), pkg2Id = randomUUID()
+    const makeSnap = (solutionId: string, name: string, projId: string, pkgId: string, pkgName: string): SsisWorkspaceSnapshot => ({
+      kind: 'solution',
+      solutionId,
+      name,
+      displayLocation: name,
+      trusted: true,
+      projects: [{
+        id: projId, name: `${name}-Proj`, projectKey: `pk-${solutionId}`, relativePath: `${name}.dtproj`,
+        isExternal: false, trusted: true, state: 'loaded', vaultUnlocked: false, startup: true,
+        deploymentModel: 'Project', targetServerVersion: 'SQLServer2022', protectionLevel: 'DontSaveSensitive',
+        requiresPassword: false, hasProjectParams: false, projectParamCount: 0, sensitiveParamCount: 0,
+        packages: [{ id: pkgId, name: pkgName, relativePath: pkgName, entryPoint: true, protectionLevel: 'DontSaveSensitive', executableCount: 1, hasLayoutSidecar: false }],
+        connectionManagers: [], externalScripts: [], variaLayouts: []
+      }],
+      vaultAvailable: true,
+      hostState: { supported: false, status: 'unsupported' }
+    })
+    const sol1 = makeSnap(sol1Id, 'Finance.sln', proj1Id, pkg1Id, 'LoadSales.dtsx')
+    const sol2 = makeSnap(sol2Id, 'Ops.sln', proj2Id, pkg2Id, 'RefreshOps.dtsx')
+
+    let resolveHydrateWs!: (value: { ok: true; value: SsisWorkspaceSnapshot }) => void
+    const getWorkspacePromise = new Promise<{ ok: true; value: SsisWorkspaceSnapshot }>(resolve => { resolveHydrateWs = resolve })
+    let workspaceListener: ((ws: SsisWorkspaceSnapshot) => void) | undefined
+
+    const ssisService = new SsisStudioService({
+      platform: 'win32',
+      confirmClose: vi.fn(async () => ({ ok: true as const, value: 'discard' as const })),
+      ssisStudio: {
+        getWorkspace: vi.fn(() => getWorkspacePromise),
+        listVault: vi.fn(async () => ({ ok: true as const, value: { entries: [] } })),
+        listRecent: vi.fn(async () => ({ ok: true as const, value: [] })),
+        getWinFormsState: vi.fn(async () => ({ ok: true as const, value: null })),
+        getExecutionState: vi.fn(async () => ({ ok: true as const, value: [] })),
+        listConnections: vi.fn(async () => ({ ok: true as const, value: [] })),
+        closeSolution: vi.fn(async () => ({ ok: true as const, value: emptySsisWorkspace('win32') })),
+        restoreSessionWorkspace: vi.fn(async (token: string) => {
+          if (token === 'tok-1') return { ok: true as const, value: { ...sol1, activeSolutionId: sol1Id, workspaces: [sol1] } }
+          // Simulate hostState broadcast landing right between solution restores AND delayed initial getWorkspace() returning 'none'.
+          const multi = { ...sol2, activeSolutionId: sol2Id, workspaces: [sol1, sol2] }
+          workspaceListener?.({ ...sol1, activeSolutionId: sol1Id, workspaces: [sol1], hostState: { supported: true, status: 'ready' } })
+          resolveHydrateWs({ ok: true, value: emptySsisWorkspace('win32') })
+          await Promise.resolve()
+          return { ok: true as const, value: multi }
+        }),
+        onWorkspaceChanged: (listener: (ws: SsisWorkspaceSnapshot) => void) => { workspaceListener = listener; return () => {} },
+        onRecentChanged: () => () => {}
+      } as never
+    })
+    try {
+      const seqBefore = ssisService.getRestoreSeq()
+      const restoredLayouts: EditorGroupsLayout[] = []
+      const activatedIds: string[] = []
+      const openedIds: string[] = []
+
+      await restoreSsisSession(
+        {
+          ssisWorkspaces: [
+            { token: 'tok-1', name: 'Finance.sln', kind: 'solution' },
+            { token: 'tok-2', name: 'Ops.sln', kind: 'solution' }
+          ],
+          ssisActiveWorkspaceIndex: 1,
+          ssisDocuments: [
+            { workspaceIndex: 0, kind: 'package', projectRelativePath: 'Finance.sln.dtproj', relativePath: 'LoadSales.dtsx', pinned: false },
+            { workspaceIndex: 1, kind: 'overview' },
+            { workspaceIndex: 0, kind: 'overview' },
+            { workspaceIndex: 1, kind: 'package', projectRelativePath: 'Ops.sln.dtproj', relativePath: 'RefreshOps.dtsx', pinned: false }
+          ],
+          ssisActiveIndex: 0,
+          ssisGroups: {
+            root: {
+              type: 'branch',
+              children: [
+                { type: 'leaf', views: [0, 1], active: 0 },
+                { type: 'leaf', views: [2, 3], active: 0 }
+              ]
+            },
+            orientation: 'HORIZONTAL',
+            width: 1200,
+            height: 700,
+            activeGroup: 0
+          }
+        },
+        {
+          ssisStudio: ssisService,
+          ssisDocuments: {
+            markAutoOverviewSuppressed: () => {},
+            openOverview: id => {
+              // Simulate a host.onState emitWorkspaceChanged push landing mid-doc-restore outside inFlightRestoreCallback.
+              workspaceListener?.({ ...sol2, activeSolutionId: sol2Id, workspaces: [sol1, sol2], hostState: { supported: true, status: 'ready' } })
+              const docId = `ssis-overview:${id}`
+              openedIds.push(docId)
+              return { id: docId } as never
+            },
+            openConnections: id => ({ id: `ssis-connections:${id}` } as never),
+            openProjectParams: id => ({ id: `ssis-params:${id}` } as never),
+            openEnvMatrix: id => ({ id: `ssis-env-matrix:${id}` } as never),
+            openPackage: input => { const docId = `ssis-pkg:${input.id}`; openedIds.push(docId); return { id: docId } as never },
+            openScript: async () => undefined,
+            setPinned: () => true,
+            activate: id => { activatedIds.push(id) }
+          },
+          ssisEditorGroups: { restore: layout => { restoredLayouts.push(layout) } },
+          discardToken: vi.fn(async () => ({ ok: true as const, value: undefined }))
+        }
+      )
+
+      // restoreSsisSession itself calls bumpRestoreSeq() once on start; delayed hydrate() and onWorkspaceChanged must not bump it again.
+      expect(ssisService.getRestoreSeq()).toBe(seqBefore + 1)
+      expect(ssisService.getSnapshot().workspaces.map(w => w.solutionId)).toEqual([sol1Id, sol2Id])
+      expect(openedIds).toEqual([`ssis-pkg:${pkg1Id}`, `ssis-overview:${sol2Id}`, `ssis-overview:${sol1Id}`, `ssis-pkg:${pkg2Id}`])
+      expect(restoredLayouts).toHaveLength(1)
+      expect(restoredLayouts[0]!.root).toEqual({
+        type: 'branch',
+        children: [
+          { type: 'leaf', views: [0, 1], active: 0 },
+          { type: 'leaf', views: [2, 3] }
+        ]
+      })
+      expect(activatedIds).toEqual([`ssis-pkg:${pkg1Id}`])
+
+      // Explicit user action (closing solution) still bumps restoreSeq cleanly.
+      await ssisService.closeSolution()
+      expect(ssisService.getRestoreSeq()).toBeGreaterThan(seqBefore)
+    } finally {
+      ssisService.dispose()
+    }
   })
 
   it('restoreSsisSession preserves user focus on manual open during doc restore, keeps per-solution overview suppression, and restores tabs for already-reopened solutions on mid-batch abort', async () => {

@@ -60,7 +60,7 @@ export class SsisConnectionsAndPackagesController {
     if (!ssis?.refreshProject) return
     await this.host.runBusy(async () => {
       const workspace = unwrap(await ssis.refreshProject!(projectId))
-      this.host.applyWorkspace(workspace)
+      this.host.applyWorkspace(workspace, { preserveRestoreSeq: true })
       await this.refreshConnections(projectId)
       this.host.patch({ notice: 'Refreshed project items.' })
     })
@@ -165,7 +165,7 @@ export class SsisConnectionsAndPackagesController {
     if (!ssis?.setEntryPointPackage) return
     await this.host.runBusy(async () => {
       const workspace = unwrap(await ssis.setEntryPointPackage!({ projectId, packageId }))
-      this.host.applyWorkspace(workspace)
+      this.host.applyWorkspace(workspace, { preserveRestoreSeq: true })
       this.host.patch({ notice: packageName ? `Set "${packageName}" as project entry point.` : 'Updated project entry point.' })
     })
   }

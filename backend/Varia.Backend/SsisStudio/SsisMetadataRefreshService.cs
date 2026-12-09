@@ -624,7 +624,7 @@ internal sealed class LoadDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
 {
     public string MethodName => "ssisStudio.loadDataFlow";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioLoadDataFlowArgs>(parameters, json);
@@ -641,6 +641,9 @@ internal sealed class LoadDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
 
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
+
         var (package, _) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
         var task = DataFlowPipelineEditor.FindDataFlowTask(package, args.TaskId)
             ?? throw new RequestException("NOT_FOUND", $"Data Flow task '{args.TaskId}' was not found in package '{package.ObjectName}'.");
@@ -649,7 +652,7 @@ internal sealed class LoadDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         var sidecar = VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, resolvedPkg, package, persistIfSeeded: false);
         var lineage = DataFlowLineageEngine.Analyze(task.DataFlow);
 
-        return Task.FromResult<object>(DataFlowDtoMapper.BuildLoadResult(package, task, sidecar, lineage));
+        return DataFlowDtoMapper.BuildLoadResult(package, task, sidecar, lineage);
     }
 }
 
@@ -678,9 +681,7 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
         if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
 
-        var sidecarPath = args.TaskLayout is not null
-            ? VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg)
-            : null;
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
         using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
 
         var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);

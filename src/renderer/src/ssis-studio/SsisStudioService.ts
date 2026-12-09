@@ -183,7 +183,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       this.unsubscribers.push(...subscribeSsisStudioApiEvents(this.api, {
         isDisposed: () => this.disposed,
         getSnapshot: () => this.getSnapshot(),
-        applyWorkspace: next => this.applyWorkspace(next),
+        applyWorkspace: next => this.applyWorkspace(next, { onlyBumpOnNewSolution: true }),
         patch: update => this.patch(update),
         onRecent: recent => this.patch({ recent }),
         onWinForms: winFormsSession => this.patch({ winFormsSession }),
@@ -227,14 +227,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   applyExecutionEvent(event: SsisExecutionEvent): void { this.execBatcher.applyImmediate(event) }
 
-  private applyWorkspace(workspace: SsisWorkspaceSnapshot, options?: { readonly fromSessionRestore?: boolean }): void {
+  private applyWorkspace(
+    workspace: SsisWorkspaceSnapshot,
+    options?: { readonly fromSessionRestore?: boolean; readonly preserveRestoreSeq?: boolean; readonly onlyBumpOnNewSolution?: boolean }
+  ): void {
     const restoreCb = this.lifecycleCtrl.inFlightRestoreHandler()
     if (restoreCb) restoreCb(workspace)
-    const hasOpen = workspace.kind !== 'none' || (workspace.workspaces && workspace.workspaces.length > 0)
-    if (hasOpen) {
-      this.workspaceEverOpened = true
-      if (!options?.fromSessionRestore && !restoreCb) this.lifecycleCtrl.bumpRestoreSeq()
-    }
     const current = this.getSnapshot()
     const reconciled = reconcileWorkspaceApply(current, workspace, this.api.platform, {
       tombstonedViewers: this.execReducer.tombstonedViewers,
@@ -249,6 +247,16 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         ? sid => { void this.api.ssisStudio!.closeScriptSession!({ sessionId: sid }).catch(() => {}) }
         : undefined
     })
+
+    const hasOpen = workspace.kind !== 'none' || (workspace.workspaces && workspace.workspaces.length > 0)
+    if (hasOpen) {
+      this.workspaceEverOpened = true
+      const shouldBump = !options?.fromSessionRestore
+        && !options?.preserveRestoreSeq
+        && !restoreCb
+        && (!options?.onlyBumpOnNewSolution || reconciled.addedSolutionIds.length > 0)
+      if (shouldBump) this.lifecycleCtrl.bumpRestoreSeq()
+    }
 
     this.patch(reconciled.patch)
     this.syncContextStore(!reconciled.workspaceCleared, reconciled.activeWorkspace.trusted, this.dirtyMap.size > 0)
@@ -276,7 +284,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         ssis.getExecutionState ? ssis.getExecutionState() : Promise.resolve({ ok: true as const, value: [] as readonly SsisActiveExecutionSnapshot[] })
       ])
       if (this.disposed) return
-      if (ws.ok) this.applyWorkspace(ws.value)
+      // Do not overwrite an already-opened workspace or bump restoreSeq from passive startup hydration.
+      if (ws.ok && !this.workspaceEverOpened) this.applyWorkspace(ws.value, { preserveRestoreSeq: true })
       if (recent.ok) this.patch({ recent: recent.value })
       if (vault.ok) this.patch({ vault: vault.value })
       if (wf.ok) this.patch({ winFormsSession: wf.value })
