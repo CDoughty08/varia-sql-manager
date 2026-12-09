@@ -178,6 +178,14 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
       dtsId: '{22222222-2222-4222-8222-222222222222}',
       refId: 'Package',
       protectionLevel: 'DontSaveSensitive',
+      packageProperties: {
+        objectName: 'Taco',
+        dtsId: '{22222222-2222-4222-8222-222222222222}',
+        protectionLevel: 'DontSaveSensitive',
+        delayValidation: false,
+        disableEventHandlers: false,
+        propertyExpressions: []
+      },
       executables: [],
       precedenceConstraints: [],
       eventHandlers: [],
@@ -339,6 +347,14 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
       dtsId: '{33333333-3333-4333-8333-333333333333}',
       refId: 'Package',
       protectionLevel: 'DontSaveSensitive',
+      packageProperties: {
+        objectName: 'Taco',
+        dtsId: '{33333333-3333-4333-8333-333333333333}',
+        protectionLevel: 'DontSaveSensitive',
+        delayValidation: false,
+        disableEventHandlers: false,
+        propertyExpressions: []
+      },
       executables: [dfExec],
       precedenceConstraints: [],
       eventHandlers: [],
