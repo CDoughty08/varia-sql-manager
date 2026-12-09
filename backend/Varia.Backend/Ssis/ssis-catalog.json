@@ -9,8 +9,8 @@
   ],
   "catalogDatabase": "SSISDB",
   "catalogProperties": [
-    {"description":"The algorithm that encrypts sensitive parameter and variable values in the catalog.","editor":{"kind":"text"},"label":"Encryption algorithm name","locked":"Changes only with SSISDB in single-user mode, as in SSMS.","name":"ENCRYPTION_ALGORITHM","section":"general","writable":false},
-    {"description":"Whether the catalog makes an encryption key and certificate for each execution, or one per project.","editor":{"choices":[{"code":1,"label":"Per execution"},{"code":2,"label":"Per project"}],"kind":"choice"},"label":"Operation encryption level","locked":"Changes only with SSISDB in single-user mode, as in SSMS.","name":"SERVER_OPERATION_ENCRYPTION_LEVEL","section":"general","writable":false},
+    {"description":"The algorithm that encrypts sensitive parameter and variable values in the catalog.","editor":{"kind":"text"},"label":"Encryption algorithm name","locked":"Changes only with SSISDB in single-user mode.","name":"ENCRYPTION_ALGORITHM","section":"general","writable":false},
+    {"description":"Whether the catalog makes an encryption key and certificate for each execution, or one per project.","editor":{"choices":[{"code":1,"label":"Per execution"},{"code":2,"label":"Per project"}],"kind":"choice"},"label":"Operation encryption level","locked":"Changes only with SSISDB in single-user mode.","name":"SERVER_OPERATION_ENCRYPTION_LEVEL","section":"general","writable":false},
     {"description":"The version of the catalog's database schema.","editor":{"kind":"text"},"label":"Schema version","name":"SCHEMA_VERSION","section":"general","writable":false},
     {"description":"The build of SQL Server that created or last upgraded the catalog.","editor":{"kind":"text"},"label":"Schema build","name":"SCHEMA_BUILD","section":"general","writable":false},
     {"description":"The SSIS Server Maintenance Job deletes operation records older than the retention period.","editor":{"kind":"boolean"},"label":"Clean logs periodically","name":"OPERATION_CLEANUP_ENABLED","section":"log","writable":true},

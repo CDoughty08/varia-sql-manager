@@ -161,7 +161,6 @@ describe('Activity Monitor settings and permissions', () => {
       expect(settingDefs.some(def => def.key === key), key).toBe(true)
       expect((defaultSettings as Record<string, unknown>)[key], key).toBe(spec[bound]! / (spec.settingScale ?? 1))
     }
-    expect(settingDefs.filter(def => def.page === 'activityMonitor').every(def => def.varia)).toBe(true)
   })
   it('name the permission the server needs, and quote any login in the GRANT statement it offers', () => {
     expect([serverStatePermission(16), serverStatePermission(17), serverStatePermission(15), serverStatePermission(undefined), serverStatePermission(16, 8)])

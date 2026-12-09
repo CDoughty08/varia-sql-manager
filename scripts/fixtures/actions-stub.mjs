@@ -328,7 +328,7 @@ GO
       ...roles.map(detail => ({ title: (changes.rolesAdd ?? []).includes(detail) ? 'Add to a server role' : 'Remove from a server role', detail })), ...(changes.permissions ?? []).map(permissionStep)]
     if (secrets?.password === 'Weak') {
       const failed = steps.findIndex(step => step.title === 'Change the password')
-      const partly = failed > 0 ? 'The login was changed only in part: its steps run one by one, as in SSMS, and list what completed. ' : ''
+      const partly = failed > 0 ? 'The login was changed only in part: its steps run one by one, and this lists what completed. ' : ''
       return ok({ steps: steps.map((step, index) => ({ status: index < failed ? 'done' : index === failed ? 'failed' : 'skipped', ...step, ...index === failed ? { message: passwordPolicyMessage } : {} })),
         messages: [], elapsedMs: 1, error: { code: 'PASSWORD_POLICY', message: partly + passwordPolicyMessage, retryable: true } })
     }

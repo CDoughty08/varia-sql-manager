@@ -289,7 +289,7 @@ export const scheduleText = {
   nameTooLong: `A name holds at most ${agentLimits.nameChars} characters.`,
   noDays: 'Choose at least one day of the week.',
   interval: (unit: string, most: number) => `Every how many ${unit}: a whole number from 1 to ${most}.`,
-  beyondSsms: (unit: string, most: number) => `SSMS offers at most ${most} ${unit} here; SQL Server Agent accepts more and runs it as set.`,
+  beyondUsual: (unit: string, most: number) => `More than ${most} ${unit} is unusual here; SQL Server Agent accepts it and runs it as set.`,
   endBeforeStartHidden: (end: string) => `This schedule's end date (${end}, set outside Varia) is before its start date; SQL Server Agent refuses that. Choose an earlier start date.`,
   seconds: 'Every n seconds: at least 10 (SQL Server Agent\'s smallest interval).',
   monthDay: 'A day of the month from 1 to 31.',
@@ -330,7 +330,7 @@ export function scheduleProblems(fields: AgentScheduleFields, now?: AgentMoment,
   // SSMS's dialog limits: msdb's sp_verify_schedule has no upper bound, so beyond them is a warning, never a refusal.
   const count = (field: ScheduleField, value: number, unit: string, most: number) => {
     if (!Number.isInteger(value) || value < 1) error(field, scheduleText.interval(unit, most))
-    else if (value > most) warn(field, scheduleText.beyondSsms(unit, most))
+    else if (value > most) warn(field, scheduleText.beyondUsual(unit, most))
   }
   if (!msdbTrim(fields.name)) error('name', scheduleText.nameRequired)
   else if (fields.name.length > agentLimits.nameChars) error('name', scheduleText.nameTooLong)

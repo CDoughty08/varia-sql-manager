@@ -27,7 +27,7 @@ export const activityTables = [
   'recentQueries'
 ] as const
 export type ActivityTable = typeof activityTables[number]
-/** SSMS's panes in SSMS's order; the ids are the `activityPane` context key's values. */
+/** The panes in order; the ids are the `activityPane` context key's values. */
 export const activityPanes = [
   'processes',
   'blocking',
@@ -38,7 +38,7 @@ export const activityPanes = [
 ] as const
 export type ActivityPane = typeof activityPanes[number]
 
-/** The monitor's one refresh interval, in seconds (SSMS's 5, 30 and 60 minute choices are left out: history covers them). */
+/** The monitor's one refresh interval, in seconds (longer intervals are left out: history covers them). */
 export const activityIntervalsSeconds = [1, 2, 3, 5, 10, 15, 30, 60] as const
 export type ActivityIntervalSeconds = typeof activityIntervalsSeconds[number]
 
@@ -182,8 +182,6 @@ export type KillOutcome = keyof typeof killOutcomes
 export type ColumnType = 'int' | 'bigint' | 'decimal' | 'text' | 'datetime' | 'bool'
 /** A column's unit; '' only for text, times and flags. `id` is an identifier, `count` a number of things. */
 export type ColumnUnit = '' | 'id' | 'count' | 'ms' | 'ms/s' | 's' | 'KB' | 'MB' | 'MB/s' | '/s' | '/min' | '%'
-/** `ssms`: SSMS has it. `new`: Varia adds it. `fix`: SSMS has it, and Varia corrects what it shows (docs list why). */
-export type Parity = 'ssms' | 'new' | 'fix'
 export interface ColumnSpec {
   readonly id: string
   readonly caption: string
@@ -191,8 +189,7 @@ export interface ColumnSpec {
   readonly unit: ColumnUnit
   /** Shown by default. */
   readonly visible: boolean
-  readonly parity: Parity
-  /** What the value is and where it comes from; for `fix`, what SSMS shows instead. */
+  /** What the value is and where it comes from. */
   readonly note: string
   /** Never shown: an identity column the pane's actions or keys read (the live catalogue's role `hidden`). Hidden columns
    *  come last. */
@@ -214,7 +211,7 @@ export interface TableSpec {
   readonly defaultSort: readonly { readonly column: string; readonly descending: boolean }[]
   /** Columns the filter box matches. */
   readonly textColumns?: readonly string[]
-  /** Columns that offer a value filter (SSMS's column filter) and the backend sends facets for. */
+  /** Columns that offer a value filter and the backend sends facets for. */
   readonly facetColumns?: readonly string[]
   /** Row tones the table can set (L5's hidden tone column). */
   readonly tones?: readonly RowTone[]
@@ -222,14 +219,14 @@ export interface TableSpec {
   readonly departedLinger?: boolean
 }
 const number = (value: number) => value.toLocaleString('en-US')
-const c = (id: string, caption: string, type: ColumnType, unit: ColumnUnit, visible: boolean, parity: Parity, note: string, capability?: Capability): ColumnSpec =>
-  capability ? { id, caption, type, unit, visible, parity, note, capability } : { id, caption, type, unit, visible, parity, note }
+const c = (id: string, caption: string, type: ColumnType, unit: ColumnUnit, visible: boolean, note: string, capability?: Capability): ColumnSpec =>
+  capability ? { id, caption, type, unit, visible, note, capability } : { id, caption, type, unit, visible, note }
 /** AG-16's columns on a session's row: the SQL Server Agent job step it runs, as a link, and the job's name, which Open Job
  *  and Stop Job read. */
 const agentJobNote = 'The SQL Server Agent job step the session runs (program_name "SQLAgent - TSQL JobStep (Job 0x… : Step n)"): the job\'s name, the step and the step\'s name, read from msdb (sysjobs_view, and sysjobsteps for sysadmin) and kept a minute; "Job <id>, step n" when msdb names no job to this login. A link that opens the job at its History.'
-const agentJobColumn = (visible: boolean): ColumnSpec => ({ ...c('job', 'Agent Job', 'text', '', visible, 'new', agentJobNote), link: true })
+const agentJobColumn = (visible: boolean): ColumnSpec => ({ ...c('job', 'Agent Job', 'text', '', visible, agentJobNote), link: true })
 /** Hidden, so with the other hidden columns at the end of a table. */
-const agentJobNameColumn = c('jobName', 'Agent Job Name', 'text', '', false, 'new', 'The Agent job\'s name alone, when msdb gave it; Open Job and Stop Job act on it.')
+const agentJobNameColumn = c('jobName', 'Agent Job Name', 'text', '', false, 'The Agent job\'s name alone, when msdb gave it; Open Job and Stop Job act on it.')
 
 /** Row tones and the generic grid tone each uses (L5's `resultsGrid.row*` keys). */
 export const rowTones = {
@@ -251,9 +248,9 @@ export const activityPermissions = ['viewServerState', 'viewServerPerformanceSta
 /** Hidden columns Blocking and Active Expensive Queries carry from the session's row, so Details and Kill Process can name
  *  the session (its id and login time, and Kill's host process id) and refuse Varia's own from either pane. */
 const sessionIdentityColumns: readonly ColumnSpec[] = [
-  c('loginTime', 'Login Time', 'datetime', '', false, 'new', 'The session\'s login_time; with the session id it identifies the session for Details and Kill Process.'),
-  c('hostProcessId', 'Host PID', 'int', 'id', false, 'new', 'The session\'s host_process_id, which Kill Process checks.'),
-  c('varia', 'Varia', 'text', '', false, 'new', 'What a Varia session is, as in Sessions; Kill Process is not offered for Varia\'s own pools.')
+  c('loginTime', 'Login Time', 'datetime', '', false, 'The session\'s login_time; with the session id it identifies the session for Details and Kill Process.'),
+  c('hostProcessId', 'Host PID', 'int', 'id', false, 'The session\'s host_process_id, which Kill Process checks.'),
+  c('varia', 'Varia', 'text', '', false, 'What a Varia session is, as in Sessions; Kill Process is not offered for Varia\'s own pools.')
 ]
 
 export const tableSpecs: { readonly [T in ActivityTable]: TableSpec } = {
@@ -264,41 +261,41 @@ export const tableSpecs: { readonly [T in ActivityTable]: TableSpec } = {
     textColumns: ['login', 'database', 'application', 'job', 'hostName', 'command', 'waitType', 'status'],
     facetColumns: ['login', 'database', 'application', 'hostName', 'waitType', 'command', 'status'],
     columns: [
-      c('sessionId', 'Session ID', 'int', 'id', true, 'ssms', 'session_id; one row per session. Of its MARS requests a blocked one, else the lowest, fills the request columns, and CPU and reads add them all.'),
-      c('status', 'Status', 'text', '', true, 'fix', 'The request\'s status, else the session\'s; "rolling back 42 %" during KILLED/ROLLBACK and "sleeping · 1 open tran" for an idle session with an open transaction. SSMS\'s Task State shows neither.'),
-      c('login', 'Login', 'text', '', true, 'ssms', 'login_name.'),
-      c('database', 'Database', 'text', '', true, 'ssms', 'The request\'s database, else the session\'s.'),
-      c('command', 'Command', 'text', '', true, 'ssms', 'The request\'s command.'),
-      c('application', 'Application', 'text', '', true, 'ssms', 'program_name.'),
+      c('sessionId', 'Session ID', 'int', 'id', true, 'session_id; one row per session. Of its MARS requests a blocked one, else the lowest, fills the request columns, and CPU and reads add them all.'),
+      c('status', 'Status', 'text', '', true, 'The request\'s status, else the session\'s; "rolling back 42 %" during KILLED/ROLLBACK and "sleeping · 1 open tran" for an idle session with an open transaction.'),
+      c('login', 'Login', 'text', '', true, 'login_name.'),
+      c('database', 'Database', 'text', '', true, 'The request\'s database, else the session\'s.'),
+      c('command', 'Command', 'text', '', true, 'The request\'s command.'),
+      c('application', 'Application', 'text', '', true, 'program_name.'),
       agentJobColumn(true),
-      c('waitType', 'Wait Type', 'text', '', true, 'ssms', 'The request\'s wait type; for a parallel request, the longest blocking wait of its tasks.'),
-      c('waitTimeMs', 'Wait Time (ms)', 'bigint', 'ms', true, 'ssms', 'The request\'s current wait.'),
-      c('waitResource', 'Wait Resource', 'text', '', true, 'ssms', `wait_resource, else the blocking task's resource description (${number(activityLimits.resourceChars)} characters).`),
-      c('blockedBy', 'Blocked By', 'int', 'id', true, 'fix', 'The session it waits on (its longest blocking wait); negative ids show their meaning. SSMS lists a session once per session it blocks.'),
-      c('headBlocker', 'Head Blocker', 'bool', '', true, 'fix', 'Blocks another session and waits on none. SSMS marks it on each duplicate row.'),
-      c('blocking', 'Blocking', 'int', 'count', true, 'new', 'Sessions downstream of it in its blocking chain.'),
-      c('cpuRate', 'CPU (ms/s)', 'decimal', 'ms/s', true, 'new', 'CPU per second over the interval: a running request\'s own CPU while it runs, one that started since the last sample whole, and for one that ended only what the session took in beyond what the request had counted (SQL Server takes it in on a smaller scale), so it is never negative and nothing counts twice.'),
-      c('totalCpuMs', 'Total CPU (ms)', 'bigint', 'ms', true, 'ssms', 'The session\'s CPU since login.'),
-      c('physicalIoMb', 'Physical I/O (MB)', 'decimal', 'MB', true, 'ssms', 'Pages read and written since login, in MB (cumulative).'),
-      c('logicalReadsRate', 'Logical Reads/s', 'decimal', '/s', true, 'new', 'Logical reads per second over the interval, counted as CPU (ms/s) is.'),
-      c('memoryKb', 'Memory Use (KB)', 'bigint', 'KB', true, 'ssms', 'memory_usage pages, in KB.'),
-      c('openTransactions', 'Open Transactions', 'int', 'count', true, 'fix', 'The session\'s open transactions. SSMS reads the request\'s count, so an idle session holding a transaction shows 0.'),
-      c('elapsedSeconds', 'Elapsed (s)', 'decimal', 's', true, 'new', 'How long the current request has run.'),
-      c('hostName', 'Host Name', 'text', '', true, 'ssms', 'host_name.'),
-      c('netAddress', 'Net Address', 'text', '', false, 'ssms', 'client_net_address.'),
-      c('loginTime', 'Login Time', 'datetime', '', false, 'ssms', 'login_time; with the session id it identifies the session.'),
-      c('lastRequestStart', 'Last Request Start Time', 'datetime', '', false, 'ssms', 'last_request_start_time.'),
-      c('requestId', 'Request ID', 'text', '', false, 'ssms', 'The lowest request id, with "+n" for more MARS requests.'),
-      c('dop', 'DOP', 'int', 'count', false, 'new', 'The request\'s degree of parallelism; replaces SSMS\'s one row per task (Execution Context ID).'),
-      c('workloadGroup', 'Workload Group', 'text', '', false, 'ssms', 'The Resource Governor workload group.'),
-      c('originalLogin', 'Original Login', 'text', '', false, 'new', 'original_login_name.'),
-      c('interface', 'Interface', 'text', '', false, 'new', 'client_interface_name.'),
-      c('isolationLevel', 'Isolation Level', 'text', '', false, 'new', 'The session\'s transaction isolation level.'),
-      c('encrypted', 'Encrypted', 'bool', '', false, 'new', 'The connection is encrypted.'),
-      c('authScheme', 'Auth Scheme', 'text', '', false, 'new', 'SQL, NTLM or KERBEROS.'),
-      c('hostProcessId', 'Host PID', 'int', 'id', false, 'new', 'host_process_id.'),
-      c('queryHash', 'Query Hash', 'text', '', false, 'new', 'The current request\'s query_hash.'),
-      c('varia', 'Varia', 'text', '', false, 'new', 'What a Varia session is: this window\'s query tab, or one of its pools.'),
+      c('waitType', 'Wait Type', 'text', '', true, 'The request\'s wait type; for a parallel request, the longest blocking wait of its tasks.'),
+      c('waitTimeMs', 'Wait Time (ms)', 'bigint', 'ms', true, 'The request\'s current wait.'),
+      c('waitResource', 'Wait Resource', 'text', '', true, `wait_resource, else the blocking task's resource description (${number(activityLimits.resourceChars)} characters).`),
+      c('blockedBy', 'Blocked By', 'int', 'id', true, 'The session it waits on (its longest blocking wait); negative ids show their meaning. Each session is listed once.'),
+      c('headBlocker', 'Head Blocker', 'bool', '', true, 'Blocks another session and waits on none.'),
+      c('blocking', 'Blocking', 'int', 'count', true, 'Sessions downstream of it in its blocking chain.'),
+      c('cpuRate', 'CPU (ms/s)', 'decimal', 'ms/s', true, 'CPU per second over the interval: a running request\'s own CPU while it runs, one that started since the last sample whole, and for one that ended only what the session took in beyond what the request had counted (SQL Server takes it in on a smaller scale), so it is never negative and nothing counts twice.'),
+      c('totalCpuMs', 'Total CPU (ms)', 'bigint', 'ms', true, 'The session\'s CPU since login.'),
+      c('physicalIoMb', 'Physical I/O (MB)', 'decimal', 'MB', true, 'Pages read and written since login, in MB (cumulative).'),
+      c('logicalReadsRate', 'Logical Reads/s', 'decimal', '/s', true, 'Logical reads per second over the interval, counted as CPU (ms/s) is.'),
+      c('memoryKb', 'Memory Use (KB)', 'bigint', 'KB', true, 'memory_usage pages, in KB.'),
+      c('openTransactions', 'Open Transactions', 'int', 'count', true, 'The session\'s open transactions, so an idle session holding a transaction counts.'),
+      c('elapsedSeconds', 'Elapsed (s)', 'decimal', 's', true, 'How long the current request has run.'),
+      c('hostName', 'Host Name', 'text', '', true, 'host_name.'),
+      c('netAddress', 'Net Address', 'text', '', false, 'client_net_address.'),
+      c('loginTime', 'Login Time', 'datetime', '', false, 'login_time; with the session id it identifies the session.'),
+      c('lastRequestStart', 'Last Request Start Time', 'datetime', '', false, 'last_request_start_time.'),
+      c('requestId', 'Request ID', 'text', '', false, 'The lowest request id, with "+n" for more MARS requests.'),
+      c('dop', 'DOP', 'int', 'count', false, 'The request\'s degree of parallelism, on the request\'s one row.'),
+      c('workloadGroup', 'Workload Group', 'text', '', false, 'The Resource Governor workload group.'),
+      c('originalLogin', 'Original Login', 'text', '', false, 'original_login_name.'),
+      c('interface', 'Interface', 'text', '', false, 'client_interface_name.'),
+      c('isolationLevel', 'Isolation Level', 'text', '', false, 'The session\'s transaction isolation level.'),
+      c('encrypted', 'Encrypted', 'bool', '', false, 'The connection is encrypted.'),
+      c('authScheme', 'Auth Scheme', 'text', '', false, 'SQL, NTLM or KERBEROS.'),
+      c('hostProcessId', 'Host PID', 'int', 'id', false, 'host_process_id.'),
+      c('queryHash', 'Query Hash', 'text', '', false, 'The current request\'s query_hash.'),
+      c('varia', 'Varia', 'text', '', false, 'What a Varia session is: this window\'s query tab, or one of its pools.'),
       agentJobNameColumn
     ]
   },
@@ -307,22 +304,22 @@ export const tableSpecs: { readonly [T in ActivityTable]: TableSpec } = {
     defaultSort: [],
     textColumns: ['login', 'database', 'application', 'job', 'hostName', 'waitType', 'status'],
     columns: [
-      c('session', 'Session', 'text', '', true, 'new', 'The session id indented by its depth in the chain; lead blockers at depth 0.'),
-      c('sessionId', 'Session ID', 'int', 'id', false, 'new', 'session_id.'),
-      c('depth', 'Depth', 'int', 'count', false, 'new', 'Depth in the chain (0 for a lead blocker).'),
-      c('status', 'Status', 'text', '', true, 'new', 'As in Sessions.'),
-      c('blockedSessions', 'Blocked Sessions', 'int', 'count', true, 'new', 'Sessions downstream of it.'),
-      c('waitType', 'Wait Type', 'text', '', true, 'new', 'The wait on its parent in the chain.'),
-      c('waitTimeMs', 'Wait (ms)', 'bigint', 'ms', true, 'new', 'How long it has waited on its parent.'),
-      c('waitResource', 'Wait Resource', 'text', '', true, 'new', 'What it waits for.'),
-      c('login', 'Login', 'text', '', true, 'new', 'login_name.'),
-      c('hostName', 'Host', 'text', '', true, 'new', 'host_name.'),
-      c('application', 'Application', 'text', '', true, 'new', 'program_name.'),
+      c('session', 'Session', 'text', '', true, 'The session id indented by its depth in the chain; lead blockers at depth 0.'),
+      c('sessionId', 'Session ID', 'int', 'id', false, 'session_id.'),
+      c('depth', 'Depth', 'int', 'count', false, 'Depth in the chain (0 for a lead blocker).'),
+      c('status', 'Status', 'text', '', true, 'As in Sessions.'),
+      c('blockedSessions', 'Blocked Sessions', 'int', 'count', true, 'Sessions downstream of it.'),
+      c('waitType', 'Wait Type', 'text', '', true, 'The wait on its parent in the chain.'),
+      c('waitTimeMs', 'Wait (ms)', 'bigint', 'ms', true, 'How long it has waited on its parent.'),
+      c('waitResource', 'Wait Resource', 'text', '', true, 'What it waits for.'),
+      c('login', 'Login', 'text', '', true, 'login_name.'),
+      c('hostName', 'Host', 'text', '', true, 'host_name.'),
+      c('application', 'Application', 'text', '', true, 'program_name.'),
       agentJobColumn(true),
-      c('database', 'Database', 'text', '', true, 'new', 'The request\'s database, else the session\'s.'),
-      c('openTransactions', 'Open Transactions', 'int', 'count', true, 'new', 'The session\'s open transactions.'),
-      c('cycle', 'Cycle', 'bool', '', true, 'new', 'Part of a cycle (a deadlock SQL Server has not resolved yet); the chain is cut at its lowest session id.'),
-      c('lastBatch', 'Last Batch', 'text', '', true, 'new', 'Lead blockers only: the start of the last batch it sent (sys.dm_exec_input_buffer).'),
+      c('database', 'Database', 'text', '', true, 'The request\'s database, else the session\'s.'),
+      c('openTransactions', 'Open Transactions', 'int', 'count', true, 'The session\'s open transactions.'),
+      c('cycle', 'Cycle', 'bool', '', true, 'Part of a cycle (a deadlock SQL Server has not resolved yet); the chain is cut at its lowest session id.'),
+      c('lastBatch', 'Last Batch', 'text', '', true, 'Lead blockers only: the start of the last batch it sent (sys.dm_exec_input_buffer).'),
       ...sessionIdentityColumns,
       agentJobNameColumn
     ]
@@ -333,34 +330,34 @@ export const tableSpecs: { readonly [T in ActivityTable]: TableSpec } = {
     defaultSort: [{ column: 'cpuMs', descending: true }],
     textColumns: ['query', 'database', 'waitType', 'status'],
     columns: [
-      c('query', 'Query', 'text', '', true, 'ssms', `The running statement, one line, ${number(activityLimits.statementChars)} characters.`),
-      c('sessionId', 'Session ID', 'int', 'id', true, 'ssms', 'session_id.'),
-      c('requestId', 'Request ID', 'int', 'id', false, 'new', 'request_id.'),
-      c('startTime', 'Start Time', 'datetime', '', false, 'new', 'When the request started; with the ids it identifies the request.'),
-      c('status', 'Status', 'text', '', true, 'ssms', 'The request\'s status.'),
-      c('database', 'Database', 'text', '', true, 'ssms', 'The request\'s database.'),
-      c('cpuMs', 'CPU (ms)', 'bigint', 'ms', true, 'fix', 'The request\'s CPU so far. SSMS captions this total "CPU (ms/sec)".'),
-      c('cpuRate', 'CPU (ms/s)', 'decimal', 'ms/s', true, 'new', 'CPU per second over the interval.'),
-      c('elapsedMs', 'Elapsed (ms)', 'bigint', 'ms', true, 'ssms', 'total_elapsed_time.'),
-      c('physicalReads', 'Physical Reads', 'bigint', 'count', true, 'fix', 'Reads so far. SSMS captions this total "Physical Reads/sec".'),
-      c('logicalReads', 'Logical Reads', 'bigint', 'count', true, 'fix', 'Logical reads so far. SSMS captions this total "Logical Reads/sec".'),
-      c('writes', 'Writes', 'bigint', 'count', true, 'fix', 'Writes so far. SSMS captions this total "Logical Writes/sec".'),
-      c('rowCount', 'Row Count', 'bigint', 'count', true, 'ssms', 'Rows returned so far.'),
-      c('dop', 'DOP', 'int', 'count', true, 'new', 'Degree of parallelism.'),
-      c('requestedMemoryKb', 'Requested Memory (KB)', 'bigint', 'KB', false, 'new', 'The memory grant requested.'),
-      c('grantedMemoryKb', 'Granted Memory (KB)', 'bigint', 'KB', true, 'ssms', 'The memory grant (SSMS: Allocated Memory).'),
-      c('requiredMemoryKb', 'Required Memory (KB)', 'bigint', 'KB', true, 'ssms', 'The minimum grant the query needs.'),
-      c('usedMemoryKb', 'Used Memory (KB)', 'bigint', 'KB', true, 'ssms', 'Grant memory in use now.'),
-      c('maxUsedMemoryKb', 'Max Used Memory (KB)', 'bigint', 'KB', false, 'new', 'The most grant memory used so far.'),
-      c('grantWaitMs', 'Grant Wait (ms)', 'bigint', 'ms', true, 'new', 'How long it waited for its grant (RESOURCE_SEMAPHORE).'),
-      c('waitType', 'Wait Type', 'text', '', true, 'new', 'The request\'s wait type.'),
-      c('blockedBy', 'Blocked By', 'int', 'id', true, 'new', 'The session it waits on.'),
-      c('percentComplete', '% Complete', 'decimal', '%', false, 'new', 'For commands that report progress (BACKUP, RESTORE, DBCC, rollback).'),
-      c('queryHash', 'Query Hash', 'text', '', false, 'new', 'query_hash.'),
-      c('login', 'Login', 'text', '', false, 'new', 'The session\'s login_name, which Kill Process names.'),
-      c('hostName', 'Host Name', 'text', '', false, 'new', 'The session\'s host_name, which Kill Process names.'),
-      c('openTransactions', 'Open Transactions', 'int', 'count', false, 'new', 'The session\'s open transactions, which Kill Process warns about.'),
-      c('application', 'Application', 'text', '', false, 'new', 'The session\'s program_name, from its Sessions row.'),
+      c('query', 'Query', 'text', '', true, `The running statement, one line, ${number(activityLimits.statementChars)} characters.`),
+      c('sessionId', 'Session ID', 'int', 'id', true, 'session_id.'),
+      c('requestId', 'Request ID', 'int', 'id', false, 'request_id.'),
+      c('startTime', 'Start Time', 'datetime', '', false, 'When the request started; with the ids it identifies the request.'),
+      c('status', 'Status', 'text', '', true, 'The request\'s status.'),
+      c('database', 'Database', 'text', '', true, 'The request\'s database.'),
+      c('cpuMs', 'CPU (ms)', 'bigint', 'ms', true, 'The request\'s CPU so far.'),
+      c('cpuRate', 'CPU (ms/s)', 'decimal', 'ms/s', true, 'CPU per second over the interval.'),
+      c('elapsedMs', 'Elapsed (ms)', 'bigint', 'ms', true, 'total_elapsed_time.'),
+      c('physicalReads', 'Physical Reads', 'bigint', 'count', true, 'Reads so far.'),
+      c('logicalReads', 'Logical Reads', 'bigint', 'count', true, 'Logical reads so far.'),
+      c('writes', 'Writes', 'bigint', 'count', true, 'Writes so far.'),
+      c('rowCount', 'Row Count', 'bigint', 'count', true, 'Rows returned so far.'),
+      c('dop', 'DOP', 'int', 'count', true, 'Degree of parallelism.'),
+      c('requestedMemoryKb', 'Requested Memory (KB)', 'bigint', 'KB', false, 'The memory grant requested.'),
+      c('grantedMemoryKb', 'Granted Memory (KB)', 'bigint', 'KB', true, 'The memory grant.'),
+      c('requiredMemoryKb', 'Required Memory (KB)', 'bigint', 'KB', true, 'The minimum grant the query needs.'),
+      c('usedMemoryKb', 'Used Memory (KB)', 'bigint', 'KB', true, 'Grant memory in use now.'),
+      c('maxUsedMemoryKb', 'Max Used Memory (KB)', 'bigint', 'KB', false, 'The most grant memory used so far.'),
+      c('grantWaitMs', 'Grant Wait (ms)', 'bigint', 'ms', true, 'How long it waited for its grant (RESOURCE_SEMAPHORE).'),
+      c('waitType', 'Wait Type', 'text', '', true, 'The request\'s wait type.'),
+      c('blockedBy', 'Blocked By', 'int', 'id', true, 'The session it waits on.'),
+      c('percentComplete', '% Complete', 'decimal', '%', false, 'For commands that report progress (BACKUP, RESTORE, DBCC, rollback).'),
+      c('queryHash', 'Query Hash', 'text', '', false, 'query_hash.'),
+      c('login', 'Login', 'text', '', false, 'The session\'s login_name, which Kill Process names.'),
+      c('hostName', 'Host Name', 'text', '', false, 'The session\'s host_name, which Kill Process names.'),
+      c('openTransactions', 'Open Transactions', 'int', 'count', false, 'The session\'s open transactions, which Kill Process warns about.'),
+      c('application', 'Application', 'text', '', false, 'The session\'s program_name, from its Sessions row.'),
       agentJobColumn(false),
       agentJobNameColumn,
       ...sessionIdentityColumns
@@ -371,15 +368,15 @@ export const tableSpecs: { readonly [T in ActivityTable]: TableSpec } = {
     defaultSort: [{ column: 'waitRate', descending: true }],
     textColumns: ['category', 'topWaitType'],
     columns: [
-      c('category', 'Wait Category', 'text', '', true, 'fix', 'Query Store\'s documented categories plus Varia\'s benign list, so every wait type counts. SSMS\'s 2008 table knows 241 of SQL Server 2025\'s 1,546 types and drops the rest.'),
-      c('waitRate', 'Wait Time (ms/sec)', 'decimal', 'ms/s', true, 'ssms', 'Wait time less signal wait, per second over the interval.'),
-      c('signalRate', 'Signal Wait (ms/sec)', 'decimal', 'ms/s', true, 'new', 'Time runnable tasks waited for a CPU, per second (SSMS computes it but does not show it).'),
-      c('minuteAverage', '1-Minute Average (ms/sec)', 'decimal', 'ms/s', true, 'fix', 'The mean of the last 60 s. SSMS\'s Recent Wait Time is a weighted average over an unstated window.'),
-      c('averageWaiters', 'Average Waiter Count', 'decimal', 'count', true, 'ssms', 'Wait time per second divided by 1,000.'),
-      c('currentWaiters', 'Current Waiters', 'int', 'count', true, 'new', 'Tasks waiting in the category now.'),
-      c('cumulativeSeconds', 'Cumulative Wait Time (sec)', 'decimal', 's', true, 'ssms', 'Wait time less signal wait since SQL Server started or the statistics were cleared.'),
-      c('topWaitType', 'Top Wait Type', 'text', '', true, 'new', 'The category\'s largest wait type in the interval.'),
-      { ...c('categoryId', 'Category ID', 'text', '', false, 'new', 'The category\'s id in this catalogue, which keys the row and its series.'), hidden: true }
+      c('category', 'Wait Category', 'text', '', true, 'Query Store\'s documented categories plus Varia\'s benign list, so every wait type counts.'),
+      c('waitRate', 'Wait Time (ms/sec)', 'decimal', 'ms/s', true, 'Wait time less signal wait, per second over the interval.'),
+      c('signalRate', 'Signal Wait (ms/sec)', 'decimal', 'ms/s', true, 'Time runnable tasks waited for a CPU, per second.'),
+      c('minuteAverage', '1-Minute Average (ms/sec)', 'decimal', 'ms/s', true, 'The mean of the last 60 s.'),
+      c('averageWaiters', 'Average Waiter Count', 'decimal', 'count', true, 'Wait time per second divided by 1,000.'),
+      c('currentWaiters', 'Current Waiters', 'int', 'count', true, 'Tasks waiting in the category now.'),
+      c('cumulativeSeconds', 'Cumulative Wait Time (sec)', 'decimal', 's', true, 'Wait time less signal wait since SQL Server started or the statistics were cleared.'),
+      c('topWaitType', 'Top Wait Type', 'text', '', true, 'The category\'s largest wait type in the interval.'),
+      { ...c('categoryId', 'Category ID', 'text', '', false, 'The category\'s id in this catalogue, which keys the row and its series.'), hidden: true }
     ]
   },
   waitTypes: {
@@ -387,16 +384,16 @@ export const tableSpecs: { readonly [T in ActivityTable]: TableSpec } = {
     defaultSort: [{ column: 'waitRate', descending: true }],
     textColumns: ['waitType', 'category'],
     columns: [
-      c('waitType', 'Wait Type', 'text', '', true, 'new', 'Types with time in the interval or a task waiting now; on a sample with no rate (the first, or after a restart or a clear), every type with time since SQL Server started.'),
-      c('category', 'Category', 'text', '', true, 'new', 'Its wait category.'),
-      c('waitRate', 'Wait Time (ms/sec)', 'decimal', 'ms/s', true, 'new', 'Wait time less signal wait, per second.'),
-      c('signalRate', 'Signal (ms/sec)', 'decimal', 'ms/s', true, 'new', 'Signal wait per second.'),
-      c('waitsRate', 'Waits/sec', 'decimal', '/s', true, 'new', 'Waits that ended per second.'),
-      c('averageWaitMs', 'Average Wait (ms)', 'decimal', 'ms', true, 'new', 'Wait time (signal wait included) per wait that ended in the interval.'),
-      c('maxWaitMs', 'Max Wait (ms)', 'bigint', 'ms', true, 'new', 'The longest wait since SQL Server started.'),
-      c('currentWaiters', 'Current Waiters', 'int', 'count', true, 'new', 'Tasks waiting on it now.'),
-      c('cumulativeSeconds', 'Cumulative (sec)', 'decimal', 's', true, 'new', 'Wait time less signal wait since SQL Server started or the statistics were cleared.'),
-      c('benign', 'Benign', 'bool', '', true, 'new', 'A wait for work: on Varia\'s benign list or in Query Store\'s Idle category. It never counts in Waiting Tasks, and Hide benign waits hides it.')
+      c('waitType', 'Wait Type', 'text', '', true, 'Types with time in the interval or a task waiting now; on a sample with no rate (the first, or after a restart or a clear), every type with time since SQL Server started.'),
+      c('category', 'Category', 'text', '', true, 'Its wait category.'),
+      c('waitRate', 'Wait Time (ms/sec)', 'decimal', 'ms/s', true, 'Wait time less signal wait, per second.'),
+      c('signalRate', 'Signal (ms/sec)', 'decimal', 'ms/s', true, 'Signal wait per second.'),
+      c('waitsRate', 'Waits/sec', 'decimal', '/s', true, 'Waits that ended per second.'),
+      c('averageWaitMs', 'Average Wait (ms)', 'decimal', 'ms', true, 'Wait time (signal wait included) per wait that ended in the interval.'),
+      c('maxWaitMs', 'Max Wait (ms)', 'bigint', 'ms', true, 'The longest wait since SQL Server started.'),
+      c('currentWaiters', 'Current Waiters', 'int', 'count', true, 'Tasks waiting on it now.'),
+      c('cumulativeSeconds', 'Cumulative (sec)', 'decimal', 's', true, 'Wait time less signal wait since SQL Server started or the statistics were cleared.'),
+      c('benign', 'Benign', 'bool', '', true, 'A wait for work: on Varia\'s benign list or in Query Store\'s Idle category. It never counts in Waiting Tasks, and Hide benign waits hides it.')
     ]
   },
   files: {
@@ -404,22 +401,22 @@ export const tableSpecs: { readonly [T in ActivityTable]: TableSpec } = {
     defaultSort: [{ column: 'totalMbRate', descending: true }],
     textColumns: ['database', 'file', 'fileName'],
     columns: [
-      c('databaseId', 'Database ID', 'int', 'id', false, 'new', 'database_id.'),
-      c('fileId', 'File ID', 'int', 'id', false, 'new', 'file_id.'),
-      c('database', 'Database', 'text', '', true, 'ssms', 'The database\'s name, else "database 7" (names need VIEW ANY DEFINITION).'),
-      c('file', 'File', 'text', '', true, 'new', 'The logical file name, else "file 2".'),
-      c('type', 'Type', 'text', '', true, 'new', 'Rows, Log, FILESTREAM or Full-text.'),
-      c('fileName', 'File Name', 'text', '', true, 'ssms', 'physical_name.'),
-      c('readMbRate', 'MB/sec Read', 'decimal', 'MB/s', true, 'ssms', 'Bytes read per second, in MB.'),
-      c('writeMbRate', 'MB/sec Written', 'decimal', 'MB/s', true, 'ssms', 'Bytes written per second, in MB.'),
-      c('totalMbRate', 'MB/sec Total', 'decimal', 'MB/s', false, 'new', 'Read and written per second, in MB: the default order.'),
-      c('readsRate', 'Reads/sec', 'decimal', '/s', true, 'new', 'Reads per second.'),
-      c('writesRate', 'Writes/sec', 'decimal', '/s', true, 'new', 'Writes per second.'),
-      c('readLatencyMs', 'Read Latency (ms)', 'decimal', 'ms', true, 'new', 'Read stall per read in the interval (blank with no reads).'),
-      c('writeLatencyMs', 'Write Latency (ms)', 'decimal', 'ms', true, 'new', 'Write stall per write in the interval (blank with no writes).'),
-      c('responseTimeMs', 'Response Time (ms)', 'decimal', 'ms', true, 'fix', 'Stall per I/O, reads and writes together, in the interval (SSMS parity); the latency columns keep them apart.'),
-      c('throttledRate', 'Throttled (ms/s)', 'decimal', 'ms/s', false, 'new', 'Resource Governor I/O queueing per second.'),
-      c('sizeMb', 'Size (MB)', 'decimal', 'MB', true, 'new', 'size_on_disk_bytes, in MB.')
+      c('databaseId', 'Database ID', 'int', 'id', false, 'database_id.'),
+      c('fileId', 'File ID', 'int', 'id', false, 'file_id.'),
+      c('database', 'Database', 'text', '', true, 'The database\'s name, else "database 7" (names need VIEW ANY DEFINITION).'),
+      c('file', 'File', 'text', '', true, 'The logical file name, else "file 2".'),
+      c('type', 'Type', 'text', '', true, 'Rows, Log, FILESTREAM or Full-text.'),
+      c('fileName', 'File Name', 'text', '', true, 'physical_name.'),
+      c('readMbRate', 'MB/sec Read', 'decimal', 'MB/s', true, 'Bytes read per second, in MB.'),
+      c('writeMbRate', 'MB/sec Written', 'decimal', 'MB/s', true, 'Bytes written per second, in MB.'),
+      c('totalMbRate', 'MB/sec Total', 'decimal', 'MB/s', false, 'Read and written per second, in MB: the default order.'),
+      c('readsRate', 'Reads/sec', 'decimal', '/s', true, 'Reads per second.'),
+      c('writesRate', 'Writes/sec', 'decimal', '/s', true, 'Writes per second.'),
+      c('readLatencyMs', 'Read Latency (ms)', 'decimal', 'ms', true, 'Read stall per read in the interval (blank with no reads).'),
+      c('writeLatencyMs', 'Write Latency (ms)', 'decimal', 'ms', true, 'Write stall per write in the interval (blank with no writes).'),
+      c('responseTimeMs', 'Response Time (ms)', 'decimal', 'ms', true, 'Stall per I/O, reads and writes together, in the interval; the latency columns keep them apart.'),
+      c('throttledRate', 'Throttled (ms/s)', 'decimal', 'ms/s', false, 'Resource Governor I/O queueing per second.'),
+      c('sizeMb', 'Size (MB)', 'decimal', 'MB', true, 'size_on_disk_bytes, in MB.')
     ]
   },
   recentQueries: {
@@ -427,23 +424,23 @@ export const tableSpecs: { readonly [T in ActivityTable]: TableSpec } = {
     defaultSort: [{ column: 'cpuRate', descending: true }],
     textColumns: ['query', 'database'],
     columns: [
-      c('query', 'Query', 'text', '', true, 'ssms', `A statement of the group (its most recent execution), ${number(activityLimits.statementChars)} characters.`),
-      c('executionsPerMinute', 'Executions/min', 'decimal', '/min', true, 'ssms', 'Executions per minute over the sample window.'),
-      c('cpuRate', 'CPU (ms/sec)', 'decimal', 'ms/s', true, 'ssms', 'Worker time per second over the sample window.'),
-      c('avgCpuMs', 'Avg CPU (ms)', 'decimal', 'ms', true, 'new', 'Worker time per execution.'),
-      c('physicalReadsRate', 'Physical Reads/sec', 'decimal', '/s', true, 'ssms', 'Per second over the sample window.'),
-      c('logicalReadsRate', 'Logical Reads/sec', 'decimal', '/s', true, 'ssms', 'Per second over the sample window.'),
-      c('logicalWritesRate', 'Logical Writes/sec', 'decimal', '/s', true, 'ssms', 'Per second over the sample window.'),
-      c('averageDurationMs', 'Average Duration (ms)', 'decimal', 'ms', true, 'ssms', 'Elapsed time per execution in the sample window.'),
-      c('maxDurationMs', 'Max Duration (ms)', 'decimal', 'ms', true, 'new', 'The longest execution of the group\'s plans the monitor has seen, since each was cached.'),
-      c('rowsPerExecution', 'Rows/Execution', 'decimal', 'count', true, 'new', 'Rows per execution.'),
-      c('avgGrantKb', 'Avg Grant (KB)', 'decimal', 'KB', false, 'new', 'Memory grant per execution.'),
-      c('spills', 'Spills', 'bigint', 'count', false, 'new', 'Pages spilled in the window.', 'totalSpills'),
-      c('planCount', 'Plan Count', 'int', 'count', true, 'ssms', 'Distinct plans (query_plan_hash) of the group seen since sampling started or resumed, idle ones included.'),
-      c('database', 'Database', 'text', '', true, 'ssms', 'The plan\'s database.'),
-      c('lastExecution', 'Last Execution', 'datetime', '', true, 'new', 'The group\'s latest execution (server time).'),
-      c('cachedSince', 'Cached Since', 'datetime', '', false, 'new', 'The creation time of the oldest plan of the group the monitor has seen.'),
-      c('queryHash', 'Query Hash', 'text', '', false, 'new', 'query_hash, which groups the statements.')
+      c('query', 'Query', 'text', '', true, `A statement of the group (its most recent execution), ${number(activityLimits.statementChars)} characters.`),
+      c('executionsPerMinute', 'Executions/min', 'decimal', '/min', true, 'Executions per minute over the sample window.'),
+      c('cpuRate', 'CPU (ms/sec)', 'decimal', 'ms/s', true, 'Worker time per second over the sample window.'),
+      c('avgCpuMs', 'Avg CPU (ms)', 'decimal', 'ms', true, 'Worker time per execution.'),
+      c('physicalReadsRate', 'Physical Reads/sec', 'decimal', '/s', true, 'Per second over the sample window.'),
+      c('logicalReadsRate', 'Logical Reads/sec', 'decimal', '/s', true, 'Per second over the sample window.'),
+      c('logicalWritesRate', 'Logical Writes/sec', 'decimal', '/s', true, 'Per second over the sample window.'),
+      c('averageDurationMs', 'Average Duration (ms)', 'decimal', 'ms', true, 'Elapsed time per execution in the sample window.'),
+      c('maxDurationMs', 'Max Duration (ms)', 'decimal', 'ms', true, 'The longest execution of the group\'s plans the monitor has seen, since each was cached.'),
+      c('rowsPerExecution', 'Rows/Execution', 'decimal', 'count', true, 'Rows per execution.'),
+      c('avgGrantKb', 'Avg Grant (KB)', 'decimal', 'KB', false, 'Memory grant per execution.'),
+      c('spills', 'Spills', 'bigint', 'count', false, 'Pages spilled in the window.', 'totalSpills'),
+      c('planCount', 'Plan Count', 'int', 'count', true, 'Distinct plans (query_plan_hash) of the group seen since sampling started or resumed, idle ones included.'),
+      c('database', 'Database', 'text', '', true, 'The plan\'s database.'),
+      c('lastExecution', 'Last Execution', 'datetime', '', true, 'The group\'s latest execution (server time).'),
+      c('cachedSince', 'Cached Since', 'datetime', '', false, 'The creation time of the oldest plan of the group the monitor has seen.'),
+      c('queryHash', 'Query Hash', 'text', '', false, 'query_hash, which groups the statements.')
     ]
   }
 }
@@ -566,26 +563,24 @@ export interface TileSpec {
   readonly value: 'rate' | 'instant'
   readonly secondary: readonly string[]
   readonly thresholds: readonly ThresholdSpec[]
-  readonly parity: Parity
-  /** Its chart is expanded on the first open, so SSMS's view is recognisable at once. */
+  /** Its chart is expanded on the first open. */
   readonly defaultExpanded?: boolean
 }
 /** The latency thresholds (ms) a files filter without its own uses: the Database I/O tile's, the settings' defaults. */
 export const fileLatencyDefaults = { warning: 20, error: 50 } as const
-// The first four are SSMS's four charts with SSMS's names.
 export const tileSpecs: readonly TileSpec[] = [
-  { caption: '% Processor Time', series: 'cpuPercent', value: 'rate', secondary: ['schedulerDelay'], parity: 'fix', defaultExpanded: true,
+  { caption: '% Processor Time', series: 'cpuPercent', value: 'rate', secondary: ['schedulerDelay'], defaultExpanded: true,
     thresholds: [{ series: 'cpuPercent', warning: 80, error: 95, settings: { warning: 'activityMonitor.cpuWarningPercent' } }] },
-  { caption: 'Waiting Tasks', series: 'waitingTasks', value: 'rate', secondary: [], parity: 'fix', defaultExpanded: true, thresholds: [] },
-  { caption: 'Database I/O', series: 'ioMegabytes', value: 'rate', secondary: ['readLatency', 'writeLatency'], parity: 'ssms',
+  { caption: 'Waiting Tasks', series: 'waitingTasks', value: 'rate', secondary: [], defaultExpanded: true, thresholds: [] },
+  { caption: 'Database I/O', series: 'ioMegabytes', value: 'rate', secondary: ['readLatency', 'writeLatency'],
     thresholds: ['readLatency', 'writeLatency'].map(series => ({ series, warning: fileLatencyDefaults.warning, error: fileLatencyDefaults.error, settings: { warning: 'activityMonitor.fileLatencyWarningMs', error: 'activityMonitor.fileLatencyErrorMs' } })) },
-  { caption: 'Batch Requests/sec', series: 'batchRequests', value: 'rate', secondary: ['compilations', 'recompilations'], parity: 'ssms', thresholds: [] },
-  { caption: 'Blocked Sessions', series: 'blockedSessions', value: 'instant', secondary: ['longestBlock'], parity: 'new',
+  { caption: 'Batch Requests/sec', series: 'batchRequests', value: 'rate', secondary: ['compilations', 'recompilations'], thresholds: [] },
+  { caption: 'Blocked Sessions', series: 'blockedSessions', value: 'instant', secondary: ['longestBlock'],
     thresholds: [{ series: 'longestBlock', warning: 5_000, error: 30_000, while: 'blockedSessions', settingScale: 1_000, settings: { warning: 'activityMonitor.blockedWarningSeconds', error: 'activityMonitor.blockedErrorSeconds' } }] },
-  { caption: 'Active Requests', series: 'activeRequests', value: 'instant', secondary: ['userSessions', 'logins'], parity: 'new', thresholds: [] },
-  { caption: 'CPU Pressure', series: 'runnablePerScheduler', value: 'instant', secondary: ['workQueue'], parity: 'new',
+  { caption: 'Active Requests', series: 'activeRequests', value: 'instant', secondary: ['userSessions', 'logins'], thresholds: [] },
+  { caption: 'CPU Pressure', series: 'runnablePerScheduler', value: 'instant', secondary: ['workQueue'],
     thresholds: [{ series: 'runnablePerScheduler', warning: 1 }, { series: 'workQueue', error: 1 }] },
-  { caption: 'Memory Grants Pending', series: 'grantsPending', value: 'instant', secondary: ['pageLifeExpectancy', 'deadlocks'], parity: 'new', thresholds: [{ series: 'grantsPending', warning: 1 }] }
+  { caption: 'Memory Grants Pending', series: 'grantsPending', value: 'instant', secondary: ['pageLifeExpectancy', 'deadlocks'], thresholds: [{ series: 'grantsPending', warning: 1 }] }
 ]
 /** The Resource Waits chart: the five largest categories, each a categorical hue, and the rest as Other (gray). Benign
  *  categories (Idle) are never charted: their time is threads waiting for work. */

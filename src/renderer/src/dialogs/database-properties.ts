@@ -16,7 +16,7 @@ export interface DatabaseDraft {
 export type DatabaseRequest = Omit<PropertiesRequest, 'connectionId' | 'requestId'>
 
 export const greyNotes = {
-  sysadmin: 'Only members of sysadmin can change the compatibility level here, as in SSMS.',
+  sysadmin: 'Only members of sysadmin can change the compatibility level here.',
   readOnlyDatabase: 'The database is read-only. Set Database Read-Only to False first.',
   filestream: 'FILESTREAM is not enabled on this server.',
   incremental: 'Auto Create Statistics must be True for incremental statistics.',

@@ -79,7 +79,7 @@ export const gestureCatalog = {
   'grid.extendSelection': {
     title: 'Extend Selection', description: 'Extends the selection from the active cell to the pressed one.',
     kind: 'fixed', scope: 'resultsGrid', alsoIn: ['tableDesigner'], action: 'click', target: 'a cell or header', modifiers: ['shift'],
-    locked: 'Shift extends a selection everywhere, as in SSMS and the operating system.'
+    locked: 'Shift extends a selection everywhere, as in the operating system.'
   },
   'grid.secondaryClick': {
     title: 'Context Menu Click', description: 'Control+click is a right-click on macOS: it opens the context menu and keeps the current selection.',
@@ -94,7 +94,7 @@ export const gestureCatalog = {
   'grid.fitColumn': {
     title: 'Fit Column', description: 'Fits a column to its widest loaded value.',
     kind: 'fixed', scope: 'resultsGrid', action: 'doubleClick', target: 'a column border', modifiers: [],
-    locked: 'Double-clicking a column border fits it, as in SSMS; Fit Column in the grid menu also works from the keyboard.', keyboard: ['output.fitColumn']
+    locked: 'Double-clicking a column border fits it; Fit Column in the grid menu also works from the keyboard.', keyboard: ['output.fitColumn']
   },
   'global.wheelZoom': {
     title: 'Zoom', description: 'Zooms the window outside surfaces with their own wheel gestures.',

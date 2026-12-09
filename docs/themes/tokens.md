@@ -353,7 +353,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `statusBar.disconnectedForeground` | Varia | `@statusBar.foreground` | `#a3a9b5` | `#4d5461` | Status bar text without a connection. |
 | `statusBar.errorBackground` | Varia | `$errorSurface` | `#3a1d22` | `#fdecec` | Status bar when the backend is unavailable. |
 | `statusBar.errorForeground` | Varia | `$errorSurfaceText` | `#f6bcc1` | `#8f1d24` | Status bar text when the backend is unavailable. |
-| `queryStatusBar.background` | Varia | `$canvas` | `#16181d` | `#ffffff` | Status bar of the query window, below or above the query (as in SSMS), while its query is idle. |
+| `queryStatusBar.background` | Varia | `$canvas` | `#16181d` | `#ffffff` | Status bar of the query window, below or above the query, while its query is idle. |
 | `queryStatusBar.foreground` | Varia | `$textTertiary` | `#a3a9b5` | `#4d5461` | Query status bar text. |
 | `queryStatusBar.executingBackground` | Varia | `@statusBar.executingBackground` | `#232842` | `#dde1f9` | Query status bar while its query runs. |
 | `queryStatusBar.executingForeground` | Varia | `@statusBar.executingForeground` | `#bcc5ff` | `#3240b0` | Query status bar text while its query runs. |

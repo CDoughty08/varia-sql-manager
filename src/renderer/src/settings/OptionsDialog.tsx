@@ -137,7 +137,6 @@ const FormRow = memo(function FormRow({ row, error, focused, searchQuery, showDe
           ? <span className="options-label" id={id + '-label'}>{label}</span>
           : <label className="options-label" htmlFor={id}>{label}</label>}
         {appliesBadge && <span className="options-badge" data-tone="warning">{appliesBadge}</span>}
-        {def.varia && <span className="options-badge">Varia</span>}
       </div>
       {descriptionSnippet && <p className="options-row-desc">{descriptionSnippet}</p>}
       {error && <span className="options-field-error" id={id + '-error'}>{error}</span>}

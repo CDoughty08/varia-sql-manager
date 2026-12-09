@@ -163,7 +163,7 @@ try {
   await typeAtEnd('SELECT 1')
   await queue('answers', 1)
   await save()
-  await expect.poll(prompts).toEqual([{ title: 'Save as Unicode', message: `legacy.sql was read as ${codePageName(label)}.`, detail: 'Varia SQL Manager saves only Unicode. Save it as UTF-8 with a byte order mark, which SSMS and other tools read correctly?', buttons: ['Save as UTF-8', 'Cancel'] }])
+  await expect.poll(prompts).toEqual([{ title: 'Save as Unicode', message: `legacy.sql was read as ${codePageName(label)}.`, detail: 'Varia SQL Manager saves only Unicode. Save it as UTF-8 with a byte order mark, which other tools read correctly?', buttons: ['Save as UTF-8', 'Cancel'] }])
   await expect(unsavedMark(activeTab())).toHaveCount(1)
   expect(await bytes(legacy)).toEqual(legacyBytes)
   await queue('answers', 0)

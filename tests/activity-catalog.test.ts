@@ -91,7 +91,7 @@ describe('activity monitor catalogue', () => {
   it('keeps the Sessions columns DBAs need visible: Blocked By, Host, Application and Elapsed', () => {
     const visible = tableSpecs.sessions.columns.filter(column => column.visible).map(column => column.caption)
     for (const caption of ['Session ID', 'Status', 'Blocked By', 'Head Blocker', 'Blocking', 'Host Name', 'Application', 'Elapsed (s)', 'Open Transactions', 'Wait Type']) expect(visible).toContain(caption)
-    expect(tableSpecs.sessions.columns.find(column => column.id === 'openTransactions')).toMatchObject({ parity: 'fix', type: 'int', unit: 'count' })
+    expect(tableSpecs.sessions.columns.find(column => column.id === 'openTransactions')).toMatchObject({ type: 'int', unit: 'count' })
   })
   it('lists the document\'s commands with the titles and keys the commands catalogue gives them', () => {
     expect(Object.keys(documentCommands)).toEqual(commandIds.filter(id => id.startsWith('activity.')))

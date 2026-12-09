@@ -15,7 +15,7 @@ export const copyKeys = {
  *  checks them against the commands catalogue, which this file cannot import in plain Node. */
 /** What a pane whose grid has arrived shows, for the Panes table. */
 const shownPaneNotes: { readonly [P in (typeof activityPanes)[number]]?: string } = {
-  processes: 'A live grid of sessions with view chips, Show chips, header funnels and a filter box (below); SSMS calls it Processes.',
+  processes: 'A live grid of sessions with view chips, Show chips, header funnels and a filter box (below).',
   blocking: 'A live grid of the blocking chains, lead blockers first (below).',
   waits: 'A live grid of the wait categories, or By type of the wait types, the most wait time first, with Hide benign waits (below).',
   fileIo: 'A live grid of the database files, the busiest first, toned by read and write latency, with view chips (below).',
@@ -44,7 +44,6 @@ const table = (header: readonly string[], rows: readonly (readonly string[])[]) 
 const code = (value: string) => '`' + value + '`'
 const number = (value: number) => value.toLocaleString('en-US')
 const seconds = (ms: number) => ms % 1_000 === 0 ? `${number(ms / 1_000)} s` : `${number(ms)} ms`
-const parityLabel = { ssms: 'SSMS', new: 'New', fix: 'Fixed' } as const
 const columnUnit = (column: ColumnSpec) => column.unit === 'id' ? 'id' : column.unit || '—'
 const threshold = (spec: ThresholdSpec) => {
   const label = seriesSpecs[spec.series]?.label ?? spec.series
@@ -103,8 +102,8 @@ const limitNotes: Readonly<Record<keyof typeof activityLimits, string>> = {
 }
 
 function columnsTable(columns: readonly ColumnSpec[]): string {
-  return table(['Column', 'Id', 'Type', 'Unit', 'Shown', 'Parity', 'Notes'], columns.map(column =>
-    [column.caption, code(column.id), column.type, columnUnit(column), column.visible ? 'Yes' : column.hidden ? 'Never' : '', parityLabel[column.parity], column.note + (column.capability ? ` Needs ${code(column.capability)}.` : '')]))
+  return table(['Column', 'Id', 'Type', 'Unit', 'Shown', 'Notes'], columns.map(column =>
+    [column.caption, code(column.id), column.type, columnUnit(column), column.visible ? 'Yes' : column.hidden ? 'Never' : '', column.note + (column.capability ? ` Needs ${code(column.capability)}.` : '')]))
 }
 
 /** How the query statistics probe builds Recent Expensive Queries (backend/Varia.Backend/Activity/ActivityQueries.cs). */
@@ -137,7 +136,7 @@ export function renderActivityMonitorDocs(): string {
     '',
     'The Activity Monitor\'s probes, panes, columns, tiles, filters, wait categories and limits are data in',
     '`src/shared/activity/catalog.ts`; the backend embeds the same data as `backend/Varia.Backend/Activity/activity-catalog.json`',
-    'and runs constant SQL from `backend/Varia.Backend/Activity/ActivitySql.cs`. Unlike SSMS, a failing query never pauses',
+    'and runs constant SQL from `backend/Varia.Backend/Activity/ActivitySql.cs`. A failing query never pauses',
     'the monitor: each probe fails alone, its panes keep their last data and say why, and the others go on. The Activity',
     'Monitor document shows the overview\'s tiles and charts; the grids of its panes arrive in stages (Panes, below), and this',
     'page also covers what its catalogue declares for them and the SQL and rules the backend already has.',
@@ -161,7 +160,7 @@ export function renderActivityMonitorDocs(): string {
     'of the running probes\' last statement times, each listed in its tooltip), and **Pause**, **Refresh Now** and **Split View**,',
     'which show only their icons (named in their tooltips) in a document narrower than 1,040 px, so the title and its state',
     'keep their room in the one header row.',
-    'Pause stops collecting, as SSMS\'s does: no SQL runs, the charts keep their history and show a gap, and Resume starts a',
+    'Pause stops collecting: no SQL runs, the charts keep their history and show a gap, and Resume starts a',
     'new baseline. A monitor whose tab is not showing pauses by itself after the Live Data delay. A monitor keeps its',
     'interval, window, panes and charts while other tabs show; Tools › Options › Activity Monitor sets what a new one starts',
     'with, and the tiles\' thresholds.',
@@ -169,7 +168,7 @@ export function renderActivityMonitorDocs(): string {
     `The eight tiles (below) show their value, unit and secondary figures over a sparkline of the window. A tile's button (or a`,
     'click on the tile) expands its chart under the tiles; every chart may be expanded at once, each row of charts keeping a',
     'usable height (the document scrolls when they and the panes do not fit), and the first two',
-    'are expanded on first open, so SSMS\'s view is there at once. An expanded chart draws the tile\'s value and its secondary',
+    'are expanded on first open. An expanded chart draws the tile\'s value and its secondary',
     'series that share its unit, with axes, a crosshair shared by the charts and "View as table": up to 60 samples spread',
     `across its window, newest first, in a results grid in the plot's place that follows each sample and copies as a result does (${copyKeys['output.copyWithHeaders'].other}`,
     `with headers, ${copyKeys['output.copyWithHeaders'].darwin} on macOS). A tile`,
@@ -212,8 +211,8 @@ export function renderActivityMonitorDocs(): string {
     '',
     table(['Command', 'Id', 'Windows and Linux', 'macOS'], Object.entries(documentCommands).map(([id, command]) => [command.title, code(id), command.other, command.darwin])),
     '',
-    'SSMS opens Activity Monitor with Ctrl+Alt+A. On Windows and Linux, Ctrl+Alt+letter is AltGr, which types characters on',
-    'many layouts (Polish ą among them), so Varia leaves it unbound there; macOS has ⌥⌘A.',
+    'On Windows and Linux, Ctrl+Alt+letter is AltGr, which types characters on many layouts (Polish ą among them), so Activity',
+    'Monitor has no key there; macOS has ⌥⌘A.',
     '',
     '## Sampling',
     '',
@@ -230,7 +229,7 @@ export function renderActivityMonitorDocs(): string {
     '',
     `The monitor has one interval: ${activityIntervalsSeconds.map(value => `${value} s`).join(', ')} (default ${seconds(overview.defaultIntervalMs)}). Each probe uses it raised`,
     `to its "At least" value; query statistics use their own setting (${queries.min} to ${queries.max} s, default ${queries.default} s), because reading the plan cache`,
-    'costs more. SSMS\'s 5, 30 and 60 minute intervals are left out: the charts keep history. When a probe\'s sample costs more',
+    'costs more. Longer intervals are left out: the charts keep history. When a probe\'s sample costs more',
     `than ${number(overview.maxDutyCycle * 100)} % of its interval ${activityLoadGuard.slowSamples} times in a row, its interval doubles (up to ${seconds(overview.maxIntervalMs)}) and the header says so; it steps back`,
     `after ${activityLoadGuard.cheapSamples} cheap samples. Pause stops collecting (no SQL); the charts show a gap and Resume starts a new baseline.`,
     '',
@@ -298,12 +297,12 @@ export function renderActivityMonitorDocs(): string {
     '',
     '## Tiles',
     '',
-    `Eight tiles, the first four SSMS's four charts with SSMS's names. Activating a tile expands its chart; any number may be`,
+    `Eight tiles. Activating a tile expands its chart; any number may be`,
     'expanded, and the first two are expanded on first open.',
     '',
-    table(['Tile', 'Value', 'Secondary', 'Tint', 'Parity', 'Expanded first'], tileSpecs.map(tile => [
+    table(['Tile', 'Value', 'Secondary', 'Tint', 'Expanded first'], tileSpecs.map(tile => [
       tile.caption, `${seriesSpecs[tile.series]!.label} (${seriesSpecs[tile.series]!.unit}, ${tile.value === 'rate' ? 'rate over the interval' : 'now'})`,
-      tile.secondary.map(id => seriesSpecs[id]!.label).join(', ') || '—', tile.thresholds.map(threshold).join('; ') || '—', parityLabel[tile.parity], tile.defaultExpanded ? 'Yes' : ''
+      tile.secondary.map(id => seriesSpecs[id]!.label).join(', ') || '—', tile.thresholds.map(threshold).join('; ') || '—', tile.defaultExpanded ? 'Yes' : ''
     ])),
     '',
     '### Series',
@@ -351,10 +350,10 @@ export function renderActivityMonitorDocs(): string {
     '## Blocking',
     '',
     'The chain is built from `sys.dm_os_waiting_tasks` (task-level waits, a parallel query\'s waits on itself left out), plus a',
-    'request\'s `blocking_session_id` where no task wait names it. Each session appears once: SSMS lists a blocker once per',
-    'session it blocks. A session waiting on several sessions hangs under the one it has waited on longest. A lead blocker',
+    'request\'s `blocking_session_id` where no task wait names it. Each session appears once, however many',
+    'sessions it blocks. A session waiting on several sessions hangs under the one it has waited on longest. A lead blocker',
     'blocks someone and waits on no one; an idle session holding a transaction is a lead blocker too, with its open',
-    'transactions from `sys.dm_exec_sessions` (SSMS shows 0). A cycle (a deadlock SQL Server has not resolved yet) is cut at its',
+    'transactions from `sys.dm_exec_sessions`. A cycle (a deadlock SQL Server has not resolved yet) is cut at its',
     `lowest session id, and its sessions are marked. Chains deeper than ${activityLimits.blockingDepth} or longer than ${number(activityLimits.blockingRows)} rows are cut and marked truncated.`,
     '',
     'A wait on a negative id (below) is not a wait on a session: Sessions shows its meaning in Blocked By, but the session',
@@ -367,9 +366,8 @@ export function renderActivityMonitorDocs(): string {
     '',
     'Query Store\'s documented categories ([sys.query_store_wait_stats](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-query-store-wait-stats-transact-sql)),',
     'matched in this order: Varia\'s benign list (counted in Idle), Query Store\'s exceptions and exact names, then prefixes in',
-    'the table\'s order. Anything else is Unknown, which is shown, never dropped: SSMS\'s 2008 table knows 241 of SQL Server',
-    '2025\'s 1,546 wait types and drops the rest. THREADPOOL (Worker Thread), CXPACKET and CXCONSUMER (Parallelism) and',
-    'SOS_SCHEDULER_YIELD (CPU) are shown. The numbers therefore differ from SSMS\'s Resource Waits.',
+    'the table\'s order. Anything else is Unknown, which is shown, never dropped, so every wait type counts. THREADPOOL',
+    '(Worker Thread), CXPACKET and CXCONSUMER (Parallelism) and SOS_SCHEDULER_YIELD (CPU) are shown.',
     '',
     `A wait type is benign when it is on Varia's benign list or in the ${benignLabels} category: a thread waiting for work. Benign`,
     'waits never count in Waiting Tasks and are never charted, and Hide benign waits hides them; every other type counts,',
@@ -432,7 +430,7 @@ export function renderActivityMonitorDocs(): string {
     '',
     'Right-click a row: **Details…** and **Kill Process…** head Query Output\'s menu in those three panes, and the palette has',
     '**Session Details…** and **Kill Process…**, which act on the row the menu was opened on, else the focused grid\'s active',
-    'row, else the active row of the session pane focused last. SSMS binds no key to either, and neither does Varia.',
+    'row, else the active row of the session pane focused last. Neither has a key.',
     '',
     'The Details flyout is a nonmodal panel beside the monitor, which keeps sampling: the session\'s identity and state, its',
     'current statement, batch and last batch, its waits, transactions and tempdb usage, and its locks on Load locks. Waits,',
@@ -497,17 +495,6 @@ export function renderActivityMonitorDocs(): string {
     'refused); its answer shows above the tiles, as Kill\'s (a connection lost while it ran leaves the outcome unknown, and says so), and the monitor samples again at once. Both need the job\'s name, so a',
     'login msdb names no job to is told why instead. The Details flyout lists the job under Identity and Now, as a link, and Copy',
     'includes it.',
-    '',
-    '## Differences from SSMS',
-    '',
-    '- A failing query never pauses the monitor; each probe fails alone and says why.',
-    '- CPU comes from SQL Server\'s schedulers, on every platform, never from WMI or performance counters of the host.',
-    '- Wait categories are Query Store\'s, so CPU, worker thread, parallelism and modern wait types are counted (above).',
-    '- Pause means stop collecting; the monitor never polls while its window is hidden.',
-    `- Copy keys are the results grid's (${copyKeys['output.copy'].other} the selection, ${copyKeys['output.copyWithHeaders'].other} with headers; ${copyKeys['output.copy'].darwin} and ${copyKeys['output.copyWithHeaders'].darwin} on macOS), not SSMS's copy-a-cell.`,
-    '',
-    table(['Pane', 'Column', 'Varia'], activityTables.flatMap(id => tableSpecs[id].columns.filter(column => column.parity === 'fix').map(column => [tableSpecs[id].title, column.caption, column.note]))
-      .concat(tileSpecs.filter(tile => tile.parity === 'fix').map(tile => ['Tiles', tile.caption, seriesSpecs[tile.series]!.note]))),
     '',
     '## Limits',
     '',

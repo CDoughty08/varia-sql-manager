@@ -4,7 +4,7 @@
 
 The Activity Monitor's probes, panes, columns, tiles, filters, wait categories and limits are data in
 `src/shared/activity/catalog.ts`; the backend embeds the same data as `backend/Varia.Backend/Activity/activity-catalog.json`
-and runs constant SQL from `backend/Varia.Backend/Activity/ActivitySql.cs`. Unlike SSMS, a failing query never pauses
+and runs constant SQL from `backend/Varia.Backend/Activity/ActivitySql.cs`. A failing query never pauses
 the monitor: each probe fails alone, its panes keep their last data and say why, and the others go on. The Activity
 Monitor document shows the overview's tiles and charts; the grids of its panes arrive in stages (Panes, below), and this
 page also covers what its catalogue declares for them and the SQL and rules the backend already has.
@@ -28,7 +28,7 @@ minutes, 15 by default; charts reach back as far as Environment › Live Data ke
 of the running probes' last statement times, each listed in its tooltip), and **Pause**, **Refresh Now** and **Split View**,
 which show only their icons (named in their tooltips) in a document narrower than 1,040 px, so the title and its state
 keep their room in the one header row.
-Pause stops collecting, as SSMS's does: no SQL runs, the charts keep their history and show a gap, and Resume starts a
+Pause stops collecting: no SQL runs, the charts keep their history and show a gap, and Resume starts a
 new baseline. A monitor whose tab is not showing pauses by itself after the Live Data delay. A monitor keeps its
 interval, window, panes and charts while other tabs show; Tools › Options › Activity Monitor sets what a new one starts
 with, and the tiles' thresholds.
@@ -36,7 +36,7 @@ with, and the tiles' thresholds.
 The eight tiles (below) show their value, unit and secondary figures over a sparkline of the window. A tile's button (or a
 click on the tile) expands its chart under the tiles; every chart may be expanded at once, each row of charts keeping a
 usable height (the document scrolls when they and the panes do not fit), and the first two
-are expanded on first open, so SSMS's view is there at once. An expanded chart draws the tile's value and its secondary
+are expanded on first open. An expanded chart draws the tile's value and its secondary
 series that share its unit, with axes, a crosshair shared by the charts and "View as table": up to 60 samples spread
 across its window, newest first, in a results grid in the plot's place that follows each sample and copies as a result does (Ctrl+Shift+C
 with headers, ⇧⌘C on macOS). A tile
@@ -59,7 +59,7 @@ them is shown: no SQL runs for a pane nobody can read.
 
 | Pane | Now |
 | --- | --- |
-| Sessions | A live grid of sessions with view chips, Show chips, header funnels and a filter box (below); SSMS calls it Processes. |
+| Sessions | A live grid of sessions with view chips, Show chips, header funnels and a filter box (below). |
 | Blocking | A live grid of the blocking chains, lead blockers first (below). |
 | Resource Waits | A live grid of the wait categories, or By type of the wait types, the most wait time first, with Hide benign waits (below). |
 | Data File I/O | A live grid of the database files, the busiest first, toned by read and write latency, with view chips (below). |
@@ -100,8 +100,8 @@ A chosen value the facets no longer list stays in its funnel, ticked, with a cou
 | Stop Job | `activity.stopJob` | — | — |
 | Close Activity Monitor | `activity.close` | Shift+Escape | ⇧⎋ |
 
-SSMS opens Activity Monitor with Ctrl+Alt+A. On Windows and Linux, Ctrl+Alt+letter is AltGr, which types characters on
-many layouts (Polish ą among them), so Varia leaves it unbound there; macOS has ⌥⌘A.
+On Windows and Linux, Ctrl+Alt+letter is AltGr, which types characters on many layouts (Polish ą among them), so Activity
+Monitor has no key there; macOS has ⌥⌘A.
 
 ## Sampling
 
@@ -120,7 +120,7 @@ are not shown is paused (no SQL).
 
 The monitor has one interval: 1 s, 2 s, 3 s, 5 s, 10 s, 15 s, 30 s, 60 s (default 2 s). Each probe uses it raised
 to its "At least" value; query statistics use their own setting (15 to 60 s, default 30 s), because reading the plan cache
-costs more. SSMS's 5, 30 and 60 minute intervals are left out: the charts keep history. When a probe's sample costs more
+costs more. Longer intervals are left out: the charts keep history. When a probe's sample costs more
 than 20 % of its interval 3 times in a row, its interval doubles (up to 60 s) and the header says so; it steps back
 after 10 cheap samples. Pause stops collecting (no SQL); the charts show a gap and Resume starts a new baseline.
 
@@ -201,19 +201,19 @@ and no pane needs expanding to show data.
 
 ## Tiles
 
-Eight tiles, the first four SSMS's four charts with SSMS's names. Activating a tile expands its chart; any number may be
+Eight tiles. Activating a tile expands its chart; any number may be
 expanded, and the first two are expanded on first open.
 
-| Tile | Value | Secondary | Tint | Parity | Expanded first |
-| --- | --- | --- | --- | --- | --- |
-| % Processor Time | SQL Server CPU (%, rate over the interval) | Scheduler delay | SQL Server CPU: warning ≥ 80, error ≥ 95 (`activityMonitor.cpuWarningPercent`) | Fixed | Yes |
-| Waiting Tasks | Waiting tasks (tasks, rate over the interval) | — | — | Fixed | Yes |
-| Database I/O | Database I/O (MB/s, rate over the interval) | Read latency, Write latency | Read latency: warning ≥ 20, error ≥ 50 (`activityMonitor.fileLatencyWarningMs`, `activityMonitor.fileLatencyErrorMs`); Write latency: warning ≥ 20, error ≥ 50 (`activityMonitor.fileLatencyWarningMs`, `activityMonitor.fileLatencyErrorMs`) | SSMS |  |
-| Batch Requests/sec | Batch requests (/s, rate over the interval) | Compilations, Recompilations | — | SSMS |  |
-| Blocked Sessions | Blocked sessions (count, now) | Longest block | Longest block: warning ≥ 5,000, error ≥ 30,000 while blocked sessions > 0 (`activityMonitor.blockedWarningSeconds`, `activityMonitor.blockedErrorSeconds`, in seconds) | New |  |
-| Active Requests | Active requests (count, now) | User sessions, Logins | — | New |  |
-| CPU Pressure | Runnable tasks (per scheduler, now) | Work queue | Runnable tasks: warning ≥ 1; Work queue: error ≥ 1 | New |  |
-| Memory Grants Pending | Memory grants pending (count, now) | Page life expectancy, Deadlocks | Memory grants pending: warning ≥ 1 | New |  |
+| Tile | Value | Secondary | Tint | Expanded first |
+| --- | --- | --- | --- | --- |
+| % Processor Time | SQL Server CPU (%, rate over the interval) | Scheduler delay | SQL Server CPU: warning ≥ 80, error ≥ 95 (`activityMonitor.cpuWarningPercent`) | Yes |
+| Waiting Tasks | Waiting tasks (tasks, rate over the interval) | — | — | Yes |
+| Database I/O | Database I/O (MB/s, rate over the interval) | Read latency, Write latency | Read latency: warning ≥ 20, error ≥ 50 (`activityMonitor.fileLatencyWarningMs`, `activityMonitor.fileLatencyErrorMs`); Write latency: warning ≥ 20, error ≥ 50 (`activityMonitor.fileLatencyWarningMs`, `activityMonitor.fileLatencyErrorMs`) |  |
+| Batch Requests/sec | Batch requests (/s, rate over the interval) | Compilations, Recompilations | — |  |
+| Blocked Sessions | Blocked sessions (count, now) | Longest block | Longest block: warning ≥ 5,000, error ≥ 30,000 while blocked sessions > 0 (`activityMonitor.blockedWarningSeconds`, `activityMonitor.blockedErrorSeconds`, in seconds) |  |
+| Active Requests | Active requests (count, now) | User sessions, Logins | — |  |
+| CPU Pressure | Runnable tasks (per scheduler, now) | Work queue | Runnable tasks: warning ≥ 1; Work queue: error ≥ 1 |  |
+| Memory Grants Pending | Memory grants pending (count, now) | Page life expectancy, Deadlocks | Memory grants pending: warning ≥ 1 |  |
 
 ### Series
 
@@ -255,191 +255,191 @@ were cleared; charts draw a gap there.
 
 Probe `activity.sessions`; key `sessionId` (with `loginTime` for rates); at most 10,000 rows. Default order: Session ID ascending. Row tones: blocked (error), blocking (warning), rollback (running), departed (muted), system (muted). A selected row whose session ended stays one more sample, toned departed.
 
-| Column | Id | Type | Unit | Shown | Parity | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| Session ID | `sessionId` | int | id | Yes | SSMS | session_id; one row per session. Of its MARS requests a blocked one, else the lowest, fills the request columns, and CPU and reads add them all. |
-| Status | `status` | text | — | Yes | Fixed | The request's status, else the session's; "rolling back 42 %" during KILLED/ROLLBACK and "sleeping · 1 open tran" for an idle session with an open transaction. SSMS's Task State shows neither. |
-| Login | `login` | text | — | Yes | SSMS | login_name. |
-| Database | `database` | text | — | Yes | SSMS | The request's database, else the session's. |
-| Command | `command` | text | — | Yes | SSMS | The request's command. |
-| Application | `application` | text | — | Yes | SSMS | program_name. |
-| Agent Job | `job` | text | — | Yes | New | The SQL Server Agent job step the session runs (program_name "SQLAgent - TSQL JobStep (Job 0x… : Step n)"): the job's name, the step and the step's name, read from msdb (sysjobs_view, and sysjobsteps for sysadmin) and kept a minute; "Job <id>, step n" when msdb names no job to this login. A link that opens the job at its History. |
-| Wait Type | `waitType` | text | — | Yes | SSMS | The request's wait type; for a parallel request, the longest blocking wait of its tasks. |
-| Wait Time (ms) | `waitTimeMs` | bigint | ms | Yes | SSMS | The request's current wait. |
-| Wait Resource | `waitResource` | text | — | Yes | SSMS | wait_resource, else the blocking task's resource description (512 characters). |
-| Blocked By | `blockedBy` | int | id | Yes | Fixed | The session it waits on (its longest blocking wait); negative ids show their meaning. SSMS lists a session once per session it blocks. |
-| Head Blocker | `headBlocker` | bool | — | Yes | Fixed | Blocks another session and waits on none. SSMS marks it on each duplicate row. |
-| Blocking | `blocking` | int | count | Yes | New | Sessions downstream of it in its blocking chain. |
-| CPU (ms/s) | `cpuRate` | decimal | ms/s | Yes | New | CPU per second over the interval: a running request's own CPU while it runs, one that started since the last sample whole, and for one that ended only what the session took in beyond what the request had counted (SQL Server takes it in on a smaller scale), so it is never negative and nothing counts twice. |
-| Total CPU (ms) | `totalCpuMs` | bigint | ms | Yes | SSMS | The session's CPU since login. |
-| Physical I/O (MB) | `physicalIoMb` | decimal | MB | Yes | SSMS | Pages read and written since login, in MB (cumulative). |
-| Logical Reads/s | `logicalReadsRate` | decimal | /s | Yes | New | Logical reads per second over the interval, counted as CPU (ms/s) is. |
-| Memory Use (KB) | `memoryKb` | bigint | KB | Yes | SSMS | memory_usage pages, in KB. |
-| Open Transactions | `openTransactions` | int | count | Yes | Fixed | The session's open transactions. SSMS reads the request's count, so an idle session holding a transaction shows 0. |
-| Elapsed (s) | `elapsedSeconds` | decimal | s | Yes | New | How long the current request has run. |
-| Host Name | `hostName` | text | — | Yes | SSMS | host_name. |
-| Net Address | `netAddress` | text | — |  | SSMS | client_net_address. |
-| Login Time | `loginTime` | datetime | — |  | SSMS | login_time; with the session id it identifies the session. |
-| Last Request Start Time | `lastRequestStart` | datetime | — |  | SSMS | last_request_start_time. |
-| Request ID | `requestId` | text | — |  | SSMS | The lowest request id, with "+n" for more MARS requests. |
-| DOP | `dop` | int | count |  | New | The request's degree of parallelism; replaces SSMS's one row per task (Execution Context ID). |
-| Workload Group | `workloadGroup` | text | — |  | SSMS | The Resource Governor workload group. |
-| Original Login | `originalLogin` | text | — |  | New | original_login_name. |
-| Interface | `interface` | text | — |  | New | client_interface_name. |
-| Isolation Level | `isolationLevel` | text | — |  | New | The session's transaction isolation level. |
-| Encrypted | `encrypted` | bool | — |  | New | The connection is encrypted. |
-| Auth Scheme | `authScheme` | text | — |  | New | SQL, NTLM or KERBEROS. |
-| Host PID | `hostProcessId` | int | id |  | New | host_process_id. |
-| Query Hash | `queryHash` | text | — |  | New | The current request's query_hash. |
-| Varia | `varia` | text | — |  | New | What a Varia session is: this window's query tab, or one of its pools. |
-| Agent Job Name | `jobName` | text | — |  | New | The Agent job's name alone, when msdb gave it; Open Job and Stop Job act on it. |
+| Column | Id | Type | Unit | Shown | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Session ID | `sessionId` | int | id | Yes | session_id; one row per session. Of its MARS requests a blocked one, else the lowest, fills the request columns, and CPU and reads add them all. |
+| Status | `status` | text | — | Yes | The request's status, else the session's; "rolling back 42 %" during KILLED/ROLLBACK and "sleeping · 1 open tran" for an idle session with an open transaction. |
+| Login | `login` | text | — | Yes | login_name. |
+| Database | `database` | text | — | Yes | The request's database, else the session's. |
+| Command | `command` | text | — | Yes | The request's command. |
+| Application | `application` | text | — | Yes | program_name. |
+| Agent Job | `job` | text | — | Yes | The SQL Server Agent job step the session runs (program_name "SQLAgent - TSQL JobStep (Job 0x… : Step n)"): the job's name, the step and the step's name, read from msdb (sysjobs_view, and sysjobsteps for sysadmin) and kept a minute; "Job <id>, step n" when msdb names no job to this login. A link that opens the job at its History. |
+| Wait Type | `waitType` | text | — | Yes | The request's wait type; for a parallel request, the longest blocking wait of its tasks. |
+| Wait Time (ms) | `waitTimeMs` | bigint | ms | Yes | The request's current wait. |
+| Wait Resource | `waitResource` | text | — | Yes | wait_resource, else the blocking task's resource description (512 characters). |
+| Blocked By | `blockedBy` | int | id | Yes | The session it waits on (its longest blocking wait); negative ids show their meaning. Each session is listed once. |
+| Head Blocker | `headBlocker` | bool | — | Yes | Blocks another session and waits on none. |
+| Blocking | `blocking` | int | count | Yes | Sessions downstream of it in its blocking chain. |
+| CPU (ms/s) | `cpuRate` | decimal | ms/s | Yes | CPU per second over the interval: a running request's own CPU while it runs, one that started since the last sample whole, and for one that ended only what the session took in beyond what the request had counted (SQL Server takes it in on a smaller scale), so it is never negative and nothing counts twice. |
+| Total CPU (ms) | `totalCpuMs` | bigint | ms | Yes | The session's CPU since login. |
+| Physical I/O (MB) | `physicalIoMb` | decimal | MB | Yes | Pages read and written since login, in MB (cumulative). |
+| Logical Reads/s | `logicalReadsRate` | decimal | /s | Yes | Logical reads per second over the interval, counted as CPU (ms/s) is. |
+| Memory Use (KB) | `memoryKb` | bigint | KB | Yes | memory_usage pages, in KB. |
+| Open Transactions | `openTransactions` | int | count | Yes | The session's open transactions, so an idle session holding a transaction counts. |
+| Elapsed (s) | `elapsedSeconds` | decimal | s | Yes | How long the current request has run. |
+| Host Name | `hostName` | text | — | Yes | host_name. |
+| Net Address | `netAddress` | text | — |  | client_net_address. |
+| Login Time | `loginTime` | datetime | — |  | login_time; with the session id it identifies the session. |
+| Last Request Start Time | `lastRequestStart` | datetime | — |  | last_request_start_time. |
+| Request ID | `requestId` | text | — |  | The lowest request id, with "+n" for more MARS requests. |
+| DOP | `dop` | int | count |  | The request's degree of parallelism, on the request's one row. |
+| Workload Group | `workloadGroup` | text | — |  | The Resource Governor workload group. |
+| Original Login | `originalLogin` | text | — |  | original_login_name. |
+| Interface | `interface` | text | — |  | client_interface_name. |
+| Isolation Level | `isolationLevel` | text | — |  | The session's transaction isolation level. |
+| Encrypted | `encrypted` | bool | — |  | The connection is encrypted. |
+| Auth Scheme | `authScheme` | text | — |  | SQL, NTLM or KERBEROS. |
+| Host PID | `hostProcessId` | int | id |  | host_process_id. |
+| Query Hash | `queryHash` | text | — |  | The current request's query_hash. |
+| Varia | `varia` | text | — |  | What a Varia session is: this window's query tab, or one of its pools. |
+| Agent Job Name | `jobName` | text | — |  | The Agent job's name alone, when msdb gave it; Open Job and Stop Job act on it. |
 
 ### Blocking (`blocking`)
 
 Probe `activity.sessions`; key `sessionId`; at most 2,000 rows. Order: lead blockers by sessions downstream, then longest wait, each followed by the sessions it blocks. Row tones: blocked (error), blocking (warning), departed (muted). A selected row whose session ended stays one more sample, toned departed.
 
-| Column | Id | Type | Unit | Shown | Parity | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| Session | `session` | text | — | Yes | New | The session id indented by its depth in the chain; lead blockers at depth 0. |
-| Session ID | `sessionId` | int | id |  | New | session_id. |
-| Depth | `depth` | int | count |  | New | Depth in the chain (0 for a lead blocker). |
-| Status | `status` | text | — | Yes | New | As in Sessions. |
-| Blocked Sessions | `blockedSessions` | int | count | Yes | New | Sessions downstream of it. |
-| Wait Type | `waitType` | text | — | Yes | New | The wait on its parent in the chain. |
-| Wait (ms) | `waitTimeMs` | bigint | ms | Yes | New | How long it has waited on its parent. |
-| Wait Resource | `waitResource` | text | — | Yes | New | What it waits for. |
-| Login | `login` | text | — | Yes | New | login_name. |
-| Host | `hostName` | text | — | Yes | New | host_name. |
-| Application | `application` | text | — | Yes | New | program_name. |
-| Agent Job | `job` | text | — | Yes | New | The SQL Server Agent job step the session runs (program_name "SQLAgent - TSQL JobStep (Job 0x… : Step n)"): the job's name, the step and the step's name, read from msdb (sysjobs_view, and sysjobsteps for sysadmin) and kept a minute; "Job <id>, step n" when msdb names no job to this login. A link that opens the job at its History. |
-| Database | `database` | text | — | Yes | New | The request's database, else the session's. |
-| Open Transactions | `openTransactions` | int | count | Yes | New | The session's open transactions. |
-| Cycle | `cycle` | bool | — | Yes | New | Part of a cycle (a deadlock SQL Server has not resolved yet); the chain is cut at its lowest session id. |
-| Last Batch | `lastBatch` | text | — | Yes | New | Lead blockers only: the start of the last batch it sent (sys.dm_exec_input_buffer). |
-| Login Time | `loginTime` | datetime | — |  | New | The session's login_time; with the session id it identifies the session for Details and Kill Process. |
-| Host PID | `hostProcessId` | int | id |  | New | The session's host_process_id, which Kill Process checks. |
-| Varia | `varia` | text | — |  | New | What a Varia session is, as in Sessions; Kill Process is not offered for Varia's own pools. |
-| Agent Job Name | `jobName` | text | — |  | New | The Agent job's name alone, when msdb gave it; Open Job and Stop Job act on it. |
+| Column | Id | Type | Unit | Shown | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Session | `session` | text | — | Yes | The session id indented by its depth in the chain; lead blockers at depth 0. |
+| Session ID | `sessionId` | int | id |  | session_id. |
+| Depth | `depth` | int | count |  | Depth in the chain (0 for a lead blocker). |
+| Status | `status` | text | — | Yes | As in Sessions. |
+| Blocked Sessions | `blockedSessions` | int | count | Yes | Sessions downstream of it. |
+| Wait Type | `waitType` | text | — | Yes | The wait on its parent in the chain. |
+| Wait (ms) | `waitTimeMs` | bigint | ms | Yes | How long it has waited on its parent. |
+| Wait Resource | `waitResource` | text | — | Yes | What it waits for. |
+| Login | `login` | text | — | Yes | login_name. |
+| Host | `hostName` | text | — | Yes | host_name. |
+| Application | `application` | text | — | Yes | program_name. |
+| Agent Job | `job` | text | — | Yes | The SQL Server Agent job step the session runs (program_name "SQLAgent - TSQL JobStep (Job 0x… : Step n)"): the job's name, the step and the step's name, read from msdb (sysjobs_view, and sysjobsteps for sysadmin) and kept a minute; "Job <id>, step n" when msdb names no job to this login. A link that opens the job at its History. |
+| Database | `database` | text | — | Yes | The request's database, else the session's. |
+| Open Transactions | `openTransactions` | int | count | Yes | The session's open transactions. |
+| Cycle | `cycle` | bool | — | Yes | Part of a cycle (a deadlock SQL Server has not resolved yet); the chain is cut at its lowest session id. |
+| Last Batch | `lastBatch` | text | — | Yes | Lead blockers only: the start of the last batch it sent (sys.dm_exec_input_buffer). |
+| Login Time | `loginTime` | datetime | — |  | The session's login_time; with the session id it identifies the session for Details and Kill Process. |
+| Host PID | `hostProcessId` | int | id |  | The session's host_process_id, which Kill Process checks. |
+| Varia | `varia` | text | — |  | What a Varia session is, as in Sessions; Kill Process is not offered for Varia's own pools. |
+| Agent Job Name | `jobName` | text | — |  | The Agent job's name alone, when msdb gave it; Open Job and Stop Job act on it. |
 
 ### Active Expensive Queries (`activeQueries`)
 
 Probe `activity.sessions`; key `sessionId`, `requestId` (with `startTime` for rates); at most 100 rows. Default order: CPU (ms) descending. Row tones: blocked (error), rollback (running), departed (muted). A selected row whose session ended stays one more sample, toned departed.
 
-| Column | Id | Type | Unit | Shown | Parity | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| Query | `query` | text | — | Yes | SSMS | The running statement, one line, 4,000 characters. |
-| Session ID | `sessionId` | int | id | Yes | SSMS | session_id. |
-| Request ID | `requestId` | int | id |  | New | request_id. |
-| Start Time | `startTime` | datetime | — |  | New | When the request started; with the ids it identifies the request. |
-| Status | `status` | text | — | Yes | SSMS | The request's status. |
-| Database | `database` | text | — | Yes | SSMS | The request's database. |
-| CPU (ms) | `cpuMs` | bigint | ms | Yes | Fixed | The request's CPU so far. SSMS captions this total "CPU (ms/sec)". |
-| CPU (ms/s) | `cpuRate` | decimal | ms/s | Yes | New | CPU per second over the interval. |
-| Elapsed (ms) | `elapsedMs` | bigint | ms | Yes | SSMS | total_elapsed_time. |
-| Physical Reads | `physicalReads` | bigint | count | Yes | Fixed | Reads so far. SSMS captions this total "Physical Reads/sec". |
-| Logical Reads | `logicalReads` | bigint | count | Yes | Fixed | Logical reads so far. SSMS captions this total "Logical Reads/sec". |
-| Writes | `writes` | bigint | count | Yes | Fixed | Writes so far. SSMS captions this total "Logical Writes/sec". |
-| Row Count | `rowCount` | bigint | count | Yes | SSMS | Rows returned so far. |
-| DOP | `dop` | int | count | Yes | New | Degree of parallelism. |
-| Requested Memory (KB) | `requestedMemoryKb` | bigint | KB |  | New | The memory grant requested. |
-| Granted Memory (KB) | `grantedMemoryKb` | bigint | KB | Yes | SSMS | The memory grant (SSMS: Allocated Memory). |
-| Required Memory (KB) | `requiredMemoryKb` | bigint | KB | Yes | SSMS | The minimum grant the query needs. |
-| Used Memory (KB) | `usedMemoryKb` | bigint | KB | Yes | SSMS | Grant memory in use now. |
-| Max Used Memory (KB) | `maxUsedMemoryKb` | bigint | KB |  | New | The most grant memory used so far. |
-| Grant Wait (ms) | `grantWaitMs` | bigint | ms | Yes | New | How long it waited for its grant (RESOURCE_SEMAPHORE). |
-| Wait Type | `waitType` | text | — | Yes | New | The request's wait type. |
-| Blocked By | `blockedBy` | int | id | Yes | New | The session it waits on. |
-| % Complete | `percentComplete` | decimal | % |  | New | For commands that report progress (BACKUP, RESTORE, DBCC, rollback). |
-| Query Hash | `queryHash` | text | — |  | New | query_hash. |
-| Login | `login` | text | — |  | New | The session's login_name, which Kill Process names. |
-| Host Name | `hostName` | text | — |  | New | The session's host_name, which Kill Process names. |
-| Open Transactions | `openTransactions` | int | count |  | New | The session's open transactions, which Kill Process warns about. |
-| Application | `application` | text | — |  | New | The session's program_name, from its Sessions row. |
-| Agent Job | `job` | text | — |  | New | The SQL Server Agent job step the session runs (program_name "SQLAgent - TSQL JobStep (Job 0x… : Step n)"): the job's name, the step and the step's name, read from msdb (sysjobs_view, and sysjobsteps for sysadmin) and kept a minute; "Job <id>, step n" when msdb names no job to this login. A link that opens the job at its History. |
-| Agent Job Name | `jobName` | text | — |  | New | The Agent job's name alone, when msdb gave it; Open Job and Stop Job act on it. |
-| Login Time | `loginTime` | datetime | — |  | New | The session's login_time; with the session id it identifies the session for Details and Kill Process. |
-| Host PID | `hostProcessId` | int | id |  | New | The session's host_process_id, which Kill Process checks. |
-| Varia | `varia` | text | — |  | New | What a Varia session is, as in Sessions; Kill Process is not offered for Varia's own pools. |
+| Column | Id | Type | Unit | Shown | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Query | `query` | text | — | Yes | The running statement, one line, 4,000 characters. |
+| Session ID | `sessionId` | int | id | Yes | session_id. |
+| Request ID | `requestId` | int | id |  | request_id. |
+| Start Time | `startTime` | datetime | — |  | When the request started; with the ids it identifies the request. |
+| Status | `status` | text | — | Yes | The request's status. |
+| Database | `database` | text | — | Yes | The request's database. |
+| CPU (ms) | `cpuMs` | bigint | ms | Yes | The request's CPU so far. |
+| CPU (ms/s) | `cpuRate` | decimal | ms/s | Yes | CPU per second over the interval. |
+| Elapsed (ms) | `elapsedMs` | bigint | ms | Yes | total_elapsed_time. |
+| Physical Reads | `physicalReads` | bigint | count | Yes | Reads so far. |
+| Logical Reads | `logicalReads` | bigint | count | Yes | Logical reads so far. |
+| Writes | `writes` | bigint | count | Yes | Writes so far. |
+| Row Count | `rowCount` | bigint | count | Yes | Rows returned so far. |
+| DOP | `dop` | int | count | Yes | Degree of parallelism. |
+| Requested Memory (KB) | `requestedMemoryKb` | bigint | KB |  | The memory grant requested. |
+| Granted Memory (KB) | `grantedMemoryKb` | bigint | KB | Yes | The memory grant. |
+| Required Memory (KB) | `requiredMemoryKb` | bigint | KB | Yes | The minimum grant the query needs. |
+| Used Memory (KB) | `usedMemoryKb` | bigint | KB | Yes | Grant memory in use now. |
+| Max Used Memory (KB) | `maxUsedMemoryKb` | bigint | KB |  | The most grant memory used so far. |
+| Grant Wait (ms) | `grantWaitMs` | bigint | ms | Yes | How long it waited for its grant (RESOURCE_SEMAPHORE). |
+| Wait Type | `waitType` | text | — | Yes | The request's wait type. |
+| Blocked By | `blockedBy` | int | id | Yes | The session it waits on. |
+| % Complete | `percentComplete` | decimal | % |  | For commands that report progress (BACKUP, RESTORE, DBCC, rollback). |
+| Query Hash | `queryHash` | text | — |  | query_hash. |
+| Login | `login` | text | — |  | The session's login_name, which Kill Process names. |
+| Host Name | `hostName` | text | — |  | The session's host_name, which Kill Process names. |
+| Open Transactions | `openTransactions` | int | count |  | The session's open transactions, which Kill Process warns about. |
+| Application | `application` | text | — |  | The session's program_name, from its Sessions row. |
+| Agent Job | `job` | text | — |  | The SQL Server Agent job step the session runs (program_name "SQLAgent - TSQL JobStep (Job 0x… : Step n)"): the job's name, the step and the step's name, read from msdb (sysjobs_view, and sysjobsteps for sysadmin) and kept a minute; "Job <id>, step n" when msdb names no job to this login. A link that opens the job at its History. |
+| Agent Job Name | `jobName` | text | — |  | The Agent job's name alone, when msdb gave it; Open Job and Stop Job act on it. |
+| Login Time | `loginTime` | datetime | — |  | The session's login_time; with the session id it identifies the session for Details and Kill Process. |
+| Host PID | `hostProcessId` | int | id |  | The session's host_process_id, which Kill Process checks. |
+| Varia | `varia` | text | — |  | What a Varia session is, as in Sessions; Kill Process is not offered for Varia's own pools. |
 
 ### Wait categories (`waitCategories`)
 
 Probe `activity.resources`; key `categoryId`; at most 24 rows. Default order: Wait Time (ms/sec) descending.
 
-| Column | Id | Type | Unit | Shown | Parity | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| Wait Category | `category` | text | — | Yes | Fixed | Query Store's documented categories plus Varia's benign list, so every wait type counts. SSMS's 2008 table knows 241 of SQL Server 2025's 1,546 types and drops the rest. |
-| Wait Time (ms/sec) | `waitRate` | decimal | ms/s | Yes | SSMS | Wait time less signal wait, per second over the interval. |
-| Signal Wait (ms/sec) | `signalRate` | decimal | ms/s | Yes | New | Time runnable tasks waited for a CPU, per second (SSMS computes it but does not show it). |
-| 1-Minute Average (ms/sec) | `minuteAverage` | decimal | ms/s | Yes | Fixed | The mean of the last 60 s. SSMS's Recent Wait Time is a weighted average over an unstated window. |
-| Average Waiter Count | `averageWaiters` | decimal | count | Yes | SSMS | Wait time per second divided by 1,000. |
-| Current Waiters | `currentWaiters` | int | count | Yes | New | Tasks waiting in the category now. |
-| Cumulative Wait Time (sec) | `cumulativeSeconds` | decimal | s | Yes | SSMS | Wait time less signal wait since SQL Server started or the statistics were cleared. |
-| Top Wait Type | `topWaitType` | text | — | Yes | New | The category's largest wait type in the interval. |
-| Category ID | `categoryId` | text | — | Never | New | The category's id in this catalogue, which keys the row and its series. |
+| Column | Id | Type | Unit | Shown | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Wait Category | `category` | text | — | Yes | Query Store's documented categories plus Varia's benign list, so every wait type counts. |
+| Wait Time (ms/sec) | `waitRate` | decimal | ms/s | Yes | Wait time less signal wait, per second over the interval. |
+| Signal Wait (ms/sec) | `signalRate` | decimal | ms/s | Yes | Time runnable tasks waited for a CPU, per second. |
+| 1-Minute Average (ms/sec) | `minuteAverage` | decimal | ms/s | Yes | The mean of the last 60 s. |
+| Average Waiter Count | `averageWaiters` | decimal | count | Yes | Wait time per second divided by 1,000. |
+| Current Waiters | `currentWaiters` | int | count | Yes | Tasks waiting in the category now. |
+| Cumulative Wait Time (sec) | `cumulativeSeconds` | decimal | s | Yes | Wait time less signal wait since SQL Server started or the statistics were cleared. |
+| Top Wait Type | `topWaitType` | text | — | Yes | The category's largest wait type in the interval. |
+| Category ID | `categoryId` | text | — | Never | The category's id in this catalogue, which keys the row and its series. |
 
 ### Wait types (`waitTypes`)
 
 Probe `activity.resources`; key `waitType`; at most 2,000 rows. Default order: Wait Time (ms/sec) descending.
 
-| Column | Id | Type | Unit | Shown | Parity | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| Wait Type | `waitType` | text | — | Yes | New | Types with time in the interval or a task waiting now; on a sample with no rate (the first, or after a restart or a clear), every type with time since SQL Server started. |
-| Category | `category` | text | — | Yes | New | Its wait category. |
-| Wait Time (ms/sec) | `waitRate` | decimal | ms/s | Yes | New | Wait time less signal wait, per second. |
-| Signal (ms/sec) | `signalRate` | decimal | ms/s | Yes | New | Signal wait per second. |
-| Waits/sec | `waitsRate` | decimal | /s | Yes | New | Waits that ended per second. |
-| Average Wait (ms) | `averageWaitMs` | decimal | ms | Yes | New | Wait time (signal wait included) per wait that ended in the interval. |
-| Max Wait (ms) | `maxWaitMs` | bigint | ms | Yes | New | The longest wait since SQL Server started. |
-| Current Waiters | `currentWaiters` | int | count | Yes | New | Tasks waiting on it now. |
-| Cumulative (sec) | `cumulativeSeconds` | decimal | s | Yes | New | Wait time less signal wait since SQL Server started or the statistics were cleared. |
-| Benign | `benign` | bool | — | Yes | New | A wait for work: on Varia's benign list or in Query Store's Idle category. It never counts in Waiting Tasks, and Hide benign waits hides it. |
+| Column | Id | Type | Unit | Shown | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Wait Type | `waitType` | text | — | Yes | Types with time in the interval or a task waiting now; on a sample with no rate (the first, or after a restart or a clear), every type with time since SQL Server started. |
+| Category | `category` | text | — | Yes | Its wait category. |
+| Wait Time (ms/sec) | `waitRate` | decimal | ms/s | Yes | Wait time less signal wait, per second. |
+| Signal (ms/sec) | `signalRate` | decimal | ms/s | Yes | Signal wait per second. |
+| Waits/sec | `waitsRate` | decimal | /s | Yes | Waits that ended per second. |
+| Average Wait (ms) | `averageWaitMs` | decimal | ms | Yes | Wait time (signal wait included) per wait that ended in the interval. |
+| Max Wait (ms) | `maxWaitMs` | bigint | ms | Yes | The longest wait since SQL Server started. |
+| Current Waiters | `currentWaiters` | int | count | Yes | Tasks waiting on it now. |
+| Cumulative (sec) | `cumulativeSeconds` | decimal | s | Yes | Wait time less signal wait since SQL Server started or the statistics were cleared. |
+| Benign | `benign` | bool | — | Yes | A wait for work: on Varia's benign list or in Query Store's Idle category. It never counts in Waiting Tasks, and Hide benign waits hides it. |
 
 ### Data File I/O (`files`)
 
 Probe `activity.resources`; key `databaseId`, `fileId`; at most 10,000 rows. Default order: MB/sec Total descending. Row tones: latencyWarning (warning), latencyError (error).
 
-| Column | Id | Type | Unit | Shown | Parity | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| Database ID | `databaseId` | int | id |  | New | database_id. |
-| File ID | `fileId` | int | id |  | New | file_id. |
-| Database | `database` | text | — | Yes | SSMS | The database's name, else "database 7" (names need VIEW ANY DEFINITION). |
-| File | `file` | text | — | Yes | New | The logical file name, else "file 2". |
-| Type | `type` | text | — | Yes | New | Rows, Log, FILESTREAM or Full-text. |
-| File Name | `fileName` | text | — | Yes | SSMS | physical_name. |
-| MB/sec Read | `readMbRate` | decimal | MB/s | Yes | SSMS | Bytes read per second, in MB. |
-| MB/sec Written | `writeMbRate` | decimal | MB/s | Yes | SSMS | Bytes written per second, in MB. |
-| MB/sec Total | `totalMbRate` | decimal | MB/s |  | New | Read and written per second, in MB: the default order. |
-| Reads/sec | `readsRate` | decimal | /s | Yes | New | Reads per second. |
-| Writes/sec | `writesRate` | decimal | /s | Yes | New | Writes per second. |
-| Read Latency (ms) | `readLatencyMs` | decimal | ms | Yes | New | Read stall per read in the interval (blank with no reads). |
-| Write Latency (ms) | `writeLatencyMs` | decimal | ms | Yes | New | Write stall per write in the interval (blank with no writes). |
-| Response Time (ms) | `responseTimeMs` | decimal | ms | Yes | Fixed | Stall per I/O, reads and writes together, in the interval (SSMS parity); the latency columns keep them apart. |
-| Throttled (ms/s) | `throttledRate` | decimal | ms/s |  | New | Resource Governor I/O queueing per second. |
-| Size (MB) | `sizeMb` | decimal | MB | Yes | New | size_on_disk_bytes, in MB. |
+| Column | Id | Type | Unit | Shown | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Database ID | `databaseId` | int | id |  | database_id. |
+| File ID | `fileId` | int | id |  | file_id. |
+| Database | `database` | text | — | Yes | The database's name, else "database 7" (names need VIEW ANY DEFINITION). |
+| File | `file` | text | — | Yes | The logical file name, else "file 2". |
+| Type | `type` | text | — | Yes | Rows, Log, FILESTREAM or Full-text. |
+| File Name | `fileName` | text | — | Yes | physical_name. |
+| MB/sec Read | `readMbRate` | decimal | MB/s | Yes | Bytes read per second, in MB. |
+| MB/sec Written | `writeMbRate` | decimal | MB/s | Yes | Bytes written per second, in MB. |
+| MB/sec Total | `totalMbRate` | decimal | MB/s |  | Read and written per second, in MB: the default order. |
+| Reads/sec | `readsRate` | decimal | /s | Yes | Reads per second. |
+| Writes/sec | `writesRate` | decimal | /s | Yes | Writes per second. |
+| Read Latency (ms) | `readLatencyMs` | decimal | ms | Yes | Read stall per read in the interval (blank with no reads). |
+| Write Latency (ms) | `writeLatencyMs` | decimal | ms | Yes | Write stall per write in the interval (blank with no writes). |
+| Response Time (ms) | `responseTimeMs` | decimal | ms | Yes | Stall per I/O, reads and writes together, in the interval; the latency columns keep them apart. |
+| Throttled (ms/s) | `throttledRate` | decimal | ms/s |  | Resource Governor I/O queueing per second. |
+| Size (MB) | `sizeMb` | decimal | MB | Yes | size_on_disk_bytes, in MB. |
 
 ### Recent Expensive Queries (`recentQueries`)
 
 Probe `activity.queries`; key `queryHash`; at most 200 rows. Default order: CPU (ms/sec) descending.
 
-| Column | Id | Type | Unit | Shown | Parity | Notes |
-| --- | --- | --- | --- | --- | --- | --- |
-| Query | `query` | text | — | Yes | SSMS | A statement of the group (its most recent execution), 4,000 characters. |
-| Executions/min | `executionsPerMinute` | decimal | /min | Yes | SSMS | Executions per minute over the sample window. |
-| CPU (ms/sec) | `cpuRate` | decimal | ms/s | Yes | SSMS | Worker time per second over the sample window. |
-| Avg CPU (ms) | `avgCpuMs` | decimal | ms | Yes | New | Worker time per execution. |
-| Physical Reads/sec | `physicalReadsRate` | decimal | /s | Yes | SSMS | Per second over the sample window. |
-| Logical Reads/sec | `logicalReadsRate` | decimal | /s | Yes | SSMS | Per second over the sample window. |
-| Logical Writes/sec | `logicalWritesRate` | decimal | /s | Yes | SSMS | Per second over the sample window. |
-| Average Duration (ms) | `averageDurationMs` | decimal | ms | Yes | SSMS | Elapsed time per execution in the sample window. |
-| Max Duration (ms) | `maxDurationMs` | decimal | ms | Yes | New | The longest execution of the group's plans the monitor has seen, since each was cached. |
-| Rows/Execution | `rowsPerExecution` | decimal | count | Yes | New | Rows per execution. |
-| Avg Grant (KB) | `avgGrantKb` | decimal | KB |  | New | Memory grant per execution. |
-| Spills | `spills` | bigint | count |  | New | Pages spilled in the window. Needs `totalSpills`. |
-| Plan Count | `planCount` | int | count | Yes | SSMS | Distinct plans (query_plan_hash) of the group seen since sampling started or resumed, idle ones included. |
-| Database | `database` | text | — | Yes | SSMS | The plan's database. |
-| Last Execution | `lastExecution` | datetime | — | Yes | New | The group's latest execution (server time). |
-| Cached Since | `cachedSince` | datetime | — |  | New | The creation time of the oldest plan of the group the monitor has seen. |
-| Query Hash | `queryHash` | text | — |  | New | query_hash, which groups the statements. |
+| Column | Id | Type | Unit | Shown | Notes |
+| --- | --- | --- | --- | --- | --- |
+| Query | `query` | text | — | Yes | A statement of the group (its most recent execution), 4,000 characters. |
+| Executions/min | `executionsPerMinute` | decimal | /min | Yes | Executions per minute over the sample window. |
+| CPU (ms/sec) | `cpuRate` | decimal | ms/s | Yes | Worker time per second over the sample window. |
+| Avg CPU (ms) | `avgCpuMs` | decimal | ms | Yes | Worker time per execution. |
+| Physical Reads/sec | `physicalReadsRate` | decimal | /s | Yes | Per second over the sample window. |
+| Logical Reads/sec | `logicalReadsRate` | decimal | /s | Yes | Per second over the sample window. |
+| Logical Writes/sec | `logicalWritesRate` | decimal | /s | Yes | Per second over the sample window. |
+| Average Duration (ms) | `averageDurationMs` | decimal | ms | Yes | Elapsed time per execution in the sample window. |
+| Max Duration (ms) | `maxDurationMs` | decimal | ms | Yes | The longest execution of the group's plans the monitor has seen, since each was cached. |
+| Rows/Execution | `rowsPerExecution` | decimal | count | Yes | Rows per execution. |
+| Avg Grant (KB) | `avgGrantKb` | decimal | KB |  | Memory grant per execution. |
+| Spills | `spills` | bigint | count |  | Pages spilled in the window. Needs `totalSpills`. |
+| Plan Count | `planCount` | int | count | Yes | Distinct plans (query_plan_hash) of the group seen since sampling started or resumed, idle ones included. |
+| Database | `database` | text | — | Yes | The plan's database. |
+| Last Execution | `lastExecution` | datetime | — | Yes | The group's latest execution (server time). |
+| Cached Since | `cachedSince` | datetime | — |  | The creation time of the oldest plan of the group the monitor has seen. |
+| Query Hash | `queryHash` | text | — |  | query_hash, which groups the statements. |
 
 The stats statement reads the plan cache's statements whose last execution ended since the previous sample (its start
 plus its elapsed time, so a statement that ran longer than a window is read when it ends), newest end first, at most
@@ -492,10 +492,10 @@ Recent Expensive Queries ranks by CPU, Duration, Logical Reads, Physical Reads, 
 ## Blocking
 
 The chain is built from `sys.dm_os_waiting_tasks` (task-level waits, a parallel query's waits on itself left out), plus a
-request's `blocking_session_id` where no task wait names it. Each session appears once: SSMS lists a blocker once per
-session it blocks. A session waiting on several sessions hangs under the one it has waited on longest. A lead blocker
+request's `blocking_session_id` where no task wait names it. Each session appears once, however many
+sessions it blocks. A session waiting on several sessions hangs under the one it has waited on longest. A lead blocker
 blocks someone and waits on no one; an idle session holding a transaction is a lead blocker too, with its open
-transactions from `sys.dm_exec_sessions` (SSMS shows 0). A cycle (a deadlock SQL Server has not resolved yet) is cut at its
+transactions from `sys.dm_exec_sessions`. A cycle (a deadlock SQL Server has not resolved yet) is cut at its
 lowest session id, and its sessions are marked. Chains deeper than 32 or longer than 2,000 rows are cut and marked truncated.
 
 A wait on a negative id (below) is not a wait on a session: Sessions shows its meaning in Blocked By, but the session
@@ -513,9 +513,8 @@ row only when it blocks someone, and a lead blocker waiting on a latch stays the
 
 Query Store's documented categories ([sys.query_store_wait_stats](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-query-store-wait-stats-transact-sql)),
 matched in this order: Varia's benign list (counted in Idle), Query Store's exceptions and exact names, then prefixes in
-the table's order. Anything else is Unknown, which is shown, never dropped: SSMS's 2008 table knows 241 of SQL Server
-2025's 1,546 wait types and drops the rest. THREADPOOL (Worker Thread), CXPACKET and CXCONSUMER (Parallelism) and
-SOS_SCHEDULER_YIELD (CPU) are shown. The numbers therefore differ from SSMS's Resource Waits.
+the table's order. Anything else is Unknown, which is shown, never dropped, so every wait type counts. THREADPOOL
+(Worker Thread), CXPACKET and CXCONSUMER (Parallelism) and SOS_SCHEDULER_YIELD (CPU) are shown.
 
 A wait type is benign when it is on Varia's benign list or in the Idle category: a thread waiting for work. Benign
 waits never count in Waiting Tasks and are never charted, and Hide benign waits hides them; every other type counts,
@@ -666,7 +665,7 @@ A row whose session left the sample before it was read names no session, and nei
 
 Right-click a row: **Details…** and **Kill Process…** head Query Output's menu in those three panes, and the palette has
 **Session Details…** and **Kill Process…**, which act on the row the menu was opened on, else the focused grid's active
-row, else the active row of the session pane focused last. SSMS binds no key to either, and neither does Varia.
+row, else the active row of the session pane focused last. Neither has a key.
 
 The Details flyout is a nonmodal panel beside the monitor, which keeps sampling: the session's identity and state, its
 current statement, batch and last batch, its waits, transactions and tempdb usage, and its locks on Load locks. Waits,
@@ -749,30 +748,6 @@ Stop, run without a confirm as Object Explorer's is (the `stopJob` object action
 refused); its answer shows above the tiles, as Kill's (a connection lost while it ran leaves the outcome unknown, and says so), and the monitor samples again at once. Both need the job's name, so a
 login msdb names no job to is told why instead. The Details flyout lists the job under Identity and Now, as a link, and Copy
 includes it.
-
-## Differences from SSMS
-
-- A failing query never pauses the monitor; each probe fails alone and says why.
-- CPU comes from SQL Server's schedulers, on every platform, never from WMI or performance counters of the host.
-- Wait categories are Query Store's, so CPU, worker thread, parallelism and modern wait types are counted (above).
-- Pause means stop collecting; the monitor never polls while its window is hidden.
-- Copy keys are the results grid's (Ctrl+C the selection, Ctrl+Shift+C with headers; ⌘C and ⇧⌘C on macOS), not SSMS's copy-a-cell.
-
-| Pane | Column | Varia |
-| --- | --- | --- |
-| Sessions | Status | The request's status, else the session's; "rolling back 42 %" during KILLED/ROLLBACK and "sleeping · 1 open tran" for an idle session with an open transaction. SSMS's Task State shows neither. |
-| Sessions | Blocked By | The session it waits on (its longest blocking wait); negative ids show their meaning. SSMS lists a session once per session it blocks. |
-| Sessions | Head Blocker | Blocks another session and waits on none. SSMS marks it on each duplicate row. |
-| Sessions | Open Transactions | The session's open transactions. SSMS reads the request's count, so an idle session holding a transaction shows 0. |
-| Active Expensive Queries | CPU (ms) | The request's CPU so far. SSMS captions this total "CPU (ms/sec)". |
-| Active Expensive Queries | Physical Reads | Reads so far. SSMS captions this total "Physical Reads/sec". |
-| Active Expensive Queries | Logical Reads | Logical reads so far. SSMS captions this total "Logical Reads/sec". |
-| Active Expensive Queries | Writes | Writes so far. SSMS captions this total "Logical Writes/sec". |
-| Wait categories | Wait Category | Query Store's documented categories plus Varia's benign list, so every wait type counts. SSMS's 2008 table knows 241 of SQL Server 2025's 1,546 types and drops the rest. |
-| Wait categories | 1-Minute Average (ms/sec) | The mean of the last 60 s. SSMS's Recent Wait Time is a weighted average over an unstated window. |
-| Data File I/O | Response Time (ms) | Stall per I/O, reads and writes together, in the interval (SSMS parity); the latency columns keep them apart. |
-| Tiles | % Processor Time | CPU used by SQL Server's schedulers (non-preemptive work), from sys.dm_os_schedulers; no WMI. |
-| Tiles | Waiting Tasks | Average tasks waiting: wait time less signal wait of every type that counts as waiting (not benign: neither Varia's benign list nor Query Store's Idle category), per second, divided by 1,000. |
 
 ## Limits
 

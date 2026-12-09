@@ -318,13 +318,12 @@ describe('Monaco Advanced editor options', () => {
     expect(shortcutLock('edit.joinLines', 'darwin')?.source).toBe('editor')
   })
 
-  it('covers every setting declared in monacoAdvancedSettings with varia: true', () => {
+  it('covers every setting declared in monacoAdvancedSettings', () => {
     expect(monacoAdvancedSettings.length).toBe(48)
     const keys = monacoAdvancedSettings.map(def => def.key)
     expect(new Set(keys).size).toBe(keys.length)
     for (const def of monacoAdvancedSettings) {
       expect(def.page).toBe('textEditor.monacoAdvanced')
-      expect(def.varia).toBe(true)
       expect(def.key.startsWith('textEditor.monaco.')).toBe(true)
     }
     const matchMode = monacoAdvancedSettings.find(def => def.key === 'textEditor.monaco.selectedTextMatchMode')!
