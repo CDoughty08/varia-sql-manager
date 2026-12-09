@@ -213,6 +213,35 @@ describe('WorkbenchEditorArea, GenericDocumentTab, and EditorPopoutCoordinator',
     expect(host.querySelector('[data-watermark="ssis"]')).not.toBeNull()
   })
 
+  it('adds multiple inactive documents sequentially into one Dockview group in order when activeId is empty (Hot Exit v5)', async () => {
+    const f = createAdapterFixture('ssis', [])
+    cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })
+
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f.workbench,
+        children: createElement(WorkbenchEditorArea, { adapter: f.adapter })
+      }))
+    })
+
+    const docs = [
+      makeDoc('pkg-1', 'LoadSales.dtsx'),
+      makeDoc('ov-1', 'OverviewFinance Prod'),
+      makeDoc('ov-2', 'OverviewOps Staging'),
+      makeDoc('pkg-2', 'RefreshOps.dtsx')
+    ]
+    for (let i = 1; i <= docs.length; i++) {
+      await act(async () => {
+        f.store.set({ documents: docs.slice(0, i), activeId: '' })
+      })
+    }
+
+    expect(host.querySelectorAll('.dv-groupview')).toHaveLength(1)
+    expect([...host.querySelectorAll<HTMLElement>('.dv-tab [data-tab-id]')].map(tab => tab.dataset.tabId)).toEqual(docs.map(d => d.id))
+    expect(f.editorGroups.getSnapshot().groups).toHaveLength(1)
+    expect(f.editorGroups.getSnapshot().groups[0].documents).toEqual(docs.map(d => d.id))
+  })
+
   it('scopes tab-pin focus restoration to the enclosing .editor-groups-root when multiple workspaces are mounted', async () => {
     const f = createAdapterFixture('ssis', [makeDoc('shared-id', 'Main.dtsx')])
     cleanups.push(() => { f.editorGroups.dispose(); f.fx.dispose() })

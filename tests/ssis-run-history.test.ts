@@ -1,0 +1,144 @@
+// @vitest-environment happy-dom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { RunHistoryChart, shouldPlaceRunCardBelow } from '../src/renderer/src/ssis/RunHistory'
+import type { RunHistory } from '../src/renderer/src/ssis/run-page'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const cleanups: (() => void)[] = []
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup()
+  document.body.innerHTML = ''
+  vi.restoreAllMocks()
+})
+
+describe('RunHistory card placement regression coverage', () => {
+  it('computes below-plot placement cleanly from plot headroom or fallback card rect', () => {
+    expect(shouldPlaceRunCardBelow(40, 120, 80, { top: 200, bottom: 320, height: 120 })).toBe(false)
+    expect(shouldPlaceRunCardBelow(40, 10, 80, { top: 124, bottom: 244, height: 120 })).toBe(false)
+    expect(shouldPlaceRunCardBelow(40, 10, 80, { top: 123, bottom: 243, height: 120 })).toBe(true)
+    expect(shouldPlaceRunCardBelow(40, 39, 80, { top: 0, bottom: 0, height: 0 })).toBe(true)
+    expect(shouldPlaceRunCardBelow(40, 40, 80, { top: 0, bottom: 0, height: 0 })).toBe(false)
+  })
+
+  it('updates RunCard data-place on mount, .ssis-page scroll, and .ssis-page resize without remounting', () => {
+    let clipTop = 0
+    let clipHeight = 680
+    let plotTop = 260
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+    const observers: { callback: ResizeObserverCallback; targets: Set<Element> }[] = []
+    const origResizeObserver = window.ResizeObserver
+    const origRaf = window.requestAnimationFrame
+    const origCancelRaf = window.cancelAnimationFrame
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextFrame = 1
+
+    window.ResizeObserver = class {
+      private readonly entry: { callback: ResizeObserverCallback; targets: Set<Element> }
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, targets: new Set() }
+        observers.push(this.entry)
+      }
+      observe(target: Element) { this.entry.targets.add(target) }
+      unobserve(target: Element) { this.entry.targets.delete(target) }
+      disconnect() { this.entry.targets.clear() }
+    } as unknown as typeof ResizeObserver
+    window.requestAnimationFrame = cb => {
+      const id = nextFrame++
+      frames.set(id, cb)
+      return id
+    }
+    window.cancelAnimationFrame = id => { frames.delete(id) }
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.classList.contains('ssis-page')) {
+        return { top: clipTop, left: 0, width: 1000, height: clipHeight, right: 1000, bottom: clipTop + clipHeight, x: 0, y: clipTop, toJSON: () => ({}) }
+      }
+      if (this.classList.contains('ssis-history-plot')) {
+        return { top: plotTop, left: 40, width: 800, height: 140, right: 840, bottom: plotTop + 140, x: 40, y: plotTop, toJSON: () => ({}) }
+      }
+      if (this.classList.contains('ssis-history-card')) {
+        return { top: plotTop - 110, left: 100, width: 220, height: 100, right: 320, bottom: plotTop - 10, x: 100, y: plotTop - 110, toJSON: () => ({}) }
+      }
+      return origRect.call(this)
+    }
+    cleanups.push(() => {
+      HTMLElement.prototype.getBoundingClientRect = origRect
+      window.ResizeObserver = origResizeObserver
+      window.requestAnimationFrame = origRaf
+      window.cancelAnimationFrame = origCancelRaf
+    })
+
+    const flushFrames = () => {
+      act(() => {
+        for (const [id, cb] of [...frames.entries()]) {
+          frames.delete(id)
+          cb(performance.now())
+        }
+      })
+    }
+
+    const triggerPageResize = () => {
+      for (const observer of observers) {
+        const hit = [...observer.targets].find(target => target.classList.contains('ssis-page'))
+        if (hit) observer.callback([{ target: hit } as ResizeObserverEntry], {} as ResizeObserver)
+      }
+      flushFrames()
+    }
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    const history: RunHistory = {
+      top: 120,
+      median: 40,
+      finished: 2,
+      succeeded: 2,
+      failed: 0,
+      streak: 2,
+      axis: [{ index: 0, text: 'Today' }],
+      bars: [
+        { id: 101, height: 0.35, outcome: 'succeeded', current: false, status: 7, seconds: 42, label: 'Run 101' },
+        { id: 102, height: 0.45, outcome: 'succeeded', current: true, status: 7, seconds: 54, label: 'Run 102' }
+      ]
+    }
+
+    act(() => {
+      root.render(createElement(
+        'div',
+        { className: 'ssis-page' },
+        createElement(RunHistoryChart, { history, height: 140, label: 'Daily.dtsx history', onOpen: vi.fn() })
+      ))
+    })
+
+    const page = host.querySelector<HTMLElement>('.ssis-page')!
+    const bar = host.querySelector<HTMLButtonElement>('.ssis-history-bar')!
+    act(() => { bar.focus() })
+
+    const card = host.querySelector<HTMLElement>('.ssis-history-card')!
+    expect(card).toBeTruthy()
+    expect(card.getAttribute('data-place')).toBeNull()
+
+    // Scrolling .ssis-page so the plot sits near clipTop flips the existing card below without remounting.
+    plotTop = 60
+    act(() => { page.dispatchEvent(new Event('scroll')) })
+    flushFrames()
+    expect(card.getAttribute('data-place')).toBe('below')
+
+    // Expanding .ssis-page / headroom restores above placement via ResizeObserver.
+    clipHeight = 800
+    plotTop = 260
+    triggerPageResize()
+    expect(card.getAttribute('data-place')).toBeNull()
+
+    // Shrinking the viewport height drops headroom below cardHeight + 4 again -> data-place="below".
+    clipHeight = 420
+    plotTop = 80
+    triggerPageResize()
+    expect(card.getAttribute('data-place')).toBe('below')
+  })
+})

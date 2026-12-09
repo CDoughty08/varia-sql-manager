@@ -698,27 +698,6 @@ public static class BlueprintStore
         }
     }
 
-    private static void WriteTextAtomic(string containmentRoot, string resolvedTarget, string content)
-    {
-        var safeTarget = SsisPathGuard.ResolveContainedPath(containmentRoot, resolvedTarget);
-        var dir = Path.GetDirectoryName(safeTarget);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            var safeDir = SsisPathGuard.ResolveContainedPath(containmentRoot, dir, allowRoot: true);
-            Directory.CreateDirectory(safeDir);
-        }
-        var tempPath = safeTarget + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(tempPath, content, Utf8NoBom);
-            File.Move(tempPath, safeTarget, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(tempPath))
-            {
-                try { File.Delete(tempPath); } catch (IOException) { }
-            }
-        }
-    }
+    private static void WriteTextAtomic(string containmentRoot, string resolvedTarget, string content) =>
+        SsisAtomicFile.WriteUtf8ContainedAtomic(containmentRoot, resolvedTarget, content, createDirectory: true);
 }

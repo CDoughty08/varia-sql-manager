@@ -164,9 +164,10 @@ describe('PR 8B-3 — Tier 2A Protocol, Sensitive Frame Zeroing & Canvas Player'
       onEvent: ev => { receivedEvents.push(ev) }
     })
 
-    // Wait briefly for openReqId to arrive at mock stdin.
-    for (let i = 0; i < 40 && openReqId === 0; i++) await new Promise(r => setTimeout(r, 10))
-    expect(openReqId).toBeGreaterThan(0)
+    // Wait for openReqId to arrive at mock stdin (spawning Node on loaded CI runners can exceed 400 ms).
+    await vi.waitFor(() => {
+      expect(openReqId).toBeGreaterThan(0)
+    }, { timeout: 15_000 })
 
     proc.stdout.write(encodeFrame(FrameKind.EVENT, openReqId, 0, encodeControl({
       type: 'winforms.frame',
@@ -215,8 +216,9 @@ describe('PR 8B-3 — Tier 2A Protocol, Sensitive Frame Zeroing & Canvas Player'
       })
       openPromise.catch(() => {})
 
-      for (let i = 0; i < 60 && streamEvents.length < 2; i++) await new Promise(r => setTimeout(r, 20))
-      expect(streamEvents.length).toBeGreaterThanOrEqual(2)
+      await vi.waitFor(() => {
+        expect(streamEvents.length).toBeGreaterThanOrEqual(2)
+      }, { timeout: 15_000 })
 
       const inRes = await supervisor.sendWinFormsInput({ sessionId: 'sess-hold-1', kind: 'mouseDown', x: 120, y: 80, button: 'left' })
       expect(inRes).toEqual({ accepted: true, active: true, screenX: 120, screenY: 80 })

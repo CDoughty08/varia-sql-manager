@@ -182,23 +182,8 @@ internal static class SsisStudioExpressionHelpers
         return DtsxSerializer.Parse(pkgXml);
     }
 
-    public static void WriteUtf8Atomic(string path, string content)
-    {
-        var dir = Path.GetDirectoryName(path) ?? ".";
-        var tmp = Path.Combine(dir, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
-        try
-        {
-            File.WriteAllText(tmp, content, Utf8NoBom);
-            File.Move(tmp, path, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(tmp))
-            {
-                try { File.Delete(tmp); } catch { /* best-effort cleanup */ }
-            }
-        }
-    }
+    public static void WriteUtf8Atomic(string path, string content) =>
+        SsisAtomicFile.WriteUtf8Atomic(path, content);
 
     public static List<ScopeEntry> CollectScopes(DtsxPackage package)
     {
@@ -1039,9 +1024,7 @@ internal sealed class SaveProjectParamsHandler(SsisStudioWorkspaceState state) :
                 {
                     if (originalBytes is not null)
                     {
-                        var temp = rollbackPath + "." + Guid.NewGuid().ToString("N") + ".rollback.tmp";
-                        File.WriteAllBytes(temp, originalBytes);
-                        File.Move(temp, rollbackPath, overwrite: true);
+                        SsisAtomicFile.WriteBytesAtomic(rollbackPath, originalBytes);
                     }
                     else if (File.Exists(rollbackPath))
                     {
