@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import type {
   SsisConnectionKind,
   SsisConnectionManagerView,
@@ -11,6 +11,8 @@ import {
 } from '../../../shared/ssis-studio/extensions'
 import type { IconId } from '../../../shared/icons'
 import { connectionKindLabel } from '../../../shared/ssis-studio/connections'
+import ResizableDock from '../kit/ResizableDock'
+import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import SsisComponentIcon from './SsisComponentIcon'
 
@@ -22,6 +24,8 @@ export interface ConnectionManagersTrayProps {
   readonly testingIds: ReadonlySet<string>
   readonly trusted: boolean
   readonly loading: boolean
+  readonly collapsed?: boolean
+  readonly onToggleCollapse?: () => void
   readonly onOpenStudioTab: () => void
   readonly onNewConnection: () => void
   readonly onEditConnection: (conn: SsisConnectionManagerView) => void
@@ -29,6 +33,7 @@ export interface ConnectionManagersTrayProps {
   readonly onTestAll: () => void
   readonly onOpenExpression: (conn: SsisConnectionManagerView, propertyName: string, currentExpression: string) => void
   readonly onOpenInSqlWorkbench: (conn: SsisConnectionManagerView) => void
+  readonly dockLayout?: DockLayoutControl
 }
 
 function kindIcon(kind: SsisConnectionKind): IconId {
@@ -71,18 +76,53 @@ export default function ConnectionManagersTray({
   testingIds,
   trusted,
   loading,
+  collapsed,
+  onToggleCollapse,
   onOpenStudioTab,
   onNewConnection,
   onEditConnection,
   onTestConnection,
   onTestAll,
   onOpenExpression,
-  onOpenInSqlWorkbench
+  onOpenInSqlWorkbench,
+  dockLayout
 }: ConnectionManagersTrayProps) {
   const iconIndex = useMemo(() => buildExtensionIconIndex(extensions), [extensions])
-  return <section className="ssis-conn-tray" aria-label="Connection Managers Tray">
+  const [internalCollapsed, setInternalCollapsed] = useState(false)
+  const isCollapsed = collapsed ?? internalCollapsed
+  const handleToggleCollapse = onToggleCollapse ?? (() => setInternalCollapsed(prev => !prev))
+  return <ResizableDock
+    as="section"
+    side="bottom"
+    className={isCollapsed ? 'ssis-conn-tray is-collapsed' : 'ssis-conn-tray'}
+    aria-label="Connection Managers Tray"
+    label="Resize Connection Managers Tray"
+    storageKey="ssis.connTray"
+    defaultSize={158}
+    minSize={96}
+    maxSize={420}
+    minOtherSize={160}
+    maxShare={0.45}
+    collapsed={isCollapsed}
+    size={dockLayout?.size}
+    effectiveMin={dockLayout?.effectiveMin}
+    effectiveMax={dockLayout?.effectiveMax}
+    onDragPreview={dockLayout?.onDragPreview}
+    onSizeChange={dockLayout?.onSizeChange}
+    onSizeReset={dockLayout?.onSizeReset}
+  >
     <div className="ssis-conn-tray-bar">
       <div className="ssis-conn-tray-title">
+        <button
+          type="button"
+          className="ui-button icon-button ssis-conn-tray-toggle"
+          aria-expanded={!isCollapsed}
+          aria-label={isCollapsed ? 'Expand Connection Managers Tray' : 'Collapse Connection Managers Tray'}
+          title={isCollapsed ? 'Expand Connection Managers Tray' : 'Collapse Connection Managers Tray'}
+          onClick={handleToggleCollapse}
+        >
+          <Icon name={isCollapsed ? 'chevron-right' : 'chevron-down'} />
+        </button>
         <Icon name="plug" />
         <span>Connection Managers</span>
         {projectName && <span className="ssis-pill info" title={`Active project: ${projectName}`}>{projectName}</span>}
@@ -111,7 +151,7 @@ export default function ConnectionManagersTray({
       </div>
     </div>
 
-    <div className="ssis-conn-tray-body">
+    <div className="ssis-conn-tray-body" hidden={isCollapsed}>
       {loading && connections.length === 0 ? <div className="ssis-conn-tray-empty">
         <Icon name="loading" spin />
         <span>Loading connection managers…</span>
@@ -199,5 +239,5 @@ export default function ConnectionManagersTray({
         })}
       </div>}
     </div>
-  </section>
+  </ResizableDock>
 }

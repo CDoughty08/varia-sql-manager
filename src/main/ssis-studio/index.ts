@@ -1,5 +1,12 @@
 export { materializeProjectStream, type ProjectStreamMetadata } from './project-stream'
-export { SsisStudioSessionService, type SsisBackendClient, type SsisHostLifecycleClient, type SsisStudioSessionDeps } from './session'
+export {
+  SsisStudioSessionService,
+  SsisTooManySolutionsError,
+  SsisWorkspaceOpenSupersededError,
+  type SsisBackendClient,
+  type SsisHostLifecycleClient,
+  type SsisStudioSessionDeps
+} from './session'
 export { promptExternalProjectAuthorization, registerSsisStudioIpc, type SsisStudioIpcDeps } from './ipc'
 export {
   SsisScriptEditorHost,

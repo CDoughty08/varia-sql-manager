@@ -14,6 +14,7 @@ import {
   type SsisTierBMigrationPreview
 } from '../../../shared/ssis-studio/portability'
 import type { IconId } from '../../../shared/icons'
+import { windowOf } from '../core/windows'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
 import MonacoDiffField from './MonacoDiffField'
@@ -34,6 +35,7 @@ export interface PortabilityDrawerProps {
   readonly onApplyTierBMigration?: (preview: SsisTierBMigrationPreview) => Promise<SsisTierBMigrationApplyResult>
   readonly onOpenPlugins?: () => void
   readonly onClose: () => void
+  readonly width?: number
 }
 
 type TierFilter = 'all' | SsisPortabilityTier
@@ -92,7 +94,8 @@ export default function PortabilityDrawer({
   onPreviewTierBMigration,
   onApplyTierBMigration,
   onOpenPlugins,
-  onClose
+  onClose,
+  width
 }: PortabilityDrawerProps) {
   const [tierFilter, setTierFilter] = useState<TierFilter>('all')
   const [categoryFilter, setCategoryFilter] = useState<string>('all')
@@ -110,6 +113,7 @@ export default function PortabilityDrawer({
   const packageIdRef = useRef(packageId)
   packageIdRef.current = packageId
   const migrationReqSeqRef = useRef(0)
+  const asideRef = useRef<HTMLElement | null>(null)
   const migrationModalRef = useRef<HTMLDivElement | null>(null)
   const lastFocusBeforeModalRef = useRef<HTMLElement | null>(null)
 
@@ -147,15 +151,26 @@ export default function PortabilityDrawer({
   const modalOpen = migrationPreview !== null
   useEffect(() => {
     if (modalOpen) {
-      lastFocusBeforeModalRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-      requestAnimationFrame(() => {
-        migrationModalRef.current?.focus()
-      })
+      const ownerDoc = asideRef.current?.ownerDocument ?? migrationModalRef.current?.ownerDocument ?? document
+      const view = asideRef.current ? windowOf(asideRef.current) : migrationModalRef.current ? windowOf(migrationModalRef.current) : window
+      lastFocusBeforeModalRef.current = ownerDoc.activeElement instanceof view.HTMLElement
+        ? ownerDoc.activeElement
+        : ownerDoc.activeElement instanceof HTMLElement
+          ? ownerDoc.activeElement
+          : null
+      const frame = typeof view.requestAnimationFrame === 'function'
+        ? view.requestAnimationFrame(() => { migrationModalRef.current?.focus() })
+        : null
+      if (frame === null) migrationModalRef.current?.focus()
+      return () => {
+        if (frame !== null && typeof view.cancelAnimationFrame === 'function') view.cancelAnimationFrame(frame)
+      }
     } else if (lastFocusBeforeModalRef.current) {
       const target = lastFocusBeforeModalRef.current
       lastFocusBeforeModalRef.current = null
       if (target.isConnected) target.focus()
     }
+    return undefined
   }, [modalOpen])
 
   const effectiveFindings = useMemo<readonly EffectivePortabilityFinding[]>(() => {
@@ -346,10 +361,12 @@ export default function PortabilityDrawer({
 
   return <>
     <aside
+      ref={asideRef}
       className="ssis-port-drawer"
       role="region"
       aria-label={`Portability Report${report ? ` for ${report.packageName}` : ''}`}
       data-testid="ssis-portability-drawer"
+      style={width !== undefined ? { width: `${width}px` } : undefined}
     >
       <div className="ssis-port-drawer-hdr">
         <div className="ssis-port-drawer-title">

@@ -125,6 +125,9 @@ export class WinFormsModalCoordinator {
       try {
         probeResult = await host.probe(params.targetBand)
       } catch (error) {
+        if (error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'SSIS_HOST_BAND_BUSY') {
+          throw error
+        }
         const detail = error instanceof Error && error.message ? error.message : 'Varia.SsisHost could not be started.'
         return {
           supported: false,

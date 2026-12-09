@@ -1,0 +1,503 @@
+import type { SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
+import type {
+  SsisProjectParamSaveItem,
+  SsisProjectParamsSnapshot,
+  SsisProjectParamView
+} from '../../../../shared/ssis-studio/expressions'
+import type { Disposable } from '../../core/types'
+import type { SsisDirtyDocument } from '../../services/files'
+
+export interface EditableParamRow {
+  readonly localKey: string
+  readonly id?: string
+  readonly originalName?: string
+  readonly stagedSecretName?: string
+  readonly persistedSensitive: boolean
+  readonly persistedHasValue: boolean
+  readonly name: string
+  readonly dataType: number
+  readonly sensitive: boolean
+  readonly required: boolean
+  readonly hasValue: boolean
+  /** Always null when sensitive is true; non-sensitive values live here. */
+  readonly value: string | null
+  readonly secretStaged: boolean
+  readonly clearSecret: boolean
+  readonly description: string
+}
+
+export function toEditableParamRow(p: SsisProjectParamView, index: number): EditableParamRow {
+  return {
+    localKey: p.id || `param-${index}-${p.name}`,
+    id: p.id,
+    originalName: p.name,
+    persistedSensitive: p.sensitive,
+    persistedHasValue: p.hasValue,
+    name: p.name,
+    dataType: p.dataType,
+    sensitive: p.sensitive,
+    required: p.required,
+    hasValue: p.hasValue,
+    value: p.sensitive ? null : (p.value ?? ''),
+    secretStaged: false,
+    clearSecret: false,
+    description: p.description
+  }
+}
+
+export interface ProjectParamsStoreHost {
+  loadParams(projectId: string): Promise<SsisProjectParamsSnapshot>
+  saveParams(input: {
+    readonly projectId: string
+    readonly protectionLevel?: SsisProtectionLevel
+    readonly parameters: readonly SsisProjectParamSaveItem[]
+  }): Promise<SsisProjectParamsSnapshot>
+  setSecret(input: {
+    readonly projectId: string
+    readonly slotKind: 'projectParam'
+    readonly ownerId: string
+    readonly secretName: string
+    readonly value: string
+  }): Promise<boolean>
+  registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable
+  markDocumentClean(id: string): void
+}
+
+export interface ProjectParamsSession {
+  readonly projectId: string
+  projectName: string
+  snapshot: SsisProjectParamsSnapshot | null
+  rows: readonly EditableParamRow[]
+  protectionLevel: SsisProtectionLevel
+  loaded: boolean
+  loading: boolean
+  saving: boolean
+  dirty: boolean
+  dirtyRevision: number
+  error: string
+  notice: string
+  filter: string
+  envPreset: string
+  counter: number
+  loadSeq: number
+  dirtyDisposer: Disposable | null
+  disposed: boolean
+}
+
+/**
+ * Durable per-project `Project.params` session store owned by `SsisDocumentService`.
+ * Preserves unsaved parameter rows, staged secret slot flags (never plaintext values!), and
+ * `registerDirtyDocument` save callbacks across React unmounts. Staged secrets are discarded
+ * strictly on explicit reload-discard, tab close, or project/solution close — never on tab switch.
+ */
+export class ProjectParamsSessionStore implements Disposable {
+  private readonly sessions = new Map<string, ProjectParamsSession>()
+  private readonly listeners = new Map<string, Set<() => void>>()
+  private disposed = false
+
+  constructor(private readonly host: ProjectParamsStoreHost) {}
+
+  get(projectId: string): ProjectParamsSession | undefined {
+    return this.sessions.get(projectId)
+  }
+
+  has(projectId: string): boolean {
+    return this.sessions.has(projectId)
+  }
+
+  listProjectIds(): readonly string[] {
+    return [...this.sessions.keys()]
+  }
+
+  ensure(projectId: string, projectName: string, defaultEnvPreset = 'none'): ProjectParamsSession {
+    const existing = this.sessions.get(projectId)
+    if (existing && !existing.disposed) {
+      if (projectName) existing.projectName = projectName
+      return existing
+    }
+    const created: ProjectParamsSession = {
+      projectId,
+      projectName,
+      snapshot: null,
+      rows: [],
+      protectionLevel: 'DontSaveSensitive',
+      loaded: false,
+      loading: true,
+      saving: false,
+      dirty: false,
+      dirtyRevision: 0,
+      error: '',
+      notice: '',
+      filter: '',
+      envPreset: defaultEnvPreset,
+      counter: 1,
+      loadSeq: 0,
+      dirtyDisposer: null,
+      disposed: false
+    }
+    this.sessions.set(projectId, created)
+    return created
+  }
+
+  subscribe(projectId: string, listener: () => void): () => void {
+    let set = this.listeners.get(projectId)
+    if (!set) {
+      set = new Set()
+      this.listeners.set(projectId, set)
+    }
+    set.add(listener)
+    return () => {
+      set?.delete(listener)
+      if (set && set.size === 0) this.listeners.delete(projectId)
+    }
+  }
+
+  private notify(projectId: string): void {
+    const set = this.listeners.get(projectId)
+    if (!set) return
+    for (const listener of [...set]) listener()
+  }
+
+  private syncDirty(session: ProjectParamsSession): void {
+    const docId = `ssis-params:${session.projectId}`
+    session.dirtyDisposer?.dispose()
+    session.dirtyDisposer = null
+    if (session.dirty && !session.disposed) {
+      session.dirtyDisposer = this.host.registerDirtyDocument({
+        id: docId,
+        name: `${session.projectName} — Project.params`,
+        projectId: session.projectId,
+        revision: session.dirtyRevision
+      }, () => this.save(session.projectId))
+    } else {
+      this.host.markDocumentClean(docId)
+    }
+  }
+
+  private markDirty(session: ProjectParamsSession): void {
+    session.dirty = true
+    session.dirtyRevision += 1
+    this.syncDirty(session)
+    this.notify(session.projectId)
+  }
+
+  async load(
+    projectId: string,
+    projectName: string,
+    options?: {
+      readonly force?: boolean
+      readonly loadParams?: ProjectParamsStoreHost['loadParams']
+    }
+  ): Promise<void> {
+    const session = this.ensure(projectId, projectName)
+    if (session.loaded && !options?.force) return
+    const seq = ++session.loadSeq
+    session.loading = true
+    session.error = ''
+    this.notify(projectId)
+    try {
+      const loader = options?.loadParams ?? this.host.loadParams
+      const loaded = await loader(projectId)
+      if (this.disposed || session.disposed || seq !== session.loadSeq) return
+      session.snapshot = loaded
+      session.protectionLevel = loaded.protectionLevel
+      session.rows = loaded.parameters.map(toEditableParamRow)
+      session.loaded = true
+      session.dirty = false
+      session.dirtyRevision = 0
+      this.syncDirty(session)
+    } catch (err) {
+      if (this.disposed || session.disposed || seq !== session.loadSeq) return
+      session.error = err instanceof Error ? err.message : 'Failed to load Project.params.'
+    } finally {
+      if (!this.disposed && !session.disposed && seq === session.loadSeq) {
+        session.loading = false
+        this.notify(projectId)
+      }
+    }
+  }
+
+  async save(
+    projectId: string,
+    options?: { readonly saveParams?: ProjectParamsStoreHost['saveParams'] }
+  ): Promise<boolean> {
+    const session = this.sessions.get(projectId)
+    if (!session || session.disposed) return true
+    session.saving = true
+    session.error = ''
+    session.notice = ''
+    this.notify(projectId)
+    try {
+      const payload: SsisProjectParamSaveItem[] = session.rows.map(row => {
+        const trimmedName = row.name.trim()
+        const previousName = row.stagedSecretName && row.stagedSecretName !== trimmedName
+          ? row.stagedSecretName
+          : (row.originalName && row.originalName !== trimmedName ? row.originalName : undefined)
+        return {
+          ...(row.id ? { id: row.id } : {}),
+          name: trimmedName,
+          ...(previousName ? { previousName } : {}),
+          dataType: row.dataType,
+          sensitive: row.sensitive,
+          required: row.required,
+          // SECURITY: Sensitive parameters never carry plaintext in saveProjectParams; edits route through write-only setSecret.
+          ...(row.sensitive ? {} : { value: row.value ?? '' }),
+          clearSecret: row.clearSecret,
+          description: row.description
+        }
+      })
+      const saver = options?.saveParams ?? this.host.saveParams
+      const saved = await saver({
+        projectId,
+        protectionLevel: session.protectionLevel,
+        parameters: payload
+      })
+      if (this.disposed || session.disposed) return true
+      session.snapshot = saved
+      session.protectionLevel = saved.protectionLevel
+      session.rows = saved.parameters.map(toEditableParamRow)
+      session.loaded = true
+      session.dirty = false
+      session.dirtyRevision = 0
+      session.notice = `Saved ${saved.parameters.length} ${saved.parameters.length === 1 ? 'parameter' : 'parameters'} to Project.params.`
+      this.syncDirty(session)
+      this.notify(projectId)
+      return true
+    } catch (err) {
+      if (!this.disposed && !session.disposed) {
+        session.error = err instanceof Error ? err.message : 'Failed to save Project.params.'
+        this.notify(projectId)
+      }
+      return false
+    } finally {
+      if (!this.disposed && !session.disposed) {
+        session.saving = false
+        this.notify(projectId)
+      }
+    }
+  }
+
+  private scrubSecretSlot(
+    projectId: string,
+    secretName: string | undefined,
+    setter?: ProjectParamsStoreHost['setSecret']
+  ): void {
+    const trimmed = secretName?.trim()
+    if (!trimmed) return
+    void (setter ?? this.host.setSecret)({
+      projectId,
+      slotKind: 'projectParam',
+      ownerId: 'Project.params',
+      secretName: trimmed,
+      value: ''
+    }).catch(() => {})
+  }
+
+  discardStagedSecrets(
+    projectId: string,
+    options?: { readonly setSecret?: ProjectParamsStoreHost['setSecret'] }
+  ): void {
+    const session = this.sessions.get(projectId)
+    if (!session) return
+    const setter = options?.setSecret ?? this.host.setSecret
+    for (const row of session.rows) {
+      if (row.secretStaged && row.stagedSecretName) {
+        this.scrubSecretSlot(projectId, row.stagedSecretName, setter)
+      }
+    }
+  }
+
+  async stageSecret(
+    projectId: string,
+    localKey: string,
+    secretValue: string,
+    options?: { readonly setSecret?: ProjectParamsStoreHost['setSecret'] }
+  ): Promise<boolean> {
+    const session = this.sessions.get(projectId)
+    if (!session || session.disposed) return false
+    const row = session.rows.find(r => r.localKey === localKey)
+    if (!row) return false
+    const trimmedName = row.name.trim()
+    if (!trimmedName) {
+      session.error = 'Enter a parameter name before setting its secret value.'
+      this.notify(projectId)
+      return false
+    }
+    const previousStagedName = row.secretStaged ? (row.stagedSecretName ?? row.name).trim() : undefined
+    session.error = ''
+    try {
+      const setter = options?.setSecret ?? this.host.setSecret
+      // Write-only secret handoff: plaintext is forwarded directly to Main and never stored in this session store.
+      await setter({
+        projectId,
+        slotKind: 'projectParam',
+        ownerId: 'Project.params',
+        secretName: trimmedName,
+        value: secretValue
+      })
+      if (this.disposed || session.disposed || !session.rows.some(r => r.localKey === localKey)) {
+        // Session disposed or row removed while setSecret was in flight: immediately scrub the newly staged slot.
+        this.scrubSecretSlot(projectId, trimmedName, setter)
+        return false
+      }
+      if (previousStagedName && previousStagedName.toLowerCase() !== trimmedName.toLowerCase()) {
+        // Parameter was renamed before re-staging: scrub the old staged secret slot in Main.
+        this.scrubSecretSlot(projectId, previousStagedName, setter)
+      }
+      session.rows = session.rows.map(r => r.localKey === localKey ? {
+        ...r,
+        hasValue: true,
+        secretStaged: true,
+        stagedSecretName: trimmedName,
+        clearSecret: false,
+        value: null
+      } : r)
+      session.notice = `Staged encrypted secret for $Project::${trimmedName}. Save Project.params to persist.`
+      this.markDirty(session)
+      return true
+    } catch (err) {
+      if (!this.disposed && !session.disposed) {
+        session.error = err instanceof Error ? err.message : 'Failed to store secret value.'
+        this.notify(projectId)
+      }
+      return false
+    }
+  }
+
+  clearRowSecret(projectId: string, localKey: string): void {
+    const session = this.sessions.get(projectId)
+    const row = session && !session.disposed ? session.rows.find(r => r.localKey === localKey) : undefined
+    if (row?.secretStaged) {
+      this.scrubSecretSlot(projectId, row.stagedSecretName ?? row.name)
+    }
+    this.updateRow(projectId, localKey, {
+      hasValue: false,
+      secretStaged: false,
+      stagedSecretName: undefined,
+      clearSecret: true,
+      value: null
+    })
+  }
+
+  updateRow(projectId: string, localKey: string, patch: Partial<EditableParamRow>): void {
+    const session = this.sessions.get(projectId)
+    if (!session || session.disposed) return
+    const existing = session.rows.find(row => row.localKey === localKey)
+    let effectivePatch = patch
+    if (patch.sensitive === false && existing?.secretStaged) {
+      this.scrubSecretSlot(projectId, existing.stagedSecretName ?? existing.name)
+      effectivePatch = { ...patch, secretStaged: false, stagedSecretName: undefined }
+    }
+    session.rows = session.rows.map(row => row.localKey === localKey ? { ...row, ...effectivePatch } : row)
+    this.markDirty(session)
+  }
+
+  addRow(projectId: string): void {
+    const session = this.sessions.get(projectId)
+    if (!session || session.disposed) return
+    const idx = session.counter++
+    const existingNames = new Set(session.rows.map(r => r.name.toLowerCase()))
+    let candidate = `NewParam_${idx}`
+    while (existingNames.has(candidate.toLowerCase())) {
+      candidate = `NewParam_${session.counter++}`
+    }
+    session.rows = [...session.rows, {
+      localKey: `new-${Date.now()}-${idx}`,
+      persistedSensitive: false,
+      persistedHasValue: false,
+      name: candidate,
+      dataType: 18,
+      sensitive: false,
+      required: false,
+      hasValue: false,
+      value: '',
+      secretStaged: false,
+      clearSecret: false,
+      description: ''
+    }]
+    this.markDirty(session)
+  }
+
+  removeRow(projectId: string, localKey: string): void {
+    const session = this.sessions.get(projectId)
+    if (!session || session.disposed) return
+    const existing = session.rows.find(row => row.localKey === localKey)
+    if (existing?.secretStaged) {
+      this.scrubSecretSlot(projectId, existing.stagedSecretName ?? existing.name)
+    }
+    session.rows = session.rows.filter(row => row.localKey !== localKey)
+    this.markDirty(session)
+  }
+
+  setProtectionLevel(projectId: string, level: SsisProtectionLevel): void {
+    const session = this.sessions.get(projectId)
+    if (!session || session.disposed) return
+    session.protectionLevel = level
+    this.markDirty(session)
+  }
+
+  setFilter(projectId: string, filter: string): void {
+    const session = this.sessions.get(projectId)
+    if (!session || session.disposed || session.filter === filter) return
+    session.filter = filter
+    this.notify(projectId)
+  }
+
+  setEnvPreset(projectId: string, envPreset: string): void {
+    const session = this.sessions.get(projectId)
+    if (!session || session.disposed || session.envPreset === envPreset) return
+    session.envPreset = envPreset
+    this.notify(projectId)
+  }
+
+  setError(projectId: string, error: string): void {
+    const session = this.sessions.get(projectId)
+    if (!session || session.disposed || session.error === error) return
+    session.error = error
+    this.notify(projectId)
+  }
+
+  setNotice(projectId: string, notice: string): void {
+    const session = this.sessions.get(projectId)
+    if (!session || session.disposed || session.notice === notice) return
+    session.notice = notice
+    this.notify(projectId)
+  }
+
+  isDirty(projectId: string): boolean {
+    const session = this.sessions.get(projectId)
+    return Boolean(session && !session.disposed && session.dirty)
+  }
+
+  /** Explicit tab close / discard / project unload: scrubs any unsaved staged secrets and disposes the session. */
+  disposeProject(
+    projectId: string,
+    options?: { readonly setSecret?: ProjectParamsStoreHost['setSecret'] }
+  ): void {
+    const session = this.sessions.get(projectId)
+    if (!session) return
+    if (session.dirty) {
+      this.discardStagedSecrets(projectId, options)
+    }
+    session.disposed = true
+    session.loadSeq += 1
+    session.dirtyDisposer?.dispose()
+    session.dirtyDisposer = null
+    this.host.markDocumentClean(`ssis-params:${projectId}`)
+    this.sessions.delete(projectId)
+    this.listeners.delete(projectId)
+  }
+
+  disposeAll(): void {
+    for (const projectId of [...this.sessions.keys()]) {
+      this.disposeProject(projectId)
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.disposeAll()
+    this.listeners.clear()
+  }
+}

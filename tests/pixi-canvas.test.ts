@@ -339,13 +339,13 @@ describe('PixiCanvasHost lifecycle (PR 8G)', () => {
       await Promise.resolve()
       expect(onReady).toHaveBeenCalledTimes(1)
       expect(onInitialized).toHaveBeenCalledTimes(1)
-      expect(host.app.canvas.getAttribute('aria-hidden')).toBe('true')
-      expect(host.app.renderer.resolution).toBe(1)
+      expect(host.app!.canvas.getAttribute('aria-hidden')).toBe('true')
+      expect(host.app!.renderer.resolution).toBe(1)
 
       // Display scale changes on main window.
       mainDpr.mockReturnValue(1.5)
       mainQueries[0]!.dispatchEvent(new Event('change'))
-      expect(host.app.renderer.resolution).toBe(1.5)
+      expect(host.app!.renderer.resolution).toBe(1.5)
       expect(mainMedia).toHaveBeenLastCalledWith('(resolution: 1.5dppx)')
 
       // Move canvas root into popout window -> adoption swaps listeners & DPR.
@@ -356,7 +356,7 @@ describe('PixiCanvasHost lifecycle (PR 8G)', () => {
       expect(removePrev).toHaveBeenCalledWith('change', expect.any(Function))
       expect(onSuspend).toHaveBeenCalledTimes(1)
       expect(host.owner).toBe(target)
-      expect(host.app.renderer.resolution).toBe(2)
+      expect(host.app!.renderer.resolution).toBe(2)
       expect(popoutMedia).toHaveBeenLastCalledWith('(resolution: 2dppx)')
 
       const removePopout = vi.spyOn(popoutQueries.at(-1)!, 'removeEventListener')
@@ -408,7 +408,7 @@ describe('PixiCanvasHost lifecycle (PR 8G)', () => {
 
     try {
       await Promise.resolve()
-      expect(host.app.renderer.resolution).toBe(3)
+      expect(host.app!.renderer.resolution).toBe(3)
       expect(onResize).toHaveBeenCalledTimes(1)
 
       // Zero-size resize is ignored when ignoreZeroSize is true.
@@ -418,29 +418,31 @@ describe('PixiCanvasHost lifecycle (PR 8G)', () => {
       expect(onResize).toHaveBeenCalledTimes(1)
       expect(host.width).toBe(1200)
 
-      // Workspace hidden pauses ticker, cancels frames, and blocks resize.
+      // Workspace hidden pauses ticker, releases WebGL context, cancels frames, and blocks resize.
       size.width = 6000
       size.height = 600
       setWorkspaceHidden('ssis', true)
       expect(host.workspaceHidden).toBe(true)
+      expect(host.app).toBeUndefined()
       expect(gpu.tickerStopped).toBeGreaterThanOrEqual(1)
       expect(onCancelFrame).toHaveBeenCalled()
       host.resize()
       expect(onResize).toHaveBeenCalledTimes(1)
 
-      // Workspace visible resumes and caps resolution to backingLimit (16384 / 6000).
+      // Workspace visible rehydrates asynchronously and caps resolution to backingLimit (16384 / 6000).
       setWorkspaceHidden('ssis', false)
       expect(host.workspaceHidden).toBe(false)
-      expect(host.app.renderer.resolution).toBeCloseTo(16384 / 6000)
+      await Promise.resolve()
+      expect(host.app!.renderer.resolution).toBeCloseTo(16384 / 6000)
 
       // Silent browser allocation clamp (8192) triggers fallback resize to actual drawingBufferWidth / width.
       gpu.allocatable = 8192
       host.resize()
-      expect(host.app.renderer.resolution).toBeCloseTo(8192 / 6000)
+      expect(host.app!.renderer.resolution).toBeCloseTo(8192 / 6000)
       expect(onFailed).not.toHaveBeenCalled()
 
       // Unrecoverable allocation mismatch invokes onFailed.
-      const gl = (host.app.renderer as unknown as { gl: { drawingBufferWidth: number } }).gl
+      const gl = (host.app!.renderer as unknown as { gl: { drawingBufferWidth: number } }).gl
       Object.defineProperty(gl, 'drawingBufferWidth', { configurable: true, value: 0 })
       host.resize()
       expect(onFailed).toHaveBeenCalledTimes(1)
@@ -479,7 +481,7 @@ describe('PixiCanvasHost lifecycle (PR 8G)', () => {
       onFailed: onLost
     })
     await Promise.resolve()
-    liveHost.app.canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }))
+    liveHost.app!.canvas.dispatchEvent(new Event('webglcontextlost', { cancelable: true }))
     expect(onLost).toHaveBeenCalledTimes(1)
     liveHost.dispose()
   })
