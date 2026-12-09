@@ -457,6 +457,7 @@ function columnsSignature(columns: readonly SsisDataViewerColumn[]): string {
 }
 
 export interface DataViewerGridProps {
+  readonly packageId?: string
   readonly viewerId: string
   readonly label: string
   readonly columns: readonly SsisDataViewerColumn[]
@@ -476,6 +477,7 @@ export interface DataViewerGridProps {
 }
 
 function DataViewerGridBody({
+  packageId,
   viewerId,
   label,
   columns,
@@ -594,14 +596,21 @@ function DataViewerGridBody({
   } | undefined>({ source, descriptor, label, marks, transposed, headerColumn, onRequestFind, onRequestExport })
   latestRef.current = { source, descriptor, label, marks, transposed, headerColumn, onRequestFind, onRequestExport }
 
-  // Register Ctrl+F Find handler with a single ref-backed disposer so focus re-entry never leaks closures.
+  const [rootEl, setRootEl] = useState<HTMLDivElement | null>(null)
+  const rootElRef = useRef<HTMLDivElement | null>(null)
+  rootElRef.current = rootEl
+
+  // Register Ctrl+F Find handler scoped by (packageId, window) with a single ref-backed disposer.
   const registerFindHandler = useCallback(() => {
     findDisposerRef.current?.()
     findDisposerRef.current = undefined
     if (latestRef.current?.onRequestFind) {
-      findDisposerRef.current = registerSsisDataViewerFindHandler(() => latestRef.current?.onRequestFind?.())
+      findDisposerRef.current = registerSsisDataViewerFindHandler(
+        () => latestRef.current?.onRequestFind?.(),
+        { ...(packageId ? { packageId } : {}), element: rootElRef.current }
+      )
     }
-  }, [])
+  }, [packageId])
 
   const handleFocusIn = useCallback(() => {
     registerFindHandler()
@@ -618,7 +627,7 @@ function DataViewerGridBody({
       findDisposerRef.current?.()
       findDisposerRef.current = undefined
     }
-  }, [viewerId, onRequestFind, registerFindHandler])
+  }, [viewerId, packageId, rootEl, onRequestFind, registerFindHandler])
 
   const mount = useCallback((create: (spec: GridSpec) => GridView) => {
     const cur = latestRef.current
@@ -770,7 +779,6 @@ function DataViewerGridBody({
     }
   }, [source, columns, sortKeys, filters, platform, settings, transposed, headerColumn, sortBy, setFilter])
 
-  const [rootEl, setRootEl] = useState<HTMLDivElement | null>(null)
   useEffect(() => (rootEl ? registerLiveOutput(rootEl, liveOutput) : undefined), [rootEl, liveOutput])
 
   const headerSort = useMemo<HeaderSortKey[]>(

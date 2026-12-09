@@ -120,9 +120,9 @@ describe('targets and tab records', () => {
     expect(queryConnectionAssociationSchema.safeParse({ ...association, provider: 'bigquery', database: 'd'.repeat(1024) }).success).toBe(true)
     expect(queryConnectionAssociationSchema.safeParse({ ...association, provider: 'bigquery', database: 'd'.repeat(1025) }).success).toBe(false)
   })
-  it('session files are version 4 with multi-server targets; version 2 and version 3 read forward to version 4', () => {
+  it('session files are version 5 with multi-server targets; version 2, version 3 and version 4 read forward to version 5', () => {
     const document = { name: 'Orders.sql', kind: 'sql', eol: 'lf', dirty: true, text: 'select 1' }
-    const session = { version: 4, savedAt: '2026-11-01T10:00:00.000Z', activeIndex: 0, documents: [{ ...document, provider: 'bigquery', database: 'd'.repeat(1024) }] }
+    const session = { version: 5, savedAt: '2026-11-01T10:00:00.000Z', activeIndex: 0, documents: [{ ...document, provider: 'bigquery', database: 'd'.repeat(1024) }] }
     expect(storedSessionSchema.safeParse(session).success).toBe(true)
     expect(storedSessionSchema.safeParse({ ...session, documents: [{ ...document, provider: 'bigquery', database: 'd'.repeat(1025) }] }).success).toBe(false)
     expect(storedSessionSchema.safeParse({ ...session, documents: [{ ...document, database: 'd'.repeat(129) }] }).success).toBe(false)
@@ -132,10 +132,10 @@ describe('targets and tab records', () => {
     expect(storedSessionSchema.safeParse({ ...session, documents: [{ ...document, provider: 'bigquery', jobKey: 'not-a-key' }] }).success).toBe(false)
     expect(storedSessionSchema.safeParse({ version: 2, savedAt: '2026-11-01T10:00:00.000Z', activeIndex: 0, documents: [{ ...document, jobKey: randomUUID() }] }).success).toBe(false)
     const v2 = storedSessionSchema.parse({ version: 2, savedAt: '2026-11-01T10:00:00.000Z', activeIndex: 0, documents: [document] })
-    expect(v2.version).toBe(4)
+    expect(v2.version).toBe(5)
     expect(providerOf(v2.documents[0] as { provider?: 'sqlserver' })).toBe('sqlserver')
     const v3 = storedSessionSchema.parse({ version: 3, savedAt: '2026-11-01T10:00:00.000Z', activeIndex: 0, documents: [{ ...document, provider: 'bigquery' }] })
-    expect(v3.version).toBe(4)
+    expect(v3.version).toBe(5)
     expect((v3.documents[0] as { provider?: string }).provider).toBe('bigquery')
     // A version 2 file cannot carry a provider: 0.9.0 never wrote one.
     expect(storedSessionSchema.safeParse({ version: 2, savedAt: '2026-11-01T10:00:00.000Z', activeIndex: 0, documents: [{ ...document, provider: 'sqlserver' }] }).success).toBe(false)

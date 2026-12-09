@@ -915,7 +915,7 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
     const checkBpBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Check updates for AuditLogSequence"]')!
     expect(checkBpBtn).not.toBeNull()
     act(() => { checkBpBtn.click() })
-    expect(onCheckBlueprintUpdates).toHaveBeenCalledWith({ blueprintName: 'AuditLogSequence' })
+    expect(onCheckBlueprintUpdates).toHaveBeenCalledWith({ blueprintName: 'AuditLogSequence', solutionId: 'sol-1' })
   })
 
   it('keeps new required slot inputs mounted while typing and passes the complete override on apply', async () => {

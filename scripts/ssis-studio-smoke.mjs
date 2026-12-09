@@ -4,13 +4,28 @@ import { join, resolve } from 'node:path'
 import { variaScriptSdkDisplayName } from '../src/shared/backend-tfm.ts'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import {
+  activeGroupEditorText,
   backendReady,
   clickToClose,
   dialogClosed,
   dialogWindow,
+  dockQueryPopoutBack,
+  documentTab,
   editorSurface,
   editorText,
-  expectEditorShown
+  editorTextbox,
+  expectEditorShown,
+  menubar,
+  menuItemNames,
+  openMenus,
+  ssisDocumentTab,
+  ssisDocumentTabs,
+  ssisEditorGroups,
+  ssisExplorerFooter,
+  ssisExplorerHeader,
+  ssisPane,
+  ssisPaneMenuButton,
+  ssisPaneTab
 } from './fixtures/ui.mjs'
 
 // Full end-to-end SSIS Studio Electron smoke suite against the real .NET 11 Varia.Backend,
@@ -29,7 +44,8 @@ import {
 // 8. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn diagnostics & Tier B .NET 11 selector).
 // 9. Solution-Wide Search (Ctrl+Shift+F) & Find All References with zero sensitive value leakage.
 // 10. Semantic SSIS Diff tab (offline local-file diff, zero Git/network, canvas overlay legend & semantic changes).
-// 11. Pure-.NET .ispac build inside DeployModal OS DialogWindow without dirtying source .dtsx, plus ImportSsisdbModal OS DialogWindow.
+// 11. Pure-.NET .ispac build inside DeployModal OS DialogWindow without dirtying source .dtsx, plus ImportSsisdbModal OS DialogWindow,
+//     and multi-solution add/open, distinct root colors & aliases, Favorites pinned band, tab accent propagation, and scoped close.
 // 12. Hot-Exit SSIS workspace reopen: close while solution is open, relaunch on same profile, verify non-blank restore.
 
 await mkdir('artifacts', { recursive: true })
@@ -425,6 +441,79 @@ namespace Varia.SharedScripts.SharedAuditHelper
   }
 }
 
+async function scaffoldSecondarySolution(rootDir) {
+  const opsDir = join(rootDir, 'OpsEtl')
+  await mkdir(opsDir, { recursive: true })
+  const sln = [
+    'Microsoft Visual Studio Solution File, Format Version 12.00',
+    '# Visual Studio Version 17',
+    'Project("{C9674DCB-5085-4A16-B785-4C70DD1589BD}") = "OpsEtl", "OpsEtl\\OpsEtl.dtproj", "{D2222222-2222-4222-8222-222222222222}"',
+    'EndProject',
+    'Global',
+    '\tGlobalSection(SolutionConfigurationPlatforms) = preSolution',
+    '\t\tDevelopment|Default = Development|Default',
+    '\tEndGlobalSection',
+    'EndGlobal',
+    ''
+  ].join('\n')
+  await writeFile(join(rootDir, 'NorthwindOps.sln'), sln, 'utf8')
+
+  const dtproj = `<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <DeploymentModel>Project</DeploymentModel>
+  <ProductVersion>17.0.1000.7</ProductVersion>
+  <SchemaVersion>9.0.1.0</SchemaVersion>
+  <ProjectGuid>{D2222222-2222-4222-8222-222222222222}</ProjectGuid>
+  <Configurations>
+    <Configuration>
+      <Name>Development</Name>
+      <Options>
+        <TargetServerVersion>SQLServer2022</TargetServerVersion>
+        <ProtectionLevel>DontSaveSensitive</ProtectionLevel>
+      </Options>
+    </Configuration>
+  </Configurations>
+  <DeploymentModelSpecificContent>
+    <Manifest>
+      <SSIS:Project SSIS:ProtectionLevel="DontSaveSensitive" xmlns:SSIS="www.microsoft.com/SqlServer/SSIS">
+        <SSIS:Properties>
+          <SSIS:Property SSIS:Name="ID">{D2222222-2222-4222-8222-222222222222}</SSIS:Property>
+          <SSIS:Property SSIS:Name="Name">OpsEtl</SSIS:Property>
+          <SSIS:Property SSIS:Name="TargetServerVersion">160</SSIS:Property>
+          <SSIS:Property SSIS:Name="FormatVersion">1</SSIS:Property>
+        </SSIS:Properties>
+        <SSIS:Packages>
+          <SSIS:Package SSIS:Name="RefreshOps.dtsx" SSIS:EntryPoint="1" />
+        </SSIS:Packages>
+        <SSIS:ConnectionManagers />
+      </SSIS:Project>
+    </Manifest>
+  </DeploymentModelSpecificContent>
+</Project>
+`
+  await writeFile(join(opsDir, 'OpsEtl.dtproj'), dtproj, 'utf8')
+
+  const dtsx = `<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationName="Microsoft.Package"
+  DTS:DTSID="{E2222222-2222-4222-8222-222222222222}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:ObjectName="RefreshOps">
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\\Prepare Ops"
+      DTS:CreationName="Microsoft.ExecuteSQLTask"
+      DTS:DTSID="{E2222222-2222-4222-8222-222222222223}"
+      DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+      DTS:ObjectName="Prepare Ops" />
+  </DTS:Executables>
+</DTS:Executable>
+`
+  await writeFile(join(opsDir, 'RefreshOps.dtsx'), dtsx, 'utf8')
+  return { slnPath: join(rootDir, 'NorthwindOps.sln'), dtsxPath: join(opsDir, 'RefreshOps.dtsx') }
+}
+
 const env = {
   ...process.env,
   VARIA_SMOKE_TEST: '1',
@@ -446,6 +535,7 @@ const watchdog = setTimeout(() => {
 
 try {
   const fixture = await scaffoldMultiProjectSolution(workspaceDir)
+  const secondaryFixture = await scaffoldSecondarySolution(join(workspaceDir, 'secondary'))
   const dtsxBeforeBuild = await readFile(fixture.dtsxPath, 'utf8')
 
   application = await electron.launch(launchOptions)
@@ -648,9 +738,9 @@ try {
   expect(secretContained).toBe(true)
   await secretCancelBtn.click()
 
-  // Return to the Solution Overview panel (Dockview tab titled "Start Page") and open Scoped Package Variables.
-  const startPageDockTab = page.locator('.dv-tab', { hasText: 'Start Page' }).first()
-  await startPageDockTab.click()
+  // Return to the Solution Overview tab in shared WorkbenchEditorArea TabShelves and open Scoped Package Variables.
+  const overviewTab = ssisDocumentTab(page, /Overview/).first()
+  await overviewTab.click()
   await expect(overview).toBeVisible()
   await salesCard.getByRole('button', { name: 'Variables', exact: true }).click()
   const varsGrid = page.getByRole('table', { name: 'Scoped package variables grid' })
@@ -683,10 +773,16 @@ try {
   await expect(cmDialog.getByLabel('Initial Catalog / Database', { exact: true })).toHaveValue('RetailDW')
   await clickToClose(cmDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(cmWin, /Edit Connection Manager/)
-  console.log('SSIS Studio smoke [4/12]: Connection Managers Studio & OS DialogWindow verified.')
+  // Verify collapsible ConnectionManagersTray (30 px collapsed bar hides tray body, expands cleanly).
+  await connTray.getByRole('button', { name: 'Collapse Connection Managers Tray', exact: true }).click()
+  await expect(connTray.getByRole('button', { name: 'WarehouseSql', exact: true })).toBeHidden()
+  await expect.poll(async () => Math.round((await connTray.boundingBox())?.height ?? 0)).toBeLessThanOrEqual(34)
+  await connTray.getByRole('button', { name: 'Expand Connection Managers Tray', exact: true }).click()
+  await expect(connTray.getByRole('button', { name: 'WarehouseSql', exact: true })).toBeVisible()
+  console.log('SSIS Studio smoke [4/12]: Connection Managers Studio, collapsible tray & OS DialogWindow verified.')
 
   // 5. PixiJS Control Flow Canvas, Data Flow Canvas, and Interactive Column Lineage Highlight.
-  await startPageDockTab.click()
+  await overviewTab.click()
   await salesCard.getByRole('button', { name: 'Open LoadSales.dtsx', exact: true }).click()
   const cfCanvasHost = page.getByRole('application', { name: 'SSIS Control Flow Canvas' })
   await expect(cfCanvasHost).toBeVisible()
@@ -836,9 +932,76 @@ try {
   const portabilityDrawer = page.getByRole('region', { name: /Portability Report for LoadSales/ })
   await expect(portabilityDrawer).toBeVisible({ timeout: 15_000 })
   await expect(portabilityDrawer).toContainText('PORT003', { timeout: 15_000 })
+
+  // 6b. PR 10 Resizable SSIS inner panels: Timeline dock drag + tab-switch stability, Toolbox & Portability dual rails,
+  // stacked bottom docks keeping PixiJS canvas >= 160 px, and Connection Managers Tray collapse/expand persistence.
+  const dragSash = async (sash, dx, dy) => {
+    const box = await sash.boundingBox()
+    expect(box).toBeTruthy()
+    const startX = box.x + box.width / 2
+    const startY = box.y + box.height / 2
+    await page.mouse.move(startX, startY)
+    await page.mouse.down()
+    await page.mouse.move(startX + dx, startY + dy, { steps: 6 })
+    await page.mouse.up()
+  }
+
+  const outputSash = page.getByRole('separator', { name: 'Resize Build & Execution Output', exact: true })
+  await expect(outputSash).toBeVisible()
+  const timelineBefore = await timelineDock.boundingBox()
+  await dragSash(outputSash, 0, -68)
+  await expect.poll(async () => (await timelineDock.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(timelineBefore.height + 40)
+  const timelineAfter = await timelineDock.boundingBox()
+  // Switching Output / Problems / Timeline tabs keeps the user-chosen height with zero vertical jump.
+  await timelineDock.getByRole('tab', { name: /Build & Execution Output/ }).click()
+  const execOutDock = page.getByRole('region', { name: 'Build & Execution Output', exact: true })
+  await expect(execOutDock).toBeVisible()
+  expect(Math.abs((await execOutDock.boundingBox()).height - timelineAfter.height)).toBeLessThanOrEqual(3)
+  await execOutDock.getByRole('tab', { name: /^Timeline/ }).click()
+  await expect(timelineDock).toBeVisible()
+  expect(Math.abs((await timelineDock.boundingBox()).height - timelineAfter.height)).toBeLessThanOrEqual(3)
+
+  // Drag Control Flow Toolbox & Portability Drawer vertical sashes.
+  const cfToolbox = page.getByRole('complementary', { name: 'SSIS Toolbox', exact: true })
+  const cfToolboxSash = page.getByRole('separator', { name: 'Resize SSIS Toolbox', exact: true })
+  const toolboxBefore = await cfToolbox.boundingBox()
+  await dragSash(cfToolboxSash, 56, 0)
+  await expect.poll(async () => (await cfToolbox.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(toolboxBefore.width + 36)
+
+  const portSash = page.getByRole('separator', { name: 'Resize Portability Report', exact: true })
+  const portBefore = await portabilityDrawer.boundingBox()
+  await dragSash(portSash, -56, 0)
+  await expect.poll(async () => (await portabilityDrawer.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(portBefore.width + 36)
   await portabilityDrawer.getByRole('button', { name: 'Close Portability Report', exact: true }).click()
   await expect(portabilityDrawer).toBeHidden()
-  console.log('SSIS Studio smoke [6/12]: Solution Library, Execute SQL OS DialogWindow, Linter Problems, Timeline/Heat Map & RunBar Split-Pill/PortabilityDrawer verified.')
+
+  // Expand Connection Managers Tray, resize it, open Data Viewers so all 3 bottom docks are open, and verify PixiJS canvas stays >= 160 px.
+  const pkgConnTray = page.getByRole('region', { name: 'Connection Managers Tray', exact: true })
+  await pkgConnTray.getByRole('button', { name: 'Expand Connection Managers Tray', exact: true }).click()
+  const connTraySash = page.getByRole('separator', { name: 'Resize Connection Managers Tray', exact: true })
+  await expect(connTraySash).toBeVisible()
+  const trayBefore = await pkgConnTray.boundingBox()
+  await dragSash(connTraySash, 0, -44)
+  await expect.poll(async () => (await pkgConnTray.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(trayBefore.height + 24)
+  const persistedTraySize = await page.evaluate(() => localStorage.getItem('varia.split.ssis.connTray'))
+  expect(Number(persistedTraySize)).toBeGreaterThanOrEqual(Math.round(trayBefore.height + 24))
+
+  await cfToolbar.getByRole('button', { name: /Data Viewers/ }).click()
+  const dvPanel = page.getByRole('region', { name: 'Live Data Viewers', exact: true })
+  await expect(dvPanel).toBeVisible()
+  const cfCanvas = page.getByRole('application', { name: 'SSIS Control Flow Canvas', exact: true })
+  await expect.poll(async () => (await cfCanvas.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(158)
+
+  // Collapsing Connection Managers Tray hides its sash, shrinks to ~30 px, and preserves its expanded size in localStorage.
+  await pkgConnTray.getByRole('button', { name: 'Collapse Connection Managers Tray', exact: true }).click()
+  await expect(connTraySash).toHaveCount(0)
+  await expect.poll(async () => (await pkgConnTray.boundingBox())?.height ?? 999).toBeLessThanOrEqual(34)
+  expect(await page.evaluate(() => localStorage.getItem('varia.split.ssis.connTray'))).toBe(persistedTraySize)
+  await dvPanel.getByRole('button', { name: 'Close Data Viewers', exact: true }).click()
+  await expect(dvPanel).toBeHidden()
+  const persistedTimelineSize = await page.evaluate(() => localStorage.getItem('varia.split.ssis.pkg.outputDock'))
+  expect(Number(persistedTimelineSize)).toBeGreaterThanOrEqual(Math.round(timelineBefore.height + 40))
+  console.log('SSIS Studio smoke [6/12]: Solution Library, Execute SQL OS DialogWindow, Linter Problems, Timeline/Heat Map, RunBar Split-Pill & PR 10 Resizable Panels verified.')
 
   // 7. Live Cross-Platform execution on Local (.NET Cross-Platform) via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Container Gantt).
   const cpPkgItem = page.getByRole('treeitem', { name: /CrossPlatformDemo\.dtsx/ }).first()
@@ -871,6 +1034,8 @@ try {
   await expect(cpTimeline).toContainText('Init BatchTag')
   await expect(cpTimeline).toContainText('Compute Score')
   await expect(cpTimeline).toContainText('Finalize Tag')
+  // Persisted Timeline dock height carries across package tab switches.
+  expect(Math.abs((await cpTimeline.boundingBox()).height - timelineAfter.height)).toBeLessThanOrEqual(4)
   console.log('SSIS Studio smoke [7/12]: Live Local (.NET Cross-Platform) execution via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Gantt) verified.')
 
   // 8. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn live diagnostics & Tier B .NET 11 selector).
@@ -908,8 +1073,62 @@ try {
   await expect(searchResults).toContainText('WarehouseSql', { timeout: 15_000 })
   console.log('SSIS Studio smoke [9/12]: Solution-Wide Search (Ctrl+Shift+F) & Find All References verified.')
 
+  // 9b. Outer DockShell panes, workspace-scoped PaneMenuButton, Window menu & Reset Default Layout (PR 1).
+  await expect(ssisPane(page, 'solutionExplorer')).toBeVisible()
+  await expect(ssisPane(page, 'editor')).toBeVisible()
+  await expect(ssisPane(page, 'search')).toBeVisible()
+  await expect(ssisPaneTab(page, 'variables')).toBeVisible()
+  await expect(ssisPaneTab(page, 'search')).toBeVisible()
+  await ssisPaneTab(page, 'variables').click()
+  await expect(ssisPane(page, 'variables')).toBeVisible()
+  await ssisPaneTab(page, 'search').click()
+  await expect(ssisPane(page, 'search')).toBeVisible()
+
+  await ssisPaneMenuButton(page, 'solutionExplorer').click()
+  const ssisPaneMenu = openMenus(page).first()
+  await expect(ssisPaneMenu).toBeVisible()
+  const paneMenuLabels = await menuItemNames(ssisPaneMenu)
+  expect(paneMenuLabels).toContain('Tab with SSIS Editor')
+  expect(paneMenuLabels).toContain('Tab with Variables')
+  expect(paneMenuLabels).toContain('Tab with Find in Solution')
+  expect(paneMenuLabels).not.toContain('Tab with Results')
+  expect(paneMenuLabels).not.toContain('Tab with Object Explorer')
+  await ssisPaneMenu.getByRole('menuitem', { name: 'Close', exact: true }).click()
+  await expect(ssisPane(page, 'solutionExplorer')).toBeHidden()
+
+  if (process.platform !== 'darwin') {
+    await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
+    const windowMenu = openMenus(page).first()
+    await expect(windowMenu).toBeVisible()
+    const windowLabels = await menuItemNames(windowMenu)
+    expect(windowLabels).toContain('Solution Explorer')
+    expect(windowLabels).toContain('Variables')
+    expect(windowLabels).toContain('Find in Solution')
+    expect(windowLabels).toContain('Reset Window Layout')
+    expect(windowLabels).not.toContain('Object Explorer')
+    expect(windowLabels).not.toContain('Results')
+    await windowMenu.getByRole('menuitem', { name: 'Solution Explorer', exact: true }).click()
+    await expect(ssisPane(page, 'solutionExplorer')).toBeVisible()
+
+    await menubar(page).getByRole('menuitem', { name: 'Window', exact: true }).click()
+    const resetMenu = openMenus(page).first()
+    await expect(resetMenu).toBeVisible()
+    await resetMenu.getByRole('menuitem', { name: 'Reset Window Layout', exact: true }).click()
+    await expect(ssisPane(page, 'solutionExplorer')).toBeVisible()
+    await expect(ssisPane(page, 'editor')).toBeVisible()
+    await expect(ssisPane(page, 'variables')).toBeHidden()
+    await expect(ssisPane(page, 'search')).toBeHidden()
+  } else {
+    // macOS uses the native menu bar; reopen Solution Explorer via Variables/Search pane menus or keyboard.
+    await ssisPaneMenuButton(page, 'search').click()
+    const searchMenu = openMenus(page).first()
+    await searchMenu.getByRole('menuitem', { name: 'Close', exact: true }).click()
+    await expect(ssisPane(page, 'search')).toBeHidden()
+  }
+  console.log('SSIS Studio smoke [9b/12]: Outer DockShell panes, SSIS PaneMenuButton, Window menu & Reset Default Layout verified.')
+
   // 10. Semantic SSIS Diff tab (offline local-file diff, zero Git/network).
-  await startPageDockTab.click()
+  await overviewTab.click()
   await expect(overview).toBeVisible()
   await overview.getByRole('button', { name: /Git Diff/ }).click()
   const diffView = page.getByLabel('Semantic SSIS Git Diff')
@@ -929,14 +1148,15 @@ try {
   await expect(diffView.getByRole('region', { name: 'Semantic changes and property inspector' })).toContainText('Prepare Staging')
   await expect(diffView.getByTestId('ssis-semantic-diff-close')).toBeVisible()
 
-  // Switch to another SSIS tab AND switch to SQL Workbench via Ctrl+Shift+W proving zero diff bleed-through.
-  await startPageDockTab.click()
+  // Switch to another SSIS tab AND switch to SQL Workbench via Ctrl+Shift+W proving zero diff bleed-through & durable diff restore.
+  await overviewTab.click()
   await expect(overview).toBeVisible()
-  await expect.poll(async () => diffView.evaluate(el => getComputedStyle(el).visibility)).toBe('hidden')
+  await expect(page.locator('[data-testid="ssis-semantic-diff-view"]')).toHaveCount(0)
 
-  const diffTab = page.locator('.dv-tab', { hasText: 'Semantic Git Diff' }).first()
+  const diffTab = ssisDocumentTab(page, /Semantic Git Diff/).first()
   await diffTab.click()
   await expect(diffView).toBeVisible()
+  await expect(diffView.getByRole('region', { name: 'Semantic changes and property inspector' })).toContainText('Prepare Staging')
   await page.keyboard.press('ControlOrMeta+Shift+w')
   await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true')
   await expect(editorSurface(page).first()).toBeVisible()
@@ -949,8 +1169,132 @@ try {
   await expect(page.locator('[data-testid="ssis-semantic-diff-view"]')).toHaveCount(0, { timeout: 10_000 })
   console.log('SSIS Studio smoke [10/12]: Semantic SSIS Diff, zero bleed-through on tab/workspace switch & Close button (#13) verified.')
 
+  // 10b. Unified WorkbenchEditorArea TabShelves: pin, split side-by-side, join, close all down to 0 tabs -> clean StartPage watermark (zero stuck last tab).
+  await overviewTab.click()
+  await expect(overview).toBeVisible()
+  await overviewTab.click({ button: 'right' })
+  const docTabMenu = page.getByRole('menu', { name: 'Document tab', exact: true })
+  await expect(docTabMenu).toBeVisible()
+  await expect(docTabMenu.getByRole('menuitem', { name: 'Pin Tab', exact: true })).toBeVisible()
+  await expect(docTabMenu.getByRole('menuitem', { name: 'Close to the Right', exact: true })).toBeVisible()
+  await expect(docTabMenu.getByRole('menuitem', { name: 'Rename Tab…', exact: true })).toHaveCount(0)
+  await docTabMenu.getByRole('menuitem', { name: 'Pin Tab', exact: true }).click()
+  await expect(ssisDocumentTab(page, /Overview/).first().getByRole('button', { name: /Unpin Overview/ })).toBeVisible()
+
+  const loadSalesTab = ssisDocumentTab(page, /LoadSales\.dtsx/).first()
+  await loadSalesTab.click({ button: 'right' })
+  const splitMenu = page.getByRole('menu', { name: 'Document tab', exact: true })
+  await expect(splitMenu).toBeVisible()
+  await splitMenu.getByRole('menuitem', { name: 'Split Right', exact: true }).click()
+  await expect(ssisEditorGroups(page)).toHaveCount(2, { timeout: 10_000 })
+
+  // Unpin Overview and close every SSIS tab down to 0; assert the final remaining tab still shows its tab bar and Close button.
+  await ssisDocumentTab(page, /Overview/).first().getByRole('button', { name: /Unpin Overview/ }).click()
+  for (let safety = 0; safety < 16; safety++) {
+    const tabs = ssisDocumentTabs(page).getByRole('tab')
+    const count = await tabs.count()
+    if (count === 0) break
+    if (count === 1) {
+      await expect(ssisDocumentTabs(page).first()).toBeVisible()
+      await expect(tabs.first().getByRole('button', { name: /^Close / })).toBeVisible()
+    }
+    await tabs.first().getByRole('button', { name: /^Close / }).click()
+    await expect(tabs).toHaveCount(count - 1, { timeout: 10_000 })
+  }
+  await expect(ssisDocumentTabs(page).getByRole('tab')).toHaveCount(0)
+  const solutionWatermark = page.getByRole('region', { name: 'Open solution quick actions', exact: true })
+  await expect(solutionWatermark).toBeVisible({ timeout: 10_000 })
+  await solutionWatermark.getByRole('button', { name: 'Solution Overview', exact: true }).click()
+  await expect(overview).toBeVisible({ timeout: 10_000 })
+  console.log('SSIS Studio smoke [10b/12]: Unified TabShelves pin/split/context menu & zero-stuck-tab close-all watermark verified.')
+
+  // 10c. PR 5: Solution Explorer chrome parity (.explorer-header/.explorer-footer) & Unified SSIS Popouts (.dtsx + .cs)
+  // working live while Main Window switches to SQL Workbench, then docking back.
+  await expect(ssisExplorerHeader(page)).toBeVisible()
+  await expect(ssisExplorerFooter(page)).toBeVisible()
+  await ssisPaneMenuButton(page, 'solutionExplorer').click()
+  const sePopoutMenu = openMenus(page).first()
+  await expect(sePopoutMenu.getByRole('menuitem', { name: 'Move into New Window', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(openMenus(page)).toHaveCount(0)
+
+  // Reopen LoadSales.dtsx and ScriptMain.cs, then pop both out into OS popout windows.
+  await salesCard.getByRole('button', { name: 'Open LoadSales.dtsx', exact: true }).click()
+  const loadSalesTabForPopout = ssisDocumentTab(page, /LoadSales\.dtsx/).first()
+  await expect(loadSalesTabForPopout).toBeVisible({ timeout: 15_000 })
+  const dtsxPopoutPromise = application.waitForEvent('window', { timeout: 30_000 })
+  dtsxPopoutPromise.catch(() => {})
+  await loadSalesTabForPopout.click({ button: 'right' })
+  const dtsxTabMenu = openMenus(page).first()
+  await expect(dtsxTabMenu).toBeVisible()
+  await dtsxTabMenu.getByRole('menuitem', { name: 'Move into New Window', exact: true }).click()
+  const dtsxPopout = await dtsxPopoutPromise
+  dtsxPopout.setDefaultTimeout(20_000)
+  dtsxPopout.on('pageerror', error => failures.push(error.message))
+  await expect(dtsxPopout.locator('[data-workspace="ssis-popout"]').first()).toBeVisible({ timeout: 20_000 })
+  const popoutCfCanvas = dtsxPopout.getByRole('application', { name: 'SSIS Control Flow Canvas' })
+  await expect(popoutCfCanvas).toBeVisible({ timeout: 20_000 })
+  await expect.poll(async () => {
+    const box = await popoutCfCanvas.locator('canvas').first().boundingBox()
+    return !!box && box.width > 100 && box.height > 100
+  }, { timeout: 20_000 }).toBe(true)
+
+  // Open ScriptMain.cs and pop it out into its own OS popout window as well.
+  const popoutScriptsFolder = page.getByRole('treeitem', { name: /Externalized Scripts/ }).first()
+  if ((await popoutScriptsFolder.getAttribute('aria-expanded')) !== 'true') {
+    await popoutScriptsFolder.click()
+  }
+  const popoutScriptRow = page.getByRole('treeitem', { name: /ScriptMain\.cs/ }).first()
+  await expect(popoutScriptRow).toBeVisible({ timeout: 10_000 })
+  await popoutScriptRow.dblclick()
+  await expect(page.getByRole('region', { name: /C# Script Editor:/ })).toBeVisible({ timeout: 15_000 })
+  const scriptTabForPopout = ssisDocumentTab(page, /EnrichRates/).first()
+  await expect(scriptTabForPopout).toBeVisible({ timeout: 15_000 })
+  const csPopoutPromise = application.waitForEvent('window', { timeout: 30_000 })
+  csPopoutPromise.catch(() => {})
+  await scriptTabForPopout.click({ button: 'right' })
+  const csTabMenu = openMenus(page).first()
+  await expect(csTabMenu).toBeVisible()
+  await csTabMenu.getByRole('menuitem', { name: 'Move into New Window', exact: true }).click()
+  const csPopout = await csPopoutPromise
+  csPopout.setDefaultTimeout(20_000)
+  csPopout.on('pageerror', error => failures.push(error.message))
+  await expect(csPopout.locator('[data-workspace="ssis-popout"]').first()).toBeVisible({ timeout: 20_000 })
+  await expect(csPopout.getByRole('region', { name: /C# Script Editor:/ })).toBeVisible({ timeout: 20_000 })
+
+  // Switch Main Window to SQL Workbench while the popped-out LoadSales.dtsx stays live & interactive!
+  await page.bringToFront()
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
+  await expect(editorSurface(page).first()).toBeVisible()
+
+  // Edit & keyboard-undo inside the popped-out LoadSales.dtsx while Main Window stays on SQL Workbench.
+  await dtsxPopout.bringToFront()
+  const popoutToolbox = dtsxPopout.getByRole('complementary', { name: 'SSIS Toolbox' })
+  await expect(popoutToolbox).toBeVisible({ timeout: 10_000 })
+  await popoutToolbox.locator('[data-ssis-toolbox-kind="ExecuteSql"]').dblclick()
+  const popoutDesignerToolbar = dtsxPopout.getByRole('toolbar', { name: /LoadSales.*designer toolbar/ })
+  const popoutUndoBtn = popoutDesignerToolbar.getByRole('button', { name: /Undo/ }).first()
+  const popoutRedoBtn = popoutDesignerToolbar.getByRole('button', { name: /Redo/ }).first()
+  await expect(popoutUndoBtn).toBeEnabled({ timeout: 10_000 })
+  await popoutCfCanvas.focus()
+  await dtsxPopout.keyboard.press('ControlOrMeta+z')
+  await expect(popoutRedoBtn).toBeEnabled({ timeout: 10_000 })
+  // Main Window must still be on SQL Workbench untouched.
+  await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true')
+
+  // Dock both SSIS popouts back into Main Window and switch Main back to SSIS Studio.
+  await dockQueryPopoutBack(dtsxPopout)
+  await dockQueryPopoutBack(csPopout)
+  await page.bringToFront()
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(page.locator('[data-workspace="ssis"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
+  await expect(ssisDocumentTab(page, /LoadSales\.dtsx/).first()).toBeVisible({ timeout: 10_000 })
+  await expect(ssisDocumentTab(page, /EnrichRates/).first()).toBeVisible({ timeout: 10_000 })
+  console.log('SSIS Studio smoke [10c/12]: Solution Explorer chrome parity & live SSIS .dtsx/.cs OS popouts alongside SQL Workbench verified.')
+
   // 11. Pure-.NET .ispac Build Output Verification (without dirtying source .dtsx) & Deploy/Import OS DialogWindows.
-  await startPageDockTab.click()
+  await overviewTab.click()
   await expect(overview).toBeVisible()
   await salesCard.getByRole('button', { name: /Build & Deploy/ }).click()
   const deployWin = await dialogWindow(application, /Build & Deploy SalesEtl\.ispac/)
@@ -976,7 +1320,81 @@ try {
   await clickToClose(deployDialog.getByRole('button', { name: 'Close', exact: true }))
   await dialogClosed(deployWin, /Build & Deploy SalesEtl\.ispac/)
 
+  // 11b. PR 7 — Multi-Solution Open, Distinct Root Colors & Aliases, Favorites Band & Scoped Close.
+  await application.evaluate(({ dialog }, nextSlnPath) => {
+    globalThis.__ssisOpenQueue = [nextSlnPath]
+    dialog.showOpenDialog = async () => {
+      const next = globalThis.__ssisOpenQueue.shift()
+      return next ? { canceled: false, filePaths: [next] } : { canceled: true, filePaths: [] }
+    }
+  }, secondaryFixture.slnPath)
+  const explorerPane = ssisPane(page, 'solutionExplorer')
+  await explorerPane.getByRole('button', { name: 'Open Another Solution or Project', exact: true }).click()
+  const solutionRoots = explorerPane.locator('[role="tree"] [data-ssis-node-kind="solution"]')
+  await expect(solutionRoots).toHaveCount(2, { timeout: 20_000 })
+
+  // Open RefreshOps.dtsx from NorthwindOps while LoadSales.dtsx from ContosoEtl remains open.
+  const refreshOpsRow = explorerPane.locator('[role="treeitem"]', { hasText: 'RefreshOps.dtsx' }).first()
+  await expect(refreshOpsRow).toBeVisible({ timeout: 10_000 })
+  await refreshOpsRow.dblclick()
+  const refreshOpsTab = ssisDocumentTab(page, /RefreshOps\.dtsx/).first()
+  const loadSalesMultiTab = ssisDocumentTab(page, /LoadSales\.dtsx/).first()
+  await expect(refreshOpsTab).toBeVisible({ timeout: 15_000 })
+  await expect(loadSalesMultiTab).toBeVisible({ timeout: 15_000 })
+
+  // Assign distinct color, alias & favorite to ContosoEtl via Solution Explorer context menu.
+  await solutionRoots.filter({ hasText: 'ContosoEtl' }).first().click({ button: 'right' })
+  const contosoMenu = openMenus(page).first()
+  await expect(contosoMenu).toBeVisible()
+  await contosoMenu.getByRole('menuitem', { name: 'Set Color and Alias…', exact: true }).click()
+  const appearanceDialog = page.locator('[data-ssis-appearance-dialog]')
+  await expect(appearanceDialog).toBeVisible({ timeout: 10_000 })
+  await appearanceDialog.locator('#ssis-solution-alias').fill('Finance Prod')
+  await appearanceDialog.getByRole('button', { name: 'Red solution color', exact: true }).click()
+  await appearanceDialog.getByRole('checkbox', { name: 'Save to Favorites' }).check()
+  await appearanceDialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(appearanceDialog).toBeHidden({ timeout: 10_000 })
+
+  // Assign distinct color, alias & favorite to NorthwindOps via Solution Explorer context menu.
+  await solutionRoots.filter({ hasText: 'NorthwindOps' }).first().click({ button: 'right' })
+  const northwindMenu = openMenus(page).first()
+  await expect(northwindMenu).toBeVisible()
+  await northwindMenu.getByRole('menuitem', { name: 'Set Color and Alias…', exact: true }).click()
+  await expect(appearanceDialog).toBeVisible({ timeout: 10_000 })
+  await appearanceDialog.locator('#ssis-solution-alias').fill('Ops Staging')
+  await appearanceDialog.getByRole('button', { name: 'Blue solution color', exact: true }).click()
+  await appearanceDialog.getByRole('checkbox', { name: 'Save to Favorites' }).check()
+  await appearanceDialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(appearanceDialog).toBeHidden({ timeout: 10_000 })
+
+  // Verify Favorites pinned band shows both aliased solutions and both tabs carry distinct --tab-accent values.
+  const favBand = explorerPane.locator('[data-ssis-favorites-band]')
+  await expect(favBand).toBeVisible({ timeout: 10_000 })
+  await expect(favBand).toContainText('Finance Prod')
+  await expect(favBand).toContainText('Ops Staging')
+  const loadSalesAccentEl = loadSalesMultiTab.locator('[data-tab-accent]').first()
+  const refreshOpsAccentEl = refreshOpsTab.locator('[data-tab-accent]').first()
+  await expect(loadSalesAccentEl).toBeVisible({ timeout: 10_000 })
+  await expect(refreshOpsAccentEl).toBeVisible({ timeout: 10_000 })
+  const accentA = await loadSalesAccentEl.evaluate(el => getComputedStyle(el).getPropertyValue('--tab-accent').trim())
+  const accentB = await refreshOpsAccentEl.evaluate(el => getComputedStyle(el).getPropertyValue('--tab-accent').trim())
+  expect(accentA).toBeTruthy()
+  expect(accentB).toBeTruthy()
+  expect(accentA).not.toBe(accentB)
+
+  // Close Ops Staging (NorthwindOps) and verify ContosoEtl's LoadSales.dtsx tab stays alive!
+  await solutionRoots.filter({ hasText: 'Ops Staging' }).first().click({ button: 'right' })
+  const closeOpsMenu = openMenus(page).first()
+  await expect(closeOpsMenu).toBeVisible()
+  await closeOpsMenu.getByRole('menuitem', { name: 'Close Solution', exact: true }).click()
+  await expect(solutionRoots).toHaveCount(1, { timeout: 15_000 })
+  await expect(refreshOpsTab).toHaveCount(0, { timeout: 10_000 })
+  await expect(loadSalesMultiTab).toBeVisible()
+  console.log('SSIS Studio smoke [11b/12]: Multi-solution add, root colors & aliases, Favorites band, tab accents, and scoped close verified.')
+
   // Also verify ImportSsisdbModal opens cleanly in its own maximizable OS DialogWindow.
+  await overviewTab.click()
+  await expect(overview).toBeVisible()
   await overview.getByRole('button', { name: 'Close Solution', exact: true }).click()
   await expect(startPage).toBeVisible()
   await startPage.getByRole('button', { name: /Import from SSISDB/ }).click()
@@ -988,15 +1406,71 @@ try {
   await dialogClosed(importWin, /Import SSIS Project/)
   console.log('SSIS Studio smoke [11/12]: Pure-.NET .ispac build, untouched .dtsx, and Deploy/Import OS DialogWindows verified.')
 
-  // 12. Hot-Exit SSIS reopen: reopen ContosoEtl.sln, quit cleanly, relaunch on same profile, and verify non-blank restore.
-  await startPage.getByRole('button', { name: /ContosoEtl/ }).first().click()
-  await expect(overview).toBeVisible({ timeout: 20_000 })
-  await expect(overview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
+  // 12. PR 8 — Cross-Workspace SQL Isolation + Multi-Solution Hot Exit v5 (2 solutions + colors/aliases/favorites + split/pinned SSIS tabs),
+  //     plus Hot-Exit-OFF pinned-only parity & locked encrypted project graceful skip.
+  // 12a. Seed an edited, pinned SQL query in SQL Workbench and verify SSIS Studio multi-solution + split/pin + Hot Exit v5 never disturbs it.
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
+  const sqlIsolationMarker = "SELECT 'sql-isolation-intact' AS marker"
+  await editorTextbox(page).first().focus()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.insertText(sqlIsolationMarker)
+  await expect.poll(async () => (await activeGroupEditorText(page)).replaceAll('\u00a0', ' ')).toContain('sql-isolation-intact')
+  const firstSqlTab = documentTab(page, /.+/).first()
+  await firstSqlTab.getByRole('button', { name: /^Pin / }).click()
+  await expect(firstSqlTab.getByRole('button', { name: /^Unpin / })).toBeVisible({ timeout: 10_000 })
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(page.locator('[data-workspace="ssis"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
 
+  // Open BOTH Finance Prod (ContosoEtl) and Ops Staging (NorthwindOps) from Favorites.
+  await startPage.getByRole('button', { name: /Finance Prod/ }).first().click()
+  await expect(overview).toBeVisible({ timeout: 20_000 })
+  await expect(overview.getByRole('heading', { level: 1 })).toHaveText('Finance Prod')
+  await expect(favBand).toBeVisible({ timeout: 10_000 })
+  await favBand.getByRole('button', { name: /Ops Staging/ }).first().click()
+  await expect(solutionRoots).toHaveCount(2, { timeout: 20_000 })
+
+  // Open LoadSales.dtsx (Finance Prod — expand SalesEtl's SSIS Packages folder if collapsed) and pin it, plus open RefreshOps.dtsx (Ops Staging) and split it right into Group 2.
+  const salesPkgsFolder12 = explorerPane.locator('[role="treeitem"]', { hasText: /^SSIS Packages\s*2/ }).first()
+  if ((await salesPkgsFolder12.getAttribute('aria-expanded')) !== 'true') {
+    await salesPkgsFolder12.click()
+  }
+  const loadSalesRow12 = explorerPane.locator('[role="treeitem"]', { hasText: 'LoadSales.dtsx' }).first()
+  await expect(loadSalesRow12).toBeVisible({ timeout: 10_000 })
+  await loadSalesRow12.dblclick()
+  const loadSalesTab12 = ssisDocumentTab(page, /LoadSales\.dtsx/).first()
+  await expect(loadSalesTab12).toBeVisible({ timeout: 15_000 })
+  await loadSalesTab12.getByRole('button', { name: /Pin LoadSales\.dtsx/ }).click()
+  await expect(loadSalesTab12.getByRole('button', { name: /Unpin LoadSales\.dtsx/ })).toBeVisible({ timeout: 10_000 })
+
+  const refreshOpsRow12 = explorerPane.locator('[role="treeitem"]', { hasText: 'RefreshOps.dtsx' }).first()
+  await expect(refreshOpsRow12).toBeVisible({ timeout: 10_000 })
+  await refreshOpsRow12.dblclick()
+  const refreshOpsTab12 = ssisDocumentTab(page, /RefreshOps\.dtsx/).first()
+  await expect(refreshOpsTab12).toBeVisible({ timeout: 15_000 })
+  await refreshOpsTab12.click({ button: 'right' })
+  const splitMenu12 = openMenus(page).first()
+  await expect(splitMenu12).toBeVisible()
+  await splitMenu12.getByRole('menuitem', { name: 'Split Right', exact: true }).click()
+  await expect(ssisEditorGroups(page)).toHaveCount(2, { timeout: 10_000 })
+  // Switch back to Finance Prod's LoadSales.dtsx locally in the renderer so ssisActiveWorkspaceIndex saves as 0 (not Main's stale last-opened solution).
+  await loadSalesTab12.click()
+  await expect(loadSalesTab12).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
+
+  // Quit cleanly and verify on-disk WorkbenchSession/session.json is v5 with 2 solutions, split groups, and zero .dtsx XML blobs.
   const exited = new Promise(done => application.process().once('exit', done))
   await application.evaluate(({ app }) => { setImmediate(() => app.quit()) })
   await exited
   application = null
+
+  const sessionJsonRaw = await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8')
+  expect(sessionJsonRaw).not.toContain('<DTS:Executable')
+  const sessionJson = JSON.parse(sessionJsonRaw)
+  expect(sessionJson.version).toBe(5)
+  expect(sessionJson.ssisWorkspaces).toHaveLength(2)
+  expect(sessionJson.ssisActiveWorkspaceIndex).toBe(0)
+  expect(sessionJson.ssisDocuments.length).toBeGreaterThanOrEqual(2)
+  expect(sessionJson.ssisGroups).toBeDefined()
 
   const reopenStartMs = Date.now()
   application = await electron.launch(launchOptions)
@@ -1004,14 +1478,103 @@ try {
   page.setDefaultTimeout(15000)
   page.on('pageerror', error => failures.push(error.message))
 
-  // First paint / shell chrome must appear immediately (non-blank) while Hot-Exit restores the SSIS workspace.
+  // First paint / shell chrome must appear immediately (non-blank) while Hot Exit v5 restores BOTH solutions and split/pinned tabs.
   await expect(page.getByRole('banner')).toBeVisible({ timeout: 15_000 })
   await expect(page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { name: 'SSIS Studio' })).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 })
-  const reopenedOverview = page.getByRole('main', { name: 'SSIS Solution Overview' })
-  await expect(reopenedOverview).toBeVisible({ timeout: 20_000 })
-  await expect(reopenedOverview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
+  const reopenedExplorer = ssisPane(page, 'solutionExplorer')
+  const reopenedRoots = reopenedExplorer.locator('[role="tree"] [data-ssis-node-kind="solution"]')
+  await expect(reopenedRoots).toHaveCount(2, { timeout: 25_000 })
+  await expect(reopenedExplorer.locator('[data-ssis-favorites-band]')).toContainText('Finance Prod')
+  await expect(reopenedExplorer.locator('[data-ssis-favorites-band]')).toContainText('Ops Staging')
+  await expect(ssisEditorGroups(page)).toHaveCount(2, { timeout: 20_000 })
+  const restoredLoadSalesTab = ssisDocumentTab(page, /LoadSales\.dtsx/).first()
+  const restoredRefreshOpsTab = ssisDocumentTab(page, /RefreshOps\.dtsx/).first()
+  await expect(restoredLoadSalesTab).toBeVisible({ timeout: 20_000 })
+  await expect(restoredRefreshOpsTab).toBeVisible({ timeout: 20_000 })
+  await expect(restoredLoadSalesTab).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
+  await expect(page.getByRole('contentinfo', { name: 'Status bar' })).toContainText('Finance Prod', { timeout: 10_000 })
+  await expect(restoredLoadSalesTab.getByRole('button', { name: /Unpin LoadSales\.dtsx/ })).toBeVisible({ timeout: 10_000 })
+  // Distinct root colors survived Hot Exit v5 restore.
+  const restoredAccentA = await restoredLoadSalesTab.locator('[data-tab-accent]').first().evaluate(el => getComputedStyle(el).getPropertyValue('--tab-accent').trim())
+  const restoredAccentB = await restoredRefreshOpsTab.locator('[data-tab-accent]').first().evaluate(el => getComputedStyle(el).getPropertyValue('--tab-accent').trim())
+  expect(restoredAccentA).toBeTruthy()
+  expect(restoredAccentB).toBeTruthy()
+  expect(restoredAccentA).not.toBe(restoredAccentB)
+  // Persisted SSIS inner-panel split sizes survive full application reload.
+  expect(await page.evaluate(() => localStorage.getItem('varia.split.ssis.pkg.outputDock'))).toBe(persistedTimelineSize)
   const reopenElapsedMs = Date.now() - reopenStartMs
-  console.log(`SSIS Studio smoke [12/12]: Hot-Exit SSIS reopen restored ContosoEtl non-blockingly in ${reopenElapsedMs}ms.`)
+  console.log(`SSIS Studio smoke [12a/12]: Hot Exit v5 restored 2 colored solutions + split/pinned tabs in ${reopenElapsedMs}ms.`)
+
+  // Optional live visual sign-off screenshot capture (Dark & Light at 1920x1080) when VARIA_SSIS_SCREENSHOT_DIR is set.
+  if (process.env.VARIA_SSIS_SCREENSHOT_DIR) {
+    await resizeContent(application, page, 1920, 1080)
+    await expect(ssisEditorGroups(page)).toHaveCount(2, { timeout: 10_000 })
+    await page.screenshot({ path: join(process.env.VARIA_SSIS_SCREENSHOT_DIR, 'pr8-ssis-hot-exit-v5-dark.png') })
+    await page.evaluate(() => window.varia.setThemePreference({ mode: 'light' }))
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('light', { timeout: 10_000 })
+    await page.screenshot({ path: join(process.env.VARIA_SSIS_SCREENSHOT_DIR, 'pr8-ssis-hot-exit-v5-light.png') })
+    await page.evaluate(() => window.varia.setThemePreference({ mode: 'dark' }))
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('dark', { timeout: 10_000 })
+  }
+
+  // Verify SQL Workbench tab & pin survived SSIS multi-solution open/split/pin/Hot-Exit completely intact.
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
+  await expect.poll(async () => (await activeGroupEditorText(page)).replaceAll('\u00a0', ' ')).toContain('sql-isolation-intact')
+  await expect(documentTab(page, /.+/).first().getByRole('button', { name: /^Unpin / })).toBeVisible({ timeout: 10_000 })
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(page.locator('[data-workspace="ssis"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
+
+  // 12b. Hot-Exit-OFF pinned-only parity + locked encrypted project graceful skip.
+  // Open Project.params of unlocked encrypted project-sensitive-aes256 (sorted first under Finance Prod) and pin it (LoadSales.dtsx is also pinned; Ops Staging tabs stay unpinned).
+  const encProjNode = reopenedExplorer.locator('[role="treeitem"]', { hasText: 'project-sensitive-aes256' }).first()
+  await expect(encProjNode).toBeVisible({ timeout: 10_000 })
+  if ((await encProjNode.getAttribute('aria-expanded')) !== 'true') {
+    await encProjNode.click()
+  }
+  const encProjectParamsRow = reopenedExplorer.locator('[role="treeitem"]', { hasText: 'Project.params' }).first()
+  await expect(encProjectParamsRow).toBeVisible({ timeout: 10_000 })
+  await encProjectParamsRow.dblclick()
+  const encParamsTab = ssisDocumentTab(page, /Project\.params — project-sensitive-aes256/).first()
+  await expect(encParamsTab).toBeVisible({ timeout: 15_000 })
+  await encParamsTab.getByRole('button', { name: /Pin Project\.params/ }).click()
+  await expect(encParamsTab.getByRole('button', { name: /Unpin Project\.params/ })).toBeVisible({ timeout: 10_000 })
+
+  // Turn Hot Exit OFF (pinnedOnly) and quit cleanly.
+  expect(await page.evaluate(() => window.varia.updateSettings({ 'environment.documents.hotExit': false }))).toMatchObject({ ok: true })
+  const exitedPinnedOnly = new Promise(done => application.process().once('exit', done))
+  await application.evaluate(({ app }) => { setImmediate(() => app.quit()) })
+  await exitedPinnedOnly
+  application = null
+
+  // Fail-closed check: only ContosoEtl.sln (owning pinned tabs) was kept; unpinned NorthwindOps.sln was NOT written.
+  const pinnedOnlySession = JSON.parse(await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
+  expect(pinnedOnlySession.version).toBe(5)
+  expect(pinnedOnlySession.ssisWorkspaces).toHaveLength(1)
+  expect(pinnedOnlySession.ssisDocuments.every(d => d.pinned === true)).toBe(true)
+
+  // Delete saved vault passwords so project-sensitive-aes256 reopens in `state: 'locked'` and triggers graceful skip + single notice.
+  await rm(join(profile, 'ssis-project-passwords.json'), { force: true })
+
+  application = await electron.launch(launchOptions)
+  page = await application.firstWindow()
+  page.setDefaultTimeout(15000)
+  page.on('pageerror', error => failures.push(error.message))
+
+  // With Hot Exit OFF, Main opens on SQL Workbench (not hijacked by background pinned SSIS restore).
+  await expect(page.getByRole('banner')).toBeVisible({ timeout: 15_000 })
+  await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true', { timeout: 15_000 })
+  await page.keyboard.press('ControlOrMeta+Shift+w')
+  await expect(page.locator('[data-workspace="ssis"]')).toHaveAttribute('data-active', 'true', { timeout: 10_000 })
+
+  // Only Finance Prod restored; Ops Staging was excluded; LoadSales.dtsx is pinned; locked encrypted project tab skipped with a single non-blocking notice.
+  const pinnedExplorer = ssisPane(page, 'solutionExplorer')
+  await expect(pinnedExplorer.locator('[role="tree"] [data-ssis-node-kind="solution"]')).toHaveCount(1, { timeout: 25_000 })
+  await expect(ssisDocumentTab(page, /LoadSales\.dtsx/).first()).toBeVisible({ timeout: 20_000 })
+  await expect(ssisDocumentTab(page, /RefreshOps\.dtsx/)).toHaveCount(0)
+  await expect(ssisDocumentTab(page, /Project\.params — project-sensitive-aes256/)).toHaveCount(0)
+  await expect(page.getByRole('region', { name: 'Notifications' }).getByRole('group', { name: 'Warning' }).filter({ hasText: /Some SSIS Studio items could not be restored.*locked project/i })).toHaveCount(1, { timeout: 15_000 })
+  console.log('SSIS Studio smoke [12b/12]: Hot-Exit-OFF pinned-only parity, SQL isolation, and locked-project graceful skip verified.')
 
   expect(failures).toEqual([])
 } finally {

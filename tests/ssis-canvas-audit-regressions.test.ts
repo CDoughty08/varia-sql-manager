@@ -642,7 +642,8 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
 
     engine.dispose()
 
-    // 6. P2-27: Mid-init disposal explicitly destroys unmounted layers so nothing leaks!
+    // 6. P2-27 + Path A lazy scene allocation: mid-init disposal allocates zero pre-init layers so nothing leaks,
+    // and post-rehydration release/disposal cleans up cleanly without leaking scene objects.
     perfHooks.destroyedLayers = 0
     const midInitEngine = new SsisCanvasEngine({
       root, scene: cfScene, colors, selectedNodes: new Set(), selectedConstraints: new Set(),
@@ -652,7 +653,21 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
       onCameraChanged() {}, onFailed() {}
     })
     midInitEngine.dispose()
-    expect(perfHooks.destroyedLayers).toBeGreaterThanOrEqual(7)
+    expect(perfHooks.destroyedLayers).toBe(0)
+
+    const rehydrateEngine = new SsisCanvasEngine({
+      root, scene: cfScene, colors, selectedNodes: new Set(), selectedConstraints: new Set(),
+      interactionMode: 'select',
+      onSelectNodes() {}, onSelectConstraint() {}, onToggleContainerCollapse() {},
+      onCommitDrag() {}, onConnect() {}, onDoubleClickNode() {}, onDoubleClickConstraint() {},
+      onCameraChanged() {}, onFailed() {}
+    })
+    await Promise.resolve()
+    rehydrateEngine.setActive(false)
+    rehydrateEngine.setActive(true)
+    await Promise.resolve()
+    rehydrateEngine.dispose()
+    expect((rehydrateEngine as unknown as { world?: unknown }).world).toBeUndefined()
 
     raf.mockRestore()
   })

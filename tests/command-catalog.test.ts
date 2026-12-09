@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest'
-import { actsOnTab, commandCatalog, commandDescriptor, commandIds, isCommandId, paletteLabel, type CommandId } from '../src/shared/commands/catalog'
+import { actsOnTab, commandAllowsWorkspace, commandCatalog, commandDescriptor, commandIds, isCommandId, paletteLabel, type CommandId } from '../src/shared/commands/catalog'
+import { workspaceIds } from '../src/shared/workspace'
 import { findConflicts, focusSamples } from '../src/shared/commands/conflicts'
 import { contextKeyNames, contextKeys, contextKeyValues, contextRecord, isContextKey, keysOfScope, targetKeyMenu, whenProblems, type ContextKey, type ContextKeys } from '../src/shared/commands/context-keys'
 import { defaultRules, platforms, resolveKeybinding, specForPlatform, type Platform, type ResolvedRule } from '../src/shared/commands/keybindings'
@@ -49,7 +50,7 @@ function cachedWhen(clause: string) {
  * Menu items left without an access key. The result grid's menu shows more items than its titles have letters (none has
  * k, q or x), so Update Pivot takes 'u' and Pivot Results… goes without; every other item keeps the key users know. More results tools has used every letter of Column Profile on Left, so it goes without too.
  */
-const keylessItems: Partial<Record<MenuId, readonly string[]>> = { 'output.context': ['Copy Raw', 'Then Sort Descending', 'Pivot Results…', 'Go to Previous Difference', 'Go to Possible Match', 'Preview Cell', 'Cell Preview'], 'output.tools': ['Go to Next Difference', 'Go to Previous Difference', 'Cell Preview', 'Cell Preview on Left', 'Column Profile on Left'], 'explorer.tools': ['Reconnect All'] }
+const keylessItems: Partial<Record<MenuId, readonly string[]>> = { 'documentTab.context': ['Pin Tab'], 'output.context': ['Copy Raw', 'Then Sort Descending', 'Pivot Results…', 'Go to Previous Difference', 'Go to Possible Match', 'Preview Cell', 'Cell Preview'], 'output.tools': ['Go to Next Difference', 'Go to Previous Difference', 'Cell Preview', 'Cell Preview on Left', 'Column Profile on Left'], 'explorer.tools': ['Reconnect All'] }
 /** Whether two placements' `when` clauses can both hold: for Object Explorer's menu, on some node, with any other keys. */
 function showTogether(menu: MenuId, ...clauses: (string | undefined)[]): boolean {
   const entries = clauses.flatMap(clause => clause === undefined ? [] : [cachedWhen(clause)])
@@ -92,7 +93,7 @@ describe('command catalogue', () => {
   it('is the renderer\'s command id type', () => {
     expectTypeOf<CommandId>().toEqualTypeOf<RendererCommandId>()
     // Includes generated Script As commands and internal lifecycle commands.
-    expect(commandIds).toHaveLength(604)
+    expect(commandIds).toHaveLength(620)
     expect(commandIds.filter(id => id.startsWith('explorer.script') && id.includes('To'))).toEqual([...scriptCommandIds])
   })
   it('has a handler for every command once all contributions have run', () => {
@@ -202,35 +203,38 @@ describe('command catalogue', () => {
   it.each(['win32', 'linux'] as const)('gives every menu item a mnemonic, unique among the items its menu shows at once, with explicit ones in their titles on %s', platform => {
     // View › Theme's fixed theme items share its level with the catalogue's.
     const themeItems = themeMenuModel({ preference: { version: 1, mode: 'dark', darkTheme: 'varia-dark', lightTheme: 'varia-light' }, themes: [] })
-    for (const menu of menuIds) {
-      const items = [
-        ...commandIds.flatMap(id => (commandDescriptor(id).menus ?? []).filter(placement => placement.menu === menu && (!placement.platforms || placement.platforms.includes(platform)))
-          .map(placement => ({ title: menuTitle(id, platform, placement.title), mnemonic: placement.mnemonic, when: placement.when }))),
-        ...submenuIds.flatMap(id => submenus[id].placements.filter(placement => placement.menu === menu).map(placement => ({ title: submenus[id].title, mnemonic: placement.mnemonic, when: placement.when }))),
-        ...(menu === 'theme' ? themeItems.flatMap(item => item.kind === 'separator' ? [] : [{ title: item.label, mnemonic: item.mnemonic, when: undefined }]) : [])
-      ]
-      for (const { title, mnemonic } of items) {
-        if (mnemonic === undefined) continue
-        expect(mnemonic, `${menu}: ${title}`).toMatch(/^[a-z0-9]$/)
-        expect(mnemonicIndex(title, mnemonic), `${menu}: ${title} has no "${mnemonic}"`).toBeGreaterThanOrEqual(0)
-      }
-      const assigned = assignMnemonics(items)
-      const letters = assigned.map((index, position) => index < 0 ? undefined : items[position].title[index].toLowerCase())
-      // An item goes without an access key, as Windows allows, only where it is named here and its menu has run out of
-      // letters: every letter in its title is another item's key, shown with it.
-      const keyless = items.flatMap((item, position) => assigned[position] < 0 ? [item.title] : [])
-      expect(keyless, menu).toEqual(keylessItems[menu] ?? [])
-      for (const [position, item] of items.entries()) {
-        if (assigned[position] >= 0) continue
-        for (const character of new Set([...item.title.toLowerCase()].filter(character => /^[a-z0-9]$/.test(character)))) {
-          expect(items.some((other, at) => letters[at] === character && showTogether(menu, item.when, other.when)), `${menu}: ${item.title} could take "${character}"`).toBe(true)
+    for (const ws of workspaceIds) {
+      for (const menu of menuIds) {
+        const items = [
+          ...commandIds.filter(id => commandAllowsWorkspace(id, ws)).flatMap(id => (commandDescriptor(id).menus ?? []).filter(placement => placement.menu === menu && (!placement.platforms || placement.platforms.includes(platform)))
+            .map(placement => ({ title: menuTitle(id, platform, placement.title), mnemonic: placement.mnemonic, when: placement.when }))),
+          ...submenuIds.flatMap(id => submenus[id].placements.filter(placement => placement.menu === menu).map(placement => ({ title: submenus[id].title, mnemonic: placement.mnemonic, when: placement.when }))),
+          ...(menu === 'theme' ? themeItems.flatMap(item => item.kind === 'separator' ? [] : [{ title: item.label, mnemonic: item.mnemonic, when: undefined }]) : [])
+        ]
+        for (const { title, mnemonic } of items) {
+          if (mnemonic === undefined) continue
+          expect(mnemonic, `${ws} ${menu}: ${title}`).toMatch(/^[a-z0-9]$/)
+          expect(mnemonicIndex(title, mnemonic), `${ws} ${menu}: ${title} has no "${mnemonic}"`).toBeGreaterThanOrEqual(0)
         }
-      }
-      // A menu assigns access keys over the items it shows, so only items that never show together may share one (an SSIS
-      // folder's Properties and a database's).
-      for (let first = 0; first < items.length; first++) for (let second = first + 1; second < items.length; second++) {
-        if (letters[first] === undefined || letters[first] !== letters[second]) continue
-        expect(showTogether(menu, items[first].when, items[second].when), `${menu}: ${items[first].title} and ${items[second].title} share "${letters[first]}"`).toBe(false)
+        const assigned = assignMnemonics(items)
+        const letters = assigned.map((index, position) => index < 0 ? undefined : items[position].title[index].toLowerCase())
+        // An item goes without an access key, as Windows allows, only where it is named here and its menu has run out of
+        // letters: every letter in its title is another item's key, shown with it.
+        const keyless = items.flatMap((item, position) => assigned[position] < 0 ? [item.title] : [])
+        if (ws === 'sql') expect(keyless, `${ws} ${menu}`).toEqual(keylessItems[menu] ?? [])
+        else for (const title of keyless) expect(keylessItems[menu] ?? [], `${ws} ${menu}`).toContain(title)
+        for (const [position, item] of items.entries()) {
+          if (assigned[position] >= 0) continue
+          for (const character of new Set([...item.title.toLowerCase()].filter(character => /^[a-z0-9]$/.test(character)))) {
+            expect(items.some((other, at) => letters[at] === character && showTogether(menu, item.when, other.when)), `${ws} ${menu}: ${item.title} could take "${character}"`).toBe(true)
+          }
+        }
+        // A menu assigns access keys over the items it shows, so only items that never show together may share one (an SSIS
+        // folder's Properties and a database's).
+        for (let first = 0; first < items.length; first++) for (let second = first + 1; second < items.length; second++) {
+          if (letters[first] === undefined || letters[first] !== letters[second]) continue
+          expect(showTogether(menu, items[first].when, items[second].when), `${ws} ${menu}: ${items[first].title} and ${items[second].title} share "${letters[first]}"`).toBe(false)
+        }
       }
     }
   })
@@ -279,7 +283,7 @@ describe('context keys', () => {
     expect(contextRecord('darwin')).toMatchObject({ isMac: true, isWindows: false, isLinux: false })
     expect(keysOfScope('target')).toEqual([
       'explorerNode', 'explorerServerLost', 'explorerMultiSelected', 'explorerSameEngineMultiple', 'explorerFolderFilterable', 'explorerFolderFiltered', 'explorerFolder', 'explorerNodePeekable', 'explorerNodeDependencies', 'explorerFolderInsertable', 'explorerNodeNameless', 'explorerNodeStatus', 'explorerPackageRunning', 'explorerServerEngine', 'explorerServerLinux', 'explorerProvider', 'explorerBigQueryProjectRole', 'agentRole',
-      'outputView', 'outputGridTransposable', 'outputGridBare', 'outputLiveFilterable', 'outputLiveRows', 'outputLiveSortable', 'pane', 'panePopout', 'explorerToolsLost', 'explorerToolsPopout', 'documentTabPopout', 'searchHitSchema', 'searchHitQualified', 'searchHitBracketed', 'searchHitBigQuery', 'ssisNodeKind', 'ssisFolderKind', 'ssisFolderExpanded', 'ssisPackageEntryPoint', 'ssisPackageHasProject', 'ssisProjectState', 'ssisProjectStartup', 'ssisProjectTrusted', 'ssisCanvasTargetKind', 'ssisCanvasMultiSelected', 'ssisCanvasNodeDisabled', 'ssisCanvasContainerCollapsed', 'ssisCanvasConstraintValue', 'ssisCanvasConstraintOr', 'ssisCanvasIsDataFlow', 'outputGridComparison'
+      'outputView', 'outputGridTransposable', 'outputGridBare', 'outputLiveFilterable', 'outputLiveRows', 'outputLiveSortable', 'pane', 'panePopout', 'explorerToolsLost', 'explorerToolsPopout', 'documentTabPopout', 'searchHitSchema', 'searchHitQualified', 'searchHitBracketed', 'searchHitBigQuery', 'ssisNodeKind', 'ssisFolderKind', 'ssisFolderExpanded', 'ssisPackageEntryPoint', 'ssisPackageHasProject', 'ssisProjectState', 'ssisProjectStartup', 'ssisProjectTrusted', 'ssisSolutionFavorite', 'ssisCanvasTargetKind', 'ssisCanvasMultiSelected', 'ssisCanvasNodeDisabled', 'ssisCanvasContainerCollapsed', 'ssisCanvasConstraintValue', 'ssisCanvasConstraintOr', 'ssisCanvasIsDataFlow', 'outputGridComparison'
     ])
     expect(isContextKey('__proto__')).toBe(false)
     expect(isContextKey('constructor')).toBe(false)

@@ -7,6 +7,7 @@ import type {
   SsisSchemaPropagationPlanDto,
   SsisSchemaPropagationSeverity
 } from '../../../shared/ssis-studio/dataflow'
+import ResizableDock from '../kit/ResizableDock'
 import Icon from '../Icon'
 
 export interface SchemaPropagationDrawerProps {
@@ -243,10 +244,20 @@ export default function SchemaPropagationDrawer({
     onApply(orderedVisibleIds)
   }
 
-  return <section
+  return <ResizableDock
+    as="section"
+    side="bottom"
     className="ssis-prop-drawer"
+    sashClassName="ssis-prop-drawer-sash"
     role="region"
     aria-label="Downstream Schema Propagation Preview"
+    label="Resize Downstream Schema Propagation Preview"
+    storageKey="ssis.df.schemaProp"
+    defaultSize={300}
+    minSize={180}
+    maxSize={680}
+    minOtherSize={140}
+    maxShare={0.7}
   >
     <header className="ssis-prop-head">
       <div className="ssis-prop-title-wrap">
@@ -483,5 +494,5 @@ export default function SchemaPropagationDrawer({
         </>}
       </div>
     </footer>
-  </section>
+  </ResizableDock>
 }

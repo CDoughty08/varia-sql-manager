@@ -15,6 +15,9 @@ import {
   type SsisPortabilityReport
 } from '../../../shared/ssis-studio/portability'
 import type { IconId } from '../../../shared/icons'
+import { windowOf } from '../core/windows'
+import ResizableDock from '../kit/ResizableDock'
+import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import ProblemsPanel from './ProblemsPanel'
 import ExecutionTimelineDock from './ExecutionTimelineDock'
@@ -117,6 +120,7 @@ export interface ExecutionOutputDockProps {
   readonly onJumpToDiagnostic?: (diagnostic: SsisDiagnosticItem) => void
   readonly onClear: () => void
   readonly onClose: () => void
+  readonly dockLayout?: DockLayoutControl
 }
 
 export function formatElapsed(ms: number): string {
@@ -193,14 +197,15 @@ export default function RunBar({
   const hasMenuPos = menuPos !== null
   useEffect(() => {
     if (!targetMenuOpen || !hasMenuPos) return
-    const frame = requestAnimationFrame(() => {
+    const view = targetMenuRef.current ? windowOf(targetMenuRef.current) : targetBtnRef.current ? windowOf(targetBtnRef.current) : window
+    const frame = view.requestAnimationFrame(() => {
       const menuEl = targetMenuRef.current
       if (!menuEl) return
       const checked = menuEl.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')
       const first = menuEl.querySelector<HTMLElement>('[role="menuitemradio"]')
       ;(checked ?? first ?? menuEl).focus()
     })
-    return () => cancelAnimationFrame(frame)
+    return () => view.cancelAnimationFrame(frame)
   }, [targetMenuOpen, hasMenuPos])
 
   useEffect(() => {
@@ -721,7 +726,8 @@ export function ExecutionOutputDock({
   onClearValidation,
   onJumpToDiagnostic,
   onClear,
-  onClose
+  onClose,
+  dockLayout
 }: ExecutionOutputDockProps) {
   const [internalTab, setInternalTab] = useState<ExecutionDockTab>(activeTab)
 
@@ -756,9 +762,24 @@ export function ExecutionOutputDock({
 
   const jumpToOutputNode = onJumpToOutputNode ?? onSelectPerfNode
 
-  return <section
+  return <ResizableDock
+    as="section"
+    side="bottom"
     className={`ssis-exec-output-dock${currentTab === 'timeline' ? ' is-timeline' : ''}`}
     aria-label={currentTab === 'problems' ? 'Problems' : currentTab === 'timeline' ? 'Execution Timeline' : 'Build & Execution Output'}
+    label="Resize Build & Execution Output"
+    storageKey="ssis.pkg.outputDock"
+    defaultSize={286}
+    minSize={140}
+    maxSize={720}
+    minOtherSize={160}
+    maxShare={0.72}
+    size={dockLayout?.size}
+    effectiveMin={dockLayout?.effectiveMin}
+    effectiveMax={dockLayout?.effectiveMax}
+    onDragPreview={dockLayout?.onDragPreview}
+    onSizeChange={dockLayout?.onSizeChange}
+    onSizeReset={dockLayout?.onSizeReset}
   >
     <div className="ssis-exec-output-bar">
       <div className="ssis-dock-tabs" role="tablist" aria-label="Bottom dock views">
@@ -863,5 +884,5 @@ export function ExecutionOutputDock({
       onCopyText={onCopyOutputText}
       onClear={onClear}
     />}
-  </section>
+  </ResizableDock>
 }

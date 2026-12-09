@@ -2,6 +2,7 @@
 import { memo, useCallback, useEffect, useRef } from 'react'
 import { toolboxItemForKind } from '../../../../shared/ssis-studio/graph'
 import type { SsisColumnTraceDto } from '../../../../shared/ssis-studio/dataflow'
+import { windowOf, windows } from '../../core/windows'
 import { viewport, type Camera } from '../../plans/geometry'
 import type { ControlFlowScene } from './ControlFlowGraph'
 import { buildLineageHighlightSets, type DataFlowScene } from './DataFlowGraph'
@@ -51,6 +52,7 @@ const Minimap = memo(function Minimap({
   const draggingRef = useRef(false)
   const dragMappingRef = useRef<{ readonly scale: number; readonly offsetX: number; readonly offsetY: number } | null>(null)
   const rafRef = useRef<number | null>(null)
+  const rafViewRef = useRef<Window | null>(null)
 
   const latestPropsRef = useRef({
     scene,
@@ -123,7 +125,7 @@ const Minimap = memo(function Minimap({
     if (!ctx) return
 
     const p = latestPropsRef.current
-    const dpr = window.devicePixelRatio || 1
+    const dpr = windowOf(el).devicePixelRatio || 1
     if (el.width !== Math.round(MINIMAP_W * dpr) || el.height !== Math.round(MINIMAP_H * dpr)) {
       el.width = Math.round(MINIMAP_W * dpr)
       el.height = Math.round(MINIMAP_H * dpr)
@@ -256,8 +258,11 @@ const Minimap = memo(function Minimap({
 
   const scheduleDraw = useCallback(() => {
     if (rafRef.current !== null) return
-    rafRef.current = requestAnimationFrame(() => {
+    const view = canvasRef.current ? windowOf(canvasRef.current) : window
+    rafViewRef.current = view
+    rafRef.current = view.requestAnimationFrame(() => {
       rafRef.current = null
+      rafViewRef.current = null
       drawNow()
     })
   }, [drawNow])
@@ -279,15 +284,16 @@ const Minimap = memo(function Minimap({
     return () => {
       unsubscribe()
       if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current)
+        ;(rafViewRef.current ?? window).cancelAnimationFrame(rafRef.current)
         rafRef.current = null
+        rafViewRef.current = null
       }
     }
   }, [cameraSource, scheduleDraw, drawNow])
 
   // M-05: Listen for display DPR changes (moving window across 100%/150%/200% monitors) so canvas stays sharp.
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    if (typeof window === 'undefined') return
     let activeMql: MediaQueryList | null = null
     let disposed = false
 
@@ -302,15 +308,23 @@ const Minimap = memo(function Minimap({
         activeMql.removeEventListener('change', handleChange)
         activeMql = null
       }
-      const dpr = window.devicePixelRatio || 1
-      const mql = window.matchMedia(`(resolution: ${dpr}dppx)`)
+      const view = canvasRef.current ? windowOf(canvasRef.current) : window
+      if (typeof view.matchMedia !== 'function') return
+      const dpr = view.devicePixelRatio || 1
+      const mql = view.matchMedia(`(resolution: ${dpr}dppx)`)
       activeMql = mql
       mql.addEventListener('change', handleChange)
     }
 
     listen()
+    const adoption = windows.onDidAdopt(() => {
+      if (disposed) return
+      listen()
+      drawNow()
+    })
     return () => {
       disposed = true
+      adoption.dispose()
       if (activeMql) {
         activeMql.removeEventListener('change', handleChange)
         activeMql = null

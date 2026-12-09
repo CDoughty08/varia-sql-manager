@@ -84,7 +84,7 @@ export default function QueryPopoutWindow({ record, controller }: {
       <span className="query-popout-title" draggable data-query-popout-drag-handle={record.id}
         title={`Drag onto another window to dock; ${returnPhrase} to move back into main window`}
         onDoubleClick={event => { if (gestures.matches('popout.returnToMain', event)) controller.moveWindowToMain(record.id) }}
-        onDragStart={event => documentDrag.start(record.id, event.dataTransfer)}
+        onDragStart={event => documentDrag.start(record.id, event.dataTransfer, 'sql')}
         onDragEnd={() => { documentDrag.end(); controller.clearExternalDragGuides() }}>
         {activeTab ? `${activeTab.dirty ? '● ' : ''}${activeTab.name}` : 'Query editor'}
       </span>

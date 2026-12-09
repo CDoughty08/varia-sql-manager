@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { BackendHealth, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/providers'
 import type { ConnectionDetailField, ConnectionDetails } from '../../shared/connection-targets'
-import { shellContribution, type ShellHost } from './contributions/shell'
+import { shellContribution, type ShellHost, type SsisShellHost } from './contributions/shell'
 import { isLiveConnection } from './services/connection-availability'
 import { documentKind, documentProvider, isCustomKind, isQueryDocument, type QueryTab } from './documents'
 import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
@@ -36,6 +36,7 @@ import TitleBar from './TitleBar'
 import StandardToolbar, { CommandCentre } from './ShellToolbar'
 import WorkspaceSwitcher from './ssis-studio/WorkspaceSwitcher'
 import SsisStudioShell from './ssis-studio/Shell'
+import { activeWorkspacesFromSnapshot, solutionById, solutionDisplayName, solutionForPackage, solutionForProject } from './ssis-studio/services/workspace-collection'
 import { normalizeSsisServerName } from '../../shared/ssis-studio/connections'
 import { setWorkspaceHidden } from './core/pixi-lifecycle'
 import { useCommandEnabled } from './core/useCommand'
@@ -223,20 +224,39 @@ function EditorQueryStatusBar({ versions }: { readonly versions?: string }) {
 function SsisFooterSegments() {
   const workbench = useWorkbench()
   const ssisWorkspace = useServiceSelector(workbench.ssisStudio, snapshot => snapshot.workspace)
+  const ssisWorkspaces = useServiceSelector(workbench.ssisStudio, snapshot => activeWorkspacesFromSnapshot(snapshot))
+  const activeDoc = useServiceSelector(workbench.ssisDocuments, snapshot => snapshot.documents.find(d => d.id === snapshot.activeId))
   const busy = useServiceSelector(workbench.ssisStudio, snapshot => snapshot.busy)
   const [restrictedOpen, setRestrictedOpen] = useState(false)
+  const activeSolution = useMemo(() => {
+    if (activeDoc) {
+      const resolved = (activeDoc.solutionId ? solutionById(ssisWorkspaces, activeDoc.solutionId) : undefined)
+        ?? (activeDoc.projectId ? solutionForProject(ssisWorkspaces, activeDoc.projectId) : undefined)
+        ?? (activeDoc.packageId ? solutionForPackage(ssisWorkspaces, activeDoc.packageId) : undefined)
+      if (resolved) return resolved
+    }
+    return ssisWorkspace
+  }, [activeDoc, ssisWorkspace, ssisWorkspaces])
+  const accent = useConnectionAccent(activeSolution.kind !== 'none' ? activeSolution.color : undefined)
+  const activeLabel = activeSolution.kind !== 'none' ? solutionDisplayName(activeSolution) : ''
   const ssisHostLabel = workbench.platform === 'win32'
     ? `Varia.SsisHost · ${ssisWorkspace.hostState.status === 'ready' ? 'Ready' : ssisWorkspace.hostState.status === 'starting' ? 'Starting' : 'Standby'}`
     : 'Varia.Ssis.Core · Cross-Platform'
 
   useEffect(() => {
-    if (ssisWorkspace.kind === 'none' || ssisWorkspace.trusted) setRestrictedOpen(false)
-  }, [ssisWorkspace.kind, ssisWorkspace.trusted])
+    if (activeSolution.kind === 'none' || activeSolution.trusted) setRestrictedOpen(false)
+  }, [activeSolution.kind, activeSolution.trusted])
 
   return <>
     <span className="ssis-status-segment"><span className={`status-dot ${ssisWorkspace.hostState.status === 'ready' ? 'online' : ''}`} aria-hidden="true" />{ssisHostLabel}</span>
-    {ssisWorkspace.kind !== 'none' && (ssisWorkspace.trusted
-      ? <span className="ssis-status-segment">{ssisWorkspace.name} · Trusted</span>
+    {activeSolution.kind !== 'none' && (activeSolution.trusted
+      ? <span
+          className="ssis-status-segment ssis-status-solution"
+          title={activeSolution.alias ? `${activeSolution.alias} (${activeSolution.name}) — ${activeSolution.displayLocation}` : activeSolution.displayLocation}
+        >
+          {accent && <span className="ssis-sol-color-dot" style={{ backgroundColor: accent }} aria-hidden="true" />}
+          <span>{activeLabel} · Trusted</span>
+        </span>
       : <StateChipPopover
           open={restrictedOpen}
           onOpenChange={setRestrictedOpen}
@@ -245,9 +265,13 @@ function SsisFooterSegments() {
           align="start"
           dismissOnOutsideClick
           dismissOnModal
-          triggerClassName="ssis-status-segment ssis-restricted-chip"
+          triggerClassName="ssis-status-segment ssis-status-solution ssis-restricted-chip"
           triggerTitle="Workspace is in Restricted Mode. Click to review trust options."
-          triggerContent={<><Icon name="warning" /><span>{ssisWorkspace.name} · Restricted Mode</span></>}
+          triggerContent={<>
+            {accent && <span className="ssis-sol-color-dot" style={{ backgroundColor: accent }} aria-hidden="true" />}
+            <Icon name="warning" />
+            <span>{activeLabel} · Restricted Mode</span>
+          </>}
           popoverClassName="ssis-restricted-popover"
           popoverRole="dialog"
           popoverAriaLabel="Restricted Mode"
@@ -255,14 +279,17 @@ function SsisFooterSegments() {
           <div className="ssis-restricted-popover-body">
             <Icon name="warning" className="state-chip-popover-icon" />
             <div className="ssis-restricted-popover-copy">
-              <strong>{ssisWorkspace.name} is in Restricted Mode</strong>
+              <strong>{activeLabel} is in Restricted Mode</strong>
               <span>Build, C# script compilation, live COM validation, and local execution are disabled until you trust this folder.</span>
             </div>
           </div>
           <div className="ssis-restricted-popover-actions">
-            <button type="button" className="ui-button primary" disabled={busy} onClick={() => { setRestrictedOpen(false); void workbench.ssisStudio.trustWorkspace() }}>Trust Folder</button>
+            <button type="button" className="ui-button primary" disabled={busy} onClick={() => { setRestrictedOpen(false); void workbench.ssisStudio.trustWorkspace(activeSolution.solutionId ? { solutionId: activeSolution.solutionId } : undefined) }}>Trust Folder</button>
           </div>
         </StateChipPopover>)}
+    {ssisWorkspaces.length > 1 && <span className="ssis-status-segment ssis-status-solution-count" data-ssis-solution-count={ssisWorkspaces.length}>
+      {ssisWorkspaces.length} solutions
+    </span>}
     <span className="ssis-status-spacer" />
     <ScriptingStatus /><IndexStatus /><AgentJobStatus /><SsisExecutionStatus />
     <span className="ssis-status-segment">SSIS Studio</span>
@@ -297,6 +324,20 @@ function AppStatusBar({ activeWorkspace, versions }: { readonly activeWorkspace:
   const backendDown = backendState.status !== 'ready' && backendState.status !== 'starting'
   const statusAppearance = statusBarAppearance(active, connection, connections, rememberedTargets)
   const accent = useConnectionAccent(statusAppearance.accentColor)
+  const ssisWorkspace = useServiceSelector(workbench.ssisStudio, snapshot => snapshot.workspace)
+  const ssisWorkspaces = useServiceSelector(workbench.ssisStudio, snapshot => activeWorkspacesFromSnapshot(snapshot))
+  const activeSsisDoc = useServiceSelector(workbench.ssisDocuments, snapshot => snapshot.documents.find(d => d.id === snapshot.activeId))
+  const activeSsisSolution = useMemo(() => {
+    if (activeSsisDoc) {
+      const resolved = (activeSsisDoc.solutionId ? solutionById(ssisWorkspaces, activeSsisDoc.solutionId) : undefined)
+        ?? (activeSsisDoc.projectId ? solutionForProject(ssisWorkspaces, activeSsisDoc.projectId) : undefined)
+        ?? (activeSsisDoc.packageId ? solutionForPackage(ssisWorkspaces, activeSsisDoc.packageId) : undefined)
+      if (resolved) return resolved
+    }
+    return ssisWorkspace
+  }, [activeSsisDoc, ssisWorkspace, ssisWorkspaces])
+  const ssisAccent = useConnectionAccent(activeSsisSolution.kind !== 'none' ? activeSsisSolution.color : undefined)
+  const effectiveAccent = activeWorkspace === 'ssis' ? ssisAccent : accent
   const statusEnvironmentTag = environmentTag(statusAppearance.environment)
     ? <span className="status-environment"><span className="visually-hidden">Active connection environment: </span><EnvironmentTag environment={statusAppearance.environment} place="status" about={statusAppearance.environmentAbout} /></span>
     : null
@@ -307,7 +348,8 @@ function AppStatusBar({ activeWorkspace, versions }: { readonly activeWorkspace:
 
   return <footer className="status-bar" aria-label="Status bar"
     data-state={activeWorkspace === 'ssis' ? (backendDown ? 'error' : 'ready') : sqlDataState}
-    style={activeWorkspace === 'sql' && accent ? { borderTop: `2px solid ${accent}` } : undefined}>
+    data-ssis-accent={activeWorkspace === 'ssis' && ssisAccent ? '' : undefined}
+    style={effectiveAccent ? { borderTop: `2px solid ${effectiveAccent}` } : undefined}>
     {activeWorkspace === 'sql' && compactConnection ? statusEnvironmentTag : null}
     <BackendBanner compact={activeWorkspace === 'sql' && compactConnection} tooltip={backendTooltip} />
     {activeWorkspace === 'sql' && !compactConnection ? statusEnvironmentTag : null}
@@ -377,6 +419,10 @@ export default function App() {
   const [pendingMonitor, setPendingMonitor] = useState(false)
   const [connectEngine, setConnectEngine] = useState<ProviderId | undefined>()
   const workspaceRef = useRef<WorkspaceHandle | null>(null)
+  const ssisShellHostRef = useRef<SsisShellHost | null>(null)
+  const registerSsisShellHost = useCallback((host: SsisShellHost | null) => {
+    ssisShellHostRef.current = host
+  }, [])
   // An XML, JSON or plan value opened from the results: no server, database, or results of its own. A table designer,
   // Database Properties, SSIS properties, an Activity Monitor and Integration Services Operations have a server, but it is their own: none has a query bar.
   const isQuery = activeKind === 'sql'
@@ -561,7 +607,7 @@ export default function App() {
   useEffect(() => {
     // Register the React-only shell commands and attach the dock workspace's layout-close hooks while App is mounted.
     // window.close, onCommand and onFilesOpened live on the workbench itself so a render fault never tears down exit.
-    const contribution = shellContribution(workbench, shellHost)
+    const contribution = shellContribution(workbench, shellHost, () => ssisShellHostRef.current)
     const layout = workbench.attachLayoutHost({
       flushLayout: async () => { await workspaceRef.current?.flush(true) },
       layoutCloseCancelled: () => { workspaceRef.current?.closeCancelled() }
@@ -793,7 +839,7 @@ export default function App() {
         aria-hidden={activeWorkspace !== 'ssis' || undefined}
         inert={activeWorkspace !== 'ssis'}
       >
-        <SsisStudioShell active={activeWorkspace === 'ssis'} />
+        <SsisStudioShell active={activeWorkspace === 'ssis'} onShellHost={registerSsisShellHost} />
       </div>}
     </div>
     <OutputViewSync tabId={activeId} />

@@ -1,6 +1,6 @@
 // PixiJS WebGL engine for SSIS Studio Control Flow & Event Handlers (PR 3A).
 // Shares WebGL lifecycle, CSP unsafe-eval setup, and crisp text/camera helpers via core/pixi-canvas.ts.
-import { CanvasTextMetrics, Container, Graphics, GraphicsPath, ImageSource, Sprite, TextStyle, Texture, TilingSprite } from 'pixi.js'
+import { CanvasTextMetrics, Container, Graphics, GraphicsPath, ImageSource, Sprite, Text, TextStyle, Texture, TilingSprite } from 'pixi.js'
 import type { Platform } from '../../../../shared/commands/keybindings'
 import { iconStroke, svgIcons } from '../../../../shared/icons'
 import { toolboxItemForKind, type SsisExecutableDto } from '../../../../shared/ssis-studio/graph'
@@ -119,6 +119,8 @@ export interface SsisCanvasOptions {
   camera?: Camera
   interactionMode: 'select' | 'pan'
   readonly platform?: Platform
+  /** Whether the hosting sub-tab starts active (default `true`). When `false`, WebGL allocation is deferred until `setActive(true)`. */
+  readonly initialActive?: boolean
   onSelectNodes(ids: ReadonlySet<string>): void
   onSelectConstraint(id: string | null): void
   onToggleContainerCollapse(containerId: string): void
@@ -169,16 +171,15 @@ export function computeFitCamera(bounds: Rect, width: number, height: number, fi
 
 export class SsisCanvasEngine {
   private readonly host: PixiCanvasHost
-  private readonly world = new Container()
-  private readonly gridSprite: TilingSprite
+  private world?: Container
+  private gridSprite?: TilingSprite
   private gridTexture: Texture = Texture.EMPTY
   private gridTextureKey = ''
-  private readonly containersLayer = new Graphics()
-  private readonly edgesLayer = new Graphics()
-  private readonly cardsLayer = new Graphics()
-  private readonly iconsLayer = new Container()
-  private readonly labelsLayer = new Container()
-  private readonly overlayLayer = new Graphics()
+  private containersLayer?: Graphics
+  private edgesLayer?: Graphics
+  private cardsLayer?: Graphics
+  private iconsLayer?: Container
+  private overlayLayer?: Graphics
 
   private readonly styles = {
     title: new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.sm.size, fontWeight: '600' }),
@@ -191,34 +192,25 @@ export class SsisCanvasEngine {
   private readonly toned = new Map<string, TextStyle>()
   private readonly fitted = new Map<string, string>()
   private readonly measured = new Map<string, number>()
-  private readonly pool = createCrispLabelPool(this.labelsLayer, this.styles.sub, 256)
+  private pool?: LabelPool<Text>
   private readonly iconTextures = new ComponentIconTextureCache({
     onTextureReady: () => {
       this.sceneDirty = true
       this.invalidate()
     },
     onTextureEvicted: evicted => {
-      for (const child of this.iconsLayer.children) {
-        if (child instanceof Sprite && child.texture === evicted) {
-          child.texture = Texture.EMPTY
-          child.visible = false
+      if (this.iconsLayer) {
+        for (const child of this.iconsLayer.children) {
+          if (child instanceof Sprite && child.texture === evicted) {
+            child.texture = Texture.EMPTY
+            child.visible = false
+          }
         }
       }
       this.sceneDirty = true
     }
   })
-  private readonly iconPool = new LabelPool<Sprite>(() => {
-    const sprite = new Sprite(Texture.EMPTY)
-    sprite.roundPixels = true
-    this.iconsLayer.addChild(sprite)
-    return sprite
-  }, sprite => {
-    sprite.visible = false
-    sprite.texture = Texture.EMPTY
-  }, sprite => {
-    sprite.texture = Texture.EMPTY
-    sprite.destroy()
-  }, 256)
+  private iconPool?: LabelPool<Sprite>
 
   private camera: Camera
   private cameraRequested: boolean
@@ -257,7 +249,6 @@ export class SsisCanvasEngine {
   constructor(private readonly options: SsisCanvasOptions) {
     this.camera = options.camera ?? { x: 0, y: 0, scale: 1 }
     this.cameraRequested = !!options.camera
-    this.gridSprite = new TilingSprite({ texture: Texture.EMPTY, width: 1, height: 1 })
 
     options.root.addEventListener('wheel', this.onWheel, { passive: false })
     options.root.addEventListener('pointerdown', this.onPointerDown)
@@ -271,9 +262,60 @@ export class SsisCanvasEngine {
     this.host = new PixiCanvasHost({
       root: options.root,
       ignoreZeroSize: true,
+      initialActive: options.initialActive ?? true,
       onReady: app => {
-        this.world.addChild(this.containersLayer, this.edgesLayer, this.cardsLayer, this.iconsLayer, this.labelsLayer, this.overlayLayer)
+        this.iconTextures.reset()
+        this.world = new Container()
+        this.gridSprite = new TilingSprite({ texture: Texture.EMPTY, width: 1, height: 1 })
+        this.gridTexture = Texture.EMPTY
+        this.gridTextureKey = ''
+        this.containersLayer = new Graphics()
+        this.edgesLayer = new Graphics()
+        this.cardsLayer = new Graphics()
+        const iconsLayer = new Container()
+        const labelsLayer = new Container()
+        this.iconsLayer = iconsLayer
+        this.overlayLayer = new Graphics()
+        this.pool = createCrispLabelPool(labelsLayer, this.styles.sub, 256)
+        this.iconPool = new LabelPool<Sprite>(() => {
+          const sprite = new Sprite(Texture.EMPTY)
+          sprite.roundPixels = true
+          iconsLayer.addChild(sprite)
+          return sprite
+        }, sprite => {
+          sprite.visible = false
+          sprite.texture = Texture.EMPTY
+        }, sprite => {
+          sprite.texture = Texture.EMPTY
+          sprite.destroy()
+        }, 256)
+        this.sceneDirty = true
+        this.overlayDirty = true
+        this.lastSceneCullRect = null
+        this.lastSceneTextRes = 0
+        this.lastSceneScaleBand = -1
+        this.world.addChild(this.containersLayer, this.edgesLayer, this.cardsLayer, iconsLayer, labelsLayer, this.overlayLayer)
         app.stage.addChild(this.gridSprite, this.world)
+      },
+      onRelease: () => {
+        this.pool?.dispose()
+        this.pool = undefined
+        this.iconPool?.dispose()
+        this.iconPool = undefined
+        this.iconTextures.reset()
+        if (this.gridSprite) this.gridSprite.texture = Texture.EMPTY
+        if (this.gridTexture !== Texture.EMPTY) {
+          this.gridTexture.destroy(true)
+          this.gridTexture = Texture.EMPTY
+        }
+        this.gridTextureKey = ''
+        this.world = undefined
+        this.gridSprite = undefined
+        this.containersLayer = undefined
+        this.edgesLayer = undefined
+        this.cardsLayer = undefined
+        this.iconsLayer = undefined
+        this.overlayLayer = undefined
       },
       onResize: (width, height) => {
         if (!this.placed && width > 1 && height > 1) {
@@ -294,12 +336,25 @@ export class SsisCanvasEngine {
       onDraw: () => this.draw(),
       onFailed: () => this.options.onFailed()
     })
+    this.syncLiveTelemetry()
   }
 
   private get app() { return this.host.app }
   private get width(): number { return this.host.width }
   private get height(): number { return this.host.height }
   private invalidate(): void { this.host.invalidate() }
+
+  private syncLiveTelemetry(): void {
+    const cfRunning = Boolean(
+      this.options.nodeExecutionStatuses
+      && Object.values(this.options.nodeExecutionStatuses).some(status => status === 'running')
+    )
+    const dfRunning = Boolean(
+      this.options.dataFlow?.pathRowCounts
+      && Object.values(this.options.dataFlow.pathRowCounts).some(update => update.active)
+    )
+    this.host.setLiveTelemetry(cfRunning || dfRunning)
+  }
 
   private clearZoomSettleTimer(): void {
     if (this.zoomSettleTimer !== null) {
@@ -323,7 +378,15 @@ export class SsisCanvasEngine {
   // --- Public API ------------------------------------------------------------------------------------------------------
 
   isReady(): boolean {
-    return this.host.ready && this.placed && !this.disposed
+    return this.placed && !this.disposed
+  }
+
+  setActive(active: boolean): void {
+    this.host.setActive(active)
+  }
+
+  setLiveTelemetry(active: boolean): void {
+    this.host.setLiveTelemetry(active)
   }
 
   syncSurface(): void {
@@ -354,6 +417,7 @@ export class SsisCanvasEngine {
     this.options.renamingNodeId = renamingNodeId ?? null
     this.sceneDirty = true
     this.overlayDirty = true
+    this.syncLiveTelemetry()
     this.invalidate()
   }
 
@@ -388,6 +452,7 @@ export class SsisCanvasEngine {
     this.options.renamingNodeId = renamingNodeId ?? null
     this.sceneDirty = true
     this.overlayDirty = true
+    this.syncLiveTelemetry()
     this.invalidate()
   }
 
@@ -409,14 +474,17 @@ export class SsisCanvasEngine {
   setCamera(camera: Camera, notify = true): void {
     this.cameraRequested = true
     this.moveCamera(camera, notify, true)
+    this.host.requestRehydrate()
   }
 
   zoom(factor: number): void {
     this.zoomAbout(this.width / 2, this.height / 2, factor)
+    this.host.requestRehydrate()
   }
 
   resetZoom(): void {
     this.zoomAbout(this.width / 2, this.height / 2, 1 / this.camera.scale)
+    this.host.requestRehydrate()
   }
 
   /** Cancels any active pan, node drag, connector drag, or marquee drag (e.g., on Escape). Returns true if an interaction was cancelled. */
@@ -436,6 +504,7 @@ export class SsisCanvasEngine {
   zoomToFit(userInitiated = true): void {
     const b = this.options.dataFlow ? this.options.dataFlow.scene.bounds : this.options.scene.bounds
     this.moveCamera(computeFitCamera(b, this.width, this.height, this.options.fitTopInset ?? 0), true, userInitiated)
+    if (userInitiated) this.host.requestRehydrate()
   }
 
   clientToWorld(clientX: number, clientY: number): Point {
@@ -1029,6 +1098,8 @@ export class SsisCanvasEngine {
 
   // P1-33 & M-03: O(1) GPU TilingSprite dot grid with continuous radius across zoom thresholds & physical-pixel snap.
   private drawDotGrid(): void {
+    const app = this.app
+    if (!app || !this.gridSprite) return
     const c = this.options.colors
     let step = gridPitch * this.camera.scale
     if (!Number.isFinite(step) || step <= 0) return
@@ -1046,7 +1117,7 @@ export class SsisCanvasEngine {
     const ox = ((this.camera.x % step) + step) % step - step / 2
     const oy = ((this.camera.y % step) + step) % step - step / 2
     // Match snapWorldPosition's physical-pixel grid so dot grid never shimmers relative to cards at 125%/150% HiDPI.
-    const res = Math.max(1, this.app.renderer.resolution || 1)
+    const res = Math.max(1, app.renderer.resolution || 1)
     this.gridSprite.tilePosition.set(Math.round(ox * res) / res, Math.round(oy * res) / res)
   }
 
@@ -1095,17 +1166,21 @@ export class SsisCanvasEngine {
   }
 
   private draw(): void {
+    const app = this.app
+    if (!this.host.ready || !app || !this.world || !this.containersLayer || !this.edgesLayer || !this.cardsLayer || !this.overlayLayer || !this.pool || !this.iconPool) return
+    const pool = this.pool
+    const iconPool = this.iconPool
     const c = this.options.colors
     const { scene, selectedNodes, selectedConstraints } = this.options
     // P1-33: Quantize label texture resolution during active wheel zoom, settling to exact resolution once zoom stops.
     const textResolution = this.zoomInteractive
-      ? quantizeTextResolution(this.app.renderer.resolution, this.camera.scale)
-      : computeTextResolution(this.app.renderer.resolution, this.camera.scale)
+      ? quantizeTextResolution(app.renderer.resolution, this.camera.scale)
+      : computeTextResolution(app.renderer.resolution, this.camera.scale)
     const scaleBand = scaleBandOf(this.camera.scale)
     const viewRect = viewport(this.camera, this.width, this.height)
 
     this.drawDotGrid()
-    snapWorldPosition(this.world, this.camera, this.app.renderer.resolution)
+    snapWorldPosition(this.world, this.camera, app.renderer.resolution)
 
     const needsSceneRebuild = this.sceneDirty
       || textResolution !== this.lastSceneTextRes
@@ -1124,15 +1199,15 @@ export class SsisCanvasEngine {
       this.containersLayer.clear()
       this.edgesLayer.clear()
       this.cardsLayer.clear()
-      this.pool.begin()
-      this.iconPool.begin()
+      pool.begin()
+      iconPool.begin()
 
       const putLabel = (key: string, text: string, x: number, y: number, style: TextStyle, anchorX = 0, alpha = 1) => {
-        placeCrispLabel(this.pool.get(key), text, x, y, style, textResolution, anchorX, (t, s) => this.measure(t, s), alpha)
+        placeCrispLabel(pool.get(key), text, x, y, style, textResolution, anchorX, (t, s) => this.measure(t, s), alpha)
       }
 
       const putIconSprite = (key: string, texture: Texture, x: number, y: number, size: number, alpha = 1) => {
-        const sprite = this.iconPool.get(key)
+        const sprite = iconPool.get(key)
         if (sprite.texture !== texture) sprite.texture = texture
         sprite.roundPixels = true
         sprite.position.set(Math.round(x), Math.round(y))
@@ -1174,8 +1249,8 @@ export class SsisCanvasEngine {
         }
       }
 
-      this.pool.end()
-      this.iconPool.end()
+      pool.end()
+      iconPool.end()
       this.lastSceneCullRect = cullRect
       this.lastSceneTextRes = textResolution
       this.lastSceneScaleBand = scaleBand
@@ -1188,12 +1263,13 @@ export class SsisCanvasEngine {
     }
 
     // M-07: Never call global TexturePool.clear(true) during normal draws (evicts textures of sibling PixiJS canvases).
-    this.app.render()
-    prunePixiTextCache(this.app)
+    app.render()
+    prunePixiTextCache(app)
   }
 
   private drawOverlay(c: SsisCanvasColors): void {
     const g = this.overlayLayer
+    if (!g) return
     g.clear()
     const r = radii.lg.px
 
@@ -1420,6 +1496,7 @@ export class SsisCanvasEngine {
   ): void {
     const c = this.options.colors
     const g = this.containersLayer
+    if (!g) return
     const r = radii.sm.px
     // Calm Pro read-only SSDT annotation sticky card (L-01)
     g.roundRect(ann.x, ann.y, ann.width, ann.height, r)
@@ -1523,6 +1600,7 @@ export class SsisCanvasEngine {
   ): void {
     const c = this.options.colors
     const g = this.edgesLayer
+    if (!g) return
     const isErr = edge.path.isErrorOutput
     const baseColor = isErr ? c.error : c.teal
     const color = selected ? c.accent : lit ? (isErr ? c.error : c.accent) : baseColor
@@ -1882,6 +1960,7 @@ export class SsisCanvasEngine {
   ): void {
     const c = this.options.colors
     const g = this.cardsLayer
+    if (!g) return
     const comp = node.component
     const spec = dataFlowToolboxItemForKind(comp.kind, comp.role)
     const diffOverlay = this.resolveDiffOverlay(node.id, comp.refId, comp.name)
@@ -2105,6 +2184,7 @@ export class SsisCanvasEngine {
   ): void {
     const c = this.options.colors
     const g = this.containersLayer
+    if (!g) return
     const spec = toolboxItemForKind(node.executable.kind)
     const diffOverlay = this.resolveDiffOverlay(node.id, node.executable.dtsId, node.executable.refId)
     const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
@@ -2277,6 +2357,7 @@ export class SsisCanvasEngine {
   ): void {
     const c = this.options.colors
     const g = this.cardsLayer
+    if (!g) return
     const spec = toolboxItemForKind(node.executable.kind)
     const diffOverlay = this.resolveDiffOverlay(node.id, node.executable.dtsId, node.executable.refId)
     const diffTone = diffOverlay ? this.diffOverlayColor(diffOverlay) : undefined
@@ -2460,6 +2541,7 @@ export class SsisCanvasEngine {
   ): void {
     const c = this.options.colors
     const g = this.edgesLayer
+    if (!g) return
     const pc = edge.constraint
     const baseColor = pc.value === 'Failure' ? c.error : pc.value === 'Completion' ? c.blue : c.success
     const color = selected ? c.accent : baseColor
@@ -2514,28 +2596,19 @@ export class SsisCanvasEngine {
     root.removeEventListener('dblclick', this.onDoubleClick)
     root.style.cursor = ''
 
-    this.pool.dispose()
-    this.iconPool.dispose()
+    this.pool?.dispose()
+    this.pool = undefined
+    this.iconPool?.dispose()
+    this.iconPool = undefined
     this.iconTextures.dispose()
     this.fitted.clear()
     this.measured.clear()
+    if (this.gridSprite) this.gridSprite.texture = Texture.EMPTY
     if (this.gridTexture !== Texture.EMPTY) {
       this.gridTexture.destroy(true)
       this.gridTexture = Texture.EMPTY
     }
-    const wasReady = this.host.ready
     this.host.dispose()
-    // P2-27: If disposed mid-init before PixiCanvasHost mounted our layers onto app.stage, destroy them explicitly so nothing leaks.
-    if (!wasReady) {
-      try { this.gridSprite.destroy() } catch { /* already destroyed */ }
-      try { this.containersLayer.destroy() } catch { /* already destroyed */ }
-      try { this.edgesLayer.destroy() } catch { /* already destroyed */ }
-      try { this.cardsLayer.destroy() } catch { /* already destroyed */ }
-      try { this.iconsLayer.destroy() } catch { /* already destroyed */ }
-      try { this.labelsLayer.destroy() } catch { /* already destroyed */ }
-      try { this.overlayLayer.destroy() } catch { /* already destroyed */ }
-      try { this.world.destroy() } catch { /* already destroyed */ }
-    }
     for (const style of [...Object.values(this.styles), ...this.toned.values()]) style.destroy()
     this.toned.clear()
   }

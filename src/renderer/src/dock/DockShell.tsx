@@ -1,0 +1,594 @@
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ForwardedRef, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { DockviewReact, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type Position } from 'dockview-react'
+import type { ApiResult } from '../../../shared/contracts'
+import type { GenericLayoutLoad, GenericLayoutState, GenericWorkspaceLayout } from '../../../shared/dock-layout-schema'
+import type { DockSide } from '../contributions/shell'
+import { focusToReturn, focusWindowOf, returnFocusTo } from '../core/focus'
+import { requestFrame } from '../core/windows'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { DockingGuides } from '../docking-guides'
+import Icon from '../Icon'
+import { paneDrag } from '../popouts/drag'
+import PopoutFrame, { type PopoutCommands } from '../popouts/PopoutFrame'
+import type { PaneLocation } from '../services/panes'
+import { computeReturnLocation, dockComponents, dockThemes, EmptyWorkspace, PaneContext, paneHost, PaneShellContext, PaneTab, RestoredContext, type DockShellProps, type PanelPlacementDefaults, type PaneHosts, type PaneShellContextValue, type ReturnLocation, type WorkspaceShellHandle } from './dock-chrome'
+import { DockPopoutManager, type DockPopoutRecord } from './DockPopoutManager'
+import LayoutManagerDialog from './LayoutManagerDialog'
+
+export type { DockShellProps, PanelPlacementDefaults, ReturnLocation, WorkspaceShellHandle }
+
+const focusableSelector = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+
+function unwrap<T>(result: ApiResult<T>): T { if (!result.ok) throw new Error(result.error); return result.value }
+const errorText = (error: unknown) => error instanceof Error ? error.message : 'The layout operation failed.'
+
+function DockShellInner<
+  TPaneId extends string,
+  TPopoutPaneId extends TPaneId,
+  TLayout extends GenericWorkspaceLayout<TPopoutPaneId>,
+  TState extends GenericLayoutState<TLayout>
+>(props: DockShellProps<TPaneId, TPopoutPaneId, TLayout, TState>, ref: ForwardedRef<WorkspaceShellHandle<TPaneId>>) {
+  const { workspace, rootClass, dockClassName = 'dock-workbench', paneIds, paneTitles, hidden = false, panes } = props
+  const workbench = useWorkbench()
+  const { theme, shellOptions } = workbench
+  const propsRef = useRef(props)
+  propsRef.current = props
+  const hiddenRef = useRef(hidden)
+  hiddenRef.current = hidden
+  const themeType = useServiceSelector(theme, snapshot => snapshot.active.type)
+  const panelTabs = useServiceSelector(shellOptions, snapshot => snapshot.panelTabs)
+  const panelTabsRef = useRef(panelTabs)
+  panelTabsRef.current = panelTabs
+  const [popouts, setPopouts] = useState<readonly DockPopoutRecord<TPopoutPaneId>[]>([])
+  const [state, setState] = useState<TState>(props.emptyState)
+  const stateRef = useRef(state)
+  const apiRef = useRef<DockviewApi | null>(null)
+  const subscription = useRef<{ dispose(): void } | null>(null)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const restoring = useRef(false)
+  const closing = useRef(false)
+  const ready = useRef(false)
+  const [restored, setRestored] = useState(false)
+  const pendingReveals = useRef(new Map<TPaneId, { focus?: boolean; raise?: boolean; raiseInactive?: boolean }>())
+  const persistBlocked = useRef(false)
+  const lastPersisted = useRef('')
+  const layoutErrorKey = workspace === 'sql' ? 'global:layout' : `global:layout:${workspace}`
+  const reportLayoutError = (text: string) => {
+    workbench.notifications?.notify({ key: layoutErrorKey, severity: 'error', priority: 'high', autoHide: false, message: text })
+  }
+  const clearLayoutError = () => {
+    workbench.notifications?.dismissByKey(layoutErrorKey, { silent: true })
+  }
+  const [managerMode, setManagerMode] = useState<'save' | 'load' | null>(null)
+  const previousFocus = useRef<HTMLElement | null>(null)
+  const root = useRef<HTMLDivElement>(null)
+  const parking = useRef<HTMLDivElement>(null)
+  const [paneHosts] = useState<PaneHosts>(() => ({ parking, hosts: Object.fromEntries(paneIds.map(id => [id, paneHost(id, workspace)])) }))
+  const guides = useRef<DockingGuides | null>(null)
+  const returnLocations = useRef<Partial<Record<TPaneId, ReturnLocation<TPaneId>>>>({})
+  const closingPanes = useRef(new Set<TPaneId>())
+  const applyInFlight = useRef(false)
+
+  useLayoutEffect(() => {
+    for (const host of Object.values(paneHosts.hosts)) if (!host.parentElement) parking.current?.append(host)
+  }, [paneHosts])
+
+  function rememberDock(id: TPaneId) {
+    const saved = computeReturnLocation(apiRef.current, root.current, id)
+    if (saved) returnLocations.current[id] = saved
+  }
+
+  const [popoutManager] = useState(() => new DockPopoutManager<TPaneId, TPopoutPaneId>({
+    workspace,
+    paneTitles,
+    canPopOut: (id): id is TPopoutPaneId => propsRef.current.canPopOut(id),
+    windowTitle: pane => (propsRef.current.paneTitles[pane] ?? pane) + ' - Varia SQL Manager',
+    hosts: paneHosts.hosts as Record<TPaneId, HTMLElement>,
+    parking: () => parking.current,
+    attachWindow: (target, scope, kind) => workbench.attachWindow(target, scope, kind),
+    rememberDock: id => rememberDock(id),
+    reveal: id => reveal(id),
+    onRecordsChanged: records => setPopouts(records),
+    onChanged: source => changed(source),
+    onVisibilityChanged: () => { if (apiRef.current && ready.current) publishVisibility(apiRef.current) },
+    onError: msg => reportLayoutError(msg)
+  }))
+
+  function location(id: TPaneId): PaneLocation {
+    if (popoutManager.recordOf(id)) return 'window'
+    return apiRef.current?.getPanel(id) ? 'grid' : 'closed'
+  }
+
+  function showing(api: DockviewApi, id: TPaneId): boolean {
+    const record = popoutManager.recordOf(id)
+    if (record) return record.active === id
+    if (hiddenRef.current) return false
+    const panel = api.getPanel(id)
+    return !!panel && panel.group.activePanel?.id === id && panel.group.api.isVisible && (!api.hasMaximizedGroup() || panel.group.api.isMaximized())
+  }
+
+  function publishVisibility(api: DockviewApi) {
+    propsRef.current.onPublishVisibility(api, {
+      showing: id => showing(api, id),
+      location,
+      recordOf: id => popoutManager.recordOf(id)
+    })
+  }
+
+  async function confirmClosePanes(ids: readonly TPaneId[]): Promise<boolean> {
+    const guard = propsRef.current.beforeClose
+    if (!guard || ids.length === 0) return true
+    const unique = [...new Set(ids)]
+    if (unique.some(id => closingPanes.current.has(id))) return false
+    for (const id of unique) closingPanes.current.add(id)
+    try {
+      for (const id of unique) {
+        if (!await guard(id)) return false
+      }
+      return true
+    } finally {
+      for (const id of unique) closingPanes.current.delete(id)
+    }
+  }
+
+  function performClose(id: TPaneId) {
+    if (popoutManager.recordOf(id)) { popoutManager.removeFromWindow(id); return }
+    rememberDock(id)
+    apiRef.current?.getPanel(id)?.api.close()
+  }
+
+  function close(id: TPaneId) {
+    if (!propsRef.current.beforeClose) { performClose(id); return }
+    void confirmClosePanes([id]).then(ok => { if (ok) performClose(id) }).catch(err => reportLayoutError(errorText(err)))
+  }
+
+  function moveToMainWindow(id: TPaneId, drop?: { group?: DockviewGroupPanel; position: Position }) {
+    if (!popoutManager.recordOf(id)) return
+    popoutManager.removeFromWindow(id)
+    reveal(id)
+    const api = apiRef.current, panel = api?.getPanel(id)
+    if (!drop || (!drop.group && drop.position === 'center') || !api || !panel) return
+    try {
+      if (drop.group) { if (drop.group !== panel.group || drop.position !== 'center') panel.api.moveTo({ group: drop.group, position: drop.position }) }
+      else {
+        const group = api.addGroup({ direction: drop.position === 'top' ? 'above' : drop.position === 'bottom' ? 'below' : drop.position === 'center' ? 'right' : drop.position })
+        panel.api.moveTo({ group, position: 'center' })
+      }
+    } catch (err) { reportLayoutError(errorText(err)) }
+  }
+
+  function dockAt(id: TPaneId, side: DockSide) {
+    if (popoutManager.recordOf(id)) moveToMainWindow(id)
+    const api = apiRef.current, panel = api?.getPanel(id)
+    if (!api || !panel) return
+    const reference = propsRef.current.dockReference(id, api.panels.map(item => ({ id: item.id, location: item.api.location.type, panel: item })))?.panel
+    if (reference) { panel.api.moveTo({ group: reference.group, position: side }); return }
+    const group = api.addGroup({ direction: side === 'top' ? 'above' : side === 'bottom' ? 'below' : side })
+    panel.api.moveTo({ group, position: 'center' })
+  }
+
+  function tabWith(id: TPaneId, other: TPaneId) {
+    if (popoutManager.recordOf(other)) return
+    if (popoutManager.recordOf(id)) moveToMainWindow(id)
+    const panel = apiRef.current?.getPanel(id), target = apiRef.current?.getPanel(other)
+    if (!panel || !target || id === other) return
+    const index = propsRef.current.tabIndexFor?.(id, target.group.panels.map(item => item.id).filter(item => item !== id))
+    panel.api.moveTo({ group: target.group, position: 'center', ...index !== undefined ? { index } : {} })
+  }
+
+  function syncHeaders(api: DockviewApi) {
+    for (const group of api.groups) {
+      const hiddenHeader = propsRef.current.hidesHeader({ location: group.api.location.type, panels: group.panels.map(panel => panel.id) }, panelTabsRef.current)
+      if (group.header.hidden !== hiddenHeader) { group.header.hidden = hiddenHeader; group.relayout() }
+    }
+  }
+
+  function focusPane(id: TPaneId) {
+    const host = paneHosts.hosts[id]
+    if (!host) return
+    const attempt = () => {
+      if (host.contains(host.ownerDocument.activeElement)) return true
+      const target = host.querySelector<HTMLElement>('[data-pane-focus="selected"]') ?? host.querySelector<HTMLElement>('[data-pane-focus]') ?? host.querySelector<HTMLElement>(focusableSelector)
+      target?.focus()
+      return host.contains(host.ownerDocument.activeElement)
+    }
+    if (!attempt()) requestFrame(() => { attempt() })
+  }
+
+  function reveal(id: TPaneId, options?: { focus?: boolean; raise?: boolean; raiseInactive?: boolean }) {
+    const api = apiRef.current
+    const record = popoutManager.recordOf(id)
+    if (record) {
+      popoutManager.selectInWindow(record.id, id as TPopoutPaneId)
+      if (options?.focus || options?.raise) record.window.focus()
+      else if (options?.raiseInactive) void window.varia.raisePopout(record.name).catch(() => {})
+      if (options?.focus) focusPane(id)
+      return
+    }
+    if (!api || !ready.current) {
+      const prev = pendingReveals.current.get(id)
+      pendingReveals.current.set(id, {
+        ...(prev?.focus || options?.focus ? { focus: true } : {}),
+        ...(prev?.raise || options?.raise ? { raise: true } : {}),
+        ...(prev?.raiseInactive || options?.raiseInactive ? { raiseInactive: true } : {})
+      })
+      return
+    }
+    let panel = api.getPanel(id)
+    if (!panel) {
+      const previous = returnLocations.current[id]
+      const defaults = propsRef.current.panelDefaults(id, api, previous)
+      panel = api.addPanel({
+        id,
+        title: propsRef.current.paneTitles[id],
+        component: 'workbench',
+        renderer: 'always',
+        minimumWidth: defaults.minimumWidth,
+        minimumHeight: defaults.minimumHeight,
+        initialWidth: defaults.initialWidth,
+        initialHeight: defaults.initialHeight,
+        position: defaults.position
+      })
+      if (previous?.edge) panel.group.api.moveTo({ position: previous.position })
+      defaults.afterAdd?.(panel)
+    }
+    propsRef.current.onRevealPanel?.(panel)
+    if (!panel.group.api.isVisible) panel.group.api.setVisible(true)
+    if (api.hasMaximizedGroup()) api.exitMaximizedGroup()
+    if (!panel.api.isActive) panel.api.setActive()
+    if (options?.focus || options?.raise) focusWindowOf(root.current)
+    if (options?.focus) focusPane(id)
+  }
+
+  function cancelTimer() { if (timer.current) clearTimeout(timer.current); timer.current = null }
+  function snapshot(): TLayout {
+    const popped = popoutManager.snapshot()
+    const raw = propsRef.current.withoutHeaderState(propsRef.current.parseLayout({ ...apiRef.current!.toJSON(), ...popped.length ? { windows: popped } : {} }))
+    return propsRef.current.onSnapshot ? propsRef.current.onSnapshot(raw) : raw
+  }
+  function update(next: TState) { stateRef.current = next; setState(next) }
+  async function persist(next = stateRef.current) {
+    cancelTimer()
+    if (persistBlocked.current) throw new Error('Workspace preferences could not be loaded, so layouts cannot be saved in this session.')
+    const text = JSON.stringify(next)
+    if (text === lastPersisted.current) return
+    unwrap(await propsRef.current.saveLayouts(next))
+    lastPersisted.current = text
+    clearLayoutError()
+  }
+  async function flush() {
+    if (!ready.current || persistBlocked.current) return
+    const api = apiRef.current
+    if (hiddenRef.current) {
+      if (!api || !stateRef.current.current) return
+      const popped = popoutManager.snapshot()
+      const next = { ...stateRef.current, current: propsRef.current.mergeHiddenPopoutLayout(stateRef.current.current, popped) }
+      stateRef.current = next
+      await persist(next)
+      return
+    }
+    if (!api || api.width <= 0 || api.height <= 0) return
+    const next = { ...stateRef.current, current: snapshot() }
+    stateRef.current = next
+    await persist(next)
+  }
+  function changed(source: 'grid' | 'popout' = 'grid') {
+    if (restoring.current || !ready.current || closing.current || (source === 'grid' && hiddenRef.current)) return
+    cancelTimer()
+    timer.current = setTimeout(() => {
+      void flush().catch(err => reportLayoutError('Could not remember workspace layout: ' + errorText(err)))
+    }, 250)
+  }
+
+  function applyImmediate(validated: TLayout) {
+    const api = apiRef.current!
+    const previous = snapshot()
+    const width = api.width, height = api.height
+    propsRef.current.beforeApply?.(api)
+    restoring.current = true
+    try {
+      api.fromJSON(validated, { reuseExistingPanels: true })
+      syncHeaders(api)
+      if (width > 0 && height > 0) api.layout(width, height)
+    } catch (err) {
+      api.fromJSON(previous, { reuseExistingPanels: true })
+      restoring.current = false
+      propsRef.current.afterApply?.(api)
+      throw err
+    } finally { restoring.current = false }
+    popoutManager.syncWindows(validated.windows ?? [])
+    propsRef.current.afterApply?.(api)
+    if (ready.current) publishVisibility(api)
+    changed()
+  }
+
+  async function applyAsync(layout: TLayout): Promise<boolean> {
+    const api = apiRef.current
+    if (!api) return false
+    const validated = propsRef.current.parseLayout(layout)
+    if (!ready.current || !propsRef.current.beforeClose) {
+      applyImmediate(validated)
+      return true
+    }
+    if (applyInFlight.current) return false
+    const targetOpen = new Set<string>([
+      ...Object.keys(validated.panels),
+      ...(validated.windows ?? []).flatMap(item => item.panes)
+    ])
+    const openNotInTarget = (confirmed: ReadonlySet<TPaneId>) => [
+      ...api.panels.map(panel => panel.id as TPaneId),
+      ...popoutManager.records.flatMap(record => record.panes as readonly TPaneId[])
+    ].filter(id => !targetOpen.has(id) && !confirmed.has(id))
+    const initialDropped = openNotInTarget(new Set())
+    if (initialDropped.length === 0) {
+      applyImmediate(validated)
+      return true
+    }
+    applyInFlight.current = true
+    try {
+      const confirmed = new Set<TPaneId>()
+      let pending = initialDropped
+      while (pending.length > 0) {
+        if (!await confirmClosePanes(pending)) return false
+        if (apiRef.current !== api || !ready.current) return false
+        for (const id of pending) confirmed.add(id)
+        pending = openNotInTarget(confirmed)
+      }
+      applyImmediate(validated)
+      return true
+    } finally {
+      applyInFlight.current = false
+    }
+  }
+
+  function manage(mode: 'save' | 'load' = 'load') {
+    previousFocus.current = focusToReturn()
+    setManagerMode(mode)
+  }
+
+  function reset() {
+    const api = apiRef.current
+    if (!api || !ready.current) return
+    const next = propsRef.current.defaultLayout(api.width, api.height)
+    if (!propsRef.current.beforeClose) {
+      try { applyImmediate(next) } catch (err) { reportLayoutError(errorText(err)) }
+      return
+    }
+    void applyAsync(next).catch(err => reportLayoutError(errorText(err)))
+  }
+
+  useImperativeHandle(ref, () => ({
+    manage,
+    reset,
+    reveal,
+    close,
+    forceClose: performClose,
+    location,
+    moveToWindow: id => { popoutManager.popOut(apiRef.current, ready.current, [id]) },
+    moveToMainWindow: id => moveToMainWindow(id),
+    dockAt,
+    tabWith,
+    flush: async closingNow => {
+      if (closingNow) { cancelTimer(); closing.current = true; popoutManager.beginClose() }
+      await flush()
+    },
+    closeCancelled: () => { closing.current = false; popoutManager.closeCancelled() },
+    getApi: () => apiRef.current,
+    isReady: () => ready.current,
+    isShowing: id => !!apiRef.current && showing(apiRef.current, id),
+    popoutRecordOf: id => popoutManager.recordOf(id),
+    selectInPopout: (windowId, pane) => popoutManager.selectInWindow(windowId, pane as TPopoutPaneId),
+    publishVisibility: () => { if (apiRef.current && ready.current) publishVisibility(apiRef.current) },
+    notifyChanged: source => changed(source)
+  }))
+
+  useEffect(() => () => {
+    cancelTimer()
+    subscription.current?.dispose()
+    guides.current?.dispose()
+    ready.current = false
+    apiRef.current = null
+  }, [])
+
+  useEffect(() => {
+    popoutManager.setUnloading(false)
+    const unload = () => { popoutManager.setUnloading(true) }
+    window.addEventListener('pagehide', unload)
+    return () => {
+      window.removeEventListener('pagehide', unload)
+      popoutManager.disposeAll()
+    }
+  }, [popoutManager])
+
+  const anyPopout = popouts.length > 0
+  useEffect(() => {
+    if (!anyPopout) return
+    const poll = setInterval(() => popoutManager.pollMoves(stateRef.current.current?.windows), 1000)
+    return () => { clearInterval(poll) }
+  }, [anyPopout, popoutManager])
+
+  useEffect(() => { if (apiRef.current) syncHeaders(apiRef.current) }, [panelTabs])
+  useEffect(() => { if (apiRef.current && ready.current) publishVisibility(apiRef.current) }, [hidden])
+  useEffect(() => {
+    if (!managerMode) return
+    return () => returnFocusTo(previousFocus.current)
+  }, [managerMode])
+
+  function onReady(event: DockviewReadyEvent) {
+    const api = event.api
+    apiRef.current = api
+    ready.current = false
+    subscription.current?.dispose()
+    guides.current?.dispose()
+    void (async () => {
+      let loaded: GenericLayoutLoad<TState> = { state: propsRef.current.emptyState() }
+      try { loaded = unwrap(await propsRef.current.loadLayouts()) }
+      catch (err) {
+        persistBlocked.current = true
+        reportLayoutError('Could not load workspace preferences: ' + errorText(err) + ' Layout changes will not be remembered in this session.')
+      }
+      if (apiRef.current !== api) return
+      update(loaded.state)
+      if (!persistBlocked.current) lastPersisted.current = JSON.stringify(loaded.state)
+      if (loaded.state.current) {
+        try { applyImmediate(propsRef.current.parseLayout(loaded.state.current)) }
+        catch (err) {
+          reportLayoutError('Could not restore the saved workspace layout: ' + errorText(err))
+          applyImmediate(propsRef.current.defaultLayout(api.width, api.height))
+        }
+      } else {
+        applyImmediate(propsRef.current.defaultLayout(api.width, api.height))
+      }
+      if (loaded.warning) reportLayoutError(loaded.warning)
+      ready.current = true
+      const layout = api.onDidLayoutChange(() => {
+        if (hiddenRef.current) return
+        propsRef.current.onLayoutChange?.(api)
+        syncHeaders(api); changed(); publishVisibility(api)
+      })
+      const maximized = api.onDidMaximizedGroupChange(() => publishVisibility(api))
+      const syncPanel = () => { syncHeaders(api); if (!restoring.current) publishVisibility(api) }
+      const panelEvents = [api.onDidAddPanel(syncPanel), api.onDidRemovePanel(syncPanel), api.onDidAddGroup(() => syncHeaders(api))]
+      const shellRoot = root.current!
+      guides.current = new DockingGuides(
+        api,
+        shellRoot,
+        err => reportLayoutError(errorText(err)),
+        (ids, at) => popoutManager.popOut(api, ready.current, ids, at),
+        () => shellRoot.classList.remove('dock-dragging')
+      )
+      api.updateOptions({ dropPositionResolver: guides.current })
+      const dragging = () => shellRoot.classList.add('dock-dragging')
+      const passThrough = [api.onWillDragPanel(dragging), api.onWillDragGroup(dragging)]
+      const carried = (ev: DragEvent) => {
+        if (hiddenRef.current) return undefined
+        const pane = paneDrag.carried(ev.dataTransfer, workspace) as TPaneId | undefined
+        return pane && popoutManager.recordOf(pane) ? pane : undefined
+      }
+      const over = (ev: DragEvent) => {
+        const pane = carried(ev)
+        if (!pane) return
+        ev.preventDefault(); ev.stopPropagation()
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move'
+        guides.current?.dragOver([pane], ev.clientX, ev.clientY)
+      }
+      const leave = (ev: DragEvent) => {
+        const box = shellRoot.getBoundingClientRect()
+        if (ev.clientX <= box.left || ev.clientY <= box.top || ev.clientX >= box.right || ev.clientY >= box.bottom) guides.current?.dragLeave()
+      }
+      const drop = (ev: DragEvent) => {
+        const pane = carried(ev)
+        if (!pane) return
+        ev.preventDefault(); ev.stopPropagation()
+        paneDrag.end()
+        moveToMainWindow(pane, guides.current?.dragDrop(ev.clientX, ev.clientY))
+        window.focus()
+      }
+      shellRoot.addEventListener('dragover', over, true)
+      shellRoot.addEventListener('dragleave', leave, true)
+      shellRoot.addEventListener('drop', drop, true)
+      subscription.current = {
+        dispose: () => {
+          layout.dispose(); maximized.dispose()
+          panelEvents.forEach(item => item.dispose())
+          passThrough.forEach(item => item.dispose())
+          shellRoot.removeEventListener('dragover', over, true)
+          shellRoot.removeEventListener('dragleave', leave, true)
+          shellRoot.removeEventListener('drop', drop, true)
+        }
+      }
+      syncHeaders(api)
+      publishVisibility(api)
+      setRestored(true)
+      propsRef.current.onRestored?.(api)
+      const pending = [...pendingReveals.current]
+      pendingReveals.current.clear()
+      for (const [id, options] of pending) reveal(id, options)
+    })()
+  }
+
+  const shellContext = useMemo<PaneShellContextValue>(() => ({
+    workspace,
+    paneTitles,
+    emptyActionLabel: props.emptyActionLabel,
+    emptyActionPane: props.emptyActionPane,
+    close: id => close(id as TPaneId),
+    reveal: id => reveal(id as TPaneId),
+    onTabClick: id => propsRef.current.onTabClick?.(id as TPaneId)
+  }), [workspace, paneTitles, props.emptyActionLabel, props.emptyActionPane])
+
+  const popoutCommands = useMemo<PopoutCommands<TPopoutPaneId>>(() => ({
+    select: (windowId, pane) => popoutManager.selectInWindow(windowId, pane),
+    moveToMain: id => moveToMainWindow(id),
+    close: id => close(id),
+    dragEnded: () => guides.current?.dragLeave(),
+    onSelectPane: id => propsRef.current.onPopoutSelect?.(id)
+  }), [popoutManager])
+
+  return <>
+    <PaneContext.Provider value={paneHosts}><PaneShellContext.Provider value={shellContext}><RestoredContext.Provider value={restored}>
+      <div hidden ref={parking} />
+      {paneIds.map(id => createPortal(panes[id], paneHosts.hosts[id], id))}
+      <div className={rootClass} ref={root}><DockviewReact className={dockClassName} theme={dockThemes[themeType]} components={dockComponents} defaultTabComponent={PaneTab} watermarkComponent={EmptyWorkspace}
+        defaultRenderer="always" disableFloatingGroups dndStrategy="pointer" proportionalLayout={false} onReady={onReady} /></div>
+      {popouts.map(record => createPortal(
+        <PopoutFrame view={record} hosts={paneHosts.hosts} parking={parking.current} commands={popoutCommands} workspace={workspace} paneTitles={paneTitles} />,
+        record.root,
+        record.id
+      ))}
+    </RestoredContext.Provider></PaneShellContext.Provider></PaneContext.Provider>
+    {managerMode && <LayoutManagerDialog
+      title={props.layoutManagerTitle}
+      placeholder={props.layoutManagerPlaceholder}
+      saved={state.saved}
+      initialMode={managerMode}
+      onClose={() => setManagerMode(null)}
+      onSave={async trimmed => {
+        const existing = stateRef.current.saved.find(saved => saved.name.toLowerCase() === trimmed.toLowerCase())
+        if (!existing && stateRef.current.saved.length >= 20) throw new Error('Delete a saved layout first (maximum 20).')
+        const saved = { id: existing?.id ?? crypto.randomUUID(), name: trimmed, layout: snapshot() }
+        const next = { ...stateRef.current, current: saved.layout, saved: [...stateRef.current.saved.filter(item => item.id !== saved.id), saved] }
+        update(next); await persist(next)
+        return saved.id
+      }}
+      onLoad={async id => {
+        const target = stateRef.current.saved.find(saved => saved.id === id)
+        if (!target) return false
+        const applied = await applyAsync(target.layout)
+        if (applied) await flush()
+        return applied
+      }}
+      onDelete={async id => {
+        const next = { ...stateRef.current, current: snapshot(), saved: stateRef.current.saved.filter(saved => saved.id !== id) }
+        update(next); await persist(next)
+      }}
+      onImport={async () => {
+        const imported = unwrap(await propsRef.current.importLayout())
+        if (!imported) return false
+        const applied = await applyAsync(imported)
+        if (applied) await flush()
+        return applied
+      }}
+      onExport={async () => unwrap(await propsRef.current.exportLayout(snapshot()))}
+      onReset={async () => {
+        const api = apiRef.current
+        if (!api || !ready.current) return false
+        const applied = await applyAsync(propsRef.current.defaultLayout(api.width, api.height))
+        if (applied) await flush()
+        return applied
+      }}
+    />}
+  </>
+}
+
+const DockShell = forwardRef(DockShellInner) as <
+  TPaneId extends string,
+  TPopoutPaneId extends TPaneId,
+  TLayout extends GenericWorkspaceLayout<TPopoutPaneId>,
+  TState extends GenericLayoutState<TLayout>
+>(
+  props: DockShellProps<TPaneId, TPopoutPaneId, TLayout, TState> & { ref?: ForwardedRef<WorkspaceShellHandle<TPaneId>> }
+) => ReactNode
+
+export default DockShell
