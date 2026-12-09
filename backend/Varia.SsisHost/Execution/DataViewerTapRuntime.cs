@@ -125,7 +125,7 @@ public static class DataViewerTapRuntime
         var gac = DtsPipelineComReflector.TryLoadCompanionAssembly("Microsoft.SqlServer.PipelineHost", targetBand);
         if (gac is not null) return gac;
 
-        // 3. SDK folder sibling fallback alongside ManagedDTS.dll.
+        // 3. SDK folder sibling fallback alongside ManagedDTS.dll (with symlink containment & x64 PE check).
         try
         {
             var location = managedDts.Location;
@@ -136,12 +136,21 @@ public static class DataViewerTapRuntime
                 {
                     var candidate = Path.Combine(dir, "Microsoft.SqlServer.PipelineHost.dll");
                     if (File.Exists(candidate))
-                        return Assembly.LoadFrom(candidate);
+                    {
+                        var canonicalDir = RemoteHostPolicyGuard.CanonicalizeRealPath(dir);
+                        var canonicalCandidate = RemoteHostPolicyGuard.CanonicalizeRealPath(candidate);
+                        if (SsisAssemblyResolver.IsContainedUnder(canonicalCandidate, canonicalDir)
+                            && SsisAssemblyResolver.IsValidX64OrAnyCpuManagedImage(canonicalCandidate))
+                        {
+                            return Assembly.LoadFrom(canonicalCandidate);
+                        }
+                    }
                 }
             }
         }
         catch (NotSupportedException) { }
         catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
 
         return null;
     }

@@ -342,7 +342,7 @@ export const agentJobText = {
   startOnce: 'Start once at step',
   startOnceNote: "Runs once from that step; the job's Start step is not changed. Steps before it are skipped.",
   startStep: 'Start step',
-  netSendDeprecated: 'Net send is deprecated and does nothing on current Windows; it shows only so a job that still has it set reads as in SSMS.',
+  netSendDeprecated: 'Net send is deprecated and does nothing on current Windows; it shows only for a job that still has it set.',
   deleteJob: 'Removes the job and its history after the run; no undo.',
   newBlank: 'Blank job',
   newBlankHint: 'Name it, then save; steps and schedules come with their own sections.',

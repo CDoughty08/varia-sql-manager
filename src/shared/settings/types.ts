@@ -12,7 +12,7 @@ interface SettingBase {
   readonly page: string
   /** The page section it shows in: one of its page's `sections` labels, or a free category on a page without them. */
   readonly group?: string
-  /** SSMS's wording. */
+  /** The row's name in Options. */
   readonly label: string
   /** The full name where the label leans on its section ("Show outline" under Execution plan): salvage warnings and help guides use it. */
   readonly title?: string
@@ -20,17 +20,13 @@ interface SettingBase {
   readonly description: string
   /** Extra search terms. */
   readonly keywords?: readonly string[]
-  /** SSMS's default where Varia's differs: a value of the setting's type, or text where SSMS's cannot be one. */
-  readonly ssmsDefault?: boolean | number | string
-  /** Not in SSMS: placed on the nearest SSMS page and marked "Not in SSMS". */
-  readonly varia?: true
   /** Shown only on these platforms; the value is still validated and kept everywhere. */
   readonly platforms?: readonly Platform[]
   /** A boolean setting on the same page: the row is greyed while it is True. */
   readonly disabledWhen?: string
   /** A boolean setting on the same page: the row is greyed while it is False. */
   readonly enabledBy?: string
-  /** Validated, persisted and documented, but not rendered or searched in Options (a menu toggle SSMS has no row for). */
+  /** Validated, persisted and documented, but not rendered or searched in Options (a menu toggle with no row of its own). */
   readonly hidden?: true
   /** The default is 'immediately'. */
   readonly applies?: SettingApplies

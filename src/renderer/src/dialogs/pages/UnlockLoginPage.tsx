@@ -11,7 +11,7 @@ export const unlockPageText = {
   mustChange: 'The login must change its password at next sign-in.',
   how: 'How to unlock',
   setPassword: unlockChoiceText.setPassword,
-  setPasswordHelp: 'Opens Login Properties, where a new password unlocks the login, as in SSMS. It also unlocks a login that must change its password.',
+  setPasswordHelp: 'Opens Login Properties, where a new password unlocks the login. It also unlocks a login that must change its password.',
   keepPassword: unlockChoiceText.keepPassword,
   keepPasswordHelp: 'Turns the password policy off and on again in one transaction (Microsoft\'s documented way to unlock without a password). This clears the login\'s password history.'
 } as const

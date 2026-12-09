@@ -1,6 +1,6 @@
 import type { SettingDef } from './types'
 
-const base = { page: 'textEditor.monacoAdvanced', varia: true } as const
+const base = { page: 'textEditor.monacoAdvanced' } as const
 
 /** Text Editor › Monaco Advanced: fine-grained Monaco editor options applied live to every query editor. */
 export const monacoAdvancedSettings = [
@@ -118,7 +118,7 @@ export const monacoAdvancedSettings = [
   {
     ...base, key: 'textEditor.monaco.renderWhitespace', group: 'Display & Typography', label: 'Render whitespace', type: 'enum', default: 'none',
     values: [
-      { value: 'none', label: 'None (SSMS default)' }, { value: 'boundary', label: 'Boundary' },
+      { value: 'none', label: 'None' }, { value: 'boundary', label: 'Boundary' },
       { value: 'selection', label: 'Selection' }, { value: 'trailing', label: 'Trailing' }, { value: 'all', label: 'All' }
     ],
     keywords: ['whitespace', 'spaces', 'tabs', 'dots', 'trailing'],

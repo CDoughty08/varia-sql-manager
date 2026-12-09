@@ -142,7 +142,7 @@ export interface CatalogPropertySpec {
   /** Folded into another row (the customized logging level, into the logging level's list). */
   readonly hidden?: true
 }
-const singleUser = 'Changes only with SSISDB in single-user mode, as in SSMS.'
+const singleUser = 'Changes only with SSISDB in single-user mode.'
 export const catalogPropertySpecs: readonly CatalogPropertySpec[] = [
   { name: 'ENCRYPTION_ALGORITHM', label: 'Encryption algorithm name', section: 'general', writable: false, locked: singleUser, editor: { kind: 'text' },
     description: 'The algorithm that encrypts sensitive parameter and variable values in the catalog.' },

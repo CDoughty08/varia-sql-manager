@@ -43,7 +43,7 @@ export const documentSettings = [
   {
     key: 'environment.documents.saveWithSpecificEncoding', page: 'environment.documents', group: 'Saving', label: 'Save files with a specific encoding', type: 'boolean', default: false,
     keywords: ['encoding', 'unicode', 'utf-8', 'utf-16', 'bom', 'signature', 'byte order mark'],
-    description: 'Saves every file in Save encoding, converting files read in another encoding. While it is False, a file keeps the encoding it was opened in, and a new query is saved as UTF-8 without a byte order mark: SSMS 22 starts a new query from an empty template that has none.'
+    description: 'Saves every file in Save encoding, converting files read in another encoding. While it is False, a file keeps the encoding it was opened in, and a new query is saved as UTF-8 without a byte order mark.'
   },
   {
     key: 'environment.documents.saveEncoding', page: 'environment.documents', group: 'Saving', label: 'Save encoding', type: 'enum', default: 'utf8bom', enabledBy: 'environment.documents.saveWithSpecificEncoding',

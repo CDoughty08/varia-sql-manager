@@ -98,7 +98,6 @@ public sealed record SsisExecutionTargetCapabilities(
     string Os,
     string Arch,
     string? SsisBand = null,
-    bool Supports32BitRuntime = false,
     IReadOnlyList<string>? InstalledProviders = null,
     IReadOnlyList<string>? InstalledExtensions = null,
     IReadOnlyList<string>? InstalledTools = null,

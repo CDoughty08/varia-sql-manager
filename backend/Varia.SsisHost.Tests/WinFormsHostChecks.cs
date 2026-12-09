@@ -29,6 +29,7 @@ public static class WinFormsHostChecks
         CheckComponentUiEditOkAndCancel(check, sta);
         CheckNonStaPingAndBringToFrontDuringBlockingDialog(check, sta);
         CheckBringToFrontSafeWithoutHwndAndValidation(check, sta);
+        CheckFocusClampingThreadDiscoveryAndLoadDiagnostics(check, sta);
         CheckStrictMatchingUiValidationDisposalAndCaps(check, sta);
     }
 
@@ -272,6 +273,12 @@ public static class WinFormsHostChecks
         check(MockUiControlBoard.DialogShown.Wait(TimeSpan.FromSeconds(5)), "Blocking WinForms Form.ShowDialog() entered modal pump on STA");
         check(MockUiControlBoard.CapturedDialogHandle != IntPtr.Zero, "Blocking WinForms dialog created a real native HWND");
 
+        // Drain the non-droppable winforms.windowReady event emitted when the real dialog HWND appeared.
+        var readyFrame = mainReader.Read();
+        check(readyFrame.HasValue && readyFrame.Value.Header.Kind == FrameKind.Event && readyFrame.Value.Header.Id == 1, "Blocking WinForms open emitted winforms.windowReady EVENT");
+        var readyMap = MsgPackReader.DecodeControl(readyFrame!.Value.Body) as Dictionary<string, object?>;
+        check((string?)readyMap?["type"] == "winforms.windowReady" && (string?)readyMap?["sessionId"] == "sess-blocking-1", "winforms.windowReady event carries matching sessionId");
+
         // 1) PING/PONG stays 100% responsive while STA is blocked in Form.ShowDialog()!
         var sw = Stopwatch.StartNew();
         WriteFrame(toHostServer, FrameKind.Ping, 0, 777, Array.Empty<byte>());
@@ -356,6 +363,131 @@ public static class WinFormsHostChecks
         ExpectInvalid(new Dictionary<string, object?> { ["targetKind"] = "bad", ["targetBand"] = "16.0", ["taskId"] = "x", ["packageXmlBase64"] = "QQ==" }, "invalid targetKind");
         ExpectInvalid(new Dictionary<string, object?> { ["targetKind"] = "task", ["targetBand"] = "14.0", ["taskId"] = "x", ["packageXmlBase64"] = "QQ==" }, "unsupported targetBand");
         ExpectInvalid(new Dictionary<string, object?> { ["targetKind"] = "component", ["targetBand"] = "16.0", ["taskId"] = "x", ["packageXmlBase64"] = "QQ==" }, "component target missing componentId/componentName");
+        ExpectInvalid(new Dictionary<string, object?> { ["targetKind"] = "task", ["targetBand"] = "16.0", ["taskId"] = "x", ["packageXmlBase64"] = "QQ==", ["ownerBounds"] = new Dictionary<string, object?> { ["x"] = 0L, ["y"] = 0L, ["width"] = 0L, ["height"] = 600L } }, "ownerBounds width < 1");
+    }
+
+    private static void CheckFocusClampingThreadDiscoveryAndLoadDiagnostics(Action<bool, string> check, StaDispatcher sta)
+    {
+        // 1. Off-screen window position clamping brings (-32000, -32000) and off-monitor windows back inside monitor work area.
+        var (cx1, cy1, changed1) = Win32WindowFocus.ComputeClampedWindowPosition(-32000, -32000, 640, 480, 0, 0, 1920, 1040);
+        check(changed1 && cx1 >= 0 && cx1 + 640 <= 1920 && cy1 >= 0 && cy1 + 480 <= 1040,
+            "ComputeClampedWindowPosition recenters (-32000, -32000) off-screen dialog inside monitor work area");
+
+        var (cx2, cy2, changed2) = Win32WindowFocus.ComputeClampedWindowPosition(2500, -100, 640, 480, 0, 0, 1920, 1040);
+        check(changed2 && cx2 >= 0 && cx2 + 640 <= 1920 && cy2 >= 0 && cy2 + 480 <= 1040,
+            "ComputeClampedWindowPosition clamps far-right/above-top dialogs back onto monitor work area");
+
+        var (cx3, cy3, changed3) = Win32WindowFocus.ComputeClampedWindowPosition(300, 200, 640, 480, 0, 0, 1920, 1040);
+        check(!changed3 && cx3 == 300 && cy3 == 200,
+            "ComputeClampedWindowPosition leaves already-visible dialogs untouched");
+
+        // 2. Data Flow owner anchor is always on-screen (never -32000, -32000).
+        var anchor = WinFormsEditorRunner.ComputeVisibleAnchorPoint(new WinFormsOwnerBounds(100, 100, 1000, 700));
+        check(anchor.X > -10000 && anchor.Y > -10000,
+            "ComputeVisibleAnchorPoint places invisible ownerHost on-screen over owner bounds");
+
+        // 3. WinFormsModalTracker falls back to EnumThreadWindows (FindVisibleThreadWindow) when CurrentHandle is IntPtr.Zero
+        //    and respects excludedOwnerHwnd.
+        var tracker = new WinFormsModalTracker();
+        var spy = new SpyWin32WindowFocus { FallbackThreadWindow = new IntPtr(0x12345) };
+        var excludedOwner = new IntPtr(0x99999);
+        check(sta.NativeThreadId != 0, "StaDispatcher exposes non-zero Win32 NativeThreadId");
+        check(tracker.TryBeginSession("sess-thread-fallback", sta.NativeThreadId), "Started session with STA NativeThreadId");
+        tracker.SetExcludedOwnerHandle("sess-thread-fallback", excludedOwner);
+        var btf = tracker.TryBringToFront(spy, "sess-thread-fallback");
+        check(
+            btf.Focused && btf.Active && btf.HasWindow
+            && spy.LastDiscoveredThreadId == sta.NativeThreadId
+            && spy.LastExcludedOwnerHwnd == excludedOwner
+            && spy.LastBroughtToFront == new IntPtr(0x12345),
+            "WinFormsModalTracker falls back to FindVisibleThreadWindow on STA thread and skips excludedOwnerHwnd");
+        tracker.EndSession("sess-thread-fallback");
+
+        // 4. Safe load-error formatting surfaces missing assembly simple name without leaking directory paths, data files, or secrets.
+        var fnfDetail = WinFormsEditorRunner.FormatSafeAssemblyLoadDetail(
+            new FileNotFoundException("Missing", @"C:\Users\SecretUser\Private\Microsoft.SqlServer.SQLTaskUI.dll"),
+            "17.0");
+        check(
+            fnfDetail.IndexOf("Microsoft.SqlServer.SQLTaskUI", StringComparison.Ordinal) >= 0
+            && fnfDetail.IndexOf("SecretUser", StringComparison.Ordinal) < 0,
+            "FormatSafeAssemblyLoadDetail surfaces missing assembly name without leaking user paths");
+
+        var csvDetail = WinFormsEditorRunner.FormatSafeAssemblyLoadDetail(
+            new FileNotFoundException("Missing", @"C:\Finance\Payroll_Secret_2026.csv"),
+            "17.0",
+            "MyTopSecretPwd");
+        var secretDetail = WinFormsEditorRunner.FormatSafeAssemblyLoadDetail(
+            new FileNotFoundException("Missing", "MyTopSecretPwd.dll"),
+            "17.0",
+            "MyTopSecretPwd");
+        check(
+            csvDetail.IndexOf("Payroll_Secret", StringComparison.Ordinal) < 0
+            && secretDetail.IndexOf("MyTopSecretPwd", StringComparison.Ordinal) < 0,
+            "FormatSafeAssemblyLoadDetail suppresses non-assembly data filenames (.csv) and scrubs package passwords");
+
+        var bifeDetail = WinFormsEditorRunner.FormatSafeAssemblyLoadDetail(
+            new BadImageFormatException("32-bit", "LegacyX86UI, Version=1.0.0.0"),
+            "17.0");
+        check(
+            bifeDetail.IndexOf("64-bit", StringComparison.Ordinal) >= 0
+            && bifeDetail.IndexOf("LegacyX86UI", StringComparison.Ordinal) >= 0,
+            "FormatSafeAssemblyLoadDetail reports 64-bit requirement on BadImageFormatException");
+
+        // 5. Strict initial dialog placement & transient Win32 class filtering.
+        var (strictX, strictY) = WinFormsEditorRunner.ComputeStrictCenteredDialogPosition(-100, -40, 200, 200, 640, 480, 0, 0, 1920, 1040);
+        check(strictX == 0 && strictY == 0,
+            "ComputeStrictCenteredDialogPosition strictly clamps edge-clipped initial dialogs inside monitor work area");
+        check(
+            Win32WindowFocus.IsTransientSystemWindowClass("tooltips_class32")
+            && Win32WindowFocus.IsTransientSystemWindowClass("ComboLBox")
+            && Win32WindowFocus.IsTransientSystemWindowClass("IME")
+            && !Win32WindowFocus.IsTransientSystemWindowClass("#32770"),
+            "Win32WindowFocus filters transient tooltip/IME/combo classes while allowing real #32770 dialogs");
+
+        // 6. VsShellThemeShim initializes null s_uiShell + DesignerTheme.Light, returns E_NOTIMPL for unhandled methods,
+        //    and DtsDesignServiceProvider.AttachTemporarySite attaches ISite and restores Site=null on dispose.
+        var shimEmitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.ThemeShim");
+        FakeHighContrastSupport.Reset();
+        VsShellThemeShim.EnsureInitializedForType(shimEmitter, typeof(FakeHighContrastSupport));
+        uint outColor = 0;
+        var hrColor = FakeHighContrastSupport.s_uiShell!.GetVSSysColorEx(-202, out outColor);
+        var hrOther = FakeHighContrastSupport.s_uiShell!.UnhandledComMethod();
+        check(
+            FakeHighContrastSupport.s_uiShell is not null
+            && FakeHighContrastSupport.s_designerTheme == FakeHighContrastSupport.DesignerTheme.Light
+            && hrColor == 0
+            && hrOther == unchecked((int)0x80004001),
+            "VsShellThemeShim shims s_uiShell, sets DesignerTheme.Light, serves GetVSSysColorEx, and returns E_NOTIMPL on unhandled methods");
+
+        var sitedTarget = new FakeSitedComponent();
+        var sp = new DtsDesignServiceProvider(shimEmitter, new MockPackage("<DTS:Executable />"));
+        using (DtsDesignServiceProvider.AttachTemporarySite(sitedTarget, sp))
+        {
+            check(sitedTarget.Site is not null && ReferenceEquals(sitedTarget.Site.GetService(typeof(IServiceProvider)), sp),
+                "DtsDesignServiceProvider.AttachTemporarySite exposes IServiceProvider through ISite");
+        }
+        check(sitedTarget.Site is null, "DtsDesignServiceProvider.AttachTemporarySite restores Site to null on dispose");
+    }
+
+    public interface IFakeVsUiShell
+    {
+        int GetVSSysColorEx(int dwSysColIndex, out uint pdwRGBval);
+        int UnhandledComMethod();
+    }
+
+    private static class FakeHighContrastSupport
+    {
+        public enum DesignerTheme { Dark = 0, Light = 1, Default = 2 }
+        public static IFakeVsUiShell? s_uiShell;
+        public static DesignerTheme s_designerTheme;
+        public static void Reset() { s_uiShell = null; s_designerTheme = DesignerTheme.Dark; }
+    }
+
+    private sealed class FakeSitedComponent : System.ComponentModel.IComponent
+    {
+        public System.ComponentModel.ISite? Site { get; set; }
+        public event EventHandler? Disposed { add { } remove { } }
+        public void Dispose() { }
     }
 
     private static void CheckStrictMatchingUiValidationDisposalAndCaps(Action<bool, string> check, StaDispatcher sta)
@@ -622,6 +754,9 @@ public static class WinFormsHostChecks
     {
         public IntPtr LastBroughtToFront { get; private set; }
         public IntPtr LastCloseRequested { get; private set; }
+        public IntPtr FallbackThreadWindow { get; set; }
+        public uint LastDiscoveredThreadId { get; private set; }
+        public IntPtr LastExcludedOwnerHwnd { get; private set; }
 
         public bool IsValidWindow(IntPtr hwnd) => hwnd != IntPtr.Zero;
 
@@ -636,6 +771,17 @@ public static class WinFormsHostChecks
         {
             LastCloseRequested = hwnd;
         }
+
+        public IntPtr FindVisibleThreadWindow(uint nativeThreadId, IntPtr excludeHwnd)
+        {
+            LastDiscoveredThreadId = nativeThreadId;
+            LastExcludedOwnerHwnd = excludeHwnd;
+            return FallbackThreadWindow != IntPtr.Zero && FallbackThreadWindow != excludeHwnd
+                ? FallbackThreadWindow
+                : IntPtr.Zero;
+        }
+
+        public IntPtr ResolveActivePopup(IntPtr hwnd) => hwnd;
     }
 
     private sealed class SingleAssemblyLocator : IManagedDtsLocator

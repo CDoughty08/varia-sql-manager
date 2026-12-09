@@ -564,7 +564,6 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
         readonly os: 'win32' | 'linux' | 'darwin'
         readonly arch: string
         readonly ssisBand?: string
-        readonly supports32BitRuntime?: boolean
         readonly installedProviders?: readonly string[]
         readonly installedExtensions?: readonly string[]
         readonly installedTools?: readonly string[]

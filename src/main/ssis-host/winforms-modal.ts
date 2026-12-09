@@ -57,9 +57,20 @@ export interface WinFormsModalOpenParams {
   readonly applyUpdatedXml: (updatedXml: string) => Promise<{ readonly executableCount?: number }>
 }
 
+export interface WinFormsOwnerBounds {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
 export interface WinFormsModalCoordinatorDeps {
   readonly host?: SsisHostWinFormsClient
   readonly onSessionChanged?: (session: SsisWinFormsActiveSession | null) => void
+  /** Returns the invoking Electron BrowserWindow bounds so native WinForms dialogs center on the right monitor. */
+  readonly getOwnerBounds?: () => WinFormsOwnerBounds | undefined
+  /** Yields Electron foreground focus (e.g. `BrowserWindow.blur()`, NEVER `setEnabled(false)`) so Windows 11 activates WinForms cleanly. */
+  readonly yieldFocus?: () => void
   /** Package XML payloads larger than this UTF-8 byte threshold transfer via PR 1C chunked stage RPC (`ssisHost.stage.*`). */
   readonly inlineThresholdBytes?: number
 }
@@ -188,6 +199,18 @@ export class WinFormsModalCoordinator {
       let openParams: SsisHostMethods['ssisHost.winforms.open']['params']
       let pinnedGeneration: number | undefined
 
+      const rawBounds = this.safeGetOwnerBounds()
+      const ownerBounds = rawBounds && Number.isFinite(rawBounds.x) && Number.isFinite(rawBounds.y)
+        && Number.isFinite(rawBounds.width) && Number.isFinite(rawBounds.height)
+        && rawBounds.width >= 1 && rawBounds.height >= 1
+        ? {
+            x: Math.max(-32768, Math.min(32768, Math.round(rawBounds.x))),
+            y: Math.max(-32768, Math.min(32768, Math.round(rawBounds.y))),
+            width: Math.max(1, Math.min(16384, Math.round(rawBounds.width))),
+            height: Math.max(1, Math.min(16384, Math.round(rawBounds.height)))
+          }
+        : undefined
+
       if (xmlBytes.byteLength > this.inlineThresholdBytes) {
         const staged = await host.stageSnapshot(xmlBytes, { kind: 'package', targetBand: effectiveBand })
         if (handle.forced) return await forcedPromise
@@ -204,7 +227,8 @@ export class WinFormsModalCoordinator {
           ...(params.taskRefId ? { taskRefId: params.taskRefId } : {}),
           ...(params.taskName ? { taskName: params.taskName } : {}),
           ...(params.componentId ? { componentId: params.componentId } : {}),
-          ...(params.componentName ? { componentName: params.componentName } : {})
+          ...(params.componentName ? { componentName: params.componentName } : {}),
+          ...(ownerBounds ? { ownerBounds } : {})
         }
       } else {
         openParams = {
@@ -218,16 +242,29 @@ export class WinFormsModalCoordinator {
           ...(params.taskRefId ? { taskRefId: params.taskRefId } : {}),
           ...(params.taskName ? { taskName: params.taskName } : {}),
           ...(params.componentId ? { componentId: params.componentId } : {}),
-          ...(params.componentName ? { componentName: params.componentName } : {})
+          ...(params.componentName ? { componentName: params.componentName } : {}),
+          ...(ownerBounds ? { ownerBounds } : {})
         }
       }
 
-      this.updateSessionState(handle, 'open')
+      // H1: Yield Electron foreground focus BEFORE launching WinForms so Windows 11 lets Varia.SsisHost take focus
+      // cleanly on dialog show, and never blur again after winforms.windowReady (which would race with BringToFront).
+      this.safeYieldFocus()
 
+      // Keep session in 'opening' until Varia.SsisHost emits winforms.windowReady proving a real visible HWND exists.
       const hostOutcomePromise = host.openWinForms(openParams, {
         ...(pinnedGeneration !== undefined ? { generation: pinnedGeneration } : {}),
         targetBand: effectiveBand,
-        onSent: (_id, gen) => { handle.generation = gen }
+        onSent: (_id, gen) => { handle.generation = gen },
+        onEvent: event => {
+          if (!event || typeof event !== 'object') return
+          const ev = event as { readonly type?: unknown; readonly sessionId?: unknown }
+          if (ev.type === 'winforms.windowReady'
+            && (ev.sessionId === undefined || ev.sessionId === sessionId)
+            && handle.session.state === 'opening') {
+            this.updateSessionState(handle, 'open')
+          }
+        }
       })
       // Prevent unhandled rejection when forceClose() wins the race before host teardown rejects hostOutcomePromise.
       hostOutcomePromise.catch(() => {})
@@ -293,11 +330,16 @@ export class WinFormsModalCoordinator {
     if (!current || !host || !host.supported) {
       return { focused: false, active: false, hasWindow: false }
     }
+    this.safeYieldFocus()
     try {
-      return await host.bringWinFormsToFront(
+      const res = await host.bringWinFormsToFront(
         { sessionId: current.session.sessionId },
         current.generation !== undefined ? { generation: current.generation } : {}
       )
+      if (res.hasWindow && current.session.state === 'opening') {
+        this.updateSessionState(current, 'open')
+      }
+      return res
     } catch {
       return { focused: false, active: this.pending === current, hasWindow: false }
     }
@@ -357,6 +399,22 @@ export class WinFormsModalCoordinator {
     const next: SsisWinFormsActiveSession = { ...handle.session, state }
     handle.session = next
     this.emitSession(next)
+  }
+
+  private safeGetOwnerBounds(): WinFormsOwnerBounds | undefined {
+    try {
+      return this.deps.getOwnerBounds?.()
+    } catch {
+      return undefined
+    }
+  }
+
+  private safeYieldFocus(): void {
+    try {
+      this.deps.yieldFocus?.()
+    } catch {
+      // Never block WinForms activation if window blur throws.
+    }
   }
 
   private emitSession(session: SsisWinFormsActiveSession | null): void {

@@ -51,7 +51,6 @@ public sealed class RemotePolicyConfig
     public long MaxStagedPayloadBytes { get; set; } = DefaultMaxStagedPayloadBytes;
     public int MaxRunDurationSeconds { get; set; } = DefaultMaxRunDurationSeconds;
     public int IdleTimeoutSeconds { get; set; } = DefaultIdleTimeoutSeconds;
-    public bool Allow32BitRuntime { get; set; }
     public bool AllowRemoteWinForms { get; set; }
     public bool AllowLanBind { get; set; }
     public bool AllowExecuteProcess { get; set; }
@@ -223,7 +222,6 @@ public sealed class RemotePolicyConfig
             MaxStagedPayloadBytes,
             MaxRunDurationSeconds,
             IdleTimeoutSeconds,
-            Allow32BitRuntime,
             AllowRemoteWinForms,
             AllowLanBind,
             AllowExecuteProcess,
@@ -475,7 +473,6 @@ public sealed class ValidatedRemotePolicy
         long maxStagedPayloadBytes,
         int maxRunDurationSeconds,
         int idleTimeoutSeconds,
-        bool allow32BitRuntime,
         bool allowRemoteWinForms,
         bool allowLanBind,
         bool allowExecuteProcess,
@@ -500,7 +497,6 @@ public sealed class ValidatedRemotePolicy
         MaxStagedPayloadBytes = maxStagedPayloadBytes;
         MaxRunDurationSeconds = maxRunDurationSeconds;
         IdleTimeoutSeconds = idleTimeoutSeconds;
-        Allow32BitRuntime = allow32BitRuntime;
         AllowRemoteWinForms = allowRemoteWinForms;
         AllowLanBind = allowLanBind;
         AllowExecuteProcess = allowExecuteProcess;
@@ -526,7 +522,6 @@ public sealed class ValidatedRemotePolicy
     public long MaxStagedPayloadBytes { get; }
     public int MaxRunDurationSeconds { get; }
     public int IdleTimeoutSeconds { get; }
-    public bool Allow32BitRuntime { get; }
     public bool AllowRemoteWinForms { get; }
     public bool AllowLanBind { get; }
     public bool AllowExecuteProcess { get; }

@@ -148,7 +148,9 @@ export default function WinFormsOverlay({
         </div>
 
         <p className="field-note" id="ssis-winforms-desc">
-          The native Windows SSIS editor is open in a separate dialog window. Editing inside SSIS Studio is paused while the WinForms dialog is open so package XML stays consistent.
+          {session.state === 'opening'
+            ? 'Starting the native Windows SSIS editor window… Editing inside SSIS Studio is paused until the dialog closes.'
+            : 'The native Windows SSIS editor is open in a separate dialog window. Editing inside SSIS Studio is paused while the WinForms dialog is open so package XML stays consistent.'}
         </p>
 
         <p className="field-note">

@@ -79,6 +79,8 @@ describe('schedule encoding, sentences and runs', () => {
     expect(errors({ activeEndDate: 20251231 })).toEqual(['endDate'])
     expect(warnings({ freqType: freq.monthly, freqInterval: 30, freqRecurrenceFactor: 1 })).toEqual(['days'])
     expect(warnings({ freqType: freq.once, activeStartDate: 20261101 })).toEqual(['startDate'])
+    expect(scheduleProblems(fields({ freqType: freq.daily, freqInterval: 101 }), now).filter(problem => problem.severity === 'warning'))
+      .toEqual([{ field: 'interval', severity: 'warning', message: 'More than 100 days is outside the usual range; SQL Server Agent accepts it and runs it as set.' }])
     expect(warnings({ freqSubdayType: subday.hours, freqSubdayInterval: 1, activeStartTime: 220000, activeEndTime: 20000 })).toEqual(['endTime'])
     expect(timingProblem(fields())).toBeUndefined()
     expect(timingProblem(fields({ freqType: freq.once, freqInterval: 1 }))).toContain('one-time')

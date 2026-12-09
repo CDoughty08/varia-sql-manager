@@ -43,7 +43,6 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
   const [bindAddress, setBindAddress] = useState('127.0.0.1')
   const [port, setPort] = useState('47921')
   const [allowLanBind, setAllowLanBind] = useState(false)
-  const [allow32Bit, setAllow32Bit] = useState(false)
   const [allowWinForms, setAllowWinForms] = useState(false)
   const [allowExecuteProcess, setAllowExecuteProcess] = useState(false)
   const [maxConcurrentRuns, setMaxConcurrentRuns] = useState('2')
@@ -75,7 +74,6 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
     setBindAddress(next.policy.bindAddress)
     setPort(String(next.policy.port))
     setAllowLanBind(next.policy.allowLanBind)
-    setAllow32Bit(next.policy.allow32BitRuntime)
     setAllowWinForms(next.policy.allowRemoteWinForms)
     setAllowExecuteProcess(next.policy.allowExecuteProcess)
     setMaxConcurrentRuns(String(next.policy.maxConcurrentRuns))
@@ -107,7 +105,6 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
             port: 47921,
             mode: 'userSession',
             allowLanBind: false,
-            allow32BitRuntime: false,
             allowRemoteWinForms: false,
             allowExecuteProcess: false,
             maxConcurrentRuns: 2,
@@ -175,7 +172,6 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         bindAddress: bindAddress.trim() || '127.0.0.1',
         port: parsedPort,
         allowLanBind,
-        allow32BitRuntime: allow32Bit,
         allowRemoteWinForms: allowWinForms,
         allowExecuteProcess,
         maxConcurrentRuns: parsedRuns,
@@ -542,14 +538,6 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
           </div>
           <div className="options-row-controls">
             <Switch id="ssis-rhost-lan" checked={allowLanBind} disabled={busy} onChange={setAllowLanBind} />
-          </div>
-        </div>
-        <div className="options-form-row">
-          <div className="options-row-meta">
-            <label className="options-label" htmlFor="ssis-rhost-x86">Allow 32-bit SSIS runtime (ACE/Excel legacy drivers)</label>
-          </div>
-          <div className="options-row-controls">
-            <Switch id="ssis-rhost-x86" checked={allow32Bit} disabled={busy} onChange={setAllow32Bit} />
           </div>
         </div>
         <div className="options-form-row">

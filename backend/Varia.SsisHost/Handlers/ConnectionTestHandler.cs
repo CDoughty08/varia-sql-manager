@@ -791,6 +791,7 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
             try
             {
                 var asm = runtimeLoader.LoadBand(band);
+                ManagedDtsPackageLoader.WarmExtensionRegistries(asm);
                 var pkgType = asm.GetType("Microsoft.SqlServer.Dts.Runtime.Package", throwOnError: false);
                 if (pkgType is null)
                 {

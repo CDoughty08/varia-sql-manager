@@ -165,7 +165,6 @@ export class LocalWindowsExecutionProvider implements ISsisExecutionProvider {
       os: normalizeOs(this.platform),
       arch,
       ...(ssisBand ? { ssisBand } : {}),
-      supports32BitRuntime: this.host.supported,
       supportsWindowsAuth: this.host.supported,
       supportsMsdtc: this.host.supported,
       supportsUnixOdbc: false,

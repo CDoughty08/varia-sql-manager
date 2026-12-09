@@ -479,7 +479,6 @@ function parseCapabilitiesPayload(raw: Record<string, unknown> | undefined): Ssi
     ssisBands,
     ...(typeof raw.highestSsisBand === 'string' && raw.highestSsisBand ? { highestSsisBand: raw.highestSsisBand } : {}),
     supports64BitRuntime: Boolean(raw.supports64BitRuntime),
-    supports32BitRuntime: Boolean(raw.supports32BitRuntime),
     installedOleDbProviders: stringArray(raw.installedOleDbProviders),
     installedExtensions: stringArray(raw.installedExtensions),
     msdtcAvailable: Boolean(raw.msdtcAvailable),
@@ -527,6 +526,11 @@ function validateStoredHostRecord(raw: unknown): StoredRemoteHostRecord | null {
   if (rec.transport === 'ssh-tunnel') {
     const parsedSsh = ssisRemoteHostSshConfigSchema.safeParse(rec.ssh)
     if (!parsedSsh.success) return null
+  }
+  if (rec.capabilities && typeof rec.capabilities === 'object' && !Array.isArray(rec.capabilities)) {
+    const caps = { ...(rec.capabilities as Record<string, unknown>) }
+    delete caps.supports32BitRuntime
+    rec.capabilities = caps
   }
   return rec as unknown as StoredRemoteHostRecord
 }
@@ -1332,7 +1336,6 @@ const DEFAULT_LOCAL_POLICY: SsisLocalRemoteHostPolicy = {
   port: 47921,
   mode: 'userSession',
   allowLanBind: false,
-  allow32BitRuntime: false,
   allowRemoteWinForms: false,
   allowExecuteProcess: false,
   maxConcurrentRuns: 2,
@@ -1546,7 +1549,6 @@ export class LocalWindowsRemoteHostManager {
       port: typeof raw.port === 'number' && Number.isInteger(raw.port) ? raw.port : DEFAULT_LOCAL_POLICY.port,
       mode: raw.mode === 'windowsService' ? 'windowsService' : 'userSession',
       allowLanBind: Boolean(raw.allowLanBind),
-      allow32BitRuntime: Boolean(raw.allow32BitRuntime),
       allowRemoteWinForms: Boolean(raw.allowRemoteWinForms),
       allowExecuteProcess: Boolean(raw.allowExecuteProcess),
       maxConcurrentRuns: typeof raw.maxConcurrentRuns === 'number' ? raw.maxConcurrentRuns : DEFAULT_LOCAL_POLICY.maxConcurrentRuns,
@@ -1698,7 +1700,6 @@ export class LocalWindowsRemoteHostManager {
       port: input.port !== undefined ? input.port : current.port,
       mode: input.mode !== undefined ? input.mode : current.mode,
       allowLanBind: nextAllowLan,
-      allow32BitRuntime: input.allow32BitRuntime !== undefined ? input.allow32BitRuntime : current.allow32BitRuntime,
       allowRemoteWinForms: input.allowRemoteWinForms !== undefined ? input.allowRemoteWinForms : current.allowRemoteWinForms,
       allowExecuteProcess: input.allowExecuteProcess !== undefined ? input.allowExecuteProcess : current.allowExecuteProcess,
       maxConcurrentRuns: input.maxConcurrentRuns !== undefined ? input.maxConcurrentRuns : current.maxConcurrentRuns,
@@ -1706,11 +1707,13 @@ export class LocalWindowsRemoteHostManager {
       allowedRoots: nextRoots
     }
 
-    // Preserve all unknown/admin-configured top-level fields (e.g. blockedTargetHosts, mappedUserSid, maxStagedPayloadBytes, etc.).
+    // Preserve all unknown/admin-configured top-level fields (e.g. blockedTargetHosts, mappedUserSid, maxStagedPayloadBytes, etc.),
+    // while removing the retired allow32BitRuntime key on save.
     const merged: Record<string, unknown> = {
       ...existingRaw,
       ...next
     }
+    delete merged.allow32BitRuntime
 
     await mkdir(this.dataDir, { recursive: true })
     await writeJsonAtomic(this.policyPath, merged, 256 * 1024, 'Remote host policy exceeds size limit.', { mode: 0o600 })
