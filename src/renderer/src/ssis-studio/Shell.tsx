@@ -2,8 +2,13 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewReadyEvent, type IDockviewPanelHeaderProps, type IDockviewPanelProps } from 'dockview-react'
 import type { SsisRecentView, SsisScriptNode, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
+import { defaultSsisLayout, emptySsisLayoutState, mergeHiddenSsisPopoutLayout, parseSsisLayout, ssisDockReference, ssisHidesHeader, ssisPaneIds, ssisPaneTitles, withoutSsisHeaderState, type SsisLayoutState, type SsisPaneId, type SsisPopoutPaneId, type SsisWorkspaceLayout } from '../../../shared/ssis-studio/layouts'
 import type { ThemeType } from '../../../shared/theme/types'
+import type { SsisShellHost } from '../contributions/shell'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import DockShell, { type PanelPlacementDefaults, type ReturnLocation, type WorkspaceShellHandle } from '../dock/DockShell'
+import EmptyState from '../kit/EmptyState'
+import PaneMenuButton from '../PaneMenuButton'
 import { countLiveSqlConnections } from '../services/connection-availability'
 import Icon from '../Icon'
 import ConnectionManagerEditor from './ConnectionManagerEditor'
@@ -49,6 +54,8 @@ export interface SsisStudioShellProps {
   readonly onManageVault?: () => void
   /** Optional observer for layout change events (fires only while active). */
   readonly onActiveLayoutChange?: () => void
+  /** Registers SSIS Studio's outer `DockShell` command host while mounted. */
+  readonly onShellHost?: (host: SsisShellHost | null) => void
 }
 
 interface SsisShellState {
@@ -99,7 +106,7 @@ function formatTargetVersion(version: string): string {
   return version
 }
 
-function SsisExplorerPanel(_props: IDockviewPanelProps) {
+function SsisExplorerPane() {
   const shell = useContext(SsisShellContext)!
   const { ssisStudio } = useWorkbench()
   const workspace = useServiceSelector(ssisStudio, s => s.workspace)
@@ -740,9 +747,18 @@ function SsisEnvMatrixPanel(props: IDockviewPanelProps<{ readonly projectId: str
   />
 }
 
-function SsisVariablesPanel(props: IDockviewPanelProps<{ readonly projectId?: string; readonly packageId: string; readonly packageName: string }>) {
+function SsisVariablesContent({
+  projectId,
+  packageId,
+  packageName,
+  onRequestClose
+}: {
+  readonly projectId?: string
+  readonly packageId: string
+  readonly packageName: string
+  readonly onRequestClose: () => void
+}) {
   const { ssisStudio } = useWorkbench()
-  const { projectId, packageId, packageName } = props.params
   const dirtyDisposerRef = useRef<{ dispose(): void } | null>(null)
   const revisionRef = useRef(0)
 
@@ -769,11 +785,6 @@ function SsisVariablesPanel(props: IDockviewPanelProps<{ readonly projectId?: st
   const saveVariables = useCallback((input: Parameters<typeof ssisStudio.savePackageVariables>[0]) => ssisStudio.savePackageVariables(input), [ssisStudio])
   const evaluateExpression = useCallback((input: Parameters<typeof ssisStudio.evaluateExpression>[0]) => ssisStudio.evaluateExpression(input), [ssisStudio])
   const confirmDirtyReload = useCallback(() => ssisStudio.confirmDirtyDocument(`ssis-vars:${packageId}`), [packageId, ssisStudio])
-  const handleClose = useCallback(() => {
-    void ssisStudio.confirmDirtyDocument(`ssis-vars:${packageId}`).then(ok => {
-      if (ok) props.api.close()
-    })
-  }, [packageId, props.api, ssisStudio])
 
   return <VariablesDock
     projectId={projectId}
@@ -784,37 +795,48 @@ function SsisVariablesPanel(props: IDockviewPanelProps<{ readonly projectId?: st
     evaluateExpression={evaluateExpression}
     onDirtyChange={handleDirtyChange}
     onConfirmDirtyReload={confirmDirtyReload}
-    onClose={handleClose}
+    onClose={onRequestClose}
   />
 }
 
-function SsisVariablesTab({ api, params }: IDockviewPanelHeaderProps<{ readonly packageId: string; readonly packageName: string }>) {
-  const { ssisStudio } = useWorkbench()
-  const docId = `ssis-vars:${params.packageId}`
-  const dirty = useServiceSelector(ssisStudio, s => s.dirtyDocuments.some(doc => doc.id === docId))
-  const title = api.title ?? `Variables — ${params.packageName}`
-  return <div className="ssis-pkg-tab">
-    <span className="ssis-pkg-tab-title">{title}</span>
-    {dirty && <span className="ssis-tab-dirty-dot" title="Unsaved variable changes" aria-label="Unsaved changes" />}
-    <button
-      type="button"
-      className="ssis-pkg-tab-close"
-      aria-label={`Close ${title}`}
-      title={`Close ${title}`}
-      onPointerDown={event => event.stopPropagation()}
-      onClick={event => {
-        event.stopPropagation()
-        void ssisStudio.confirmDirtyDocument(docId).then(ok => {
-          if (ok) api.close()
-        })
-      }}
-    >
-      <Icon name="close" />
-    </button>
-  </div>
+function SsisVariablesPane({
+  mounted,
+  openEpoch,
+  target,
+  onRequestClose
+}: {
+  readonly mounted: boolean
+  readonly openEpoch: number
+  readonly target: { readonly projectId?: string; readonly packageId: string; readonly packageName: string } | null
+  readonly onRequestClose: () => void
+}) {
+  if (!mounted) return null
+  if (!target) {
+    return <section className="ssis-variables-dock" aria-label="Package Variables">
+      <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
+        <div className="ssis-dock-title-group">
+          <Icon name="ssis-expression" />
+          <strong className="ssis-dock-title">Package Variables</strong>
+        </div>
+        <div className="ssis-toolbar-grow" />
+        <button type="button" className="ui-button icon-button" title="Close Variables dock" aria-label="Close Variables" onClick={onRequestClose}>
+          <Icon name="close" />
+        </button>
+        <PaneMenuButton workspace="ssis" pane="variables" />
+      </div>
+      <EmptyState className="ssis-variables-empty" icon="ssis-expression" title="No package selected." detail="Open an SSIS package to view and edit its variables." />
+    </section>
+  }
+  return <SsisVariablesContent
+    key={`${target.packageId}:${openEpoch}`}
+    projectId={target.projectId}
+    packageId={target.packageId}
+    packageName={target.packageName}
+    onRequestClose={onRequestClose}
+  />
 }
 
-function SsisSearchPanel(_props: IDockviewPanelProps) {
+function SsisSearchPane({ onRequestClose }: { readonly onRequestClose: () => void }) {
   const { ssisStudio } = useWorkbench()
   const searchMode = useServiceSelector(ssisStudio, s => s.searchMode)
   const searchQuery = useServiceSelector(ssisStudio, s => s.searchQuery)
@@ -851,7 +873,7 @@ function SsisSearchPanel(_props: IDockviewPanelProps) {
     onRunSearch={options => { void ssisStudio.runSolutionSearch(options) }}
     onNavigate={match => ssisStudio.navigateToSearchTarget(match.target, match)}
     onFindReferencesForSymbol={(symbol, kind) => { void ssisStudio.runFindAllReferences(symbol, kind) }}
-    onClose={() => ssisStudio.closeSearchDock()}
+    onClose={onRequestClose}
   />
 }
 
@@ -985,12 +1007,9 @@ function SsisSemanticDiffTab({ api }: IDockviewPanelHeaderProps) {
 }
 
 const components = {
-  ssisExplorer: SsisExplorerPanel,
   ssisStart: SsisStartPanel,
   ssisProjectParams: SsisProjectParamsPanel,
   ssisEnvMatrix: SsisEnvMatrixPanel,
-  ssisVariables: SsisVariablesPanel,
-  ssisSearch: SsisSearchPanel,
   ssisPackage: SsisPackagePanel,
   ssisScript: SsisScriptPanel,
   ssisSemanticDiff: SsisSemanticDiffPanel
@@ -1000,14 +1019,13 @@ const tabComponents = {
   ssisPackageTab: SsisPackageTab,
   ssisScriptTab: SsisScriptTab,
   ssisProjectParamsTab: SsisProjectParamsTab,
-  ssisVariablesTab: SsisVariablesTab,
   ssisSemanticDiffTab: SsisSemanticDiffTab
 }
 
 function syncSinglePanelHeaders(api: DockviewApi): void {
   for (const group of api.groups) {
-    // Keep bottom tool dock headers (Variables / Search) and Semantic Diff tab headers visible so close buttons remain accessible.
-    const keepHeaderVisible = group.panels.some(p => p.id === 'ssis-variables-dock' || p.id === 'ssis-search-dock' || p.id === 'ssis-semantic-diff')
+    // Keep Semantic Diff tab header visible so its close button remains accessible.
+    const keepHeaderVisible = group.panels.some(p => p.id === 'ssis-semantic-diff')
     const hide = group.panels.length <= 1 && !keepHeaderVisible
     if (group.header.hidden !== hide) {
       group.header.hidden = hide
@@ -1327,9 +1345,11 @@ export default function SsisStudioShell({
   onOpenStandalone,
   onOpenRecent,
   onManageVault,
-  onActiveLayoutChange
+  onActiveLayoutChange,
+  onShellHost
 }: SsisStudioShellProps) {
-  const { theme, connections, platform, ssisStudio } = useWorkbench()
+  const workbench = useWorkbench()
+  const { theme, connections, platform, ssisStudio, ssisPanes } = workbench
   const themeType = useServiceSelector(theme, s => s.active.type)
   const liveConnections = useServiceSnapshot(connections)
   const liveConnectionCount = countLiveSqlConnections(liveConnections)
@@ -1345,11 +1365,17 @@ export default function SsisStudioShell({
   const semanticDiffOpen = useServiceSelector(ssisStudio, s => s.semanticDiffOpen)
   const semanticDiffSeq = useServiceSelector(ssisStudio, s => s.semanticDiffSeq)
   const searchDockOpen = useServiceSelector(ssisStudio, s => s.searchDockOpen)
-  const searchMode = useServiceSelector(ssisStudio, s => s.searchMode)
   const pendingNavigationTarget = useServiceSelector(ssisStudio, s => s.pendingNavigationTarget)
   const openVariablesRequest = useServiceSelector(ssisStudio, s => s.openVariablesRequest)
+  const variablesLocation = useServiceSelector(ssisPanes, () => ssisPanes.location('variables'))
+  const searchLocation = useServiceSelector(ssisPanes, () => ssisPanes.location('search'))
   const [localNotice, setLocalNotice] = useState('')
   const [dockReady, setDockReady] = useState(false)
+  const [variablesTarget, setVariablesTarget] = useState<{ readonly projectId?: string; readonly packageId: string; readonly packageName: string } | null>(null)
+  const variablesTargetRef = useRef(variablesTarget)
+  variablesTargetRef.current = variablesTarget
+  const [variablesEpoch, setVariablesEpoch] = useState(1)
+  const outerShellRef = useRef<WorkspaceShellHandle<SsisPaneId> | null>(null)
   const dockApiRef = useRef<DockviewApi | null>(null)
   const activeRef = useRef(active)
   activeRef.current = active
@@ -1357,6 +1383,8 @@ export default function SsisStudioShell({
   onLayoutRef.current = onActiveLayoutChange
   const subscriptionRef = useRef<{ dispose(): void } | null>(null)
   const prevSolutionKeyRef = useRef<string>('')
+  const prevVariablesLocationRef = useRef(variablesLocation)
+  const prevSearchLocationRef = useRef(searchLocation)
 
   const recentViews = useMemo<readonly SsisRecentView[]>(() => {
     if (recentEntries && recentEntries.length > 0) {
@@ -1447,43 +1475,108 @@ export default function SsisStudioShell({
   }, [])
 
   const openPackageVariables = useCallback((projectId: string | undefined, packageId: string, packageName: string) => {
-    const api = dockApiRef.current
-    if (!api) return
-    const panelId = 'ssis-variables-dock'
-    const existing = api.getPanel(panelId)
-    if (existing) {
-      const currentParams = existing.params as { readonly packageId?: string } | undefined
-      if (currentParams?.packageId && currentParams.packageId !== packageId) {
-        const currentDocId = `ssis-vars:${currentParams.packageId}`
-        void ssisStudio.confirmDirtyDocument(currentDocId).then(ok => {
-          if (!ok) return
-          const panelNow = dockApiRef.current?.getPanel(panelId)
-          if (!panelNow) return
-          panelNow.api.updateParameters({ projectId, packageId, packageName })
-          panelNow.api.setTitle(`Variables — ${packageName}`)
-          panelNow.api.setActive()
-        })
-        return
-      }
-      existing.api.updateParameters({ projectId, packageId, packageName })
-      existing.api.setTitle(`Variables — ${packageName}`)
-      existing.api.setActive()
+    const outer = outerShellRef.current
+    const current = variablesTargetRef.current
+    const isOpen = ssisPanes.location('variables') !== 'closed'
+    if (isOpen && current?.packageId && current.packageId !== packageId) {
+      const currentDocId = `ssis-vars:${current.packageId}`
+      void ssisStudio.confirmDirtyDocument(currentDocId).then(ok => {
+        if (!ok) return
+        setVariablesTarget({ projectId, packageId, packageName })
+        setVariablesEpoch(epoch => epoch + 1)
+        outerShellRef.current?.reveal('variables', { raise: true })
+      })
       return
     }
-    const refPanel = api.getPanel('ssis-start')
-    api.addPanel({
-      id: panelId,
-      title: `Variables — ${packageName}`,
-      component: 'ssisVariables',
-      tabComponent: 'ssisVariablesTab',
-      renderer: 'always',
-      minimumHeight: 160,
-      initialHeight: 230,
-      params: { projectId, packageId, packageName },
-      ...(refPanel ? { position: { referencePanel: refPanel, direction: 'below' } } : {})
-    })
-    syncSinglePanelHeaders(api)
+    if (!isOpen || current?.packageId !== packageId || current?.packageName !== packageName || current?.projectId !== projectId) {
+      setVariablesTarget({ projectId, packageId, packageName })
+      setVariablesEpoch(epoch => epoch + 1)
+    }
+    outer?.reveal('variables', { raise: true })
+  }, [ssisPanes, ssisStudio])
+
+  // Increment open epoch whenever the outer Variables pane transitions to closed so confirming Discard remounts clean state.
+  useEffect(() => {
+    const prev = prevVariablesLocationRef.current
+    prevVariablesLocationRef.current = variablesLocation
+    if (prev !== 'closed' && variablesLocation === 'closed') {
+      setVariablesEpoch(epoch => epoch + 1)
+    }
+  }, [variablesLocation])
+
+  // Bidirectional sync between outer `search` pane location and `ssisStudio.searchDockOpen`.
+  useEffect(() => {
+    const prev = prevSearchLocationRef.current
+    prevSearchLocationRef.current = searchLocation
+    if (prev !== 'closed' && searchLocation === 'closed' && ssisStudio.getSnapshot().searchDockOpen) {
+      ssisStudio.closeSearchDock()
+    } else if (prev === 'closed' && searchLocation !== 'closed' && !ssisStudio.getSnapshot().searchDockOpen) {
+      ssisStudio.openSearchDock({ mode: 'search' })
+    }
+  }, [searchLocation, ssisStudio])
+
+  const beforeOuterClose = useCallback(async (paneId: SsisPaneId): Promise<boolean> => {
+    if (paneId === 'variables') {
+      const target = variablesTargetRef.current
+      if (target?.packageId) {
+        return await ssisStudio.confirmDirtyDocument(`ssis-vars:${target.packageId}`)
+      }
+    }
+    return true
   }, [ssisStudio])
+
+  const ssisShellHost = useMemo<SsisShellHost>(() => ({
+    reveal: (pane, options) => {
+      if (pane === 'search') {
+        if (!ssisStudio.getSnapshot().searchDockOpen) ssisStudio.openSearchDock({ mode: 'search' })
+        outerShellRef.current?.reveal('search', options)
+        return
+      }
+      if (pane === 'variables' && !variablesTargetRef.current) {
+        const snap = ssisStudio.getSnapshot()
+        const activePkg = snap.openPackages.find(p => p.id === snap.activePackageId) ?? snap.openPackages[0]
+        if (activePkg) {
+          setVariablesTarget({ projectId: activePkg.projectId, packageId: activePkg.id, packageName: activePkg.name })
+          setVariablesEpoch(epoch => epoch + 1)
+        } else if (snap.workspace.standalonePackage) {
+          setVariablesTarget({ packageId: snap.workspace.standalonePackage.id, packageName: snap.workspace.standalonePackage.name })
+          setVariablesEpoch(epoch => epoch + 1)
+        } else {
+          const loaded = snap.workspace.projects.find(p => p.state === 'loaded' && p.packages.length > 0)
+          const pkg = loaded?.packages[0]
+          if (loaded && pkg) {
+            setVariablesTarget({ projectId: loaded.id, packageId: pkg.id, packageName: pkg.name })
+            setVariablesEpoch(epoch => epoch + 1)
+          }
+        }
+      }
+      outerShellRef.current?.reveal(pane, options)
+    },
+    manageLayouts: mode => outerShellRef.current?.manage(mode),
+    resetLayout: () => outerShellRef.current?.reset(),
+    closePane: pane => outerShellRef.current?.close(pane),
+    paneLocation: pane => outerShellRef.current?.location(pane) ?? 'closed',
+    dockPaneAt: (pane, side) => outerShellRef.current?.dockAt(pane, side),
+    tabPaneWith: (pane, other) => outerShellRef.current?.tabWith(pane, other),
+    movePaneToWindow: pane => outerShellRef.current?.moveToWindow(pane),
+    movePaneToMainWindow: pane => outerShellRef.current?.moveToMainWindow(pane),
+    // SSIS popouts enable in PR 5 once unified popout WebGL budgeting lands.
+    canPopOut: () => false
+  }), [ssisStudio])
+
+  useEffect(() => {
+    if (!onShellHost) return
+    onShellHost(ssisShellHost)
+    return () => onShellHost(null)
+  }, [onShellHost, ssisShellHost])
+
+  useEffect(() => {
+    const attached = workbench.attachLayoutHost({
+      flushLayout: async () => { await outerShellRef.current?.flush(true) },
+      layoutCloseCancelled: () => { outerShellRef.current?.closeCancelled() }
+    })
+    return () => attached.dispose()
+  }, [workbench])
 
   // React to Solution Explorer node activation via incrementing activation sequence so re-clicking already-open
   // items (Project.params, Connection Managers, packages, scripts) always focuses their panel (P1-09), while
@@ -1545,8 +1638,8 @@ export default function SsisStudioShell({
     const api = dockApiRef.current
     if (!api) return
     const nextSolutionKey = workspace.kind === 'none' ? '' : `${workspace.kind}:${workspace.solutionId ?? ''}`
-    const solutionSwitched = workspace.kind === 'none'
-      || (prevSolutionKeyRef.current !== '' && prevSolutionKeyRef.current !== nextSolutionKey)
+    const leftOpenSolution = prevSolutionKeyRef.current !== '' && prevSolutionKeyRef.current !== nextSolutionKey
+    const solutionSwitched = workspace.kind === 'none' || leftOpenSolution
     prevSolutionKeyRef.current = nextSolutionKey
     const loadedProjectIds = new Set(workspace.projects.filter(p => p.state === 'loaded').map(p => p.id))
     const validPackageIds = new Set<string>()
@@ -1557,14 +1650,23 @@ export default function SsisStudioShell({
       }
     }
 
+    // Prune stale outer tool panes (Variables / Search) on actual solution switch/close or project unload/lock.
+    if (leftOpenSolution) {
+      outerShellRef.current?.forceClose('variables')
+      setVariablesTarget(null)
+      outerShellRef.current?.forceClose('search')
+      if (ssisStudio.getSnapshot().searchDockOpen) ssisStudio.closeSearchDock()
+    } else if (variablesTargetRef.current?.packageId && !validPackageIds.has(variablesTargetRef.current.packageId)) {
+      outerShellRef.current?.forceClose('variables')
+      setVariablesTarget(null)
+    }
+
     let removedAny = false
     for (const panel of [...api.panels]) {
       if (solutionSwitched) {
         if (
           panel.id.startsWith('ssis-params-')
           || panel.id.startsWith('ssis-env-matrix-')
-          || panel.id === 'ssis-variables-dock'
-          || panel.id === 'ssis-search-dock'
           || panel.id === 'ssis-script'
           || panel.id === 'ssis-semantic-diff'
         ) {
@@ -1583,16 +1685,10 @@ export default function SsisStudioShell({
           api.removePanel(panel)
           removedAny = true
         }
-      } else if (panel.id === 'ssis-variables-dock') {
-        const params = panel.params as { readonly packageId?: string } | undefined
-        if (params?.packageId && !validPackageIds.has(params.packageId)) {
-          api.removePanel(panel)
-          removedAny = true
-        }
       }
     }
     if (removedAny) syncSinglePanelHeaders(api)
-  }, [workspace])
+  }, [workspace, ssisStudio])
 
   const contextValue = useMemo<SsisShellState>(() => ({
     active,
@@ -1749,37 +1845,14 @@ export default function SsisStudioShell({
   }, [dockReady, semanticDiffOpen, semanticDiffSeq])
 
   useEffect(() => {
-    const api = dockApiRef.current
-    if (!api) return
-    const existing = api.getPanel('ssis-search-dock')
-    if (!searchDockOpen) {
-      if (existing) existing.api.close()
-      syncSinglePanelHeaders(api)
-      return
+    const outer = outerShellRef.current
+    if (!outer) return
+    if (searchDockOpen) {
+      outer.reveal('search', { raise: true })
+    } else if (outer.location('search') !== 'closed') {
+      outer.forceClose('search')
     }
-    const title = searchMode === 'references' ? 'Find All References' : 'Find in Solution'
-    if (existing) {
-      existing.api.setTitle(title)
-      existing.api.setActive()
-    } else {
-      const varsPanel = api.getPanel('ssis-variables-dock')
-      const refPanel = api.getPanel('ssis-start')
-      api.addPanel({
-        id: 'ssis-search-dock',
-        title,
-        component: 'ssisSearch',
-        renderer: 'always',
-        minimumHeight: 180,
-        initialHeight: 260,
-        ...(varsPanel
-          ? { position: { referencePanel: varsPanel, direction: 'within' } }
-          : refPanel
-            ? { position: { referencePanel: refPanel, direction: 'below' } }
-            : {})
-      })
-    }
-    syncSinglePanelHeaders(api)
-  }, [dockReady, searchDockOpen, searchMode])
+  }, [searchDockOpen])
 
   // Jump-to-target navigation triggered from SsisSearchDock or Ctrl+Q workbench.search (PR 7C).
   const lastNavSeqRef = useRef(0)
@@ -1892,31 +1965,32 @@ export default function SsisStudioShell({
     dockApiRef.current = api
     subscriptionRef.current?.dispose()
     api.addPanel({ id: 'ssis-start', title: 'Start Page', component: 'ssisStart', renderer: 'always', minimumWidth: 360, minimumHeight: 200 })
-    api.addPanel({
-      id: 'ssis-explorer',
-      title: 'Solution Explorer',
-      component: 'ssisExplorer',
-      renderer: 'always',
-      minimumWidth: 220,
-      maximumWidth: 440,
-      initialWidth: 274,
-      position: { referencePanel: 'ssis-start', direction: 'left' }
-    })
     syncSinglePanelHeaders(api)
     const activeChanged = api.onDidActivePanelChange(activeEvent => {
       const panel = activeEvent.panel
       ssisStudio.setActivePanel(panel?.id ?? null)
     })
     const closePanelRegistration = ssisStudio.registerPanelCloseHandler(async panelId => {
+      if (panelId === 'ssis-variables-dock') {
+        const outer = outerShellRef.current
+        if (!outer || outer.location('variables') === 'closed') return false
+        const target = variablesTargetRef.current
+        if (target?.packageId && !await ssisStudio.confirmDirtyDocument(`ssis-vars:${target.packageId}`)) return false
+        outer.forceClose('variables')
+        return true
+      }
+      if (panelId === 'ssis-search-dock') {
+        const outer = outerShellRef.current
+        if (!outer || outer.location('search') === 'closed') return false
+        outer.forceClose('search')
+        return true
+      }
       const dockNow = dockApiRef.current
       const panel = dockNow?.getPanel(panelId)
       if (!panel) return false
       if (panelId.startsWith('ssis-params-')) {
         const docId = `ssis-params:${panelId.slice('ssis-params-'.length)}`
         if (!await ssisStudio.confirmDirtyDocument(docId)) return false
-      } else if (panelId === 'ssis-variables-dock') {
-        const params = panel.params as { readonly packageId?: string } | undefined
-        if (params?.packageId && !await ssisStudio.confirmDirtyDocument(`ssis-vars:${params.packageId}`)) return false
       }
       panel.api.close()
       return true
@@ -1942,8 +2016,6 @@ export default function SsisStudioShell({
           })
           syncSinglePanelHeaders(dockNow)
         })
-      } else if (panel.id === 'ssis-search-dock' && ssisStudio.getSnapshot().searchDockOpen) {
-        ssisStudio.closeSearchDock()
       } else if (panel.id === 'ssis-semantic-diff' && ssisStudio.getSnapshot().semanticDiffOpen) {
         ssisStudio.closeSemanticDiff()
       }
@@ -1957,10 +2029,39 @@ export default function SsisStudioShell({
     setDockReady(true)
   }, [ssisStudio])
 
-  return <SsisShellContext.Provider value={contextValue}>
-    <div className="ssis-studio-shell">
+  const outerPanelDefaults = useCallback((id: SsisPaneId, api: DockviewApi, previous?: ReturnLocation<SsisPaneId>): PanelPlacementDefaults => {
+    const preferred = previous?.reference && api.getPanel(previous.reference)
+    const isBottomTool = id === 'variables' || id === 'search'
+    const peerId: SsisPaneId | undefined = id === 'variables' ? 'search' : id === 'search' ? 'variables' : undefined
+    const toolPeer = !preferred && peerId ? api.getPanel(peerId) : undefined
+    const toolPeerDocked = toolPeer?.api.location.type === 'grid' ? toolPeer : undefined
+    const reference = preferred || toolPeerDocked || api.getPanel('editor') || api.panels.find(item => item.api.location.type === 'grid')
+    const direction = toolPeerDocked || previous?.position === 'center' ? 'within' as const
+      : previous?.position === 'top' ? 'above' as const
+        : previous?.position === 'bottom' ? 'below' as const
+          : previous?.position ?? (id === 'solutionExplorer' ? 'left' as const : isBottomTool ? 'below' as const : 'right' as const)
+    const index = !reference || direction !== 'within' ? undefined
+      : previous?.index !== undefined ? Math.min(previous.index, reference.group.panels.length) : undefined
+    return {
+      minimumWidth: id === 'editor' ? 320 : 200,
+      minimumHeight: id === 'editor' ? 180 : isBottomTool ? 160 : 100,
+      initialWidth: previous?.width ?? (id === 'solutionExplorer' ? 278 : undefined),
+      initialHeight: previous?.height ?? (isBottomTool ? 240 : undefined),
+      position: reference ? { referencePanel: reference.id, direction, ...index !== undefined ? { index } : {} } : undefined
+    }
+  }, [])
+
+  const closeVariablesPane = useCallback(() => { outerShellRef.current?.close('variables') }, [])
+  const closeSearchPane = useCallback(() => { outerShellRef.current?.close('search') }, [])
+
+  const outerPanes = useMemo<Record<SsisPaneId, React.ReactNode>>(() => ({
+    solutionExplorer: <SsisExplorerPane />,
+    editor: <div className="ssis-editor-slot">
+      <div className="ssis-editor-pane-menu">
+        <PaneMenuButton workspace="ssis" pane="editor" />
+      </div>
       <DockviewReact
-        className="dock-workbench ssis-dock"
+        className="dock-workbench ssis-dock ssis-inner-dock"
         theme={dockThemes[themeType]}
         components={components}
         tabComponents={tabComponents}
@@ -1970,7 +2071,66 @@ export default function SsisStudioShell({
         proportionalLayout={false}
         onReady={onReady}
       />
-      <SsisStudioModals liveConnections={liveConnections} />
-    </div>
+    </div>,
+    variables: <SsisVariablesPane mounted={variablesLocation !== 'closed'} openEpoch={variablesEpoch} target={variablesTarget} onRequestClose={closeVariablesPane} />,
+    search: <SsisSearchPane onRequestClose={closeSearchPane} />
+  }), [themeType, onReady, variablesLocation, variablesEpoch, variablesTarget, closeVariablesPane, closeSearchPane])
+
+  const loadSsisLayouts = useCallback(() => (
+    window.varia?.loadSsisLayouts
+      ? window.varia.loadSsisLayouts()
+      : Promise.resolve({ ok: true as const, value: { state: emptySsisLayoutState() } })
+  ), [])
+  const saveSsisLayouts = useCallback((next: SsisLayoutState) => (
+    window.varia?.saveSsisLayouts
+      ? window.varia.saveSsisLayouts(next)
+      : Promise.resolve({ ok: true as const, value: undefined })
+  ), [])
+  const importSsisLayout = useCallback(() => (
+    window.varia?.importSsisLayout
+      ? window.varia.importSsisLayout()
+      : Promise.resolve({ ok: true as const, value: null })
+  ), [])
+  const exportSsisLayout = useCallback((layout: SsisWorkspaceLayout) => (
+    window.varia?.exportSsisLayout
+      ? window.varia.exportSsisLayout(layout)
+      : Promise.resolve({ ok: true as const, value: false })
+  ), [])
+
+  return <SsisShellContext.Provider value={contextValue}>
+    <DockShell<SsisPaneId, SsisPopoutPaneId, SsisWorkspaceLayout, SsisLayoutState>
+      ref={outerShellRef}
+      workspace="ssis"
+      rootClass="ssis-studio-shell dock-shell"
+      dockClassName="dock-workbench ssis-outer-dock"
+      paneIds={ssisPaneIds}
+      paneTitles={ssisPaneTitles}
+      canPopOut={(_id): _id is SsisPopoutPaneId => false}
+      emptyActionLabel="Open Solution Explorer"
+      emptyActionPane="solutionExplorer"
+      layoutManagerTitle="SSIS Studio layouts"
+      layoutManagerPlaceholder="e.g. Package debugging"
+      hidden={!active}
+      panes={outerPanes}
+      emptyState={emptySsisLayoutState}
+      defaultLayout={defaultSsisLayout}
+      parseLayout={parseSsisLayout}
+      withoutHeaderState={withoutSsisHeaderState}
+      mergeHiddenPopoutLayout={mergeHiddenSsisPopoutLayout}
+      hidesHeader={ssisHidesHeader}
+      dockReference={ssisDockReference}
+      loadLayouts={loadSsisLayouts}
+      saveLayouts={saveSsisLayouts}
+      importLayout={importSsisLayout}
+      exportLayout={exportSsisLayout}
+      panelDefaults={outerPanelDefaults}
+      beforeClose={beforeOuterClose}
+      onLayoutChange={() => { if (activeRef.current) onLayoutRef.current?.() }}
+      onPublishVisibility={(_api, { showing, location }) => {
+        const each = <T,>(read: (id: SsisPaneId) => T) => Object.fromEntries(ssisPaneIds.map(id => [id, read(id)])) as Record<SsisPaneId, T>
+        ssisPanes.set(each(showing), each(location))
+      }}
+    />
+    <SsisStudioModals liveConnections={liveConnections} />
   </SsisShellContext.Provider>
 }

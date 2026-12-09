@@ -14,6 +14,7 @@ import type { Platform } from '../../../shared/commands/keybindings'
 import type { IconId } from '../../../shared/icons'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
+import PaneMenuButton from '../PaneMenuButton'
 import type { SsisExplorerFolderKind, SsisExplorerTarget } from '../menus/targets'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import TrustBanner from './TrustBanner'
@@ -575,6 +576,7 @@ export default function SolutionExplorer({
           <Icon name="key" />
           {vault.entries.length > 0 && <span className="ssis-icon-count" aria-hidden="true">{vault.entries.length}</span>}
         </button>
+        {workbench && <PaneMenuButton workspace="ssis" pane="solutionExplorer" />}
       </div>
     </div>
 

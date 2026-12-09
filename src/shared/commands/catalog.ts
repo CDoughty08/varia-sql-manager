@@ -296,15 +296,15 @@ export const commandCatalog = {
     keybindings: [{ key: 'f6', when: '!activityMonitorFocus' }, { key: 'shift+f6', when: '!activityMonitorFocus' }]
   },
   'layout.save': {
-    title: 'Save Layout…', category: 'View', icon: 'layout', providers: both,
+    title: 'Save Layout…', category: 'View', icon: 'layout', providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'view', group: '1_layout', order: 1, mnemonic: 's' }, { menu: 'window', group: '3_layout', order: 1, title: 'Save Window Layout…', mnemonic: 's' }]
   },
   'layout.load': {
-    title: 'Load Layout…', category: 'View', icon: 'layout', providers: both,
+    title: 'Load Layout…', category: 'View', icon: 'layout', providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'view', group: '1_layout', order: 2, mnemonic: 'l' }, { menu: 'window', group: '3_layout', order: 2, title: 'Load Window Layout…', mnemonic: 'a' }]
   },
   'layout.reset': {
-    title: 'Reset Layout', category: 'View', icon: 'layout', providers: both,
+    title: 'Reset Layout', category: 'View', icon: 'layout', providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'view', group: '1_layout', order: 3, mnemonic: 'r' }, { menu: 'window', group: '3_layout', order: 3, title: 'Reset Window Layout', mnemonic: 'r' }]
   },
   'query.execute': {
@@ -1777,25 +1777,42 @@ export const commandCatalog = {
   'output.openValue': { title: 'Open Value in New Tab', category: 'Query', icon: 'go-to-file', palette: false, providers: both },
   // A panel's menu, from its tab or its ⋯ button: the panel comes from the menu's target, so these have no keys and are
   // not in the palette. The Dock and Tab with items replace the panel header's old "Move…" list.
-  'pane.dockLeft': { title: 'Dock Left', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_move', order: 1, mnemonic: 'l' }, { menu: 'explorer.tools', group: '2_move', order: 1, mnemonic: 'l' }], providers: both },
-  'pane.dockRight': { title: 'Dock Right', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_move', order: 2, mnemonic: 'r' }, { menu: 'explorer.tools', group: '2_move', order: 2, mnemonic: 'r' }], providers: both },
-  'pane.dockTop': { title: 'Dock Top', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_move', order: 3, mnemonic: 't' }, { menu: 'explorer.tools', group: '2_move', order: 3, mnemonic: 't' }], providers: both },
-  'pane.dockBottom': { title: 'Dock Bottom', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_move', order: 4, mnemonic: 'b' }, { menu: 'explorer.tools', group: '2_move', order: 4, mnemonic: 'b' }], providers: both },
+  'pane.dockLeft': { title: 'Dock Left', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_move', order: 1, mnemonic: 'l' }, { menu: 'explorer.tools', group: '2_move', order: 1, mnemonic: 'l' }], providers: both, workspaces: bothWorkspaces },
+  'pane.dockRight': { title: 'Dock Right', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_move', order: 2, mnemonic: 'r' }, { menu: 'explorer.tools', group: '2_move', order: 2, mnemonic: 'r' }], providers: both, workspaces: bothWorkspaces },
+  'pane.dockTop': { title: 'Dock Top', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_move', order: 3, mnemonic: 't' }, { menu: 'explorer.tools', group: '2_move', order: 3, mnemonic: 't' }], providers: both, workspaces: bothWorkspaces },
+  'pane.dockBottom': { title: 'Dock Bottom', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_move', order: 4, mnemonic: 'b' }, { menu: 'explorer.tools', group: '2_move', order: 4, mnemonic: 'b' }], providers: both, workspaces: bothWorkspaces },
   'pane.tabWithExplorer': { title: 'Tab with Object Explorer', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 1, mnemonic: 'o', when: "pane != 'explorer'" }], providers: both },
   'pane.tabWithEditor': { title: 'Tab with Query Editor', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 2, mnemonic: 'e', when: "pane != 'editor'" }, { menu: 'explorer.tools', group: '3_tab', order: 1, mnemonic: 'e' }], providers: both },
   'pane.tabWithResults': { title: 'Tab with Results', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 3, mnemonic: 'u', when: "pane != 'results'" }, { menu: 'explorer.tools', group: '3_tab', order: 2, mnemonic: 'u' }], providers: both },
   'pane.tabWithMessages': { title: 'Tab with Messages', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 4, mnemonic: 'm', when: "pane != 'messages'" }, { menu: 'explorer.tools', group: '3_tab', order: 3, mnemonic: 'm' }], providers: both },
   'pane.tabWithPlan': { title: 'Tab with Execution Plan', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 5, mnemonic: 'x', when: "pane != 'plan'" }, { menu: 'explorer.tools', group: '3_tab', order: 4, mnemonic: 'x' }] },
+  'pane.tabWithSolutionExplorer': { title: 'Tab with Solution Explorer', category: 'View', palette: false, providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 1, mnemonic: 'o', when: "pane != 'solutionExplorer'" }] },
+  'pane.tabWithSsisEditor': { title: 'Tab with SSIS Editor', category: 'View', palette: false, providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 2, mnemonic: 'e', when: "pane != 'editor'" }] },
+  'pane.tabWithVariables': { title: 'Tab with Variables', category: 'View', palette: false, providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 3, mnemonic: 'v', when: "pane != 'variables'" }] },
+  'pane.tabWithSearch': { title: 'Tab with Find in Solution', category: 'View', palette: false, providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 4, mnemonic: 'f', when: "pane != 'search'" }] },
   // A panel in an OS window of its own, as VS Code's Move Editor into New Window (docs/popout-windows.md). The query
   // editor stays in the main window. Dragging a panel's tab out of the window does the same; dragging the popout's tab
   // onto the main window, or closing the popout, docks it back.
-  'pane.moveToNewWindow': { title: 'Move into New Window', category: 'View', icon: 'window', palette: false, menus: [{ menu: 'dockTab.context', group: '1_dock', order: 3, mnemonic: 'w', when: "pane != 'editor' && !panePopout" }, { menu: 'explorer.tools', group: '4_dock', order: 3, mnemonic: 'w', when: '!explorerToolsPopout' }], providers: both },
-  'pane.moveToMainWindow': { title: 'Move Back into Main Window', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '1_dock', order: 4, mnemonic: 'a', when: 'panePopout' }, { menu: 'explorer.tools', group: '4_dock', order: 4, mnemonic: 'w', when: 'explorerToolsPopout' }], providers: both },
-  'pane.close': { title: 'Close', category: 'View', icon: 'close', palette: false, menus: [{ menu: 'dockTab.context', group: '2_close', order: 1, mnemonic: 'c' }, { menu: 'explorer.tools', group: '5_close', order: 1, mnemonic: 'c' }], providers: both },
+  'pane.moveToNewWindow': { title: 'Move into New Window', category: 'View', icon: 'window', palette: false, menus: [{ menu: 'dockTab.context', group: '1_dock', order: 3, mnemonic: 'w', when: "pane != 'editor' && !panePopout" }, { menu: 'explorer.tools', group: '4_dock', order: 3, mnemonic: 'w', when: '!explorerToolsPopout' }], providers: both, workspaces: bothWorkspaces },
+  'pane.moveToMainWindow': { title: 'Move Back into Main Window', category: 'View', palette: false, menus: [{ menu: 'dockTab.context', group: '1_dock', order: 4, mnemonic: 'a', when: 'panePopout' }, { menu: 'explorer.tools', group: '4_dock', order: 4, mnemonic: 'w', when: 'explorerToolsPopout' }], providers: both, workspaces: bothWorkspaces },
+  'pane.close': { title: 'Close', category: 'View', icon: 'close', palette: false, menus: [{ menu: 'dockTab.context', group: '2_close', order: 1, mnemonic: 'c' }, { menu: 'explorer.tools', group: '5_close', order: 1, mnemonic: 'c' }], providers: both, workspaces: bothWorkspaces },
   // A panel alone in its dock group hides its tab, as VS Code's single views do; this shows those tabs again for dragging.
   'window.togglePanelTabs': {
-    title: 'Toggle Panel Tabs', category: 'View', icon: 'layout', keywords: ['panel', 'tab', 'header', 'dock', 'drag'], toggled: 'panelTabsVisible', providers: both,
+    title: 'Toggle Panel Tabs', category: 'View', icon: 'layout', keywords: ['panel', 'tab', 'header', 'dock', 'drag'], toggled: 'panelTabsVisible', providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'window', group: '1_panes', order: 7, title: 'Panel Tabs', mnemonic: 't' }, { menu: 'dockTab.context', group: '3_tabs', order: 1, title: 'Show Panel Tabs', mnemonic: 's' }, { menu: 'explorer.tools', group: '6_tabs', order: 1, title: 'Show Panel Tabs', mnemonic: 's' }]
+  },
+  // SSIS Studio outer dock panes (Window menu & Command Palette).
+  'ssisWindow.solutionExplorer': {
+    title: 'Show Solution Explorer', category: 'View', icon: 'list-tree', keywords: ['ssis', 'solution', 'explorer', 'tree'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    menus: [{ menu: 'window', group: '1_panes', order: 1, title: 'Solution Explorer', mnemonic: 'o' }]
+  },
+  'ssisWindow.variables': {
+    title: 'Show Variables', category: 'View', icon: 'ssis-expression', keywords: ['ssis', 'variables', 'package'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    menus: [{ menu: 'window', group: '1_panes', order: 2, title: 'Variables', mnemonic: 'v' }]
+  },
+  'ssisWindow.search': {
+    title: 'Show Find in Solution', category: 'View', icon: 'search', keywords: ['ssis', 'search', 'find', 'references'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    menus: [{ menu: 'window', group: '1_panes', order: 3, title: 'Find in Solution', mnemonic: 'f' }]
   },
   // The header's search box: open queries, commands, and the servers' objects (Search Objects' search). SSMS 22's search box
   // (the Visual Studio shell's) is Ctrl+Q; Linux and macOS keep that key for quitting.

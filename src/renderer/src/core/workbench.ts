@@ -56,7 +56,7 @@ import { activityContribution } from '../contributions/activity'
 import { searchContribution } from '../contributions/search'
 import ResultsWorker from '../results/results.worker.ts?worker'
 import { GridStats } from '../grid/stats'
-import { PaneService } from '../services/panes'
+import { PaneService, SsisPaneService } from '../services/panes'
 import { WorkspaceService, withSqlWorkspace } from '../services/workspace'
 import { workspaceContribution } from '../contributions/workspace'
 import { SsisStudioService } from '../ssis-studio/SsisStudioService'
@@ -176,7 +176,8 @@ import { MenuStatePublisher } from './menu-state'
 import { focusHeld, focusWhenDrawn, modalOpen, openModal } from './modal'
 import { nextFrame as frame } from './frame'
 import { registerMonacoWindow } from './monaco-windows'
-import { requestFrame, windows } from './windows'
+import { requestFrame, windows, type PopoutWindowKind, type WindowRegistry } from './windows'
+import type { WorkspaceId } from '../../../shared/workspace'
 import { peekEditorHasTextFocus } from '../explorer/peek-editor'
 import type { Disposable } from './types'
 
@@ -265,6 +266,8 @@ export interface Workbench extends Disposable {
   /** The query editor's editor groups (docs/editor-groups.md). */
   readonly editorGroups: EditorGroupService
   readonly panes: PaneService
+  /** Outer dock pane visibility and locations for SSIS Studio (`solutionExplorer`, `editor`, `variables`, `search`). */
+  readonly ssisPanes: SsisPaneService
   /** Active workspace root (`'sql'` or `'ssis'`) and SQL-hidden visibility for lossless workspace switching. */
   readonly workspace: WorkspaceService
   /** Local SSIS Studio solution/project tree, Workspace Trust, OS-encrypted vault modals, and dirty close guard. */
@@ -373,9 +376,9 @@ export interface Workbench extends Disposable {
   onShellFault(): void
   /**
    * Makes a popout window a full part of the workbench while it is open: its keys reach `KeybindingService`, its right-clicks
-   * and presses `MenuService`, and its focus counts as the user's window (`windows`).
+   * and presses `MenuService`, and its focus counts as the user's window (`windows`), scoped to `scope`.
    */
-  attachWindow(target: Window): Disposable
+  attachWindow(target: Window, scope?: WorkspaceId, popoutKind?: PopoutWindowKind): Disposable
   /** Tools › Options and Help › About open in dialog windows of their own (popouts/DialogWindow.tsx); unit tests' workbenches leave it out. */
   readonly dialogWindows?: boolean
 }
@@ -410,6 +413,31 @@ export function guardChildWindowModals(target: Window): Disposable {
   return guardModals(doc, options)
 }
 
+/**
+ * Keeps `CommandService` workspace-change notifications aligned across both main-window workspace switches
+ * and active OS popout focus transitions, so switching Main `sql -> ssis` and then focusing a SQL popout
+ * never suppresses `commands.notifyWorkspaceChanged()`.
+ */
+export function observeWorkspaceFocusChanges(
+  registry: Pick<WindowRegistry, 'activeWorkspace' | 'onDidChangeActive'>,
+  workspace: Pick<WorkspaceService, 'active' | 'subscribe'>,
+  commands: Pick<CommandService, 'notifyWorkspaceChanged'>,
+  onMainSsis?: () => void
+): Disposable {
+  let lastActiveWorkspace = registry.activeWorkspace()
+  const popoutSub = registry.onDidChangeActive(() => {
+    const nextWorkspace = registry.activeWorkspace()
+    if (nextWorkspace === lastActiveWorkspace) return
+    lastActiveWorkspace = nextWorkspace
+    commands.notifyWorkspaceChanged()
+  })
+  const stopWorkspace = workspace.subscribe(() => {
+    lastActiveWorkspace = registry.activeWorkspace()
+    if (workspace.active === 'ssis') onMainSsis?.()
+  })
+  return { dispose: () => { popoutSub.dispose(); stopWorkspace() } }
+}
+
 export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: ThemeService, settings: SettingsService, shortcuts?: ShortcutsService): Workbench {
   const platform = toPlatform(api.platform)
   // Normally loaded before the workbench (start.tsx), so the first key already follows the user's shortcuts.
@@ -417,7 +445,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const connectionTargets = new ConnectionTargetService()
   let connectionRestored!: () => void
   const connectionReady = new Promise<void>(resolve => { connectionRestored = resolve })
-  const events = new EventBus(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), workspace = new WorkspaceService({ settings }), ssisStudio = new SsisStudioService(api, workspace, events)
+  const events = new EventBus(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), ssisPanes = new SsisPaneService(), workspace = new WorkspaceService({ settings }), ssisStudio = new SsisStudioService(api, workspace, events)
+  const mainWorkspaceBinding = windows.setMainWorkspace(() => workspace.active)
   // Group by Schema follows its setting (the toolbar button and the palette flip it).
   const groupBySchema = { get: () => settings.get('objectExplorer.groupBySchema'), subscribe: settings.subscribe }
   // Smoke runs (followSystemMotion) reduce motion whenever their emulated media asks, whatever the setting says; they
@@ -623,7 +652,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     refreshStatus: connectionId => explorerStatus.refresh(connectionId)
   })
   const ssisCatalog = new CreateCatalogService({ api, connections, explorer, longRuns })
-  let layoutHost: LayoutCloseHost | null = null
+  const layoutHosts = new Set<LayoutCloseHost>()
+  const layoutHost: LayoutCloseHost = {
+    flushLayout: async () => { await Promise.allSettled([...layoutHosts].map(host => host.flushLayout())) },
+    layoutCloseCancelled: () => { for (const host of [...layoutHosts]) host.layoutCloseCancelled() }
+  }
   let shellFaulted = false
   const designers = new TableDesignerService({
     api, documents, files, connections, explorer, targetIdOf,
@@ -868,9 +901,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     editors: () => documents.activeEditors()
   })
   const commands = new CommandService({
-    state: () => context.getState(),
+    state: ws => context.getState(ws),
     modalOpen,
-    workspace: () => windows.active() !== window ? 'sql' : workspace.active
+    workspace: () => windows.activeWorkspace()
   })
   const stopConnectionBindings = api.onConnectionBindingsChanged(update => { if (connections.bindingsChanged(update) && update.warning) commands.reportWarning(update.warning) })
   const menuTargets = new MenuTargetService({ editor: element => {
@@ -894,12 +927,12 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // stale), so its menu lists them when it opens: a menu is resolved as it opens and an open one is not resolved again.
   const jobCategories = new JobCategoriesService({ api })
   const followCategories = followJobCategories(explorer, connections, jobCategories)
-  const menus = new MenuService({ platform, commands, context, keybindings: { lookup: id => keybindings.lookup(id) }, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus, modalOpen,
+  const menus = new MenuService({ platform, commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), keybindings: { lookup: id => keybindings.lookup(id) }, theme, recentFiles, dynamic: { ...stepMenuProviders(jobDocuments), ...jobCategoryMenuProviders(jobCategories, explorer) }, settings: () => settings.getSnapshot().values, focus, modalOpen,
     findWidgetFocused: () => !!windows.activeElement()?.closest('.monaco-editor .find-widget'),
     menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, editorCaret: () => editorCaret(documents, monaco),
     modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api })
   const keybindings = new KeybindingService({ platform, commands, context, modalOpen, menus,
-    workspace: () => windows.active() !== window ? 'sql' : workspace.active,
+    workspace: () => windows.activeWorkspace(),
     keyArgs: command => { const tabId = actsOnTab(command) ? editorGroups.focusedDocument() : undefined; return tabId ? { tabId } : undefined }, // Peek's editor waits for a chord's second key after Ctrl+K as a query's does (folding works there; the bridge's chords do not).
     editorHasTextFocus: () => {
       const activeDoc = windows.activeDocument()
@@ -922,7 +955,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     keyUp: event => { peek.keyUp(event.key); profilePeek.keyUp(event.key); inspector.keyUp(event.key) }, blur: () => { peek.blur(); profilePeek.blur(); inspector.blur() } })
   const shortcutsBinding = userShortcuts.bind({ keybindings, gestures: gesturesFor(platform) })
   if (!shortcuts) void userShortcuts.load()
-  const menuState = new MenuStatePublisher({ commands, context, send: state => api.setMenuState(state) })
+  const menuState = new MenuStatePublisher({ commands, context, mainWorkspace: () => windows.workspaceOf(windows.main), send: state => api.setMenuState(state) })
   const actions = new ObjectActionService({
     api, explorer, documents, queries, connections, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),
     report: { error: message => commands.reportError(message), warning: message => commands.reportWarning(message), clear: message => commands.clearError(message), notice: message => notifications.notify({ severity: 'info', message, key: objectActionNoticeKey }) },
@@ -1006,6 +1039,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     serverDrop,
     editorGroups,
     panes,
+    ssisPanes,
     workspace,
     ssisStudio,
     explorer,
@@ -1064,8 +1098,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     help,
     dialogWindows: true,
     attachLayoutHost: host => {
-      layoutHost = host
-      return { dispose: () => { if (layoutHost === host) layoutHost = null } }
+      layoutHosts.add(host)
+      return { dispose: () => { layoutHosts.delete(host) } }
     },
     onShellFault: () => {
       shellFaulted = true
@@ -1075,8 +1109,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       multiExecutePrompts.dispose()
       void recovery.flush()
     },
-    attachWindow: target => {
-      const attached = [windows.add(target), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
+    attachWindow: (target, scope = 'sql', popoutKind) => {
+      const attached = [windows.add(target, { workspace: scope, ...(popoutKind ? { popoutKind } : {}) }), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
       return { dispose: () => attached.forEach(item => item.dispose()) }
     },
     dispose: () => {
@@ -1189,6 +1223,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       editorStatus.dispose()
       inputMode.dispose()
       panes.dispose()
+      ssisPanes.dispose()
+      mainWorkspaceBinding.dispose()
       ssisStudio.dispose()
       workspace.dispose()
       editorGroups.dispose()
@@ -1258,23 +1294,12 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // Main hands over files from the command line and drops once the page subscribes to commands, so onFilesOpened comes
   // first; both stay subscribed for the workbench's lifetime so a React render fault never drops rendererReady or window.close.
   // Capture on window runs before Monaco's own listeners and React's handlers.
-  let wasInPopout = windows.active() !== window
-  const popoutWorkspaceListener = windows.onDidChangeActive(() => {
-    const inPopout = windows.active() !== window
-    if (inPopout === wasInPopout) return
-    wasInPopout = inPopout
-    commands.notifyWorkspaceChanged()
+  const workspaceFocusListeners = observeWorkspaceFocusChanges(windows, workspace, commands, () => {
+    const bar = menus.controller.view.menubar
+    if (bar.open === 'query' || bar.focused === 'query') menus.close('command')
   })
-  const menubarWorkspaceListener: Disposable = {
-    dispose: workspace.subscribe(() => {
-      if (workspace.active !== 'ssis') return
-      const bar = menus.controller.view.menubar
-      if (bar.open === 'query' || bar.focused === 'query') menus.close('command')
-    })
-  }
   const listeners = [
-    popoutWorkspaceListener,
-    menubarWorkspaceListener,
+    workspaceFocusListeners,
     bindMainChannel(api, { commands, files }, () => shellFaulted),
     menuState.start(),
     keybindings.attach(window),

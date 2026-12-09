@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { BackendHealth, BackendState, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/providers'
 import type { ConnectionDetailField, ConnectionDetails } from '../../shared/connection-targets'
-import { shellContribution, type ShellHost } from './contributions/shell'
+import { shellContribution, type ShellHost, type SsisShellHost } from './contributions/shell'
 import { isLiveConnection } from './services/connection-availability'
 import { documentKind, documentProvider, isCustomKind, isQueryDocument, type QueryTab } from './documents'
 import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
@@ -294,6 +294,10 @@ export default function App() {
   const [pendingMonitor, setPendingMonitor] = useState(false)
   const [connectEngine, setConnectEngine] = useState<ProviderId | undefined>()
   const workspaceRef = useRef<WorkspaceHandle | null>(null)
+  const ssisShellHostRef = useRef<SsisShellHost | null>(null)
+  const registerSsisShellHost = useCallback((host: SsisShellHost | null) => {
+    ssisShellHostRef.current = host
+  }, [])
   // An XML, JSON or plan value opened from the results: no server, database, or results of its own. A table designer,
   // Database Properties, SSIS properties, an Activity Monitor and Integration Services Operations have a server, but it is their own: none has a query bar.
   const isQuery = activeKind === 'sql'
@@ -478,7 +482,7 @@ export default function App() {
   useEffect(() => {
     // Register the React-only shell commands and attach the dock workspace's layout-close hooks while App is mounted.
     // window.close, onCommand and onFilesOpened live on the workbench itself so a render fault never tears down exit.
-    const contribution = shellContribution(workbench, shellHost)
+    const contribution = shellContribution(workbench, shellHost, () => ssisShellHostRef.current)
     const layout = workbench.attachLayoutHost({
       flushLayout: async () => { await workspaceRef.current?.flush(true) },
       layoutCloseCancelled: () => { workspaceRef.current?.closeCancelled() }
@@ -713,7 +717,7 @@ export default function App() {
         aria-hidden={activeWorkspace !== 'ssis' || undefined}
         inert={activeWorkspace !== 'ssis'}
       >
-        <SsisStudioShell active={activeWorkspace === 'ssis'} />
+        <SsisStudioShell active={activeWorkspace === 'ssis'} onShellHost={registerSsisShellHost} />
       </div>}
     </div>
     <OutputViewSync tabId={activeId} />

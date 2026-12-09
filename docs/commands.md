@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (604)
+## Commands (611)
 
 ### File
 
@@ -165,10 +165,17 @@ keys it uses are listed below.
 | Tab with Results (not in the palette) | `pane.tabWithResults` | — | — | — | Always | Panel tab context menu › Tab with Results; Object Explorer header › More actions › Tab with Results |
 | Tab with Messages (not in the palette) | `pane.tabWithMessages` | — | — | — | Always | Panel tab context menu › Tab with Messages; Object Explorer header › More actions › Tab with Messages |
 | Tab with Execution Plan (not in the palette) | `pane.tabWithPlan` | — | — | — | Always | Panel tab context menu › Tab with Execution Plan; Object Explorer header › More actions › Tab with Execution Plan |
+| Tab with Solution Explorer (not in the palette) | `pane.tabWithSolutionExplorer` | — | — | — | Always | Panel tab context menu › Tab with Solution Explorer |
+| Tab with SSIS Editor (not in the palette) | `pane.tabWithSsisEditor` | — | — | — | Always | Panel tab context menu › Tab with SSIS Editor |
+| Tab with Variables (not in the palette) | `pane.tabWithVariables` | — | — | — | Always | Panel tab context menu › Tab with Variables |
+| Tab with Find in Solution (not in the palette) | `pane.tabWithSearch` | — | — | — | Always | Panel tab context menu › Tab with Find in Solution |
 | Move into New Window (not in the palette) | `pane.moveToNewWindow` | — | — | — | Always | Panel tab context menu › Move into New Window; Object Explorer header › More actions › Move into New Window |
 | Move Back into Main Window (not in the palette) | `pane.moveToMainWindow` | — | — | — | Always | Panel tab context menu › Move Back into Main Window; Object Explorer header › More actions › Move Back into Main Window |
 | Close (not in the palette) | `pane.close` | — | — | — | Always | Panel tab context menu › Close; Object Explorer header › More actions › Close |
 | Toggle Panel Tabs | `window.togglePanelTabs` | — | — | — | Always; checked when `panelTabsVisible` | Window › Panel Tabs; Panel tab context menu › Show Panel Tabs; Object Explorer header › More actions › Show Panel Tabs |
+| Show Solution Explorer | `ssisWindow.solutionExplorer` | — | — | — | Always | Window › Solution Explorer |
+| Show Variables | `ssisWindow.variables` | — | — | — | Always | Window › Variables |
+| Show Find in Solution | `ssisWindow.search` | — | — | — | Always | Window › Find in Solution |
 | Search… | `workbench.search` | Ctrl+Q | — | — | Always | View › Search… |
 
 ### Query
@@ -903,7 +910,10 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
 | `1_panes` | **O**bject Explorer | `window.explorer` | Always |
+| `1_panes` | S**o**lution Explorer | `ssisWindow.solutionExplorer` | Always |
 | `1_panes` | Query **E**ditor | `window.editor` | Always |
+| `1_panes` | **V**ariables | `ssisWindow.variables` | Always |
+| `1_panes` | **F**ind in Solution | `ssisWindow.search` | Always |
 | `1_panes` | Res**u**lts | `window.results` | Always |
 | `1_panes` | **M**essages | `window.messages` | Always |
 | `1_panes` | E**x**ecution Plan | `window.plan` | Always |
@@ -1324,8 +1334,12 @@ Right-click a panel's tab (Object Explorer, Query editor, or Query output), or p
 | `0_move` | Dock **T**op | `pane.dockTop` | Always |
 | `0_move` | Dock **B**ottom | `pane.dockBottom` | Always |
 | `0_tab` | Tab with **O**bject Explorer | `pane.tabWithExplorer` | `pane != 'explorer'` |
+| `0_tab` | Tab with S**o**lution Explorer | `pane.tabWithSolutionExplorer` | `pane != 'solutionExplorer'` |
 | `0_tab` | Tab with Query **E**ditor | `pane.tabWithEditor` | `pane != 'editor'` |
+| `0_tab` | Tab with SSIS **E**ditor | `pane.tabWithSsisEditor` | `pane != 'editor'` |
 | `0_tab` | Tab with Res**u**lts | `pane.tabWithResults` | `pane != 'results'` |
+| `0_tab` | Tab with **V**ariables | `pane.tabWithVariables` | `pane != 'variables'` |
+| `0_tab` | Tab with **F**ind in Solution | `pane.tabWithSearch` | `pane != 'search'` |
 | `0_tab` | Tab with **M**essages | `pane.tabWithMessages` | `pane != 'messages'` |
 | `0_tab` | Tab with E**x**ecution Plan | `pane.tabWithPlan` | `pane != 'plan'` |
 | `1_dock` | Move into New **W**indow | `pane.moveToNewWindow` | `pane != 'editor' && !panePopout` |
@@ -1863,7 +1877,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `outputLiveFilterable` | boolean | target | The live view's grid the menu is for filters some columns by value at its source (its headers have funnels). |
 | `outputLiveRows` | `'session'`, `'ssisReference'`, `''` | target | What the rows of the live view's grid the menu is for are: 'session' for an Activity Monitor pane of sessions (Details and Kill Process act on its active row), 'ssisReference' for Project Properties' References (Add Reference and Remove Reference), else ''. |
 | `outputLiveSortable` | boolean | target | The live view's grid the menu is for sorts (its table is a snapshot, not a log that keeps arrival order). |
-| `pane` | `'explorer'`, `'editor'`, `'results'`, `'messages'`, `'plan'`, `'statistics'`, `''` | target | The panel the menu is for (from its tab or its ⋯ button): Object Explorer, the query editor, Results, Messages, Execution plan, or Client Statistics. |
+| `pane` | `'explorer'`, `'editor'`, `'results'`, `'messages'`, `'plan'`, `'statistics'`, `'solutionExplorer'`, `'variables'`, `'search'`, `''` | target | The panel the menu is for (from its tab or its ⋯ button): Object Explorer, the query editor, Results, Messages, Execution plan, Client Statistics, or an SSIS Studio outer pane (Solution Explorer, Variables, Find in Solution). |
 | `panePopout` | boolean | target | The panel the menu is for is in a window of its own (Move into New Window). |
 | `explorerToolsLost` | boolean | target | The selected Object Explorer server in the ⋯ menu is disconnected or lost. |
 | `explorerToolsPopout` | boolean | target | Object Explorer is in a window of its own when its ⋯ menu opens. |

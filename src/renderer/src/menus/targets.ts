@@ -7,6 +7,8 @@ import { isPeekKind } from '../../../shared/explorer/peek.ts'
 import { isDependencyKind } from '../../../shared/explorer/dependencies.ts'
 import { searchHitNames, type ObjectSearchHit } from '../../../shared/explorer/search.ts'
 import type { PaneId } from '../../../shared/layouts'
+import type { SsisPaneId } from '../../../shared/ssis-studio/layouts'
+import type { WorkspaceId } from '../../../shared/workspace'
 import { explorerNodeProvider } from '../../../shared/providers'
 import { onUnexpectedError } from '../core/errors'
 import type { CommandArgs } from '../core/types'
@@ -164,7 +166,7 @@ export type MenuTarget =
   | { readonly kind: 'jobActivity'; readonly tabId: string }
   | OutputTarget
   /** A panel's tab or ⋯ button; `popout` when the panel is in a window of its own. */
-  | { readonly kind: 'dockTab'; readonly pane: PaneId; readonly popout: boolean }
+  | { readonly kind: 'dockTab'; readonly pane: PaneId | SsisPaneId; readonly popout: boolean; readonly workspace?: WorkspaceId }
   /** Object Explorer's header ⋯ button: selected server actions, explorer tools, and panel docking actions. */
   | { readonly kind: 'explorerTools'; readonly pane: 'explorer'; readonly popout: boolean; readonly node?: ExplorerMenuNode }
   | SearchHitTarget

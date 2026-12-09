@@ -25,7 +25,7 @@ import { RecentFilesService } from '../../src/renderer/src/services/recent-files
 import { RecoveryService } from '../../src/renderer/src/services/recovery'
 import { QueryService, type QueryApi } from '../../src/renderer/src/services/queries'
 import { TargetService } from '../../src/renderer/src/services/targets'
-import { PaneService } from '../../src/renderer/src/services/panes'
+import { PaneService, SsisPaneService } from '../../src/renderer/src/services/panes'
 import { WorkspaceService } from '../../src/renderer/src/services/workspace'
 import { workspaceContribution } from '../../src/renderer/src/contributions/workspace'
 import { SsisStudioService } from '../../src/renderer/src/ssis-studio/SsisStudioService'
@@ -410,7 +410,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   // Seeded values apply at once, as if main had answered before the workbench was created.
   const settings = new SettingsService(api, { ...defaultSettings, ...options.settings })
   settings.subscribe(() => documents.refreshOptions())
-  const connectionTargets = new ConnectionTargetService(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService()
+  const connectionTargets = new ConnectionTargetService(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), ssisPanes = new SsisPaneService()
   const bookmarks = new BookmarkService(documents, events), editorDialogs = new EditorDialogs(), tabRename = new TabRenameService(documents)
   const editorGroups = new EditorGroupService(documents)
   // Monaco's command and keybinding registries, for the editor chords the bridge registers.
@@ -637,6 +637,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     events,
     theme,
     panes,
+    ssisPanes,
+    attachLayoutHost: () => ({ dispose: () => {} }),
     ssisStudio,
     menus,
     explorer,
@@ -837,6 +839,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     editorDialogs,
     monaco,
     panes,
+    ssisPanes,
+    attachLayoutHost: () => ({ dispose: () => {} }),
     workspace,
     ssisStudio,
     explorer,
