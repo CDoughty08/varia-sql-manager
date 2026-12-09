@@ -47,6 +47,7 @@ import {
   MULTI_VALUE_PLACEHOLDER,
   extraExecutableDisableEventHandlersSpec,
   extractAttrLocalName,
+  isForeignClarkAttrKey,
   isManifestProjectPropertyKey,
   isPrototypeUnsafeKey,
   isSensitiveDataFlowPropertyName,
@@ -106,7 +107,7 @@ function parseStrictBoolString(raw: string): boolean | null {
   return null
 }
 
-function parseOptionSpec(opt: string): SsisPropertyOption {
+export function parseOptionSpec(opt: string): SsisPropertyOption {
   const match = /^([^\s(]+)\s*\(([^)]+)\)$/.exec(opt.trim())
   if (match) {
     return { value: match[1]!, label: `${match[1]!} (${match[2]!})` }
@@ -316,7 +317,7 @@ function buildCustomAttributeDescriptors(
   const out: SsisPropertyDescriptor[] = []
   for (const [key, value] of Object.entries(attrs).sort(([a], [b]) => a.localeCompare(b))) {
     if (isPrototypeUnsafeKey(key) || key.toLowerCase().startsWith('xmlns') || isSensitivePropertyKey(key)) continue
-    const isForeignNs = key.startsWith('{')
+    const isForeignNs = isForeignClarkAttrKey(key)
     const local = extractAttrLocalName(key).toLowerCase()
     if (!isForeignNs && (handledLocals.has(local) || reservedLocals.has(local))) continue
 
@@ -370,7 +371,17 @@ const constraintEvalOpLabels: Readonly<Record<SsisConstraintEvalOp, string>> = {
   ExpressionOrConstraint: 'Expression or Constraint'
 }
 
-const protectionLevelOptions: readonly SsisPropertyOption[] = ssisProtectionLevels.map(value => ({ value, label: value }))
+const writableProtectionLevels: readonly SsisProtectionLevel[] = ssisProtectionLevels.filter(
+  level => level !== 'EncryptSensitiveWithUserKey' && level !== 'EncryptAllWithUserKey'
+)
+
+function protectionLevelOptionsFor(current: SsisProtectionLevel): readonly SsisPropertyOption[] {
+  const levels = writableProtectionLevels.includes(current)
+    ? writableProtectionLevels
+    : [...writableProtectionLevels, current]
+  return levels.map(value => ({ value, label: value }))
+}
+
 const targetServerVersionOptions: readonly SsisPropertyOption[] = ssisTargetVersions.map(value => ({ value, label: targetServerVersionLabels[value] }))
 const constraintValueOptions: readonly SsisPropertyOption[] = ssisConstraintValues.map(value => ({ value, label: value }))
 const constraintEvalOpOptions: readonly SsisPropertyOption[] = ssisConstraintEvalOps.map(value => ({ value, label: constraintEvalOpLabels[value] }))
@@ -475,7 +486,7 @@ export function buildProjectPropertyDescriptors(project: SsisProjectPropertiesDt
       category: 'Security',
       type: 'enum',
       value: project.protectionLevel,
-      options: protectionLevelOptions,
+      options: protectionLevelOptionsFor(project.protectionLevel),
       readOnly: project.locked,
       description: 'Controls how sensitive values (passwords, encrypted parameters) are protected across the project and all member files.'
     }
@@ -546,7 +557,7 @@ export function applyProjectPropertyChange(
     }
   }
   if (descriptorId === 'project:protectionLevel') {
-    const matched = matchEnumOptionValue(nextValue, protectionLevelOptions)
+    const matched = matchEnumOptionValue(nextValue, protectionLevelOptionsFor(project.protectionLevel))
     if (!matched) return project
     const pl = matched as SsisProtectionLevel
     return {
@@ -758,8 +769,7 @@ export function buildPackagePropertyDescriptors(
       category: 'Security',
       type: 'enum',
       value: pkg.protectionLevel,
-      defaultValue: 'DontSaveSensitive',
-      options: protectionLevelOptions,
+      options: protectionLevelOptionsFor(pkg.protectionLevel),
       ...(protectionDriftWarning ? { warning: protectionDriftWarning } : {}),
       description: 'Controls how sensitive information is encrypted or stripped in this package.'
     },
@@ -805,8 +815,8 @@ export function applyPackagePropertyChange(
     return parsed === null ? pkg : { ...pkg, disableEventHandlers: parsed }
   }
   if (descriptorId === 'pkg:protectionLevel') {
-    if (nextValue === undefined) return { ...pkg, protectionLevel: 'DontSaveSensitive' }
-    const matched = matchEnumOptionValue(nextValue, protectionLevelOptions)
+    if (nextValue === undefined) return pkg
+    const matched = matchEnumOptionValue(nextValue, protectionLevelOptionsFor(pkg.protectionLevel))
     return matched ? { ...pkg, protectionLevel: matched as SsisProtectionLevel } : pkg
   }
   if (descriptorId.startsWith('attr:')) {

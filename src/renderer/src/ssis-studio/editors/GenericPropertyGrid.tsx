@@ -13,9 +13,11 @@ import {
 import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
 import {
+  extraExecutableDisableEventHandlersSpec,
   isReservedExecutableAttrKey,
   normalizeBooleanAttr,
   normalizeEnumAttr,
+  parseOptionSpec,
   validateCustomAttributeKey
 } from '../../../../shared/ssis-studio/properties'
 import Icon from '../../Icon'
@@ -74,8 +76,12 @@ function GenericExecutableGrid({
 
   const q = search.trim().toLowerCase()
 
-  const standardKeys = useMemo(() => new Set(standardExecutableAttributes.map(a => a.key)), [])
-  const standardKeysLower = useMemo(() => new Set(standardExecutableAttributes.map(a => a.key.toLowerCase())), [])
+  const gridStandardAttributes = useMemo(
+    () => [...standardExecutableAttributes, extraExecutableDisableEventHandlersSpec],
+    []
+  )
+  const standardKeys = useMemo(() => new Set(gridStandardAttributes.map(a => a.key)), [gridStandardAttributes])
+  const standardKeysLower = useMemo(() => new Set(gridStandardAttributes.map(a => a.key.toLowerCase())), [gridStandardAttributes])
   const customAttrs = useMemo(
     () => Object.entries(attributes)
       .filter(([k]) => !standardKeys.has(k) && !standardKeysLower.has(k.toLowerCase()) && !isReservedExecutableAttrKey(k))
@@ -84,7 +90,7 @@ function GenericExecutableGrid({
   )
 
   const filteredStandard = useMemo(
-    () => standardExecutableAttributes.filter(a => {
+    () => gridStandardAttributes.filter(a => {
       if (!q) return true
       const cur = (attributes[a.key] ?? a.defaultValue).toLowerCase()
       return a.label.toLowerCase().includes(q)
@@ -93,7 +99,7 @@ function GenericExecutableGrid({
         || a.description.toLowerCase().includes(q)
         || cur.includes(q)
     }),
-    [attributes, q]
+    [attributes, gridStandardAttributes, q]
   )
   const filteredCustom = useMemo(
     () => customAttrs.filter(([k, v]) => !q || k.toLowerCase().includes(q) || v.toLowerCase().includes(q) || 'custom xml attributes'.includes(q)),
@@ -267,7 +273,6 @@ function GenericExecutableGrid({
                 >
                   <option value="False">False</option>
                   <option value="True">True</option>
-                  {boolVal !== 'False' && boolVal !== 'True' && <option value={boolVal}>{boolVal}</option>}
                 </select> : spec.type === 'enum' && spec.options && enumNorm ? <select
                   className="ui-field"
                   aria-label={spec.label}
@@ -279,8 +284,8 @@ function GenericExecutableGrid({
                 >
                   <option value="">(Default: {spec.defaultValue})</option>
                   {spec.options.map(opt => {
-                    const val = opt.split(' ')[0]!
-                    return <option key={opt} value={val}>{opt}</option>
+                    const parsed = parseOptionSpec(opt)
+                    return <option key={opt} value={parsed.value}>{parsed.label}</option>
                   })}
                   {enumNorm.isCustom && <option value={enumNorm.value}>{enumNorm.value}</option>}
                 </select> : <input

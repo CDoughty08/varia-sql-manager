@@ -210,7 +210,23 @@ describe('SSIS Studio Unified Property Engine', () => {
     expect(() => addCustomProjectProperty(next, 'ID', 'x')).toThrow(/already managed/i)
     expect(() => addCustomProjectProperty(next, 'CreationDate', 'x')).toThrow(/already managed/i)
     expect(() => addCustomProjectProperty(next, '__proto__', 'polluted')).toThrow(/not a permitted/i)
-    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+
+    // Own "__proto__" key from JSON payload is filtered from descriptors and ignored on update without mutating Object.prototype
+    const protoProps = JSON.parse('{"__proto__":"polluted","TeamOwner":"Eng"}') as Record<string, string>
+    const protoProj = makeProjectProps({ properties: protoProps })
+    expect(buildProjectPropertyDescriptors(protoProj).some(d => d.id === 'projectProp:__proto__')).toBe(false)
+    const afterProtoMut = applyProjectPropertyChange(protoProj, 'projectProp:TeamOwner', 'Platform')
+    expect(Object.hasOwn(afterProtoMut.properties, '__proto__')).toBe(false)
+    expect(Object.keys(afterProtoMut.properties)).toEqual(['TeamOwner'])
+    expect(afterProtoMut.properties.TeamOwner).toBe('Platform')
+
+    // UserKey protection levels are omitted from options unless currently active
+    const protOpts = descriptors.find(d => d.id === 'project:protectionLevel')?.options?.map(o => o.value) ?? []
+    expect(protOpts).not.toContain('EncryptSensitiveWithUserKey')
+    expect(protOpts).not.toContain('EncryptAllWithUserKey')
+    expect(applyProjectPropertyChange(next, 'project:protectionLevel', 'EncryptSensitiveWithUserKey')).toBe(next)
+    const userKeyProjDescs = buildProjectPropertyDescriptors(makeProjectProps({ protectionLevel: 'EncryptSensitiveWithUserKey' }))
+    expect(userKeyProjDescs.find(d => d.id === 'project:protectionLevel')?.options?.map(o => o.value)).toContain('EncryptSensitiveWithUserKey')
 
     next = removeCustomProjectProperty(next, 'CostCenter')
     expect(next.properties.CostCenter).toBeUndefined()
@@ -264,7 +280,7 @@ describe('SSIS Studio Unified Property Engine', () => {
     expect(applyPackagePropertyChange(next, 'attr:DTS:TransactionOption', 'BogusTx')).toBe(next)
     expect(applyPackagePropertyChange(next, 'pkg:protectionLevel', 'FakeLevel')).toBe(next)
 
-    // Expressions & custom attrs (including Clark-notation foreign namespace, rejecting xmlns/sensitive/__proto__)
+    // Expressions & custom attrs (including Clark-notation foreign namespace, rejecting xmlns/Clark-DTS/sensitive/__proto__)
     next = applyPackageExpressionChange(next, 'Description', '"Loaded " + @[System::PackageName]')
     expect(next.propertyExpressions).toHaveLength(2)
     next = applyPackageExpressionChange(next, 'Description', '')
@@ -273,9 +289,20 @@ describe('SSIS Studio Unified Property Engine', () => {
     next = addCustomPackageAttribute(next, '{urn:custom}Owner', 'ETL')
     expect(next.attributes?.['{urn:custom}Owner']).toBe('ETL')
     expect(() => addCustomPackageAttribute(next, '{http://www.w3.org/2000/xmlns/}evil', 'urn:evil')).toThrow(/namespace/i)
+    expect(() => addCustomPackageAttribute(next, '{www.microsoft.com/SqlServer/Dts}ObjectName', 'x')).toThrow(/reserved/i)
+    expect(() => addCustomPackageAttribute(next, '{www.microsoft.com/SqlServer/Dts}MaxErrorCount', '9')).toThrow(/already managed/i)
     expect(() => addCustomPackageAttribute(next, '__proto__', 'bad')).toThrow(/not a permitted/i)
     next = removeCustomPackageAttribute(next, '{urn:custom}Owner')
     expect(next.attributes?.['{urn:custom}Owner']).toBeUndefined()
+
+    // Encrypted package ProtectionLevel is NOT flagged modified, NOT resettable, and undefined apply is a no-op (never strips secrets!)
+    const encPkg = makePackageProps({ protectionLevel: 'EncryptSensitiveWithPassword' })
+    const encProtDesc = buildPackagePropertyDescriptors(encPkg).find(d => d.id === 'pkg:protectionLevel')!
+    expect(isPropertyModified(encProtDesc)).toBe(false)
+    expect(canResetProperty(encProtDesc)).toBe(false)
+    expect(applyPackagePropertyChange(encPkg, 'pkg:protectionLevel', undefined)).toBe(encPkg)
+    expect(encProtDesc.options?.map(o => o.value)).not.toContain('EncryptSensitiveWithUserKey')
+    expect(applyPackagePropertyChange(encPkg, 'pkg:protectionLevel', 'EncryptSensitiveWithUserKey')).toBe(encPkg)
   })
 
   it('builds and mutates Control Flow Executables without fabricating pipeline attrs on DataFlow executables', () => {
@@ -524,12 +551,14 @@ describe('SSIS Studio Unified Property Engine', () => {
     expect(applyConnectionPropertyChange(conn, 'conn:serverName', 'sql02;Password=leaked')).toBe(conn)
     expect(applyConnectionPropertyChange(conn, 'conn:initialCatalog', 'Sales\r\nPwd=1')).toBe(conn)
 
-    // Direct connectionString edit rejects embedded passwords fail-closed and accepts sanitized strings
+    // Direct connectionString edit rejects embedded passwords fail-closed (including after mid-value apostrophe!)
     const rejectedPwdEdit = applyConnectionPropertyChange(conn, 'conn:connectionString', 'Data Source=sql03;Initial Catalog=DW;Password=TopSecret123!;User ID=sa;')
     expect(rejectedPwdEdit).toBe(conn)
-    expect(rejectedPwdEdit.sanitizedConnectionString).not.toContain('TopSecret123!')
-    const cleanEdit = applyConnectionPropertyChange(conn, 'conn:connectionString', 'Data Source=sql03;Initial Catalog=DW;User ID=sa;')
+    const apostropheBypassAttempt = applyConnectionPropertyChange(conn, 'conn:connectionString', "Data Source=srv;Application Name=Bob's;Password=hunter2")
+    expect(apostropheBypassAttempt).toBe(conn)
+    const cleanEdit = applyConnectionPropertyChange(conn, 'conn:connectionString', "Data Source=sql03;Application Name=Bob's ETL;Initial Catalog=DW;User ID=sa;")
     expect(cleanEdit.sanitizedConnectionString).toContain('Data Source=sql03')
+    expect(cleanEdit.sanitizedConnectionString).toContain("Application Name=Bob's ETL")
 
     nextConn = applyConnectionExpressionChange(nextConn, 'InitialCatalog', '@[$Project::DbName]')
     expect(nextConn.propertyExpressions).toHaveLength(2)
@@ -606,6 +635,8 @@ describe('SSIS Studio Unified Property Engine', () => {
     expect(isValidXmlAttributeKey('DTS:Password')).toBe(false)
 
     expect(validateCustomAttributeKey('DTS:MaxErrorCount', 'executable')).toMatch(/already managed/i)
+    expect(validateCustomAttributeKey('{www.microsoft.com/SqlServer/Dts}MaxErrorCount', 'executable')).toMatch(/already managed/i)
+    expect(validateCustomAttributeKey('{www.microsoft.com/SqlServer/Dts}ObjectName', 'executable')).toMatch(/reserved/i)
     expect(validateCustomAttributeKey('DTS:ObjectName', 'package')).toMatch(/reserved/i)
     expect(validateCustomAttributeKey('DTS:CustomOk', 'eventHandler')).toBeNull()
     expect(validateCustomProjectPropertyKey('TeamOwner', { TeamOwner: 'A' })).toMatch(/already exists/i)

@@ -665,7 +665,9 @@ internal sealed class SaveProjectPropertiesHandler(SsisStudioWorkspaceState stat
                 Properties: resultDto,
                 CascadedPackages: cascadedPackages,
                 CascadedConnections: cascadedConnections,
-                CascadedProjectParams: cascadedProjectParams);
+                CascadedProjectParams: cascadedProjectParams,
+                PasswordChanged: passwordChanged,
+                ProtectionChanged: protectionChanged);
         }
     }
 }

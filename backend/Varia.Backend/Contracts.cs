@@ -2396,7 +2396,9 @@ internal sealed record SsisStudioSaveProjectPropertiesResult(
     SsisStudioProjectPropertiesDto Properties,
     int CascadedPackages,
     int CascadedConnections,
-    bool CascadedProjectParams);
+    bool CascadedProjectParams,
+    bool PasswordChanged = false,
+    bool ProtectionChanged = false);
 internal sealed record SsisStudioGetPackagePropertiesArgs(
     string RootPath,
     string PackagePath,

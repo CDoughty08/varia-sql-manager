@@ -220,6 +220,8 @@ describe('SsisPackageOps Properties Multi-Solution Isolation & Vault Hygiene', (
     }
 
     let nextProtection: 'DontSaveSensitive' | 'EncryptSensitiveWithPassword' = 'EncryptSensitiveWithPassword'
+    let nextPasswordChanged = true
+    let nextProtectionChanged = true
     const requestBackend = vi.fn(async (method: string) => {
       if (method === 'ssisStudio.saveProjectProperties') {
         return {
@@ -229,7 +231,9 @@ describe('SsisPackageOps Properties Multi-Solution Isolation & Vault Hygiene', (
           }),
           cascadedPackages: 1,
           cascadedConnections: 1,
-          cascadedProjectParams: true
+          cascadedProjectParams: true,
+          passwordChanged: nextPasswordChanged,
+          protectionChanged: nextProtectionChanged
         }
       }
       throw new Error(`Unexpected method: ${method}`)
@@ -264,6 +268,8 @@ describe('SsisPackageOps Properties Multi-Solution Isolation & Vault Hygiene', (
     expect(await vault.get(identity)).toBe('Password#1')
 
     // 2. Non-security metadata edit (no password arg) leaves vault and session password untouched
+    nextPasswordChanged = false
+    nextProtectionChanged = false
     const descOnly = await ops.saveProjectProperties({
       projectId: 'proj-1',
       description: 'Updated description'
@@ -273,7 +279,19 @@ describe('SsisPackageOps Properties Multi-Solution Isolation & Vault Hygiene', (
     expect(vault.getSessionPassword('proj-1')).toBe('Password#1')
     expect(await vault.get(identity)).toBe('Password#1')
 
-    // 3. Rotate password with rememberInVault: false -> updates session password & removes stale vaulted password!
+    // 2b. Re-submitting the SAME password without rememberInVault (passwordChanged: false) preserves the still-valid vault entry
+    const samePassResave = await ops.saveProjectProperties({
+      projectId: 'proj-1',
+      protectionLevel: 'EncryptSensitiveWithPassword',
+      cascadeProtectionLevel: true,
+      password: 'Password#1',
+      rememberInVault: false
+    })
+    expect(samePassResave.staleVaultCleared).toBeUndefined()
+    expect(await vault.get(identity)).toBe('Password#1')
+
+    // 3. Rotate password with rememberInVault: false (passwordChanged: true) -> updates session & removes stale vault entry!
+    nextPasswordChanged = true
     const rotated = await ops.saveProjectProperties({
       projectId: 'proj-1',
       protectionLevel: 'EncryptSensitiveWithPassword',
@@ -297,6 +315,8 @@ describe('SsisPackageOps Properties Multi-Solution Isolation & Vault Hygiene', (
     expect(await vault.get(identity)).toBe('Password#3')
 
     nextProtection = 'DontSaveSensitive'
+    nextPasswordChanged = false
+    nextProtectionChanged = true
     const downgraded = await ops.saveProjectProperties({
       projectId: 'proj-1',
       protectionLevel: 'DontSaveSensitive',
@@ -305,6 +325,6 @@ describe('SsisPackageOps Properties Multi-Solution Isolation & Vault Hygiene', (
     expect(downgraded.staleVaultCleared).toBe(true)
     expect(vault.getSessionPassword('proj-1')).toBeUndefined()
     expect(await vault.get(identity)).toBeUndefined()
-    expect(refreshProjectSummary).toHaveBeenCalledTimes(5)
+    expect(refreshProjectSummary).toHaveBeenCalledTimes(6)
   })
 })

@@ -272,12 +272,22 @@ internal static class PackageGraphMapper
             SsisStudioLimits.RequireBounded(value, $"{fieldPrefix}.attributes value", SsisGraphLimits.MaxAttributeValueChars, allowEmpty: true);
             if (key.StartsWith("xmlns", StringComparison.OrdinalIgnoreCase)) continue;
             var xname = ParseAttrKey(key);
+            if (key.StartsWith('{')
+                && xname.Namespace == SsisNamespaces.Dts
+                && isKnownAttr(xname))
+            {
+                throw new RequestException("INVALID_PARAMS", $"Attribute '{key}' targets a reserved DTS attribute.");
+            }
             if (xname.Namespace == XNamespace.Xmlns
                 || xname.LocalName.Equals("xmlns", StringComparison.OrdinalIgnoreCase)
                 || IsSensitiveAttrLocalName(xname.LocalName)
                 || isKnownAttr(xname))
             {
                 continue;
+            }
+            if (targetAttrs.ContainsKey(xname))
+            {
+                throw new RequestException("INVALID_PARAMS", $"Duplicate XML attribute '{key}'.");
             }
             targetAttrs[xname] = value;
         }

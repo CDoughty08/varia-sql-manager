@@ -77,6 +77,8 @@ export interface SsisSaveProjectPropertiesResult {
   readonly cascadedPackages: number
   readonly cascadedConnections: number
   readonly cascadedProjectParams: boolean
+  readonly passwordChanged?: boolean
+  readonly protectionChanged?: boolean
   readonly savedToVault?: boolean
   /** True when a previously vaulted password entry was removed because the password rotated without `rememberInVault` or protection moved off password mode. */
   readonly staleVaultCleared?: boolean
@@ -293,7 +295,13 @@ const ncNamePattern = /^[A-Za-z_][A-Za-z0-9_.-]*$/
 const xmlAttrNamePattern = /^(?:DTS:)?[A-Za-z_][A-Za-z0-9_.-]*$/
 const clarkXmlAttrPattern = /^\{([^{}\s]+)\}([A-Za-z_][A-Za-z0-9_.-]*)$/
 const xmlnsUri = 'http://www.w3.org/2000/xmlns/'
+const dtsNamespaceUri = 'www.microsoft.com/sqlserver/dts'
 const sensitiveDfNamePattern = /(?:^|[^a-z])(?:pwd|password|secret|passphrase|apikey|api_key|accesstoken|clientsecret|privatekey)(?:$|[^a-z])/i
+
+export function isForeignClarkAttrKey(key: string): boolean {
+  const clark = clarkXmlAttrPattern.exec(key.trim())
+  return Boolean(clark && clark[1]!.toLowerCase() !== dtsNamespaceUri)
+}
 
 export function extractAttrLocalName(key: string): string {
   const trimmed = key.trim()
@@ -340,7 +348,9 @@ export function isReservedExecutableAttrKey(key: string): boolean {
   if (trimmed.toLowerCase().startsWith('xmlns')) return true
   const clark = clarkXmlAttrPattern.exec(trimmed)
   if (clark) {
-    if (clark[1]!.toLowerCase() === xmlnsUri) return true
+    const uri = clark[1]!.toLowerCase()
+    if (uri === xmlnsUri) return true
+    if (uri === dtsNamespaceUri) return reservedExecutableAttrLocals.has(clark[2]!.toLowerCase())
     return false
   }
   const colonIdx = trimmed.indexOf(':')
@@ -364,7 +374,7 @@ export function isValidXmlAttributeKey(key: string, reservedLocals?: ReadonlySet
     const uri = clark[1]!
     local = clark[2]!
     if (uri.toLowerCase() === xmlnsUri || !ncNamePattern.test(local)) return false
-    isForeignNamespace = true
+    isForeignNamespace = uri.toLowerCase() !== dtsNamespaceUri
   } else if (xmlAttrNamePattern.test(trimmed)) {
     local = extractAttrLocalName(trimmed)
   } else {
@@ -392,8 +402,11 @@ export function validateCustomAttributeKey(
   if (trimmed.toLowerCase().startsWith('xmlns')) return 'Namespace declarations cannot be added as custom attributes.'
 
   const clark = clarkXmlAttrPattern.exec(trimmed)
+  let isForeignClark = false
   if (clark) {
-    if (clark[1]!.toLowerCase() === xmlnsUri) return 'Namespace declarations cannot be added as custom attributes.'
+    const uri = clark[1]!.toLowerCase()
+    if (uri === xmlnsUri) return 'Namespace declarations cannot be added as custom attributes.'
+    isForeignClark = uri !== dtsNamespaceUri
   } else if (!xmlAttrNamePattern.test(trimmed)) {
     return `'${trimmed}' is not a valid XML attribute name (use letters, digits, _, ., -, optional DTS: prefix, or {namespace}name).`
   }
@@ -404,7 +417,7 @@ export function validateCustomAttributeKey(
     return `'${trimmed}' is a sensitive attribute and cannot be edited here.`
   }
 
-  if (!clark) {
+  if (!isForeignClark) {
     const reserved = targetKind === 'package'
       ? reservedPackageRootAttrLocals
       : targetKind === 'eventHandler'
@@ -425,9 +438,9 @@ export function validateCustomAttributeKey(
 
   if (existingAttributes) {
     const duplicate = Object.keys(existingAttributes).find(existingKey =>
-      clark
+      isForeignClark
         ? existingKey.toLowerCase() === trimmed.toLowerCase()
-        : (!existingKey.startsWith('{') && normalizeAttrLocal(existingKey) === local)
+        : (!isForeignClarkAttrKey(existingKey) && normalizeAttrLocal(existingKey) === local)
     )
     if (duplicate) {
       return `Attribute '${duplicate}' already exists.`

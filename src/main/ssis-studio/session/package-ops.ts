@@ -325,7 +325,7 @@ export class SsisPackageOps {
           savedToVault = false
           vaultWarning = error instanceof Error ? error.message : 'Project properties saved, but the password could not be stored in the vault.'
         }
-      } else {
+      } else if (saved.passwordChanged) {
         try {
           if (await this.host.deps.vault.forgetByIdentity(vaultIdentity)) {
             staleVaultCleared = true
@@ -334,7 +334,7 @@ export class SsisPackageOps {
           vaultWarning = error instanceof Error ? error.message : 'Project properties saved, but the previous vaulted password could not be removed.'
         }
       }
-    } else if (!saved.properties.requiresPassword) {
+    } else if (!saved.properties.requiresPassword && saved.protectionChanged) {
       this.host.deps.vault.scrubProjectSession(rec.handle.id)
       try {
         if (await this.host.deps.vault.forgetByIdentity(vaultIdentity)) {

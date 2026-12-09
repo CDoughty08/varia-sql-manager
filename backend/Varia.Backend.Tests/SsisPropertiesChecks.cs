@@ -788,8 +788,9 @@ internal static class SsisPropertiesChecks
                 json,
                 CancellationToken.None);
 
-            check(cascaded.Properties.ProtectionLevel == "EncryptAllWithPassword" && cascaded.Properties.RequiresPassword,
-                "Project migrated to EncryptAllWithPassword");
+            check(cascaded.Properties.ProtectionLevel == "EncryptAllWithPassword" && cascaded.Properties.RequiresPassword
+                && cascaded.ProtectionChanged && cascaded.PasswordChanged,
+                "Project migrated to EncryptAllWithPassword and reports ProtectionChanged + PasswordChanged");
             check(cascaded.CascadedPackages == 1 && cascaded.CascadedConnections == 1 && cascaded.CascadedProjectParams,
                 "Cascade counts report 1 package, 1 connection, and Project.params");
             check(SsisProjectInspector.HasEncryptedXml(SsisXml.LoadFile(dir, dtprojPath)), ".dtproj encrypted on disk");
@@ -810,7 +811,9 @@ internal static class SsisPropertiesChecks
                     Description: "Still encrypted"), json),
                 json,
                 CancellationToken.None);
-            check(descEdit.Properties.Description == "Still encrypted", "Description updated on encrypted project");
+            check(descEdit.Properties.Description == "Still encrypted"
+                && !descEdit.ProtectionChanged && !descEdit.PasswordChanged,
+                "Description updated on encrypted project with ProtectionChanged=false and PasswordChanged=false");
             check(SsisProjectInspector.HasEncryptedXml(SsisXml.LoadFile(dir, dtprojPath)),
                 "Encrypted .dtproj stays encrypted after non-security property edit");
 
@@ -850,8 +853,9 @@ internal static class SsisPropertiesChecks
                     Password: rotatedPass), json),
                 json,
                 CancellationToken.None);
-            check(rotated.CascadedPackages == 1 && rotated.CascadedConnections == 1 && rotated.CascadedProjectParams,
-                "Password rotation cascades to all project members");
+            check(rotated.CascadedPackages == 1 && rotated.CascadedConnections == 1 && rotated.CascadedProjectParams
+                && rotated.PasswordChanged && !rotated.ProtectionChanged,
+                "Password rotation cascades to all project members and reports PasswordChanged=true, ProtectionChanged=false");
             check(dispatcher.State.TryGetProjectPassword(sessionId, projectKey, out var rotatedCached) && rotatedCached == rotatedPass,
                 "Session password updated to rotated password");
 
@@ -1010,8 +1014,9 @@ internal static class SsisPropertiesChecks
                     CascadeProtectionLevel: true), json),
                 json,
                 CancellationToken.None);
-            check(downgraded.Properties.ProtectionLevel == "DontSaveSensitive" && !downgraded.Properties.RequiresPassword,
-                "Project cascaded back to DontSaveSensitive");
+            check(downgraded.Properties.ProtectionLevel == "DontSaveSensitive" && !downgraded.Properties.RequiresPassword
+                && downgraded.ProtectionChanged,
+                "Project cascaded back to DontSaveSensitive and reports ProtectionChanged=true");
             check(!SsisProjectInspector.HasEncryptedXml(SsisXml.LoadFile(dir, pkgPath)),
                 "Member .dtsx decrypted/stripped after cascade to DontSaveSensitive");
             check(!dispatcher.State.TryGetProjectPassword(sessionId, projectKey, out _),
@@ -1166,6 +1171,52 @@ internal static class SsisPropertiesChecks
                 CancellationToken.None);
             check(!File.ReadAllText(pkgPath).Contains("urn:evil", StringComparison.Ordinal),
                 "Clark-notation xmlns attribute injection is blocked");
+
+            // Clark-notation DTS attribute hitting a reserved/known attribute is rejected fail-closed.
+            var clarkDtsReservedRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.savePackageProperties",
+                    JsonSerializer.SerializeToElement(new SsisStudioSavePackagePropertiesArgs(
+                        RootPath: dir,
+                        PackagePath: pkgPath,
+                        PackageProperties: new SsisStudioPackagePropertiesDto(
+                            "Pkg", null, 1033, 1, null, null, null, null, "", "DontSaveSensitive", false, false, -1, [],
+                            new Dictionary<string, string> { ["{www.microsoft.com/SqlServer/Dts}ObjectName"] = "Tampered" })), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex)
+            {
+                clarkDtsReservedRejected = ex.Code == "INVALID_PARAMS";
+            }
+            check(clarkDtsReservedRejected, "Clark-notation DTS key targeting reserved ObjectName is rejected");
+
+            // Duplicate collision between DTS:MaxErrorCount and {www.microsoft.com/SqlServer/Dts}MaxErrorCount is rejected.
+            var clarkDtsDupRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.savePackageProperties",
+                    JsonSerializer.SerializeToElement(new SsisStudioSavePackagePropertiesArgs(
+                        RootPath: dir,
+                        PackagePath: pkgPath,
+                        PackageProperties: new SsisStudioPackagePropertiesDto(
+                            "Pkg", null, 1033, 1, null, null, null, null, "", "DontSaveSensitive", false, false, -1, [],
+                            new Dictionary<string, string>
+                            {
+                                ["DTS:MaxErrorCount"] = "2",
+                                ["{www.microsoft.com/SqlServer/Dts}MaxErrorCount"] = "9"
+                            })), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex)
+            {
+                clarkDtsDupRejected = ex.Code == "INVALID_PARAMS";
+            }
+            check(clarkDtsDupRejected, "Duplicate collision between DTS: and Clark-DTS attribute keys is rejected");
 
             // Out-of-bounds MaxConcurrentExecutables rejection.
             var boundsRejected = false;
