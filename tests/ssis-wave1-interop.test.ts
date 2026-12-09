@@ -532,6 +532,16 @@ describe('H-26: Edit Delete / Select All routing for non-SQL Monaco editors and 
     mockDoc.activeElement = makeMockEl({})
     expect(await commands.execute('edit.selectAll', undefined, 'menu')).toBe(true)
     expect(runRole).not.toHaveBeenCalled()
+
+    // Focus a text input inside [data-ssis-canvas="true"] (e.g. inline on-canvas rename or constraint expression):
+    // menubar Edit > Select All / Delete must run native text roles and NEVER delete canvas nodes.
+    canvasCalls.length = 0
+    mockDoc.activeElement = makeMockEl({ canvas: true, textInput: true })
+    expect(await commands.execute('edit.selectAll', undefined, 'menu')).toBe(true)
+    expect(await commands.execute('edit.delete', undefined, 'menu')).toBe(true)
+    expect(canvasCalls).toEqual([])
+    expect(runRole).toHaveBeenCalledWith('selectAll')
+    expect(runRole).toHaveBeenCalledWith('delete')
   })
 })
 

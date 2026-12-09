@@ -49,6 +49,7 @@ Offset and blur only; a rule adds its colour key, as in `box-shadow: var(--varia
 
 | Token | Value | Use |
 | --- | --- | --- |
+| `--varia-shadow-glow` | `0 0px 10px` | Mild outer halo paired with a crisp 1 px semantic border on floating toasts, alert popovers, and canvas HUDs. |
 | `--varia-shadow-menu` | `0 4px 12px` | Menus, tooltips, drop-down lists, docking guides. |
 | `--varia-shadow-popover` | `0 8px 24px` | The command palette, pickers, Peek cards. |
 | `--varia-shadow-dialog` | `0 16px 48px` | Modal dialogs. |

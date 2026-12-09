@@ -79,6 +79,13 @@ export function editContribution(
       otherMonaco.trigger('menu', action, null)
       return
     }
+    const inTextControl = isElement(activeElement)
+      && (activeElement.matches('input, textarea') || activeElement.isContentEditable)
+      && !activeElement.closest('.monaco-editor')
+    if (inTextControl) {
+      await role(fallback)(args)
+      return
+    }
     if (isElement(activeElement) && activeElement.closest('[data-ssis-canvas="true"], [data-ssis-designer="canvas"]')) {
       const ssisCanvas = getSsisCanvasController()
       if (ssisCanvas) {
@@ -86,13 +93,6 @@ export function editContribution(
         else if (fallback === 'selectAll') ssisCanvas.selectAll()
         return
       }
-    }
-    const inTextControl = isElement(activeElement)
-      && (activeElement.matches('input, textarea') || activeElement.isContentEditable)
-      && !activeElement.closest('.monaco-editor')
-    if (inTextControl) {
-      await role(fallback)(args)
-      return
     }
     // Never fall through to Chromium's page-wide Delete/Select All on SSIS Studio window chrome (Main or SSIS popout).
     const main = mainDocument()

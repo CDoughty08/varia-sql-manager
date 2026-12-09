@@ -1,6 +1,6 @@
 :root { --varia-font-ui: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, Ubuntu, Cantarell, 'Noto Sans', sans-serif; --varia-font-mono: 'Cascadia Mono', Consolas, 'SF Mono', Menlo, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono', monospace; font-family: var(--varia-font-ui); color: var(--varia-foreground); background: var(--varia-editor-background); font-synthesis: none; }
 /* Metric tokens, as src/shared/theme/metrics.ts defines them (tests/theme-css.test.ts compares the two). */
-:root { --varia-size-xs: 11px; --varia-line-xs: 16px; --varia-size-sm: 12px; --varia-line-sm: 16px; --varia-size-md: 13px; --varia-line-md: 20px; --varia-size-lg: 15px; --varia-line-lg: 20px; --varia-size-xl: 20px; --varia-line-xl: 26px; --varia-space-0: 2px; --varia-space-1: 4px; --varia-space-2: 8px; --varia-space-3: 12px; --varia-space-4: 16px; --varia-space-5: 24px; --varia-space-6: 32px; --varia-radius-sm: 4px; --varia-radius-lg: 8px; --varia-radius-pill: 999px; --varia-shadow-menu: 0 4px 12px; --varia-shadow-popover: 0 8px 24px; --varia-shadow-dialog: 0 16px 48px; --varia-motion-fast: 80ms; --varia-motion-base: 120ms; --varia-motion-move: 180ms; --varia-motion-spin: 1500ms; --varia-motion-pulse: 2000ms; --varia-motion-delay: 300ms; --varia-motion-ease: cubic-bezier(0.2, 0, 0, 1); --varia-glyph-badge: 9px; --varia-glyph-sm: 12px; --varia-glyph-md: 16px; --varia-glyph-lg: 24px; --varia-progress: 4px; --varia-progressThin: 2px; --varia-resultTab: 240px; --varia-optionsLabel: 240px; --varia-optionsControl: 220px; --varia-header: 40px; --varia-bar: 36px; --varia-documentTab: 40px; --varia-control: 26px; --varia-row: 22px; --varia-status: 24px; }
+:root { --varia-size-xs: 11px; --varia-line-xs: 16px; --varia-size-sm: 12px; --varia-line-sm: 16px; --varia-size-md: 13px; --varia-line-md: 20px; --varia-size-lg: 15px; --varia-line-lg: 20px; --varia-size-xl: 20px; --varia-line-xl: 26px; --varia-space-0: 2px; --varia-space-1: 4px; --varia-space-2: 8px; --varia-space-3: 12px; --varia-space-4: 16px; --varia-space-5: 24px; --varia-space-6: 32px; --varia-radius-sm: 4px; --varia-radius-lg: 8px; --varia-radius-pill: 999px; --varia-shadow-glow: 0 0px 10px; --varia-shadow-menu: 0 4px 12px; --varia-shadow-popover: 0 8px 24px; --varia-shadow-dialog: 0 16px 48px; --varia-motion-fast: 80ms; --varia-motion-base: 120ms; --varia-motion-move: 180ms; --varia-motion-spin: 1500ms; --varia-motion-pulse: 2000ms; --varia-motion-delay: 300ms; --varia-motion-ease: cubic-bezier(0.2, 0, 0, 1); --varia-glyph-badge: 9px; --varia-glyph-sm: 12px; --varia-glyph-md: 16px; --varia-glyph-lg: 24px; --varia-progress: 4px; --varia-progressThin: 2px; --varia-resultTab: 240px; --varia-optionsLabel: 240px; --varia-optionsControl: 220px; --varia-header: 40px; --varia-bar: 36px; --varia-documentTab: 40px; --varia-control: 26px; --varia-row: 22px; --varia-status: 24px; }
 :root.varia-reduced-motion { --varia-motion-fast: 0ms; --varia-motion-base: 0ms; --varia-motion-move: 0ms; }
 @keyframes varia-appear { from { opacity: 0; } }
 /* VS Code variables standalone Monaco uses but never defines: the border width of the find widget's toggles, and the
@@ -3910,6 +3910,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .toast { display: flex; align-items: flex-start; gap: var(--varia-space-2); width: 100%; padding: var(--varia-space-2) var(--varia-space-2) var(--varia-space-2) var(--varia-space-3); pointer-events: auto; background: var(--varia-notifications-background); color: var(--varia-notifications-foreground); border: 1px solid var(--varia-notifications-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .toast:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
 .toast > .toast-icon { flex: none; margin-top: 2px; }
+.toast[data-severity="info"] { border-color: var(--varia-notificationsInfo-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsInfo-glow), var(--varia-shadow-popover) var(--varia-widget-shadow); }
+.toast[data-severity="warning"] { border-color: var(--varia-notificationsWarning-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsWarning-glow), var(--varia-shadow-popover) var(--varia-widget-shadow); }
+.toast[data-severity="error"] { border-color: var(--varia-notificationsError-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsError-glow), var(--varia-shadow-popover) var(--varia-widget-shadow); }
 .toast[data-severity="info"] > .toast-icon { color: var(--varia-notificationsInfoIcon-foreground); }
 .toast[data-severity="warning"] > .toast-icon { color: var(--varia-notificationsWarningIcon-foreground); }
 .toast[data-severity="error"] > .toast-icon { color: var(--varia-notificationsErrorIcon-foreground); }
@@ -3922,7 +3925,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .toast-more { margin: 0; padding: 2px var(--varia-space-2); pointer-events: auto; border-radius: var(--varia-radius-sm); background: var(--varia-notifications-background); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 @media (forced-colors: active) {
   /* A toast keeps its outline, and its glyph says the severity as its role's label does. */
-  .toast { border-color: CanvasText; }
+  .toast, .toast[data-severity] { border-color: CanvasText; }
 }
 /* The Activity Monitor (activity/ActivityMonitor.tsx) inside the document frame: tiles, expanded charts, then the panes,
    which take the rest of the height. The frame is the size container, so the document's width decides the reflow. The
@@ -6495,11 +6498,36 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-designer-error { flex: none; display: flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-banner-warningBackground); color: var(--varia-errorForeground); font-size: var(--varia-size-xs); }
 .ssis-designer-error > span { flex: 1; min-width: 0; }
 
-.ssis-selection-bar { flex: none; min-height: 34px; display: flex; align-items: center; gap: var(--varia-space-2); flex-wrap: wrap; padding: 4px var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); font-size: var(--varia-size-xs); }
+.ssis-canvas-hud-top { position: absolute; top: var(--varia-space-2); left: var(--varia-space-2); right: var(--varia-space-2); z-index: 6; display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: center; gap: var(--varia-space-2); pointer-events: none; }
+.ssis-selection-hud { pointer-events: auto; min-height: 32px; max-width: 100%; display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); padding: 3px var(--varia-space-2); border-radius: var(--varia-radius-lg); background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-notificationsInfo-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsInfo-glow), var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-xs); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
+.ssis-selection-hud .ui-button:not(.icon-button) { padding: 3px 7px; }
 .ssis-sel-icon { display: grid; place-items: center; color: var(--varia-focusBorder); flex: none; }
-.ssis-sel-title { font-size: var(--varia-size-sm); font-weight: 600; color: var(--varia-settings-headerForeground); }
-.ssis-sel-kind { color: var(--varia-descriptionForeground); }
-.ssis-inline-rename > input { height: 24px; min-width: 180px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-focusBorder); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-sm); }
+.ssis-sel-title { max-width: 160px; flex: 0 1 auto; min-width: 48px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-sm); font-weight: 600; color: var(--varia-settings-headerForeground); }
+.ssis-sel-kind { max-width: 112px; flex: 0 1 auto; min-width: 0; margin-right: var(--varia-space-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--varia-descriptionForeground); }
+.ssis-selection-hud button[aria-expanded="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); border-color: var(--varia-focusBorder); transition: none; }
+.ssis-selection-overflow { position: fixed; z-index: 13000; min-width: 220px; max-width: min(320px, calc(100vw - 16px)); padding: var(--varia-space-1); display: flex; flex-direction: column; gap: var(--varia-space-0); border-radius: var(--varia-radius-sm); background: var(--varia-menu-background); color: var(--varia-menu-foreground); border: 1px solid var(--varia-menu-border); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
+.ssis-selection-overflow-item { display: flex; align-items: center; gap: var(--varia-space-2); width: 100%; padding: 5px var(--varia-space-2); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-menu-foreground); font-size: var(--varia-size-sm); text-align: left; }
+.ssis-selection-overflow-item:hover:not(:disabled) { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); transition: background-color var(--varia-motion-fast) var(--varia-motion-ease), color var(--varia-motion-fast) var(--varia-motion-ease); }
+.ssis-selection-overflow-item:focus-visible { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; transition: none; }
+.ssis-selection-overflow-item:disabled { opacity: 0.45; cursor: default; }
+.canvas-inline-rename-wrap { position: absolute; top: 0; left: 0; z-index: 7; pointer-events: auto; }
+.canvas-inline-rename-input { width: 100%; height: 100%; padding: 0 6px; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-focusBorder); background: var(--varia-input-background); color: var(--varia-input-foreground); font-family: var(--varia-font-ui); font-size: var(--varia-size-sm); font-weight: 600; line-height: var(--varia-line-sm); outline: none; box-shadow: var(--varia-shadow-glow) var(--varia-notificationsInfo-glow), var(--varia-shadow-menu) var(--varia-widget-shadow); }
+.canvas-inline-rename-wrap[data-scale="lg"] .canvas-inline-rename-input { font-size: var(--varia-size-md); line-height: var(--varia-line-md); }
+.canvas-inline-rename-input.is-invalid { border-color: var(--varia-notificationsError-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsError-glow), var(--varia-shadow-menu) var(--varia-widget-shadow); }
+.canvas-inline-rename-input:focus-visible { outline: none; }
+.ssis-inline-rename-error { position: absolute; left: 0; top: calc(100% + 5px); min-width: 200px; max-width: 300px; padding: var(--varia-space-1) var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); border: 1px solid var(--varia-notificationsError-border); box-shadow: var(--varia-shadow-glow) var(--varia-notificationsError-glow), var(--varia-shadow-menu) var(--varia-widget-shadow); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); display: flex; align-items: flex-start; gap: var(--varia-space-1); pointer-events: none; z-index: 8; }
+.ssis-inline-rename-error > .codicon { flex: none; margin-top: 1px; }
+.ssis-inline-rename-error > span { min-width: 0; overflow-wrap: anywhere; }
+.canvas-inline-rename-wrap[data-error-placement="above"] .ssis-inline-rename-error { top: auto; bottom: calc(100% + 5px); }
+.canvas-inline-rename-wrap[data-error-align="right"] .ssis-inline-rename-error { left: auto; right: 0; }
+@media (forced-colors: active) {
+  .ssis-canvas-hud-top .ssis-selection-hud,
+  .ssis-selection-overflow[role="menu"],
+  .canvas-inline-rename-wrap .ssis-inline-rename-error { border-color: CanvasText; }
+  .canvas-inline-rename-input.is-invalid,
+  .canvas-inline-rename-input:focus { border-color: Highlight; }
+  .ssis-selection-overflow-item:focus-visible { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+}
 .ssis-sel-field { display: inline-flex; align-items: center; gap: 5px; color: var(--varia-descriptionForeground); }
 .ssis-sel-field > select { height: 24px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
 .ssis-sel-expr { display: inline-flex; align-items: center; gap: 4px; flex: 1 1 200px; max-width: 380px; min-width: 140px; }
@@ -6553,8 +6581,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-canvas-shell { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: var(--varia-editor-background); }
 .ssis-canvas-shell.is-drop-active { box-shadow: inset 0 0 0 2px var(--varia-focusBorder); }
 .ssis-canvas-surface { position: absolute; inset: 0; outline: none; overflow: hidden; }
+.ssis-canvas-surface[data-menu-target] { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .ssis-canvas-surface > canvas { display: block; }
-.ssis-canvas-fallback { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--varia-space-2); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); z-index: 4; }
+.ssis-canvas-fallback { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--varia-space-2); background: var(--varia-editor-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); z-index: 10; }
 .ssis-canvas-empty-hint { position: absolute; left: 50%; top: 46%; transform: translate(-50%, -50%); display: inline-flex; align-items: center; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); border-radius: var(--varia-radius-pill); background: var(--varia-menu-background); border: 1px dashed var(--varia-editorWidget-border); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); pointer-events: none; z-index: 2; }
 .ssis-canvas-hud-bl { position: absolute; left: 10px; bottom: 10px; z-index: 4; display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: var(--varia-radius-lg); background: var(--varia-menu-background); border: 1px solid var(--varia-editorWidget-border); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); }
 .ssis-hud-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; padding: 0 6px; border: 1px solid transparent; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); font-size: var(--varia-size-xs); }
@@ -7028,7 +7057,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-df-body { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
 .ssis-df-canvas-wrap { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; }
 
-.ssis-df-lineage-hud { position: absolute; top: 10px; left: 12px; z-index: 6; display: inline-flex; align-items: center; gap: 7px; max-width: calc(100% - 24px); padding: 4px 6px 4px 10px; border-radius: var(--varia-radius-lg); background: var(--varia-menu-background); border: 1px solid var(--varia-focusBorder); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); font-size: var(--varia-size-xs); color: var(--varia-menu-foreground); }
+.ssis-df-lineage-hud { position: relative; pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; max-width: 100%; padding: 4px 6px 4px 10px; border-radius: var(--varia-radius-lg); background: var(--varia-menu-background); border: 1px solid var(--varia-focusBorder); box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow); font-size: var(--varia-size-xs); color: var(--varia-menu-foreground); }
 .ssis-df-lineage-hud-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--varia-focusBorder); flex: none; }
 .ssis-df-lineage-hud-label { color: var(--varia-descriptionForeground); font-weight: 600; flex: none; }
 .ssis-df-lineage-hud-col { font-family: var(--varia-font-mono); font-weight: 700; color: var(--varia-settings-headerForeground); }

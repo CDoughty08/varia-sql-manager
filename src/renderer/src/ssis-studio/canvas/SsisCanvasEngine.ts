@@ -114,6 +114,8 @@ export interface SsisCanvasOptions {
   heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
   portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
   resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
+  renamingNodeId?: string | null
+  fitTopInset?: number
   camera?: Camera
   interactionMode: 'select' | 'pan'
   readonly platform?: Platform
@@ -153,6 +155,18 @@ function scaleBandOf(scale: number): number {
   if (scale < 0.3) return 1
   if (scale < 0.35) return 2
   return 3
+}
+
+/** Computes the zoom-to-fit camera with an optional top inset (applied only on viewports taller than 180px). */
+export function computeFitCamera(bounds: Rect, width: number, height: number, fitTopInset = 0): Camera {
+  const topInset = height > 180 ? fitTopInset : 0
+  const fitted = fit(bounds, Math.max(120, width), Math.max(120, height - topInset))
+  const clampedScale = Math.max(0.2, Math.min(1.0, fitted.scale))
+  return {
+    scale: clampedScale,
+    x: Math.round((width - bounds.width * clampedScale) / 2 - bounds.x * clampedScale),
+    y: Math.round(topInset + (height - topInset - bounds.height * clampedScale) / 2 - bounds.y * clampedScale)
+  }
 }
 
 export class SsisCanvasEngine {
@@ -388,7 +402,8 @@ export class SsisCanvasEngine {
     resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined,
     diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>,
     heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>,
-    portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
+    portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>,
+    renamingNodeId?: string | null
   ): void {
     this.options.scene = scene
     this.options.selectedNodes = selectedNodes
@@ -399,6 +414,7 @@ export class SsisCanvasEngine {
     this.options.diffOverlays = diffOverlays
     this.options.heatMapMetrics = heatMapMetrics
     this.options.portabilityTiers = portabilityTiers
+    this.options.renamingNodeId = renamingNodeId ?? null
     this.sceneDirty = true
     this.overlayDirty = true
     this.syncLiveTelemetry()
@@ -417,7 +433,8 @@ export class SsisCanvasEngine {
     attachedViewerPathIds?: ReadonlySet<string>,
     diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>,
     heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>,
-    portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
+    portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>,
+    renamingNodeId?: string | null
   ): void {
     if (!this.options.dataFlow) return
     this.options.dataFlow.scene = scene
@@ -432,6 +449,7 @@ export class SsisCanvasEngine {
     this.options.dataFlow.heatMapMetrics = heatMapMetrics
     this.options.dataFlow.portabilityTiers = portabilityTiers
     this.options.interactionMode = interactionMode
+    this.options.renamingNodeId = renamingNodeId ?? null
     this.sceneDirty = true
     this.overlayDirty = true
     this.syncLiveTelemetry()
@@ -485,13 +503,7 @@ export class SsisCanvasEngine {
 
   zoomToFit(userInitiated = true): void {
     const b = this.options.dataFlow ? this.options.dataFlow.scene.bounds : this.options.scene.bounds
-    const fitted = fit(b, Math.max(120, this.width), Math.max(120, this.height))
-    const clampedScale = Math.max(0.2, Math.min(1.0, fitted.scale))
-    this.moveCamera({
-      scale: clampedScale,
-      x: Math.round((this.width - b.width * clampedScale) / 2 - b.x * clampedScale),
-      y: Math.round((this.height - b.height * clampedScale) / 2 - b.y * clampedScale)
-    }, true, userInitiated)
+    this.moveCamera(computeFitCamera(b, this.width, this.height, this.options.fitTopInset ?? 0), true, userInitiated)
     if (userInitiated) this.host.requestRehydrate()
   }
 
@@ -2084,7 +2096,9 @@ export class SsisCanvasEngine {
       const textMaxW = Math.max(40, rightLimit - textX)
       const titleStyle = this.styled(this.styles.title, c.textStrong)
       const subStyle = this.styled(this.styles.sub, c.muted)
-      putLabel(`dft:${node.id}`, this.fitText(comp.name, textMaxW, titleStyle), textX, node.y + 13, titleStyle, 0, alpha)
+      if (node.id !== this.options.renamingNodeId) {
+        putLabel(`dft:${node.id}`, this.fitText(comp.name, textMaxW, titleStyle), textX, node.y + 13, titleStyle, 0, alpha)
+      }
       let subRight = node.x + node.width - 10
       if (heatMetric && !dimmed && this.camera.scale >= 0.35) {
         subRight = this.drawHeatBadge(g, `dfheat:${node.id}`, heatMetric, subRight, textX + 42, node.y + 39, alpha, true, putLabel)
@@ -2317,7 +2331,7 @@ export class SsisCanvasEngine {
     }
 
     // Container Title
-    if (this.camera.scale >= 0.25) {
+    if (this.camera.scale >= 0.25 && node.id !== this.options.renamingNodeId) {
       const titleStyle = this.styled(this.styles.containerTitle, node.executable.disabled ? c.muted : c.textStrong)
       const titleMaxW = Math.max(40, rightCursor - titleLeft)
       putLabel(
@@ -2465,15 +2479,17 @@ export class SsisCanvasEngine {
       const titleStyle = this.styled(this.styles.title, node.executable.disabled ? c.muted : c.textStrong)
       const subStyle = this.styled(this.styles.sub, c.muted)
 
-      putLabel(
-        `t:${node.id}`,
-        this.fitText(node.executable.objectName, textMaxW, titleStyle),
-        textX,
-        node.y + 13,
-        titleStyle,
-        0,
-        alpha
-      )
+      if (node.id !== this.options.renamingNodeId) {
+        putLabel(
+          `t:${node.id}`,
+          this.fitText(node.executable.objectName, textMaxW, titleStyle),
+          textX,
+          node.y + 13,
+          titleStyle,
+          0,
+          alpha
+        )
+      }
 
       let subRight = node.x + node.width - 10
       if (heatMetric && this.camera.scale >= 0.35) {
