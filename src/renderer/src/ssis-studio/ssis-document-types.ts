@@ -7,6 +7,8 @@ import type { SsisPackageNavigationRequest } from './canvas/PackageDesignerTab'
 import { SemanticDiffSessionStore } from './diff/SemanticDiffSessionStore'
 import { EnvMatrixSessionStore } from './env-matrix/EnvMatrixSessionStore'
 import { ProjectParamsSessionStore } from './params/ProjectParamsSessionStore'
+import { ColumnLineageStore } from './properties/column-lineage-store'
+import { SsisPropertiesStore } from './properties/properties-store'
 import { ScriptSessionStore, scriptSessionKey, type ScriptStoreApi } from './scripts/ScriptSessionStore'
 import type { SemanticDiffInitialTarget } from './SemanticDiffView'
 import type { SsisStudioService } from './SsisStudioService'
@@ -382,6 +384,8 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps) {
       registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
       markDocumentClean: id => ssisStudio.markDocumentClean(id),
       confirmDirtyDocument: docId => ssisStudio.confirmDirtyDocument(docId)
-    })
+    }),
+    properties: new SsisPropertiesStore(),
+    columnLineage: new ColumnLineageStore()
   }
 }

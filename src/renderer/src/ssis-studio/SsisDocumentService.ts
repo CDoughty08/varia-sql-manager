@@ -6,6 +6,8 @@ import type { SsisPackageNavigationRequest } from './canvas/PackageDesignerTab'
 import type { SemanticDiffSessionStore } from './diff/SemanticDiffSessionStore'
 import type { EnvMatrixSessionStore } from './env-matrix/EnvMatrixSessionStore'
 import type { ProjectParamsSessionStore } from './params/ProjectParamsSessionStore'
+import type { ColumnLineageStore } from './properties/column-lineage-store'
+import type { SsisPropertiesStore } from './properties/properties-store'
 import { normalizeScriptSourcePath, scriptSessionKey, type ScriptSessionStore } from './scripts/ScriptSessionStore'
 import type { SemanticDiffInitialTarget } from './SemanticDiffView'
 import {
@@ -36,6 +38,10 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   readonly envMatrix: EnvMatrixSessionStore
   readonly semanticDiff: SemanticDiffSessionStore
   readonly variables: VariablesSessionStore
+  /** Properties pane selection bus, live designer sources and disk-backed drafts. */
+  readonly properties: SsisPropertiesStore
+  /** Active Data Flow lineage state for the outer Column Lineage pane. */
+  readonly columnLineage: ColumnLineageStore
 
   private successor?: (closingId: string) => string | undefined
   private readonly unsubscribers: (() => void)[] = []
@@ -56,6 +62,8 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     this.envMatrix = stores.envMatrix
     this.semanticDiff = stores.semanticDiff
     this.variables = stores.variables
+    this.properties = stores.properties
+    this.columnLineage = stores.columnLineage
 
     const initSnap = ssisStudio.getSnapshot()
     const initWorkspaces = initSnap.workspaces?.length ? initSnap.workspaces : (initSnap.workspace.kind !== 'none' ? [initSnap.workspace] : [])
@@ -494,6 +502,14 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       },
       { solutionChanged: solutionReplaced, workspaceCleared, loadedProjectIds, validPackageIds }
     )
+    if (solutionReplaced || workspaceCleared) {
+      this.properties.disposeAll()
+      this.columnLineage.disposeAll()
+    } else {
+      this.properties.prune({ projectIds: loadedProjectIds, packageIds: validPackageIds })
+      const lineagePkg = this.columnLineage.binding?.packageId
+      if (lineagePkg && !validPackageIds.has(lineagePkg)) this.columnLineage.clearPackage(lineagePkg)
+    }
 
     const snap = this.getSnapshot()
     const nextSnap = reconcileSsisDocumentsForWorkspace(snap, {
@@ -527,6 +543,8 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     this.envMatrix.disposeAll()
     this.semanticDiff.disposeAll()
     this.variables.disposeAll()
+    this.properties.disposeAll()
+    this.columnLineage.disposeAll()
     const snap = this.getSnapshot()
     if (snap.documents.length > 0 || snap.activeId !== '' || snap.busy) {
       this.publish({ documents: [], activeId: '', busy: false })
@@ -545,6 +563,8 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     this.envMatrix.dispose()
     this.semanticDiff.dispose()
     this.variables.dispose()
+    this.properties.dispose()
+    this.columnLineage.dispose()
     this.clearListeners()
   }
 }
