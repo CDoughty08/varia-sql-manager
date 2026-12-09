@@ -1511,10 +1511,13 @@ describe('PR 3 SSIS Audit Main/Execution/Security Regression Suite', () => {
       })
 
       const buildPromise = coordinator.buildIspac({ projectId: 'proj-1', requestId })
-      await vi.waitFor(() => {
-        expect((cancelHooks.get(requestId)?.size ?? 0)).toBeGreaterThan(0)
-      })
-      for (const hook of cancelHooks.get(requestId) ?? []) hook()
+      try {
+        await vi.waitFor(() => {
+          expect((cancelHooks.get(requestId)?.size ?? 0)).toBeGreaterThan(0)
+        }, { timeout: 10_000 })
+      } finally {
+        for (const hook of cancelHooks.get(requestId) ?? []) hook()
+      }
 
       await expect(buildPromise).rejects.toThrow(/Cancelled/i)
       expect(cancelledBuildIds).toHaveLength(1)

@@ -182,6 +182,77 @@ internal static class SsisWave4AuditChecks
             var sidecarAfter = VariaLayoutSerializer.LoadOrSeedFile(root, Path.Combine(root, pkgRel), pkgAfter, persistIfSeeded: false);
             check(pkgAfter.Variables.Count == 1 && sidecarAfter.ControlFlow.Nodes.Count == 1,
                 "C-10: serialized concurrent writes leave valid parseable .dtsx and .varia.json on disk");
+
+            // Regression check for SsisAtomicFile transient Windows File.Move contention retry & fast-fail guards.
+            var normalTarget = Path.Combine(root, "retry-target.txt");
+            var retryAttempts = 0;
+            var sleepDelays = new List<int>();
+            Varia.Ssis.Core.SsisAtomicFile.ReplaceFileCore(
+                normalTarget + ".tmp",
+                normalTarget,
+                retryTransient: true,
+                (_, _) =>
+                {
+                    retryAttempts++;
+                    if (retryAttempts == 1) throw new UnauthorizedAccessException("AV scan handle lock");
+                    if (retryAttempts == 2) throw new IOException("sharing", unchecked((int)0x80070020));
+                    if (retryAttempts == 3) throw new IOException("lock", unchecked((int)0x80070021));
+                },
+                sleepDelays.Add);
+            check(retryAttempts == 4 && sleepDelays.SequenceEqual([25, 50, 100]),
+                "C-10: SsisAtomicFile retries transient UnauthorizedAccessException / sharing-violation File.Move with bounded backoff");
+
+            var exhaustedAttempts = 0;
+            var exhaustedSleepCount = 0;
+            var exhaustedThrew = false;
+            try
+            {
+                Varia.Ssis.Core.SsisAtomicFile.ReplaceFileCore(
+                    normalTarget + ".tmp",
+                    normalTarget,
+                    retryTransient: true,
+                    (_, _) =>
+                    {
+                        exhaustedAttempts++;
+                        throw new UnauthorizedAccessException("persistent deny");
+                    },
+                    _ => exhaustedSleepCount++);
+            }
+            catch (UnauthorizedAccessException) { exhaustedThrew = true; }
+            check(exhaustedThrew
+                && exhaustedAttempts == Varia.Ssis.Core.SsisAtomicFile.MaxReplaceAttempts
+                && exhaustedSleepCount == Varia.Ssis.Core.SsisAtomicFile.MaxReplaceAttempts - 1,
+                "C-10: SsisAtomicFile bounds retries and rethrows permanent UnauthorizedAccessException");
+
+            var readOnlyTarget = Path.Combine(root, "readonly-target.txt");
+            File.WriteAllText(readOnlyTarget, "ro");
+            File.SetAttributes(readOnlyTarget, FileAttributes.ReadOnly);
+            try
+            {
+                var roAttempts = 0;
+                var roSleeps = 0;
+                var roThrew = false;
+                try
+                {
+                    Varia.Ssis.Core.SsisAtomicFile.ReplaceFileCore(
+                        readOnlyTarget + ".tmp",
+                        readOnlyTarget,
+                        retryTransient: true,
+                        (_, _) =>
+                        {
+                            roAttempts++;
+                            throw new UnauthorizedAccessException("read-only target");
+                        },
+                        _ => roSleeps++);
+                }
+                catch (UnauthorizedAccessException) { roThrew = true; }
+                check(roThrew && roAttempts == 1 && roSleeps == 0,
+                    "C-10: SsisAtomicFile does not retry UnauthorizedAccessException when destination has ReadOnly attribute");
+            }
+            finally
+            {
+                File.SetAttributes(readOnlyTarget, FileAttributes.Normal);
+            }
         }
         finally
         {

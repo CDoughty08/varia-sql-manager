@@ -257,29 +257,8 @@ internal static class BlueprintDtoMapper
         return SsisTargetServerVersion.SqlServer2022;
     }
 
-    public static void WriteTextAtomic(string containmentRoot, string targetPath, string content)
-    {
-        var safeTarget = SsisPathGuard.ResolveContainedPath(containmentRoot, targetPath);
-        var dir = Path.GetDirectoryName(safeTarget);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            var safeDir = SsisPathGuard.ResolveContainedPath(containmentRoot, dir, allowRoot: true);
-            Directory.CreateDirectory(safeDir);
-        }
-        var tempPath = safeTarget + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(tempPath, content, Utf8NoBom);
-            File.Move(tempPath, safeTarget, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(tempPath))
-            {
-                try { File.Delete(tempPath); } catch (IOException) { }
-            }
-        }
-    }
+    public static void WriteTextAtomic(string containmentRoot, string targetPath, string content) =>
+        SsisAtomicFile.WriteUtf8ContainedAtomic(containmentRoot, targetPath, content, createDirectory: true);
 }
 
 internal sealed class ListBlueprintsHandler : ISsisStudioHandler

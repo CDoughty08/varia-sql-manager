@@ -1099,20 +1099,6 @@ public static class TierAProjectStager
         }
     }
 
-    private static void WriteUtf8(string path, string content)
-    {
-        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temp, content, Utf8NoBom);
-            File.Move(temp, path, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temp))
-            {
-                try { File.Delete(temp); } catch (IOException) { }
-            }
-        }
-    }
+    private static void WriteUtf8(string path, string content) =>
+        SsisAtomicFile.WriteUtf8Atomic(path, content);
 }

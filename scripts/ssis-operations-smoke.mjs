@@ -11,7 +11,8 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { expandExplorerPath, revealExplorerRow } from './fixtures/explorer-tree.mjs'
-import { connectDialogWindow, documentFrame, documentTab, documentTabs, gridPart, gridTones, liveGrid, liveGridSelector, localGrid, menuItemNames, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { resizeContent } from './fixtures/window-resize.mjs'
+import { connectDialogWindow, documentFrame, documentTab, documentTabs, gridPart, gridTones, liveGrid, liveGridSelector, localGrid, menuItemNames, ssisPage, statusBar, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -75,7 +76,7 @@ const cardOnTop = card => card.evaluate(element => {
   element.style.pointerEvents = ''
   return top
 })
-async function size(width, height) { await app.evaluate(({ BrowserWindow }, dimensions) => { BrowserWindow.getAllWindows()[0].setContentSize(...dimensions) }, [width, height]) }
+const size = (width, height) => resizeContent(app, page, width, height)
 /** Whether the header shows the server's crumb whole: its text is not cut. */
 const serverCrumbWhole = () => crumbs().first().evaluate(item => { const text = item.firstElementChild; return !!text && text.clientWidth > 0 && text.scrollWidth <= text.clientWidth })
 async function connect(server) {
@@ -390,6 +391,7 @@ try {
   await page.mouse.move(0, 0)
   // In a short document the page scrolls as one and the grid keeps a usable height instead of being cut off.
   await size(1600, 560)
+  await expect.poll(async () => (await ssisPage(daily).boundingBox())?.height ?? Number.POSITIVE_INFINITY).toBeLessThanOrEqual(560)
   await expect.poll(async () => (await localGrid(page, 'Runs').boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(230)
   // Scrolled with the chart at the top, a card goes under the chart and draws over the grid, not under it.
   await packageBars.first().evaluate(bar => bar.scrollIntoView({ block: 'start' }))
