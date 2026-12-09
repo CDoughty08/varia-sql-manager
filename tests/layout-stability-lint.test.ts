@@ -21,10 +21,10 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
 
   it('mounts no conditional flow-level banners, errors, or notices above .ssis-designer-body in PackageDesignerTab.tsx', () => {
     const pkgSrc = read('src', 'renderer', 'src', 'ssis-studio', 'canvas', 'PackageDesignerTab.tsx')
-    const between = sliceBetween(pkgSrc, '<RunBar', '<div className="ssis-designer-body">', 'PackageDesignerTab.tsx')
+    const between = sliceBetween(pkgSrc, '<RunBar', 'className="ssis-designer-body"', 'PackageDesignerTab.tsx')
     expect(between).not.toMatch(/className="[^"]*(?:ssis-designer-error|ssis-start-notice|ssis-selection-bar)|role="alert"|role="status"/)
     // AttachDebuggerBanner must live inside RunBar's debuggerBanner prop, never as a sibling below RunBar.
-    const afterRunBar = sliceBetween(pkgSrc, '<RunBar', '<div className="ssis-designer-body">', 'PackageDesignerTab.tsx')
+    const afterRunBar = sliceBetween(pkgSrc, '<RunBar', 'className="ssis-designer-body"', 'PackageDesignerTab.tsx')
     expect(afterRunBar).toContain('debuggerBanner=')
     const runBarEnd = afterRunBar.lastIndexOf('/>')
     expect(afterRunBar.slice(runBarEnd + 2)).not.toContain('AttachDebuggerBanner')
@@ -32,7 +32,7 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
 
   it('mounts no conditional flow-level banners, errors, or notices above .ssis-df-body in DataFlowView.tsx', () => {
     const dfSrc = read('src', 'renderer', 'src', 'ssis-studio', 'canvas', 'DataFlowView.tsx')
-    const between = sliceBetween(dfSrc, 'className="ssis-df-bar"', '<div className="ssis-df-body">', 'DataFlowView.tsx')
+    const between = sliceBetween(dfSrc, 'className="ssis-df-bar"', 'className="ssis-df-body"', 'DataFlowView.tsx')
     // Exclude the explicit user-opened Metadata Refresh form drawer; nothing else above .ssis-df-body may mount alerts/notices.
     const outsideRefreshDrawer = between.replace(/\{refreshOpen && <section className="ssis-df-refresh-drawer"[\s\S]*?<\/section>\}/, '')
     expect(outsideRefreshDrawer).not.toMatch(/className="[^"]*(?:ssis-designer-error|ssis-df-refresh-notice|ssis-selection-bar)|role="alert"|role="status"/)
