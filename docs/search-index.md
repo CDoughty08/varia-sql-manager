@@ -534,8 +534,8 @@ store is cleaned up on first run), the key in main, the no-key-store rule and th
 goes by the later of last use and last save, and skips held units (Use and the sweep).
 
 - **The dependency.** `Microsoft.Data.Sqlite.Core` with `SQLitePCLRaw.bundle_e_sqlite3`, which ships a native
-  `e_sqlite3`. SQLite is public domain and the Microsoft packages are MIT and Apache-2.0; the project's own no-license
-  rule is untouched. Packaging:
+  `e_sqlite3`. SQLite is public domain and the Microsoft packages are MIT and Apache-2.0; none of them changes
+  the project's own MIT licence. Packaging:
   - the backend's `RuntimeIdentifiers` are win-x64, linux-x64 and osx-arm64, and only those natives ship;
   - `tests/backend-restore.test.ts`' lockfile parity and its rule of no runtime-pack downloads on a plain restore
     pass with these packages;

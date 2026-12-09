@@ -3,6 +3,7 @@
   "version": "0.11.1",
   "private": true,
   "description": "An Electron and Monaco SQL Server management workbench backed by .NET.",
+  "license": "MIT",
   "homepage": "https://github.com/CDoughty08/varia-sql-manager",
   "main": "out/main/index.js",
   "type": "module",

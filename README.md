@@ -143,4 +143,7 @@ through a small preload API that main verifies, and query results stay in backen
 | Monitoring | [Activity Monitor](docs/activity-monitor.md), [live data](docs/live.md), [Integration Services](docs/integration-services.md), [SSIS Studio](docs/ssis-studio.md), [SQL Server Agent](docs/sql-server-agent.md) |
 | App | [Settings](docs/settings.md), [themes](docs/themes/README.md), [updates](docs/updates.md), [About](docs/about.md), [Getting Started](docs/getting-started.md), [release notes](docs/release-notes.md) |
 
-No license has been chosen yet.
+## License
+
+Varia SQL Manager is open source under the [MIT License](LICENSE). The third-party components a packaged copy includes,
+and their licences, are listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt); both files ship in every package.

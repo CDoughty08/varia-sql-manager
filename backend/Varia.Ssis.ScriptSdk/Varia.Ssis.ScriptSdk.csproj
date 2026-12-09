@@ -15,6 +15,7 @@
     <PackageId>Varia.Ssis.ScriptSdk</PackageId>
     <Version>1.0.0</Version>
     <Authors>Varia SQL Manager</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <Description>Varia SSIS Studio Tier B (modern .NET) Script Task and Script Component SDK with deterministic binary batch IPC codec.</Description>
     <PackageTags>ssis;varia;script-task;script-component;etl</PackageTags>
   </PropertyGroup>

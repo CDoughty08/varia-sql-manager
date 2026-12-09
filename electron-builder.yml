@@ -12,6 +12,12 @@ extraResources:
   - from: artifacts/ssis-sdk
     to: ssis-sdk
     filter: ['Varia.Ssis.ScriptSdk.nupkg', 'Varia.Ssis.ScriptProxyShim.dll']
+  # Varia's licence and the attributions of what it redistributes (scripts/third-party-notices.mjs); Electron's and
+  # Chromium's own files are added by electron-builder, the .NET runtime's by scripts/package-prepare.mjs.
+  - from: LICENSE
+    to: LICENSE.txt
+  - from: THIRD-PARTY-NOTICES.txt
+    to: THIRD-PARTY-NOTICES.txt
 artifactName: Varia-SQL-Manager-${version}-${os}-${arch}.${ext}
 fileAssociations:
   - ext: sql
