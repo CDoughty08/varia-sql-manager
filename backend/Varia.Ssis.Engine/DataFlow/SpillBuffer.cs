@@ -66,34 +66,69 @@ public sealed class EncryptedSpillStore : IDisposable
 
     private readonly byte[] _key = new byte[32];
     private readonly byte[] _runNoncePrefix = new byte[4];
-    private readonly AesGcm _aesGcm;
+    private AesGcm? _aesGcm;
     private readonly string _spillDir;
     private readonly List<EncryptedSpillPartition> _partitions = [];
     private readonly object _gate = new();
     private int _nextPartitionId;
+    private bool _dirCreated;
+    private bool _cryptoInitialized;
     private bool _disposed;
 
     public EncryptedSpillStore(long? diskQuotaBytes = null, string? rootTempDirectory = null)
     {
-        RandomNumberGenerator.Fill(_key);
-        RandomNumberGenerator.Fill(_runNoncePrefix);
-        _aesGcm = new AesGcm(_key, 16);
         Quota = new SpillDiskQuota(diskQuotaBytes ?? SpillDiskQuota.DefaultMaxBytes);
 
         var parentDir = string.IsNullOrWhiteSpace(rootTempDirectory) ? Path.GetTempPath() : rootTempDirectory;
         _spillDir = Path.Combine(parentDir, "varia-ssis-spill-" + Guid.NewGuid().ToString("N"));
-        CreateOwnerOnlyDirectory(_spillDir);
     }
 
     public SpillDiskQuota Quota { get; }
-    public string SpillDirectory => _spillDir;
+    public string SpillDirectory
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (!_disposed)
+                {
+                    EnsureDirectoryCreatedLocked();
+                }
+            }
+            return _spillDir;
+        }
+    }
+
+    private void EnsureDirectoryCreatedLocked()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_dirCreated)
+        {
+            CreateOwnerOnlyDirectory(_spillDir);
+            _dirCreated = true;
+        }
+    }
+
+    private AesGcm EnsureCryptoInitializedLocked()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_cryptoInitialized)
+        {
+            RandomNumberGenerator.Fill(_key);
+            RandomNumberGenerator.Fill(_runNoncePrefix);
+            _aesGcm = new AesGcm(_key, 16);
+            _cryptoInitialized = true;
+        }
+        return _aesGcm!;
+    }
 
     public EncryptedSpillPartition CreatePartition(PipelineSchema schema)
     {
         ArgumentNullException.ThrowIfNull(schema);
         lock (_gate)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            EnsureDirectoryCreatedLocked();
+            EnsureCryptoInitializedLocked();
             if (_nextPartitionId >= int.MaxValue - 1)
             {
                 throw new SsisEngineException(
@@ -116,16 +151,12 @@ public sealed class EncryptedSpillStore : IDisposable
         }
         else
         {
-            var security = BuildWindowsOwnerOnlyDirectorySecurity();
-            if (security is not null)
-            {
-                // M-39: Create directory atomically with owner-only DACL (zero TOCTOU window).
-                FileSystemAclExtensions.CreateDirectory(security, directoryPath);
-            }
-            else
-            {
-                Directory.CreateDirectory(directoryPath);
-            }
+            var security = BuildWindowsOwnerOnlyDirectorySecurity()
+                ?? throw new SsisEngineException(
+                    SsisEngineErrorCodes.PathSecurityError,
+                    "Unable to construct Windows owner-only DACL for encrypted spill directory.");
+            // M-39: Create directory atomically with owner-only DACL (zero TOCTOU window).
+            FileSystemAclExtensions.CreateDirectory(security, directoryPath);
         }
     }
 
@@ -180,11 +211,11 @@ public sealed class EncryptedSpillStore : IDisposable
     {
         lock (_gate)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            var aesGcm = EnsureCryptoInitializedLocked();
             BuildNonce(partitionId, chunkIndex, nonce);
             Span<byte> aad = stackalloc byte[20];
             BuildAad(partitionId, chunkIndex, plaintext.Length, schemaColCount, aad);
-            _aesGcm.Encrypt(nonce, plaintext, ciphertext, tag, aad);
+            aesGcm.Encrypt(nonce, plaintext, ciphertext, tag, aad);
         }
     }
 
@@ -199,7 +230,7 @@ public sealed class EncryptedSpillStore : IDisposable
     {
         lock (_gate)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            var aesGcm = EnsureCryptoInitializedLocked();
             Span<byte> expectedNonce = stackalloc byte[12];
             BuildNonce(partitionId, expectedChunkIndex, expectedNonce);
             if (!CryptographicOperations.FixedTimeEquals(nonce, expectedNonce))
@@ -212,7 +243,7 @@ public sealed class EncryptedSpillStore : IDisposable
             BuildAad(partitionId, expectedChunkIndex, ciphertext.Length, schemaColCount, aad);
             try
             {
-                _aesGcm.Decrypt(nonce, ciphertext, tag, plaintext, aad);
+                aesGcm.Decrypt(nonce, ciphertext, tag, plaintext, aad);
             }
             catch (AuthenticationTagMismatchException ex)
             {
@@ -250,15 +281,21 @@ public sealed class EncryptedSpillStore : IDisposable
     public void Dispose()
     {
         List<EncryptedSpillPartition> toDispose;
+        bool shouldDeleteDir;
         lock (_gate)
         {
             if (_disposed) return;
             _disposed = true;
+            shouldDeleteDir = _dirCreated;
             toDispose = [.. _partitions];
             _partitions.Clear();
-            _aesGcm.Dispose();
-            CryptographicOperations.ZeroMemory(_key);
-            CryptographicOperations.ZeroMemory(_runNoncePrefix);
+            _aesGcm?.Dispose();
+            _aesGcm = null;
+            if (_cryptoInitialized)
+            {
+                CryptographicOperations.ZeroMemory(_key);
+                CryptographicOperations.ZeroMemory(_runNoncePrefix);
+            }
         }
 
         foreach (var p in toDispose)
@@ -266,16 +303,19 @@ public sealed class EncryptedSpillStore : IDisposable
             try { p.Dispose(); } catch { }
         }
 
-        try
+        if (shouldDeleteDir)
         {
-            if (Directory.Exists(_spillDir))
+            try
             {
-                Directory.Delete(_spillDir, recursive: true);
+                if (Directory.Exists(_spillDir))
+                {
+                    Directory.Delete(_spillDir, recursive: true);
+                }
             }
-        }
-        catch
-        {
-            // Best-effort cleanup of empty spill directory.
+            catch
+            {
+                // Best-effort cleanup of empty spill directory.
+            }
         }
     }
 }
@@ -574,6 +614,8 @@ public sealed class EncryptedSpillPartition : IDisposable
 
         Span<byte> guidBuf = stackalloc byte[16];
         Span<byte> smallUtf8 = stackalloc byte[512];
+        try
+        {
         var endRow = startRow + rowCount;
         for (var c = 0; c < batch.Columns.Length; c++)
         {
@@ -656,7 +698,11 @@ public sealed class EncryptedSpillPartition : IDisposable
             }
         }
 
-        CryptographicOperations.ZeroMemory(smallUtf8);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(smallUtf8);
+        }
         bw.Flush();
     }
 
@@ -697,14 +743,19 @@ public sealed class EncryptedSpillPartition : IDisposable
         if (len <= stackBuf.Length)
         {
             var slice = stackBuf[..len];
-            var read = br.Read(slice);
-            if (read != len)
+            try
             {
-                throw new SsisEngineException(SsisEngineErrorCodes.SpillCorrupted, "Encrypted spill string payload was truncated.");
+                var read = br.Read(slice);
+                if (read != len)
+                {
+                    throw new SsisEngineException(SsisEngineErrorCodes.SpillCorrupted, "Encrypted spill string payload was truncated.");
+                }
+                return Encoding.UTF8.GetString(slice);
             }
-            var result = Encoding.UTF8.GetString(slice);
-            CryptographicOperations.ZeroMemory(slice);
-            return result;
+            finally
+            {
+                CryptographicOperations.ZeroMemory(slice);
+            }
         }
 
         var rented = ArrayPool<byte>.Shared.Rent(len);

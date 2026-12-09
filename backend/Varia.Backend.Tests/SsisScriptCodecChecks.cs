@@ -25,6 +25,7 @@ static class SsisScriptCodecChecks
         CheckTierAStagingSharedLibrariesAndPathGuard(check);
         CheckNativeAndMixedModeDllDetection(check);
         await CheckScriptProjectHandlersEndToEndAsync(check, json);
+        await CheckScriptLifecycleAndHandlersAsync(check, json);
     }
 
     private static string LocateGoldenFixture()
@@ -1070,6 +1071,466 @@ static class SsisScriptCodecChecks
                 rejected = true;
             }
             check(rejected, "ssisStudio.scripts.inspect refuses out-of-root packagePath with SSIS_PATH_VIOLATION");
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempRoot);
+        }
+    }
+
+    private static async Task CheckScriptLifecycleAndHandlersAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var tempRoot = CreateTempDir("varia-ssis-lifecycle-");
+        try
+        {
+            var solRoot = Path.Combine(tempRoot, "Sol");
+            var projDir = Path.Combine(solRoot, "SalesProj");
+            Directory.CreateDirectory(projDir);
+
+            // 1. TryRead resilience on uninitialized ScriptTask & ScriptComponent (never throws ScriptFormatError).
+            var emptyTask = new DtsxExecutable
+            {
+                ObjectName = "Uninitialized Task",
+                DtsId = "{11111111-1111-1111-1111-111111111111}",
+                RefId = @"Package\Uninitialized Task",
+                CreationName = "Microsoft.ScriptTask",
+                ExecutableType = "Microsoft.ScriptTask",
+            };
+            var emptyComp = new DtsxPipelineComponent
+            {
+                Id = "10",
+                RefId = @"Package\DFT\Uninitialized Comp",
+                Name = "Uninitialized Comp",
+                ComponentClassId = "Microsoft.ManagedComponentHost",
+                Properties =
+                {
+                    new DtsxComponentProperty { Name = "UserComponentTypeName", Value = "Microsoft.ScriptComponentHost" },
+                },
+            };
+            check(ScriptTaskProjectCodec.IsScriptTask(emptyTask) && !ScriptTaskProjectCodec.TryRead(emptyTask, out _),
+                "ScriptTaskProjectCodec.TryRead returns false cleanly on uninitialized ScriptTask");
+            check(ScriptComponentCodec.IsScriptComponent(emptyComp) && !ScriptComponentCodec.TryRead(emptyComp, out _),
+                "ScriptComponentCodec.TryRead returns false cleanly on uninitialized ScriptComponent");
+
+            // Package with uninitialized ScriptTask, uninitialized ScriptComponent, and two same-named tasks in different containers.
+            var pkg = new DtsxPackage
+            {
+                ObjectName = "SalesLoad",
+                DtsId = "{AAAA1111-1111-1111-1111-111111111111}",
+                PackageFormatVersion = 8,
+            };
+            pkg.Variables.Add(new DtsxVariable { ObjectName = "BatchId", Namespace = "User", DataType = 3, Value = "42" });
+            pkg.Variables.Add(new DtsxVariable { ObjectName = "RowCount", Namespace = "User", DataType = 3, Value = "0" });
+            pkg.Executables.Add(emptyTask);
+
+            var dft = new DtsxExecutable
+            {
+                ObjectName = "DFT",
+                DtsId = "{22222222-2222-2222-2222-222222222222}",
+                RefId = @"Package\DFT",
+                CreationName = "Microsoft.Pipeline",
+                ExecutableType = "Microsoft.Pipeline",
+                DataFlow = new DtsxDataFlowPipeline(),
+            };
+            dft.DataFlow.Components.Add(emptyComp);
+
+            DtsxPipelineComponent MakeRoleComp(string id, string name, string role, bool asyncTransform = false)
+            {
+                var c = new DtsxPipelineComponent
+                {
+                    Id = id,
+                    RefId = $@"Package\DFT\{name}",
+                    Name = name,
+                    ComponentClassId = "Microsoft.ManagedComponentHost",
+                    Properties =
+                    {
+                        new DtsxComponentProperty { Name = "UserComponentTypeName", Value = "Microsoft.ScriptComponentHost" },
+                    },
+                };
+                if (role == "Source")
+                {
+                    var o = new DtsxComponentOutput { Id = id + "_o", RefId = c.RefId + ".Outputs[Output 0]", Name = "Output 0" };
+                    o.OutputColumns.Add(new DtsxPipelineColumn { Name = "OrderId", DataType = "i4", LineageId = id + "01" });
+                    c.Outputs.Add(o);
+                }
+                else if (role == "Destination")
+                {
+                    var inp = new DtsxComponentInput { Id = id + "_i", RefId = c.RefId + ".Inputs[Input 0]", Name = "Input 0" };
+                    inp.InputColumns.Add(new DtsxPipelineColumn { Name = "OrderId", DataType = "i4", LineageId = id + "01", UsageType = "readOnly" });
+                    c.Inputs.Add(inp);
+                }
+                else
+                {
+                    var inp = new DtsxComponentInput { Id = id + "_i", RefId = c.RefId + ".Inputs[Input 0]", Name = "Input 0" };
+                    inp.InputColumns.Add(new DtsxPipelineColumn { Name = "OrderId", DataType = "i4", LineageId = id + "01", UsageType = "readWrite" });
+                    c.Inputs.Add(inp);
+                    var o = new DtsxComponentOutput
+                    {
+                        Id = id + "_o",
+                        RefId = c.RefId + ".Outputs[Output 0]",
+                        Name = "Output 0",
+                        SynchronousInputId = asyncTransform ? null : inp.Id,
+                    };
+                    o.OutputColumns.Add(new DtsxPipelineColumn { Name = "Normalized", DataType = "wstr", LineageId = id + "02" });
+                    c.Outputs.Add(o);
+                }
+                return c;
+            }
+
+            dft.DataFlow.Components.Add(MakeRoleComp("20", "SourceCompA", "Source"));
+            dft.DataFlow.Components.Add(MakeRoleComp("21", "SyncTransformA", "Transform", asyncTransform: false));
+            dft.DataFlow.Components.Add(MakeRoleComp("22", "AsyncTransformA", "Transform", asyncTransform: true));
+            dft.DataFlow.Components.Add(MakeRoleComp("23", "DestCompB", "Destination"));
+            pkg.Executables.Add(dft);
+
+            // Two same-named ScriptTasks in different Sequence Containers to verify collision-safe folder allocation.
+            var seq1 = new DtsxExecutable
+            {
+                ObjectName = "Seq1",
+                DtsId = "{33333333-3333-3333-3333-333333333331}",
+                RefId = @"Package\Seq1",
+                CreationName = "STOCK:SEQUENCE",
+                ExecutableType = "STOCK:SEQUENCE",
+            };
+            var dupTask1 = new DtsxExecutable
+            {
+                ObjectName = "Compute Hash",
+                DtsId = "{44444444-4444-4444-4444-444444444441}",
+                RefId = @"Package\Seq1\Compute Hash",
+                CreationName = "Microsoft.ScriptTask",
+                ExecutableType = "Microsoft.ScriptTask",
+            };
+            seq1.Executables.Add(dupTask1);
+
+            var seq2 = new DtsxExecutable
+            {
+                ObjectName = "Seq2",
+                DtsId = "{33333333-3333-3333-3333-333333333332}",
+                RefId = @"Package\Seq2",
+                CreationName = "STOCK:SEQUENCE",
+                ExecutableType = "STOCK:SEQUENCE",
+            };
+            var dupTask2 = new DtsxExecutable
+            {
+                ObjectName = "Compute Hash",
+                DtsId = "{44444444-4444-4444-4444-444444444442}",
+                RefId = @"Package\Seq2\Compute Hash",
+                CreationName = "Microsoft.ScriptTask",
+                ExecutableType = "Microsoft.ScriptTask",
+            };
+            seq2.Executables.Add(dupTask2);
+            pkg.Executables.Add(seq1);
+            pkg.Executables.Add(seq2);
+
+            var pkgPath = Path.Combine(projDir, "SalesLoad.dtsx");
+            File.WriteAllText(pkgPath, DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit), new UTF8Encoding(false));
+
+            // InspectPackageScripts does not throw on uninitialized nodes!
+            var inspectedList = ExternalizedScriptStore.InspectPackageScripts(solRoot, pkgPath, pkg);
+            check(inspectedList.Count == 8
+                && inspectedList.Any(e => e.TargetId == emptyTask.DtsId && !e.Initialized)
+                && inspectedList.Any(e => e.TargetId == emptyComp.RefId && !e.Initialized),
+                "ExternalizedScriptStore.InspectPackageScripts handles uninitialized ScriptTasks and ScriptComponents without throwing");
+
+            // 2. EnsureExternalized collision-safe folder allocation & cross-container ownership isolation.
+            var commonLibDir = Path.Combine(solRoot, "shared", "CommonLib");
+            Directory.CreateDirectory(commonLibDir);
+
+            var dup1Res = ExternalizedScriptStore.EnsureExternalized(solRoot, pkgPath, pkg, dupTask1.DtsId, tier: "tierA");
+
+            // Regression (same-named unexternalized Task B in Seq2 must never see or mutate Task A's folder):
+            var dup2BeforeInspect = ExternalizedScriptStore.InspectTarget(solRoot, pkgPath, pkg, dupTask2.DtsId);
+            var listBeforeDup2 = ExternalizedScriptStore.InspectPackageScripts(solRoot, pkgPath, pkg);
+            var dup2ListEntry = listBeforeDup2.First(e => e.TargetId == dupTask2.DtsId);
+            check(!dup2BeforeInspect.Externalized
+                && dup2BeforeInspect.SourcePath == "scripts/SalesLoad/Compute Hash_2"
+                && !dup2ListEntry.Externalized
+                && dup2ListEntry.Manifest is null,
+                "InspectTarget and InspectPackageScripts never attribute Task A's folder to same-named unexternalized Task B");
+
+            var dup1ManifestBefore = File.ReadAllText(Path.Combine(solRoot, dup1Res.SourcePath, SsisScriptManifest.FileName));
+            var dup2CfgBefore = ExternalizedScriptStore.UpdateConfig(solRoot, pkgPath, pkg, dupTask2.DtsId, readOnlyVariables: ["User::BatchId"]);
+            var dup1ManifestAfter = File.ReadAllText(Path.Combine(solRoot, dup1Res.SourcePath, SsisScriptManifest.FileName));
+            check(!dup2CfgBefore.SyncedManifest && !dup2CfgBefore.SyncedWrappers && dup1ManifestBefore == dup1ManifestAfter,
+                "UpdateConfig on unexternalized same-named Task B does not overwrite Task A's manifest or wrappers");
+            check(ThrowsCoreCode(() => ExternalizedScriptStore.SyncWrappers(solRoot, pkgPath, pkg, dupTask2.DtsId), SsisErrorCodes.ScriptFormatError),
+                "SyncWrappers on unexternalized same-named Task B refuses to target Task A's folder");
+            check(ThrowsCoreCode(() => ExternalizedScriptStore.PromoteToSharedScript(solRoot, pkgPath, pkg, dupTask2.DtsId, "ShouldNotStealTaskA"), SsisErrorCodes.ScriptFormatError)
+                && !Directory.Exists(Path.Combine(solRoot, "shared-scripts", "ShouldNotStealTaskA")),
+                "PromoteToSharedScript on unexternalized same-named Task B refuses to promote Task A's folder");
+
+            // Regression (initialSharedLibraries containment, existence, and scriptDir overlap):
+            check(ThrowsCoreCode(() => ExternalizedScriptStore.EnsureExternalized(solRoot, pkgPath, pkg, dupTask2.DtsId, tier: "tierB",
+                    initialSharedLibraries: [new ScriptSharedLibraryRef("shared/DoesNotExist")]), SsisErrorCodes.PathViolation),
+                "EnsureExternalized rejects non-existent initialSharedLibraries path");
+            check(ThrowsCoreCode(() => ExternalizedScriptStore.EnsureExternalized(solRoot, pkgPath, pkg, dupTask2.DtsId, tier: "tierB",
+                    initialSharedLibraries: [new ScriptSharedLibraryRef("scripts")]), SsisErrorCodes.PathViolation),
+                "EnsureExternalized rejects initialSharedLibraries path overlapping parent scripts directory");
+
+            // Regression (NuGet ID/version dot-collapse rejection in SsisScriptManifestSerializer):
+            foreach (var badId in new[] { ".", "..", ".Foo", "Foo.", "Foo..Bar" })
+            {
+                var badManifest = new SsisScriptManifest { Kind = "scriptTask", VstaProjectName = "ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" };
+                badManifest.Packages.Add(new ScriptNuGetPackageRef(badId, "1.0.0"));
+                check(ThrowsCoreCode(() => SsisScriptManifestSerializer.Validate(badManifest), SsisErrorCodes.ScriptFormatError),
+                    $"SsisScriptManifestSerializer rejects invalid NuGet id '{badId}'");
+            }
+            foreach (var badVer in new[] { ".", "..", ".1.0", "1.0.", "1..0" })
+            {
+                var badManifest = new SsisScriptManifest { Kind = "scriptTask", VstaProjectName = "ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" };
+                badManifest.Packages.Add(new ScriptNuGetPackageRef("Newtonsoft.Json", badVer));
+                check(ThrowsCoreCode(() => SsisScriptManifestSerializer.Validate(badManifest), SsisErrorCodes.ScriptFormatError),
+                    $"SsisScriptManifestSerializer rejects invalid NuGet version '{badVer}'");
+            }
+
+            var dup2Res = ExternalizedScriptStore.EnsureExternalized(solRoot, pkgPath, pkg, dupTask2.DtsId, tier: "tierB",
+                initialPackages: [new ScriptNuGetPackageRef("Newtonsoft.Json", "13.0.3")],
+                initialSharedLibraries: [new ScriptSharedLibraryRef("shared/CommonLib", "netstandard2.0")]);
+
+            check(dup1Res.Created && !dup1Res.Extracted && dup1Res.SourcePath == "scripts/SalesLoad/Compute Hash"
+                && dup1Res.WrittenFiles.Contains("ScriptMain.cs") && dup1Res.WrittenFiles.Contains("DtsVariables.g.cs"),
+                "EnsureExternalized scaffolds Tier A starter + DtsVariables.g.cs for brand-new ScriptTask");
+            check(dup2Res.Created && dup2Res.SourcePath == "scripts/SalesLoad/Compute Hash_2"
+                && dup2Res.Tier == "tierB"
+                && dup2Res.WrittenFiles.Contains("ScriptMain.cs")
+                && !dup2Res.WrittenFiles.Contains("DtsVariables.g.cs"),
+                "EnsureExternalized allocates collision-safe _2 folder and scaffolds Tier B without Tier A wrappers");
+
+            // Idempotency check on second EnsureExternalized call.
+            var dup2Again = ExternalizedScriptStore.EnsureExternalized(solRoot, pkgPath, pkg, dupTask2.DtsId);
+            check(!dup2Again.Created && !dup2Again.Extracted && dup2Again.SourcePath == dup2Res.SourcePath && dup2Again.Tier == "tierB",
+                "EnsureExternalized is idempotent on already-externalized script folder");
+
+            // 3. ScriptComponent Source / Transform / Destination scaffolding (Tier A & Tier B).
+            var srcRes = ExternalizedScriptStore.EnsureExternalized(solRoot, pkgPath, pkg, @"Package\DFT\SourceCompA", tier: "tierA");
+            var syncRes = ExternalizedScriptStore.EnsureExternalized(solRoot, pkgPath, pkg, @"Package\DFT\SyncTransformA", tier: "tierA");
+            var asyncRes = ExternalizedScriptStore.EnsureExternalized(solRoot, pkgPath, pkg, @"Package\DFT\AsyncTransformA", tier: "tierA");
+            var destRes = ExternalizedScriptStore.EnsureExternalized(solRoot, pkgPath, pkg, @"Package\DFT\DestCompB", tier: "tierB");
+
+            var srcMain = File.ReadAllText(Path.Combine(solRoot, srcRes.SourcePath, "main.cs"));
+            var syncMain = File.ReadAllText(Path.Combine(solRoot, syncRes.SourcePath, "main.cs"));
+            var asyncMain = File.ReadAllText(Path.Combine(solRoot, asyncRes.SourcePath, "main.cs"));
+            var destMain = File.ReadAllText(Path.Combine(solRoot, destRes.SourcePath, "main.cs"));
+
+            check(srcRes.Created && srcRes.WrittenFiles.Contains("BufferWrapper.g.cs") && srcRes.WrittenFiles.Contains("ComponentWrapper.g.cs")
+                && srcMain.Contains("CreateNewOutputRows()", StringComparison.Ordinal),
+                "EnsureExternalized scaffolds Tier A ScriptComponent Source with wrappers");
+            check(syncRes.Created && syncMain.Contains("Input_0_ProcessInputRow(Input_0Buffer Row)", StringComparison.Ordinal),
+                "EnsureExternalized scaffolds Tier A ScriptComponent Sync Transform matching WrapperGenerator identifiers");
+            check(asyncRes.Created && asyncMain.Contains("Output_0Buffer.AddRow()", StringComparison.Ordinal),
+                "EnsureExternalized scaffolds Tier A ScriptComponent Async Transform referencing async output buffer");
+            check(destRes.Created && destRes.Tier == "tierB"
+                && destMain.Contains("VariaDestinationComponent<SsisRow>", StringComparison.Ordinal)
+                && !destRes.WrittenFiles.Contains("BufferWrapper.g.cs"),
+                "EnsureExternalized scaffolds Tier B ScriptComponent Destination without Tier A wrappers");
+
+            // 4. End-to-end Dispatcher RPC checks for all 6 new methods.
+            File.WriteAllText(pkgPath, DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit), new UTF8Encoding(false));
+            using var dispatcher = new SsisStudioDispatcher();
+
+            var inspectUninitialized = (SsisStudioScriptsInspectTargetResult)await dispatcher.DispatchAsync(
+                "ssisStudio.scripts.inspectTarget",
+                JsonSerializer.SerializeToElement(new SsisStudioScriptsInspectTargetArgs(solRoot, pkgPath, emptyTask.DtsId), json),
+                json,
+                CancellationToken.None);
+            check(!inspectUninitialized.Initialized && !inspectUninitialized.Externalized && inspectUninitialized.Kind == "scriptTask",
+                "ssisStudio.scripts.inspectTarget reports uninitialized ScriptTask cleanly");
+
+            var ensureRpc = (SsisStudioScriptsEnsureExternalizedResult)await dispatcher.DispatchAsync(
+                "ssisStudio.scripts.ensureExternalized",
+                JsonSerializer.SerializeToElement(new SsisStudioScriptsEnsureExternalizedArgs(
+                    RootPath: solRoot,
+                    PackagePath: pkgPath,
+                    TargetId: emptyTask.DtsId,
+                    Tier: "tierA",
+                    InitialPackages: [new SsisStudioScriptPackageRefDto("CsvHelper", "33.0.1")]), json),
+                json,
+                CancellationToken.None);
+            check(ensureRpc.Created && ensureRpc.VstaProjectName.StartsWith("ST_", StringComparison.Ordinal) && ensureRpc.Kind == "scriptTask",
+                "ssisStudio.scripts.ensureExternalized initializes and scaffolds uninitialized ScriptTask and persists package");
+
+            var inspectAfter = (SsisStudioScriptsInspectTargetResult)await dispatcher.DispatchAsync(
+                "ssisStudio.scripts.inspectTarget",
+                JsonSerializer.SerializeToElement(new SsisStudioScriptsInspectTargetArgs(solRoot, pkgPath, emptyTask.DtsId), json),
+                json,
+                CancellationToken.None);
+            check(inspectAfter.Initialized && inspectAfter.Externalized
+                && inspectAfter.Packages.Count == 1 && inspectAfter.Packages[0].Id == "CsvHelper",
+                "ssisStudio.scripts.inspectTarget returns persisted packages and initialized state after ensureExternalized");
+
+            var updateCfgRpc = (SsisStudioScriptsUpdateConfigResult)await dispatcher.DispatchAsync(
+                "ssisStudio.scripts.updateConfig",
+                JsonSerializer.SerializeToElement(new SsisStudioScriptsUpdateConfigArgs(
+                    RootPath: solRoot,
+                    PackagePath: pkgPath,
+                    TargetId: emptyTask.DtsId,
+                    EntryPoint: "RunTask",
+                    ReadOnlyVariables: ["User::BatchId"],
+                    ReadWriteVariables: ["User::RowCount"]), json),
+                json,
+                CancellationToken.None);
+            var generatedVarsAfterCfg = File.ReadAllText(Path.Combine(solRoot, ensureRpc.SourcePath, "DtsVariables.g.cs"));
+            check(updateCfgRpc.EntryPoint == "RunTask"
+                && updateCfgRpc.SyncedManifest
+                && updateCfgRpc.SyncedWrappers
+                && generatedVarsAfterCfg.Contains("public int BatchId", StringComparison.Ordinal)
+                && generatedVarsAfterCfg.Contains("public int RowCount", StringComparison.Ordinal),
+                "ssisStudio.scripts.updateConfig persists variables/entryPoint and syncs manifest + DtsVariables.g.cs");
+
+            var syncRpc = (SsisStudioScriptsSyncWrappersResult)await dispatcher.DispatchAsync(
+                "ssisStudio.scripts.syncWrappers",
+                JsonSerializer.SerializeToElement(new SsisStudioScriptsSyncWrappersArgs(solRoot, pkgPath, emptyTask.DtsId), json),
+                json,
+                CancellationToken.None);
+            check(syncRpc.WrittenFiles.Contains("DtsVariables.g.cs"),
+                "ssisStudio.scripts.syncWrappers regenerates DtsVariables.g.cs for local Tier A script");
+
+            var promoteRpc = (SsisStudioScriptsPromoteToSharedResult)await dispatcher.DispatchAsync(
+                "ssisStudio.scripts.promoteToShared",
+                JsonSerializer.SerializeToElement(new SsisStudioScriptsPromoteToSharedArgs(
+                    RootPath: solRoot,
+                    PackagePath: pkgPath,
+                    TargetId: emptyTask.DtsId,
+                    SharedName: "SharedCsvTask",
+                    RemoveLocalFolder: true), json),
+                json,
+                CancellationToken.None);
+            var sharedManifestText = File.ReadAllText(Path.Combine(solRoot, promoteRpc.NewSourcePath, SsisScriptManifest.FileName));
+            check(promoteRpc.NewSourcePath == "shared-scripts/SharedCsvTask"
+                && promoteRpc.RemovedLocalFolder
+                && !Directory.Exists(Path.Combine(solRoot, promoteRpc.PreviousSourcePath))
+                && !promoteRpc.CopiedFiles.Any(f => f.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase))
+                && sharedManifestText.Contains("\"isShared\": true", StringComparison.Ordinal)
+                && sharedManifestText.Contains("CsvHelper", StringComparison.Ordinal)
+                && !sharedManifestText.Contains("vstaProjectName", StringComparison.OrdinalIgnoreCase),
+                "ssisStudio.scripts.promoteToShared promotes portable .cs + manifest, omits *.g.cs/vstaProjectName, and cleans local folder after binding");
+
+            // Promote duplicate name must fail closed with ALREADY_EXISTS.
+            var duplicateRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.scripts.promoteToShared",
+                    JsonSerializer.SerializeToElement(new SsisStudioScriptsPromoteToSharedArgs(
+                        RootPath: solRoot,
+                        PackagePath: pkgPath,
+                        TargetId: dupTask1.DtsId,
+                        SharedName: "SharedCsvTask"), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "ALREADY_EXISTS")
+            {
+                duplicateRejected = true;
+            }
+            check(duplicateRejected, "ssisStudio.scripts.promoteToShared fails closed with ALREADY_EXISTS when shared folder exists");
+
+            // Link another ScriptTask to the promoted shared script via RPC.
+            var linkRpc = (SsisStudioScriptsLinkSharedResult)await dispatcher.DispatchAsync(
+                "ssisStudio.scripts.linkShared",
+                JsonSerializer.SerializeToElement(new SsisStudioScriptsLinkSharedArgs(
+                    RootPath: solRoot,
+                    PackagePath: pkgPath,
+                    TargetId: dupTask1.DtsId,
+                    SharedSourcePath: "shared-scripts/SharedCsvTask"), json),
+                json,
+                CancellationToken.None);
+            check(linkRpc.IsLinked && linkRpc.SourcePath == "shared-scripts/SharedCsvTask",
+                "ssisStudio.scripts.linkShared links ScriptTask to shared-scripts folder");
+
+            // SyncWrappers on linked script MUST NOT write *.g.cs into shared-scripts/.
+            var syncSharedRpc = (SsisStudioScriptsSyncWrappersResult)await dispatcher.DispatchAsync(
+                "ssisStudio.scripts.syncWrappers",
+                JsonSerializer.SerializeToElement(new SsisStudioScriptsSyncWrappersArgs(solRoot, pkgPath, dupTask1.DtsId), json),
+                json,
+                CancellationToken.None);
+            check(syncSharedRpc.WrittenFiles.Count == 0
+                && !File.Exists(Path.Combine(solRoot, "shared-scripts", "SharedCsvTask", "DtsVariables.g.cs")),
+                "ssisStudio.scripts.syncWrappers never writes *.g.cs into shared-scripts folder");
+
+            // 5. Upgraded ScanExternalScripts discovers folder-based scripts across both projectDir/scripts/ and solutionRoot/scripts/<Pkg>/ (filtered, no *.g.cs).
+            var dtproj = new SsisProject
+            {
+                Name = "SalesProj",
+                ProjectGuid = Guid.NewGuid().ToString("D").ToUpperInvariant(),
+                DeploymentModel = SsisDeploymentModel.Project,
+                TargetServerVersion = SsisTargetServerVersion.SqlServer2022,
+                ProtectionLevel = SsisProtectionLevel.DontSaveSensitive,
+            };
+            dtproj.Packages.Add(new SsisProjectPackageEntry { Name = "SalesLoad.dtsx", RelativePath = "SalesLoad.dtsx", EntryPoint = true });
+            var dtprojPath = Path.Combine(projDir, "SalesProj.dtproj");
+            File.WriteAllText(dtprojPath, SsisProjectSerializer.Write(dtproj), new UTF8Encoding(false));
+
+            var otherScriptDir = Path.Combine(solRoot, "scripts", "OtherPkg", "OtherTask");
+            Directory.CreateDirectory(otherScriptDir);
+            File.WriteAllText(Path.Combine(otherScriptDir, SsisScriptManifest.FileName),
+                SsisScriptManifestSerializer.Write(new SsisScriptManifest { Kind = "scriptTask", VstaProjectName = "ST_99999999999999999999999999999999" }),
+                new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(otherScriptDir, "ScriptMain.cs"), "class Other {}\n", new UTF8Encoding(false));
+
+            var localOnlyDir = Path.Combine(projDir, "scripts", "SalesLoad", "LocalOnly");
+            Directory.CreateDirectory(localOnlyDir);
+            File.WriteAllText(Path.Combine(localOnlyDir, SsisScriptManifest.FileName),
+                SsisScriptManifestSerializer.Write(new SsisScriptManifest { Kind = "scriptTask", VstaProjectName = "ST_88888888888888888888888888888888" }),
+                new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(localOnlyDir, "DtsVariables.g.cs"), "// gen\n", new UTF8Encoding(false));
+
+            var summary = SsisProjectInspector.LoadProjectSummary("sess-1", solRoot, dtprojPath, "SalesProj/SalesProj.dtproj", password: null);
+            check(summary.ExternalScripts.Any(s => s.RelativePath == "scripts/SalesLoad/Compute Hash")
+                && summary.ExternalScripts.Any(s => s.RelativePath == "scripts/SalesLoad/LocalOnly")
+                && !summary.ExternalScripts.Any(s => s.Name.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase))
+                && !summary.ExternalScripts.Any(s => s.PackageName.Equals("OtherPkg", StringComparison.OrdinalIgnoreCase)),
+                "ScanExternalScripts discovers folder-based scripts in projectDir and solutionRoot/scripts/<Pkg>, filters out other projects, and omits *.g.cs");
+
+            // 6. Visual Basic ScriptTask regression: never emit C# *.g.cs wrappers and fail closed on PromoteToSharedScript.
+            var vbTask = new DtsxExecutable
+            {
+                ObjectName = "LegacyVbTask",
+                DtsId = "{55555555-5555-5555-5555-555555555555}",
+                RefId = @"Package\LegacyVbTask",
+                CreationName = "Microsoft.ScriptTask",
+                ExecutableType = "Microsoft.ScriptTask",
+            };
+            var vbProj = new ScriptTaskProject
+            {
+                ProjectName = "ST_55555555555555555555555555555555",
+                Language = "VisualBasic",
+                EntryPoint = "Main",
+            };
+            vbProj.ProjectItems.Add(new SsisScriptSourceItem("ScriptMain.vb", "Public Class ScriptMain\nEnd Class\n"));
+            ScriptTaskProjectCodec.Write(vbTask, vbProj, includeBinaries: false);
+            pkg.Executables.Add(vbTask);
+
+            var vbExt = ExternalizedScriptStore.EnsureExternalized(solRoot, pkgPath, pkg, vbTask.DtsId);
+            var vbFolder = Path.Combine(solRoot, vbExt.SourcePath);
+            var vbCfg = ExternalizedScriptStore.UpdateConfig(solRoot, pkgPath, pkg, vbTask.DtsId, readOnlyVariables: ["User::BatchId"]);
+            var vbSync = ExternalizedScriptStore.SyncWrappers(solRoot, pkgPath, pkg, vbTask.DtsId);
+            check(vbExt.Extracted
+                && !File.Exists(Path.Combine(vbFolder, "DtsVariables.g.cs"))
+                && !vbCfg.SyncedWrappers
+                && vbSync.WrittenFiles.Count == 0
+                && !File.Exists(Path.Combine(vbFolder, "DtsVariables.g.cs")),
+                "VisualBasic ScriptTask never receives C# *.g.cs wrappers in EnsureExternalized, UpdateConfig, or SyncWrappers");
+            check(ThrowsCoreCode(() => ExternalizedScriptStore.PromoteToSharedScript(solRoot, pkgPath, pkg, vbTask.DtsId, "SharedVbBlocked"), SsisErrorCodes.ScriptFormatError)
+                && !Directory.Exists(Path.Combine(solRoot, "shared-scripts", "SharedVbBlocked")),
+                "PromoteToSharedScript fails closed with SSIS_SCRIPT_FORMAT_ERROR for VisualBasic scripts");
+
+            // 7. Verify all 6 new script RPCs are registered in SqlService.MethodNames and routed to RequestLane.SsisStudio.
+            using var sqlService = new SqlService();
+            foreach (var rpcMethod in new[]
+            {
+                "ssisStudio.scripts.inspectTarget",
+                "ssisStudio.scripts.ensureExternalized",
+                "ssisStudio.scripts.updateConfig",
+                "ssisStudio.scripts.syncWrappers",
+                "ssisStudio.scripts.linkShared",
+                "ssisStudio.scripts.promoteToShared",
+            })
+            {
+                check(SqlService.MethodNames.Contains(rpcMethod, StringComparer.Ordinal)
+                    && sqlService.LaneOf(rpcMethod) == Varia.Backend.Protocol.RequestLane.SsisStudio,
+                    $"SqlService registers '{rpcMethod}' in MethodNames and routes it to RequestLane.SsisStudio");
+            }
         }
         finally
         {

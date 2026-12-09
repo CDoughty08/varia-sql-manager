@@ -100,10 +100,15 @@ import {
   getSsisDataFlowView,
   registerSsisCanvasController
 } from './canvas-registry'
-import SsisEditorModal, { type SsisEditorModalTarget } from '../editors/SsisEditorModal'
+import SsisEditorModal, {
+  type SsisEditScriptRequest,
+  type SsisEditorModalTarget,
+  type SsisScriptVariableOption
+} from '../editors/SsisEditorModal'
 import { resolveExecutableEditorRoute } from '../editors/editor-router'
 import SaveBlueprintModal from '../SaveBlueprintModal'
 import BlueprintInstantiateModal from '../BlueprintInstantiateModal'
+import PromoteSharedScriptModal from '../PromoteSharedScriptModal'
 import ScriptBindingInspector from '../ScriptBindingInspector'
 import type { PackageDesignerSessionStore, PackageSubTab } from './PackageDesignerSessionStore'
 
@@ -114,6 +119,7 @@ export interface SsisPackageNavigationRequest {
   readonly subTab: PackageSubTab
   readonly dataFlowTaskId?: string
   readonly nodeId?: string
+  readonly openEditor?: boolean
 }
 
 export interface PackageDesignerTabProps {
@@ -332,7 +338,10 @@ export default function PackageDesignerTab({
   const [activeDockTab, setActiveDockTab] = useState<ExecutionDockTab>('output')
   const [perfImportOpen, setPerfImportOpen] = useState(false)
   const [portabilityOpen, setPortabilityOpen] = useState(false)
-  const [dfFocusTarget, setDfFocusTarget] = useState<{ readonly componentId: string; readonly seq: number } | null>(null)
+  const [dfFocusTarget, setDfFocusTarget] = useState<{ readonly componentId: string; readonly seq: number; readonly openEditor?: boolean } | null>(null)
+  const [availableScriptVariables, setAvailableScriptVariables] = useState<readonly SsisScriptVariableOption[]>([])
+  const [promoteScriptExec, setPromoteScriptExec] = useState<SsisExecutableDto | null>(null)
+  const workspaceSolutionName = useServiceSelector(ssisStudio, s => s.workspace.name)
   const [execNotice, setExecNotice] = useState('')
   const [execActionBusy, setExecActionBusy] = useState(false)
   const [startingExecution, setStartingExecution] = useState(false)
@@ -397,14 +406,54 @@ export default function PackageDesignerTab({
   }, [durableStore, packageId])
 
   const lastNavSeqRef = useRef(0)
+  const pendingOpenEditorNodeRef = useRef<string | null>(null)
   useEffect(() => {
     if (!model || !navigationRequest || navigationRequest.seq === lastNavSeqRef.current) return
     lastNavSeqRef.current = navigationRequest.seq
     setSubTab(navigationRequest.subTab)
-    if (navigationRequest.subTab === 'dataFlow' && navigationRequest.dataFlowTaskId) {
-      setActiveDataFlowId(navigationRequest.dataFlowTaskId)
+    if (navigationRequest.subTab === 'dataFlow') {
+      const dfTasks = collectDataFlowTasks(model.executables, model.eventHandlers)
+      const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').toLowerCase()
+      const resolvedDfId = navigationRequest.dataFlowTaskId
+        ?? (navigationRequest.nodeId
+          ? dfTasks.find(t => {
+              const ref = norm(t.refId || '')
+              const target = norm(navigationRequest.nodeId!)
+              return (ref && (target === ref || target.startsWith(`${ref}\\`))) || norm(t.id) === target
+            })?.id
+          : undefined)
+        ?? dfTasks[0]?.id
+      if (resolvedDfId) setActiveDataFlowId(resolvedDfId)
+      if (navigationRequest.nodeId) {
+        setDfFocusTarget(prev => ({
+          componentId: navigationRequest.nodeId!,
+          seq: (prev?.seq ?? 0) + 1,
+          ...(navigationRequest.openEditor ? { openEditor: true } : {})
+        }))
+      }
     } else if (navigationRequest.subTab === 'controlFlow' && navigationRequest.nodeId) {
-      setSelectedNodes(new Set([navigationRequest.nodeId]))
+      const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').toLowerCase()
+      const wanted = norm(navigationRequest.nodeId)
+      const findExec = (list: readonly SsisExecutableDto[]): SsisExecutableDto | undefined => {
+        for (const e of list) {
+          if (norm(e.id) === wanted || norm(e.dtsId) === wanted || norm(e.refId) === wanted || norm(e.objectName) === wanted) {
+            return e
+          }
+          const nested = findExec(e.executables)
+          if (nested) return nested
+        }
+        return undefined
+      }
+      const matched = findExec(model.executables)
+      const targetNodeId = matched?.id ?? navigationRequest.nodeId
+      setSelectedNodes(new Set([targetNodeId]))
+      setSelectedConstraints(new Set())
+      if (navigationRequest.openEditor) {
+        pendingOpenEditorNodeRef.current = targetNodeId
+      }
+      requestAnimationFrame(() => {
+        cfCanvasHandleRef.current?.panToNode(targetNodeId)
+      })
     } else if (navigationRequest.subTab === 'eventHandlers') {
       if (navigationRequest.nodeId) setEhTargetId(navigationRequest.nodeId)
       setEhEventName('OnError')
@@ -1357,6 +1406,179 @@ export default function PackageDesignerTab({
       }
     })
   }, [selectedNodes, activeScope, commitScopeMutation])
+
+  // Open pending ScriptTask / executable editor triggered from ScriptEditorTab's "Task Settings…" navigation.
+  useEffect(() => {
+    const targetId = pendingOpenEditorNodeRef.current
+    if (!targetId || subTab !== 'controlFlow' || !activeScope) return
+    const exec = findExecutableById(activeScope.state.executables, targetId)
+    if (!exec) return
+    pendingOpenEditorNodeRef.current = null
+    openExecutableEditor(exec.id, { forceModal: true })
+  }, [subTab, activeScope, openExecutableEditor])
+
+  // Load package variables & project parameters whenever a ScriptTask editor modal opens.
+  const editingScriptTaskId = editorTarget?.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
+    ? editorTarget.executable.id
+    : null
+  useEffect(() => {
+    if (!editingScriptTaskId) return
+    let cancelled = false
+    void ssisStudio.getPackageVariables(projectId, packageId).catch(() => null).then(pkgVars => {
+      if (cancelled || !mountedRef.current || !pkgVars) return
+      const options: SsisScriptVariableOption[] = []
+      const seen = new Set<string>()
+      const pushOpt = (opt: SsisScriptVariableOption) => {
+        const key = opt.name.toLowerCase()
+        if (seen.has(key)) return
+        seen.add(key)
+        options.push(opt)
+      }
+      for (const v of pkgVars.variables) {
+        const ns = v.namespace || 'User'
+        pushOpt({
+          name: `${ns}::${v.name}`,
+          dataType: v.dataTypeName,
+          readOnly: v.readOnly || ns.toLowerCase() === 'system'
+        })
+      }
+      for (const sv of pkgVars.systemVariables) {
+        pushOpt({
+          name: `System::${sv.name}`,
+          dataType: sv.dataTypeName,
+          readOnly: true
+        })
+      }
+      for (const p of pkgVars.packageParameters) {
+        pushOpt({
+          name: `$Package::${p.name}`,
+          dataType: p.dataTypeName,
+          readOnly: true
+        })
+      }
+      for (const p of pkgVars.projectParameters) {
+        pushOpt({
+          name: `$Project::${p.name}`,
+          dataType: p.dataTypeName,
+          readOnly: true
+        })
+      }
+      setAvailableScriptVariables(options)
+    })
+    return () => { cancelled = true }
+  }, [editingScriptTaskId, projectId, packageId, ssisStudio])
+
+  // Transactional Edit Script flow: save dirty .dtsx first (abort on error), ensure externalized, reconcile, open Monaco C# editor.
+  const handleEditScriptTask = useCallback(async (
+    targetNodeId?: string,
+    opts?: SsisEditScriptRequest,
+    options?: { readonly throwOnError?: boolean }
+  ) => {
+    const scopeNow = activeScope
+    const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
+    if (!id || !scopeNow || !graphMeta) return
+    const exec = findExecutableById(scopeNow.state.executables, id)
+    if (!exec || exec.kind !== 'ScriptTask') return
+    setSaveError('')
+    try {
+      const saved = await ensureAllPackageChangesSaved()
+      if (!saved) {
+        const msg = 'Could not save package changes before opening Script Editor. Fix the save error and try again.'
+        if (options?.throwOnError) throw new Error(msg)
+        return
+      }
+      if (!mountedRef.current) return
+      const liveExec = findExecutableById(historyRef.current?.current.executables ?? scopeNow.state.executables, exec.id) ?? exec
+      const targetId = liveExec.dtsId || liveExec.refId || liveExec.id
+      const ext = await ssisStudio.ensureScriptExternalized({
+        ...(projectId ? { projectId } : {}),
+        packageId,
+        targetId,
+        ...(opts?.tier ? { tier: opts.tier } : {}),
+        ...(opts?.initialPackages ? { initialPackages: [...opts.initialPackages] } : {}),
+        ...(opts?.initialSharedLibraries ? { initialSharedLibraries: [...opts.initialSharedLibraries] } : {}),
+        cleanGitMode: !(historyRef.current?.current.layout.seededFromDesignTime ?? false)
+      })
+      if (!mountedRef.current) return
+      if (ext.created || ext.extracted || ext.strippedSourceBinary) {
+        await reloadPackageGraph().catch(() => {})
+        if (!mountedRef.current) return
+      }
+      await ssisStudio.openScript({
+        ...(projectId ? { projectId } : {}),
+        packageId,
+        sourcePath: ext.sourcePath,
+        scriptName: liveExec.objectName,
+        packageName: graphMeta.packageName,
+        targetId,
+        kind: 'scriptTask'
+      }, { forceReopen: true })
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Could not open Script Editor for this Script Task.'
+      if (mountedRef.current) setSaveError(msg)
+      if (options?.throwOnError) throw (error instanceof Error ? error : new Error(msg))
+    }
+  }, [activeScope, selectedNodes, graphMeta, ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
+
+  const handleLinkSharedScriptTask = useCallback(async (exec: SsisExecutableDto, sharedSourcePath: string) => {
+    setSaveError('')
+    const saved = await ensureAllPackageChangesSaved()
+    if (!saved) {
+      throw new Error('Could not save package changes before linking shared script.')
+    }
+    const targetId = exec.dtsId || exec.refId || exec.id
+    await ssisStudio.linkSharedScript({
+      ...(projectId ? { projectId } : {}),
+      packageId,
+      targetId,
+      sharedSourcePath,
+      cleanGitMode: !(historyRef.current?.current.layout.seededFromDesignTime ?? false)
+    })
+    if (!mountedRef.current) return
+    await reloadPackageGraph().catch(() => {})
+    if (mountedRef.current) {
+      setWinFormsNotice(`Linked "${exec.objectName}" to shared script ${sharedSourcePath}.`)
+    }
+  }, [ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
+
+  const handleExtractProtectedScriptTask = useCallback(async (exec: SsisExecutableDto): Promise<boolean> => {
+    setSaveError('')
+    const saved = await ensureAllPackageChangesSaved()
+    if (!saved || !mountedRef.current) return false
+    const targetId = exec.dtsId || exec.refId || exec.id
+    await ssisStudio.ensureScriptExternalized({
+      ...(projectId ? { projectId } : {}),
+      packageId,
+      targetId,
+      stripSourceBinaries: true,
+      cleanGitMode: true
+    })
+    if (!mountedRef.current) return false
+    await reloadPackageGraph()
+    if (!mountedRef.current) return false
+    const refreshedExec = findExecutableById(historyRef.current?.current.executables ?? [], exec.id)
+      ?? (exec.dtsId ? findExecutableById(historyRef.current?.current.executables ?? [], exec.dtsId) : undefined)
+    if (refreshedExec) {
+      setEditorTarget(prev => (prev && prev.kind === 'executable' ? { ...prev, executable: refreshedExec } : prev))
+    }
+    setWinFormsNotice(`Extracted "${exec.objectName}" to Clean-Git source files.`)
+    return true
+  }, [ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
+
+  const handleOpenPromoteScriptTask = useCallback((targetNodeId?: string) => {
+    if (!activeScope) return
+    const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
+    if (!id) return
+    const exec = findExecutableById(activeScope.state.executables, id)
+    if (!exec || exec.kind !== 'ScriptTask') return
+    setPromoteScriptExec(exec)
+  }, [activeScope, selectedNodes])
+
+  const handleOpenLinkSharedForTask = useCallback((targetNodeId?: string) => {
+    const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
+    if (!id) return
+    openExecutableEditor(id, { forceModal: true })
+  }, [selectedNodes, openExecutableEditor])
 
   const openConstraintEditor = useCallback((constraintId?: string) => {
     const id = constraintId ?? (selectedConstraints.size === 1 ? [...selectedConstraints][0] : undefined)
@@ -2403,6 +2625,9 @@ export default function PackageDesignerTab({
     handleSetConstraintLogicalAnd,
     openExecutableEditor,
     openConstraintEditor,
+    handleEditScriptTask,
+    handleOpenLinkSharedForTask,
+    handleOpenPromoteScriptTask,
     handleOpenWinFormsEditor,
     handleOpenSaveBlueprint,
     handleOpenInsertBlueprintByName,
@@ -2432,6 +2657,9 @@ export default function PackageDesignerTab({
     handleSetConstraintLogicalAnd,
     openExecutableEditor,
     openConstraintEditor,
+    handleEditScriptTask,
+    handleOpenLinkSharedForTask,
+    handleOpenPromoteScriptTask,
     handleOpenWinFormsEditor,
     handleOpenSaveBlueprint,
     handleOpenInsertBlueprintByName,
@@ -2492,6 +2720,15 @@ export default function PackageDesignerTab({
         setSelectedConstraints(new Set())
         if (targetNodeId) setEhTargetId(targetNodeId)
         setEhEventName('OnError')
+      },
+      editScript: targetNodeId => {
+        void controllerActionsRef.current.handleEditScriptTask(targetNodeId)
+      },
+      linkSharedScript: targetNodeId => {
+        controllerActionsRef.current.handleOpenLinkSharedForTask(targetNodeId)
+      },
+      promoteScriptToShared: targetNodeId => {
+        controllerActionsRef.current.handleOpenPromoteScriptTask(targetNodeId)
       },
       editSelected: (targetNodeId, targetConstraintId) => {
         const cur = controllerActionsRef.current
@@ -2699,10 +2936,23 @@ export default function PackageDesignerTab({
       </span>
       <strong className="ssis-sel-title" title={selectedSingleExec.objectName}>{selectedSingleExec.objectName}</strong>
       <span className="ssis-sel-kind" title={toolboxItemForKind(selectedSingleExec.kind).label}>{toolboxItemForKind(selectedSingleExec.kind).label}</span>
-      <button type="button" className="ui-button primary" onClick={() => openExecutableEditor(selectedSingleExec.id, { forceModal: true })}>
+      {selectedSingleExec.kind === 'ScriptTask' ? <>
+        <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptTask(selectedSingleExec.id) }}>
+          <Icon name="ssis-script" />
+          <span>Edit Script…</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openExecutableEditor(selectedSingleExec.id, { forceModal: true })}>
+          <Icon name="settings-gear" />
+          <span>Configure…</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleOpenPromoteScriptTask(selectedSingleExec.id)}>
+          <Icon name="folder-library" />
+          <span>Promote…</span>
+        </button>
+      </> : <button type="button" className="ui-button primary" onClick={() => openExecutableEditor(selectedSingleExec.id, { forceModal: true })}>
         <Icon name="settings-gear" />
         <span>Edit</span>
-      </button>
+      </button>}
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleExec.id)}>
         <Icon name="edit" />
         <span>Rename</span>
@@ -3195,6 +3445,7 @@ export default function PackageDesignerTab({
             portabilityTiers: portabilityEntry?.report?.nodeTiers,
             focusComponentId: dfFocusTarget?.componentId ?? null,
             focusComponentSeq: dfFocusTarget?.seq ?? 0,
+            focusOpenEditor: dfFocusTarget?.openEditor ?? false,
             onDirtyStateChange: setDataFlowDirty,
             flushDirtySessionsRef: flushDataFlowDirtyRef,
             externalReloadSeq: winFormsReloadSeq,
@@ -3450,7 +3701,30 @@ export default function PackageDesignerTab({
       projectId={projectId}
       packageId={packageId}
       connections={availableConnections}
+      trusted={projectTrusted}
+      availableVariables={availableScriptVariables}
+      sharedScripts={sharedScripts}
       onClose={() => setEditorTarget(null)}
+      onEditScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
+        ? async opts => {
+            await handleEditScriptTask(editorTarget.executable.id, opts, { throwOnError: true })
+          }
+        : undefined}
+      onLinkSharedScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
+        ? async sharedSourcePath => {
+            await handleLinkSharedScriptTask(editorTarget.executable, sharedSourcePath)
+          }
+        : undefined}
+      onPromoteScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
+        ? () => {
+            const targetExec = editorTarget.executable
+            setEditorTarget(null)
+            setPromoteScriptExec(targetExec)
+          }
+        : undefined}
+      onExtractProtectedScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
+        ? () => handleExtractProtectedScriptTask(editorTarget.executable)
+        : undefined}
       onOpenInSqlWorkbench={async (conn, initialSql?: string) => {
         const plan = await ssisStudio.openInSqlWorkbench({
           projectId: conn.projectId,
@@ -3469,6 +3743,52 @@ export default function PackageDesignerTab({
       winFormsDisabledReason={winFormsDisabledReason}
     />}
 
+    {promoteScriptExec && <PromoteSharedScriptModal
+      scriptName={promoteScriptExec.objectName}
+      kind="scriptTask"
+      packageName={graphMeta.packageName}
+      solutionName={workspaceSolutionName || undefined}
+      defaultSharedName={promoteScriptExec.objectName.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64) || 'SharedScript'}
+      existingSharedNames={sharedScripts.map(s => s.name)}
+      onPromote={async payload => {
+        const saved = await ensureAllPackageChangesSaved()
+        if (!saved) {
+          return { ok: false, error: 'Could not save package changes before promoting to a shared script.' }
+        }
+        const targetId = promoteScriptExec.dtsId || promoteScriptExec.refId || promoteScriptExec.id
+        const cleanGitMode = !(historyRef.current?.current.layout.seededFromDesignTime ?? false)
+        try {
+          await ssisStudio.ensureScriptExternalized({
+            ...(projectId ? { projectId } : {}),
+            packageId,
+            targetId,
+            cleanGitMode
+          })
+          const res = await ssisStudio.promoteScriptToShared({
+            ...(projectId ? { projectId } : {}),
+            packageId,
+            targetId,
+            sharedName: payload.sharedName,
+            removeLocalFolder: payload.removeLocalFolder,
+            cleanGitMode
+          })
+          if (mountedRef.current) {
+            await reloadPackageGraph().catch(() => {})
+            setPromoteScriptExec(null)
+            setWinFormsNotice(`Promoted "${promoteScriptExec.objectName}" to shared script ${res.newSourcePath}.`)
+          }
+          return { ok: true }
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Could not promote script to shared library.'
+          return {
+            ok: false,
+            error: message,
+            ...(/already exists/i.test(message) ? { code: 'ALREADY_EXISTS' } : {})
+          }
+        }
+      }}
+      onClose={() => setPromoteScriptExec(null)}
+    />}
     {subTab === 'controlFlow' && saveBlueprintOpen && model && <SaveBlueprintModal
       kind="controlFlow"
       selectedLabels={saveBlueprintIds.map(id => findExecutableById(model.executables, id)?.objectName ?? id)}

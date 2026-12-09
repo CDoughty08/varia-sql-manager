@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, extname, join, relative } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
@@ -17,41 +17,59 @@ import {
   ssisScriptBuildTierASchema,
   ssisScriptBuildTierBSchema,
   ssisScriptCloseSchema,
+  ssisScriptCreateFileSchema,
   ssisScriptDiagnosticsSchema,
+  ssisScriptListCSharpLibrariesSchema,
   ssisScriptOpenSchema,
   ssisScriptPositionSchema,
   ssisScriptSaveFileSchema,
   ssisScriptSetTierSchema,
+  ssisScriptUpdateManifestRefsSchema,
   ssisScriptUpdateSchema,
+  ssisScriptVerifyNuGetSchema,
+  type SsisNuGetVerifyCode,
   type SsisScriptBuildCancelInput,
   type SsisScriptBuildTierAInput,
   type SsisScriptBuildTierBInput,
   type SsisScriptCloseInput,
   type SsisScriptCompleteResult,
+  type SsisScriptCreateFileInput,
+  type SsisScriptCreateFileResult,
   type SsisScriptDefinitionResult,
   type SsisScriptDiagnosticsInput,
   type SsisScriptDiagnosticsResult,
   type SsisScriptEditorFile,
   type SsisScriptEditorSession,
   type SsisScriptHoverResult,
+  type SsisScriptListCSharpLibrariesInput,
+  type SsisScriptListCSharpLibrariesResult,
   type SsisScriptOpenInput,
   type SsisScriptPositionInput,
   type SsisScriptSaveFileInput,
   type SsisScriptSetTierInput,
   type SsisScriptSharedLibraryView,
   type SsisScriptTierABuildOutcome,
-  type SsisScriptUpdateInput
+  type SsisScriptUpdateInput,
+  type SsisScriptUpdateManifestRefsInput,
+  type SsisScriptUpdateManifestRefsResult,
+  type SsisScriptVerifyNuGetInput,
+  type SsisScriptVerifyNuGetResult,
+  type SsisSolutionCSharpLibraryView
 } from '../../shared/ssis-studio/script-lang.ts'
 import {
   defaultTierATargetFramework,
   defaultTierBDisplayName,
   defaultTierBTargetFramework,
+  ssisScriptBuildLimits,
   type SsisProxyDeliveryMode,
   type SsisRuntimeDeploymentMode,
   type SsisScriptKind,
+  type SsisScriptNuGetPackageRef,
+  type SsisScriptSharedLibraryRef,
   type SsisScriptTier,
   type SsisStudioScriptMainMethods
 } from '../../shared/ssis-studio/scripts.ts'
+import { localXmlName, parseXmlElement, type XmlElementNode } from '../../shared/ssis-studio/editor-codecs.ts'
 import type { ScriptLangSupervisor } from '../ssis-lang-host'
 import { canonicalizeWorkspaceRoot, nativeRealpath, resolveContainedChild, resolveContainedPath, SsisPathViolationError, type SsisWorkspaceRegistry } from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
@@ -71,6 +89,8 @@ export interface SsisScriptEditorHostDeps {
   readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild' | 'cancel'>>
   readonly backend?: SsisScriptBackendClient
   readonly bundledSdkDir?: string
+  readonly fetchImpl?: typeof fetch
+  readonly nugetVerifyTimeoutMs?: number
 }
 
 interface ParsedManifest {
@@ -83,6 +103,7 @@ interface ParsedManifest {
   readonly runtimeDeployment?: SsisRuntimeDeploymentMode
   readonly batchSize?: number
   readonly targetServerVersion?: SsisTargetServerVersion | null
+  readonly packages?: readonly { readonly id: string; readonly version: string }[]
   readonly sharedLibraries?: readonly { readonly path: string; readonly targetFramework?: string }[]
 }
 
@@ -115,6 +136,7 @@ interface TrackedScriptSession {
   version: number
   readonly files: Map<string, TrackedSessionFile>
   readonly editorFiles: SsisScriptEditorFile[]
+  readonly packages: readonly SsisScriptNuGetPackageRef[]
   readonly sharedLibraries: readonly SsisScriptSharedLibraryView[]
   readonly referenceCount: number
   readonly referenceNames: readonly string[]
@@ -180,6 +202,235 @@ const maxEnumerateDepth = 16
 const maxVisitedDirs = 512
 const maxCSharpFileBytes = scriptLangLimits.maxFileChars * 4
 const skippedFolders = new Set(['.git', 'bin', 'obj', 'node_modules'])
+const skippedSolutionLibFolders = new Set([
+  '.git', 'bin', 'obj', 'node_modules', 'scripts', 'shared-scripts', 'blueprints', '.varia'
+])
+const maxSolutionLibDepth = 10
+const maxSolutionLibs = 128
+const maxCsprojBytes = 256 * 1024
+const maxNuGetResponseBytes = 1024 * 1024
+const defaultNuGetVerifyTimeoutMs = 10_000
+const nugetFlatContainerOrigin = 'https://api.nuget.org'
+const nugetFlatContainerPrefix = '/v3-flatcontainer/'
+const scriptFileReservedNames = new Set([
+  'con', 'prn', 'aux', 'nul',
+  'com0', 'com1', 'com2', 'com3', 'com4', 'com5', 'com6', 'com7', 'com8', 'com9',
+  'lpt0', 'lpt1', 'lpt2', 'lpt3', 'lpt4', 'lpt5', 'lpt6', 'lpt7', 'lpt8', 'lpt9'
+])
+
+function pathsOverlap(dirA: string, dirB: string): boolean {
+  const relAtoB = relative(dirA, dirB)
+  const relBtoA = relative(dirB, dirA)
+  return relAtoB === ''
+    || (!isParentRelative(relAtoB) && !isAbsolute(relAtoB))
+    || (!isParentRelative(relBtoA) && !isAbsolute(relBtoA))
+}
+
+function normalizeManifestSharedLibraries(raw: unknown): SsisScriptSharedLibraryRef[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: SsisScriptSharedLibraryRef[] = []
+  for (const item of raw) {
+    if (out.length >= ssisScriptBuildLimits.maxSharedLibraries) break
+    if (!item || typeof item !== 'object') continue
+    const path = typeof (item as { path?: unknown }).path === 'string' ? (item as { path: string }).path.trim() : ''
+    if (!path) continue
+    const key = path.replace(/\\/g, '/').toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    const rawTfm = (item as { targetFramework?: unknown }).targetFramework
+    const targetFramework = typeof rawTfm === 'string' && rawTfm.trim() ? rawTfm.trim() : undefined
+    out.push({ path, ...(targetFramework ? { targetFramework } : {}) })
+  }
+  return out
+}
+
+function normalizeManifestPackages(raw: unknown): SsisScriptNuGetPackageRef[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: SsisScriptNuGetPackageRef[] = []
+  for (const item of raw) {
+    if (out.length >= ssisScriptBuildLimits.maxPackageReferences) break
+    if (!item || typeof item !== 'object') continue
+    const id = typeof (item as { id?: unknown }).id === 'string' ? (item as { id: string }).id.trim() : ''
+    const version = typeof (item as { version?: unknown }).version === 'string' ? (item as { version: string }).version.trim() : ''
+    if (!id || !version) continue
+    const key = id.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ id, version })
+  }
+  return out
+}
+
+function extractCsprojTargetFrameworks(xmlText: string): { readonly targetFramework?: string; readonly targetFrameworks: readonly string[] } {
+  const root = parseXmlElement(xmlText)
+  if (!root) return { targetFrameworks: [] }
+  const tfms: string[] = []
+  const seen = new Set<string>()
+  const visit = (node: XmlElementNode) => {
+    const local = localXmlName(node.name).toLowerCase()
+    if (local === 'targetframework') {
+      const val = node.text.trim()
+      if (val && !seen.has(val.toLowerCase())) {
+        seen.add(val.toLowerCase())
+        tfms.push(val)
+      }
+      return
+    }
+    if (local === 'targetframeworks') {
+      for (const part of node.text.split(';')) {
+        const val = part.trim()
+        if (val && !seen.has(val.toLowerCase())) {
+          seen.add(val.toLowerCase())
+          tfms.push(val)
+        }
+      }
+      return
+    }
+    for (const child of node.children) visit(child)
+  }
+  visit(root)
+  return {
+    ...(tfms[0] ? { targetFramework: tfms[0] } : {}),
+    targetFrameworks: tfms
+  }
+}
+
+function extractNuspecDependencyTfms(nuspecXml: string): readonly string[] {
+  const root = parseXmlElement(nuspecXml)
+  if (!root) return []
+  const tfms: string[] = []
+  const seen = new Set<string>()
+  const findChild = (node: XmlElementNode, localLower: string) =>
+    node.children.find(c => localXmlName(c.name).toLowerCase() === localLower)
+  const metadata = localXmlName(root.name).toLowerCase() === 'metadata'
+    ? root
+    : findChild(root, 'metadata')
+  const dependencies = metadata ? findChild(metadata, 'dependencies') : undefined
+  if (!dependencies) return []
+  for (const child of dependencies.children) {
+    if (localXmlName(child.name).toLowerCase() !== 'group') continue
+    let tfm: string | undefined
+    for (const [k, v] of Object.entries(child.attributes)) {
+      if (localXmlName(k).toLowerCase() === 'targetframework') {
+        tfm = v.trim()
+        break
+      }
+    }
+    if (tfm && !seen.has(tfm.toLowerCase())) {
+      seen.add(tfm.toLowerCase())
+      tfms.push(tfm)
+    }
+  }
+  return tfms
+}
+
+function normalizeNuGetTfmToken(raw: string): string {
+  return raw.trim().toLowerCase().replace(/^\./, '').replace(/\s+/g, '')
+}
+
+function isTierACompatibleTfm(raw: string): boolean {
+  const tfm = normalizeNuGetTfmToken(raw)
+  if (tfm === 'any' || tfm === 'netstandard2.0' || tfm.startsWith('netstandard1.')) return true
+  if (/^net(20|35|40|45|451|452|46|461|462|47|471|472)$/.test(tfm)) return true
+  const netFx = /^netframework(\d+)\.(\d+)(?:\.(\d+))?$/.exec(tfm)
+  if (netFx) {
+    const major = Number.parseInt(netFx[1]!, 10)
+    const minor = Number.parseInt(netFx[2]!, 10)
+    const patch = netFx[3] ? Number.parseInt(netFx[3], 10) : 0
+    if (major < 4) return true
+    if (major === 4 && (minor < 7 || (minor === 7 && patch <= 2))) return true
+  }
+  return false
+}
+
+function isTierBCompatibleTfm(raw: string): boolean {
+  const tfm = normalizeNuGetTfmToken(raw)
+  if (tfm === 'any' || tfm === 'netstandard2.0' || tfm === 'netstandard2.1' || tfm.startsWith('netstandard1.')) return true
+  if (tfm.startsWith('netcoreapp') || tfm.startsWith('netcore')) return true
+  const modern = /^net(\d+)\.0(?:-[a-z0-9.]+)?$/.exec(tfm)
+  if (modern) {
+    const major = Number.parseInt(modern[1]!, 10)
+    return major >= 5 && major <= 11
+  }
+  return false
+}
+
+function isRedirectFetchError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const msg = error.message.toLowerCase()
+  if (msg.includes('redirect')) return true
+  const cause = (error as { cause?: unknown }).cause
+  if (cause instanceof Error && cause.message.toLowerCase().includes('redirect')) return true
+  return false
+}
+
+function isAbortFetchError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  return error.name === 'AbortError' || error.name === 'TimeoutError'
+}
+
+function assertNuGetFlatContainerUrl(rawUrl: string, expectedPathname: string): URL {
+  const parsed = new URL(rawUrl)
+  if (
+    parsed.origin !== nugetFlatContainerOrigin
+    || parsed.protocol !== 'https:'
+    || parsed.hostname !== 'api.nuget.org'
+    || parsed.port !== ''
+    || parsed.username !== ''
+    || parsed.password !== ''
+    || !parsed.pathname.startsWith(nugetFlatContainerPrefix)
+    || parsed.pathname !== expectedPathname
+    || parsed.search !== ''
+    || parsed.hash !== ''
+  ) {
+    throw new SsisPathViolationError('NuGet verification URL failed strict host allowlist validation.')
+  }
+  return parsed
+}
+
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number
+): Promise<{ readonly ok: true; readonly text: string } | { readonly ok: false; readonly code: 'RESPONSE_TOO_LARGE' }> {
+  const contentLengthHeader = response.headers?.get?.('content-length')
+  if (contentLengthHeader) {
+    const declared = Number.parseInt(contentLengthHeader, 10)
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel?.().catch(() => {})
+      return { ok: false, code: 'RESPONSE_TOO_LARGE' }
+    }
+  }
+
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value) continue
+        total += value.byteLength
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {})
+          return { ok: false, code: 'RESPONSE_TOO_LARGE' }
+        }
+        chunks.push(value)
+      }
+    } finally {
+      reader.releaseLock?.()
+    }
+    return { ok: true, text: Buffer.concat(chunks, total).toString('utf8') }
+  }
+
+  const buf = Buffer.from(await response.arrayBuffer())
+  if (buf.byteLength > maxBytes) {
+    return { ok: false, code: 'RESPONSE_TOO_LARGE' }
+  }
+  return { ok: true, text: buf.toString('utf8') }
+}
 
 function normalizeVisitedDirKey(absPath: string): string {
   return process.platform === 'linux' ? absPath : absPath.toLowerCase()
@@ -191,7 +442,7 @@ function isParentRelative(rel: string): boolean {
 
 function isStrictlyInside(parentDir: string, candidatePath: string): boolean {
   const rel = relative(parentDir, candidatePath)
-  return rel !== '' && !isParentRelative(rel) && !rel.includes(':') && !rel.startsWith('/') && !rel.startsWith('\\')
+  return rel !== '' && !isParentRelative(rel) && !isAbsolute(rel) && !rel.startsWith('/') && !rel.startsWith('\\')
 }
 
 function isGeneratedReadOnlyFile(relativePath: string): boolean {
@@ -305,6 +556,7 @@ export class SsisScriptEditorHost {
       trusted,
       version: tracked.version,
       files: tracked.editorFiles.map(f => ({ ...f })),
+      packages: tracked.packages,
       sharedLibraries: tracked.sharedLibraries,
       referenceCount: tracked.referenceCount,
       referenceNames: tracked.referenceNames,
@@ -359,15 +611,16 @@ export class SsisScriptEditorHost {
 
   async openScript(rawInput: SsisScriptOpenInput): Promise<SsisScriptEditorSession> {
     const input = ssisScriptOpenSchema.parse(rawInput)
+    const handleId = input.projectId ?? input.packageId!
     const startResetEpoch = this.resetEpoch
-    const startProjectEpoch = this.projectEpochs.get(input.projectId) ?? 0
-    const handle = this.deps.registry.get(input.projectId)
+    const startProjectEpoch = this.projectEpochs.get(handleId) ?? 0
+    const handle = this.deps.registry.get(handleId)
     if (!handle) {
-      throw new SsisPathViolationError('Selected SSIS project handle is no longer registered.')
+      throw new SsisPathViolationError('Selected SSIS project or package handle is no longer registered.')
     }
 
     const canonicalRoot = await canonicalizeWorkspaceRoot(handle.canonicalRoot)
-    const projectDir = handle.kind === 'project'
+    const projectDir = (handle.kind === 'project' || handle.kind === 'standalone' || handle.kind === 'file') && handle.canonicalPath
       ? await canonicalizeWorkspaceRoot(dirname(handle.canonicalPath))
       : canonicalRoot
     let resolvedInputPath = await resolveContainedPath(canonicalRoot, input.sourcePath)
@@ -388,17 +641,17 @@ export class SsisScriptEditorHost {
     if (!scriptDirStat || !scriptDirStat.isDirectory()) {
       throw new SsisPathViolationError(`Externalized script folder '${input.sourcePath}' does not exist.`)
     }
-    if (this.resetEpoch !== startResetEpoch || (this.projectEpochs.get(input.projectId) ?? 0) !== startProjectEpoch) {
+    if (this.resetEpoch !== startResetEpoch || (this.projectEpochs.get(handleId) ?? 0) !== startProjectEpoch) {
       throw new Error('SSIS workspace or project closed while opening C# script session.')
     }
     const normalizedSourcePath = relative(canonicalRoot, scriptDir).replace(/\\/g, '/')
-    const dedupeKey = scriptSourceKey(input.projectId, normalizedSourcePath)
+    const dedupeKey = scriptSourceKey(handleId, normalizedSourcePath)
 
-    // Deduplicate concurrent or repeat opens for the same (projectId, normalizedSourcePath).
+    // Deduplicate concurrent or repeat opens for the same (handleId, normalizedSourcePath).
     const existing = this.findBySourceKey(dedupeKey)
     if (existing) {
       const trusted = await this.deps.trust.isTrusted(existing.canonicalRoot)
-      if (this.resetEpoch !== startResetEpoch || (this.projectEpochs.get(input.projectId) ?? 0) !== startProjectEpoch) {
+      if (this.resetEpoch !== startResetEpoch || (this.projectEpochs.get(handleId) ?? 0) !== startProjectEpoch) {
         throw new Error('SSIS workspace or project closed while opening C# script session.')
       }
       if (this.sessions.get(existing.sessionId) === existing) {
@@ -413,7 +666,7 @@ export class SsisScriptEditorHost {
       throw new Error(`Maximum of ${maxScriptSessions} concurrent C# script editor sessions reached. Close an open script tab before opening another.`)
     }
 
-    const openPromise = this.openScriptInternal(input, canonicalRoot, scriptDir, normalizedSourcePath, dedupeKey, startResetEpoch, startProjectEpoch)
+    const openPromise = this.openScriptInternal(input, handleId, handle, canonicalRoot, scriptDir, normalizedSourcePath, dedupeKey, startResetEpoch, startProjectEpoch)
     this.inFlightOpens.set(dedupeKey, openPromise)
     try {
       return await openPromise
@@ -426,6 +679,8 @@ export class SsisScriptEditorHost {
 
   private async openScriptInternal(
     input: SsisScriptOpenInput,
+    handleId: string,
+    handle: { readonly id: string; readonly kind: string },
     canonicalRoot: string,
     scriptDir: string,
     normalizedSourcePath: string,
@@ -451,6 +706,7 @@ export class SsisScriptEditorHost {
       }
     }
 
+    const manifestPackages = normalizeManifestPackages(manifest.packages)
     const isLinked = manifest.isShared === true || isSharedScriptSourcePath(normalizedSourcePath)
     const rawScriptName = input.scriptName || manifest.vstaProjectName || basename(scriptDir)
     const projectName = sanitizeIdentifier(rawScriptName, 'SsisScript')
@@ -541,13 +797,7 @@ export class SsisScriptEditorHost {
       if (!targetStat) continue
       const libDir = targetStat.isDirectory() ? resolvedTarget : dirname(resolvedTarget)
       // Never load the script directory itself, an ancestor containing it, or a subfolder inside it as a shared library.
-      const relLibToScript = relative(libDir, scriptDir)
-      const relScriptToLib = relative(scriptDir, libDir)
-      const overlapsScriptDir =
-        relLibToScript === ''
-        || (!isParentRelative(relLibToScript) && !relLibToScript.includes(':'))
-        || (!isParentRelative(relScriptToLib) && !relScriptToLib.includes(':'))
-      if (overlapsScriptDir) continue
+      if (pathsOverlap(libDir, scriptDir)) continue
       const libNameRaw = targetStat.isDirectory() ? basename(libDir) : basename(resolvedTarget, extname(resolvedTarget))
       const libName = sanitizeIdentifier(libNameRaw, 'SharedLib')
       let libProjectId = `lib_${libName}`
@@ -593,6 +843,7 @@ export class SsisScriptEditorHost {
         })
       }
 
+      const normalizedLibManifestPath = relative(canonicalRoot, resolvedTarget).replace(/\\/g, '/')
       if (libFiles.length > 0) {
         langSharedLibs.push({
           projectId: libProjectId,
@@ -600,13 +851,15 @@ export class SsisScriptEditorHost {
           rootRelativePath: libRelRoot,
           files: libFiles
         })
-        sharedLibViews.push({
-          projectId: libProjectId,
-          name: libName,
-          rootRelativePath: libRelRoot,
-          fileCount: libFiles.length
-        })
       }
+      sharedLibViews.push({
+        projectId: libProjectId,
+        name: libName,
+        rootRelativePath: libRelRoot,
+        fileCount: libFiles.length,
+        manifestPath: normalizedLibManifestPath,
+        ...(typeof lib.targetFramework === 'string' && lib.targetFramework.trim() ? { targetFramework: lib.targetFramework.trim() } : {})
+      })
     }
 
     // For linked shared scripts using [SsisInput]/[SsisOutput]/[InputColumn]/[OutputColumn] without
@@ -635,17 +888,18 @@ export class SsisScriptEditorHost {
 
     const trusted = await this.deps.trust.isTrusted(canonicalRoot)
     const cancelledByClose = this.resetEpoch !== startResetEpoch
-      || (this.projectEpochs.get(input.projectId) ?? 0) !== startProjectEpoch
+      || (this.projectEpochs.get(handleId) ?? 0) !== startProjectEpoch
     if (cancelledByClose) {
       void this.deps.scriptLang.request('scriptLang.closeSession', { sessionId: opened.sessionId }, { generation }).catch(() => {})
       throw new Error('Script editor session was closed while opening.')
     }
 
+    const effectivePackageId = input.packageId ?? (handle.kind === 'standalone' ? handle.id : undefined)
     const tracked: TrackedScriptSession = {
       sessionId: opened.sessionId,
       sourceKey: dedupeKey,
       generation,
-      projectId: input.projectId,
+      projectId: handleId,
       canonicalRoot,
       sourcePath: normalizedSourcePath,
       scriptName: rawScriptName,
@@ -659,11 +913,12 @@ export class SsisScriptEditorHost {
       vstaProjectName: manifest.vstaProjectName || projectName,
       targetServerVersion,
       isLinked,
-      ...(input.packageId ? { packageId: input.packageId } : {}),
+      ...(effectivePackageId ? { packageId: effectivePackageId } : {}),
       ...(input.targetId ? { targetId: input.targetId } : {}),
       version: opened.version,
       files: trackedFiles,
       editorFiles,
+      packages: manifestPackages,
       sharedLibraries: sharedLibViews,
       referenceCount: opened.referenceCount,
       referenceNames: opened.referenceNames
@@ -1197,6 +1452,524 @@ export class SsisScriptEditorHost {
     return { buildId: input.buildId, cancelled: runnerCancelled || wasInFlight }
   }
 
+  /**
+   * Atomically updates `packages` and/or `sharedLibraries` inside `varia.script.json`, preserving all other
+   * manifest fields and keeping shared scripts free of `vstaProjectName`/`targetServerVersion`.
+   * Reloads the Roslyn session when `sessionId` is open (NuGet packages remain build-time only and never
+   * weaken `ScriptLangHost`'s allowlist).
+   */
+  async updateScriptManifestReferences(rawInput: SsisScriptUpdateManifestRefsInput): Promise<SsisScriptUpdateManifestRefsResult> {
+    const input = ssisScriptUpdateManifestRefsSchema.parse(rawInput)
+    let openSession: TrackedScriptSession | undefined
+    let canonicalRoot: string
+    let scriptDir: string
+    let normalizedSourcePath: string
+
+    if (input.sessionId) {
+      openSession = this.requireSession(input.sessionId)
+      canonicalRoot = openSession.canonicalRoot
+      scriptDir = await resolveContainedPath(canonicalRoot, openSession.sourcePath)
+      normalizedSourcePath = openSession.sourcePath
+    } else {
+      const handleId = input.projectId ?? input.packageId!
+      const handle = this.deps.registry.get(handleId)
+      if (!handle) {
+        throw new SsisPathViolationError('Selected SSIS project or package handle is no longer registered.')
+      }
+      canonicalRoot = await canonicalizeWorkspaceRoot(handle.canonicalRoot)
+      const projectDir = (handle.kind === 'project' || handle.kind === 'standalone' || handle.kind === 'file') && handle.canonicalPath
+        ? await canonicalizeWorkspaceRoot(dirname(handle.canonicalPath))
+        : canonicalRoot
+      let resolvedInputPath = await resolveContainedPath(canonicalRoot, input.sourcePath!)
+      let inputStat = await stat(resolvedInputPath).catch(() => null)
+      if (!inputStat && projectDir !== canonicalRoot) {
+        const projectCandidate = await resolveContainedPath(projectDir, input.sourcePath!)
+        const containedInRoot = await resolveContainedPath(canonicalRoot, relative(canonicalRoot, projectCandidate))
+        const projectStat = await stat(containedInRoot).catch(() => null)
+        if (projectStat) {
+          resolvedInputPath = containedInRoot
+          inputStat = projectStat
+        }
+      }
+      scriptDir = inputStat?.isFile()
+        ? await resolveContainedPath(canonicalRoot, relative(canonicalRoot, dirname(resolvedInputPath)))
+        : resolvedInputPath
+      const scriptDirStat = inputStat?.isFile() ? await stat(scriptDir).catch(() => null) : inputStat
+      if (!scriptDirStat || !scriptDirStat.isDirectory()) {
+        throw new SsisPathViolationError(`Externalized script folder '${input.sourcePath}' does not exist.`)
+      }
+      normalizedSourcePath = relative(canonicalRoot, scriptDir).replace(/\\/g, '/')
+    }
+
+    const manifestRel = relative(canonicalRoot, join(scriptDir, 'varia.script.json'))
+    const manifestPath = await resolveContainedPath(canonicalRoot, manifestRel)
+    const isShared = openSession?.isLinked === true || isSharedScriptSourcePath(normalizedSourcePath)
+
+    let rawManifest: Record<string, unknown> = isShared
+      ? {
+          schemaVersion: 1,
+          kind: openSession?.kind ?? 'scriptTask',
+          isShared: true,
+          language: 'CSharp',
+          tier: openSession?.tier ?? 'tierA',
+          entryPoint: 'Main'
+        }
+      : {
+          schemaVersion: 1,
+          kind: openSession?.kind ?? 'scriptTask',
+          vstaProjectName: openSession?.vstaProjectName ?? sanitizeIdentifier(basename(scriptDir), 'SsisScript'),
+          language: 'CSharp',
+          targetServerVersion: openSession?.targetServerVersion ?? 'SQLServer2022',
+          tier: openSession?.tier ?? 'tierA',
+          entryPoint: 'Main'
+        }
+
+    const existingText = await readFile(manifestPath, 'utf8').catch(() => null)
+    if (existingText) {
+      try {
+        const parsed = JSON.parse(existingText) as Record<string, unknown>
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          rawManifest = parsed
+        }
+      } catch {
+        // Re-seed clean manifest if unreadable.
+      }
+    }
+
+    if (isShared || rawManifest.isShared === true) {
+      rawManifest.isShared = true
+      delete rawManifest.vstaProjectName
+      delete rawManifest.targetServerVersion
+    }
+
+    let finalPackages = normalizeManifestPackages(rawManifest.packages)
+    if (input.packages !== undefined) {
+      const seenPkgIds = new Set<string>()
+      const deduped: SsisScriptNuGetPackageRef[] = []
+      for (const pkg of input.packages) {
+        const key = pkg.id.toLowerCase()
+        if (seenPkgIds.has(key)) continue
+        seenPkgIds.add(key)
+        deduped.push({ id: pkg.id, version: pkg.version })
+      }
+      finalPackages = deduped
+      rawManifest.packages = finalPackages
+    }
+
+    let finalSharedLibs: SsisScriptSharedLibraryRef[] = normalizeManifestSharedLibraries(rawManifest.sharedLibraries)
+    if (input.sharedLibraries !== undefined) {
+      const seenLibPaths = new Set<string>()
+      const validatedLibs: SsisScriptSharedLibraryRef[] = []
+      for (const lib of input.sharedLibraries) {
+        const resolvedTarget = await resolveContainedPath(canonicalRoot, lib.path)
+        const targetStat = await stat(resolvedTarget).catch(() => null)
+        if (!targetStat) {
+          throw new SsisPathViolationError(`Shared library '${lib.path}' does not exist inside the workspace.`)
+        }
+        const libDir = targetStat.isDirectory() ? resolvedTarget : dirname(resolvedTarget)
+        if (pathsOverlap(libDir, scriptDir)) {
+          throw new SsisPathViolationError(`Shared library '${lib.path}' overlaps the script directory and cannot be referenced.`)
+        }
+        const normalizedRel = relative(canonicalRoot, resolvedTarget).replace(/\\/g, '/')
+        const key = normalizedRel.toLowerCase()
+        if (seenLibPaths.has(key)) continue
+        seenLibPaths.add(key)
+        validatedLibs.push({
+          path: normalizedRel,
+          ...(lib.targetFramework ? { targetFramework: lib.targetFramework } : {})
+        })
+      }
+      finalSharedLibs = validatedLibs
+      rawManifest.sharedLibraries = finalSharedLibs
+    }
+
+    await writeUtf8Atomic(manifestPath, JSON.stringify(rawManifest, null, 2) + '\n')
+
+    let reloadedSession: SsisScriptEditorSession | undefined
+    if (openSession) {
+      await this.closeSession({ sessionId: openSession.sessionId })
+      reloadedSession = await this.openScript({
+        projectId: openSession.projectId,
+        sourcePath: openSession.sourcePath,
+        scriptName: openSession.scriptName,
+        packageName: openSession.packageName || undefined,
+        ...(openSession.packageId ? { packageId: openSession.packageId } : {}),
+        ...(openSession.targetId ? { targetId: openSession.targetId } : {}),
+        kind: openSession.kind
+      })
+    }
+
+    return {
+      sourcePath: normalizedSourcePath,
+      packages: finalPackages,
+      sharedLibraries: finalSharedLibs,
+      ...(reloadedSession ? { reloadedSession } : {})
+    }
+  }
+
+  /**
+   * Creates a new C# source file inside the active script session's folder with strict single-segment,
+   * reserved-name, generated-file, duplicate, and file-count validation, then reloads the Roslyn session.
+   */
+  async createScriptFile(rawInput: SsisScriptCreateFileInput): Promise<SsisScriptCreateFileResult> {
+    const input = ssisScriptCreateFileSchema.parse(rawInput)
+    const session = this.requireSession(input.sessionId)
+    const fileName = input.fileName
+
+    if (fileName.includes('/') || fileName.includes('\\') || fileName.includes('..') || basename(fileName) !== fileName) {
+      throw new SsisPathViolationError(`File name '${fileName}' must be a single path segment.`)
+    }
+    const lower = fileName.toLowerCase()
+    if (lower.endsWith('.g.cs') || lower === 'bufferwrapper.cs' || lower === 'componentwrapper.cs') {
+      throw new SsisPathViolationError(`File name '${fileName}' is reserved for generated wrapper files.`)
+    }
+    const firstDot = fileName.indexOf('.')
+    const reservedStem = (firstDot >= 0 ? fileName.slice(0, firstDot) : fileName).toLowerCase()
+    if (scriptFileReservedNames.has(reservedStem)) {
+      throw new SsisPathViolationError(`File name '${fileName}' uses a reserved Windows device name.`)
+    }
+
+    const scriptDir = await resolveContainedPath(session.canonicalRoot, session.sourcePath)
+    for (const key of session.files.keys()) {
+      if (key === fileKey('primary', fileName)) {
+        throw new Error(`A file named '${fileName}' already exists in this script.`)
+      }
+    }
+    const existingEntries = await readdir(scriptDir)
+    if (existingEntries.some(entry => entry.toLowerCase() === lower)) {
+      throw new Error(`A file named '${fileName}' already exists in this script folder.`)
+    }
+
+    const currentCSharpCount = [...session.files.values()].filter(f => f.language === 'csharp').length
+    if (currentCSharpCount + 1 > scriptLangLimits.maxFilesPerSession) {
+      throw new Error(`Script exceeds maximum of ${scriptLangLimits.maxFilesPerSession} source files.`)
+    }
+
+    const targetRel = relative(session.canonicalRoot, join(scriptDir, fileName))
+    const targetPath = await resolveContainedPath(session.canonicalRoot, targetRel)
+    if (!isStrictlyInside(scriptDir, targetPath)) {
+      throw new SsisPathViolationError(`Target file '${fileName}' escapes the script directory.`)
+    }
+
+    const rawStem = fileName.slice(0, -3).replace(/[^A-Za-z0-9_]/g, '_')
+    const className = /^[A-Za-z_]/.test(rawStem) ? rawStem : `_${rawStem || 'ScriptHelper'}`
+    const starterContent = `using System;\n\npublic sealed class ${className}\n{\n}\n`
+    await writeUtf8Atomic(targetPath, starterContent)
+
+    await this.closeSession({ sessionId: session.sessionId })
+    const reloaded = await this.openScript({
+      projectId: session.projectId,
+      sourcePath: session.sourcePath,
+      scriptName: session.scriptName,
+      packageName: session.packageName || undefined,
+      ...(session.packageId ? { packageId: session.packageId } : {}),
+      ...(session.targetId ? { targetId: session.targetId } : {}),
+      kind: session.kind
+    })
+
+    return {
+      createdRelativePath: fileName,
+      session: reloaded
+    }
+  }
+
+  /**
+   * Bounded traversal inside `canonicalRoot` returning `.csproj` files (with DTD-prohibited `<TargetFramework>`
+   * parsing) for the Shared C# Libraries `+ Lib` picker.
+   */
+  async listSolutionCSharpLibraries(rawInput: SsisScriptListCSharpLibrariesInput): Promise<SsisScriptListCSharpLibrariesResult> {
+    const input = ssisScriptListCSharpLibrariesSchema.parse(rawInput)
+    const handleId = input.projectId ?? input.packageId!
+    const handle = this.deps.registry.get(handleId)
+    if (!handle) {
+      throw new SsisPathViolationError('Selected SSIS project or package handle is no longer registered.')
+    }
+    const canonicalRoot = await canonicalizeWorkspaceRoot(handle.canonicalRoot)
+
+    const libraries: SsisSolutionCSharpLibraryView[] = []
+    const visitedDirs = new Set<string>()
+    let truncated = false
+
+    const walk = async (currentDir: string, depth: number): Promise<void> => {
+      if (depth > maxSolutionLibDepth) {
+        truncated = true
+        return
+      }
+      const dirKey = normalizeVisitedDirKey(currentDir)
+      if (visitedDirs.has(dirKey)) return
+      if (visitedDirs.size >= maxVisitedDirs) {
+        truncated = true
+        return
+      }
+      visitedDirs.add(dirKey)
+
+      const entries = await readdir(currentDir, { withFileTypes: true }).catch(() => [])
+      entries.sort((a, b) => a.name.localeCompare(b.name, 'en'))
+      for (const entry of entries) {
+        if (libraries.length >= maxSolutionLibs || visitedDirs.size >= maxVisitedDirs) {
+          truncated = true
+          break
+        }
+        if (skippedSolutionLibFolders.has(entry.name.toLowerCase())) continue
+
+        let child: Awaited<ReturnType<typeof resolveContainedChild>>
+        try {
+          child = await resolveContainedChild(canonicalRoot, currentDir, entry.name)
+        } catch {
+          // Skip symlinks or entries violating workspace containment without breaking the picker.
+          continue
+        }
+
+        if (child.isDirectory) {
+          await walk(child.canonicalPath, depth + 1)
+        } else if (child.isFile && extname(entry.name).toLowerCase() === '.csproj') {
+          let targetFramework: string | undefined
+          let targetFrameworks: readonly string[] = []
+          if (child.size <= maxCsprojBytes) {
+            const rawXml = await readFile(child.canonicalPath, 'utf8').catch(() => null)
+            if (rawXml) {
+              try {
+                const parsed = extractCsprojTargetFrameworks(rawXml)
+                targetFramework = parsed.targetFramework
+                targetFrameworks = parsed.targetFrameworks
+              } catch {
+                // Skip malformed or DTD-bearing .csproj metadata cleanly.
+              }
+            }
+          }
+          const relativePath = relative(canonicalRoot, child.canonicalPath).replace(/\\/g, '/')
+          const directoryRelativePath = relative(canonicalRoot, dirname(child.canonicalPath)).replace(/\\/g, '/')
+          libraries.push({
+            name: basename(entry.name, extname(entry.name)),
+            relativePath,
+            directoryRelativePath,
+            ...(targetFramework ? { targetFramework } : {}),
+            ...(targetFrameworks.length > 0 ? { targetFrameworks } : {})
+          })
+        }
+      }
+    }
+
+    await walk(canonicalRoot, 0)
+    libraries.sort((a, b) => a.relativePath.localeCompare(b.relativePath, 'en'))
+    return { libraries, truncated }
+  }
+
+  /**
+   * Trusted-Mode-only NuGet package verifier against `https://api.nuget.org/v3-flatcontainer/...`.
+   * Enforces exact host allowlist, `redirect: 'error'`, 10s AbortController timeout, <= 1 MiB streaming cap,
+   * and DTD-prohibited `.nuspec` TFM extraction.
+   */
+  async verifyNuGetPackage(rawInput: SsisScriptVerifyNuGetInput): Promise<SsisScriptVerifyNuGetResult> {
+    const input = ssisScriptVerifyNuGetSchema.parse(rawInput)
+    const handleId = input.projectId ?? input.ssisPackageId!
+    const handle = this.deps.registry.get(handleId)
+    if (!handle) {
+      throw new SsisPathViolationError('Selected SSIS project or package handle is no longer registered.')
+    }
+    const canonicalRoot = await canonicalizeWorkspaceRoot(handle.canonicalRoot)
+    const trusted = await this.deps.trust.isTrusted(canonicalRoot)
+    if (!trusted) {
+      return {
+        ok: false,
+        code: 'WORKSPACE_UNTRUSTED',
+        packageId: input.packageId,
+        version: input.version,
+        exists: false,
+        targetFrameworks: [],
+        error: 'Verifying NuGet packages online requires Trusted Mode. Trust this workspace folder first, or add the package offline.'
+      }
+    }
+
+    const idLower = input.packageId.toLowerCase()
+    const verLower = input.version.toLowerCase()
+    if (
+      idLower === '.' || idLower === '..' || idLower.startsWith('.') || idLower.endsWith('.') || idLower.includes('..')
+      || verLower === '.' || verLower === '..' || verLower.startsWith('.') || verLower.endsWith('.') || verLower.includes('..')
+    ) {
+      throw new SsisPathViolationError('NuGet package ID and version must not contain dot-segment traversal.')
+    }
+
+    const fetchFn = this.deps.fetchImpl ?? globalThis.fetch
+    const timeoutMs = this.deps.nugetVerifyTimeoutMs ?? defaultNuGetVerifyTimeoutMs
+
+    const fetchBounded = async (
+      expectedPathname: string,
+      accept: string
+    ): Promise<
+      | { readonly ok: true; readonly status: number; readonly text: string }
+      | { readonly ok: false; readonly code: SsisNuGetVerifyCode; readonly error: string }
+    > => {
+      const url = assertNuGetFlatContainerUrl(`${nugetFlatContainerOrigin}${expectedPathname}`, expectedPathname)
+      const controller = new AbortController()
+      const timer = setTimeout(() => { controller.abort() }, timeoutMs)
+      try {
+        const res = await fetchFn(url.toString(), {
+          method: 'GET',
+          redirect: 'error',
+          signal: controller.signal,
+          headers: { Accept: accept }
+        })
+        if (res.redirected || (res.status >= 300 && res.status < 400)) {
+          await res.body?.cancel?.().catch(() => {})
+          return { ok: false, code: 'REDIRECT_REFUSED', error: 'Redirects are prohibited when verifying NuGet packages.' }
+        }
+        if (res.status === 404) {
+          await res.body?.cancel?.().catch(() => {})
+          return { ok: true, status: 404, text: '' }
+        }
+        if (res.status < 200 || res.status >= 300) {
+          await res.body?.cancel?.().catch(() => {})
+          return { ok: false, code: 'NETWORK_ERROR', error: `NuGet registry returned HTTP ${res.status}.` }
+        }
+        const read = await readBoundedResponseText(res, maxNuGetResponseBytes)
+        if (!read.ok) {
+          return { ok: false, code: 'RESPONSE_TOO_LARGE', error: 'NuGet registry response exceeded the 1 MiB safety limit.' }
+        }
+        return { ok: true, status: res.status, text: read.text }
+      } catch (error) {
+        if (controller.signal.aborted || isAbortFetchError(error)) {
+          return { ok: false, code: 'TIMEOUT', error: `NuGet registry request timed out after ${timeoutMs} ms.` }
+        }
+        if (isRedirectFetchError(error)) {
+          return { ok: false, code: 'REDIRECT_REFUSED', error: 'Redirects are prohibited when verifying NuGet packages.' }
+        }
+        return {
+          ok: false,
+          code: 'NETWORK_ERROR',
+          error: error instanceof Error && error.message ? error.message : 'Could not reach api.nuget.org.'
+        }
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+
+    const indexPath = `${nugetFlatContainerPrefix}${encodeURIComponent(idLower)}/index.json`
+    const indexRes = await fetchBounded(indexPath, 'application/json')
+    if (!indexRes.ok) {
+      return {
+        ok: false,
+        code: indexRes.code,
+        packageId: input.packageId,
+        version: input.version,
+        exists: false,
+        targetFrameworks: [],
+        error: indexRes.error
+      }
+    }
+    if (indexRes.status === 404) {
+      return {
+        ok: false,
+        code: 'NOT_FOUND',
+        packageId: input.packageId,
+        version: input.version,
+        exists: false,
+        targetFrameworks: [],
+        error: `Package '${input.packageId}' was not found on nuget.org.`
+      }
+    }
+
+    let versions: string[]
+    try {
+      const parsed = JSON.parse(indexRes.text) as { versions?: unknown }
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.versions)) {
+        throw new Error('Missing versions array.')
+      }
+      versions = parsed.versions.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    } catch {
+      return {
+        ok: false,
+        code: 'INVALID_RESPONSE',
+        packageId: input.packageId,
+        version: input.version,
+        exists: false,
+        targetFrameworks: [],
+        error: 'NuGet registry returned an invalid index.json payload.'
+      }
+    }
+
+    const stableVersions = versions.filter(v => !v.includes('-'))
+    const latestStableVersion = stableVersions.length > 0 ? stableVersions[stableVersions.length - 1] : undefined
+    const exists = versions.some(v => v.toLowerCase() === verLower)
+
+    if (!exists) {
+      return {
+        ok: false,
+        code: 'VERSION_NOT_FOUND',
+        packageId: input.packageId,
+        version: input.version,
+        exists: false,
+        ...(latestStableVersion ? { latestStableVersion } : {}),
+        targetFrameworks: [],
+        error: `Version '${input.version}' was not found for '${input.packageId}'.${latestStableVersion ? ` Latest stable: ${latestStableVersion}.` : ''}`
+      }
+    }
+
+    const nuspecPath = `${nugetFlatContainerPrefix}${encodeURIComponent(idLower)}/${encodeURIComponent(verLower)}/${encodeURIComponent(idLower)}.nuspec`
+    const nuspecRes = await fetchBounded(nuspecPath, 'application/xml, text/xml')
+    if (!nuspecRes.ok) {
+      if (nuspecRes.code === 'REDIRECT_REFUSED' || nuspecRes.code === 'RESPONSE_TOO_LARGE' || nuspecRes.code === 'TIMEOUT') {
+        return {
+          ok: false,
+          code: nuspecRes.code,
+          packageId: input.packageId,
+          version: input.version,
+          exists: true,
+          ...(latestStableVersion ? { latestStableVersion } : {}),
+          targetFrameworks: [],
+          error: nuspecRes.error
+        }
+      }
+      return {
+        ok: true,
+        packageId: input.packageId,
+        version: input.version,
+        exists: true,
+        ...(latestStableVersion ? { latestStableVersion } : {}),
+        targetFrameworks: [],
+        warning: `Package version exists, but .nuspec metadata could not be read (${nuspecRes.error}).`
+      }
+    }
+
+    let targetFrameworks: readonly string[] = []
+    let warning: string | undefined
+    if (nuspecRes.status === 200 && nuspecRes.text.trim()) {
+      try {
+        targetFrameworks = extractNuspecDependencyTfms(nuspecRes.text)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Invalid .nuspec XML.'
+        if (/DTD|ENTITY/i.test(msg)) {
+          return {
+            ok: false,
+            code: 'INVALID_RESPONSE',
+            packageId: input.packageId,
+            version: input.version,
+            exists: true,
+            ...(latestStableVersion ? { latestStableVersion } : {}),
+            targetFrameworks: [],
+            error: msg
+          }
+        }
+        warning = `Package version exists, but .nuspec XML could not be parsed (${msg}).`
+      }
+    }
+
+    const tierACompatible = targetFrameworks.length > 0 ? targetFrameworks.some(isTierACompatibleTfm) : undefined
+    const tierBCompatible = targetFrameworks.length > 0 ? targetFrameworks.some(isTierBCompatibleTfm) : undefined
+
+    return {
+      ok: true,
+      packageId: input.packageId,
+      version: input.version,
+      exists: true,
+      ...(latestStableVersion ? { latestStableVersion } : {}),
+      targetFrameworks,
+      ...(tierACompatible !== undefined ? { tierACompatible } : {}),
+      ...(tierBCompatible !== undefined ? { tierBCompatible } : {}),
+      ...(warning ? { warning } : {})
+    }
+  }
+
   reset(): void {
     this.resetEpoch += 1
     this.projectEpochs.clear()
@@ -1271,4 +2044,8 @@ export function registerSsisScriptLangIpc(deps: SsisScriptLangIpcDeps): void {
   register('varia:ssis-studio-script-build-tierb', arg => host.buildTierB(arg as SsisScriptBuildTierBInput), `Could not build Tier B (${defaultTierBDisplayName} Proxy) C# script.`)
   register('varia:ssis-studio-script-build-cancel', arg => host.cancelBuild(arg as SsisScriptBuildCancelInput), 'Could not cancel C# script build.')
   register('varia:ssis-studio-script-set-tier', arg => host.setScriptTier(arg as SsisScriptSetTierInput), 'Could not switch script execution tier.')
+  register('varia:ssis-studio-script-update-refs', arg => host.updateScriptManifestReferences(arg as SsisScriptUpdateManifestRefsInput), 'Could not update script manifest references.')
+  register('varia:ssis-studio-script-create-file', arg => host.createScriptFile(arg as SsisScriptCreateFileInput), 'Could not create C# script file.')
+  register('varia:ssis-studio-script-list-libs', arg => host.listSolutionCSharpLibraries(arg as SsisScriptListCSharpLibrariesInput), 'Could not list solution C# libraries.')
+  register('varia:ssis-studio-script-verify-nuget', arg => host.verifyNuGetPackage(arg as SsisScriptVerifyNuGetInput), 'Could not verify NuGet package.')
 }

@@ -214,7 +214,9 @@ public static class SsisOleDbToSqlClientTranslator
                     break;
 
                 case "packet size":
-                    if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pktSize) && pktSize >= 512)
+                case "packetsize":
+                    if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pktSize)
+                        && pktSize is >= 512 and <= 32768)
                     {
                         builder.PacketSize = pktSize;
                     }
@@ -302,6 +304,28 @@ public static class SsisOleDbToSqlClientTranslator
             if (provider!.StartsWith("MSOLEDBSQL19", StringComparison.OrdinalIgnoreCase))
             {
                 builder.Encrypt = SqlConnectionEncryptOption.Mandatory;
+            }
+        }
+
+        // Raise default TDS packet size for Data Flow throughput unless explicitly specified or MARS is enabled.
+        // Cap unconditionally at 16383 bytes (Microsoft's documented TLS/Force-Encryption safe ceiling) so
+        // servers with Force Encryption = Yes never fail with SSL packet-size errors even when client sets Encrypt=Optional.
+        var hasExplicitPacketSize = pairs.Any(p =>
+            p.Key.Equals("Packet Size", StringComparison.OrdinalIgnoreCase)
+            || p.Key.Equals("PacketSize", StringComparison.OrdinalIgnoreCase));
+        if (!hasExplicitPacketSize && !builder.MultipleActiveResultSets)
+        {
+            var ds = builder.DataSource;
+            var isAzureCloudHost = ds.Contains(".database.windows.net", StringComparison.OrdinalIgnoreCase)
+                || ds.Contains(".database.usgovcloudapi.net", StringComparison.OrdinalIgnoreCase)
+                || ds.Contains(".database.chinacloudapi.cn", StringComparison.OrdinalIgnoreCase)
+                || ds.Contains(".database.cloudapi.de", StringComparison.OrdinalIgnoreCase)
+                || ds.Contains(".sql.azuresynapse.", StringComparison.OrdinalIgnoreCase)
+                || ds.Contains(".fabric.microsoft.com", StringComparison.OrdinalIgnoreCase)
+                || ds.Contains(".pbidedicated.windows.net", StringComparison.OrdinalIgnoreCase);
+            if (!isAzureCloudHost)
+            {
+                builder.PacketSize = 16383;
             }
         }
 

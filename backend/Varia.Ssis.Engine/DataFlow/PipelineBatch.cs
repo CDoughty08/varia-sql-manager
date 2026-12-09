@@ -26,6 +26,26 @@ public sealed class PipelineBatch
         }
     }
 
+    internal PipelineBatch(PipelineSchema schema, PipelineColumnBuffer[] columns, int capacity, int rowCount, long estimatedBytes)
+    {
+        Schema = schema;
+        Columns = columns;
+        Capacity = capacity;
+        RowCount = rowCount;
+        EstimatedBytes = estimatedBytes;
+    }
+
+    /// <summary>Recalculates <see cref="EstimatedBytes"/> in one columnar sweep (O(1) per fixed-width column).</summary>
+    internal void RecomputeEstimatedBytes()
+    {
+        long bytes = 16L * RowCount;
+        for (var c = 0; c < Columns.Length; c++)
+        {
+            bytes += Columns[c].EstimateTotalBytes(RowCount);
+        }
+        EstimatedBytes = bytes;
+    }
+
     public PipelineSchema Schema { get; }
     public PipelineColumnBuffer[] Columns { get; }
     public int Capacity { get; }
@@ -40,11 +60,29 @@ public sealed class PipelineBatch
         int? defaultBufferMaxRows = null,
         int? defaultBufferSize = null)
     {
+        ArgumentNullException.ThrowIfNull(schema);
         var maxRows = Math.Clamp(defaultBufferMaxRows ?? DefaultBufferMaxRows, 1, 100_000);
         var maxBytes = Math.Clamp(defaultBufferSize ?? DefaultBufferSize, 64 * 1024, 128 * 1024 * 1024);
         var rowWidth = Math.Max(16, schema.EstimatedRowWidthBytes);
         var rowsByMemory = Math.Max(1, maxBytes / rowWidth);
-        return Math.Clamp(Math.Min(maxRows, rowsByMemory), 1, maxRows);
+        // Keep every PipelineColumnBuffer backing array strictly below the .NET 85,000-byte LOH threshold
+        // so streaming batches allocate in Gen0 SOH and never trigger Gen2 full GCs.
+        var maxElemBytes = 8;
+        for (var c = 0; c < schema.Count; c++)
+        {
+            var elemBytes = schema[c].DataType.Kind switch
+            {
+                Core.Expressions.SsisDataTypeKind.Cy
+                    or Core.Expressions.SsisDataTypeKind.Decimal
+                    or Core.Expressions.SsisDataTypeKind.Numeric => 24,
+                Core.Expressions.SsisDataTypeKind.Guid
+                    or Core.Expressions.SsisDataTypeKind.DbTimestampOffset => 16,
+                _ => 8,
+            };
+            if (elemBytes > maxElemBytes) maxElemBytes = elemBytes;
+        }
+        var lohSafeRows = 81_920 / maxElemBytes;
+        return Math.Clamp(Math.Min(maxRows, Math.Min(rowsByMemory, lohSafeRows)), 1, maxRows);
     }
 
     public int AllocateRow()
@@ -86,6 +124,36 @@ public sealed class PipelineBatch
         RowCount = rowCount;
     }
 
+    /// <summary>Resets a scratch batch for reuse without monotonic <see cref="EstimatedBytes"/> drift or stale reference retention.</summary>
+    internal void ResetForReuse()
+    {
+        var prior = RowCount;
+        if (prior > 0)
+        {
+            for (var c = 0; c < Columns.Length; c++)
+            {
+                Columns[c].ResetNullsAndRefs(prior);
+            }
+        }
+        RowCount = 0;
+        EstimatedBytes = 0;
+        EndOfRowset = false;
+    }
+
+    /// <summary>Creates a zero-copy shared view with independent <see cref="EndOfRowset"/> state for safe fan-out.</summary>
+    internal PipelineBatch ShareView(bool? endOfRowset = null)
+    {
+        var sharedCols = new PipelineColumnBuffer[Columns.Length];
+        for (var c = 0; c < Columns.Length; c++)
+        {
+            sharedCols[c] = Columns[c].ShareAs(Columns[c].Column);
+        }
+        return new PipelineBatch(Schema, sharedCols, Capacity, RowCount, EstimatedBytes)
+        {
+            EndOfRowset = endOfRowset ?? EndOfRowset,
+        };
+    }
+
     /// <summary>Overwrites an existing scratch row in-place with zero heap allocations.</summary>
     public void OverwriteRowCopy(int dstRow, PipelineBatch source, int srcRow)
     {
@@ -98,6 +166,24 @@ public sealed class PipelineBatch
         {
             RowCount = dstRow + 1;
         }
+    }
+
+    /// <summary>Column-major gather of selected rows from <paramref name="source"/>; caller calls <see cref="RecomputeEstimatedBytes"/> before flush.</summary>
+    internal void AppendRowsGather(PipelineBatch source, ReadOnlySpan<int> srcRows)
+    {
+        var count = srcRows.Length;
+        if (count == 0) return;
+        var dstOffset = RowCount;
+        if (dstOffset + count > Capacity)
+        {
+            throw new InvalidOperationException($"PipelineBatch capacity ({Capacity}) exceeded.");
+        }
+        var colCount = Math.Min(Columns.Length, source.Columns.Length);
+        for (var c = 0; c < colCount; c++)
+        {
+            Columns[c].GatherFrom(dstOffset, source.Columns[c], srcRows, source.RowCount);
+        }
+        RowCount = dstOffset + count;
     }
 
     /// <summary>Zero-boxing row copy from <paramref name="source"/> matching columns by ordinal or lineage/name map.</summary>
@@ -150,13 +236,18 @@ public sealed class PipelineBatch
         return map;
     }
 
-    /// <summary>Clones the populated rows of this batch into a new independent columnar batch (used by Multicast).</summary>
+    /// <summary>Clones the populated rows of this batch into a new independent columnar batch using bulk array copies.</summary>
     public PipelineBatch CloneShallow()
     {
         var copy = new PipelineBatch(Schema, Math.Max(1, RowCount));
-        for (var r = 0; r < RowCount; r++)
+        if (RowCount > 0)
         {
-            copy.AppendRowCopy(this, r);
+            for (var c = 0; c < Columns.Length; c++)
+            {
+                copy.Columns[c].CopyRangeFrom(0, Columns[c], 0, RowCount);
+            }
+            copy.RowCount = RowCount;
+            copy.EstimatedBytes = EstimatedBytes;
         }
         copy.EndOfRowset = EndOfRowset;
         return copy;

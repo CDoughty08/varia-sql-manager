@@ -38,13 +38,109 @@ internal static class DbSourceStreamer
         // Map each output column to its reader ordinal (preferring ExternalMetadataColumn name, then column name, then ordinal).
         var readerOrdinals = ResolveReaderOrdinals(reader, context.Component, outSchema);
         var sqlReader = reader as SqlDataReader;
+        var colCount = outSchema.Count;
+        var readerFieldTypes = new Type?[colCount];
+        var strEncodings = new System.Text.Encoding?[colCount];
+        var targetPrecisions = new byte[colCount];
+        var targetScales = new byte[colCount];
+        var isSqlDecimalCol = new bool[colCount];
+
+        for (var c = 0; c < colCount; c++)
+        {
+            var col = outSchema[c];
+            var rOrd = readerOrdinals[c];
+            if (rOrd >= 0 && rOrd < reader.FieldCount)
+            {
+                readerFieldTypes[c] = reader.GetFieldType(rOrd);
+                if (sqlReader is not null)
+                {
+                    isSqlDecimalCol[c] = sqlReader.GetProviderSpecificFieldType(rOrd) == typeof(System.Data.SqlTypes.SqlDecimal);
+                }
+            }
+            if (col.DataType.Kind == Varia.Ssis.Core.Expressions.SsisDataTypeKind.Str)
+            {
+                strEncodings[c] = PipelineTypeConverter.ResolveEncodingFailClosed(col.DataType.CodePage ?? 1252);
+            }
+            if (col.DataType.IsDecimalLike)
+            {
+                var p = (byte)Math.Clamp(col.DataType.Kind == Varia.Ssis.Core.Expressions.SsisDataTypeKind.Cy ? 19 : col.DataType.Kind == Varia.Ssis.Core.Expressions.SsisDataTypeKind.Decimal ? 29 : (col.DataType.Precision ?? 18), 1, 38);
+                var s = (byte)Math.Clamp(col.DataType.Kind == Varia.Ssis.Core.Expressions.SsisDataTypeKind.Cy ? 4 : (col.DataType.Scale ?? 0), 0, p);
+                targetPrecisions[c] = p;
+                targetScales[c] = s;
+            }
+        }
+        var hasRedirectable = errorOut is not null && outSchema.Columns.Any(col =>
+            col.ErrorRowDisposition == PipelineErrorDisposition.RedirectRow
+            || col.TruncationRowDisposition == PipelineErrorDisposition.RedirectRow);
 
         var batch = new PipelineBatch(outSchema, batchCapacity);
-        PipelineBatch? errorBatch = errorOut is not null ? new PipelineBatch(errSchema, Math.Min(batchCapacity, 2_048)) : null;
         long totalRows = 0;
 
-        var rawValues = new object?[outSchema.Count];
-        var rowValues = new object?[outSchema.Count];
+        if (!hasRedirectable)
+        {
+            // Precompute per-column fast-read dispatch table ONCE before streaming rows.
+            var colModes = new byte[colCount];
+            var colMaxLens = new int[colCount];
+            var colDefs = new PipelineColumnDef[colCount];
+            for (var c = 0; c < colCount; c++)
+            {
+                var col = outSchema[c];
+                colDefs[c] = col;
+                var ft = readerFieldTypes[c];
+                var kind = col.DataType.Kind;
+                colMaxLens[c] = kind == Varia.Ssis.Core.Expressions.SsisDataTypeKind.Wstr
+                    ? (col.DataType.Length ?? 4000)
+                    : (col.DataType.Length ?? 8000);
+                colModes[c] = (kind, ft) switch
+                {
+                    (Varia.Ssis.Core.Expressions.SsisDataTypeKind.I4, Type t) when t == typeof(int) => 1,
+                    (Varia.Ssis.Core.Expressions.SsisDataTypeKind.I8, Type t) when t == typeof(long) => 2,
+                    (Varia.Ssis.Core.Expressions.SsisDataTypeKind.R8, Type t) when t == typeof(double) => 3,
+                    (Varia.Ssis.Core.Expressions.SsisDataTypeKind.R4, Type t) when t == typeof(float) => 4,
+                    (Varia.Ssis.Core.Expressions.SsisDataTypeKind.Bool, Type t) when t == typeof(bool) => 5,
+                    (Varia.Ssis.Core.Expressions.SsisDataTypeKind.I2, Type t) when t == typeof(short) => 6,
+                    (Varia.Ssis.Core.Expressions.SsisDataTypeKind.UI1, Type t) when t == typeof(byte) => 7,
+                    (Varia.Ssis.Core.Expressions.SsisDataTypeKind.Guid, Type t) when t == typeof(Guid) => 8,
+                    (Varia.Ssis.Core.Expressions.SsisDataTypeKind.Date or Varia.Ssis.Core.Expressions.SsisDataTypeKind.DbTimestamp
+                        or Varia.Ssis.Core.Expressions.SsisDataTypeKind.DbTimestamp2 or Varia.Ssis.Core.Expressions.SsisDataTypeKind.FileTime, Type t) when t == typeof(DateTime) => 9,
+                    (Varia.Ssis.Core.Expressions.SsisDataTypeKind.DbDate, Type t) when t == typeof(DateTime) => 10,
+                    (Varia.Ssis.Core.Expressions.SsisDataTypeKind.Cy or Varia.Ssis.Core.Expressions.SsisDataTypeKind.Decimal
+                        or Varia.Ssis.Core.Expressions.SsisDataTypeKind.Numeric, Type t) when t == typeof(decimal) => 11,
+                    (Varia.Ssis.Core.Expressions.SsisDataTypeKind.Wstr, Type t) when t == typeof(string) => 12,
+                    (Varia.Ssis.Core.Expressions.SsisDataTypeKind.Str, Type t) when t == typeof(string) => 13,
+                    _ => 0,
+                };
+            }
+
+            var compName = context.Component.Name;
+            while (FillBatchSync(
+                reader, sqlReader, batch, colDefs, readerOrdinals, isSqlDecimalCol,
+                colModes, colMaxLens, strEncodings, targetPrecisions, targetScales,
+                compName, cancellationToken))
+            {
+                totalRows += batch.RowCount;
+                batch.RecomputeEstimatedBytes();
+                await primaryOut.WriteBatchAsync(batch, cancellationToken).ConfigureAwait(false);
+                batch = new PipelineBatch(outSchema, batchCapacity);
+            }
+
+            if (batch.RowCount > 0)
+            {
+                totalRows += batch.RowCount;
+                batch.RecomputeEstimatedBytes();
+                batch.EndOfRowset = true;
+                await primaryOut.WriteBatchAsync(batch, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await primaryOut.WriteBatchAsync(new PipelineBatch(outSchema, 1) { EndOfRowset = true }, cancellationToken).ConfigureAwait(false);
+            }
+            return totalRows;
+        }
+
+        PipelineBatch? errorBatch = errorOut is not null ? new PipelineBatch(errSchema, Math.Min(batchCapacity, 2_048)) : null;
+        var rawValues = new object?[colCount];
+        var rowValues = new object?[colCount];
 
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -52,14 +148,14 @@ internal static class DbSourceStreamer
 
             // Read every mapped column ONCE per row (preserving full 38-digit SqlDecimal on SqlDataReader)
             // and cache rawValues for both normal conversion and error-output redirect without re-reading reader.
-            for (var c = 0; c < outSchema.Count; c++)
+            for (var c = 0; c < colCount; c++)
             {
                 var rOrd = readerOrdinals[c];
                 if (rOrd < 0 || reader.IsDBNull(rOrd))
                 {
                     rawValues[c] = null;
                 }
-                else if (sqlReader is not null && outSchema[c].DataType.IsDecimalLike && reader.GetFieldType(rOrd) == typeof(decimal))
+                else if (sqlReader is not null && isSqlDecimalCol[c])
                 {
                     rawValues[c] = sqlReader.GetSqlDecimal(rOrd);
                 }
@@ -188,6 +284,155 @@ internal static class DbSourceStreamer
         return totalRows;
     }
 
+    private static bool FillBatchSync(
+        DbDataReader reader,
+        SqlDataReader? sqlReader,
+        PipelineBatch batch,
+        PipelineColumnDef[] colDefs,
+        int[] readerOrdinals,
+        bool[] isSqlDecimalCol,
+        byte[] colModes,
+        int[] colMaxLens,
+        System.Text.Encoding?[] strEncodings,
+        byte[] targetPrecisions,
+        byte[] targetScales,
+        string componentName,
+        CancellationToken cancellationToken)
+    {
+        var cols = batch.Columns;
+        var colCount = cols.Length;
+        var capacity = batch.Capacity;
+        var row = 0;
+
+        cancellationToken.ThrowIfCancellationRequested();
+        while (row < capacity && reader.Read())
+        {
+            if ((row & 63) == 0) cancellationToken.ThrowIfCancellationRequested();
+            var dstRow = batch.AllocateRow();
+
+            for (var c = 0; c < colCount; c++)
+            {
+                var rOrd = readerOrdinals[c];
+                if (rOrd < 0 || reader.IsDBNull(rOrd))
+                {
+                    cols[c].SetNull(dstRow);
+                    continue;
+                }
+
+                object? fallbackRaw = null;
+                switch (colModes[c])
+                {
+                    case 1:
+                        cols[c].SetInt32(dstRow, reader.GetInt32(rOrd));
+                        continue;
+                    case 2:
+                        cols[c].SetInt64(dstRow, reader.GetInt64(rOrd));
+                        continue;
+                    case 3:
+                    {
+                        var d = reader.GetDouble(rOrd);
+                        if (double.IsFinite(d)) { cols[c].SetDouble(dstRow, d); continue; }
+                        fallbackRaw = d;
+                        break;
+                    }
+                    case 4:
+                    {
+                        var f = reader.GetFloat(rOrd);
+                        if (float.IsFinite(f)) { cols[c].SetSingle(dstRow, f); continue; }
+                        fallbackRaw = f;
+                        break;
+                    }
+                    case 5:
+                        cols[c].SetBool(dstRow, reader.GetBoolean(rOrd));
+                        continue;
+                    case 6:
+                        cols[c].SetInt16(dstRow, reader.GetInt16(rOrd));
+                        continue;
+                    case 7:
+                        cols[c].SetByte(dstRow, reader.GetByte(rOrd));
+                        continue;
+                    case 8:
+                        cols[c].SetGuid(dstRow, reader.GetGuid(rOrd));
+                        continue;
+                    case 9:
+                        cols[c].SetDateTime(dstRow, reader.GetDateTime(rOrd));
+                        continue;
+                    case 10:
+                        cols[c].SetDateTime(dstRow, reader.GetDateTime(rOrd).Date);
+                        continue;
+                    case 11:
+                    {
+                        try
+                        {
+                            var sd = sqlReader is not null && isSqlDecimalCol[c]
+                                ? sqlReader.GetSqlDecimal(rOrd)
+                                : new System.Data.SqlTypes.SqlDecimal(reader.GetDecimal(rOrd));
+                            fallbackRaw = sd;
+                            var tp = targetPrecisions[c];
+                            var ts = targetScales[c];
+                            if (sd.Precision != tp || sd.Scale != ts) sd = System.Data.SqlTypes.SqlDecimal.ConvertToPrecScale(sd, tp, ts);
+                            cols[c].SetSqlDecimal(dstRow, sd);
+                            continue;
+                        }
+                        catch (Exception ex) when (ex is System.Data.SqlTypes.SqlTypeException or OverflowException)
+                        {
+                            break;
+                        }
+                    }
+                    case 12:
+                    {
+                        var s = reader.GetString(rOrd);
+                        var maxChars = colMaxLens[c];
+                        if (maxChars > 0 && s.Length > maxChars)
+                        {
+                            var col = colDefs[c];
+                            ErrorDispositionEngine.Evaluate(col.TruncationRowDisposition, true, ErrorDispositionEngine.TruncationErrorCode, col.NumericLineageId, componentName, $"Column '{col.Name}' value truncated to {col.DataType.ToSsisString()}.", false);
+                            s = s[..maxChars];
+                        }
+                        cols[c].SetString(dstRow, s);
+                        continue;
+                    }
+                    case 13:
+                    {
+                        var s = reader.GetString(rOrd);
+                        var (res, _, _, trunc) = Varia.Ssis.Core.Expressions.SsisCodePages.TruncateToCodePageBytes(s, strEncodings[c]!, colMaxLens[c]);
+                        if (trunc)
+                        {
+                            var col = colDefs[c];
+                            ErrorDispositionEngine.Evaluate(col.TruncationRowDisposition, true, ErrorDispositionEngine.TruncationErrorCode, col.NumericLineageId, componentName, $"Column '{col.Name}' value truncated to {col.DataType.ToSsisString()}.", false);
+                        }
+                        cols[c].SetString(dstRow, res);
+                        continue;
+                    }
+                }
+
+                // General fallback for cross-type conversions or non-finite floats (reusing value if already read)
+                var colDef = colDefs[c];
+                var raw = fallbackRaw ?? (sqlReader is not null && isSqlDecimalCol[c]
+                    ? (object)sqlReader.GetSqlDecimal(rOrd)
+                    : reader.GetValue(rOrd));
+                var conv = PipelineTypeConverter.ConvertValue(raw, colDef.DataType);
+                if (!conv.Succeeded)
+                {
+                    ErrorDispositionEngine.Evaluate(colDef.ErrorRowDisposition, false, conv.ErrorCode, colDef.NumericLineageId, componentName, conv.ErrorMessage ?? $"Column '{colDef.Name}' conversion failed.", false);
+                    cols[c].SetNull(dstRow);
+                }
+                else
+                {
+                    if (conv.Truncated)
+                    {
+                        ErrorDispositionEngine.Evaluate(colDef.TruncationRowDisposition, true, ErrorDispositionEngine.TruncationErrorCode, colDef.NumericLineageId, componentName, $"Column '{colDef.Name}' value truncated to {colDef.DataType.ToSsisString()}.", false);
+                    }
+                    cols[c].SetValueDirect(dstRow, conv.Value);
+                }
+            }
+
+            row++;
+        }
+
+        return row == capacity;
+    }
+
     private static PipelineSchema BuildSchemaFromReader(DbDataReader reader)
     {
         var cols = new List<PipelineColumnDef>(reader.FieldCount);
@@ -278,8 +523,16 @@ public sealed class OleDbSourceOperator : IPipelineOperator
             cmd.CommandText = rewritten.RewrittenSql;
             BindParameterMappings(cmd, context, rewritten.ParameterNames);
 
-            await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.Default, cancellationToken).ConfigureAwait(false);
-            return await DbSourceStreamer.StreamReaderAsync(reader, context, cancellationToken).ConfigureAwait(false);
+            using var cancelReg = cancellationToken.Register(() => { try { cmd.Cancel(); } catch { } });
+            try
+            {
+                await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.Default, cancellationToken).ConfigureAwait(false);
+                return await DbSourceStreamer.StreamReaderAsync(reader, context, cancellationToken).ConfigureAwait(false);
+            }
+            catch when (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
         }
         finally
         {

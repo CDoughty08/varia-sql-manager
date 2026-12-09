@@ -131,7 +131,7 @@ public static class SsisHostAuditSecurityChecks
 
             // 5. WinFormsOpenHandler enforces RemoteHostPolicyGuard BEFORE launching WinForms.
             var execProcXml = """
-                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ObjectName="ExecProcPkg">
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ObjectName="ExecProcPkg" DTS:ProtectionLevel="0">
                   <DTS:Executables>
                     <DTS:Executable DTS:CreationName="Microsoft.ExecuteProcessTask" DTS:ObjectName="RunCmd" DTS:DTSID="{11111111-1111-1111-1111-111111111111}" />
                   </DTS:Executables>

@@ -92,12 +92,30 @@ public sealed class SortOperator : IPipelineOperator
 
     private static PipelineBatch ProjectBatch(PipelineBatch src, PipelineSchema outSchema, int[] inToOutMap)
     {
-        var dst = new PipelineBatch(outSchema, Math.Max(1, src.RowCount));
-        for (var r = 0; r < src.RowCount; r++)
+        var rowCount = src.RowCount;
+        var outCols = new PipelineColumnBuffer[outSchema.Count];
+        for (var c = 0; c < outSchema.Count; c++)
         {
-            dst.AppendRowCopy(src, r, inToOutMap);
+            var srcOrd = inToOutMap[c];
+            if (srcOrd >= 0 && srcOrd < src.Columns.Length
+                && rowCount >= src.Columns[srcOrd].Capacity / 2
+                && src.Columns[srcOrd].Column.DataType.Equals(outSchema[c].DataType))
+            {
+                outCols[c] = src.Columns[srcOrd].ShareAs(outSchema[c]);
+            }
+            else
+            {
+                var buf = new PipelineColumnBuffer(outSchema[c], Math.Max(1, rowCount));
+                if (srcOrd >= 0 && srcOrd < src.Columns.Length && rowCount > 0)
+                {
+                    buf.CopyRangeFrom(0, src.Columns[srcOrd], 0, rowCount);
+                }
+                outCols[c] = buf;
+            }
         }
-        return dst;
+        var projected = new PipelineBatch(outSchema, outCols, Math.Max(1, rowCount), rowCount, 0);
+        projected.RecomputeEstimatedBytes();
+        return projected;
     }
 
     private static List<(int BatchIdx, int RowIdx)> SortRowIndices(
@@ -106,24 +124,213 @@ public sealed class SortOperator : IPipelineOperator
     {
         var total = 0;
         for (var i = 0; i < batches.Count; i++) total += batches[i].RowCount;
-        var indices = new List<(int BatchIdx, int RowIdx)>(total);
+        if (total <= 1 || sortKeys.Count == 0)
+        {
+            var trivial = new List<(int BatchIdx, int RowIdx)>(total);
+            for (var b = 0; b < batches.Count; b++)
+                for (var r = 0; r < batches[b].RowCount; r++)
+                    trivial.Add((b, r));
+            return trivial;
+        }
+
+        // Pack (BatchIdx, RowIdx) into a single flat array and hoist primary key lookup to avoid indirect per-comparison overhead.
+        var packed = new long[total];
+        var idx = 0;
         for (var b = 0; b < batches.Count; b++)
         {
-            for (var r = 0; r < batches[b].RowCount; r++)
+            var rc = batches[b].RowCount;
+            var bHi = (long)b << 32;
+            for (var r = 0; r < rc; r++)
             {
-                indices.Add((b, r));
+                packed[idx++] = bHi | (uint)r;
             }
         }
 
-        if (sortKeys.Count > 0 && indices.Count > 1)
+        var pk = sortKeys[0];
+        var pkColIdx = pk.ColumnIndex;
+        var pkDesc = pk.Descending;
+        var pkIgnoreCase = pk.IgnoreCase;
+        var pkKind = batches[0].Columns[pkColIdx].Column.DataType.Kind;
+        var hasSecondaryKeys = sortKeys.Count > 1;
+
+        if (!hasSecondaryKeys && pkKind == Varia.Ssis.Core.Expressions.SsisDataTypeKind.I4)
         {
-            indices.Sort((a, b) =>
+            // Direct contiguous key-array sort for single DT_I4 key (zero indirection, 100% stable!).
+            // Partition NULLs in original order (ASC: NULLs first; DESC: NULLs last) and pack
+            // (order-preserving uint32 key << 32) | (uint32 original index) into ulong[] for stable tie-breaking.
+            var nullCount = 0;
+            for (var b = 0; b < batches.Count; b++)
             {
-                var cmp = PipelineValueComparer.CompareRowsByKeys(batches[a.BatchIdx], a.RowIdx, batches[b.BatchIdx], b.RowIdx, sortKeys);
-                if (cmp != 0) return cmp;
-                var bCmp = a.BatchIdx.CompareTo(b.BatchIdx);
-                return bCmp != 0 ? bCmp : a.RowIdx.CompareTo(b.RowIdx);
+                var col = batches[b].Columns[pkColIdx];
+                var rc = batches[b].RowCount;
+                if (!col.HasAnyNulls(rc)) continue;
+                for (var r = 0; r < rc; r++)
+                {
+                    if (col.IsNull(r)) nullCount++;
+                }
+            }
+
+            var nonNullCount = total - nullCount;
+            var nullPacked = nullCount > 0 ? new long[nullCount] : null;
+            var nonNullPacked = nullCount > 0 ? new long[nonNullCount] : packed;
+            var compositeKeys = new ulong[nonNullCount];
+            var nIdx = 0;
+            var vIdx = 0;
+            var origIdx = 0;
+            for (var b = 0; b < batches.Count; b++)
+            {
+                var col = batches[b].Columns[pkColIdx];
+                var arr = col.I4Array!;
+                var rc = batches[b].RowCount;
+                var bHi = (long)b << 32;
+                var hasNulls = col.HasAnyNulls(rc);
+                for (var r = 0; r < rc; r++)
+                {
+                    var p = bHi | (uint)r;
+                    if (hasNulls && col.IsNull(r))
+                    {
+                        nullPacked![nIdx++] = p;
+                    }
+                    else
+                    {
+                        var mapped = unchecked((uint)(arr[r] ^ int.MinValue));
+                        if (pkDesc) mapped = ~mapped;
+                        compositeKeys[vIdx] = ((ulong)mapped << 32) | (uint)origIdx;
+                        nonNullPacked[vIdx] = p;
+                        vIdx++;
+                    }
+                    origIdx++;
+                }
+            }
+
+            if (nonNullCount > 1)
+            {
+                Array.Sort(compositeKeys, nonNullPacked);
+            }
+
+            if (nullCount > 0)
+            {
+                if (pkDesc)
+                {
+                    Array.Copy(nonNullPacked, 0, packed, 0, nonNullCount);
+                    Array.Copy(nullPacked!, 0, packed, nonNullCount, nullCount);
+                }
+                else
+                {
+                    Array.Copy(nullPacked!, 0, packed, 0, nullCount);
+                    Array.Copy(nonNullPacked, 0, packed, nullCount, nonNullCount);
+                }
+            }
+        }
+        else if (pkKind is Varia.Ssis.Core.Expressions.SsisDataTypeKind.Str or Varia.Ssis.Core.Expressions.SsisDataTypeKind.Wstr or Varia.Ssis.Core.Expressions.SsisDataTypeKind.Text or Varia.Ssis.Core.Expressions.SsisDataTypeKind.NText)
+        {
+            // Extract primary string keys into a contiguous array for L1/L2 cache locality across O(N log N) comparisons!
+            var strKeys = new string?[total];
+            var origOrder = new int[total];
+            idx = 0;
+            for (var b = 0; b < batches.Count; b++)
+            {
+                var col = batches[b].Columns[pkColIdx];
+                var arr = col.StringArray!;
+                var rc = batches[b].RowCount;
+                for (var r = 0; r < rc; r++)
+                {
+                    strKeys[idx] = col.IsNull(r) ? null : arr[r];
+                    origOrder[idx] = idx;
+                    idx++;
+                }
+            }
+
+            var strCmp = pkIgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            var secondKey = hasSecondaryKeys ? sortKeys[1] : default;
+            var secondIsI4 = sortKeys.Count == 2 && batches[0].Columns[secondKey.ColumnIndex].Column.DataType.Kind == Varia.Ssis.Core.Expressions.SsisDataTypeKind.I4;
+            int[]? secondI4Keys = null;
+            bool[]? secondI4Nulls = null;
+            if (secondIsI4)
+            {
+                secondI4Keys = new int[total];
+                secondI4Nulls = new bool[total];
+                idx = 0;
+                for (var b = 0; b < batches.Count; b++)
+                {
+                    var col = batches[b].Columns[secondKey.ColumnIndex];
+                    var arr = col.I4Array!;
+                    var rc = batches[b].RowCount;
+                    for (var r = 0; r < rc; r++)
+                    {
+                        var isNull = col.IsNull(r);
+                        secondI4Nulls[idx] = isNull;
+                        secondI4Keys[idx] = isNull ? 0 : arr[r];
+                        idx++;
+                    }
+                }
+            }
+
+            var secDesc = secondKey.Descending;
+            Array.Sort(origOrder, (ia, ib) =>
+            {
+                var sa = strKeys[ia];
+                var sb = strKeys[ib];
+                int cmp;
+                if (sa is null && sb is null) cmp = 0;
+                else if (sa is null) cmp = -1;
+                else if (sb is null) cmp = 1;
+                else cmp = strCmp.Compare(sa, sb);
+                if (cmp != 0) return pkDesc ? -cmp : cmp;
+
+                if (secondIsI4)
+                {
+                    var na = secondI4Nulls![ia];
+                    var nb = secondI4Nulls[ib];
+                    if (na && nb) cmp = 0;
+                    else if (na) cmp = -1;
+                    else if (nb) cmp = 1;
+                    else cmp = secondI4Keys![ia].CompareTo(secondI4Keys[ib]);
+                    if (cmp != 0) return secDesc ? -cmp : cmp;
+                    return ia.CompareTo(ib);
+                }
+
+                if (hasSecondaryKeys)
+                {
+                    var pa = packed[ia];
+                    var pb = packed[ib];
+                    var ba = (int)(pa >> 32); var ra = (int)(uint)pa;
+                    var bb = (int)(pb >> 32); var rb = (int)(uint)pb;
+                    for (var k = 1; k < sortKeys.Count; k++)
+                    {
+                        var sk = sortKeys[k];
+                        cmp = PipelineValueComparer.CompareCells(batches[ba].Columns[sk.ColumnIndex], ra, batches[bb].Columns[sk.ColumnIndex], rb, sk.IgnoreCase);
+                        if (cmp != 0) return sk.Descending ? -cmp : cmp;
+                    }
+                }
+                return ia.CompareTo(ib);
             });
+
+            var resultFromStr = new List<(int BatchIdx, int RowIdx)>(total);
+            for (var i = 0; i < total; i++)
+            {
+                var p = packed[origOrder[i]];
+                resultFromStr.Add(((int)(p >> 32), (int)(uint)p));
+            }
+            return resultFromStr;
+        }
+        else
+        {
+            Array.Sort(packed, (pa, pb) =>
+            {
+                var ba = (int)(pa >> 32); var ra = (int)(uint)pa;
+                var bb = (int)(pb >> 32); var rb = (int)(uint)pb;
+                var cmp = PipelineValueComparer.CompareRowsByKeys(batches[ba], ra, batches[bb], rb, sortKeys);
+                if (cmp != 0) return cmp;
+                return pa.CompareTo(pb);
+            });
+        }
+
+        var indices = new List<(int BatchIdx, int RowIdx)>(total);
+        for (var i = 0; i < total; i++)
+        {
+            var p = packed[i];
+            indices.Add(((int)(p >> 32), (int)(uint)p));
         }
         return indices;
     }
@@ -318,7 +525,7 @@ public sealed class SortOperator : IPipelineOperator
 
     internal static List<SortKeySpec> ResolveSortKeys(PipelineOperatorContext context, PipelineSchema outSchema)
     {
-        var raw = new List<(int AbsPos, SortKeySpec Spec)>();
+        var raw = new List<(long AbsPos, SortKeySpec Spec)>();
 
         // 1. Check NewSortKeyPosition property on input columns (standard SSIS Sort XML)
         var primaryIn = context.Component.Inputs.FirstOrDefault();
@@ -351,7 +558,7 @@ public sealed class SortOperator : IPipelineOperator
                 {
                     continue;
                 }
-                raw.Add((Math.Abs(pos), new SortKeySpec(outOrd, Descending: pos < 0, IgnoreCase: (flags & 1) != 0)));
+                raw.Add((Math.Abs((long)pos), new SortKeySpec(outOrd, Descending: pos < 0, IgnoreCase: (flags & 1) != 0)));
             }
         }
 
@@ -363,7 +570,7 @@ public sealed class SortOperator : IPipelineOperator
                 var col = outSchema[i];
                 if (col.SortKeyPosition != 0)
                 {
-                    raw.Add((Math.Abs(col.SortKeyPosition), new SortKeySpec(i, Descending: col.SortKeyPosition < 0, IgnoreCase: (col.ComparisonFlags & 1) != 0)));
+                    raw.Add((Math.Abs((long)col.SortKeyPosition), new SortKeySpec(i, Descending: col.SortKeyPosition < 0, IgnoreCase: (col.ComparisonFlags & 1) != 0)));
                 }
             }
         }

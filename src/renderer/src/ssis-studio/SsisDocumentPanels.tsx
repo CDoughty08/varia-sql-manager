@@ -391,7 +391,7 @@ function SsisConnectionManagersPanel({ doc }: { readonly doc: SsisDocument }) {
 
 function SsisScriptPanel({ doc }: { readonly doc: SsisDocument }) {
   const shell = useContext(SsisShellActionsContext)!
-  const { ssisDocuments } = useWorkbench()
+  const { ssisStudio, ssisDocuments } = useWorkbench()
   const scriptKey = doc.scriptKey ?? ''
   const record = useServiceSelector(ssisDocuments, () => (scriptKey ? ssisDocuments.scripts.get(scriptKey) : undefined))
   if (!record) return null
@@ -402,6 +402,7 @@ function SsisScriptPanel({ doc }: { readonly doc: SsisDocument }) {
     initialDiagnostics={record.diagnostics}
     initialBuildOutcome={record.buildOutcome}
     onTrustWorkspace={() => shell.trustWorkspace(record.session.projectId)}
+    onOpenScriptSettings={target => { ssisStudio.openScriptTargetSettings(target) }}
     onClose={() => { void ssisDocuments.close(doc.id) }}
   />
 }

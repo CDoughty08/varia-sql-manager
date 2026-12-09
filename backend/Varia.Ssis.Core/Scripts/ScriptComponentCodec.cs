@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Xml.Linq;
 
@@ -38,6 +39,33 @@ public static class ScriptComponentCodec
                 || FindProperty(component, BinaryCodePropertyName) is not null
                 || component.ComponentClassId.Equals("Microsoft.ScriptComponentHost", StringComparison.OrdinalIgnoreCase)
                 || component.ComponentClassId.StartsWith("Microsoft.SqlServer.Dts.Pipeline.ScriptComponentHost", StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static bool TryRead(DtsxPipelineComponent component, [NotNullWhen(true)] out ScriptComponentProject? project)
+    {
+        ArgumentNullException.ThrowIfNull(component);
+        project = null;
+        if (!IsScriptComponent(component))
+        {
+            return false;
+        }
+
+        var vstaProjectName = FindProperty(component, VstaProjectNamePropertyName)?.Value?.Trim();
+        if (string.IsNullOrWhiteSpace(vstaProjectName))
+        {
+            return false;
+        }
+
+        try
+        {
+            project = Read(component);
+            return true;
+        }
+        catch (SsisCoreException)
+        {
+            project = null;
+            return false;
+        }
     }
 
     public static ScriptComponentProject Read(DtsxPipelineComponent component)

@@ -1089,8 +1089,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   `KeybindingService` (`src/renderer/src/core/keybindings.ts`) is the only key listener and routes keys to an open menu
   first; main handles no keys (`tests/keyboard-lint.test.ts`). Electron roles are commands (`role`): native menus show
   the role, custom menus and the palette run it through `varia:run-role`. Varia's two-part chords are `bridge`
-  keybindings, registered with Monaco by `registerEditorBridge`, which Monaco dispatches. The one other Monaco rule is
-  Escape closing Peek's card (`registerPeekCardEscape`), while a query editor's `variaPeekCard` key is set (never in Peek's
+  keybindings, registered with Monaco by `registerEditorBridge`, which Monaco dispatches. Monaco has two other rules:
+  Enter starting a new line instead of accepting a suggestion while a SQL editor's `variaSuggestKeepsWord` key is set
+  (`registerSuggestEnter`, `src/renderer/src/languages/suggest-enter.ts`; the key follows the suggest widget's focused
+  item, read through Monaco internals that `tests/monaco-keybindings.test.ts` pins), and Escape closing Peek's card (`registerPeekCardEscape`), while a query editor's `variaPeekCard` key is set (never in Peek's
   own editor); an added rule outranks Monaco's defaults, so its clause steps aside for each Monaco widget that takes Escape
   (`monacoEscapeContextKeys`, pinned by `tests/monaco-keybindings.test.ts`). User shortcuts reach the
   renderer only through `ShortcutsService` (`src/renderer/src/core/ShortcutsService.ts`), which hands `effectiveRules`

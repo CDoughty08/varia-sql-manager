@@ -5,6 +5,7 @@ import type { BigQueryIndexScope, ObjectIndexProgress, ObjectIndexResult, Object
 import { languageHydrateLimits, type LanguageHydrateRequest, type LanguageHydrateResult, type LanguageLookupAnswer, type LanguageLookupPath, type LanguageLookupResult } from '../src/shared/language-lookup'
 import type { SettingKey, SettingValue } from '../src/shared/settings/catalog'
 import { googleSqlLanguageId } from '../src/renderer/src/languages/googlesql'
+import { keepsTypedWord, type SuggestFocus } from '../src/renderer/src/languages/suggest-enter'
 import { extractBigQueryRefreshScopes, formatBigQueryProjectDetail, hydrateTableCommandId, indexCompletionLimits, IndexCompletionService, starProjectCommandId } from '../src/renderer/src/languages/IndexCompletionService'
 import { definitionErrors } from '../src/renderer/src/languages/definition'
 import { ObjectSearchService } from '../src/renderer/src/search/ObjectSearchService'
@@ -209,13 +210,13 @@ function createFixture(options: {
   )
   cleanups.push(() => service.dispose())
 
-  async function completeAt(docId: string, sourceWithCaret: string, cancelToken?: Monaco.CancellationToken) {
+  async function completeAt(docId: string, sourceWithCaret: string, cancelToken?: Monaco.CancellationToken, context: Monaco.languages.CompletionContext = { triggerKind: 0 }) {
     const caret = sourceWithCaret.indexOf('|')
     const text = sourceWithCaret.slice(0, caret) + sourceWithCaret.slice(caret + 1)
     const m = model(docId)
     m.edit(text)
     const pos = m.getPositionAt(caret) as Monaco.Position
-    const result = await completionProvider!.provideCompletionItems(m.asModel(), pos, { triggerKind: 0 }, cancelToken ?? token())
+    const result = await completionProvider!.provideCompletionItems(m.asModel(), pos, context, cancelToken ?? token())
     return result as Monaco.languages.CompletionList
   }
 
@@ -394,6 +395,146 @@ describe('IndexCompletionService', () => {
     const partialClosedTick = await special.completeAt(specialTab.id, 'SELECT * FROM `varia-alpha.sales.a\\`|`')
     expect(monacoOrder(partialClosedTick.suggestions, 'a\\`')).toEqual(['a`b', 'a`b_extra'])
     expect(partialClosedTick.suggestions.find(s => labelText(s.label) === 'a`b')?.insertText).toBe('a\\`b`')
+  })
+
+  it('marks for Enter where a new name may go and the typed name', async () => {
+    const f = createFixture()
+    const tab = f.documents.create('q1.sql', '', 'sales', bqConnId)
+    const focus = (word: string, state: Partial<SuggestFocus> = {}): SuggestFocus => ({ word, manual: false, moved: false, ...state })
+    const keeps = (list: Monaco.languages.CompletionList, label: string, state: SuggestFocus) => keepsTypedWord(list.suggestions.find(s => labelText(s.label) === label)!, state)
+    // A table's alias: `t` never becomes TABLESAMPLE until the user moves through the list; `wh` starts WHERE, which can follow.
+    const alias = await f.completeAt(tab.id, 'SELECT * FROM sales.orders t|')
+    expect(keeps(alias, 'TABLESAMPLE', focus('t'))).toBe(true)
+    expect(keeps(alias, 'TABLESAMPLE', focus('t', { moved: true }))).toBe(false)
+    expect(keeps(alias, 'TABLESAMPLE', focus('`t'))).toBe(false)
+    // A typed closing backtick finishes the name, so no list opens after it for Enter to accept from; an opening one lists names.
+    const closing = { triggerKind: 1, triggerCharacter: '`' } as const
+    for (const source of ['SELECT * FROM `varia-alpha.sales.orders`|', 'SELECT * FROM sales.orders `o`|', 'SELECT `id`|', 'SELECT `a\\`b`|']) {
+      expect((await f.completeAt(tab.id, source, undefined, closing)).suggestions, source).toEqual([])
+    }
+    expect((await f.completeAt(tab.id, 'SELECT * FROM `|', undefined, closing)).suggestions.length).toBeGreaterThan(0)
+    // A backtick starts a name, never a keyword, so none is listed inside one for Enter to put there.
+    const inBackticks = await f.completeAt(tab.id, 'SELECT * FROM sales.orders `t|`')
+    expect(inBackticks.suggestions.map(s => labelText(s.label)).filter(label => ['AS', 'WHERE', 'TABLESAMPLE'].includes(label))).toEqual([])
+    const where = await f.completeAt(tab.id, 'SELECT * FROM sales.orders wh|')
+    expect(keeps(where, 'WHERE', focus('wh'))).toBe(false)
+    expect(keeps(where, 'WHERE', focus('who'))).toBe(true)
+    // A select item's alias, as in T-SQL.
+    const item = await f.completeAt(tab.id, 'SELECT COUNT(*) c|')
+    expect(item.suggestions.length).toBeGreaterThan(0)
+    expect(item.suggestions.every(s => keepsTypedWord(s, focus('c')))).toBe(true)
+    // Where a word starts a keyword that can follow, Enter accepts only that keyword: `fr` is FROM, never FROM_BASE32().
+    expect(keeps(item, 'FROM', focus('fr'))).toBe(false)
+    expect(item.suggestions.filter(s => !keepsTypedWord(s, focus('fr'))).map(s => labelText(s.label))).toEqual(['FROM'])
+    expect(item.suggestions.filter(s => !keepsTypedWord(s, focus('wh'))).map(s => labelText(s.label))).toEqual(['WHERE'])
+    // ... and ranks it first, so Enter's first item is the one it accepts.
+    expect(monacoOrder((await f.completeAt(tab.id, 'SELECT COUNT(*) fr|')).suggestions, 'fr')[0]).toBe('FROM')
+    // After a finished value only the keywords that can come next move ahead of functions, in their own order; a select
+    // list's `*` ends a value too.
+    for (const [source, word, label] of [['SELECT a FROM t WHERE x = 1 an|', 'an', 'AND'], ['SELECT a FROM t ORDER BY a de|', 'de', 'DESC'],
+      ['SELECT a FROM t WHERE x = 1\ngr|', 'gr', 'GROUP'], ['SELECT * fr|', 'fr', 'FROM'], ['SELECT a FROM t WHERE x IS nul|', 'nul', 'NULL']] as const) {
+      expect(monacoOrder((await f.completeAt(tab.id, source)).suggestions, word)[0], source).toBe(label)
+    }
+    expect(monacoOrder((await f.completeAt(tab.id, 'SELECT AS VALUE co|')).suggestions, 'co')[0]).not.toBe('COLLATE')
+    // GoogleSQL needs a semicolon between statements: a new line after a value continues the statement (`de` is DESC).
+    expect(monacoOrder((await f.completeAt(tab.id, 'SELECT a FROM t ORDER BY u.id\nde|')).suggestions, 'de')[0]).toBe('DESC')
+    expect(monacoOrder((await f.completeAt(tab.id, 'SELECT a FROM t GROUP BY a ha|')).suggestions, 'ha')[0]).toBe('HAVING')
+    // A CASE's words go first only in a CASE open at the word's level, read from the tokens (a `#` comment hides nothing),
+    // and only after a value or right after CASE; ASC and DESC only after an ORDER BY at that level.
+    for (const [source, word, label] of [["# it's fine\nSELECT CASE WHEN a = 1 THEN 1 wh|", 'wh', 'WHEN'], ['SELECT CASE wh|', 'wh', 'WHEN'],
+      ['SELECT CASE WHEN EXISTS (SELECT 1 FROM t JOIN u ON t.id = u.id wh|', 'wh', 'WHERE'], ['MERGE d.t USING d.s ON t.id = s.id wh|', 'wh', 'WHEN']] as const) {
+      expect(monacoOrder((await f.completeAt(tab.id, source)).suggestions, word)[0], source).toBe(label)
+    }
+    expect(monacoOrder((await f.completeAt(tab.id, 'SELECT CASE WHEN en|')).suggestions, 'en')[0]).not.toBe('END')
+    expect(monacoOrder((await f.completeAt(tab.id, 'SELECT a FROM t WHERE x IN (1, 2 de|')).suggestions, 'de')[0]).not.toBe('DESC')
+    // An option's name keeps what was typed; a table constraint's tail is ENFORCED.
+    const option = await f.completeAt(tab.id, 'CREATE TABLE d.t OPTIONS(de|')
+    expect(option.suggestions.filter(s => !keepsTypedWord(s, focus('de'))).map(s => labelText(s.label))).toEqual([])
+    const enforced = await f.completeAt(tab.id, 'CREATE TABLE d.t (a INT64, PRIMARY KEY (a) NOT en|')
+    expect(enforced.suggestions.filter(s => !keepsTypedWord(s, focus('en'))).map(s => labelText(s.label))).toEqual(['ENFORCED'])
+    // After a finished value a function or column is no next word: Enter keeps the word rather than accept it.
+    const afterValue = await f.completeAt(tab.id, 'SELECT a FROM t WHERE x IS tr|')
+    expect(afterValue.suggestions.filter(s => !keepsTypedWord(s, focus('tr'))).map(s => labelText(s.label))).toEqual(['TRUE'])
+    // A new column's name keeps what was typed, except a keyword that can come there instead: CONSTRAINT in a table's
+    // definition, but not after ADD COLUMN.
+    for (const [source, accepted] of [['CREATE TABLE d.t (id INT64, co|', ['CONSTRAINT']], ['CREATE TABLE d.t (co|', ['CONSTRAINT']], ['ALTER TABLE d.t ADD COLUMN co|', []]] as const) {
+      const column = await f.completeAt(tab.id, source)
+      expect(column.suggestions.length, source).toBeGreaterThan(0)
+      expect(column.suggestions.filter(s => !keepsTypedWord(s, focus('co'))).map(s => labelText(s.label)), source).toEqual(accepted)
+    }
+    // A backtick in a string is no quote: the backtick typed after it opens a name, so a list opens.
+    expect((await f.completeAt(tab.id, "SELECT 'it`s' FROM `|", undefined, { triggerKind: 1, triggerCharacter: '`' })).suggestions.length).toBeGreaterThan(0)
+    // Where only a type goes, a type's start is accepted and a whole type keeps.
+    const cast = await f.completeAt(tab.id, 'SELECT CAST(x AS in|')
+    expect(keepsTypedWord(cast.suggestions.find(s => labelText(s.label) === 'INT64')!, focus('in'))).toBe(false)
+    const castWhole = await f.completeAt(tab.id, 'SELECT CAST(x AS INT|')
+    expect(keepsTypedWord(castWhole.suggestions.find(s => labelText(s.label) === 'INT64')!, focus('INT'))).toBe(true)
+    // `DELETE order` names the table being written, never backtick-quotes the typed word as its own table.
+    const deleting = await f.completeAt(tab.id, 'DELETE order|')
+    expect(deleting.suggestions.map(s => s.insertText)).not.toContain('`order`')
+    // Openers keep where only a table goes; elsewhere a keyword-shaped prefix is a table's start.
+    const merge = await f.completeAt(tab.id, 'MERGE INTO|')
+    expect(merge.suggestions.every(s => labelText(s.label).toUpperCase() === 'INTO' || keepsTypedWord(s, focus('INTO')))).toBe(true)
+    // After an alias, in an expression and for a keyword typed in full the word is no new name: Enter accepts what starts with it.
+    for (const [source, word, label] of [['SELECT * FROM sales.orders t WH|', 'WH', 'WHERE'], ['SELECT * FROM sales.orders AS t WH|', 'WH', 'WHERE'],
+      ['SELECT * FROM sales.orders ORDER|', 'ORDER', 'ORDER BY'], ['SELECT a + bi|', 'bi', 'BIT_COUNT'], ['SELECT co|', 'co', 'COUNT'], ['SELECT CASE WHEN a THEN b EN|', 'EN', 'END']] as const) {
+      const list = await f.completeAt(tab.id, source)
+      expect(list.suggestions.filter(s => !keepsTypedWord(s, focus(word))).map(s => labelText(s.label)), source).toContain(label)
+    }
+    // A prefix of a name accepts; the whole name, quoted or not, keeps what was typed wherever it is listed, but a table's name
+    // in another case is another name to BigQuery, so Enter accepts it.
+    const prefix = await f.completeAt(tab.id, 'SELECT * FROM te|')
+    expect(prefix.suggestions.some(s => keepsTypedWord(s, focus('te')))).toBe(false)
+    const upper = await f.completeAt(tab.id, 'SELECT * FROM TEST|')
+    expect(keeps(upper, 'test', focus('TEST'))).toBe(false)
+    const lower = await f.completeAt(tab.id, 'SELECT * FROM test|')
+    expect(keeps(lower, 'test', focus('test', { moved: true }))).toBe(true)
+    expect(keeps(upper, 'test_summary', focus('TEST'))).toBe(false)
+    const backticked = await f.completeAt(tab.id, 'SELECT * FROM `varia-alpha.sales.test|`')
+    expect(keeps(backticked, 'test', focus('`varia-alpha.sales.test'))).toBe(false)
+    // Inside backticks the suggestion also steps past the closing backtick, so Enter accepts rather than splitting the path.
+    expect(backticked.suggestions.find(s => labelText(s.label) === 'test')?.insertText).toBe('test`')
+    expect(keeps(backticked, 'test', focus('test'))).toBe(false)
+    // Inside backticks no built-in function is listed either: `id` would become IEEE_DIVIDE().
+    const quotedExpression = await f.completeAt(tab.id, 'SELECT `id|`')
+    expect(quotedExpression.suggestions.filter(s => s.kind === 1)).toEqual([])
+  })
+
+  it('keeps a typed word on Enter when the focused suggestion is only a guess at another word', async () => {
+    const f = createFixture()
+    const tab = f.documents.create('q1.sql', '', 'sales', bqConnId)
+    const focus = (word: string, state: Partial<SuggestFocus> = {}): SuggestFocus => ({ word, manual: false, moved: false, ...state })
+    // Enter accepts only what starts with the word, and a whole keyword or type keeps its spelling over a longer suggestion.
+    for (const [source, word, label] of [['SELECT id|', 'id', 'IEEE_DIVIDE'], ['SELECT name|', 'name', 'NORMALIZE'], ['SELECT day|', 'day', 'LAST_DAY'],
+      ['SELECT date|', 'date', 'DATE'], ['SELECT timestamp|', 'timestamp', 'TIMESTAMP'], ['SELECT x FROM t ORDER BY cnt|', 'cnt', 'COUNT'],
+      ['WITH cte|', 'cte', 'CREATE']] as const) {
+      const list = await f.completeAt(tab.id, source)
+      const found = list.suggestions.find(s => labelText(s.label) === label)
+      expect(found, `${source} lists ${label}`).toBeDefined()
+      expect(keepsTypedWord(found!, focus(word)), source).toBe(true)
+      expect(keepsTypedWord(found!, focus(word, { moved: true })), source).toBe(false)
+      expect(keepsTypedWord(found!, focus(word, { manual: true })), source).toBe(false)
+    }
+    // A column's type is a type site, where a whole type is listed and keeps its spelling.
+    const columnType = await f.completeAt(tab.id, 'CREATE TABLE t (id INT64|')
+    expect(keepsTypedWord(columnType.suggestions.find(s => labelText(s.label) === 'INT64')!, focus('INT64'))).toBe(true)
+    // A keyword continued by more words, and a prefix of a name or keyword, are accepted.
+    const group = await f.completeAt(tab.id, 'SELECT a FROM t GROUP|')
+    expect(keepsTypedWord(group.suggestions.find(s => labelText(s.label) === 'GROUP BY')!, focus('GROUP'))).toBe(false)
+    const prefix = await f.completeAt(tab.id, 'SELECT COU|')
+    expect(keepsTypedWord(prefix.suggestions.find(s => labelText(s.label) === 'COUNT')!, focus('COU'))).toBe(false)
+    // A single letter outside a name's place is still taken for a name: `SELECT a, b, c` never becomes COUNT().
+    const letter = await f.completeAt(tab.id, 'SELECT a, b, c|')
+    expect(keepsTypedWord(letter.suggestions.find(s => labelText(s.label) === 'COUNT')!, focus('c'))).toBe(true)
+    // Where only a name can go, or after a dot, a word that spells a keyword is still the start of a name.
+    const table = await f.completeAt(tab.id, 'SELECT * FROM sales.or|')
+    expect(keepsTypedWord(table.suggestions.find(s => labelText(s.label) === 'orders')!, focus('or'))).toBe(false)
+    expect(keepsTypedWord(table.suggestions.find(s => labelText(s.label) === 'orders')!, focus('o', { qualified: true }))).toBe(false)
+    // An empty word keeps Enter for a new line, except just after a dot.
+    const member = await f.completeAt(tab.id, 'SELECT * FROM sales.|')
+    expect(member.suggestions.length).toBeGreaterThan(0)
+    expect(keepsTypedWord(member.suggestions[0]!, focus('', { afterDot: true }))).toBe(false)
+    expect(keepsTypedWord(member.suggestions[0]!, focus(''))).toBe(true)
   })
 
   it('does not treat keyword-only clause sites as needing index-building incomplete flags (F9)', async () => {

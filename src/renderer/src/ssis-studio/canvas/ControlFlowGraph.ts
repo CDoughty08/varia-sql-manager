@@ -938,6 +938,17 @@ function newGuidBrace(): string {
   return `{${id}}`
 }
 
+function newScriptProjectName(prefix: 'ST' | 'SC'): string {
+  const hex = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID().replaceAll('-', '').toLowerCase()
+    : 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'.replace(/x/g, () => Math.floor(Math.random() * 16).toString(16))
+  return `${prefix}_${hex}`
+}
+
+function createInitialScriptTaskObjectDataXml(projectName: string): string {
+  return `<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><ScriptProject Name="${projectName}" VSTAMajorVersion="17" VSTAMinorVersion="0" Language="CSharp" EntryPoint="Main" /></DTS:ObjectData>`
+}
+
 function collectSiblingNames(list: readonly SsisExecutableDto[]): Set<string> {
   return new Set(list.map(item => item.objectName.toLowerCase()))
 }
@@ -1024,7 +1035,10 @@ export function addExecutableFromToolbox(
       propertyExpressions: [],
       executables: [],
       precedenceConstraints: [],
-      eventHandlers: []
+      eventHandlers: [],
+      ...(spec.kind === 'ScriptTask'
+        ? { objectDataXml: createInitialScriptTaskObjectDataXml(newScriptProjectName('ST')) }
+        : {})
     }
     return created
   }
@@ -2065,8 +2079,40 @@ export function rekeySidecarLayoutsOnRename(
   }
   const nextEh = rekeyMap(layout.eventHandlers)
   const nextDf = rekeyMap(layout.dataFlows)
-  if (nextEh === layout.eventHandlers && nextDf === layout.dataFlows) return layout
-  return { ...layout, eventHandlers: nextEh, dataFlows: nextDf }
+
+  // Also rekey sidecar.scripts entries when present at runtime, preserving VSTAProjectName fallback keys & fields.
+  type SidecarWithScripts = SsisLayoutSidecarDto & {
+    readonly scripts?: Readonly<Record<string, Readonly<Record<string, unknown>>>>
+  }
+  const rawScripts = (layout as SidecarWithScripts).scripts
+  let nextScripts: Readonly<Record<string, Readonly<Record<string, unknown>>>> | undefined = rawScripts
+  if (rawScripts && typeof rawScripts === 'object') {
+    let scriptsChanged = false
+    const updatedScripts: Record<string, Readonly<Record<string, unknown>>> = {}
+    for (const [k, entry] of Object.entries(rawScripts)) {
+      const nk = renamePrefix(k)
+      let nextEntry = entry
+      if (entry && typeof entry === 'object' && typeof entry.targetId === 'string') {
+        const nextTargetId = renamePrefix(entry.targetId)
+        if (nextTargetId !== entry.targetId) {
+          nextEntry = { ...entry, targetId: nextTargetId }
+          scriptsChanged = true
+        }
+      }
+      if (nk !== k) scriptsChanged = true
+      updatedScripts[nk] = nextEntry
+    }
+    if (scriptsChanged) nextScripts = updatedScripts
+  }
+
+  if (nextEh === layout.eventHandlers && nextDf === layout.dataFlows && nextScripts === rawScripts) return layout
+  const nextLayout: SidecarWithScripts = {
+    ...layout,
+    eventHandlers: nextEh,
+    dataFlows: nextDf,
+    ...(rawScripts !== undefined ? { scripts: nextScripts } : {})
+  }
+  return nextLayout
 }
 
 /**

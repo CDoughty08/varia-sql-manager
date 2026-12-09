@@ -19,8 +19,15 @@ import type { SsisPluginsInstallInput, SsisPluginsPinInput, SsisPluginsProbeTool
 import type { SsisRemoteWinFormsMode, SsisTierBMigrationApplyInput, SsisTierBMigrationPreviewInput } from '../../../shared/ssis-studio/portability'
 import type { SsisRemoteExtApplyInput, SsisRemoteExtInspectInput, SsisRemoteHostPairInput } from '../../../shared/ssis-studio/remote-hosts'
 import type { SsisRemoteWinFormsClipboardInput, SsisRemoteWinFormsInputCommand, SsisRemoteWinFormsResizeInput } from '../../../shared/ssis-studio/remote-winforms'
-import type { ScriptLangDiagnosticItem, SsisScriptEditorSession, SsisScriptOpenInput, SsisScriptTierABuildOutcome } from '../../../shared/ssis-studio/script-lang'
-import type { SsisScriptDetachInput, SsisScriptScanContractInput, SsisScriptUpdateBindingsInput } from '../../../shared/ssis-studio/scripts'
+import type {
+  ScriptLangDiagnosticItem, SsisScriptCreateFileInput, SsisScriptEditorSession, SsisScriptListCSharpLibrariesInput,
+  SsisScriptOpenInput, SsisScriptTierABuildOutcome, SsisScriptUpdateManifestRefsInput, SsisScriptVerifyNuGetInput
+} from '../../../shared/ssis-studio/script-lang'
+import type {
+  SsisScriptDetachInput, SsisScriptEnsureExternalizedInput, SsisScriptInspectTargetInput, SsisScriptLinkSharedInput,
+  SsisScriptPromoteToSharedInput, SsisScriptScanContractInput, SsisScriptSyncWrappersInput,
+  SsisScriptUpdateBindingsInput, SsisScriptUpdateConfigInput
+} from '../../../shared/ssis-studio/scripts'
 import type { SsisFindReferencesInput, SsisSearchCategory, SsisSearchJumpTarget, SsisSolutionSearchInput, SsisSolutionSearchMatch, SsisSymbolKind } from '../../../shared/ssis-studio/search'
 import type { SsisBlueprintCheckUpdatesInput, SsisBlueprintDeleteInput, SsisBlueprintInstantiateInput, SsisBlueprintPreviewReapplyInput, SsisBlueprintReapplyInput, SsisBlueprintSaveInput, SsisInsertSharedScriptInput } from '../../../shared/ssis-studio/blueprints'
 import type { SsisOpenWinFormsInput } from '../../../shared/ssis-studio/winforms'
@@ -385,7 +392,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   syncActivePackageFromDock(packageId: string | null): void { this.dirtyPanelsCtrl.syncActivePackageFromDock(packageId) }
   closePackage(packageId: string): void { this.dirtyPanelsCtrl.closePackage(packageId) }
   closePackageGuarded(packageId: string): Promise<boolean> { return this.dirtyPanelsCtrl.closePackageGuarded(packageId) }
-  openScript(input: SsisScriptOpenInput): Promise<SsisScriptEditorSession | undefined> { return this.dirtyPanelsCtrl.openScript(input) }
+  openScript(input: SsisScriptOpenInput, options?: { readonly forceReopen?: boolean }): Promise<SsisScriptEditorSession | undefined> { return this.dirtyPanelsCtrl.openScript(input, options) }
   setActiveScriptSession(session: SsisScriptEditorSession | null, diagnostics: readonly ScriptLangDiagnosticItem[] = [], buildOutcome: SsisScriptTierABuildOutcome | null = null): void { this.dirtyPanelsCtrl.setActiveScriptSession(session, diagnostics, buildOutcome) }
   closeScript(): Promise<boolean> { return this.dirtyPanelsCtrl.closeScript() }
 
@@ -504,10 +511,21 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   runSolutionSearch(options?: { readonly forceRefresh?: boolean; readonly query?: string }) { return this.searchLibCtrl.runSolutionSearch(options) }
   runFindAllReferences(symbolName: string, symbolKind: SsisSymbolKind = 'auto') { return this.searchLibCtrl.runFindAllReferences(symbolName, symbolKind) }
   navigateToSearchTarget(target: SsisSearchJumpTarget, match?: SsisSolutionSearchMatch) { this.searchLibCtrl.navigateToSearchTarget(target, match) }
+  openScriptTargetSettings(opts: { readonly projectId?: string; readonly packageId: string; readonly targetId: string; readonly kind: 'scriptTask' | 'scriptComponent'; readonly dataFlowTaskId?: string }) { this.searchLibCtrl.openScriptTargetSettings(opts) }
   refreshSharedScripts(solutionId?: string) { return this.searchLibCtrl.refreshSharedScripts(solutionId) }
   scanScriptContract(input: SsisScriptScanContractInput) { return this.searchLibCtrl.scanScriptContract(input) }
   updateScriptBindings(input: SsisScriptUpdateBindingsInput) { return this.searchLibCtrl.updateScriptBindings(input) }
   detachSharedScript(input: SsisScriptDetachInput) { return this.searchLibCtrl.detachSharedScript(input) }
+  inspectScriptTarget(input: SsisScriptInspectTargetInput) { return this.dirtyPanelsCtrl.inspectScriptTarget(input) }
+  ensureScriptExternalized(input: SsisScriptEnsureExternalizedInput) { return this.dirtyPanelsCtrl.ensureScriptExternalized(input) }
+  updateScriptConfig(input: SsisScriptUpdateConfigInput) { return this.dirtyPanelsCtrl.updateScriptConfig(input) }
+  syncScriptWrappers(input: SsisScriptSyncWrappersInput) { return this.dirtyPanelsCtrl.syncScriptWrappers(input) }
+  linkSharedScript(input: SsisScriptLinkSharedInput) { return this.dirtyPanelsCtrl.linkSharedScript(input) }
+  promoteScriptToShared(input: SsisScriptPromoteToSharedInput) { return this.dirtyPanelsCtrl.promoteScriptToShared(input) }
+  updateScriptManifestReferences(input: SsisScriptUpdateManifestRefsInput) { return this.dirtyPanelsCtrl.updateScriptManifestReferences(input) }
+  createScriptFile(input: SsisScriptCreateFileInput) { return this.dirtyPanelsCtrl.createScriptFile(input) }
+  listSolutionCSharpLibraries(input: SsisScriptListCSharpLibrariesInput) { return this.dirtyPanelsCtrl.listSolutionCSharpLibraries(input) }
+  verifyNuGetPackage(input: SsisScriptVerifyNuGetInput) { return this.dirtyPanelsCtrl.verifyNuGetPackage(input) }
   refreshBlueprints(solutionId?: string) { return this.searchLibCtrl.refreshBlueprints(solutionId) }
   getBlueprint(name: string, solutionId?: string) { return this.searchLibCtrl.getBlueprint(name, solutionId) }
   saveBlueprint(input: SsisBlueprintSaveInput) { return this.searchLibCtrl.saveBlueprint(input) }

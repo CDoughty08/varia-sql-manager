@@ -208,7 +208,8 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
             return completionContext.Site switch
             {
                 TsqlSiteKind.None or TsqlSiteKind.StatementStart or TsqlSiteKind.DatePart
-                    or TsqlSiteKind.SystemGlobal or TsqlSiteKind.AfterFromTable => false,
+                    or TsqlSiteKind.SystemGlobal or TsqlSiteKind.AfterFromTable or TsqlSiteKind.ColumnOptions
+                    or TsqlSiteKind.AlterColumnOptions or TsqlSiteKind.MergeAction or TsqlSiteKind.Keywords => false,
                 TsqlSiteKind.LocalVariable => touchedTiers.Count > 0,
                 _ => true
             };

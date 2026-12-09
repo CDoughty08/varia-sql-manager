@@ -383,6 +383,63 @@ export class SsisStudioSessionService {
   resolvePackageTarget(packageId: string): SsisResolvedPackageTarget {
     return resolvePackageTargetInSessions(this.sessions, this.deps.registry, packageId)
   }
+
+  /**
+   * Resolves a script target's package handle (supporting both project-bound packages and standalone `.dtsx`
+   * files where `projectId` may be omitted or equal to the standalone package handle).
+   */
+  resolveScriptPackageTarget(packageId: string, projectId?: string): {
+    readonly rootPath: string
+    readonly packagePath: string
+    readonly isStandalone: boolean
+    readonly projectId?: string
+    readonly projectKey?: string
+    readonly solutionSessionId?: string
+    readonly targetServerVersion?: import('../../../shared/ssis-studio/contracts.ts').SsisTargetServerVersion
+  } {
+    const target = this.resolvePackageTarget(packageId)
+    const owningSolution = target.solutionId ? this.sessions.get(target.solutionId) : undefined
+    if (owningSolution?.kind === 'standalone' && owningSolution.standalonePackage?.id === packageId) {
+      if (projectId && projectId !== owningSolution.solutionId && projectId !== owningSolution.standalonePackage.id) {
+        throw new SsisPathViolationError('Package handle does not belong to the specified standalone package.')
+      }
+      return {
+        rootPath: target.canonicalRoot,
+        packagePath: target.canonicalPath,
+        isStandalone: true,
+        projectId: owningSolution.standalonePackage.id,
+        ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+        ...(target.targetServerVersion ? { targetServerVersion: target.targetServerVersion } : {})
+      }
+    }
+    if (projectId && target.projectId !== projectId) {
+      throw new SsisPathViolationError('Package handle does not belong to the specified SSIS project.')
+    }
+    return {
+      rootPath: target.canonicalRoot,
+      packagePath: target.canonicalPath,
+      isStandalone: false,
+      ...(target.projectId ? { projectId: target.projectId } : {}),
+      ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+      ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+      ...(target.targetServerVersion ? { targetServerVersion: target.targetServerVersion } : {})
+    }
+  }
+
+  /** Refreshes project externalScripts and notifies renderer subscribers (triggering sharedScripts refresh too). */
+  async refreshAfterScriptMutation(projectId?: string): Promise<void> {
+    if (projectId && findProjectWithSolution(this.sessions, projectId)) {
+      await this.refreshProjectSummary(projectId)
+      return
+    }
+    for (const sol of this.sessions.values()) {
+      if (sol.kind === 'standalone') {
+        await this.emitWorkspaceChanged()
+        return
+      }
+    }
+  }
+
   getUnlockedProjectPassword(projectId: string): string | undefined { return this.deps.vault.getSessionPassword(projectId) }
 
   async refreshProjectSummary(projectId: string): Promise<void> {

@@ -31,7 +31,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <SsisTrustModeVisual />
     </>,
     design: <>
-      <p>Open any <code>.dtsx</code> package to author on hardware-accelerated PixiJS <strong>Control Flow</strong>, <strong>Data Flow</strong> and <strong>Event Handlers</strong> canvases. Double-click tasks, constraints or Data Flow transforms to open resizable, maximizable Calm Pro editors—including Execute SQL with Monaco T-SQL, live SQL Indexer IntelliSense and the live <strong>Expression Editor</strong> with Test Overrides.</p>
+      <p>Open any <code>.dtsx</code> package to author on hardware-accelerated PixiJS <strong>Control Flow</strong>, <strong>Data Flow</strong> and <strong>Event Handlers</strong> canvases. Double-click tasks, constraints or Data Flow transforms to open resizable, maximizable Calm Pro editors—including Execute SQL with Monaco T-SQL, live SQL Indexer IntelliSense, the live <strong>Expression Editor</strong> with Test Overrides, and native <strong>Script Task</strong> and <strong>Script Component</strong> editors. Select any Script Task or Script Component and run <CommandRef id="ssisCanvas.editScript" context="ssisStudio" /> to save, scaffold into Clean-Git source files, manage <code>+ File</code>, NuGet packages (with Trusted-Mode <strong>Verify</strong>) and shared C# libraries, sync wrappers, or promote scripts to the Solution Library.</p>
       <SsisToolboxAndSchemaVisual />
     </>,
     reuse: <>
