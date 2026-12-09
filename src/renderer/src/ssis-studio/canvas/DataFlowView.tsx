@@ -85,13 +85,20 @@ import {
 } from '../../../../shared/ssis-studio/blueprints'
 import type {
   SsisScriptScanContractView,
+  SsisScriptTier,
   SsisSharedScriptIndexEntry
 } from '../../../../shared/ssis-studio/scripts'
 import Minimap, { type MinimapCameraSource } from './Minimap'
 import type { SsisCanvasEngine } from './SsisCanvasEngine'
 import type { DataFlowTaskSession } from './PackageDesignerSessionStore'
 import type { ControlFlowScene, Point } from './ControlFlowGraph'
-import SsisEditorModal, { type SsisEditorModalTarget } from '../editors/SsisEditorModal'
+import SsisEditorModal, {
+  type SsisEditScriptRequest,
+  type SsisEditorModalTarget,
+  type SsisScriptVariableOption
+} from '../editors/SsisEditorModal'
+import SelectScriptComponentTypeModal, { type SelectScriptComponentTypeResult } from '../editors/SelectScriptComponentTypeModal'
+import PromoteSharedScriptModal from '../PromoteSharedScriptModal'
 import SchemaPropagationDrawer from '../SchemaPropagationDrawer'
 import SaveBlueprintModal from '../SaveBlueprintModal'
 import BlueprintInstantiateModal, { type UpstreamColumnOption } from '../BlueprintInstantiateModal'
@@ -182,6 +189,7 @@ export default function DataFlowView({
   portabilityTiers: portabilityTiersProp,
   focusComponentId,
   focusComponentSeq,
+  focusOpenEditor = false,
   onDirtyStateChange,
   flushDirtySessionsRef,
   externalReloadSeq = 0,
@@ -288,6 +296,11 @@ export default function DataFlowView({
   const [renameDraft, setRenameDraft] = useState('')
   // Active PR 3C-1 Data Flow component native editor modal target
   const [editorTarget, setEditorTarget] = useState<SsisEditorModalTarget | null>(null)
+  const [pendingScriptDrop, setPendingScriptDrop] = useState<{ readonly position: Point } | null>(null)
+  const [promoteScriptComp, setPromoteScriptComp] = useState<SsisDataFlowComponentDto | null>(null)
+  const [availableScriptVariables, setAvailableScriptVariables] = useState<readonly SsisScriptVariableOption[]>([])
+  const initialTierByCompRef = useRef<Map<string, SsisScriptTier>>(new Map())
+  const workspaceSolutionName = useServiceSelector(ssisStudio, s => s.workspace.name)
 
   // Explicit user-triggered Metadata Refresh drawer state (NEVER auto-runs on package/task open!)
   const [refreshOpen, setRefreshOpen] = useState(false)
@@ -1229,6 +1242,10 @@ export default function DataFlowView({
 
   const handleDropToolboxItem = useCallback((kind: SsisDataFlowComponentKind, position: Point) => {
     if (!taskMeta) return
+    if (kind === 'ScriptComponent') {
+      setPendingScriptDrop({ position })
+      return
+    }
     let createdId = ''
     commitMutation('logical', cur => {
       const res = addDataFlowComponentFromToolbox(cur, kind, position, taskMeta.taskRefId)
@@ -1433,10 +1450,11 @@ export default function DataFlowView({
 
   const openComponentEditor = useCallback((targetCompId?: string, forceGeneric = false) => {
     const id = targetCompId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
-    if (!id || !model) return
-    const comp = model.components.find(c => c.id === id)
+    const liveModel = historyRef.current?.current ?? model
+    if (!id || !liveModel) return
+    const comp = liveModel.components.find(c => c.id === id)
     if (!comp) return
-    const upstream = collectUpstreamColumns(model.components, model.paths, comp.id)
+    const upstream = collectUpstreamColumns(liveModel.components, liveModel.paths, comp.id)
     setEditorTarget({
       kind: 'component',
       component: comp,
@@ -1447,6 +1465,175 @@ export default function DataFlowView({
       }
     })
   }, [selectedComponents, model, commitMutation])
+
+  const handleConfirmScriptComponentType = useCallback((result: SelectScriptComponentTypeResult) => {
+    const pending = pendingScriptDrop
+    setPendingScriptDrop(null)
+    if (!pending || !taskMeta) return
+    let createdComp: SsisDataFlowComponentDto | null = null
+    commitMutation('logical', cur => {
+      const res = addDataFlowComponentFromToolbox(cur, 'ScriptComponent', pending.position, taskMeta.taskRefId, {
+        scriptRole: result.role,
+        nameOverride: result.name
+      })
+      createdComp = res.created
+      return res.state
+    })
+    if (createdComp) {
+      const createdId = (createdComp as SsisDataFlowComponentDto).id
+      initialTierByCompRef.current.set(createdId, result.tier)
+      setSelectedComponents(new Set([createdId]))
+      setSelectedPaths(new Set())
+      if (result.openEditor) {
+        openComponentEditor(createdId)
+      }
+    }
+  }, [pendingScriptDrop, taskMeta, commitMutation, openComponentEditor])
+
+  // Load package variables & project parameters whenever a ScriptComponent editor modal opens.
+  const editingScriptCompId = editorTarget?.kind === 'component' && editorTarget.component.kind === 'ScriptComponent'
+    ? editorTarget.component.id
+    : null
+  useEffect(() => {
+    if (!editingScriptCompId) return
+    let cancelled = false
+    void ssisStudio.getPackageVariables(packageGraph.projectId, packageGraph.packageId).catch(() => null).then(pkgVars => {
+      if (cancelled || !mountedRef.current || !pkgVars) return
+      const options: SsisScriptVariableOption[] = []
+      const seen = new Set<string>()
+      const pushOpt = (opt: SsisScriptVariableOption) => {
+        const key = opt.name.toLowerCase()
+        if (seen.has(key)) return
+        seen.add(key)
+        options.push(opt)
+      }
+      for (const v of pkgVars.variables) {
+        const ns = v.namespace || 'User'
+        pushOpt({
+          name: `${ns}::${v.name}`,
+          dataType: v.dataTypeName,
+          readOnly: v.readOnly || ns.toLowerCase() === 'system'
+        })
+      }
+      for (const sv of pkgVars.systemVariables) {
+        pushOpt({ name: `System::${sv.name}`, dataType: sv.dataTypeName, readOnly: true })
+      }
+      for (const p of pkgVars.packageParameters) {
+        pushOpt({ name: `$Package::${p.name}`, dataType: p.dataTypeName, readOnly: true })
+      }
+      for (const p of pkgVars.projectParameters) {
+        pushOpt({ name: `$Project::${p.name}`, dataType: p.dataTypeName, readOnly: true })
+      }
+      setAvailableScriptVariables(options)
+    })
+    return () => { cancelled = true }
+  }, [editingScriptCompId, packageGraph.projectId, packageGraph.packageId, ssisStudio])
+
+  // Transactional Edit Script flow for Data Flow Script Component.
+  const handleEditScriptComponent = useCallback(async (
+    targetCompId?: string,
+    opts?: SsisEditScriptRequest,
+    options?: { readonly throwOnError?: boolean }
+  ) => {
+    const liveModel = historyRef.current?.current ?? model
+    const id = targetCompId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
+    if (!id || !liveModel || !taskMeta) return
+    const comp = liveModel.components.find(c => c.id === id)
+    if (!comp || comp.kind !== 'ScriptComponent') return
+    setSaveError('')
+    try {
+      if (packageDirtyRef.current && onEnsurePackageSavedRef.current) {
+        const pkgOk = await onEnsurePackageSavedRef.current()
+        if (!pkgOk) {
+          const msg = 'Could not save package changes before opening Script Editor.'
+          if (options?.throwOnError) throw new Error(msg)
+          return
+        }
+      }
+      if (historyRef.current?.isLogicalDirty) {
+        const dfOk = await saveLogicalDataFlow()
+        if (!dfOk) {
+          const msg = 'Could not save Data Flow changes before opening Script Editor. Fix the save error and try again.'
+          if (options?.throwOnError) throw new Error(msg)
+          return
+        }
+      }
+      if (!mountedRef.current) return
+      const canonicalComp = historyRef.current?.current.components.find(
+        c => c.id === comp.id || (comp.refId && c.refId === comp.refId) || c.name === comp.name
+      ) ?? comp
+      const targetId = canonicalComp.refId || canonicalComp.id
+      const chosenTier = opts?.tier ?? initialTierByCompRef.current.get(comp.id)
+      const ext = await ssisStudio.ensureScriptExternalized({
+        ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
+        packageId: packageGraph.packageId,
+        targetId,
+        role: opts?.role ?? canonicalComp.role,
+        ...(chosenTier ? { tier: chosenTier } : {}),
+        ...(opts?.initialPackages ? { initialPackages: [...opts.initialPackages] } : {}),
+        ...(opts?.initialSharedLibraries ? { initialSharedLibraries: [...opts.initialSharedLibraries] } : {}),
+        cleanGitMode: !readAuthoritativeSidecar().seededFromDesignTime
+      })
+      initialTierByCompRef.current.delete(comp.id)
+      initialTierByCompRef.current.delete(canonicalComp.id)
+      if (!mountedRef.current) return
+      await ssisStudio.openScript({
+        ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
+        packageId: packageGraph.packageId,
+        sourcePath: ext.sourcePath,
+        scriptName: canonicalComp.name,
+        packageName: packageGraph.packageName,
+        targetId,
+        kind: 'scriptComponent'
+      }, { forceReopen: true })
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Could not open Script Editor for this Script Component.'
+      if (mountedRef.current) setSaveError(msg)
+      if (options?.throwOnError) throw (error instanceof Error ? error : new Error(msg))
+    }
+  }, [model, selectedComponents, taskMeta, saveLogicalDataFlow, ssisStudio, packageGraph.projectId, packageGraph.packageId, packageGraph.packageName, readAuthoritativeSidecar])
+
+  const handleLinkSharedScriptComponent = useCallback(async (comp: SsisDataFlowComponentDto, sharedSourcePath: string) => {
+    setSaveError('')
+    if (packageDirtyRef.current && onEnsurePackageSavedRef.current) {
+      const pkgOk = await onEnsurePackageSavedRef.current()
+      if (!pkgOk) throw new Error('Could not save package changes before linking shared script.')
+    }
+    if (historyRef.current?.isLogicalDirty) {
+      const dfOk = await saveLogicalDataFlow()
+      if (!dfOk) throw new Error('Could not save Data Flow changes before linking shared script.')
+    }
+    const canonicalComp = historyRef.current?.current.components.find(
+      c => c.id === comp.id || (comp.refId && c.refId === comp.refId) || c.name === comp.name
+    ) ?? comp
+    const targetId = canonicalComp.refId || canonicalComp.id
+    await ssisStudio.linkSharedScript({
+      ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
+      packageId: packageGraph.packageId,
+      targetId,
+      sharedSourcePath,
+      cleanGitMode: !readAuthoritativeSidecar().seededFromDesignTime
+    })
+    if (mountedRef.current) {
+      setRefreshNotice({ kind: 'ok', text: `Linked "${canonicalComp.name}" to shared script ${sharedSourcePath}.` })
+    }
+  }, [saveLogicalDataFlow, ssisStudio, packageGraph.projectId, packageGraph.packageId, readAuthoritativeSidecar])
+
+  const handleOpenPromoteScriptComp = useCallback((targetCompId?: string) => {
+    const liveModel = historyRef.current?.current ?? model
+    if (!liveModel) return
+    const id = targetCompId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
+    if (!id) return
+    const comp = liveModel.components.find(c => c.id === id)
+    if (!comp || comp.kind !== 'ScriptComponent') return
+    setPromoteScriptComp(comp)
+  }, [model, selectedComponents])
+
+  const handleOpenLinkSharedForComp = useCallback((targetCompId?: string) => {
+    const id = targetCompId ?? (selectedComponents.size === 1 ? [...selectedComponents][0] : undefined)
+    if (!id) return
+    openComponentEditor(id)
+  }, [selectedComponents, openComponentEditor])
 
   const handleViewportChanged = useCallback((nextCam: Camera) => {
     // M-01: Debounce viewport persistence so 60fps wheel/pan frames never churn sidecar objects or layout timers.
@@ -2000,6 +2187,9 @@ export default function DataFlowView({
     handleAutoLayout,
     startRename,
     openComponentEditor,
+    handleEditScriptComponent,
+    handleOpenLinkSharedForComp,
+    handleOpenPromoteScriptComp,
     handleOpenSaveBlueprint,
     handleOpenInsertBlueprintByName,
     handleCanDetachScript,
@@ -2018,6 +2208,9 @@ export default function DataFlowView({
     handleAutoLayout,
     startRename,
     openComponentEditor,
+    handleEditScriptComponent,
+    handleOpenLinkSharedForComp,
+    handleOpenPromoteScriptComp,
     handleOpenSaveBlueprint,
     handleOpenInsertBlueprintByName,
     handleCanDetachScript,
@@ -2048,6 +2241,9 @@ export default function DataFlowView({
       setConstraintValue: () => {},
       toggleConstraintLogicalAnd: () => {},
       openEventHandlers: () => {},
+      editScript: nodeId => { void controllerActionsRef.current.handleEditScriptComponent(nodeId) },
+      linkSharedScript: nodeId => controllerActionsRef.current.handleOpenLinkSharedForComp(nodeId),
+      promoteScriptToShared: nodeId => controllerActionsRef.current.handleOpenPromoteScriptComp(nodeId),
       editSelected: nodeId => controllerActionsRef.current.openComponentEditor(nodeId),
       saveAsBlueprint: nodeId => controllerActionsRef.current.handleOpenSaveBlueprint(nodeId),
       insertBlueprint: bpName => controllerActionsRef.current.handleOpenInsertBlueprintByName(bpName),
@@ -2116,6 +2312,7 @@ export default function DataFlowView({
     if (engine && pointer) {
       const hit = engine.hitTestDataFlowClient(pointer.x, pointer.y)
       if (hit.kind === 'component' || hit.kind === 'columnPill' || hit.kind === 'port') {
+        const hitComp = cur.scene.componentById.get(hit.componentId)?.component
         return {
           kind: 'ssisCanvas',
           packageId: controllerKey,
@@ -2123,7 +2320,8 @@ export default function DataFlowView({
           targetKind: 'task',
           nodeId: hit.componentId,
           multiSelected: cur.selectedComponents.size > 1,
-          isDataFlow: true
+          isDataFlow: true,
+          isScript: hitComp?.kind === 'ScriptComponent'
         } satisfies SsisCanvasTarget
       }
       if (hit.kind === 'path') {
@@ -2138,14 +2336,17 @@ export default function DataFlowView({
       }
     }
     if (cur.selectedComponents.size > 0) {
+      const firstId = [...cur.selectedComponents][0]!
+      const selComp = cur.scene.componentById.get(firstId)?.component
       return {
         kind: 'ssisCanvas',
         packageId: controllerKey,
         scopeKey: taskMeta?.taskRefId ?? 'DataFlow',
         targetKind: 'task',
-        nodeId: [...cur.selectedComponents][0]!,
+        nodeId: firstId,
         multiSelected: cur.selectedComponents.size > 1,
-        isDataFlow: true
+        isDataFlow: true,
+        isScript: selComp?.kind === 'ScriptComponent'
       } satisfies SsisCanvasTarget
     }
     return {
@@ -2305,7 +2506,10 @@ export default function DataFlowView({
       y: Math.round(vp.height / 2 - cy * cam.scale),
       scale: cam.scale
     }, true)
-  }, [focusComponentId, focusComponentSeq, scene, engineReadyTick])
+    if (focusOpenEditor) {
+      latestRef.current.openComponentEditor(comp.id)
+    }
+  }, [focusComponentId, focusComponentSeq, focusOpenEditor, scene, engineReadyTick])
 
   useEffect(() => {
     engineRef.current?.colors(palette)
@@ -2733,10 +2937,23 @@ export default function DataFlowView({
         </form> : <>
           <strong className="ssis-sel-title">{selectedSingleComp.name}</strong>
           <span className="ssis-sel-kind">{selectedSingleComp.role} · {selectedSingleComp.displayLabel}</span>
-          <button type="button" className="ui-button primary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
+          {selectedSingleComp.kind === 'ScriptComponent' ? <>
+            <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptComponent(selectedSingleComp.id) }}>
+              <Icon name="ssis-script" />
+              <span>Edit Script…</span>
+            </button>
+            <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
+              <Icon name="settings-gear" />
+              <span>Configure…</span>
+            </button>
+            <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleOpenPromoteScriptComp(selectedSingleComp.id)}>
+              <Icon name="folder-library" />
+              <span>Promote…</span>
+            </button>
+          </> : <button type="button" className="ui-button primary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
             <Icon name="settings-gear" />
             <span>Edit</span>
-          </button>
+          </button>}
           <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleComp.id)}>
             <Icon name="edit" />
             <span>Rename</span>
@@ -3117,14 +3334,109 @@ export default function DataFlowView({
       </CanvasBindingDrawer>}
     </div>
 
+    {pendingScriptDrop && <SelectScriptComponentTypeModal
+      defaultName={(() => {
+        const names = new Set((model?.components ?? []).map(c => c.name.toLowerCase()))
+        if (!names.has('script component')) return 'Script Component'
+        let n = 2
+        while (names.has(`script component ${n}`)) n++
+        return `Script Component ${n}`
+      })()}
+      onConfirm={handleConfirmScriptComponentType}
+      onCancel={() => setPendingScriptDrop(null)}
+    />}
+
     {editorTarget && <SsisEditorModal
       target={editorTarget}
       projectId={packageGraph.projectId}
       packageId={packageGraph.packageId}
       connections={availableConnections}
+      trusted={workspaceTrusted}
+      availableVariables={availableScriptVariables}
+      sharedScripts={sharedScripts}
+      hasConnectedPaths={editorTarget.kind === 'component' && Boolean(
+        model?.paths.some(p => p.sourceComponentId === editorTarget.component.id || p.targetComponentId === editorTarget.component.id)
+      )}
+      initialScriptTier={editorTarget.kind === 'component'
+        ? initialTierByCompRef.current.get(editorTarget.component.id)
+        : undefined}
+      onEditScript={editorTarget.kind === 'component' && editorTarget.component.kind === 'ScriptComponent'
+        ? async opts => {
+            await handleEditScriptComponent(editorTarget.component.id, opts, { throwOnError: true })
+          }
+        : undefined}
+      onLinkSharedScript={editorTarget.kind === 'component' && editorTarget.component.kind === 'ScriptComponent'
+        ? async sharedSourcePath => {
+            await handleLinkSharedScriptComponent(editorTarget.component, sharedSourcePath)
+          }
+        : undefined}
+      onPromoteScript={editorTarget.kind === 'component' && editorTarget.component.kind === 'ScriptComponent'
+        ? () => {
+            const targetComp = editorTarget.component
+            setEditorTarget(null)
+            setPromoteScriptComp(targetComp)
+          }
+        : undefined}
       onClose={() => setEditorTarget(null)}
     />}
 
+    {promoteScriptComp && <PromoteSharedScriptModal
+      scriptName={promoteScriptComp.name}
+      kind="scriptComponent"
+      packageName={packageGraph.packageName}
+      solutionName={workspaceSolutionName || undefined}
+      defaultSharedName={promoteScriptComp.name.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64) || 'SharedScriptComponent'}
+      existingSharedNames={sharedScripts.map(s => s.name)}
+      onPromote={async payload => {
+        if (packageDirtyRef.current && onEnsurePackageSavedRef.current) {
+          const pkgOk = await onEnsurePackageSavedRef.current()
+          if (!pkgOk) return { ok: false, error: 'Could not save package changes before promoting to a shared script.' }
+        }
+        if (historyRef.current?.isLogicalDirty) {
+          const dfOk = await saveLogicalDataFlow()
+          if (!dfOk) return { ok: false, error: 'Could not save Data Flow changes before promoting to a shared script.' }
+        }
+        const canonicalComp = historyRef.current?.current.components.find(
+          c => c.id === promoteScriptComp.id || (promoteScriptComp.refId && c.refId === promoteScriptComp.refId) || c.name === promoteScriptComp.name
+        ) ?? promoteScriptComp
+        const targetId = canonicalComp.refId || canonicalComp.id
+        const cleanGitMode = !readAuthoritativeSidecar().seededFromDesignTime
+        const chosenTier = initialTierByCompRef.current.get(promoteScriptComp.id)
+        try {
+          await ssisStudio.ensureScriptExternalized({
+            ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
+            packageId: packageGraph.packageId,
+            targetId,
+            role: canonicalComp.role,
+            ...(chosenTier ? { tier: chosenTier } : {}),
+            cleanGitMode
+          })
+          initialTierByCompRef.current.delete(promoteScriptComp.id)
+          initialTierByCompRef.current.delete(canonicalComp.id)
+          const res = await ssisStudio.promoteScriptToShared({
+            ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
+            packageId: packageGraph.packageId,
+            targetId,
+            sharedName: payload.sharedName,
+            removeLocalFolder: payload.removeLocalFolder,
+            cleanGitMode
+          })
+          if (mountedRef.current) {
+            setPromoteScriptComp(null)
+            setRefreshNotice({ kind: 'ok', text: `Promoted "${canonicalComp.name}" to shared script ${res.newSourcePath}.` })
+          }
+          return { ok: true }
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Could not promote Script Component to shared library.'
+          return {
+            ok: false,
+            error: message,
+            ...(/already exists/i.test(message) ? { code: 'ALREADY_EXISTS' } : {})
+          }
+        }
+      }}
+      onClose={() => setPromoteScriptComp(null)}
+    />}
     {saveBlueprintOpen && model && resolvedTaskId && <SaveBlueprintModal
       kind="dataFlow"
       selectedLabels={saveBlueprintIds.map(id => model.components.find(c => c.id === id)?.name ?? id)}

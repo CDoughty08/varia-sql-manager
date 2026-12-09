@@ -585,6 +585,12 @@ export function ssisStudioContribution({
         else ctrl?.toggleConstraintLogicalAnd(target?.constraintId)
       }
     }),
+    commands.register('ssisCanvas.editScript', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.editScript?.(target?.nodeId)
+      }
+    }),
     commands.register('ssisCanvas.edit', {
       run: args => {
         const target = ssisCanvasOf(args)
@@ -688,6 +694,18 @@ export function ssisStudioContribution({
       run: args => {
         const target = ssisCanvasOf(args)
         getSsisCanvasController(target?.packageId)?.detachScriptToLocalCopy?.(target?.nodeId)
+      }
+    }),
+    commands.register('ssisCanvas.linkSharedScript', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.linkSharedScript?.(target?.nodeId)
+      }
+    }),
+    commands.register('ssisCanvas.promoteScriptToShared', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.promoteScriptToShared?.(target?.nodeId)
       }
     }),
     // SSIS Studio Interactive Live Data Viewers commands (PR 7B)
