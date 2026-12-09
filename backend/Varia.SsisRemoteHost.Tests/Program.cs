@@ -24,6 +24,7 @@ public static class Program
         await RunSuiteAsync("PairingService PKI ACLs, expiry, constant-time token, 5-attempt lockout & CSR extension stripping", CheckPairingLifecycleAsync);
         await RunSuiteAsync("Kestrel TLS 1.3 + HTTP/2 mTLS per-connection allowlist, fail-closed middleware & instant revocation without restart", CheckKestrelMtlsAndRevocationAsync);
         await RunSuiteAsync("RemoteSessionBridge frame-aware Protocol v2 proxy, 4 MiB cap, MaxConcurrentRuns, AllowedRoots, sensitive zeroing & idle timeout", CheckSessionBridgeAsync);
+        await RunSuiteAsync("RemoteProtocolV2 control depth (128), key length (4096), map limit (32768) & truncated DoS bounds", CheckRemoteProtocolV2BoundsAsync);
         await RunSuiteAsync("CapabilityProber Session 0 vs interactive user-session & RDS RemoteApp reporting", CheckCapabilityProberAsync);
         await RunSuiteAsync("RemoteAppSessionService (Tier 2B RDS/TSAppAllowList gating, mTLS /v2/winforms/remoteapp/*, atomic single-use, 60s expiry, exact user-SID Named Pipe)", () => RemoteAppSessionChecks.RunAsync(Check, (act, desc) => CheckThrows<PolicyValidationException>(act, desc)));
         await RunSuiteAsync("ServiceInstaller opt-in commands & NT AUTHORITY\\SYSTEM hard-refusal", CheckServiceInstallerAsync);
@@ -1333,6 +1334,36 @@ public static class Program
             try { await pump; } catch { }
             cts.Dispose();
         }
+    }
+
+    private static Task CheckRemoteProtocolV2BoundsAsync()
+    {
+        // Depth 72 nested maps + > 500-byte key must decode cleanly (matching Protocol v2 MaxDepth=128, MaxKeyBytes=4096).
+        var longKey = "Package\\" + new string('S', 500);
+        Dictionary<string, object?> current = new(StringComparer.Ordinal) { [longKey] = "ok" };
+        for (var i = 0; i < 71; i++)
+            current = new Dictionary<string, object?>(StringComparer.Ordinal) { ["n"] = current };
+        var encoded = RemoteProtocolV2.EncodeMap(current);
+        var decoded = RemoteProtocolV2.TryDecodeControlMap(encoded);
+        Check(decoded is not null, "RemoteProtocolV2 decodes depth-72 map with >500-byte key");
+
+        // Depth 129 must be rejected.
+        var deepTooFar = new Dictionary<string, object?>(StringComparer.Ordinal) { ["leaf"] = 1L };
+        for (var i = 0; i < 128; i++)
+            deepTooFar = new Dictionary<string, object?>(StringComparer.Ordinal) { ["n"] = deepTooFar };
+        Check(RemoteProtocolV2.TryDecodeControlMap(RemoteProtocolV2.EncodeMap(deepTooFar)) is null,
+            "RemoteProtocolV2 rejects control map nested deeper than 128 containers");
+
+        // Key > 4096 bytes must be rejected.
+        var overKey = new Dictionary<string, object?>(StringComparer.Ordinal) { [new string('k', 4097)] = 1L };
+        Check(RemoteProtocolV2.TryDecodeControlMap(RemoteProtocolV2.EncodeMap(overKey)) is null,
+            "RemoteProtocolV2 rejects control map key exceeding 4096 UTF-8 bytes");
+
+        // Truncated 3-byte map16 header claiming 32,768 entries (de 80 00) and map32 claiming 32,769 entries (df 00 00 80 01) must fail fast.
+        Check(RemoteProtocolV2.TryDecodeControlMap([0xDE, 0x80, 0x00]) is null
+              && RemoteProtocolV2.TryDecodeControlMap([0xDF, 0x00, 0x00, 0x80, 0x01]) is null,
+            "RemoteProtocolV2 rejects truncated map16/map32 count-bomb headers before allocating");
+        return Task.CompletedTask;
     }
 
     private sealed class DuplexPipeHttpContent : HttpContent

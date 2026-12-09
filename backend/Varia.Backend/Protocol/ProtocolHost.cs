@@ -342,6 +342,7 @@ internal sealed class ProtocolHost
             _ when error.GetType().Namespace?.StartsWith("Microsoft.SqlServer.Management", StringComparison.Ordinal) == true => Error(context.Id, "SMO_ERROR", error.GetBaseException().Message),
             // The sentence hides the cause (such as a native library that cannot load from a long install path), so the details
             // name the exception's types for Copy details; never its message.
+            _ when context.Method.StartsWith("ssisStudio.", StringComparison.Ordinal) => Error(context.Id, "BACKEND_ERROR", "The SSIS Studio backend operation failed.", new(null, null, null, null, Exception: ErrorDetailsLimits.Summary(error))),
             _ => Error(context.Id, "BACKEND_ERROR", "The backend operation failed. Verify the connection and object permissions.", new(null, null, null, null, Exception: ErrorDetailsLimits.Summary(error)))
         };
     }
@@ -357,7 +358,7 @@ internal sealed class ProtocolHost
         // Sensitive responses serialize and frame through pooled buffers that zero their entire backing array on every
         // growth and on disposal before returning to ArrayPool<byte>.Shared, avoiding unpooled intermediate copies while
         // preserving secret zeroing (docs/architecture.md).
-        var writerOptions = new JsonWriterOptions { Encoder = json.Encoder, Indented = json.WriteIndented, MaxDepth = json.MaxDepth };
+        var writerOptions = new JsonWriterOptions { Encoder = json.Encoder, Indented = json.WriteIndented, MaxDepth = json.MaxDepth == 0 ? JsonBridge.MaxDepth : json.MaxDepth };
         using var jsonBuffer = new ZeroingBufferWriter(4096);
         using (var jsonWriter = new Utf8JsonWriter(jsonBuffer, writerOptions))
             JsonSerializer.Serialize(jsonWriter, result, json);

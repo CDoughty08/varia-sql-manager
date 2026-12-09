@@ -11,26 +11,26 @@ namespace Varia.Backend.SsisStudio;
 
 internal static class SsisGraphLimits
 {
-    public const int MaxExecutables = 512;
-    public const int MaxConstraints = 1024;
-    public const int MaxEventHandlers = 128;
-    public const int MaxPropertyExpressions = 128;
-    public const int MaxLayoutNodes = 2048;
-    public const int MaxAnnotations = 256;
-    public const int MaxDataFlowLayouts = 256;
-    public const int MaxEventHandlerLayouts = 256;
-    public const int MaxNestingDepth = 16;
-    public const int MaxNameChars = 260;
-    public const int MaxRefIdChars = 1024;
-    public const int MaxCreationNameChars = 512;
-    public const int MaxDescriptionChars = 4096;
-    public const int MaxExpressionChars = 16_384;
-    public const int MaxAnnotationChars = 8192;
-    public const int MaxObjectDataXmlChars = 524_288;
-    public const int MaxForEachXmlChars = 131_072;
-    public const int MaxAttributes = 128;
-    public const int MaxAttributeKeyChars = 260;
-    public const int MaxAttributeValueChars = 16_384;
+    public const int MaxExecutables = 4096;
+    public const int MaxConstraints = 8192;
+    public const int MaxEventHandlers = 512;
+    public const int MaxPropertyExpressions = 512;
+    public const int MaxLayoutNodes = 16_384;
+    public const int MaxAnnotations = 1024;
+    public const int MaxDataFlowLayouts = 1024;
+    public const int MaxEventHandlerLayouts = 1024;
+    public const int MaxNestingDepth = 48;
+    public const int MaxNameChars = 512;
+    public const int MaxRefIdChars = 4096;
+    public const int MaxCreationNameChars = 1024;
+    public const int MaxDescriptionChars = 16_384;
+    public const int MaxExpressionChars = 131_072;
+    public const int MaxAnnotationChars = 32_768;
+    public const int MaxObjectDataXmlChars = 2_097_152;
+    public const int MaxForEachXmlChars = 524_288;
+    public const int MaxAttributes = 512;
+    public const int MaxAttributeKeyChars = 2048;
+    public const int MaxAttributeValueChars = 262_144;
 }
 
 internal static class PackageGraphMapper
@@ -737,6 +737,11 @@ internal static class PackageGraphMapper
             if (existing is not null && !claims.ExecInstances.Add(existing))
                 throw new RequestException("INVALID_PARAMS", $"Duplicate or cyclic executable reference '{dto.ObjectName}'.");
 
+            if (!string.IsNullOrWhiteSpace(dto.DtsId))
+                SsisStudioLimits.RequireBounded(dto.DtsId, "executable.dtsId", SsisGraphLimits.MaxRefIdChars);
+            if (dto.ExecutableType is not null)
+                SsisStudioLimits.RequireBounded(dto.ExecutableType, "executable.executableType", SsisGraphLimits.MaxCreationNameChars, allowEmpty: true);
+
             var dtsId = !string.IsNullOrWhiteSpace(dto.DtsId)
                 ? dto.DtsId
                 : (existing is not null && !string.IsNullOrWhiteSpace(existing.DtsId)
@@ -932,6 +937,8 @@ internal static class PackageGraphMapper
                 : dto.ObjectName;
             SsisStudioLimits.RequireBounded(objectName, "constraint.objectName", SsisGraphLimits.MaxNameChars);
 
+            if (!string.IsNullOrWhiteSpace(dto.DtsId))
+                SsisStudioLimits.RequireBounded(dto.DtsId, "constraint.dtsId", SsisGraphLimits.MaxRefIdChars);
             var dtsId = !string.IsNullOrWhiteSpace(dto.DtsId)
                 ? dto.DtsId
                 : (existing is not null && !string.IsNullOrWhiteSpace(existing.DtsId)
@@ -999,6 +1006,10 @@ internal static class PackageGraphMapper
             if (existing is not null && !claims.HandlerInstances.Add(existing))
                 throw new RequestException("INVALID_PARAMS", $"Duplicate event handler reference '{dto.EventName}'.");
 
+            if (!string.IsNullOrWhiteSpace(dto.DtsId))
+                SsisStudioLimits.RequireBounded(dto.DtsId, "eventHandler.dtsId", SsisGraphLimits.MaxRefIdChars);
+            if (dto.EventId is not null)
+                SsisStudioLimits.RequireBounded(dto.EventId, "eventHandler.eventId", SsisGraphLimits.MaxNameChars, allowEmpty: true);
             var dtsId = !string.IsNullOrWhiteSpace(dto.DtsId)
                 ? dto.DtsId
                 : (existing is not null && !string.IsNullOrWhiteSpace(existing.DtsId)

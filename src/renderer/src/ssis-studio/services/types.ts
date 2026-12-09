@@ -447,7 +447,11 @@ export function initialSsisStudioSnapshot(platform?: string): SsisStudioSnapshot
 }
 
 export function unwrap<T>(result: ApiResult<T>): T {
-  if (!result.ok) throw new Error(result.error)
+  if (!result.ok) {
+    const err = new Error(result.error) as Error & { code?: string }
+    if (result.code) err.code = result.code
+    throw err
+  }
   return result.value
 }
 

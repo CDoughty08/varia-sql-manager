@@ -42,19 +42,19 @@ export const ssisDataFlowComponentKinds = [
 export type SsisDataFlowComponentKind = typeof ssisDataFlowComponentKinds[number]
 
 export const ssisDataFlowLimits = {
-  maxComponents: 512,
-  maxPaths: 1024,
-  maxColumnsPerComponent: 1024,
-  maxNameChars: 260,
-  maxRefIdChars: 1024,
-  maxDescriptionChars: 4096,
+  maxComponents: 2048,
+  maxPaths: 4096,
+  maxColumnsPerComponent: 4096,
+  maxNameChars: 512,
+  maxRefIdChars: 4096,
+  maxDescriptionChars: 16_384,
   maxSqlCommandChars: 262_144,
-  maxObjectNameChars: 260,
+  maxObjectNameChars: 512,
   maxPathChars: 4096,
-  maxPropertiesPerComponent: 128,
-  maxConnectionsPerComponent: 16,
-  maxInputsPerComponent: 32,
-  maxOutputsPerComponent: 128,
+  maxPropertiesPerComponent: 512,
+  maxConnectionsPerComponent: 64,
+  maxInputsPerComponent: 128,
+  maxOutputsPerComponent: 512,
   maxPropertyValueChars: 262_144,
   minTimeoutSeconds: 1,
   maxTimeoutSeconds: 60,
@@ -839,7 +839,7 @@ export const ssisDataFlowColumnDetailSchema = z.object({
   usageType: z.string().max(64).optional(),
   errorRowDisposition: z.string().max(64).optional(),
   truncationRowDisposition: z.string().max(64).optional(),
-  properties: z.array(ssisDataFlowPropertySchema).max(32).optional()
+  properties: z.array(ssisDataFlowPropertySchema).max(ssisDataFlowLimits.maxPropertiesPerComponent).optional()
 }).strict()
 
 export const ssisDataFlowInputDetailSchema = z.object({
@@ -860,7 +860,7 @@ export const ssisDataFlowOutputDetailSchema = z.object({
   isErrorOut: z.boolean(),
   synchronousInputId: z.string().max(ssisDataFlowLimits.maxRefIdChars).optional(),
   exclusionGroup: z.number().int().min(0).max(1024).optional(),
-  properties: z.array(ssisDataFlowPropertySchema).max(32).optional(),
+  properties: z.array(ssisDataFlowPropertySchema).max(ssisDataFlowLimits.maxPropertiesPerComponent).optional(),
   outputColumns: z.array(ssisDataFlowColumnDetailSchema).max(ssisDataFlowLimits.maxColumnsPerComponent),
   externalMetadataColumns: z.array(ssisDataFlowColumnDetailSchema).max(ssisDataFlowLimits.maxColumnsPerComponent)
 }).strict()

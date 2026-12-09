@@ -32,7 +32,7 @@ internal static class SsisPropertiesChecks
             "ssisStudio.getPackageProperties",
             "ssisStudio.savePackageProperties"
         ];
-        using var service = new SqlService();
+        using var service = new SqlService(CheckStores.Unprobed());
         foreach (var method in methods)
         {
             check(SqlService.MethodNames.Contains(method), $"MethodNames contains {method}");
@@ -867,50 +867,33 @@ internal static class SsisPropertiesChecks
             check(pwdCrypto.TryVerifyProjectPassword(File.ReadAllText(dtprojPath), rotatedPass.AsSpan())
                 && !pwdCrypto.TryVerifyProjectPassword(File.ReadAllText(dtprojPath), pass.AsSpan()),
                 "Rotated .dtproj verifies with new password and fails with old password");
-            var pkgDecryptsNew = false;
+            var canonicalDir = SsisPathGuard.CanonicalizeRoot(dir);
+            _ = SsisStudioExpressionHelpers.LoadPackage(dispatcher.State, canonicalDir, pkgPath, rotatedPass);
             var pkgFailsOld = false;
             try
             {
-                _ = SsisStudioExpressionHelpers.LoadPackage(dispatcher.State, dir, pkgPath, rotatedPass);
-                pkgDecryptsNew = true;
+                _ = SsisStudioExpressionHelpers.LoadPackage(dispatcher.State, canonicalDir, pkgPath, pass);
             }
-            catch { pkgDecryptsNew = false; }
-            try
-            {
-                _ = SsisStudioExpressionHelpers.LoadPackage(dispatcher.State, dir, pkgPath, pass);
-            }
-            catch { pkgFailsOld = true; }
-            check(pkgDecryptsNew && pkgFailsOld, "Rotated member .dtsx decrypts with new password and fails with old password");
+            catch (SsisCoreException ex) { pkgFailsOld = ex.Code == SsisCryptoErrorCodes.InvalidPassword; }
+            check(pkgFailsOld, "Rotated member .dtsx decrypts with new password and fails with old password");
 
-            var conDecryptsNew = false;
+            _ = SsisConnectionProjectIo.LoadConmgr(dispatcher.State, canonicalDir, "SqlDest.conmgr", rotatedPass);
             var conFailsOld = false;
             try
             {
-                _ = SsisConnectionProjectIo.LoadConmgr(dispatcher.State, dir, "SqlDest.conmgr", rotatedPass);
-                conDecryptsNew = true;
+                _ = SsisConnectionProjectIo.LoadConmgr(dispatcher.State, canonicalDir, "SqlDest.conmgr", pass);
             }
-            catch { conDecryptsNew = false; }
-            try
-            {
-                _ = SsisConnectionProjectIo.LoadConmgr(dispatcher.State, dir, "SqlDest.conmgr", pass);
-            }
-            catch { conFailsOld = true; }
-            check(conDecryptsNew && conFailsOld, "Rotated member .conmgr decrypts with new password and fails with old password");
+            catch (SsisCoreException ex) { conFailsOld = ex.Code == SsisCryptoErrorCodes.InvalidPassword; }
+            check(conFailsOld, "Rotated member .conmgr decrypts with new password and fails with old password");
 
-            var paramsDecryptsNew = false;
+            _ = SsisStudioExpressionHelpers.LoadProjectParams(dispatcher.State, canonicalDir, true, rotatedPass);
             var paramsFailsOld = false;
             try
             {
-                _ = SsisStudioExpressionHelpers.LoadProjectParams(dispatcher.State, dir, true, rotatedPass);
-                paramsDecryptsNew = true;
+                _ = SsisStudioExpressionHelpers.LoadProjectParams(dispatcher.State, canonicalDir, true, pass);
             }
-            catch { paramsDecryptsNew = false; }
-            try
-            {
-                _ = SsisStudioExpressionHelpers.LoadProjectParams(dispatcher.State, dir, true, pass);
-            }
-            catch { paramsFailsOld = true; }
-            check(paramsDecryptsNew && paramsFailsOld, "Rotated Project.params decrypts with new password and fails with old password");
+            catch (SsisCoreException ex) { paramsFailsOld = ex.Code == SsisCryptoErrorCodes.InvalidPassword; }
+            check(paramsFailsOld, "Rotated Project.params decrypts with new password and fails with old password");
 
             // 3d. Mid-plan write failure rollback: failing on the final file restores earlier overwritten files byte-for-byte!
             var preFailDtproj = File.ReadAllBytes(dtprojPath);
@@ -1313,7 +1296,7 @@ internal static class SsisPropertiesChecks
     {
         var path = Path.Combine(Path.GetTempPath(), $"varia-ssis-props-{prefix}-{Guid.NewGuid():N}");
         Directory.CreateDirectory(path);
-        return path;
+        return SsisPathGuard.CanonicalizeRoot(path);
     }
 
     private static void TryDeleteDir(string path)

@@ -119,7 +119,7 @@ export const ssisRemoteWinFormsOpenSchema = z.object({
   packageId: z.string().min(1).max(256),
   targetKind: z.enum(['task', 'component']),
   taskId: z.string().min(1).max(260).optional(),
-  taskRefId: z.string().min(1).max(1024).optional(),
+  taskRefId: z.string().min(1).max(4096).optional(),
   taskName: z.string().min(1).max(260).optional(),
   componentId: z.string().min(1).max(260).optional(),
   componentName: z.string().min(1).max(260).optional(),

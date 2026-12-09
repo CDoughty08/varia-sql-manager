@@ -692,7 +692,7 @@ describe('SSIS Studio Unified Property Engine', () => {
     expect(ssisSaveProjectPropertiesSchema.safeParse({ projectId: validId, properties: { ApiPassword: 'x' } }).success).toBe(false)
     expect(ssisSaveProjectPropertiesSchema.safeParse({ projectId: validId, properties: { ID: '{EVIL}' } }).success).toBe(false)
     expect(ssisSaveProjectPropertiesSchema.safeParse({ projectId: validId, description: 'a\0b' }).success).toBe(false)
-    expect(ssisSaveProjectPropertiesSchema.safeParse({ projectId: validId, description: 'x'.repeat(4097) }).success).toBe(false)
+    expect(ssisSaveProjectPropertiesSchema.safeParse({ projectId: validId, description: 'x'.repeat(ssisGraphLimits.maxDescriptionChars + 1) }).success).toBe(false)
     expect(ssisSaveProjectPropertiesSchema.safeParse({ projectId: validId, extra: 1 }).success).toBe(false)
 
     // Package properties schema bounds (NUL bytes, attribute key validation, max attribute count)

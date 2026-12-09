@@ -159,11 +159,81 @@ describe('in-memory diagnostics ring and sanitization', () => {
     expect(huge.length).toBeLessThanOrEqual(diagnosticsLimits.maxReportChars)
     expect(huge).toContain('truncated to limit')
 
-    // Main wires unhandledRejection, render-process-gone, backend.onState, and varia:diagnostics-get.
+    // Main wires unhandledRejection, render-process-gone, backend.onState, backend/ssisHost errors, and varia:diagnostics-get.
     const main = readFileSync('src/main/index.ts', 'utf8')
     expect(main).toContain("process.on('unhandledRejection', reason => { diagnostics.recordUnhandledRejection(reason) })")
     expect(main).toContain("diagnostics.recordRendererGone('event', details)")
     expect(main).toContain('diagnostics.recordBackendState(state)')
+    expect(main).toContain("diagnostics.recordBackendError('backend', event)")
+    expect(main.match(/diagnostics\.recordBackendError\('ssisHost', event\)/g)?.length).toBe(2)
     expect(main).toContain("handle('varia:diagnostics-get',")
+  })
+
+  it('records sanitized backend and ssisHost unexpected errors while ignoring normal user errors and sensitive text', () => {
+    let tick = 0
+    const diagnostics = new MainDiagnostics(8, () => `2026-12-08T00:00:0${tick++}.000Z`)
+    // Normal SQL/user/cancellation errors are ignored.
+    diagnostics.recordBackendError('backend', { method: 'query.execute', code: 'SQL_ERROR' })
+    diagnostics.recordBackendError('backend', { method: 'query.execute', code: 'CANCELLED' })
+    diagnostics.recordBackendError('backend', { method: 'ssisStudio.loadPackageGraph', code: 'NOT_FOUND' })
+    // Unexpected backend & ssisHost failures are captured with method, code, and safe exception summary only.
+    diagnostics.recordBackendError('backend', {
+      method: 'ssisStudio.loadPackageGraph',
+      code: 'BACKEND_ERROR',
+      exception: 'System.InvalidOperationException (0x80131509) > System.Xml.XmlException (0x80131940)'
+    })
+    diagnostics.recordBackendError('ssisHost', {
+      method: 'ssisHost.winforms.open',
+      code: 'HOST_UNAVAILABLE'
+    })
+    // Smuggled sensitive strings (with or without punctuation/keywords) in exception/method are dropped cleanly.
+    diagnostics.recordBackendError('backend', {
+      method: 'bad method with SELECT * FROM dbo.Secret',
+      code: 'BACKEND_ERROR',
+      exception: 'Server=prod-sql.corp;Password=SuperSecret123!'
+    })
+    diagnostics.recordBackendError('backend', {
+      method: 'ssisStudio.loadPackageGraph',
+      code: 'BACKEND_ERROR',
+      exception: 'Server prod-sql.corp:1433, User admin, SELECT id FROM dbo.Payroll'
+    })
+
+    const snapshot = diagnostics.snapshot({ appVersion: '0.11.1', backend: 'Status: ready' })
+    expect(snapshot.events).toHaveLength(4)
+    expect(snapshot.events[0]).toMatchObject({
+      kind: 'backend.error',
+      source: 'backend',
+      method: 'ssisStudio.loadPackageGraph',
+      code: 'BACKEND_ERROR',
+      exception: 'System.InvalidOperationException (0x80131509) > System.Xml.XmlException (0x80131940)'
+    })
+    expect(snapshot.events[1]).toMatchObject({
+      kind: 'backend.error',
+      source: 'ssisHost',
+      method: 'ssisHost.winforms.open',
+      code: 'HOST_UNAVAILABLE'
+    })
+    expect(snapshot.events[2]).toEqual({
+      at: '2026-12-08T00:00:02.000Z',
+      kind: 'backend.error',
+      source: 'backend',
+      method: 'unknown',
+      code: 'BACKEND_ERROR'
+    })
+    expect(snapshot.events[3]).toEqual({
+      at: '2026-12-08T00:00:03.000Z',
+      kind: 'backend.error',
+      source: 'backend',
+      method: 'ssisStudio.loadPackageGraph',
+      code: 'BACKEND_ERROR'
+    })
+
+    const report = formatDiagnosticsReport(snapshot, { entries: [] })
+    expect(report).toContain('backend.error: source=backend, method=ssisStudio.loadPackageGraph, code=BACKEND_ERROR, exception=System.InvalidOperationException (0x80131509) > System.Xml.XmlException (0x80131940)')
+    expect(report).toContain('backend.error: source=ssisHost, method=ssisHost.winforms.open, code=HOST_UNAVAILABLE')
+    expect(report).not.toContain('SuperSecret123')
+    expect(report).not.toContain('dbo.Secret')
+    expect(report).not.toContain('dbo.Payroll')
+    expect(report).not.toContain('prod-sql')
   })
 })

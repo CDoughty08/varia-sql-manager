@@ -11,11 +11,12 @@ namespace Varia.Backend.Protocol;
 /// STJ contracts (unknown members rejected) without MessagePack attributes.</summary>
 internal static class JsonBridge
 {
-    public const int MaxDepth = 16;
-    public const int MaxMapEntries = 4096;
+    public const int MaxDepth = 128;
+    public const int MaxMapEntries = 32_768;
     public const int MaxArrayLength = 1_048_576;
-    public const int MaxKeyBytes = 128;
-    private static readonly JsonWriterOptions WriterOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    public const int MaxKeyBytes = 4096;
+    private static readonly JsonWriterOptions WriterOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, MaxDepth = MaxDepth };
+    private static readonly JsonDocumentOptions ControlDocumentOptions = new() { MaxDepth = MaxDepth };
     [ThreadStatic] private static PooledBufferWriter? jsonScratch;
     [ThreadStatic] private static PooledBufferWriter? msgPackScratch;
 
@@ -32,7 +33,7 @@ internal static class JsonBridge
             var reader = new MsgPackReader(body);
             using (var writer = new Utf8JsonWriter(buffer, WriterOptions)) ToJson(ref reader, writer);
             if (reader.Remaining > 0) throw new ProtocolException("TRAILING", reader.Consumed);
-            using var document = JsonDocument.Parse(buffer.WrittenMemory);
+            using var document = JsonDocument.Parse(buffer.WrittenMemory, ControlDocumentOptions);
             return document.RootElement.Clone();
         }
         finally
@@ -105,7 +106,7 @@ internal static class JsonBridge
         try
         {
             SerializeToBuffer(value, options, jsonBuffer);
-            using var document = JsonDocument.Parse(jsonBuffer.WrittenMemory);
+            using var document = JsonDocument.Parse(jsonBuffer.WrittenMemory, ControlDocumentOptions);
             msgPackBuffer = Frames.RentScratch(ref msgPackScratch, Math.Max(64, jsonBuffer.WrittenCount));
             FromJson(document.RootElement, new MsgPackWriter(msgPackBuffer));
             return msgPackBuffer.WrittenSpan.ToArray();
@@ -128,7 +129,7 @@ internal static class JsonBridge
         try
         {
             SerializeToBuffer(value, options, jsonBuffer);
-            using var document = JsonDocument.Parse(jsonBuffer.WrittenMemory);
+            using var document = JsonDocument.Parse(jsonBuffer.WrittenMemory, ControlDocumentOptions);
             var estimated = checked(FrameHeader.Size + Math.Max(64, jsonBuffer.WrittenCount + (wrapperKey is null ? 0 : wrapperKey.Length + 4)));
             msgPackBuffer = Frames.RentScratch(ref msgPackScratch, estimated);
             _ = msgPackBuffer.GetSpan(FrameHeader.Size);
@@ -157,7 +158,7 @@ internal static class JsonBridge
 
     private static void SerializeToBuffer<T>(T value, JsonSerializerOptions options, IBufferWriter<byte> destination)
     {
-        var writerOptions = new JsonWriterOptions { Encoder = options.Encoder, Indented = options.WriteIndented, MaxDepth = options.MaxDepth };
+        var writerOptions = new JsonWriterOptions { Encoder = options.Encoder, Indented = options.WriteIndented, MaxDepth = options.MaxDepth == 0 ? MaxDepth : options.MaxDepth };
         using var jsonWriter = new Utf8JsonWriter(destination, writerOptions);
         JsonSerializer.Serialize(jsonWriter, value, options);
     }
@@ -165,7 +166,7 @@ internal static class JsonBridge
     /// <summary><paramref name="depth"/> is where the value sits in the body: 1 inside a RESPONSE's { result } wrapper.</summary>
     public static void FromJson(ReadOnlyMemory<byte> utf8, MsgPackWriter writer, int depth = 0)
     {
-        using var document = JsonDocument.Parse(utf8);
+        using var document = JsonDocument.Parse(utf8, ControlDocumentOptions);
         FromJson(document.RootElement, writer, depth);
     }
 

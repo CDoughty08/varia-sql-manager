@@ -187,7 +187,8 @@ internal static class TsqlCompletionService
         switch (ctx.Site)
         {
             case TsqlSiteKind.StatementStart:
-                EmitKeywords(TsqlCatalog.StatementStarterKeywords, Add);
+                // After BEGIN, its transaction words (SiteKeywords) follow the statement keywords.
+                EmitKeywords(ctx.SiteKeywords is { } beginWords ? [.. TsqlCatalog.StatementStarterKeywords, .. beginWords] : TsqlCatalog.StatementStarterKeywords, Add);
                 break;
 
             case TsqlSiteKind.UseDatabase:
@@ -246,6 +247,8 @@ internal static class TsqlCompletionService
 
             case TsqlSiteKind.Object:
                 EmitObjectCompletions(ctx, lookup, Add, ref incomplete, cancellationToken);
+                // ALTER AUTHORIZATION ON |: the securable classes too.
+                if (ctx.SiteKeywords is { } classes) EmitKeywords(classes, Add);
                 break;
 
             case TsqlSiteKind.JoinCondition:
