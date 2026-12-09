@@ -118,7 +118,7 @@ public static class IspacBuilder
                     staged.Packages);
             }
 
-            File.Move(tempIspacPath, ispacPath, overwrite: true);
+            SsisAtomicFile.ReplaceFile(tempIspacPath, ispacPath);
         }
         catch
         {
@@ -1422,25 +1422,8 @@ public static class IspacBuilder
         return result;
     }
 
-    internal static void WriteUtf8Atomic(string targetPath, string content)
-    {
-        var dir = Path.GetDirectoryName(targetPath);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-        var temp = Path.Combine(dir ?? ".", $".{Path.GetFileName(targetPath)}.{Guid.NewGuid():N}.tmp");
-        try
-        {
-            File.WriteAllText(temp, content, Utf8NoBom);
-            File.Move(temp, targetPath, overwrite: true);
-        }
-        catch
-        {
-            TryDeleteFile(temp);
-            throw;
-        }
-    }
+    internal static void WriteUtf8Atomic(string targetPath, string content) =>
+        SsisAtomicFile.WriteUtf8Atomic(targetPath, content, createDirectory: true);
 
     private static void TryDeleteFile(string path)
     {

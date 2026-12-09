@@ -608,9 +608,24 @@ try {
   await expect(lead).toHaveCount(0)
   await rm(join(control, 'activity-blocked'))
   await firstTabs.getByRole('tab', { name: 'Sessions', exact: true }).click()
-  // Kill Process asks first, naming the session, and Cancel (which has focus) kills nothing.
-  await (await sessionMenu(sessionsGrid, 'app_billing')).getByRole('menuitem', { name: /^Kill Process…/ }).click()
+  // A new live sample can retire the row while its identity is read. The action safely refuses that stale read;
+  // select the same named session again until its non-mutating confirmation opens, never retrying Kill itself.
   const kill = page.getByRole('dialog', { name: 'Kill Process', exact: true })
+  async function openKillDialog(grid, name) {
+    let unexpectedDialog = false
+    await expect(async () => {
+      if (unexpectedDialog) return
+      if (!await kill.isVisible()) {
+        if (await page.getByRole('dialog').count()) { unexpectedDialog = true; return }
+        await (await sessionMenu(grid, name)).getByRole('menuitem', { name: /^Kill Process…/ }).click()
+      }
+      await expect(kill).toBeVisible({ timeout: 500 })
+    }).toPass({ timeout: 15_000 })
+    expect(unexpectedDialog, 'no unrelated dialog while selecting the session').toBe(false)
+  }
+
+  // Kill Process asks first, naming the session, and Cancel (which has focus) kills nothing.
+  await openKillDialog(sessionsGrid, 'app_billing')
   await expect(kill.getByText('Kill session 66?', { exact: true })).toBeVisible()
   await expect(kill.getByText('APP-07', { exact: true })).toBeVisible()
   await expect(kill.getByText(/rolls back, which can take as long as the work it undoes/)).toBeVisible()
@@ -620,25 +635,14 @@ try {
   expect(await calls('activity.kill')).toEqual([])
   // Without ALTER ANY CONNECTION (canKill 0 in the next sample) the confirm refuses, with the reason.
   await writeFile(join(control, 'activity-no-kill'), '')
-  // A new live sample can retire the row while its identity is read. The action safely refuses that stale read;
-  // select the same named session again until its non-mutating confirmation opens, never retrying Kill itself.
-  let unexpectedDialog = false
-  await expect(async () => {
-    if (unexpectedDialog) return
-    if (!await kill.isVisible()) {
-      if (await page.getByRole('dialog').count()) { unexpectedDialog = true; return }
-      await (await sessionMenu(sessionsGrid, 'app_billing')).getByRole('menuitem', { name: /^Kill Process…/ }).click()
-    }
-    await expect(kill).toBeVisible({ timeout: 500 })
-  }).toPass({ timeout: 15_000 })
-  expect(unexpectedDialog, 'no unrelated dialog while selecting the session').toBe(false)
+  await openKillDialog(sessionsGrid, 'app_billing')
   await expect(kill.getByRole('alert')).toHaveText(/needs ALTER ANY CONNECTION/, { timeout: 15_000 })
   await expect(kill.getByRole('button', { name: 'Kill Process', exact: true })).toBeDisabled()
   await kill.getByRole('button', { name: 'Cancel', exact: true }).click()
   expect(await calls('activity.kill')).toEqual([])
   await rm(join(control, 'activity-no-kill'))
   // Confirmed: the backend gets the row's identity, the outcome is reported, and the session leaves Sessions.
-  await (await sessionMenu(sessionsGrid, 'app_billing')).getByRole('menuitem', { name: /^Kill Process…/ }).click()
+  await openKillDialog(sessionsGrid, 'app_billing')
   await expect(kill.getByRole('button', { name: 'Kill Process', exact: true })).toBeEnabled({ timeout: 15_000 })
   await kill.getByRole('button', { name: 'Kill Process', exact: true }).click()
   await expect(kill).toHaveCount(0)

@@ -212,17 +212,35 @@ internal static class HostChecks
                 ctx.TrySendCreditedEvent(new { ok = true });
                 var waitTask = ctx.WaitForAckAsync(CancellationToken.None);
                 ctx.Cancel(CancelReason.User, offThread: true);
-                try { waitTask.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); ackOffThreadOk = false; }
+                try { waitTask.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult(); ackOffThreadOk = false; }
                 catch (OperationCanceledException) { if (!ctx.Token.IsCancellationRequested) ackOffThreadOk = false; }
                 catch (Exception) { ackOffThreadOk = false; }
             }
             var ackExpiredOk = false;
-            using (var ctx = new RequestContext(1020, "live.subscribe", RequestLane.Live, 25, credit: 64 * 1024, sendCreditedEvent: (_, _) => 1024))
+            foreach (var deadlineMs in new uint[] { 100, 500, 2000 })
             {
-                ctx.TrySendCreditedEvent(new { ok = true });
+                using var ctx = new RequestContext(1020, "live.subscribe", RequestLane.Live, deadlineMs, credit: 64 * 1024, sendCreditedEvent: (_, _) => 1024);
+                try
+                {
+                    if (!ctx.TrySendCreditedEvent(new { ok = true })) continue;
+                }
+                catch (OperationCanceledException) when (ctx.Reason == CancelReason.Expired)
+                {
+                    // A starved CI runner (e.g. macOS 3-vCPU) can preempt this thread past the deadline before
+                    // TrySendCreditedEvent runs; retry with a longer deadline so WaitForAckAsync is exercised while parked.
+                    continue;
+                }
                 var waitTask = ctx.WaitForAckAsync(CancellationToken.None);
-                try { waitTask.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
+                if (waitTask.IsCanceled && ctx.Reason == CancelReason.Expired && deadlineMs < 2000)
+                {
+                    try { waitTask.GetAwaiter().GetResult(); }
+                    catch (OperationCanceledException) { }
+                    continue;
+                }
+                try { waitTask.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult(); }
                 catch (OperationCanceledException) { ackExpiredOk = ctx.Reason == CancelReason.Expired && ctx.Token.IsCancellationRequested; }
+                catch (TimeoutException) { ackExpiredOk = false; }
+                break;
             }
             check(ackOffThreadOk && ackExpiredOk,
                 "WaitForAckAsync(CancellationToken.None) always throws OperationCanceledException with Token.IsCancellationRequested true on off-thread CANCEL and header-deadline expiry");
