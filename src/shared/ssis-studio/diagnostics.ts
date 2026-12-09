@@ -13,7 +13,7 @@ export type SsisDiagnosticSurface = typeof ssisDiagnosticSurfaces[number]
 
 export const ssisDiagnosticsLimits = {
   maxDiagnostics: 2_000,
-  maxIdChars: 1024,
+  maxIdChars: 4096,
   maxCodeChars: 64,
   maxMessageChars: 4096,
   maxNameChars: 260,

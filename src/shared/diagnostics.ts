@@ -33,6 +33,7 @@ export type MainDiagnosticEvent =
   | { readonly at: string; readonly kind: 'main.unhandledRejection'; readonly errorName: string; readonly errorCode?: string; readonly stack: readonly string[] }
   | { readonly at: string; readonly kind: 'renderer.gone'; readonly source: 'event' | 'watchdog'; readonly reason?: string; readonly exitCode?: number }
   | { readonly at: string; readonly kind: 'backend.loss'; readonly generation: number; readonly status: 'restarting' | 'failed'; readonly reason: string; readonly connections: number; readonly queries: number }
+  | { readonly at: string; readonly kind: 'backend.error'; readonly source: 'backend' | 'ssisHost'; readonly method: string; readonly code: string; readonly exception?: string }
 
 export interface MainDiagnosticsSnapshot {
   readonly appVersion: string
@@ -48,6 +49,9 @@ export interface MainDiagnosticsSnapshot {
 const safeNamePattern = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/
 const safeCodePattern = /^[A-Z][A-Z0-9_]{0,47}$/
 const safeReasonPattern = /^[A-Za-z0-9_.-]{1,48}$/
+const safeMethodPattern = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/
+// Matches ErrorDetailsLimits.Summary(error): `Namespace.TypeName (0xHEX8)` segments joined by ` > ` (up to 4 segments).
+const safeExceptionSegmentPattern = /^[A-Za-z_][A-Za-z0-9_.+`]{0,127} \(0x[0-9a-fA-F]{8}\)$/
 const sensitiveFramePattern = /(?:password|pwd|secret|token|bearer|apikey|api_key|connection\s*string|data\s*source|user\s*id|integrated\s*security|eyJ[A-Za-z0-9_-]{8,})/i
 
 /**
@@ -84,6 +88,26 @@ export function sanitizeReasonToken(reason: unknown): string | undefined {
   if (typeof reason !== 'string') return undefined
   const trimmed = reason.trim()
   return safeReasonPattern.test(trimmed) ? trimmed : undefined
+}
+
+/** Extracts a safe fixed RPC method identifier (such as `ssisStudio.loadPackageGraph`), never user paths or SQL. */
+export function sanitizeMethodToken(method: unknown): string | undefined {
+  if (typeof method !== 'string') return undefined
+  const trimmed = method.trim()
+  return safeMethodPattern.test(trimmed) ? trimmed : undefined
+}
+
+/** Extracts a safe backend exception type chain summary (such as `System.InvalidOperationException (0x80131509)`), never messages. */
+export function sanitizeExceptionSummary(exception: unknown): string | undefined {
+  if (typeof exception !== 'string') return undefined
+  const trimmed = exception.trim()
+  if (!trimmed || trimmed.length > 512 || sensitiveFramePattern.test(trimmed)) return undefined
+  const segments = trimmed.split(' > ')
+  if (segments.length === 0 || segments.length > 4) return undefined
+  for (const seg of segments) {
+    if (!safeExceptionSegmentPattern.test(seg)) return undefined
+  }
+  return trimmed
 }
 
 const v8FunctionPattern = /^(?:(?:async|new)\s+)?[A-Za-z0-9_$<>.[\]]+(?:\s+\[as\s+[A-Za-z0-9_$<>.[\]]+\])?$/
@@ -203,6 +227,11 @@ function formatMainEvent(event: MainDiagnosticEvent): string[] {
     }
     case 'backend.loss':
       return [`  [${event.at}] backend.loss: generation=${event.generation}, status=${event.status}, reason=${event.reason}, connections=${event.connections}, queries=${event.queries}`]
+    case 'backend.error': {
+      const parts = [`source=${event.source}`, `method=${event.method}`, `code=${event.code}`]
+      if (event.exception) parts.push(`exception=${event.exception}`)
+      return [`  [${event.at}] backend.error: ${parts.join(', ')}`]
+    }
   }
 }
 

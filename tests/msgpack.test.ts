@@ -78,13 +78,13 @@ describe('MessagePack subset', () => {
     expect(encodeCode(() => 1)).toBe('TYPE')
     expect(encodeCode(Symbol('s'))).toBe('TYPE')
     expect(encodeCode(JSON.parse('{"__proto__": 1}'))).toBe('KEY_FORBIDDEN')
-    expect(encodeCode({ ['k'.repeat(129)]: 1 })).toBe('KEY_LENGTH')
-    expect(encodeCode(Object.fromEntries(Array.from({ length: 4097 }, (_, i) => [`k${i}`, i])))).toBe('LIMIT')
+    expect(encodeCode({ ['k'.repeat(controlLimits.maxKeyBytes + 1)]: 1 })).toBe('KEY_LENGTH')
+    expect(encodeCode(Object.fromEntries(Array.from({ length: controlLimits.maxMapEntries + 1 }, (_, i) => [`k${i}`, i])))).toBe('LIMIT')
     const cycle: unknown[] = []
     cycle.push(cycle)
     expect(encodeCode(cycle)).toBe('DEPTH')
-    expect(encodeCode(JSON.parse('['.repeat(16) + ']'.repeat(16)))).toBeUndefined()
-    expect(encodeCode(JSON.parse('['.repeat(17) + ']'.repeat(17)))).toBe('DEPTH')
+    expect(encodeCode(JSON.parse('['.repeat(controlLimits.maxDepth) + ']'.repeat(controlLimits.maxDepth)))).toBeUndefined()
+    expect(encodeCode(JSON.parse('['.repeat(controlLimits.maxDepth + 1) + ']'.repeat(controlLimits.maxDepth + 1)))).toBe('DEPTH')
   })
   it('rejects bin, ext, float32, NaN, duplicate and prototype keys, unsafe integers, bad UTF-8, and trailing bytes', () => {
     const cases: [string, string][] = [
@@ -96,10 +96,10 @@ describe('MessagePack subset', () => {
     ]
     for (const [input, code] of cases) expect(decodeCode(bytes(input)), input).toBe(code)
   })
-  it('fails a depth bomb at 17 without recursing', () => {
-    expect(decodeCode(new Uint8Array(16).fill(0x91).map((value, i) => i === 15 ? 0x90 : value))).toBeUndefined()
-    expect(decodeCode(new Uint8Array(17).fill(0x91).map((value, i) => i === 16 ? 0x90 : value))).toBe('DEPTH')
-    // A million nested arrays would overflow a recursive decoder's stack; this one stops at level 17.
+  it('fails a depth bomb at maxDepth + 1 without recursing', () => {
+    expect(decodeCode(new Uint8Array(controlLimits.maxDepth).fill(0x91).map((value, i) => i === controlLimits.maxDepth - 1 ? 0x90 : value))).toBeUndefined()
+    expect(decodeCode(new Uint8Array(controlLimits.maxDepth + 1).fill(0x91).map((value, i) => i === controlLimits.maxDepth ? 0x90 : value))).toBe('DEPTH')
+    // A million nested arrays would overflow a recursive decoder's stack; this one stops at maxDepth + 1.
     expect(decodeCode(new Uint8Array(1_000_000).fill(0x91))).toBe('DEPTH')
     expect(decodeCode(new Uint8Array(1_000_000).fill(0x81))).toBe('KEY_TYPE')
   })

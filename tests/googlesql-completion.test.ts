@@ -555,6 +555,54 @@ describe('GoogleSQL scope reader', () => {
     expect(read('ALTER TABLE sales.orders DROP co|').site).toEqual({ kind: 'keywords', keywords: ['COLUMN', 'CONSTRAINT', 'PRIMARY KEY'] })
     expect(read('ALTER TABLE sales.orders ALTER COLUMN name SET da|').site).toEqual({ kind: 'keywords', keywords: ['DATA TYPE', 'DEFAULT', 'OPTIONS'] })
     expect(read('ALTER TABLE sales.orders RENAME COLUMN IF EXISTS name TO dat|').site).toEqual({ kind: 'expression', columnName: 'renamed' })
+    // What DROP removes, what ALTER TABLE adds, and ALTER VIEW's column words; only in their own statement.
+    for (const sql of ['DROP ta|', 'DROP TABLE d.t;\nDROP vi|'])
+      expect(read(sql).site, sql).toMatchObject({ kind: 'keywords', keywords: expect.arrayContaining(['TABLE', 'VIEW', 'MATERIALIZED VIEW', 'SCHEMA', 'FUNCTION', 'PROCEDURE']) })
+    for (const sql of ['ALTER TABLE d.t ADD co|', 'ALTER TABLE d.t ADD COLUMN a INT64, ADD co|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords: ['COLUMN', 'CONSTRAINT', 'PRIMARY KEY', 'FOREIGN KEY'] })
+    for (const sql of ['ALTER VIEW d.v ALTER co|', 'ALTER VIEW `varia-alpha.sales.daily` ALTER co|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords: ['COLUMN'] })
+    // A materialized view takes only SET OPTIONS; a column named add or alter is no action.
+    for (const sql of ['ALTER MATERIALIZED VIEW d.v ALTER co|', 'ALTER TABLE d.t RENAME COLUMN add |', 'ALTER VIEW d.v ALTER COLUMN alter |', 'ALTER TABLE d.t RENAME COLUMN drop |'])
+      expect(read(sql).site, sql).not.toMatchObject({ kind: 'keywords', keywords: expect.arrayContaining(['COLUMN']) })
+    for (const [sql, keywords] of [
+      ['ALTER VIEW d.v SET o|', ['OPTIONS']], ['ALTER MATERIALIZED VIEW d.v SET o|', ['OPTIONS']], ['ALTER TABLE d.t SET o|', ['OPTIONS', 'DEFAULT COLLATE']],
+      ['ALTER VIEW d.v ALTER COLUMN IF EXISTS a SET o|', ['OPTIONS']]
+    ] as const) expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords })
+    expect(read('BEGIN\n  DROP ta|').site).toEqual({ kind: 'keywords', keywords: expect.arrayContaining(['TABLE', 'VIEW']) })
+    // A field named like a sort word is a value: the item's words follow it, and nothing in PARTITION BY.
+    expect(read('SELECT SUM(a) OVER (ORDER BY x.nulls d|').site).toEqual({ kind: 'keywords', keywords: ['ASC', 'DESC', 'NULLS FIRST', 'NULLS LAST', 'ROWS', 'RANGE', 'IS', 'NOT', 'AND', 'OR', 'IN', 'BETWEEN', 'LIKE', 'COLLATE'] })
+    expect(read('SELECT SUM(a) OVER (ORDER BY x.desc n|').site).toEqual({ kind: 'keywords', keywords: ['ASC', 'DESC', 'NULLS FIRST', 'NULLS LAST', 'ROWS', 'RANGE', 'IS', 'NOT', 'AND', 'OR', 'IN', 'BETWEEN', 'LIKE', 'COLLATE'] })
+    expect(read('SELECT SUM(a) OVER (PARTITION BY x.nulls f|').site).not.toMatchObject({ kind: 'keywords' })
+    expect(read('SELECT SUM(a) OVER (ORDER BY x.rows, y r|').site).toMatchObject({ kind: 'keywords' })
+    expect(read('SELECT SUM(a) OVER (ORDER BY CASE WHEN a THEN x.end e|').site).not.toMatchObject({ kind: 'keywords' })
+    // An open BETWEEN in a window's ORDER BY item takes only its AND.
+    expect(read('SELECT SUM(a) OVER (ORDER BY b BETWEEN 1 a|').site).toEqual({ kind: 'keywords', keywords: ['AND'] })
+    expect(read('ALTER TABLE IF EXISTS `varia-alpha`.sales.orders ADD co|').site).toEqual({ kind: 'keywords', keywords: ['COLUMN', 'CONSTRAINT', 'PRIMARY KEY', 'FOREIGN KEY'] })
+    expect(read('ALTER VIEW d.v ALTER COLUMN a SET op|').site).toEqual({ kind: 'keywords', keywords: ['OPTIONS'] })
+    expect(read('ALTER VIEW d.v ALTER COLUMN na|').site).toEqual({ kind: 'keywords', keywords: [] })
+    for (const sql of ['DROP TABLE d.t;\nSELECT a, ta|', 'ALTER TABLE d.t ADD COLUMN a INT64;\nSELECT co|', "ALTER VIEW d.v ALTER COLUMN a SET OPTIONS (description = 'x');\nSELECT a FROM d.t WHERE b = co|",
+      'SELECT a FROM d.t WHERE b = 1;\nSELECT ta|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'expression' })
+    // A window's sort words, then ROWS or RANGE and an expression's operators, after its ORDER BY item; not in its PARTITION BY, an
+    // open CASE, after INTERVAL n or in a query's ORDER BY.
+    const itemEnd = ['ASC', 'DESC', 'NULLS FIRST', 'NULLS LAST', 'ROWS', 'RANGE', 'IS', 'NOT', 'AND', 'OR', 'IN', 'BETWEEN', 'LIKE', 'COLLATE']
+    for (const [sql, keywords] of [
+      ['SELECT SUM(a) OVER (ORDER BY b ro|', itemEnd],
+      ['SELECT SUM(a) OVER (PARTITION BY c ORDER BY t.b, f(d) ra|', itemEnd],
+      ['SELECT SUM(a) OVER (ORDER BY CASE WHEN x THEN y END ro|', itemEnd],
+      ['SELECT SUM(a) OVER (ORDER BY b i|', itemEnd],
+      ['SELECT SUM(a) OVER (ORDER BY b DESC ro|', ['NULLS FIRST', 'NULLS LAST', 'ROWS', 'RANGE']],
+      ['SELECT SUM(a) OVER (ORDER BY b NULLS la|', ['FIRST', 'LAST']],
+      ['SELECT SUM(a) OVER (ORDER BY b DESC NULLS LAST ro|', ['ROWS', 'RANGE']],
+      ['SELECT SUM(a) OVER w FROM d.t WINDOW w AS (ORDER BY b ro|', itemEnd]
+    ] as const)
+      expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords })
+    for (const sql of ['SELECT SUM(a) OVER (PARTITION BY c ro|', 'SELECT SUM(a) OVER (ORDER BY CASE WHEN x THEN y en|', 'SELECT SUM(a) OVER (ORDER BY ro|',
+      'SELECT SUM(a) OVER (ORDER BY d + INTERVAL 1 da|', 'SELECT SUM(a) OVER (ORDER BY x IS nu|', 'SELECT SUM(a) OVER (ORDER BY x IS NOT |',
+      'SELECT SUM(a) OVER (ORDER BY b AND a|', 'SELECT SUM(a) OVER (ORDER BY CASE w|', 'SELECT SUM(a) OVER (ORDER BY b COLLATE |', 'SELECT SUM(a) OVER (ORDER BY NOT |',
+      'SELECT a FROM d.t ORDER BY b ro|', 'SELECT SUM(a) OVER (ORDER BY b);\nSELECT a FROM d.t WHERE c = ro|'])
+      expect(read(sql).site, sql).not.toMatchObject({ kind: 'keywords' })
     // A MERGE's actions after WHEN [NOT] MATCHED ... THEN; a CASE's THEN is an expression's.
     for (const sql of ['MERGE d.t USING d.s ON t.id = s.id WHEN MATCHED THEN up|', 'MERGE d.t USING d.s ON t.id = s.id WHEN NOT MATCHED BY TARGET AND s.x > 0 THEN in|'])
       expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords: ['UPDATE SET', 'DELETE', 'INSERT'] })

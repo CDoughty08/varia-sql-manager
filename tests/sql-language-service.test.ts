@@ -391,6 +391,12 @@ describe('SQL language editor integration', () => {
     const grown = await f.completion.provideCompletionItems(f.model(tab.id), { lineNumber: 1, column: 28 } as Monaco.Position, { triggerKind: 2 }, token()) as Monaco.languages.CompletionList
     expect(f.api.languageComplete).toHaveBeenCalledTimes(1)
     expect(keepsTypedWord(byLabel(grown, 'ON'), focus('od'))).toBe(true)
+    // A keyword-only list whose follower is a longer keyword's first word: `sc` accepts SCHEMA OWNER, a principal's name stays.
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, keywordsOnly: true, nameFollowers: ['SCHEMA'], items: [keyword('SCHEMA OWNER')] } })
+    const owner = await f.complete(tab.id, at)
+    expect(keepsTypedWord(byLabel(owner, 'SCHEMA OWNER'), focus('sc'))).toBe(false)
+    expect(keepsTypedWord(byLabel(owner, 'SCHEMA OWNER'), focus('scott'))).toBe(true)
+    expect(keepsTypedWord(byLabel(owner, 'SCHEMA OWNER'), focus('dbo'))).toBe(true)
     // Where a statement may also start, its keywords are whole there too: `FROM dbo.T⏎se` accepts SELECT, `⏎en` END.
     f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, statementMayStart: true, continuesQuery: true, nameFollowers: ['ON', 'WHERE'], items: [keyword('END'), keyword('SELECT'), keyword('WHERE')] } })
     const mayStart = await f.complete(tab.id, at)

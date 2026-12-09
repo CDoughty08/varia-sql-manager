@@ -47,6 +47,8 @@ export interface SupervisorDeps extends ConnectionDeps {
   keepJobKeys?: () => readonly string[] | undefined
   /** How many idle BigQuery sessions' ABORT_SESSION failed before a restart (shown as a notification); a stop's go unshown. */
   onFailedAborts?: (count: number) => void
+  /** Called on backend RPC errors so main diagnostics can record sanitized method, code, and exception type chains. */
+  onBackendError?: (event: { readonly method: BackendMethod; readonly code: string; readonly exception?: string }) => void
 }
 export interface RequestOptions extends Pick<SendOptions, 'stream' | 'credit'> {
   /** Query events, validated and stamped with the generation; an invalid one fails the request (STREAM_PROTOCOL). */
@@ -255,6 +257,13 @@ export class BackendSupervisor {
     if (sent.id) o.onSent?.(sent.id, connection.generation)
     let result
     try { result = await sent.done } catch (error) {
+      if (error instanceof BackendError) {
+        this.deps.onBackendError?.({
+          method,
+          code: error.code,
+          ...(error.details?.exception ? { exception: error.details.exception } : {})
+        })
+      }
       // A lost backend never cancels a BigQuery job: the run's tab hears that, not SQL Server's rollback.
       if (error instanceof BackendError && error.code === 'BACKEND_LOST') {
         if (method === 'query.executeMulti' && multiProviders) {
@@ -266,7 +275,18 @@ export class BackendSupervisor {
       }
       throw error
     }
-    return this.registered(method, params, result, connection) as BackendMethods[M]['result']
+    try {
+      return this.registered(method, params, result, connection) as BackendMethods[M]['result']
+    } catch (error) {
+      if (error instanceof BackendError) {
+        this.deps.onBackendError?.({
+          method,
+          code: error.code,
+          ...(error.details?.exception ? { exception: error.details.exception } : {})
+        })
+      }
+      throw error
+    }
   }
 
   /** More credit for a results.read stream of `generation`, if that generation is still current. */

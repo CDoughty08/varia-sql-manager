@@ -66,7 +66,63 @@ internal static class TsqlCatalog
     /// <summary>A permission after GRANT, DENY or REVOKE.</summary>
     internal static readonly IReadOnlyList<string> PermissionKeywords =
         ["SELECT", "INSERT", "UPDATE", "DELETE", "EXECUTE", "REFERENCES", "ALTER", "CONTROL", "VIEW DEFINITION", "TAKE OWNERSHIP", "IMPERSONATE", "ALL",
-         "CREATE TABLE", "CREATE VIEW", "CREATE PROCEDURE", "CREATE FUNCTION", "CREATE SCHEMA", "VIEW DATABASE STATE", "VIEW SERVER STATE", "SHOWPLAN"];
+         "CREATE TABLE", "CREATE VIEW", "CREATE PROCEDURE", "CREATE FUNCTION", "CREATE SCHEMA", "VIEW DATABASE STATE", "VIEW SERVER STATE", "SHOWPLAN",
+         "BACKUP DATABASE", "BACKUP LOG", "CONNECT", "CONNECT SQL", "CONNECT ANY DATABASE", "CONTROL SERVER", "IMPERSONATE ANY LOGIN", "ALTER ANY USER",
+         "ALTER ANY ROLE", "ALTER ANY SCHEMA", "ALTER ANY LOGIN", "ALTER ANY DATABASE", "VIEW ANY DATABASE", "VIEW ANY DEFINITION", "CREATE ANY DATABASE",
+         "AUTHENTICATE", "AUTHENTICATE SERVER", "ADMINISTER BULK OPERATIONS", "CHECKPOINT", "SHUTDOWN", "UNMASK"];
+
+    /// <summary>What a permission's `ALTER ANY` names.</summary>
+    internal static readonly IReadOnlyList<string> AlterAnyKeywords =
+        ["SCHEMA", "USER", "ROLE", "DATABASE", "LOGIN", "APPLICATION ROLE", "ASSEMBLY", "ASYMMETRIC KEY", "SYMMETRIC KEY", "CERTIFICATE", "CONNECTION",
+         "CREDENTIAL", "DATABASE DDL TRIGGER", "DATABASE EVENT NOTIFICATION", "DATASPACE", "ENDPOINT", "EVENT NOTIFICATION", "EVENT SESSION",
+         "EXTERNAL DATA SOURCE", "EXTERNAL FILE FORMAT", "FULLTEXT CATALOG", "LINKED SERVER", "MASK", "SECURITY POLICY", "SERVER AUDIT", "SERVER ROLE",
+         "AVAILABILITY GROUP", "DATABASE AUDIT", "MESSAGE TYPE", "CONTRACT", "SERVICE", "ROUTE", "REMOTE SERVICE BINDING", "DATABASE SCOPED CONFIGURATION", "DATABASE EVENT SESSION", "COLUMN ENCRYPTION KEY", "COLUMN MASTER KEY",
+         "EXTERNAL LANGUAGE", "EXTERNAL LIBRARY", "SENSITIVITY CLASSIFICATION"];
+
+    /// <summary>What a CREATE makes: an object's kind, or an index's UNIQUE, CLUSTERED or NONCLUSTERED.</summary>
+    internal static readonly IReadOnlyList<string> CreateKindKeywords =
+        ["TABLE", "VIEW", "PROCEDURE", "PROC", "FUNCTION", "TRIGGER", "INDEX", "UNIQUE", "CLUSTERED", "NONCLUSTERED", "OR ALTER", "SCHEMA", "DATABASE",
+         "LOGIN", "USER", "ROLE", "TYPE", "SYNONYM", "SEQUENCE", "STATISTICS", "COLUMNSTORE INDEX", "PRIMARY XML INDEX", "XML INDEX", "SPATIAL INDEX",
+         "FULLTEXT INDEX", "FULLTEXT CATALOG", "APPLICATION ROLE", "SERVER ROLE", "DEFAULT", "RULE", "AGGREGATE", "ASSEMBLY", "CERTIFICATE",
+         "ASYMMETRIC KEY", "SYMMETRIC KEY", "MASTER KEY", "CREDENTIAL", "DATABASE SCOPED CREDENTIAL", "EXTERNAL TABLE", "EXTERNAL DATA SOURCE",
+         "EXTERNAL FILE FORMAT", "EVENT NOTIFICATION", "EVENT SESSION", "PARTITION FUNCTION", "PARTITION SCHEME", "QUEUE", "SERVICE", "CONTRACT",
+         "MESSAGE TYPE", "ROUTE", "ENDPOINT", "SECURITY POLICY", "SERVER AUDIT", "SERVER AUDIT SPECIFICATION", "DATABASE AUDIT SPECIFICATION",
+         "XML SCHEMA COLLECTION", "WORKLOAD GROUP", "RESOURCE POOL", "JSON INDEX", "VECTOR INDEX", "SELECTIVE XML INDEX", "COLUMN MASTER KEY",
+         "COLUMN ENCRYPTION KEY", "EXTERNAL LIBRARY", "EXTERNAL LANGUAGE", "EXTERNAL RESOURCE POOL", "EXTERNAL MODEL", "AVAILABILITY GROUP",
+         "BROKER PRIORITY", "REMOTE SERVICE BINDING", "DATABASE ENCRYPTION KEY", "FULLTEXT STOPLIST", "SEARCH PROPERTY LIST", "CRYPTOGRAPHIC PROVIDER"];
+
+    /// <summary>A securable's class after `ALTER AUTHORIZATION ON`.</summary>
+    internal static readonly IReadOnlyList<string> AuthorizationClassKeywords =
+        ["OBJECT::", "SCHEMA::", "DATABASE::", "TYPE::", "ASSEMBLY::", "ROLE::", "CERTIFICATE::", "ASYMMETRIC KEY::", "SYMMETRIC KEY::",
+         "FULLTEXT CATALOG::", "XML SCHEMA COLLECTION::", "MESSAGE TYPE::", "CONTRACT::", "SERVICE::", "ROUTE::", "REMOTE SERVICE BINDING::",
+         "ENDPOINT::", "SERVER ROLE::", "AVAILABILITY GROUP::", "FULLTEXT STOPLIST::", "SEARCH PROPERTY LIST::", "EXTERNAL LANGUAGE::"];
+
+    /// <summary>A DBCC command after DBCC.</summary>
+    internal static readonly IReadOnlyList<string> DbccCommandKeywords =
+        ["CHECKDB", "CHECKTABLE", "CHECKALLOC", "CHECKCATALOG", "CHECKCONSTRAINTS", "CHECKFILEGROUP", "CHECKIDENT", "CLEANTABLE", "CLONEDATABASE",
+         "DROPCLEANBUFFERS", "FREEPROCCACHE", "FREESESSIONCACHE", "FREESYSTEMCACHE", "HELP", "INPUTBUFFER", "OPENTRAN", "OUTPUTBUFFER", "PROCCACHE",
+         "SHOW_STATISTICS", "SHRINKDATABASE", "SHRINKFILE", "SQLPERF", "TRACEOFF", "TRACEON", "TRACESTATUS", "UPDATEUSAGE", "USEROPTIONS", "DBREINDEX", "INDEXDEFRAG", "SHOWCONTIG"];
+
+    /// <summary>A DBCC command's WITH options.</summary>
+    internal static readonly IReadOnlyList<string> DbccOptionKeywords =
+        ["NO_INFOMSGS", "ALL_ERRORMSGS", "TABLERESULTS", "TABLOCK", "PHYSICAL_ONLY", "DATA_PURITY", "EXTENDED_LOGICAL_CHECKS", "ESTIMATEONLY", "MAXDOP",
+         "COUNT_ROWS", "NO_STATISTICS", "NO_QUERYSTORE", "VERIFY_CLONEDB", "BACKUP_CLONEDB", "SERVICEBROKER", "STAT_HEADER", "DENSITY_VECTOR",
+         "HISTOGRAM", "STATS_STREAM", "MARK_IN_USE_FOR_REMOVAL", "WAIT_AT_LOW_PRIORITY", "ALL_CONSTRAINTS"];
+
+    /// <summary>
+    /// A collation's name after COLLATE: the defaults and the common Windows and SQL collations. Every collation that is a prefix of a
+    /// listed one is listed too, since the list is keyword-only and Enter would otherwise turn a typed `..._BIN2` into `..._BIN2_UTF8`.
+    /// </summary>
+    internal static readonly IReadOnlyList<string> CollationKeywords =
+        ["DATABASE_DEFAULT", "CATALOG_DEFAULT", "Latin1_General_CI_AS", "Latin1_General_CS_AS", "Latin1_General_CI_AI", "Latin1_General_CS_AI",
+         "Latin1_General_BIN", "Latin1_General_BIN2", "Latin1_General_100_CI_AS", "Latin1_General_100_CS_AS", "Latin1_General_100_CI_AI",
+         "Latin1_General_100_CI_AS_SC", "Latin1_General_100_CI_AS_SC_UTF8", "Latin1_General_100_CI_AI_SC", "Latin1_General_100_CI_AI_SC_UTF8",
+         "Latin1_General_100_BIN", "Latin1_General_100_BIN2", "Latin1_General_100_BIN2_UTF8", "SQL_Latin1_General_CP1_CI_AS",
+         "SQL_Latin1_General_CP1_CS_AS", "SQL_Latin1_General_CP1_CI_AI", "French_CI_AS", "German_PhoneBook_CI_AS", "Modern_Spanish_CI_AS",
+         "Japanese_CI_AS", "Chinese_PRC_CI_AS", "Cyrillic_General_CI_AS", "Turkish_CI_AS"];
+
+    /// <summary>What may follow BEGIN besides a block's first statement: a transaction.</summary>
+    internal static readonly IReadOnlyList<string> BeginTransactionKeywords = ["TRANSACTION", "TRAN", "DISTRIBUTED TRANSACTION"];
 
     /// <summary>A query hint inside `OPTION (`.</summary>
     internal static readonly IReadOnlyList<string> QueryHintKeywords =
@@ -82,7 +138,6 @@ internal static class TsqlCatalog
          "NOEXEC", "PARSEONLY", "FORCEPLAN", "CONTEXT_INFO", "QUERY_GOVERNOR_COST_LIMIT", "CURSOR_CLOSE_ON_COMMIT", "ANSI_DEFAULTS", "ANSI_NULL_DFLT_ON",
          "ANSI_NULL_DFLT_OFF"];
 
-    /// <summary>A database option after `ALTER DATABASE db SET`.</summary>
     /// <summary>CREATE and ALTER LOGIN's WITH options.</summary>
     internal static readonly IReadOnlyList<string> LoginOptionKeywords =
         ["PASSWORD", "DEFAULT_DATABASE", "DEFAULT_LANGUAGE", "CHECK_EXPIRATION", "CHECK_POLICY", "CREDENTIAL", "NO CREDENTIAL", "SID", "NAME"];
@@ -97,6 +152,7 @@ internal static class TsqlCatalog
         "VERBOSE_TRUNCATION_WARNINGS", "ACCELERATED_PLAN_FORCING", "ASYNC_STATS_UPDATE_WAIT_AT_LOW_PRIORITY",
     ];
 
+    /// <summary>A database option after `ALTER DATABASE db SET` or a comma between its options.</summary>
     internal static readonly IReadOnlyList<string> DatabaseOptionKeywords =
         ["RECOVERY", "READ_ONLY", "READ_WRITE", "SINGLE_USER", "MULTI_USER", "RESTRICTED_USER", "ONLINE", "OFFLINE", "EMERGENCY", "COMPATIBILITY_LEVEL",
          "AUTO_CLOSE", "AUTO_SHRINK", "AUTO_CREATE_STATISTICS", "AUTO_UPDATE_STATISTICS", "AUTO_UPDATE_STATISTICS_ASYNC", "QUERY_STORE",

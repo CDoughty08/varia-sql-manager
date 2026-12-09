@@ -251,7 +251,7 @@ internal sealed class ExecutionEventBatcher : IDisposable
             }
             pendingStatuses[key] = new NodeStatusItem(
                 executableId: string.IsNullOrWhiteSpace(executableId) ? null : Clip(executableId!, MaxSourceChars),
-                refId: string.IsNullOrWhiteSpace(refId) ? null : Clip(refId!, 1024),
+                refId: string.IsNullOrWhiteSpace(refId) ? null : Clip(refId!, 4096),
                 name: string.IsNullOrWhiteSpace(name) ? null : Clip(name!, MaxSourceChars),
                 status: status,
                 durationMs: durationMs,

@@ -87,7 +87,7 @@ public static class VariaLayoutSerializer
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         WriteIndented = true,
         NewLine = "\n",
-        MaxDepth = 32,
+        MaxDepth = 64,
     };
 
     /// <summary>
@@ -289,7 +289,7 @@ public static class VariaLayoutSerializer
                 }
                 foreach (var memberId in instance.MemberIds)
                 {
-                    if (string.IsNullOrWhiteSpace(memberId) || memberId.Length > 1024 || memberId.Contains('\0'))
+                    if (string.IsNullOrWhiteSpace(memberId) || memberId.Length > 4096 || memberId.Contains('\0'))
                     {
                         throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Blueprint instance contains an invalid memberId.");
                     }
@@ -315,7 +315,7 @@ public static class VariaLayoutSerializer
     {
         foreach (var ann in canvas.Annotations)
         {
-            if (ann.ParentId is not null && (ann.ParentId.Length > 1024 || ann.ParentId.Contains('\0')))
+            if (ann.ParentId is not null && (ann.ParentId.Length > 4096 || ann.ParentId.Contains('\0')))
             {
                 throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Canvas annotation 'parentId' is invalid.");
             }
