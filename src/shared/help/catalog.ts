@@ -96,6 +96,7 @@ export const guideCatalog = {
     keywords: [
       'SSIS', 'SSIS Studio', 'SSDT', 'Visual Studio', 'round-trip', 'compatibility', 'DTExec', 'DPAPI', '27123',
       'Toolbox', 'dtsx', 'dtproj', 'sln', 'slnx', 'ispac', 'SSISDB', 'Control Flow', 'Data Flow',
+      'Properties', 'Property Grid', 'ProtectionLevel',
       'Column Lineage', 'Schema Propagation', 'Expression Editor', 'Script Task', 'Linked Scripts', 'shared-scripts',
       'Solution Library', 'Blueprint', 'Roslyn', 'Workspace Trust', 'Clean Git', 'Vault',
       'Pause at Start', 'Data Viewer', 'Solution Search', 'Find All References',
@@ -127,6 +128,8 @@ export const guideCatalog = {
       { id: 'ssisStudio.manageRemoteHosts', context: 'workbench' },
       { id: 'ssisStudio.closeSolution', context: 'workbench' },
       { id: 'ssisCanvas.editScript', context: 'ssisStudio' },
+      { id: 'ssisWindow.properties', context: 'ssisStudio' },
+      { id: 'ssisWindow.columnLineage', context: 'ssisStudio' },
       { id: 'ssisCanvas.saveAsBlueprint', context: 'ssisStudio' },
       { id: 'ssisCanvas.insertBlueprint', context: 'ssisStudio' },
       { id: 'ssisCanvas.detachScriptToLocalCopy', context: 'ssisStudio' },
