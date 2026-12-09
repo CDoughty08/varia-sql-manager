@@ -613,7 +613,7 @@ async function askReadOnly(path: string): Promise<'saveAs' | 'overwrite' | 'canc
 async function askUnicode(name: string, codePage: string): Promise<boolean> {
   const { response } = await pageDialog((window, signal) => dialog.showMessageBox(window, {
     type: 'question', title: 'Save as Unicode', message: `${name} was read as ${codePage}.`,
-    detail: 'Varia SQL Manager saves only Unicode. Save it as UTF-8 with a byte order mark, which SSMS and other tools read correctly?',
+    detail: 'Varia SQL Manager saves only Unicode. Save it as UTF-8 with a byte order mark, which other tools read correctly?',
     buttons: ['Save as UTF-8', 'Cancel'], defaultId: 0, cancelId: 1, noLink: true, signal
   }), { response: 1, checkboxChecked: false }, true)
   return response === 0

@@ -15,6 +15,11 @@ import { activityFilterSchema } from '../src/shared/activity/schema'
 import { defaultRules, keybindingLabel, platforms, reservedReason } from '../src/shared/commands/keybindings'
 
 describe('activity monitor catalogue', () => {
+  it('describes columns, series and the docs on their own terms, without comparing them to SSMS', () => {
+    const notes = [...activityTables.flatMap(id => tableSpecs[id].columns.map(column => column.note)), ...Object.values(seriesSpecs).map(spec => spec.note)]
+    expect(notes.filter(note => /\bSSMS\b/.test(note))).toEqual([])
+    expect(renderActivityMonitorDocs()).not.toMatch(/\bSSMS\b/)
+  })
   it('declares one live source with SSMS\'s panes in SSMS\'s order and four probes, each pane fed by its probe', () => {
     expect([activitySource, activityPoolSuffix]).toEqual(['activity', ' - Activity Monitor'])
     expect(activityProbes).toEqual(['activity.overview', 'activity.sessions', 'activity.resources', 'activity.queries'])
@@ -91,7 +96,7 @@ describe('activity monitor catalogue', () => {
   it('keeps the Sessions columns DBAs need visible: Blocked By, Host, Application and Elapsed', () => {
     const visible = tableSpecs.sessions.columns.filter(column => column.visible).map(column => column.caption)
     for (const caption of ['Session ID', 'Status', 'Blocked By', 'Head Blocker', 'Blocking', 'Host Name', 'Application', 'Elapsed (s)', 'Open Transactions', 'Wait Type']) expect(visible).toContain(caption)
-    expect(tableSpecs.sessions.columns.find(column => column.id === 'openTransactions')).toMatchObject({ parity: 'fix', type: 'int', unit: 'count' })
+    expect(tableSpecs.sessions.columns.find(column => column.id === 'openTransactions')).toMatchObject({ type: 'int', unit: 'count' })
   })
   it('lists the document\'s commands with the titles and keys the commands catalogue gives them', () => {
     expect(Object.keys(documentCommands)).toEqual(commandIds.filter(id => id.startsWith('activity.')))

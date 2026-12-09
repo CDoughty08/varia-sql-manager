@@ -145,7 +145,6 @@ describe('settings catalogue', () => {
     entries.forEach((entry, index) => {
       const def = scriptingOptionDefs[index]
       expect([entry.label, entry.description, entry.default, entry.group, entry.type]).toEqual([def.label, def.description, def.default, scriptingOptionGroupLabels[def.group], def.type])
-      expect(entry.ssmsDefault).toBe('docsDefault' in def ? def.docsDefault : undefined)
       expect(entry.disabledWhen).toBe('disabledWhen' in def ? 'objectExplorer.scripting.' + def.disabledWhen : undefined)
     })
     expect(scriptingOptionsFrom(defaultSettings)).toEqual(defaultScriptingOptions)
@@ -193,6 +192,14 @@ describe('settings catalogue', () => {
     expect(commandTitle('explorer.selectTopRows', { ...defaultSettings, 'objectExplorer.selectTopRows': 50 })).toBe('Select Top 50 Rows')
     expect(commandTitle('explorer.selectTopRows', { ...defaultSettings, 'objectExplorer.selectTopRows': 'x' as unknown as number })).toBe('Select Top 1000 Rows')
     expect(commandTitle('file.save', { ...defaultSettings, 'objectExplorer.selectTopRows': 50 })).toBe('Save')
+  })
+  it('describes settings on their own terms, without comparing them to SSMS', () => {
+    const texts = [
+      ...settingPages.flatMap(page => [page.title, page.description ?? '', ...(page.sections ?? []).flatMap(section => [section.label, section.description ?? ''])]),
+      ...settingDefs.flatMap(def => [def.label, def.title ?? '', def.description, def.hint ?? '', ...def.type === 'enum' ? def.values.map(item => item.label) : []])
+    ]
+    expect(texts.filter(text => /\bSSMS\b/.test(text))).toEqual([])
+    expect(renderSettingsDocs()).not.toMatch(/\bSSMS\b/)
   })
   it('keeps docs/settings.md in sync', async () => {
     await expect(renderSettingsDocs()).toMatchFileSnapshot('../docs/settings.md')

@@ -220,7 +220,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
       </>}
     <span className="visually-hidden" role="status">{staged ? `${plural(staged, 'shortcut change')} staged` : ''}</span>
     {sheet?.kind === 'resetAll' && <Sheet title="Reset all shortcuts?" onCancel={() => setSheet(undefined)}>
-      <p>This removes your {plural(reset.here, 'change')} on {platformTitles[platform]} and restores SSMS's defaults.{reset.gestures ? ' Mouse gestures reset too.' : ''}{reset.elsewhere && !sheet.everywhere ? ` ${plural(reset.elsewhere, 'entry', 'entries')} for other platforms stay in the file.` : ''}</p>
+      <p>This removes your {plural(reset.here, 'change')} on {platformTitles[platform]} and restores the defaults.{reset.gestures ? ' Mouse gestures reset too.' : ''}{reset.elsewhere && !sheet.everywhere ? ` ${plural(reset.elsewhere, 'entry', 'entries')} for other platforms stay in the file.` : ''}</p>
       {reset.elsewhere > 0 && <label className="shortcuts-check"><input type="checkbox" checked={sheet.everywhere} onChange={event => setSheet({ kind: 'resetAll', everywhere: event.target.checked })} />Also remove entries for other platforms</label>}
       <p className="shortcuts-muted">Nothing changes until you choose OK in Options.</p>
       <div className="shortcuts-sheet-actions">

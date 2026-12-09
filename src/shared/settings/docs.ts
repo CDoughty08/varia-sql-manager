@@ -26,7 +26,6 @@ function notes(def: SettingDef): string {
   const parts = [def.description]
   if (def.hint) parts.push(`Shown after the field: ${def.hint}.`)
   if (def.title) parts.push(`Named "${def.title}" outside its section.`)
-  if (def.varia) parts.push('Not in SSMS.')
   if (def.hidden) parts.push('Not shown in Options.')
   if (def.disabledWhen) parts.push(`Greyed while ${code(def.disabledWhen)} is True.`)
   if (def.enabledBy) parts.push(`Greyed while ${code(def.enabledBy)} is False.`)
@@ -43,9 +42,9 @@ function pageSection(page: SettingPage): string {
   const sections = page.sections ?? []
   const sectionList = sections.length ? 'Sections: ' + sections.map(section => section.description ? `**${section.label}** (${section.description.replace(/\.$/, '')})` : `**${section.label}**`).join(', ') + '.' : ''
   const ordered = sections.length ? sections.flatMap(section => defs.filter(def => def.group === section.label)) : defs
-  const rows = ordered.map(def => [...sections.length ? [def.group ?? ''] : [], code(def.key), def.label, typeText(def), valueText(def, def.default), def.ssmsDefault === undefined ? '' : valueText(def, def.ssmsDefault),
+  const rows = ordered.map(def => [...sections.length ? [def.group ?? ''] : [], code(def.key), def.label, typeText(def), valueText(def, def.default),
     def.platforms ? def.platforms.join(', ') : 'All', applies[def.applies ?? 'immediately'], notes(def)])
-  const header = [...sections.length ? ['Section'] : [], 'Setting key', 'Label', 'Type and bounds', 'Default', 'SSMS default', 'Platforms', 'Applies', 'What it changes']
+  const header = [...sections.length ? ['Section'] : [], 'Setting key', 'Label', 'Type and bounds', 'Default', 'Platforms', 'Applies', 'What it changes']
   return [`### ${breadcrumb(page)}`, intro, sectionList, rows.length ? table(header, rows) : '_No settings yet._']
     .filter(Boolean).join('\n\n')
 }
@@ -76,11 +75,9 @@ export function renderSettingsDocs(): string {
 
 <!-- Generated from src/shared/settings/. Regenerate with: npx vitest run tests/settings-catalog.test.ts -u -->
 
-Tools › Options, as SSMS 22 lays it out. Every setting is declared once in \`src/shared/settings/\` (pages in
-\`pages.ts\`, one file per area, aggregated by \`catalog.ts\`); defaults, bounds and the zod schemas main and the renderer
-validate with are built from those declarations. Settings marked "Not in SSMS" sit on the nearest SSMS page. Where
-SSMS's default differs, the SSMS default column gives it; "not verified" means SSMS 22's default could not be confirmed
-from Microsoft's documentation, so Varia keeps its own.
+Settings are edited in Tools › Options. Every setting is declared once in \`src/shared/settings/\` (pages in \`pages.ts\`, one file per area,
+aggregated by \`catalog.ts\`); defaults, bounds and the zod schemas main and the renderer validate with are built from
+those declarations.
 
 ## Pages
 

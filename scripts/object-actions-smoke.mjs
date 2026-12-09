@@ -1732,7 +1732,7 @@ try {
   await expect(setPassword).toBeChecked()
   await expect(keep).not.toBeChecked()
   await expect(unlockDialog('Locked')).toContainText('Locked out since 2026-11-02 21:07:12 (server time) after 10 failed sign-ins.')
-  await expect(how).toContainText('Opens Login Properties, where a new password unlocks the login, as in SSMS.')
+  await expect(how).toContainText('Opens Login Properties, where a new password unlocks the login. It also')
   await expect(how).toContainText("This clears the login's password history.")
   const unlockScripts = (await stubCalls('actions.script')).length
   await unlockDialog('Locked').getByRole('button', { name: 'Script', exact: true }).click()

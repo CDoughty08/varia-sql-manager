@@ -18,6 +18,9 @@ function keyboardReachable(id: Parameters<typeof commandDescriptor>[0], platform
 }
 
 describe('gesture catalogue', () => {
+  it('explains locked gestures without comparing them to SSMS', () => {
+    for (const id of gestureIds) expect(gestureDescriptor(id).locked ?? '', id).not.toMatch(/\bSSMS\b/)
+  })
   it('declares each gesture consistently', () => {
     for (const id of gestureIds) {
       const gesture = gestureDescriptor(id)

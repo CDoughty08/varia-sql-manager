@@ -182,9 +182,9 @@ export function patchFrom(stored: SettingsValues, draft: SettingsValues): Settin
   for (const key of Object.keys(stored) as SettingKey[]) if (draft[key] !== stored[key]) patch[key] = draft[key]
   return patch as SettingsPatch
 }
-/** The description pane's notes for a row: when a change applies, and whether SSMS has the option. */
+/** The description pane's notes for a row: when a change applies. */
 export function rowNotes(def: SettingDef): string[] {
-  return [def.applies === 'nextExecution' ? 'Applies to the next execution.' : def.applies === 'newConnections' ? 'Applies to new connections.' : '', def.varia ? 'Not in SSMS.' : ''].filter(Boolean)
+  return [def.applies === 'nextExecution' ? 'Applies to the next execution.' : def.applies === 'newConnections' ? 'Applies to new connections.' : ''].filter(Boolean)
 }
 export const draftFrom = (values: SettingsValues): OptionsDraft => ({ ...defaultSettings, ...values })
 /**

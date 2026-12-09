@@ -244,7 +244,7 @@ export function buildExecutePackageScript(action: SsisExecutePackage): string {
   }
 
   lines.push(
-    '-- Optional: uncomment to wait synchronously until the package completes (as in SSMS scripts):',
+    '-- Optional: uncomment to wait synchronously until the package completes:',
     '-- DECLARE @synchronized smallint = 1;',
     `-- EXEC ${db}.[catalog].[set_execution_parameter_value] @execution_id, @object_type = 50, @parameter_name = N'SYNCHRONIZED', @parameter_value = @synchronized;`
   )

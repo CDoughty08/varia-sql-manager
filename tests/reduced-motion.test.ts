@@ -41,7 +41,7 @@ async function setup(seed: Partial<Record<typeof key, boolean>>, matches: boolea
 describe('reduced motion', () => {
   it('is an Environment › General option, off by default', () => {
     const def = settingDefs.find(entry => entry.key === key)
-    expect(def).toMatchObject({ page: 'environment.general', type: 'boolean', default: false, varia: true, label: 'Reduce motion when the system asks' })
+    expect(def).toMatchObject({ page: 'environment.general', type: 'boolean', default: false, label: 'Reduce motion when the system asks' })
     expect(defaultSettings[key]).toBe(false)
   })
   it('plays every animation by default, even when the system asks for reduced motion', async () => {

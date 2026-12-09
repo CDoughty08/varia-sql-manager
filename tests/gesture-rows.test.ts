@@ -41,7 +41,7 @@ describe('gesture rows', () => {
     const ret = gestureRows(draft(), 'darwin', '').find(row => row.id === 'popout.returnToMain')!
     expect([ret.label, ret.options.map(option => option.label), ret.keyboard]).toEqual(['⌘ Double-click', ['⌘', '⌥', '⇧', 'None'], ['pane.moveToMainWindow', 'editor.moveToMainWindow']])
     const fit = rows.find(row => row.id === 'grid.fitColumn')!
-    expect([fit.source, fit.options, fit.locked, fit.keyboard]).toEqual(['builtin', [], 'Double-clicking a column border fits it, as in SSMS; Fit Column in the grid menu also works from the keyboard.', ['output.fitColumn']])
+    expect([fit.source, fit.options, fit.locked, fit.keyboard]).toEqual(['builtin', [], 'Double-clicking a column border fits it; Fit Column in the grid menu also works from the keyboard.', ['output.fitColumn']])
     const rename = rows.find(row => row.id === 'documentTabs.rename')!
     expect([rename.kind, rename.options, rename.locked]).toEqual(['pointerCommand', [], expect.stringContaining('F2 renames')])
     expect(rows.find(row => row.id === 'documentTabs.newQuery')).toMatchObject({ scopeTitle: 'Document Tabs', kind: 'fixed', label: 'Double-click', keyboard: ['file.new'], problems: [] })

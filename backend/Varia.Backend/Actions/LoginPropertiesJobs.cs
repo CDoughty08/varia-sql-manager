@@ -15,7 +15,7 @@ internal sealed partial class ActionService
     internal const string LoginOptionsStep = "Change the login's options";
     internal const string LoginPasswordStep = "Change the password";
     /// <summary>Starts the message of a failure or Stop after a step completed: the statements run one by one, as in SSMS.</summary>
-    internal const string LoginChangedMessage = "The login was changed only in part: its steps run one by one, as in SSMS, and list what completed.";
+    internal const string LoginChangedMessage = "The login was changed only in part: its steps run one by one, and the steps show which completed.";
 
     /// <summary>Re-validates loginPropertiesSchema (src/shared/actions/schema.ts) and, on execute, its identity and secrets: a login
     /// target that offers Properties; only the changed options (names of at most 128 UTF-16 units; CHECK_EXPIRATION ON never with

@@ -177,12 +177,12 @@ describe('Options OK', () => {
     // Nothing changed outside: the same draft comes back.
     expect(followValues(draft, after, after)).toBe(draft)
   })
-  it('notes when a change applies and whether SSMS has the option', () => {
+  it('notes when a change applies', () => {
     expect(rowNotes(settingDef('queryExecution.executionTimeout'))).toEqual(['Applies to the next execution.'])
-    expect(rowNotes(settingDef('queryExecution.stopOnError'))).toEqual(['Applies to the next execution.', 'Not in SSMS.'])
+    expect(rowNotes(settingDef('queryExecution.stopOnError'))).toEqual(['Applies to the next execution.'])
     expect(rowNotes(settingDef('textEditor.sql.wordWrap'))).toEqual([])
-    expect(rowNotes(settingDef('queryResults.grid.memoryLimitGiB'))).toEqual(['Not in SSMS.'])
-    expect(rowNotes(settingDef('queryResults.grid.maxRows'))).toEqual(['Applies to the next execution.', 'Not in SSMS.'])
+    expect(rowNotes(settingDef('queryResults.grid.memoryLimitGiB'))).toEqual([])
+    expect(rowNotes(settingDef('queryResults.grid.maxRows'))).toEqual(['Applies to the next execution.'])
   })
 })
 
