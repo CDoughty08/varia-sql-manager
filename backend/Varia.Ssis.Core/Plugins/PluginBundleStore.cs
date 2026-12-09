@@ -751,9 +751,7 @@ public sealed class PluginBundleStore
         }
 
         var json = JsonSerializer.Serialize(lockFile, PluginManifestValidator.JsonOptions) + "\n";
-        var tmpPath = lockPath + ".tmp-" + Guid.NewGuid().ToString("N");
-        File.WriteAllText(tmpPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        File.Move(tmpPath, lockPath, overwrite: true);
+        SsisAtomicFile.WriteUtf8Atomic(lockPath, json);
     }
 
     private static bool IsLockEntryMatching(

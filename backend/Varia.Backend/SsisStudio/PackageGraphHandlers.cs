@@ -994,29 +994,8 @@ internal static class PackageGraphMapper
             throw new RequestException("INVALID_PARAMS", $"{name} must be between {min} and {max}.");
     }
 
-    public static void WriteTextAtomic(string canonicalRoot, string targetPath, string content)
-    {
-        var safeTarget = SsisPathGuard.ResolveContainedPath(canonicalRoot, targetPath);
-        var dir = Path.GetDirectoryName(safeTarget);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            var safeDir = SsisPathGuard.ResolveContainedPath(canonicalRoot, dir, allowRoot: true);
-            Directory.CreateDirectory(safeDir);
-        }
-        var tempPath = safeTarget + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(tempPath, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            File.Move(tempPath, safeTarget, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(tempPath))
-            {
-                try { File.Delete(tempPath); } catch (IOException) { }
-            }
-        }
-    }
+    public static void WriteTextAtomic(string canonicalRoot, string targetPath, string content) =>
+        SsisAtomicFile.WriteUtf8ContainedAtomic(canonicalRoot, targetPath, content, createDirectory: true);
 
     public static (DtsxPackage Package, string? PasswordUsed) LoadPackageForEditing(
         SsisStudioWorkspaceState state,
@@ -1071,7 +1050,7 @@ internal static class PackageGraphMapper
             {
                 try
                 {
-                    var existingNode = JsonNode.Parse(File.ReadAllText(safePath, Encoding.UTF8)) as JsonObject;
+                    var existingNode = JsonNode.Parse(SsisAtomicFile.ReadAllTextShared(safePath)) as JsonObject;
                     var freshNode = JsonNode.Parse(freshJson) as JsonObject;
                     if (existingNode is not null && freshNode is not null)
                     {
@@ -1122,7 +1101,7 @@ internal sealed class LoadPackageGraphHandler(SsisStudioWorkspaceState state) : 
 {
     public string MethodName => "ssisStudio.loadPackageGraph";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioLoadPackageGraphArgs>(parameters, json);
@@ -1137,6 +1116,9 @@ internal sealed class LoadPackageGraphHandler(SsisStudioWorkspaceState state) : 
         var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
         if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
+
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
 
         var (package, _) = PackageGraphMapper.LoadPackageForEditing(
             state,
@@ -1157,7 +1139,7 @@ internal sealed class LoadPackageGraphHandler(SsisStudioWorkspaceState state) : 
             EventHandlers: package.EventHandlers.Select(PackageGraphMapper.ToEventHandlerDto).ToList(),
             Layout: PackageGraphMapper.ToLayoutDto(sidecar));
 
-        return Task.FromResult<object>(result);
+        return result;
     }
 }
 
