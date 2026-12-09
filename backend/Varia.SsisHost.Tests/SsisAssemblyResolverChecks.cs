@@ -211,7 +211,78 @@ internal static class SsisAssemblyResolverChecks
                 fanoutResolver.GetActiveProbeDirectories().Count <= SsisAssemblyResolver.MaxTotalProbeDirs,
                 $"SsisAssemblyResolver caps total probe directories at {SsisAssemblyResolver.MaxTotalProbeDirs} (got {fanoutResolver.GetActiveProbeDirectories().Count})");
 
-            // 10. Live Windows x64 band 17.0 probe (runs when SQL Server 2025 is installed on the test machine).
+            // 10. IDE UI assembly probing (SSMS/VS CommonExtensions\Microsoft\SSIS\<band>\UI, unversioned SSIS, VS Extensions, PublicAssemblies)
+            //     resolves 17.0.0.0 requests against 17.100.0.0 UI DLLs and prefers same-major over higher-major.
+            var ideRoot = Path.Combine(tempRoot, "SSMS22", "Release", "Common7", "IDE");
+            var ideUiDir = Path.Combine(ideRoot, "CommonExtensions", "Microsoft", "SSIS", "170", "UI");
+            var ideSsisDir = Path.Combine(ideRoot, "CommonExtensions", "Microsoft", "SSIS");
+            var idePubDir = Path.Combine(ideRoot, "PublicAssemblies");
+            Directory.CreateDirectory(ideUiDir);
+            Directory.CreateDirectory(ideSsisDir);
+            Directory.CreateDirectory(idePubDir);
+            var fakeSqlTaskUi = Path.Combine(ideUiDir, "Microsoft.SqlServer.SQLTaskUI.dll");
+            var fakeDtsDesign = Path.Combine(ideSsisDir, "Microsoft.SqlServer.Dts.Design.dll");
+            var fakeGridControl = Path.Combine(ideRoot, "Microsoft.SqlServer.GridControl.dll");
+            File.WriteAllBytes(fakeSqlTaskUi, Array.Empty<byte>());
+            File.WriteAllBytes(fakeDtsDesign, Array.Empty<byte>());
+            File.WriteAllBytes(fakeGridControl, Array.Empty<byte>());
+            metadata[fakeSqlTaskUi] = MakeName("Microsoft.SqlServer.SQLTaskUI", new Version(17, 100, 0, 0), ProcessorArchitecture.MSIL, msPkt);
+            metadata[fakeDtsDesign] = MakeName("Microsoft.SqlServer.Dts.Design", new Version(17, 100, 0, 0), ProcessorArchitecture.MSIL, msPkt);
+            metadata[fakeGridControl] = MakeName("Microsoft.SqlServer.GridControl", new Version(22, 200, 0, 0), ProcessorArchitecture.MSIL, msPkt);
+
+            var ideLoaded = new List<string>();
+            var ideResolver = new SsisAssemblyResolver(
+                resolveBandRoot: folder => folder == "170" ? bandRoot : null,
+                resolveIdeRoots: () => new[] { ideRoot },
+                readAssemblyName: path => metadata.TryGetValue(path, out var n) ? n : null,
+                loadFromPath: path => { ideLoaded.Add(path); return sentinelAssembly; },
+                loadByStrongName: _ => null,
+                getLoadedAssemblies: () => Array.Empty<Assembly>(),
+                canonicalizePath: Path.GetFullPath);
+            ideResolver.ActivateBand("17.0", registerAppDomainHook: false);
+            var rSqlTaskUi = ideResolver.Resolve("Microsoft.SqlServer.SQLTaskUI, Version=17.0.0.0, Culture=Neutral, PublicKeyToken=89845dcd8080cc91");
+            var rDtsDesign = ideResolver.Resolve("Microsoft.SqlServer.Dts.Design, Version=17.0.0.0, Culture=Neutral, PublicKeyToken=89845dcd8080cc91");
+            var rGridCtrl = ideResolver.Resolve("Microsoft.SqlServer.GridControl, Version=22.200.0.0, Culture=Neutral, PublicKeyToken=89845dcd8080cc91");
+            check(
+                rSqlTaskUi == sentinelAssembly && rDtsDesign == sentinelAssembly && rGridCtrl == sentinelAssembly
+                && ideLoaded.SequenceEqual(new[] { fakeSqlTaskUi, fakeDtsDesign, fakeGridControl }),
+                "SsisAssemblyResolver resolves SSIS WinForms UI (17.0.0.0 -> 17.100.0.0), Dts.Design, and transitive IDE DLLs from x64 IDE roots");
+
+            // H2: Cross-band SSIS assembly rejection — a 16.0 session must NOT load 17.100.0.0 Dts.Design from unversioned SSMS 22 folder.
+            ideLoaded.Clear();
+            ideResolver.ActivateBand("16.0", registerAppDomainHook: false);
+            var rCrossBand16 = ideResolver.Resolve("Microsoft.SqlServer.Dts.Design, Version=16.0.0.0, Culture=Neutral, PublicKeyToken=89845dcd8080cc91");
+            check(rCrossBand16 is null && ideLoaded.Count == 0,
+                "SsisAssemblyResolver refuses to load 17.100.0.0 SSIS assembly from unversioned IDE folder for a 16.0 request");
+
+            // L4: Same-major preference (17.100.0.0 over 22.200.0.0 for non-SSIS-PKT 17.0.0.0) & allowPeVerifiedNone gating & locale dir skipping.
+            var fakeThirdParty17 = Path.Combine(ideUiDir, "ThirdParty.Helper.dll");
+            var fakeThirdParty22 = Path.Combine(ideRoot, "ThirdParty.Helper.dll");
+            File.WriteAllBytes(fakeThirdParty17, Array.Empty<byte>());
+            File.WriteAllBytes(fakeThirdParty22, Array.Empty<byte>());
+            metadata[fakeThirdParty17] = MakeName("ThirdParty.Helper", new Version(17, 100, 0, 0), ProcessorArchitecture.MSIL, pktA);
+            metadata[fakeThirdParty22] = MakeName("ThirdParty.Helper", new Version(22, 200, 0, 0), ProcessorArchitecture.MSIL, pktA);
+            ideLoaded.Clear();
+            ideResolver.ActivateBand("17.0", registerAppDomainHook: false);
+            var rSameMajor = ideResolver.Resolve("ThirdParty.Helper, Version=17.0.0.0, Culture=neutral, PublicKeyToken=1122334455667788");
+            check(
+                rSameMajor == sentinelAssembly && ideLoaded.SequenceEqual(new[] { fakeThirdParty17 }),
+                "SsisAssemblyResolver prefers same-major (17.100.0.0) candidate over higher-major (22.200.0.0)");
+
+            var legacyPia = MakeName("ADODB", new Version(7, 0, 3300, 0), ProcessorArchitecture.None, pktA);
+            var piaReq = new SsisAssemblyResolver.PublicKeyRequirement(SsisAssemblyResolver.PublicKeyRequirementKind.ExactToken, "1122334455667788");
+            check(
+                !SsisAssemblyResolver.IsCompatibleCandidate(legacyPia, "ADODB", piaReq, allowPeVerifiedNone: false)
+                && SsisAssemblyResolver.IsCompatibleCandidate(legacyPia, "ADODB", piaReq, allowPeVerifiedNone: true)
+                && !SsisAssemblyResolver.IsCompatibleCandidate(MakeName("ADODB", new Version(7, 0, 3300, 0), ProcessorArchitecture.X86, pktA), "ADODB", piaReq, allowPeVerifiedNone: true)
+                && SsisAssemblyResolver.IsLikelyLocaleDirectoryName("zh-Hans")
+                && SsisAssemblyResolver.IsLikelyLocaleDirectoryName("de")
+                && SsisAssemblyResolver.IsLikelyLocaleDirectoryName("1033")
+                && !SsisAssemblyResolver.IsLikelyLocaleDirectoryName("Microsoft.VisualStudio.Threading.17.x"),
+                "SsisAssemblyResolver gates ProcessorArchitecture.None behind real PE verification and skips locale-only IDE subdirs");
+
+            // 11. Live Windows x64 band 17.0 probe & live SSMS 22 Execute SQL Task WinForms UI instantiation
+            //     (runs when SQL Server 2025 + SSMS 22 are installed on the test machine).
             var pf64 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
             var sql170Dts = string.IsNullOrEmpty(pf64) ? null : Path.Combine(pf64, "Microsoft SQL Server", "170", "DTS");
             if (!string.IsNullOrEmpty(sql170Dts) && Directory.Exists(sql170Dts))
@@ -219,11 +290,13 @@ internal static class SsisAssemblyResolverChecks
                 var liveResolver = new SsisAssemblyResolver();
                 liveResolver.ActivateBand("17.0", registerAppDomainHook: false);
                 var liveDirs = liveResolver.GetActiveProbeDirectories();
+                var liveIdeDirs = liveResolver.GetActiveIdeProbeDirectories();
                 var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
                 check(
                     liveDirs.Any(d => d.EndsWith(@"170\DTS\Binn", StringComparison.OrdinalIgnoreCase))
-                    && (string.IsNullOrEmpty(pf86) || liveDirs.All(d => !d.StartsWith(pf86, StringComparison.OrdinalIgnoreCase))),
-                    $"Live SQL Server 2025 (170) probe finds x64 DTS directories ({liveDirs.Count} dirs) with zero Program Files (x86) paths");
+                    && (string.IsNullOrEmpty(pf86) || liveDirs.All(d => !d.StartsWith(pf86, StringComparison.OrdinalIgnoreCase)))
+                    && (string.IsNullOrEmpty(pf86) || liveIdeDirs.All(d => !d.StartsWith(pf86, StringComparison.OrdinalIgnoreCase))),
+                    $"Live SQL Server 2025 (170) probe finds x64 DTS ({liveDirs.Count}) and IDE ({liveIdeDirs.Count}) dirs with zero Program Files (x86) paths");
 
                 // Verify live ProbeBands() with SsisAssemblyResolver active on 17.0 does NOT falsely report 15.0/16.0 as installed.
                 SsisAssemblyResolver.Shared.ActivateBand("17.0", registerAppDomainHook: true);
@@ -237,6 +310,46 @@ internal static class SsisAssemblyResolverChecks
                     && (b15 is null || !b15.Installed || (b15.LoadedVersion?.StartsWith("15.", StringComparison.Ordinal) ?? false))
                     && (b16 is null || !b16.Installed || (b16.LoadedVersion?.StartsWith("16.", StringComparison.Ordinal) ?? false)),
                     "Live WindowsManagedDtsLocator.ProbeBands() never reports redirected 17.0 ManagedDTS as installed for 15.0 or 16.0");
+
+                // If an x64 SSMS/VS IDE with 170\UI\Microsoft.SqlServer.SQLTaskUI.dll is installed, prove the exact
+                // failing Execute SQL Task UI type loads, initializes, and returns a real WinForms Form on STA!
+                var hasLiveSqlTaskUi = liveIdeDirs.Any(d => File.Exists(Path.Combine(d, "Microsoft.SqlServer.SQLTaskUI.dll")));
+                if (hasLiveSqlTaskUi && b17 is { Installed: true })
+                {
+                    var sqlTaskUiType = Type.GetType(
+                        "Microsoft.SqlServer.Dts.Tasks.ExecuteSQLTask.SQLTaskUI, Microsoft.SqlServer.SQLTaskUI, Version=17.0.0.0, Culture=Neutral, PublicKeyToken=89845dcd8080cc91",
+                        throwOnError: true);
+                    check(sqlTaskUiType is not null,
+                        "Live SQL Server 2025 + SSMS 22 resolves ExecuteSQLTask.SQLTaskUI (17.0.0.0 -> 17.100.0.0) cleanly");
+
+                    var managedDts17 = liveLocator.LoadBand("17.0");
+                    var pkgType = managedDts17.GetType("Microsoft.SqlServer.Dts.Runtime.Package", throwOnError: true)!;
+                    using var sta = new StaDispatcher();
+                    var createdForm = sta.InvokeAsync(() =>
+                    {
+                        using var pkg = (IDisposable)Activator.CreateInstance(pkgType)!;
+                        var execs = pkgType.GetProperty("Executables")!.GetValue(pkg)!;
+                        var taskHost = execs.GetType().GetMethod("Add", new[] { typeof(string) })!.Invoke(execs, new object[] { "STOCK:SQLTask" })!;
+                        var uiInstance = Activator.CreateInstance(sqlTaskUiType!)!;
+                        var emitter = new DynamicAdapterEmitter();
+                        WinForms.VsShellThemeShim.EnsureInitialized(emitter, "17.0");
+                        var sp = new WinForms.DtsDesignServiceProvider(emitter, pkg);
+                        using var pkgSite = WinForms.DtsDesignServiceProvider.AttachTemporarySite(pkg, sp);
+                        using var taskSite = WinForms.DtsDesignServiceProvider.AttachTemporarySite(taskHost, sp);
+                        var initMethod = sqlTaskUiType!.GetMethod("Initialize")!;
+                        initMethod.Invoke(uiInstance, new object[] { taskHost, sp });
+                        var view = sqlTaskUiType.GetMethod("GetView")!.Invoke(uiInstance, null);
+                        if (view is System.Windows.Forms.Form form)
+                        {
+                            try { return !string.IsNullOrEmpty(form.Text) || form.Controls.Count > 0; }
+                            finally { form.Dispose(); }
+                        }
+                        if (view is IDisposable d) d.Dispose();
+                        return false;
+                    }).GetAwaiter().GetResult();
+                    check(createdForm,
+                        "Live SQL Server 2025 + SSMS 22 ExecuteSQLTask.SQLTaskUI.Initialize + GetView constructs a real WinForms Form on STA");
+                }
             }
         }
         finally

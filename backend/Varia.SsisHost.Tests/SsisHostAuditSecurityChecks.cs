@@ -615,6 +615,8 @@ public static class SsisHostAuditSecurityChecks
         public bool IsValidWindow(IntPtr hwnd) => false;
         public bool BringToFront(IntPtr hwnd) => false;
         public void RequestClose(IntPtr hwnd) { }
+        public IntPtr FindVisibleThreadWindow(uint nativeThreadId, IntPtr excludeHwnd) => IntPtr.Zero;
+        public IntPtr ResolveActivePopup(IntPtr hwnd) => hwnd;
     }
 
     private sealed class AlwaysInteractiveDesktopProbe : IInteractiveDesktopProbe

@@ -1419,7 +1419,35 @@ app.whenReady().then(async () => {
   })
   const winFormsCoordinator = new WinFormsModalCoordinator({
     host: ssisHost,
-    onSessionChanged: active => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-winforms-changed', active) }
+    onSessionChanged: active => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-winforms-changed', active) },
+    getOwnerBounds: () => {
+      const target = BrowserWindow.getFocusedWindow() ?? mainWindow
+      if (!target || target.isDestroyed()) return undefined
+      const dipBounds = target.getBounds()
+      // M4: Normalize Electron Per-Monitor DIPs into DPI-unaware WinForms coordinates (physical / primary scaleFactor)
+      // so mixed-DPI multi-monitor setups center WinForms dialogs over the right display.
+      if (process.platform === 'win32') {
+        try {
+          const primaryScale = screen.getPrimaryDisplay().scaleFactor || 1
+          const phys = screen.dipToScreenRect(target, dipBounds)
+          return {
+            x: Math.round(phys.x / primaryScale),
+            y: Math.round(phys.y / primaryScale),
+            width: Math.max(1, Math.round(phys.width / primaryScale)),
+            height: Math.max(1, Math.round(phys.height / primaryScale))
+          }
+        } catch {
+          return dipBounds
+        }
+      }
+      return dipBounds
+    },
+    yieldFocus: () => {
+      // H1: Only blur when an Electron window actually holds foreground focus — never blur an unfocused mainWindow
+      // (which on Windows steals foreground away from the newly opened WinForms dialog).
+      const focused = BrowserWindow.getFocusedWindow()
+      if (focused && !focused.isDestroyed() && focused.isFocused()) focused.blur()
+    }
   })
   const ssisExecutionRouter = new SsisExecutionRouter({
     onTargetsChanged: snapshot => {
