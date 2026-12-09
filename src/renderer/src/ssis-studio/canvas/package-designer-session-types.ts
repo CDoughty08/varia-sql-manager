@@ -25,10 +25,8 @@ export type PackageSubTab = 'controlFlow' | 'dataFlow' | 'eventHandlers'
 
 export type PackageGraphMeta = Pick<
   SsisPackageGraphDto,
-  'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel'
-> & {
-  readonly packageProperties?: SsisPackageGraphDto['packageProperties']
-}
+  'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel' | 'packageProperties'
+>
 
 export interface DataFlowTaskSession {
   history: DataFlowHistory

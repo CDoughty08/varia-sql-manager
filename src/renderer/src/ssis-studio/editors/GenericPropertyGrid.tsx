@@ -12,6 +12,12 @@ import {
 } from '../../../../shared/ssis-studio/editor-codecs'
 import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
+import {
+  isReservedExecutableAttrKey,
+  normalizeBooleanAttr,
+  normalizeEnumAttr,
+  validateCustomAttributeKey
+} from '../../../../shared/ssis-studio/properties'
 import Icon from '../../Icon'
 
 export interface GenericExecutablePropertyGridProps {
@@ -41,52 +47,6 @@ export default function GenericPropertyGrid(props: GenericPropertyGridProps) {
     return <GenericDataFlowGrid {...props} />
   }
   return <GenericExecutableGrid {...props} />
-}
-
-const reservedExecutableAttrLocals = new Set([
-  'refid',
-  'creationname',
-  'description',
-  'dtsid',
-  'executabletype',
-  'objectname',
-  'disabled',
-  'delayvalidation'
-])
-
-function isReservedExecutableAttrKey(key: string): boolean {
-  const trimmed = key.trim()
-  if (!trimmed) return true
-  if (trimmed.toLowerCase().startsWith('xmlns')) return true
-  const colonIdx = trimmed.indexOf(':')
-  const prefix = colonIdx >= 0 ? trimmed.slice(0, colonIdx) : ''
-  const local = colonIdx >= 0 ? trimmed.slice(colonIdx + 1) : trimmed
-  if (prefix && prefix !== 'DTS') return false
-  return reservedExecutableAttrLocals.has(local.toLowerCase())
-}
-
-const xmlNamePattern = /^(?:DTS:)?[A-Za-z_][A-Za-z0-9_.-]*$/
-
-function normalizeBooleanAttr(raw: string, fallback: string): string {
-  const norm = raw.trim().toLowerCase()
-  if (!norm) return fallback
-  if (norm === 'true' || norm === '-1' || norm === '1') return 'True'
-  if (norm === 'false' || norm === '0') return 'False'
-  return raw
-}
-
-function normalizeEnumAttr(raw: string, options: readonly string[]): { readonly value: string; readonly isCustom: boolean } {
-  const trimmed = raw.trim()
-  if (!trimmed) return { value: '', isCustom: false }
-  const lower = trimmed.toLowerCase()
-  for (const opt of options) {
-    const val = opt.split(' ')[0]!
-    const labelMatch = /\(([^)]+)\)/.exec(opt)?.[1]
-    if (val.toLowerCase() === lower || opt.toLowerCase() === lower || (labelMatch && labelMatch.toLowerCase() === lower)) {
-      return { value: val, isCustom: false }
-    }
-  }
-  return { value: trimmed, isCustom: true }
 }
 
 function GenericExecutableGrid({
@@ -160,36 +120,9 @@ function GenericExecutableGrid({
 
   const addCustomAttribute = () => {
     const k = newAttrKey.trim()
-    if (!k) {
-      setAttrError('Attribute name is required.')
-      return
-    }
-    if (isReservedExecutableAttrKey(k)) {
-      setAttrError(`'${k}' is a reserved SSIS executable attribute and cannot be added here.`)
-      return
-    }
-    if (!xmlNamePattern.test(k)) {
-      setAttrError(`'${k}' is not a valid XML attribute name (use letters, digits, _, ., -, or optional DTS: prefix).`)
-      return
-    }
-    const lower = k.toLowerCase()
-    const normalizeDts = (name: string) => {
-      const n = name.trim().toLowerCase()
-      return n.startsWith('dts:') ? n.slice(4) : n
-    }
-    const canonicalLocal = normalizeDts(k)
-    const collidesStandard = standardExecutableAttributes.some(a =>
-      a.key.toLowerCase() === lower || normalizeDts(a.key) === canonicalLocal
-    )
-    if (collidesStandard) {
-      setAttrError(`'${k}' is already managed as a standard attribute above.`)
-      return
-    }
-    const existingDuplicate = Object.keys(attributes).find(existingKey =>
-      existingKey.toLowerCase() === lower || normalizeDts(existingKey) === canonicalLocal
-    )
-    if (existingDuplicate) {
-      setAttrError(`Attribute '${existingDuplicate}' already exists (attribute names cannot differ only by case or DTS: prefix).`)
+    const error = validateCustomAttributeKey(k, 'executable', attributes)
+    if (error) {
+      setAttrError(error)
       return
     }
     setAttrError('')

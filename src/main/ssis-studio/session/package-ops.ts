@@ -306,14 +306,18 @@ export class SsisPackageOps {
     }, input.requestId)
 
     let savedToVault: boolean | undefined
+    let staleVaultCleared: boolean | undefined
     let vaultWarning: string | undefined
+    const vaultIdentity = {
+      canonicalProjectPath: rec.handle.canonicalPath,
+      projectKey: rec.projectKey
+    }
     if (input.password && saved.properties.requiresPassword) {
       this.host.deps.vault.rememberSessionPassword(rec.handle.id, input.password)
       if (input.rememberInVault) {
         try {
           await this.host.deps.vault.set({
-            canonicalProjectPath: rec.handle.canonicalPath,
-            projectKey: rec.projectKey,
+            ...vaultIdentity,
             projectName: rec.name
           }, input.password)
           savedToVault = true
@@ -321,6 +325,23 @@ export class SsisPackageOps {
           savedToVault = false
           vaultWarning = error instanceof Error ? error.message : 'Project properties saved, but the password could not be stored in the vault.'
         }
+      } else {
+        try {
+          if (await this.host.deps.vault.forgetByIdentity(vaultIdentity)) {
+            staleVaultCleared = true
+          }
+        } catch (error) {
+          vaultWarning = error instanceof Error ? error.message : 'Project properties saved, but the previous vaulted password could not be removed.'
+        }
+      }
+    } else if (!saved.properties.requiresPassword) {
+      this.host.deps.vault.scrubProjectSession(rec.handle.id)
+      try {
+        if (await this.host.deps.vault.forgetByIdentity(vaultIdentity)) {
+          staleVaultCleared = true
+        }
+      } catch (error) {
+        vaultWarning = error instanceof Error ? error.message : 'Project properties saved, but the previous vaulted password could not be removed.'
       }
     }
 
@@ -330,6 +351,7 @@ export class SsisPackageOps {
       ...saved,
       properties: { ...saved.properties, projectId: rec.handle.id },
       ...(savedToVault !== undefined ? { savedToVault } : {}),
+      ...(staleVaultCleared !== undefined ? { staleVaultCleared } : {}),
       ...(vaultWarning ? { vaultWarning } : {})
     }
   }

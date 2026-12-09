@@ -222,8 +222,11 @@ internal static class SsisProjectProtectionCascade
     /// Snapshots original file bytes before writing so any mid-migration I/O failure rolls back cleanly
     /// instead of leaving the project half-migrated.
     /// </summary>
-    public static void ExecuteAtomicWritePlan(IReadOnlyList<(string Path, string Xml)> writePlan)
+    public static void ExecuteAtomicWritePlan(
+        IReadOnlyList<(string Path, string Xml)> writePlan,
+        Action<string, string>? writeFile = null)
     {
+        var writer = writeFile ?? (static (path, xml) => SsisAtomicFile.WriteUtf8Atomic(path, xml));
         var backups = new List<(string Path, byte[]? OriginalBytes)>(writePlan.Count);
         foreach (var (targetPath, _) in writePlan)
         {
@@ -235,7 +238,7 @@ internal static class SsisProjectProtectionCascade
         {
             foreach (var (targetPath, targetXml) in writePlan)
             {
-                SsisStudioExpressionHelpers.WriteUtf8Atomic(targetPath, targetXml);
+                writer(targetPath, targetXml);
                 writtenCount++;
             }
         }
@@ -248,9 +251,7 @@ internal static class SsisProjectProtectionCascade
                 {
                     if (originalBytes is not null)
                     {
-                        var temp = rollbackPath + "." + Guid.NewGuid().ToString("N") + ".rollback.tmp";
-                        File.WriteAllBytes(temp, originalBytes);
-                        File.Move(temp, rollbackPath, overwrite: true);
+                        SsisAtomicFile.WriteBytesAtomic(rollbackPath, originalBytes);
                     }
                     else if (File.Exists(rollbackPath))
                     {
@@ -276,6 +277,20 @@ internal static class SsisProjectPropertiesMapper
         "Description",
     };
 
+    private static readonly HashSet<string> KnownManifestPropertyKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ID",
+        "FormatVersion",
+        "VersionMajor",
+        "VersionMinor",
+        "VersionBuild",
+        "VersionComments",
+        "CreationDate",
+        "CreatorName",
+        "CreatorComputerName",
+        "LocaleID",
+    };
+
     public static bool IsSensitiveProjectPropertyKey(string key)
     {
         if (string.IsNullOrWhiteSpace(key)) return false;
@@ -292,6 +307,8 @@ internal static class SsisProjectPropertiesMapper
     }
 
     public static bool IsManagedProjectPropertyKey(string key) => ManagedPropertyKeys.Contains(key.Trim());
+
+    public static bool IsManifestProjectPropertyKey(string key) => KnownManifestPropertyKeys.Contains(key.Trim());
 
     public static SsisStudioProjectPropertiesDto ToDto(
         SsisProject project,
@@ -312,9 +329,15 @@ internal static class SsisProjectPropertiesMapper
                 project.ProtectionLevel.ToString())];
 
         var filteredProps = new Dictionary<string, string>(StringComparer.Ordinal);
+        var manifestProps = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (key, value) in project.Properties.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
         {
             if (IsManagedProjectPropertyKey(key) || IsSensitiveProjectPropertyKey(key)) continue;
+            if (IsManifestProjectPropertyKey(key))
+            {
+                manifestProps[key] = value;
+                continue;
+            }
             filteredProps[key] = value;
         }
 
@@ -336,7 +359,8 @@ internal static class SsisProjectPropertiesMapper
             Locked: locked,
             PackageCount: project.Packages.Count,
             ConnectionCount: project.ConnectionManagers.Count,
-            Properties: filteredProps);
+            Properties: filteredProps,
+            ManifestProperties: manifestProps);
     }
 }
 
@@ -352,6 +376,11 @@ internal sealed class GetProjectPropertiesHandler(SsisStudioWorkspaceState state
         SsisStudioLimits.RequireBounded(args.RootPath, nameof(args.RootPath), SsisStudioLimits.MaxPathChars);
         SsisStudioLimits.RequireBounded(args.ProjectPath, nameof(args.ProjectPath), SsisStudioLimits.MaxPathChars);
         SsisStudioLimits.RequireBounded(args.ProjectKey, nameof(args.ProjectKey), SsisStudioLimits.MaxNameChars);
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedDtproj = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.ProjectPath);
+        if (!resolvedDtproj.EndsWith(".dtproj", StringComparison.OrdinalIgnoreCase))
+            throw new RequestException("INVALID_PARAMS", "Project path must end with .dtproj.");
 
         var (project, _, _, needsPassword, locked) = SsisStudioExpressionHelpers.LoadProjectContext(
             state, args.SolutionSessionId, args.RootPath, args.ProjectPath, args.ProjectKey);
@@ -415,6 +444,8 @@ internal sealed class SaveProjectPropertiesHandler(SsisStudioWorkspaceState stat
                 SsisStudioLimits.RequireBounded(value, "properties value", SsisGraphLimits.MaxAttributeValueChars, allowEmpty: true);
                 if (SsisProjectPropertiesMapper.IsSensitiveProjectPropertyKey(key))
                     throw new RequestException("INVALID_PARAMS", $"Sensitive project property '{key}' cannot be edited through saveProjectProperties.");
+                if (SsisProjectPropertiesMapper.IsManifestProjectPropertyKey(key))
+                    throw new RequestException("INVALID_PARAMS", $"Standard manifest property '{key}' is read-only and cannot be edited through saveProjectProperties.");
             }
         }
 
@@ -473,11 +504,11 @@ internal sealed class SaveProjectPropertiesHandler(SsisStudioWorkspaceState stat
             var passwordChanged = nextNeedsPassword
                 && !string.IsNullOrEmpty(args.Password)
                 && !string.Equals(args.Password, cachedPassword, StringComparison.Ordinal);
-            if (passwordChanged && oldNeedsPassword && args.CascadeProtectionLevel != true)
+            if ((protectionChanged || passwordChanged) && args.CascadeProtectionLevel != true)
             {
                 throw new RequestException(
                     "INVALID_PARAMS",
-                    "Changing the password of an already password-encrypted project requires cascadeProtectionLevel=true so all member files stay in sync.");
+                    "Changing project ProtectionLevel or password requires cascadeProtectionLevel=true so Project.params, packages, and connection managers remain consistent.");
             }
             if (nextNeedsPassword && string.IsNullOrEmpty(writePassword))
             {
@@ -492,6 +523,27 @@ internal sealed class SaveProjectPropertiesHandler(SsisStudioWorkspaceState stat
                     "Password encryption provider is unavailable; refusing to write unencrypted project files.");
             }
 
+            // DeploymentModel and ActiveConfiguration are read-only in saveProjectProperties.
+            if (parsedDeploymentModel.HasValue && parsedDeploymentModel.Value != project.DeploymentModel)
+            {
+                throw new RequestException(
+                    "INVALID_PARAMS",
+                    "DeploymentModel is read-only and cannot be changed via saveProjectProperties; changing deployment models requires a project conversion.");
+            }
+
+            if (args.ActiveConfiguration is not null)
+            {
+                var currentActive = string.IsNullOrWhiteSpace(project.ActiveConfiguration)
+                    ? (project.Configurations.Count > 0 ? project.Configurations[0].Name : "Development")
+                    : project.ActiveConfiguration;
+                if (!args.ActiveConfiguration.Trim().Equals(currentActive, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new RequestException(
+                        "INVALID_PARAMS",
+                        "ActiveConfiguration is read-only and cannot be reordered via saveProjectProperties.");
+                }
+            }
+
             // Apply editable project properties losslessly.
             if (args.Description is not null)
             {
@@ -501,40 +553,12 @@ internal sealed class SaveProjectPropertiesHandler(SsisStudioWorkspaceState stat
                     project.Properties["Description"] = args.Description;
             }
 
-            if (parsedDeploymentModel.HasValue)
-            {
-                project.DeploymentModel = parsedDeploymentModel.Value;
-            }
-
-            if (args.ActiveConfiguration is not null)
-            {
-                var requestedCfg = args.ActiveConfiguration.Trim();
-                if (project.Configurations.Count > 0)
-                {
-                    var matchIdx = project.Configurations.FindIndex(c => c.Name.Equals(requestedCfg, StringComparison.OrdinalIgnoreCase));
-                    if (matchIdx < 0)
-                        throw new RequestException("INVALID_PARAMS", $"Configuration '{requestedCfg}' does not exist in this project.");
-                    if (matchIdx > 0)
-                    {
-                        var selected = project.Configurations[matchIdx];
-                        project.Configurations.RemoveAt(matchIdx);
-                        project.Configurations.Insert(0, selected);
-                    }
-                    project.ActiveConfiguration = project.Configurations[0].Name;
-                    project.TargetServerVersion = project.Configurations[0].TargetServerVersion;
-                }
-                else
-                {
-                    project.ActiveConfiguration = requestedCfg;
-                }
-            }
-
             if (parsedTargetVersion.HasValue)
             {
                 project.TargetServerVersion = parsedTargetVersion.Value;
-                if (project.Configurations.Count > 0)
+                foreach (var config in project.Configurations)
                 {
-                    project.Configurations[0].TargetServerVersion = parsedTargetVersion.Value;
+                    config.TargetServerVersion = parsedTargetVersion.Value;
                 }
             }
 
@@ -542,6 +566,7 @@ internal sealed class SaveProjectPropertiesHandler(SsisStudioWorkspaceState stat
             {
                 var toRemove = project.Properties.Keys
                     .Where(k => !SsisProjectPropertiesMapper.IsManagedProjectPropertyKey(k)
+                        && !SsisProjectPropertiesMapper.IsManifestProjectPropertyKey(k)
                         && !SsisProjectPropertiesMapper.IsSensitiveProjectPropertyKey(k))
                     .ToList();
                 foreach (var k in toRemove) project.Properties.Remove(k);
@@ -550,6 +575,7 @@ internal sealed class SaveProjectPropertiesHandler(SsisStudioWorkspaceState stat
                 {
                     var trimmedKey = key.Trim();
                     if (SsisProjectPropertiesMapper.IsManagedProjectPropertyKey(trimmedKey)
+                        || SsisProjectPropertiesMapper.IsManifestProjectPropertyKey(trimmedKey)
                         || SsisProjectPropertiesMapper.IsSensitiveProjectPropertyKey(trimmedKey))
                     {
                         continue;
@@ -628,6 +654,10 @@ internal sealed class SaveProjectPropertiesHandler(SsisStudioWorkspaceState stat
             if (nextNeedsPassword && !string.IsNullOrEmpty(args.Password))
             {
                 state.SetProjectPassword(args.SolutionSessionId, args.ProjectKey, args.Password);
+            }
+            else if (!nextNeedsPassword && oldNeedsPassword)
+            {
+                state.ClearProjectPassword(args.SolutionSessionId, args.ProjectKey);
             }
 
             var resultDto = SsisProjectPropertiesMapper.ToDto(project, args.ProjectKey, nextNeedsPassword, locked: false);

@@ -244,6 +244,17 @@ export class SsisProjectVault {
     return value
   }
 
+  /** Removes a vaulted entry matching `(canonicalProjectPath, projectKey)`. Returns true if an entry was removed. */
+  async forgetByIdentity(identity: Pick<SsisProjectVaultIdentity, 'canonicalProjectPath' | 'projectKey'>): Promise<boolean> {
+    if (!await this.available()) return false
+    const pathHash = canonicalPathHash(identity.canonicalProjectPath, this.platform)
+    const { value } = await this.change(entries => {
+      const next = entries.filter(item => !(item.pathHash === pathHash && item.projectKey === identity.projectKey))
+      return { entries: next, value: next.length !== entries.length }
+    })
+    return value
+  }
+
   /** Removes every vaulted password entry from disk. */
   async clear(): Promise<number> {
     if (!await this.available()) return 0

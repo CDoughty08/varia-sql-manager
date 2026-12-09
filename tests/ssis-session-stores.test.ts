@@ -347,7 +347,8 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         relativePath: initialGraph.relativePath,
         dtsId: initialGraph.dtsId,
         refId: initialGraph.refId,
-        protectionLevel: initialGraph.protectionLevel
+        protectionLevel: initialGraph.protectionLevel,
+        packageProperties: initialGraph.packageProperties
       }
       session.authoritativeLayout = initialGraph.layout
       session.history = new ControlFlowHistory({

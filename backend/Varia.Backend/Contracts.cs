@@ -2372,7 +2372,8 @@ internal sealed record SsisStudioProjectPropertiesDto(
     bool Locked,
     int PackageCount,
     int ConnectionCount,
-    Dictionary<string, string> Properties);
+    Dictionary<string, string> Properties,
+    Dictionary<string, string> ManifestProperties);
 internal sealed record SsisStudioGetProjectPropertiesArgs(
     string SolutionSessionId,
     string RootPath,

@@ -343,11 +343,18 @@ internal static class PackageGraphMapper
                 "UserKey (DPAPI) protection level cannot be written in plaintext; choose DontSaveSensitive or a password-encrypted protection level.");
         }
 
-        package.ObjectName = dto.ObjectName.Trim();
+        if (!string.IsNullOrWhiteSpace(dto.ObjectName)
+            && !dto.ObjectName.Trim().Equals(package.ObjectName, StringComparison.Ordinal))
+        {
+            throw new RequestException(
+                "INVALID_PARAMS",
+                "Package ObjectName is read-only here; rename packages via ssisStudio.renamePackage.");
+        }
+
+        // Read-only metadata (ObjectName, VersionGuid, CreatorName, CreatorComputerName, CreationDate, DtsId) is preserved from disk.
         package.Description = string.IsNullOrEmpty(dto.Description) ? null : dto.Description;
         package.LocaleId = dto.LocaleId;
         package.VersionBuild = dto.VersionBuild;
-        // Read-only metadata (VersionGuid, CreatorName, CreatorComputerName, CreationDate, DtsId) is preserved from disk.
         package.ProtectionLevel = nextProt;
         package.DelayValidation = dto.DelayValidation;
         package.DisableEventHandlers = dto.DisableEventHandlers;

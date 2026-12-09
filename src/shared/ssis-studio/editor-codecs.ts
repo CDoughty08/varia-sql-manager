@@ -1141,7 +1141,7 @@ export const standardExecutableAttributes: readonly StandardExecutableAttributeS
   { key: 'DTS:FailPackageOnFailure', label: 'FailPackageOnFailure', category: 'Execution', type: 'boolean', defaultValue: 'False', description: 'Fail the parent package when this executable fails.', expressionName: 'FailPackageOnFailure' },
   { key: 'DTS:FailParentOnFailure', label: 'FailParentOnFailure', category: 'Execution', type: 'boolean', defaultValue: 'False', description: 'Fail the immediate parent container on failure.', expressionName: 'FailParentOnFailure' },
   { key: 'DTS:ForceExecutionResult', label: 'ForceExecutionResult', category: 'Execution', type: 'enum', options: ['-1 (None)', '0 (Success)', '1 (Failure)', '2 (Completion)'], defaultValue: '-1 (None)', description: 'Optionally force the execution result for testing.', expressionName: 'ForceExecutionResult' },
-  { key: 'DTS:TransactionOption', label: 'TransactionOption', category: 'Transactions', type: 'enum', options: ['Supported', 'Required', 'NotSupported'], defaultValue: 'Supported', description: 'MSDTC transaction participation mode.' },
+  { key: 'DTS:TransactionOption', label: 'TransactionOption', category: 'Transactions', type: 'enum', options: ['0 (NotSupported)', '1 (Supported)', '2 (Required)'], defaultValue: '1 (Supported)', description: 'MSDTC transaction participation mode.' },
   { key: 'DTS:IsolationLevel', label: 'IsolationLevel', category: 'Transactions', type: 'enum', options: ['1048576 (Serializable)', '65536 (RepeatableRead)', '4096 (ReadCommitted)', '256 (ReadUncommitted)', '16777216 (Snapshot)'], defaultValue: '1048576 (Serializable)', description: 'Transaction isolation level.' }
 ]
 

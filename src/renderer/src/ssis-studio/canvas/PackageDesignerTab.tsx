@@ -624,7 +624,7 @@ export default function PackageDesignerTab({
       dtsId: loaded.dtsId,
       refId: loaded.refId,
       protectionLevel: loaded.protectionLevel,
-      ...(loaded.packageProperties ? { packageProperties: loaded.packageProperties } : {})
+      packageProperties: loaded.packageProperties
     }
     const nextHistory = new ControlFlowHistory(nextModel)
     authoritativeLayoutRef.current = loaded.layout
@@ -721,7 +721,7 @@ export default function PackageDesignerTab({
         dtsId: loaded.dtsId,
         refId: loaded.refId,
         protectionLevel: loaded.protectionLevel,
-        ...(loaded.packageProperties ? { packageProperties: loaded.packageProperties } : {})
+        packageProperties: loaded.packageProperties
       }
       const nextHistory = new ControlFlowHistory(initial)
       authoritativeLayoutRef.current = loaded.layout
@@ -2912,14 +2912,7 @@ export default function PackageDesignerTab({
     dtsId: graphMeta.dtsId,
     refId: graphMeta.refId,
     protectionLevel: graphMeta.protectionLevel,
-    packageProperties: graphMeta.packageProperties ?? {
-      objectName: graphMeta.packageName,
-      dtsId: graphMeta.dtsId,
-      protectionLevel: graphMeta.protectionLevel,
-      delayValidation: false,
-      disableEventHandlers: false,
-      propertyExpressions: []
-    },
+    packageProperties: graphMeta.packageProperties,
     executables: model.executables,
     precedenceConstraints: model.precedenceConstraints,
     eventHandlers: model.eventHandlers,

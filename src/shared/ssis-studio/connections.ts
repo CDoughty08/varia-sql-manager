@@ -341,7 +341,7 @@ export function normalizeSsisServerName(raw: string): string {
   return noPrefix
 }
 
-function splitConnectionSegments(input: string): string[] {
+export function splitConnectionSegments(input: string): string[] {
   const segments: string[] = []
   let current = ''
   let quote: '"' | '\'' | null = null

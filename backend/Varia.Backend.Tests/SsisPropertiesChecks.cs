@@ -147,7 +147,7 @@ internal static class SsisPropertiesChecks
                 {
                     ["DTS:MaxErrorCount"] = "10",
                     ["DTS:FailPackageOnFailure"] = "True",
-                    ["DTS:TransactionOption"] = "Required",
+                    ["DTS:TransactionOption"] = "2",
                     ["DTS:IsolationLevel"] = "4096",
                     ["DTS:CustomTag"] = "RoundTripped"
                 }
@@ -197,7 +197,7 @@ internal static class SsisPropertiesChecks
             check(reloaded.PackageProperties.MaxConcurrentExecutables == 4, "Reloaded MaxConcurrentExecutables persisted");
             check(reloaded.PackageProperties.PropertyExpressions.Count == 2, "Reloaded PropertyExpressions persisted");
             check(reloaded.PackageProperties.Attributes?.GetValueOrDefault("DTS:MaxErrorCount") == "10"
-                && reloaded.PackageProperties.Attributes?.GetValueOrDefault("DTS:TransactionOption") == "Required"
+                && reloaded.PackageProperties.Attributes?.GetValueOrDefault("DTS:TransactionOption") == "2"
                 && reloaded.PackageProperties.Attributes?.GetValueOrDefault("DTS:CustomTag") == "RoundTripped",
                 "Reloaded PackageProperties.Attributes persisted");
 
@@ -213,6 +213,31 @@ internal static class SsisPropertiesChecks
             var diskText = File.ReadAllText(pkgPath);
             check(diskText.Contains("DTS:CustomUnknownNode", StringComparison.Ordinal) && diskText.Contains("keep-unknown", StringComparison.Ordinal),
                 "Unknown XML element on root package preserved losslessly");
+
+            // Attempting to mutate read-only package ObjectName fails closed and leaves disk byte-identical.
+            var beforeRenameBytes = File.ReadAllBytes(pkgPath);
+            var renameRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.savePackageGraph",
+                    JsonSerializer.SerializeToElement(new SsisStudioSavePackageGraphArgs(
+                        RootPath: dir,
+                        PackagePath: pkgPath,
+                        Executables: reloaded.Executables,
+                        PrecedenceConstraints: reloaded.PrecedenceConstraints,
+                        EventHandlers: reloaded.EventHandlers,
+                        PackageProperties: reloaded.PackageProperties with { ObjectName = "RenamedPackage" }), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex)
+            {
+                renameRejected = ex.Code == "INVALID_PARAMS";
+            }
+            check(renameRejected, "savePackageGraph rejects mutating read-only PackageProperties.ObjectName");
+            check(File.ReadAllBytes(pkgPath).SequenceEqual(beforeRenameBytes),
+                "Rejected PackageProperties.ObjectName rename leaves .dtsx byte-identical on disk");
         }
         finally
         {
@@ -295,6 +320,126 @@ internal static class SsisPropertiesChecks
                 userKeyRejected = ex.Code == SsisCryptoErrorCodes.UnsupportedProtectionLevel;
             }
             check(userKeyRejected, "savePackageProperties fails closed on DPAPI UserKey protection level");
+
+            // Reject mutating read-only ObjectName on closed package and leave disk unchanged.
+            var beforeClosedRename = File.ReadAllBytes(pkgPath);
+            var closedRenameRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.savePackageProperties",
+                    JsonSerializer.SerializeToElement(new SsisStudioSavePackagePropertiesArgs(
+                        RootPath: dir,
+                        PackagePath: pkgPath,
+                        PackageProperties: savedClean.Properties with { ObjectName = "DifferentName" }), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex)
+            {
+                closedRenameRejected = ex.Code == "INVALID_PARAMS";
+            }
+            check(closedRenameRejected, "savePackageProperties rejects mutating read-only ObjectName");
+            check(File.ReadAllBytes(pkgPath).SequenceEqual(beforeClosedRename),
+                "Rejected closed-package ObjectName rename leaves .dtsx byte-identical");
+
+            // Password-encrypted closed package round-trip: fails closed without session password, stays encrypted when unlocked.
+            const string pkgPassword = "PkgSecret#2026!";
+            var encPkgPath = Path.Combine(dir, "EncPkg.dtsx");
+            var encPkg = new DtsxPackage
+            {
+                ObjectName = "EncPkg",
+                DtsId = "{44444444-5555-6666-7777-888888888888}",
+                ProtectionLevel = SsisProtectionLevel.EncryptSensitiveWithPassword,
+                Description = "EncryptedBefore",
+            };
+            encPkg.Variables.Add(new DtsxVariable
+            {
+                DtsId = "{99999999-1111-2222-3333-444444444444}",
+                ObjectName = "ApiToken",
+                Namespace = "User",
+                DataType = 8,
+                Sensitive = true,
+                Value = "TOP-SECRET-TOKEN",
+            });
+            var encProvider = (SsisPasswordCryptoProvider)dispatcher.State.PasswordCrypto;
+            var encXml = encProvider.EncryptPackageXml(
+                DtsxSerializer.Write(encPkg, DtsxSaveMode.CleanGit),
+                pkgPassword.AsSpan(),
+                SsisProtectionLevel.EncryptSensitiveWithPassword);
+            File.WriteAllText(encPkgPath, encXml, new UTF8Encoding(false));
+
+            var encBytesBefore = File.ReadAllBytes(encPkgPath);
+
+            // Both getPackageProperties and savePackageProperties MUST fail closed without an unlocked session password!
+            var encGetNoPwRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.getPackageProperties",
+                    JsonSerializer.SerializeToElement(new SsisStudioGetPackagePropertiesArgs(dir, encPkgPath), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex)
+            {
+                encGetNoPwRejected = ex.Code == SsisCryptoErrorCodes.InvalidPassword;
+            }
+            check(encGetNoPwRejected, "getPackageProperties on EncryptSensitiveWithPassword fails closed without session password");
+
+            var encNoPwRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.savePackageProperties",
+                    JsonSerializer.SerializeToElement(new SsisStudioSavePackagePropertiesArgs(
+                        RootPath: dir,
+                        PackagePath: encPkgPath,
+                        PackageProperties: new SsisStudioPackagePropertiesDto(
+                            "EncPkg", "ShouldNotWrite", 1033, 1, null, null, null, null,
+                            "{44444444-5555-6666-7777-888888888888}", "EncryptSensitiveWithPassword", false, false, -1, [])), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex)
+            {
+                encNoPwRejected = ex.Code == SsisCryptoErrorCodes.InvalidPassword;
+            }
+            check(encNoPwRejected, "savePackageProperties on EncryptSensitiveWithPassword fails closed without session password");
+            check(File.ReadAllBytes(encPkgPath).SequenceEqual(encBytesBefore),
+                "Failed password-missing savePackageProperties leaves encrypted .dtsx byte-identical");
+
+            // Unlock in session, fetch & save Description, verify encrypted XML + sensitive secret preserved!
+            var encSessionId = dispatcher.State.CreateOrGetSession();
+            dispatcher.State.SetProjectPassword(encSessionId, "enc-proj", pkgPassword);
+            var encFetched = (SsisStudioGetPackagePropertiesResult)await dispatcher.DispatchAsync(
+                "ssisStudio.getPackageProperties",
+                JsonSerializer.SerializeToElement(new SsisStudioGetPackagePropertiesArgs(dir, encPkgPath, encSessionId, "enc-proj"), json),
+                json,
+                CancellationToken.None);
+            check(encFetched.Properties.ProtectionLevel == "EncryptSensitiveWithPassword"
+                && encFetched.Properties.Description == "EncryptedBefore",
+                "getPackageProperties succeeds on unlocked EncryptSensitiveWithPassword package");
+            var encSaved = (SsisStudioSavePackagePropertiesResult)await dispatcher.DispatchAsync(
+                "ssisStudio.savePackageProperties",
+                JsonSerializer.SerializeToElement(new SsisStudioSavePackagePropertiesArgs(
+                    RootPath: dir,
+                    PackagePath: encPkgPath,
+                    PackageProperties: encFetched.Properties with { Description = "EncryptedAfter" },
+                    SolutionSessionId: encSessionId,
+                    ProjectKey: "enc-proj"), json),
+                json,
+                CancellationToken.None);
+            check(encSaved.Saved && encSaved.Properties.Description == "EncryptedAfter",
+                "savePackageProperties succeeds on unlocked EncryptSensitiveWithPassword package");
+            var encRawAfter = File.ReadAllText(encPkgPath);
+            check(SsisProjectInspector.HasEncryptedXml(SsisXml.LoadFile(dir, encPkgPath))
+                && !encRawAfter.Contains("TOP-SECRET-TOKEN", StringComparison.Ordinal),
+                "Encrypted closed package stays encrypted on disk with zero plaintext secret leak");
+            var decryptedAfter = SsisStudioExpressionHelpers.LoadPackage(dispatcher.State, dir, encPkgPath, pkgPassword);
+            check(decryptedAfter.Description == "EncryptedAfter"
+                && decryptedAfter.Variables.First(v => v.ObjectName == "ApiToken").Value == "TOP-SECRET-TOKEN",
+                "Encrypted closed package decrypts with updated Description and preserved sensitive variable");
         }
         finally
         {
@@ -339,6 +484,10 @@ internal static class SsisPropertiesChecks
                     <Manifest>
                       <SSIS:Project xmlns:SSIS="www.microsoft.com/SqlServer/SSIS" SSIS:ProtectionLevel="DontSaveSensitive">
                         <SSIS:Properties>
+                          <SSIS:Property SSIS:Name="ID">{12345678-1234-1234-1234-1234567890AB}</SSIS:Property>
+                          <SSIS:Property SSIS:Name="FormatVersion">1</SSIS:Property>
+                          <SSIS:Property SSIS:Name="CreationDate">1/2/2026 3:04:05 PM</SSIS:Property>
+                          <SSIS:Property SSIS:Name="CreatorName">CORP\author</SSIS:Property>
                           <SSIS:Property SSIS:Name="Name">SalesEtl</SSIS:Property>
                           <SSIS:Property SSIS:Name="ProtectionLevel">DontSaveSensitive</SSIS:Property>
                           <SSIS:Property SSIS:Name="Description">Original project</SSIS:Property>
@@ -376,10 +525,18 @@ internal static class SsisPropertiesChecks
             check(fetched.Configurations.Count == 2, "Project.Configurations count == 2");
             check(fetched.Properties.GetValueOrDefault("TeamOwner") == "DataPlatform", "Custom non-sensitive property loaded");
             check(!fetched.Properties.ContainsKey("PasswordVerifier") && !fetched.Properties.ContainsKey("CustomSecretKey")
-                && !fetched.Properties.ContainsKey("Name") && !fetched.Properties.ContainsKey("ProtectionLevel"),
-                "Sensitive and managed properties filtered out of getProjectProperties response");
+                && !fetched.Properties.ContainsKey("Name") && !fetched.Properties.ContainsKey("ProtectionLevel")
+                && !fetched.Properties.ContainsKey("ID") && !fetched.Properties.ContainsKey("FormatVersion")
+                && !fetched.Properties.ContainsKey("CreationDate") && !fetched.Properties.ContainsKey("CreatorName"),
+                "Sensitive, managed, and manifest properties filtered out of getProjectProperties.Properties");
+            check(fetched.ManifestProperties is not null
+                && fetched.ManifestProperties.GetValueOrDefault("ID") == "{12345678-1234-1234-1234-1234567890AB}"
+                && fetched.ManifestProperties.GetValueOrDefault("FormatVersion") == "1"
+                && fetched.ManifestProperties.GetValueOrDefault("CreationDate") == "1/2/2026 3:04:05 PM"
+                && fetched.ManifestProperties.GetValueOrDefault("CreatorName") == @"CORP\author",
+                "Standard manifest keys exposed read-only in ManifestProperties");
 
-            // Save updated Description, ActiveConfiguration -> Production, TargetServerVersion -> SQLServer2025, custom props.
+            // Save updated Description, TargetServerVersion -> SQLServer2025, and custom props (omitting manifest keys).
             var saved = (SsisStudioSaveProjectPropertiesResult)await dispatcher.DispatchAsync(
                 "ssisStudio.saveProjectProperties",
                 JsonSerializer.SerializeToElement(new SsisStudioSaveProjectPropertiesArgs(
@@ -389,7 +546,6 @@ internal static class SsisPropertiesChecks
                     ProjectKey: projectKey,
                     Description: "Updated project description",
                     TargetServerVersion: "SQLServer2025",
-                    ActiveConfiguration: "Production",
                     Properties: new Dictionary<string, string>
                     {
                         ["TeamOwner"] = "Analytics",
@@ -399,13 +555,15 @@ internal static class SsisPropertiesChecks
                 CancellationToken.None);
 
             check(saved.Properties.Description == "Updated project description", "Saved Project.Description");
-            check(saved.Properties.ActiveConfiguration == "Production", "Saved Project.ActiveConfiguration");
+            check(saved.Properties.ActiveConfiguration == "Development", "ActiveConfiguration remains Development (order preserved)");
             check(saved.Properties.TargetServerVersion == "SQLServer2025", "Saved Project.TargetServerVersion");
+            check(saved.Properties.Configurations.All(c => c.TargetServerVersion == "SQLServer2025"),
+                "TargetServerVersion updated across ALL build configurations");
             check(saved.Properties.Properties.GetValueOrDefault("TeamOwner") == "Analytics"
                 && saved.Properties.Properties.GetValueOrDefault("CostCenter") == "CC-42",
                 "Saved custom project properties");
 
-            // Reload from disk and verify lossless preservation of unknown XML, extra config options, and sensitive props.
+            // Reload from disk and verify lossless preservation of unknown XML, extra config options, manifest keys, and sensitive props.
             var diskXml = File.ReadAllText(dtprojPath);
             check(diskXml.Contains("UnknownTopLevel", StringComparison.Ordinal) && diskXml.Contains("keep-top-level", StringComparison.Ordinal),
                 "UnknownTopLevel element preserved losslessly");
@@ -417,14 +575,87 @@ internal static class SsisPropertiesChecks
             check(diskXml.Contains("TOP-SECRET-VERIFIER", StringComparison.Ordinal)
                 && diskXml.Contains("NEVER-LEAK", StringComparison.Ordinal),
                 "Sensitive project properties preserved on disk while withheld from renderer");
+            check(diskXml.Contains("{12345678-1234-1234-1234-1234567890AB}", StringComparison.Ordinal)
+                && diskXml.Contains(@"CORP\author", StringComparison.Ordinal)
+                && diskXml.Contains("1/2/2026 3:04:05 PM", StringComparison.Ordinal),
+                "Standard manifest keys preserved on disk even when omitted from args.Properties");
 
             var reloaded = (SsisStudioProjectPropertiesDto)await dispatcher.DispatchAsync(
                 "ssisStudio.getProjectProperties",
                 JsonSerializer.SerializeToElement(new SsisStudioGetProjectPropertiesArgs(sessionId, dir, dtprojPath, projectKey), json),
                 json,
                 CancellationToken.None);
-            check(reloaded.ActiveConfiguration == "Production" && reloaded.TargetServerVersion == "SQLServer2025",
-                "Reloaded .dtproj preserves ActiveConfiguration and TargetServerVersion");
+            check(reloaded.ActiveConfiguration == "Development"
+                && reloaded.Configurations.Count == 2
+                && reloaded.Configurations[0].Name == "Development"
+                && reloaded.Configurations[1].Name == "Production"
+                && reloaded.Configurations.All(c => c.TargetServerVersion == "SQLServer2025"),
+                "Reloaded .dtproj preserves configuration order and updates TargetServerVersion across all configs");
+
+            // Reject mutating read-only DeploymentModel, ActiveConfiguration, and manifest keys, leaving disk unchanged.
+            var diskBytesBeforeRejects = File.ReadAllBytes(dtprojPath);
+
+            var deployModelRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.saveProjectProperties",
+                    JsonSerializer.SerializeToElement(new SsisStudioSaveProjectPropertiesArgs(
+                        SolutionSessionId: sessionId,
+                        RootPath: dir,
+                        ProjectPath: dtprojPath,
+                        ProjectKey: projectKey,
+                        DeploymentModel: "Package"), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex)
+            {
+                deployModelRejected = ex.Code == "INVALID_PARAMS";
+            }
+            check(deployModelRejected, "saveProjectProperties rejects changing read-only DeploymentModel");
+
+            var activeCfgChangeRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.saveProjectProperties",
+                    JsonSerializer.SerializeToElement(new SsisStudioSaveProjectPropertiesArgs(
+                        SolutionSessionId: sessionId,
+                        RootPath: dir,
+                        ProjectPath: dtprojPath,
+                        ProjectKey: projectKey,
+                        ActiveConfiguration: "Production"), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex)
+            {
+                activeCfgChangeRejected = ex.Code == "INVALID_PARAMS";
+            }
+            check(activeCfgChangeRejected, "saveProjectProperties rejects changing read-only ActiveConfiguration");
+
+            var manifestKeyRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.saveProjectProperties",
+                    JsonSerializer.SerializeToElement(new SsisStudioSaveProjectPropertiesArgs(
+                        SolutionSessionId: sessionId,
+                        RootPath: dir,
+                        ProjectPath: dtprojPath,
+                        ProjectKey: projectKey,
+                        Properties: new Dictionary<string, string> { ["ID"] = "{EVIL}" }), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex)
+            {
+                manifestKeyRejected = ex.Code == "INVALID_PARAMS";
+            }
+            check(manifestKeyRejected, "saveProjectProperties rejects submitting manifest key in args.Properties");
+            check(File.ReadAllBytes(dtprojPath).SequenceEqual(diskBytesBeforeRejects),
+                "Rejected DeploymentModel, ActiveConfiguration, and manifest key saves leave .dtproj byte-identical");
         }
         finally
         {
@@ -511,6 +742,38 @@ internal static class SsisPropertiesChecks
             }
             check(missingPwRejected, "Switching to EncryptAllWithPassword without password fails closed");
 
+            // 1b. Changing ProtectionLevel WITHOUT CascadeProtectionLevel=true fails closed and leaves all files byte-identical.
+            var preNoCascadeDtproj = File.ReadAllBytes(dtprojPath);
+            var preNoCascadePkg = File.ReadAllBytes(pkgPath);
+            var preNoCascadeCon = File.ReadAllBytes(conmgrPath);
+            var preNoCascadeParams = File.ReadAllBytes(paramsPath);
+            var nonCascadeRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.saveProjectProperties",
+                    JsonSerializer.SerializeToElement(new SsisStudioSaveProjectPropertiesArgs(
+                        SolutionSessionId: sessionId,
+                        RootPath: dir,
+                        ProjectPath: dtprojPath,
+                        ProjectKey: projectKey,
+                        ProtectionLevel: "EncryptAllWithPassword",
+                        CascadeProtectionLevel: false,
+                        Password: pass), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex)
+            {
+                nonCascadeRejected = ex.Code == "INVALID_PARAMS";
+            }
+            check(nonCascadeRejected, "Changing ProtectionLevel without CascadeProtectionLevel=true fails closed");
+            check(File.ReadAllBytes(dtprojPath).SequenceEqual(preNoCascadeDtproj)
+                && File.ReadAllBytes(pkgPath).SequenceEqual(preNoCascadePkg)
+                && File.ReadAllBytes(conmgrPath).SequenceEqual(preNoCascadeCon)
+                && File.ReadAllBytes(paramsPath).SequenceEqual(preNoCascadeParams),
+                "Rejected non-cascade ProtectionLevel change leaves all project files byte-identical");
+
             // 2. Switching to EncryptAllWithPassword WITH password cascades atomically to Project.params, .dtsx, .conmgr, and .dtproj.
             var cascaded = (SsisStudioSaveProjectPropertiesResult)await dispatcher.DispatchAsync(
                 "ssisStudio.saveProjectProperties",
@@ -573,6 +836,139 @@ internal static class SsisPropertiesChecks
             }
             check(splitBrainRejected, "Rotating password on encrypted project without cascade fails closed");
 
+            // 3c. Successful password rotation WITH cascade=true re-encrypts every file with new password; old password fails!
+            const string rotatedPass = "RotatedPass#2026!";
+            var rotated = (SsisStudioSaveProjectPropertiesResult)await dispatcher.DispatchAsync(
+                "ssisStudio.saveProjectProperties",
+                JsonSerializer.SerializeToElement(new SsisStudioSaveProjectPropertiesArgs(
+                    SolutionSessionId: sessionId,
+                    RootPath: dir,
+                    ProjectPath: dtprojPath,
+                    ProjectKey: projectKey,
+                    ProtectionLevel: "EncryptAllWithPassword",
+                    CascadeProtectionLevel: true,
+                    Password: rotatedPass), json),
+                json,
+                CancellationToken.None);
+            check(rotated.CascadedPackages == 1 && rotated.CascadedConnections == 1 && rotated.CascadedProjectParams,
+                "Password rotation cascades to all project members");
+            check(dispatcher.State.TryGetProjectPassword(sessionId, projectKey, out var rotatedCached) && rotatedCached == rotatedPass,
+                "Session password updated to rotated password");
+
+            var pwdCrypto = (SsisPasswordCryptoProvider)dispatcher.State.PasswordCrypto;
+            check(pwdCrypto.TryVerifyProjectPassword(File.ReadAllText(dtprojPath), rotatedPass.AsSpan())
+                && !pwdCrypto.TryVerifyProjectPassword(File.ReadAllText(dtprojPath), pass.AsSpan()),
+                "Rotated .dtproj verifies with new password and fails with old password");
+            var pkgDecryptsNew = false;
+            var pkgFailsOld = false;
+            try
+            {
+                _ = SsisStudioExpressionHelpers.LoadPackage(dispatcher.State, dir, pkgPath, rotatedPass);
+                pkgDecryptsNew = true;
+            }
+            catch { pkgDecryptsNew = false; }
+            try
+            {
+                _ = SsisStudioExpressionHelpers.LoadPackage(dispatcher.State, dir, pkgPath, pass);
+            }
+            catch { pkgFailsOld = true; }
+            check(pkgDecryptsNew && pkgFailsOld, "Rotated member .dtsx decrypts with new password and fails with old password");
+
+            var conDecryptsNew = false;
+            var conFailsOld = false;
+            try
+            {
+                _ = SsisConnectionProjectIo.LoadConmgr(dispatcher.State, dir, "SqlDest.conmgr", rotatedPass);
+                conDecryptsNew = true;
+            }
+            catch { conDecryptsNew = false; }
+            try
+            {
+                _ = SsisConnectionProjectIo.LoadConmgr(dispatcher.State, dir, "SqlDest.conmgr", pass);
+            }
+            catch { conFailsOld = true; }
+            check(conDecryptsNew && conFailsOld, "Rotated member .conmgr decrypts with new password and fails with old password");
+
+            var paramsDecryptsNew = false;
+            var paramsFailsOld = false;
+            try
+            {
+                _ = SsisStudioExpressionHelpers.LoadProjectParams(dispatcher.State, dir, true, rotatedPass);
+                paramsDecryptsNew = true;
+            }
+            catch { paramsDecryptsNew = false; }
+            try
+            {
+                _ = SsisStudioExpressionHelpers.LoadProjectParams(dispatcher.State, dir, true, pass);
+            }
+            catch { paramsFailsOld = true; }
+            check(paramsDecryptsNew && paramsFailsOld, "Rotated Project.params decrypts with new password and fails with old password");
+
+            // 3d. Mid-plan write failure rollback: failing on the final file restores earlier overwritten files byte-for-byte!
+            var preFailDtproj = File.ReadAllBytes(dtprojPath);
+            var preFailPkg = File.ReadAllBytes(pkgPath);
+            var preFailCon = File.ReadAllBytes(conmgrPath);
+            var preFailParams = File.ReadAllBytes(paramsPath);
+
+            if (OperatingSystem.IsWindows())
+            {
+                var midPlanFailed = false;
+                File.SetAttributes(dtprojPath, FileAttributes.ReadOnly);
+                try
+                {
+                    await dispatcher.DispatchAsync(
+                        "ssisStudio.saveProjectProperties",
+                        JsonSerializer.SerializeToElement(new SsisStudioSaveProjectPropertiesArgs(
+                            SolutionSessionId: sessionId,
+                            RootPath: dir,
+                            ProjectPath: dtprojPath,
+                            ProjectKey: projectKey,
+                            ProtectionLevel: "DontSaveSensitive",
+                            CascadeProtectionLevel: true), json),
+                        json,
+                        CancellationToken.None);
+                }
+                catch
+                {
+                    midPlanFailed = true;
+                }
+                finally
+                {
+                    File.SetAttributes(dtprojPath, FileAttributes.Normal);
+                }
+                check(midPlanFailed, "Mid-plan write failure on read-only .dtproj aborts cascade");
+                check(File.ReadAllBytes(dtprojPath).SequenceEqual(preFailDtproj)
+                    && File.ReadAllBytes(pkgPath).SequenceEqual(preFailPkg)
+                    && File.ReadAllBytes(conmgrPath).SequenceEqual(preFailCon)
+                    && File.ReadAllBytes(paramsPath).SequenceEqual(preFailParams),
+                    "Mid-plan write failure rolls back Project.params, .dtsx, and .conmgr byte-for-byte");
+                check(dispatcher.State.TryGetProjectPassword(sessionId, projectKey, out var stillRotated) && stillRotated == rotatedPass,
+                    "Failed mid-plan cascade does not alter cached session password");
+            }
+
+            // Cross-platform deterministic rollback verification on ExecuteAtomicWritePlan directly.
+            var rollbackFileA = Path.Combine(dir, "rb-a.xml");
+            var rollbackFileB = Path.Combine(dir, "rb-b.xml");
+            File.WriteAllText(rollbackFileA, "<orig-a/>", new UTF8Encoding(false));
+            File.WriteAllText(rollbackFileB, "<orig-b/>", new UTF8Encoding(false));
+            var directRollbackThrew = false;
+            try
+            {
+                SsisProjectProtectionCascade.ExecuteAtomicWritePlan(
+                    [(rollbackFileA, "<mutated-a/>"), (rollbackFileB, "<mutated-b/>")],
+                    (path, xml) =>
+                    {
+                        if (path == rollbackFileB) throw new IOException("Simulated mid-plan write error");
+                        SsisAtomicFile.WriteUtf8Atomic(path, xml);
+                    });
+            }
+            catch (IOException)
+            {
+                directRollbackThrew = true;
+            }
+            check(directRollbackThrew && File.ReadAllText(rollbackFileA) == "<orig-a/>" && File.ReadAllText(rollbackFileB) == "<orig-b/>",
+                "ExecuteAtomicWritePlan rolls back already-written files on mid-plan write failure");
+
             // 4. Locked project (fresh session with no cached password) refuses saveProjectProperties fail-closed.
             var lockedSessionId = dispatcher.State.CreateOrGetSession();
             var lockedGet = (SsisStudioProjectPropertiesDto)await dispatcher.DispatchAsync(
@@ -618,6 +1014,8 @@ internal static class SsisPropertiesChecks
                 "Project cascaded back to DontSaveSensitive");
             check(!SsisProjectInspector.HasEncryptedXml(SsisXml.LoadFile(dir, pkgPath)),
                 "Member .dtsx decrypted/stripped after cascade to DontSaveSensitive");
+            check(!dispatcher.State.TryGetProjectPassword(sessionId, projectKey, out _),
+                "Session password scrubbed after cascading off password-encrypted protection level");
 
             // 6. Fail-closed atomicity: UserKey DPAPI encrypted member blocks cascade BEFORE touching .dtproj!
             var userKeyPkgXml = """
@@ -810,31 +1208,27 @@ internal static class SsisPropertiesChecks
             }
             check(sensitivePropRejected, "saveProjectProperties rejects sensitive property keys");
 
-            // Unknown ActiveConfiguration rejection.
-            var badConfigRejected = false;
+            // Non-.dtproj extension rejection on getProjectProperties.
+            var badExtRejected = false;
             try
             {
                 await dispatcher.DispatchAsync(
-                    "ssisStudio.saveProjectProperties",
-                    JsonSerializer.SerializeToElement(new SsisStudioSaveProjectPropertiesArgs(
-                        SolutionSessionId: s1,
-                        RootPath: dir,
-                        ProjectPath: dtprojPath,
-                        ProjectKey: "p1",
-                        ActiveConfiguration: "NonExistentConfig"), json),
+                    "ssisStudio.getProjectProperties",
+                    JsonSerializer.SerializeToElement(new SsisStudioGetProjectPropertiesArgs(s1, dir, pkgPath, "p1"), json),
                     json,
                     CancellationToken.None);
             }
             catch (RequestException ex)
             {
-                badConfigRejected = ex.Code == "INVALID_PARAMS";
+                badExtRejected = ex.Code == "INVALID_PARAMS";
             }
-            // Note: empty project.Configurations allows setting initial name; populate a config and re-test!
-            _ = badConfigRejected;
+            check(badExtRejected, "getProjectProperties rejects non-.dtproj file extensions");
+
+            // Unknown ActiveConfiguration rejection.
             var projectWithCfg = new SsisProject { Name = "Bounds" };
             projectWithCfg.Configurations.Add(new SsisProjectConfiguration { Name = "Development" });
             File.WriteAllText(dtprojPath, SsisProjectSerializer.Write(projectWithCfg), new UTF8Encoding(false));
-            badConfigRejected = false;
+            var badConfigRejected = false;
             try
             {
                 await dispatcher.DispatchAsync(
