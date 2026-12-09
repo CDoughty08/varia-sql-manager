@@ -1210,7 +1210,7 @@ try {
   if ((await popoutScriptsFolder.getAttribute('aria-expanded')) !== 'true') {
     await popoutScriptsFolder.click()
   }
-  const popoutScriptRow = page.getByRole('treeitem', { name: /ScriptMain\.cs/ }).first()
+  const popoutScriptRow = page.getByRole('treeitem', { name: /EnrichRates/ }).first()
   await expect(popoutScriptRow).toBeVisible({ timeout: 10_000 })
   await popoutScriptRow.dblclick()
   await expect(page.getByRole('region', { name: /C# Script Editor:/ })).toBeVisible({ timeout: 15_000 })
