@@ -1,0 +1,154 @@
+import type {
+  SsisColumnTraceDto,
+  SsisDataFlowDiagnosticDto,
+  SsisSaveDataFlowInput,
+  SsisSaveDataFlowResult,
+  SsisSchemaColumnSnapshotDto,
+  SsisSchemaPropagationPlanDto
+} from '../../../../shared/ssis-studio/dataflow'
+import type {
+  SsisCanvasLayoutDto,
+  SsisLayoutSidecarDto,
+  SsisPackageGraphDto,
+  SsisSavePackageGraphInput,
+  SsisSavePackageGraphResult,
+  SsisSavePackageLayoutInput,
+  SsisSavePackageLayoutResult
+} from '../../../../shared/ssis-studio/graph'
+import type { Disposable } from '../../core/types'
+import type { Camera } from '../../plans/geometry'
+import type { SsisDirtyDocument } from '../../services/files'
+import type { ControlFlowHistory } from './ControlFlowGraph'
+import type { DataFlowHistory } from './DataFlowGraph'
+
+export type PackageSubTab = 'controlFlow' | 'dataFlow' | 'eventHandlers'
+
+export type PackageGraphMeta = Pick<
+  SsisPackageGraphDto,
+  'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel'
+>
+
+export interface DataFlowTaskSession {
+  history: DataFlowHistory
+  taskMeta: { readonly taskId: string; readonly taskName: string; readonly taskRefId: string }
+  tracesByLineageId: Readonly<Record<string, SsisColumnTraceDto>>
+  diagnostics: readonly SsisDataFlowDiagnosticDto[]
+  selectedComponents: ReadonlySet<string>
+  selectedPaths: ReadonlySet<string>
+  activeLineageId: string | null
+  propagationPlan: SsisSchemaPropagationPlanDto | null
+  propagationPrevCols: readonly SsisSchemaColumnSnapshotDto[]
+  camera?: Camera
+  unsavedNewTask: boolean
+}
+
+export interface PackageDesignerStoreHost {
+  savePackageGraph(input: SsisSavePackageGraphInput): Promise<SsisSavePackageGraphResult>
+  savePackageLayout(input: SsisSavePackageLayoutInput): Promise<SsisSavePackageLayoutResult>
+  saveDataFlow(input: SsisSaveDataFlowInput): Promise<SsisSaveDataFlowResult>
+  registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable
+  markDocumentClean(id: string): void
+  lintPackage?(packageId: string): Promise<unknown>
+  analyzePortability?(packageId: string, targetId?: string): Promise<unknown>
+  detachActiveDataViewers?(packageId: string): void
+  scrubDataViewers?(packageId: string): void
+}
+
+export interface PackageDesignerSession {
+  readonly packageId: string
+  packageName: string
+  projectId?: string
+  loaded: boolean
+  graphMeta: PackageGraphMeta | null
+  history: ControlFlowHistory | null
+  authoritativeLayout: SsisLayoutSidecarDto | null
+  subTab: PackageSubTab
+  dataFlowEverOpened: boolean
+  eventHandlersEverOpened: boolean
+  activeDataFlowId: string | null
+  ehTargetId: string
+  ehEventName: string
+  selectedNodes: ReadonlySet<string>
+  selectedConstraints: ReadonlySet<string>
+  interactionMode: 'select' | 'pan'
+  showToolbox: boolean
+  showMinimap: boolean
+  dfShowToolbox: boolean
+  dfShowMinimap: boolean
+  dfShowLineagePanel: boolean
+  readonly cameras: Map<string, Camera>
+  lastReloadSeq: number
+  lastDfReloadSeq: number
+  saving: boolean
+  layoutSaving: boolean
+  saveError: string
+  dfSaving: boolean
+  dfLayoutSaving: boolean
+  dfSaveError: string
+  readonly dataFlows: Map<string, DataFlowTaskSession>
+  pendingLayoutTimer: ReturnType<typeof setTimeout> | null
+  pendingLayout: SsisLayoutSidecarDto | null
+  dfPendingLayoutTimer: ReturnType<typeof setTimeout> | null
+  dfPendingLayout: SsisLayoutSidecarDto | null
+  saveChain: Promise<unknown>
+  inFlightSave: { readonly logicalRev: number; readonly layoutRev: number; readonly promise: Promise<boolean> } | null
+  dfSaveChain: Promise<unknown>
+  readonly dfInFlightSave: Map<string, { readonly logicalRev: number; readonly layoutRev: number; readonly promise: Promise<boolean> }>
+  cfDirtyDisposer: { readonly revision: number; readonly dispose: () => void } | null
+  readonly dfDirtyDisposers: Map<string, { readonly revision: number; readonly dispose: () => void }>
+  disposed: boolean
+}
+
+export const emptyCanvasLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
+
+export function createPackageDesignerSession(
+  packageId: string,
+  packageName: string,
+  projectId?: string,
+  initialSubTab: PackageSubTab = 'controlFlow'
+): PackageDesignerSession {
+  return {
+    packageId,
+    packageName,
+    ...(projectId !== undefined ? { projectId } : {}),
+    loaded: false,
+    graphMeta: null,
+    history: null,
+    authoritativeLayout: null,
+    subTab: initialSubTab,
+    dataFlowEverOpened: initialSubTab === 'dataFlow',
+    eventHandlersEverOpened: initialSubTab === 'eventHandlers',
+    activeDataFlowId: null,
+    ehTargetId: '__package__',
+    ehEventName: 'OnError',
+    selectedNodes: new Set(),
+    selectedConstraints: new Set(),
+    interactionMode: 'select',
+    showToolbox: true,
+    showMinimap: true,
+    dfShowToolbox: true,
+    dfShowMinimap: true,
+    dfShowLineagePanel: true,
+    cameras: new Map(),
+    lastReloadSeq: 0,
+    lastDfReloadSeq: 0,
+    saving: false,
+    layoutSaving: false,
+    saveError: '',
+    dfSaving: false,
+    dfLayoutSaving: false,
+    dfSaveError: '',
+    dataFlows: new Map(),
+    pendingLayoutTimer: null,
+    pendingLayout: null,
+    dfPendingLayoutTimer: null,
+    dfPendingLayout: null,
+    saveChain: Promise.resolve(),
+    inFlightSave: null,
+    dfSaveChain: Promise.resolve(),
+    dfInFlightSave: new Map(),
+    cfDirtyDisposer: null,
+    dfDirtyDisposers: new Map(),
+    disposed: false
+  }
+}

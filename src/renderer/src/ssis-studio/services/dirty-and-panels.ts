@@ -1,0 +1,442 @@
+import type {
+  ScriptLangDiagnosticItem,
+  SsisScriptCreateFileInput,
+  SsisScriptCreateFileResult,
+  SsisScriptEditorSession,
+  SsisScriptListCSharpLibrariesInput,
+  SsisScriptListCSharpLibrariesResult,
+  SsisScriptOpenInput,
+  SsisScriptTierABuildOutcome,
+  SsisScriptUpdateManifestRefsInput,
+  SsisScriptUpdateManifestRefsResult,
+  SsisScriptVerifyNuGetInput,
+  SsisScriptVerifyNuGetResult
+} from '../../../../shared/ssis-studio/script-lang'
+import type {
+  SsisScriptEnsureExternalizedInput,
+  SsisScriptEnsureExternalizedView,
+  SsisScriptInspectTargetInput,
+  SsisScriptInspectTargetView,
+  SsisScriptLinkSharedInput,
+  SsisScriptLinkSharedView,
+  SsisScriptPromoteToSharedInput,
+  SsisScriptPromoteToSharedView,
+  SsisScriptSyncWrappersInput,
+  SsisScriptSyncWrappersView,
+  SsisScriptUpdateConfigInput,
+  SsisScriptUpdateConfigView
+} from '../../../../shared/ssis-studio/scripts'
+import type { Disposable } from '../../core/types'
+import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../../services/files'
+import { unwrap, type SsisOpenPackageRef, type SsisServiceHost } from './types'
+
+/**
+ * Manages dirty document registration/confirmation, active panel/tab save & close helpers,
+ * open package refs, and legacy single-script session compatibility for `SsisStudioService`.
+ */
+export class SsisDirtyAndPanelsController {
+  private openingScriptKey: string | null = null
+  private panelCloseHandler: ((panelId: string) => Promise<boolean> | boolean) | null = null
+
+  readonly dirtyCloseGuard: SsisDirtyCloseGuard = {
+    dirtyDocuments: () => this.host.getSnapshot().dirtyDocuments,
+    saveDocument: async id => {
+      const entry = this.host.dirtyMap.get(id)
+      if (!entry) return true
+      const saved = await entry.onSave()
+      if (saved && this.host.dirtyMap.get(id) === entry) {
+        this.host.dirtyMap.delete(id)
+        this.host.syncDirtyList()
+      }
+      return saved
+    },
+    documentRevision: id => this.host.dirtyMap.get(id)?.doc.revision
+  }
+
+  constructor(
+    private readonly host: SsisServiceHost,
+    private readonly closeSearchDock: () => void,
+    private readonly closeSemanticDiff: () => void
+  ) {}
+
+  registerPanelCloseHandler(handler: (panelId: string) => Promise<boolean> | boolean): Disposable {
+    this.panelCloseHandler = handler
+    return { dispose: () => { if (this.panelCloseHandler === handler) this.panelCloseHandler = null } }
+  }
+
+  clearPanelCloseHandler(): void {
+    this.panelCloseHandler = null
+  }
+
+  registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable {
+    this.host.dirtyMap.set(doc.id, { doc, onSave })
+    this.host.syncDirtyList()
+    return {
+      dispose: () => {
+        if (this.host.dirtyMap.get(doc.id)?.doc === doc) {
+          this.host.dirtyMap.delete(doc.id)
+          this.host.syncDirtyList()
+        }
+      }
+    }
+  }
+
+  markDocumentClean(id: string): void {
+    if (this.host.dirtyMap.delete(id)) this.host.syncDirtyList()
+  }
+
+  async confirmDirtyDocument(docId: string): Promise<boolean> {
+    const entry = this.host.dirtyMap.get(docId)
+    if (!entry) return true
+    const { doc } = entry
+    const decision = unwrap(await this.host.api.confirmClose(doc.name))
+    if (this.host.isDisposed() || decision === 'cancel') return false
+    if (decision === 'save') {
+      const saved = await this.dirtyCloseGuard.saveDocument(doc.id)
+      if (!saved || this.host.isDisposed()) return false
+      if (this.host.dirtyMap.get(doc.id)?.doc.revision !== undefined) {
+        this.host.patch({ error: `${doc.name} changed while saving. Review the latest changes before closing.` })
+        return false
+      }
+    } else {
+      const current = this.host.dirtyMap.get(doc.id)
+      if (current && current.doc.revision !== doc.revision) {
+        this.host.patch({ error: `${doc.name} changed while confirming close. Review the latest changes before closing.` })
+        return false
+      }
+      this.markDocumentClean(doc.id)
+    }
+    return true
+  }
+
+  async confirmDirtyDocs(docs: readonly SsisDirtyDocument[], options?: { readonly commitDiscard?: boolean }): Promise<boolean> {
+    const commitDiscard = options?.commitDiscard ?? true
+    const discardedIds: string[] = []
+    for (const doc of docs) {
+      const decision = unwrap(await this.host.api.confirmClose(doc.name))
+      if (this.host.isDisposed() || decision === 'cancel') return false
+      if (decision === 'save') {
+        const saved = await this.dirtyCloseGuard.saveDocument(doc.id)
+        if (!saved || this.host.isDisposed()) return false
+        if (this.host.dirtyMap.get(doc.id)?.doc.revision !== undefined) {
+          throw new Error(`${doc.name} changed while saving. Review the latest changes before closing.`)
+        }
+      } else {
+        const current = this.host.dirtyMap.get(doc.id)
+        if (current && current.doc.revision !== doc.revision) {
+          throw new Error(`${doc.name} changed while confirming close. Review the latest changes before closing.`)
+        }
+        discardedIds.push(doc.id)
+      }
+    }
+    if (commitDiscard) for (const id of discardedIds) this.markDocumentClean(id)
+    return true
+  }
+
+  async confirmDirty(
+    scope?: string | ReadonlySet<string>,
+    options?: { readonly commitDiscard?: boolean; readonly packageIds?: ReadonlySet<string> }
+  ): Promise<boolean> {
+    const all = this.host.getSnapshot().dirtyDocuments
+    const docs = !scope && !options?.packageIds
+      ? all
+      : all.filter(doc => {
+          if (typeof scope === 'string' && doc.projectId === scope) return true
+          if (scope instanceof Set && doc.projectId && scope.has(doc.projectId)) return true
+          if (options?.packageIds) {
+            for (const pkgId of options.packageIds) {
+              if (doc.id === `pkg:${pkgId}` || doc.id === `ssis-vars:${pkgId}` || doc.id.startsWith(`df:${pkgId}:`)) return true
+            }
+          }
+          return false
+        })
+    return this.confirmDirtyDocs(docs, options)
+  }
+
+  private async confirmDirtyScript(sessionId: string): Promise<boolean> {
+    const prefix = `ssis-script:${sessionId}:`
+    return this.confirmDirtyDocs(this.host.getSnapshot().dirtyDocuments.filter(doc => doc.id.startsWith(prefix)))
+  }
+
+  setActivePanel(panelId: string | null): void {
+    const cur = this.host.getSnapshot()
+    const nextPkgId = panelId?.startsWith('ssis-pkg-') ? panelId.slice('ssis-pkg-'.length) : cur.activePackageId
+    const validPkgId = nextPkgId && cur.openPackages.some(p => p.id === nextPkgId) ? nextPkgId : cur.activePackageId
+    if (cur.activePanelId === panelId && cur.activePackageId === validPkgId) return
+    this.host.patch({ activePanelId: panelId, activePackageId: validPkgId })
+  }
+
+  private activeDirtyIds(): string[] {
+    const snap = this.host.getSnapshot()
+    const panelId = snap.activePanelId
+    if (panelId) {
+      if (panelId === 'ssis-start' || panelId === 'ssis-explorer' || panelId === 'ssis-search-dock' || panelId === 'ssis-semantic-diff' || panelId.startsWith('ssis-env-matrix-')) return []
+      if (panelId === 'ssis-script') {
+        if (!snap.activeScriptSession) return []
+        const prefix = `ssis-script:${snap.activeScriptSession.sessionId}:`
+        return snap.dirtyDocuments.filter(doc => doc.id.startsWith(prefix)).map(doc => doc.id)
+      }
+      if (panelId.startsWith('ssis-pkg-')) {
+        const pkgId = panelId.slice('ssis-pkg-'.length)
+        return snap.dirtyDocuments.filter(doc => doc.id === `pkg:${pkgId}` || doc.id.startsWith(`df:${pkgId}:`)).map(doc => doc.id)
+      }
+      if (panelId.startsWith('ssis-params-')) {
+        const projectId = panelId.slice('ssis-params-'.length)
+        return snap.dirtyDocuments.filter(doc => doc.id === `ssis-params:${projectId}`).map(doc => doc.id)
+      }
+      if (panelId === 'ssis-variables-dock') {
+        const varDocs = snap.dirtyDocuments.filter(doc => doc.id.startsWith('ssis-vars:'))
+        if (snap.activePackageId) {
+          const matched = varDocs.filter(doc => doc.id === `ssis-vars:${snap.activePackageId}`)
+          if (matched.length > 0) return matched.map(doc => doc.id)
+        }
+        return varDocs.map(doc => doc.id)
+      }
+    }
+    if (snap.activeScriptSession) {
+      const prefix = `ssis-script:${snap.activeScriptSession.sessionId}:`
+      return snap.dirtyDocuments.filter(doc => doc.id.startsWith(prefix)).map(doc => doc.id)
+    }
+    if (snap.activePackageId) {
+      const pkgId = snap.activePackageId
+      const ids = snap.dirtyDocuments.filter(doc => doc.id === `pkg:${pkgId}` || doc.id.startsWith(`df:${pkgId}:`) || doc.id === `ssis-vars:${pkgId}`).map(doc => doc.id)
+      if (ids.length > 0) return ids
+    }
+    if (snap.selectedNodeKey) {
+      const ids = snap.dirtyDocuments.filter(doc => doc.projectId && snap.selectedNodeKey!.includes(doc.projectId)).map(doc => doc.id)
+      if (ids.length > 0) return ids
+    }
+    return snap.dirtyDocuments.length === 1 ? [snap.dirtyDocuments[0]!.id] : []
+  }
+
+  canSaveActive(): boolean { return this.activeDirtyIds().length > 0 }
+  async saveActive(): Promise<boolean> {
+    const ids = this.activeDirtyIds()
+    if (ids.length === 0) return false
+    let allSaved = true
+    for (const id of ids) if (!await this.dirtyCloseGuard.saveDocument(id)) allSaved = false
+    return allSaved
+  }
+  hasDirtyDocuments(): boolean { return this.host.getSnapshot().dirtyDocuments.length > 0 }
+  async saveAllDirty(): Promise<boolean> {
+    const docs = [...this.host.getSnapshot().dirtyDocuments]
+    if (docs.length === 0) return false
+    let allSaved = true
+    for (const doc of docs) if (!await this.dirtyCloseGuard.saveDocument(doc.id)) allSaved = false
+    return allSaved
+  }
+  canCloseActive(): boolean {
+    const snap = this.host.getSnapshot()
+    const panelId = snap.activePanelId
+    if (panelId) {
+      if (panelId === 'ssis-start' || panelId === 'ssis-explorer') return false
+      if (panelId === 'ssis-script') return !!snap.activeScriptSession
+      if (panelId === 'ssis-semantic-diff') return snap.semanticDiffOpen
+      if (panelId === 'ssis-search-dock') return snap.searchDockOpen
+      if (panelId.startsWith('ssis-pkg-')) return snap.openPackages.some(p => p.id === panelId.slice('ssis-pkg-'.length))
+      return panelId.startsWith('ssis-params-') || panelId.startsWith('ssis-env-matrix-') || panelId === 'ssis-variables-dock'
+    }
+    return !!(snap.activeScriptSession || snap.semanticDiffOpen || snap.activePackageId)
+  }
+  async closeActiveTab(): Promise<boolean> {
+    const snap = this.host.getSnapshot()
+    const panelId = snap.activePanelId
+    if (panelId) {
+      if (panelId === 'ssis-start' || panelId === 'ssis-explorer') return false
+      if (panelId === 'ssis-script') return snap.activeScriptSession ? this.closeScript() : false
+      if (panelId === 'ssis-semantic-diff') { if (!snap.semanticDiffOpen) return false; this.closeSemanticDiff(); return true }
+      if (panelId === 'ssis-search-dock') { if (!snap.searchDockOpen) return false; this.closeSearchDock(); return true }
+      if (panelId.startsWith('ssis-pkg-')) return this.closePackageGuarded(panelId.slice('ssis-pkg-'.length))
+      if (panelId.startsWith('ssis-params-') || panelId.startsWith('ssis-env-matrix-') || panelId === 'ssis-variables-dock') {
+        if (this.panelCloseHandler) return await this.panelCloseHandler(panelId)
+        if (panelId.startsWith('ssis-params-')) return this.confirmDirtyDocument(`ssis-params:${panelId.slice('ssis-params-'.length)}`)
+        if (panelId === 'ssis-variables-dock') return this.confirmDirtyDocs(snap.dirtyDocuments.filter(doc => doc.id.startsWith('ssis-vars:')))
+        return true
+      }
+      return false
+    }
+    if (snap.activeScriptSession) return this.closeScript()
+    if (snap.semanticDiffOpen) { this.closeSemanticDiff(); return true }
+    if (snap.activePackageId) return this.closePackageGuarded(snap.activePackageId)
+    return false
+  }
+
+  openPackage(pkg: SsisOpenPackageRef): void {
+    this.host.workspace?.switchTo('ssis')
+    const cur = this.host.getSnapshot()
+    const resolvedSolId = pkg.solutionId ?? (pkg.projectId ? this.host.solutionForProject(pkg.projectId)?.solutionId : this.host.solutionForPackage(pkg.id)?.solutionId)
+    const normalized: SsisOpenPackageRef = resolvedSolId ? { ...pkg, solutionId: resolvedSolId } : pkg
+    const existing = cur.openPackages.find(item => item.id === normalized.id)
+    const openPackages = existing
+      ? (existing.name === normalized.name && existing.projectId === normalized.projectId && existing.solutionId === normalized.solutionId
+          ? cur.openPackages
+          : cur.openPackages.map(item => (item.id === normalized.id ? normalized : item)))
+      : [...cur.openPackages, normalized]
+    this.host.patch({ openPackages, activePackageId: normalized.id, activePanelId: `ssis-pkg-${normalized.id}`, packageActivationSeq: cur.packageActivationSeq + 1 })
+  }
+
+  syncActivePackageFromDock(packageId: string | null): void {
+    const cur = this.host.getSnapshot()
+    if (cur.activePackageId === packageId) return
+    if (packageId && !cur.openPackages.some(p => p.id === packageId)) return
+    this.host.patch({ activePackageId: packageId })
+  }
+
+  closePackage(packageId: string): void {
+    this.host.detachActiveDataViewers(packageId)
+    this.host.scrubDataViewers(packageId)
+    const cur = this.host.getSnapshot()
+    const openPackages = cur.openPackages.filter(item => item.id !== packageId)
+    const activePackageId = cur.activePackageId === packageId ? (openPackages[openPackages.length - 1]?.id ?? null) : cur.activePackageId
+    const activePanelId = cur.activePanelId === `ssis-pkg-${packageId}` ? (activePackageId ? `ssis-pkg-${activePackageId}` : null) : cur.activePanelId
+    this.host.patch({ openPackages, activePackageId, activePanelId })
+  }
+
+  async closePackageGuarded(packageId: string): Promise<boolean> {
+    const docs = this.host.getSnapshot().dirtyDocuments.filter(doc => doc.id === `pkg:${packageId}` || doc.id.startsWith(`df:${packageId}:`))
+    try {
+      const ok = await this.confirmDirtyDocs(docs)
+      if (!ok || this.host.isDisposed()) return false
+    } catch (error) {
+      this.host.patch({ error: error instanceof Error ? error.message : 'Could not close package.' })
+      return false
+    }
+    this.closePackage(packageId)
+    return true
+  }
+
+  async openScript(
+    input: SsisScriptOpenInput,
+    options?: { readonly forceReopen?: boolean }
+  ): Promise<SsisScriptEditorSession | undefined> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.openScript) return undefined
+    this.host.workspace?.switchTo('ssis')
+    const ownerKey = input.projectId ?? input.packageId ?? ''
+    const current = this.host.getSnapshot().activeScriptSession
+    const sameSession = Boolean(
+      current
+      && current.projectId === ownerKey
+      && current.sourcePath === input.sourcePath
+      && (!input.targetId || current.targetId === input.targetId)
+    )
+    if (!options?.forceReopen && sameSession && current) {
+      if (this.host.getSnapshot().activePanelId !== 'ssis-script') {
+        this.host.patch({ activePanelId: 'ssis-script' })
+      }
+      return current
+    }
+    const targetKey = `${ownerKey}\0${input.sourcePath}`
+    if (this.openingScriptKey === targetKey) return undefined
+    this.openingScriptKey = targetKey
+    try {
+      return await this.host.runBusy(async () => {
+        const prev = this.host.getSnapshot().activeScriptSession
+        if (prev) {
+          const prevMatches = prev.projectId === ownerKey
+            && prev.sourcePath === input.sourcePath
+            && (!input.targetId || prev.targetId === input.targetId)
+          if (!options?.forceReopen && prevMatches) {
+            if (this.host.getSnapshot().activePanelId !== 'ssis-script') {
+              this.host.patch({ activePanelId: 'ssis-script' })
+            }
+            return prev
+          }
+          if (!await this.confirmDirtyScript(prev.sessionId)) return undefined
+          if (ssis.closeScriptSession) await ssis.closeScriptSession({ sessionId: prev.sessionId }).catch(() => {})
+        }
+        const opened = unwrap(await ssis.openScript!(input))
+        this.host.patch({ activeScriptSession: opened, activeScriptDiagnostics: [], activeScriptBuildOutcome: null, activePanelId: 'ssis-script' })
+        return opened
+      })
+    } finally {
+      if (this.openingScriptKey === targetKey) this.openingScriptKey = null
+    }
+  }
+
+  setActiveScriptSession(session: SsisScriptEditorSession | null, diagnostics: readonly ScriptLangDiagnosticItem[] = [], buildOutcome: SsisScriptTierABuildOutcome | null = null): void {
+    const cur = this.host.getSnapshot()
+    const activePanelId = session ? 'ssis-script' : (cur.activePanelId === 'ssis-script' ? (cur.activePackageId ? `ssis-pkg-${cur.activePackageId}` : null) : cur.activePanelId)
+    this.host.patch({ activeScriptSession: session, activeScriptDiagnostics: diagnostics, activeScriptBuildOutcome: buildOutcome, activePanelId })
+  }
+
+  async closeScript(): Promise<boolean> {
+    const prev = this.host.getSnapshot().activeScriptSession
+    if (!prev) return true
+    if (!await this.confirmDirtyScript(prev.sessionId)) return false
+    const cur = this.host.getSnapshot()
+    const activePanelId = cur.activePanelId === 'ssis-script' ? (cur.activePackageId ? `ssis-pkg-${cur.activePackageId}` : null) : cur.activePanelId
+    this.host.patch({ activeScriptSession: null, activeScriptDiagnostics: [], activeScriptBuildOutcome: null, activePanelId })
+    if (this.host.api.ssisStudio?.closeScriptSession) await this.host.api.ssisStudio.closeScriptSession({ sessionId: prev.sessionId }).catch(() => {})
+    return true
+  }
+
+  async inspectScriptTarget(input: SsisScriptInspectTargetInput): Promise<SsisScriptInspectTargetView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.inspectScriptTarget) throw new Error('Script target inspection is unavailable in this session.')
+    return unwrap(await ssis.inspectScriptTarget(input))
+  }
+
+  async ensureScriptExternalized(input: SsisScriptEnsureExternalizedInput): Promise<SsisScriptEnsureExternalizedView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.ensureScriptExternalized) throw new Error('Script externalization is unavailable in this session.')
+    const result = unwrap(await ssis.ensureScriptExternalized(input))
+    const owner = input.projectId ? this.host.solutionForProject(input.projectId) : this.host.solutionForPackage(input.packageId)
+    void this.host.refreshSharedScripts(owner?.solutionId)
+    return result
+  }
+
+  async updateScriptConfig(input: SsisScriptUpdateConfigInput): Promise<SsisScriptUpdateConfigView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.updateScriptConfig) throw new Error('Script configuration update is unavailable in this session.')
+    return unwrap(await ssis.updateScriptConfig(input))
+  }
+
+  async syncScriptWrappers(input: SsisScriptSyncWrappersInput): Promise<SsisScriptSyncWrappersView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.syncScriptWrappers) throw new Error('Script wrapper sync is unavailable in this session.')
+    return unwrap(await ssis.syncScriptWrappers(input))
+  }
+
+  async linkSharedScript(input: SsisScriptLinkSharedInput): Promise<SsisScriptLinkSharedView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.linkSharedScript) throw new Error('Link Shared Script is unavailable in this session.')
+    const result = unwrap(await ssis.linkSharedScript(input))
+    const owner = input.projectId ? this.host.solutionForProject(input.projectId) : this.host.solutionForPackage(input.packageId)
+    void this.host.refreshSharedScripts(owner?.solutionId)
+    return result
+  }
+
+  async promoteScriptToShared(input: SsisScriptPromoteToSharedInput): Promise<SsisScriptPromoteToSharedView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.promoteScriptToShared) throw new Error('Promote to Shared Script is unavailable in this session.')
+    const result = unwrap(await ssis.promoteScriptToShared(input))
+    const owner = input.projectId ? this.host.solutionForProject(input.projectId) : this.host.solutionForPackage(input.packageId)
+    void this.host.refreshSharedScripts(owner?.solutionId)
+    return result
+  }
+
+  async updateScriptManifestReferences(input: SsisScriptUpdateManifestRefsInput): Promise<SsisScriptUpdateManifestRefsResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.updateScriptManifestReferences) throw new Error('Script reference editor is unavailable in this session.')
+    return unwrap(await ssis.updateScriptManifestReferences(input))
+  }
+
+  async createScriptFile(input: SsisScriptCreateFileInput): Promise<SsisScriptCreateFileResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.createScriptFile) throw new Error('Script file creation is unavailable in this session.')
+    return unwrap(await ssis.createScriptFile(input))
+  }
+
+  async listSolutionCSharpLibraries(input: SsisScriptListCSharpLibrariesInput): Promise<SsisScriptListCSharpLibrariesResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.listSolutionCSharpLibraries) throw new Error('Solution C# library discovery is unavailable in this session.')
+    return unwrap(await ssis.listSolutionCSharpLibraries(input))
+  }
+
+  async verifyNuGetPackage(input: SsisScriptVerifyNuGetInput): Promise<SsisScriptVerifyNuGetResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.verifyNuGetPackage) throw new Error('NuGet package verification is unavailable in this session.')
+    return unwrap(await ssis.verifyNuGetPackage(input))
+  }
+}

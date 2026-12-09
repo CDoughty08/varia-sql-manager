@@ -1,0 +1,466 @@
+import {
+  emptyPluginsSnapshot,
+  type SsisPluginsSnapshot
+} from '../../../../shared/ssis-studio/plugins'
+import type {
+  SsisRemoteExtInspectInput,
+  SsisRemoteExtensionInspectResponse,
+  SsisRemoteHostsSnapshot
+} from '../../../../shared/ssis-studio/remote-hosts'
+import type { ApiResult, SsisStudioApi, VariaApi } from '../../../../shared/contracts'
+import type {
+  SsisProjectSummary,
+  SsisRecentView,
+  SsisVaultListResult,
+  SsisWorkspaceSnapshot
+} from '../../../../shared/ssis-studio/contracts'
+import type {
+  SsisConnectionManagerView,
+  SsisConnectionScope,
+  SsisDeleteConnectionManagerInput,
+  SsisTestConnectionResult
+} from '../../../../shared/ssis-studio/connections'
+import type { SsisWinFormsActiveSession } from '../../../../shared/ssis-studio/winforms'
+import type { SsisExtensionsCatalogResult } from '../../../../shared/ssis-studio/extensions'
+import type { SsisDiagnosticItem } from '../../../../shared/ssis-studio/diagnostics'
+import type {
+  SsisDataViewerAttachSpec,
+  SsisExecutionLogEntry,
+  SsisExecutionScope,
+  SsisExecutionStatus,
+  SsisNodeExecutionStatus,
+  SsisPathRowCountUpdate
+} from '../../../../shared/ssis-studio/execution'
+import type { SsisHostTargetBand } from '../../../../shared/ssis-host/methods'
+import type {
+  ScriptLangDiagnosticItem,
+  SsisScriptEditorSession,
+  SsisScriptTierABuildOutcome
+} from '../../../../shared/ssis-studio/script-lang'
+import type { SsisSharedScriptIndexEntry } from '../../../../shared/ssis-studio/scripts'
+import type {
+  SsisSearchCategory,
+  SsisSearchJumpTarget,
+  SsisSolutionSearchMatch,
+  SsisSolutionSearchResult,
+  SsisSymbolKind
+} from '../../../../shared/ssis-studio/search'
+import type { SsisEnvMatrixLoadView } from '../../../../shared/ssis-studio/env-matrix'
+import type {
+  SsisBlueprintCheckUpdatesInput,
+  SsisBlueprintSummaryView
+} from '../../../../shared/ssis-studio/blueprints'
+import type { SsisDiffMode } from '../../../../shared/ssis-studio/diff'
+import type { SsisPerfSnapshot } from '../../../../shared/ssis-studio/perf'
+import type {
+  SsisExecutionTargetsSnapshot,
+  SsisPortabilityReport
+} from '../../../../shared/ssis-studio/portability'
+import type { Disposable, WorkbenchEvent } from '../../core/types'
+import type { SsisDirtyDocument } from '../../services/files'
+import type { WorkspaceService } from '../../services/workspace'
+import type { SsisLiveDataViewerState } from '../DataViewerPanel'
+import type { SsisProjectEnvPreview } from '../env-matrix-merge'
+import type { RemoteWinFormsSessionView } from '../RemoteWinFormsModal'
+
+export interface SsisStudioContextState {
+  readonly solutionOpen: boolean
+  readonly trusted: boolean
+  readonly hasDirty: boolean
+}
+
+export interface SsisConnectionEditorState {
+  readonly mode: 'create' | 'edit'
+  readonly projectId: string
+  readonly initialScope?: SsisConnectionScope
+  readonly connection?: SsisConnectionManagerView
+}
+
+export interface SsisOpenPackageRef {
+  readonly id: string
+  readonly name: string
+  readonly projectId?: string
+  readonly solutionId?: string
+}
+
+export interface SsisSolutionAppearanceTarget {
+  readonly solutionId?: string
+  readonly recentId?: string
+  readonly name: string
+  readonly displayLocation?: string
+  readonly alias?: string
+  readonly color?: string
+  readonly favorite?: boolean
+}
+
+export interface SsisSolutionClosedEvent {
+  readonly solutionId: string
+  readonly projectIds: readonly string[]
+  readonly packageIds: readonly string[]
+  readonly remainingSolutions: number
+}
+
+export interface SsisPackageExecutionState {
+  readonly runId: string
+  readonly packageId: string
+  readonly packageName: string
+  readonly scope: SsisExecutionScope
+  readonly status: SsisExecutionStatus
+  readonly targetBand?: SsisHostTargetBand
+  readonly startedAtMs: number
+  readonly finishedAtMs?: number
+  readonly elapsedMs?: number
+  readonly ssisHostPid?: number
+  readonly scriptProxyPid?: number
+  readonly pauseMessage?: string
+  readonly nodeStatuses: Readonly<Record<string, SsisNodeExecutionStatus>>
+  readonly pathRowCounts: Readonly<Record<string, SsisPathRowCountUpdate>>
+  readonly logs: readonly SsisExecutionLogEntry[]
+  readonly errorCount: number
+  readonly warningCount: number
+  readonly droppedCount: number
+  readonly summary?: string
+}
+
+export interface SsisPackageDiagnosticsState {
+  readonly packageId: string
+  readonly linterDiagnostics: readonly SsisDiagnosticItem[]
+  readonly validationDiagnostics: readonly SsisDiagnosticItem[]
+  readonly linting: boolean
+  readonly validating: boolean
+  readonly lintError?: string
+  readonly lintConfigLoaded: boolean
+  readonly lintTruncated: boolean
+  readonly validationTruncated: boolean
+  readonly validationStatus: 'idle' | 'succeeded' | 'failed' | 'cancelled' | 'unsupported'
+  readonly validationMode?: 'package' | 'project'
+  readonly validationElapsedMs?: number
+  readonly validationSummary?: string
+  readonly validationStale?: boolean
+  readonly lintRanAt?: string
+  readonly validateRanAt?: string
+}
+
+export interface SsisPackagePortabilityState {
+  readonly packageId: string
+  readonly targetId?: string
+  readonly report: SsisPortabilityReport | null
+  readonly loading: boolean
+  readonly error?: string
+}
+
+export interface SsisStudioSnapshot {
+  /** Active open solution snapshot (or `emptySsisWorkspace` when 0 solutions are open). */
+  readonly workspace: SsisWorkspaceSnapshot
+  /** All currently open SSIS solutions/projects/standalone packages in open order. */
+  readonly workspaces: readonly SsisWorkspaceSnapshot[]
+  /** Active solution handle ID in `workspaces`, or `null` when none are open. */
+  readonly activeSolutionId: string | null
+  readonly recent: readonly SsisRecentView[]
+  readonly vault: SsisVaultListResult
+  readonly busy: boolean
+  /** Display name of the SSIS workspace currently being restored via Hot Exit, or null when idle. */
+  readonly restoringWorkspaceName: string | null
+  readonly error: string
+  readonly notice: string
+  readonly filter: string
+  readonly selectedNodeKey: string | null
+  readonly nodeActivationSeq: number
+  readonly packageActivationSeq: number
+  readonly unlockModalProjectId: string | null
+  readonly vaultModalOpen: boolean
+  readonly remoteHostsModalOpen: boolean
+  readonly remoteHosts: SsisRemoteHostsSnapshot
+  readonly pluginsModalOpen: boolean
+  readonly pluginsSolutionId: string | null
+  readonly plugins: SsisPluginsSnapshot
+  readonly solutionAppearanceModal: SsisSolutionAppearanceTarget | null
+  readonly remoteExtensionEditor: {
+    readonly input: SsisRemoteExtInspectInput
+    readonly data: SsisRemoteExtensionInspectResponse
+  } | null
+  readonly remoteWinFormsSession: RemoteWinFormsSessionView | null
+  readonly newProjectModalOpen: boolean
+  readonly newProjectMode: 'newSolution' | 'addToSolution'
+  readonly newProjectSolutionId: string | null
+  readonly packageNameModal: {
+    readonly mode: 'create' | 'rename'
+    readonly projectId: string
+    readonly packageId?: string
+    readonly initialName: string
+  } | null
+  readonly deleteConfirmModal: (
+    | { readonly kind: 'package'; readonly projectId: string; readonly packageId: string; readonly name: string }
+    | { readonly kind: 'connection'; readonly input: SsisDeleteConnectionManagerInput; readonly name: string }
+  ) | null
+  readonly folderToggleRequest: { readonly seq: number; readonly key: string } | null
+  readonly openVariablesRequest: { readonly seq: number; readonly projectId?: string; readonly packageId: string; readonly packageName: string } | null
+  readonly dirtyDocuments: readonly SsisDirtyDocument[]
+  readonly activeTab: 'overview' | 'connections'
+  readonly connectionsTabSeq: number
+  readonly connectionsByProject: Readonly<Record<string, readonly SsisConnectionManagerView[]>>
+  readonly connectionsLoading: boolean
+  readonly testResults: Readonly<Record<string, SsisTestConnectionResult>>
+  readonly testingConnectionIds: readonly string[]
+  readonly connectionEditor: SsisConnectionEditorState | null
+  readonly openPackages: readonly SsisOpenPackageRef[]
+  readonly activePackageId: string | null
+  readonly activePanelId: string | null
+  readonly activeScriptSession: SsisScriptEditorSession | null
+  readonly activeScriptDiagnostics: readonly ScriptLangDiagnosticItem[]
+  readonly activeScriptBuildOutcome: SsisScriptTierABuildOutcome | null
+  /** Active solution's shared scripts (kept for backward-compatible callers). */
+  readonly sharedScripts: readonly SsisSharedScriptIndexEntry[]
+  /** Per-solution shared scripts keyed by `solutionId`. */
+  readonly sharedScriptsBySolution: Readonly<Record<string, readonly SsisSharedScriptIndexEntry[]>>
+  /** Active solution's blueprints (kept for backward-compatible callers). */
+  readonly blueprints: readonly SsisBlueprintSummaryView[]
+  /** Per-solution blueprints keyed by `solutionId`. */
+  readonly blueprintsBySolution: Readonly<Record<string, readonly SsisBlueprintSummaryView[]>>
+  readonly blueprintUpdateModalOpen: boolean
+  readonly blueprintUpdateFilter: SsisBlueprintCheckUpdatesInput | null
+  readonly packageReloadSeqByPackage: Readonly<Record<string, number>>
+  readonly winFormsSession: SsisWinFormsActiveSession | null
+  readonly executionsByPackage: Readonly<Record<string, SsisPackageExecutionState>>
+  readonly perfByPackage: Readonly<Record<string, SsisPerfSnapshot>>
+  readonly heatMapEnabledByPackage: Readonly<Record<string, boolean>>
+  readonly attachedViewersByPackage: Readonly<Record<string, readonly SsisDataViewerAttachSpec[]>>
+  readonly liveViewersByPackage: Readonly<Record<string, Readonly<Record<string, SsisLiveDataViewerState>>>>
+  readonly diagnosticsByPackage: Readonly<Record<string, SsisPackageDiagnosticsState>>
+  readonly executionTargets: SsisExecutionTargetsSnapshot | null
+  readonly portabilityByPackage: Readonly<Record<string, SsisPackagePortabilityState>>
+  readonly deployModalOpen: boolean
+  readonly deployModalProjectId: string | null
+  readonly importModalOpen: boolean
+  readonly extensions: SsisExtensionsCatalogResult | null
+  readonly extensionsLoading: boolean
+  readonly extensionsError: string
+  readonly extensionsTargetKey: string | null
+  readonly searchDockOpen: boolean
+  readonly searchMode: 'search' | 'references'
+  readonly searchQuery: string
+  readonly searchCategories: readonly SsisSearchCategory[]
+  /** `null` searches all open solutions; a solutionId scopes search to that solution. */
+  readonly searchSolutionId: string | null
+  readonly searchProjectId: string | null
+  readonly searchCaseSensitive: boolean
+  readonly searchWholeWord: boolean
+  readonly searchUseRegex: boolean
+  readonly searchSymbolKind: SsisSymbolKind
+  readonly searchLoading: boolean
+  readonly searchError: string
+  readonly searchResult: SsisSolutionSearchResult | null
+  readonly searchExecutedQuery: string
+  readonly searchExecutedMode: 'search' | 'references'
+  readonly searchFocusToken: number
+  readonly pendingNavigationTarget: {
+    readonly seq: number
+    readonly target: SsisSearchJumpTarget
+    readonly match?: SsisSolutionSearchMatch
+    readonly openEditor?: boolean
+  } | null
+  readonly envMatrixByProject: Readonly<Record<string, SsisEnvMatrixLoadView>>
+  readonly envPreviewColumnByProject: Readonly<Record<string, string>>
+  readonly envPreviewByProject: Readonly<Record<string, SsisProjectEnvPreview>>
+  readonly semanticDiffOpen: boolean
+  readonly semanticDiffSeq: number
+  readonly semanticDiffTarget: {
+    readonly solutionId?: string
+    readonly projectId?: string
+    readonly packageId?: string
+    readonly relativePath?: string
+    readonly initialMode?: SsisDiffMode
+  } | null
+}
+
+export type SsisStudioConfirmApi = Pick<VariaApi, 'confirmClose'> & {
+  readonly confirmAction?: VariaApi['confirmAction']
+  readonly ssisStudio?: SsisStudioApi
+  readonly platform?: string
+}
+
+export interface DirtyEntry {
+  readonly doc: SsisDirtyDocument
+  readonly onSave: () => Promise<boolean>
+}
+
+export interface SsisServiceHost {
+  readonly api: SsisStudioConfirmApi
+  readonly workspace?: Pick<WorkspaceService, 'switchTo'> & { readonly ssisEnabled?: boolean }
+  readonly events?: { emit(event: WorkbenchEvent): void }
+  readonly dirtyMap: Map<string, DirtyEntry>
+  isDisposed(): boolean
+  getSnapshot(): SsisStudioSnapshot
+  patch(update: Partial<SsisStudioSnapshot>): void
+  runBusy<T>(action: () => Promise<T>): Promise<T | undefined>
+  applyWorkspace(workspace: SsisWorkspaceSnapshot, options?: { readonly fromSessionRestore?: boolean }): void
+  bumpRestoreSeq(): void
+  syncDirtyList(): void
+  syncContextStore(solutionOpen?: boolean, trusted?: boolean, hasDirty?: boolean): void
+  confirmDirty(scope?: string | ReadonlySet<string>, options?: { readonly commitDiscard?: boolean; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>
+  confirmDirtyDocs(docs: readonly SsisDirtyDocument[], options?: { readonly commitDiscard?: boolean }): Promise<boolean>
+  confirmActiveExecutions(scope?: { readonly projectId?: string; readonly projectIds?: ReadonlySet<string>; readonly packageIds?: ReadonlySet<string> }): Promise<boolean>
+  stopActiveExecutions(scope?: { readonly projectId?: string; readonly projectIds?: ReadonlySet<string>; readonly packageIds?: ReadonlySet<string> }): Promise<void>
+  detachActiveDataViewers(packageId: string): void
+  scrubDataViewers(packageId: string, viewerId?: string): void
+  releaseLocalLongRun(runId: string): void
+  indexPackageExecutablesMeta(packageId: string, loaded: { readonly executables: readonly import('../../../../shared/ssis-studio/graph').SsisExecutableDto[]; readonly dtsId?: string; readonly refId?: string; readonly packageName?: string }): void
+  markValidationStale(packageId: string): void
+  openPackage(pkg: SsisOpenPackageRef): void
+  projectById(projectId: string): SsisProjectSummary | undefined
+  solutionById(solutionId?: string): SsisWorkspaceSnapshot | undefined
+  solutionForProject(projectId: string): SsisWorkspaceSnapshot | undefined
+  solutionForPackage(packageId: string): SsisWorkspaceSnapshot | undefined
+  activeProjectId(): string | undefined
+  refreshConnections(projectId?: string): Promise<void>
+  refreshSharedScripts(solutionId?: string): Promise<readonly SsisSharedScriptIndexEntry[]>
+  refreshBlueprints(solutionId?: string): Promise<readonly SsisBlueprintSummaryView[]>
+  refreshVault(): Promise<void>
+  refreshSideLists(): Promise<void>
+  refreshExecutionTargets(forceRefresh?: boolean): Promise<SsisExecutionTargetsSnapshot | null>
+  cancelRequest(requestId: string): Promise<void>
+  openImportModal(): void
+  setStagedLaunchIspac(file: import('../../../../shared/ssis-studio/deploy').SsisPickedIspacFile | null): void
+  takeStagedLaunchIspac(): import('../../../../shared/ssis-studio/deploy').SsisPickedIspacFile | null
+  emitSolutionClosed(event: SsisSolutionClosedEvent): void
+}
+
+export function emptySsisWorkspace(platform: string = 'win32'): SsisWorkspaceSnapshot {
+  return {
+    kind: 'none',
+    name: '',
+    displayLocation: '',
+    trusted: false,
+    projects: [],
+    vaultAvailable: false,
+    hostState: { supported: platform === 'win32', status: platform === 'win32' ? 'standby' : 'unsupported' },
+    workspaces: []
+  }
+}
+
+export const emptyVault: SsisVaultListResult = { available: false, entries: [] }
+export const emptyRemoteHosts: SsisRemoteHostsSnapshot = { hosts: [], secretStorageAvailable: true }
+
+export const deactivatedSsisStudioPatch: Partial<SsisStudioSnapshot> = {
+  dirtyDocuments: [], activePanelId: null, unlockModalProjectId: null, vaultModalOpen: false,
+  remoteHostsModalOpen: false, pluginsModalOpen: false, pluginsSolutionId: null, solutionAppearanceModal: null,
+  remoteExtensionEditor: null, remoteWinFormsSession: null, newProjectModalOpen: false, newProjectSolutionId: null,
+  connectionEditor: null, deployModalOpen: false, deployModalProjectId: null, importModalOpen: false,
+  blueprintUpdateModalOpen: false, blueprintUpdateFilter: null, searchDockOpen: false, searchLoading: false,
+  semanticDiffOpen: false, semanticDiffTarget: null, activeScriptSession: null, activeScriptDiagnostics: [],
+  activeScriptBuildOutcome: null, error: '', notice: ''
+}
+
+export function initialSsisStudioSnapshot(platform?: string): SsisStudioSnapshot {
+  return {
+    workspace: emptySsisWorkspace(platform),
+    workspaces: [],
+    activeSolutionId: null,
+    recent: [],
+    vault: emptyVault,
+    busy: false,
+    restoringWorkspaceName: null,
+    error: '',
+    notice: '',
+    filter: '',
+    selectedNodeKey: null,
+    nodeActivationSeq: 0,
+    packageActivationSeq: 0,
+    unlockModalProjectId: null,
+    vaultModalOpen: false,
+    remoteHostsModalOpen: false,
+    remoteHosts: emptyRemoteHosts,
+    pluginsModalOpen: false,
+    pluginsSolutionId: null,
+    plugins: emptyPluginsSnapshot,
+    solutionAppearanceModal: null,
+    remoteExtensionEditor: null,
+    remoteWinFormsSession: null,
+    newProjectModalOpen: false,
+    newProjectMode: 'newSolution',
+    newProjectSolutionId: null,
+    packageNameModal: null,
+    deleteConfirmModal: null,
+    folderToggleRequest: null,
+    openVariablesRequest: null,
+    dirtyDocuments: [],
+    activeTab: 'overview',
+    connectionsTabSeq: 0,
+    connectionsByProject: {},
+    connectionsLoading: false,
+    testResults: {},
+    testingConnectionIds: [],
+    connectionEditor: null,
+    openPackages: [],
+    activePackageId: null,
+    activePanelId: null,
+    activeScriptSession: null,
+    activeScriptDiagnostics: [],
+    activeScriptBuildOutcome: null,
+    sharedScripts: [],
+    sharedScriptsBySolution: {},
+    blueprints: [],
+    blueprintsBySolution: {},
+    blueprintUpdateModalOpen: false,
+    blueprintUpdateFilter: null,
+    packageReloadSeqByPackage: {},
+    winFormsSession: null,
+    executionsByPackage: {},
+    perfByPackage: {},
+    heatMapEnabledByPackage: {},
+    attachedViewersByPackage: {},
+    liveViewersByPackage: {},
+    diagnosticsByPackage: {},
+    executionTargets: null,
+    portabilityByPackage: {},
+    deployModalOpen: false,
+    deployModalProjectId: null,
+    importModalOpen: false,
+    extensions: null,
+    extensionsLoading: false,
+    extensionsError: '',
+    extensionsTargetKey: null,
+    searchDockOpen: false,
+    searchMode: 'search',
+    searchQuery: '',
+    searchCategories: [],
+    searchSolutionId: null,
+    searchProjectId: null,
+    searchCaseSensitive: false,
+    searchWholeWord: false,
+    searchUseRegex: false,
+    searchSymbolKind: 'auto',
+    searchLoading: false,
+    searchError: '',
+    searchResult: null,
+    searchExecutedQuery: '',
+    searchExecutedMode: 'search',
+    searchFocusToken: 0,
+    pendingNavigationTarget: null,
+    envMatrixByProject: {},
+    envPreviewColumnByProject: {},
+    envPreviewByProject: {},
+    semanticDiffOpen: false,
+    semanticDiffSeq: 0,
+    semanticDiffTarget: null
+  }
+}
+
+export function unwrap<T>(result: ApiResult<T>): T {
+  if (!result.ok) throw new Error(result.error)
+  return result.value
+}
+
+/** Yields until Chromium finishes painting the current frame so heavy startup I/O never blocks first paint. */
+export function waitForNextPaint(): Promise<void> {
+  if (typeof requestAnimationFrame !== 'function') {
+    return Promise.resolve()
+  }
+  return new Promise(resolve => {
+    requestAnimationFrame(() => {
+      setTimeout(resolve, 0)
+    })
+  })
+}
+
+export type { Disposable }

@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (607)
+## Commands (623)
 
 ### File
 
@@ -20,15 +20,16 @@ keys it uses are listed below.
 | New Query with sp_who | `query.newSpWho` | — | — | — | `!documentBusy` | — |
 | New Query with sp_lock | `query.newSpLock` | — | — | — | `!documentBusy` | — |
 | Open File… | `file.open` | Ctrl+O | Ctrl+O | ⌘O | `!documentBusy` | File › Open… |
-| Save | `file.save` | Ctrl+S (`!outputGridFocus && !ssisCanvasFocus`) | Ctrl+S (`!outputGridFocus && !ssisCanvasFocus`) | ⌘S (`!outputGridFocus && !ssisCanvasFocus`) | `(activeWorkspace == 'sql' && hasActiveDocument && !documentBusy) \|\| (activeWorkspace == 'ssis' && ssisSolutionOpen)` | File › Save; Query tab context menu › Save |
+| Save | `file.save` | Ctrl+S (`!outputGridFocus && !ssisCanvasFocus`) | Ctrl+S (`!outputGridFocus && !ssisCanvasFocus`) | ⌘S (`!outputGridFocus && !ssisCanvasFocus`) | `hasActiveDocument && !documentBusy` | File › Save; Query tab context menu › Save |
 | Save As… | `file.saveAs` | — | — | ⇧⌘S | `activeDocumentIsText && !documentBusy` | File › Save As…; Query tab context menu › Save As… |
-| Save All | `file.saveAll` | Ctrl+Shift+S | Ctrl+Shift+S | ⌥⌘S | `(activeWorkspace == 'sql' && anyDocumentDirty && !documentBusy) \|\| (activeWorkspace == 'ssis' && ssisSolutionOpen)` | File › Save All |
+| Save All | `file.saveAll` | Ctrl+Shift+S | Ctrl+Shift+S | ⌥⌘S | `anyDocumentDirty && !documentBusy` | File › Save All |
 | Open Recent File… | `file.openRecent` | — | — | — | `hasRecentFiles && !documentBusy` | File › Recent Files › each recent file |
 | Clear Recent Files | `file.clearRecent` | — | — | — | `hasRecentFiles` | File › Recent Files › Clear Recent Files |
 | Recover Unsaved Queries… | `file.recoverUnsaved` | — | — | — | `hasRecoveryFiles` | — |
 | Save AutoRecover Copies Now (not in the palette) | `file.autoRecoverNow` | — | — | — | Always | — |
-| Close Query | `file.close` | Ctrl+W, Ctrl+F4, Delete (`documentTabFocus && !inputFocus`), Backspace (`documentTabFocus && !inputFocus`) | Ctrl+W, Ctrl+F4, Delete (`documentTabFocus && !inputFocus`), Backspace (`documentTabFocus && !inputFocus`) | ⌘W, ⌦ (`documentTabFocus && !inputFocus`), ⌫ (`documentTabFocus && !inputFocus`) | `(activeWorkspace == 'sql' && hasActiveDocument && !documentBusy) \|\| (activeWorkspace == 'ssis' && ssisSolutionOpen)` | File › Close Query; Query tab context menu › Close |
+| Close Query | `file.close` | Ctrl+W, Ctrl+F4, Delete (`documentTabFocus && !inputFocus`), Backspace (`documentTabFocus && !inputFocus`) | Ctrl+W, Ctrl+F4, Delete (`documentTabFocus && !inputFocus`), Backspace (`documentTabFocus && !inputFocus`) | ⌘W, ⌦ (`documentTabFocus && !inputFocus`), ⌫ (`documentTabFocus && !inputFocus`) | `hasActiveDocument && !documentBusy` | File › Close Query; Query tab context menu › Close |
 | Close All But This | `file.closeOthers` | — | — | — | `multipleDocuments && !documentBusy` | Query tab context menu › Close All But This |
+| Close to the Right | `file.closeToRight` | — | — | — | `multipleDocuments && !documentBusy` | Query tab context menu › Close to the Right |
 | Close All | `file.closeAll` | — | — | — | `hasActiveDocument && !documentBusy` | Window › Close All Documents; Query tab context menu › Close All |
 | Reopen Closed Query | `file.reopenClosed` | Ctrl+Shift+T | Ctrl+Shift+T | ⇧⌘T | `!documentBusy` | Query tab context menu › Reopen Closed Query; File › Reopen Closed Query |
 | Copy Full Path | `file.copyPath` | — | — | — | `hasActiveDocument` | Query tab context menu › Copy Full Path |
@@ -133,6 +134,7 @@ keys it uses are listed below.
 | Go to Inspector Section 7 (not in the palette) | `inspector.goToTab7` | Ctrl+7 (`objectInspectorFocus`) | Ctrl+7 (`objectInspectorFocus`) | ⌘7 (`objectInspectorFocus`) | Always | — |
 | Go to Inspector Section 8 (not in the palette) | `inspector.goToTab8` | Ctrl+8 (`objectInspectorFocus`) | Ctrl+8 (`objectInspectorFocus`) | ⌘8 (`objectInspectorFocus`) | Always | — |
 | Go to Last Inspector Section (not in the palette) | `inspector.goToLastTab` | Ctrl+9 (`objectInspectorFocus`) | Ctrl+9 (`objectInspectorFocus`) | ⌘9 (`objectInspectorFocus`) | Always | — |
+| Pin Tab | `document.pin` | — | — | — | `hasActiveDocument && !documentBusy` | Query tab context menu › Pin Tab |
 | Move Query Left | `document.moveLeft` | Ctrl+Shift+PageUp | Ctrl+Shift+PageUp | ⌃⇧⇞ | `multipleDocuments` | Query tab context menu › Move Left |
 | Move Query Right | `document.moveRight` | Ctrl+Shift+PageDown | Ctrl+Shift+PageDown | ⌃⇧⇟ | `multipleDocuments` | Query tab context menu › Move Right |
 | Rename Tab… | `document.rename` | F2 (`documentTabFocus && !inputFocus`) | F2 (`documentTabFocus && !inputFocus`) | F2 (`documentTabFocus && !inputFocus`) | `hasActiveDocument` | Query tab context menu › Rename Tab… |
@@ -165,10 +167,17 @@ keys it uses are listed below.
 | Tab with Results (not in the palette) | `pane.tabWithResults` | — | — | — | Always | Panel tab context menu › Tab with Results; Object Explorer header › More actions › Tab with Results |
 | Tab with Messages (not in the palette) | `pane.tabWithMessages` | — | — | — | Always | Panel tab context menu › Tab with Messages; Object Explorer header › More actions › Tab with Messages |
 | Tab with Execution Plan (not in the palette) | `pane.tabWithPlan` | — | — | — | Always | Panel tab context menu › Tab with Execution Plan; Object Explorer header › More actions › Tab with Execution Plan |
+| Tab with Solution Explorer (not in the palette) | `pane.tabWithSolutionExplorer` | — | — | — | Always | Panel tab context menu › Tab with Solution Explorer |
+| Tab with SSIS Editor (not in the palette) | `pane.tabWithSsisEditor` | — | — | — | Always | Panel tab context menu › Tab with SSIS Editor |
+| Tab with Variables (not in the palette) | `pane.tabWithVariables` | — | — | — | Always | Panel tab context menu › Tab with Variables |
+| Tab with Find in Solution (not in the palette) | `pane.tabWithSearch` | — | — | — | Always | Panel tab context menu › Tab with Find in Solution |
 | Move into New Window (not in the palette) | `pane.moveToNewWindow` | — | — | — | Always | Panel tab context menu › Move into New Window; Object Explorer header › More actions › Move into New Window |
 | Move Back into Main Window (not in the palette) | `pane.moveToMainWindow` | — | — | — | Always | Panel tab context menu › Move Back into Main Window; Object Explorer header › More actions › Move Back into Main Window |
 | Close (not in the palette) | `pane.close` | — | — | — | Always | Panel tab context menu › Close; Object Explorer header › More actions › Close |
 | Toggle Panel Tabs | `window.togglePanelTabs` | — | — | — | Always; checked when `panelTabsVisible` | Window › Panel Tabs; Panel tab context menu › Show Panel Tabs; Object Explorer header › More actions › Show Panel Tabs |
+| Show Solution Explorer | `ssisWindow.solutionExplorer` | — | — | — | Always | Window › Solution Explorer |
+| Show Variables | `ssisWindow.variables` | — | — | — | Always | Window › Variables |
+| Show Find in Solution | `ssisWindow.search` | — | — | — | Always | Window › Find in Solution |
 | Search… | `workbench.search` | Ctrl+Q | — | — | Always | View › Search… |
 
 ### Query
@@ -490,6 +499,13 @@ keys it uses are listed below.
 | Open SSIS Solution / Project… | `ssisStudio.openSolution` | — | — | — | `ssisStudioEnabled` | File › Open SSIS Solution / Project… |
 | New SSIS Project… | `ssisStudio.newProject` | — | — | — | `ssisStudioEnabled` | File › New SSIS Project…; SSIS Solution Explorer context menu › Add New SSIS Project… |
 | Open Standalone .dtsx Package… | `ssisStudio.openStandalone` | — | — | — | `ssisStudioEnabled` | File › Open Standalone .dtsx Package… |
+| Open Solution Overview | `ssisStudio.openOverview` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open Overview |
+| Open Favorite SSIS Solution (not in the palette) | `ssisStudio.openFavoriteItem` | — | — | — | `ssisStudioEnabled` | SSIS Solution Explorer context menu › Open Solution |
+| Set Solution Color and Alias… | `ssisStudio.setSolutionAppearance` | — | — | — | `ssisStudioEnabled` | SSIS Solution Explorer context menu › Set Color and Alias… |
+| Add Solution to Favorites (not in the palette) | `ssisStudio.addSolutionFavorite` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Add to Favorites |
+| Remove Solution from Favorites (not in the palette) | `ssisStudio.removeSolutionFavorite` | — | — | — | `ssisStudioEnabled` | SSIS Solution Explorer context menu › Remove from Favorites |
+| Open Favorite Solution… | `ssisStudio.openFavoriteSolution` | — | — | — | `ssisStudioEnabled` | — |
+| Build and Deploy to SSISDB… | `ssisStudio.buildDeploy` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Build and Deploy… |
 | Close SSIS Solution | `ssisStudio.closeSolution` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | File › Close SSIS Solution; SSIS Solution Explorer context menu › Close Solution |
 | Manage Saved SSIS Passwords… | `ssisStudio.manageVault` | — | — | — | `ssisStudioEnabled` | Tools › SSIS Saved Passwords…; SSIS Solution Explorer context menu › Manage Saved Passwords… |
 | Remote Execution Hosts… | `ssisStudio.manageRemoteHosts` | — | — | — | `ssisStudioEnabled` | Tools › SSIS Remote Execution Hosts…; SSIS Solution Explorer context menu › Remote Execution Hosts… |
@@ -906,7 +922,10 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
 | `1_panes` | **O**bject Explorer | `window.explorer` | Always |
+| `1_panes` | S**o**lution Explorer | `ssisWindow.solutionExplorer` | Always |
 | `1_panes` | Query **E**ditor | `window.editor` | Always |
+| `1_panes` | **V**ariables | `ssisWindow.variables` | Always |
+| `1_panes` | **F**ind in Solution | `ssisWindow.search` | Always |
 | `1_panes` | Res**u**lts | `window.results` | Always |
 | `1_panes` | **M**essages | `window.messages` | Always |
 | `1_panes` | E**x**ecution Plan | `window.plan` | Always |
@@ -1212,11 +1231,13 @@ Right-click a query tab, or press Shift+F10 or the context-menu key on a focused
 | `1_save` | Save **A**s… | `file.saveAs` | Always |
 | `2_close` | **C**lose | `file.close` | Always |
 | `2_close` | Close All **B**ut This | `file.closeOthers` | Always |
+| `2_close` | Close to the Ri**g**ht | `file.closeToRight` | Always |
 | `2_close` | C**l**ose All | `file.closeAll` | Always |
 | `2_close` | Reopen Closed **Q**uery | `file.reopenClosed` | Always |
 | `3_file` | Copy Full **P**ath | `file.copyPath` | Always |
 | `3_file` | **O**pen Containing Folder | `file.revealInFolder` | Windows, Linux only |
 | `3_file` | Reveal in Finder | `file.revealInFolder` | macOS only |
+| `4_move` | Pin Tab | `document.pin` | Always |
 | `4_move` | Mov**e** Left | `document.moveLeft` | Always |
 | `4_move` | Move **R**ight | `document.moveRight` | Always |
 | `4_move` | Re**n**ame Tab… | `document.rename` | Always |
@@ -1327,8 +1348,12 @@ Right-click a panel's tab (Object Explorer, Query editor, or Query output), or p
 | `0_move` | Dock **T**op | `pane.dockTop` | Always |
 | `0_move` | Dock **B**ottom | `pane.dockBottom` | Always |
 | `0_tab` | Tab with **O**bject Explorer | `pane.tabWithExplorer` | `pane != 'explorer'` |
+| `0_tab` | Tab with S**o**lution Explorer | `pane.tabWithSolutionExplorer` | `pane != 'solutionExplorer'` |
 | `0_tab` | Tab with Query **E**ditor | `pane.tabWithEditor` | `pane != 'editor'` |
+| `0_tab` | Tab with SSIS **E**ditor | `pane.tabWithSsisEditor` | `pane != 'editor'` |
 | `0_tab` | Tab with Res**u**lts | `pane.tabWithResults` | `pane != 'results'` |
+| `0_tab` | Tab with **V**ariables | `pane.tabWithVariables` | `pane != 'variables'` |
+| `0_tab` | Tab with **F**ind in Solution | `pane.tabWithSearch` | `pane != 'search'` |
 | `0_tab` | Tab with **M**essages | `pane.tabWithMessages` | `pane != 'messages'` |
 | `0_tab` | Tab with E**x**ecution Plan | `pane.tabWithPlan` | `pane != 'plan'` |
 | `1_dock` | Move into New **W**indow | `pane.moveToNewWindow` | `pane != 'editor' && !panePopout` |
@@ -1369,7 +1394,12 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
+| `0_solution` | **O**pen Overview | `ssisStudio.openOverview` | `ssisNodeKind == 'solution'` |
+| `0_solution` | **O**pen Solution | `ssisStudio.openFavoriteItem` | `ssisNodeKind == 'favorite'` |
 | `0_solution` | **A**dd New SSIS Project… | `ssisStudio.newProject` | `ssisNodeKind == 'solution'` |
+| `0_solution` | Set Co**l**or and Alias… | `ssisStudio.setSolutionAppearance` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'favorite'` |
+| `0_solution` | Add to **F**avorites | `ssisStudio.addSolutionFavorite` | `ssisNodeKind == 'solution' && !ssisSolutionFavorite` |
+| `0_solution` | Remove **f**rom Favorites | `ssisStudio.removeSolutionFavorite` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'favorite') && ssisSolutionFavorite` |
 | `1_connection` | **E**dit… | `ssisStudio.editConnectionManager` | `ssisNodeKind == 'connection'` |
 | `1_connection` | **T**est Connection | `ssisStudio.testConnectionManager` | `ssisNodeKind == 'connection'` |
 | `1_connections` | **N**ew Connection Manager… | `ssisStudio.newConnectionManager` | `ssisNodeKind == 'folder' && ssisFolderKind == 'connections'` |
@@ -1389,6 +1419,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `2_edit` | **D**elete… | `ssisStudio.deletePackage` | `ssisNodeKind == 'package' && ssisPackageHasProject` |
 | `2_refresh` | **R**efresh | `ssisStudio.refreshProject` | `ssisNodeKind == 'folder' && (ssisFolderKind == 'packages' \|\| ssisFolderKind == 'connections')` |
 | `2_startup` | **S**et as Startup Project | `ssisStudio.setStartupProject` | `ssisNodeKind == 'project' && !ssisProjectStartup && ssisProjectState != 'unloaded'` |
+| `3_deploy` | Build and **D**eploy… | `ssisStudio.buildDeploy` | `ssisNodeKind == 'solution' \|\| (ssisNodeKind == 'project' && ssisProjectState == 'loaded')` |
 | `3_entry` | Set as **E**ntry Point | `ssisStudio.setEntryPointPackage` | `ssisNodeKind == 'package' && ssisPackageHasProject && !ssisPackageEntryPoint` |
 | `3_refs` | **F**ind All References | `ssis.findAllReferences` | `ssisNodeKind == 'connection'` |
 | `4_blueprints` | Check for **B**lueprint Updates… | `ssisStudio.checkBlueprintUpdates` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'blueprint' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'blueprints')` |
@@ -1644,7 +1675,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (248)
+## Context keys (249)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1869,7 +1900,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `outputLiveFilterable` | boolean | target | The live view's grid the menu is for filters some columns by value at its source (its headers have funnels). |
 | `outputLiveRows` | `'session'`, `'ssisReference'`, `''` | target | What the rows of the live view's grid the menu is for are: 'session' for an Activity Monitor pane of sessions (Details and Kill Process act on its active row), 'ssisReference' for Project Properties' References (Add Reference and Remove Reference), else ''. |
 | `outputLiveSortable` | boolean | target | The live view's grid the menu is for sorts (its table is a snapshot, not a log that keeps arrival order). |
-| `pane` | `'explorer'`, `'editor'`, `'results'`, `'messages'`, `'plan'`, `'statistics'`, `''` | target | The panel the menu is for (from its tab or its ⋯ button): Object Explorer, the query editor, Results, Messages, Execution plan, or Client Statistics. |
+| `pane` | `'explorer'`, `'editor'`, `'results'`, `'messages'`, `'plan'`, `'statistics'`, `'solutionExplorer'`, `'variables'`, `'search'`, `''` | target | The panel the menu is for (from its tab or its ⋯ button): Object Explorer, the query editor, Results, Messages, Execution plan, Client Statistics, or an SSIS Studio outer pane (Solution Explorer, Variables, Find in Solution). |
 | `panePopout` | boolean | target | The panel the menu is for is in a window of its own (Move into New Window). |
 | `explorerToolsLost` | boolean | target | The selected Object Explorer server in the ⋯ menu is disconnected or lost. |
 | `explorerToolsPopout` | boolean | target | Object Explorer is in a window of its own when its ⋯ menu opens. |
@@ -1878,7 +1909,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `searchHitQualified` | boolean | target | The Search Objects result the menu is for has a fully qualified name (schema-qualified SQL object, BigQuery path, SSIS Catalog path, or Agent job step). |
 | `searchHitBracketed` | boolean | target | The Search Objects result the menu is for has a bracketed T-SQL name. |
 | `searchHitBigQuery` | boolean | target | The Search Objects result the menu is for is a BigQuery object, whose full name is its backtick-quoted path rather than a bracketed one. |
-| `ssisNodeKind` | `''`, `'solution'`, `'project'`, `'folder'`, `'package'`, `'param'`, `'connection'`, `'script'`, `'sidecar'`, `'blueprint'` | target | The kind of SSIS Studio Solution Explorer node the context menu is for, or '' for none. |
+| `ssisNodeKind` | `''`, `'solution'`, `'project'`, `'folder'`, `'package'`, `'param'`, `'connection'`, `'script'`, `'sidecar'`, `'blueprint'`, `'favorite'` | target | The kind of SSIS Studio Solution Explorer node the context menu is for, or '' for none. |
 | `ssisFolderKind` | `''`, `'packages'`, `'connections'`, `'scripts'`, `'layouts'`, `'sharedScripts'`, `'blueprints'` | target | The kind of SSIS Studio Solution Explorer folder the context menu is for ('packages', 'connections', 'scripts', 'layouts', 'sharedScripts', or 'blueprints'), or '' for non-folder nodes. |
 | `ssisFolderExpanded` | boolean | target | The SSIS Studio Solution Explorer folder node the context menu is for is currently expanded. |
 | `ssisPackageEntryPoint` | boolean | target | The SSIS package node the context menu is for is marked as the project entry point. |
@@ -1886,6 +1917,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisProjectState` | `''`, `'loaded'`, `'unloaded'`, `'locked'`, `'error'` | target | The load state of the SSIS project node the context menu is for ('loaded', 'unloaded', 'locked', or 'error'), or '' for non-project nodes. |
 | `ssisProjectStartup` | boolean | target | The SSIS project node the context menu is for is the solution startup project. |
 | `ssisProjectTrusted` | boolean | target | The SSIS solution or project node the context menu is for belongs to a trusted workspace folder. |
+| `ssisSolutionFavorite` | boolean | target | The SSIS solution or favorite row the context menu is for is saved in Favorites. |
 | `ssisCanvasTargetKind` | `''`, `'canvas'`, `'task'`, `'container'`, `'constraint'` | target | What an SSIS Studio canvas context menu opened on ('canvas', 'task', 'container', or 'constraint'), or '' for none. |
 | `ssisCanvasMultiSelected` | boolean | target | Multiple nodes are selected in the SSIS Studio canvas when the context menu opens. |
 | `ssisCanvasNodeDisabled` | boolean | target | The SSIS Studio canvas node or constraint the context menu is for is disabled. |

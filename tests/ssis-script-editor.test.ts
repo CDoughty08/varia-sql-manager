@@ -1852,7 +1852,7 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
     await act(async () => { createBtn.click() })
     expect(createScriptFile).toHaveBeenCalledWith({ sessionId: 'sess-1', fileName: 'Helper.cs' })
     expect(container.textContent).toContain('Helper.cs')
-    const mainModelAfter = [...fake.models.values()].find(m => m.uri.toString().includes('sess-after-create') && m.uri.toString().includes('ScriptMain.cs'))!
+    const mainModelAfter = [...fake.models.values()].find(m => m.uri.toString().includes('ScriptMain.cs'))!
     expect(mainModelAfter.getValue()).toBe(unsavedEdit)
     expect(updateScriptDocument).toHaveBeenCalledWith({
       sessionId: 'sess-after-create',
@@ -1994,7 +1994,7 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
         expect.objectContaining({ path: 'src/Domain.Models/Domain.Models.csproj' })
       ])
     }))
-    const reloadedMain = [...fake.models.values()].find(m => m.uri.toString().includes('sess-with-lib') && m.uri.toString().includes('ScriptMain.cs'))!
+    const reloadedMain = [...fake.models.values()].find(m => m.uri.toString().includes('ScriptMain.cs'))!
     expect(reloadedMain.getValue()).toBe(dirtyCode)
     expect(updateScriptDocument).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'sess-with-lib',
@@ -2128,7 +2128,7 @@ describe('ScriptEditorTab Wave 2 sidebar (+ File, + NuGet + Verify, + Lib), head
     const syncBtn = [...container.querySelectorAll('button')].find(b => b.textContent?.includes('Sync Wrappers'))!
     await act(async () => { syncBtn.click() })
     expect(syncScriptWrappers).toHaveBeenCalledWith({ projectId: 'proj-1', packageId: 'pkg-1', targetId: 'task-1' })
-    const syncedMain = [...fake.models.values()].find(m => m.uri.toString().includes('sess-synced') && m.uri.toString().includes('ScriptMain.cs'))!
+    const syncedMain = [...fake.models.values()].find(m => m.uri.toString().includes('ScriptMain.cs'))!
     expect(syncedMain.getValue()).toBe(dirtyEdit)
     expect(callOrder).toContain('update:sess-synced:ScriptMain.cs')
 

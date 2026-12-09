@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { join, resolve, sep } from 'node:path'
 import { createDockview, type IContentRenderer } from 'dockview-react'
 import { LayoutStore } from '../src/main/layout-store'
+import { defaultSsisLayout, emptySsisLayoutState, parseSsisLayoutFile, parseSsisLayoutState, ssisLayoutFile } from '../src/shared/ssis-studio/layouts'
 import { canPopOut, dockReference, emptyLayoutState, hidesHeader, layoutFile, outputIndex, paneIds, paneTitles, parseLayoutFile, parseLayoutState, parseWorkspaceLayout, withoutHeaderState, type PaneId, type WorkspaceLayout } from '../src/shared/layouts'
 
 const dockviewCleanups: (() => void)[] = []
@@ -518,5 +519,25 @@ describe('layout preferences and files', () => {
     expect(second.warning).toBeUndefined()
     expect((await store.load()).state).toEqual(next)
     expect((await readdir(directory)).filter(name => name.includes('.invalid-'))).toHaveLength(1)
+  })
+  it('loads and re-serializes an existing v3 workspace-layouts.json identically across SSIS layout saves and resets', async () => {
+    const sqlPath = join(directory, 'workspace-layouts.json')
+    const ssisPath = join(directory, 'ssis-layouts.json')
+    const sqlStore = new LayoutStore(sqlPath)
+    const ssisStore = new LayoutStore(ssisPath, {
+      emptyState: emptySsisLayoutState,
+      parseState: parseSsisLayoutState,
+      parseFile: parseSsisLayoutFile,
+      formatFile: ssisLayoutFile
+    })
+    const initial = { version: 3 as const, current: fixture(), saved: [{ id: crypto.randomUUID(), name: 'Daily', layout: fixture() }] }
+    await sqlStore.save(initial)
+    const before = await readFile(sqlPath, 'utf8')
+    await ssisStore.save({ version: 1, current: defaultSsisLayout(1440, 900), saved: [] })
+    await ssisStore.save({ version: 1, current: defaultSsisLayout(1200, 720), saved: [] })
+    const reloaded = await sqlStore.load()
+    expect(reloaded.state).toEqual(initial)
+    await sqlStore.save(reloaded.state)
+    expect(await readFile(sqlPath, 'utf8')).toBe(before)
   })
 })

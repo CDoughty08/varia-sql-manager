@@ -8,7 +8,7 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { QueryTab } from '../src/renderer/src/documents'
-import TabShelves, { TabShelfLayout, type ShelfFeedback, type ShelfState } from '../src/renderer/src/editor-groups/TabShelves'
+import TabShelves, { TabShelfLayout, type ShelfFeedback, type ShelfState, type ShelfTabItem } from '../src/renderer/src/editor-groups/TabShelves'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -18,7 +18,7 @@ class TestStore<T> extends SnapshotStore<T> {
 
 const frames = new Map<number, FrameRequestCallback>()
 const observers: { notify(): void; disconnect: ReturnType<typeof vi.fn> }[] = []
-const layouts: TabShelfLayout[] = []
+const layouts: TabShelfLayout<QueryTab & ShelfTabItem>[] = []
 let nextFrame = 0
 
 function flushFrames(): void {
@@ -78,9 +78,9 @@ function fixture(pinnedCount = 6, unpinnedCount = 6, restoredRows = { pinned: 1,
     documents: { get: (id: string) => documents.getSnapshot().find(tab => tab.id === id), subscribe: documents.subscribe },
     tabRename, theme, keybindings, gestures: new GestureService('win32')
   } as unknown as Workbench
-  const changed = vi.fn<(shelves: ShelfState[]) => void>()
+  const changed = vi.fn<(shelves: ShelfState<QueryTab & ShelfTabItem>[]) => void>()
   const feedback = vi.fn<(value: ShelfFeedback | undefined) => void>()
-  const layout = new TabShelfLayout(group as unknown as DockviewGroupPanel, workbench, changed, feedback)
+  const layout = new TabShelfLayout<QueryTab & ShelfTabItem>(group as unknown as DockviewGroupPanel, workbench, changed, feedback)
   layouts.push(layout)
   const shelves = () => changed.mock.lastCall![0]
   const shelf = (pinned: boolean) => shelves().find(value => value.pinned === pinned)!
@@ -944,5 +944,101 @@ describe('editor group tab shelves', () => {
         flushFrames()
       })
     })
+  })
+
+  it('prefixes overflow popover IDs by workspace and uses adapter overflowNoun, overflowKey, and tooltip', async () => {
+    const view = fixture(2, 6, { pinned: 2, unpinned: 2 })
+    view.layout.dispose()
+
+    const ssisDocs = new TestStore({
+      documents: [
+        ...Array.from({ length: 2 }, (_, i) => ({
+          id: `p${i + 1}`,
+          name: `PinnedPkg${i + 1}.dtsx`,
+          dirty: false,
+          pinned: true,
+          icon: 'file' as const,
+          iconLabel: 'SSIS Package',
+          tooltip: `Solution A · PinnedPkg${i + 1}.dtsx`,
+          overflowKey: `p:${i + 1}:v1`,
+          canPin: true,
+          canRename: false,
+          canPopOut: true
+        })),
+        ...Array.from({ length: 6 }, (_, i) => ({
+          id: `q${i + 1}`,
+          name: `Pkg${i + 1}.dtsx`,
+          dirty: false,
+          pinned: false,
+          icon: 'file' as const,
+          iconLabel: 'SSIS Package',
+          tooltip: `Solution A · Pkg${i + 1}.dtsx`,
+          overflowKey: `u:${i + 1}:v1`,
+          canPin: true,
+          canRename: false,
+          canPopOut: true
+        }))
+      ],
+      activeId: 'q1'
+    })
+    const adapter = {
+      workspace: 'ssis' as const,
+      overflowNoun: 'SSIS',
+      editorGroups: view.editorGroups,
+      store: ssisDocs,
+      get: (id: string) => ssisDocs.getSnapshot().documents.find(doc => doc.id === id)
+    }
+    const workbench = {
+      editorGroups: view.editorGroups,
+      documents: { get: () => undefined, subscribe: () => () => {} },
+      tabRename: view.tabRename,
+      theme: view.theme,
+      keybindings: view.keybindings,
+      gestures: new GestureService('win32')
+    } as unknown as Workbench
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const origHidePopover = HTMLElement.prototype.hidePopover
+    HTMLElement.prototype.hidePopover = vi.fn()
+    try {
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench,
+          children: createElement(TabShelves, { group: view.group as unknown as DockviewGroupPanel, adapter })
+        }))
+      })
+      const unpinnedMore = view.list.querySelector<HTMLButtonElement>('[data-shelf-controls="unpinned"] .query-shelf-more')!
+      const unpinnedPopover = view.list.querySelector<HTMLDivElement>('[data-shelf-controls="unpinned"] .query-shelf-overflow')!
+      expect(unpinnedMore.getAttribute('aria-label')).toBe('Show 3 more SSIS tabs')
+      expect(unpinnedMore.getAttribute('popovertarget')).toBe('tab-overflow-ssis-g1-SSIS')
+      expect(unpinnedPopover.id).toBe('tab-overflow-ssis-g1-SSIS')
+      expect(unpinnedPopover.getAttribute('aria-label')).toBe('More SSIS tabs')
+      const buttons = [...unpinnedPopover.querySelectorAll<HTMLButtonElement>('button')]
+      expect(buttons.map(btn => [btn.textContent, btn.title])).toEqual([
+        ['Pkg4.dtsx', 'Solution A · Pkg4.dtsx'],
+        ['Pkg5.dtsx', 'Solution A · Pkg5.dtsx'],
+        ['Pkg6.dtsx', 'Solution A · Pkg6.dtsx']
+      ])
+
+      // Updating overflowKey + tooltip re-emits overflow button tooltip cleanly without SQL fields.
+      await act(async () => {
+        const snap = ssisDocs.getSnapshot()
+        ssisDocs.set({
+          ...snap,
+          documents: snap.documents.map(doc => doc.id === 'q6'
+            ? { ...doc, tooltip: 'Solution B · Pkg6.dtsx', overflowKey: 'u:6:v2' }
+            : doc)
+        })
+        flushFrames()
+      })
+      const updated = [...unpinnedPopover.querySelectorAll<HTMLButtonElement>('button')]
+      expect(updated[2].title).toBe('Solution B · Pkg6.dtsx')
+    } finally {
+      HTMLElement.prototype.hidePopover = origHidePopover
+      act(() => { root.unmount() })
+      host.remove()
+    }
   })
 })

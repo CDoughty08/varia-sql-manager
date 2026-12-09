@@ -15,6 +15,7 @@ import {
   type SsisPerfSnapshot
 } from '../../../shared/ssis-studio/perf'
 import type { IconId } from '../../../shared/icons'
+import { observeResize, windowOf } from '../core/windows'
 import Icon from '../Icon'
 
 export type OutputFilter = 'all' | 'error' | 'warning' | 'info' | 'rows'
@@ -664,6 +665,7 @@ export default function ExecutionOutputLog({
   const lastScrollTopRef = useRef(0)
   const programmaticScrollRef = useRef(false)
   const scrollRafRef = useRef<number | null>(null)
+  const scrollRafViewRef = useRef<(Window & typeof globalThis) | null>(null)
   const prevLastEntryKeyRef = useRef(lastEntryKey)
   const prevViewModeRef = useRef(viewMode)
   const copyAllTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -672,28 +674,26 @@ export default function ExecutionOutputLog({
   useEffect(() => {
     mountedRef.current = true
     const el = bodyRef.current
-    let ro: ResizeObserver | undefined
+    let resizeObs: { dispose: () => void } | undefined
     if (el) {
       const h = el.clientHeight
       if (h > 0) setScrollState(prev => (prev.height === h ? prev : { top: el.scrollTop, height: h }))
-      if (typeof ResizeObserver === 'function') {
-        ro = new ResizeObserver(() => {
-          const cur = bodyRef.current
-          if (!cur) return
-          const nextH = cur.clientHeight
-          setScrollState(prev => (prev.height === nextH ? prev : { top: cur.scrollTop, height: nextH }))
-        })
-        ro.observe(el)
-      }
+      resizeObs = observeResize(el, () => {
+        const cur = bodyRef.current
+        if (!cur) return
+        const nextH = cur.clientHeight
+        setScrollState(prev => (prev.height === nextH ? prev : { top: cur.scrollTop, height: nextH }))
+      })
     }
     return () => {
       mountedRef.current = false
-      ro?.disconnect()
+      resizeObs?.dispose()
       if (copyAllTimerRef.current) clearTimeout(copyAllTimerRef.current)
       if (copyRowTimerRef.current) clearTimeout(copyRowTimerRef.current)
-      if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(scrollRafRef.current)
+      if (scrollRafRef.current !== null) {
+        scrollRafViewRef.current?.cancelAnimationFrame?.(scrollRafRef.current)
         scrollRafRef.current = null
+        scrollRafViewRef.current = null
       }
     }
   }, [])
@@ -804,13 +804,17 @@ export default function ExecutionOutputLog({
         ? prev
         : { top: el.scrollTop, height: el.clientHeight }))
     }
-    if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(scrollRafRef.current)
+    if (scrollRafRef.current !== null) {
+      scrollRafViewRef.current?.cancelAnimationFrame?.(scrollRafRef.current)
       scrollRafRef.current = null
+      scrollRafViewRef.current = null
     }
-    if (typeof requestAnimationFrame === 'function') {
-      scrollRafRef.current = requestAnimationFrame(() => {
+    const view = windowOf(el)
+    if (typeof view.requestAnimationFrame === 'function') {
+      scrollRafViewRef.current = view
+      scrollRafRef.current = view.requestAnimationFrame(() => {
         scrollRafRef.current = null
+        scrollRafViewRef.current = null
         programmaticScrollRef.current = false
       })
     } else {
@@ -843,9 +847,10 @@ export default function ExecutionOutputLog({
       // while immediately honoring a real user scroll that moves scrollTop away.
       if (el.scrollTop === lastScrollTopRef.current) return
       programmaticScrollRef.current = false
-      if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(scrollRafRef.current)
+      if (scrollRafRef.current !== null) {
+        scrollRafViewRef.current?.cancelAnimationFrame?.(scrollRafRef.current)
         scrollRafRef.current = null
+        scrollRafViewRef.current = null
       }
     }
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight

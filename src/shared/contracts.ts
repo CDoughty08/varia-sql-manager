@@ -1,6 +1,7 @@
 import type { NetworkConfigureParams, ProxySignInState } from './network'
 import type { MainDiagnosticsSnapshot } from './diagnostics'
 import type { LayoutLoad, LayoutState, WorkspaceLayout } from './layouts'
+import type { SsisLayoutLoad, SsisLayoutState, SsisWorkspaceLayout } from './ssis-studio/layouts'
 import type { InspectorVitalsLoad, InspectorVitalsPrefs } from './inspector-vitals'
 import type { EstimatedPlanRequest, EstimatedPlanResult } from './estimated-plans'
 import type { QueryParseRequest, QueryParseResult } from './query-parse'
@@ -86,12 +87,14 @@ import type {
   SsisRemoteWinFormsResizeResult
 } from './ssis-studio/remote-winforms.ts'
 import type {
+  SsisCloseSolutionInput,
   SsisCreatePackageInput,
   SsisCreateProjectInput,
   SsisDeletePackageInput,
   SsisDeletePackageResult,
   SsisDuplicatePackageInput,
   SsisHostStatusView,
+  SsisOpenDialogOptions,
   SsisPackageCrudResult,
   SsisPickedFolder,
   SsisRecentView,
@@ -101,7 +104,10 @@ import type {
   SsisStudioMainMethods,
   SsisUnlockProjectInput,
   SsisUnlockProjectResult,
+  SsisUpdateSolutionMetaInput,
+  SsisUpdateSolutionMetaResult,
   SsisVaultListResult,
+  SsisWorkspaceOpenMode,
   SsisWorkspaceSnapshot
 } from './ssis-studio/contracts.ts'
 import type {
@@ -1394,7 +1400,7 @@ export type ReloadAnswer = 'yes' | 'yesToAll' | 'no' | 'noToAll'
 export interface ReloadPrompt { fileId: string; dirty: boolean; more: boolean }
 export type { RecentFile }
 export type { RecoveredDocument, RecoveryEntry, RecoveryWrite }
-export type { ReloadPins, RestoredDocument, RestoredSession, SessionDocumentWrite, SessionWrite } from './files/session'
+export type { ReloadPins, RestoredDocument, RestoredSession, RestoredSsisDocument, RestoredSsisWorkspace, SessionDocumentWrite, SessionWrite, SsisSessionDocumentWrite } from './files/session'
 /** `kind` (default 'sql') picks the save dialog's filters and the size limit. */
 export interface SaveSqlFile { fileId?: string; name: string; content: string; saveAs: boolean; kind?: DocumentKind }
 
@@ -1730,10 +1736,14 @@ export interface VariaApi {
   closeWindowCancelled(): void
   loadLayouts(): Promise<ApiResult<LayoutLoad>>
   saveLayouts(state: LayoutState): Promise<ApiResult<void>>
+  loadSsisLayouts(): Promise<ApiResult<SsisLayoutLoad>>
+  saveSsisLayouts(state: SsisLayoutState): Promise<ApiResult<void>>
   loadInspectorVitals(): Promise<ApiResult<InspectorVitalsLoad>>
   saveInspectorVitals(prefs: InspectorVitalsPrefs): Promise<ApiResult<InspectorVitalsPrefs>>
   importLayout(): Promise<ApiResult<WorkspaceLayout | null>>
   exportLayout(layout: WorkspaceLayout): Promise<ApiResult<boolean>>
+  importSsisLayout(): Promise<ApiResult<SsisWorkspaceLayout | null>>
+  exportSsisLayout(layout: SsisWorkspaceLayout): Promise<ApiResult<boolean>>
   onCommand(callback: (command: CommandId) => void): () => void
   getThemeState(): Promise<ApiResult<ThemeState>>
   setThemePreference(patch: ThemePreferencePatch): Promise<ApiResult<ThemeState>>
@@ -1767,15 +1777,15 @@ export interface VariaApi {
 
 export interface SsisStudioApi {
   getWorkspace(): Promise<ApiResult<SsisWorkspaceSnapshot>>
-  openSolutionDialog(): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
-  openStandaloneDialog(): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
-  openLaunchFile?(token: string): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
+  openSolutionDialog(options?: SsisOpenDialogOptions): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
+  openStandaloneDialog(options?: SsisOpenDialogOptions): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
+  openLaunchFile?(token: string, options?: { readonly mode?: SsisWorkspaceOpenMode }): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
   discardLaunchFiles?(tokens: readonly string[]): Promise<ApiResult<void>>
   restoreSessionWorkspace?(token: string): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
   discardSessionRestore?(token: string): Promise<ApiResult<void>>
   pickProjectFolder(): Promise<ApiResult<SsisPickedFolder | null>>
   createProject(input: SsisCreateProjectInput): Promise<ApiResult<SsisWorkspaceSnapshot>>
-  closeSolution(): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  closeSolution(options?: SsisCloseSolutionInput): Promise<ApiResult<SsisWorkspaceSnapshot>>
   loadProject(projectId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
   refreshProject?(projectId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
   createPackage?(input: SsisCreatePackageInput): Promise<ApiResult<SsisPackageCrudResult>>
@@ -1787,15 +1797,16 @@ export interface SsisStudioApi {
   unloadProject(projectId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
   unlockProject(input: SsisUnlockProjectInput): Promise<ApiResult<SsisUnlockProjectResult>>
   setStartupProject(projectId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
-  trustWorkspace(projectId?: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
-  revokeTrust(projectId?: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  trustWorkspace(target?: string | { readonly projectId?: string; readonly solutionId?: string }): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  revokeTrust(target?: string | { readonly projectId?: string; readonly solutionId?: string }): Promise<ApiResult<SsisWorkspaceSnapshot>>
   listVault(): Promise<ApiResult<SsisVaultListResult>>
   forgetProjectPassword(entryId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
   clearVault(): Promise<ApiResult<SsisWorkspaceSnapshot>>
   listRecent(): Promise<ApiResult<readonly SsisRecentView[]>>
-  openRecent(id: string): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
+  openRecent(id: string, options?: SsisOpenDialogOptions): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
   pinRecent(id: string, pinned: boolean): Promise<ApiResult<readonly SsisRecentView[]>>
   removeRecent(id: string): Promise<ApiResult<readonly SsisRecentView[]>>
+  updateSolutionMeta?(input: SsisUpdateSolutionMetaInput): Promise<ApiResult<SsisUpdateSolutionMetaResult>>
   probeHost(): Promise<ApiResult<SsisHostStatusView>>
   setSecret(input: SsisSetSecretInput): Promise<ApiResult<{ stored: boolean }>>
   getProjectParams(projectId: string): Promise<ApiResult<SsisProjectParamsSnapshot>>
@@ -1842,8 +1853,8 @@ export interface SsisStudioApi {
   loadEnvMatrix?(input: SsisEnvMatrixLoadInput): Promise<ApiResult<SsisEnvMatrixLoadView>>
   generateEnvSyncScript?(input: SsisEnvGenerateSyncScriptInput): Promise<ApiResult<SsisEnvGenerateSyncScriptView>>
   applyEnvSync?(input: SsisEnvApplySyncInput): Promise<ApiResult<SsisEnvApplySyncView>>
-  listBlueprints?(): Promise<ApiResult<SsisBlueprintListResult>>
-  getBlueprint?(name: string): Promise<ApiResult<SsisBlueprintGetResult>>
+  listBlueprints?(input?: { readonly solutionId?: string }): Promise<ApiResult<SsisBlueprintListResult>>
+  getBlueprint?(name: string, options?: { readonly solutionId?: string }): Promise<ApiResult<SsisBlueprintGetResult>>
   saveBlueprint?(input: SsisBlueprintSaveInput): Promise<ApiResult<SsisBlueprintSaveResult>>
   instantiateBlueprint?(input: SsisBlueprintInstantiateInput): Promise<ApiResult<SsisBlueprintInstantiateResult>>
   deleteBlueprint?(input: SsisBlueprintDeleteInput): Promise<ApiResult<SsisBlueprintDeleteResult>>
@@ -1883,7 +1894,7 @@ export interface SsisStudioApi {
   remoteWinFormsClipboard?(input: SsisRemoteWinFormsClipboardInput): Promise<ApiResult<SsisRemoteWinFormsClipboardResult>>
   resizeRemoteWinForms?(input: SsisRemoteWinFormsResizeInput): Promise<ApiResult<SsisRemoteWinFormsResizeResult>>
   cancelRemoteWinForms?(sessionId: string): Promise<ApiResult<{ readonly cancelled: boolean }>>
-  listPlugins?(): Promise<ApiResult<SsisPluginsSnapshot>>
+  listPlugins?(input?: { readonly solutionId?: string }): Promise<ApiResult<SsisPluginsSnapshot>>
   installPlugin?(input?: SsisPluginsInstallInput): Promise<ApiResult<{ readonly plugin: SsisPluginEntry } | null>>
   removePlugin?(input: SsisPluginsRemoveInput): Promise<ApiResult<{ readonly id: string; readonly version: string; readonly removed: boolean }>>
   pinPlugin?(input: SsisPluginsPinInput): Promise<ApiResult<{ readonly plugin: SsisPluginEntry }>>
@@ -1909,7 +1920,7 @@ export interface SsisStudioApi {
   buildScriptTierB?(input: SsisScriptBuildTierBInput): Promise<ApiResult<SsisScriptTierABuildOutcome>>
   cancelScriptBuild?(input: SsisScriptBuildCancelInput): Promise<ApiResult<{ readonly buildId: string; readonly cancelled: boolean }>>
   setScriptTier?(input: SsisScriptSetTierInput): Promise<ApiResult<SsisScriptEditorSession>>
-  listSharedScripts?(): Promise<ApiResult<SsisSharedScriptIndexResult>>
+  listSharedScripts?(input?: { readonly solutionId?: string }): Promise<ApiResult<SsisSharedScriptIndexResult>>
   scanScriptContract?(input: SsisScriptScanContractInput): Promise<ApiResult<SsisScriptScanContractView>>
   updateScriptBindings?(input: SsisScriptUpdateBindingsInput): Promise<ApiResult<SsisScriptUpdateBindingsView>>
   detachSharedScript?(input: SsisScriptDetachInput): Promise<ApiResult<SsisScriptDetachView>>
