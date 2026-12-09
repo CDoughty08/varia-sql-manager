@@ -87,6 +87,10 @@ UI structure (each is the single source; tests enforce it):
 - Settings: `src/shared/settings/`; only main reads and writes `settings.json`.
 - Colours: `src/shared/theme/` via `var(--varia-*)`; metrics: `src/shared/theme/metrics.ts`; icons: `src/shared/icons.ts`
   drawn through `Icon.tsx`.
+- Feedback and layout stability: never mount conditional toolbars, warnings, errors or notices in flex flow above an
+  interactive viewport (editor, canvas or grid). Route transient outcomes and errors to NotificationService (Toasts);
+  surface persistent conditions as a status/toolbar chip paired with a floating overlay popover; use InlineError only
+  inside an empty/unavailable surface (docs/architecture.md, Feedback and layout stability).
 - Preferences files are written atomically (`src/main/json-file.ts`); unreadable files are quarantined, never overwritten.
 
 ## Generated files

@@ -39,16 +39,23 @@ describe('BackendBanner single-crash Copy details', () => {
     })
 
     await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(BackendBanner) })) })
-    expect(host.textContent).toBe('')
+    expect(host.textContent).toBe('Ready')
+    expect(host.querySelector('span.backend-status')).not.toBeNull()
+    expect(host.querySelector('button.backend-status')).toBeNull()
+    expect(document.body.querySelector('.backend-banner')).toBeNull()
 
-    // Manual restart with a lost connection shows Reconnect/Dismiss, never Copy details.
+    // Manual restart with a lost connection shows Reconnect/Dismiss in the portaled popover, never Copy details.
     await act(async () => {
       api.push({ status: 'restarting', generation: 1, retryInMs: 0, lost: { generation: 1, reason: 'manual', connections: 1, queries: 0 } })
       api.push(readyBackend(2))
     })
-    expect(host.textContent).toContain('The SQL backend was restarted.')
-    expect([...host.querySelectorAll('button')].map(btn => btn.textContent)).toEqual(['Dismiss'])
+    expect(host.querySelector('button.backend-status')?.textContent).toBe('Ready')
+    expect(host.querySelector('button.backend-status')?.getAttribute('data-has-notice')).toBe('true')
+    let popover = document.body.querySelector('.backend-banner')
+    expect(popover?.textContent).toContain('The SQL backend was restarted.')
+    expect([...popover!.querySelectorAll('button')].map(btn => btn.textContent)).toEqual(['Dismiss'])
     await act(async () => { backend.dismiss() })
+    expect(document.body.querySelector('.backend-banner')).toBeNull()
 
     // Single unexpected crash attaches details, surviving recovery to ready, and offers Copy details.
     const crashDetails = 'Status: restarting (crash)\nLast loss: generation 2, crash\nBackend diagnostics (stderr):\n  varia-backend: boom'
@@ -56,11 +63,12 @@ describe('BackendBanner single-crash Copy details', () => {
       api.push({ status: 'restarting', generation: 2, retryInMs: 0, lost: { generation: 2, reason: 'crash', connections: 1, queries: 1 }, details: crashDetails })
       api.push(readyBackend(3))
     })
-    const copyButton = [...host.querySelectorAll('button')].find(btn => btn.textContent === 'Copy details')
+    popover = document.body.querySelector('.backend-banner')
+    const copyButton = [...popover!.querySelectorAll('button')].find(btn => btn.textContent === 'Copy details')
     expect(copyButton).toBeDefined()
     await act(async () => { copyButton!.click() })
     expect(writeClipboardText).toHaveBeenCalledWith(crashDetails)
-    expect([...host.querySelectorAll('button')].some(btn => btn.textContent === 'Copied')).toBe(true)
+    expect([...popover!.querySelectorAll('button')].some(btn => btn.textContent === 'Copied')).toBe(true)
   })
 })
 
@@ -111,30 +119,32 @@ describe('QuerySizeWarning component', () => {
     })
 
     await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(QuerySizeWarning, { tabId: 'tab-1' }) })) })
-    expect(host.querySelector('.query-size-warning')).toBeNull()
+    expect(host.querySelector('.editor-status-size-warning')).toBeNull()
+    expect(document.body.querySelector('.query-size-warning')).toBeNull()
 
-    // Exceed execute limit (1M chars): visible text carries the live count, while the aria-live status stays stable across keystrokes.
+    // Exceed execute limit (1M chars): chip renders in status group, portaled popover carries live count, aria-live stays stable across keystrokes.
     docLength = 1_200_000
     await act(async () => { contentListeners.forEach(fn => fn()) })
-    let banner = host.querySelector('.query-size-warning')
+    const chip = () => host.querySelector('.editor-status-size-warning')
+    const popoverEl = () => document.body.querySelector('.query-size-warning')
     const liveStatus = () => host.querySelector('[role="status"][aria-live="polite"]')?.textContent
-    expect(banner?.getAttribute('role')).toBeNull()
-    expect(banner?.getAttribute('data-tone')).toBe('warning')
-    expect(banner?.textContent).toContain('1,200,000 characters')
+    expect(chip()?.textContent).toContain('Exceeds execute limit')
+    expect(popoverEl()?.getAttribute('role')).toBe('dialog')
+    expect(popoverEl()?.getAttribute('data-tone')).toBe('warning')
+    expect(popoverEl()?.textContent).toContain('1,200,000 characters')
     const announcementBefore = liveStatus()
     expect(announcementBefore).toContain('1,000,000-character execute limit')
     expect(announcementBefore).not.toContain('1,200,000')
     docLength = 1_200_001
     await act(async () => { contentListeners.forEach(fn => fn()) })
-    expect(host.querySelector('.query-size-warning')?.textContent).toContain('1,200,001 characters')
+    expect(popoverEl()?.textContent).toContain('1,200,001 characters')
     expect(liveStatus()).toBe(announcementBefore)
 
     // Non-empty selection exceeding 1M chars.
     selLength = 1_050_000
     await act(async () => { editorListeners.get('selection')?.forEach(fn => fn()) })
-    banner = host.querySelector('.query-size-warning')
-    expect(banner?.getAttribute('data-kind')).toBe('selection-execute-exceeded')
-    expect(banner?.textContent).toContain('selected text')
+    expect(popoverEl()?.getAttribute('data-kind')).toBe('selection-execute-exceeded')
+    expect(popoverEl()?.textContent).toContain('selected text')
     expect(liveStatus()).not.toBe(announcementBefore)
 
     // Exceed 5M save cap.
@@ -144,10 +154,9 @@ describe('QuerySizeWarning component', () => {
       contentListeners.forEach(fn => fn())
       editorListeners.get('selection')?.forEach(fn => fn())
     })
-    banner = host.querySelector('.query-size-warning')
-    expect(banner?.getAttribute('data-tone')).toBe('error')
-    expect(banner?.getAttribute('data-kind')).toBe('save-exceeded')
-    expect(banner?.textContent).toContain('5,000,000-character save limit')
+    expect(popoverEl()?.getAttribute('data-tone')).toBe('error')
+    expect(popoverEl()?.getAttribute('data-kind')).toBe('save-exceeded')
+    expect(popoverEl()?.textContent).toContain('5,000,000-character save limit')
     expect(liveStatus()).toContain('5,000,000-character save limit')
     expect(liveStatus()).not.toContain('5,000,001')
   })
@@ -183,14 +192,14 @@ describe('QuerySizeWarning component', () => {
 
     await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness) })) })
     // Unfocused secondary pane exceeds 1M -> both QuerySizeWarning and EditorStatus hook report execute-exceeded.
-    expect(host.querySelector('.query-size-warning')?.getAttribute('data-kind')).toBe('execute-exceeded')
+    expect(document.body.querySelector('.query-size-warning')?.getAttribute('data-kind')).toBe('execute-exceeded')
     expect(statusHookLabel).toBe('Exceeds execute limit')
 
     // Combined panes exceed 5M save cap (3M + 2.5M) -> both report save-exceeded.
     primaryLen = 3_000_000
     secondaryLen = 2_500_000
     await act(async () => { contentListeners.forEach(fn => fn()) })
-    expect(host.querySelector('.query-size-warning')?.getAttribute('data-kind')).toBe('save-exceeded')
+    expect(document.body.querySelector('.query-size-warning')?.getAttribute('data-kind')).toBe('save-exceeded')
     expect(statusHookLabel).toBe('Exceeds 5 MB save limit')
   })
 })

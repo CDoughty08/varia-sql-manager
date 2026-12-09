@@ -286,7 +286,7 @@ export const contrastPairs: readonly ContrastPair[] = [
   // Explorer's buttons; the results grid's Retry; the empty workspace's buttons; and the failure screen's details and Copy details.
   ...restingOutline(['input.border'], input, widget, toolbar, panel),
   ...restingOutline(['button.border'], input, widget, panelTitle, sideBar, panel, editor),
-  ...graphic(['notificationsErrorIcon.foreground', 'notificationsWarningIcon.foreground', 'notificationsInfoIcon.foreground'], ['notifications.background']),
+  ...graphic(['notificationsErrorIcon.foreground', 'notificationsWarningIcon.foreground', 'notificationsInfoIcon.foreground', 'notificationsSuccessIcon.foreground'], ['notifications.background']),
   ...graphic(['dock.guideForeground'], ['dock.guideBackground'], ['dock.guideActiveBackground']),
   // Charts sit on documents, cards and widgets: their labels and legends are text, their series and status marks are
   // graphics (WCAG 1.4.11).

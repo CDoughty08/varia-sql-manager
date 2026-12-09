@@ -54,7 +54,7 @@ describe('keyboard lint', () => {
     const quickInput = zOf('.quick-input')!
     const modal = zOf('.modal-backdrop')!
     const menu = zOf('.menu-layer')!
-    for (const popover of ['.memory-details', '.intellisense-popover', '.multi-target-popover', '.column-filter', '.peek-card', '.bigquery-session-popover']) {
+    for (const popover of ['.memory-details', '.intellisense-popover', '.multi-target-popover', '.column-filter', '.peek-card', '.bigquery-session-popover', '.ssis-selection-overflow', '.state-chip-popover']) {
       const z = zOf(popover)!
       expect(overflow, popover).toBeLessThan(z)
       expect(z, popover).toBeLessThan(toasts)

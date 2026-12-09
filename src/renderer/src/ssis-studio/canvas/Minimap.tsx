@@ -7,6 +7,7 @@ import { viewport, type Camera } from '../../plans/geometry'
 import type { ControlFlowScene } from './ControlFlowGraph'
 import { buildLineageHighlightSets, type DataFlowScene } from './DataFlowGraph'
 import type { SsisCanvasColors } from './SsisCanvasEngine'
+import { registerVisibleMinimap } from './minimap-visibility'
 
 /** Lightweight camera/viewport subscription source so pan/zoom redraws Minimap without React re-renders (M-01). */
 export interface MinimapCameraSource {
@@ -25,6 +26,7 @@ export interface SsisMinimapProps {
   readonly cameraSource?: MinimapCameraSource
   readonly selectedNodes: ReadonlySet<string>
   readonly colors: SsisCanvasColors
+  readonly active?: boolean
   readonly onNavigate: (camera: Camera) => void
 }
 
@@ -43,6 +45,7 @@ const Minimap = memo(function Minimap({
   cameraSource,
   selectedNodes,
   colors,
+  active = true,
   onNavigate
 }: SsisMinimapProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -263,6 +266,11 @@ const Minimap = memo(function Minimap({
       drawNow()
     })
   }, [drawNow])
+
+  useEffect(() => {
+    if (!active) return
+    return registerVisibleMinimap()
+  }, [active])
 
   useEffect(() => {
     drawNow()

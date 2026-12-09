@@ -1,9 +1,10 @@
-// Calm Pro Pause-at-Start attach-debugger banner (PR 5B).
+// Calm Pro Pause-at-Start attach-debugger chip + pinned floating popover (Tier 2 zero-shift feedback).
 // Surfaces BOTH Varia.SsisHost (net48) PID and optional Tier B .NET Script Proxy PID
 // with Copy PID, Resume Execution, and Stop actions.
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Icon from '../Icon'
+import StateChipPopover from '../kit/StateChipPopover'
 
 export interface AttachDebuggerBannerProps {
   readonly runId: string
@@ -28,8 +29,13 @@ export default function AttachDebuggerBanner({
   onStop,
   onCopyPid
 }: AttachDebuggerBannerProps) {
+  const [open, setOpen] = useState(true)
   const [copiedKind, setCopiedKind] = useState<'host' | 'proxy' | null>(null)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    setOpen(true)
+  }, [runId])
 
   useEffect(() => () => {
     if (timerRef.current) clearTimeout(timerRef.current)
@@ -53,19 +59,32 @@ export default function AttachDebuggerBanner({
     }
   }, [onCopyPid])
 
-  return <div
-    className="ssis-attach-banner"
-    role="status"
-    aria-live="polite"
-    aria-label="Paused at Start — Waiting for Debugger"
-    data-run-id={runId}
+  return <StateChipPopover
+    open={open}
+    onOpenChange={setOpen}
+    tone="warning"
+    placement="below"
+    align="end"
+    dismissOnOutsideClick={false}
+    dismissOnModal={false}
+    triggerClassName="ui-button ssis-run-btn ssis-attach-chip"
+    triggerTitle={message ?? 'Waiting for debugger — attach and click Resume'}
+    triggerAriaLabel={`Paused at Start, Host PID ${ssisHostPid}. Toggle debugger attach details.`}
+    triggerContent={<><Icon name="debug-pause" /><span>{`Paused · PID ${ssisHostPid}`}</span></>}
+    popoverClassName="ssis-attach-banner"
+    popoverRole="status"
+    popoverAriaLive="polite"
+    popoverAriaLabel="Paused at Start — Waiting for Debugger"
+    popoverDataAttributes={{ 'data-run-id': runId }}
   >
-    <span className="ssis-attach-icon" aria-hidden="true">
-      <Icon name="debug-pause" />
-    </span>
-    <strong className="ssis-attach-title" title={message ?? 'Waiting for debugger — attach and click Resume'}>
-      Paused at Start
-    </strong>
+    <div className="ssis-attach-head">
+      <span className="ssis-attach-icon state-chip-popover-icon" aria-hidden="true">
+        <Icon name="debug-pause" />
+      </span>
+      <strong className="ssis-attach-title" title={message ?? 'Waiting for debugger — attach and click Resume'}>
+        Paused at Start
+      </strong>
+    </div>
 
     <div className="ssis-attach-pids">
       <span className="ssis-attach-pid-group">
@@ -99,8 +118,6 @@ export default function AttachDebuggerBanner({
       </span>}
     </div>
 
-    <div className="ssis-attach-spacer" />
-
     <div className="ssis-attach-actions">
       <button
         type="button"
@@ -124,5 +141,5 @@ export default function AttachDebuggerBanner({
         <span>Stop</span>
       </button>
     </div>
-  </div>
+  </StateChipPopover>
 }

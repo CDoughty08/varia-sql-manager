@@ -9,8 +9,6 @@ import TrustBanner from './TrustBanner'
 
 export interface SolutionOverviewTabProps {
   readonly solutionId?: string
-  readonly statusNotice: string
-  readonly onDismissNotice: () => void
   readonly onCloseSolution: (solutionId?: string) => void
   readonly onLoadProject: (projectId: string) => void
   readonly onUnloadProject: (projectId: string) => void
@@ -42,8 +40,6 @@ function formatTargetVersion(version: string): string {
  */
 export default function SolutionOverviewTab({
   solutionId,
-  statusNotice,
-  onDismissNotice,
   onCloseSolution,
   onLoadProject,
   onUnloadProject,
@@ -189,14 +185,6 @@ export default function SolutionOverviewTab({
             busy={busy}
             onTrust={() => onTrustWorkspace(solId ? { solutionId: solId } : undefined)}
           />}
-
-          {statusNotice && <div className="ssis-start-notice" role="status">
-            <Icon name="info" />
-            <span>{statusNotice}</span>
-            <button type="button" className="ui-button icon-button ssis-notice-dismiss" aria-label="Dismiss notice" onClick={onDismissNotice}>
-              <Icon name="close" />
-            </button>
-          </div>}
 
           <section className="ssis-overview-metrics" aria-label="Solution summary">
             <div className="ssis-metric-card">

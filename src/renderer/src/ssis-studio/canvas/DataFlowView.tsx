@@ -49,6 +49,8 @@ import {
   type SsisDataFlowSlotProps
 } from './canvas-registry'
 import ColumnLineagePanel from './ColumnLineagePanel'
+import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
+import CanvasSelectionOverflow, { type SelectionOverflowItem } from './CanvasSelectionOverflow'
 import { CanvasZoomPercentButton, useSsisCanvasColors } from './ControlFlowCanvasView'
 import {
   DataFlowHistory,
@@ -197,7 +199,7 @@ export default function DataFlowView({
   onStopExecution,
   sessionStore
 }: SsisDataFlowSlotProps) {
-  const { platform, gestures, ssisStudio, ssisDocuments, connections } = useWorkbench()
+  const { platform, gestures, ssisStudio, ssisDocuments, connections, notifications } = useWorkbench()
   const durableStore = sessionStore ?? ssisDocuments?.packages
   const durableSession = useMemo(
     () => (durableStore ? durableStore.ensure(packageGraph.packageId, packageGraph.packageName, packageGraph.projectId) : null),
@@ -256,7 +258,10 @@ export default function DataFlowView({
 
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
-  const [saveError, setSaveError] = useState(() => durableSession?.dfSaveError ?? '')
+  const setSaveError = useCallback((message: string) => {
+    if (message) notifications?.notify({ key: `ssis:df-save:${packageGraph.packageId}`, severity: 'error', message })
+    else notifications?.dismissByKey(`ssis:df-save:${packageGraph.packageId}`, { silent: true })
+  }, [notifications, packageGraph.packageId])
   const [saving, setSaving] = useState(() => durableSession?.dfSaving ?? false)
   const [layoutSaving, setLayoutSaving] = useState(() => durableSession?.dfLayoutSaving ?? false)
   const [taskMeta, setTaskMeta] = useState<{ readonly taskId: string; readonly taskName: string; readonly taskRefId: string } | null>(null)
@@ -291,9 +296,14 @@ export default function DataFlowView({
     durableSession.dfShowLineagePanel = showLineagePanel
   }, [durableSession, showToolbox, showMinimap, showLineagePanel])
 
-  // Inline rename state
+  // Inline on-canvas rename state
   const [renamingCompId, setRenamingCompId] = useState<string | null>(null)
-  const [renameDraft, setRenameDraft] = useState('')
+  useEffect(() => {
+    setRenamingCompId(null)
+  }, [resolvedTaskId, packageReloadSeq])
+  useEffect(() => {
+    if (!active) setRenamingCompId(null)
+  }, [active])
   // Active PR 3C-1 Data Flow component native editor modal target
   const [editorTarget, setEditorTarget] = useState<SsisEditorModalTarget | null>(null)
   const [pendingScriptDrop, setPendingScriptDrop] = useState<{ readonly position: Point } | null>(null)
@@ -310,7 +320,6 @@ export default function DataFlowView({
   const [refreshTableName, setRefreshTableName] = useState('')
   const [refreshFlatFilePath, setRefreshFlatFilePath] = useState('')
   const [refreshBusy, setRefreshBusy] = useState(false)
-  const [refreshNotice, setRefreshNotice] = useState<{ readonly kind: 'ok' | 'err'; readonly text: string } | null>(null)
 
   // PR 7A: Downstream Schema Propagation state (strictly in-memory, single atomic DataFlowHistory Undo/Redo step)
   const [propagationPlan, setPropagationPlan] = useState<SsisSchemaPropagationPlanDto | null>(null)
@@ -318,6 +327,43 @@ export default function DataFlowView({
   const [propagationBusy, setPropagationBusy] = useState(false)
   const [propagationError, setPropagationError] = useState('')
   const propagationPrevColsRef = useRef<readonly SsisSchemaColumnSnapshotDto[]>([])
+  const setRefreshNotice = useCallback((
+    notice: { readonly kind: 'ok' | 'err'; readonly text: string; readonly propagationCount?: number } | null
+  ) => {
+    const key = `ssis:df-refresh:${packageGraph.packageId}`
+    if (!notice) {
+      notifications?.dismissByKey(key, { silent: true })
+      return
+    }
+    const actions = notice.kind === 'ok' && (notice.propagationCount ?? 0) > 0
+      ? [{
+          label: `Review & Propagate (${notice.propagationCount})`,
+          run: () => {
+            setRefreshOpen(false)
+            setPropagationDrawerOpen(true)
+          }
+        }]
+      : undefined
+    notifications?.notify({
+      key,
+      severity: notice.kind === 'err' ? 'error' : 'success',
+      message: notice.text,
+      ...(actions ? { actions } : {})
+    })
+  }, [notifications, packageGraph.packageId])
+
+  useEffect(() => {
+    if (!active || !propagationPlan || propagationPlan.totalCount === 0) {
+      notifications?.dropActions(`ssis:df-refresh:${packageGraph.packageId}`)
+    }
+  }, [active, notifications, packageGraph.packageId, propagationPlan])
+
+  useEffect(() => {
+    const key = `ssis:df-refresh:${packageGraph.packageId}`
+    return () => {
+      notifications?.dropActions(key)
+    }
+  }, [notifications, packageGraph.packageId, resolvedTaskId])
 
   // PR 6B: Data Flow Blueprint Save & Instantiate modals + Linked Shared Script Binding Inspector drawer
   const [saveBlueprintOpen, setSaveBlueprintOpen] = useState(false)
@@ -1189,6 +1235,7 @@ export default function DataFlowView({
     const beforeLayout = hist.current.layout
     const prev = hist.undo()
     if (!prev) return
+    setRenamingCompId(null)
     setModel(prev)
     setTracesByLineageId(prev.tracesByLineageId ?? {})
     setDiagnostics(prev.diagnostics ?? [])
@@ -1218,6 +1265,7 @@ export default function DataFlowView({
     const beforeLayout = hist.current.layout
     const next = hist.redo()
     if (!next) return
+    setRenamingCompId(null)
     setModel(next)
     setTracesByLineageId(next.tracesByLineageId ?? {})
     setDiagnostics(next.diagnostics ?? [])
@@ -1380,6 +1428,7 @@ export default function DataFlowView({
       }
     }
     if (comps.size === 0 && paths.size === 0) return
+    setRenamingCompId(null)
     commitMutation('logical', cur => deleteDataFlowSelection(cur, comps, paths))
     setSelectedComponents(prev => {
       const next = new Set(prev)
@@ -1417,18 +1466,22 @@ export default function DataFlowView({
     if (!id || !model) return
     const comp = model.components.find(c => c.id === id)
     if (!comp) return
+    setSelectedComponents(new Set([comp.id]))
+    setSelectedPaths(new Set())
     setRenamingCompId(comp.id)
-    setRenameDraft(comp.name)
   }, [selectedComponents, model])
 
-  const commitRename = useCallback(() => {
-    if (!renamingCompId) return
-    const trimmed = renameDraft.trim()
+  const commitRename = useCallback((compId: string, nextName: string) => {
+    const trimmed = nextName.trim()
     if (trimmed) {
-      commitMutation('logical', cur => renameDataFlowComponent(cur, renamingCompId, trimmed))
+      commitMutation('logical', cur => renameDataFlowComponent(cur, compId, trimmed))
     }
     setRenamingCompId(null)
-  }, [renamingCompId, renameDraft, commitMutation])
+  }, [commitMutation])
+
+  const cancelRename = useCallback(() => {
+    setRenamingCompId(null)
+  }, [])
 
   const handleAttachDataViewer = useCallback((targetPathId?: string) => {
     if (!model || !taskMeta) return
@@ -1801,7 +1854,8 @@ export default function DataFlowView({
           kind: 'ok',
           text: detectedPlan && detectedPlan.totalCount > 0
             ? `${result.message} (${engineDisplayLabel(result.engine)}) — ${detectedPlan.totalCount} downstream schema ${detectedPlan.totalCount === 1 ? 'change' : 'changes'} detected.`
-            : `${result.message} (${engineDisplayLabel(result.engine)})`
+            : `${result.message} (${engineDisplayLabel(result.engine)})`,
+          ...(detectedPlan && detectedPlan.totalCount > 0 ? { propagationCount: detectedPlan.totalCount } : {})
         })
       } else {
         setRefreshNotice({
@@ -2271,6 +2325,7 @@ export default function DataFlowView({
     heatMapMetrics,
     portabilityTiers,
     resolveComponentIcon,
+    renamingCompId,
     interactionMode,
     handleCommitDrag,
     handleConnectPath,
@@ -2292,6 +2347,7 @@ export default function DataFlowView({
     heatMapMetrics,
     portabilityTiers,
     resolveComponentIcon,
+    renamingCompId,
     interactionMode,
     handleCommitDrag,
     handleConnectPath,
@@ -2358,6 +2414,57 @@ export default function DataFlowView({
     } satisfies SsisCanvasTarget
   })
 
+  const setSurfaceRef = useCallback((el: HTMLDivElement | null) => {
+    hostRef.current = el
+    menuTargetRef(el)
+  }, [menuTargetRef])
+
+  const restoreCanvasFocus = useCallback(() => {
+    hostRef.current?.focus({ preventScroll: true })
+  }, [])
+
+  const renameTarget = useMemo<CanvasInlineRenameTarget | null>(() => {
+    if (!active || loading || !!loadError || failed || !renamingCompId || !model) return null
+    const placed = scene.componentById.get(renamingCompId)
+    if (!placed) return null
+    const existingSiblingNames = new Set<string>()
+    for (const comp of model.components) {
+      if (comp.id !== placed.id) existingSiblingNames.add(comp.name.toLowerCase())
+    }
+    return {
+      id: placed.id,
+      initialName: placed.component.name,
+      ariaLabel: 'Component name',
+      worldRect: {
+        x: placed.x + 42,
+        y: placed.y + 11,
+        width: Math.max(120, placed.width - 52),
+        height: 22
+      },
+      existingSiblingNames
+    }
+  }, [active, loading, loadError, failed, renamingCompId, model, scene])
+
+  useEffect(() => {
+    if (active && !loading && !loadError && renamingCompId && !scene.componentById.has(renamingCompId)) {
+      setRenamingCompId(null)
+    }
+  }, [active, loading, loadError, renamingCompId, scene])
+
+  const pannedRenameIdRef = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (!active || loading || !!loadError || failed || !renamingCompId) {
+      pannedRenameIdRef.current = null
+      return
+    }
+    if (pannedRenameIdRef.current === renamingCompId) return
+    const eng = engineRef.current
+    if (!eng || !eng.isReady() || !renameTarget) return
+    pannedRenameIdRef.current = renamingCompId
+    const nextCam = computeSafeRenamePan(renameTarget.worldRect, eng.getCamera(), eng.getViewportSize())
+    if (nextCam) eng.setCamera(nextCam, true)
+  }, [active, loading, loadError, failed, renamingCompId, renameTarget, engineReadyTick])
+
   // P0-15: Mount PixiJS SsisCanvasEngine ONCE on permanent hostRef (survives task switches & errors without detached blank canvas!).
   const hasTasks = dataFlowTasks.length > 0
   useEffect(() => {
@@ -2403,6 +2510,8 @@ export default function DataFlowView({
         colors: cur.palette,
         selectedNodes: new Set(),
         selectedConstraints: new Set(),
+        renamingNodeId: cur.renamingCompId,
+        fitTopInset: 48,
         ...(initialCamera ? { camera: initialCamera } : {}),
         interactionMode: cur.interactionMode,
         platform,
@@ -2473,13 +2582,14 @@ export default function DataFlowView({
       attachedViewerPathIds,
       undefined,
       heatMapMetrics,
-      portabilityTiers
+      portabilityTiers,
+      renamingCompId
     )
     if (eng && eng.isReady() && pendingZoomToFitRef.current && scene.components.length > 0) {
       pendingZoomToFitRef.current = false
       eng.zoomToFit(false)
     }
-  }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode, pathRowCounts, resolveComponentIcon, attachedViewerPathIds, heatMapMetrics, portabilityTiers])
+  }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode, pathRowCounts, resolveComponentIcon, attachedViewerPathIds, heatMapMetrics, portabilityTiers, renamingCompId])
 
   // P0-14: Consume each focusComponentSeq strictly ONCE after both comp and an initialized engineRef exist.
   useEffect(() => {
@@ -2763,39 +2873,6 @@ export default function DataFlowView({
       </button>
     </div>
 
-    {saveError && <div className="ssis-designer-error" role="alert">
-      <Icon name="warning" />
-      <span>{saveError}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss Data Flow error" onClick={() => setSaveError('')}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
-    {/* P1-07: Top-level dismissible notice banner outside Metadata Refresh drawer so all 7 notices (Schema Propagation, Blueprints, Shared Scripts, Metadata Refresh) are visible! */}
-    {refreshNotice && <div className={`ssis-df-refresh-notice is-${refreshNotice.kind}`} role={refreshNotice.kind === 'err' ? 'alert' : 'status'}>
-      <Icon name={refreshNotice.kind === 'err' ? 'error' : 'pass'} />
-      <span>{refreshNotice.text}</span>
-      {refreshNotice.kind === 'ok' && propagationPlan && propagationPlan.totalCount > 0 && <button
-        type="button"
-        className="ui-button primary ssis-prop-inline-btn"
-        onClick={() => {
-          setRefreshOpen(false)
-          setPropagationDrawerOpen(true)
-        }}
-      >
-        <Icon name="sync" />
-        <span>Review &amp; Propagate ({propagationPlan.totalCount})</span>
-      </button>}
-      <button
-        type="button"
-        className="ui-button icon-button ssis-notice-dismiss"
-        aria-label="Dismiss Data Flow notice"
-        onClick={() => setRefreshNotice(null)}
-      >
-        <Icon name="close" />
-      </button>
-    </div>}
-
     {/* Explicit User-Triggered, Workspace-Trust-Gated Metadata Refresh Drawer */}
     {refreshOpen && <section className="ssis-df-refresh-drawer" aria-label="Refresh Component Metadata">
       <div className="ssis-df-refresh-head">
@@ -2910,113 +2987,6 @@ export default function DataFlowView({
       </div>
     </section>}
 
-    {/* Quick Selection Inspector Strip */}
-    {(selectedSingleComp || selectedSinglePath || selectedComponents.size > 1) && <div className="ssis-selection-bar" role="region" aria-label="Selected Data Flow item">
-      {selectedSingleComp && <>
-        <span className="ssis-sel-icon" aria-hidden="true">
-          <SsisComponentIcon
-            iconDataUrl={resolveComponentIcon(selectedSingleComp)}
-            fallback={dataFlowToolboxItemForKind(selectedSingleComp.kind).icon}
-            size={16}
-          />
-        </span>
-        {renamingCompId === selectedSingleComp.id ? <form
-          className="ssis-inline-rename"
-          onSubmit={event => { event.preventDefault(); commitRename() }}
-        >
-          <input
-            type="text"
-            aria-label="Component name"
-            value={renameDraft}
-            autoFocus
-            maxLength={260}
-            onChange={event => setRenameDraft(event.target.value)}
-            onBlur={commitRename}
-            onKeyDown={event => { if (event.key === 'Escape') setRenamingCompId(null) }}
-          />
-        </form> : <>
-          <strong className="ssis-sel-title">{selectedSingleComp.name}</strong>
-          <span className="ssis-sel-kind">{selectedSingleComp.role} · {selectedSingleComp.displayLabel}</span>
-          {selectedSingleComp.kind === 'ScriptComponent' ? <>
-            <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptComponent(selectedSingleComp.id) }}>
-              <Icon name="ssis-script" />
-              <span>Edit Script…</span>
-            </button>
-            <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
-              <Icon name="settings-gear" />
-              <span>Configure…</span>
-            </button>
-            <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleOpenPromoteScriptComp(selectedSingleComp.id)}>
-              <Icon name="folder-library" />
-              <span>Promote…</span>
-            </button>
-          </> : <button type="button" className="ui-button primary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
-            <Icon name="settings-gear" />
-            <span>Edit</span>
-          </button>}
-          <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleComp.id)}>
-            <Icon name="edit" />
-            <span>Rename</span>
-          </button>
-        </>}
-        <button
-          type="button"
-          className="ui-button"
-          data-control-variant="secondary"
-          disabled={!workspaceTrusted || studioBusy || !taskMeta}
-          title={workspaceTrusted ? 'Inspect and edit custom component properties with Monaco (Tier 1 headless reflection)' : 'Trust this workspace folder before inspecting extensions'}
-          onClick={() => {
-            void handleOpenRemoteExtensionEditor(selectedSingleComp)
-          }}
-        >
-          <Icon name="code" />
-          <span>Edit Extension Properties…</span>
-        </button>
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openRefreshDrawer(selectedSingleComp.id)}>
-          <Icon name={workspaceTrusted ? 'refresh' : 'lock'} />
-          <span>Refresh Metadata</span>
-        </button>
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection(selectedSingleComp.id)}>
-          <Icon name="trash" />
-          <span>Delete</span>
-        </button>
-      </>}
-
-      {selectedComponents.size > 1 && <>
-        <strong className="ssis-sel-title">{selectedComponents.size} components selected</strong>
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection()}>
-          <Icon name="trash" />
-          <span>Delete All</span>
-        </button>
-      </>}
-
-      {selectedSinglePath && <>
-        <span className={`ssis-pill ${selectedSinglePath.isErrorOutput ? 'err' : 'info'}`}>
-          {selectedSinglePath.isErrorOutput ? 'Error Output Path' : 'Data Flow Path'}
-        </span>
-        <strong className="ssis-sel-title">{selectedSinglePath.name}</strong>
-        <span className="ssis-sel-kind">{selectedSinglePath.carriedLineageIds.length} columns carried</span>
-        {(() => {
-          const isAttached = attachedViewerPathIds.has(selectedSinglePath.id)
-            || (!!selectedSinglePath.refId && attachedViewerPathIds.has(selectedSinglePath.refId))
-          return <button
-            type="button"
-            className={`ui-button${isAttached ? ' primary' : ''}`}
-            data-control-variant={isAttached ? undefined : 'secondary'}
-            title={isAttached ? 'Remove live Data Viewer from this Data Flow path' : 'Attach a live Data Viewer tap to inspect rows on this path during Local Run'}
-            onClick={() => handleAttachDataViewer(selectedSinglePath.id)}
-          >
-            <Icon name={isAttached ? 'debug-disconnect' : 'eye'} />
-            <span>{isAttached ? 'Remove Data Viewer' : 'Attach Data Viewer'}</span>
-          </button>
-        })()}
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection(undefined, selectedSinglePath.id)}>
-          <Icon name="trash" />
-          <span>Delete Path</span>
-        </button>
-      </>}
-    </div>}
-
     {/* Main Data Flow Surface: Toolbox | PixiJS Canvas + HUDs + Minimap | Column Lineage Panel */}
     <div ref={dfBodyRef} className="ssis-df-body">
       {showToolbox && <>
@@ -3051,7 +3021,6 @@ export default function DataFlowView({
       <div className="ssis-df-canvas-wrap">
         {/* P0-15: Keep hostRef permanently mounted with loading/error overlays so task switches & errors never detach WebGL */}
         <div
-          ref={menuTargetRef}
           className={`ssis-canvas-shell${dropActive ? ' is-drop-active' : ''}`}
           data-ssis-canvas="true"
           onKeyDown={event => {
@@ -3067,9 +3036,6 @@ export default function DataFlowView({
               setSelectedComponents(new Set())
               setSelectedPaths(new Set())
             }
-          }}
-          onContextMenuCapture={event => {
-            lastPointerRef.current = { x: event.clientX, y: event.clientY }
           }}
           onDragOver={event => {
             if (
@@ -3135,12 +3101,162 @@ export default function DataFlowView({
           }}
         >
           <div
-            ref={hostRef}
+            ref={setSurfaceRef}
             className="ssis-canvas-surface"
             tabIndex={0}
             role="application"
             aria-label="SSIS Data Flow Canvas"
+            onContextMenuCapture={event => {
+              lastPointerRef.current = { x: event.clientX, y: event.clientY }
+            }}
           />
+
+          {active && !loading && !loadError && !failed && (selectedSingleComp || selectedSinglePath || selectedComponents.size > 1 || !!activeTrace) && <div className="ssis-canvas-hud-top">
+            {(selectedSingleComp || selectedSinglePath || selectedComponents.size > 1) && <div
+              className="ssis-selection-hud"
+              role="region"
+              aria-label="Selected Data Flow item"
+            >
+              {selectedSingleComp && <>
+                <span className="ssis-sel-icon" aria-hidden="true">
+                  <SsisComponentIcon
+                    iconDataUrl={resolveComponentIcon(selectedSingleComp)}
+                    fallback={dataFlowToolboxItemForKind(selectedSingleComp.kind).icon}
+                    size={16}
+                  />
+                </span>
+                <strong className="ssis-sel-title" title={selectedSingleComp.name}>{selectedSingleComp.name}</strong>
+                <span className="ssis-sel-kind" title={`${selectedSingleComp.role} · ${selectedSingleComp.displayLabel}`}>
+                  {selectedSingleComp.role} · {selectedSingleComp.displayLabel}
+                </span>
+                {selectedSingleComp.kind === 'ScriptComponent' ? <>
+                  <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptComponent(selectedSingleComp.id) }}>
+                    <Icon name="ssis-script" />
+                    <span>Edit Script…</span>
+                  </button>
+                  <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
+                    <Icon name="settings-gear" />
+                    <span>Configure…</span>
+                  </button>
+                  <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleOpenPromoteScriptComp(selectedSingleComp.id)}>
+                    <Icon name="folder-library" />
+                    <span>Promote…</span>
+                  </button>
+                </> : <button type="button" className="ui-button primary" onClick={() => openComponentEditor(selectedSingleComp.id)}>
+                  <Icon name="settings-gear" />
+                  <span>Edit</span>
+                </button>}
+                <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleComp.id)}>
+                  <Icon name="edit" />
+                  <span>Rename</span>
+                </button>
+                <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openRefreshDrawer(selectedSingleComp.id)}>
+                  <Icon name={workspaceTrusted ? 'refresh' : 'lock'} />
+                  <span>Refresh Metadata</span>
+                </button>
+                <CanvasSelectionOverflow
+                  selectionKey={`df:${selectedSingleComp.id}`}
+                  items={[
+                    {
+                      id: 'extension-props',
+                      label: 'Edit Extension Properties…',
+                      icon: 'code',
+                      disabled: !workspaceTrusted || studioBusy || !taskMeta,
+                      title: workspaceTrusted ? 'Inspect and edit custom component properties with Monaco (Tier 1 headless reflection)' : 'Trust this workspace folder before inspecting extensions',
+                      onSelect: () => { void handleOpenRemoteExtensionEditor(selectedSingleComp) }
+                    },
+                    {
+                      id: 'save-blueprint',
+                      label: 'Save as Blueprint…',
+                      icon: 'layers',
+                      onSelect: () => handleOpenSaveBlueprint(selectedSingleComp.id)
+                    },
+                    {
+                      id: 'delete',
+                      label: 'Delete',
+                      icon: 'trash',
+                      onSelect: () => handleDeleteSelection(selectedSingleComp.id)
+                    }
+                  ] satisfies readonly SelectionOverflowItem[]}
+                />
+              </>}
+
+              {selectedComponents.size > 1 && <>
+                <strong className="ssis-sel-title">{selectedComponents.size} components selected</strong>
+                <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection()}>
+                  <Icon name="trash" />
+                  <span>Delete All</span>
+                </button>
+                <CanvasSelectionOverflow
+                  selectionKey={`df:multi:${[...selectedComponents].sort().join(',')}`}
+                  items={[{
+                    id: 'save-blueprint',
+                    label: 'Save as Blueprint…',
+                    icon: 'layers',
+                    onSelect: () => handleOpenSaveBlueprint()
+                  }]}
+                />
+              </>}
+
+              {selectedSinglePath && <>
+                <span className={`ssis-pill ${selectedSinglePath.isErrorOutput ? 'err' : 'info'}`}>
+                  {selectedSinglePath.isErrorOutput ? 'Error Output Path' : 'Data Flow Path'}
+                </span>
+                <strong className="ssis-sel-title" title={selectedSinglePath.name}>{selectedSinglePath.name}</strong>
+                <span className="ssis-sel-kind">{selectedSinglePath.carriedLineageIds.length} columns carried</span>
+                {(() => {
+                  const isAttached = attachedViewerPathIds.has(selectedSinglePath.id)
+                    || (!!selectedSinglePath.refId && attachedViewerPathIds.has(selectedSinglePath.refId))
+                  return <button
+                    type="button"
+                    className={`ui-button${isAttached ? ' primary' : ''}`}
+                    data-control-variant={isAttached ? undefined : 'secondary'}
+                    title={isAttached ? 'Remove live Data Viewer from this Data Flow path' : 'Attach a live Data Viewer tap to inspect rows on this path during Local Run'}
+                    onClick={() => handleAttachDataViewer(selectedSinglePath.id)}
+                  >
+                    <Icon name={isAttached ? 'debug-disconnect' : 'eye'} />
+                    <span>{isAttached ? 'Remove Data Viewer' : 'Attach Data Viewer'}</span>
+                  </button>
+                })()}
+                <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection(undefined, selectedSinglePath.id)}>
+                  <Icon name="trash" />
+                  <span>Delete Path</span>
+                </button>
+              </>}
+            </div>}
+
+            {activeTrace && <div className="ssis-df-lineage-hud" role="status" aria-live="polite">
+              <span className="ssis-df-lineage-hud-dot" aria-hidden="true" />
+              <span className="ssis-df-lineage-hud-label">Lineage:</span>
+              <code className="ssis-df-lineage-hud-col">{activeTrace.columnName}</code>
+              <span className="ssis-df-lineage-hud-type">{activeTrace.formattedType}</span>
+              <span className="ssis-df-lineage-hud-hops">
+                {activeTrace.originComponentName}
+                <Icon name="arrow-right" />
+                {activeTrace.highlightedComponentIds.length} stages
+              </span>
+              {activeTrace.errorBranchPathIds.length > 0 && <span className="ssis-pill err">
+                Error Output
+              </span>}
+              <button
+                type="button"
+                className="ssis-hud-btn"
+                title="Clear lineage highlight"
+                aria-label="Clear lineage highlight"
+                onClick={() => setActiveLineageId(null)}
+              >
+                <Icon name="close" />
+              </button>
+            </div>}
+          </div>}
+
+          {active && !loading && !loadError && !failed && renameTarget && <CanvasInlineRename
+            target={renameTarget}
+            cameraSource={cameraSource}
+            onCommit={commitRename}
+            onCancel={cancelRename}
+            restoreFocus={restoreCanvasFocus}
+          />}
 
           {loading && <div className="ssis-canvas-fallback" role="status">
             <Icon name="loading" spin />
@@ -3164,31 +3280,6 @@ export default function DataFlowView({
           {!loading && !loadError && !failed && (model?.components.length ?? 0) === 0 && <div className="ssis-canvas-empty-hint" aria-live="polite">
             <Icon name="ssis-dataflow" />
             <span>Drag Sources, Transforms, or Destinations from the Data Flow Toolbox onto the canvas.</span>
-          </div>}
-
-          {/* Floating Top-Left Active Column Lineage Trace Pill */}
-          {activeTrace && <div className="ssis-df-lineage-hud" role="status" aria-live="polite">
-            <span className="ssis-df-lineage-hud-dot" aria-hidden="true" />
-            <span className="ssis-df-lineage-hud-label">Lineage:</span>
-            <code className="ssis-df-lineage-hud-col">{activeTrace.columnName}</code>
-            <span className="ssis-df-lineage-hud-type">{activeTrace.formattedType}</span>
-            <span className="ssis-df-lineage-hud-hops">
-              {activeTrace.originComponentName}
-              <Icon name="arrow-right" />
-              {activeTrace.highlightedComponentIds.length} stages
-            </span>
-            {activeTrace.errorBranchPathIds.length > 0 && <span className="ssis-pill err">
-              Error Output
-            </span>}
-            <button
-              type="button"
-              className="ssis-hud-btn"
-              title="Clear lineage highlight"
-              aria-label="Clear lineage highlight"
-              onClick={() => setActiveLineageId(null)}
-            >
-              <Icon name="close" />
-            </button>
           </div>}
 
           {/* Bottom-left Calm Pro Zoom & Mode HUD */}
@@ -3231,6 +3322,7 @@ export default function DataFlowView({
             cameraSource={cameraSource}
             selectedNodes={selectedComponents}
             colors={palette}
+            active={active}
             onNavigate={handleMinimapNavigate}
           />}
         </div>

@@ -8,7 +8,6 @@ import { focusToReturn, focusWindowOf, returnFocusTo } from '../core/focus'
 import { requestFrame } from '../core/windows'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { DockingGuides } from '../docking-guides'
-import Icon from '../Icon'
 import { paneDrag } from '../popouts/drag'
 import PopoutFrame, { type PopoutCommands } from '../popouts/PopoutFrame'
 import type { PaneLocation } from '../services/panes'
@@ -53,7 +52,13 @@ function DockShellInner<
   const pendingReveals = useRef(new Map<TPaneId, { focus?: boolean; raise?: boolean; raiseInactive?: boolean }>())
   const persistBlocked = useRef(false)
   const lastPersisted = useRef('')
-  const [error, setError] = useState('')
+  const layoutErrorKey = workspace === 'sql' ? 'global:layout' : `global:layout:${workspace}`
+  const reportLayoutError = (text: string) => {
+    workbench.notifications?.notify({ key: layoutErrorKey, severity: 'error', priority: 'high', autoHide: false, message: text })
+  }
+  const clearLayoutError = () => {
+    workbench.notifications?.dismissByKey(layoutErrorKey, { silent: true })
+  }
   const [managerMode, setManagerMode] = useState<'save' | 'load' | null>(null)
   const previousFocus = useRef<HTMLElement | null>(null)
   const root = useRef<HTMLDivElement>(null)
@@ -86,7 +91,7 @@ function DockShellInner<
     onRecordsChanged: records => setPopouts(records),
     onChanged: source => changed(source),
     onVisibilityChanged: () => { if (apiRef.current && ready.current) publishVisibility(apiRef.current) },
-    onError: msg => setError(msg)
+    onError: msg => reportLayoutError(msg)
   }))
 
   function location(id: TPaneId): PaneLocation {
@@ -134,7 +139,7 @@ function DockShellInner<
 
   function close(id: TPaneId) {
     if (!propsRef.current.beforeClose) { performClose(id); return }
-    void confirmClosePanes([id]).then(ok => { if (ok) performClose(id) }).catch(err => setError(errorText(err)))
+    void confirmClosePanes([id]).then(ok => { if (ok) performClose(id) }).catch(err => reportLayoutError(errorText(err)))
   }
 
   function moveToMainWindow(id: TPaneId, drop?: { group?: DockviewGroupPanel; position: Position }) {
@@ -149,7 +154,7 @@ function DockShellInner<
         const group = api.addGroup({ direction: drop.position === 'top' ? 'above' : drop.position === 'bottom' ? 'below' : drop.position === 'center' ? 'right' : drop.position })
         panel.api.moveTo({ group, position: 'center' })
       }
-    } catch (err) { setError(errorText(err)) }
+    } catch (err) { reportLayoutError(errorText(err)) }
   }
 
   function dockAt(id: TPaneId, side: DockSide) {
@@ -249,7 +254,7 @@ function DockShellInner<
     if (text === lastPersisted.current) return
     unwrap(await propsRef.current.saveLayouts(next))
     lastPersisted.current = text
-    setError('')
+    clearLayoutError()
   }
   async function flush() {
     if (!ready.current || persistBlocked.current) return
@@ -271,7 +276,7 @@ function DockShellInner<
     if (restoring.current || !ready.current || closing.current || (source === 'grid' && hiddenRef.current)) return
     cancelTimer()
     timer.current = setTimeout(() => {
-      void flush().catch(err => setError('Could not remember workspace layout: ' + errorText(err)))
+      void flush().catch(err => reportLayoutError('Could not remember workspace layout: ' + errorText(err)))
     }, 250)
   }
 
@@ -346,10 +351,10 @@ function DockShellInner<
     if (!api || !ready.current) return
     const next = propsRef.current.defaultLayout(api.width, api.height)
     if (!propsRef.current.beforeClose) {
-      try { applyImmediate(next) } catch (err) { setError(errorText(err)) }
+      try { applyImmediate(next) } catch (err) { reportLayoutError(errorText(err)) }
       return
     }
-    void applyAsync(next).catch(err => setError(errorText(err)))
+    void applyAsync(next).catch(err => reportLayoutError(errorText(err)))
   }
 
   useImperativeHandle(ref, () => ({
@@ -420,7 +425,7 @@ function DockShellInner<
       try { loaded = unwrap(await propsRef.current.loadLayouts()) }
       catch (err) {
         persistBlocked.current = true
-        setError('Could not load workspace preferences: ' + errorText(err) + ' Layout changes will not be remembered in this session.')
+        reportLayoutError('Could not load workspace preferences: ' + errorText(err) + ' Layout changes will not be remembered in this session.')
       }
       if (apiRef.current !== api) return
       update(loaded.state)
@@ -428,13 +433,13 @@ function DockShellInner<
       if (loaded.state.current) {
         try { applyImmediate(propsRef.current.parseLayout(loaded.state.current)) }
         catch (err) {
-          setError('Could not restore the saved workspace layout: ' + errorText(err))
+          reportLayoutError('Could not restore the saved workspace layout: ' + errorText(err))
           applyImmediate(propsRef.current.defaultLayout(api.width, api.height))
         }
       } else {
         applyImmediate(propsRef.current.defaultLayout(api.width, api.height))
       }
-      if (loaded.warning) setError(loaded.warning)
+      if (loaded.warning) reportLayoutError(loaded.warning)
       ready.current = true
       const layout = api.onDidLayoutChange(() => {
         if (hiddenRef.current) return
@@ -448,7 +453,7 @@ function DockShellInner<
       guides.current = new DockingGuides(
         api,
         shellRoot,
-        err => setError(errorText(err)),
+        err => reportLayoutError(errorText(err)),
         (ids, at) => popoutManager.popOut(api, ready.current, ids, at),
         () => shellRoot.classList.remove('dock-dragging')
       )
@@ -521,7 +526,6 @@ function DockShellInner<
   }), [popoutManager])
 
   return <>
-    {error && <div className="global-error layout-error" role="alert"><span>{error}</span><button aria-label="Dismiss layout error" onClick={() => setError('')}><Icon name="close" /></button></div>}
     <PaneContext.Provider value={paneHosts}><PaneShellContext.Provider value={shellContext}><RestoredContext.Provider value={restored}>
       <div hidden ref={parking} />
       {paneIds.map(id => createPortal(panes[id], paneHosts.hosts[id], id))}

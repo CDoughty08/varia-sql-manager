@@ -32,8 +32,7 @@ export const part = {
   titleBarMenus: '.title-bar-menus',
   /** The Varia mark at the title bar's start. */
   titleBarBrand: '.title-bar-brand',
-  /** The banners above the workspace: command, file and theme notices and the backend's. */
-  banner: '.global-error',
+  /** The Tier 2 floating popovers for SQL backend notices and theme notices. */
   backendBanner: '.backend-banner',
   themeNotice: '.theme-notice',
   workbench: '.workbench',
@@ -437,13 +436,14 @@ export const queryServer = scope => ('mainFrame' in scope ? activeQuerySurface(s
 export const queryDatabase = scope => ('mainFrame' in scope ? activeQuerySurface(scope) : scope).getByLabel('Query database', { exact: true })
 /** What a server dragged from Object Explorer onto a query will do (the card under a tab, the editor's plate, the insert hint). */
 export const serverDropCard = page => page.getByRole('status', { name: 'Server drop', exact: true })
-export const banner = page => page.locator(part.banner)
-/** The command and file banners: errors are alerts, warnings are statuses. */
-export const errorBanner = page => page.locator(part.banner + '[role="alert"]')
-export const warningBanner = page => page.locator(part.banner + '[role="status"]')
+/** The global file, command and layout notifications in the toast layer (matched by DOM locator even when a modal marks the layer inert). */
+export const banner = page => page.locator(`${part.toastLayer} [data-toast-key^="global:"]`)
+/** The command, file and layout error/warning notifications. */
+export const errorBanner = page => banner(page).and(page.locator('[data-severity="error"]'))
+export const warningBanner = page => banner(page).and(page.locator('[data-severity="warning"]'))
 export const backendBanner = page => page.locator(part.backendBanner)
 export const themeNotice = page => page.locator(part.themeNotice)
-export const layoutError = page => banner(page).filter({ has: page.getByRole('button', { name: 'Dismiss layout error', exact: true }) })
+export const layoutError = page => banner(page).and(page.locator('[data-toast-key="global:layout"]'))
 export const statusBar = page => page.getByRole('contentinfo', { name: 'Status bar', exact: true })
 /**
  * The status bar's backend segment once the backend is ready: Ready, with the runtime in its tooltip ('fake' for the

@@ -80,7 +80,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `shadow` | Shadows. | `#00000085` | `#10182824` |
 | `backdrop` | Modal scrim. | `#0a0c10b3` | `#1c1f2652` |
 
-## Color keys (304)
+## Color keys (313)
 
 ### Base
 
@@ -379,6 +379,15 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `notificationsErrorIcon.foreground` | VS Code | `@errorForeground` | `#f39a9a` | `#b42229` | Error notification icon. |
 | `notificationsWarningIcon.foreground` | VS Code | `@warningForeground` | `#e4bb6a` | `#875800` | Warning notification icon. |
 | `notificationsInfoIcon.foreground` | VS Code | `@infoForeground` | `#8f9cff` | `#4453d0` | Information notification icon. |
+| `notificationsSuccessIcon.foreground` | Varia | `@successForeground` | `#74d19c` | `#146f3b` | Success notification icon. |
+| `notificationsError.border` | Varia | Dark `$error/65`, Light `$error/55` | `#f39a9aa6` | `#b422298c` | Crisp 1 px border of error toasts, alert popovers, and inline validation callouts. |
+| `notificationsError.glow` | Varia | Dark `$error/22`, Light `$error/16` | `#f39a9a38` | `#b4222929` | Mild soft outer glow paired with notificationsError.border. |
+| `notificationsWarning.border` | Varia | Dark `$warning/60`, Light `$warning/50` | `#e4bb6a99` | `#87580080` | Crisp 1 px border of warning toasts and warning popovers. |
+| `notificationsWarning.glow` | Varia | Dark `$warning/20`, Light `$warning/14` | `#e4bb6a33` | `#87580024` | Mild soft outer glow paired with notificationsWarning.border. |
+| `notificationsInfo.border` | Varia | Dark `$info/55`, Light `$info/45` | `#8f9cff8c` | `#4453d073` | Crisp 1 px border of info toasts, info popovers, and floating canvas HUDs. |
+| `notificationsInfo.glow` | Varia | Dark `$info/18`, Light `$info/14` | `#8f9cff2e` | `#4453d024` | Mild soft outer glow paired with notificationsInfo.border. |
+| `notificationsSuccess.border` | Varia | Dark `$success/55`, Light `$success/45` | `#74d19c8c` | `#146f3b73` | Crisp 1 px border of success toasts and popovers. |
+| `notificationsSuccess.glow` | Varia | Dark `$success/18`, Light `$success/14` | `#74d19c2e` | `#146f3b24` | Mild soft outer glow paired with notificationsSuccess.border. |
 | `quickInput.background` | VS Code | `@editorWidget.background` | `#1d2026` | `#ffffff` | Command palette and pickers (quick input). |
 | `quickInput.foreground` | VS Code | `@editorWidget.foreground` | `#d9dce3` | `#1c1f26` | Command palette text. |
 | `quickInputTitle.background` | VS Code | `$raised` | `#1c1f25` | `#f1f3f6` | Title row of pickers that have one. |
