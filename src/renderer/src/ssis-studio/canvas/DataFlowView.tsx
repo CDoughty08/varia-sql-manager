@@ -199,7 +199,7 @@ export default function DataFlowView({
   onStopExecution,
   sessionStore
 }: SsisDataFlowSlotProps) {
-  const { platform, gestures, ssisStudio, ssisDocuments, connections } = useWorkbench()
+  const { platform, gestures, ssisStudio, ssisDocuments, connections, notifications } = useWorkbench()
   const durableStore = sessionStore ?? ssisDocuments?.packages
   const durableSession = useMemo(
     () => (durableStore ? durableStore.ensure(packageGraph.packageId, packageGraph.packageName, packageGraph.projectId) : null),
@@ -258,7 +258,10 @@ export default function DataFlowView({
 
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
-  const [saveError, setSaveError] = useState(() => durableSession?.dfSaveError ?? '')
+  const setSaveError = useCallback((message: string) => {
+    if (message) notifications?.notify({ key: `ssis:df-save:${packageGraph.packageId}`, severity: 'error', message })
+    else notifications?.dismissByKey(`ssis:df-save:${packageGraph.packageId}`, { silent: true })
+  }, [notifications, packageGraph.packageId])
   const [saving, setSaving] = useState(() => durableSession?.dfSaving ?? false)
   const [layoutSaving, setLayoutSaving] = useState(() => durableSession?.dfLayoutSaving ?? false)
   const [taskMeta, setTaskMeta] = useState<{ readonly taskId: string; readonly taskName: string; readonly taskRefId: string } | null>(null)
@@ -317,7 +320,6 @@ export default function DataFlowView({
   const [refreshTableName, setRefreshTableName] = useState('')
   const [refreshFlatFilePath, setRefreshFlatFilePath] = useState('')
   const [refreshBusy, setRefreshBusy] = useState(false)
-  const [refreshNotice, setRefreshNotice] = useState<{ readonly kind: 'ok' | 'err'; readonly text: string } | null>(null)
 
   // PR 7A: Downstream Schema Propagation state (strictly in-memory, single atomic DataFlowHistory Undo/Redo step)
   const [propagationPlan, setPropagationPlan] = useState<SsisSchemaPropagationPlanDto | null>(null)
@@ -325,6 +327,43 @@ export default function DataFlowView({
   const [propagationBusy, setPropagationBusy] = useState(false)
   const [propagationError, setPropagationError] = useState('')
   const propagationPrevColsRef = useRef<readonly SsisSchemaColumnSnapshotDto[]>([])
+  const setRefreshNotice = useCallback((
+    notice: { readonly kind: 'ok' | 'err'; readonly text: string; readonly propagationCount?: number } | null
+  ) => {
+    const key = `ssis:df-refresh:${packageGraph.packageId}`
+    if (!notice) {
+      notifications?.dismissByKey(key, { silent: true })
+      return
+    }
+    const actions = notice.kind === 'ok' && (notice.propagationCount ?? 0) > 0
+      ? [{
+          label: `Review & Propagate (${notice.propagationCount})`,
+          run: () => {
+            setRefreshOpen(false)
+            setPropagationDrawerOpen(true)
+          }
+        }]
+      : undefined
+    notifications?.notify({
+      key,
+      severity: notice.kind === 'err' ? 'error' : 'success',
+      message: notice.text,
+      ...(actions ? { actions } : {})
+    })
+  }, [notifications, packageGraph.packageId])
+
+  useEffect(() => {
+    if (!active || !propagationPlan || propagationPlan.totalCount === 0) {
+      notifications?.dropActions(`ssis:df-refresh:${packageGraph.packageId}`)
+    }
+  }, [active, notifications, packageGraph.packageId, propagationPlan])
+
+  useEffect(() => {
+    const key = `ssis:df-refresh:${packageGraph.packageId}`
+    return () => {
+      notifications?.dropActions(key)
+    }
+  }, [notifications, packageGraph.packageId, resolvedTaskId])
 
   // PR 6B: Data Flow Blueprint Save & Instantiate modals + Linked Shared Script Binding Inspector drawer
   const [saveBlueprintOpen, setSaveBlueprintOpen] = useState(false)
@@ -1815,7 +1854,8 @@ export default function DataFlowView({
           kind: 'ok',
           text: detectedPlan && detectedPlan.totalCount > 0
             ? `${result.message} (${engineDisplayLabel(result.engine)}) — ${detectedPlan.totalCount} downstream schema ${detectedPlan.totalCount === 1 ? 'change' : 'changes'} detected.`
-            : `${result.message} (${engineDisplayLabel(result.engine)})`
+            : `${result.message} (${engineDisplayLabel(result.engine)})`,
+          ...(detectedPlan && detectedPlan.totalCount > 0 ? { propagationCount: detectedPlan.totalCount } : {})
         })
       } else {
         setRefreshNotice({
@@ -2833,39 +2873,6 @@ export default function DataFlowView({
       </button>
     </div>
 
-    {saveError && <div className="ssis-designer-error" role="alert">
-      <Icon name="warning" />
-      <span>{saveError}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss Data Flow error" onClick={() => setSaveError('')}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
-    {/* P1-07: Top-level dismissible notice banner outside Metadata Refresh drawer so all 7 notices (Schema Propagation, Blueprints, Shared Scripts, Metadata Refresh) are visible! */}
-    {refreshNotice && <div className={`ssis-df-refresh-notice is-${refreshNotice.kind}`} role={refreshNotice.kind === 'err' ? 'alert' : 'status'}>
-      <Icon name={refreshNotice.kind === 'err' ? 'error' : 'pass'} />
-      <span>{refreshNotice.text}</span>
-      {refreshNotice.kind === 'ok' && propagationPlan && propagationPlan.totalCount > 0 && <button
-        type="button"
-        className="ui-button primary ssis-prop-inline-btn"
-        onClick={() => {
-          setRefreshOpen(false)
-          setPropagationDrawerOpen(true)
-        }}
-      >
-        <Icon name="sync" />
-        <span>Review &amp; Propagate ({propagationPlan.totalCount})</span>
-      </button>}
-      <button
-        type="button"
-        className="ui-button icon-button ssis-notice-dismiss"
-        aria-label="Dismiss Data Flow notice"
-        onClick={() => setRefreshNotice(null)}
-      >
-        <Icon name="close" />
-      </button>
-    </div>}
-
     {/* Explicit User-Triggered, Workspace-Trust-Gated Metadata Refresh Drawer */}
     {refreshOpen && <section className="ssis-df-refresh-drawer" aria-label="Refresh Component Metadata">
       <div className="ssis-df-refresh-head">
@@ -3315,6 +3322,7 @@ export default function DataFlowView({
             cameraSource={cameraSource}
             selectedNodes={selectedComponents}
             colors={palette}
+            active={active}
             onNavigate={handleMinimapNavigate}
           />}
         </div>

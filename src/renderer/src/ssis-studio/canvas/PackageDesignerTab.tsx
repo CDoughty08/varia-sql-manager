@@ -128,6 +128,7 @@ export interface PackageDesignerTabProps {
   readonly projectId?: string
   readonly initialSubTab?: PackageSubTab
   readonly navigationRequest?: SsisPackageNavigationRequest
+  readonly active?: boolean
   readonly sessionStore?: PackageDesignerSessionStore
 }
 
@@ -257,9 +258,10 @@ export default function PackageDesignerTab({
   projectId,
   initialSubTab = 'controlFlow',
   navigationRequest,
+  active = true,
   sessionStore
 }: PackageDesignerTabProps) {
-  const { platform, ssisStudio, ssisDocuments, connections } = useWorkbench()
+  const { platform, ssisStudio, ssisDocuments, connections, notifications } = useWorkbench()
   const durableStore = sessionStore ?? ssisDocuments?.packages
   const durableSession = durableStore ? durableStore.ensure(packageId, packageName, projectId, initialSubTab) : null
   const packageReloadSeq = useServiceSelector(ssisStudio, s => s.packageReloadSeqByPackage[packageId] ?? 0)
@@ -306,8 +308,18 @@ export default function PackageDesignerTab({
   )
   const [loading, setLoading] = useState(() => !(durableSession?.loaded && durableSession.history))
   const [loadError, setLoadError] = useState('')
-  const [saveError, setSaveError] = useState(() => durableSession?.saveError ?? '')
-  const [winFormsNotice, setWinFormsNotice] = useState('')
+  const setSaveError = useCallback((message: string) => {
+    if (message) notifications?.notify({ key: `ssis:save:${packageId}`, severity: 'error', message })
+    else notifications?.dismissByKey(`ssis:save:${packageId}`, { silent: true })
+  }, [notifications, packageId])
+  const setWinFormsNotice = useCallback((message: string) => {
+    if (message) notifications?.notify({ key: `ssis:notice:${packageId}`, severity: 'info', message })
+    else notifications?.dismissByKey(`ssis:notice:${packageId}`, { silent: true })
+  }, [notifications, packageId])
+  const setExecNotice = useCallback((message: string) => {
+    if (message) notifications?.notify({ key: `ssis:exec:${packageId}`, severity: 'info', message })
+    else notifications?.dismissByKey(`ssis:exec:${packageId}`, { silent: true })
+  }, [notifications, packageId])
   const [saving, setSaving] = useState(() => durableSession?.saving ?? false)
   const [layoutSaving, setLayoutSaving] = useState(() => durableSession?.layoutSaving ?? false)
   const [graphMeta, setGraphMeta] = useState<Pick<SsisPackageGraphDto, 'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel'> | null>(() => durableSession?.graphMeta ?? null)
@@ -342,7 +354,6 @@ export default function PackageDesignerTab({
   const [availableScriptVariables, setAvailableScriptVariables] = useState<readonly SsisScriptVariableOption[]>([])
   const [promoteScriptExec, setPromoteScriptExec] = useState<SsisExecutableDto | null>(null)
   const workspaceSolutionName = useServiceSelector(ssisStudio, s => s.workspace.name)
-  const [execNotice, setExecNotice] = useState('')
   const [execActionBusy, setExecActionBusy] = useState(false)
   const [startingExecution, setStartingExecution] = useState(false)
   const [startingAtMs, setStartingAtMs] = useState<number | null>(null)
@@ -465,6 +476,9 @@ export default function PackageDesignerTab({
   useEffect(() => {
     setRenamingNodeId(null)
   }, [subTab, ehTargetId, ehEventName, activeDataFlowId, packageReloadSeq])
+  useEffect(() => {
+    if (!active) setRenamingNodeId(null)
+  }, [active])
   // Local draft for constraint expression input so typing does not push an Undo entry per keystroke
   const [exprDraft, setExprDraft] = useState('')
   // Active PR 3C-1 Calm Pro native editor / GenericPropertyGrid modal target
@@ -2674,6 +2688,7 @@ export default function PackageDesignerTab({
   useEffect(() => {
     const returnedFromDataFlow = prevSubTabRef.current === 'dataFlow' && subTab !== 'dataFlow'
     prevSubTabRef.current = subTab
+    if (!active) return
     if (subTab === 'dataFlow') return
     const isEventHandlers = subTab === 'eventHandlers'
     return registerSsisCanvasController({
@@ -2748,7 +2763,7 @@ export default function PackageDesignerTab({
       detachScriptToLocalCopy: targetNodeId => controllerActionsRef.current.handleDetachScriptNode(targetNodeId),
       isEventHandlerScope: () => subTabRef.current === 'eventHandlers'
     }, returnedFromDataFlow ? { activate: true } : undefined)
-  }, [subTab, packageId])
+  }, [active, subTab, packageId])
 
   const selectedSingleExec = useMemo(() => {
     if (!activeScope || selectedNodes.size !== 1) return undefined
@@ -2860,7 +2875,9 @@ export default function PackageDesignerTab({
     { id: 'outputDock' as const, storageKey: 'ssis.pkg.outputDock', bounds: OUTPUT_DOCK_BOUNDS, open: outputOpen },
     { id: 'connTray' as const, storageKey: 'ssis.connTray', bounds: CONN_TRAY_BOUNDS, open: true, collapsed: connTrayCollapsed, collapsedSize: 30 }
   ]), [dataViewerOpen, outputOpen, connTrayCollapsed])
-  const bottomDocks = useFlexPanes(designerMetrics.height, designerMetrics.headersHeight, 160, bottomDockSpecs)
+  // Each open, non-collapsed bottom ResizableDock mounts a horizontal .varia-sash (5 px height, -2 px vertical margin = 1 px layout height).
+  const bottomDockSashOverhead = (dataViewerOpen ? 1 : 0) + (outputOpen ? 1 : 0) + (connTrayCollapsed ? 0 : 1)
+  const bottomDocks = useFlexPanes(designerMetrics.height, designerMetrics.headersHeight + bottomDockSashOverhead, 160, bottomDockSpecs)
 
   const bodyRailSpecs = useMemo(() => ([
     { id: 'cfToolbox' as const, storageKey: 'ssis.cf.toolbox', bounds: CF_TOOLBOX_BOUNDS, open: subTab !== 'dataFlow' && showToolbox },
@@ -3256,45 +3273,19 @@ export default function PackageDesignerTab({
       onRefreshTargets={handleRefreshExecutionTargets}
       onManageRemoteHosts={() => ssisStudio.openRemoteHostsModal()}
       onTogglePortability={() => setPortabilityOpen(v => !v)}
+      debuggerBanner={execState?.status === 'paused' && execState.ssisHostPid !== undefined ? <AttachDebuggerBanner
+        runId={execState.runId}
+        ssisHostPid={execState.ssisHostPid}
+        scriptProxyPid={execState.scriptProxyPid}
+        targetBand={execState.targetBand}
+        message={execState.pauseMessage}
+        busy={execActionBusy}
+        onResume={runId => { void handleResumeExecution(runId) }}
+        onStop={runId => { void handleStopExecution(runId) }}
+      /> : undefined}
     />
 
-    {execState?.status === 'paused' && execState.ssisHostPid !== undefined && <AttachDebuggerBanner
-      runId={execState.runId}
-      ssisHostPid={execState.ssisHostPid}
-      scriptProxyPid={execState.scriptProxyPid}
-      targetBand={execState.targetBand}
-      message={execState.pauseMessage}
-      busy={execActionBusy}
-      onResume={runId => { void handleResumeExecution(runId) }}
-      onStop={runId => { void handleStopExecution(runId) }}
-    />}
-
-    {execNotice && <div className="ssis-start-notice" role="status">
-      <Icon name="info" />
-      <span>{execNotice}</span>
-      <button type="button" className="ui-button icon-button ssis-notice-dismiss" aria-label="Dismiss execution notice" onClick={() => setExecNotice('')}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
-    {saveError && <div className="ssis-designer-error" role="alert">
-      <Icon name="warning" />
-      <span>{saveError}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={() => setSaveError('')}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
-    {winFormsNotice && <div className="ssis-start-notice" role="status">
-      <Icon name="info" />
-      <span>{winFormsNotice}</span>
-      <button type="button" className="ui-button icon-button ssis-notice-dismiss" aria-label="Dismiss WinForms notice" onClick={() => setWinFormsNotice('')}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
     </div>
-
     {/* Main Body: Toolbox + Active Sub-Tab Surface (floating selection HUD renders inside canvas shell with 0px layout shift) */}
     <div ref={designerBodyRef} className="ssis-designer-body">
       {subTab !== 'dataFlow' && showToolbox && <>
@@ -3346,7 +3337,7 @@ export default function PackageDesignerTab({
             portabilityTiers={portabilityEntry?.report?.nodeTiers}
             interactionMode={interactionMode}
             showMinimap={showMinimap}
-            active={subTab === 'controlFlow'}
+            active={active && subTab === 'controlFlow'}
             onInteractionModeChange={setInteractionMode}
             onSelectNodes={ids => { setSelectedNodes(ids); if (ids.size > 0) setSelectedConstraints(new Set()) }}
             onSelectConstraint={id => { setSelectedConstraints(id ? new Set([id]) : new Set()); if (id) setSelectedNodes(new Set()) }}
@@ -3394,7 +3385,7 @@ export default function PackageDesignerTab({
             selectedConstraints={selectedConstraints}
             interactionMode={interactionMode}
             showMinimap={showMinimap}
-            active={subTab === 'eventHandlers'}
+            active={active && subTab === 'eventHandlers'}
             onSelectTargetId={id => { setEhTargetId(id); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}
             onSelectEventName={name => { setEhEventName(name); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}
             onCreateHandler={handleCreateEventHandler}
@@ -3436,7 +3427,7 @@ export default function PackageDesignerTab({
             dataFlowTasks,
             activeTaskId: activeDataFlowId,
             onSelectTask: setActiveDataFlowId,
-            active: subTab === 'dataFlow',
+            active: active && subTab === 'dataFlow',
             packageDirty: isLogicalDirty,
             onEnsurePackageSaved: saveLogicalPackage,
             getAuthoritativeSidecar,

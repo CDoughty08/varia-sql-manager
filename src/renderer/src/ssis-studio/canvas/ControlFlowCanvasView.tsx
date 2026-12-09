@@ -829,6 +829,7 @@ export default function ControlFlowCanvasView({
       cameraSource={cameraSource}
       selectedNodes={selectedNodes}
       colors={palette}
+      active={active}
       onNavigate={handleMinimapNavigate}
     />}
   </div>

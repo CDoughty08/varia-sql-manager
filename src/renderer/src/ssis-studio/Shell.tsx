@@ -47,7 +47,7 @@ export default function SsisStudioShell({
   onShellHost
 }: SsisStudioShellProps) {
   const workbench = useWorkbench()
-  const { connections, ssisStudio, ssisDocuments, ssisPanes } = workbench
+  const { connections, ssisStudio, ssisDocuments, ssisPanes, notifications } = workbench
   const liveConnections = useServiceSnapshot(connections)
   const liveConnectionCount = countLiveSqlConnections(liveConnections)
   const workspace = useServiceSelector(ssisStudio, s => s.workspace)
@@ -113,6 +113,19 @@ export default function SsisStudioShell({
     setLocalNotice('')
     ssisStudio.clearNotice()
   }, [ssisStudio])
+
+  useEffect(() => {
+    if (statusNotice) {
+      notifications?.notify({
+        key: 'ssis:shell-notice',
+        severity: 'info',
+        message: statusNotice,
+        onDismiss: dismissNotice
+      })
+    } else {
+      notifications?.dismissByKey('ssis:shell-notice', { silent: true })
+    }
+  }, [statusNotice, dismissNotice, notifications])
 
   const importSsisdbHandler = useCallback(() => {
     if (onImportSsisdb) { onImportSsisdb(); return }

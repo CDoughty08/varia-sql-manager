@@ -346,7 +346,7 @@ try {
   await scriptFrom(secretPath, 'Script Stored Procedure as', 'CREATE To', 'New Query Editor Window')
   await expect(commandBanner()).toHaveText('Could not run “Object Explorer: Script as CREATE to New Query Editor Window”: ' + encryptedMessage('dbo.Secret'))
   await expect(tabs()).toHaveCount(opened)
-  await page.getByRole('button', { name: 'Dismiss command error', exact: true }).click()
+  await commandBanner().getByRole('button', { name: 'Dismiss notification', exact: true }).click()
   console.log('Scripting checks: an encrypted procedure\'s CREATE shows the backend\'s message in the banner.')
 
   // 9. A slow script shows in the status bar with Cancel, which cancels it in main and opens nothing.
@@ -390,7 +390,7 @@ try {
   // A warning, not a failure: the banner's polite variant, with no alert.
   await expect(warningBanner()).toHaveText(viewDefinitionWarning('dbo.Warned'))
   await expect(commandBanner()).toHaveCount(0)
-  await page.getByRole('button', { name: 'Dismiss warning', exact: true }).click()
+  await warningBanner().getByRole('button', { name: 'Dismiss notification', exact: true }).click()
   await expect(warningBanner()).toHaveCount(0)
   // A script's new query opens past the end of a full tab strip, which scrolls to show its tab.
   // From the editor, so New Query does not defer focus to a frame that a hidden window only renders for the screenshot.

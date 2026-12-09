@@ -96,7 +96,7 @@ banner.warningBackground #33291a #fff5dc|banner.warningForeground #f0d49e #6b440
 dialog.separatorBackground #30343c #dcdfe5|dialog.labelForeground #bcc1cb #3a404b|dialog.descriptionForeground #a3a9b5 #4d5461
 settings.headerForeground #f5f6f8 #0a0c10|notifications.background #1d2026 #ffffff|notifications.foreground #d9dce3 #1c1f26
 notifications.border #3a404d #d4d8df|notificationsErrorIcon.foreground #f39a9a #b42229|notificationsWarningIcon.foreground #e4bb6a #875800
-notificationsInfoIcon.foreground #8f9cff #4453d0|notificationsError.border #f39a9aa6 #b422298c|notificationsError.glow #f39a9a38 #b4222929|notificationsWarning.border #e4bb6a99 #87580080|notificationsWarning.glow #e4bb6a33 #87580024|notificationsInfo.border #8f9cff8c #4453d073|notificationsInfo.glow #8f9cff2e #4453d024|quickInput.background #1d2026 #ffffff|quickInput.foreground #d9dce3 #1c1f26
+notificationsInfoIcon.foreground #8f9cff #4453d0|notificationsSuccessIcon.foreground #74d19c #146f3b|notificationsError.border #f39a9aa6 #b422298c|notificationsError.glow #f39a9a38 #b4222929|notificationsWarning.border #e4bb6a99 #87580080|notificationsWarning.glow #e4bb6a33 #87580024|notificationsInfo.border #8f9cff8c #4453d073|notificationsInfo.glow #8f9cff2e #4453d024|notificationsSuccess.border #74d19c8c #146f3b73|notificationsSuccess.glow #74d19c2e #146f3b24|quickInput.background #1d2026 #ffffff|quickInput.foreground #d9dce3 #1c1f26
 quickInputTitle.background #1c1f25 #f1f3f6|quickInputList.focusBackground #29314f #d9e0fb|quickInputList.focusForeground #d9dce3 #1c1f26
 pickerGroup.foreground #bcc5ff #3240b0|pickerGroup.border #30343c #dcdfe5
 statusPill.runningBackground #232842 #dde1f9|statusPill.runningForeground #bcc5ff #3240b0|statusPill.successBackground #74d19c24 #146f3b24
@@ -141,10 +141,10 @@ describe('built-in themes', () => {
       await expect(JSON.stringify(result.theme, null, 2) + '\n').toMatchFileSnapshot(`fixtures/themes/varia-${type}.resolved.json`)
     }
   })
-  it('have 68 slots, 310 keys and 16 scopes, with an acyclic and complete reference graph', () => {
+  it('have 68 slots, 313 keys and 16 scopes, with an acyclic and complete reference graph', () => {
     expect(paletteSlots).toHaveLength(68)
-    expect(colorKeys).toHaveLength(310)
-    expect(new Set(colorKeys).size).toBe(310)
+    expect(colorKeys).toHaveLength(313)
+    expect(new Set(colorKeys).size).toBe(313)
     expect(sqlScopes).toHaveLength(16)
     expect([...colorKeyOrder].sort()).toEqual([...colorKeys].sort())
     for (const key of colorKeys) {
@@ -159,7 +159,7 @@ describe('built-in themes', () => {
       expect(key.includes('-'), key).toBe(false)
       expect(cssVariable(key)).toBe('--varia-' + key.split('.').join('-'))
     }
-    expect(new Set(colorKeys.map(cssVariable)).size).toBe(310)
+    expect(new Set(colorKeys.map(cssVariable)).size).toBe(313)
     for (const value of Object.values(syntaxDefaults)) expect(isPaletteSlot(value!.slice(1))).toBe(true)
     for (const type of types) for (const slot of paletteSlots) {
       const value = builtinPalettes[type][slot]
@@ -261,7 +261,7 @@ describe('theme resolution', () => {
     for (const type of types) {
       const theme = resolveBuiltin(type)
       expect(isResolvedTheme(theme)).toBe(true)
-      expect(Object.keys(theme.colors)).toHaveLength(310)
+      expect(Object.keys(theme.colors)).toHaveLength(313)
       for (const key of colorKeys) expect(theme.colors[key]).toMatch(/^#[0-9a-f]{6}([0-9a-f]{2})?$/)
       for (const scope of sqlScopes) expect(theme.syntax[scope].foreground).toMatch(/^#[0-9a-f]{6}$/)
     }
