@@ -1,0 +1,620 @@
+// Shared controlled SSIS Property Grid for the docked Properties pane and SsisEditorModal.
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  MULTI_VALUE_PLACEHOLDER,
+  canResetProperty,
+  countPropertyBadges,
+  filterPropertyDescriptors,
+  groupAndSortPropertyDescriptors,
+  hasActiveExpression,
+  isPropertyModified,
+  parseStrictInt,
+  type SsisPropertyDescriptor,
+  type SsisPropertyFilterMode,
+  type SsisPropertySortMode
+} from '../../../../shared/ssis-studio/properties'
+import Icon from '../../Icon'
+import type { SsisPropertyGridProps } from './grid-types'
+import './ssis-properties.css'
+
+export default function SsisPropertyGrid({
+  descriptors,
+  targetKey,
+  ariaLabel = 'Properties',
+  readOnly = false,
+  onChange,
+  onEditExpression,
+  onAddCustom,
+  onRemoveCustom,
+  addCustomLabel,
+  variant = 'pane',
+  onFocusDescriptor
+}: SsisPropertyGridProps) {
+  const [sortMode, setSortMode] = useState<SsisPropertySortMode>('categorized')
+  const [filterMode, setFilterMode] = useState<SsisPropertyFilterMode>('all')
+  const [query, setQuery] = useState('')
+  const [collapsedCategories, setCollapsedCategories] = useState<ReadonlySet<string>>(() => new Set())
+  const [focusedId, setFocusedId] = useState<string | null>(null)
+  const [descCollapsed, setDescCollapsed] = useState(false)
+  const [newCustomKey, setNewCustomKey] = useState('')
+  const [newCustomValue, setNewCustomValue] = useState('')
+  const [addError, setAddError] = useState<string | null>(null)
+
+  const prevTargetKeyRef = useRef(targetKey)
+  const onFocusDescriptorRef = useRef(onFocusDescriptor)
+  onFocusDescriptorRef.current = onFocusDescriptor
+
+  useEffect(() => {
+    if (prevTargetKeyRef.current === targetKey) return
+    prevTargetKeyRef.current = targetKey
+    setFocusedId(null)
+    setNewCustomKey('')
+    setNewCustomValue('')
+    setAddError(null)
+    onFocusDescriptorRef.current?.(null)
+  }, [targetKey])
+
+  const badges = useMemo(() => countPropertyBadges(descriptors), [descriptors])
+  const filtered = useMemo(
+    () => filterPropertyDescriptors(descriptors, { query, filter: filterMode }),
+    [descriptors, query, filterMode]
+  )
+  const groups = useMemo(
+    () => groupAndSortPropertyDescriptors(filtered, { sort: sortMode }),
+    [filtered, sortMode]
+  )
+
+  const focusedDescriptor = useMemo(
+    () => (focusedId ? descriptors.find(d => d.id === focusedId) ?? null : null),
+    [descriptors, focusedId]
+  )
+
+  const isProjectCustom = useMemo(
+    () => descriptors.some(d => d.category === 'Custom Project Properties')
+      || Boolean(addCustomLabel && addCustomLabel.toLowerCase().includes('property')),
+    [descriptors, addCustomLabel]
+  )
+  const customCategoryName = isProjectCustom ? 'Custom Project Properties' : 'Custom Attributes'
+  const canAddCustom = Boolean(addCustomLabel && onAddCustom && !readOnly)
+  const trimmedQuery = query.trim().toLowerCase()
+  const showEmptyCustomCategory = Boolean(addCustomLabel && onAddCustom)
+    && sortMode === 'categorized'
+    && filterMode === 'all'
+    && !groups.some(g => g.category === customCategoryName)
+    && (!trimmedQuery || customCategoryName.toLowerCase().includes(trimmedQuery))
+  const showFlatCustomForm = Boolean(addCustomLabel && onAddCustom)
+    && sortMode === 'alphabetical'
+    && filterMode === 'all'
+    && !trimmedQuery
+
+  const handleFocusRow = (descriptor: SsisPropertyDescriptor) => {
+    if (focusedId !== descriptor.id) {
+      setFocusedId(descriptor.id)
+    }
+    onFocusDescriptor?.(descriptor)
+  }
+
+  const toggleCategory = (category: string) => {
+    setCollapsedCategories(prev => {
+      const next = new Set(prev)
+      if (next.has(category)) next.delete(category)
+      else next.add(category)
+      return next
+    })
+  }
+
+  const handleAddCustom = () => {
+    if (!onAddCustom || readOnly) return
+    const error = onAddCustom(newCustomKey, newCustomValue)
+    if (error) {
+      setAddError(error)
+      return
+    }
+    setNewCustomKey('')
+    setNewCustomValue('')
+    setAddError(null)
+  }
+
+  const renderAddCustomForm = () => {
+    if (!addCustomLabel || !onAddCustom) return null
+    return <div className="ssis-props-add-form">
+      <div className="ssis-props-add-row">
+        <input
+          type="text"
+          className="ssis-props-add-input"
+          aria-label={isProjectCustom ? 'New property name' : 'New attribute name'}
+          data-ssis-non-dirty="true"
+          placeholder={isProjectCustom ? 'PropertyName' : 'DTS:CustomAttr'}
+          disabled={readOnly}
+          value={newCustomKey}
+          onChange={event => {
+            setNewCustomKey(event.target.value)
+            if (addError) setAddError(null)
+          }}
+          onKeyDown={event => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              handleAddCustom()
+            }
+          }}
+        />
+        <input
+          type="text"
+          className="ssis-props-add-input"
+          aria-label={isProjectCustom ? 'New property value' : 'New attribute value'}
+          data-ssis-non-dirty="true"
+          placeholder="Value"
+          disabled={readOnly}
+          value={newCustomValue}
+          onChange={event => setNewCustomValue(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              handleAddCustom()
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="ui-button ssis-props-add-btn"
+          data-control-variant="secondary"
+          disabled={!canAddCustom}
+          onClick={handleAddCustom}
+        >
+          <Icon name="add" />
+          <span>{addCustomLabel}</span>
+        </button>
+      </div>
+      <div className="ssis-props-add-error" role={addError ? 'alert' : undefined}>
+        {addError ? <>
+          <Icon name="error" />
+          <span>{addError}</span>
+        </> : null}
+      </div>
+    </div>
+  }
+
+  const renderRow = (descriptor: SsisPropertyDescriptor) => {
+    const modified = isPropertyModified(descriptor)
+    const exprActive = hasActiveExpression(descriptor)
+    const focused = focusedId === descriptor.id
+    const showRemove = Boolean(descriptor.isCustom && onRemoveCustom && !readOnly)
+    const showReset = !showRemove && !readOnly && canResetProperty(descriptor)
+
+    return <div
+      key={descriptor.id}
+      className={`ssis-props-row${modified ? ' is-modified' : ''}${focused ? ' is-focused' : ''}${descriptor.isCustom ? ' is-custom' : ''}`}
+      data-descriptor-id={descriptor.id}
+      onMouseDown={() => handleFocusRow(descriptor)}
+      onFocusCapture={() => handleFocusRow(descriptor)}
+    >
+      <div className="ssis-props-row-main">
+        <div className="ssis-props-key">
+          {modified && <span className="ssis-props-mod-dot" aria-hidden="true" />}
+          <span className="ssis-props-label" title={descriptor.label}>{descriptor.label}</span>
+          {descriptor.badge && <span className="ssis-props-badge">{descriptor.badge}</span>}
+          {descriptor.warning && <span className="ssis-props-warn-icon" title={descriptor.warning}>
+            <Icon name="warning" />
+          </span>}
+          {descriptor.supportsExpression && onEditExpression && <button
+            type="button"
+            className={`ssis-props-fx-btn${exprActive || descriptor.expressionMixed ? ' has-expr' : ''}`}
+            aria-label={`Edit expression for ${descriptor.label}`}
+            title={exprActive ? `Edit expression: ${descriptor.expression}` : `Edit expression for ${descriptor.label}`}
+            disabled={readOnly}
+            onClick={() => onEditExpression(descriptor)}
+          >
+            fx
+          </button>}
+        </div>
+
+        <div className="ssis-props-val">
+          <PropertyValueEditor
+            descriptor={descriptor}
+            targetKey={targetKey}
+            gridReadOnly={readOnly}
+            exprActive={exprActive}
+            onChange={onChange}
+          />
+          {showReset && <button
+            type="button"
+            className="ssis-props-action-btn"
+            aria-label={`Reset ${descriptor.label}`}
+            title={`Reset ${descriptor.label} to default`}
+            onClick={() => onChange(descriptor.id, undefined)}
+          >
+            <Icon name="discard" />
+          </button>}
+          {showRemove && <button
+            type="button"
+            className="ssis-props-action-btn"
+            aria-label={`Remove ${descriptor.label}`}
+            title={`Remove ${descriptor.label}`}
+            onClick={() => onRemoveCustom?.(descriptor)}
+          >
+            <Icon name="trash" />
+          </button>}
+        </div>
+      </div>
+
+      {exprActive && <button
+        type="button"
+        className="ssis-props-fx-strip"
+        disabled={readOnly || !onEditExpression}
+        title={`Edit expression for ${descriptor.label}`}
+        onClick={() => onEditExpression?.(descriptor)}
+      >
+        <code className="ssis-props-fx-strip-code">{`fx = ${descriptor.expression}`}</code>
+      </button>}
+    </div>
+  }
+
+  return <div className={`ssis-props-root is-${variant}`} aria-label={ariaLabel}>
+    <div className="ssis-props-toolbar">
+      <div className="ssis-props-sort-group" role="group" aria-label="Sort properties">
+        <button
+          type="button"
+          className={`ssis-props-sort-btn${sortMode === 'categorized' ? ' is-active' : ''}`}
+          aria-label="Categorized"
+          aria-pressed={sortMode === 'categorized'}
+          title="Categorized"
+          onClick={() => setSortMode('categorized')}
+        >
+          <Icon name="list-tree" />
+        </button>
+        <button
+          type="button"
+          className={`ssis-props-sort-btn${sortMode === 'alphabetical' ? ' is-active' : ''}`}
+          aria-label="Alphabetical"
+          aria-pressed={sortMode === 'alphabetical'}
+          title="Alphabetical"
+          onClick={() => setSortMode('alphabetical')}
+        >
+          <Icon name="list-flat" />
+        </button>
+      </div>
+
+      <div className="ssis-props-search">
+        <Icon name="search" />
+        <input
+          type="search"
+          className="ssis-props-search-input"
+          aria-label="Search properties"
+          data-ssis-non-dirty="true"
+          placeholder="Search properties..."
+          value={query}
+          onChange={event => setQuery(event.target.value)}
+        />
+      </div>
+
+      <div className="ssis-props-chips" role="group" aria-label="Filter properties">
+        <button
+          type="button"
+          className={`ssis-props-chip${filterMode === 'all' ? ' is-active' : ''}`}
+          aria-pressed={filterMode === 'all'}
+          onClick={() => setFilterMode('all')}
+        >
+          <span>All</span>
+          <span className="ssis-props-chip-count">{badges.total}</span>
+        </button>
+        <button
+          type="button"
+          className={`ssis-props-chip${filterMode === 'modified' ? ' is-active' : ''}`}
+          aria-pressed={filterMode === 'modified'}
+          onClick={() => setFilterMode('modified')}
+        >
+          <span>Modified</span>
+          <span className="ssis-props-chip-count">{badges.modified}</span>
+        </button>
+        <button
+          type="button"
+          className={`ssis-props-chip${filterMode === 'fx' ? ' is-active' : ''}`}
+          aria-label={`Expressions (${badges.fx})`}
+          aria-pressed={filterMode === 'fx'}
+          title="Show properties with expressions"
+          onClick={() => setFilterMode('fx')}
+        >
+          <span className="ssis-props-chip-fx">fx</span>
+          <span className="ssis-props-chip-count">{badges.fx}</span>
+        </button>
+      </div>
+    </div>
+
+    <div className="ssis-props-scroll">
+      {groups.length === 0 && !showEmptyCustomCategory && !showFlatCustomForm && (
+        <div className="ssis-props-empty">
+          {descriptors.length === 0 ? 'No properties available.' : 'No matching properties.'}
+        </div>
+      )}
+
+      {sortMode === 'alphabetical' ? (
+        <>
+          {groups.flatMap(g => g.items).map(renderRow)}
+          {showFlatCustomForm && renderAddCustomForm()}
+        </>
+      ) : (
+        <>
+          {groups.map(group => {
+            const collapsed = collapsedCategories.has(group.category)
+            const isCustomGroup = group.category === customCategoryName
+            return <section key={group.category} className="ssis-props-category">
+              <button
+                type="button"
+                className="ssis-props-cat-hdr"
+                aria-expanded={!collapsed}
+                onClick={() => toggleCategory(group.category)}
+              >
+                <span className="ssis-props-cat-chevron">
+                  <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
+                </span>
+                <span className="ssis-props-cat-title">{group.category}</span>
+                <span className="ssis-props-cat-count">{group.items.length}</span>
+              </button>
+              {!collapsed && <>
+                {group.items.map(renderRow)}
+                {isCustomGroup && renderAddCustomForm()}
+              </>}
+            </section>
+          })}
+
+          {showEmptyCustomCategory && (() => {
+            const collapsed = collapsedCategories.has(customCategoryName)
+            return <section className="ssis-props-category">
+              <button
+                type="button"
+                className="ssis-props-cat-hdr"
+                aria-expanded={!collapsed}
+                onClick={() => toggleCategory(customCategoryName)}
+              >
+                <span className="ssis-props-cat-chevron">
+                  <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
+                </span>
+                <span className="ssis-props-cat-title">{customCategoryName}</span>
+                <span className="ssis-props-cat-count">0</span>
+              </button>
+              {!collapsed && renderAddCustomForm()}
+            </section>
+          })()}
+        </>
+      )}
+    </div>
+
+    <section className="ssis-props-desc" aria-label="Property description">
+      <div className="ssis-props-desc-header">
+        <button
+          type="button"
+          className="ssis-props-desc-toggle"
+          aria-expanded={!descCollapsed}
+          onClick={() => setDescCollapsed(v => !v)}
+        >
+          <Icon name={descCollapsed ? 'chevron-right' : 'chevron-down'} />
+          <span className="ssis-props-desc-toggle-label">
+            {focusedDescriptor ? focusedDescriptor.label : 'Property Description'}
+          </span>
+        </button>
+        {focusedDescriptor && <code className="ssis-props-desc-xml" title={focusedDescriptor.xmlKey}>
+          {focusedDescriptor.xmlKey}
+        </code>}
+        {focusedDescriptor && focusedDescriptor.defaultValue !== undefined && (
+          <span className="ssis-props-desc-default">
+            {`Default: ${focusedDescriptor.defaultValue === '' ? '(empty)' : focusedDescriptor.defaultValue}`}
+          </span>
+        )}
+      </div>
+
+      {!descCollapsed && <div className="ssis-props-desc-body">
+        {focusedDescriptor ? <>
+          <p className="ssis-props-desc-text">{focusedDescriptor.description}</p>
+          {focusedDescriptor.warning && <p className="ssis-props-desc-warn">
+            <Icon name="warning" />
+            <span>{focusedDescriptor.warning}</span>
+          </p>}
+        </> : (
+          <p className="ssis-props-desc-empty">Select a property to inspect its XML key, default value, and description.</p>
+        )}
+      </div>}
+    </section>
+  </div>
+}
+
+interface PropertyValueEditorProps {
+  readonly descriptor: SsisPropertyDescriptor
+  readonly targetKey: string
+  readonly gridReadOnly: boolean
+  readonly exprActive: boolean
+  readonly onChange: (descriptorId: string, nextValue: string | undefined) => void
+}
+
+function PropertyValueEditor({
+  descriptor,
+  targetKey,
+  gridReadOnly,
+  exprActive,
+  onChange
+}: PropertyValueEditorProps) {
+  const locked = Boolean(gridReadOnly || descriptor.readOnly || exprActive)
+  const committedText = descriptor.isMixed ? '' : descriptor.value
+  const [draft, setDraft] = useState(committedText)
+  const [edited, setEdited] = useState(false)
+  const [invalid, setInvalid] = useState(false)
+  const [secretDraft, setSecretDraft] = useState('')
+
+  useEffect(() => {
+    setDraft(committedText)
+    setEdited(false)
+    setInvalid(false)
+  }, [committedText, targetKey, descriptor.id])
+
+  useEffect(() => {
+    setSecretDraft('')
+  }, [targetKey, descriptor.id])
+
+  if (descriptor.type === 'readonly') {
+    const display = descriptor.isMixed ? MULTI_VALUE_PLACEHOLDER : descriptor.value
+    return <span className="ssis-props-readonly" tabIndex={0} aria-label={descriptor.label} title={display}>
+      {display}
+    </span>
+  }
+
+  if (descriptor.type === 'secret') {
+    const secretLocked = Boolean(gridReadOnly || descriptor.readOnly || exprActive)
+    const commitSecret = () => {
+      if (secretLocked || !secretDraft) return
+      const payload = secretDraft
+      setSecretDraft('')
+      onChange(descriptor.id, payload)
+    }
+    return <input
+      type="password"
+      className="ssis-props-input"
+      aria-label={descriptor.label}
+      autoComplete="new-password"
+      placeholder={descriptor.hasSecret ? '(Set)' : '(Not set)'}
+      disabled={secretLocked}
+      value={secretDraft}
+      onChange={event => setSecretDraft(event.target.value)}
+      onBlur={commitSecret}
+      onKeyDown={event => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          commitSecret()
+        } else if (event.key === 'Escape' && secretDraft.length > 0) {
+          event.preventDefault()
+          event.stopPropagation()
+          setSecretDraft('')
+        }
+      }}
+    />
+  }
+
+  if (descriptor.type === 'boolean') {
+    const val = descriptor.isMixed ? '' : (descriptor.value === 'True' ? 'True' : 'False')
+    return <select
+      className="ssis-props-select"
+      aria-label={descriptor.label}
+      disabled={locked}
+      value={val}
+      onChange={event => {
+        if (locked || !event.target.value) return
+        onChange(descriptor.id, event.target.value)
+      }}
+    >
+      {descriptor.isMixed && <option value="" disabled>{MULTI_VALUE_PLACEHOLDER}</option>}
+      <option value="False">False</option>
+      <option value="True">True</option>
+    </select>
+  }
+
+  if (descriptor.type === 'enum') {
+    const options = descriptor.options ?? []
+    const current = descriptor.isMixed ? '' : descriptor.value
+    const hasCustomValue = Boolean(current) && !options.some(opt => opt.value === current)
+    return <select
+      className="ssis-props-select"
+      aria-label={descriptor.label}
+      disabled={locked}
+      value={current}
+      onChange={event => {
+        if (locked) return
+        onChange(descriptor.id, event.target.value)
+      }}
+    >
+      {descriptor.isMixed && <option value="" disabled>{MULTI_VALUE_PLACEHOLDER}</option>}
+      {options.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+      {hasCustomValue && <option value={current}>{current}</option>}
+    </select>
+  }
+
+  if (descriptor.type === 'number') {
+    const liveInvalid = invalid || (edited && parseStrictInt(draft, descriptor.min, descriptor.max) === null)
+    const commitNumber = () => {
+      if (locked || !edited) return
+      const parsed = parseStrictInt(draft, descriptor.min, descriptor.max)
+      if (parsed === null) {
+        setInvalid(true)
+        setDraft(committedText)
+        setEdited(false)
+        return
+      }
+      const canonical = String(parsed)
+      setInvalid(false)
+      setEdited(false)
+      setDraft(canonical)
+      if (descriptor.isMixed || canonical !== descriptor.value) {
+        onChange(descriptor.id, canonical)
+      }
+    }
+    return <input
+      type="text"
+      inputMode="numeric"
+      className="ssis-props-input ssis-props-mono"
+      aria-label={descriptor.label}
+      aria-invalid={liveInvalid ? 'true' : undefined}
+      placeholder={descriptor.isMixed ? MULTI_VALUE_PLACEHOLDER : undefined}
+      readOnly={locked}
+      value={draft}
+      onChange={event => {
+        if (locked) return
+        const next = event.target.value
+        setDraft(next)
+        setEdited(true)
+        if (invalid && parseStrictInt(next, descriptor.min, descriptor.max) !== null) {
+          setInvalid(false)
+        }
+      }}
+      onBlur={commitNumber}
+      onKeyDown={event => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          commitNumber()
+        } else if (event.key === 'Escape') {
+          const hadEdits = edited || invalid
+          setDraft(committedText)
+          setEdited(false)
+          setInvalid(false)
+          if (hadEdits) {
+            event.preventDefault()
+            event.stopPropagation()
+          }
+        }
+      }}
+    />
+  }
+
+  const commitString = () => {
+    if (locked || !edited) return
+    setEdited(false)
+    if (descriptor.isMixed || draft !== descriptor.value) {
+      onChange(descriptor.id, draft)
+    }
+  }
+
+  return <input
+    type="text"
+    className={`ssis-props-input${descriptor.isCustom ? ' ssis-props-mono' : ''}`}
+    aria-label={descriptor.label}
+    placeholder={descriptor.isMixed ? MULTI_VALUE_PLACEHOLDER : undefined}
+    readOnly={locked}
+    value={draft}
+    onChange={event => {
+      if (locked) return
+      setDraft(event.target.value)
+      setEdited(true)
+    }}
+    onBlur={commitString}
+    onKeyDown={event => {
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        commitString()
+      } else if (event.key === 'Escape') {
+        const hadEdits = edited
+        setDraft(committedText)
+        setEdited(false)
+        if (hadEdits) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+      }
+    }}
+  />
+}

@@ -169,11 +169,11 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
       connections: [],
       onClose
     }))
-    const nameInputB = host.querySelector<HTMLInputElement>('input[aria-label="ObjectName"]')!
+    const nameInputB = host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!
     expect(nameInputB.value).toBe('Task B')
 
     // Filtering in Properties Grid search input must NOT mark the modal dirty
-    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter properties"]')!
+    const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Search properties"]')!
     act(() => { setInputValue(filterInput, 'Transaction') })
     expect(host.textContent).not.toContain('Unsaved')
   })
@@ -267,7 +267,7 @@ describe('P2-01 & P2-19: GenericPropertyGrid search, normalization, inline valid
         'DTS:TransactionOption': 'required',
         'DTS:CustomKeep': 'abc'
       },
-      propertyExpressions: [{ name: 'SqlStatementSource', expression: '@[User::DynamicQuery]' }]
+      propertyExpressions: [{ name: 'Description', expression: '@[User::DynamicQuery]' }]
     })
     const { host } = mount(createElement(GenericPropertyGrid, {
       mode: 'executable',
@@ -282,10 +282,10 @@ describe('P2-01 & P2-19: GenericPropertyGrid search, normalization, inline valid
     expect(host.querySelector<HTMLSelectElement>('select[aria-label="TransactionOption"]')?.value).toBe('2')
 
     // Search matches General values & Property Expressions
-    const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter properties"]')!
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="Search properties"]')!
     act(() => { setInputValue(search, 'DynamicQuery') })
-    expect(host.textContent).toContain('SqlStatementSource')
-    expect(host.querySelector('input[aria-label="ObjectName"]')).toBeNull()
+    expect(host.textContent).toContain('@[User::DynamicQuery]')
+    expect(host.querySelector('input[aria-label="Name"]')).toBeNull()
 
     act(() => { setInputValue(search, 'nightly invoices') })
     expect(host.querySelector('input[aria-label="Description"]')).toBeTruthy()
@@ -294,14 +294,17 @@ describe('P2-01 & P2-19: GenericPropertyGrid search, normalization, inline valid
     // Invalid / reserved custom attribute shows inline role="alert" validation error
     const keyInput = host.querySelector<HTMLInputElement>('input[aria-label="New attribute name"]')!
     act(() => { setInputValue(keyInput, 'DTS:ObjectName') })
-    const addBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Add')!
+    const addBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Attribute'))!
     act(() => { addBtn.click() })
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('reserved')
 
     // Clearing a custom attribute's input keeps the key with empty value (does NOT delete the row!)
-    const customInput = host.querySelector<HTMLInputElement>('input[aria-label="Attribute DTS:CustomKeep"]')!
-    act(() => { setInputValue(customInput, '') })
-    expect(host.querySelector<HTMLInputElement>('input[aria-label="Attribute DTS:CustomKeep"]')).toBeTruthy()
+    const customInput = host.querySelector<HTMLInputElement>('input[aria-label="DTS:CustomKeep"]')!
+    act(() => {
+      setInputValue(customInput, '')
+      customInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="DTS:CustomKeep"]')).toBeTruthy()
 
     const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Changes'))!
     act(() => { applyBtn.click() })
