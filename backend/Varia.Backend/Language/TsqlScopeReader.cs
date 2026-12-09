@@ -259,7 +259,10 @@ internal static class TsqlScopeReader
         var (site, objHint, qualifierParts, memberIsObject, insertTarget, inOrderBy, inOutput) =
             ClassifySite(text, tokens, stmtFrom, stmtTo, replaceStart, typed, quoted, beforeWordIdx, stmtScope);
         // A keyword-only site names nothing (`... WHERE a > 1 WITH fu`, which the bounds split as a CTE's WITH).
-        var nameFollowers = site == TsqlSiteKind.Keywords ? null : NameFollowersAt(tokens, site, beforeWordIdx, stmtFrom);
+        // ALTER AUTHORIZATION ... TO | takes a principal's name as well as SCHEMA OWNER, so a typed name stays a name on Enter. A follower
+        // is a keyword's first word, as the renderer compares it (`sc` accepts SCHEMA OWNER, `scott` stays).
+        var nameFollowers = site == TsqlSiteKind.Keywords ? (AuthorizationToAt(tokens, beforeWordIdx, stmtFrom) ? ["SCHEMA"] : null)
+            : NameFollowersAt(tokens, site, beforeWordIdx, stmtFrom);
 
         // If cursor is in a DML OUTPUT clause, expose inserted / deleted virtual tables with DML target's schema.
         // A cursor's `FETCH ... FROM c` and a REVOKE's `FROM principal` name no table source.
@@ -322,7 +325,11 @@ internal static class TsqlScopeReader
             blocks.MergeOpen,
             blocks.SortsFollow,
             site == TsqlSiteKind.CastType && TakesTableType(tokens, beforeWordIdx, stmtFrom),
-            site == TsqlSiteKind.Keywords ? SiteKeywordsAt(tokens, beforeWordIdx, stmtFrom, WordStartsLine(text, tokens, beforeWordIdx, replaceStart)) : null,
+            site == TsqlSiteKind.Keywords ? SiteKeywordsAt(tokens, beforeWordIdx, stmtFrom, WordStartsLine(text, tokens, beforeWordIdx, replaceStart))
+                // BEGIN |: a transaction as well as a block's first statement.
+                : site == TsqlSiteKind.StatementStart && beforeWordIdx >= 0 && tokens[beforeWordIdx].TokenType == TSqlTokenType.Begin ? TsqlCatalog.BeginTransactionKeywords
+                // ALTER AUTHORIZATION ON |: the securable classes with the objects.
+                : site == TsqlSiteKind.Object && AuthorizationOn(tokens, beforeWordIdx, stmtFrom) ? TsqlCatalog.AuthorizationClassKeywords : null,
             EndsOperand(tokens, beforeWordIdx, stmtFrom) && InSelectQuery(tokens, beforeWordIdx, stmtFrom),
             site == TsqlSiteKind.Expression && OpensSubquery(tokens, beforeWordIdx, stmtFrom),
             site == TsqlSiteKind.Expression ? LineKeywordsAt(text, tokens, beforeWordIdx, replaceStart, stmtFrom) : null);
@@ -573,7 +580,7 @@ internal static class TsqlScopeReader
     /// AFTER, INSTEAD OF or a comma between them (none for a DDL trigger's, whose events are other names); ROWS after OFFSET's or
     /// FETCH's count, FETCH after `OFFSET n ROWS`, NEXT after that FETCH and ONLY after its count's ROWS; a foreign key's events
     /// after its ON and their actions; SELECT after a set operator; INTO after a cursor's `FETCH ... FROM c`; and an INSERT's
-    /// source after its target and column list.
+    /// source after its target and column list; also each statement's own words (<see cref="StatementKeywordsAt"/>, <see cref="CommandKeywordsAt"/>).
     /// </summary>
     private static IReadOnlyList<string>? SiteKeywordsAt(IList<TSqlParserToken> tokens, int prevIdx, int stmtFrom, bool wordStartsLine)
     {
@@ -587,6 +594,7 @@ internal static class TsqlScopeReader
         if (PrincipalTailAt(tokens, prevIdx, stmtFrom, wordStartsLine) is { } principal) return principal;
         if (SetOptionValuesAt(tokens, prevIdx, stmtFrom, wordStartsLine) is { } values) return values;
         if (StatementKeywordsAt(tokens, prevIdx, stmtFrom) is { } statementWords) return statementWords;
+        if (CommandKeywordsAt(tokens, prevIdx, stmtFrom, wordStartsLine) is { } commandWords) return commandWords;
         if (WindowFrameKeywordsAt(tokens, prevIdx, stmtFrom) is { } frame) return frame;
         if (TriggerEventsAt(tokens, prevIdx, stmtFrom) is { } events) return events;
         // REFERENCES t (a) ON |, ON DELETE |, ON DELETE NO |
@@ -717,7 +725,7 @@ internal static class TsqlScopeReader
     }
 
     /// <summary>
-    /// The statement whose WITH options <paramref name="prevIdx"/> stands in: "STATISTICS", "LOGIN" or "USER", or null. The WITH may be
+    /// The statement whose WITH options <paramref name="prevIdx"/> stands in: "STATISTICS", "LOGIN", "USER" or "APPLICATION ROLE", or null. The WITH may be
     /// the statement's own first token (the bounds split at a WITH); only option words may stand between it and <paramref name="prevIdx"/>,
     /// and no other statement between its owner and it (`ALTER LOGIN app ENABLE⏎RAISERROR ('x', 16, 1) WITH |` is RAISERROR's).
     /// </summary>
@@ -728,7 +736,10 @@ internal static class TsqlScopeReader
         {
             var t = tokens[with].TokenType;
             if (steps > 64 || !(IsQuotedOrPlainIdent(tokens[with]) || IsLiteral(t) || t is TSqlTokenType.Comma or TSqlTokenType.EqualsSign or TSqlTokenType.On
-                || IsContextKeyword(tokens[with], "OFF") || IsContextKeyword(tokens[with], "PERCENT") || IsContextKeyword(tokens[with], "ROWS"))) return null;
+                || IsContextKeyword(tokens[with], "OFF") || IsContextKeyword(tokens[with], "PERCENT") || IsContextKeyword(tokens[with], "ROWS"))
+                // Another statement's opening word that reads as a name (`... WITH NAME = n⏎THROW 50000, |`), unless it is an option's value (`NAME = Send`).
+                || (StatementWordNames.Contains(tokens[with].Text) && !(PrevNonTrivia(tokens, with) is var value && value >= 0 && tokens[value].TokenType == TSqlTokenType.EqualsSign)))
+                return null;
         }
         if (with < 0 || InnermostOpenParen(tokens, prevIdx + 1, stmtFrom) >= 0) return null;
         var depth = 0;
@@ -744,6 +755,11 @@ internal static class TsqlScopeReader
             if (verb >= 0 && (IsWord(tokens, verb, "LOGIN") || verbType == TSqlTokenType.User || IsWord(tokens, verb, "STATISTICS"))
                 && PrevNonTrivia(tokens, verb) is var nameOwner && nameOwner >= 0
                 && tokens[nameOwner].TokenType is TSqlTokenType.Create or TSqlTokenType.Alter or TSqlTokenType.Update or TSqlTokenType.For or TSqlTokenType.From) continue;
+            // An application role's name (`ALTER APPLICATION ROLE r WITH`).
+            if (IsWord(tokens, verb, "ROLE") && IsWord(tokens, PrevNonTrivia(tokens, verb), "APPLICATION")) continue;
+            if (IsWord(tokens, i, "ROLE") && IsWord(tokens, verb, "APPLICATION") && PrevNonTrivia(tokens, verb) is var roleOwner && roleOwner >= 0
+                && tokens[roleOwner].TokenType is TSqlTokenType.Create or TSqlTokenType.Alter)
+                return tokens[roleOwner].TokenType == TSqlTokenType.Create ? "CREATE APPLICATION ROLE" : "APPLICATION ROLE";
             // A dotted or called name (`dbo.send`, `send.x`) is no statement word.
             var named = verbType == TSqlTokenType.Dot || (NextNonTrivia(tokens, i) is var after && after >= 0 && tokens[after].TokenType is TSqlTokenType.Dot or TSqlTokenType.LeftParenthesis);
             if (IsWord(tokens, i, "STATISTICS") && verbType is TSqlTokenType.Create or TSqlTokenType.Update) return "STATISTICS";
@@ -847,7 +863,9 @@ internal static class TsqlScopeReader
         var owner = IsContextKeyword(tokens[prevIdx], "GLOBAL") ? PrevNonTrivia(tokens, prevIdx) : prevIdx;
         if (Within(owner) && owner == first && tokens[owner].TokenType is TSqlTokenType.Open or TSqlTokenType.Close or TSqlTokenType.Deallocate or TSqlTokenType.Declare) return true;
         if (Within(owner) && tokens[owner].TokenType == TSqlTokenType.From && head == TSqlTokenType.Fetch) return true;
-        if (type is TSqlTokenType.GoTo or TSqlTokenType.Authorization) return true;
+        // ALTER AUTHORIZATION takes ON, not a principal.
+        if (type == TSqlTokenType.GoTo || (type == TSqlTokenType.Authorization && !(Within(PrevNonTrivia(tokens, prevIdx)) && PrevNonTrivia(tokens, prevIdx) == first && head == TSqlTokenType.Alter)))
+            return true;
         // ON QUEUE |, CREATE QUEUE |: a queue's name
         if (IsContextKeyword(tokens[prevIdx], "QUEUE") && PrevNonTrivia(tokens, prevIdx) is var queueOwner && Within(queueOwner)
             && ((queueOwner == first && tokens[queueOwner].TokenType is TSqlTokenType.Create or TSqlTokenType.Alter or TSqlTokenType.Drop)
@@ -911,6 +929,8 @@ internal static class TsqlScopeReader
     {
         if (wordStartsLine || tokens[prevIdx].TokenType is not (TSqlTokenType.Tran or TSqlTokenType.Transaction)) return null;
         var before = PrevNonTrivia(tokens, prevIdx);
+        // BEGIN DISTRIBUTED TRAN |
+        if (IsWord(tokens, before, "DISTRIBUTED") && PrevNonTrivia(tokens, before) is var begin && begin >= 0 && tokens[begin].TokenType == TSqlTokenType.Begin) before = begin;
         if (before < 0 || tokens[before].Offset < stmtFrom || tokens[before].TokenType is not (TSqlTokenType.Begin or TSqlTokenType.Commit
             or TSqlTokenType.Rollback or TSqlTokenType.Save))
             return null;
@@ -922,8 +942,8 @@ internal static class TsqlScopeReader
     /// <summary>
     /// A statement's own words: a permission after GRANT, DENY, REVOKE or a comma between permissions, ON or TO after one, TO (FROM
     /// for REVOKE) after the secured object; a query hint in `OPTION (`; a session option after SET and an isolation level after
-    /// `TRANSACTION ISOLATION LEVEL`; a database option after `ALTER DATABASE db SET` and a recovery model after its RECOVERY; and
-    /// SELECT after a cursor's FOR.
+    /// `TRANSACTION ISOLATION LEVEL`; a database option after `ALTER DATABASE db SET` or a comma between its options, and a recovery
+    /// model after its RECOVERY; WITH GRANT OPTION after a grant's principals; and SELECT after a cursor's FOR.
     /// </summary>
     private static IReadOnlyList<string>? StatementKeywordsAt(IList<TSqlParserToken> tokens, int prevIdx, int stmtFrom)
     {
@@ -940,9 +960,29 @@ internal static class TsqlScopeReader
             for (var i = first; i >= 0 && i <= prevIdx; i = NextNonTrivia(tokens, i))
             {
                 if (tokens[i].TokenType == TSqlTokenType.On && on < 0) on = i;
-                if (tokens[i].TokenType is TSqlTokenType.To or TSqlTokenType.From) to = i;
+                // The first TO is the GRANT's; a later one is another statement's (`TO app⏎BACKUP DATABASE db TO MyDevice WITH`).
+                if (tokens[i].TokenType is TSqlTokenType.To or TSqlTokenType.From && to < 0) to = i;
             }
-            if (to >= 0) return null;
+            if (to >= 0)
+            {
+                // Only the securable (and a column list) stands between ON and TO; another word is a later statement's
+                // (`GRANT SELECT ON dbo.T⏎BACKUP DATABASE db TO MyDevice WITH |`).
+                if (on >= 0 && on < to && !SecurableRun(tokens, on, to, columns: true)) return null;
+                // GRANT SELECT ON dbo.T TO app WITH |, WITH GRANT |
+                // Only principals stand between TO and the WITH (`TO app⏎DBCC SQLPERF(LOGSPACE) WITH` is DBCC's).
+                bool PrincipalsBefore(int with)
+                {
+                    var at = PrevNonTrivia(tokens, with);
+                    if (at <= to) return false;
+                    for (; at > to; at = PrevNonTrivia(tokens, at))
+                        if (!(IsQuotedOrPlainIdent(tokens[at]) || IsContextKeyword(tokens[at], "PUBLIC") || tokens[at].TokenType == TSqlTokenType.Comma)) return false;
+                    return true;
+                }
+                if (head == TSqlTokenType.Grant && type == TSqlTokenType.With && PrincipalsBefore(prevIdx)) return ["GRANT OPTION"];
+                if (head == TSqlTokenType.Grant && type == TSqlTokenType.Grant && Within(before) && tokens[before].TokenType == TSqlTokenType.With && PrincipalsBefore(before))
+                    return ["OPTION"];
+                return null;
+            }
             if (on < 0)
             {
                 // A column list's comma (`GRANT SELECT (a, |`) separates columns, not permissions.
@@ -954,10 +994,26 @@ internal static class TsqlScopeReader
                 if (prevIdx == first || type == TSqlTokenType.Comma || (type == TSqlTokenType.For && head == TSqlTokenType.Revoke)) return TsqlCatalog.PermissionKeywords;
                 var startsPermission = Within(before) && (before == first || tokens[before].TokenType is TSqlTokenType.Comma or TSqlTokenType.For);
                 // GRANT CREATE |, GRANT VIEW |, GRANT ALTER |, GRANT ALTER ANY |: the permission's next word
-                if (startsPermission && type == TSqlTokenType.Create) return ["TABLE", "VIEW", "PROCEDURE", "FUNCTION", "SCHEMA", "TYPE", "SYNONYM", "ROLE"];
-                if (startsPermission && type == TSqlTokenType.View) return ["DEFINITION", "DATABASE STATE", "SERVER STATE", "CHANGE TRACKING"];
-                if (startsPermission && type == TSqlTokenType.Alter) return ["ON", "TO", "ANY SCHEMA", "ANY USER", "ANY ROLE", "ANY DATABASE", "ANY LOGIN"];
-                if (type == TSqlTokenType.Any && Within(before) && tokens[before].TokenType == TSqlTokenType.Alter) return ["SCHEMA", "USER", "ROLE", "DATABASE", "LOGIN"];
+                if (startsPermission && type == TSqlTokenType.Create) return ["TABLE", "VIEW", "PROCEDURE", "FUNCTION", "SCHEMA", "TYPE", "SYNONYM", "ROLE", "ANY DATABASE"];
+                if (startsPermission && type == TSqlTokenType.View) return ["DEFINITION", "DATABASE STATE", "SERVER STATE", "CHANGE TRACKING", "ANY DATABASE", "ANY DEFINITION"];
+                // GRANT VIEW ANY |, GRANT CREATE ANY |, GRANT ADMINISTER |
+                if (type == TSqlTokenType.Any && Within(before) && tokens[before].TokenType == TSqlTokenType.View)
+                    return ["DATABASE", "DEFINITION", "ERROR LOG", "SECURITY DEFINITION", "PERFORMANCE DEFINITION", "COLUMN MASTER KEY DEFINITION", "COLUMN ENCRYPTION KEY DEFINITION"];
+                if (type == TSqlTokenType.Any && Within(before) && tokens[before].TokenType == TSqlTokenType.Create) return ["DATABASE"];
+                if (startsPermission && IsWord(tokens, prevIdx, "ADMINISTER")) return ["BULK OPERATIONS", "DATABASE BULK OPERATIONS"];
+                // GRANT VIEW ANY ERROR |, ADMINISTER BULK |, AUTHENTICATE |: the rest of a longer permission, and ON or TO after a whole one.
+                if (PermissionRest(tokens, prevIdx, stmtFrom) is { } permissionRest) return permissionRest.Whole ? [.. permissionRest.Next, .. tail] : permissionRest.Next;
+                // GRANT ALTER ANY DATABASE |, ALTER ANY EVENT |: the rest of a longer kind, and ON or TO after a whole one.
+                if (AlterAnyRest(tokens, prevIdx, stmtFrom) is { } rest) return rest.Whole ? [.. rest.Next, .. tail] : rest.Next;
+                if (startsPermission && type == TSqlTokenType.Alter) return ["ON", "TO", .. TsqlCatalog.AlterAnyKeywords.Select(kind => "ANY " + kind)];
+                if (type == TSqlTokenType.Any && Within(before) && tokens[before].TokenType == TSqlTokenType.Alter) return TsqlCatalog.AlterAnyKeywords;
+                // GRANT BACKUP |, GRANT CONNECT |, GRANT CONNECT ANY |, GRANT CONTROL |, GRANT IMPERSONATE |, IMPERSONATE ANY |
+                if (startsPermission && type == TSqlTokenType.Backup) return ["DATABASE", "LOG"];
+                if (startsPermission && IsWord(tokens, prevIdx, "CONNECT")) return ["SQL", "ANY DATABASE", "REPLICATION", "ON", "TO"];
+                if (startsPermission && IsWord(tokens, prevIdx, "CONTROL")) return ["SERVER", "ON", "TO"];
+                if (startsPermission && IsWord(tokens, prevIdx, "IMPERSONATE")) return ["ANY LOGIN", "ON", "TO"];
+                if (type == TSqlTokenType.Any && IsWord(tokens, before, "CONNECT")) return ["DATABASE"];
+                if (type == TSqlTokenType.Any && IsWord(tokens, before, "IMPERSONATE")) return ["LOGIN"];
                 // GRANT SELECT |, GRANT CREATE TABLE |, GRANT ALTER ANY SCHEMA |, GRANT VIEW DATABASE STATE |
                 if (startsPermission) return tail;
                 // GRANT VIEW DATABASE |, GRANT VIEW SERVER |
@@ -965,11 +1021,13 @@ internal static class TsqlScopeReader
                     && PrevNonTrivia(tokens, before) is var viewBefore && (viewBefore == first || (Within(viewBefore) && tokens[viewBefore].TokenType is TSqlTokenType.Comma or TSqlTokenType.For)))
                     return ["STATE"];
                 var run = before;
-                for (var words = 1; words < 4 && Within(run); words++, run = PrevNonTrivia(tokens, run))
+                // GRANT ALTER ANY DATABASE DDL TRIGGER |, GRANT BACKUP DATABASE |, GRANT CONNECT ANY DATABASE |, GRANT CONTROL SERVER |
+                for (var words = 1; words < 5 && Within(run); words++, run = PrevNonTrivia(tokens, run))
                 {
                     var runBefore = PrevNonTrivia(tokens, run);
                     if (runBefore == first || (Within(runBefore) && tokens[runBefore].TokenType is TSqlTokenType.Comma or TSqlTokenType.For))
-                        return tokens[run].TokenType is TSqlTokenType.Create or TSqlTokenType.Alter or TSqlTokenType.View ? tail : null;
+                        return tokens[run].TokenType is TSqlTokenType.Create or TSqlTokenType.Alter or TSqlTokenType.View or TSqlTokenType.Backup
+                            || IsWord(tokens, run, "CONNECT") || IsWord(tokens, run, "CONTROL") || IsWord(tokens, run, "IMPERSONATE") || IsWord(tokens, run, "ADMINISTER") ? tail : null;
                 }
                 return null;
             }
@@ -996,6 +1054,9 @@ internal static class TsqlScopeReader
                     : type == TSqlTokenType.EqualsSign ? ScopedConfigurationValues(tokens[before].Text.ToUpperInvariant()) : null;
             if (altered == TSqlTokenType.Table) return null;
             if (prevIdx == first) return altered == TSqlTokenType.Database ? TsqlCatalog.DatabaseOptionKeywords : TsqlCatalog.SetOptionKeywords;
+            // ALTER DATABASE db SET READ_ONLY, |: the next option (not inside QUERY_STORE = ON (... , |), nor a later DBCC's or BACKUP's comma).
+            if (altered == TSqlTokenType.Database)
+                return type == TSqlTokenType.Comma && FollowsDatabaseSet(tokens, prevIdx) ? TsqlCatalog.DatabaseOptionKeywords : null;
             // SET ANSI_NULLS, |, SET STATISTICS IO, |: the list's next switch.
             if (type == TSqlTokenType.Comma && altered == TSqlTokenType.None)
             {
@@ -1010,7 +1071,6 @@ internal static class TsqlScopeReader
                 }
                 return null;
             }
-            if (altered == TSqlTokenType.Database) return null;
             if (type == TSqlTokenType.Transaction && before == first) return ["ISOLATION LEVEL"];
             if (IsWord(tokens, prevIdx, "LEVEL") && IsWord(tokens, before, "ISOLATION")) return ["READ UNCOMMITTED", "READ COMMITTED", "REPEATABLE READ", "SNAPSHOT", "SERIALIZABLE"];
             if (IsWord(tokens, prevIdx, "READ") && IsWord(tokens, before, "LEVEL")) return ["UNCOMMITTED", "COMMITTED"];
@@ -1050,6 +1110,9 @@ internal static class TsqlScopeReader
                 {
                     "STATISTICS" => ["FULLSCAN", "SAMPLE", "NORECOMPUTE", "INCREMENTAL", "AUTO_DROP", "RESAMPLE"],
                     "LOGIN" => TsqlCatalog.LoginOptionKeywords,
+                    // Only ALTER renames.
+                    "CREATE APPLICATION ROLE" => ["PASSWORD", "DEFAULT_SCHEMA"],
+                    "APPLICATION ROLE" => ["PASSWORD", "DEFAULT_SCHEMA", "NAME"],
                     _ => ["DEFAULT_SCHEMA", "NAME", "LOGIN", "PASSWORD", "DEFAULT_LANGUAGE", "ALLOW_ENCRYPTED_VALUE_MODIFICATIONS"],
                 };
         // ALTER DATABASE SCOPED CONFIGURATION |, ... FOR SECONDARY |
@@ -1089,6 +1152,310 @@ internal static class TsqlScopeReader
         };
     }
 
+    /// <summary>
+    /// The words of statements the bounds may not split off (KILL and DBCC start none, and a WITH, SELECT or UPDATE may start one):
+    /// a collation after COLLATE; an object's kind after CREATE, CREATE UNIQUE, CLUSTERED or OR ALTER; ALTER DATABASE ... SET's WITH ROLLBACK termination;
+    /// KILL's WITH STATUSONLY; a DBCC command and its WITH options; TRANSACTION after BEGIN DISTRIBUTED; UPDATE or READ ONLY after a
+    /// cursor query's FOR and OF after its FOR UPDATE; ALTER LOGIN's actions; what CREATE USER's FOR or FROM maps; and ALTER
+    /// AUTHORIZATION's ON, a class's rest, TO and SCHEMA OWNER. Each reads back only over its own statement's words, so none fires in a later statement.
+    /// </summary>
+    private static IReadOnlyList<string>? CommandKeywordsAt(IList<TSqlParserToken> tokens, int prevIdx, int stmtFrom, bool wordStartsLine)
+    {
+        bool Within(int i) => i >= 0 && tokens[i].Offset >= stmtFrom;
+        bool Is(int i, TSqlTokenType t) => i >= 0 && tokens[i].TokenType == t;
+        var prev = tokens[prevIdx];
+        var type = prev.TokenType;
+        var before = PrevNonTrivia(tokens, prevIdx);
+        var first = StatementFirst(tokens, stmtFrom);
+        var head = first >= 0 ? tokens[first].TokenType : TSqlTokenType.None;
+        if (type == TSqlTokenType.Collate) return TsqlCatalog.CollationKeywords;
+        // CREATE |, CREATE UNIQUE |, CREATE [UNIQUE] CLUSTERED |, CREATE OR |, CREATE OR ALTER |
+        if (head == TSqlTokenType.Create)
+        {
+            if (prevIdx == first) return TsqlCatalog.CreateKindKeywords;
+            if (type == TSqlTokenType.Unique && before == first) return ["CLUSTERED", "NONCLUSTERED", "INDEX"];
+            if (type is TSqlTokenType.Clustered or TSqlTokenType.NonClustered)
+            {
+                if (before == first) return ["INDEX", "COLUMNSTORE INDEX"];
+                if (Is(before, TSqlTokenType.Unique) && PrevNonTrivia(tokens, before) == first) return ["INDEX"];
+            }
+            if (type == TSqlTokenType.Or && before == first) return ["ALTER"];
+        }
+        if (type == TSqlTokenType.Alter && Is(before, TSqlTokenType.Or) && Is(PrevNonTrivia(tokens, before), TSqlTokenType.Create))
+            return ["VIEW", "PROCEDURE", "PROC", "FUNCTION", "TRIGGER"];
+        // ALTER DATABASE db SET SINGLE_USER WITH |, WITH ROLLBACK |, WITH ROLLBACK AFTER 10 |: the termination. The bounds split the
+        // WITH after a keyword value (`SET RECOVERY FULL WITH`), so the walk back to SET crosses them, over option words only.
+        if (type == TSqlTokenType.With && FollowsDatabaseSet(tokens, prevIdx)) return ["ROLLBACK IMMEDIATE", "ROLLBACK AFTER", "NO_WAIT"];
+        if (type == TSqlTokenType.Rollback && Is(before, TSqlTokenType.With) && FollowsDatabaseSet(tokens, before)) return ["IMMEDIATE", "AFTER"];
+        if (!wordStartsLine && type == TSqlTokenType.Integer && IsWord(tokens, before, "AFTER") && PrevNonTrivia(tokens, before) is var rollback && Is(rollback, TSqlTokenType.Rollback)
+            && PrevNonTrivia(tokens, rollback) is var with && Is(with, TSqlTokenType.With) && FollowsDatabaseSet(tokens, with))
+            return ["SECONDS"];
+        // KILL 53 |, KILL 53 WITH |: the statement's only option (on a new line a statement may start instead).
+        if (!wordStartsLine && IsLiteral(type) && Is(before, TSqlTokenType.Kill)) return ["WITH STATUSONLY"];
+        if (type == TSqlTokenType.With && before >= 0 && IsLiteral(tokens[before].TokenType) && Is(PrevNonTrivia(tokens, before), TSqlTokenType.Kill)) return ["STATUSONLY"];
+        // DBCC |, DBCC CHECKDB (db) WITH |, WITH NO_INFOMSGS, |
+        if (type == TSqlTokenType.Dbcc) return TsqlCatalog.DbccCommandKeywords;
+        if (DbccCommandOfWith(tokens, prevIdx)) return TsqlCatalog.DbccOptionKeywords;
+        // BEGIN DISTRIBUTED |
+        if (IsWord(tokens, prevIdx, "DISTRIBUTED") && Is(before, TSqlTokenType.Begin)) return ["TRANSACTION", "TRAN"];
+        // DECLARE c CURSOR FOR SELECT a FROM dbo.T FOR |, FOR READ |, FOR UPDATE |
+        // A table source's FOR SYSTEM_TIME may stand there too, after a table's name or alias.
+        if (type == TSqlTokenType.For && EndsCursorQuery(tokens, prevIdx))
+            return IsQuotedOrPlainIdent(tokens[before]) ? ["UPDATE", "READ ONLY", "SYSTEM_TIME"] : ["UPDATE", "READ ONLY"];
+        if (IsWord(tokens, prevIdx, "READ") && Is(before, TSqlTokenType.For) && EndsCursorQuery(tokens, before)) return ["ONLY"];
+        if (!wordStartsLine && type == TSqlTokenType.Update && Is(before, TSqlTokenType.For) && EndsCursorQuery(tokens, before)) return ["OF"];
+        if (head != TSqlTokenType.Alter && head != TSqlTokenType.Create) return null;
+        var kind = NextNonTrivia(tokens, first);
+        // ALTER LOGIN app |
+        if (!wordStartsLine && head == TSqlTokenType.Alter && IsWord(tokens, kind, "LOGIN") && IsQuotedOrPlainIdent(prev) && before == kind)
+            return ["ENABLE", "DISABLE", "WITH", "ADD CREDENTIAL", "DROP CREDENTIAL"];
+        // CREATE USER u FOR |, CREATE USER u FROM |
+        if (head == TSqlTokenType.Create && Is(kind, TSqlTokenType.User) && type is TSqlTokenType.For or TSqlTokenType.From && Within(before)
+            && IsQuotedOrPlainIdent(tokens[before]) && PrevNonTrivia(tokens, before) == kind)
+            return type == TSqlTokenType.For ? ["LOGIN", "CERTIFICATE", "ASYMMETRIC KEY"] : ["LOGIN", "CERTIFICATE", "ASYMMETRIC KEY", "EXTERNAL PROVIDER"];
+        // ALTER AUTHORIZATION |, ON SCHEMA::|, ON ASYMMETRIC |, ON SCHEMA::s |, ON dbo.T |, TO |. (`ON |` is an object site that also lists
+        // the classes, since OBJECT is the default; see AuthorizationOn.)
+        if (head != TSqlTokenType.Alter || !Is(kind, TSqlTokenType.Authorization)) return null;
+        if (prevIdx == kind) return ["ON"];
+        int on = -1, to = -1;
+        for (var i = kind; i >= 0 && i < prevIdx; i = NextNonTrivia(tokens, i))
+        {
+            if (tokens[i].TokenType == TSqlTokenType.On && on < 0) on = i;
+            if (tokens[i].TokenType == TSqlTokenType.To && on >= 0 && to < 0) to = i;
+        }
+        // Only the securable stands between ON and TO (or the word); any other word is a later statement's (`ON dbo.T⏎BACKUP DATABASE db TO |`).
+        if (on >= 0 && !SecurableRun(tokens, on, to >= 0 ? to : type == TSqlTokenType.To ? prevIdx : NextNonTrivia(tokens, prevIdx) is var past && past >= 0 ? past : tokens.Count))
+            return null;
+        // TO SCHEMA |: SCHEMA is reserved, so no principal's name.
+        if (on >= 0 && to >= 0 && before == to && IsWord(tokens, prevIdx, "SCHEMA")) return ["OWNER"];
+        if (on < 0 || to >= 0) return null;
+        // A principal or SCHEMA OWNER (a name too: NameFollowers keeps a typed name on Enter).
+        if (type == TSqlTokenType.To) return ["SCHEMA OWNER"];
+        if (type == TSqlTokenType.DoubleColon) return [];
+        // ON XML SCHEMA |, ON REMOTE SERVICE |: the rest of a class of three or more words; ON ASYMMETRIC KEY |, a whole class, takes only `::`.
+        var classWords = new List<string>();
+        var reachedOn = false;
+        for (var i = prevIdx; i > on && classWords.Count < 4; i = PrevNonTrivia(tokens, i))
+        {
+            if (!(tokens[i].Text is { Length: > 0 } word && char.IsLetter(word[0]))) break;
+            classWords.Insert(0, tokens[i].Text.ToUpperInvariant());
+            if (PrevNonTrivia(tokens, i) == on) { reachedOn = true; break; }
+        }
+        if (!reachedOn) classWords.Clear();
+        // A bare name (`ON Role |`) may be an object's, so a single word class needs a reserved word (`ON SCHEMA |`).
+        if (classWords.Count > 0 && !wordStartsLine && TsqlCatalog.AuthorizationClassKeywords.Contains(string.Join(' ', classWords) + "::")
+            && (classWords.Count > 1 || !IsQuotedOrPlainIdent(prev)))
+            return [];
+        if (classWords.Count > 1 && !wordStartsLine)
+        {
+            var phrase = string.Join(' ', classWords) + " ";
+            List<string> classRests = [.. TsqlCatalog.AuthorizationClassKeywords.Where(c => c.StartsWith(phrase, StringComparison.Ordinal)).Select(c => c[phrase.Length..])];
+            if (classRests.Count > 0) return classRests;
+        }
+        // The entity: `class::name` or a bare (OBJECT) name, dotted; a class's first word asks for its rest.
+        var start = prevIdx;
+        while (IsQuotedOrPlainIdent(tokens[start]) && PrevNonTrivia(tokens, start) is var dot && Is(dot, TSqlTokenType.Dot) && PrevNonTrivia(tokens, dot) is var part && part > on)
+        {
+            // `db..T` leaves the schema out.
+            if (Is(part, TSqlTokenType.Dot)) part = PrevNonTrivia(tokens, part);
+            if (part <= on || !IsQuotedOrPlainIdent(tokens[part])) break;
+            start = part;
+        }
+        if (wordStartsLine || !IsQuotedOrPlainIdent(tokens[start])) return null;
+        var owner = PrevNonTrivia(tokens, start);
+        if (Is(owner, TSqlTokenType.DoubleColon)) return ["TO"];
+        if (owner != on) return null;
+        if (start == prevIdx)
+        {
+            var classWord = prev.Text.ToUpperInvariant() + " ";
+            List<string> rests = [.. TsqlCatalog.AuthorizationClassKeywords.Where(c => c.StartsWith(classWord, StringComparison.Ordinal)).Select(c => c[classWord.Length..])];
+            if (rests.Count > 0) return [.. rests, "TO"];
+        }
+        return ["TO"];
+    }
+
+    /// <summary>`ALTER AUTHORIZATION ON ... TO |`: a principal or SCHEMA OWNER.</summary>
+    private static bool AuthorizationToAt(IList<TSqlParserToken> tokens, int prevIdx, int stmtFrom)
+    {
+        if (prevIdx < 0 || tokens[prevIdx].TokenType != TSqlTokenType.To) return false;
+        var first = StatementFirst(tokens, stmtFrom);
+        var kind = first >= 0 ? NextNonTrivia(tokens, first) : -1;
+        if (first < 0 || tokens[first].TokenType != TSqlTokenType.Alter || kind < 0 || tokens[kind].TokenType != TSqlTokenType.Authorization) return false;
+        var on = NextNonTrivia(tokens, kind);
+        return on >= 0 && tokens[on].TokenType == TSqlTokenType.On && SecurableRun(tokens, on, prevIdx);
+    }
+
+    private static readonly HashSet<string> SecurableClassWords = new(
+        [.. TsqlCatalog.AuthorizationClassKeywords.SelectMany(c => c.TrimEnd(':').Split(' ')), "LOGIN", "USER", "APPLICATION"], StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The tokens after ALTER AUTHORIZATION's ON and before <paramref name="end"/> name one securable: class words, `::`, and dotted
+    /// names. A name that is another statement's word counts only beside a dot or `::` (`dbo.Send`); any other word ends the statement.
+    /// </summary>
+    private static bool SecurableRun(IList<TSqlParserToken> tokens, int on, int end, bool columns = false)
+    {
+        var count = 0;
+        for (var i = NextNonTrivia(tokens, on); i >= 0 && i < end; i = NextNonTrivia(tokens, i))
+        {
+            if (++count > 64) return false;
+            var t = tokens[i].TokenType;
+            if (t is TSqlTokenType.Dot or TSqlTokenType.DoubleColon) continue;
+            // GRANT SELECT ON dbo.T (a, b) TO: a column list.
+            if (columns && t is TSqlTokenType.LeftParenthesis or TSqlTokenType.RightParenthesis or TSqlTokenType.Comma) continue;
+            if (IsQuotedOrPlainIdent(tokens[i]))
+            {
+                if (!StatementWordNames.Contains(tokens[i].Text)) continue;
+                var (before, after) = (PrevNonTrivia(tokens, i), NextNonTrivia(tokens, i));
+                if (before >= 0 && tokens[before].TokenType is TSqlTokenType.Dot or TSqlTokenType.DoubleColon) continue;
+                if (after >= 0 && after < end && tokens[after].TokenType == TSqlTokenType.Dot) continue;
+                // The securable's whole name (`ON Send TO`).
+                if (before == on && (after < 0 || after >= end)) continue;
+                return false;
+            }
+            if (!SecurableClassWords.Contains(tokens[i].Text)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>`ALTER AUTHORIZATION ON |`: the ON a securable follows, a bare name being an OBJECT's.</summary>
+    private static bool AuthorizationOn(IList<TSqlParserToken> tokens, int prevIdx, int stmtFrom)
+    {
+        if (prevIdx < 0 || tokens[prevIdx].TokenType != TSqlTokenType.On) return false;
+        var first = StatementFirst(tokens, stmtFrom);
+        var kind = first >= 0 ? NextNonTrivia(tokens, first) : -1;
+        return first >= 0 && tokens[first].TokenType == TSqlTokenType.Alter && kind >= 0 && tokens[kind].TokenType == TSqlTokenType.Authorization
+            && PrevNonTrivia(tokens, prevIdx) == kind;
+    }
+
+    /// <summary>Statement words that do not split the statement bounds, which a walk back over options or names must not cross.</summary>
+    private static readonly HashSet<string> StatementWordNames = new(StringComparer.OrdinalIgnoreCase)
+        { "THROW", "RECEIVE", "SEND", "REVERT", "GO", "RECONFIGURE", "SHUTDOWN", "CHECKPOINT", "SAVE", "WAITFOR", "MOVE", "GET" };
+
+    /// <summary>
+    /// The token at <paramref name="idx"/> follows `ALTER DATABASE db SET` across option words only: names, literals, `=`, commas, ON,
+    /// OFF, FULL, DEFAULT and closed parentheses. Any other word (DBCC, BACKUP, THROW, a SELECT) belongs to another statement and stops the walk.
+    /// </summary>
+    private static bool FollowsDatabaseSet(IList<TSqlParserToken> tokens, int idx)
+    {
+        for (var (i, steps) = (PrevNonTrivia(tokens, idx), 0); i >= 0 && steps < 256; i = PrevNonTrivia(tokens, i), steps++)
+        {
+            var t = tokens[i].TokenType;
+            if (t == TSqlTokenType.Set) return AlteredBeforeSet(tokens, i) == TSqlTokenType.Database;
+            if (t == TSqlTokenType.RightParenthesis)
+            {
+                i = MatchingOpenParen(tokens, i, 0);
+                if (i < 0) return false;
+                continue;
+            }
+            if (!(IsQuotedOrPlainIdent(tokens[i]) || IsLiteral(t) || t is TSqlTokenType.Comma or TSqlTokenType.EqualsSign or TSqlTokenType.On or TSqlTokenType.Full
+                or TSqlTokenType.Default || IsContextKeyword(tokens[i], "OFF"))) return false;
+            // Another statement's opening word that reads as a name (`THROW 50000, |`, `RECEIVE conversation_handle, |`).
+            if (StatementWordNames.Contains(tokens[i].Text)) return false;
+        }
+        return false;
+    }
+
+    /// <summary>The longer permissions, other than ALTER ANY's, that PermissionRest completes a word at a time.</summary>
+    private static readonly IReadOnlyList<string> LongPermissions =
+        ["VIEW ANY ERROR LOG", "VIEW ANY SECURITY DEFINITION", "VIEW ANY PERFORMANCE DEFINITION", "VIEW ANY COLUMN MASTER KEY DEFINITION",
+         "VIEW ANY COLUMN ENCRYPTION KEY DEFINITION", "ADMINISTER BULK OPERATIONS", "ADMINISTER DATABASE BULK OPERATIONS", "AUTHENTICATE", "AUTHENTICATE SERVER"];
+
+    /// <summary>
+    /// After some words of a permission (`GRANT VIEW ANY ERROR |`): the rest of each longer permission they start, and whether they already
+    /// name one; null when none starts so. A permission starts after GRANT, DENY or REVOKE, a comma or REVOKE's GRANT OPTION FOR.
+    /// </summary>
+    private static (IReadOnlyList<string> Next, bool Whole)? PermissionRest(IList<TSqlParserToken> tokens, int prevIdx, int stmtFrom)
+    {
+        var words = new List<string>();
+        var at = prevIdx;
+        for (; at >= 0 && tokens[at].Offset >= stmtFrom && words.Count < 8; at = PrevNonTrivia(tokens, at))
+        {
+            if (tokens[at].TokenType is TSqlTokenType.Grant or TSqlTokenType.Deny or TSqlTokenType.Revoke or TSqlTokenType.Comma or TSqlTokenType.For) break;
+            if (!(tokens[at].Text is { Length: > 0 } text && char.IsLetter(text[0]))) return null;
+            words.Insert(0, tokens[at].Text.ToUpperInvariant());
+        }
+        if (words.Count == 0 || at < 0 || tokens[at].Offset < stmtFrom || !(tokens[at].TokenType is TSqlTokenType.Grant or TSqlTokenType.Deny or TSqlTokenType.Revoke
+            or TSqlTokenType.Comma or TSqlTokenType.For)) return null;
+        var phrase = string.Join(' ', words);
+        List<string> next = [.. LongPermissions.Where(k => k.StartsWith(phrase + " ", StringComparison.Ordinal)).Select(k => k[(phrase.Length + 1)..])];
+        // A whole permission with nothing longer (`GRANT AUTHENTICATE SERVER |`) takes only ON or TO.
+        return next.Count == 0 && !LongPermissions.Contains(phrase) ? null : (next, LongPermissions.Contains(phrase));
+    }
+
+    /// <summary>
+    /// After `GRANT ALTER ANY` and some words of a kind: the next words of each kind those words start, and whether they already name
+    /// one (`ALTER ANY DATABASE |` takes DDL TRIGGER, AUDIT, EVENT NOTIFICATION, or ON and TO); null when no kind starts so.
+    /// </summary>
+    private static (IReadOnlyList<string> Next, bool Whole)? AlterAnyRest(IList<TSqlParserToken> tokens, int prevIdx, int stmtFrom)
+    {
+        var words = new List<string>();
+        var at = prevIdx;
+        for (; at >= 0 && tokens[at].Offset >= stmtFrom && words.Count < 4 && tokens[at].TokenType != TSqlTokenType.Any; at = PrevNonTrivia(tokens, at))
+        {
+            if (!(tokens[at].Text is { Length: > 0 } text && char.IsLetter(text[0]))) return null;
+            words.Insert(0, tokens[at].Text.ToUpperInvariant());
+        }
+        if (words.Count == 0 || at < 0 || tokens[at].TokenType != TSqlTokenType.Any || PrevNonTrivia(tokens, at) is var alter && (alter < 0 || tokens[alter].TokenType != TSqlTokenType.Alter))
+            return null;
+        var phrase = string.Join(' ', words);
+        List<string> next = [.. TsqlCatalog.AlterAnyKeywords.Where(k => k.StartsWith(phrase + " ", StringComparison.Ordinal)).Select(k => k[(phrase.Length + 1)..])];
+        return next.Count == 0 ? null : (next, TsqlCatalog.AlterAnyKeywords.Contains(phrase));
+    }
+
+    /// <summary><paramref name="prevIdx"/> is a DBCC command's WITH (`DBCC CHECKDB (db) WITH`) or a comma between its options.</summary>
+    private static bool DbccCommandOfWith(IList<TSqlParserToken> tokens, int prevIdx)
+    {
+        var with = prevIdx;
+        for (var steps = 0; with >= 0 && tokens[with].TokenType != TSqlTokenType.With; with = PrevNonTrivia(tokens, with), steps++)
+        {
+            var t = tokens[with].TokenType;
+            if (steps > 64 || !(IsQuotedOrPlainIdent(tokens[with]) || IsLiteral(t) || t is TSqlTokenType.Comma or TSqlTokenType.EqualsSign)
+                || StatementWordNames.Contains(tokens[with].Text)) return false;
+        }
+        if (with < 0 || (with != prevIdx && tokens[prevIdx].TokenType != TSqlTokenType.Comma)) return false;
+        var command = PrevNonTrivia(tokens, with);
+        if (command >= 0 && tokens[command].TokenType == TSqlTokenType.RightParenthesis)
+        {
+            var open = MatchingOpenParen(tokens, command, 0);
+            command = open < 0 ? -1 : PrevNonTrivia(tokens, open);
+        }
+        return command >= 0 && IsQuotedOrPlainIdent(tokens[command]) && PrevNonTrivia(tokens, command) is var dbcc && dbcc >= 0 && tokens[dbcc].TokenType == TSqlTokenType.Dbcc;
+    }
+
+    /// <summary>
+    /// The FOR at <paramref name="forIdx"/> follows a cursor's query at its own level (`DECLARE c CURSOR FOR SELECT a FROM dbo.T FOR`),
+    /// never a later statement's: the walk back stops at a semicolon, an open parenthesis or another statement's first word.
+    /// </summary>
+    private static bool EndsCursorQuery(IList<TSqlParserToken> tokens, int forIdx)
+    {
+        var depth = 0;
+        for (var (i, steps) = (PrevNonTrivia(tokens, forIdx), 0); i >= 0 && steps < 4096; i = PrevNonTrivia(tokens, i), steps++)
+        {
+            var t = tokens[i].TokenType;
+            if (t == TSqlTokenType.RightParenthesis) { depth++; continue; }
+            if (t == TSqlTokenType.LeftParenthesis) { if (depth-- == 0) return false; continue; }
+            if (depth > 0) continue;
+            // A table source's FOR SYSTEM_TIME belongs to the query.
+            if (t == TSqlTokenType.For && IsWord(tokens, NextNonTrivia(tokens, i), "SYSTEM_TIME")) continue;
+            if (t is TSqlTokenType.Semicolon or TSqlTokenType.For) return false;
+            if (t == TSqlTokenType.Select)
+            {
+                var owner = PrevNonTrivia(tokens, i);
+                if (owner >= 0 && tokens[owner].TokenType is TSqlTokenType.Union or TSqlTokenType.All or TSqlTokenType.Except or TSqlTokenType.Intersect) continue;
+                if (owner < 0 || tokens[owner].TokenType != TSqlTokenType.For) return false;
+                // DECLARE c [INSENSITIVE] [SCROLL] CURSOR [options] FOR SELECT
+                for (var (at, words) = (PrevNonTrivia(tokens, owner), 0); at >= 0 && words < 12; at = PrevNonTrivia(tokens, at), words++)
+                {
+                    if (tokens[at].TokenType == TSqlTokenType.Cursor) return true;
+                    if (tokens[at].TokenType == TSqlTokenType.Semicolon || StatementStarters.Contains(tokens[at].TokenType)) return false;
+                }
+                return false;
+            }
+            if (StatementStarters.Contains(t) && t != TSqlTokenType.With) return false;
+        }
+        return false;
+    }
+
     /// <summary>A session option's values after `SET option` (`SET NOCOUNT |` takes ON or OFF); null for a variable or IDENTITY_INSERT's table.</summary>
     private static IReadOnlyList<string>? SetOptionValuesAt(IList<TSqlParserToken> tokens, int prevIdx, int stmtFrom, bool wordStartsLine)
     {
@@ -1101,8 +1468,9 @@ internal static class TsqlScopeReader
         var before = PrevNonTrivia(tokens, prevIdx);
         var altered = AlteredBeforeSet(tokens, first);
         if (altered == TSqlTokenType.Table) return null;
+        // ALTER DATABASE db SET RECOVERY |, SET READ_ONLY, RECOVERY |
         if (altered == TSqlTokenType.Database)
-            return before != first ? null : tokens[prevIdx].Text.ToUpperInvariant() switch
+            return !(before == first || (before >= 0 && tokens[before].TokenType == TSqlTokenType.Comma && FollowsDatabaseSet(tokens, before))) ? null : tokens[prevIdx].Text.ToUpperInvariant() switch
             {
                 "RECOVERY" => ["SIMPLE", "FULL", "BULK_LOGGED"],
                 "TRUSTWORTHY" or "ANSI_NULLS" or "QUOTED_IDENTIFIER" or "AUTO_CLOSE" or "AUTO_SHRINK" or "AUTO_CREATE_STATISTICS" or "AUTO_UPDATE_STATISTICS"
@@ -1740,9 +2108,10 @@ internal static class TsqlScopeReader
                     || (token.TokenType == TSqlTokenType.Grant && prevNonTrivia is TSqlTokenType.With or TSqlTokenType.Revoke);
                 var isSubClause = isPermission || token.TokenType switch
                 {
-                    // `TOP 5 WITH TIES` belongs to its SELECT too.
+                    // `TOP 5 WITH TIES` belongs to its SELECT too, and `GRANT ... TO public WITH GRANT OPTION` to its GRANT.
                     TSqlTokenType.With => activeStatement != TSqlTokenType.None
                         && (prevNonTrivia is TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier or TSqlTokenType.AsciiStringOrQuotedIdentifier or TSqlTokenType.RightParenthesis
+                            || (activeStatement == TSqlTokenType.Grant && prevNonTriviaIdx >= 0 && IsContextKeyword(tokens[prevNonTriviaIdx], "PUBLIC"))
                             || (NextNonTrivia(tokens, i) is var ties and >= 0 && string.Equals(tokens[ties].Text, "TIES", StringComparison.OrdinalIgnoreCase))),
                     // A key's `ON DELETE SET NULL` belongs to its CREATE or ALTER.
                     TSqlTokenType.Set => activeStatement is TSqlTokenType.Update or TSqlTokenType.Merge
@@ -3407,6 +3776,9 @@ internal static class TsqlScopeReader
         // JOIN ... ON | (or ON ... AND | / OR |)
         if (SiteKeywordsAt(tokens, beforeWordIdx, stmtFrom, WordStartsLine(text, tokens, beforeWordIdx, replaceStart)) is not null)
             return (TsqlSiteKind.Keywords, TsqlObjectHint.Any, qualifiers, false, null, inOrderBy, inOutput);
+        // ALTER AUTHORIZATION ON |: an object (OBJECT is the default class), the classes listed with it.
+        if (AuthorizationOn(tokens, beforeWordIdx, stmtFrom))
+            return (TsqlSiteKind.Object, TsqlObjectHint.Any, qualifiers, false, null, inOrderBy, inOutput);
         // A cursor's `FETCH ... FROM c INTO @a, @b`: no table source, so the steps below for a FROM clause do not apply.
         if (StatementStartsWith(tokens, stmtFrom, TSqlTokenType.Fetch) || StatementStartsWith(tokens, stmtFrom, TSqlTokenType.Revoke))
             return (TsqlSiteKind.Expression, TsqlObjectHint.Any, qualifiers, false, null, inOrderBy, inOutput);

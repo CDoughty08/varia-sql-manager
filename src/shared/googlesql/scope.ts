@@ -906,6 +906,11 @@ function inStructFields(statement: Statement, at: number, open: number): boolean
 
 const columnOptions = ['NOT NULL', 'DEFAULT', 'OPTIONS', 'COLLATE', 'PRIMARY KEY', 'REFERENCES']
 const mergeActions = ['UPDATE SET', 'DELETE', 'INSERT']
+/** What an expression may go on with after a window's ORDER BY item, listed after its sort and frame words. */
+const windowItemOperators = ['IS', 'NOT', 'AND', 'OR', 'IN', 'BETWEEN', 'LIKE', 'COLLATE']
+/** What a DROP statement removes. */
+const dropKinds = ['TABLE', 'VIEW', 'MATERIALIZED VIEW', 'EXTERNAL TABLE', 'SNAPSHOT TABLE', 'SCHEMA', 'EXTERNAL SCHEMA', 'FUNCTION', 'TEMP FUNCTION',
+  'TABLE FUNCTION', 'PROCEDURE', 'MODEL', 'ROW ACCESS POLICY', 'ALL ROW ACCESS POLICIES', 'SEARCH INDEX', 'VECTOR INDEX', 'CAPACITY', 'RESERVATION', 'ASSIGNMENT']
 /** What follows a table constraint's column list: `PRIMARY KEY (a) NOT ENFORCED`. */
 const constraintTails = ['NOT ENFORCED', 'ENFORCED']
 /** Words after which a column's definition needs more before an option: an expression, a name, a parenthesis. */
@@ -914,7 +919,8 @@ const optionBlockers = new Set(['DEFAULT', 'COLLATE', 'REFERENCES', 'OPTIONS', '
 /**
  * The only keywords that can come at `first`: a column's options after its type (`CREATE TABLE d.t (a INT64 |`,
  * `ALTER TABLE d.t ADD COLUMN a STRING |`), NULL after its NOT, DEFAULT after a declared variable's type, ENFORCED after a
- * table constraint's column list (`PRIMARY KEY (a) NOT |`), and a MERGE's actions after `WHEN [NOT] MATCHED ... THEN`.
+ * table constraint's column list (`PRIMARY KEY (a) NOT |`), a MERGE's actions after `WHEN [NOT] MATCHED ... THEN`, what DROP
+ * removes, and a window's sort words and frame after its ORDER BY item.
  */
 function keywordsAt(statement: Statement, first: number, open: number): readonly string[] | undefined {
   const { toks } = statement
@@ -932,10 +938,15 @@ function keywordsAt(statement: Statement, first: number, open: number): readonly
   }
   const token = toks[previous]
   if (nameOnlyAt(statement, previous, open)) return []
+  // DROP |: the statement's first word, so a later statement's word never takes this list.
+  // A script block's statement (`BEGIN⏎DROP |`) starts after its BEGIN.
+  if ((previous === 0 || isWord(statement.toks[previous - 1], 'BEGIN')) && open < 0 && isWord(token, 'DROP')) return dropKinds
   const alterWords = alterTableKeywordsAt(statement, previous, open)
   if (alterWords) return alterWords
   const frame = windowFrameKeywordsAt(statement, previous, open)
   if (frame) return frame
+  const sorts = windowSortKeywordsAt(statement, previous, first, open)
+  if (sorts) return sorts
   const columnTails = columnConstraintTailsAt(statement, previous, first, open)
   if (columnTails) return columnTails
   if (open < 0) {
@@ -1069,11 +1080,39 @@ function inCaseExpression(statement: Statement, at: number, open: number): boole
   return false
 }
 
-/** ALTER TABLE's words: COLUMN after DROP, ALTER or RENAME, and what ALTER COLUMN a SET takes. */
+/**
+ * ALTER TABLE's words: what ADD adds, COLUMN after DROP, ALTER or RENAME, and what ALTER COLUMN a SET takes; an ALTER VIEW takes
+ * only ALTER COLUMN and SET OPTIONS, a materialized view only SET OPTIONS. An action's word counts only right after the table's name or a comma between actions, so
+ * a column named add or alter (`RENAME COLUMN add |`) is no action.
+ */
 function alterTableKeywordsAt(statement: Statement, previous: number, open: number): readonly string[] | undefined {
   const { toks } = statement
-  if (open >= 0 || !isWord(toks[0], 'ALTER') || !isWord(toks[1], 'TABLE')) return
+  const view = isWord(toks[1], 'VIEW')
+  const materialized = isWord(toks[1], 'MATERIALIZED') && isWord(toks[2], 'VIEW')
+  if (open >= 0 || !isWord(toks[0], 'ALTER') || !(isWord(toks[1], 'TABLE') || view || materialized)) return
   const before = prevAtLevel(statement, previous, open)
+  // The table's name: after ALTER TABLE [IF EXISTS], dotted (and dashed in a project's id).
+  const kindEnd = materialized ? 3 : 2
+  let nameEnd = isWord(toks[kindEnd], 'IF') && isWord(toks[kindEnd + 1], 'EXISTS') ? kindEnd + 2 : kindEnd
+  if (!isName(toks[nameEnd])) return
+  while ((isPunct(toks[nameEnd + 1], '.') || (isPunct(toks[nameEnd + 1], '-') && toks[nameEnd + 1].start === toks[nameEnd].end))
+    && (isPiece(toks[nameEnd + 2]) || toks[nameEnd + 2]?.kind === 'quotedIdentifier')) nameEnd += 2
+  const action = before === nameEnd || (before > nameEnd && isPunct(toks[before], ','))
+  // ALTER TABLE|VIEW|MATERIALIZED VIEW d.x SET |
+  if (isWord(toks[previous], 'SET') && action) return view || materialized ? ['OPTIONS'] : ['OPTIONS', 'DEFAULT COLLATE']
+  if (materialized) return
+  // ALTER COLUMN [IF EXISTS] a: the column's ALTER COLUMN.
+  const columnOf = (name: number) => {
+    let column = prevAtLevel(statement, name, open)
+    if (isWord(toks[column], 'EXISTS') && isWord(toks[prevAtLevel(statement, column, open)], 'IF')) column = prevAtLevel(statement, prevAtLevel(statement, column, open), open)
+    return isWord(toks[column], 'COLUMN')
+  }
+  if (view) {
+    if (isWord(toks[previous], 'ALTER') && action) return ['COLUMN']
+    return isWord(toks[previous], 'SET') && before >= 0 && isName(toks[before]) && columnOf(before) ? ['OPTIONS'] : undefined
+  }
+  // ALTER TABLE d.t ADD |, ADD COLUMN a INT64, ADD |
+  if (isWord(toks[previous], 'ADD') && action) return ['COLUMN', 'CONSTRAINT', 'PRIMARY KEY', 'FOREIGN KEY']
   // ALTER COLUMN a DROP |: its default or NOT NULL.
   if (isWord(toks[previous], 'DROP') && before >= 0 && isName(toks[before])) {
     let column = prevAtLevel(statement, before, open)
@@ -1082,10 +1121,10 @@ function alterTableKeywordsAt(statement: Statement, previous: number, open: numb
     if (isWord(toks[column], 'COLUMN')) return ['DEFAULT', 'NOT NULL']
   }
   // ALTER TABLE d.t DROP |: a column or a constraint. A table name ends before DROP, so DROP is not its first word.
-  if (isWord(toks[previous], 'DROP')) return ['COLUMN', 'CONSTRAINT', 'PRIMARY KEY']
-  if (isWord(toks[previous], 'ALTER', 'RENAME') && previous > 0) return isWord(toks[previous], 'ALTER') ? ['COLUMN'] : ['COLUMN', 'TO']
+  if (isWord(toks[previous], 'DROP') && action) return ['COLUMN', 'CONSTRAINT', 'PRIMARY KEY']
+  if (isWord(toks[previous], 'ALTER', 'RENAME') && action) return isWord(toks[previous], 'ALTER') ? ['COLUMN'] : ['COLUMN', 'TO']
   // ALTER COLUMN a SET |
-  if (isWord(toks[previous], 'SET') && before >= 0 && isName(toks[before]) && isWord(toks[prevAtLevel(statement, before, open)], 'COLUMN'))
+  if (isWord(toks[previous], 'SET') && before >= 0 && isName(toks[before]) && columnOf(before))
     return ['DATA TYPE', 'DEFAULT', 'OPTIONS']
   return
 }
@@ -1104,6 +1143,54 @@ function windowFrameKeywordsAt(statement: Statement, previous: number, open: num
   if (isWord(token, 'AND')) return ['UNBOUNDED FOLLOWING', 'CURRENT ROW']
   if (isWord(token, 'UNBOUNDED') || token.kind === 'number') return ['PRECEDING', 'FOLLOWING']
   if (isWord(token, 'CURRENT')) return ['ROW']
+  return
+}
+
+/**
+ * After a finished ORDER BY item in a window with no frame yet (`OVER (ORDER BY b |`): ASC, DESC, NULLS FIRST or LAST, then ROWS or
+ * RANGE, and the words an item's expression may go on with (`IS`, `AND`, `COLLATE`); FIRST or LAST after NULLS. Never inside an open
+ * CASE, a PARTITION BY list, after `INTERVAL n` (whose date part follows) or in a query's own ORDER BY.
+ */
+function windowSortKeywordsAt(statement: Statement, previous: number, first: number, open: number): readonly string[] | undefined {
+  const { toks } = statement
+  if (!ownsWindow(toks, open)) return
+  const token = toks[previous]
+  // A field after a dot (`x.nulls`, `x.desc`) is a value, never the keyword.
+  const field = previous > 0 && isPunct(toks[previous - 1], '.')
+  if (!field && isWord(token, 'NULLS')) return ['FIRST', 'LAST']
+  const frame = ['ROWS', 'RANGE']
+  let words: readonly string[]
+  if (!field && isWord(token, 'FIRST', 'LAST') && isWord(toks[prevAtLevel(statement, previous, open)], 'NULLS')) words = frame
+  else if (!field && isWord(token, 'ASC', 'DESC')) words = ['NULLS FIRST', 'NULLS LAST', ...frame]
+  // A CASE's END ends an item too.
+  // A reserved word other than a value (IS, AND, CASE, COLLATE) leaves the expression open.
+  else if (field || token.kind === 'quotedIdentifier' || (token.kind === 'word' && (!reserved.has(token.upper) || valueWords.has(token.upper))) || token.kind === 'number'
+    || token.kind === 'string' || isClosedGroup(statement, previous, first)) {
+    if (isWord(toks[prevAtLevel(statement, previous, open)], 'INTERVAL')) return
+    words = ['ASC', 'DESC', 'NULLS FIRST', 'NULLS LAST', ...frame, ...windowItemOperators]
+  } else return
+  // The item belongs to this window's ORDER BY: walk back at its level to ORDER BY, past no frame, PARTITION BY or open CASE.
+  let ends = isWord(token, 'END') && !field ? 1 : 0
+  // A field after a dot (`x.rows`, `x.end`) is no keyword in either walk.
+  const fieldAt = (at: number) => at > 0 && isPunct(toks[at - 1], '.')
+  // An open BETWEEN (no AND yet) takes only its AND.
+  let between = false
+  for (let at = prevAtLevel(statement, previous, open); at > open; at = prevAtLevel(statement, at, open)) {
+    const word = toks[at]
+    if (fieldAt(at)) continue
+    if (isWord(word, 'AND')) break
+    if (isWord(word, 'BETWEEN')) { between = true; break }
+    if (isWord(word, 'BY', 'ROWS', 'RANGE', 'PARTITION') || isPunct(word, ',')) break
+  }
+  if (between) words = ['AND']
+  for (let at = prevAtLevel(statement, previous, open); at > open; at = prevAtLevel(statement, at, open)) {
+    const word = toks[at]
+    if (fieldAt(at)) continue
+    if (isWord(word, 'END')) ends++
+    else if (isWord(word, 'CASE') && ends-- === 0) return
+    else if (isWord(word, 'ROWS', 'RANGE', 'PARTITION')) return
+    else if (isWord(word, 'BY') && isWord(toks[prevAtLevel(statement, at, open)], 'ORDER')) return words
+  }
   return
 }
 
