@@ -34,8 +34,12 @@ function Find-Button($process, $name) {
   $info = @($windows | ForEach-Object { "window='$($_.Current.Name)' class='$($_.Current.ClassName)'" }) -join ', '
   throw "Installer button not found: $name; $info"
 }
+Add-Type -Namespace Varia -Name InstallerWindow -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam); [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr window); [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr window);'
+# Posts the click as the wizard's own message loop would see it. UI Automation's Invoke sends it and waits: on the
+# license page that wait lasts until it times out, and the wizard then ignores the next page's button.
 function Invoke-Button($button) {
-  $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  $handle = [IntPtr]$button.Current.NativeWindowHandle
+  if (-not [Varia.InstallerWindow]::PostMessage([Varia.InstallerWindow]::GetParent($handle), 0x0111, [IntPtr][Varia.InstallerWindow]::GetDlgCtrlID($handle), $handle)) { throw "Installer button could not be clicked: $($button.Current.Name)" }
 }
 
 # Repeated fresh launches exercise the formerly intermittent per-user path lookup, before any installation exists.
@@ -65,6 +69,9 @@ foreach ($flag in $interactiveCases) {
       } while ($radios.Count -lt 2 -and (Get-Date) -lt $deadline)
       $names = @($radios | ForEach-Object { $_.Current.Name })
       if (-not ($names -match 'all users') -or -not ($names -match 'Only for.*me')) { throw "Missing user and all-users choices: $names" }
+      # The page carries its own heading, not the license page's left behind.
+      $texts = @(foreach ($window in (Get-ProcessWindows $process)) { Find-Controls $window ([System.Windows.Automation.ControlType]::Text) } ) | ForEach-Object { $_.Current.Name }
+      if (-not ($texts -match '^Choose Installation Options$') -or ($texts -match 'License Agreement|review the license')) { throw "Wrong heading on the install-mode page: $($texts -join ' | ')" }
       Invoke-Button (Find-Button $process '^Next')
       $installButton = Find-Button $process '^Install$'
       if (Test-Path -LiteralPath $exe) { throw 'Installer wrote application files before Install was clicked.' }
