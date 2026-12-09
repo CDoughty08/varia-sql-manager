@@ -17,7 +17,12 @@ internal sealed class RuntimeAssemblyLoader
         this.locator = locator;
     }
 
-    public Assembly LoadBand(string band) => bandCache.GetOrAdd(band, locator.LoadBand);
+    public Assembly LoadBand(string band)
+    {
+        var assembly = bandCache.GetOrAdd(band, locator.LoadBand);
+        SsisAssemblyResolver.Shared.ActivateBand(band);
+        return assembly;
+    }
 
     public Type ResolveRequiredType(Assembly assembly, string fullTypeName)
     {

@@ -1251,8 +1251,8 @@ public static class Wave6HostAuditChecks
 
             // R2 #30: DtsPipelineComReflector.TryLoadCompanionAssembly falls back to SDK folder & verifies PublicKeyToken.
             {
-                var verifiedAsmName = new AssemblyName($"Microsoft.SqlServer.DTSPipelineWrap, Version=16.0.0.0, Culture=neutral, PublicKeyToken={WindowsManagedDtsLocator.PublicKeyToken}");
-                var bogusAsmName = new AssemblyName("Microsoft.SqlServer.DTSPipelineWrap, Version=16.0.0.0, Culture=neutral, PublicKeyToken=deadbeefdeadbeef");
+                var verifiedAsmName = new AssemblyName($"Microsoft.SqlServer.DTSPipelineWrap, Version=16.0.0.0, Culture=neutral, PublicKeyToken={WindowsManagedDtsLocator.PublicKeyToken}") { ProcessorArchitecture = ProcessorArchitecture.MSIL };
+                var bogusAsmName = new AssemblyName("Microsoft.SqlServer.DTSPipelineWrap, Version=16.0.0.0, Culture=neutral, PublicKeyToken=deadbeefdeadbeef") { ProcessorArchitecture = ProcessorArchitecture.MSIL };
                 var sentinelAsm = typeof(Wave6HostAuditChecks).Assembly;
                 var loaded = DtsPipelineComReflector.TryLoadCompanionAssembly(
                     "Microsoft.SqlServer.DTSPipelineWrap",

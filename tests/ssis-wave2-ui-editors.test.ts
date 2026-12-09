@@ -972,7 +972,6 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
         port: 47921,
         mode: 'userSession' as const,
         allowLanBind: false,
-        allow32BitRuntime: false,
         allowRemoteWinForms: false,
         allowExecuteProcess: false,
         maxConcurrentRuns: 2,

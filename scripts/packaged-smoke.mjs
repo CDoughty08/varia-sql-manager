@@ -72,6 +72,9 @@ if (!appImage) {
   if (process.platform === 'win32' && !existsSync(resolve(resources, 'ssis-host', 'Varia.SsisHost.exe'))) {
     throw new Error('Packaged Windows application is missing resources/ssis-host/Varia.SsisHost.exe.')
   }
+  if (process.platform === 'win32' && !existsSync(resolve(resources, 'ssis-host', 'Varia.SsisHost.exe.config'))) {
+    throw new Error('Packaged Windows application is missing resources/ssis-host/Varia.SsisHost.exe.config.')
+  }
 }
 
 // With --inspect fused off, Playwright's Electron launcher cannot attach to main; connect to Chromium's debugging port. A

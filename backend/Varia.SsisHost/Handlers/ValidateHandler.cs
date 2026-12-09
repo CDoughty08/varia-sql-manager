@@ -1246,6 +1246,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
 
             if (kind == "project")
             {
+                ManagedDtsPackageLoader.WarmExtensionRegistries(managedDts);
                 loadedProject = OpenProjectInMemory(managedDts, rawBytes, rawLength, packagePassword, eventsProxy);
                 if (loadedProject is null)
                     return ("failed", "Project.OpenProject(MemoryStream, AccessMode.Read) returned null.", "SSIS_RUNTIME_ERROR");

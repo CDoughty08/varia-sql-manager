@@ -194,17 +194,11 @@ internal static partial class SsisEngineParityLiveChecks
         var candidates = new List<string>();
         var pf64 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         if (string.IsNullOrWhiteSpace(pf64)) pf64 = @"C:\Program Files";
-        var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
-        if (string.IsNullOrWhiteSpace(pf86)) pf86 = @"C:\Program Files (x86)";
 
-        // Prefer 64-bit Program Files across ordered bands first, then 32-bit fallback.
+        // 64-bit Program Files across ordered bands only (x64-only).
         foreach (var ver in orderedFolders)
         {
             candidates.Add(Path.Combine(pf64, "Microsoft SQL Server", ver, "DTS", "Binn", "DTExec.exe"));
-        }
-        foreach (var ver in orderedFolders)
-        {
-            candidates.Add(Path.Combine(pf86, "Microsoft SQL Server", ver, "DTS", "Binn", "DTExec.exe"));
         }
 
         var effectivePath = pathEnv ?? Environment.GetEnvironmentVariable("PATH") ?? string.Empty;

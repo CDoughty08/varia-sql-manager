@@ -72,13 +72,13 @@ internal sealed class WindowsManagedDtsLocator : IManagedDtsLocator
     public static string StrongNameFor(string assemblyVersion) =>
         $"{ManagedDtsSimpleName}, Version={assemblyVersion}, Culture=neutral, PublicKeyToken={PublicKeyToken}";
 
-    /// <summary>Verifies an assembly identity matches Microsoft.SqlServer.ManagedDTS with the expected major version, PublicKeyToken, and x64-compatible architecture.</summary>
+    /// <summary>Verifies an assembly identity matches Microsoft.SqlServer.ManagedDTS with the expected major version, PublicKeyToken, and x64/MSIL architecture.</summary>
     public static bool IsVerifiedManagedDtsIdentity(AssemblyName? name, int expectedMajor)
     {
         if (name is null) return false;
         if (!string.Equals(name.Name, ManagedDtsSimpleName, StringComparison.Ordinal)) return false;
         if (name.Version is null || name.Version.Major != expectedMajor) return false;
-        if (name.ProcessorArchitecture == ProcessorArchitecture.X86) return false;
+        if (!SsisAssemblyResolver.IsCompatibleManagedArchitecture(name.ProcessorArchitecture)) return false;
         var token = name.GetPublicKeyToken();
         if (token is null || token.Length != 8) return false;
         var hex = BitConverter.ToString(token).Replace("-", string.Empty).ToLowerInvariant();
@@ -88,59 +88,70 @@ internal sealed class WindowsManagedDtsLocator : IManagedDtsLocator
     public IReadOnlyList<ManagedDtsBandInfo> ProbeBands()
     {
         var results = new List<ManagedDtsBandInfo>(SupportedBands.Length);
-        foreach (var (band, sqlVersion, assemblyVersion, majorVersion, sqlFolder) in SupportedBands)
+        using (SsisAssemblyResolver.Shared.BeginSuppressCoreRedirects())
         {
-            var strongName = StrongNameFor(assemblyVersion);
-            var loaded = tryLoadByFullName(strongName);
-            if (loaded is not null)
+            foreach (var (band, sqlVersion, assemblyVersion, majorVersion, sqlFolder) in SupportedBands)
             {
-                results.Add(new ManagedDtsBandInfo(
-                    band,
-                    sqlVersion,
-                    assemblyVersion,
-                    installed: true,
-                    loadedVersion: loaded.GetName().Version?.ToString() ?? assemblyVersion,
-                    location: SafeLocation(loaded)));
-                continue;
-            }
-            var sdkFile = findSdkFile(sqlFolder);
-            if (sdkFile is not null)
-            {
-                var identity = readAssemblyName(sdkFile);
-                if (IsVerifiedManagedDtsIdentity(identity, majorVersion))
+                var strongName = StrongNameFor(assemblyVersion);
+                var loaded = tryLoadByFullName(strongName);
+                if (loaded is not null)
                 {
-                    results.Add(new ManagedDtsBandInfo(
-                        band,
-                        sqlVersion,
-                        assemblyVersion,
-                        installed: true,
-                        loadedVersion: identity!.Version?.ToString() ?? assemblyVersion,
-                        location: sdkFile));
-                    continue;
+                    var loadedName = loaded.GetName();
+                    if (tryLoadByFullName != DefaultTryLoadByFullName || IsVerifiedManagedDtsIdentity(loadedName, majorVersion))
+                    {
+                        results.Add(new ManagedDtsBandInfo(
+                            band,
+                            sqlVersion,
+                            assemblyVersion,
+                            installed: true,
+                            loadedVersion: loadedName.Version?.ToString() ?? assemblyVersion,
+                            location: SafeLocation(loaded)));
+                        continue;
+                    }
                 }
+                var sdkFile = findSdkFile(sqlFolder);
+                if (sdkFile is not null)
+                {
+                    var identity = readAssemblyName(sdkFile);
+                    if (IsVerifiedManagedDtsIdentity(identity, majorVersion))
+                    {
+                        results.Add(new ManagedDtsBandInfo(
+                            band,
+                            sqlVersion,
+                            assemblyVersion,
+                            installed: true,
+                            loadedVersion: identity!.Version?.ToString() ?? assemblyVersion,
+                            location: sdkFile));
+                        continue;
+                    }
+                }
+                results.Add(new ManagedDtsBandInfo(band, sqlVersion, assemblyVersion, installed: false));
             }
-            results.Add(new ManagedDtsBandInfo(band, sqlVersion, assemblyVersion, installed: false));
         }
         return results;
     }
 
     public Assembly LoadBand(string band)
     {
-        foreach (var entry in SupportedBands)
+        using (SsisAssemblyResolver.Shared.BeginSuppressCoreRedirects())
         {
-            if (!string.Equals(entry.Band, band, StringComparison.Ordinal)) continue;
-            var strongName = StrongNameFor(entry.AssemblyVersion);
-            var loaded = tryLoadByFullName(strongName);
-            if (loaded is not null) return loaded;
-            var sdkFile = findSdkFile(entry.SqlFolder);
-            if (sdkFile is not null)
+            foreach (var entry in SupportedBands)
             {
-                var identity = readAssemblyName(sdkFile);
-                if (!IsVerifiedManagedDtsIdentity(identity, entry.MajorVersion))
-                    throw new BadImageFormatException($"SDK assembly at '{sdkFile}' failed ManagedDTS {entry.Band} x64 identity verification.");
-                return Assembly.LoadFrom(sdkFile);
+                if (!string.Equals(entry.Band, band, StringComparison.Ordinal)) continue;
+                var strongName = StrongNameFor(entry.AssemblyVersion);
+                var loaded = tryLoadByFullName(strongName);
+                if (loaded is not null && (tryLoadByFullName != DefaultTryLoadByFullName || IsVerifiedManagedDtsIdentity(loaded.GetName(), entry.MajorVersion)))
+                    return loaded;
+                var sdkFile = findSdkFile(entry.SqlFolder);
+                if (sdkFile is not null)
+                {
+                    var identity = readAssemblyName(sdkFile);
+                    if (!IsVerifiedManagedDtsIdentity(identity, entry.MajorVersion))
+                        throw new BadImageFormatException($"SDK assembly at '{sdkFile}' failed ManagedDTS {entry.Band} x64 identity verification.");
+                    return Assembly.LoadFrom(sdkFile);
+                }
+                throw new FileNotFoundException($"SQL Server {entry.SqlVersion} Integration Services runtime (ManagedDTS {entry.Band}) is not installed.");
             }
-            throw new FileNotFoundException($"SQL Server {entry.SqlVersion} Integration Services runtime (ManagedDTS {entry.Band}) is not installed.");
         }
         throw new ArgumentException($"Unsupported SSIS target band '{band}'. Expected 15.0, 16.0, or 17.0.", nameof(band));
     }
@@ -165,18 +176,25 @@ internal sealed class WindowsManagedDtsLocator : IManagedDtsLocator
 
     private static string? DefaultFindSdkFile(string sqlFolder)
     {
-        var roots = new[]
+        // Strictly x64 SQL Server band root — 32-bit SSIS installations are unsupported.
+        var bandRoot = SsisAssemblyResolver.DefaultResolveBandRoot(sqlFolder);
+        if (string.IsNullOrEmpty(bandRoot) || !Directory.Exists(bandRoot)) return null;
+        var candidate = Path.Combine(bandRoot, "SDK", "Assemblies", ManagedDtsSimpleName + ".dll");
+        if (!File.Exists(candidate)) return null;
+        try
         {
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
-        };
-        foreach (var root in roots)
-        {
-            if (string.IsNullOrEmpty(root)) continue;
-            var candidate = Path.Combine(root, "Microsoft SQL Server", sqlFolder, "SDK", "Assemblies", ManagedDtsSimpleName + ".dll");
-            if (File.Exists(candidate)) return candidate;
+            var canonicalRoot = RemoteHostPolicyGuard.CanonicalizeRealPath(bandRoot!);
+            var canonicalFile = RemoteHostPolicyGuard.CanonicalizeRealPath(candidate);
+            if (!SsisAssemblyResolver.IsContainedUnder(canonicalFile, canonicalRoot))
+                return null;
+            if (!SsisAssemblyResolver.IsValidX64OrAnyCpuManagedImage(canonicalFile))
+                return null;
+            return canonicalFile;
         }
-        return null;
+        catch
+        {
+            return null;
+        }
     }
 
     private static string? SafeLocation(Assembly assembly)

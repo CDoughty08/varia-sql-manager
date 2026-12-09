@@ -97,7 +97,6 @@ public sealed class RpcModeHandler : IDisposable
             Kind: "localCrossPlatform",
             Os: os,
             Arch: CurrentArchToken(),
-            Supports32BitRuntime: false,
             InstalledProviders: ["Microsoft.Data.SqlClient", "FlatFile", "ODBC"],
             SupportsWindowsAuth: OperatingSystem.IsWindows(),
             SupportsMsdtc: false,

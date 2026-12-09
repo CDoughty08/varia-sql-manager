@@ -292,7 +292,6 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
       os: localCaps.os,
       arch: localCaps.arch,
       ...(remoteCaps.ssisBand ? { ssisBand: remoteCaps.ssisBand } : {}),
-      supports32BitRuntime: remoteCaps.supports32BitRuntime,
       ...(mergedProviders.length > 0 ? { installedProviders: mergedProviders } : {}),
       ...(remoteCaps.installedExtensions ? { installedExtensions: remoteCaps.installedExtensions } : {}),
       ...(remoteCaps.installedTools ? { installedTools: remoteCaps.installedTools } : {}),

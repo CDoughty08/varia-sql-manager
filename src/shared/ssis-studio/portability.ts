@@ -63,7 +63,6 @@ export interface SsisExecutionTargetCapabilities {
   readonly os: SsisExecutionTargetOs
   readonly arch: string
   readonly ssisBand?: string
-  readonly supports32BitRuntime?: boolean
   readonly installedProviders?: readonly string[]
   readonly installedExtensions?: readonly string[]
   readonly installedTools?: readonly string[]

@@ -495,7 +495,6 @@ internal static class RemoteAppSessionChecks
     private sealed class StaticSessionEnvProbe(SessionEnvironmentInfo sessionEnv) : IHostEnvironmentProbe
     {
         public IReadOnlyList<SsisBandCapability> ProbeSsisBands() => [new SsisBandCapability("16.0", "SQL Server 2022", true, null)];
-        public bool Probe32BitRuntimeAvailable() => false;
         public IReadOnlyList<string> ProbeOleDbProviders() => [];
         public IReadOnlyList<string> ProbeInstalledExtensions(IReadOnlyList<SsisBandCapability> bands) => [];
         public bool ProbeMsdtcAvailable() => false;
