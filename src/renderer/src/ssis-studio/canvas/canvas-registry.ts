@@ -20,6 +20,10 @@ export interface SsisCanvasCommandHandler {
   zoomFit(): void
   zoomIn(): void
   zoomOut(): void
+  resetZoom?(): void
+  nudgeSelection?(dx: number, dy: number): void
+  runPackage?(): void
+  stopExecution?(): void
   autoLayout(): void
   renameSelected(nodeId?: string): void
   toggleDisable(nodeId?: string): void
@@ -128,6 +132,8 @@ export interface SsisDataFlowSlotProps {
   readonly onDirtyStateChange?: (hasDirty: boolean) => void
   readonly flushDirtySessionsRef?: { current: (() => Promise<boolean>) | null }
   readonly externalReloadSeq?: number
+  readonly onRunPackage?: () => void
+  readonly onStopExecution?: () => void
 }
 
 export type SsisDataFlowRenderer = (props: SsisDataFlowSlotProps) => ReactNode

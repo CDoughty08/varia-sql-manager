@@ -147,6 +147,8 @@ export interface RestoredSession {
   readonly activeWorkspace?: WorkspaceId
   /** Opaque one-time handle minted by Main after safely validating the previously open SSIS solution/project/package. */
   readonly ssisRestoreToken?: string
+  /** Safe display basename (never a filesystem path) for the SSIS workspace being restored, if any. */
+  readonly ssisRestoreName?: string
   readonly problems: readonly string[]
   /** The checkpoint is released once this page has reopened its tabs. */
   readonly restoreGeneration?: number

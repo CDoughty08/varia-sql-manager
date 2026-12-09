@@ -134,6 +134,75 @@ internal static class DtsLoadErrorFormatter
         return FormatLoadFailureSummary(ex, errorMessages, secretsToScrub);
     }
 
+    public static string? TryFormatDpapiFailure(
+        Exception? ex,
+        IReadOnlyList<string>? collectedErrorMessages = null,
+        IReadOnlyList<string>? secretsToScrub = null)
+    {
+        var isDpapi = false;
+        string? detectedHResult = null;
+
+        var current = ex;
+        for (var depth = 0; current is not null && depth < 5; depth++, current = current.InnerException)
+        {
+            if (IsDpapiMessage(current.Message))
+            {
+                isDpapi = true;
+                detectedHResult ??= TryExtractHResultHex(current, current.Message);
+                break;
+            }
+            var hr = TryExtractHResultHex(current);
+            if (string.Equals(hr, "0x8009000B", StringComparison.OrdinalIgnoreCase))
+            {
+                isDpapi = true;
+                detectedHResult = hr;
+                break;
+            }
+        }
+
+        if (!isDpapi && collectedErrorMessages is not null)
+        {
+            for (var i = 0; i < collectedErrorMessages.Count; i++)
+            {
+                var msg = collectedErrorMessages[i];
+                if (IsDpapiMessage(msg))
+                {
+                    isDpapi = true;
+                    detectedHResult ??= TryExtractHResultHex(ex, msg);
+                    break;
+                }
+            }
+        }
+
+        if (!isDpapi)
+            return null;
+
+        var hrSuffix = string.IsNullOrEmpty(detectedHResult) ? string.Empty : $" (HRESULT {detectedHResult})";
+        var formatted =
+            $"SSIS could not decrypt this UserKey (DPAPI) protected package on this Windows account{hrSuffix}. " +
+            "UserKey packages can only be opened under the same Windows user account and machine that created them, " +
+            "or re-saved in SSDT with EncryptSensitiveWithPassword or DontSaveSensitive.";
+        return ConnectionTestHandler.ScrubDiagnostics(formatted, secretsToScrub ?? Array.Empty<string>());
+    }
+
+    private static bool IsDpapiMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message)) return false;
+        var text = message!;
+        if (text.IndexOf("Key not valid for use in specified state", StringComparison.OrdinalIgnoreCase) >= 0)
+            return true;
+        if (text.IndexOf("0x8009000B", StringComparison.OrdinalIgnoreCase) >= 0)
+            return true;
+        if (text.IndexOf("The data protection operation was unsuccessful", StringComparison.OrdinalIgnoreCase) >= 0)
+            return true;
+        if (text.IndexOf("Failed to decrypt protected XML node", StringComparison.OrdinalIgnoreCase) >= 0
+            && (text.IndexOf("current user", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("user key", StringComparison.OrdinalIgnoreCase) >= 0
+                || text.IndexOf("DPAPI", StringComparison.OrdinalIgnoreCase) >= 0))
+            return true;
+        return false;
+    }
+
     public static string FormatLoadFailureSummary(
         Exception ex,
         IReadOnlyList<string> collectedErrorMessages,
@@ -145,6 +214,12 @@ internal static class DtsLoadErrorFormatter
             ? tie.InnerException
             : ex;
         var secrets = secretsToScrub ?? Array.Empty<string>();
+
+        var dpapiMessage = TryFormatDpapiFailure(effectiveEx, collectedErrorMessages, secrets);
+        if (dpapiMessage is not null)
+        {
+            return dpapiMessage;
+        }
 
         var interpolated = new List<string>();
         if (collectedErrorMessages is not null)
@@ -741,7 +816,8 @@ internal sealed class ValidateHandler : ISsisHostHandler
             "packageXmlBase64",
             "packageEntryName",
             "packagePassword",
-            "targetBand");
+            "targetBand",
+            "allowUserKey");
         context.Token.ThrowIfCancellationRequested();
 
         // Defense-in-depth Workspace Trust gate inside Varia.SsisHost.
@@ -763,6 +839,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
         var targetBand = ParamValidation.OptionalString(parameters, "targetBand", 3, 16) ?? WindowsManagedDtsLocator.ResolveDefaultBand();
         if (targetBand != "15.0" && targetBand != "16.0" && targetBand != "17.0")
             throw new RequestException("INVALID_PARAMS", "Parameter 'targetBand' must be 15.0, 16.0, or 17.0.");
+        var requestedAllowUserKey = MetadataRefreshHandler.ParseOptionalAllowUserKey(parameters);
 
         if (kind == "project" && string.IsNullOrEmpty(packageEntryName))
             throw new RequestException("INVALID_PARAMS", "Project validation requires 'packageEntryName'.");
@@ -803,6 +880,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
             context.Token.ThrowIfCancellationRequested();
 
             var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
+            var allowLocalUserKey = MetadataRefreshHandler.ResolveAllowLocalUserKey(requestedAllowUserKey, effectivePolicy);
 
             string? standaloneXml = null;
             if (kind == "package")
@@ -811,8 +889,12 @@ internal sealed class ValidateHandler : ISsisHostHandler
                 if (standaloneXml.Length > 0 && standaloneXml[0] == '\uFEFF')
                     standaloneXml = standaloneXml.Substring(1);
 
-                // Fail closed on UserKey (1/4) or locked password-protected standalone packages.
-                MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(standaloneXml, packagePassword);
+                // Fail closed on UserKey (1/4) when not explicitly forwarded to local Windows DPAPI, or on locked password-protected standalone packages.
+                MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(
+                    standaloneXml,
+                    packagePassword,
+                    allowLocalUserKey: allowLocalUserKey,
+                    operationLabel: "validating package");
 
                 // H3: Enforce remote-host AllowedRoots & AllowExecuteProcess before loading ManagedDTS.
                 RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(standaloneXml, effectivePolicy, allowEncryptedForPostLoadValidation: true);
@@ -820,7 +902,13 @@ internal sealed class ValidateHandler : ISsisHostHandler
             else
             {
                 // Defense-in-depth fail-closed DPAPI UserKey (1/4) validation on .ispac @Project.manifest & target .dtsx.
-                ValidateProjectArchiveEncryptionFailClosed(ownedBytes, ownedLength, packageEntryName!, packagePassword);
+                ValidateProjectArchiveEncryptionFailClosed(
+                    ownedBytes,
+                    ownedLength,
+                    packageEntryName!,
+                    packagePassword,
+                    allowLocalUserKey: allowLocalUserKey,
+                    operationLabel: "validating package");
 
                 if (effectivePolicy.RemoteHostPolicyActive)
                 {
@@ -923,7 +1011,9 @@ internal sealed class ValidateHandler : ISsisHostHandler
         int rawLength,
         string packageEntryName,
         string? packagePassword,
-        long cumulativeByteLimit = MaxCumulativeArchiveBytes)
+        long cumulativeByteLimit = MaxCumulativeArchiveBytes,
+        bool allowLocalUserKey = false,
+        string operationLabel = "validating package")
     {
         try
         {
@@ -969,11 +1059,20 @@ internal sealed class ValidateHandler : ISsisHostHandler
                 if (isTargetPkg)
                 {
                     foundTargetPackage = true;
-                    MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(xml, packagePassword);
+                    MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(
+                        xml,
+                        packagePassword,
+                        allowLocalUserKey: allowLocalUserKey,
+                        operationLabel: operationLabel);
                 }
                 else
                 {
-                    ValidateXmlEntryNoUserKeyFailClosed(xml, entryName, packagePassword);
+                    ValidateXmlEntryNoUserKeyFailClosed(
+                        xml,
+                        entryName,
+                        packagePassword,
+                        allowLocalUserKey: allowLocalUserKey,
+                        operationLabel: operationLabel);
                 }
             }
 
@@ -1025,7 +1124,12 @@ internal sealed class ValidateHandler : ISsisHostHandler
         }
     }
 
-    private static void ValidateXmlEntryNoUserKeyFailClosed(string xml, string entryName, string? packagePassword)
+    private static void ValidateXmlEntryNoUserKeyFailClosed(
+        string xml,
+        string entryName,
+        string? packagePassword,
+        bool allowLocalUserKey = false,
+        string operationLabel = "validating package")
     {
         var settings = new XmlReaderSettings
         {
@@ -1090,23 +1194,23 @@ internal sealed class ValidateHandler : ISsisHostHandler
             throw new RequestException("INVALID_PARAMS", $"Project archive entry '{entryName}' XML is malformed: " + ex.Message);
         }
 
-        if (IsUserKeyToken(protectionLevelRaw) || hasEncryptedDataWithoutSalt)
-        {
-            throw new RequestException(
-                "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
-                $"Validation fails closed on UserKey (DPAPI) encrypted project entry '{entryName}'.");
-        }
-
         var prot = (protectionLevelRaw ?? string.Empty).Trim();
         var isPasswordProtected = prot == "2" || prot == "3"
             || prot.Equals("EncryptSensitiveWithPassword", StringComparison.OrdinalIgnoreCase)
             || prot.Equals("EncryptAllWithPassword", StringComparison.OrdinalIgnoreCase);
 
+        if (!allowLocalUserKey && (IsUserKeyToken(protectionLevelRaw) || (hasEncryptedDataWithoutSalt && !isPasswordProtected)))
+        {
+            throw new RequestException(
+                "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"Operation fails closed on UserKey (DPAPI) encrypted project entry '{entryName}' while {operationLabel}.");
+        }
+
         if ((isPasswordProtected || hasPasswordEncryptedData) && string.IsNullOrEmpty(packagePassword))
         {
             throw new RequestException(
                 "SSIS_INVALID_PASSWORD",
-                $"Password-protected project entry '{entryName}' requires an unlocked session password before validation.");
+                $"Password-protected project entry '{entryName}' requires an unlocked session password before {operationLabel}.");
         }
     }
 

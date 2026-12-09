@@ -34,6 +34,7 @@ export interface HostValidateStandaloneParams {
   readonly targetBand: SsisHostTargetBand
   readonly packageXml: string
   readonly packagePassword?: string
+  readonly allowUserKey?: boolean
 }
 
 export interface HostValidateProjectParams {
@@ -44,6 +45,7 @@ export interface HostValidateProjectParams {
   readonly targetBand: SsisHostTargetBand
   readonly ispacBytes: Uint8Array
   readonly packagePassword?: string
+  readonly allowUserKey?: boolean
 }
 
 export interface SsisHostValidateClientDeps {
@@ -96,6 +98,7 @@ export class SsisHostValidateClient {
           kind: 'package',
           stageId: staged.stageId,
           ...(params.packagePassword ? { packagePassword: params.packagePassword } : {}),
+          ...(params.allowUserKey ? { allowUserKey: true } : {}),
           targetBand: effectiveBand
         }
       } else {
@@ -104,6 +107,7 @@ export class SsisHostValidateClient {
           kind: 'package',
           packageXmlBase64: xmlBytes.toString('base64'),
           ...(params.packagePassword ? { packagePassword: params.packagePassword } : {}),
+          ...(params.allowUserKey ? { allowUserKey: true } : {}),
           targetBand: effectiveBand
         }
       }
@@ -142,6 +146,7 @@ export class SsisHostValidateClient {
         stageId: staged.stageId,
         packageEntryName: params.packageEntryName,
         ...(params.packagePassword ? { packagePassword: params.packagePassword } : {}),
+        ...(params.allowUserKey ? { allowUserKey: true } : {}),
         targetBand: effectiveBand
       }, {
         generation: staged.generation,

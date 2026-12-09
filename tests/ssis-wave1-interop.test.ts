@@ -510,7 +510,7 @@ describe('H-26: Edit Delete / Select All routing for non-SQL Monaco editors and 
       isContentEditable: false,
       focus: () => {},
       matches: (sel: string) => !!opts.textInput && sel.includes('input'),
-      closest: (sel: string) => (opts.canvas && sel === '[data-ssis-canvas="true"]' ? {} : null)
+      closest: (sel: string) => (opts.canvas && sel.includes('[data-ssis-canvas="true"]') ? {} : null)
     })
     const mockDoc: { activeElement: unknown } = { activeElement: makeMockEl({ canvas: true }) }
     vi.spyOn(windows, 'activeDocument').mockReturnValue(mockDoc as unknown as Document)

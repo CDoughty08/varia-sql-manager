@@ -28,10 +28,13 @@ import type {
 import { applyRemoteWinFormsEvent, type RemoteWinFormsSessionView } from './RemoteWinFormsModal'
 import type { ApiResult, OpenSsisLaunchFile, SsisStudioApi, VariaApi } from '../../../shared/contracts'
 import type {
+  SsisCreatePackageInput,
   SsisCreateProjectInput,
+  SsisDuplicatePackageInput,
   SsisPickedFolder,
   SsisProjectSummary,
   SsisRecentView,
+  SsisRenamePackageInput,
   SsisSetSecretInput,
   SsisUnlockProjectInput,
   SsisUnlockProjectResult,
@@ -291,6 +294,8 @@ export interface SsisStudioSnapshot {
   readonly recent: readonly SsisRecentView[]
   readonly vault: SsisVaultListResult
   readonly busy: boolean
+  /** Display name of the SSIS workspace currently being restored via Hot Exit, or null when idle. */
+  readonly restoringWorkspaceName: string | null
   readonly error: string
   readonly notice: string
   readonly filter: string
@@ -310,6 +315,18 @@ export interface SsisStudioSnapshot {
   readonly remoteWinFormsSession: RemoteWinFormsSessionView | null
   readonly newProjectModalOpen: boolean
   readonly newProjectMode: 'newSolution' | 'addToSolution'
+  readonly packageNameModal: {
+    readonly mode: 'create' | 'rename'
+    readonly projectId: string
+    readonly packageId?: string
+    readonly initialName: string
+  } | null
+  readonly deleteConfirmModal: (
+    | { readonly kind: 'package'; readonly projectId: string; readonly packageId: string; readonly name: string }
+    | { readonly kind: 'connection'; readonly input: SsisDeleteConnectionManagerInput; readonly name: string }
+  ) | null
+  readonly folderToggleRequest: { readonly seq: number; readonly key: string } | null
+  readonly openVariablesRequest: { readonly seq: number; readonly projectId?: string; readonly packageId: string; readonly packageName: string } | null
   readonly dirtyDocuments: readonly SsisDirtyDocument[]
   readonly activeTab: 'overview' | 'connections'
   readonly connectionsByProject: Readonly<Record<string, readonly SsisConnectionManagerView[]>>
@@ -510,6 +527,37 @@ function unwrap<T>(result: ApiResult<T>): T {
   return result.value
 }
 
+/**
+ * Deterministic fingerprint of the workspace fields that govern connection, shared-script,
+ * and blueprint refreshes. Prevents duplicate post-open refreshes when Main pushes
+ * `onWorkspaceChanged` right before the IPC invoke resolves with the identical snapshot.
+ */
+function workspaceRefreshSignature(workspace: SsisWorkspaceSnapshot): string {
+  if (workspace.kind === 'none') return 'none'
+  const stand = workspace.standalonePackage
+    ? `${workspace.standalonePackage.id}:${workspace.standalonePackage.protectionLevel}`
+    : ''
+  const projects = (workspace.projects ?? []).map(p => (
+    `${p.id}:${p.state}:${p.trusted ? 1 : 0}:${p.vaultUnlocked ? 1 : 0}:`
+    + `${(p.packages ?? []).map(pkg => pkg.id).join(',')}:`
+    + `${(p.connectionManagers ?? []).map(cm => cm.id).join(',')}:`
+    + `${(p.externalScripts ?? []).map(s => s.id).join(',')}`
+  )).join('|')
+  return `${workspace.kind}|${workspace.solutionId ?? ''}|${workspace.trusted ? 1 : 0}|${stand}|${projects}`
+}
+
+/** Yields until Chromium finishes painting the current frame (and queues a macrotask) so heavy startup I/O never blocks first paint. */
+function waitForNextPaint(): Promise<void> {
+  if (typeof requestAnimationFrame !== 'function') {
+    return Promise.resolve()
+  }
+  return new Promise(resolve => {
+    requestAnimationFrame(() => {
+      setTimeout(resolve, 0)
+    })
+  })
+}
+
 class SsisContextStore extends SnapshotStore<SsisStudioContextState> {
   set(next: SsisStudioContextState): void { this.publish(next) }
   dispose(): void { this.clearListeners() }
@@ -523,6 +571,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   private disposed = false
   private workspaceEverOpened = false
   private busyCount = 0
+  private restoreSeq = 0
+  private lastRefreshSignature: string | null = null
   private connectionsRefreshSeq = 0
   private extensionsSeq = 0
   private searchSeq = 0
@@ -575,6 +625,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       recent: [],
       vault: emptyVault,
       busy: false,
+      restoringWorkspaceName: null,
       error: '',
       notice: '',
       filter: '',
@@ -591,6 +642,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       remoteWinFormsSession: null,
       newProjectModalOpen: false,
       newProjectMode: 'newSolution',
+      packageNameModal: null,
+      deleteConfirmModal: null,
+      folderToggleRequest: null,
+      openVariablesRequest: null,
       dirtyDocuments: [],
       activeTab: 'overview',
       connectionsByProject: {},
@@ -1082,7 +1137,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         pendingNavigationTarget: null,
         semanticDiffOpen: false,
         semanticDiffTarget: null
-      } : {})
+      } : {}),
+      ...(!workspaceCleared && current.restoringWorkspaceName !== null ? { restoringWorkspaceName: null } : {})
     })
     const solutionOpen = workspace.kind !== 'none'
     const trusted = workspace.trusted
@@ -1090,13 +1146,22 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     if (prevContext.solutionOpen !== solutionOpen || prevContext.trusted !== trusted) {
       this.contextStore.set({ solutionOpen, trusted })
     }
-    if (!workspaceCleared && this.api.ssisStudio?.listConnections) {
+    if (workspaceCleared) {
+      this.lastRefreshSignature = null
+      return
+    }
+    const refreshSig = workspaceRefreshSignature(workspace)
+    if (refreshSig === this.lastRefreshSignature) {
+      return
+    }
+    this.lastRefreshSignature = refreshSig
+    if (this.api.ssisStudio?.listConnections) {
       void this.refreshConnectionsForWorkspace(workspace)
     }
-    if (!workspaceCleared && this.api.ssisStudio?.listSharedScripts) {
+    if (this.api.ssisStudio?.listSharedScripts) {
       void this.refreshSharedScripts()
     }
-    if (!workspaceCleared && this.api.ssisStudio?.listBlueprints) {
+    if (this.api.ssisStudio?.listBlueprints) {
       void this.refreshBlueprints()
     }
   }
@@ -1513,6 +1578,191 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   showNotice(notice: string): void { this.patch({ notice }) }
   setActiveTab(activeTab: 'overview' | 'connections'): void { this.patch({ activeTab }) }
 
+  openNewPackageModal(projectId: string): void {
+    this.workspace?.switchTo('ssis')
+    this.patch({
+      packageNameModal: { mode: 'create', projectId, initialName: '' },
+      error: ''
+    })
+  }
+
+  openRenamePackageModal(projectId: string, packageId: string, currentName: string): void {
+    this.workspace?.switchTo('ssis')
+    this.patch({
+      packageNameModal: { mode: 'rename', projectId, packageId, initialName: currentName },
+      error: ''
+    })
+  }
+
+  closePackageNameModal(): void {
+    this.patch({ packageNameModal: null })
+  }
+
+  requestDeletePackage(projectId: string, packageId: string, name: string): void {
+    this.workspace?.switchTo('ssis')
+    this.patch({ deleteConfirmModal: { kind: 'package', projectId, packageId, name }, error: '' })
+  }
+
+  requestDeleteConnection(input: SsisDeleteConnectionManagerInput, name: string): void {
+    this.workspace?.switchTo('ssis')
+    this.patch({ deleteConfirmModal: { kind: 'connection', input, name }, error: '' })
+  }
+
+  closeDeleteConfirmModal(): void {
+    this.patch({ deleteConfirmModal: null })
+  }
+
+  async confirmDeleteModal(): Promise<void> {
+    const modal = this.getSnapshot().deleteConfirmModal
+    if (!modal) return
+    this.patch({ deleteConfirmModal: null })
+    if (modal.kind === 'package') {
+      await this.deletePackage(modal.projectId, modal.packageId, modal.name)
+    } else {
+      await this.deleteConnection(modal.input)
+    }
+  }
+
+  requestToggleFolder(key: string): void {
+    const prev = this.getSnapshot().folderToggleRequest
+    this.patch({ folderToggleRequest: { seq: (prev?.seq ?? 0) + 1, key } })
+  }
+
+  requestOpenPackageVariables(projectId: string | undefined, packageId: string, packageName: string): void {
+    const prev = this.getSnapshot().openVariablesRequest
+    this.workspace?.switchTo('ssis')
+    this.patch({
+      openVariablesRequest: {
+        seq: (prev?.seq ?? 0) + 1,
+        ...(projectId ? { projectId } : {}),
+        packageId,
+        packageName
+      }
+    })
+  }
+
+  async refreshProject(projectId: string): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.refreshProject) return
+    await this.runBusy(async () => {
+      const workspace = unwrap(await ssis.refreshProject!(projectId))
+      this.applyWorkspace(workspace)
+      await this.refreshConnections(projectId)
+      this.patch({ notice: 'Refreshed project items.' })
+    })
+  }
+
+  async createPackage(input: SsisCreatePackageInput): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.createPackage) return
+    await this.runBusy(async () => {
+      const res = unwrap(await ssis.createPackage!(input))
+      this.applyWorkspace(res.workspace)
+      this.patch({
+        packageNameModal: null,
+        deleteConfirmModal: null,
+        selectedNodeKey: `pkg:${input.projectId}:${res.packageId}`,
+        notice: `Created package "${res.packageName}".`
+      })
+      this.openPackage({ id: res.packageId, name: res.packageName, projectId: input.projectId })
+    })
+  }
+
+  async addExistingPackage(projectId: string): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.addExistingPackageDialog) return
+    await this.runBusy(async () => {
+      const res = unwrap(await ssis.addExistingPackageDialog!(projectId))
+      if (!res) return
+      this.applyWorkspace(res.workspace)
+      this.patch({
+        selectedNodeKey: `pkg:${projectId}:${res.packageId}`,
+        notice: `Added package "${res.packageName}".`
+      })
+      this.openPackage({ id: res.packageId, name: res.packageName, projectId })
+    })
+  }
+
+  async renamePackage(input: SsisRenamePackageInput): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.renamePackage) return
+    const wasOpen = this.getSnapshot().openPackages.some(p => p.id === input.packageId)
+    await this.runBusy(async () => {
+      const res = unwrap(await ssis.renamePackage!(input))
+      this.applyWorkspace(res.workspace)
+      this.patch({
+        packageNameModal: null,
+        deleteConfirmModal: null,
+        selectedNodeKey: `pkg:${input.projectId}:${res.packageId}`,
+        notice: `Renamed package to "${res.packageName}".`
+      })
+      if (wasOpen) {
+        this.openPackage({ id: res.packageId, name: res.packageName, projectId: input.projectId })
+      }
+    })
+  }
+
+  async duplicatePackage(input: SsisDuplicatePackageInput): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.duplicatePackage) return
+    await this.runBusy(async () => {
+      const res = unwrap(await ssis.duplicatePackage!(input))
+      this.applyWorkspace(res.workspace)
+      this.patch({
+        selectedNodeKey: `pkg:${input.projectId}:${res.packageId}`,
+        notice: `Duplicated package as "${res.packageName}".`
+      })
+    })
+  }
+
+  async deletePackage(projectId: string, packageId: string, packageName: string): Promise<boolean> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.deletePackage) return false
+    let deleted = false
+    await this.runBusy(async () => {
+      const res = unwrap(await ssis.deletePackage!({ projectId, packageId }))
+      this.applyWorkspace(res.workspace)
+      this.patch({ notice: `Deleted package "${packageName}".` })
+      deleted = true
+    })
+    return deleted
+  }
+
+  async setEntryPointPackage(projectId: string, packageId: string, packageName?: string): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.setEntryPointPackage) return
+    await this.runBusy(async () => {
+      const workspace = unwrap(await ssis.setEntryPointPackage!({ projectId, packageId }))
+      this.applyWorkspace(workspace)
+      this.patch({ notice: packageName ? `Set "${packageName}" as project entry point.` : 'Updated project entry point.' })
+    })
+  }
+
+  async resolveConnectionView(projectId: string, connectionSummaryId: string): Promise<SsisConnectionManagerView | undefined> {
+    const matchFromList = (list: readonly SsisConnectionManagerView[]): SsisConnectionManagerView | undefined => {
+      const direct = list.find(c => c.id === connectionSummaryId)
+      if (direct) return direct
+      const project = this.projectById(projectId)
+      const summary = project?.connectionManagers.find(c => c.id === connectionSummaryId)
+      if (!summary) return undefined
+      const relLower = summary.relativePath.replaceAll('\\', '/').toLowerCase()
+      return list.find(c =>
+        c.scope === 'project' && (
+          (c.relativePath && c.relativePath.replaceAll('\\', '/').toLowerCase() === relLower)
+          || c.name.toLowerCase() === summary.name.toLowerCase()
+        )
+      )
+    }
+    const existing = this.getSnapshot().connectionsByProject[projectId]
+    if (existing) {
+      const found = matchFromList(existing)
+      if (found) return found
+    }
+    await this.refreshConnections(projectId)
+    const refreshed = this.getSnapshot().connectionsByProject[projectId] ?? []
+    return matchFromList(refreshed)
+  }
+
   openConnectionsTab(): void {
     this.workspace?.switchTo('ssis')
     this.patch({ activeTab: 'connections', error: '' })
@@ -1742,9 +1992,14 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   openPackage(pkg: SsisOpenPackageRef): void {
     this.workspace?.switchTo('ssis')
     const cur = this.getSnapshot()
-    const exists = cur.openPackages.some(item => item.id === pkg.id)
+    const existing = cur.openPackages.find(item => item.id === pkg.id)
+    const openPackages = existing
+      ? (existing.name === pkg.name && existing.projectId === pkg.projectId
+          ? cur.openPackages
+          : cur.openPackages.map(item => (item.id === pkg.id ? pkg : item)))
+      : [...cur.openPackages, pkg]
     this.patch({
-      openPackages: exists ? cur.openPackages : [...cur.openPackages, pkg],
+      openPackages,
       activePackageId: pkg.id,
       activePanelId: `ssis-pkg-${pkg.id}`,
       packageActivationSeq: cur.packageActivationSeq + 1
@@ -2010,7 +2265,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   /** Reopens the previously open SSIS solution/project/package from a Hot-Exit opaque token validated by Main. */
-  async restoreSessionWorkspace(token: string): Promise<void> {
+  async restoreSessionWorkspace(token: string, displayName?: string): Promise<void> {
     const ssis = this.api.ssisStudio
     if (!ssis || this.disposed || !token) return
     const discard = () => {
@@ -2028,7 +2283,16 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       discard()
       return
     }
+    const seq = ++this.restoreSeq
+    const label = displayName?.trim() || 'SSIS workspace'
+    this.patch({ restoringWorkspaceName: label })
     try {
+      // Yield until the first frame paints the app shell and restoring banner before starting disk/XML work.
+      await waitForNextPaint()
+      if (this.disposed || this.restoreSeq !== seq || this.getSnapshot().workspace.kind !== 'none') {
+        discard()
+        return
+      }
       const res = await ssis.restoreSessionWorkspace(token)
       if (this.disposed) return
       if (!res.ok) {
@@ -2043,6 +2307,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       }
     } catch {
       // Lightweight Hot-Exit restore failures degrade cleanly without blocking startup.
+    } finally {
+      if (!this.disposed && this.restoreSeq === seq && this.getSnapshot().restoringWorkspaceName !== null) {
+        this.patch({ restoringWorkspaceName: null })
+      }
     }
   }
 
@@ -4466,6 +4734,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.restoreSeq += 1
+    this.lastRefreshSignature = null
     this.cancelPendingExecFlush()
     this.pendingExecEvents.length = 0
     this.shadowSnapshot = null

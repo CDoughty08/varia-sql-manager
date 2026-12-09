@@ -463,7 +463,17 @@ export default function ProjectParamsTab({
         <p>Unlock {projectName} from Solution Explorer before viewing or editing project parameters.</p>
       </div>
     </div> : <div className="ssis-grid-scroll">
-      <table className="ssis-studio-grid" aria-label="Project Parameters grid">
+      <table className="ssis-studio-grid ssis-params-grid" aria-label="Project Parameters grid">
+        <colgroup>
+          <col className="ssis-col-param-name" />
+          <col className="ssis-col-param-type" />
+          <col className="ssis-col-param-value" />
+          <col className="ssis-col-param-flag" />
+          <col className="ssis-col-param-flag" />
+          <col className="ssis-col-param-override" />
+          <col className="ssis-col-param-desc" />
+          <col className="ssis-col-actions" />
+        </colgroup>
         <thead>
           <tr>
             <th>Parameter Name</th>
@@ -516,7 +526,7 @@ export default function ProjectParamsTab({
                   {isEditingSecret ? <div className="ssis-secret-editor">
                     <input
                       type="password"
-                      className="ui-field ssis-grid-input"
+                      className="ui-field ssis-grid-input ssis-val-input"
                       aria-label={`New secret value for ${row.name}`}
                       placeholder="Write-only secret…"
                       autoComplete="new-password"
@@ -578,7 +588,7 @@ export default function ProjectParamsTab({
                   <option value="True">True</option>
                 </select> : <input
                   type="text"
-                  className="ui-field ssis-grid-input"
+                  className="ui-field ssis-grid-input ssis-val-input"
                   aria-label={`Value for ${row.name}`}
                   value={row.value ?? ''}
                   onChange={event => updateRow(row.localKey, { value: event.target.value, hasValue: event.target.value.length > 0 })}

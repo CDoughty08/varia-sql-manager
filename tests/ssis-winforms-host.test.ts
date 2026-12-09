@@ -521,4 +521,77 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
     const inflated = gunzipSync(Buffer.from(String(receivedApplyParams!.packageXmlGzipBase64), 'base64')).toString('utf8')
     expect(inflated).toBe(largeXml)
   })
+
+  it('forwards unlocked project packagePassword and local allowUserKey through SsisWinFormsService and WinFormsModalCoordinator', async () => {
+    const receivedOpenParams: Record<string, unknown>[] = []
+    const receivedReadParams: Record<string, unknown>[] = []
+    const receivedApplyParams: Record<string, unknown>[] = []
+    const pkgXml = '<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ProtectionLevel="2" DTS:ObjectName="EncryptedPkg" />'
+    const updatedXml = '<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ProtectionLevel="2" DTS:ObjectName="EncryptedPkg" DTS:Description="Edited" />'
+
+    const coordinator = new WinFormsModalCoordinator({
+      host: {
+        supported: true,
+        probe: async () => ({
+          supported: true,
+          arch: 'x64',
+          runtime: 'mock',
+          dpapiAvailable: true,
+          staReady: true,
+          bands: [{ band: '16.0', sqlVersion: '2022', installed: true }]
+        }),
+        stageSnapshot: vi.fn(async () => ({ stageId: 'stage-enc', generation: 1, bytes: pkgXml.length, sha256: 'abc' })),
+        openWinForms: async params => {
+          receivedOpenParams.push(params as unknown as Record<string, unknown>)
+          return { changed: true, cancelled: false, dialogResult: 'OK', updatedXml }
+        },
+        bringWinFormsToFront: vi.fn(),
+        stop: vi.fn()
+      }
+    })
+
+    const service = new SsisWinFormsService({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-enc',
+          projectId: 'proj-enc',
+          projectKey: 'proj-key-enc',
+          solutionSessionId: 'sol-enc',
+          canonicalRoot: 'C:\\trusted',
+          canonicalPath: 'C:\\trusted\\EncryptedPkg.dtsx',
+          relativePath: 'EncryptedPkg.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }),
+        getUnlockedProjectPassword: projectId => (projectId === 'proj-enc' ? 'UnlockedSecret!42' : undefined),
+        invokeBackend: (async (method: string, params: Record<string, unknown>) => {
+          if (method === 'ssisStudio.readPackageXml') {
+            receivedReadParams.push(params)
+            return { packageName: 'EncryptedPkg', protectionLevel: 'EncryptSensitiveWithPassword', cleanGitMode: true, packageXml: pkgXml }
+          }
+          if (method === 'ssisStudio.applyPackageXml') {
+            receivedApplyParams.push(params)
+            return { saved: true, executableCount: 1, protectionLevel: 'EncryptSensitiveWithPassword' }
+          }
+          throw new Error(`Unexpected method ${method}`)
+        }) as never,
+        updatePackageMetadata: vi.fn()
+      },
+      trust: { isTrusted: async () => true },
+      coordinator,
+      hostSupported: () => true
+    })
+
+    const res = await service.open({
+      packageId: 'pkg-enc',
+      targetKind: 'task',
+      taskName: 'Execute SQL Task',
+      targetTypeLabel: 'Execute SQL Task'
+    })
+
+    expect(res).toMatchObject({ supported: true, changed: true, cancelled: false, executableCount: 1 })
+    expect(receivedReadParams[0]?.allowUserKeyForLocalHost).toBe(true)
+    expect(receivedApplyParams[0]?.allowUserKeyForLocalHost).toBe(true)
+    expect(receivedOpenParams[0]?.packagePassword).toBe('UnlockedSecret!42')
+    expect(receivedOpenParams[0]?.allowUserKey).toBe(true)
+  })
 })

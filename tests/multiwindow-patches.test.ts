@@ -6,6 +6,7 @@ import {
   patchDockviewMultiWindow,
   patchMonacoDom,
   patchMonacoDomStylesheets,
+  patchMonacoHoverService,
   patchMonacoStandaloneLayoutService,
   patchMonacoStandaloneServices,
   patchedDockviewMultiWindow,
@@ -17,7 +18,8 @@ const monacoFiles = {
   dom: 'node_modules/monaco-editor/esm/vs/base/browser/dom.js',
   domStylesheets: 'node_modules/monaco-editor/esm/vs/base/browser/domStylesheets.js',
   standaloneServices: 'node_modules/monaco-editor/esm/vs/editor/standalone/browser/standaloneServices.js',
-  standaloneLayoutService: 'node_modules/monaco-editor/esm/vs/editor/standalone/browser/standaloneLayoutService.js'
+  standaloneLayoutService: 'node_modules/monaco-editor/esm/vs/editor/standalone/browser/standaloneLayoutService.js',
+  hoverService: 'node_modules/monaco-editor/esm/vs/platform/hover/browser/hoverService.js'
 } as const
 
 const dockviewFile = 'node_modules/dockview-core/dist/package/main.esm.mjs'
@@ -91,6 +93,14 @@ describe('multi-window Vite patches', () => {
     expect(() => patchMonacoStandaloneLayoutService(raw.replace('return this.activeContainer;', 'drifted'))).toThrow(/patchMonacoStandaloneLayoutService\(getContainer\)/)
   })
 
+  it('patches Monaco 0.58 hoverService.js container to avoid split-pane overflow clipping and fails closed on drift', () => {
+    const raw = readFileSync(monacoFiles.hoverService, 'utf8')
+    const patched = patchMonacoHoverService(raw)
+    expect(patched).toContain("targetElement?.closest?.('[aria-modal=\"true\"]')?.parentElement")
+    expect(patched).toContain('getWindow(targetElement).document?.body')
+    expect(() => patchMonacoHoverService(raw.replace('this._layoutService.getContainer(getWindow(targetElement))', 'drifted'))).toThrow(/patchMonacoHoverService\(container\)/)
+  })
+
   it('patches Dockview 8.9.0 main.esm.mjs for popout windows and fails closed on every anchor', () => {
     const raw = readFileSync(dockviewFile, 'utf8')
     const patched = patchDockviewMultiWindow(raw)
@@ -147,6 +157,7 @@ describe('multi-window Vite patches', () => {
       `export { createStyleSheet } from ${JSON.stringify(resolve(monacoFiles.domStylesheets))}`,
       `export { StandaloneServices } from ${JSON.stringify(resolve(monacoFiles.standaloneServices))}`,
       `export { EditorScopedLayoutService } from ${JSON.stringify(resolve(monacoFiles.standaloneLayoutService))}`,
+      `export { HoverService } from ${JSON.stringify(resolve(monacoFiles.hoverService))}`,
       'export const useRegisterWindow = () => monacoDom.registerWindow'
     ].join('\n')
 
@@ -170,6 +181,7 @@ describe('multi-window Vite patches', () => {
       expect(code).toMatch(/\(\{\s*window\s*:\s*([\w$]+)\s*,\s*disposables\s*:\s*([\w$]+)\s*\}\)\s*=>\s*\{\s*if\s*\(\1\s*(?:!==\s*[\w$]+\)|===\s*[\w$]+\)\s*return;)\s*for\s*\(\s*(?:const|let)\s*\[\s*([\w$]+)\s*,\s*([\w$]+)\s*\]\s*of\s+[\w$]+\s*\)\s*\2\.add\([\w$]+\(\3,\s*\4,\s*\1\)\)/)
       expect(code).toMatch(/_documentHasFocus\(\)\{return\s+[\w$]+\(\)\.hasFocus\(\)\}/)
       expect(code).toMatch(/getContainer\(([\w$]+)\)\{if\(!\1\)return\s+this\.activeContainer;/)
+      expect(code).toMatch(/\.closest\?\.\(["'`]\[aria-modal="true"\]["'`]\)\?\.parentElement\?\?[\w$]+\([\w$]+\)\.document\?\.body/)
     }, 120_000)
 
     it('fails closed in generateBundle if Monaco transforms are skipped or Monaco is absent from bundle', async () => {
@@ -209,6 +221,9 @@ describe('multi-window Vite patches', () => {
 
       const skipLayoutOnly = monacoPluginWithCustomTransform(cleanId => (cleanId.endsWith('/monaco-editor/esm/vs/editor/standalone/browser/standaloneLayoutService.js') ? null : undefined))
       await expect(bundleChunks([virtualEntry('virtual:monaco-multiwindow', monacoEntry), skipLayoutOnly], 'virtual:monaco-multiwindow')).rejects.toThrow(/StandaloneLayoutService\.getContainer/)
+
+      const skipHoverOnly = monacoPluginWithCustomTransform(cleanId => (cleanId.endsWith('/monaco-editor/esm/vs/platform/hover/browser/hoverService.js') ? null : undefined))
+      await expect(bundleChunks([virtualEntry('virtual:monaco-multiwindow', monacoEntry), skipHoverOnly], 'virtual:monaco-multiwindow')).rejects.toThrow(/viewport-mounted HoverService container in hoverService\.js/)
     }, 120_000)
 
     it('passes generateBundle when patchedDockviewMultiWindow transforms dockview-core 8.9.0', async () => {

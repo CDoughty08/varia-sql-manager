@@ -511,7 +511,16 @@ export default function VariablesDock({
     </div>}
 
     <div className="ssis-grid-scroll">
-      <table className="ssis-studio-grid" aria-label="Scoped package variables grid">
+      <table className="ssis-studio-grid ssis-vars-grid" aria-label="Scoped package variables grid">
+        <colgroup>
+          <col className="ssis-col-var-name" />
+          <col className="ssis-col-var-scope" />
+          <col className="ssis-col-var-type" />
+          <col className="ssis-col-var-value" />
+          <col className="ssis-col-var-expr" />
+          <col className="ssis-col-var-preview" />
+          <col className="ssis-col-actions" />
+        </colgroup>
         <thead>
           <tr>
             <th>Name</th>
@@ -597,7 +606,7 @@ export default function VariablesDock({
                         </select>
                       : <input
                           type="text"
-                          className="ui-field ssis-grid-input"
+                          className="ui-field ssis-grid-input ssis-val-input"
                           aria-label={`Value for ${row.name}`}
                           value={row.value ?? ''}
                           onChange={event => updateRow(row.localKey, { value: event.target.value, evaluatedPreview: event.target.value })}

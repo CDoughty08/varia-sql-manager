@@ -289,7 +289,8 @@ describe('LiveService hidden workspace throttling', () => {
 describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
   it('uses visibility: hidden + pointer-events: none + inert (never display: none) and guards DockWorkspace against hidden or 0x0 flushes', () => {
     const styles = readFileSync('src/renderer/src/styles.css', 'utf8')
-    expect(styles).toMatch(/\.workspace-layer\[data-active="false"\]\s*\{\s*visibility:\s*hidden;\s*pointer-events:\s*none;\s*\}/)
+    expect(styles).toMatch(/\.workspace-layer\[data-active="false"\]\s*\{[^}]*visibility:\s*hidden;[^}]*pointer-events:\s*none;[^}]*opacity:\s*0;[^}]*z-index:\s*-1;[^}]*clip-path:\s*inset\(100%\);/)
+    expect(styles).toMatch(/\.workspace-layer\[data-active="false"\]\s*\*\s*\{\s*visibility:\s*hidden\s*!important;\s*\}/)
     expect(styles).not.toMatch(/\.workspace-layer[^{]*\{[^}]*display:\s*none/)
 
     const appSource = readFileSync('src/renderer/src/App.tsx', 'utf8')

@@ -46,6 +46,7 @@ internal static class ValidateHandlerChecks
         CheckRawLoadExceptionWithoutOnErrorReturnsCleanHResultFallback(check);
         CheckNormalLoadExceptionPassesThroughWithSecretScrubbing(check);
         CheckExecutionHandlerLoadErrorEliminatesRawPlaceholders(check);
+        CheckIssue7AndIssue10Regressions(check);
     }
 
     private static void CheckDispatcherRegistration(Action<bool, string> check)
@@ -546,6 +547,261 @@ internal static class ValidateHandlerChecks
         var summary2 = (string?)res2["message"] ?? string.Empty;
         check(summary2.Contains("0xC001001C") && !summary2.Contains("%1") && !summary2.Contains("%2"),
             $"ExecutionRunHandler zero-OnError fallback preserves HRESULT with zero %1/%2 (got '{summary2}')");
+    }
+
+    private static void CheckIssue7AndIssue10Regressions(Action<bool, string> check)
+    {
+        // 1. Issue #7A: DontSaveSensitive (ProtectionLevel="0") with bare DTS:Sensitive="1" and zero encrypted XML must NOT require a password.
+        const string dontSaveSensitiveWithFlagXml = @"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""BrandNewPkg"" DTS:ProtectionLevel=""0"">
+  <DTS:PackageParameters>
+    <DTS:PackageParameter DTS:DataType=""8"" DTS:ObjectName=""EmptySecret"" DTS:Sensitive=""True"">
+      <DTS:Property DTS:DataType=""8"" DTS:Name=""ParameterValue"" DTS:Sensitive=""1""></DTS:Property>
+    </DTS:PackageParameter>
+  </DTS:PackageParameters>
+</DTS:Executable>";
+        MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(
+            dontSaveSensitiveWithFlagXml,
+            packagePassword: null,
+            allowLocalUserKey: false,
+            operationLabel: "opening the native WinForms editor");
+        check(true, "DontSaveSensitive (0) package with bare DTS:Sensitive='1' passes without password");
+
+        // 2. Issue #7D: Operation-specific error label (never says 'refreshing metadata' for WinForms/Execution).
+        const string lockedPwdXml = @"<?xml version=""1.0""?><DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ProtectionLevel=""2"" />";
+        try
+        {
+            MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(
+                lockedPwdXml,
+                packagePassword: null,
+                allowLocalUserKey: false,
+                operationLabel: "opening the native WinForms editor");
+            check(false, "Locked password package must throw INVALID_PASSWORD");
+        }
+        catch (RequestException ex)
+        {
+            check(ex.Code == "INVALID_PASSWORD"
+                && ex.Message.Contains("opening the native WinForms editor")
+                && !ex.Message.Contains("refreshing metadata"),
+                $"Operation-specific password error avoids 'refreshing metadata' (got '{ex.Message}')");
+        }
+
+        // 3. Issue #7C: Local allowUserKey=true permits DPAPI UserKey in ValidateHandler, while RemoteHostPolicyActive STILL refuses it!
+        const string userKeyPkgXml = @"<?xml version=""1.0""?><DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ProtectionLevel=""1"" DTS:ObjectName=""UkPkg"" />";
+        SyntheticValidateRuntime.Reset();
+        var syntheticDts = SyntheticValidateDtsBuilder.BuildAssembly();
+        var loader = new RuntimeAssemblyLoader(new MockValidateDtsLocator(syntheticDts));
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.ValUserKeyLocalAdapters");
+        using (var store = new StageStore())
+        {
+            var localHandler = new ValidateHandler(store, loader, emitter);
+            using var ctxLocal = new RequestContext(47, ValidateHandler.MethodName, 60_000);
+            var localRes = (Dictionary<string, object?>)localHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["trusted"] = true,
+                ["kind"] = "package",
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(userKeyPkgXml)),
+                ["targetBand"] = "16.0",
+                ["allowUserKey"] = true
+            }, ctxLocal).GetAwaiter().GetResult();
+            check((bool?)localRes["ok"] == true, "ValidateHandler allows UserKey on local Windows when allowUserKey=true");
+
+            var remotePolicy = new RemoteHostPolicyOptions(
+                remoteHostPolicyActive: true,
+                allowedRoots: Array.Empty<string>(),
+                allowExecuteProcess: false);
+            var remoteHandler = new ValidateHandler(store, loader, emitter, remotePolicy);
+            using var ctxRemote = new RequestContext(48, ValidateHandler.MethodName, 60_000);
+            string? remoteErr = null;
+            try
+            {
+                remoteHandler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["trusted"] = true,
+                    ["kind"] = "package",
+                    ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(userKeyPkgXml)),
+                    ["targetBand"] = "16.0",
+                    ["allowUserKey"] = true
+                }, ctxRemote).GetAwaiter().GetResult();
+            }
+            catch (RequestException ex) { remoteErr = ex.Code; }
+            check(remoteErr == "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"ValidateHandler under RemoteHostPolicyActive refuses allowUserKey=true fail-closed ({remoteErr})");
+        }
+
+        // 4. Issue #7C: DtsLoadErrorFormatter.TryFormatDpapiFailure produces actionable DPAPI error and scrubs secrets.
+        var dpapiEx = new InvalidOperationException("Failed to decrypt protected XML node \"DTS:Password\" with error 0x8009000B \"Key not valid for use in specified state.\". Secret=S3cr3tVal");
+        var dpapiMsg = DtsLoadErrorFormatter.FormatLoadFailureSummary(dpapiEx, Array.Empty<string>(), new[] { "S3cr3tVal" });
+        check(dpapiMsg.Contains("UserKey (DPAPI)") && dpapiMsg.Contains("0x8009000B") && !dpapiMsg.Contains("S3cr3tVal"),
+            $"DtsLoadErrorFormatter formats DPAPI failure clearly and scrubs secrets (got '{dpapiMsg}')");
+
+        // 5. Issue #10: Live Windows ManagedDTS Project.OpenProject check (when real ManagedDTS is installed on this Windows machine)
+        //    proving normalized XSD Boolean ('true'/'false') and ISO-8601 DateTime in @Project.manifest open cleanly without FormatException!
+        var realLocator = new WindowsManagedDtsLocator();
+        var installedBands = realLocator.ProbeBands().Where(b => b.Installed).ToList();
+        if (installedBands.Count > 0)
+        {
+            var band = installedBands[installedBands.Count - 1].Band;
+            var realLoader = new RuntimeAssemblyLoader(realLocator);
+            var realManagedDts = realLoader.LoadBand(band);
+            var projType = realManagedDts.GetType("Microsoft.SqlServer.Dts.Runtime.Project", throwOnError: false);
+            var openMethod = projType?.GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .FirstOrDefault(m => m.Name == "OpenProject" && m.GetParameters().Length >= 2 && typeof(Stream).IsAssignableFrom(m.GetParameters()[0].ParameterType) && m.GetParameters()[1].ParameterType.IsEnum);
+            if (openMethod is not null)
+            {
+                const string manifestWithNormalizedBoolAndDate = @"<SSIS:Project xmlns:SSIS=""www.microsoft.com/SqlServer/SSIS"" SSIS:ProtectionLevel=""ServerStorage"">
+  <SSIS:Properties>
+    <SSIS:Property SSIS:Name=""ID"">{11111111-1111-1111-1111-111111111111}</SSIS:Property>
+    <SSIS:Property SSIS:Name=""Name"">BoolTestProj</SSIS:Property>
+    <SSIS:Property SSIS:Name=""VersionMajor"">1</SSIS:Property>
+    <SSIS:Property SSIS:Name=""VersionMinor"">0</SSIS:Property>
+    <SSIS:Property SSIS:Name=""VersionBuild"">0</SSIS:Property>
+    <SSIS:Property SSIS:Name=""VersionComments""></SSIS:Property>
+    <SSIS:Property SSIS:Name=""CreationDate"">2026-01-01T00:00:00Z</SSIS:Property>
+    <SSIS:Property SSIS:Name=""CreatorName"">Varia</SSIS:Property>
+    <SSIS:Property SSIS:Name=""CreatorComputerName"">VARIA</SSIS:Property>
+    <SSIS:Property SSIS:Name=""Description""></SSIS:Property>
+    <SSIS:Property SSIS:Name=""TargetServerVersion"">150</SSIS:Property>
+    <SSIS:Property SSIS:Name=""FormatVersion"">1</SSIS:Property>
+  </SSIS:Properties>
+  <SSIS:Packages>
+    <SSIS:Package SSIS:Name=""Main.dtsx"" SSIS:EntryPoint=""1"" />
+  </SSIS:Packages>
+  <SSIS:ConnectionManagers />
+  <SSIS:DeploymentInfo>
+    <SSIS:ProjectConnectionParameters />
+    <SSIS:PackageInfo>
+      <SSIS:PackageMetaData SSIS:Name=""Main.dtsx"">
+        <SSIS:Properties>
+          <SSIS:Property SSIS:Name=""ID"">{22222222-2222-2222-2222-222222222222}</SSIS:Property>
+          <SSIS:Property SSIS:Name=""Name"">Main</SSIS:Property>
+          <SSIS:Property SSIS:Name=""VersionMajor"">1</SSIS:Property>
+          <SSIS:Property SSIS:Name=""VersionMinor"">0</SSIS:Property>
+          <SSIS:Property SSIS:Name=""VersionBuild"">0</SSIS:Property>
+          <SSIS:Property SSIS:Name=""VersionComments""></SSIS:Property>
+          <SSIS:Property SSIS:Name=""VersionGUID"">{22222222-2222-2222-2222-222222222222}</SSIS:Property>
+          <SSIS:Property SSIS:Name=""PackageFormatVersion"">8</SSIS:Property>
+          <SSIS:Property SSIS:Name=""Description""></SSIS:Property>
+          <SSIS:Property SSIS:Name=""ProtectionLevel"">5</SSIS:Property>
+        </SSIS:Properties>
+        <SSIS:Parameters>
+          <SSIS:Parameter SSIS:Name=""RunFullLoad"">
+            <SSIS:Properties>
+              <SSIS:Property SSIS:Name=""ID"">{33333333-3333-3333-3333-333333333333}</SSIS:Property>
+              <SSIS:Property SSIS:Name=""CreationName""></SSIS:Property>
+              <SSIS:Property SSIS:Name=""Description""></SSIS:Property>
+              <SSIS:Property SSIS:Name=""IncludeInDebugDump"">0</SSIS:Property>
+              <SSIS:Property SSIS:Name=""Required"">0</SSIS:Property>
+              <SSIS:Property SSIS:Name=""Sensitive"">0</SSIS:Property>
+              <SSIS:Property SSIS:Name=""Value"">true</SSIS:Property>
+              <SSIS:Property SSIS:Name=""DataType"">3</SSIS:Property>
+            </SSIS:Properties>
+          </SSIS:Parameter>
+          <SSIS:Parameter SSIS:Name=""CutoffDate"">
+            <SSIS:Properties>
+              <SSIS:Property SSIS:Name=""ID"">{44444444-4444-4444-4444-444444444444}</SSIS:Property>
+              <SSIS:Property SSIS:Name=""CreationName""></SSIS:Property>
+              <SSIS:Property SSIS:Name=""Description""></SSIS:Property>
+              <SSIS:Property SSIS:Name=""IncludeInDebugDump"">0</SSIS:Property>
+              <SSIS:Property SSIS:Name=""Required"">0</SSIS:Property>
+              <SSIS:Property SSIS:Name=""Sensitive"">0</SSIS:Property>
+              <SSIS:Property SSIS:Name=""Value"">2026-01-15T00:00:00</SSIS:Property>
+              <SSIS:Property SSIS:Name=""DataType"">16</SSIS:Property>
+            </SSIS:Properties>
+          </SSIS:Parameter>
+        </SSIS:Parameters>
+      </SSIS:PackageMetaData>
+    </SSIS:PackageInfo>
+  </SSIS:DeploymentInfo>
+</SSIS:Project>";
+                const string projectParamsWithNormalizedBoolAndDate = @"<?xml version=""1.0"" encoding=""utf-8""?>
+<SSIS:Parameters xmlns:SSIS=""www.microsoft.com/SqlServer/SSIS"">
+  <SSIS:Parameter SSIS:Name=""ProjectRunFull"">
+    <SSIS:Properties>
+      <SSIS:Property SSIS:Name=""ID"">{55555555-5555-5555-5555-555555555555}</SSIS:Property>
+      <SSIS:Property SSIS:Name=""CreationName""></SSIS:Property>
+      <SSIS:Property SSIS:Name=""Description""></SSIS:Property>
+      <SSIS:Property SSIS:Name=""IncludeInDebugDump"">0</SSIS:Property>
+      <SSIS:Property SSIS:Name=""Required"">0</SSIS:Property>
+      <SSIS:Property SSIS:Name=""Sensitive"">0</SSIS:Property>
+      <SSIS:Property SSIS:Name=""Value"">true</SSIS:Property>
+      <SSIS:Property SSIS:Name=""DataType"">3</SSIS:Property>
+    </SSIS:Properties>
+  </SSIS:Parameter>
+  <SSIS:Parameter SSIS:Name=""ProjectCutoffUtc"">
+    <SSIS:Properties>
+      <SSIS:Property SSIS:Name=""ID"">{66666666-6666-6666-6666-666666666666}</SSIS:Property>
+      <SSIS:Property SSIS:Name=""CreationName""></SSIS:Property>
+      <SSIS:Property SSIS:Name=""Description""></SSIS:Property>
+      <SSIS:Property SSIS:Name=""IncludeInDebugDump"">0</SSIS:Property>
+      <SSIS:Property SSIS:Name=""Required"">0</SSIS:Property>
+      <SSIS:Property SSIS:Name=""Sensitive"">0</SSIS:Property>
+      <SSIS:Property SSIS:Name=""Value"">2026-01-15T14:30:45.123Z</SSIS:Property>
+      <SSIS:Property SSIS:Name=""DataType"">16</SSIS:Property>
+    </SSIS:Properties>
+  </SSIS:Parameter>
+</SSIS:Parameters>";
+                var ispacBytes = BuildRawIspac(manifestWithNormalizedBoolAndDate, "Main.dtsx", CleanPackageXml, projectParamsWithNormalizedBoolAndDate);
+                using var ms = new MemoryStream(ispacBytes, writable: false);
+                var ps = openMethod.GetParameters();
+                var invokeArgs = new object?[ps.Length];
+                invokeArgs[0] = ms;
+                invokeArgs[1] = Enum.Parse(ps[1].ParameterType, "Read", ignoreCase: true);
+                var opened = openMethod.Invoke(null, invokeArgs);
+                try
+                {
+                    check(opened is not null, $"Live Windows ManagedDTS ({band}) Project.OpenProject opened normalized Boolean+DateTime .ispac");
+                    // Also eagerly read project.Parameters (which triggers lazy Project.params parsing in ManagedDTS)!
+                    var parametersObj = opened?.GetType().GetProperty("Parameters")?.GetValue(opened) as System.Collections.IEnumerable;
+                    var loadedNames = new List<string>();
+                    if (parametersObj is not null)
+                    {
+                        foreach (var p in parametersObj)
+                        {
+                            var name = p?.GetType().GetProperty("Name")?.GetValue(p)?.ToString();
+                            var val = p?.GetType().GetProperty("Value")?.GetValue(p);
+                            if (name is not null)
+                            {
+                                loadedNames.Add($"{name}={val}");
+                            }
+                        }
+                    }
+                    check(loadedNames.Any(s => s.StartsWith("ProjectRunFull=True", StringComparison.OrdinalIgnoreCase))
+                        && loadedNames.Any(s => s.StartsWith("ProjectCutoffUtc=", StringComparison.OrdinalIgnoreCase)),
+                        $"Live Windows ManagedDTS ({band}) project.Parameters loaded normalized Project.params Boolean+DateTime ({string.Join(", ", loadedNames)})");
+                }
+                finally
+                {
+                    if (opened is IDisposable d) d.Dispose();
+                }
+            }
+        }
+    }
+
+    private static byte[] BuildRawIspac(string manifestXml, string packageEntryName, string packageXml, string? projectParamsXml = null)
+    {
+        using var ms = new MemoryStream();
+        using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            const string contentTypes = "<?xml version=\"1.0\" encoding=\"utf-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"dtsx\" ContentType=\"text/xml\" /><Default Extension=\"conmgr\" ContentType=\"text/xml\" /><Default Extension=\"params\" ContentType=\"text/xml\" /><Default Extension=\"manifest\" ContentType=\"text/xml\" /></Types>";
+            var entries = new List<(string Name, string Content)>
+            {
+                ("[Content_Types].xml", contentTypes),
+                ("@Project.manifest", manifestXml),
+                (packageEntryName, packageXml)
+            };
+            if (projectParamsXml is not null)
+            {
+                entries.Add(("Project.params", projectParamsXml));
+            }
+            foreach (var (name, content) in entries)
+            {
+                var entry = archive.CreateEntry(name);
+                using var w = new StreamWriter(entry.Open(), new UTF8Encoding(false));
+                w.Write(content);
+            }
+        }
+        return ms.ToArray();
     }
 
     private static void CheckArchiveCumulativeUncompressedCap(Action<bool, string> check)

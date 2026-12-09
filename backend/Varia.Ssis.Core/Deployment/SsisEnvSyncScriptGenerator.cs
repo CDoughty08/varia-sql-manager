@@ -274,7 +274,7 @@ public static class SsisEnvSyncScriptGenerator
                     castExpression = b ? "CAST(1 AS bit)" : "CAST(0 AS bit)";
                     return true;
                 }
-                if (trimmed == "1") { castExpression = "CAST(1 AS bit)"; return true; }
+                if (trimmed is "1" or "-1") { castExpression = "CAST(1 AS bit)"; return true; }
                 if (trimmed == "0") { castExpression = "CAST(0 AS bit)"; return true; }
                 errorCode = "INVALID_VALUE";
                 errorMessage = $"Invalid Boolean value '{value}'.";

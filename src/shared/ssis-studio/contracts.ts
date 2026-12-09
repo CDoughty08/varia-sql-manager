@@ -218,6 +218,57 @@ export interface SsisSetSecretInput {
   readonly requestId?: string
 }
 
+export interface SsisCreatePackageInput {
+  readonly projectId: string
+  readonly packageName: string
+  readonly cleanGitMode?: boolean
+  readonly requestId?: string
+}
+
+export interface SsisRenamePackageInput {
+  readonly projectId: string
+  readonly packageId: string
+  readonly newName: string
+  readonly requestId?: string
+}
+
+export interface SsisDuplicatePackageInput {
+  readonly projectId: string
+  readonly packageId: string
+  readonly newName?: string
+  readonly requestId?: string
+}
+
+export interface SsisDeletePackageInput {
+  readonly projectId: string
+  readonly packageId: string
+  readonly requestId?: string
+}
+
+export interface SsisSetEntryPointPackageInput {
+  readonly projectId: string
+  readonly packageId: string
+  readonly requestId?: string
+}
+
+export interface SsisPackageCrudResult {
+  readonly workspace: SsisWorkspaceSnapshot
+  readonly packageId: string
+  readonly packageName: string
+  readonly oldPackageId?: string
+}
+
+export interface SsisDeletePackageResult {
+  readonly workspace: SsisWorkspaceSnapshot
+  readonly deletedPackageId: string
+}
+
+export interface BackendSsisPackageMutationResult {
+  readonly name: string
+  readonly relativePath: string
+  readonly dtsId?: string
+}
+
 // ============================================================================
 // Main-only Varia.Backend RPC shapes (never exposed in renderer requestSchemas)
 // ============================================================================
@@ -342,6 +393,69 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
   'ssisStudio.openStandalonePackage': {
     params: { readonly rootPath: string; readonly packagePath: string }
     result: BackendSsisStandaloneResult
+  }
+  'ssisStudio.createPackage': {
+    params: {
+      readonly solutionSessionId: string
+      readonly rootPath: string
+      readonly projectPath: string
+      readonly projectKey: string
+      readonly packageName: string
+      readonly cleanGitMode?: boolean
+    }
+    result: BackendSsisPackageMutationResult
+  }
+  'ssisStudio.addExistingPackage': {
+    params: {
+      readonly solutionSessionId: string
+      readonly rootPath: string
+      readonly projectPath: string
+      readonly projectKey: string
+      readonly sourcePackagePath: string
+    }
+    result: BackendSsisPackageMutationResult
+  }
+  'ssisStudio.renamePackage': {
+    params: {
+      readonly solutionSessionId: string
+      readonly rootPath: string
+      readonly projectPath: string
+      readonly projectKey: string
+      readonly packagePath: string
+      readonly newName: string
+    }
+    result: BackendSsisPackageMutationResult
+  }
+  'ssisStudio.duplicatePackage': {
+    params: {
+      readonly solutionSessionId: string
+      readonly rootPath: string
+      readonly projectPath: string
+      readonly projectKey: string
+      readonly packagePath: string
+      readonly newName?: string
+    }
+    result: BackendSsisPackageMutationResult
+  }
+  'ssisStudio.deletePackage': {
+    params: {
+      readonly solutionSessionId: string
+      readonly rootPath: string
+      readonly projectPath: string
+      readonly projectKey: string
+      readonly packagePath: string
+    }
+    result: { readonly deleted: boolean; readonly relativePath: string }
+  }
+  'ssisStudio.setEntryPointPackage': {
+    params: {
+      readonly solutionSessionId: string
+      readonly rootPath: string
+      readonly projectPath: string
+      readonly projectKey: string
+      readonly packagePath: string
+    }
+    result: { readonly updated: boolean; readonly relativePath: string }
   }
   'ssisStudio.setSecret': {
     params: {

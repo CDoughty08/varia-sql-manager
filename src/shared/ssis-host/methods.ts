@@ -257,6 +257,8 @@ export interface SsisHostMethods {
       readonly targetBand: SsisHostTargetBand
       readonly stageId?: string
       readonly packageXmlBase64?: string
+      readonly packagePassword?: string
+      readonly allowUserKey?: boolean
       readonly taskId?: string
       readonly taskRefId?: string
       readonly taskName?: string
@@ -342,6 +344,7 @@ export interface SsisHostMethods {
       readonly stageId?: string
       readonly packageXmlBase64?: string
       readonly packagePassword?: string
+      readonly allowUserKey?: boolean
       readonly targetBand?: SsisHostTargetBand
       readonly timeoutSeconds?: number
     }
@@ -374,6 +377,7 @@ export interface SsisHostMethods {
       readonly packageXmlBase64?: string
       readonly packageEntryName?: string
       readonly packagePassword?: string
+      readonly allowUserKey?: boolean
       readonly targetBand?: SsisHostTargetBand
       readonly targetExecutableId?: string
       readonly selectedExecutableIds?: readonly string[]
@@ -489,6 +493,7 @@ export interface SsisHostMethods {
       readonly packageXmlBase64?: string
       readonly packageEntryName?: string
       readonly packagePassword?: string
+      readonly allowUserKey?: boolean
       readonly targetBand?: SsisHostTargetBand
     }
     result: {
@@ -532,6 +537,7 @@ export interface SsisHostMethods {
       readonly packageXmlBase64?: string
       readonly packageEntryName?: string
       readonly packagePassword?: string
+      readonly allowUserKey?: boolean
       readonly taskId?: string
       readonly taskRefId?: string
       readonly taskName?: string
@@ -550,6 +556,7 @@ export interface SsisHostMethods {
       readonly packageXmlBase64?: string
       readonly packageEntryName?: string
       readonly packagePassword?: string
+      readonly allowUserKey?: boolean
       readonly taskId?: string
       readonly taskRefId?: string
       readonly taskName?: string

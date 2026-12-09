@@ -2149,6 +2149,9 @@ export default function PackageDesignerTab({
     ensureAllPackageChangesSaved,
     handleDeleteSelection,
     handleSelectAll,
+    handleCommitDrag,
+    handleStartExecution,
+    handleStopExecution,
     handleAutoLayout,
     startRename,
     handleToggleDisable,
@@ -2175,6 +2178,9 @@ export default function PackageDesignerTab({
     ensureAllPackageChangesSaved,
     handleDeleteSelection,
     handleSelectAll,
+    handleCommitDrag,
+    handleStartExecution,
+    handleStopExecution,
     handleAutoLayout,
     startRename,
     handleToggleDisable,
@@ -2211,6 +2217,10 @@ export default function PackageDesignerTab({
       zoomFit: () => controllerActionsRef.current.getActiveCanvasHandle()?.zoomToFit(),
       zoomIn: () => controllerActionsRef.current.getActiveCanvasHandle()?.zoomIn(),
       zoomOut: () => controllerActionsRef.current.getActiveCanvasHandle()?.zoomOut(),
+      resetZoom: () => controllerActionsRef.current.getActiveCanvasHandle()?.resetZoom(),
+      nudgeSelection: (dx, dy) => controllerActionsRef.current.handleCommitDrag(dx, dy),
+      runPackage: () => { void controllerActionsRef.current.handleStartExecution('package') },
+      stopExecution: () => { void controllerActionsRef.current.handleStopExecution() },
       autoLayout: () => controllerActionsRef.current.handleAutoLayout(),
       renameSelected: nodeId => controllerActionsRef.current.startRename(nodeId),
       toggleDisable: nodeId => controllerActionsRef.current.handleToggleDisable(nodeId),
@@ -2355,7 +2365,7 @@ export default function PackageDesignerTab({
   return <div
     className="ssis-package-designer"
     data-ssis-package-id={packageId}
-    data-ssis-designer={subTab !== 'dataFlow' ? 'canvas' : undefined}
+    data-ssis-designer="canvas"
     onFocusCapture={() => { if (subTab !== 'dataFlow') activateSsisCanvasController(packageId) }}
     onPointerDownCapture={() => { if (subTab !== 'dataFlow') activateSsisCanvasController(packageId) }}
   >
@@ -2861,7 +2871,9 @@ export default function PackageDesignerTab({
             focusComponentSeq: dfFocusTarget?.seq ?? 0,
             onDirtyStateChange: setDataFlowDirty,
             flushDirtySessionsRef: flushDataFlowDirtyRef,
-            externalReloadSeq: winFormsReloadSeq
+            externalReloadSeq: winFormsReloadSeq,
+            onRunPackage: () => { void handleStartExecution('package') },
+            onStopExecution: () => { void handleStopExecution() }
           }) : <div className="ssis-eh-empty">
             <div className="ssis-eh-empty-card">
               <div className="ssis-eh-empty-icon" aria-hidden="true">

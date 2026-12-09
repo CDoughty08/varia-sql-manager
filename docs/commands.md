@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (574)
+## Commands (604)
 
 ### File
 
@@ -499,14 +499,44 @@ keys it uses are listed below.
 | Set as Startup Project (not in the palette) | `ssisStudio.setStartupProject` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Set as Startup Project |
 | Trust SSIS Workspace Folder (not in the palette) | `ssisStudio.trustFolder` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Trust Folder |
 | Revoke SSIS Workspace Trust (not in the palette) | `ssisStudio.revokeTrust` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Revoke Folder Trust |
-| Undo Canvas Change | `ssisCanvas.undo` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | — |
-| Redo Canvas Change | `ssisCanvas.redo` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | — |
-| Save SSIS Package | `ssisCanvas.save` | Ctrl+S (`ssisCanvasFocus && !textInputFocus`) | Ctrl+S (`ssisCanvasFocus && !textInputFocus`) | ⌘S (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| New SSIS Package… | `ssisStudio.newPackage` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › New SSIS Package… |
+| Add Existing SSIS Package… | `ssisStudio.addExistingPackage` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Add Existing Package… |
+| Import from SSISDB / .ispac… | `ssisStudio.importSsisdb` | — | — | — | `ssisStudioEnabled` | SSIS Solution Explorer context menu › Import from SSISDB / .ispac… |
+| Refresh SSIS Project (not in the palette) | `ssisStudio.refreshProject` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Refresh |
+| Expand Explorer Folder (not in the palette) | `ssisStudio.expandFolder` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Expand |
+| Collapse Explorer Folder (not in the palette) | `ssisStudio.collapseFolder` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Collapse |
+| New SSIS Connection Manager… | `ssisStudio.newConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › New Connection Manager… |
+| Open Connection Managers Tab (not in the palette) | `ssisStudio.openConnectionManagers` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open Connection Managers Tab |
+| Open SSIS Package (not in the palette) | `ssisStudio.openPackage` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open |
+| Open SSIS Package Variables (not in the palette) | `ssisStudio.openPackageVariables` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Variables |
+| Rename SSIS Package… (not in the palette) | `ssisStudio.renamePackage` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Rename… |
+| Duplicate SSIS Package (not in the palette) | `ssisStudio.duplicatePackage` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Duplicate |
+| Delete SSIS Package… (not in the palette) | `ssisStudio.deletePackage` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Delete… |
+| Set Package as Entry Point (not in the palette) | `ssisStudio.setEntryPointPackage` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Set as Entry Point |
+| Edit Connection Manager… (not in the palette) | `ssisStudio.editConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Edit… |
+| Test Connection Manager (not in the palette) | `ssisStudio.testConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Test Connection |
+| Open Connection in SQL Workbench (not in the palette) | `ssisStudio.openConnectionInSqlWorkbench` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open in SQL Workbench |
+| Delete Connection Manager (not in the palette) | `ssisStudio.deleteConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Delete |
+| Open Project.params (not in the palette) | `ssisStudio.openProjectParams` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open Project.params |
+| Undo Canvas Change | `ssisCanvas.undo` | Ctrl+Z (`ssisCanvasFocus && !textInputFocus`) | Ctrl+Z (`ssisCanvasFocus && !textInputFocus`) | ⌘Z (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Redo Canvas Change | `ssisCanvas.redo` | Ctrl+Y (`ssisCanvasFocus && !textInputFocus`), Ctrl+Shift+Z (`ssisCanvasFocus && !textInputFocus`) | Ctrl+Y (`ssisCanvasFocus && !textInputFocus`), Ctrl+Shift+Z (`ssisCanvasFocus && !textInputFocus`) | ⇧⌘Z (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Save SSIS Package | `ssisCanvas.save` | Ctrl+S (`ssisCanvasFocus`) | Ctrl+S (`ssisCanvasFocus`) | ⌘S (`ssisCanvasFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Delete Canvas Selection (not in the palette) | `ssisCanvas.delete` | Delete (`ssisCanvasFocus && !textInputFocus`), Backspace (`ssisCanvasFocus && !textInputFocus`) | Delete (`ssisCanvasFocus && !textInputFocus`), Backspace (`ssisCanvasFocus && !textInputFocus`) | ⌦ (`ssisCanvasFocus && !textInputFocus`), ⌫ (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Delete |
 | Select All Canvas Executables | `ssisCanvas.selectAll` | Ctrl+A (`ssisCanvasFocus && !textInputFocus`) | Ctrl+A (`ssisCanvasFocus && !textInputFocus`) | ⌘A (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Select All |
 | Zoom SSIS Canvas to Fit | `ssisCanvas.zoomFit` | Ctrl+Shift+0 (`ssisCanvasFocus && !textInputFocus`) | Ctrl+Shift+0 (`ssisCanvasFocus && !textInputFocus`) | ⇧⌘0 (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Zoom to Fit |
 | Zoom In SSIS Canvas (not in the palette) | `ssisCanvas.zoomIn` | Ctrl+Alt+= (`ssisCanvasFocus && !textInputFocus`) | Ctrl+Alt+= (`ssisCanvasFocus && !textInputFocus`) | ⌥⌘= (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Zoom Out SSIS Canvas (not in the palette) | `ssisCanvas.zoomOut` | Ctrl+Alt+- (`ssisCanvasFocus && !textInputFocus`) | Ctrl+Alt+- (`ssisCanvasFocus && !textInputFocus`) | ⌥⌘- (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Reset SSIS Canvas Zoom to 100% | `ssisCanvas.resetZoom` | Ctrl+Alt+0 (`ssisCanvasFocus && !textInputFocus`) | Ctrl+Alt+0 (`ssisCanvasFocus && !textInputFocus`) | ⌥⌘0 (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Execute SSIS Package | `ssisCanvas.runPackage` | F5 (`activeWorkspace == 'ssis' && !textInputFocus`) | F5 (`activeWorkspace == 'ssis' && !textInputFocus`) | F5 (`activeWorkspace == 'ssis' && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Stop SSIS Package Execution | `ssisCanvas.stopExecution` | Shift+F5 (`activeWorkspace == 'ssis' && !textInputFocus`) | Shift+F5 (`activeWorkspace == 'ssis' && !textInputFocus`) | ⇧F5 (`activeWorkspace == 'ssis' && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Up (not in the palette) | `ssisCanvas.nudgeUp` | Up (`ssisCanvasSurfaceFocus && !textInputFocus`) | Up (`ssisCanvasSurfaceFocus && !textInputFocus`) | ↑ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Down (not in the palette) | `ssisCanvas.nudgeDown` | Down (`ssisCanvasSurfaceFocus && !textInputFocus`) | Down (`ssisCanvasSurfaceFocus && !textInputFocus`) | ↓ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Left (not in the palette) | `ssisCanvas.nudgeLeft` | Left (`ssisCanvasSurfaceFocus && !textInputFocus`) | Left (`ssisCanvasSurfaceFocus && !textInputFocus`) | ← (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Right (not in the palette) | `ssisCanvas.nudgeRight` | Right (`ssisCanvasSurfaceFocus && !textInputFocus`) | Right (`ssisCanvasSurfaceFocus && !textInputFocus`) | → (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Up (Large) (not in the palette) | `ssisCanvas.nudgeUpLarge` | Shift+Up (`ssisCanvasSurfaceFocus && !textInputFocus`) | Shift+Up (`ssisCanvasSurfaceFocus && !textInputFocus`) | ⇧↑ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Down (Large) (not in the palette) | `ssisCanvas.nudgeDownLarge` | Shift+Down (`ssisCanvasSurfaceFocus && !textInputFocus`) | Shift+Down (`ssisCanvasSurfaceFocus && !textInputFocus`) | ⇧↓ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Left (Large) (not in the palette) | `ssisCanvas.nudgeLeftLarge` | Shift+Left (`ssisCanvasSurfaceFocus && !textInputFocus`) | Shift+Left (`ssisCanvasSurfaceFocus && !textInputFocus`) | ⇧← (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Nudge Selected Nodes Right (Large) (not in the palette) | `ssisCanvas.nudgeRightLarge` | Shift+Right (`ssisCanvasSurfaceFocus && !textInputFocus`) | Shift+Right (`ssisCanvasSurfaceFocus && !textInputFocus`) | ⇧→ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Rename SSIS Executable (not in the palette) | `ssisCanvas.rename` | F2 (`ssisCanvasFocus && !textInputFocus`) | F2 (`ssisCanvasFocus && !textInputFocus`) | F2 (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Rename |
 | Disable SSIS Executable (not in the palette) | `ssisCanvas.disable` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Disable |
 | Enable SSIS Executable (not in the palette) | `ssisCanvas.enable` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Enable |
@@ -519,10 +549,10 @@ keys it uses are listed below.
 | Set Constraint to Completion (not in the palette) | `ssisCanvas.constraintCompletion` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Completion |
 | Switch Constraint to Logical OR (not in the palette) | `ssisCanvas.constraintLogicalOr` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Switch to Logical OR |
 | Switch Constraint to Logical AND (not in the palette) | `ssisCanvas.constraintLogicalAnd` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Switch to Logical AND |
-| Edit SSIS Item… (not in the palette) | `ssisCanvas.edit` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Edit… |
+| Edit SSIS Item… (not in the palette) | `ssisCanvas.edit` | Enter (`ssisCanvasSurfaceFocus && !textInputFocus`) | Enter (`ssisCanvasSurfaceFocus && !textInputFocus`) | ↩ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Edit… |
 | Open Native SSIS Editor (WinForms)… (not in the palette) | `ssisCanvas.openWinFormsEditor` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Open Native SSIS Editor (WinForms)… |
 | Find in SSIS Solution… | `ssis.findInSolution` | Ctrl+Shift+F | Ctrl+Shift+F | ⇧⌘F | `ssisStudioEnabled && ssisSolutionOpen` | — |
-| Find All SSIS References | `ssis.findAllReferences` | Shift+F12 | Shift+F12 | ⇧F12 | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Find All References |
+| Find All SSIS References | `ssis.findAllReferences` | Shift+F12 | Shift+F12 | ⇧F12 | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Find All References; SSIS Solution Explorer context menu › Find All References |
 | Save Selection as SSIS Blueprint… | `ssisCanvas.saveAsBlueprint` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Save as Blueprint… |
 | Insert SSIS Blueprint… | `ssisCanvas.insertBlueprint` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Insert Blueprint… |
 | Detach Linked Script to Local Copy (not in the palette) | `ssisCanvas.detachScriptToLocalCopy` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Detach to Local Copy |
@@ -1337,17 +1367,37 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
 | `0_solution` | **A**dd New SSIS Project… | `ssisStudio.newProject` | `ssisNodeKind == 'solution'` |
+| `1_connection` | **E**dit… | `ssisStudio.editConnectionManager` | `ssisNodeKind == 'connection'` |
+| `1_connection` | **T**est Connection | `ssisStudio.testConnectionManager` | `ssisNodeKind == 'connection'` |
+| `1_connections` | **N**ew Connection Manager… | `ssisStudio.newConnectionManager` | `ssisNodeKind == 'folder' && ssisFolderKind == 'connections'` |
+| `1_connections` | **O**pen Connection Managers Tab | `ssisStudio.openConnectionManagers` | `ssisNodeKind == 'folder' && ssisFolderKind == 'connections'` |
+| `1_package` | **O**pen | `ssisStudio.openPackage` | `ssisNodeKind == 'package'` |
+| `1_package` | **V**ariables | `ssisStudio.openPackageVariables` | `ssisNodeKind == 'package'` |
+| `1_packages` | **N**ew SSIS Package… | `ssisStudio.newPackage` | `ssisNodeKind == 'folder' && ssisFolderKind == 'packages'` |
+| `1_packages` | **A**dd Existing Package… | `ssisStudio.addExistingPackage` | `ssisNodeKind == 'folder' && ssisFolderKind == 'packages'` |
+| `1_packages` | **I**mport from SSISDB / .ispac… | `ssisStudio.importSsisdb` | `ssisNodeKind == 'folder' && ssisFolderKind == 'packages'` |
+| `1_params` | **O**pen Project.params | `ssisStudio.openProjectParams` | `ssisNodeKind == 'param'` |
 | `1_project` | **L**oad Project | `ssisStudio.loadProject` | `ssisNodeKind == 'project' && ssisProjectState == 'unloaded'` |
 | `1_project` | **U**nload Project | `ssisStudio.unloadProject` | `ssisNodeKind == 'project' && ssisProjectState != 'unloaded'` |
 | `1_project` | Unloc**k** Project… | `ssisStudio.unlockProject` | `ssisNodeKind == 'project' && ssisProjectState == 'locked'` |
+| `2_bridge` | Open in SQL **W**orkbench | `ssisStudio.openConnectionInSqlWorkbench` | `ssisNodeKind == 'connection'` |
+| `2_edit` | **R**ename… | `ssisStudio.renamePackage` | `ssisNodeKind == 'package' && ssisPackageHasProject` |
+| `2_edit` | D**u**plicate | `ssisStudio.duplicatePackage` | `ssisNodeKind == 'package' && ssisPackageHasProject` |
+| `2_edit` | **D**elete… | `ssisStudio.deletePackage` | `ssisNodeKind == 'package' && ssisPackageHasProject` |
+| `2_refresh` | **R**efresh | `ssisStudio.refreshProject` | `ssisNodeKind == 'folder' && (ssisFolderKind == 'packages' \|\| ssisFolderKind == 'connections')` |
 | `2_startup` | **S**et as Startup Project | `ssisStudio.setStartupProject` | `ssisNodeKind == 'project' && !ssisProjectStartup && ssisProjectState != 'unloaded'` |
-| `4_blueprints` | Check for **B**lueprint Updates… | `ssisStudio.checkBlueprintUpdates` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'blueprint'` |
-| `4_diff` | Compare with **G**it HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'param' \|\| ssisNodeKind == 'script'` |
+| `3_entry` | Set as **E**ntry Point | `ssisStudio.setEntryPointPackage` | `ssisNodeKind == 'package' && ssisPackageHasProject && !ssisPackageEntryPoint` |
+| `3_refs` | **F**ind All References | `ssis.findAllReferences` | `ssisNodeKind == 'connection'` |
+| `4_blueprints` | Check for **B**lueprint Updates… | `ssisStudio.checkBlueprintUpdates` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'blueprint' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'blueprints')` |
+| `4_diff` | Compare with **G**it HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| (ssisNodeKind == 'folder' && ssisFolderKind == 'packages') \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'param' \|\| ssisNodeKind == 'script'` |
 | `5_security` | **R**evoke Folder Trust | `ssisStudio.revokeTrust` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && ssisProjectTrusted` |
 | `5_security` | **T**rust Folder | `ssisStudio.trustFolder` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && !ssisProjectTrusted` |
 | `5_security` | **M**anage Saved Passwords… | `ssisStudio.manageVault` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project'` |
 | `5_security` | Remote **E**xecution Hosts… | `ssisStudio.manageRemoteHosts` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project'` |
+| `8_tree` | **C**ollapse | `ssisStudio.collapseFolder` | `ssisNodeKind == 'folder' && ssisFolderExpanded` |
+| `8_tree` | **E**xpand | `ssisStudio.expandFolder` | `ssisNodeKind == 'folder' && !ssisFolderExpanded` |
 | `9_close` | **C**lose Solution | `ssisStudio.closeSolution` | `ssisNodeKind == 'solution'` |
+| `9_delete` | **D**elete | `ssisStudio.deleteConnectionManager` | `ssisNodeKind == 'connection'` |
 
 #### SSIS Control Flow canvas context menu (`ssisCanvas.context`)
 
@@ -1588,7 +1638,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (242)
+## Context keys (247)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1620,6 +1670,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `agentStepsFocus` | boolean | focus | Focus is in a SQL Server Agent job document's Steps section (its list or the selected step's fields, but not its command editor, whose Monaco keeps Alt+Up/Down). |
 | `agentFlowFocus` | boolean | focus | Focus is on the graph of a SQL Server Agent job document's Steps › Flow view, where Enter edits the selected step and Delete deletes it. |
 | `ssisCanvasFocus` | boolean | focus | Focus is on an SSIS Studio Control Flow or Event Handlers PixiJS canvas. |
+| `ssisCanvasSurfaceFocus` | boolean | focus | Focus is directly on an SSIS Studio PixiJS canvas surface (not on a toolbar button, tab, or form control inside the designer), where Enter edits and Arrow keys nudge selected nodes. |
 | `activityMonitorFocus` | boolean | focus | Focus is in the active Activity Monitor; activePanel is then 'editor'. |
 | `documentTabFocus` | boolean | focus | Focus is on a document tab in the strip, or in its rename box; activePanel is then 'editor'. |
 | `peekFocus` | boolean | focus | Focus is in Object Explorer's Peek card, which floats outside every pane (activePanel is then ''). |
@@ -1822,6 +1873,10 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `searchHitBracketed` | boolean | target | The Search Objects result the menu is for has a bracketed T-SQL name. |
 | `searchHitBigQuery` | boolean | target | The Search Objects result the menu is for is a BigQuery object, whose full name is its backtick-quoted path rather than a bracketed one. |
 | `ssisNodeKind` | `''`, `'solution'`, `'project'`, `'folder'`, `'package'`, `'param'`, `'connection'`, `'script'`, `'sidecar'`, `'blueprint'` | target | The kind of SSIS Studio Solution Explorer node the context menu is for, or '' for none. |
+| `ssisFolderKind` | `''`, `'packages'`, `'connections'`, `'scripts'`, `'layouts'`, `'sharedScripts'`, `'blueprints'` | target | The kind of SSIS Studio Solution Explorer folder the context menu is for ('packages', 'connections', 'scripts', 'layouts', 'sharedScripts', or 'blueprints'), or '' for non-folder nodes. |
+| `ssisFolderExpanded` | boolean | target | The SSIS Studio Solution Explorer folder node the context menu is for is currently expanded. |
+| `ssisPackageEntryPoint` | boolean | target | The SSIS package node the context menu is for is marked as the project entry point. |
+| `ssisPackageHasProject` | boolean | target | The SSIS package node the context menu is for belongs to a loaded project (not a standalone package). |
 | `ssisProjectState` | `''`, `'loaded'`, `'unloaded'`, `'locked'`, `'error'` | target | The load state of the SSIS project node the context menu is for ('loaded', 'unloaded', 'locked', or 'error'), or '' for non-project nodes. |
 | `ssisProjectStartup` | boolean | target | The SSIS project node the context menu is for is the solution startup project. |
 | `ssisProjectTrusted` | boolean | target | The SSIS solution or project node the context menu is for belongs to a trusted workspace folder. |

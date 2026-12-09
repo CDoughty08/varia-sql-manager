@@ -73,7 +73,8 @@ internal sealed class ExtensionInspectHandler : ISsisHostHandler
                 "taskRefId",
                 "taskName",
                 "componentId",
-                "componentName");
+                "componentName",
+                "allowUserKey");
 
             context.Token.ThrowIfCancellationRequested();
             ExtensionReflectionCore.RequireTrusted(parameters);
@@ -99,6 +100,7 @@ internal sealed class ExtensionInspectHandler : ISsisHostHandler
             var taskName = ParamValidation.OptionalString(parameters, "taskName", 1, MaxIdChars)?.Trim();
             var componentId = ParamValidation.OptionalString(parameters, "componentId", 1, MaxIdChars)?.Trim();
             var componentName = ParamValidation.OptionalString(parameters, "componentName", 1, MaxIdChars)?.Trim();
+            var requestedAllowUserKey = MetadataRefreshHandler.ParseOptionalAllowUserKey(parameters);
 
             if (taskId is null && taskRefId is null && taskName is null)
                 throw new RequestException("INVALID_PARAMS", "At least one of 'taskId', 'taskRefId', or 'taskName' is required.");
@@ -106,6 +108,7 @@ internal sealed class ExtensionInspectHandler : ISsisHostHandler
                 throw new RequestException("INVALID_PARAMS", "Component targets require 'componentId' or 'componentName'.");
 
             var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
+            var allowLocalUserKey = MetadataRefreshHandler.ResolveAllowLocalUserKey(requestedAllowUserKey, effectivePolicy);
 
             var packageXml = ExtensionReflectionCore.LoadPackageXml(
                 stageStore,
@@ -117,8 +120,12 @@ internal sealed class ExtensionInspectHandler : ISsisHostHandler
                 MaxExtractedPackageBytes,
                 effectivePolicy);
 
-            // Enforce fail-closed DPAPI UserKey and locked password-encrypted package policy before reflecting anything.
-            MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
+            // Enforce fail-closed DPAPI UserKey (unless explicitly forwarded to local Windows DPAPI) and locked password-encrypted package policy before reflecting anything.
+            MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(
+                packageXml,
+                packagePassword,
+                allowLocalUserKey: allowLocalUserKey,
+                operationLabel: "inspecting extension properties");
 
             // P0-06: Enforce remote-host AllowedRoots and AllowExecuteProcess policy before loading ManagedDTS or XML.
             RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy, allowEncryptedForPostLoadValidation: true);
@@ -200,7 +207,8 @@ internal sealed class ExtensionApplyHandler : ISsisHostHandler
                 "taskName",
                 "componentId",
                 "componentName",
-                "updates");
+                "updates",
+                "allowUserKey");
 
             context.Token.ThrowIfCancellationRequested();
             ExtensionReflectionCore.RequireTrusted(parameters);
@@ -226,6 +234,7 @@ internal sealed class ExtensionApplyHandler : ISsisHostHandler
             var taskName = ParamValidation.OptionalString(parameters, "taskName", 1, ExtensionInspectHandler.MaxIdChars)?.Trim();
             var componentId = ParamValidation.OptionalString(parameters, "componentId", 1, ExtensionInspectHandler.MaxIdChars)?.Trim();
             var componentName = ParamValidation.OptionalString(parameters, "componentName", 1, ExtensionInspectHandler.MaxIdChars)?.Trim();
+            var requestedAllowUserKey = MetadataRefreshHandler.ParseOptionalAllowUserKey(parameters);
 
             if (taskId is null && taskRefId is null && taskName is null)
                 throw new RequestException("INVALID_PARAMS", "At least one of 'taskId', 'taskRefId', or 'taskName' is required.");
@@ -234,6 +243,7 @@ internal sealed class ExtensionApplyHandler : ISsisHostHandler
 
             var updates = ParseUpdates(parameters);
             var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
+            var allowLocalUserKey = MetadataRefreshHandler.ResolveAllowLocalUserKey(requestedAllowUserKey, effectivePolicy);
 
             var packageXml = ExtensionReflectionCore.LoadPackageXml(
                 stageStore,
@@ -245,7 +255,11 @@ internal sealed class ExtensionApplyHandler : ISsisHostHandler
                 ExtensionInspectHandler.MaxExtractedPackageBytes,
                 effectivePolicy);
 
-            MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
+            MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(
+                packageXml,
+                packagePassword,
+                allowLocalUserKey: allowLocalUserKey,
+                operationLabel: "applying extension properties");
             RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy, allowEncryptedForPostLoadValidation: true);
 
             var outcome = ExtensionReflectionCore.ApplyAndValidate(
@@ -916,7 +930,19 @@ internal static class ExtensionReflectionCore
                 }
                 else if (targetType == typeof(bool))
                 {
-                    converted = upd.Value is bool b ? b : bool.Parse(Convert.ToString(upd.Value, CultureInfo.InvariantCulture) ?? "false");
+                    if (upd.Value is bool b)
+                    {
+                        converted = b;
+                    }
+                    else
+                    {
+                        var rawBool = (Convert.ToString(upd.Value, CultureInfo.InvariantCulture) ?? "false").Trim();
+                        converted = rawBool == "-1" || rawBool == "1"
+                            ? true
+                            : rawBool == "0"
+                                ? false
+                                : bool.Parse(rawBool);
+                    }
                 }
                 else if (targetType == typeof(int))
                 {

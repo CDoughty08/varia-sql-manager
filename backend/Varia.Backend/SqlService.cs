@@ -47,6 +47,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit",
         "ssisStudio.openSolution", "ssisStudio.openProject", "ssisStudio.createProject", "ssisStudio.closeSolution",
         "ssisStudio.loadProject", "ssisStudio.unloadProject", "ssisStudio.unlockProject", "ssisStudio.openStandalonePackage",
+        "ssisStudio.createPackage", "ssisStudio.addExistingPackage", "ssisStudio.renamePackage", "ssisStudio.duplicatePackage", "ssisStudio.deletePackage", "ssisStudio.setEntryPointPackage",
         "ssisStudio.setSecret",
         "ssisStudio.scripts.inspect", "ssisStudio.scripts.extract", "ssisStudio.scripts.stageTierA",
         "ssisStudio.scripts.finalizeTierA", "ssisStudio.scripts.stageTierB", "ssisStudio.scripts.finalizeTierB",
@@ -618,6 +619,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssisStudio.openSolution" or "ssisStudio.openProject" or "ssisStudio.createProject" or "ssisStudio.closeSolution"
             or "ssisStudio.loadProject" or "ssisStudio.unloadProject" or "ssisStudio.unlockProject"
             or "ssisStudio.openStandalonePackage" or "ssisStudio.setSecret"
+            or "ssisStudio.createPackage" or "ssisStudio.addExistingPackage" or "ssisStudio.renamePackage"
+            or "ssisStudio.duplicatePackage" or "ssisStudio.deletePackage" or "ssisStudio.setEntryPointPackage"
             or "ssisStudio.scripts.inspect" or "ssisStudio.scripts.extract" or "ssisStudio.scripts.stageTierA"
             or "ssisStudio.scripts.finalizeTierA" or "ssisStudio.scripts.stageTierB" or "ssisStudio.scripts.finalizeTierB"
             or "ssisStudio.scripts.discoverRefs" or "ssisStudio.scripts.indexShared" or "ssisStudio.scripts.scanContract"

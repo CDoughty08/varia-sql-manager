@@ -387,18 +387,42 @@ internal sealed class BuildValidationProjectStreamHandler(
             }
         }
 
+        // Inspect project metadata for UserKey protection level when readable (unlocked or unencrypted);
+        // locked password-protected .dtproj files fall through to IspacBuilder.BuildToStream so SSIS_LOCKED_PROJECT is raised consistently.
+        var projectName = Path.GetFileNameWithoutExtension(resolvedProject);
+        var dtprojDoc = SsisXml.LoadFile(canonicalRoot, resolvedProject);
+        var dtprojRaw = SsisXml.WriteCanonical(dtprojDoc);
+        var dtprojIsRootEncrypted = dtprojDoc.Root is not null
+            && dtprojDoc.Root.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase);
+        var dtprojCanParseEarly = !dtprojIsRootEncrypted
+            || (IspacBuilder.LooksPasswordEncrypted(dtprojRaw) && !string.IsNullOrEmpty(cachedPassword));
+        SsisProject? projectModel = null;
+        if (dtprojCanParseEarly)
+        {
+            var dtprojXml = IspacBuilder.LooksPasswordEncrypted(dtprojRaw) && !string.IsNullOrEmpty(cachedPassword)
+                ? (state.PasswordCrypto as SsisPasswordCryptoProvider ?? SsisPasswordCryptoProvider.Instance)
+                    .DecryptDtprojXml(dtprojRaw, cachedPassword.AsSpan())
+                : dtprojRaw;
+            projectModel = SsisProjectSerializer.Parse(dtprojXml, projectName);
+        }
+
+        var preserveLocalUserKey = args.AllowUserKeyForLocalHost
+            && projectModel?.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey;
+
         // Build strictly in memory (zero writes to bin/ or source files).
         // ServerStorage strips nothing from non-DPAPI unlocked projects while ensuring ManagedDTS
-        // Project.OpenProject(MemoryStream, AccessMode.Read) can load full $Project::* parameters and .conmgrs,
-        // and IspacBuilder.StageProject fails closed on locked password projects and DPAPI UserKey payloads via EnsureNoDpapiPayload.
+        // Project.OpenProject(MemoryStream, AccessMode.Read) can load full $Project::* parameters and .conmgrs.
+        // When AllowUserKeyForLocalHost is explicitly set for local Windows ManagedDTS, preserve UserKey DPAPI
+        // protection level and payloads intact so ManagedDTS decrypts natively under the current Windows account.
         var buildRequest = new IspacBuildRequest(
             SolutionRoot: canonicalRoot,
             ProjectPath: resolvedProject,
             Configuration: "Validation",
-            ProtectionLevelOverride: SsisProtectionLevel.ServerStorage,
+            ProtectionLevelOverride: preserveLocalUserKey ? null : SsisProtectionLevel.ServerStorage,
             Password: null,
             SourcePassword: cachedPassword,
-            CleanGitStripDesignTime: true);
+            CleanGitStripDesignTime: true,
+            AllowUserKeyForLocalHost: args.AllowUserKeyForLocalHost);
 
         byte[]? ispacBytes = null;
         var transferredToStore = false;
@@ -418,16 +442,6 @@ internal sealed class BuildValidationProjectStreamHandler(
             ispacBytes = ms.ToArray();
             var sha256 = Convert.ToHexStringLower(SHA256.HashData(ispacBytes));
             var packageEntryName = Path.GetFileName(resolvedPackage);
-            var projectName = Path.GetFileNameWithoutExtension(resolvedProject);
-
-            // Inspect project metadata for target server version via bounded SsisXml.LoadFile without writing anything.
-            var dtprojDoc = SsisXml.LoadFile(canonicalRoot, resolvedProject);
-            var dtprojRaw = SsisXml.WriteCanonical(dtprojDoc);
-            var dtprojXml = IspacBuilder.LooksPasswordEncrypted(dtprojRaw) && !string.IsNullOrEmpty(cachedPassword)
-                ? (state.PasswordCrypto as SsisPasswordCryptoProvider ?? SsisPasswordCryptoProvider.Instance)
-                    .DecryptDtprojXml(dtprojRaw, cachedPassword.AsSpan())
-                : dtprojRaw;
-            var projectModel = SsisProjectSerializer.Parse(dtprojXml, projectName);
 
             var inlineThreshold = args.InlineMaxBytes.HasValue
                 ? Math.Clamp(args.InlineMaxBytes.Value, 64 * 1024, ValidationProjectStreamStore.InlineMaxBytes)
@@ -437,9 +451,9 @@ internal sealed class BuildValidationProjectStreamHandler(
             {
                 var b64 = Convert.ToBase64String(ispacBytes);
                 return Task.FromResult<object>(new SsisStudioBuildValidationProjectStreamResult(
-                    ProjectName: projectModel.Name,
+                    ProjectName: projectModel?.Name ?? projectName,
                     PackageEntryName: packageEntryName,
-                    TargetServerVersion: projectModel.TargetServerVersion.ToString(),
+                    TargetServerVersion: (projectModel?.TargetServerVersion ?? SsisTargetServerVersion.SqlServer2022).ToString(),
                     TotalBytes: ispacBytes.Length,
                     Sha256: sha256,
                     Chunked: false,
@@ -453,9 +467,9 @@ internal sealed class BuildValidationProjectStreamHandler(
             var (streamId, chunkCount, chunkBytes) = streamStore.Store(ispacBytes);
             transferredToStore = true;
             return Task.FromResult<object>(new SsisStudioBuildValidationProjectStreamResult(
-                ProjectName: projectModel.Name,
+                ProjectName: projectModel?.Name ?? projectName,
                 PackageEntryName: packageEntryName,
-                TargetServerVersion: projectModel.TargetServerVersion.ToString(),
+                TargetServerVersion: (projectModel?.TargetServerVersion ?? SsisTargetServerVersion.SqlServer2022).ToString(),
                 TotalBytes: ispacBytes.Length,
                 Sha256: sha256,
                 Chunked: true,

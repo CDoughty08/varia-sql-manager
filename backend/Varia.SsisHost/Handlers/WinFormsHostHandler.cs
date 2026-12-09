@@ -90,7 +90,8 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
                 "stream",
                 "viewportWidth",
                 "viewportHeight",
-                "clientDpiScale");
+                "clientDpiScale",
+                "allowUserKey");
 
             context.Token.ThrowIfCancellationRequested();
 
@@ -146,6 +147,7 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
             if (parameters.TryGetValue("viewportHeight", out var vhRaw) && vhRaw is not null)
                 _ = ParamValidation.RequireInt64(parameters, "viewportHeight", 240, 2160);
 
+            var requestedAllowUserKey = MetadataRefreshHandler.ParseOptionalAllowUserKey(parameters);
             var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
 
             // H1: Fail closed BEFORE loading package XML or instantiating WinForms whenever streaming,
@@ -196,9 +198,11 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
             if (string.IsNullOrWhiteSpace(packageXml))
                 throw new RequestException("INVALID_PARAMS", "Package XML payload must not be empty.");
 
-            // P0-06 + P1-55: Fail closed on UserKey/locked password packages and enforce remote host policy
+            // P0-06 + P1-55: Fail closed on remote UserKey or locked password packages and enforce remote host policy
             // BEFORE instantiating WinForms editors or starting a remote streaming session.
-            MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
+            // Local Windows WinForms requests may explicitly forward UserKey (DPAPI) packages to ManagedDTS on the same user account.
+            var allowLocalUserKey = MetadataRefreshHandler.ResolveAllowLocalUserKey(requestedAllowUserKey && !enableStream, effectivePolicy);
+            MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword, allowLocalUserKey, "opening the native WinForms editor");
             RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy, allowEncryptedForPostLoadValidation: true);
 
             var runner = new WinFormsEditorRunner(runtimeLoader, adapterEmitter, sta, modalTracker, windowFocus, effectivePolicy);

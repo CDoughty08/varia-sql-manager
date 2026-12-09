@@ -36,6 +36,7 @@ export interface FocusFacts {
   readonly agentStepsFocus: boolean
   readonly agentFlowFocus: boolean
   readonly ssisCanvasFocus: boolean
+  readonly ssisCanvasSurfaceFocus: boolean
   readonly messagesFocus: boolean; readonly resultsFocus: boolean; readonly explorerFocus: boolean; readonly explorerTypeAhead: boolean; readonly explorerServerFocus: boolean; readonly optionsDialogFocus: boolean
 }
 /** A table designer's state for its commands: TableDesignerService publishes one per open designer. */
@@ -69,7 +70,7 @@ export interface JobHistoryContextState { readonly byDocument: Readonly<Record<s
 export interface FocusElement { matches(selector: string): boolean; closest(selector: string): { getAttribute(name: string): string | null } | null }
 export interface FocusEditor<E> { getContainerDomNode(): { contains(node: E): boolean }; getId?(): string; hasTextFocus(): boolean }
 
-const noFocus: FocusFacts = { editorFocus: false, editorTextFocus: false, inputFocus: false, activePanel: '', outputGridFocus: false, liveGridFocus: false, searchHitsFocus: false, planOutlineFocus: false, designerFocus: false, queryBarFocus: false, activityMonitorFocus: false, documentTabFocus: false, peekFocus: false, peekTabFocus: false, peekEditorFocus: false, objectInspectorFocus: false, agentStepsFocus: false, agentFlowFocus: false, ssisCanvasFocus: false,
+const noFocus: FocusFacts = { editorFocus: false, editorTextFocus: false, inputFocus: false, activePanel: '', outputGridFocus: false, liveGridFocus: false, searchHitsFocus: false, planOutlineFocus: false, designerFocus: false, queryBarFocus: false, activityMonitorFocus: false, documentTabFocus: false, peekFocus: false, peekTabFocus: false, peekEditorFocus: false, objectInspectorFocus: false, agentStepsFocus: false, agentFlowFocus: false, ssisCanvasFocus: false, ssisCanvasSurfaceFocus: false,
   messagesFocus: false, resultsFocus: false, explorerFocus: false, explorerTypeAhead: false, explorerServerFocus: false, optionsDialogFocus: false }
 const panels: ReadonlySet<string> = new Set(['explorer', 'editor'])
 
@@ -118,7 +119,10 @@ export function focusFacts<E extends FocusElement>(element: E | null, editor: Fo
     // M-13: Treat toolbar, selection bar, Toolbox, and Lineage panel inside an active SSIS canvas designer tab
     // as canvas focus (while excluding open modal dialogs so shortcuts never fire behind a modal).
     ssisCanvasFocus: !element.closest('[role="dialog"], .modal-backdrop, .ssis-editor-backdrop, .ssis-expr-backdrop, .ssis-winforms-backdrop')
-      && (!!element.closest('[data-ssis-canvas]') || !!element.closest('[data-ssis-designer="canvas"]'))
+      && (!!element.closest('[data-ssis-canvas]') || !!element.closest('[data-ssis-designer="canvas"]')),
+    ssisCanvasSurfaceFocus: !element.closest('[role="dialog"], .modal-backdrop, .ssis-editor-backdrop, .ssis-expr-backdrop, .ssis-winforms-backdrop')
+      && !!element.closest('[data-ssis-canvas]')
+      && !element.closest('button, a, input, select, textarea, [role="tab"], [role="option"], [role="menuitem"], [role="listbox"]')
   }
 }
 

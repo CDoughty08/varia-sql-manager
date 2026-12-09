@@ -96,7 +96,7 @@ public static class SharedScriptIndex
                 break;
             }
 
-            if (!SsisPathGuard.TryResolveContainedPath(canonicalRoot, project.ProjectDirectoryPath, out var canonicalProjDir, out _)
+            if (!SsisPathGuard.TryResolveContainedFromCanonicalRoot(canonicalRoot, project.ProjectDirectoryPath, out var canonicalProjDir, out _, allowRoot: true, canonicalizeRegularSegments: false)
                 || !Directory.Exists(canonicalProjDir))
             {
                 continue;
@@ -144,7 +144,7 @@ public static class SharedScriptIndex
                     }
 
                     // Enforce canonical containment within solution root before indexing.
-                    if (!SsisPathGuard.TryResolveContainedPath(canonicalRoot, normalizedSource, out _, out _))
+                    if (!SsisPathGuard.TryResolveContainedFromCanonicalRoot(canonicalRoot, normalizedSource, out _, out _, canonicalizeRegularSegments: false))
                     {
                         continue;
                     }
@@ -249,7 +249,7 @@ public static class SharedScriptIndex
         HashSet<string> target,
         ref bool truncated)
     {
-        if (!SsisPathGuard.TryResolveContainedPath(canonicalRoot, relativeBase, out var baseDir, out _)
+        if (!SsisPathGuard.TryResolveContainedFromCanonicalRoot(canonicalRoot, relativeBase, out var baseDir, out _, canonicalizeRegularSegments: false)
             || !Directory.Exists(baseDir))
         {
             return;
@@ -271,13 +271,14 @@ public static class SharedScriptIndex
                 continue;
             }
 
-            if (!SsisPathGuard.TryResolveContainedPath(canonicalRoot, entry, out var resolvedDir, out _))
+            var relEntry = Path.GetRelativePath(canonicalRoot, entry).Replace('\\', '/');
+            if (!SsisPathGuard.TryResolveContainedFromCanonicalRoot(canonicalRoot, relEntry, out var resolvedDir, out _, canonicalizeRegularSegments: false))
             {
                 continue;
             }
 
             // Include if it contains varia.script.json or at least one .cs file.
-            var hasManifest = SsisPathGuard.TryResolveContainedPath(resolvedDir, SsisScriptManifest.FileName, out var manifestPath, out _)
+            var hasManifest = SsisPathGuard.TryResolveContainedFromCanonicalRoot(resolvedDir, SsisScriptManifest.FileName, out var manifestPath, out _, canonicalizeRegularSegments: false)
                 && File.Exists(manifestPath);
             var hasCs = hasManifest || Directory.EnumerateFiles(resolvedDir, "*.cs", SearchOption.TopDirectoryOnly).Any();
             if (!hasCs)
@@ -332,7 +333,8 @@ public static class SharedScriptIndex
                 continue;
             }
 
-            if (!SsisPathGuard.TryResolveContainedPath(canonicalRoot, sub, out var safeSub, out _))
+            var relSub = Path.GetRelativePath(canonicalRoot, sub).Replace('\\', '/');
+            if (!SsisPathGuard.TryResolveContainedFromCanonicalRoot(canonicalRoot, relSub, out var safeSub, out _, canonicalizeRegularSegments: false))
             {
                 continue;
             }
@@ -355,7 +357,8 @@ public static class SharedScriptIndex
 
                 foreach (var file in files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
                 {
-                    if (SsisPathGuard.TryResolveContainedPath(canonicalRoot, file, out var safeFile, out _))
+                    var relFile = Path.GetRelativePath(canonicalRoot, file).Replace('\\', '/');
+                    if (SsisPathGuard.TryResolveContainedFromCanonicalRoot(canonicalRoot, relFile, out var safeFile, out _, canonicalizeRegularSegments: false))
                     {
                         yield return safeFile;
                     }

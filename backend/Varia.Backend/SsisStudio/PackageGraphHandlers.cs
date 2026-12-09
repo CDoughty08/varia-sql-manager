@@ -335,7 +335,7 @@ internal static class PackageGraphMapper
             pair => new SsisStudioNodeGeometryDto(pair.Value.X, pair.Value.Y, pair.Value.Width, pair.Value.Height, pair.Value.Collapsed),
             StringComparer.Ordinal),
         Annotations: canvas.Annotations
-            .Select(a => new SsisStudioCanvasAnnotationDto(a.Id, a.Text, a.X, a.Y, a.Width, a.Height))
+            .Select(a => new SsisStudioCanvasAnnotationDto(a.Id, a.Text, a.X, a.Y, a.Width, a.Height, a.ParentId))
             .ToList(),
         Viewport: canvas.Viewport is null ? null : new SsisStudioViewportDto(canvas.Viewport.X, canvas.Viewport.Y, canvas.Viewport.Zoom));
 
@@ -410,11 +410,15 @@ internal static class PackageGraphMapper
             {
                 SsisStudioLimits.RequireBounded(ann.Id, $"{label}.annotations.id", SsisGraphLimits.MaxRefIdChars);
                 SsisStudioLimits.RequireBounded(ann.Text, $"{label}.annotations.text", SsisGraphLimits.MaxAnnotationChars, allowEmpty: true);
+                if (ann.ParentId is not null)
+                {
+                    SsisStudioLimits.RequireBounded(ann.ParentId, $"{label}.annotations.parentId", SsisGraphLimits.MaxRefIdChars);
+                }
                 RequireFinite(ann.X, $"{label}.annotations.x");
                 RequireFinite(ann.Y, $"{label}.annotations.y");
                 RequireFiniteRange(ann.Width, 0, 100_000, $"{label}.annotations.width");
                 RequireFiniteRange(ann.Height, 0, 100_000, $"{label}.annotations.height");
-                target.Annotations.Add(new VariaCanvasAnnotation(ann.Id, ann.Text, ann.X, ann.Y, ann.Width, ann.Height));
+                target.Annotations.Add(new VariaCanvasAnnotation(ann.Id, ann.Text, ann.X, ann.Y, ann.Width, ann.Height, ann.ParentId));
             }
         }
 

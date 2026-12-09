@@ -20,6 +20,7 @@ export interface HostMetadataRefreshInput {
   readonly taskId: string
   readonly componentId?: string
   readonly packagePassword?: string
+  readonly allowUserKey?: boolean
   readonly targetBand?: SsisHostTargetBand
   readonly timeoutSeconds?: number
 }
@@ -146,6 +147,7 @@ export class SsisHostMetadataClient {
             ...(input.componentId ? { componentId: input.componentId } : {}),
             stageId: staged.stageId,
             ...(input.packagePassword ? { packagePassword: input.packagePassword } : {}),
+            ...(input.allowUserKey ? { allowUserKey: true } : {}),
             ...(input.targetBand ? { targetBand: input.targetBand } : {}),
             ...(input.timeoutSeconds !== undefined ? { timeoutSeconds: input.timeoutSeconds } : {})
           }, {
@@ -173,6 +175,7 @@ export class SsisHostMetadataClient {
         ...(input.componentId ? { componentId: input.componentId } : {}),
         packageXmlBase64,
         ...(input.packagePassword ? { packagePassword: input.packagePassword } : {}),
+        ...(input.allowUserKey ? { allowUserKey: true } : {}),
         ...(input.targetBand ? { targetBand: input.targetBand } : {}),
         ...(input.timeoutSeconds !== undefined ? { timeoutSeconds: input.timeoutSeconds } : {})
       }, {
