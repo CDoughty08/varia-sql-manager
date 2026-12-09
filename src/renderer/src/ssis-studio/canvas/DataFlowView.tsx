@@ -1,7 +1,7 @@
 // Calm Pro PixiJS Data Flow Designer & Interactive Column Lineage View (PR 3B).
 // Hooks into PR 3A's `registerSsisDataFlowView` slot in PackageDesignerTab.tsx.
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   dataFlowToolboxItemForKind,
   ssisDataFlowComponentKinds,
@@ -23,6 +23,11 @@ import {
   type SsisExtensionComponentView
 } from '../../../../shared/ssis-studio/extensions'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
+import { observeResize } from '../../core/windows'
+import { SplitSash } from '../../kit/ResizableSplit'
+import type { SplitSizeBounds } from '../../kit/resizable-split'
+import CanvasBindingDrawer from '../layout/CanvasBindingDrawer'
+import { useFlexPanes } from '../layout/useFlexPanes'
 import Icon from '../../Icon'
 import SsisComponentIcon from '../SsisComponentIcon'
 import {
@@ -99,6 +104,22 @@ const emptyControlFlowScene: ControlFlowScene = {
   constraints: [],
   constraintById: new Map(),
   bounds: { x: 0, y: 0, width: 0, height: 0 }
+}
+
+const DF_TOOLBOX_BOUNDS: SplitSizeBounds = {
+  defaultSize: 224,
+  minSize: 168,
+  maxSize: 420,
+  minOtherSize: 280,
+  maxShare: 0.4
+}
+
+const DF_LINEAGE_BOUNDS: SplitSizeBounds = {
+  defaultSize: 320,
+  minSize: 240,
+  maxSize: 560,
+  minOtherSize: 280,
+  maxShare: 0.5
 }
 
 const emptyLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
@@ -2365,6 +2386,29 @@ export default function DataFlowView({
     return list.filter(c => c.scope === 'project' || !c.packageId || c.packageId === packageGraph.packageId)
   }, [connectionsByProject, solutionId, packageGraph.projectId, packageGraph.packageId])
 
+  const dfBodyRef = useRef<HTMLDivElement>(null)
+  const [dfBodyWidth, setDfBodyWidth] = useState<number | undefined>(undefined)
+  const hasDataFlowTasks = dataFlowTasks.length > 0
+  useLayoutEffect(() => {
+    if (!hasDataFlowTasks) return
+    const el = dfBodyRef.current
+    if (!el) return
+    const measure = () => {
+      const w = el.clientWidth
+      const next = w > 0 ? w : undefined
+      setDfBodyWidth(prev => (prev === next ? prev : next))
+    }
+    measure()
+    const observer = observeResize(el, measure)
+    return () => observer.dispose()
+  }, [hasDataFlowTasks])
+
+  const dfRailSpecs = useMemo(() => ([
+    { id: 'dfToolbox' as const, storageKey: 'ssis.df.toolbox', bounds: DF_TOOLBOX_BOUNDS, open: showToolbox },
+    { id: 'lineage' as const, storageKey: 'ssis.df.lineage', bounds: DF_LINEAGE_BOUNDS, open: showLineagePanel }
+  ]), [showToolbox, showLineagePanel])
+  const dfRails = useFlexPanes(dfBodyWidth, 0, 280, dfRailSpecs)
+
   const canUndo = historyRef.current?.canUndo ?? false
   const canRedo = historyRef.current?.canRedo ?? false
 
@@ -2757,21 +2801,35 @@ export default function DataFlowView({
     </div>}
 
     {/* Main Data Flow Surface: Toolbox | PixiJS Canvas + HUDs + Minimap | Column Lineage Panel */}
-    <div className="ssis-df-body">
-      {showToolbox && <DataFlowToolbox
-        disabled={loading || !taskMeta}
-        onInsert={handleInsertFromToolbox}
-        onInsertExtension={handleInsertExtensionFromToolbox}
-        onInsertSharedScript={handleInsertSharedScriptFromToolbox}
-        onInsertBlueprint={handleInsertBlueprintFromToolbox}
-        sharedScripts={sharedScripts}
-        blueprints={blueprints}
-        onRefreshLibrary={handleRefreshLibrary}
-        extensions={extensions}
-        extensionsLoading={extensionsLoading}
-        extensionsError={extensionsError}
-        onScanExtensions={handleScanExtensions}
-      />}
+    <div ref={dfBodyRef} className="ssis-df-body">
+      {showToolbox && <>
+        <DataFlowToolbox
+          width={dfRails.dfToolbox.size}
+          disabled={loading || !taskMeta}
+          onInsert={handleInsertFromToolbox}
+          onInsertExtension={handleInsertExtensionFromToolbox}
+          onInsertSharedScript={handleInsertSharedScriptFromToolbox}
+          onInsertBlueprint={handleInsertBlueprintFromToolbox}
+          sharedScripts={sharedScripts}
+          blueprints={blueprints}
+          onRefreshLibrary={handleRefreshLibrary}
+          extensions={extensions}
+          extensionsLoading={extensionsLoading}
+          extensionsError={extensionsError}
+          onScanExtensions={handleScanExtensions}
+        />
+        <SplitSash
+          side="left"
+          label="Resize Data Flow Toolbox"
+          value={dfRails.dfToolbox.size}
+          bounds={DF_TOOLBOX_BOUNDS}
+          effectiveMin={dfRails.dfToolbox.effectiveMin}
+          effectiveMax={dfRails.dfToolbox.effectiveMax}
+          onDragPreview={dfRails.dfToolbox.onDragPreview}
+          onCommit={dfRails.dfToolbox.onSizeChange}
+          onReset={dfRails.dfToolbox.onSizeReset}
+        />
+      </>}
 
       <div className="ssis-df-canvas-wrap">
         {/* P0-15: Keep hostRef permanently mounted with loading/error overlays so task switches & errors never detach WebGL */}
@@ -2970,20 +3028,93 @@ export default function DataFlowView({
         />}
       </div>
 
-      {showLineagePanel && <ColumnLineagePanel
-        key={resolvedTaskId ?? 'none'}
-        taskKey={resolvedTaskId ?? 'none'}
-        components={model?.components ?? []}
-        tracesByLineageId={tracesByLineageId}
-        diagnostics={diagnostics}
-        activeLineageId={activeLineageId}
-        selectedComponentId={selectedSingleComp?.id ?? null}
-        onSelectLineage={handleSelectLineage}
-        onFocusComponent={handleFocusComponent}
-        propagationPlan={propagationPlan}
-        onOpenPropagationDrawer={handleOpenPropagationDrawer}
-        onDismissPropagationBanner={handleDismissPropagationBanner}
-      />}
+      {showLineagePanel && <>
+        <SplitSash
+          side="right"
+          label="Resize Column Lineage Inspector"
+          value={dfRails.lineage.size}
+          bounds={DF_LINEAGE_BOUNDS}
+          effectiveMin={dfRails.lineage.effectiveMin}
+          effectiveMax={dfRails.lineage.effectiveMax}
+          onDragPreview={dfRails.lineage.onDragPreview}
+          onCommit={dfRails.lineage.onSizeChange}
+          onReset={dfRails.lineage.onSizeReset}
+        />
+        <ColumnLineagePanel
+          key={resolvedTaskId ?? 'none'}
+          width={dfRails.lineage.size}
+          taskKey={resolvedTaskId ?? 'none'}
+          components={model?.components ?? []}
+          tracesByLineageId={tracesByLineageId}
+          diagnostics={diagnostics}
+          activeLineageId={activeLineageId}
+          selectedComponentId={selectedSingleComp?.id ?? null}
+          onSelectLineage={handleSelectLineage}
+          onFocusComponent={handleFocusComponent}
+          propagationPlan={propagationPlan}
+          onOpenPropagationDrawer={handleOpenPropagationDrawer}
+          onDismissPropagationBanner={handleDismissPropagationBanner}
+        />
+      </>}
+
+      {bindingDrawer && <CanvasBindingDrawer
+        title={bindingDrawer.scriptName}
+        containerWidth={dfBodyWidth}
+        getContainerWidth={() => dfBodyRef.current?.clientWidth || dfBodyWidth}
+        onClose={() => setBindingDrawer(null)}
+      >
+        <ScriptBindingInspector
+          scriptName={bindingDrawer.scriptName}
+          sourcePath={bindingDrawer.sourcePath}
+          kind="scriptComponent"
+          isLinked={bindingDrawer.isLinked}
+          trusted={workspaceTrusted}
+          usageSummary={sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usageSummary}
+          usages={sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usages}
+          contractScan={bindingDrawer.scan}
+          loading={bindingDrawer.loading}
+          saving={bindingDrawer.saving}
+          detaching={bindingDrawer.detaching}
+          canEditBindings={!!packageGraph.projectId}
+          canDetach={!!packageGraph.projectId && bindingDrawer.isLinked}
+          onSaveBindings={async next => {
+            if (!packageGraph.projectId) return false
+            setBindingDrawer(prev => (prev ? { ...prev, saving: true } : null))
+            try {
+              await ssisStudio.updateScriptBindings({
+                projectId: packageGraph.projectId,
+                packageId: packageGraph.packageId,
+                targetId: bindingDrawer.targetId,
+                sourcePath: bindingDrawer.sourcePath,
+                isLinked: bindingDrawer.isLinked,
+                variableBindings: next.variableBindings,
+                inputColumnBindings: next.inputColumnBindings,
+                outputColumnBindings: next.outputColumnBindings
+              })
+              const refreshed = await ssisStudio.scanScriptContract({
+                projectId: packageGraph.projectId,
+                packageId: packageGraph.packageId,
+                sourcePath: bindingDrawer.sourcePath,
+                targetId: bindingDrawer.targetId
+              })
+              if (mountedRef.current) {
+                setBindingDrawer(prev => (prev ? { ...prev, scan: refreshed, saving: false } : null))
+              }
+              return true
+            } catch (err) {
+              if (mountedRef.current) {
+                setSaveError(err instanceof Error ? err.message : 'Could not update Script Component bindings.')
+                setBindingDrawer(prev => (prev ? { ...prev, saving: false } : null))
+              }
+              return false
+            }
+          }}
+          onDetach={() => {
+            setBindingDrawer(prev => (prev ? { ...prev, detaching: true } : null))
+            handleDetachScriptComp(bindingDrawer.targetId)
+          }}
+        />
+      </CanvasBindingDrawer>}
     </div>
 
     {editorTarget && <SsisEditorModal
@@ -2993,74 +3124,6 @@ export default function DataFlowView({
       connections={availableConnections}
       onClose={() => setEditorTarget(null)}
     />}
-
-    {bindingDrawer && <div className="ssis-bp-binding-drawer" role="complementary" aria-label="Linked Script Binding Inspector">
-      <div className="ssis-bp-binding-drawer-bar">
-        <span className="ssis-bp-binding-drawer-title">
-          <Icon name="link" />
-          <span>{bindingDrawer.scriptName}</span>
-        </span>
-        <button
-          type="button"
-          className="ui-button icon-button"
-          aria-label="Close Binding Inspector"
-          onClick={() => setBindingDrawer(null)}
-        >
-          <Icon name="close" />
-        </button>
-      </div>
-      <ScriptBindingInspector
-        scriptName={bindingDrawer.scriptName}
-        sourcePath={bindingDrawer.sourcePath}
-        kind="scriptComponent"
-        isLinked={bindingDrawer.isLinked}
-        trusted={workspaceTrusted}
-        usageSummary={sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usageSummary}
-        usages={sharedScripts.find(s => s.sourcePath === bindingDrawer.sourcePath)?.usages}
-        contractScan={bindingDrawer.scan}
-        loading={bindingDrawer.loading}
-        saving={bindingDrawer.saving}
-        detaching={bindingDrawer.detaching}
-        canEditBindings={!!packageGraph.projectId}
-        canDetach={!!packageGraph.projectId && bindingDrawer.isLinked}
-        onSaveBindings={async next => {
-          if (!packageGraph.projectId) return false
-          setBindingDrawer(prev => (prev ? { ...prev, saving: true } : null))
-          try {
-            await ssisStudio.updateScriptBindings({
-              projectId: packageGraph.projectId,
-              packageId: packageGraph.packageId,
-              targetId: bindingDrawer.targetId,
-              sourcePath: bindingDrawer.sourcePath,
-              isLinked: bindingDrawer.isLinked,
-              variableBindings: next.variableBindings,
-              inputColumnBindings: next.inputColumnBindings,
-              outputColumnBindings: next.outputColumnBindings
-            })
-            const refreshed = await ssisStudio.scanScriptContract({
-              projectId: packageGraph.projectId,
-              packageId: packageGraph.packageId,
-              sourcePath: bindingDrawer.sourcePath,
-              targetId: bindingDrawer.targetId
-            })
-            if (mountedRef.current) {
-              setBindingDrawer(prev => (prev ? { ...prev, scan: refreshed, saving: false } : null))
-            }
-            return true
-          } catch (err) {
-            if (mountedRef.current) {
-              setSaveError(err instanceof Error ? err.message : 'Could not update Script Component bindings.')
-              setBindingDrawer(prev => (prev ? { ...prev, saving: false } : null))
-            }
-            return false
-          }
-        }}
-        onDetach={() => {
-          setBindingDrawer(prev => (prev ? { ...prev, detaching: true } : null))
-          handleDetachScriptComp(bindingDrawer.targetId)
-        }}
-      />
-    </div>}
 
     {saveBlueprintOpen && model && resolvedTaskId && <SaveBlueprintModal
       kind="dataFlow"

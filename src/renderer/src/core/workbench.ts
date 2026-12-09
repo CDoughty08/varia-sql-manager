@@ -31,6 +31,7 @@ import { FileService } from '../services/files'
 import { RecentFilesService } from '../services/recent-files'
 import { RecoveryService } from '../services/recovery'
 import { keptSession, reloadSession, restoreSession } from '../services/session'
+import { restoreSsisSession } from '../ssis-studio/services/session-restore'
 import { TabRenameService } from '../services/tab-rename'
 import { EditorOptionsService } from '../services/editor-options'
 import { ShellOptionsService } from '../services/shell-options'
@@ -592,7 +593,10 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     hotExit: (final = true, cache) => {
       if (!api.hotExit) return
       const pinnedOnly = !settings.getSnapshot().values['environment.documents.hotExit']
-      if (!pinnedOnly || documents.getSnapshot().documents.some(tab => tab.pinned) || connectionTargets.getSnapshot().length)
+      const ssisSnap = ssisStudio.getSnapshot()
+      const hasOpenSsisWorkspaces = ssisSnap.workspaces.length > 0 || ssisSnap.workspace.kind !== 'none'
+      const hasPinnedSsisTabs = ssisDocuments.getSnapshot().documents.some(tab => tab.pinned)
+      if (!pinnedOnly || documents.getSnapshot().documents.some(tab => tab.pinned) || hasPinnedSsisTabs || connectionTargets.getSnapshot().length)
         return keptSession(documents, id => connections.get(id)?.server, {
           pinnedOnly,
           groups: editorGroups,
@@ -600,6 +604,13 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
           explorerExpansion: () => explorer.savedExpansion(),
           assertConnectionsReady: () => connections.assertCheckpointReady(final),
           cache,
+          ssisDocuments: {
+            getSnapshot: () => ssisDocuments.getSnapshot(),
+            scriptSessionIdOf: key => ssisDocuments.scripts.get(key)?.session.sessionId
+          },
+          ssisGroups: ssisEditorGroups,
+          hasOpenSsisWorkspaces,
+          ...(ssisSnap.workspace.solutionId ? { ssisActiveSolutionId: ssisSnap.workspace.solutionId } : {}),
           ...(pinnedOnly ? {} : { activeWorkspace: workspace.active })
         })
     }
@@ -993,6 +1004,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const reloadPins = (): ReloadPins | undefined => {
     if (!api.hotExit) return
     const restoreQueries = settings.get('environment.documents.hotExit')
+    const ssisSnap = ssisStudio.getSnapshot()
+    const hasOpenSsisWorkspaces = ssisSnap.workspaces.length > 0 || ssisSnap.workspace.kind !== 'none'
     return reloadSession(documents, id => connections.get(id)?.server, {
       restoreQueries,
       recoveryId: id => recovery.copyId(id),
@@ -1000,7 +1013,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       connectionTargets,
       explorerExpansion: () => explorer.savedExpansion(),
       assertConnectionsReady: () => connections.assertCheckpointReady(),
-      ...(restoreQueries ? { activeWorkspace: workspace.active, hasSsisWorkspace: ssisStudio.getSnapshot().workspace.kind !== 'none' } : {})
+      ssisDocuments: {
+        getSnapshot: () => ssisDocuments.getSnapshot(),
+        scriptSessionIdOf: key => ssisDocuments.scripts.get(key)?.session.sessionId
+      },
+      ssisGroups: ssisEditorGroups,
+      hasOpenSsisWorkspaces,
+      ...(ssisSnap.workspace.solutionId ? { ssisActiveSolutionId: ssisSnap.workspace.solutionId } : {}),
+      ...(restoreQueries ? { activeWorkspace: workspace.active, hasSsisWorkspace: hasOpenSsisWorkspaces } : {})
     })
   }
   const workbench: Workbench = {
@@ -1373,7 +1393,15 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     resumeRecovery: (tabId, id) => recovery.resume(tabId, id),
     restoredJobs: (tabId, jobs) => queries.restoreJobs(tabId, jobs),
     restoreWorkspace: next => { if (next === 'ssis') workspace.switchTo('ssis') },
-    restoreSsisWorkspace: (token, displayName) => ssisStudio.restoreSessionWorkspace(token, displayName),
+    restoreSsisSession: payload => restoreSsisSession(payload, {
+      ssisStudio,
+      ssisDocuments,
+      ssisEditorGroups,
+      discardToken: api.ssisStudio?.discardSessionRestore,
+      notify: message => { notifications.notify({ severity: 'warning', key: 'ssis.sessionRestore.skipped', message }) },
+      isSsisEnabled: () => workspace.ssisEnabled !== false,
+      isDisposed: () => disposed
+    }),
     otherwise: welcome
   })
     .then(opened => opened >= 0, () => false).then(restored => {

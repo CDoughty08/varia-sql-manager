@@ -1,9 +1,4 @@
-import type {
-  ScriptLangDiagnosticItem,
-  SsisScriptEditorSession,
-  SsisScriptOpenInput,
-  SsisScriptTierABuildOutcome
-} from '../../../shared/ssis-studio/script-lang'
+import type { ScriptLangDiagnosticItem, SsisScriptEditorSession, SsisScriptOpenInput, SsisScriptTierABuildOutcome } from '../../../shared/ssis-studio/script-lang'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import type { PackageDesignerSessionStore, PackageSubTab } from './canvas/PackageDesignerSessionStore'
@@ -11,50 +6,21 @@ import type { SsisPackageNavigationRequest } from './canvas/PackageDesignerTab'
 import type { SemanticDiffSessionStore } from './diff/SemanticDiffSessionStore'
 import type { EnvMatrixSessionStore } from './env-matrix/EnvMatrixSessionStore'
 import type { ProjectParamsSessionStore } from './params/ProjectParamsSessionStore'
-import {
-  normalizeScriptSourcePath,
-  scriptSessionKey,
-  type ScriptSessionStore
-} from './scripts/ScriptSessionStore'
+import { normalizeScriptSourcePath, scriptSessionKey, type ScriptSessionStore } from './scripts/ScriptSessionStore'
 import type { SemanticDiffInitialTarget } from './SemanticDiffView'
 import {
-  afterCloseDocument,
-  collectWorkspaceValidIds,
-  createSsisSessionStores,
-  dirtyDocIdsForDocument,
-  disposeSsisStoreEntryForDocument,
-  maxConcurrentScriptDocuments,
-  moveDocumentInList,
-  pruneSsisStoresForWorkspace,
-  reconcileSsisDocumentsForWorkspace,
-  reorderDocumentList,
-  ssisConnectionsDocId,
-  ssisDiffDocId,
-  ssisEnvMatrixDocId,
-  ssisOverviewDocId,
-  ssisPackageDocId,
-  ssisParamsDocId,
-  ssisScriptDocId,
-  type SsisDocument,
-  type SsisDocumentKind,
-  type SsisDocumentServiceDeps,
-  type SsisDocumentSnapshot
+  afterCloseDocument, collectWorkspaceValidIds, createSsisSessionStores, dirtyDocIdsForDocument,
+  disposeSsisStoreEntryForDocument, maxConcurrentScriptDocuments, moveDocumentInList, pruneSsisStoresForWorkspace,
+  reconcileSsisDocumentsForWorkspace, reorderDocumentList, ssisConnectionsDocId, ssisDiffDocId, ssisEnvMatrixDocId,
+  ssisOverviewDocId, ssisPackageDocId, ssisParamsDocId, ssisScriptDocId,
+  type SsisDocument, type SsisDocumentKind, type SsisDocumentServiceDeps, type SsisDocumentSnapshot
 } from './ssis-document-types'
 import type { VariablesSessionStore } from './variables/VariablesSessionStore'
 
 export {
-  maxConcurrentScriptDocuments,
-  ssisConnectionsDocId,
-  ssisDiffDocId,
-  ssisEnvMatrixDocId,
-  ssisOverviewDocId,
-  ssisPackageDocId,
-  ssisParamsDocId,
-  ssisScriptDocId,
-  type SsisDocument,
-  type SsisDocumentKind,
-  type SsisDocumentServiceDeps,
-  type SsisDocumentSnapshot
+  maxConcurrentScriptDocuments, ssisConnectionsDocId, ssisDiffDocId, ssisEnvMatrixDocId, ssisOverviewDocId,
+  ssisPackageDocId, ssisParamsDocId, ssisScriptDocId,
+  type SsisDocument, type SsisDocumentKind, type SsisDocumentServiceDeps, type SsisDocumentSnapshot
 }
 
 /**
@@ -77,6 +43,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   private openEpoch = 0
   private diffCounter = 1
   private prevSolutionIds = new Set<string>()
+  private readonly suppressedAutoOverviewKeys = new Set<string>()
   private disposed = false
 
   constructor(private readonly deps: SsisDocumentServiceDeps) {
@@ -104,28 +71,12 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     }
   }
 
-  get(id: string): SsisDocument | undefined {
-    return this.getSnapshot().documents.find(doc => doc.id === id)
-  }
-
-  get active(): SsisDocument | undefined {
-    const snap = this.getSnapshot()
-    return snap.activeId ? this.get(snap.activeId) : undefined
-  }
-
-  canPopOut(id: string): boolean {
-    const doc = this.get(id)
-    if (!doc) return false
-    return this.deps.canPopOutDocument ? this.deps.canPopOutDocument(doc) : true
-  }
-
+  get(id: string): SsisDocument | undefined { return this.getSnapshot().documents.find(doc => doc.id === id) }
+  get active(): SsisDocument | undefined { const snap = this.getSnapshot(); return snap.activeId ? this.get(snap.activeId) : undefined }
+  canPopOut(id: string): boolean { const doc = this.get(id); return doc ? (this.deps.canPopOutDocument ? this.deps.canPopOutDocument(doc) : true) : false }
   useCloseSuccessor(successor: (closingId: string) => string | undefined): Disposable {
     this.successor = successor
-    return {
-      dispose: () => {
-        if (this.successor === successor) this.successor = undefined
-      }
-    }
+    return { dispose: () => { if (this.successor === successor) this.successor = undefined } }
   }
 
   activate(id: string): void {
@@ -254,15 +205,20 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     }, options?.activate ?? true)
   }
 
+  /** Marks a newly restored solution so `useSsisDocumentSync` skips auto-opening an extra Overview tab when explicit restored tabs are present. */
+  markAutoOverviewSuppressed(solutionKey: string): void { if (solutionKey) this.suppressedAutoOverviewKeys.add(solutionKey) }
+  /** Consumes a one-shot auto-Overview suppression mark for `solutionKey`. */
+  consumeAutoOverviewSuppressed(solutionKey: string): boolean { return solutionKey ? this.suppressedAutoOverviewKeys.delete(solutionKey) : false }
+
   async openScript(
-    input: SsisScriptOpenInput & { readonly solutionId?: string }
+    input: SsisScriptOpenInput & { readonly solutionId?: string; readonly activate?: boolean }
   ): Promise<SsisDocument | undefined> {
     const normalizedPath = normalizeScriptSourcePath(input.sourcePath)
     const key = scriptSessionKey(input.projectId, normalizedPath)
     const docId = ssisScriptDocId(input.projectId, normalizedPath)
     const existingDoc = this.get(docId)
     if (existingDoc && this.scripts.has(key)) {
-      this.activate(docId)
+      if (input.activate !== false) this.activate(docId)
       return existingDoc
     }
     const existingInFlight = this.openingScriptKeys.get(key)
@@ -300,7 +256,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
         if (!res.ok) throw new Error(res.error)
         return this.registerScriptSession(res.value, {
           ...(input.solutionId ? { solutionId: input.solutionId } : {}),
-          activate: true
+          activate: input.activate ?? true
         })
       } finally {
         finished = true
@@ -368,53 +324,19 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     return nextDoc
   }
 
-  openProjectParams(projectId: string, projectName: string, solutionId?: string): SsisDocument {
+  openProjectParams(projectId: string, projectName: string, solutionId?: string, activate = true): SsisDocument {
     this.projectParams.ensure(projectId, projectName)
-    return this.upsertDocument({
-      id: ssisParamsDocId(projectId),
-      kind: 'projectParams',
-      name: `Project.params — ${projectName}`,
-      ...(solutionId ? { solutionId } : {}),
-      projectId,
-      pinned: false,
-      dirty: false
-    })
+    return this.upsertDocument({ id: ssisParamsDocId(projectId), kind: 'projectParams', name: `Project.params — ${projectName}`, ...(solutionId ? { solutionId } : {}), projectId, pinned: false, dirty: false }, activate)
   }
-
-  openEnvMatrix(projectId: string, projectName: string, solutionId?: string): SsisDocument {
+  openEnvMatrix(projectId: string, projectName: string, solutionId?: string, activate = true): SsisDocument {
     this.envMatrix.ensure(projectId, projectName)
-    return this.upsertDocument({
-      id: ssisEnvMatrixDocId(projectId),
-      kind: 'envMatrix',
-      name: `Env Matrix — ${projectName}`,
-      ...(solutionId ? { solutionId } : {}),
-      projectId,
-      pinned: false,
-      dirty: false
-    })
+    return this.upsertDocument({ id: ssisEnvMatrixDocId(projectId), kind: 'envMatrix', name: `Env Matrix — ${projectName}`, ...(solutionId ? { solutionId } : {}), projectId, pinned: false, dirty: false }, activate)
   }
-
-  openConnections(projectId: string, projectName: string, solutionId?: string): SsisDocument {
-    return this.upsertDocument({
-      id: ssisConnectionsDocId(projectId),
-      kind: 'connections',
-      name: `Connections — ${projectName}`,
-      ...(solutionId ? { solutionId } : {}),
-      projectId,
-      pinned: false,
-      dirty: false
-    })
+  openConnections(projectId: string, projectName: string, solutionId?: string, activate = true): SsisDocument {
+    return this.upsertDocument({ id: ssisConnectionsDocId(projectId), kind: 'connections', name: `Connections — ${projectName}`, ...(solutionId ? { solutionId } : {}), projectId, pinned: false, dirty: false }, activate)
   }
-
-  openOverview(solutionId: string | undefined, name: string): SsisDocument {
-    return this.upsertDocument({
-      id: ssisOverviewDocId(solutionId),
-      kind: 'overview',
-      name: name || 'Solution Overview',
-      ...(solutionId ? { solutionId } : {}),
-      pinned: false,
-      dirty: false
-    })
+  openOverview(solutionId: string | undefined, name: string, activate = true): SsisDocument {
+    return this.upsertDocument({ id: ssisOverviewDocId(solutionId), kind: 'overview', name: name || 'Solution Overview', ...(solutionId ? { solutionId } : {}), pinned: false, dirty: false }, activate)
   }
 
   openSemanticDiff(target?: SemanticDiffInitialTarget & {
@@ -516,30 +438,16 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   }
 
   private async closeMany(ids: readonly string[], options?: { readonly force?: boolean }): Promise<boolean> {
-    for (const id of ids) {
-      if (!await this.close(id, options)) return false
-    }
+    for (const id of ids) { if (!await this.close(id, options)) return false }
     return true
   }
-
-  closeIds(ids: readonly string[], options?: { readonly force?: boolean }): Promise<boolean> {
-    return this.closeMany(ids, options)
-  }
-
-  closeOthers(keepId: string): Promise<boolean> {
-    return this.closeMany(this.getSnapshot().documents.filter(d => d.id !== keepId && !d.pinned).map(d => d.id))
-  }
-
+  closeIds(ids: readonly string[], options?: { readonly force?: boolean }): Promise<boolean> { return this.closeMany(ids, options) }
+  closeOthers(keepId: string): Promise<boolean> { return this.closeMany(this.getSnapshot().documents.filter(d => d.id !== keepId && !d.pinned).map(d => d.id)) }
   closeToRight(id: string): Promise<boolean> {
-    const docs = this.getSnapshot().documents
-    const idx = docs.findIndex(d => d.id === id)
-    if (idx < 0) return Promise.resolve(true)
-    return this.closeMany(docs.slice(idx + 1).filter(d => !d.pinned).map(d => d.id))
+    const docs = this.getSnapshot().documents, idx = docs.findIndex(d => d.id === id)
+    return idx < 0 ? Promise.resolve(true) : this.closeMany(docs.slice(idx + 1).filter(d => !d.pinned).map(d => d.id))
   }
-
-  closeAll(options?: { readonly force?: boolean }): Promise<boolean> {
-    return this.closeMany(this.getSnapshot().documents.map(d => d.id), options)
-  }
+  closeAll(options?: { readonly force?: boolean }): Promise<boolean> { return this.closeMany(this.getSnapshot().documents.map(d => d.id), options) }
 
   private syncFromStudio(): void {
     if (this.disposed) return

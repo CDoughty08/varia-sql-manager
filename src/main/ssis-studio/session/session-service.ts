@@ -2,81 +2,40 @@ import { randomUUID } from 'node:crypto'
 import { extname } from 'node:path'
 import type { SsisHostTargetBand } from '../../../shared/ssis-host/methods'
 import {
-  ssisStudioLimits,
-  type SsisCloseSolutionInput,
-  type SsisCreatePackageInput,
-  type SsisCreateProjectInput,
-  type SsisDeletePackageInput,
-  type SsisDeletePackageResult,
-  type SsisDuplicatePackageInput,
-  type SsisHostStatusView,
-  type SsisPackageCrudResult,
-  type SsisPickedFolder,
-  type SsisProjectSummary,
-  type SsisRecentView,
-  type SsisRenamePackageInput,
-  type SsisSetEntryPointPackageInput,
-  type SsisSetSecretInput,
-  type SsisStudioBackendMethod,
-  type SsisStudioMainMethods,
-  type SsisUnlockProjectInput,
-  type SsisUnlockProjectResult,
-  type SsisUpdateSolutionMetaInput,
-  type SsisUpdateSolutionMetaResult,
-  type SsisVaultListResult,
-  type SsisWorkspaceOpenMode,
-  type SsisWorkspaceSnapshot
+  ssisStudioLimits, type SsisCloseSolutionInput, type SsisCreatePackageInput, type SsisCreateProjectInput,
+  type SsisDeletePackageInput, type SsisDeletePackageResult, type SsisDuplicatePackageInput, type SsisHostStatusView,
+  type SsisPackageCrudResult, type SsisPickedFolder, type SsisProjectSummary, type SsisRecentView,
+  type SsisRenamePackageInput, type SsisSetEntryPointPackageInput, type SsisSetSecretInput, type SsisStudioBackendMethod,
+  type SsisStudioMainMethods, type SsisUnlockProjectInput, type SsisUnlockProjectResult, type SsisUpdateSolutionMetaInput,
+  type SsisUpdateSolutionMetaResult, type SsisVaultListResult, type SsisWorkspaceOpenMode, type SsisWorkspaceSnapshot
 } from '../../../shared/ssis-studio/contracts.ts'
 import type {
-  SsisEvaluateExpressionInput,
-  SsisEvaluateExpressionResult,
-  SsisPackageVariablesSnapshot,
-  SsisProjectParamsSnapshot,
-  SsisSavePackageVariablesInput,
-  SsisSaveProjectParamsInput
+  SsisEvaluateExpressionInput, SsisEvaluateExpressionResult, SsisPackageVariablesSnapshot,
+  SsisProjectParamsSnapshot, SsisSavePackageVariablesInput, SsisSaveProjectParamsInput
 } from '../../../shared/ssis-studio/expressions.ts'
-import {
-  displayLocationOf,
-  SsisPathViolationError,
-  type RegisteredSsisHandle
-} from '../../ssis-workspace-registry'
+import { displayLocationOf, SsisPathViolationError, type RegisteredSsisHandle } from '../../ssis-workspace-registry'
 import { SsisPackageOps } from './package-ops'
+import { resolveSsisSessionWrite, validateRestoredSsisDocument, type ResolvedSsisSessionWrite, type ScriptSessionSourceInfo } from './hot-exit'
+import type { SessionWrite } from '../../../shared/files/session'
+import type { SessionRecordSsisDocument } from '../../session-store'
 import { SsisProjectHydrator } from './project-hydration'
 import { SsisProjectLifecycle } from './project-lifecycle'
 import { SsisBackendRequestTracker } from './request-tracker'
 import {
-  activeSolutionOf,
-  buildSingleSolutionSnapshot,
-  buildWorkspaceSnapshot,
-  findOpenSolutionByPath,
-  findProjectWithSolution,
-  requireProjectWithSolution,
-  resolveConnectionProjectInSessions,
-  resolvePackageTargetInSessions,
-  resolveScopedPackageTargetInSessions,
-  resolveSolutionById,
-  toSearchWorkspace
+  activeSolutionOf, buildSingleSolutionSnapshot, buildWorkspaceSnapshot, findOpenSolutionByPath,
+  findProjectWithSolution, requireProjectWithSolution, resolveConnectionProjectInSessions,
+  resolvePackageTargetInSessions, resolveScopedPackageTargetInSessions, resolveSolutionById, toSearchWorkspace
 } from './resolvers'
 import { SsisSecretStagingManager } from './secret-staging'
 import { SsisSolutionLoader } from './solution-loader'
 import {
-  applyPackageMetadataPatch,
-  commitReplacementSolutions,
-  resetAllSessions,
-  teardownAllSolutions,
-  teardownSingleSolution,
-  updateSolutionMetaInStore
+  applyPackageMetadataPatch, commitReplacementSolutions, resetAllSessions,
+  teardownAllSolutions, teardownSingleSolution, updateSolutionMetaInStore
 } from './teardown'
 import {
-  mapHostState,
-  SsisTooManySolutionsError,
-  SsisWorkspaceOpenSupersededError,
-  targetBandFor,
-  type OpenSolutionRecord,
-  type SsisResolvedConnectionProject,
-  type SsisResolvedPackageTarget,
-  type SsisResolvedSearchWorkspace,
-  type SsisStudioSessionDeps
+  mapHostState, SsisTooManySolutionsError, SsisWorkspaceOpenSupersededError, targetBandFor,
+  type OpenSolutionRecord, type SsisResolvedConnectionProject, type SsisResolvedPackageTarget,
+  type SsisResolvedSearchWorkspace, type SsisStudioSessionDeps
 } from './types'
 
 interface InFlightOpenEntry {
@@ -188,6 +147,20 @@ export class SsisStudioSessionService {
 
   getOpenSessionEntries(): readonly { readonly solutionId: string; readonly kind: 'solution' | 'project' | 'standalone'; readonly path: string }[] {
     return [...this.sessions.values()].map(sol => ({ solutionId: sol.solutionId, kind: sol.kind, path: sol.canonicalPath }))
+  }
+
+  resolveSessionWrite(
+    request: Pick<SessionWrite, 'ssisActiveSolutionId' | 'ssisDocuments' | 'ssisActiveIndex' | 'ssisGroups' | 'keepAllSsisWorkspaces'>,
+    resolveScriptSession?: (sessionId: string) => ScriptSessionSourceInfo | undefined
+  ): ResolvedSsisSessionWrite {
+    return resolveSsisSessionWrite(this.sessions, this.activeSolutionId, request, resolveScriptSession)
+  }
+
+  validateRestoredDocument(
+    wsHandle: Pick<RegisteredSsisHandle, 'canonicalRoot' | 'kind'>,
+    doc: Pick<SessionRecordSsisDocument, 'kind' | 'projectRelativePath' | 'relativePath'>
+  ): Promise<boolean> {
+    return validateRestoredSsisDocument(wsHandle, doc)
   }
 
   async setActiveSolution(solutionId: string): Promise<SsisWorkspaceSnapshot> {

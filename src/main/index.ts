@@ -72,8 +72,8 @@ import { JobRecordStore, noteJobConnection, profileDeleteJobs } from './job-reco
 import { cancelJobsResultSchema, jobKeySchema, jobLimits, jobsByProject, jobsWithoutTabRequestSchema, restoredJobs, type JobRecord, type RecordedJobsCancel } from '../shared/bigquery/jobs'
 import { connectionKey } from '../shared/connections'
 import { encodeReloadSession, legacyBigQueryExtraProjects, restoreSessionDocuments, SessionStore, sessionWriteSchema, type SessionInput, type SessionRecord, type SessionRecordDocument } from './session-store'
-import { sessionLimits, type ReloadPins, type RestoredDocument, type RestoredSession, type SessionWrite } from '../shared/files/session'
-import { remapEditorGroups } from '../shared/editor-groups'
+import { sessionLimits, type ReloadPins, type RestoredDocument, type RestoredSession, type RestoredSsisDocument, type RestoredSsisWorkspace, type SessionWrite } from '../shared/files/session'
+import { remapEditorGroups, type EditorGroupsLayout } from '../shared/editor-groups'
 import { lossDetails } from '../shared/files/recovery'
 import { commandTitle } from '../shared/settings/catalog'
 import { anyPopoutWindowName, dialogWindowKind, dialogWindowName } from '../shared/popouts'
@@ -523,7 +523,8 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
     || checkpoint.record.documents.length
     || checkpoint.record.workspace?.targets.length
     || checkpoint.record.activeWorkspace === 'ssis'
-    || Boolean(checkpoint.record.ssisWorkspace)
+    || Boolean(checkpoint.record.ssisWorkspaces?.length)
+    || Boolean(checkpoint.record.ssisDocuments?.length)
   )
     ? { ...checkpoint, generation: rendererGeneration } : undefined
   longRuns = noLongRuns
@@ -703,14 +704,18 @@ function sessionInput(request: SessionWrite): SessionInput {
   const documents = request.documents.map(({ fileId, ...document }) => ({
     ...document, ...fileId ? files.sessionFile(fileId) : undefined
   }))
-  const ssisWorkspace = request.activeWorkspace !== undefined ? ssisStudioSession?.getActiveSessionEntry() : undefined
+  const ssis = ssisStudioSession?.resolveSessionWrite(request, id => ssisScriptEditorHost?.getSessionSourceInfo(id))
   return {
     documents,
     activeIndex: request.activeIndex,
     ...request.groups ? { groups: request.groups } : {},
     ...request.workspace ? { workspace: connectionAuthentication.project(request.workspace) } : {},
     ...request.activeWorkspace ? { activeWorkspace: request.activeWorkspace } : {},
-    ...ssisWorkspace ? { ssisWorkspace } : {}
+    ...ssis?.ssisWorkspaces?.length ? { ssisWorkspaces: ssis.ssisWorkspaces } : {},
+    ...ssis?.ssisActiveWorkspaceIndex !== undefined ? { ssisActiveWorkspaceIndex: ssis.ssisActiveWorkspaceIndex } : {},
+    ...ssis?.ssisDocuments?.length ? { ssisDocuments: ssis.ssisDocuments } : {},
+    ...ssis?.ssisActiveIndex !== undefined ? { ssisActiveIndex: ssis.ssisActiveIndex } : {},
+    ...ssis?.ssisGroups ? { ssisGroups: ssis.ssisGroups } : {}
   }
 }
 
@@ -2336,15 +2341,85 @@ app.whenReady().then(async () => {
     const groups = record?.groups ? remapEditorGroups(record.groups, index => places.get(index)) : undefined
     let ssisRestoreToken: string | undefined
     let ssisRestoreName: string | undefined
-    if (record?.ssisWorkspace && !pathsRefused && ssisStudioSession && generation === rendererGeneration && generation === pageGeneration) {
+    let ssisWorkspaces: RestoredSsisWorkspace[] | undefined
+    let ssisActiveWorkspaceIndex: number | undefined
+    let ssisDocuments: RestoredSsisDocument[] | undefined
+    let ssisActiveIndex: number | undefined
+    let ssisGroups: EditorGroupsLayout | undefined
+    const ssisProblems: string[] = []
+    if (record?.ssisWorkspaces?.length && !pathsRefused && ssisStudioSession && generation === rendererGeneration && generation === pageGeneration) {
       const batchEpoch = ssisStudioSession.getReplaceEpoch()
       const batchUserOpenEpoch = ssisStudioSession.getUserOpenEpoch()
-      try {
-        const handle = await ssisStudioSession.prepareSessionRestoreHandle(record.ssisWorkspace.kind, record.ssisWorkspace.path)
-        if (generation === rendererGeneration && generation === pageGeneration) {
-          const token = randomUUID()
-          pendingSsisSessionRestores.set(token, { handle, batchEpoch, batchUserOpenEpoch })
-          if (pendingSsisSessionRestores.size > 16) {
+      const preparedWorkspaces: {
+        readonly token: string
+        readonly handle: RegisteredSsisHandle
+        readonly name: string
+        readonly kind: RestoredSsisWorkspace['kind']
+      }[] = []
+      const wsIndexMap = new Map<number, number>()
+      let aborted = false
+
+      for (let i = 0; i < record.ssisWorkspaces.length; i++) {
+        if (generation !== rendererGeneration || generation !== pageGeneration) { aborted = true; break }
+        const ws = record.ssisWorkspaces[i]!
+        try {
+          const handle = await ssisStudioSession.prepareSessionRestoreHandle(ws.kind, ws.path)
+          if (generation !== rendererGeneration || generation !== pageGeneration) {
+            ssisStudioSession.discardPreparedHandle(handle.id)
+            aborted = true
+            break
+          }
+          wsIndexMap.set(i, preparedWorkspaces.length)
+          preparedWorkspaces.push({
+            token: randomUUID(),
+            handle,
+            name: basename(handle.canonicalPath) || ws.kind,
+            kind: ws.kind
+          })
+        } catch {
+          if (ssisProblems.length < 32) {
+            ssisProblems.push(basename(ws.path) || ws.kind)
+          }
+        }
+      }
+
+      const validatedDocs: RestoredSsisDocument[] = []
+      const docIndexMap = new Map<number, number>()
+      if (!aborted && preparedWorkspaces.length > 0 && record.ssisDocuments?.length) {
+        for (let i = 0; i < record.ssisDocuments.length; i++) {
+          if (generation !== rendererGeneration || generation !== pageGeneration) { aborted = true; break }
+          const doc = record.ssisDocuments[i]!
+          const newWsIdx = wsIndexMap.get(doc.workspaceIndex)
+          if (newWsIdx === undefined) continue
+          const wsEntry = preparedWorkspaces[newWsIdx]!
+          const valid = await ssisStudioSession.validateRestoredDocument(wsEntry.handle, doc)
+          if (generation !== rendererGeneration || generation !== pageGeneration) { aborted = true; break }
+          if (!valid) {
+            if (ssisProblems.length < 32) {
+              ssisProblems.push(doc.relativePath ?? doc.projectRelativePath ?? wsEntry.name)
+            }
+            continue
+          }
+          docIndexMap.set(i, validatedDocs.length)
+          validatedDocs.push({
+            workspaceIndex: newWsIdx,
+            kind: doc.kind,
+            ...(doc.projectRelativePath !== undefined ? { projectRelativePath: doc.projectRelativePath } : {}),
+            ...(doc.relativePath !== undefined ? { relativePath: doc.relativePath } : {}),
+            ...(doc.pinned ? { pinned: true } : {})
+          })
+        }
+      }
+
+      if (aborted || generation !== rendererGeneration || generation !== pageGeneration) {
+        ssisProblems.length = 0
+        for (const ws of preparedWorkspaces) {
+          ssisStudioSession.discardPreparedHandle(ws.handle.id)
+        }
+      } else if (preparedWorkspaces.length > 0) {
+        for (const ws of preparedWorkspaces) {
+          pendingSsisSessionRestores.set(ws.token, { handle: ws.handle, batchEpoch, batchUserOpenEpoch })
+          if (pendingSsisSessionRestores.size > 64) {
             const oldestKey = pendingSsisSessionRestores.keys().next().value
             if (oldestKey !== undefined) {
               const evicted = pendingSsisSessionRestores.get(oldestKey)
@@ -2352,14 +2427,21 @@ app.whenReady().then(async () => {
               if (evicted) ssisStudioSession.discardPreparedHandle(evicted.handle.id)
             }
           }
-          ssisRestoreToken = token
-          ssisRestoreName = basename(handle.canonicalPath) || undefined
-        } else {
-          ssisStudioSession.discardPreparedHandle(handle.id)
         }
-      } catch {
-        if (problems.length < 32) {
-          problems.push('The SSIS workspace open when Varia SQL Manager last closed could not be reopened.')
+        ssisWorkspaces = preparedWorkspaces.map(({ token, name, kind }) => ({ token, name, kind }))
+        ssisRestoreToken = ssisWorkspaces[0]?.token
+        ssisRestoreName = ssisWorkspaces[0]?.name
+        if (record.ssisActiveWorkspaceIndex !== undefined) {
+          ssisActiveWorkspaceIndex = wsIndexMap.get(record.ssisActiveWorkspaceIndex) ?? 0
+        }
+        if (validatedDocs.length > 0) {
+          ssisDocuments = validatedDocs
+          if (record.ssisActiveIndex !== undefined) {
+            ssisActiveIndex = docIndexMap.get(record.ssisActiveIndex) ?? -1
+          }
+          if (record.ssisGroups) {
+            ssisGroups = remapEditorGroups(record.ssisGroups, index => docIndexMap.get(index))
+          }
         }
       }
     }
@@ -2371,6 +2453,12 @@ app.whenReady().then(async () => {
       ...record?.activeWorkspace ? { activeWorkspace: record.activeWorkspace } : {},
       ...ssisRestoreToken ? { ssisRestoreToken } : {},
       ...ssisRestoreName ? { ssisRestoreName } : {},
+      ...ssisWorkspaces?.length ? { ssisWorkspaces } : {},
+      ...ssisActiveWorkspaceIndex !== undefined ? { ssisActiveWorkspaceIndex } : {},
+      ...ssisDocuments?.length ? { ssisDocuments } : {},
+      ...ssisActiveIndex !== undefined ? { ssisActiveIndex } : {},
+      ...ssisGroups ? { ssisGroups } : {},
+      ...ssisProblems.length ? { ssisProblems } : {},
       problems,
       restoreGeneration: generation
     }

@@ -31,12 +31,15 @@ import {
  */
 export class SsisWorkspaceLifecycleController {
   private restoreSeq = 0
+  private inFlightRestoreCallback: ((snapshot: SsisWorkspaceSnapshot) => void) | undefined
 
   constructor(private readonly host: SsisServiceHost) {}
 
   bumpRestoreSeq(): void {
     this.restoreSeq += 1
+    this.inFlightRestoreCallback = undefined
   }
+  inFlightRestoreHandler(): ((snapshot: SsisWorkspaceSnapshot) => void) | undefined { return this.inFlightRestoreCallback }
 
   openUnlockModal(projectId: string): void {
     this.host.workspace?.switchTo('ssis')
@@ -125,6 +128,7 @@ export class SsisWorkspaceLifecycleController {
   async openSolution(mode: SsisWorkspaceOpenMode = 'add'): Promise<SsisWorkspaceSnapshot | undefined> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) return undefined
+    this.bumpRestoreSeq()
     this.host.workspace?.switchTo('ssis')
     return this.host.runBusy(async () => {
       const replacing = mode === 'replace' && this.host.getSnapshot().workspace.kind !== 'none'
@@ -148,6 +152,7 @@ export class SsisWorkspaceLifecycleController {
   async openStandalone(mode: SsisWorkspaceOpenMode = 'add'): Promise<SsisWorkspaceSnapshot | undefined> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) return undefined
+    this.bumpRestoreSeq()
     this.host.workspace?.switchTo('ssis')
     return this.host.runBusy(async () => {
       const replacing = mode === 'replace' && this.host.getSnapshot().workspace.kind !== 'none'
@@ -171,6 +176,7 @@ export class SsisWorkspaceLifecycleController {
   async openRecent(id: string, mode: SsisWorkspaceOpenMode = 'add'): Promise<SsisWorkspaceSnapshot | undefined> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) return undefined
+    this.bumpRestoreSeq()
     this.host.workspace?.switchTo('ssis')
     return this.host.runBusy(async () => {
       const replacing = mode === 'replace' && this.host.getSnapshot().workspace.kind !== 'none'
@@ -224,6 +230,7 @@ export class SsisWorkspaceLifecycleController {
       discardTokens(nonIspac.map(f => f.token))
       throw new Error('SSIS Studio launch handoff is unavailable in this session.')
     }
+    this.bumpRestoreSeq()
     await this.host.runBusy(async () => {
       if (this.host.workspace && !this.host.workspace.switchTo('ssis')) {
         discardTokens(nonIspac.map(f => f.token))
@@ -245,44 +252,61 @@ export class SsisWorkspaceLifecycleController {
     })
   }
 
-  /** Reopens the previously open SSIS solution/project/package from a Hot-Exit opaque token validated by Main. */
-  async restoreSessionWorkspace(token: string, displayName?: string): Promise<void> {
+  /** Reopens one previously open SSIS solution/project/package from a Hot-Exit opaque token validated by Main. */
+  async restoreSessionWorkspace(token: string, displayName?: string): Promise<SsisWorkspaceSnapshot | null> {
     const ssis = this.host.api.ssisStudio
-    if (!ssis || this.host.isDisposed() || !token) return
-    const discard = () => {
-      if (ssis.discardSessionRestore) void ssis.discardSessionRestore(token).catch(() => {})
-    }
-    if (this.host.workspace && this.host.workspace.ssisEnabled === false) { discard(); return }
-    if (this.host.getSnapshot().workspace.kind !== 'none') { discard(); return }
-    if (!ssis.restoreSessionWorkspace) { discard(); return }
-
+    if (!ssis || this.host.isDisposed() || !token) return null
+    const discard = () => { if (ssis.discardSessionRestore) void ssis.discardSessionRestore(token).catch(() => {}) }
+    if (this.host.workspace?.ssisEnabled === false || !ssis.restoreSessionWorkspace) { discard(); return null }
     const seq = ++this.restoreSeq
-    const label = displayName?.trim() || 'SSIS workspace'
-    this.host.patch({ restoringWorkspaceName: label })
+    this.host.patch({ restoringWorkspaceName: displayName?.trim() || 'SSIS workspace' })
     try {
       await waitForNextPaint()
-      if (this.host.isDisposed() || this.restoreSeq !== seq || this.host.getSnapshot().workspace.kind !== 'none') {
-        discard()
-        return
-      }
-      const res = await ssis.restoreSessionWorkspace(token)
-      if (this.host.isDisposed()) return
-      if (!res.ok) {
-        this.host.patch({ error: res.error })
-        return
-      }
-      if (res.value) {
-        this.host.applyWorkspace(res.value)
-        await this.refreshSideLists()
-      }
-    } catch {
-      // Lightweight Hot-Exit restore failures degrade cleanly without blocking startup.
+      if (this.host.isDisposed() || this.restoreSeq !== seq) { discard(); return null }
+      const result = await this.restoreSessionToken(token)
+      if (result.status === 'failed' && !this.host.isDisposed()) this.host.patch({ error: result.error })
+      if (result.status !== 'restored') return null
+      await this.refreshSideLists()
+      return result.snapshot
     } finally {
       if (!this.host.isDisposed() && this.restoreSeq === seq && this.host.getSnapshot().restoringWorkspaceName !== null) {
         this.host.patch({ restoringWorkspaceName: null })
       }
     }
   }
+
+  /** Restores one token inside a multi-solution Hot Exit batch without clearing existing restored solutions. */
+  async restoreSessionToken(
+    token: string,
+    options?: { readonly beforeApply?: (snapshot: SsisWorkspaceSnapshot) => void }
+  ): Promise<{ readonly status: 'restored'; readonly snapshot: SsisWorkspaceSnapshot } | { readonly status: 'aborted' } | { readonly status: 'failed'; readonly error: string }> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis || this.host.isDisposed() || !token) return { status: 'aborted' }
+    if (this.host.workspace?.ssisEnabled === false || !ssis.restoreSessionWorkspace) {
+      if (ssis.discardSessionRestore) void ssis.discardSessionRestore(token).catch(() => {})
+      return { status: 'aborted' }
+    }
+    const restoreCb: (snapshot: SsisWorkspaceSnapshot) => void = snapshot => {
+      options?.beforeApply?.(snapshot)
+    }
+    this.inFlightRestoreCallback = restoreCb
+    try {
+      const res = await ssis.restoreSessionWorkspace(token)
+      if (this.host.isDisposed()) return { status: 'aborted' }
+      if (!res.ok) return { status: 'failed', error: res.error }
+      if (!res.value) return { status: 'aborted' }
+      options?.beforeApply?.(res.value)
+      this.host.applyWorkspace(res.value, { fromSessionRestore: true })
+      return { status: 'restored', snapshot: res.value }
+    } catch (error) {
+      return { status: 'failed', error: error instanceof Error ? error.message : 'Could not reopen workspace.' }
+    } finally {
+      if (this.inFlightRestoreCallback === restoreCb) this.inFlightRestoreCallback = undefined
+    }
+  }
+
+  setRestoringWorkspaceName(name: string | null): void { if (!this.host.isDisposed()) this.host.patch({ restoringWorkspaceName: name }) }
+  getRestoreSeq(): number { return this.restoreSeq }
 
   async pinRecent(id: string, pinned: boolean): Promise<void> {
     const ssis = this.host.api.ssisStudio
@@ -466,6 +490,7 @@ export class SsisWorkspaceLifecycleController {
   async createProject(input: SsisCreateProjectInput): Promise<SsisWorkspaceSnapshot> {
     const ssis = this.host.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
+    this.bumpRestoreSeq()
     const snap = this.host.getSnapshot()
     const effectiveOpenMode: SsisWorkspaceOpenMode = input.openMode ?? 'replace'
     const replacesWorkspace = input.mode === 'newSolution' && effectiveOpenMode === 'replace' && snap.workspace.kind !== 'none'

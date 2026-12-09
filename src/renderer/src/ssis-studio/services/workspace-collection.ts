@@ -143,6 +143,21 @@ export function projectByIdInWorkspaces(
   return undefined
 }
 
+export function activeProjectIdInSnapshot(snap: Pick<SsisStudioSnapshot, 'workspace' | 'workspaces' | 'selectedNodeKey'>): string | undefined {
+  const workspaces = activeWorkspacesFromSnapshot(snap)
+  if (snap.selectedNodeKey) {
+    const parts = snap.selectedNodeKey.split(':')
+    if (parts.length >= 2) {
+      const match = projectByIdInWorkspaces(workspaces, parts[1]!)
+      if (match?.state === 'loaded') return match.id
+    }
+  }
+  const ws = snap.workspace
+  if (ws.kind === 'standalone') return ws.standalonePackage?.id ?? ws.solutionId
+  const startup = ws.startupProjectId ? ws.projects.find(p => p.id === ws.startupProjectId && p.state === 'loaded') : undefined
+  return startup?.id ?? ws.projects.find(p => p.state === 'loaded')?.id
+}
+
 export function projectIdsForSolution(ws: SsisWorkspaceSnapshot): readonly string[] {
   const ids = new Set<string>()
   if (ws.kind === 'standalone') {

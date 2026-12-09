@@ -1380,7 +1380,7 @@ export type ReloadAnswer = 'yes' | 'yesToAll' | 'no' | 'noToAll'
 export interface ReloadPrompt { fileId: string; dirty: boolean; more: boolean }
 export type { RecentFile }
 export type { RecoveredDocument, RecoveryEntry, RecoveryWrite }
-export type { ReloadPins, RestoredDocument, RestoredSession, SessionDocumentWrite, SessionWrite } from './files/session'
+export type { ReloadPins, RestoredDocument, RestoredSession, RestoredSsisDocument, RestoredSsisWorkspace, SessionDocumentWrite, SessionWrite, SsisSessionDocumentWrite } from './files/session'
 /** `kind` (default 'sql') picks the save dialog's filters and the size limit. */
 export interface SaveSqlFile { fileId?: string; name: string; content: string; saveAs: boolean; kind?: DocumentKind }
 
