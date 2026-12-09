@@ -2,17 +2,54 @@
 
 ## [Unreleased]
 
-### New and improved
-
-#### Query editor
-
 - **Enter accepts IntelliSense suggestions:** Enter now accepts the highlighted suggestion in SQL and BigQuery editors, as Tab does. In a list that opened as you typed, it still starts a new line when accepting would not just finish the word you are typing: a name or keyword typed in full (`SET NOCOUNT ON` never becomes `OBJECT_NAME`, nor `END TRY` `TRY_CAST`), a suggestion that does not start with the word, or a new name such as the alias `o` in `FROM dbo.Orders o` (until you arrow to a suggestion); a longer word that starts a clause keyword, such as `wh`, still accepts `WHERE`, and a list opened with Ctrl+Space always accepts. After a finished value Enter accepts only a keyword, never a function or column it merely starts (`WHERE x = 1 un` accepts `UNION`, never `UNICODE`). After a column's type in a table definition the list now holds only the column's options (`NULL`, `NOT NULL`, `DEFAULT`, `PRIMARY KEY` and the like), a MERGE's `THEN` lists its actions, a trigger's `FOR`/`AFTER` its events, `OFFSET 5` lists `ROWS` and its paging tail, a foreign key's `ON` its events and actions, `UNION` lists `SELECT`, an INSERT's target lists `VALUES` and its other sources, and in SQL Server editors a word that starts a new line after a finished statement also lists statement keywords, ranked after the clauses the query may still take (`FROM dbo.T` then `wh` is `WHERE`, `ex` is `EXEC`). Permissions, session, database and scoped-configuration options, query hints, login, user and statistics options, and window-frame words are listed where they go, and where only a name goes (a cursor after `OPEN`, a principal after `TO`, the object a `CREATE` names) nothing is listed, so Enter starts a new line. Tools › Options › Text Editor › Monaco Advanced › Accept IntelliSense suggestion on Enter switches it to On (always accept) or Off (Tab only).
 - **Keyword lists for more statements:** IntelliSense now lists a statement's own words where it listed functions or nothing: an object's kind after `CREATE` (`CREATE un` is `UNIQUE`, not `UNICODE`), a collation after `COLLATE`, `ALTER DATABASE ... SET`'s later options and its `WITH ROLLBACK` termination, `KILL ... WITH STATUSONLY`, `DBCC` commands and their `WITH` options, `BEGIN DISTRIBUTED TRANSACTION`, `ALTER AUTHORIZATION`, `ALTER LOGIN`'s actions, `CREATE USER ... FOR LOGIN`, application role options, `WITH GRANT OPTION`, a cursor's `FOR UPDATE [OF]` and server permissions such as `BACKUP DATABASE`, `CONNECT SQL`, `CONTROL SERVER` and `ALTER ANY ...`. In BigQuery, `DROP`, `ALTER TABLE ... ADD` and `ALTER VIEW ... ALTER COLUMN` list their words, and a window's `ORDER BY` item lists `ASC`, `DESC`, `NULLS FIRST`/`LAST`, `ROWS` and `RANGE` ahead of the operators it may go on with.
+- **Unified SSIS Studio workbench tabs, multi-solution explorer, tab coloring, Favorites & Hot Exit v5:** Migrated SSIS Studio onto the shared two-layer outer `DockShell` (`ssis-layouts.json`, Reset/Save/Load Layout, pane popouts) and inner `WorkbenchEditorArea` (`TabShelves`, pinned/unpinned shelves, split editor groups, OS popout windows, shared `PixiCanvasHost` WebGL context budget, durable session stores, and zero stuck last tab); added multi-solution support (up to 12 concurrent solutions/projects/standalone packages with scoped teardown, sticky multi-root Solution Explorer headers, root-level accent colors & aliases, and a collapsible Favorites band); and upgraded Hot Exit to `session.json` v5 (lossless v1–v4 migration preserving HMAC seals, multi-solution + split/pinned SSIS tab restore, opaque Main handle resolution, Hot-Exit-OFF pinned-only parity, and graceful locked-project skip).
+- **Resizable SSIS Studio panels & SQL Agent Job Steps Flow side pane:** Made all 14 fixed SSIS Studio inner docks, trays, drawers, and sidebar rails (Output/Problems/Timeline, Live Data Viewers, collapsible Connection Managers Tray, Downstream Schema Propagation drawer, Script Editor file tree / binding inspector / output dock, Control Flow & Data Flow Toolboxes, Column Lineage Inspector, Portability Drawer, scoped canvas Binding Inspector overlay, and Semantic Diff panes) plus SQL Server Agent's Job Steps Flow side panel draggable, keyboard-accessible, double-click resettable, and persistent across tabs and reloads, with single-pass stacked-dock and dual-rail clamping that keeps the primary canvas usable.
+
+## [0.11.1] - 2026-12-07
+
+Fixes for 0\.11\.0 auto\-updater redirect checks and Windows taskbar icons; SSIS Studio Solution Explorer alphabetical sorting, full package and folder context menus, designer keyboard shortcuts, faster large\-project loading, SSDT layout translation, WinForms UserKey forwarding, Boolean \(\-1\) execution, and PR diff containment; Search Objects option to ignore module declarations in definition searches; and split\-pane Find close\-button hover stability\.
+
+### New and improved
+
+#### SSIS Studio
+
+- **Lexicographical Solution Explorer ordering:** Projects, packages, connection managers, externalized scripts, \.varia layouts, shared scripts, and blueprints now display in natural case\-insensitive alphabetical order across Solution Explorer, the Start overview, and Semantic Diff while keeping \.sln and \.dtproj file write order untouched for clean Git diffs\.
+- **Full Solution Explorer context menus and package CRUD:** Added right\-click menus on the SSIS Packages folder \(New SSIS Package…, Add Existing Package…, Import from SSISDB / \.ispac…, Refresh, Compare with Git HEAD / Branch / PR…, Expand / Collapse\), Connection Managers and Blueprints folders, and individual package, connection, and Project\.params nodes \(Open, Variables, Rename…, Duplicate, Delete… with confirmation, Set as Entry Point, Edit…, Test Connection, Open in SQL Workbench, Find All References\)\.
+- **Package designer keyboard shortcuts and SSIS Canvas scope:** Hooked up Ctrl\+Z / Ctrl\+Y / Ctrl\+Shift\+Z \(⌘Z / ⌘⇧Z on macOS\) Undo/Redo on Control Flow, Data Flow, and Event Handlers canvases, fixed Edit menu routing and Ctrl\+S saving across sub\-tabs and text inputs, and added Enter \(Edit\), Escape \(cancel drag/connect or clear selection\), F5 / Shift\+F5 \(Run / Stop\), Ctrl\+Alt\+0 \(Reset Zoom 100%\), Arrow / Shift\+Arrow nudging, and a dedicated SSIS Canvas shortcut scope\.
+- **Wide\-screen parameter and variable editor widths:** Replaced fixed narrow inputs in Project\.params and Package Variables with proportional column layouts and full\-width fluid inputs so long names, design values, expressions, and previews remain readable on wide displays\.
+
+#### Search Objects
+
+- **Ignore object declaration in definition searches:** Added an Ignore object declaration option \(on by default when searching definitions\) in Search Objects and Object Explorer's Search options so searching definitions skips each T\-SQL module's own CREATE \[OR ALTER\] or ALTER object header name across both hot and cold searches while keeping body references, comments, triggers' ON targets, parameters, and explicit CREATE queries searchable\.
 
 ### Fixes
 
-- **Auto-updater redirect checks and startup checks:** Fixed `UPDATE_UNKNOWN` (`Detail: Error`) when checking for updates on `0.11.0` caused by passing `redirect: 'manual'` to Electron's `session.fetch`; update requests now follow redirects while enforcing HTTPS-only hops via `webRequest.onBeforeRequest`, preserve safe non-path error codes/names in error details, and keep automatic startup checks wired across settings loads.
-- **Windows taskbar and window icons:** Packaged and development Windows builds now pass Varia's multi-size `icon.ico` to main, popout, and dialog `BrowserWindow` instances, set Windows `AppUserModelID` (`com.varia.sqlmanager`) to match `electron-builder.yml` shortcuts, explicitly configure NSIS installer/uninstaller icons, and notify Windows Shell to refresh cached icons after staged updates.
+#### Workbench
+
+- **Auto\-updater redirect checks and startup checks:** Fixed UPDATE\_UNKNOWN \(Detail: Error\) when checking for updates on 0\.11\.0 caused by passing redirect: 'manual' to Electron's session\.fetch; update requests now follow redirects while enforcing HTTPS\-only hops via webRequest\.onBeforeRequest, preserve safe non\-path error codes and names in error details, and keep automatic startup checks wired across settings loads\.
+- **Windows taskbar and window icons:** Packaged and development Windows builds now pass Varia's multi\-size icon\.ico to main, popout, and dialog BrowserWindow instances, set Windows AppUserModelID \(com\.varia\.sqlmanager\) to match installer shortcuts, explicitly configure NSIS installer and uninstaller icons, and notify Windows Shell to refresh cached icons after staged updates\.
+
+#### Query editor
+
+- **Split\-pane Find and Replace close button hover flicker:** Prevented compact Monaco widget tooltips from wrapping onto multiple lines over the Find and Replace Close button or intercepting pointer clicks in side\-by\-side split editors\.
+
+#### SSIS Studio
+
+- **SSIS Studio native WinForms and local Windows UserKey forwarding:** Fixed unencrypted DontSaveSensitive packages falsely reporting "Encrypted or sensitive package requires an unlocked password before refreshing metadata" when opening native WinForms editors, forwarded unlocked project passwords across local and remote WinForms, validation, execution, and metadata refresh, enabled local Windows Varia\.SsisHost DPAPI UserKey \(EncryptSensitiveWithUserKey / EncryptAllWithUserKey\) forwarding with no\-downgrade round\-trip protection and clear DPAPI decryption errors, and corrected operation\-specific error messages\.
+- **SSDT package layout translation:** Fixed nested SSDT DesignTimeProperties coordinate translation \(two\-pass ancestor \(X, Y \+ HeaderHeight\) accumulation for arbitrarily nested containers, child\-before\-parent order, GroupLayout, Event Handlers, collapsed PanelSize, container\-scoped annotations, and non\-CDATA XML\), case\-insensitive layout matching, gentle intra\-scope de\-overlap for compact SSDT cards, and vertical top\-to\-bottom Data Flow edge routing\.
+- **SSIS project execution with Boolean \(\-1\) and US\-culture DateTime parameters:** Fixed "The string '\-1' is not a valid boolean value" when running or validating packages in project mode by normalizing COM/SSDT Boolean \(\-1/1/True → true, 0/False → false\) and DateTime parameter values in @Project\.manifest and Project\.params, and accepting \-1 booleans across all SSIS XML and override parsers\.
+- **Fast large\-project SSIS loading and non\-blocking Hot\-Exit reopen:** Opening or reopening large SSIS solutions now scans \.dtsx headers and connection managers in parallel with a hardened single\-pass streaming XML reader \(skipping heavy pipeline and DesignTimeProperties subtrees until a package is opened\), batch\-registers workspace handles in Electron Main, eliminates duplicate post\-open refreshes, and defers Hot\-Exit restoration until after first paint with an inline Restoring… status indicator in Solution Explorer and the Start Page\.
+- **SSIS Semantic / PR Diff containment and Close controls:** Hardened inactive workspace layers and Dockview panel overlays so an open Semantic / PR Diff view no longer stays visible over other SSIS Studio tabs or SQL Workbench after switching workspaces \(Ctrl\+Shift\+W\), and added a dedicated closeable tab header plus an explicit Close button in the diff header\.
+
+### Things to know
+
+- **SSIS Studio Workspace Trust and platform runtimes:** Newly opened SSIS folders start in Restricted Mode until explicitly trusted; building scripts, testing connections, refreshing metadata, building \.ispac packages, deploying, and executing packages require Trusted Mode\. Native ManagedDTS execution, WinForms component editors, and local Installed Extensions discovery require Windows with SQL Server Integration Services 2019–2025 \(or a paired opt\-in Remote Windows Execution Host on macOS, Linux, or SSIS\-less Windows workstations\); the built\-in cross\-platform \.NET runtime runs supported packages directly on all platforms\.
+- **Apple silicon only on macOS:** Varia for macOS ships for Apple silicon only\. A copy on an Intel Mac still says when a release is out but finds nothing to install for it\.
+- **BigQuery bills its queries:** Metadata, previews, dry runs and reading results are free, but queries and scripts are billed by Google\. Varia estimates each one before it runs and asks above your cost threshold; an estimate can be low for scripts and external tables\.
+- **Saved search indexes on older Linux:** Saving Search Objects indexes needs glibc 2\.34 or later; on older systems such as RHEL 8 indexes are not saved between sessions\.
+- **Unsigned builds:** Builds remain unsigned, and macOS builds are not notarized\. Your operating system may ask you to confirm that you trust the application\.
 
 ## [0.11.0] - 2026-12-07
 
@@ -628,7 +665,8 @@ Explore execution plans, compare results, and arrange your SQL workspace around 
 
 Release notes for [0.6.0 and earlier](https://github.com/CDoughty08/varia-sql-manager/releases/tag/v0.6.0) are available on GitHub.
 
-[Unreleased]: https://github.com/CDoughty08/varia-sql-manager/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/CDoughty08/varia-sql-manager/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/CDoughty08/varia-sql-manager/releases/tag/v0.11.1
 [0.11.0]: https://github.com/CDoughty08/varia-sql-manager/releases/tag/v0.11.0
 [0.10.1]: https://github.com/CDoughty08/varia-sql-manager/releases/tag/v0.10.1
 [0.10.0]: https://github.com/CDoughty08/varia-sql-manager/releases/tag/v0.10.0

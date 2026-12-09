@@ -143,6 +143,7 @@ export interface SsisCanvasAnnotationDto {
   readonly y: number
   readonly width: number
   readonly height: number
+  readonly parentId?: string
 }
 
 export interface SsisViewportDto {
@@ -430,7 +431,8 @@ export const ssisCanvasAnnotationSchema = z.object({
   x: finiteNumber,
   y: finiteNumber,
   width: finiteNumber.refine(v => v >= 0 && v <= 100_000, 'Invalid width.'),
-  height: finiteNumber.refine(v => v >= 0 && v <= 100_000, 'Invalid height.')
+  height: finiteNumber.refine(v => v >= 0 && v <= 100_000, 'Invalid height.'),
+  parentId: z.string().min(1).max(ssisGraphLimits.maxRefIdChars).optional()
 }).strict()
 
 export const ssisViewportSchema = z.object({

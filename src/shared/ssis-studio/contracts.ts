@@ -47,6 +47,7 @@ export const ssisSecretSlotKinds = ['projectParam', 'packageParam', 'connectionP
 export type SsisSecretSlotKind = typeof ssisSecretSlotKinds[number]
 
 export const ssisStudioLimits = {
+  maxOpenSolutions: 12,
   maxPathChars: 4096,
   maxNameChars: 260,
   maxProjectsPerSolution: 128,
@@ -61,8 +62,12 @@ export const ssisStudioLimits = {
   maxVaultEntries: 200,
   maxBatchProjects: 64,
   maxCancelIds: 64,
-  maxDescriptionChars: 4096
+  maxDescriptionChars: 4096,
+  maxAliasChars: 64
 } as const
+
+export const ssisWorkspaceOpenModes = ['add', 'replace'] as const
+export type SsisWorkspaceOpenMode = typeof ssisWorkspaceOpenModes[number]
 
 export interface SsisPackageNode {
   readonly id: string
@@ -146,6 +151,12 @@ export interface SsisWorkspaceSnapshot {
   readonly vaultAvailable: boolean
   readonly vaultReason?: 'no-keyring' | 'unknown-backend' | 'unavailable'
   readonly hostState: SsisHostStatusView
+  readonly alias?: string
+  readonly color?: string
+  readonly favorite?: boolean
+  readonly workspaces?: readonly SsisWorkspaceSnapshot[]
+  readonly activeSolutionId?: string
+  readonly alreadyOpen?: boolean
 }
 
 /** Renderer-safe vault metadata. Never carries ciphertext or plaintext passwords. */
@@ -170,8 +181,34 @@ export interface SsisRecentView {
   readonly kind: 'sln' | 'slnx' | 'dtproj' | 'dtsx'
   readonly openedAt: string
   readonly pinned: boolean
+  readonly favorite?: boolean
+  readonly alias?: string
+  readonly color?: string
   readonly targetSqlVersion?: string
   readonly projectCount?: number
+}
+
+export interface SsisOpenDialogOptions {
+  readonly mode?: SsisWorkspaceOpenMode
+  readonly requestId?: string
+}
+
+export interface SsisCloseSolutionInput {
+  readonly solutionId?: string
+  readonly all?: boolean
+}
+
+export interface SsisUpdateSolutionMetaInput {
+  readonly recentId?: string
+  readonly solutionId?: string
+  readonly alias?: string | null
+  readonly color?: string | null
+  readonly favorite?: boolean
+}
+
+export interface SsisUpdateSolutionMetaResult {
+  readonly workspace: SsisWorkspaceSnapshot
+  readonly recent: readonly SsisRecentView[]
 }
 
 export interface SsisPickedFolder {
@@ -181,6 +218,8 @@ export interface SsisPickedFolder {
 
 export interface SsisCreateProjectInput {
   readonly mode: 'newSolution' | 'addToSolution'
+  readonly openMode?: SsisWorkspaceOpenMode
+  readonly solutionId?: string
   readonly solutionName?: string
   readonly projectName: string
   readonly locationId?: string
@@ -216,6 +255,57 @@ export interface SsisSetSecretInput {
   readonly secretName: string
   readonly value: string
   readonly requestId?: string
+}
+
+export interface SsisCreatePackageInput {
+  readonly projectId: string
+  readonly packageName: string
+  readonly cleanGitMode?: boolean
+  readonly requestId?: string
+}
+
+export interface SsisRenamePackageInput {
+  readonly projectId: string
+  readonly packageId: string
+  readonly newName: string
+  readonly requestId?: string
+}
+
+export interface SsisDuplicatePackageInput {
+  readonly projectId: string
+  readonly packageId: string
+  readonly newName?: string
+  readonly requestId?: string
+}
+
+export interface SsisDeletePackageInput {
+  readonly projectId: string
+  readonly packageId: string
+  readonly requestId?: string
+}
+
+export interface SsisSetEntryPointPackageInput {
+  readonly projectId: string
+  readonly packageId: string
+  readonly requestId?: string
+}
+
+export interface SsisPackageCrudResult {
+  readonly workspace: SsisWorkspaceSnapshot
+  readonly packageId: string
+  readonly packageName: string
+  readonly oldPackageId?: string
+}
+
+export interface SsisDeletePackageResult {
+  readonly workspace: SsisWorkspaceSnapshot
+  readonly deletedPackageId: string
+}
+
+export interface BackendSsisPackageMutationResult {
+  readonly name: string
+  readonly relativePath: string
+  readonly dtsId?: string
 }
 
 // ============================================================================
@@ -342,6 +432,69 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
   'ssisStudio.openStandalonePackage': {
     params: { readonly rootPath: string; readonly packagePath: string }
     result: BackendSsisStandaloneResult
+  }
+  'ssisStudio.createPackage': {
+    params: {
+      readonly solutionSessionId: string
+      readonly rootPath: string
+      readonly projectPath: string
+      readonly projectKey: string
+      readonly packageName: string
+      readonly cleanGitMode?: boolean
+    }
+    result: BackendSsisPackageMutationResult
+  }
+  'ssisStudio.addExistingPackage': {
+    params: {
+      readonly solutionSessionId: string
+      readonly rootPath: string
+      readonly projectPath: string
+      readonly projectKey: string
+      readonly sourcePackagePath: string
+    }
+    result: BackendSsisPackageMutationResult
+  }
+  'ssisStudio.renamePackage': {
+    params: {
+      readonly solutionSessionId: string
+      readonly rootPath: string
+      readonly projectPath: string
+      readonly projectKey: string
+      readonly packagePath: string
+      readonly newName: string
+    }
+    result: BackendSsisPackageMutationResult
+  }
+  'ssisStudio.duplicatePackage': {
+    params: {
+      readonly solutionSessionId: string
+      readonly rootPath: string
+      readonly projectPath: string
+      readonly projectKey: string
+      readonly packagePath: string
+      readonly newName?: string
+    }
+    result: BackendSsisPackageMutationResult
+  }
+  'ssisStudio.deletePackage': {
+    params: {
+      readonly solutionSessionId: string
+      readonly rootPath: string
+      readonly projectPath: string
+      readonly projectKey: string
+      readonly packagePath: string
+    }
+    result: { readonly deleted: boolean; readonly relativePath: string }
+  }
+  'ssisStudio.setEntryPointPackage': {
+    params: {
+      readonly solutionSessionId: string
+      readonly rootPath: string
+      readonly projectPath: string
+      readonly projectKey: string
+      readonly packagePath: string
+    }
+    result: { readonly updated: boolean; readonly relativePath: string }
   }
   'ssisStudio.setSecret': {
     params: {

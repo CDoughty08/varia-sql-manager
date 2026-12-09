@@ -1895,29 +1895,58 @@ describe('Wave 5 — Main Process IPC, Sidecar Security, Hybrid Router, Shutdown
         ssisWorkspace: { kind: 'solution', path: slnPath }
       }).success).toBe(false)
 
-      // SessionStore round-trips activeWorkspace + ssisWorkspace
+      // SessionStore v5 round-trips activeWorkspace + ssisWorkspaces + ssisDocuments + ssisGroups
       const store = new SessionStore(sessionDir)
       await store.write({
         documents: [],
         activeIndex: -1,
         activeWorkspace: 'ssis',
-        ssisWorkspace: { kind: 'solution', path: slnPath }
+        ssisWorkspaces: [{ kind: 'solution', path: slnPath }],
+        ssisActiveWorkspaceIndex: 0,
+        ssisDocuments: [{ workspaceIndex: 0, kind: 'overview', pinned: true }],
+        ssisActiveIndex: 0,
+        ssisGroups: {
+          root: { type: 'branch', children: [{ type: 'leaf', views: [0], active: 0 }] },
+          orientation: 'HORIZONTAL',
+          width: 800,
+          height: 600,
+          activeGroup: 0
+        }
       }, 1)
 
       const taken = await new SessionStore(sessionDir).take(true)
+      expect(taken?.version).toBe(5)
       expect(taken?.activeWorkspace).toBe('ssis')
-      expect(taken?.ssisWorkspace).toEqual({ kind: 'solution', path: slnPath })
+      expect(taken?.ssisWorkspaces).toEqual([{ kind: 'solution', path: slnPath }])
+      expect(taken?.ssisActiveWorkspaceIndex).toBe(0)
+      expect(taken?.ssisDocuments).toEqual([{ workspaceIndex: 0, kind: 'overview', pinned: true }])
+      expect(taken?.ssisActiveIndex).toBe(0)
+      expect(taken?.ssisGroups).toBeDefined()
 
-      // pathsRefused (smoke profile) strips ssisWorkspace on read
+      // pathsRefused (smoke profile) strips ALL FIVE SSIS fields on read
       await store.write({
         documents: [],
         activeIndex: -1,
         activeWorkspace: 'ssis',
-        ssisWorkspace: { kind: 'solution', path: slnPath }
+        ssisWorkspaces: [{ kind: 'solution', path: slnPath }],
+        ssisActiveWorkspaceIndex: 0,
+        ssisDocuments: [{ workspaceIndex: 0, kind: 'overview', pinned: true }],
+        ssisActiveIndex: 0,
+        ssisGroups: {
+          root: { type: 'branch', children: [{ type: 'leaf', views: [0], active: 0 }] },
+          orientation: 'HORIZONTAL',
+          width: 800,
+          height: 600,
+          activeGroup: 0
+        }
       }, 2)
       const smokeTaken = await new SessionStore(sessionDir, { pathsRefused: true }).take(true)
       expect(smokeTaken?.activeWorkspace).toBe('ssis')
-      expect(smokeTaken?.ssisWorkspace).toBeUndefined()
+      expect(smokeTaken?.ssisWorkspaces).toBeUndefined()
+      expect(smokeTaken?.ssisActiveWorkspaceIndex).toBeUndefined()
+      expect(smokeTaken?.ssisDocuments).toBeUndefined()
+      expect(smokeTaken?.ssisActiveIndex).toBeUndefined()
+      expect(smokeTaken?.ssisGroups).toBeUndefined()
 
       // SsisStudioSessionService validates Hot-Exit path safely via registry (rejects UNC & missing files)
       const registry = new SsisWorkspaceRegistry()

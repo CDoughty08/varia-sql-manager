@@ -4,6 +4,7 @@ import { join, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { encodeReloadSession, legacyBigQueryExtraProjects, restoreSessionDocuments, SessionStore, sessionCapMessage, sessionWriteSchema, type SessionInput, type SessionRecordDocument } from '../src/main/session-store'
 import { ConnectionWorkspaceSealer } from '../src/main/connection-workspace-seal'
+import { testCipher } from '../src/main/secret-cipher'
 import * as jsonFile from '../src/main/json-file'
 import { maxSqlFileBytes } from '../src/main/sql-files'
 import { saveDefaultPath } from '../src/main/file-names'
@@ -185,7 +186,7 @@ describe('the hot exit session store', () => {
     await new SessionStore(folder).write(session, 1)
     for (let start = 0; start < 3; start++) {
       const store = new SessionStore(folder), restored = await store.take(true)
-      expect(restored).toMatchObject({ version: 4, ...session })
+      expect(restored).toMatchObject({ version: 5, ...session })
       expect(restored?.workspace?.targets.map(target => target.id)).toEqual([first.id, second.id])
       expect(JSON.stringify(restored)).not.toMatch(/connectionId|sessionId|lifecycle|password|accessToken/)
       await store.write(restored!, start + 2)
@@ -203,7 +204,7 @@ describe('the hot exit session store', () => {
     const legacy = { version: 1, savedAt: '2026-11-04T09:00:00.000Z', activeIndex: 0, documents: [tabs.documents[0]] }
     await writeFile(join(folder, 'session.json'), JSON.stringify(legacy))
     const restored = await new SessionStore(folder).take(true)
-    expect(restored).toEqual({ ...legacy, version: 4 })
+    expect(restored).toEqual({ ...legacy, version: 5 })
     expect(restored?.documents[0]).not.toHaveProperty('targetId')
     expect(restored?.documents[0]).not.toHaveProperty('attachWanted')
     expect(restored).not.toHaveProperty('workspace')
@@ -235,7 +236,8 @@ describe('the hot exit session store', () => {
       orientation: 'HORIZONTAL' as const, width: 800, height: 600, activeGroup: 0
     }
     const store = new SessionStore(folder)
-    await store.write(sessionWriteSchema.parse({ activeIndex: 0, documents: [tabs.documents[0]], groups }), 1)
+    const parsedGroups = sessionWriteSchema.parse({ activeIndex: 0, documents: [tabs.documents[0]], groups })
+    await store.write({ documents: parsedGroups.documents, activeIndex: parsedGroups.activeIndex, groups: parsedGroups.groups }, 1)
     const stored = JSON.parse(await readFile(join(folder, 'session.json'), 'utf8'))
     expect(stored.groups.root.children[0].tabRows).toEqual({ pinned: 3, unpinned: 80 })
     expect((await new SessionStore(folder).take(true))?.groups).toEqual(groups)
@@ -246,7 +248,8 @@ describe('the hot exit session store', () => {
     const session = { activeIndex: 0, documents: [plan] }
     expect(sessionWriteSchema.safeParse({ ...session, documents: [{ ...plan, kind: 'sql' }] }).success).toBe(false)
     const store = new SessionStore(folder)
-    await store.write(sessionWriteSchema.parse(session), 1)
+    const parsedPlan = sessionWriteSchema.parse(session)
+    await store.write({ documents: parsedPlan.documents, activeIndex: parsedPlan.activeIndex }, 1)
     expect((await new SessionStore(folder).take(true))?.documents[0]).toEqual(plan)
   })
 
@@ -257,7 +260,7 @@ describe('the hot exit session store', () => {
     expect(store.keptBy(4)).toBe(false)
     expect(await files()).toEqual(['session.json'])
     const stored = JSON.parse(await readFile(join(folder, 'session.json'), 'utf8'))
-    expect(stored).toEqual({ version: 4, savedAt: '2026-11-04T09:00:00.000Z', activeIndex: 1, documents: tabs.documents })
+    expect(stored).toEqual({ version: 5, savedAt: '2026-11-04T09:00:00.000Z', activeIndex: 1, documents: tabs.documents })
     if (posix) {
       expect((await stat(folder)).mode & 0o777).toBe(0o700)
       expect((await stat(join(folder, 'session.json'))).mode & 0o777).toBe(0o600)
@@ -538,7 +541,7 @@ describe('the hot exit session store', () => {
     const store = new SessionStore(folder)
     await store.write(session, 1)
     const restored = await store.take(true)
-    expect(restored).toMatchObject({ version: 4, ...session })
+    expect(restored).toMatchObject({ version: 5, ...session })
     expect(sessionWriteSchema.safeParse(session).success).toBe(true)
     for (const invalid of [
       { ...session, documents: [{ ...multiDoc, multiTargets: [...maxTargets, { provider: 'sqlserver', database: 'db32', enabled: true }] }] },
@@ -611,7 +614,7 @@ describe('the hot exit session store', () => {
     const store = new SessionStore(folder)
     await store.write(session, 1)
     const restored = await store.take(true)
-    expect(restored?.version).toBe(4)
+    expect(restored?.version).toBe(5)
     expect(restored?.groups).toEqual(groups)
 
     // All-popped-out layout (Main root has 0 groups, all tabs in OS query window) round-trips cleanly.
@@ -702,6 +705,47 @@ describe('the hot exit session store', () => {
     }))
     expect(await new SessionStore(corruptFolder).take(true)).toBeUndefined()
     expect((await readdir(corruptFolder)).some(name => name.startsWith('session.json.invalid-'))).toBe(true)
+  })
+
+  it('migrates v1–v4 golden fixtures cleanly to v5 with zero quarantine, preserving HMAC seals and sibling jobs.json', async () => {
+    const targetId = randomUUID()
+    const targets = connectionWorkspaceSchema.parse({
+      version: 1,
+      targets: [{
+        id: targetId,
+        options: { ...connectionDefaults('win32'), server: 'sql01', database: 'Sales', authentication: 'windows' },
+        expectedPrincipal: { provider: 'sqlserver', authentication: 'windows', id: 'sid:9001' },
+        details: { autoReconnect: 'on' },
+        inExplorer: true,
+        resumeWanted: true
+      }]
+    })
+    const sealer = new ConnectionWorkspaceSealer(testCipher())
+    const seal = await sealer.seal(targets)
+    const goldens = [
+      { version: 1, savedAt: '2026-09-01T00:00:00.000Z', activeIndex: 0, documents: [tabs.documents[0]] },
+      { version: 2, savedAt: '2026-10-01T00:00:00.000Z', activeIndex: 0, documents: [{ ...tabs.documents[0], targetId, database: 'Sales', attachWanted: true }], workspace: targets, seal },
+      { version: 3, savedAt: '2026-11-01T00:00:00.000Z', activeIndex: 0, documents: [{ name: 'BQ.sql', kind: 'sql', eol: 'lf', dirty: true, text: 'SELECT 1', provider: 'bigquery', jobKey: randomUUID() }], workspace: targets, seal },
+      { version: 4, savedAt: '2026-12-01T00:00:00.000Z', activeIndex: 0, documents: [{ ...tabs.documents[0], targetId, database: 'Sales', attachWanted: true }], workspace: targets, seal, activeWorkspace: 'ssis', ssisWorkspace: { kind: 'solution', path: '/work/Legacy/Legacy.sln' } }
+    ]
+    for (const golden of goldens) {
+      const dir = join(directory, `GoldenV${golden.version}`)
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'session.json'), JSON.stringify(golden))
+      await writeFile(join(dir, 'jobs.json'), '{"version":1,"jobs":[]}')
+      const restored = await new SessionStore(dir).take(true)
+      expect(restored?.version, `v${golden.version}`).toBe(5)
+      expect((await readdir(dir)).some(name => name.includes('.invalid-')), `v${golden.version} zero quarantine`).toBe(false)
+      expect(await readFile(join(dir, 'jobs.json'), 'utf8')).toBe('{"version":1,"jobs":[]}')
+      if (golden.version >= 2) {
+        const verified = await sealer.trusted(restored!.workspace!, restored!.seal)
+        expect(verified.targets[0]?.expectedPrincipal).toEqual(targets.targets[0].expectedPrincipal)
+      }
+      if (golden.version === 4) {
+        expect(restored?.ssisWorkspaces).toEqual([{ kind: 'solution', path: '/work/Legacy/Legacy.sln' }])
+        expect(restored?.ssisActiveWorkspaceIndex).toBe(0)
+      }
+    }
   })
 })
 

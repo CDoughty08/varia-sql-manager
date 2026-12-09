@@ -1,12 +1,22 @@
+import type { WorkspaceId } from '../../../shared/workspace'
 import type { Disposable } from './types'
+
+export type PopoutWindowKind = 'panel' | 'editor'
+export interface AddWindowOptions {
+  readonly workspace?: WorkspaceId
+  readonly popoutKind?: PopoutWindowKind
+}
 
 /**
  * The workbench's windows: the main window and the popout windows its panels moved into (docs/popout-windows.md). Every
  * popout is the page's own same-origin child, so its content is this page's DOM and code; what differs per window is the
- * document focus is in, and the observers and frames that only that window's rendering drives.
+ * document focus is in, the workspace scope it belongs to, and the observers and frames that only that window's rendering drives.
  */
 export class WindowRegistry {
   private readonly windows = new Set<Window>()
+  private readonly workspaces = new WeakMap<Window, WorkspaceId>()
+  private readonly popoutKinds = new Map<Window, PopoutWindowKind>()
+  private mainWorkspace?: () => WorkspaceId
   private last: Window | undefined
   private inputVersion = 0
   private focusVersion = 0
@@ -23,9 +33,34 @@ export class WindowRegistry {
     this.notifiedActive = current
     for (const listener of [...this.activeListeners]) listener()
   }
-  /** Tracks the user's input in `target`; the returned disposable forgets it. */
-  add(target: Window): Disposable {
+  /** Binds the main window's active workspace reader; disposed when the workbench tears down. */
+  setMainWorkspace(reader: () => WorkspaceId): Disposable {
+    this.mainWorkspace = reader
+    return { dispose: () => { if (this.mainWorkspace === reader) this.mainWorkspace = undefined } }
+  }
+  /** Whether a main-window workspace reader has been bound (`setMainWorkspace`). */
+  hasMainWorkspace(): boolean { return this.mainWorkspace !== undefined }
+  /** The workspace scope of `target`: the main window follows the active workspace; child windows remember their assigned scope (default `'sql'`). */
+  workspaceOf(target: Window | null | undefined): WorkspaceId {
+    if (!target || target === this.main) return this.mainWorkspace?.() ?? 'sql'
+    return this.workspaces.get(target) ?? 'sql'
+  }
+  /** The workspace scope of the currently active window. */
+  activeWorkspace(): WorkspaceId { return this.workspaceOf(this.active()) }
+  /** Global count of open popout windows of `kind` across all workspaces. */
+  popoutCount(kind: PopoutWindowKind): number {
+    let count = 0
+    for (const [target, registeredKind] of this.popoutKinds) {
+      if (registeredKind === kind && !target.closed) count++
+    }
+    return count
+  }
+  /** Tracks the user's input in `target` (and optional workspace scope / popout kind); the returned disposable forgets it. */
+  add(target: Window, scopeOrOptions?: WorkspaceId | AddWindowOptions): Disposable {
+    const options = typeof scopeOrOptions === 'string' ? { workspace: scopeOrOptions } : scopeOrOptions
     this.windows.add(target)
+    if (target !== this.main) this.workspaces.set(target, options?.workspace ?? 'sql')
+    if (options?.popoutKind) this.popoutKinds.set(target, options.popoutKind)
     // The user's input, not focus: code focusing an element (a dialog opening in the main window) is not the user moving
     // there, and the windows' own focus is read from document.hasFocus().
     const used = () => { this.last = target; this.inputVersion++; this.notifyActive() }
@@ -33,10 +68,13 @@ export class WindowRegistry {
     const events = ['pointerdown', 'keydown'] as const
     for (const event of events) target.addEventListener(event, used, true)
     target.addEventListener('focus', focused)
+    this.notifyActive()
     return { dispose: () => {
       for (const event of events) target.removeEventListener(event, used, true)
       target.removeEventListener('focus', focused)
       this.windows.delete(target)
+      this.workspaces.delete(target)
+      this.popoutKinds.delete(target)
       if (this.last === target) this.last = undefined
       this.notifyActive()
     } }
@@ -57,7 +95,10 @@ export class WindowRegistry {
    */
   active(): Window | undefined {
     const last = this.last && this.windows.has(this.last) && !this.last.closed ? this.last : undefined
-    const focused = this.all().filter(target => (target === this.main ? mainDocument() : target.document)?.hasFocus())
+    const focused = this.all().filter(target => {
+      const doc = target === this.main ? mainDocument() : target.document
+      return typeof doc?.hasFocus === 'function' && doc.hasFocus()
+    })
     if (last && focused.includes(last)) return last
     return focused.find(target => target !== this.main) ?? (focused.length ? this.main : last ?? this.main)
   }

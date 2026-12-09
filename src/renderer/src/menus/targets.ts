@@ -7,6 +7,8 @@ import { isPeekKind } from '../../../shared/explorer/peek.ts'
 import { isDependencyKind } from '../../../shared/explorer/dependencies.ts'
 import { searchHitNames, type ObjectSearchHit } from '../../../shared/explorer/search.ts'
 import type { PaneId } from '../../../shared/layouts'
+import type { SsisPaneId } from '../../../shared/ssis-studio/layouts'
+import type { WorkspaceId } from '../../../shared/workspace'
 import { explorerNodeProvider } from '../../../shared/providers'
 import { onUnexpectedError } from '../core/errors'
 import type { CommandArgs } from '../core/types'
@@ -150,8 +152,8 @@ export type MenuTarget =
   | { readonly kind: 'editor'; readonly tabId: string }
   /** Without a node, the empty area below the servers. */
   | { readonly kind: 'explorer'; readonly node?: ExplorerMenuNode }
-  /** `popout` when the tab lives in a separate OS query window. */
-  | { readonly kind: 'documentTab'; readonly tabId: string; readonly popout?: boolean }
+  /** `popout` when the tab lives in a separate OS editor window; `workspace` scopes menu items and commands. */
+  | { readonly kind: 'documentTab'; readonly tabId: string; readonly popout?: boolean; readonly workspace?: WorkspaceId }
   /** A table designer's grid; its commands act on the designer's selected columns. */
   | { readonly kind: 'tableDesigner'; readonly tabId: string }
   /** An Integration Services Operations grid; its commands act on the selected operation. */
@@ -164,7 +166,7 @@ export type MenuTarget =
   | { readonly kind: 'jobActivity'; readonly tabId: string }
   | OutputTarget
   /** A panel's tab or ⋯ button; `popout` when the panel is in a window of its own. */
-  | { readonly kind: 'dockTab'; readonly pane: PaneId; readonly popout: boolean }
+  | { readonly kind: 'dockTab'; readonly pane: PaneId | SsisPaneId; readonly popout: boolean; readonly workspace?: WorkspaceId }
   /** Object Explorer's header ⋯ button: selected server actions, explorer tools, and panel docking actions. */
   | { readonly kind: 'explorerTools'; readonly pane: 'explorer'; readonly popout: boolean; readonly node?: ExplorerMenuNode }
   | SearchHitTarget
@@ -201,17 +203,26 @@ export interface SsisCanvasTarget {
   readonly isDataFlow?: boolean
 }
 
+export type SsisExplorerFolderKind = 'packages' | 'connections' | 'scripts' | 'layouts' | 'sharedScripts' | 'blueprints'
+
 export interface SsisExplorerTarget {
   readonly kind: 'ssisExplorer'
-  readonly nodeKind: 'solution' | 'project' | 'folder' | 'package' | 'param' | 'connection' | 'script' | 'sidecar' | 'blueprint'
+  readonly nodeKind: 'solution' | 'project' | 'folder' | 'package' | 'param' | 'connection' | 'script' | 'sidecar' | 'blueprint' | 'favorite'
   readonly rootId: string
+  readonly recentId?: string
+  readonly folderKind?: SsisExplorerFolderKind
+  readonly folderKey?: string
+  readonly folderExpanded?: boolean
   readonly projectId?: string
   readonly packageId?: string
+  readonly packageEntryPoint?: boolean
+  readonly connectionId?: string
   readonly blueprintName?: string
   readonly relativePath?: string
   readonly projectState?: 'loaded' | 'unloaded' | 'locked' | 'error'
   readonly isStartup?: boolean
   readonly trusted?: boolean
+  readonly favorite?: boolean
 }
 
 export const menuForTarget: Readonly<Record<MenuTarget['kind'], ContextMenuId>> = {
@@ -225,6 +236,11 @@ export const contextMenuLabels: Readonly<Record<ContextMenuId, string>> = {
   'dockTab.context': 'Panel tab', 'input.context': 'Text field', 'ssis.operation.context': 'Integration Services Operations', 'ssisExplorer.context': 'SSIS Solution Explorer', 'ssisCanvas.context': 'SSIS Control Flow canvas', 'bigquery.jobs.context': 'Job History',
   'search.hit.context': 'Search result', 'output.tools': 'More results tools', 'peek.properties.context': 'Peek properties',
   'plan.outline.context': 'Plan outline', 'plan.properties.context': 'Plan properties', 'agent.jobs.context': 'Job Activity Monitor', 'agent.steps.context': 'Step actions', 'output.profile.context': 'Column profile', 'output.preview.context': 'Cell preview'
+}
+/** Accessible name for `menu`, workspace-aware for shared document tabs. */
+export function contextMenuLabel(menu: ContextMenuId, target?: MenuTarget): string {
+  if (menu === 'documentTab.context' && target?.kind === 'documentTab' && target.workspace === 'ssis') return 'Document tab'
+  return contextMenuLabels[menu]
 }
 
 /** A folder whose objects Filter Settings can narrow (Tables, Views, Databases, Logins…). */
@@ -268,9 +284,14 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     searchHitBracketed: target?.kind === 'searchHit' && searchHitNames(target.hit.object).bracketed !== undefined,
     searchHitBigQuery: target?.kind === 'searchHit' && target.hit.object.project !== undefined,
     ssisNodeKind: target?.kind === 'ssisExplorer' ? target.nodeKind : '',
+    ssisFolderKind: target?.kind === 'ssisExplorer' && target.nodeKind === 'folder' ? target.folderKind ?? '' : '',
+    ssisFolderExpanded: target?.kind === 'ssisExplorer' && target.nodeKind === 'folder' && !!target.folderExpanded,
+    ssisPackageEntryPoint: target?.kind === 'ssisExplorer' && target.nodeKind === 'package' && !!target.packageEntryPoint,
+    ssisPackageHasProject: target?.kind === 'ssisExplorer' && target.nodeKind === 'package' && !!target.projectId,
     ssisProjectState: target?.kind === 'ssisExplorer' ? target.projectState ?? '' : '',
     ssisProjectStartup: target?.kind === 'ssisExplorer' && !!target.isStartup,
     ssisProjectTrusted: target?.kind === 'ssisExplorer' && !!target.trusted,
+    ssisSolutionFavorite: target?.kind === 'ssisExplorer' && !!target.favorite,
     ssisCanvasTargetKind: target?.kind === 'ssisCanvas' ? target.targetKind : '',
     ssisCanvasMultiSelected: target?.kind === 'ssisCanvas' && !!target.multiSelected,
     ssisCanvasNodeDisabled: target?.kind === 'ssisCanvas' && !!target.disabled,

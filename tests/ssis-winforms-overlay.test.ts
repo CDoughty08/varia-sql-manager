@@ -6,6 +6,8 @@ import type { SsisStudioApi } from '../src/shared/contracts'
 import type { SsisWinFormsActiveSession } from '../src/shared/ssis-studio/winforms'
 import { SsisStudioService, emptySsisWorkspace } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import WinFormsOverlay from '../src/renderer/src/ssis-studio/WinFormsOverlay'
+import { WinFormsOverlayPortal } from '../src/renderer/src/ssis-studio/SsisStudioModals'
+import { windows } from '../src/renderer/src/core/windows'
 
 const cleanups: (() => void)[] = []
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -164,5 +166,52 @@ describe('WinFormsOverlay & SsisStudioService WinForms state', () => {
       })
       expect(parentPointerDown).not.toHaveBeenCalled()
     }
+  })
+
+  it('portals WinFormsOverlay outside a hidden/inert [data-workspace="ssis"] host into the active window body with pagehide fallback', () => {
+    const ssisLayer = document.createElement('div')
+    ssisLayer.setAttribute('data-workspace', 'ssis')
+    ssisLayer.setAttribute('inert', '')
+    ssisLayer.style.visibility = 'hidden'
+    document.body.appendChild(ssisLayer)
+
+    const popoutDoc = document.implementation.createHTMLDocument('SSIS Popout')
+    const popoutListeners = new Map<string, Set<() => void>>()
+    const fakePopout = {
+      closed: false,
+      document: popoutDoc,
+      addEventListener: (event: string, fn: () => void) => {
+        const set = popoutListeners.get(event) ?? new Set()
+        set.add(fn)
+        popoutListeners.set(event, set)
+      },
+      removeEventListener: (event: string, fn: () => void) => {
+        popoutListeners.get(event)?.delete(fn)
+      }
+    } as unknown as Window
+
+    vi.spyOn(windows, 'active').mockReturnValue(fakePopout)
+
+    const root = createRoot(ssisLayer)
+    act(() => {
+      root.render(createElement(WinFormsOverlayPortal, {
+        session: sampleTaskSession,
+        onBringToFront: async () => ({ focused: true, active: true, hasWindow: true }),
+        onForceClose: async () => ({ closed: true, hadActiveSession: true })
+      }))
+    })
+    cleanups.push(() => { act(() => { root.unmount() }); ssisLayer.remove() })
+
+    // Overlay is NOT trapped inside the hidden/inert SSIS layer; it lives directly in the active popout body.
+    expect(ssisLayer.querySelector('[role="dialog"]')).toBeNull()
+    expect(popoutDoc.body.querySelector('[role="dialog"]')).not.toBeNull()
+
+    // When the invoking popout closes, the portal falls back to Main Window's document.body so recovery controls stay reachable.
+    ;(fakePopout as { closed: boolean }).closed = true
+    act(() => {
+      for (const fn of popoutListeners.get('pagehide') ?? []) fn()
+    })
+    expect(popoutDoc.body.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.body.querySelector(':scope > .ssis-winforms-backdrop [role="dialog"]')).not.toBeNull()
   })
 })

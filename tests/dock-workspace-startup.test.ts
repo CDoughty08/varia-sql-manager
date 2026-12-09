@@ -174,4 +174,51 @@ describe('DockWorkspace M28: zero startup 5-panel churn', () => {
       expect(handleRef.current?.location(id)).toBe('grid')
     }
   })
+
+  it('preserves a loaded v3 workspace-layouts.json without writes across hidden workspace switches', async () => {
+    const saved = savedTwoPaneLayout()
+    const saveLayouts = vi.fn(async () => ({ ok: true as const, value: undefined }))
+    const f = Object.assign(workbenchFixture(), {
+      theme: new SnapshotStore({ active: { id: 'varia-dark', type: 'dark' as const } })
+    })
+    cleanups.push(f.dispose)
+    const loadLayouts = vi.fn(async () => ({ ok: true as const, value: { state: { version: 3 as const, current: saved, saved: [] } } }))
+    ;(window as unknown as { varia: unknown }).varia = { ...f.api, loadLayouts, saveLayouts }
+
+    const handleRef: RefObject<WorkspaceHandle | null> = { current: null }
+    const host = document.body.appendChild(document.createElement('div'))
+    host.style.width = '1200px'
+    host.style.height = '700px'
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove() })
+
+    const renderWith = (hidden: boolean) => act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f as unknown as Workbench,
+        children: createElement(DockWorkspace, {
+          ref: handleRef,
+          hidden,
+          explorer: createElement('div', null, 'Explorer'),
+          editor: createElement('div', null, 'Editor'),
+          results: createElement('div', null, 'Results'),
+          messages: createElement('div', null, 'Messages'),
+          plan: createElement('div', null, 'Plan'),
+          statistics: createElement('div', null, 'Stats')
+        })
+      }))
+    })
+    renderWith(false)
+    await flushMicrotasks()
+    saveLayouts.mockClear()
+
+    renderWith(true)
+    await handleRef.current?.flush()
+    renderWith(false)
+    await flushMicrotasks()
+
+    expect(saveLayouts).not.toHaveBeenCalled()
+    expect(handleRef.current?.location('editor')).toBe('grid')
+    expect(handleRef.current?.location('results')).toBe('grid')
+    expect(handleRef.current?.location('explorer')).toBe('closed')
+  })
 })

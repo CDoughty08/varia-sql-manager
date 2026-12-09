@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -401,19 +402,27 @@ internal static class SsisConnectionProjectIo
         SsisStudioWorkspaceState state,
         string canonicalProjectDir,
         string relativePath,
-        string? projectPassword)
+        string? projectPassword,
+        bool canonicalizeRegularSegments = true)
     {
         var safeRel = SsisPathGuard.NormalizeRelativeSsisPath(relativePath);
-        var resolved = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, safeRel);
-        var xmlDoc = SsisXml.LoadFile(canonicalProjectDir, resolved);
-        var xml = SsisXml.WriteCanonical(xmlDoc);
+        var resolved = SsisPathGuard.ResolveContainedFromCanonicalRoot(
+            canonicalProjectDir,
+            safeRel,
+            canonicalizeRegularSegments: canonicalizeRegularSegments);
+        var xmlDoc = SsisXml.LoadFileFromCanonicalRoot(
+            canonicalProjectDir,
+            resolved,
+            canonicalizeRegularSegments: canonicalizeRegularSegments);
         if (SsisProjectInspector.HasEncryptedXml(xmlDoc))
         {
             if (string.IsNullOrEmpty(projectPassword) || state.PasswordCrypto is not SsisPasswordCryptoProvider provider)
                 throw new RequestException("PERMISSION_DENIED", "Unlock this encrypted SSIS project before viewing or editing connection managers.");
+            var xml = SsisXml.WriteCanonical(xmlDoc);
             xml = provider.DecryptConnectionManagerXml(xml, projectPassword.AsSpan());
+            return ConnectionManagerSerializer.Parse(xml);
         }
-        return ConnectionManagerSerializer.Parse(xml);
+        return ConnectionManagerSerializer.Parse(xmlDoc);
     }
 
     public static void SaveConmgr(
@@ -819,9 +828,11 @@ internal sealed class ListConnectionsHandler(SsisStudioWorkspaceState state) : I
         {
             var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
             state.TryGetProjectPassword(args.SolutionSessionId, args.ProjectKey, out var pw);
-            var (pkg, resolvedPkg) = SsisConnectionProjectIo.LoadPackage(state, canonicalRoot, args.ProjectPath, string.IsNullOrEmpty(pw) ? null : pw);
+            var activePassword = string.IsNullOrEmpty(pw) ? null : pw;
+            var resolvedPkg = SsisPathGuard.ResolveContainedFromCanonicalRoot(canonicalRoot, args.ProjectPath);
             var pkgRel = Path.GetRelativePath(canonicalRoot, resolvedPkg).Replace('\\', '/');
-            foreach (var cm in pkg.ConnectionManagers.Take(SsisStudioLimits.MaxConnectionsPerProject))
+            var conns = LoadPackageConnectionsStreaming(state, canonicalRoot, resolvedPkg, activePassword, token);
+            foreach (var cm in conns.Take(SsisStudioLimits.MaxConnectionsPerProject))
             {
                 items.Add(SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", cm, packageRelativePath: pkgRel));
             }
@@ -833,26 +844,101 @@ internal sealed class ListConnectionsHandler(SsisStudioWorkspaceState state) : I
 
         foreach (var entry in project.ConnectionManagers.Take(SsisStudioLimits.MaxConnectionsPerProject))
         {
+            token.ThrowIfCancellationRequested();
             var rel = SsisPathGuard.NormalizeRelativeSsisPath(entry.RelativePath);
-            var resolved = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, rel);
+            var resolved = SsisPathGuard.ResolveContainedFromCanonicalRoot(canonicalProjectDir, rel, canonicalizeRegularSegments: false);
             if (!File.Exists(resolved)) continue;
-            var doc = SsisConnectionProjectIo.LoadConmgr(state, canonicalProjectDir, rel, password);
+            var doc = SsisConnectionProjectIo.LoadConmgr(state, canonicalProjectDir, rel, password, canonicalizeRegularSegments: false);
             items.Add(SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "project", doc, relativePath: rel));
         }
 
-        foreach (var pkgEntry in project.Packages.Take(SsisStudioLimits.MaxPackagesPerProject))
+        var pkgEntries = project.Packages.Take(SsisStudioLimits.MaxPackagesPerProject).ToArray();
+        if (pkgEntries.Length > 0)
         {
-            var pkgRel = SsisPathGuard.NormalizeRelativeSsisPath(pkgEntry.RelativePath);
-            var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, pkgRel);
-            if (!File.Exists(resolvedPkg)) continue;
-            var (pkg, _) = SsisConnectionProjectIo.LoadPackage(state, canonicalProjectDir, pkgRel, password);
-            foreach (var cm in pkg.ConnectionManagers.Take(SsisStudioLimits.MaxConnectionsPerProject))
+            var perPackage = new List<SsisStudioConnectionDetailDto>?[pkgEntries.Length];
+            var parallelOptions = new ParallelOptions
             {
-                items.Add(SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", cm, packageRelativePath: pkgRel));
+                MaxDegreeOfParallelism = Math.Min(8, Math.Max(1, Environment.ProcessorCount)),
+                CancellationToken = token
+            };
+
+            try
+            {
+                Parallel.For(0, pkgEntries.Length, parallelOptions, i =>
+                {
+                    var pkgEntry = pkgEntries[i];
+                    var pkgRel = SsisPathGuard.NormalizeRelativeSsisPath(pkgEntry.RelativePath);
+                    var resolvedPkg = SsisPathGuard.ResolveContainedFromCanonicalRoot(canonicalProjectDir, pkgRel, canonicalizeRegularSegments: false);
+                    if (!File.Exists(resolvedPkg)) return;
+
+                    var conns = LoadPackageConnectionsStreaming(state, canonicalProjectDir, resolvedPkg, password, token);
+                    if (conns.Count == 0) return;
+
+                    var list = new List<SsisStudioConnectionDetailDto>(Math.Min(conns.Count, SsisStudioLimits.MaxConnectionsPerProject));
+                    foreach (var cm in conns.Take(SsisStudioLimits.MaxConnectionsPerProject))
+                    {
+                        list.Add(SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", cm, packageRelativePath: pkgRel));
+                    }
+                    perPackage[i] = list;
+                });
+            }
+            catch (AggregateException ex)
+            {
+                token.ThrowIfCancellationRequested();
+                var flat = ex.Flatten().InnerExceptions;
+                var primary = flat.FirstOrDefault(e => e is RequestException or SsisCoreException or OperationCanceledException) ?? flat[0];
+                ExceptionDispatchInfo.Capture(primary).Throw();
+            }
+
+            foreach (var list in perPackage)
+            {
+                if (list is not null) items.AddRange(list);
             }
         }
 
         return Task.FromResult<object>(new SsisStudioListConnectionsResult(items));
+    }
+
+    private static IReadOnlyList<ConnectionManagerDocument> LoadPackageConnectionsStreaming(
+        SsisStudioWorkspaceState state,
+        string canonicalDir,
+        string resolvedPkg,
+        string? password,
+        CancellationToken token)
+    {
+        var scanOptions = new DtsxHeaderScanOptions(
+            ExtractConnections: true,
+            MaxConnections: SsisStudioLimits.MaxConnectionsPerProject,
+            ScanNestedEncryption: string.IsNullOrEmpty(password),
+            Password: password,
+            Crypto: state.PasswordCrypto);
+
+        var header = DtsxHeaderScanner.ScanResolvedFile(resolvedPkg, scanOptions, token);
+
+        if (header.IsRootEncrypted || header.HasEncryptedConnectionManager || (string.IsNullOrEmpty(password) && header.HasEncryptedXml))
+        {
+            if (string.IsNullOrEmpty(password))
+            {
+                throw new RequestException("PERMISSION_DENIED", "Unlock this encrypted SSIS package before viewing or editing connection managers.");
+            }
+
+            if (header.IsRootEncrypted || header.NeedsFullPackageDecryptForConnections)
+            {
+                var pkgDoc = SsisXml.LoadFileFromCanonicalRoot(canonicalDir, resolvedPkg, canonicalizeRegularSegments: false);
+                var pkgXml = SsisXml.WriteCanonical(pkgDoc);
+                var decryptedXml = state.PasswordCrypto.DecryptPackageXml(pkgXml, password.AsSpan());
+                var decryptedHeader = DtsxHeaderScanner.ScanXml(
+                    decryptedXml,
+                    new DtsxHeaderScanOptions(
+                        ExtractConnections: true,
+                        MaxConnections: SsisStudioLimits.MaxConnectionsPerProject,
+                        ScanNestedEncryption: false),
+                    token);
+                return decryptedHeader.ConnectionManagers;
+            }
+        }
+
+        return header.ConnectionManagers;
     }
 }
 

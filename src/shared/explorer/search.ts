@@ -356,6 +356,8 @@ export interface ObjectSearchParams {
   readonly dataset?: string
   /** Which UI surface started the search (`tab:<id>`, `quick`, or `explorer`, <= 48 chars); only `tab:` starts a live cold scan. */
   readonly surface?: string
+  /** Skip a SQL module's own CREATE/ALTER name header when matching definitions (default true). */
+  readonly ignoreDeclaration?: boolean
 }
 /** Internal key identifying a hit for cold-scan definition patches: unit key, read stamp, and entry index. */
 export interface ObjectSearchPatchKey {
@@ -591,7 +593,8 @@ export const objectSearchParamsSchema = z.object({
   database: units(maxIdentifierLength).refine(value => !value.includes('\u0000'), 'A name cannot contain U+0000.').optional(),
   limit: z.number().int().min(1).max(objectSearchLimits.hits).optional(), match: z.enum(searchMatches).optional(),
   project: bigQueryName('project').optional(), dataset: bigQueryName('dataset').optional(),
-  surface: objectSearchSurfaceSchema.optional()
+  surface: objectSearchSurfaceSchema.optional(),
+  ignoreDeclaration: z.boolean().optional()
 }).strict().refine(value => !(value.match === 'fuzzy' && value.regex), 'Fuzzy Match cannot go with a regular expression.')
   .refine(value => value.dataset === undefined || value.project !== undefined, 'A dataset needs its project.')
   .refine(value => value.database === undefined || (value.project === undefined && value.dataset === undefined), 'A database is SQL Server\'s, a project and dataset BigQuery\'s.') satisfies z.ZodType<ObjectSearchParams>

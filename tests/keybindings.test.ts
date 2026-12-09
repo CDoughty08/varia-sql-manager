@@ -253,7 +253,9 @@ describe('default keybindings', () => {
     const macOutput = ['output.copy', 'output.copyWithHeaders', 'output.selectAll', 'output.saveResultsAs', 'output.find', 'output.findNext', 'output.findNext', 'output.findPrevious', 'output.findPrevious', 'output.filterColumnValues', 'output.clearFilters', 'output.highlightRows', 'output.compareNextDifference', 'output.comparePreviousDifference', ...macResultTabs]
     // A Search Objects result's Copy Name (the clipboard's key, which the list runs) and Copy Fully Qualified Name.
     const search = ['search.copyName', 'search.copyQualifiedName', 'plan.copyOperator']
-    const ssisCanvas = ['ssisCanvas.save', 'ssisCanvas.delete', 'ssisCanvas.delete', 'ssisCanvas.selectAll', 'ssisCanvas.zoomFit', 'ssisCanvas.zoomIn', 'ssisCanvas.zoomOut', 'ssisCanvas.rename', 'ssis.findInSolution', 'ssis.findAllReferences', 'ssisDataViewer.find']
+    const ssisCanvasCommon = ['ssisCanvas.save', 'ssisCanvas.delete', 'ssisCanvas.delete', 'ssisCanvas.selectAll', 'ssisCanvas.zoomFit', 'ssisCanvas.zoomIn', 'ssisCanvas.zoomOut', 'ssisCanvas.resetZoom', 'ssisCanvas.runPackage', 'ssisCanvas.stopExecution', 'ssisCanvas.nudgeUp', 'ssisCanvas.nudgeDown', 'ssisCanvas.nudgeLeft', 'ssisCanvas.nudgeRight', 'ssisCanvas.nudgeUpLarge', 'ssisCanvas.nudgeDownLarge', 'ssisCanvas.nudgeLeftLarge', 'ssisCanvas.nudgeRightLarge', 'ssisCanvas.rename', 'ssisCanvas.edit', 'ssis.findInSolution', 'ssis.findAllReferences', 'ssisDataViewer.find']
+    const ssisCanvas = ['ssisCanvas.undo', 'ssisCanvas.redo', 'ssisCanvas.redo', ...ssisCanvasCommon]
+    const macSsisCanvas = ['ssisCanvas.undo', 'ssisCanvas.redo', ...ssisCanvasCommon]
     const groups = ['editor.splitRight', 'editor.splitDown', 'editor.moveToNextGroup', 'editor.moveToPreviousGroup', 'editor.focusNextGroup', 'editor.focusPreviousGroup']
     const monitor = ['activity.refresh', 'activity.nextPane', 'activity.previousPane', 'activity.close']
     for (const platform of ['win32', 'linux'] as const) {
@@ -265,7 +267,7 @@ describe('default keybindings', () => {
     expect(defaultRules('darwin').map(rule => rule.command)).toEqual(['file.new', 'file.open', 'file.save', 'file.saveAs', 'file.saveAll', 'file.close', 'file.close', 'file.close', 'file.reopenClosed', 'edit.undo', 'edit.redo', ...clipboard, 'window.explorer', 'view.toggleResultsPane', 'window.switchPane', 'window.switchPane',
       'query.execute', 'query.execute', 'query.parse', 'query.estimatePlan', 'workbench.showCommands', 'workbench.showCommands', 'workbench.showContextMenu', 'workspace.toggle', 'workbench.quickOpen', 'explorer.refresh', 'explorer.focusSearch', 'explorer.focusSearch', 'explorer.moveServerUp', 'explorer.moveServerDown', 'explorer.rename', 'explorer.delete', 'explorer.delete', 'explorer.properties', 'tableDesigner.properties', 'ssis.refreshOperations', 'ssis.goBack', 'ssis.goForward', 'agent.refreshJobs', 'agent.openJob', 'agentJob.moveStepUp', 'agentJob.moveStepDown', 'agentJob.editStep', 'agentJob.deleteStep', 'agentJob.deleteStep', 'bigquery.jobDetails', 'bigquery.refreshJobs', 'ssis.refreshProperties', 'explorer.peek', 'explorer.peek', 'explorer.toggleMultiSelect', 'explorer.openPeekTab', 'explorer.openPeekTab', 'peek.refresh', 'query.changeDatabase',
       'document.next', 'document.previous', ...queryJumps, ...inspectorJumps, 'document.moveLeft', 'document.moveRight', 'document.rename', ...groups, ...macNative, ...macEditing, 'activity.open', ...monitor,
-      'preferences.options', 'options.focusSearch', ...display, ...macOutput, ...search, ...ssisCanvas])
+      'preferences.options', 'options.focusSearch', ...display, ...macOutput, ...search, ...macSsisCanvas])
     expect(defaultRules('win32').find(rule => rule.command === 'window.close')?.chords).toEqual(['alt+f4'])
     expect(defaultRules('linux').find(rule => rule.command === 'window.close')?.chords).toEqual(['ctrl+q'])
     // Space in Object Explorer peeks objects and toggles server selection when a server row has focus; Ctrl+Space toggles on Win/Linux only.
@@ -293,7 +295,10 @@ describe('default keybindings', () => {
     for (const platform of platforms) {
       const table = workbenchRules(defaultRules(platform))
       expect([...table.values()].flat().every(rule => !rule.native && rule.chords.length === 1), platform).toBe(true)
-      expect(table.has(platform === 'darwin' ? 'meta+z' : 'ctrl+z'), platform).toBe(false)
+      const undoChord = platform === 'darwin' ? 'meta+z' : 'ctrl+z'
+      expect(table.get(undoChord)?.map(rule => rule.command), platform).toEqual(['ssisCanvas.undo'])
+      expect(table.get(undoChord)?.[0]?.whenSource, platform).toBe('ssisCanvasFocus && !textInputFocus')
+      expect([...table.values()].flat().some(rule => rule.command === 'edit.undo' || rule.command === 'edit.redo'), platform).toBe(false)
     }
   })
   // Before PR2, main's before-input-event and bindFileShortcuts mapped Ctrl/⌘ letters through fileShortcut (this table),

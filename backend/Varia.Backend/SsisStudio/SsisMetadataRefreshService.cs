@@ -524,11 +524,8 @@ internal static class DataFlowDtoMapper
         }
 
         var fullLayout = PackageGraphMapper.ToLayoutDto(sidecar);
-        var taskLayout = fullLayout.DataFlows.TryGetValue(taskRefId, out var byRef)
-            ? byRef
-            : (fullLayout.DataFlows.TryGetValue(taskId, out var byId)
-                ? byId
-                : new SsisStudioCanvasLayoutDto([], [], null));
+        var taskLayout = FindCanvasLayoutCaseInsensitive(fullLayout.DataFlows, taskRefId, taskId)
+            ?? new SsisStudioCanvasLayoutDto([], [], null);
 
         return new SsisStudioLoadDataFlowResult(
             PackageName: package.ObjectName,
@@ -544,6 +541,24 @@ internal static class DataFlowDtoMapper
             CycleComponentIds: lineage.CycleComponentIds.ToList(),
             TaskLayout: taskLayout,
             Layout: fullLayout);
+    }
+
+    private static SsisStudioCanvasLayoutDto? FindCanvasLayoutCaseInsensitive(
+        IReadOnlyDictionary<string, SsisStudioCanvasLayoutDto> map,
+        string taskRefId,
+        string taskId)
+    {
+        if (map.TryGetValue(taskRefId, out var byRef)) return byRef;
+        if (map.TryGetValue(taskId, out var byId)) return byId;
+        foreach (var (key, value) in map)
+        {
+            if (key.Equals(taskRefId, StringComparison.OrdinalIgnoreCase)
+                || key.Equals(taskId, StringComparison.OrdinalIgnoreCase))
+            {
+                return value;
+            }
+        }
+        return null;
     }
 
     private static SsisStudioDataFlowColumnDetailDto MapColumnDetailDto(DtsxPipelineColumn col)

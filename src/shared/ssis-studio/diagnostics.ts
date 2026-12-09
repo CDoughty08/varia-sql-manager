@@ -142,6 +142,7 @@ export interface SsisStudioDiagnosticsMainMethods {
       readonly solutionSessionId?: string
       readonly projectKey?: string
       readonly inlineMaxBytes?: number
+      readonly allowUserKeyForLocalHost?: boolean
     }
     result: BackendSsisBuildValidationProjectStreamResult
   }

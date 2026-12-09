@@ -94,6 +94,7 @@ export interface SsisStudioWinFormsMainMethods {
       readonly projectKey?: string
       readonly rootPath: string
       readonly packagePath: string
+      readonly allowUserKeyForLocalHost?: boolean
     }
     result: {
       readonly packageName: string
@@ -111,6 +112,7 @@ export interface SsisStudioWinFormsMainMethods {
       readonly packageXml?: string
       readonly packageXmlGzipBase64?: string
       readonly cleanGitMode?: boolean
+      readonly allowUserKeyForLocalHost?: boolean
     }
     result: {
       readonly saved: boolean

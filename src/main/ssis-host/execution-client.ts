@@ -76,6 +76,7 @@ export interface HostExecutionStartParams {
   readonly ispacBytes?: Uint8Array
   readonly packageEntryName?: string
   readonly packagePassword?: string
+  readonly allowUserKey?: boolean
   readonly targetExecutableId?: string
   readonly selectedExecutableIds?: readonly string[]
   readonly pauseAtStart?: boolean
@@ -334,6 +335,9 @@ export class SsisHostExecutionClient {
       try {
         probeResult = await host.probe(params.targetBand)
       } catch (error) {
+        if (error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'SSIS_HOST_BAND_BUSY') {
+          throw error
+        }
         const detail = error instanceof Error && error.message ? error.message : 'Varia.SsisHost could not be started.'
         return {
           supported: false,
@@ -521,6 +525,7 @@ export class SsisHostExecutionClient {
           stageId: staged.stageId,
           ...(isProject && params.packageEntryName ? { packageEntryName: params.packageEntryName } : {}),
           ...(params.packagePassword ? { packagePassword: params.packagePassword } : {}),
+          ...(params.allowUserKey ? { allowUserKey: true } : {}),
           targetBand: effectiveBand,
           ...(params.targetExecutableId ? { targetExecutableId: params.targetExecutableId } : {}),
           ...(params.selectedExecutableIds && params.selectedExecutableIds.length > 0 ? { selectedExecutableIds: params.selectedExecutableIds } : {}),
@@ -551,6 +556,7 @@ export class SsisHostExecutionClient {
           scope: params.scope,
           packageXmlBase64: payloadBytes.toString('base64'),
           ...(params.packagePassword ? { packagePassword: params.packagePassword } : {}),
+          ...(params.allowUserKey ? { allowUserKey: true } : {}),
           targetBand: effectiveBand,
           ...(params.targetExecutableId ? { targetExecutableId: params.targetExecutableId } : {}),
           ...(params.selectedExecutableIds && params.selectedExecutableIds.length > 0 ? { selectedExecutableIds: params.selectedExecutableIds } : {}),

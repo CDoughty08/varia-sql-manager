@@ -89,6 +89,12 @@ public static class ProjectParamsSerializer
         return ParseDocument(doc);
     }
 
+    public static ProjectParamsDocument Parse(XDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        return ParseDocument(document);
+    }
+
     public static string Write(ProjectParamsDocument document, bool stripSensitive = false)
     {
         ArgumentNullException.ThrowIfNull(document);
@@ -302,6 +308,10 @@ public static class ProjectParamsSerializer
         return result;
     }
 
-    private static bool ParseBool(string? value) =>
-        value is not null && (value == "1" || value.Equals("true", StringComparison.OrdinalIgnoreCase));
+    private static bool ParseBool(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var trimmed = value.Trim();
+        return trimmed is "1" or "-1" || trimmed.Equals("true", StringComparison.OrdinalIgnoreCase);
+    }
 }

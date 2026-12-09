@@ -178,7 +178,7 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
     params: SsisHostMethods['ssisHost.exec.run']['params'],
     options: SsisHostRequestOptions = {}
   ): Promise<SsisHostMethods['ssisHost.exec.run']['result']> {
-    const { workspaceRoot: _workspaceRoot, requireWorkspacePluginPin: _requirePin, hybridMode: _hybridMode, ...remoteParams } = params
+    const { workspaceRoot: _workspaceRoot, requireWorkspacePluginPin: _requirePin, hybridMode: _hybridMode, allowUserKey: _allowUserKey, ...remoteParams } = params
     return this.request('ssisHost.exec.run', remoteParams, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
   }
 
@@ -207,14 +207,16 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
     params: SsisHostMethods['ssisHost.exec.validate']['params'],
     options: SsisHostRequestOptions = {}
   ): Promise<SsisHostMethods['ssisHost.exec.validate']['result']> {
-    return this.request('ssisHost.exec.validate', params, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
+    const { allowUserKey: _allowUserKey, ...remoteParams } = params
+    return this.request('ssisHost.exec.validate', remoteParams, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
   }
 
   refreshMetadata(
     params: SsisHostMethods['ssisHost.metadata.refresh']['params'],
     options: SsisHostRequestOptions = {}
   ): Promise<SsisHostMethods['ssisHost.metadata.refresh']['result']> {
-    return this.request('ssisHost.metadata.refresh', params, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
+    const { allowUserKey: _allowUserKey, ...remoteParams } = params
+    return this.request('ssisHost.metadata.refresh', remoteParams, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
   }
 
   testConnection(
@@ -236,21 +238,24 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
     params: SsisHostMethods['ssisHost.extensions.inspect']['params'],
     options: SsisHostRequestOptions = {}
   ): Promise<SsisHostMethods['ssisHost.extensions.inspect']['result']> {
-    return this.request('ssisHost.extensions.inspect', params, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
+    const { allowUserKey: _allowUserKey, ...remoteParams } = params
+    return this.request('ssisHost.extensions.inspect', remoteParams, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
   }
 
   applyExtensionProperties(
     params: SsisHostMethods['ssisHost.extensions.applyAndValidate']['params'],
     options: SsisHostRequestOptions = {}
   ): Promise<SsisHostMethods['ssisHost.extensions.applyAndValidate']['result']> {
-    return this.request('ssisHost.extensions.applyAndValidate', params, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
+    const { allowUserKey: _allowUserKey, ...remoteParams } = params
+    return this.request('ssisHost.extensions.applyAndValidate', remoteParams, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
   }
 
   openWinForms(
     params: SsisHostMethods['ssisHost.winforms.open']['params'],
     options: SsisHostRequestOptions = {}
   ): Promise<SsisHostMethods['ssisHost.winforms.open']['result']> {
-    return this.request('ssisHost.winforms.open', params, { targetBand: params.targetBand, ...options })
+    const { allowUserKey: _allowUserKey, ...remoteParams } = params
+    return this.request('ssisHost.winforms.open', remoteParams, { targetBand: params.targetBand, ...options })
   }
 
   sendWinFormsInput(

@@ -37,12 +37,14 @@ documentTab.context, for a saved query's tab
   ---
   &Close  Ctrl+W  +++-
   Close All &But This  +++-
+  Close to the Ri&ght  ----
   C&lose All  +++-
   Reopen Closed &Query  Ctrl+Shift+T  ----
   ---
   Copy Full &Path  ++++
   &Open Containing Folder  ++++
   ---
+  Pin Tab  +++-
   Mov&e Left  Ctrl+Shift+PageUp  ++++
   Move &Right  Ctrl+Shift+PageDown  ----
   Re&name Tab…  F2  ++++
@@ -61,12 +63,14 @@ documentTab.context, for an unsaved query's tab
   ---
   &Close  Ctrl+W  +++-
   Close All &But This  +++-
+  Close to the Ri&ght  +++-
   C&lose All  +++-
   Reopen Closed &Query  Ctrl+Shift+T  ----
   ---
   Copy Full &Path  ----
   &Open Containing Folder  ----
   ---
+  Pin Tab  +++-
   Mov&e Left  Ctrl+Shift+PageUp  ++++
   Move &Right  Ctrl+Shift+PageDown  ++++
   Re&name Tab…  F2  ++++

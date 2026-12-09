@@ -267,7 +267,7 @@ describe('H23 & H24: modal guard in child OS windows and ancestor-sibling inert 
 
   it('workbench.attachWindow attaches guardModals to child OS windows (popouts and dialog windows) and disposes cleanly', async () => {
     const workbenchSrc = readFileSync('src/renderer/src/core/workbench.ts', 'utf8')
-    expect(workbenchSrc).toMatch(/attachWindow: target => \{\n\s+const attached = \[[^\]]*guardChildWindowModals\(target\)/)
+    expect(workbenchSrc).toMatch(/attachWindow: \(?target[^)]*\)? => \{\n\s+const attached = \[[^\]]*guardChildWindowModals\(target\)/)
 
     // 1. Popout window (QueryPopoutWindow): portaled modal in child body inerts popout root.
     const { childDoc, childWin } = makeFakeChildWindow()

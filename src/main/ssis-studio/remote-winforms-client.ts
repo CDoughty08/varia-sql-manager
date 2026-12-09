@@ -173,6 +173,7 @@ export interface RdpProcessLike {
 
 export interface RemoteWinFormsClientDeps {
   readonly session: Pick<SsisStudioSessionService, 'resolvePackageTarget' | 'invokeBackend' | 'updatePackageMetadata'>
+    & Partial<Pick<SsisStudioSessionService, 'getUnlockedProjectPassword'>>
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly router: SsisExecutionRouter
   readonly registry: Pick<RemoteHostRegistry, 'createRemoteAppSession' | 'awaitRemoteAppSession' | 'getProfileView'>
@@ -185,6 +186,7 @@ export interface RemoteWinFormsClientDeps {
 
 interface ActiveTier2Session {
   readonly sessionId: string
+  readonly packageId: string
   readonly mode: 'embedded-stream' | 'rdp-remoteapp'
   readonly provider?: ISsisExecutionProvider
   generation?: number
@@ -292,6 +294,7 @@ export class RemoteWinFormsClient {
 
     const targetBand = targetBandFor(target.targetServerVersion)
     const effectiveCleanGit = input.cleanGitMode ?? readRes.cleanGitMode
+    const packagePassword = target.projectId ? this.deps.session.getUnlockedProjectPassword?.(target.projectId) : undefined
     const targetName = input.targetKind === 'component'
       ? (input.componentName ?? input.taskName ?? 'Component')
       : (input.taskName ?? 'Task')
@@ -323,9 +326,9 @@ export class RemoteWinFormsClient {
     }
 
     if (input.mode === 'rdp-remoteapp') {
-      return this.openTier2BRemoteApp(input, provider, targetBand, targetName, readRes.packageXml, applyUpdatedXml)
+      return this.openTier2BRemoteApp(input, provider, targetBand, targetName, readRes.packageXml, packagePassword, applyUpdatedXml)
     }
-    return this.openTier2AEmbeddedStream(input, provider, targetBand, targetName, readRes.packageXml, applyUpdatedXml)
+    return this.openTier2AEmbeddedStream(input, provider, targetBand, targetName, readRes.packageXml, packagePassword, applyUpdatedXml)
   }
 
   private async openTier2AEmbeddedStream(
@@ -334,6 +337,7 @@ export class RemoteWinFormsClient {
     targetBand: SsisHostTargetBand,
     targetName: string,
     packageXml: string,
+    packagePassword: string | undefined,
     applyUpdatedXml: (updatedXml: string) => Promise<number | undefined>
   ): Promise<SsisRemoteWinFormsOpenResult> {
     if (!provider.openWinForms) {
@@ -344,6 +348,7 @@ export class RemoteWinFormsClient {
     const xmlBytes = Buffer.from(packageXml, 'utf8')
     const entry: ActiveTier2Session = {
       sessionId,
+      packageId: input.packageId,
       mode: 'embedded-stream',
       provider
     }
@@ -358,6 +363,7 @@ export class RemoteWinFormsClient {
         readonly targetBand: SsisHostTargetBand
         readonly stageId?: string
         readonly packageXmlBase64?: string
+        readonly packagePassword?: string
         readonly taskId?: string
         readonly taskRefId?: string
         readonly taskName?: string
@@ -379,6 +385,7 @@ export class RemoteWinFormsClient {
           targetKind: input.targetKind,
           targetBand,
           stageId: staged.stageId,
+          ...(packagePassword ? { packagePassword } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
           ...(input.taskName ? { taskName: input.taskName } : {}),
@@ -395,6 +402,7 @@ export class RemoteWinFormsClient {
           targetKind: input.targetKind,
           targetBand,
           packageXmlBase64: xmlBytes.toString('base64'),
+          ...(packagePassword ? { packagePassword } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
           ...(input.taskName ? { taskName: input.taskName } : {}),
@@ -471,6 +479,7 @@ export class RemoteWinFormsClient {
     targetBand: SsisHostTargetBand,
     _targetName: string,
     packageXml: string,
+    packagePassword: string | undefined,
     applyUpdatedXml: (updatedXml: string) => Promise<number | undefined>
   ): Promise<SsisRemoteWinFormsOpenResult> {
     const hostId = extractHostIdFromTargetId(provider.targetId)
@@ -505,6 +514,7 @@ export class RemoteWinFormsClient {
         targetKind: input.targetKind,
         targetBand,
         packageXmlBase64: xmlBytes.toString('base64'),
+        ...(packagePassword ? { packagePassword } : {}),
         ...(input.taskId ? { taskId: input.taskId } : {}),
         ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
         ...(input.taskName ? { taskName: input.taskName } : {}),
@@ -550,6 +560,7 @@ export class RemoteWinFormsClient {
       const rdpProc = spawner(spec.command, spec.args)
       const activeEntry: ActiveTier2Session = {
         sessionId: allocated.sessionId,
+        packageId: input.packageId,
         mode: 'rdp-remoteapp',
         abortController,
         cleanupTemp: cleanupRdp,
@@ -703,6 +714,35 @@ export class RemoteWinFormsClient {
       return { cancelled: true }
     }
     return { cancelled: false }
+  }
+
+  /** Cleans up only active Tier 2 sessions belonging to the specified packages, leaving other open solutions untouched. */
+  async cleanupForPackages(packageIds: Iterable<string>): Promise<number> {
+    const targetIds = new Set(packageIds)
+    if (targetIds.size === 0) return 0
+    const matched = new Set<ActiveTier2Session>()
+    for (const [key, active] of [...this.activeSessions.entries()]) {
+      if (targetIds.has(active.packageId)) {
+        matched.add(active)
+        this.activeSessions.delete(key)
+      }
+    }
+    if (matched.size === 0) return 0
+    const cleanups: Promise<void>[] = []
+    for (const active of matched) {
+      try { active.abortController?.abort() } catch { /* ignore */ }
+      try { active.rdpProcess?.kill?.() } catch { /* ignore */ }
+      if (active.mode === 'embedded-stream' && active.provider?.cancel && active.generation !== undefined && active.requestId !== undefined) {
+        try { active.provider.cancel(active.generation, active.requestId, 4) } catch { /* ignore */ }
+      }
+      if (active.cleanupTemp) {
+        cleanups.push(active.cleanupTemp())
+      }
+    }
+    if (cleanups.length > 0) {
+      await Promise.allSettled(cleanups)
+    }
+    return matched.size
   }
 
   /** Unlinks every remaining `.rdp` temp directory, kills spawned RDP clients, and aborts active sessions on reset/`will-quit`. */

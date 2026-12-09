@@ -139,7 +139,8 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
             "packageXmlBase64",
             "packagePassword",
             "targetBand",
-            "timeoutSeconds");
+            "timeoutSeconds",
+            "allowUserKey");
         context.Token.ThrowIfCancellationRequested();
 
         // Defense-in-depth Workspace Trust gate inside Varia.SsisHost.
@@ -162,6 +163,7 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         var timeoutSeconds = parameters.ContainsKey("timeoutSeconds") && parameters["timeoutSeconds"] is not null
             ? (int)ParamValidation.RequireInt64(parameters, "timeoutSeconds", MinTimeoutSeconds, MaxTimeoutSeconds)
             : DefaultTimeoutSeconds;
+        var requestedAllowUserKey = ParseOptionalAllowUserKey(parameters);
 
         var hasStage = !string.IsNullOrEmpty(stageId);
         var hasInline = !string.IsNullOrEmpty(packageXmlBase64);
@@ -196,11 +198,12 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                     packageXml = packageXml.Substring(1);
             }
 
-            // Fail closed on UserKey or locked password-encrypted packages before invoking ManagedDTS.
-            ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
-
             // H3: Enforce remote-host AllowedRoots & AllowExecuteProcess before invoking ManagedDTS.
             var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
+            var allowLocalUserKey = ResolveAllowLocalUserKey(requestedAllowUserKey, effectivePolicy);
+
+            // Fail closed on UserKey (unless explicitly forwarded to local Windows host) or locked password-encrypted packages.
+            ValidatePackageEncryptionFailClosed(packageXml, packagePassword, allowLocalUserKey, "refreshing metadata");
             RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy, allowEncryptedForPostLoadValidation: true);
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(context.Token);
@@ -256,7 +259,29 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         }
     }
 
-    internal static void ValidatePackageEncryptionFailClosed(string packageXml, string? packagePassword)
+    internal static bool ParseOptionalAllowUserKey(IReadOnlyDictionary<string, object?> parameters)
+    {
+        if (!parameters.TryGetValue("allowUserKey", out var raw) || raw is null)
+            return false;
+        if (raw is bool flag)
+            return flag;
+        throw new RequestException("INVALID_PARAMS", "Parameter 'allowUserKey' must be a boolean.");
+    }
+
+    internal static bool ResolveAllowLocalUserKey(bool requestedAllowUserKey, RemoteHostPolicyOptions? effectivePolicy)
+    {
+        if (!requestedAllowUserKey)
+            return false;
+        var underRemotePolicy = (effectivePolicy?.RemoteHostPolicyActive == true)
+            || string.Equals(Environment.GetEnvironmentVariable("VARIA_SSIS_REMOTE_HOST_POLICY"), "1", StringComparison.Ordinal);
+        return !underRemotePolicy;
+    }
+
+    internal static void ValidatePackageEncryptionFailClosed(
+        string packageXml,
+        string? packagePassword,
+        bool allowLocalUserKey = false,
+        string operationLabel = "refreshing metadata")
     {
         var settings = new XmlReaderSettings
         {
@@ -268,27 +293,47 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         };
 
         string? protectionLevelRaw = null;
-        var hasEncryptedData = false;
-        var hasSensitiveNode = false;
+        var rootIsEncryptedData = false;
+        var rootHasSalt = false;
+        var hasDpapiEncryptedData = false;
+        var hasPasswordEncryptedData = false;
+        var hasInlineSaltIv = false;
         try
         {
             using var sr = new StringReader(packageXml);
             using var reader = XmlReader.Create(sr, settings);
+            var rootSeen = false;
             var rootDepth = -1;
             while (reader.Read())
             {
                 if (reader.NodeType != XmlNodeType.Element) continue;
-                if (rootDepth < 0 && reader.LocalName == "Executable")
+                var currentDepth = reader.Depth;
+                var localName = reader.LocalName;
+
+                if (!rootSeen)
                 {
-                    rootDepth = reader.Depth;
-                    protectionLevelRaw = reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/Dts")
-                        ?? reader.GetAttribute("DTS:ProtectionLevel")
-                        ?? reader.GetAttribute("ProtectionLevel");
+                    rootSeen = true;
+                    rootDepth = currentDepth;
+                    if (localName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase))
+                    {
+                        rootIsEncryptedData = true;
+                        var saltAttr = ReadOptionalSalt(reader);
+                        rootHasSalt = !string.IsNullOrWhiteSpace(saltAttr);
+                        if (rootHasSalt) hasPasswordEncryptedData = true;
+                        else hasDpapiEncryptedData = true;
+                    }
+                    else if (localName == "Executable")
+                    {
+                        protectionLevelRaw = reader.GetAttribute("ProtectionLevel", "www.microsoft.com/SqlServer/Dts")
+                            ?? reader.GetAttribute("DTS:ProtectionLevel")
+                            ?? reader.GetAttribute("ProtectionLevel");
+                    }
                 }
                 else if (protectionLevelRaw is null
+                    && !rootIsEncryptedData
                     && rootDepth >= 0
-                    && reader.Depth == rootDepth + 1
-                    && reader.LocalName == "Property")
+                    && currentDepth == rootDepth + 1
+                    && localName == "Property")
                 {
                     var propName = reader.GetAttribute("Name", "www.microsoft.com/SqlServer/Dts")
                         ?? reader.GetAttribute("DTS:Name")
@@ -296,17 +341,24 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                     if (string.Equals(propName, "ProtectionLevel", StringComparison.OrdinalIgnoreCase))
                     {
                         protectionLevelRaw = reader.ReadElementContentAsString()?.Trim();
+                        continue;
                     }
                 }
 
-                if (reader.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase))
+                if (localName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase))
                 {
-                    hasEncryptedData = true;
+                    var salt = ReadOptionalSalt(reader);
+                    if (string.IsNullOrWhiteSpace(salt))
+                        hasDpapiEncryptedData = true;
+                    else
+                        hasPasswordEncryptedData = true;
                 }
-                if (reader.GetAttribute("Sensitive", "www.microsoft.com/SqlServer/Dts") == "1"
-                    || reader.GetAttribute("DTS:Sensitive") == "1")
+
+                var elemSalt = ReadOptionalSalt(reader);
+                var elemIv = ReadOptionalIv(reader);
+                if (!string.IsNullOrWhiteSpace(elemSalt) && !string.IsNullOrWhiteSpace(elemIv))
                 {
-                    hasSensitiveNode = true;
+                    hasInlineSaltIv = true;
                 }
             }
         }
@@ -316,30 +368,59 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         }
 
         var prot = (protectionLevelRaw ?? string.Empty).Trim();
-        // Fail closed UNCONDITIONALLY on UserKey (DPAPI) packages (1 = EncryptSensitiveWithUserKey, 4 = EncryptAllWithUserKey)
-        // regardless of whether EncryptedData / Salt is present.
-        if (prot == "1" || prot == "4"
+        var isPasswordProtected = prot == "2" || prot == "3"
+            || prot.Equals("EncryptSensitiveWithPassword", StringComparison.OrdinalIgnoreCase)
+            || prot.Equals("EncryptAllWithPassword", StringComparison.OrdinalIgnoreCase)
+            || (rootIsEncryptedData && rootHasSalt);
+
+        var isUserKeyProt = prot == "1" || prot == "4"
             || prot.Equals("EncryptSensitiveWithUserKey", StringComparison.OrdinalIgnoreCase)
-            || prot.Equals("EncryptAllWithUserKey", StringComparison.OrdinalIgnoreCase))
+            || prot.Equals("EncryptAllWithUserKey", StringComparison.OrdinalIgnoreCase)
+            || (rootIsEncryptedData && !rootHasSalt);
+
+        // UserKey (DPAPI) packages (1 = EncryptSensitiveWithUserKey, 4 = EncryptAllWithUserKey):
+        // Forward natively on local Windows Varia.SsisHost when explicitly allowed by the caller;
+        // fail closed on remote hosts and non-local callers so DPAPI encryption is never stripped.
+        if (isUserKeyProt || (hasDpapiEncryptedData && !isPasswordProtected))
         {
-            throw new RequestException(
-                "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
-                "Metadata Refresh fails closed on UserKey (DPAPI) encrypted packages; never strips encryption.");
+            if (!allowLocalUserKey)
+            {
+                throw new RequestException(
+                    "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                    $"Cannot complete {operationLabel}: UserKey (DPAPI) encrypted packages require local Windows SSIS on the same Windows user account; never strips encryption.");
+            }
+            return;
         }
 
         // Password-protected packages (2 = EncryptSensitiveWithPassword, 3 = EncryptAllWithPassword) OR any
-        // EncryptedData / DTS:Sensitive="1" element require an unlocked password before calling ManagedDTS.
-        var isPasswordProtected = prot == "2" || prot == "3"
-            || prot.Equals("EncryptSensitiveWithPassword", StringComparison.OrdinalIgnoreCase)
-            || prot.Equals("EncryptAllWithPassword", StringComparison.OrdinalIgnoreCase);
+        // actual encrypted payload (<EncryptedData> with Salt, or inline Salt+IV) require an unlocked password.
+        // Bare DTS:Sensitive="1" metadata flags on unencrypted DontSaveSensitive (0) / ServerStorage (5) packages
+        // without encrypted payloads do NOT require a password.
+        var requiresPassword = isPasswordProtected
+            || hasPasswordEncryptedData
+            || hasInlineSaltIv;
 
-        if ((isPasswordProtected || hasEncryptedData || hasSensitiveNode) && string.IsNullOrEmpty(packagePassword))
+        if (requiresPassword && string.IsNullOrEmpty(packagePassword))
         {
             throw new RequestException(
                 "INVALID_PASSWORD",
-                "Encrypted or sensitive package requires an unlocked password before refreshing metadata.");
+                $"Encrypted or password-protected package requires an unlocked password before {operationLabel}.");
         }
     }
+
+    private static string? ReadOptionalSalt(XmlReader reader) =>
+        reader.GetAttribute("Salt", "www.microsoft.com/SqlServer/Dts")
+        ?? reader.GetAttribute("DTS:Salt")
+        ?? reader.GetAttribute("Salt", "www.microsoft.com/SqlServer/SSIS")
+        ?? reader.GetAttribute("SSIS:Salt")
+        ?? reader.GetAttribute("Salt");
+
+    private static string? ReadOptionalIv(XmlReader reader) =>
+        reader.GetAttribute("IV", "www.microsoft.com/SqlServer/Dts")
+        ?? reader.GetAttribute("DTS:IV")
+        ?? reader.GetAttribute("IV", "www.microsoft.com/SqlServer/SSIS")
+        ?? reader.GetAttribute("SSIS:IV")
+        ?? reader.GetAttribute("IV");
 
     private async Task<HostMetadataRefreshOutcome> RunBoundedRefreshAsync(
         string packageXml,
@@ -507,7 +588,7 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                 ok: false,
                 status: "failed",
                 elapsedMs: sw.ElapsedMilliseconds,
-                message: inner.Message,
+                message: DtsLoadErrorFormatter.FormatLoadFailureSummary(inner, Array.Empty<string>(), string.IsNullOrEmpty(packagePassword) ? null : new[] { packagePassword! }),
                 code: "METADATA_REFRESH_FAILED");
         }
         catch (Exception ex)
@@ -516,7 +597,7 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                 ok: false,
                 status: "failed",
                 elapsedMs: sw.ElapsedMilliseconds,
-                message: ex.Message,
+                message: DtsLoadErrorFormatter.FormatLoadFailureSummary(ex, Array.Empty<string>(), string.IsNullOrEmpty(packagePassword) ? null : new[] { packagePassword! }),
                 code: "METADATA_REFRESH_FAILED");
         }
     }

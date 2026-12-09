@@ -54,6 +54,7 @@ export const ssisSearchLimits = {
 
 /** Renderer-safe opaque jump target (never carries raw filesystem paths). */
 export interface SsisSearchJumpTarget {
+  readonly solutionId?: string
   readonly projectId?: string
   readonly packageId?: string
   readonly surface: SsisSearchSurface
@@ -80,6 +81,7 @@ export interface SsisSolutionSearchMatch {
 export interface SsisSolutionSearchInput {
   readonly pattern: string
   readonly categories?: readonly SsisSearchCategory[]
+  readonly solutionId?: string
   readonly projectId?: string
   readonly caseSensitive?: boolean
   readonly wholeWord?: boolean
@@ -92,6 +94,7 @@ export interface SsisSolutionSearchInput {
 export interface SsisFindReferencesInput {
   readonly symbolName: string
   readonly symbolKind?: SsisSymbolKind
+  readonly solutionId?: string
   readonly projectId?: string
   readonly maxMatches?: number
   readonly forceRefresh?: boolean
@@ -117,6 +120,7 @@ const noNulString = (max: number, min = 0) => z.string().min(min).max(max).refin
 export const ssisSearchQuerySchema = z.object({
   pattern: noNulString(ssisSearchLimits.maxPatternChars, 0),
   categories: z.array(z.enum(ssisSearchCategories)).max(ssisSearchCategories.length).optional(),
+  solutionId: noNulString(128, 1).optional(),
   projectId: noNulString(128, 1).optional(),
   caseSensitive: z.boolean().optional(),
   wholeWord: z.boolean().optional(),
@@ -129,6 +133,7 @@ export const ssisSearchQuerySchema = z.object({
 export const ssisFindReferencesSchema = z.object({
   symbolName: noNulString(ssisSearchLimits.maxPatternChars, 1),
   symbolKind: z.enum(ssisSymbolKinds).optional(),
+  solutionId: noNulString(128, 1).optional(),
   projectId: noNulString(128, 1).optional(),
   maxMatches: z.number().int().min(1).max(ssisSearchLimits.maxMatches).optional(),
   forceRefresh: z.boolean().optional(),

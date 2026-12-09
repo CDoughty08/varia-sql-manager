@@ -104,31 +104,43 @@ const slugSchema = z.string().min(1).max(ssisPluginLimits.maxSlugChars).refine(
   'Plugin id/version must match ^[a-z0-9][a-z0-9._-]{0,63}$ without ".." or trailing dot.'
 )
 
-export const ssisPluginsListSchema = z.object({}).strict()
+const solutionIdSchema = z.string().trim().min(1).max(128).refine(
+  v => !/[\x00-\x1f\x7f]/.test(v),
+  'Solution id contains invalid characters.'
+)
+
+export const ssisPluginsListSchema = z.object({
+  solutionId: solutionIdSchema.optional()
+}).strict()
 
 export const ssisPluginsInstallSchema = z.object({
-  pinToWorkspace: z.boolean().optional()
+  pinToWorkspace: z.boolean().optional(),
+  solutionId: solutionIdSchema.optional()
 }).strict()
 
 export const ssisPluginsRemoveSchema = z.object({
   id: slugSchema,
-  version: slugSchema
+  version: slugSchema,
+  solutionId: solutionIdSchema.optional()
 }).strict()
 
 export const ssisPluginsPinSchema = z.object({
   id: slugSchema,
-  version: slugSchema
+  version: slugSchema,
+  solutionId: solutionIdSchema.optional()
 }).strict()
 
 export const ssisPluginsProbeToolsSchema = z.object({
   id: slugSchema.optional(),
   version: slugSchema.optional(),
-  timeoutMs: z.number().int().min(ssisPluginLimits.minTimeoutMs).max(ssisPluginLimits.maxTimeoutMs).optional()
+  timeoutMs: z.number().int().min(ssisPluginLimits.minTimeoutMs).max(ssisPluginLimits.maxTimeoutMs).optional(),
+  solutionId: solutionIdSchema.optional()
 }).strict().refine(
   v => (v.id === undefined) === (v.version === undefined),
   'Provide both id and version to probe a single plugin, or omit both to probe all plugins.'
 )
 
+export type SsisPluginsListInput = z.infer<typeof ssisPluginsListSchema>
 export type SsisPluginsInstallInput = z.infer<typeof ssisPluginsInstallSchema>
 export type SsisPluginsRemoveInput = z.infer<typeof ssisPluginsRemoveSchema>
 export type SsisPluginsPinInput = z.infer<typeof ssisPluginsPinSchema>

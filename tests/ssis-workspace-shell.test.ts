@@ -289,7 +289,8 @@ describe('LiveService hidden workspace throttling', () => {
 describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
   it('uses visibility: hidden + pointer-events: none + inert (never display: none) and guards DockWorkspace against hidden or 0x0 flushes', () => {
     const styles = readFileSync('src/renderer/src/styles.css', 'utf8')
-    expect(styles).toMatch(/\.workspace-layer\[data-active="false"\]\s*\{\s*visibility:\s*hidden;\s*pointer-events:\s*none;\s*\}/)
+    expect(styles).toMatch(/\.workspace-layer\[data-active="false"\]\s*\{[^}]*visibility:\s*hidden;[^}]*pointer-events:\s*none;[^}]*opacity:\s*0;[^}]*z-index:\s*-1;[^}]*clip-path:\s*inset\(100%\);/)
+    expect(styles).toMatch(/\.workspace-layer\[data-active="false"\]\s*\*\s*\{\s*visibility:\s*hidden\s*!important;\s*\}/)
     expect(styles).not.toMatch(/\.workspace-layer[^{]*\{[^}]*display:\s*none/)
 
     const appSource = readFileSync('src/renderer/src/App.tsx', 'utf8')
@@ -299,11 +300,15 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     expect(appSource).toContain('inert={activeWorkspace !== \'ssis\'}')
 
     const dockSource = readFileSync('src/renderer/src/DockWorkspace.tsx', 'utf8')
-    expect(dockSource).toContain('if (hiddenRef.current) return')
-    expect(dockSource).toContain('if (!api || api.width <= 0 || api.height <= 0) return')
+    expect(dockSource).toContain('hidden={hidden}')
+    const dockShellSource = readFileSync('src/renderer/src/dock/DockShell.tsx', 'utf8')
+    expect(dockShellSource).toContain('if (hiddenRef.current) return')
+    expect(dockShellSource).toContain('if (!api || api.width <= 0 || api.height <= 0) return')
 
     const ssisShellSource = readFileSync('src/renderer/src/ssis-studio/Shell.tsx', 'utf8')
-    expect(ssisShellSource).toContain('if (!activeRef.current || api.width <= 0 || api.height <= 0) return')
+    expect(ssisShellSource).toContain('hidden={!active}')
+    expect(ssisShellSource).toContain('if (activeRef.current) onLayoutRef.current?.()')
+    expect(ssisShellSource).toContain('<WorkbenchEditorArea')
 
     const pixiBaseSrc = readFileSync('src/renderer/src/core/pixi-canvas.ts', 'utf8')
     expect(pixiBaseSrc).toContain('this.workspaceSurface.sync()')
