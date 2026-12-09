@@ -146,4 +146,4 @@ through a small preload API that main verifies, and query results stay in backen
 ## License
 
 Varia SQL Manager is open source under the [MIT License](LICENSE). The third-party components a packaged copy includes,
-and their licences, are listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt); both files ship in every package.
+and their licenses, are listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt); both files ship in every package.

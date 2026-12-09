@@ -1,7 +1,7 @@
-// Writes THIRD-PARTY-NOTICES.txt: the attributions and licence texts of everything a packaged Varia redistributes.
+// Writes THIRD-PARTY-NOTICES.txt: the attributions and license texts of everything a packaged Varia redistributes.
 // - npm: the packages electron-vite bundles into out/, found as the dependency closure (package-lock.json) of the bare
-//   imports under src/, with each package's own licence files from node_modules.
-// - NuGet: backend/package-licenses.json (scripts/package-licenses.mjs), with each package's copyright and licence files
+//   imports under src/, with each package's own license files from node_modules.
+// - NuGet: backend/package-licenses.json (scripts/package-licenses.mjs), with each package's copyright and license files
 //   from the local NuGet cache (restore Varia.SqlManager.slnx and Varia.SsisHost.slnx first).
 // Electron/Chromium and the .NET runtime ship their own notice files in the package and are only described here.
 // tests/license.test.ts keeps the file in step. Usage: node scripts/third-party-notices.mjs
@@ -11,18 +11,20 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 export const noticesPath = 'THIRD-PARTY-NOTICES.txt'
-const licenceFile = /^(licen[sc]e|notice|copying|third-?party-?notices)(\.|-|$)/i
+/** The text the Windows installer's license page shows (electron-builder.yml, nsis.license). */
+export const installerLicensePath = 'build/installer-license.txt'
+const licenseFile = /^(licen[sc]e|notice|copying|third-?party-?notices)(\.|-|$)/i
 /** Packages that carry only type declarations, which no bundle contains. */
 const typesOnly = /^@types\/|^@webgpu\/types$/
-/** Where a package offers a choice of licences, the one Varia takes. */
+/** Where a package offers a choice of licenses, the one Varia takes. */
 const elected = new Map([['dompurify', 'Apache-2.0']])
-/** NuGet packages that name their licence only by URL, read and found to be this licence (tests/backend-licenses.test.ts). */
-const urlLicences = new Map([
+/** NuGet packages that name their license only by URL, read and found to be this license (tests/backend-licenses.test.ts). */
+const urlLicenses = new Map([
   ['https://github.com/MiloszKrajewski/K4os.Compression.LZ4/blob/master/LICENSE?raw=true', 'MIT'],
   ['https://raw.githubusercontent.com/MiloszKrajewski/K4os.Hash.xxHash/master/LICENSE', 'MIT'],
   ['https://github.com/Microsoft/dotnet/blob/master/LICENSE', 'MIT']
 ])
-/** Licence text for a package that names a licence without shipping its text. */
+/** License text for a package that names a license without shipping its text. */
 const standardTexts = {
   MIT: `MIT License
 
@@ -62,7 +64,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.`,
 
 /** One text however it was checked out or saved: no BOM, LF, no trailing blanks. */
 function normalise(text) {
-  return text.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n').map(line => line.trimEnd()).join('\n').replace(/^\n+|\n+$/g, '')
+  return text.replace(/^\u{FEFF}/u, '').replace(/\r\n?/g, '\n').split('\n').map(line => line.trimEnd()).join('\n').replace(/^\n+|\n+$/g, '')
 }
 
 function sourceFiles(dir) {
@@ -111,13 +113,13 @@ export function bundledPackages(lock, roots = importedPackages(lock)) {
 function npmComponents(lock) {
   return bundledPackages(lock).map(({ name, version, path }) => {
     const manifest = JSON.parse(readFileSync(join(path, 'package.json'), 'utf8'))
-    const texts = readdirSync(path).filter(file => licenceFile.test(file)).sort().map(file => readFileSync(join(path, file), 'utf8'))
-    if (!texts.length) throw new Error(`${name} ${version} ships no licence file.`)
+    const texts = readdirSync(path).filter(file => licenseFile.test(file)).sort().map(file => readFileSync(join(path, file), 'utf8'))
+    if (!texts.length) throw new Error(`${name} ${version} ships no license file.`)
     const author = typeof manifest.author === 'string' ? manifest.author : manifest.author?.name
     const repository = typeof manifest.repository === 'string' ? manifest.repository : manifest.repository?.url
     return {
       name, version, texts,
-      licence: elected.has(name) ? `${elected.get(name)} (offered as ${manifest.license})` : manifest.license,
+      license: elected.has(name) ? `${elected.get(name)} (offered as ${manifest.license})` : manifest.license,
       holder: author?.replace(/\s*<[^>]*>/, ''), holderLabel: 'Author',
       url: repository?.replace(/^git\+/, '').replace(/^git:/, 'https:').replace(/\.git$/, '') ?? manifest.homepage
     }
@@ -136,24 +138,24 @@ function nugetComponents(inventory, cache) {
     if (!existsSync(nuspecPath)) throw new Error(`${id} ${version} is not in the NuGet cache; run dotnet restore Varia.SqlManager.slnx and dotnet restore Varia.SsisHost.slnx first.`)
     const nuspec = readFileSync(nuspecPath, 'utf8')
     const field = name => new RegExp(`<${name}>([^<]+)</${name}>`).exec(nuspec)?.[1]?.trim().replace(/&amp;/g, '&')
-    const licence = license.startsWith('file:') ? 'its own terms, below' : urlLicences.get(license) ?? license
+    const named = license.startsWith('file:') ? 'its own terms, below' : urlLicenses.get(license) ?? license
     // The .NET libraries' own third-party notices repeat the runtime's, which ships beside the backend; .rtf is not text.
-    const texts = readdirSync(dir).filter(file => licenceFile.test(file) && !/\.rtf$/i.test(file)).sort()
+    const texts = readdirSync(dir).filter(file => licenseFile.test(file) && !/\.rtf$/i.test(file)).sort()
       .map(file => readFileSync(join(dir, file), 'utf8'))
-      .filter(text => !/^﻿?\.NET (Runtime|Core) uses third-party libraries/.test(text))
+      .filter(text => !/^\u{FEFF}?\.NET (Runtime|Core) uses third-party libraries/u.test(text))
     if (!texts.length) {
-      const standard = standardTexts[licence]
-      if (!standard) throw new Error(`${id} ${version} ships no licence text and ${license} has no standard text here.`)
+      const standard = standardTexts[named]
+      if (!standard) throw new Error(`${id} ${version} ships no license text and ${license} has no standard text here.`)
       texts.push(typeof standard === 'function' ? standard() : standard)
     }
-    return { name: id, version, licence, holder: field('copyright') ?? field('authors'), url: /<repository[^>]*url="([^"]+)"/.exec(nuspec)?.[1] ?? field('projectUrl'), texts }
+    return { name: id, version, license: named, holder: field('copyright') ?? field('authors'), url: /<repository[^>]*url="([^"]+)"/.exec(nuspec)?.[1] ?? field('projectUrl'), texts }
   })
 }
 
 const preamble = `THIRD-PARTY NOTICES
 
 Varia SQL Manager is licensed under the MIT License (see LICENSE). A packaged copy also contains the third-party
-components listed here. Each remains under its own licence, which the MIT License on Varia's own code does not change.
+components listed here. Each remains under its own license, which the MIT License on Varia's own code does not change.
 
 This file is generated by scripts/third-party-notices.mjs. Do not edit it by hand.
 
@@ -172,18 +174,18 @@ Microsoft.Data.SqlClient.SNI (Windows packages only)
 2. RUNTIMES AND INSTALLERS THAT SHIP THEIR OWN NOTICES
 
 Electron and Chromium
-  Electron is MIT licensed, Copyright (c) Electron contributors and Copyright (c) 2013-2020 GitHub Inc. Its licence
-  and the licences of Chromium and the components Chromium includes are the files LICENSE.electron.txt and
+  Electron is MIT licensed, Copyright (c) Electron contributors and Copyright (c) 2013-2020 GitHub Inc. Its license
+  and the licenses of Chromium and the components Chromium includes are the files LICENSE.electron.txt and
   LICENSES.chromium.html beside the application's executable (on macOS, in the application bundle).
 
 .NET runtime
   The backend is published self-contained, so the Microsoft .NET runtime (MIT, Copyright (c) .NET Foundation and
-  Contributors) is included. Its licence and its own third-party notices are in the licenses folder beside the backend
+  Contributors) is included. Its license and its own third-party notices are in the licenses folder beside the backend
   (resources/backend/licenses), copied from the runtime pack the build used. The Windows update helper and the
   standalone Windows SSIS remote host contain the same runtime, the remote host also the ASP.NET Core runtime (MIT).
 
 Installers
-  The Windows installer and portable launcher are built with NSIS (zlib/libpng licence, Copyright (c) 1999-2025
+  The Windows installer and portable launcher are built with NSIS (zlib/libpng license, Copyright (c) 1999-2025
   Contributors) through electron-builder (MIT), and unpack with 7-Zip code (GNU LGPL, Copyright (c) Igor Pavlov;
   https://www.7-zip.org). The Linux AppImage starts with the AppImage runtime (MIT, Copyright (c) 2004-2024 Simon Peter
   and contributors).
@@ -193,7 +195,7 @@ Installers
 
 Codicons
   The codicon icon font (codicon.ttf, included with monaco-editor) is Copyright (c) Microsoft Corporation and licensed
-  under the Creative Commons Attribution 4.0 International licence (https://creativecommons.org/licenses/by/4.0/).
+  under the Creative Commons Attribution 4.0 International license (https://creativecommons.org/licenses/by/4.0/).
   Source: https://github.com/microsoft/vscode-codicons. The font is used unmodified.
 
 Varia's own icons, application icon and artwork are original to this project and covered by its MIT License.
@@ -215,7 +217,7 @@ function section(title, note, components, textIndex) {
   const lines = [title, '', note, '']
   for (const item of components) {
     const numbers = item.texts.map(text => textIndex(normalise(text)))
-    lines.push(`${item.name} ${item.version}`, `  Licence: ${item.licence}`)
+    lines.push(`${item.name} ${item.version}`, `  License: ${item.license}`)
     if (item.holder) lines.push(`  ${item.holderLabel ?? 'Copyright'}: ${item.holder.replace(/^copyright\s+/i, '')}`)
     if (item.url) lines.push(`  Source: ${item.url}`)
     lines.push(`  Text: ${numbers.map(number => `[${number}]`).join(' ')}`, '')
@@ -233,12 +235,30 @@ export function notices({ lock, inventory, nugetCache }) {
   }
   const lines = [
     preamble, '',
-    ...section('4. JAVASCRIPT PACKAGES', 'Bundled into the application. "Text" gives the numbers of the licence texts in section 6.', npmComponents(lock), textIndex), '',
-    ...section('5. .NET PACKAGES', 'Used by the backend and its helper programs. "Text" gives the numbers of the licence texts in section 6. A text\nthat names no copyright holder is the standard text of that licence; the holder is the one named here.', nugetComponents(inventory, nugetCache), textIndex), '',
-    '6. LICENCE TEXTS', ''
+    ...section('4. JAVASCRIPT PACKAGES', 'Bundled into the application. "Text" gives the numbers of the license texts in section 6.', npmComponents(lock), textIndex), '',
+    ...section('5. .NET PACKAGES', 'Used by the backend and its helper programs. "Text" gives the numbers of the license texts in section 6. A text\nthat names no copyright holder is the standard text of that license; the holder is the one named here.', nugetComponents(inventory, nugetCache), textIndex), '',
+    '6. LICENSE TEXTS', ''
   ]
   for (const { number, text } of texts.values()) lines.push('='.repeat(100), `[${number}]`, '='.repeat(100), '', text, '')
   return lines.join('\n').replace(/\n{4,}/g, '\n\n\n').trimEnd() + '\n'
+}
+
+/** Varia's own license, then the terms the installing user accepts for the one component that is not open source. */
+export function installerLicense(license = readFileSync('LICENSE', 'utf8')) {
+  return `${normalise(license)}
+
+
+THIRD-PARTY COMPONENTS
+
+Varia SQL Manager includes third-party components. Each remains under its own license; they are listed, with the full
+text of every license, in resources\\THIRD-PARTY-NOTICES.txt in the installation folder.
+
+One of them is not open source. Microsoft.Data.SqlClient.SNI.dll is licensed under the Microsoft Software License Terms
+reproduced in that file, and not under the MIT License above. By installing Varia SQL Manager you agree that those terms
+govern that file: you may use it only as part of Varia SQL Manager, you may not distribute it on its own, and you may
+not reverse engineer, decompile or disassemble it. Varia SQL Manager is not a Microsoft product and is not endorsed by
+Microsoft.
+`
 }
 
 /** The `name version` lines of one numbered section of a notices file. */
@@ -247,7 +267,7 @@ export function listed(text, heading) {
   if (start < 0) return []
   const end = text.slice(start + 1).search(/\n\d+\. \S/)
   const body = end < 0 ? text.slice(start) : text.slice(start, start + 1 + end)
-  return [...body.matchAll(/^(\S+) (\S+)\n {2}Licence: /gm)].map(match => `${match[1]} ${match[2]}`)
+  return [...body.matchAll(/^(\S+) (\S+)\n {2}License: /gm)].map(match => `${match[1]} ${match[2]}`)
 }
 
 export function inputs() {
@@ -261,5 +281,6 @@ export function inputs() {
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   const text = notices(inputs())
   writeFileSync(noticesPath, text)
+  writeFileSync(installerLicensePath, installerLicense())
   console.log(`${noticesPath}: ${listed(text, '4. JAVASCRIPT PACKAGES').length} npm and ${listed(text, '5. .NET PACKAGES').length} NuGet packages, ${Math.round(text.length / 1024)} KiB`)
 }

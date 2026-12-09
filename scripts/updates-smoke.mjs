@@ -117,6 +117,15 @@ try {
   await expect(about.getByRole('button', { name: 'Done', exact: true })).toBeFocused()
   expect(await application.evaluate(({ BrowserWindow }) => { const window = BrowserWindow.getAllWindows().find(item => item.getTitle() === 'About Varia SQL Manager'); return window && { resizable: window.isResizable(), parent: !!window.getParentWindow() } })).toEqual({ resizable: false, parent: true })
   await about.screenshot({ path: 'artifacts/about-dialog.png' })
+  // The license line, and its two documents: main opens only its own LICENSE and THIRD-PARTY-NOTICES.txt, never a path from the page.
+  await expect(about).toContainText('MIT License · © 2026 Cody Doughty')
+  await application.evaluate(({ shell }) => { globalThis.aboutDocuments = { openPath: shell.openPath, paths: [] }; shell.openPath = async path => { globalThis.aboutDocuments.paths.push(path); return '' } })
+  await about.getByRole('button', { name: 'License', exact: true }).click()
+  await about.getByRole('button', { name: 'Third-Party Notices', exact: true }).click()
+  await expect.poll(() => application.evaluate(() => globalThis.aboutDocuments.paths.map(path => path.split(/[\\/]/).at(-1)))).toEqual(['LICENSE', 'THIRD-PARTY-NOTICES.txt'])
+  const refusedDocument = await page.evaluate(() => window.varia.openProductDocument('../settings.json'))
+  if (refusedDocument.ok) throw new Error('About accepted a renderer-supplied document path.')
+  expect(await application.evaluate(({ shell }) => { shell.openPath = globalThis.aboutDocuments.openPath; return globalThis.aboutDocuments.paths.length })).toBe(2)
   await about.getByRole('button', { name: 'Copy Version Details', exact: true }).click()
   await expect(about).toContainText('Details copied.')
   const safeCopy = await application.evaluate(async ({ clipboard }, runningVersion) => {

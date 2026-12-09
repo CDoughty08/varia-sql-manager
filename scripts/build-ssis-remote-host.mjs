@@ -88,7 +88,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     if ((result.status ?? 1) !== 0) process.exit(result.status ?? 1)
     copyBundledSsisHost(values['ssis-host-dir'], values.output)
-    // The zip is distributed apart from the application, so it carries Varia's licence, the notices and the runtimes' own.
+    // The zip is distributed apart from the application, so it carries Varia's license, the notices and the runtimes' own.
     stageProductLicenses(values.output)
     stageRuntimeNotices({ depsPath: join(values.output, 'Varia.SsisRemoteHost.deps.json'), outputDir: values.output })
   }

@@ -290,6 +290,7 @@ export function updatesApi(initial: UpdateState = { status: 'idle', currentVersi
     restartToUpdate: vi.fn<VariaApi['restartToUpdate']>(async () => ({ ok: true, value: current.status === 'ready' })),
     openReleasesPage: vi.fn<VariaApi['openReleasesPage']>(async () => ({ ok: true, value: undefined })),
     openProductLink: vi.fn<VariaApi['openProductLink']>(async () => ({ ok: true, value: undefined })),
+    openProductDocument: vi.fn<VariaApi['openProductDocument']>(async () => ({ ok: true, value: undefined })),
     getDiagnostics: vi.fn<VariaApi['getDiagnostics']>(async () => ({
       ok: true,
       value: { appVersion: '0.10.1', electronVersion: '45.0.0', nodeVersion: '24.0.0', platform: process.platform, arch: process.arch, backend: 'Status: ready', events: [], dropped: 0 }

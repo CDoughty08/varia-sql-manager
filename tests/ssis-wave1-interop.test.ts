@@ -107,7 +107,7 @@ describe('C-01 & C-02: SSIS Studio workspace command scoping', () => {
       'preferences.setTheme', 'preferences.colorTheme', 'preferences.createTheme',
       'preferences.openThemesFolder', 'preferences.reloadThemes',
       'help.gettingStarted', 'help.openGuide', 'help.about', 'help.openProject',
-      'help.reportIssue', 'help.clearEntraTokenCache', 'help.copyDiagnostics',
+      'help.reportIssue', 'help.viewLicense', 'help.viewThirdPartyNotices', 'help.clearEntraTokenCache', 'help.copyDiagnostics',
       'help.checkForUpdates', 'help.downloadUpdate', 'help.restartToUpdate',
       'help.releaseNotes', 'help.openDownloads'
     ]
@@ -129,7 +129,7 @@ describe('C-01 & C-02: SSIS Studio workspace command scoping', () => {
       commands,
       events: { emit: () => {} } as never,
       help: { open: withSqlWorkspace(workspace, (id?: string) => { openedHelp.push(id ?? '') }) }
-    }, { clearEntraTokenCache: vi.fn(), openProductLink: vi.fn() })
+    }, { clearEntraTokenCache: vi.fn(), openProductLink: vi.fn(), openProductDocument: vi.fn() })
     const u = updatesContribution({
       commands,
       notifications: { notify: () => {} } as never,

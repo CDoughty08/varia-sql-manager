@@ -5,7 +5,7 @@ import { CommandService } from '../src/renderer/src/core/commands'
 import { EventBus } from '../src/renderer/src/core/events'
 import type { UpdateState } from '../src/shared/updates'
 import { updateErrors } from '../src/shared/updates'
-import { productLinkUrl } from '../src/shared/product'
+import { productDocumentFile, productLinkUrl } from '../src/shared/product'
 
 const base = { currentVersion: '0.8.0', kind: 'nsis', enabled: true } as const
 
@@ -57,9 +57,16 @@ describe('About support details and links', () => {
     expect(productLinkUrl('issues')).toBe('https://github.com/CDoughty08/varia-sql-manager/issues/new')
     for (const value of ['https://example.com', 'file:///private', 'javascript:alert(1)', '../issues', 'constructor', '__proto__', null, {}, ['project'], 1]) expect(() => productLinkUrl(value), JSON.stringify(value)).toThrow()
   })
+  it('opens only the two named license documents, never a renderer-supplied path', () => {
+    expect(productDocumentFile('license', true)).toBe('LICENSE.txt')
+    expect(productDocumentFile('license', false)).toBe('LICENSE')
+    expect(productDocumentFile('notices', true)).toBe('THIRD-PARTY-NOTICES.txt')
+    expect(productDocumentFile('notices', false)).toBe('THIRD-PARTY-NOTICES.txt')
+    for (const value of ['LICENSE', '../settings.json', 'C:\Windows\win.ini', 'file:///etc/passwd', 'constructor', '__proto__', null, {}, ['license'], 1]) expect(() => productDocumentFile(value, true), JSON.stringify(value)).toThrow()
+  })
   it('routes Help/palette actions through the existing command contribution and disposes them', async () => {
     const commands = new CommandService(), events = new EventBus(), requested = vi.fn()
-    const api = { clearEntraTokenCache: vi.fn(), openProductLink: vi.fn(async () => ({ ok: true as const, value: undefined })) }
+    const api = { clearEntraTokenCache: vi.fn(), openProductLink: vi.fn(async () => ({ ok: true as const, value: undefined })), openProductDocument: vi.fn(async () => ({ ok: true as const, value: undefined })) }
     events.subscribe(requested)
     const contribution = helpContribution({ commands, events, help: { open: vi.fn() } }, api)
     expect(await commands.execute('help.about', undefined, 'palette')).toBe(true)
@@ -67,8 +74,11 @@ describe('About support details and links', () => {
     await commands.execute('help.openProject', undefined, 'menu')
     await commands.execute('help.reportIssue', undefined, 'palette')
     expect(api.openProductLink.mock.calls).toEqual([['project'], ['issues']])
+    await commands.execute('help.viewLicense', undefined, 'palette')
+    await commands.execute('help.viewThirdPartyNotices', undefined, 'palette')
+    expect(api.openProductDocument.mock.calls).toEqual([['license'], ['notices']])
     contribution.dispose()
-    for (const id of ['help.about', 'help.openProject', 'help.reportIssue', 'help.clearEntraTokenCache'] as const) expect(commands.has(id)).toBe(false)
+    for (const id of ['help.about', 'help.openProject', 'help.reportIssue', 'help.viewLicense', 'help.viewThirdPartyNotices', 'help.clearEntraTokenCache'] as const) expect(commands.has(id)).toBe(false)
     commands.dispose(); events.dispose()
   })
 })

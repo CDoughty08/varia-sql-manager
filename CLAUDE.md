@@ -158,7 +158,7 @@ Samples are fictional and never execute SQL or connect automatically.
 - CI (`.github/workflows/ci.yml`) runs on every PR, with a source-only lane for documentation-only PRs; its layout is
   pinned by `tests/ci-workflow.test.ts` and `tests/release-workflow.test.ts` and described in docs/ci.md.
 - The project is MIT (`LICENSE`). A new or upgraded dependency must keep `tests/license.test.ts` and
-  `tests/backend-licenses.test.ts` passing: permissive licences only, with `THIRD-PARTY-NOTICES.txt` regenerated.
+  `tests/backend-licenses.test.ts` passing: permissive licenses only, with `THIRD-PARTY-NOTICES.txt` regenerated.
 
 ## Product direction (agreed with the owner)
 

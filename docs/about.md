@@ -23,6 +23,10 @@ takes focus instead.
 phase. It includes no SQL text, server/database names, connection settings, paths or credentials. The **Version
 details** disclosure shows the same text. A clipboard write failure is reported beside the Copy button.
 
+Below the version, About names Varia's license (MIT) and copyright holder. **License** and **Third-Party Notices** open
+the `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt` that every package carries in its resources folder, in the system's text
+viewer; the palette offers both as **View License** and **View Third-Party Notices**.
+
 **Project on GitHub** and **Report an Issue** open fixed destinations in the system browser. No issue is submitted
 automatically. **Release Notes** closes About and opens the running version's bundled notes in a read-only workbench
 tab; see [Release Notes](release-notes.md). Manual release downloads remain a separate browser action.
@@ -36,5 +40,6 @@ dialog synchronously and takes the ordinary toolbar command path so window-close
 to Release Notes also closes the dialog before the document takes focus.
 
 The project/support IPC accepts only the names `project` and `issues`. Main validates that name and resolves a fixed
-URL in `src/shared/product.ts`; it does not accept a URL from the renderer. Existing sender checks still apply.
+URL in `src/shared/product.ts`; it does not accept a URL from the renderer. The license documents work the same way: the names `license` and `notices`
+resolve to two fixed files in main, never to a path from the renderer. Existing sender checks still apply.
 Colours, dimensions and the brand glyph follow the shared theme, metric and icon catalogues.

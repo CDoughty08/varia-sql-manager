@@ -1,6 +1,6 @@
 import { useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
-import { productDescription, productName } from '../../../shared/product'
+import { productCopyright, productDescription, productLicense, productName } from '../../../shared/product'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { useCommandEnabled } from '../core/useCommand'
 import { focusToReturn, returnFocusBeside } from '../core/focus'
@@ -25,7 +25,7 @@ export default function AboutDialog({ onClose, raise }: { readonly onClose: () =
     onClose()
     returnFocusBeside(returnFocus, '.about-dialog', () => documents.focusActive())
   }
-  const run = async (id: AboutUpdateCommand | 'help.openProject' | 'help.reportIssue') => {
+  const run = async (id: AboutUpdateCommand | 'help.openProject' | 'help.reportIssue' | 'help.viewLicense' | 'help.viewThirdPartyNotices') => {
     setError('')
     // Document navigation and restart leave the dialog before their normal focus/unsaved-work handling runs.
     if (id === 'help.restartToUpdate' || id === 'help.releaseNotes') {
@@ -46,6 +46,7 @@ export default function AboutDialog({ onClose, raise }: { readonly onClose: () =
     <div className="connection-scroll">
       <div className="about-identity"><div className="about-brand"><Icon name="varia" /></div><div><h3>{productName}</h3><p>{productDescription}</p></div></div>
       <p className="about-version">{state.currentVersion ? `Version ${state.currentVersion}` : 'Version information unavailable'}<span>{platformName(platform)}</span></p>
+      <p className="about-license">{productLicense} · {productCopyright}</p>
       <section className="about-update" aria-label="Application updates" data-state={state.status}>
         <div className="about-update-heading"><Icon name={state.status === 'error' ? 'warning' : update.busy ? 'sync' : 'info'} spin={update.busy} /><div><div role="status"><h3>{update.title}</h3></div><p>{update.detail}</p></div></div>
         {state.status === 'downloading' && <div className="about-progress" role="progressbar" aria-label="Downloading update" aria-valuemin={0} aria-valuemax={100} aria-valuenow={update.percent}>
@@ -58,6 +59,8 @@ export default function AboutDialog({ onClose, raise }: { readonly onClose: () =
         <button type="button" onClick={() => { void run('help.releaseNotes') }}>Release Notes<Icon name="chevron-right" /></button>
         <button type="button" onClick={() => { void run('help.openProject') }}>Project on GitHub<Icon name="link-external" /></button>
         <button type="button" onClick={() => { void run('help.reportIssue') }}>Report an Issue<Icon name="link-external" /></button>
+        <button type="button" onClick={() => { void run('help.viewLicense') }}>License<Icon name="link-external" /></button>
+        <button type="button" onClick={() => { void run('help.viewThirdPartyNotices') }}>Third-Party Notices<Icon name="link-external" /></button>
       </div>
       <div className="about-copy"><button type="button" onClick={() => { void copyText(window.varia.writeClipboardText, details).then(setCopied) }}><Icon name="copy" />Copy Version Details</button><span role="status">{copyStatus(copied, details)}</span></div>
       <details className="about-details"><summary>Version details</summary><pre>{details}</pre></details>

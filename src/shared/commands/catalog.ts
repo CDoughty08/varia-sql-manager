@@ -1304,6 +1304,8 @@ export const commandCatalog = {
     menus: [{ menu: 'help', group: 'z_about', order: 1, mnemonic: 'a' }]
   },
   'help.openProject': { title: 'Varia on GitHub', category: 'Help', icon: 'link-external', keywords: ['project', 'repository', 'source', 'support'], providers: both, workspaces: bothWorkspaces },
+  'help.viewLicense': { title: 'View License', category: 'Help', icon: 'link-external', keywords: ['licence', 'mit', 'copyright', 'legal'], providers: both, workspaces: bothWorkspaces },
+  'help.viewThirdPartyNotices': { title: 'View Third-Party Notices', category: 'Help', icon: 'link-external', keywords: ['licence', 'attribution', 'credits', 'legal'], providers: both, workspaces: bothWorkspaces },
   'help.reportIssue': { title: 'Report an Issue', category: 'Help', icon: 'link-external', keywords: ['bug', 'support', 'problem', 'feedback'], providers: both, workspaces: bothWorkspaces },
   // SSMS 22's Help › Clear Entra ID Token Cache: main asks first, then the backend forgets every Microsoft Entra token.
   'help.clearEntraTokenCache': {

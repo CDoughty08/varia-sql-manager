@@ -28,7 +28,7 @@ async function mount(initial: UpdateState = { ...base, status: 'idle' }) {
   }, modalOpen: () => !!document.querySelector('[aria-modal="true"]') })
   const runs = {
     'help.checkForUpdates': vi.fn(), 'help.downloadUpdate': vi.fn(), 'help.restartToUpdate': vi.fn(),
-    'help.releaseNotes': vi.fn(), 'help.openProject': vi.fn(), 'help.reportIssue': vi.fn()
+    'help.releaseNotes': vi.fn(), 'help.openProject': vi.fn(), 'help.reportIssue': vi.fn(), 'help.viewLicense': vi.fn(), 'help.viewThirdPartyNotices': vi.fn()
   }
   for (const [id, run] of Object.entries(runs)) commands.register(id as keyof typeof runs, { run })
   const workbench = { commands, updates, platform: 'win32', documents: { focusActive }, context: { subscribe: () => () => {} } } as unknown as Workbench
@@ -78,6 +78,14 @@ describe('About dialog', () => {
     expect(view.runs['help.openProject']).toHaveBeenCalledTimes(1)
     expect(view.runs['help.reportIssue']).toHaveBeenCalledTimes(1)
     expect(view.runs['help.releaseNotes']).toHaveBeenCalledTimes(1)
+  })
+  it('states the license and copyright holder and opens the license and the third-party notices', async () => {
+    const view = await mount()
+    expect(view.host.querySelector('.about-license')?.textContent).toBe('MIT License · © 2026 Cody Doughty')
+    await act(async () => { view.button('License').click(); view.button('Third-Party Notices').click() })
+    expect(view.runs['help.viewLicense']).toHaveBeenCalledTimes(1)
+    expect(view.runs['help.viewThirdPartyNotices']).toHaveBeenCalledTimes(1)
+    expect(view.host.querySelector('[role="dialog"]')).not.toBeNull()
   })
   it('brings the originating popout forward when closing', async () => {
     const popoutDocument = document.implementation.createHTMLDocument(), raised = vi.fn(), focused = vi.fn()

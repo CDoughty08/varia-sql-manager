@@ -54,7 +54,10 @@ foreach ($flag in $interactiveCases) {
     $next = Find-Button $process '^Next'
     if ($caseNumber -eq 1) {
       Invoke-Button $next
-      Write-Host 'Welcome page passed; checking install-mode choices.'
+      # The license page (build/installer-license.txt): nothing is written until it is accepted and Install is clicked.
+      Invoke-Button (Find-Button $process '^I Agree$')
+      if (Test-Path -LiteralPath $exe) { throw 'Installer wrote application files on accepting the license.' }
+      Write-Host 'Welcome and license pages passed; checking install-mode choices.'
       $deadline = (Get-Date).AddSeconds(15)
       do {
         Start-Sleep -Milliseconds 250

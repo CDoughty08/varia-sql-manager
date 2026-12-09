@@ -294,6 +294,7 @@ const api: VariaApi = {
   restartToUpdate: () => ipcRenderer.invoke('varia:updates-restart'),
   openReleasesPage: () => ipcRenderer.invoke('varia:updates-releases-page'),
   openProductLink: target => ipcRenderer.invoke('varia:product-link', target),
+  openProductDocument: target => ipcRenderer.invoke('varia:product-document', target),
   getDiagnostics: () => ipcRenderer.invoke('varia:diagnostics-get'),
   onUpdateState: callback => {
     const listener = (_event: Electron.IpcRendererEvent, state: UpdateState) => callback(state)

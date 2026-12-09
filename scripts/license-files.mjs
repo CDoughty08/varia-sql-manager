@@ -1,4 +1,4 @@
-// The licence files a published .NET output must carry (THIRD-PARTY-NOTICES.txt, section 2): a self-contained publish
+// The license files a published .NET output must carry (THIRD-PARTY-NOTICES.txt, section 2): a self-contained publish
 // copies the .NET runtime but not the runtime pack's LICENSE.TXT and THIRD-PARTY-NOTICES.TXT, so packaging stages them
 // from the NuGet cache into <output>/licenses, named after the pack. A standalone bundle also takes Varia's own files.
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
@@ -20,12 +20,12 @@ export function runtimePacks(deps) {
 }
 
 /**
- * Copies each runtime pack's licence and third-party notices into `<outputDir>/licenses` and returns the names written.
+ * Copies each runtime pack's license and third-party notices into `<outputDir>/licenses` and returns the names written.
  * Throws when the application is not self-contained or a pack's files are missing: a release must not ship without them.
  */
 export function stageRuntimeNotices({ depsPath, outputDir, cache = process.env.NUGET_PACKAGES || join(homedir(), '.nuget', 'packages') }) {
   const packs = runtimePacks(JSON.parse(readFileSync(depsPath, 'utf8')))
-  if (!packs.length) throw new Error(`${depsPath} names no runtime pack; the .NET runtime's licence files cannot be staged.`)
+  if (!packs.length) throw new Error(`${depsPath} names no runtime pack; the .NET runtime's license files cannot be staged.`)
   const target = join(outputDir, 'licenses')
   mkdirSync(target, { recursive: true })
   const written = []
