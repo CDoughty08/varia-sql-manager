@@ -1887,6 +1887,138 @@ internal sealed record SsisStudioScriptsDetachResult(
     string NewVstaProjectName,
     List<string> CopiedFiles);
 
+internal sealed record SsisStudioScriptPackageRefDto(
+    string Id,
+    string Version);
+
+internal sealed record SsisStudioScriptSharedLibraryRefDto(
+    string Path,
+    string? TargetFramework = null);
+
+internal sealed record SsisStudioScriptsInspectTargetArgs(
+    string RootPath,
+    string PackagePath,
+    string TargetId,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+
+internal sealed record SsisStudioScriptsInspectTargetResult(
+    string Kind,
+    string TargetId,
+    string DisplayName,
+    string VstaProjectName,
+    string Language,
+    string EntryPoint,
+    string SourcePath,
+    bool Externalized,
+    bool HasBinary,
+    bool IsLinked,
+    string Tier,
+    string? TargetFramework,
+    string? ProxyDeliveryMode,
+    string? RuntimeDeployment,
+    int? BatchSize,
+    List<string> ReadOnlyVariables,
+    List<string> ReadWriteVariables,
+    List<SsisStudioScriptPackageRefDto> Packages,
+    List<SsisStudioScriptSharedLibraryRefDto> SharedLibraries,
+    bool Initialized,
+    string? DataFlowRefId = null,
+    string? Role = null);
+
+internal sealed record SsisStudioScriptsEnsureExternalizedArgs(
+    string RootPath,
+    string PackagePath,
+    string TargetId,
+    string? TargetServerVersion = null,
+    string? Tier = null,
+    string? Role = null,
+    List<SsisStudioScriptPackageRefDto>? InitialPackages = null,
+    List<SsisStudioScriptSharedLibraryRefDto>? InitialSharedLibraries = null,
+    bool? StripSourceBinaries = null,
+    bool? CleanGitMode = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+
+internal sealed record SsisStudioScriptsEnsureExternalizedResult(
+    string SourcePath,
+    string VstaProjectName,
+    bool Created,
+    bool Extracted,
+    List<string> WrittenFiles,
+    bool StrippedSourceBinary,
+    string Tier,
+    string Kind,
+    bool IsLinked);
+
+internal sealed record SsisStudioScriptsUpdateConfigArgs(
+    string RootPath,
+    string PackagePath,
+    string TargetId,
+    string? Language = null,
+    string? EntryPoint = null,
+    List<string>? ReadOnlyVariables = null,
+    List<string>? ReadWriteVariables = null,
+    bool? CleanGitMode = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+
+internal sealed record SsisStudioScriptsUpdateConfigResult(
+    string TargetId,
+    string VstaProjectName,
+    string Language,
+    string EntryPoint,
+    List<string> ReadOnlyVariables,
+    List<string> ReadWriteVariables,
+    bool SyncedManifest,
+    bool SyncedWrappers);
+
+internal sealed record SsisStudioScriptsSyncWrappersArgs(
+    string RootPath,
+    string PackagePath,
+    string TargetId,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+
+internal sealed record SsisStudioScriptsSyncWrappersResult(
+    string SourcePath,
+    List<string> WrittenFiles);
+
+internal sealed record SsisStudioScriptsLinkSharedArgs(
+    string RootPath,
+    string PackagePath,
+    string TargetId,
+    string SharedSourcePath,
+    bool? CleanGitMode = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+
+internal sealed record SsisStudioScriptsLinkSharedResult(
+    string TargetId,
+    string VstaProjectName,
+    string SourcePath,
+    string Tier,
+    bool IsLinked);
+
+internal sealed record SsisStudioScriptsPromoteToSharedArgs(
+    string RootPath,
+    string PackagePath,
+    string TargetId,
+    string SharedName,
+    bool? RemoveLocalFolder = null,
+    bool? CleanGitMode = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+
+internal sealed record SsisStudioScriptsPromoteToSharedResult(
+    string TargetId,
+    string VstaProjectName,
+    string NewSourcePath,
+    string PreviousSourcePath,
+    List<string> CopiedFiles,
+    bool RemovedLocalFolder,
+    string Tier);
+
 // PR 2B: Project Parameters, Scoped Package Variables & Expression Evaluation
 internal sealed record SsisStudioGetProjectParamsArgs(string SolutionSessionId, string RootPath, string ProjectPath, string ProjectKey);
 internal sealed record SsisStudioProjectParamWriteDto(
@@ -2204,7 +2336,8 @@ internal sealed record SsisStudioReadPackageXmlArgs(
     string PackagePath,
     string? SolutionSessionId = null,
     string? ProjectKey = null,
-    bool AllowUserKeyForLocalHost = false);
+    bool AllowUserKeyForLocalHost = false,
+    bool AllowUserKeyForRemoteApp = false);
 internal sealed record SsisStudioReadPackageXmlResult(
     string PackageName,
     string ProtectionLevel,
@@ -2218,7 +2351,8 @@ internal sealed record SsisStudioApplyPackageXmlArgs(
     string? PackageXml = null,
     string? PackageXmlGzipBase64 = null,
     bool? CleanGitMode = null,
-    bool AllowUserKeyForLocalHost = false);
+    bool AllowUserKeyForLocalHost = false,
+    bool AllowUserKeyForRemoteApp = false);
 internal sealed record SsisStudioApplyPackageXmlResult(
     bool Saved,
     int ExecutableCount,

@@ -153,7 +153,7 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
             // H1: Fail closed BEFORE loading package XML or instantiating WinForms whenever streaming,
             // running under Varia.SsisRemoteHost policy (even with stream:false), or running in Session 0!
             var underRemotePolicy = effectivePolicy.RemoteHostPolicyActive
-                || string.Equals(Environment.GetEnvironmentVariable("VARIA_SSIS_REMOTE_HOST_POLICY"), "1", StringComparison.Ordinal);
+                || RemoteHostPolicyOptions.IsRemotePolicyEnvActive();
             if (enableStream || underRemotePolicy || (desktopProbe ?? WindowsInteractiveDesktopProbe.Instance).Probe().IsSession0)
             {
                 RemoteWinFormsStreamSession.EnsureInteractiveDesktopOrThrow(desktopProbe);

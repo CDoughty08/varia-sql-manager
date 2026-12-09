@@ -1,5 +1,6 @@
 using System.Data.SqlTypes;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Varia.Ssis.Core.Expressions;
 
 namespace Varia.Ssis.Engine.DataFlow.Transforms;
@@ -97,6 +98,15 @@ public sealed class AggregateOperator : IPipelineOperator
 
         var memBudget = Math.Max(4096L, context.SpillMemoryBudgetBytes);
         var batchCap = context.ComputeBatchCapacity(outSchema);
+
+        // P3 Fast Path: Single-key GroupBy (DT_I4 / DT_I8 / DT_STR / DT_WSTR) with no CountDistinct
+        // uses dense typed columnar accumulators with ZERO per-row boxing or GroupKey allocations,
+        // and spills seamlessly into encrypted hash partitions if group state exceeds memBudget.
+        if (CanUseSingleKeyFastPath(groupSpecs, measureSpecs, input.Schema, outSchema))
+        {
+            return await ExecuteSingleKeyFastPathAsync(
+                context, input, primaryOut, outSchema, groupSpecs, measureSpecs, ignoreCaseFlags, batchCap, memBudget, cancellationToken).ConfigureAwait(false);
+        }
 
         // P2-24: Track actual hash-table state bytes (never retaining raw input batches in RAM!).
         // When group cardinality fits in memBudget (e.g., 10 groups across 100k+ rows), ZERO bytes spill to disk.
@@ -969,4 +979,948 @@ public sealed class AggregateOperator : IPipelineOperator
         "7" or "MAXIMUM" or "MAX" => AggregateKind.Maximum,
         _ => AggregateKind.GroupBy,
     };
+
+    private static bool CanUseSingleKeyFastPath(
+        List<AggColumnSpec> groupSpecs,
+        List<AggColumnSpec> measureSpecs,
+        PipelineSchema inputSchema,
+        PipelineSchema outSchema)
+    {
+        if (groupSpecs.Count != 1) return false;
+        var g = groupSpecs[0];
+        if (g.InputOrdinal < 0 || g.InputOrdinal >= inputSchema.Count) return false;
+        if (g.OutputOrdinal < 0 || g.OutputOrdinal >= outSchema.Count) return false;
+        var gInType = inputSchema[g.InputOrdinal].DataType;
+        if (!outSchema[g.OutputOrdinal].DataType.Equals(gInType)) return false;
+        var gk = gInType.Kind;
+        if (gk is not (SsisDataTypeKind.I4 or SsisDataTypeKind.I8 or SsisDataTypeKind.Str or SsisDataTypeKind.Wstr))
+            return false;
+
+        for (var m = 0; m < measureSpecs.Count; m++)
+        {
+            var ms = measureSpecs[m];
+            if (ms.Kind == AggregateKind.CountDistinct) return false;
+            if (ms.Kind == AggregateKind.CountAll) continue;
+            if (ms.InputOrdinal < 0 || ms.InputOrdinal >= inputSchema.Count) return false;
+            var mk = inputSchema[ms.InputOrdinal].DataType.Kind;
+            if (ms.Kind is AggregateKind.Sum or AggregateKind.Average or AggregateKind.Minimum or AggregateKind.Maximum)
+            {
+                if (mk is not (SsisDataTypeKind.I4 or SsisDataTypeKind.I8 or SsisDataTypeKind.R8 or SsisDataTypeKind.R4
+                    or SsisDataTypeKind.Cy or SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric))
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    private sealed class FastMeasureState
+    {
+        public readonly AggColumnSpec Spec;
+        public readonly SsisDataTypeKind InKind;
+        public readonly bool UseDouble;
+        public bool UseDecimal;
+        public long[] Counts = [];
+        public long[] IntSums = [];
+        public double[] DoubleSums = [];
+        public SqlDecimal[] DecSums = [];
+        public long[] IntMinMax = [];
+        public double[] DoubleMinMax = [];
+        public SqlDecimal[] DecMinMax = [];
+
+        public FastMeasureState(AggColumnSpec spec, SsisDataTypeKind inKind)
+        {
+            Spec = spec;
+            InKind = inKind;
+            UseDouble = spec.Kind is AggregateKind.Sum or AggregateKind.Average
+                && (spec.OutputType.IsFloatingPoint || inKind is SsisDataTypeKind.R4 or SsisDataTypeKind.R8);
+            UseDecimal = spec.Kind is AggregateKind.Sum or AggregateKind.Average
+                && !UseDouble
+                && inKind is not (SsisDataTypeKind.I4 or SsisDataTypeKind.I8);
+        }
+
+        public void EnsureCapacity(int needed)
+        {
+            if (Counts.Length >= needed) return;
+            var newCap = Math.Max(needed, Math.Max(256, Counts.Length * 2));
+            Array.Resize(ref Counts, newCap);
+            switch (Spec.Kind)
+            {
+                case AggregateKind.Sum or AggregateKind.Average:
+                    if (UseDouble) Array.Resize(ref DoubleSums, newCap);
+                    else if (UseDecimal) Array.Resize(ref DecSums, newCap);
+                    else Array.Resize(ref IntSums, newCap);
+                    break;
+                case AggregateKind.Minimum or AggregateKind.Maximum:
+                    if (InKind is SsisDataTypeKind.I4 or SsisDataTypeKind.I8) Array.Resize(ref IntMinMax, newCap);
+                    else if (InKind is SsisDataTypeKind.R4 or SsisDataTypeKind.R8) Array.Resize(ref DoubleMinMax, newCap);
+                    else Array.Resize(ref DecMinMax, newCap);
+                    break;
+            }
+        }
+
+        public void PromoteIntSumsToDecimal(int activeGroups)
+        {
+            if (UseDecimal) return;
+            DecSums = new SqlDecimal[Counts.Length];
+            for (var k = 0; k < activeGroups; k++)
+            {
+                if (Counts[k] > 0)
+                {
+                    DecSums[k] = new SqlDecimal(IntSums[k]);
+                }
+            }
+            IntSums = [];
+            UseDecimal = true;
+        }
+    }
+
+    private static object? ConvertOrThrow(object? value, SsisDataType targetType, string componentName, string colName)
+    {
+        var conv = PipelineTypeConverter.ConvertValue(value, targetType);
+        if (!conv.Succeeded)
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.DataFlowFailed,
+                $"Aggregate '{componentName}' failed converting result for column '{colName}' to {targetType}: {conv.ErrorMessage ?? "conversion failed"}");
+        }
+        return conv.Value;
+    }
+
+    private static async Task<long> ExecuteSingleKeyFastPathAsync(
+        PipelineOperatorContext context,
+        PipelineChannel input,
+        PipelineChannel primaryOut,
+        PipelineSchema outSchema,
+        List<AggColumnSpec> groupSpecs,
+        List<AggColumnSpec> measureSpecs,
+        bool[] ignoreCaseFlags,
+        int batchCap,
+        long memBudget,
+        CancellationToken cancellationToken)
+    {
+        var groupSpec = groupSpecs[0];
+        var keyOrd = groupSpec.InputOrdinal;
+        var keyKind = input.Schema[keyOrd].DataType.Kind;
+        var strCmp = groupSpec.IgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var componentName = context.Component.Name;
+
+        Dictionary<int, int>? i4Map = keyKind == SsisDataTypeKind.I4 ? new Dictionary<int, int>(1024) : null;
+        Dictionary<long, int>? i8Map = keyKind == SsisDataTypeKind.I8 ? new Dictionary<long, int>(1024) : null;
+        Dictionary<string, int>? strMap = keyKind is SsisDataTypeKind.Str or SsisDataTypeKind.Wstr ? new Dictionary<string, int>(1024, strCmp) : null;
+
+        var keyCap = 256;
+        var i4Keys = keyKind == SsisDataTypeKind.I4 ? new int[keyCap] : null;
+        var i8Keys = keyKind == SsisDataTypeKind.I8 ? new long[keyCap] : null;
+        var strKeys = keyKind is SsisDataTypeKind.Str or SsisDataTypeKind.Wstr ? new string?[keyCap] : null;
+        var keyIsNull = new bool[keyCap];
+        var nullGroupSlot = -1;
+        var groupCount = 0;
+
+        var mCount = measureSpecs.Count;
+        var states = new FastMeasureState[mCount];
+        for (var m = 0; m < mCount; m++)
+        {
+            var ms = measureSpecs[m];
+            var mk = ms.InputOrdinal >= 0 ? input.Schema[ms.InputOrdinal].DataType.Kind : SsisDataTypeKind.I8;
+            states[m] = new FastMeasureState(ms, mk);
+            states[m].EnsureCapacity(keyCap);
+        }
+
+        void EnsureGroupCap(int needed)
+        {
+            if (needed <= keyIsNull.Length) return;
+            var nc = Math.Max(needed, keyIsNull.Length * 2);
+            Array.Resize(ref keyIsNull, nc);
+            if (i4Keys is not null) Array.Resize(ref i4Keys, nc);
+            if (i8Keys is not null) Array.Resize(ref i8Keys, nc);
+            if (strKeys is not null) Array.Resize(ref strKeys, nc);
+            for (var m = 0; m < mCount; m++) states[m].EnsureCapacity(nc);
+        }
+
+        var bytesPerGroupSlot = 64L + mCount * 32L;
+        long estimatedStateBytes = 0;
+        var rowSlots = new int[10_000];
+        var exceededBudget = false;
+
+        while (!exceededBudget && await input.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            while (!exceededBudget && input.Reader.TryRead(out var inBatch))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var rowCount = inBatch.RowCount;
+                if (rowCount == 0) continue;
+                if (rowSlots.Length < rowCount) rowSlots = new int[rowCount];
+
+                var keyCol = inBatch.Columns[keyOrd];
+
+                // Pass 1: Resolve dense group slot per row with zero allocations.
+                if (i4Map is not null)
+                {
+                    var arr = keyCol.I4Array!;
+                    for (var r = 0; r < rowCount; r++)
+                    {
+                        if (keyCol.IsNull(r))
+                        {
+                            if (nullGroupSlot < 0)
+                            {
+                                nullGroupSlot = groupCount++;
+                                EnsureGroupCap(groupCount);
+                                keyIsNull[nullGroupSlot] = true;
+                                estimatedStateBytes += bytesPerGroupSlot;
+                            }
+                            rowSlots[r] = nullGroupSlot;
+                        }
+                        else
+                        {
+                            var k = arr[r];
+                            ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(i4Map, k, out var exists);
+                            if (!exists)
+                            {
+                                slot = groupCount++;
+                                EnsureGroupCap(groupCount);
+                                i4Keys![slot] = k;
+                                estimatedStateBytes += bytesPerGroupSlot;
+                            }
+                            rowSlots[r] = slot;
+                        }
+                    }
+                }
+                else if (i8Map is not null)
+                {
+                    var arr = keyCol.I8Array!;
+                    for (var r = 0; r < rowCount; r++)
+                    {
+                        if (keyCol.IsNull(r))
+                        {
+                            if (nullGroupSlot < 0)
+                            {
+                                nullGroupSlot = groupCount++;
+                                EnsureGroupCap(groupCount);
+                                keyIsNull[nullGroupSlot] = true;
+                                estimatedStateBytes += bytesPerGroupSlot;
+                            }
+                            rowSlots[r] = nullGroupSlot;
+                        }
+                        else
+                        {
+                            var k = arr[r];
+                            ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(i8Map, k, out var exists);
+                            if (!exists)
+                            {
+                                slot = groupCount++;
+                                EnsureGroupCap(groupCount);
+                                i8Keys![slot] = k;
+                                estimatedStateBytes += bytesPerGroupSlot;
+                            }
+                            rowSlots[r] = slot;
+                        }
+                    }
+                }
+                else
+                {
+                    var arr = keyCol.StringArray!;
+                    for (var r = 0; r < rowCount; r++)
+                    {
+                        if (keyCol.IsNull(r))
+                        {
+                            if (nullGroupSlot < 0)
+                            {
+                                nullGroupSlot = groupCount++;
+                                EnsureGroupCap(groupCount);
+                                keyIsNull[nullGroupSlot] = true;
+                                estimatedStateBytes += bytesPerGroupSlot;
+                            }
+                            rowSlots[r] = nullGroupSlot;
+                        }
+                        else
+                        {
+                            var k = arr[r] ?? string.Empty;
+                            ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(strMap!, k, out var exists);
+                            if (!exists)
+                            {
+                                slot = groupCount++;
+                                EnsureGroupCap(groupCount);
+                                strKeys![slot] = k;
+                                estimatedStateBytes += bytesPerGroupSlot + 24L + (long)k.Length * 2;
+                            }
+                            rowSlots[r] = slot;
+                        }
+                    }
+                }
+
+                // Pass 2: Columnar measure accumulation across rowSlots (tight typed loops, zero boxing!).
+                for (var m = 0; m < mCount; m++)
+                {
+                    var st = states[m];
+                    var counts = st.Counts;
+                    var kind = st.Spec.Kind;
+                    if (kind == AggregateKind.CountAll)
+                    {
+                        for (var r = 0; r < rowCount; r++) counts[rowSlots[r]]++;
+                        continue;
+                    }
+
+                    var mCol = inBatch.Columns[st.Spec.InputOrdinal];
+                    if (kind == AggregateKind.Count)
+                    {
+                        for (var r = 0; r < rowCount; r++)
+                        {
+                            if (!mCol.IsNull(r)) counts[rowSlots[r]]++;
+                        }
+                        continue;
+                    }
+
+                    var mk = st.InKind;
+                    if (kind is AggregateKind.Sum or AggregateKind.Average)
+                    {
+                        if (st.UseDouble)
+                        {
+                            var sums = st.DoubleSums;
+                            if (mk == SsisDataTypeKind.R8)
+                            {
+                                var src = mCol.R8Array!;
+                                for (var r = 0; r < rowCount; r++)
+                                {
+                                    if (mCol.IsNull(r)) continue;
+                                    var s = rowSlots[r];
+                                    counts[s]++;
+                                    sums[s] += src[r];
+                                }
+                            }
+                            else if (mk == SsisDataTypeKind.R4)
+                            {
+                                var src = mCol.R4Array!;
+                                for (var r = 0; r < rowCount; r++)
+                                {
+                                    if (mCol.IsNull(r)) continue;
+                                    var s = rowSlots[r];
+                                    counts[s]++;
+                                    sums[s] += src[r];
+                                }
+                            }
+                            else if (mk == SsisDataTypeKind.I4)
+                            {
+                                var src = mCol.I4Array!;
+                                for (var r = 0; r < rowCount; r++)
+                                {
+                                    if (mCol.IsNull(r)) continue;
+                                    var s = rowSlots[r];
+                                    counts[s]++;
+                                    sums[s] += src[r];
+                                }
+                            }
+                            else if (mk == SsisDataTypeKind.I8)
+                            {
+                                var src = mCol.I8Array!;
+                                for (var r = 0; r < rowCount; r++)
+                                {
+                                    if (mCol.IsNull(r)) continue;
+                                    var s = rowSlots[r];
+                                    counts[s]++;
+                                    sums[s] += src[r];
+                                }
+                            }
+                            else
+                            {
+                                var src = mCol.DecimalArray!;
+                                for (var r = 0; r < rowCount; r++)
+                                {
+                                    if (mCol.IsNull(r)) continue;
+                                    var s = rowSlots[r];
+                                    counts[s]++;
+                                    sums[s] += src[r].ToDouble();
+                                }
+                            }
+                        }
+                        else if (mk == SsisDataTypeKind.I4 && !st.UseDecimal)
+                        {
+                            var src = mCol.I4Array!;
+                            var sums = st.IntSums;
+                            for (var r = 0; r < rowCount; r++)
+                            {
+                                if (mCol.IsNull(r)) continue;
+                                var s = rowSlots[r];
+                                var v = src[r];
+                                try
+                                {
+                                    checked { sums[s] += v; }
+                                    counts[s]++;
+                                }
+                                catch (OverflowException)
+                                {
+                                    st.PromoteIntSumsToDecimal(groupCount);
+                                    AccumulateIntAsDecimalTail(mCol, rowSlots, r, rowCount, counts, st.DecSums, isI8: false, componentName, st.Spec.InputOrdinal);
+                                    break;
+                                }
+                            }
+                        }
+                        else if (mk == SsisDataTypeKind.I8 && !st.UseDecimal)
+                        {
+                            var src = mCol.I8Array!;
+                            var sums = st.IntSums;
+                            for (var r = 0; r < rowCount; r++)
+                            {
+                                if (mCol.IsNull(r)) continue;
+                                var s = rowSlots[r];
+                                var v = src[r];
+                                try
+                                {
+                                    checked { sums[s] += v; }
+                                    counts[s]++;
+                                }
+                                catch (OverflowException)
+                                {
+                                    st.PromoteIntSumsToDecimal(groupCount);
+                                    AccumulateIntAsDecimalTail(mCol, rowSlots, r, rowCount, counts, st.DecSums, isI8: true, componentName, st.Spec.InputOrdinal);
+                                    break;
+                                }
+                            }
+                        }
+                        else if (mk is SsisDataTypeKind.I4 or SsisDataTypeKind.I8)
+                        {
+                            AccumulateIntAsDecimalTail(mCol, rowSlots, 0, rowCount, counts, st.DecSums, isI8: mk == SsisDataTypeKind.I8, componentName, st.Spec.InputOrdinal);
+                        }
+                        else
+                        {
+                            var src = mCol.DecimalArray!;
+                            var sums = st.DecSums;
+                            try
+                            {
+                                for (var r = 0; r < rowCount; r++)
+                                {
+                                    if (mCol.IsNull(r)) continue;
+                                    var s = rowSlots[r];
+                                    var cPrev = counts[s]++;
+                                    sums[s] = cPrev == 0 ? src[r] : sums[s] + src[r];
+                                }
+                            }
+                            catch (Exception ex) when (ex is OverflowException or SqlTypeException)
+                            {
+                                throw new SsisEngineException(
+                                    SsisEngineErrorCodes.DataFlowFailed,
+                                    $"Aggregate '{componentName}' arithmetic overflow while accumulating column ordinal {st.Spec.InputOrdinal}: {ex.Message}",
+                                    ex);
+                            }
+                        }
+                    }
+                    else if (kind == AggregateKind.Minimum)
+                    {
+                        if (mk == SsisDataTypeKind.I4)
+                        {
+                            var src = mCol.I4Array!;
+                            var mm = st.IntMinMax;
+                            for (var r = 0; r < rowCount; r++)
+                            {
+                                if (mCol.IsNull(r)) continue;
+                                var s = rowSlots[r];
+                                var v = src[r];
+                                if (counts[s]++ == 0 || v < mm[s]) mm[s] = v;
+                            }
+                        }
+                        else if (mk == SsisDataTypeKind.I8)
+                        {
+                            var src = mCol.I8Array!;
+                            var mm = st.IntMinMax;
+                            for (var r = 0; r < rowCount; r++)
+                            {
+                                if (mCol.IsNull(r)) continue;
+                                var s = rowSlots[r];
+                                var v = src[r];
+                                if (counts[s]++ == 0 || v < mm[s]) mm[s] = v;
+                            }
+                        }
+                        else if (mk is SsisDataTypeKind.R8 or SsisDataTypeKind.R4)
+                        {
+                            var r8Arr = mCol.R8Array;
+                            var r4Arr = mCol.R4Array;
+                            var mm = st.DoubleMinMax;
+                            for (var r = 0; r < rowCount; r++)
+                            {
+                                if (mCol.IsNull(r)) continue;
+                                var s = rowSlots[r];
+                                var v = r8Arr is not null ? r8Arr[r] : r4Arr![r];
+                                if (counts[s]++ == 0 || v.CompareTo(mm[s]) < 0) mm[s] = v;
+                            }
+                        }
+                        else
+                        {
+                            var src = mCol.DecimalArray!;
+                            var mm = st.DecMinMax;
+                            for (var r = 0; r < rowCount; r++)
+                            {
+                                if (mCol.IsNull(r)) continue;
+                                var s = rowSlots[r];
+                                var v = src[r];
+                                if (counts[s]++ == 0 || v.CompareTo(mm[s]) < 0) mm[s] = v;
+                            }
+                        }
+                    }
+                    else if (kind == AggregateKind.Maximum)
+                    {
+                        if (mk == SsisDataTypeKind.I4)
+                        {
+                            var src = mCol.I4Array!;
+                            var mm = st.IntMinMax;
+                            for (var r = 0; r < rowCount; r++)
+                            {
+                                if (mCol.IsNull(r)) continue;
+                                var s = rowSlots[r];
+                                var v = src[r];
+                                if (counts[s]++ == 0 || v > mm[s]) mm[s] = v;
+                            }
+                        }
+                        else if (mk == SsisDataTypeKind.I8)
+                        {
+                            var src = mCol.I8Array!;
+                            var mm = st.IntMinMax;
+                            for (var r = 0; r < rowCount; r++)
+                            {
+                                if (mCol.IsNull(r)) continue;
+                                var s = rowSlots[r];
+                                var v = src[r];
+                                if (counts[s]++ == 0 || v > mm[s]) mm[s] = v;
+                            }
+                        }
+                        else if (mk is SsisDataTypeKind.R8 or SsisDataTypeKind.R4)
+                        {
+                            var r8Arr = mCol.R8Array;
+                            var r4Arr = mCol.R4Array;
+                            var mm = st.DoubleMinMax;
+                            for (var r = 0; r < rowCount; r++)
+                            {
+                                if (mCol.IsNull(r)) continue;
+                                var s = rowSlots[r];
+                                var v = r8Arr is not null ? r8Arr[r] : r4Arr![r];
+                                if (counts[s]++ == 0 || v.CompareTo(mm[s]) > 0) mm[s] = v;
+                            }
+                        }
+                        else
+                        {
+                            var src = mCol.DecimalArray!;
+                            var mm = st.DecMinMax;
+                            for (var r = 0; r < rowCount; r++)
+                            {
+                                if (mCol.IsNull(r)) continue;
+                                var s = rowSlots[r];
+                                var v = src[r];
+                                if (counts[s]++ == 0 || v.CompareTo(mm[s]) > 0) mm[s] = v;
+                            }
+                        }
+                    }
+                }
+
+                if (estimatedStateBytes >= memBudget)
+                {
+                    exceededBudget = true;
+                    break;
+                }
+            }
+        }
+
+        if (exceededBudget)
+        {
+            // Seamless spill transition: flush fast-path dense state into encrypted hash partitions synchronously,
+            // clear every fast-path reference so GC can reclaim them immediately, then complete the remaining stream
+            // via bounded partitioned spill-merge without retaining 2x peak RAM.
+            const int PartitionCount = 8;
+            var (partialStateSchema, measureStateBaseCol) = BuildPartialStateSchema(groupSpecs, measureSpecs, input.Schema, outSchema);
+            var spillCap = Math.Min(batchCap, 512);
+            var partialStatePartitions = new EncryptedSpillPartition[PartitionCount];
+            var partialStateBuffers = new PipelineBatch[PartitionCount];
+            try
+            {
+                for (var p = 0; p < PartitionCount; p++)
+                {
+                    partialStatePartitions[p] = context.SpillStore.CreatePartition(partialStateSchema);
+                    partialStateBuffers[p] = new PipelineBatch(partialStateSchema, spillCap);
+                }
+
+                SpillFastGroupsToPartitions(
+                    groupCount,
+                    keyIsNull,
+                    i4Keys,
+                    i8Keys,
+                    strKeys,
+                    states,
+                    measureSpecs,
+                    measureStateBaseCol,
+                    partialStateSchema,
+                    partialStatePartitions,
+                    partialStateBuffers,
+                    spillCap,
+                    ignoreCaseFlags[0]);
+            }
+            catch
+            {
+                foreach (var part in partialStatePartitions)
+                {
+                    try { part?.Dispose(); } catch { }
+                }
+                throw;
+            }
+
+            // Release all fast-path dictionaries and columnar arrays before awaiting steps 2 & 3.
+            i4Map = null;
+            i8Map = null;
+            strMap = null;
+            rowSlots = null!;
+            keyIsNull = null!;
+            i4Keys = null;
+            i8Keys = null;
+            strKeys = null;
+            states = null!;
+
+            return await FinishSpilledSingleKeyAsync(
+                context,
+                input,
+                primaryOut,
+                outSchema,
+                groupSpecs,
+                measureSpecs,
+                ignoreCaseFlags,
+                batchCap,
+                memBudget,
+                partialStateSchema,
+                measureStateBaseCol,
+                partialStatePartitions,
+                partialStateBuffers,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        // Emit output batches directly from dense group slots
+        long emitted = 0;
+        var outBatch = new PipelineBatch(outSchema, Math.Min(batchCap, Math.Max(1, groupCount)));
+        for (var g = 0; g < groupCount; g++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var dst = outBatch.AllocateRow();
+            if (keyIsNull[g])
+            {
+                outBatch.Columns[groupSpec.OutputOrdinal].SetNull(dst);
+            }
+            else if (i4Keys is not null)
+            {
+                outBatch.Columns[groupSpec.OutputOrdinal].SetInt32(dst, i4Keys[g]);
+            }
+            else if (i8Keys is not null)
+            {
+                outBatch.Columns[groupSpec.OutputOrdinal].SetInt64(dst, i8Keys[g]);
+            }
+            else
+            {
+                outBatch.Columns[groupSpec.OutputOrdinal].SetString(dst, strKeys![g]);
+            }
+
+            for (var m = 0; m < mCount; m++)
+            {
+                var st = states[m];
+                var dstCol = outBatch.Columns[st.Spec.OutputOrdinal];
+                var colName = outSchema[st.Spec.OutputOrdinal].Name;
+                var cnt = st.Counts[g];
+                try
+                {
+                    switch (st.Spec.Kind)
+                    {
+                        case AggregateKind.CountAll or AggregateKind.Count:
+                            if (st.Spec.OutputType.Kind == SsisDataTypeKind.UI8) dstCol.SetUInt64(dst, checked((ulong)cnt));
+                            else if (st.Spec.OutputType.Kind == SsisDataTypeKind.UI4) dstCol.SetUInt32(dst, checked((uint)cnt));
+                            else if (st.Spec.OutputType.Kind == SsisDataTypeKind.I8) dstCol.SetInt64(dst, cnt);
+                            else if (st.Spec.OutputType.Kind == SsisDataTypeKind.I4) dstCol.SetInt32(dst, checked((int)cnt));
+                            else dstCol.SetValueDirect(dst, ConvertOrThrow(cnt, st.Spec.OutputType, componentName, colName));
+                            break;
+
+                        case AggregateKind.Sum:
+                            if (cnt == 0) { dstCol.SetNull(dst); break; }
+                            if (st.UseDouble)
+                            {
+                                var dv = st.DoubleSums[g];
+                                if (st.Spec.OutputType.Kind == SsisDataTypeKind.R8 && double.IsFinite(dv)) dstCol.SetDouble(dst, dv);
+                                else dstCol.SetValueDirect(dst, ConvertOrThrow(dv, st.Spec.OutputType, componentName, colName));
+                            }
+                            else if (st.UseDecimal)
+                            {
+                                var sd = st.DecSums[g];
+                                if (st.Spec.OutputType.IsDecimalLike)
+                                {
+                                    dstCol.SetSqlDecimal(dst, ConvertSqlDecimalToTarget(sd, st.Spec.OutputType));
+                                }
+                                else dstCol.SetValueDirect(dst, ConvertOrThrow(sd, st.Spec.OutputType, componentName, colName));
+                            }
+                            else
+                            {
+                                if (st.Spec.OutputType.Kind == SsisDataTypeKind.I8) dstCol.SetInt64(dst, st.IntSums[g]);
+                                else if (st.Spec.OutputType.Kind == SsisDataTypeKind.I4) dstCol.SetInt32(dst, checked((int)st.IntSums[g]));
+                                else dstCol.SetValueDirect(dst, ConvertOrThrow(st.IntSums[g], st.Spec.OutputType, componentName, colName));
+                            }
+                            break;
+
+                        case AggregateKind.Average:
+                            if (cnt == 0) { dstCol.SetNull(dst); break; }
+                            if (st.UseDouble)
+                                dstCol.SetValueDirect(dst, ConvertOrThrow(st.DoubleSums[g] / cnt, st.Spec.OutputType, componentName, colName));
+                            else if (st.UseDecimal)
+                                dstCol.SetValueDirect(dst, ConvertOrThrow(st.DecSums[g] / new SqlDecimal(cnt), st.Spec.OutputType, componentName, colName));
+                            else
+                                dstCol.SetValueDirect(dst, ConvertOrThrow(new SqlDecimal(st.IntSums[g]) / new SqlDecimal(cnt), st.Spec.OutputType, componentName, colName));
+                            break;
+
+                        case AggregateKind.Minimum or AggregateKind.Maximum:
+                            if (cnt == 0) { dstCol.SetNull(dst); break; }
+                            if (st.InKind == SsisDataTypeKind.I4 && st.Spec.OutputType.Kind == SsisDataTypeKind.I4) dstCol.SetInt32(dst, checked((int)st.IntMinMax[g]));
+                            else if (st.InKind == SsisDataTypeKind.I8 && st.Spec.OutputType.Kind == SsisDataTypeKind.I8) dstCol.SetInt64(dst, st.IntMinMax[g]);
+                            else if (st.InKind is SsisDataTypeKind.R4 or SsisDataTypeKind.R8 && st.Spec.OutputType.Kind == SsisDataTypeKind.R8 && double.IsFinite(st.DoubleMinMax[g])) dstCol.SetDouble(dst, st.DoubleMinMax[g]);
+                            else if (st.InKind is SsisDataTypeKind.Cy or SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric && st.Spec.OutputType.IsDecimalLike)
+                                dstCol.SetSqlDecimal(dst, ConvertSqlDecimalToTarget(st.DecMinMax[g], st.Spec.OutputType));
+                            else if (st.InKind is SsisDataTypeKind.I4 or SsisDataTypeKind.I8) dstCol.SetValueDirect(dst, ConvertOrThrow(st.IntMinMax[g], st.Spec.OutputType, componentName, colName));
+                            else if (st.InKind is SsisDataTypeKind.R4 or SsisDataTypeKind.R8) dstCol.SetValueDirect(dst, ConvertOrThrow(st.InKind == SsisDataTypeKind.R4 ? (object)(float)st.DoubleMinMax[g] : st.DoubleMinMax[g], st.Spec.OutputType, componentName, colName));
+                            else dstCol.SetValueDirect(dst, ConvertOrThrow(st.DecMinMax[g], st.Spec.OutputType, componentName, colName));
+                            break;
+                    }
+                }
+                catch (Exception ex) when (ex is OverflowException or SqlTypeException)
+                {
+                    throw new SsisEngineException(
+                        SsisEngineErrorCodes.DataFlowFailed,
+                        $"Aggregate '{componentName}' arithmetic overflow computing '{colName}': {ex.Message}",
+                        ex);
+                }
+            }
+
+            emitted++;
+            if (outBatch.IsFull)
+            {
+                outBatch.RecomputeEstimatedBytes();
+                var isLast = g + 1 == groupCount;
+                if (isLast) outBatch.EndOfRowset = true;
+                await primaryOut.WriteBatchAsync(outBatch, cancellationToken).ConfigureAwait(false);
+                if (isLast) return emitted;
+                outBatch = new PipelineBatch(outSchema, Math.Min(batchCap, groupCount - g - 1));
+            }
+        }
+
+        outBatch.RecomputeEstimatedBytes();
+        outBatch.EndOfRowset = true;
+        await primaryOut.WriteBatchAsync(outBatch, cancellationToken).ConfigureAwait(false);
+        return emitted;
+    }
+
+    private static SqlDecimal ConvertSqlDecimalToTarget(SqlDecimal sd, SsisDataType targetType)
+    {
+        var p = (byte)Math.Clamp(
+            targetType.Kind == SsisDataTypeKind.Cy ? 19
+            : targetType.Kind == SsisDataTypeKind.Decimal ? 29
+            : (targetType.Precision ?? 38),
+            1, 38);
+        var sc = (byte)Math.Clamp(
+            targetType.Kind == SsisDataTypeKind.Cy ? 4
+            : (targetType.Scale ?? sd.Scale),
+            0, p);
+        return sd.Precision != p || sd.Scale != sc ? SqlDecimal.ConvertToPrecScale(sd, p, sc) : sd;
+    }
+
+    private static void AccumulateIntAsDecimalTail(
+        PipelineColumnBuffer mCol,
+        int[] rowSlots,
+        int startRow,
+        int rowCount,
+        long[] counts,
+        SqlDecimal[] decSums,
+        bool isI8,
+        string componentName,
+        int inputOrdinal)
+    {
+        var i8Arr = isI8 ? mCol.I8Array! : null;
+        var i4Arr = isI8 ? null : mCol.I4Array!;
+        try
+        {
+            for (var r = startRow; r < rowCount; r++)
+            {
+                if (mCol.IsNull(r)) continue;
+                var s = rowSlots[r];
+                var sd = new SqlDecimal(isI8 ? i8Arr![r] : i4Arr![r]);
+                var cPrev = counts[s]++;
+                decSums[s] = cPrev == 0 ? sd : decSums[s] + sd;
+            }
+        }
+        catch (Exception ex) when (ex is OverflowException or SqlTypeException)
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.DataFlowFailed,
+                $"Aggregate '{componentName}' arithmetic overflow while accumulating column ordinal {inputOrdinal}: {ex.Message}",
+                ex);
+        }
+    }
+
+    private static void SpillFastGroupsToPartitions(
+        int groupCount,
+        bool[] keyIsNull,
+        int[]? i4Keys,
+        long[]? i8Keys,
+        string?[]? strKeys,
+        FastMeasureState[] states,
+        List<AggColumnSpec> measureSpecs,
+        int[] measureStateBaseCol,
+        PipelineSchema partialStateSchema,
+        EncryptedSpillPartition[] partialStatePartitions,
+        PipelineBatch[] partialStateBuffers,
+        int spillCap,
+        bool ignoreCase)
+    {
+        var partCount = partialStatePartitions.Length;
+        for (var g = 0; g < groupCount; g++)
+        {
+            object? keyVal = keyIsNull[g]
+                ? null
+                : i4Keys is not null ? i4Keys[g]
+                : i8Keys is not null ? i8Keys[g]
+                : strKeys![g];
+
+            var hc = new HashCode();
+            hc.Add(PipelineValueComparer.GetCanonicalHashCode(keyVal, ignoreCase));
+            var p = (hc.ToHashCode() & 0x7FFFFFFF) % partCount;
+
+            var buf = partialStateBuffers[p];
+            var row = buf.AllocateRow();
+            buf.Columns[0].SetValueDirect(row, keyVal);
+
+            for (var m = 0; m < measureSpecs.Count; m++)
+            {
+                var spec = measureSpecs[m];
+                var st = states[m];
+                var c = measureStateBaseCol[m];
+                var cnt = st.Counts[g];
+                switch (spec.Kind)
+                {
+                    case AggregateKind.Count:
+                    case AggregateKind.CountAll:
+                        buf.Columns[c].SetInt64(row, cnt);
+                        break;
+                    case AggregateKind.Sum:
+                    case AggregateKind.Average:
+                        buf.Columns[c].SetInt64(row, cnt);
+                        buf.Columns[c + 1].SetBool(row, cnt > 0);
+                        buf.Columns[c + 2].SetBool(row, st.UseDouble);
+                        buf.Columns[c + 3].SetSqlDecimal(row, cnt == 0 || st.UseDouble ? new SqlDecimal(0) : (st.UseDecimal ? st.DecSums[g] : new SqlDecimal(st.IntSums[g])));
+                        buf.Columns[c + 4].SetDouble(row, cnt > 0 && st.UseDouble ? st.DoubleSums[g] : 0.0);
+                        break;
+                    case AggregateKind.Minimum:
+                    case AggregateKind.Maximum:
+                        if (cnt == 0) buf.Columns[c].SetNull(row);
+                        else if (st.InKind == SsisDataTypeKind.I4) buf.Columns[c].SetInt32(row, (int)st.IntMinMax[g]);
+                        else if (st.InKind == SsisDataTypeKind.I8) buf.Columns[c].SetInt64(row, st.IntMinMax[g]);
+                        else if (st.InKind == SsisDataTypeKind.R4) buf.Columns[c].SetSingle(row, (float)st.DoubleMinMax[g]);
+                        else if (st.InKind == SsisDataTypeKind.R8) buf.Columns[c].SetDouble(row, st.DoubleMinMax[g]);
+                        else buf.Columns[c].SetSqlDecimal(row, st.DecMinMax[g]);
+                        break;
+                }
+            }
+
+            buf.CommitRowEstimatedBytes(row);
+            if (buf.IsFull)
+            {
+                partialStatePartitions[p].WriteBatch(buf);
+                partialStateBuffers[p] = new PipelineBatch(partialStateSchema, spillCap);
+            }
+        }
+    }
+
+    private static async Task<long> FinishSpilledSingleKeyAsync(
+        PipelineOperatorContext context,
+        PipelineChannel input,
+        PipelineChannel primaryOut,
+        PipelineSchema outSchema,
+        List<AggColumnSpec> groupSpecs,
+        List<AggColumnSpec> measureSpecs,
+        bool[] ignoreCaseFlags,
+        int batchCap,
+        long memBudget,
+        PipelineSchema partialStateSchema,
+        int[] measureStateBaseCol,
+        EncryptedSpillPartition[] partialStatePartitions,
+        PipelineBatch[] partialStateBuffers,
+        CancellationToken cancellationToken)
+    {
+        var partCount = partialStatePartitions.Length;
+
+        try
+        {
+            // 2. Drain remaining input batches into bounded hash table, spilling whenever memBudget is reached.
+            var groups = new Dictionary<GroupKey, AggAccumulator[]>();
+            long estimatedStateBytes = 0;
+            var emptyDistinct = Array.Empty<int>();
+
+            await foreach (var inBatch in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (inBatch.RowCount == 0) continue;
+
+                estimatedStateBytes += AccumulateBatch(inBatch, groupSpecs, measureSpecs, ignoreCaseFlags, groups, context.Component.Name);
+                if (estimatedStateBytes >= memBudget)
+                {
+                    SpillPartialGroupsToPartitions(
+                        groups, groupSpecs, measureSpecs, measureStateBaseCol,
+                        partialStateSchema, partialStatePartitions, partialStateBuffers,
+                        emptyDistinct, null, null, null);
+                    groups.Clear();
+                    estimatedStateBytes = 0;
+                }
+            }
+
+            if (groups.Count > 0)
+            {
+                SpillPartialGroupsToPartitions(
+                    groups, groupSpecs, measureSpecs, measureStateBaseCol,
+                    partialStateSchema, partialStatePartitions, partialStateBuffers,
+                    emptyDistinct, null, null, null);
+                groups.Clear();
+            }
+
+            for (var p = 0; p < partCount; p++)
+            {
+                if (partialStateBuffers[p].RowCount > 0)
+                {
+                    partialStatePartitions[p].WriteBatch(partialStateBuffers[p]);
+                    partialStateBuffers[p] = new PipelineBatch(partialStateSchema, 1);
+                }
+            }
+
+            // 3. Merge each encrypted hash partition independently with bounded memory.
+            long totalEmitted = 0;
+            var outBatch = new PipelineBatch(outSchema, batchCap);
+            for (var p = 0; p < partCount; p++)
+            {
+                var partGroups = new Dictionary<GroupKey, AggAccumulator[]>();
+                foreach (var pBatch in partialStatePartitions[p].ReadAllBatches())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    MergePartialStateBatch(
+                        pBatch, groupSpecs, measureSpecs, measureStateBaseCol,
+                        ignoreCaseFlags, partGroups, context.Component.Name);
+                }
+
+                foreach (var (key, accs) in partGroups)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    WriteGroupRow(outBatch, key, accs, groupSpecs, measureSpecs, context.Component.Name);
+                    totalEmitted++;
+                    if (outBatch.IsFull)
+                    {
+                        await primaryOut.WriteBatchAsync(outBatch, cancellationToken).ConfigureAwait(false);
+                        outBatch = new PipelineBatch(outSchema, batchCap);
+                    }
+                }
+            }
+
+            outBatch.EndOfRowset = true;
+            await primaryOut.WriteBatchAsync(outBatch, cancellationToken).ConfigureAwait(false);
+            return totalEmitted;
+        }
+        finally
+        {
+            foreach (var part in partialStatePartitions)
+            {
+                try { part?.Dispose(); } catch { }
+            }
+        }
+    }
 }

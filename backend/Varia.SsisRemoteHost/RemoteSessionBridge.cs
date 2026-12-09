@@ -1777,6 +1777,16 @@ public sealed class RemoteSessionBridge
                 return ("SESSION0_UNSUPPORTED", "Tier 2A WinForms streaming requires interactive user-session mode; Windows Services run in Session 0.");
         }
 
+        // Strict security boundary: Tier 2A embedded WinForms streaming and service-hosted RPCs
+        // (validate, execute, metadataRefresh, extensionInspect) MUST NEVER accept UserKey (DPAPI) forwarding.
+        // Only Tier 2B RDS RemoteApp (/v2/winforms/remoteapp/sessions) may opt into allowUserKey inside the user's RDS session.
+        if (parameters.TryGetValue("allowUserKey", out var allowUserKeyObj) && allowUserKeyObj is true)
+        {
+            return (
+                "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                "DPAPI UserKey (ProtectionLevel=1/4) forwarding is not permitted over service-hosted RPCs or Tier 2A embedded WinForms streaming; use local Windows SSIS or Tier 2B RDS RemoteApp (Windows AD user session).");
+        }
+
         if (parameters.TryGetValue("packageEntryName", out var entryObj) && entryObj is string entryStr && !string.IsNullOrWhiteSpace(entryStr))
             packageName = Path.GetFileName(entryStr.Trim());
         else if (parameters.TryGetValue("packagePath", out var pkgPathObj) && pkgPathObj is string pkgPathStr && !string.IsNullOrWhiteSpace(pkgPathStr))

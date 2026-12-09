@@ -15,18 +15,108 @@ internal static class TsqlCatalog
     [
         "SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "DECLARE", "SET",
         "CREATE", "ALTER", "DROP", "TRUNCATE", "EXEC", "EXECUTE", "USE",
-        "BEGIN", "IF", "ELSE", "WHILE", "BREAK", "CONTINUE", "RETURN",
-        "TRY", "THROW", "RAISERROR", "PRINT", "WAITFOR",
-        "COMMIT", "ROLLBACK", "SAVE", "GRANT", "REVOKE", "DENY", "GO"
+        "BEGIN", "IF", "ELSE", "WHILE", "COMMIT", "ROLLBACK", "BREAK", "CONTINUE", "RETURN",
+        "TRY", "THROW", "RAISERROR", "PRINT", "WAITFOR", "FETCH", "OPEN", "CLOSE", "DEALLOCATE", "GOTO",
+        "SAVE", "GRANT", "REVOKE", "DENY", "GO"
     ];
 
     internal static readonly IReadOnlyList<string> AfterFromTableKeywords =
     [
         "AS", "ON", "INNER JOIN", "LEFT JOIN", "LEFT OUTER JOIN", "RIGHT JOIN", "RIGHT OUTER JOIN",
         "FULL OUTER JOIN", "CROSS JOIN", "CROSS APPLY", "OUTER APPLY",
-        "WHERE", "GROUP BY", "HAVING", "ORDER BY", "PIVOT", "UNPIVOT",
-        "UNION", "UNION ALL", "INTERSECT", "EXCEPT", "WITH (NOLOCK)", "OPTION", "FOR JSON", "FOR XML"
+        "WHERE", "GROUP BY", "HAVING", "ORDER BY", "UNION", "UNION ALL", "INTERSECT", "EXCEPT", "PIVOT", "UNPIVOT", "WITH (NOLOCK)", "OPTION", "FOR JSON", "FOR XML"
     ];
+
+    /// <summary>What can follow a column's type in a table's definition (`CREATE TABLE t (a INT |`).</summary>
+    internal static readonly IReadOnlyList<string> ColumnOptionKeywords =
+    [
+        "NULL", "NOT NULL", "DEFAULT", "IDENTITY", "PRIMARY KEY", "UNIQUE", "REFERENCES", "FOREIGN KEY", "CONSTRAINT", "CHECK",
+        "COLLATE", "SPARSE", "ROWGUIDCOL", "MASKED WITH", "GENERATED ALWAYS AS", "INDEX", "FILESTREAM", "ENCRYPTED WITH",
+        "PERSISTED", "CLUSTERED", "NONCLUSTERED"
+    ];
+
+    /// <summary>What can follow a column's type in `ALTER TABLE t ALTER COLUMN a INT |`.</summary>
+    internal static readonly IReadOnlyList<string> AlterColumnOptionKeywords = ["NULL", "NOT NULL", "COLLATE", "SPARSE"];
+
+    /// <summary>A MERGE's actions after `WHEN [NOT] MATCHED ... THEN`.</summary>
+    internal static readonly IReadOnlyList<string> MergeActionKeywords = ["UPDATE SET", "DELETE", "INSERT"];
+
+    /// <summary>A DML trigger's events after FOR, AFTER or INSTEAD OF.</summary>
+    internal static readonly IReadOnlyList<string> TriggerEventKeywords = ["INSERT", "UPDATE", "DELETE"];
+
+    /// <summary>A query's set operators, after a finished value in a SELECT statement.</summary>
+    internal static readonly IReadOnlyList<string> SetOperatorKeywords = ["UNION", "UNION ALL", "EXCEPT", "INTERSECT"];
+
+    /// <summary>What follows UNION, and what follows UNION ALL, EXCEPT or INTERSECT.</summary>
+    internal static readonly IReadOnlyList<string> UnionOperandKeywords = ["ALL", "SELECT"];
+    internal static readonly IReadOnlyList<string> SetOperandKeywords = ["SELECT"];
+
+    /// <summary>An INSERT's source after its target and column list.</summary>
+    internal static readonly IReadOnlyList<string> InsertSourceKeywords = ["VALUES", "SELECT", "DEFAULT VALUES", "EXEC", "EXECUTE", "OUTPUT", "WITH"];
+
+    /// <summary>What follows `OFFSET n ROWS` on its line.</summary>
+    internal static readonly IReadOnlyList<string> OffsetTailKeywords = ["FETCH", "OPTION", "FOR JSON", "FOR XML"];
+
+    /// <summary>A cursor FETCH's direction, or FROM.</summary>
+    internal static readonly IReadOnlyList<string> CursorFetchKeywords = ["NEXT", "PRIOR", "FIRST", "LAST", "ABSOLUTE", "RELATIVE", "FROM"];
+
+    /// <summary>An INSERT's sources after an OUTPUT clause with no INTO yet.</summary>
+    internal static readonly IReadOnlyList<string> OutputInsertSourceKeywords = ["INTO", "VALUES", "SELECT", "DEFAULT VALUES", "EXEC", "EXECUTE", "WITH"];
+
+    /// <summary>A permission after GRANT, DENY or REVOKE.</summary>
+    internal static readonly IReadOnlyList<string> PermissionKeywords =
+        ["SELECT", "INSERT", "UPDATE", "DELETE", "EXECUTE", "REFERENCES", "ALTER", "CONTROL", "VIEW DEFINITION", "TAKE OWNERSHIP", "IMPERSONATE", "ALL",
+         "CREATE TABLE", "CREATE VIEW", "CREATE PROCEDURE", "CREATE FUNCTION", "CREATE SCHEMA", "VIEW DATABASE STATE", "VIEW SERVER STATE", "SHOWPLAN"];
+
+    /// <summary>A query hint inside `OPTION (`.</summary>
+    internal static readonly IReadOnlyList<string> QueryHintKeywords =
+        ["RECOMPILE", "MAXDOP", "OPTIMIZE FOR", "OPTIMIZE FOR UNKNOWN", "HASH JOIN", "MERGE JOIN", "LOOP JOIN", "HASH GROUP", "ORDER GROUP", "FORCE ORDER",
+         "FAST", "MAXRECURSION", "KEEPFIXED PLAN", "KEEP PLAN", "USE HINT", "QUERYTRACEON", "NO_PERFORMANCE_SPOOL", "HASH UNION", "MERGE UNION", "CONCAT UNION",
+         "FORCESEEK", "FORCESCAN", "LABEL", "PARAMETERIZATION SIMPLE", "PARAMETERIZATION FORCED", "ROBUST PLAN", "EXPAND VIEWS", "MIN_GRANT_PERCENT", "MAX_GRANT_PERCENT"];
+
+    /// <summary>A session option after a statement's first SET.</summary>
+    internal static readonly IReadOnlyList<string> SetOptionKeywords =
+        ["NOCOUNT", "XACT_ABORT", "ANSI_NULLS", "QUOTED_IDENTIFIER", "ANSI_PADDING", "ANSI_WARNINGS", "ARITHABORT", "CONCAT_NULL_YIELDS_NULL",
+         "NUMERIC_ROUNDABORT", "STATISTICS", "SHOWPLAN_XML", "SHOWPLAN_TEXT", "SHOWPLAN_ALL", "TRANSACTION ISOLATION LEVEL", "IDENTITY_INSERT",
+         "DEADLOCK_PRIORITY", "LOCK_TIMEOUT", "DATEFIRST", "DATEFORMAT", "LANGUAGE", "ROWCOUNT", "TEXTSIZE", "IMPLICIT_TRANSACTIONS", "FMTONLY",
+         "NOEXEC", "PARSEONLY", "FORCEPLAN", "CONTEXT_INFO", "QUERY_GOVERNOR_COST_LIMIT", "CURSOR_CLOSE_ON_COMMIT", "ANSI_DEFAULTS", "ANSI_NULL_DFLT_ON",
+         "ANSI_NULL_DFLT_OFF"];
+
+    /// <summary>A database option after `ALTER DATABASE db SET`.</summary>
+    /// <summary>CREATE and ALTER LOGIN's WITH options.</summary>
+    internal static readonly IReadOnlyList<string> LoginOptionKeywords =
+        ["PASSWORD", "DEFAULT_DATABASE", "DEFAULT_LANGUAGE", "CHECK_EXPIRATION", "CHECK_POLICY", "CREDENTIAL", "NO CREDENTIAL", "SID", "NAME"];
+
+    /// <summary>ALTER DATABASE SCOPED CONFIGURATION SET's options.</summary>
+    internal static readonly IReadOnlyList<string> ScopedConfigurationKeywords =
+    [
+        "MAXDOP", "LEGACY_CARDINALITY_ESTIMATION", "PARAMETER_SNIFFING", "QUERY_OPTIMIZER_HOTFIXES", "IDENTITY_CACHE",
+        "OPTIMIZE_FOR_AD_HOC_WORKLOADS", "LAST_QUERY_PLAN_STATS", "LIGHTWEIGHT_QUERY_PROFILING", "BATCH_MODE_ON_ROWSTORE",
+        "BATCH_MODE_ADAPTIVE_JOINS", "BATCH_MODE_MEMORY_GRANT_FEEDBACK", "INTERLEAVED_EXECUTION_TVF", "TSQL_SCALAR_UDF_INLINING",
+        "XTP_PROCEDURE_EXECUTION_STATISTICS", "XTP_QUERY_EXECUTION_STATISTICS", "ELEVATE_ONLINE", "ELEVATE_RESUMABLE",
+        "VERBOSE_TRUNCATION_WARNINGS", "ACCELERATED_PLAN_FORCING", "ASYNC_STATS_UPDATE_WAIT_AT_LOW_PRIORITY",
+    ];
+
+    internal static readonly IReadOnlyList<string> DatabaseOptionKeywords =
+        ["RECOVERY", "READ_ONLY", "READ_WRITE", "SINGLE_USER", "MULTI_USER", "RESTRICTED_USER", "ONLINE", "OFFLINE", "EMERGENCY", "COMPATIBILITY_LEVEL",
+         "AUTO_CLOSE", "AUTO_SHRINK", "AUTO_CREATE_STATISTICS", "AUTO_UPDATE_STATISTICS", "AUTO_UPDATE_STATISTICS_ASYNC", "QUERY_STORE",
+         "ALLOW_SNAPSHOT_ISOLATION", "READ_COMMITTED_SNAPSHOT", "PAGE_VERIFY", "TRUSTWORTHY", "ENCRYPTION", "CHANGE_TRACKING", "PARAMETERIZATION",
+         "ACCELERATED_DATABASE_RECOVERY", "DELAYED_DURABILITY", "TARGET_RECOVERY_TIME", "CONTAINMENT", "DB_CHAINING", "ANSI_NULLS", "QUOTED_IDENTIFIER"];
+
+    /// <summary>A MERGE's `THEN INSERT (a)` source.</summary>
+    internal static readonly IReadOnlyList<string> MergeInsertSourceKeywords = ["VALUES", "DEFAULT VALUES"];
+
+    /// <summary>What follows OFFSET's or FETCH's row count.</summary>
+    internal static readonly IReadOnlyList<string> RowCountKeywords = ["ROWS", "ROW"];
+
+    /// <summary>A foreign key's events after `REFERENCES t (a) ON`.</summary>
+    internal static readonly IReadOnlyList<string> ReferentialEventKeywords = ["DELETE", "UPDATE"];
+
+    /// <summary>A foreign key's actions after `ON DELETE` or `ON UPDATE`.</summary>
+    internal static readonly IReadOnlyList<string> ReferentialActionKeywords = ["CASCADE", "NO ACTION", "SET NULL", "SET DEFAULT"];
+
+    /// <summary>The table type a declared variable or a function's returned table may take.</summary>
+    internal static readonly IReadOnlyList<string> TableTypeKeywords = ["TABLE"];
 
     internal static readonly IReadOnlyList<string> ExpressionKeywords =
     [

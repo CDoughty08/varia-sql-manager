@@ -322,30 +322,30 @@ public static class PipelineTypeConverter
                 }
 
                 case SsisDataTypeKind.I1:
-                    return ConversionOutcome.Ok(raw is SqlDecimal sdI1 ? Convert.ToSByte((decimal)sdI1) : Convert.ToSByte(raw, CultureInfo.InvariantCulture));
+                    return ConversionOutcome.Ok(raw is sbyte vI1 ? vI1 : raw is SqlDecimal sdI1 ? Convert.ToSByte((decimal)sdI1) : Convert.ToSByte(raw, CultureInfo.InvariantCulture));
                 case SsisDataTypeKind.I2:
-                    return ConversionOutcome.Ok(raw is SqlDecimal sdI2 ? Convert.ToInt16((decimal)sdI2) : Convert.ToInt16(raw, CultureInfo.InvariantCulture));
+                    return ConversionOutcome.Ok(raw is short vI2 ? vI2 : raw is SqlDecimal sdI2 ? Convert.ToInt16((decimal)sdI2) : Convert.ToInt16(raw, CultureInfo.InvariantCulture));
                 case SsisDataTypeKind.I4:
-                    return ConversionOutcome.Ok(raw is SqlDecimal sdI4 ? Convert.ToInt32((decimal)sdI4) : Convert.ToInt32(raw, CultureInfo.InvariantCulture));
+                    return ConversionOutcome.Ok(raw is int vI4 ? vI4 : raw is SqlDecimal sdI4 ? Convert.ToInt32((decimal)sdI4) : Convert.ToInt32(raw, CultureInfo.InvariantCulture));
                 case SsisDataTypeKind.I8:
-                    return ConversionOutcome.Ok(raw is SqlDecimal sdI8 ? Convert.ToInt64((decimal)sdI8) : Convert.ToInt64(raw, CultureInfo.InvariantCulture));
+                    return ConversionOutcome.Ok(raw is long vI8 ? vI8 : raw is int vI8FromI4 ? (long)vI8FromI4 : raw is SqlDecimal sdI8 ? Convert.ToInt64((decimal)sdI8) : Convert.ToInt64(raw, CultureInfo.InvariantCulture));
                 case SsisDataTypeKind.UI1:
-                    return ConversionOutcome.Ok(raw is SqlDecimal sdU1 ? Convert.ToByte((decimal)sdU1) : Convert.ToByte(raw, CultureInfo.InvariantCulture));
+                    return ConversionOutcome.Ok(raw is byte vU1 ? vU1 : raw is SqlDecimal sdU1 ? Convert.ToByte((decimal)sdU1) : Convert.ToByte(raw, CultureInfo.InvariantCulture));
                 case SsisDataTypeKind.UI2:
-                    return ConversionOutcome.Ok(raw is SqlDecimal sdU2 ? Convert.ToUInt16((decimal)sdU2) : Convert.ToUInt16(raw, CultureInfo.InvariantCulture));
+                    return ConversionOutcome.Ok(raw is ushort vU2 ? vU2 : raw is SqlDecimal sdU2 ? Convert.ToUInt16((decimal)sdU2) : Convert.ToUInt16(raw, CultureInfo.InvariantCulture));
                 case SsisDataTypeKind.UI4:
-                    return ConversionOutcome.Ok(raw is SqlDecimal sdU4 ? Convert.ToUInt32((decimal)sdU4) : Convert.ToUInt32(raw, CultureInfo.InvariantCulture));
+                    return ConversionOutcome.Ok(raw is uint vU4 ? vU4 : raw is SqlDecimal sdU4 ? Convert.ToUInt32((decimal)sdU4) : Convert.ToUInt32(raw, CultureInfo.InvariantCulture));
                 case SsisDataTypeKind.UI8:
-                    return ConversionOutcome.Ok(raw is SqlDecimal sdU8 ? Convert.ToUInt64((decimal)sdU8) : Convert.ToUInt64(raw, CultureInfo.InvariantCulture));
+                    return ConversionOutcome.Ok(raw is ulong vU8 ? vU8 : raw is SqlDecimal sdU8 ? Convert.ToUInt64((decimal)sdU8) : Convert.ToUInt64(raw, CultureInfo.InvariantCulture));
                 case SsisDataTypeKind.R4:
                 {
-                    var f = raw is SqlDecimal sdF ? (float)sdF.ToDouble() : Convert.ToSingle(raw, CultureInfo.InvariantCulture);
+                    var f = raw is float vR4 ? vR4 : raw is SqlDecimal sdF ? (float)sdF.ToDouble() : Convert.ToSingle(raw, CultureInfo.InvariantCulture);
                     if (!float.IsFinite(f)) return ConversionOutcome.Fail(ErrorDispositionEngine.ConversionErrorCode, "Non-finite DT_R4 value.");
                     return ConversionOutcome.Ok(f);
                 }
                 case SsisDataTypeKind.R8:
                 {
-                    var d = raw is SqlDecimal sdD ? sdD.ToDouble() : Convert.ToDouble(raw, CultureInfo.InvariantCulture);
+                    var d = raw is double vR8 ? vR8 : raw is SqlDecimal sdD ? sdD.ToDouble() : Convert.ToDouble(raw, CultureInfo.InvariantCulture);
                     if (!double.IsFinite(d)) return ConversionOutcome.Fail(ErrorDispositionEngine.ConversionErrorCode, "Non-finite DT_R8 value.");
                     return ConversionOutcome.Ok(d);
                 }
@@ -362,21 +362,29 @@ public static class PipelineTypeConverter
                     }
                     else if (raw is string strVal)
                     {
-                        var trimmed = strVal.Trim();
-                        // Try SqlDecimal.Parse FIRST to preserve full 29-38 digit precision without C# decimal 28-digit rounding!
-                        try
+                        var trimmedSpan = strVal.AsSpan().Trim();
+                        // Fast path: <= 27 chars fits lossless in C# decimal without exception-driven SqlDecimal.Parse fallback.
+                        if (trimmedSpan.Length <= 27 && decimal.TryParse(trimmedSpan, NumberStyles.Number, CultureInfo.InvariantCulture, out var fastDec))
                         {
-                            sd = SqlDecimal.Parse(trimmed);
+                            sd = new SqlDecimal(fastDec);
                         }
-                        catch (Exception ex) when (ex is FormatException or OverflowException or SqlTypeException)
+                        else
                         {
-                            if (decimal.TryParse(trimmed, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedDec))
+                            var trimmed = trimmedSpan.Length == strVal.Length ? strVal : trimmedSpan.ToString();
+                            try
                             {
-                                sd = new SqlDecimal(parsedDec);
+                                sd = SqlDecimal.Parse(trimmed);
                             }
-                            else
+                            catch (Exception ex) when (ex is FormatException or OverflowException or SqlTypeException)
                             {
-                                throw;
+                                if (decimal.TryParse(trimmed, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedDec))
+                                {
+                                    sd = new SqlDecimal(parsedDec);
+                                }
+                                else
+                                {
+                                    throw;
+                                }
                             }
                         }
                     }
@@ -396,7 +404,10 @@ public static class PipelineTypeConverter
                         targetType.Kind == SsisDataTypeKind.Cy ? 4 : (targetType.Scale ?? 0),
                         0,
                         targetPrecision);
-                    sd = SqlDecimal.ConvertToPrecScale(sd, targetPrecision, targetScale);
+                    if (sd.Precision != targetPrecision || sd.Scale != targetScale)
+                    {
+                        sd = SqlDecimal.ConvertToPrecScale(sd, targetPrecision, targetScale);
+                    }
                     return ConversionOutcome.Ok(sd);
                 }
 
@@ -605,8 +616,160 @@ public sealed class PipelineColumnBuffer
         }
     }
 
+    private bool _isShared;
+
     public PipelineColumnDef Column { get; }
     public int Capacity { get; }
+
+    private PipelineColumnBuffer(PipelineColumnDef column, PipelineColumnBuffer sharedBacking)
+    {
+        Column = column;
+        Capacity = sharedBacking.Capacity;
+        _isShared = true;
+        sharedBacking._isShared = true;
+        _nullBitmap = sharedBacking._nullBitmap;
+        _bools = sharedBacking._bools;
+        _i1 = sharedBacking._i1;
+        _i2 = sharedBacking._i2;
+        _i4 = sharedBacking._i4;
+        _i8 = sharedBacking._i8;
+        _ui1 = sharedBacking._ui1;
+        _ui2 = sharedBacking._ui2;
+        _ui4 = sharedBacking._ui4;
+        _ui8 = sharedBacking._ui8;
+        _r4 = sharedBacking._r4;
+        _r8 = sharedBacking._r8;
+        _decimals = sharedBacking._decimals;
+        _dateTimes = sharedBacking._dateTimes;
+        _dateTimeOffsets = sharedBacking._dateTimeOffsets;
+        _timeSpans = sharedBacking._timeSpans;
+        _guids = sharedBacking._guids;
+        _strings = sharedBacking._strings;
+        _bytes = sharedBacking._bytes;
+        _objects = sharedBacking._objects;
+    }
+
+    /// <summary>Zero-copy metadata alias sharing this immutable column's backing array and NULL bitmap.</summary>
+    internal PipelineColumnBuffer ShareAs(PipelineColumnDef column)
+    {
+        _isShared = true;
+        return ReferenceEquals(column, Column) ? this : new PipelineColumnBuffer(column, this);
+    }
+
+    internal bool HasMatchingStorage(PipelineColumnBuffer other) =>
+        Column.DataType.Kind == other.Column.DataType.Kind
+        || (IsSameBackingFamily(Column.DataType.Kind, other.Column.DataType.Kind));
+
+    private static bool IsSameBackingFamily(SsisDataTypeKind a, SsisDataTypeKind b) =>
+        (a is SsisDataTypeKind.Cy or SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric
+            && b is SsisDataTypeKind.Cy or SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric)
+        || (a is SsisDataTypeKind.Str or SsisDataTypeKind.Wstr or SsisDataTypeKind.Text or SsisDataTypeKind.NText
+            && b is SsisDataTypeKind.Str or SsisDataTypeKind.Wstr or SsisDataTypeKind.Text or SsisDataTypeKind.NText)
+        || (a is SsisDataTypeKind.Date or SsisDataTypeKind.DbDate or SsisDataTypeKind.DbTimestamp or SsisDataTypeKind.DbTimestamp2 or SsisDataTypeKind.FileTime
+            && b is SsisDataTypeKind.Date or SsisDataTypeKind.DbDate or SsisDataTypeKind.DbTimestamp or SsisDataTypeKind.DbTimestamp2 or SsisDataTypeKind.FileTime);
+
+    internal ulong[] NullBitmap => _nullBitmap;
+    internal bool[]? BoolArray => _bools;
+    internal sbyte[]? I1Array => _i1;
+    internal short[]? I2Array => _i2;
+    internal int[]? I4Array => _i4;
+    internal long[]? I8Array => _i8;
+    internal byte[]? UI1Array => _ui1;
+    internal ushort[]? UI2Array => _ui2;
+    internal uint[]? UI4Array => _ui4;
+    internal ulong[]? UI8Array => _ui8;
+    internal float[]? R4Array => _r4;
+    internal double[]? R8Array => _r8;
+    internal SqlDecimal[]? DecimalArray => _decimals;
+    internal DateTime[]? DateTimeArray => _dateTimes;
+    internal DateTimeOffset[]? DateTimeOffsetArray => _dateTimeOffsets;
+    internal TimeSpan[]? TimeSpanArray => _timeSpans;
+    internal Guid[]? GuidArray => _guids;
+    internal string?[]? StringArray => _strings;
+    internal byte[]?[]? BytesArray => _bytes;
+
+    /// <summary>Bulk column copy using <see cref="Array.Copy"/> when source and destination have the same storage type.</summary>
+    internal void CopyRangeFrom(int dstStart, PipelineColumnBuffer source, int srcStart, int count)
+    {
+        if (count <= 0) return;
+        if (Column.DataType.Kind == source.Column.DataType.Kind)
+        {
+            if (dstStart == 0 && srcStart == 0)
+            {
+                var fullWords = count >> 6;
+                if (fullWords > 0)
+                {
+                    Array.Copy(source._nullBitmap, 0, _nullBitmap, 0, fullWords);
+                }
+                var remBits = count & 63;
+                if (remBits > 0)
+                {
+                    var mask = (1UL << remBits) - 1UL;
+                    _nullBitmap[fullWords] = (_nullBitmap[fullWords] & ~mask) | (source._nullBitmap[fullWords] & mask);
+                }
+            }
+            else
+            {
+                for (var i = 0; i < count; i++)
+                {
+                    if (source.IsNull(srcStart + i)) _nullBitmap[(dstStart + i) >> 6] |= 1UL << ((dstStart + i) & 63);
+                    else _nullBitmap[(dstStart + i) >> 6] &= ~(1UL << ((dstStart + i) & 63));
+                }
+            }
+
+            if (_i4 is not null) Array.Copy(source._i4!, srcStart, _i4, dstStart, count);
+            else if (_i8 is not null) Array.Copy(source._i8!, srcStart, _i8, dstStart, count);
+            else if (_strings is not null) Array.Copy(source._strings!, srcStart, _strings, dstStart, count);
+            else if (_decimals is not null) Array.Copy(source._decimals!, srcStart, _decimals, dstStart, count);
+            else if (_r8 is not null) Array.Copy(source._r8!, srcStart, _r8, dstStart, count);
+            else if (_dateTimes is not null) Array.Copy(source._dateTimes!, srcStart, _dateTimes, dstStart, count);
+            else if (_bools is not null) Array.Copy(source._bools!, srcStart, _bools, dstStart, count);
+            else if (_i2 is not null) Array.Copy(source._i2!, srcStart, _i2, dstStart, count);
+            else if (_i1 is not null) Array.Copy(source._i1!, srcStart, _i1, dstStart, count);
+            else if (_ui1 is not null) Array.Copy(source._ui1!, srcStart, _ui1, dstStart, count);
+            else if (_ui2 is not null) Array.Copy(source._ui2!, srcStart, _ui2, dstStart, count);
+            else if (_ui4 is not null) Array.Copy(source._ui4!, srcStart, _ui4, dstStart, count);
+            else if (_ui8 is not null) Array.Copy(source._ui8!, srcStart, _ui8, dstStart, count);
+            else if (_r4 is not null) Array.Copy(source._r4!, srcStart, _r4, dstStart, count);
+            else if (_dateTimeOffsets is not null) Array.Copy(source._dateTimeOffsets!, srcStart, _dateTimeOffsets, dstStart, count);
+            else if (_timeSpans is not null) Array.Copy(source._timeSpans!, srcStart, _timeSpans, dstStart, count);
+            else if (_guids is not null) Array.Copy(source._guids!, srcStart, _guids, dstStart, count);
+            else if (_bytes is not null) Array.Copy(source._bytes!, srcStart, _bytes, dstStart, count);
+            else if (_objects is not null) Array.Copy(source._objects!, srcStart, _objects, dstStart, count);
+            return;
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            CopyCellFrom(dstStart + i, source, srcStart + i);
+        }
+    }
+
+    internal long EstimateTotalBytes(int rowCount)
+    {
+        if (rowCount <= 0) return 0;
+        if (_strings is not null)
+        {
+            long sum = 0;
+            for (var r = 0; r < rowCount; r++)
+            {
+                var s = _strings[r];
+                sum += s is null ? 1 : 16 + s.Length * 2;
+            }
+            return sum;
+        }
+        if (_bytes is not null)
+        {
+            long sum = 0;
+            for (var r = 0; r < rowCount; r++)
+            {
+                var b = _bytes[r];
+                sum += b is null ? 1 : 16 + b.Length;
+            }
+            return sum;
+        }
+        return (long)rowCount * Column.EstimatedWidthBytes;
+    }
 
     public bool IsNull(int row) => (_nullBitmap[row >> 6] & (1UL << (row & 63))) != 0;
 
@@ -720,7 +883,7 @@ public sealed class PipelineColumnBuffer
 
     public void SetValueDirect(int row, object? value)
     {
-        if (value is null || value == DBNull.Value)
+        if (value is null || value == DBNull.Value || (value is SqlDecimal nullSd && nullSd.IsNull))
         {
             SetNull(row);
             return;
@@ -832,6 +995,89 @@ public sealed class PipelineColumnBuffer
         }
     }
 
+    internal bool HasAnyNulls(int rowCount)
+    {
+        var count = Math.Clamp(rowCount, 0, Capacity);
+        if (count == 0) return false;
+        var bm = _nullBitmap;
+        var fullWords = count >> 6;
+        for (var i = 0; i < fullWords; i++)
+        {
+            if (bm[i] != 0) return true;
+        }
+        var remBits = count & 63;
+        if (remBits > 0)
+        {
+            var mask = (1UL << remBits) - 1UL;
+            if ((bm[fullWords] & mask) != 0) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Column-major gather of selected row indices from <paramref name="source"/> into contiguous slots starting at <paramref name="dstOffset"/>.</summary>
+    internal void GatherFrom(int dstOffset, PipelineColumnBuffer source, ReadOnlySpan<int> srcRows, int sourceRowCount = -1)
+    {
+        var count = srcRows.Length;
+        if (count == 0) return;
+
+        if (Column.DataType.Kind != source.Column.DataType.Kind)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                CopyCellFrom(dstOffset + i, source, srcRows[i]);
+            }
+            return;
+        }
+
+        if (source.HasAnyNulls(sourceRowCount >= 0 ? sourceRowCount : source.Capacity))
+        {
+            for (var i = 0; i < count; i++)
+            {
+                if (source.IsNull(srcRows[i])) SetNull(dstOffset + i);
+                else ClearNullBit(dstOffset + i);
+            }
+        }
+        else
+        {
+            for (var i = 0; i < count; i++)
+            {
+                ClearNullBit(dstOffset + i);
+            }
+        }
+
+        switch (Column.DataType.Kind)
+        {
+            case SsisDataTypeKind.Bool: { var d = _bools!; var s = source._bools!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.I1: { var d = _i1!; var s = source._i1!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.I2: { var d = _i2!; var s = source._i2!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.I4: { var d = _i4!; var s = source._i4!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.I8: { var d = _i8!; var s = source._i8!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.UI1: { var d = _ui1!; var s = source._ui1!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.UI2: { var d = _ui2!; var s = source._ui2!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.UI4: { var d = _ui4!; var s = source._ui4!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.UI8: { var d = _ui8!; var s = source._ui8!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.R4: { var d = _r4!; var s = source._r4!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.R8: { var d = _r8!; var s = source._r8!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.Cy or SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric:
+            { var d = _decimals!; var s = source._decimals!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.Date or SsisDataTypeKind.DbDate or SsisDataTypeKind.DbTimestamp
+                or SsisDataTypeKind.DbTimestamp2 or SsisDataTypeKind.FileTime:
+            { var d = _dateTimes!; var s = source._dateTimes!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.DbTimestampOffset:
+            { var d = _dateTimeOffsets!; var s = source._dateTimeOffsets!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.DbTime or SsisDataTypeKind.DbTime2:
+            { var d = _timeSpans!; var s = source._timeSpans!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.Guid:
+            { var d = _guids!; var s = source._guids!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.Str or SsisDataTypeKind.Wstr or SsisDataTypeKind.Text or SsisDataTypeKind.NText:
+            { var d = _strings!; var s = source._strings!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            case SsisDataTypeKind.Bytes or SsisDataTypeKind.Image:
+            { var d = _bytes!; var s = source._bytes!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+            default:
+            { var d = _objects!; var s = source._objects!; for (var i = 0; i < count; i++) d[dstOffset + i] = s[srcRows[i]]; return; }
+        }
+    }
+
     public int EstimateCellBytes(int row)
     {
         if (IsNull(row)) return 1;
@@ -840,8 +1086,22 @@ public sealed class PipelineColumnBuffer
         return Column.EstimatedWidthBytes;
     }
 
+    internal void ResetNullsAndRefs(int priorRowCount)
+    {
+        var count = Math.Clamp(priorRowCount, 0, Capacity);
+        if (count <= 0) return;
+        var fullWords = count >> 6;
+        for (var i = 0; i < fullWords; i++) _nullBitmap[i] = ulong.MaxValue;
+        var remBits = count & 63;
+        if (remBits > 0) _nullBitmap[fullWords] |= (1UL << remBits) - 1UL;
+        if (_strings is not null) Array.Clear(_strings, 0, count);
+        if (_bytes is not null) Array.Clear(_bytes, 0, count);
+        if (_objects is not null) Array.Clear(_objects, 0, count);
+    }
+
     public void ClearSensitive(int rowCount)
     {
+        if (_isShared) return;
         var count = Math.Clamp(rowCount, 0, Capacity);
         if (_bytes is not null)
         {

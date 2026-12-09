@@ -42,6 +42,7 @@ export interface DataFlowToolboxProps {
   readonly extensionsLoading?: boolean
   readonly extensionsError?: string
   readonly onScanExtensions?: (forceRefresh?: boolean) => void
+  readonly width?: number
 }
 
 const categories: readonly SsisDataFlowToolboxCategory[] = ['Sources', 'Transforms', 'Destinations']
@@ -79,7 +80,8 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
   extensions,
   extensionsLoading = false,
   extensionsError = '',
-  onScanExtensions
+  onScanExtensions,
+  width
 }: DataFlowToolboxProps) {
   const gestures = useOptionalWorkbench()?.gestures ?? gesturesFor('win32')
   const [filter, setFilter] = useState('')
@@ -185,6 +187,7 @@ const DataFlowToolbox = memo(function DataFlowToolbox({
     ref={asideRef}
     className="ssis-toolbox"
     aria-label="SSIS Data Flow Toolbox"
+    style={width !== undefined ? { width: `${width}px` } : undefined}
     onKeyDown={event => {
       if (event.key === 'Escape' && openPopoverKey) {
         event.stopPropagation()

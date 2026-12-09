@@ -783,4 +783,58 @@ describe('the editor group service', () => {
     expect(prepareClose).toHaveBeenCalledTimes(1)
     expect(closeCancelled).toHaveBeenCalledTimes(1)
   })
+
+  it('accepts generic EditorGroupDocuments with custom canPopOut and enforces global editor popout window cap', () => {
+    const docs = [
+      { id: 'pkg-1', pinned: false },
+      { id: 'pkg-2', pinned: false },
+      { id: 'locked-1', pinned: false }
+    ]
+    let globalWindows = 0
+    const groups = new EditorGroupService(
+      {
+        getSnapshot: () => ({ documents: docs, activeId: 'pkg-1' }),
+        get: id => docs.find(item => item.id === id),
+        move: () => {},
+        canPopOut: id => id !== 'locked-1'
+      },
+      { globalEditorWindowCount: () => globalWindows }
+    )
+    const host: EditorGroupHost = {
+      move: vi.fn(),
+      focusGroup: vi.fn(),
+      join: vi.fn(),
+      capture: vi.fn(() => undefined),
+      restore: vi.fn(),
+      focusedDocument: vi.fn(() => undefined),
+      focusTab: vi.fn()
+    }
+    groups.attach(host)
+    groups.update({
+      groups: [
+        { id: 'main:1', documents: ['pkg-1', 'locked-1'], active: 'pkg-1' },
+        { id: 'win-1:1', windowId: 'win-1', documents: ['pkg-2'], active: 'pkg-2' }
+      ],
+      activeGroup: 'main:1'
+    })
+
+    // Custom canPopOut controls both popOut and cross-window move eligibility.
+    expect(groups.canPopOut('pkg-1')).toBe(true)
+    expect(groups.canPopOut('locked-1')).toBe(false)
+    expect(groups.canPopOut('pkg-1', { wholeGroup: true })).toBe(false)
+    expect(groups.canMoveToGroup('locked-1', 1)).toBe(true) // splits in Main instead of moving to popout
+    groups.moveToWindow('locked-1', 'win-1')
+    expect(host.move).not.toHaveBeenCalled()
+
+    // Global 16-window cap across workspaces blocks popping out even when this workspace only has 1 popout.
+    globalWindows = editorGroupLimits.windows - 1
+    expect(groups.globalWindowCount()).toBe(editorGroupLimits.windows - 1)
+    expect(groups.canPopOut('pkg-1')).toBe(true)
+    globalWindows = editorGroupLimits.windows
+    expect(groups.globalWindowCount()).toBe(editorGroupLimits.windows)
+    expect(groups.canPopOut('pkg-1')).toBe(false)
+    groups.popOut('pkg-1')
+    expect(host.move).not.toHaveBeenCalled()
+    groups.dispose()
+  })
 })

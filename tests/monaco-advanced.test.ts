@@ -63,7 +63,7 @@ describe('Monaco Advanced editor options', () => {
     expect(monaco.lineNumbers).toBe('on')
     expect(monaco.renderWhitespace).toBe('none')
     expect(monaco.renderLineHighlight).toBe('line')
-    expect(monaco.acceptSuggestionOnEnter).toBe('off')
+    expect(monaco.acceptSuggestionOnEnter).toBe('smart')
     expect(monaco.wordBasedSuggestions).toBe('off')
     expect(monaco.find).toEqual({ autoFindInSelection: 'multiline', seedSearchStringFromSelection: 'selection', loop: true, addExtraSpaceOnTop: false })
     options.dispose()
@@ -124,7 +124,7 @@ describe('Monaco Advanced editor options', () => {
       'textEditor.monaco.autoSurround': 'brackets',
       'textEditor.monaco.autoIndent': 'full',
       'textEditor.monaco.emptySelectionClipboard': false,
-      'textEditor.monaco.acceptSuggestionOnEnter': 'smart',
+      'textEditor.monaco.acceptSuggestionOnEnter': 'on',
       'textEditor.monaco.wordBasedSuggestions': 'currentDocument',
       'textEditor.monaco.findLoop': false,
       'textEditor.monaco.autoFindInSelection': 'always'
@@ -166,7 +166,7 @@ describe('Monaco Advanced editor options', () => {
     expect(latest.autoSurround).toBe('brackets')
     expect(latest.autoIndent).toBe('full')
     expect(latest.emptySelectionClipboard).toBe(false)
-    expect(latest.acceptSuggestionOnEnter).toBe('smart')
+    expect(latest.acceptSuggestionOnEnter).toBe('on')
     expect(latest.wordBasedSuggestions).toBe('currentDocument')
     expect(latest.find).toEqual({ autoFindInSelection: 'always', seedSearchStringFromSelection: 'selection', loop: false, addExtraSpaceOnTop: false })
 

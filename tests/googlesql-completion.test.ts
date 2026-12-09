@@ -465,6 +465,128 @@ describe('GoogleSQL scope reader', () => {
     expect(read('SELECT a-1abc.b| FROM t').site).toEqual({ kind: 'none' })
     expect(read('SELECT t.x-1abc| FROM t').site).toEqual({ kind: 'expression' })
     expect(read('SELECT gcp-123abc| FROM t').site).toEqual({ kind: 'expression' })
+    // A word after a complete select item is its alias or a keyword (Enter keeps a new alias, suggest-enter.ts).
+    for (const sql of ['SELECT COUNT(*) n|', 'SELECT a.b x|', 'SELECT DISTINCT a b|', "SELECT 'x' label|", 'SELECT a, NULL n|', 'SELECT CASE WHEN a THEN 1 END s|', 'SELECT (SELECT a b|', 'SELECT [1, 2] arr|', 'SELECT x[OFFSET(0)] v|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'expression', selectItemEnd: true })
+    for (const sql of ['SELECT a x y|', 'SELECT x|', 'SELECT a + b|', 'SELECT a, b|', 'SELECT a FROM t WHERE b c|', 'SELECT CASE WHEN a THEN b E|', 'SELECT a AS b c|', 'SELECT f(a b|', 'SELECT x[0] v w|'])
+      expect(read(sql).site, sql).not.toEqual({ kind: 'expression', selectItemEnd: true })
+    // Only a data type goes after a declared variable and a column's name in a table's definition.
+    for (const sql of ['DECLARE x in|', 'DECLARE x, y in|', 'CREATE TABLE d.t (a in|', 'CREATE TABLE d.t (a INT64, b in|', 'SELECT CAST(x AS in|',
+      'ALTER TABLE d.t ADD COLUMN c in|', 'ALTER TABLE d.t ADD COLUMN IF NOT EXISTS c in|', 'ALTER TABLE d.t ADD COLUMN a INT64, ADD COLUMN c in|',
+      'ALTER TABLE d.t ALTER COLUMN c SET DATA TYPE in|', 'CREATE FUNCTION d.f(x INT64) RETURNS in|', 'CREATE TEMP FUNCTION f(x in|',
+      'CREATE FUNCTION d.f(x INT64, y in|', 'CREATE PROCEDURE d.p(OUT x in|', 'CREATE PROCEDURE d.p(a INT64, INOUT x in|',
+      'DECLARE s STRUCT<a in|', 'CREATE TABLE d.t (s STRUCT<a INT64, b in|', 'SELECT CAST(x AS STRUCT<a STRUCT<b INT64>, c in|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'castType' })
+    for (const sql of ['SELECT x in|', 'DECLARE x INT64 DEFAULT 1 + y|', 'CREATE TABLE d.t (a|', 'SELECT f(a b|', 'CALL d.p(x in|',
+      'SELECT d.f(x in|', 'ALTER TABLE d.t ADD COLUMN c|', 'INSERT INTO d.t (a, b in|', 'SELECT a < b, c in|', 'CREATE FUNCTION d.f(x|'])
+      expect(read(sql).site, sql).not.toEqual({ kind: 'castType' })
+    // A new column's name goes first in a table's definition, after its commas and after ADD COLUMN.
+    for (const [sql, columnName] of [['CREATE TABLE d.t (co|', 'definition'], ['CREATE TABLE IF NOT EXISTS d.t (id INT64, co|', 'definition'], ['CREATE TABLE d.t (id INT64, co|', 'definition'],
+      ['ALTER TABLE d.t ADD COLUMN co|', 'added'], ['ALTER TABLE d.t ADD COLUMN IF NOT EXISTS co|', 'added'],
+      ['CREATE FUNCTION d.f(co|', 'parameter'], ['CREATE FUNCTION d.f(x INT64, co|', 'parameter'], ['CREATE PROCEDURE d.p(OUT co|', 'parameter'],
+      ['ALTER TABLE d.t RENAME TO ne|', 'renamed'], ['ALTER TABLE d.t RENAME COLUMN a TO co|', 'renamed'],
+      ['CREATE TABLE d.t OPTIONS(de|', 'option'], ['ALTER TABLE d.t SET OPTIONS(ex|', 'option'], ["CREATE TABLE d.t OPTIONS(description = 'x', la|", 'option']] as const)
+      expect(read(sql).site, sql).toEqual({ kind: 'expression', columnName })
+    for (const sql of ['INSERT INTO d.t (a, co|', 'SELECT f(a, co|', 'CREATE TABLE d.t (id INT64 co|', 'CALL d.p(co|', 'SELECT CAST(a AS STRING) TO|',
+      'CREATE TABLE d.t OPTIONS(description = de|'])
+      expect(read(sql).site, sql).not.toMatchObject({ columnName: expect.anything() })
+    // After a column's type only its options can come; after NOT, NULL; after a declared variable's type, DEFAULT.
+    const options = ['NOT NULL', 'DEFAULT', 'OPTIONS', 'COLLATE', 'PRIMARY KEY', 'REFERENCES']
+    for (const sql of ['CREATE TABLE d.t (a INT64 de|', 'CREATE TABLE d.t (id INT64, a STRING co|', 'CREATE TABLE d.t (a ARRAY<STRUCT<x INT64, y STRING>> o|',
+      'CREATE TABLE d.t (a NUMERIC(10, 2) de|', "CREATE TABLE d.t (a INT64 DEFAULT 0 OPTIONS(description = 'x') co|", 'ALTER TABLE d.t ADD COLUMN a STRING co|',
+      'ALTER TABLE d.t ADD COLUMN IF NOT EXISTS a INT64 de|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords: options })
+    expect(read('CREATE TABLE d.t (a INT64 NOT nu|').site).toEqual({ kind: 'keywords', keywords: ['NULL'] })
+    expect(read('DECLARE x INT64 de|').site).toEqual({ kind: 'keywords', keywords: ['DEFAULT'] })
+    for (const sql of ['CREATE TABLE d.t (a INT64 DEFAULT co|', 'CREATE TABLE d.t (a INT64 DEFAULT 1 + co|', 'CREATE TABLE d.t (a INT64) pa|', 'SELECT a FROM t WHERE x co|',
+      'INSERT INTO d.t (a b|', 'SELECT f(a b|', 'CREATE TABLE d.t (a|', 'UPDATE t SET a = b c|', 'CREATE TABLE d.t (a INT64, PRIMARY KEY no|',
+      'DECLARE a INT64 DEFAULT 1 de|'])
+      expect(read(sql).site, sql).not.toMatchObject({ kind: 'keywords' })
+    // After a table constraint's column list, ENFORCED or NOT ENFORCED; after its NOT, ENFORCED.
+    for (const sql of ['CREATE TABLE d.t (a INT64, PRIMARY KEY (a) no|', 'CREATE TABLE d.t (a INT64, FOREIGN KEY (a) REFERENCES d.u(a) en|',
+      'CREATE TABLE d.t (a INT64, CONSTRAINT pk PRIMARY KEY (a) en|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords: ['NOT ENFORCED', 'ENFORCED'] })
+    for (const sql of ['CREATE TABLE d.t (a INT64, PRIMARY KEY (a) NOT en|', 'CREATE TABLE d.t (a INT64, FOREIGN KEY (a) REFERENCES d.u(a) NOT en|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords: ['ENFORCED'] })
+    expect(read('ALTER TABLE d.t ADD PRIMARY KEY (a) NOT en|').site).toEqual({ kind: 'keywords', keywords: ['ENFORCED'] })
+    expect(read('ALTER TABLE d.t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES d.u(a) en|').site).toEqual({ kind: 'keywords', keywords: ['NOT ENFORCED', 'ENFORCED'] })
+    expect(read('ALTER TABLE d.t ADD PRIMARY KEY no|').site).not.toMatchObject({ kind: 'keywords' })
+    // A FOREIGN KEY's column list is followed by REFERENCES, not ENFORCED.
+    for (const sql of ['CREATE TABLE d.t (a INT64, FOREIGN KEY (a) re|', 'ALTER TABLE d.t ADD CONSTRAINT fk FOREIGN KEY (a) re|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords: ['REFERENCES'] })
+    expect(read('CREATE TABLE d.t (a INT64, FOREIGN KEY (a) NOT en|').site).toEqual({ kind: 'keywords', keywords: [] })
+    // A column's own PRIMARY KEY and REFERENCES take ENFORCED or NOT ENFORCED; a table constraint's PRIMARY KEY needs its columns first.
+    for (const sql of ['CREATE TABLE d.t (a INT64 PRIMARY KEY no|', 'CREATE TABLE d.t (a INT64 REFERENCES d.u (a) en|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords: ['NOT ENFORCED', 'ENFORCED'] })
+    for (const sql of ['CREATE TABLE d.t (a INT64 PRIMARY KEY NOT en|', 'CREATE TABLE d.t (a INT64 REFERENCES d.u (a) NOT en|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords: ['ENFORCED'] })
+    expect(read('CREATE TABLE d.t (a INT64, CONSTRAINT pk PRIMARY KEY no|').site).not.toMatchObject({ kind: 'keywords' })
+    // Where only a name can go, nothing is listed, so Enter keeps the word.
+    for (const sql of ['CREATE SCHEMA lo|', 'DROP SCHEMA IF EXISTS lo|', 'CREATE SCHEMA IF NOT EXISTS ap|', 'ALTER TABLE sales.orders DROP COLUMN na|',
+      'ALTER TABLE d.t DROP COLUMN IF EXISTS co|', 'LEAVE er|', 'CONTINUE er|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords: [] })
+    // A window frame's keywords.
+    for (const [sql, keywords] of [
+      ['SELECT SUM(a) OVER (ORDER BY b ROWS be|', ['BETWEEN', 'UNBOUNDED PRECEDING', 'CURRENT ROW']],
+      ['SELECT SUM(a) OVER (ORDER BY b ROWS BETWEEN un|', ['UNBOUNDED PRECEDING', 'CURRENT ROW']],
+      ['SELECT SUM(a) OVER (ORDER BY b ROWS BETWEEN UNBOUNDED PRECEDING AND cu|', ['UNBOUNDED FOLLOWING', 'CURRENT ROW']],
+      ['SELECT SUM(a) OVER (ORDER BY b RANGE BETWEEN 2 pr|', ['PRECEDING', 'FOLLOWING']],
+      ['SELECT SUM(a) OVER (ORDER BY b ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ro|', ['ROW']]
+    ] as const)
+      expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords })
+    expect(read('SELECT ROUND(a, 2) ro|').site).not.toMatchObject({ kind: 'keywords' })
+    expect(read('SELECT SUM(a) OVER w FROM d.t WINDOW w AS (ORDER BY b ROWS be|').site).toEqual({ kind: 'keywords', keywords: ['BETWEEN', 'UNBOUNDED PRECEDING', 'CURRENT ROW'] })
+    // A label after a block's opener is a name too; ALTER TABLE's own words.
+    for (const sql of ['LOOP\nLEAVE lp|', 'BEGIN\nLEAVE lp|', 'WHILE TRUE DO\nBREAK lp|', 'outer_loop: LOOP\nLEAVE ou|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords: [] })
+    for (const sql of ['SELECT CASE WHEN o.id = 1 THEN break el|', 'SELECT CASE WHEN o.id = 1 THEN 1 ELSE leave en|'])
+      expect(read(sql).site, sql).not.toEqual({ kind: 'keywords', keywords: [] })
+    for (const sql of ['IF x THEN\nLEAVE lp|', 'IF x > 1 THEN SET y = 1; ELSE LEAVE ou|', 'LOOP IF x > 1 THEN BREAK ou|', 'BEGIN IF x > 1 THEN LEAVE ou|',
+      'FOR r IN (SELECT 1 a) DO IF r.a > 1 THEN CONTINUE ou|', 'LOOP\nCASE WHEN x > 1 THEN LEAVE ou|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords: [] })
+    expect(read('ALTER TABLE IF EXISTS orders DROP co|').site).toEqual({ kind: 'keywords', keywords: ['COLUMN', 'CONSTRAINT', 'PRIMARY KEY'] })
+    for (const sql of ['SELECT SUM(x) OVER (ORDER BY o.rows de|', 'SELECT SUM(x) OVER (PARTITION BY o.range, o.rows de|', 'WITH a AS (SELECT 1 x), b AS (SELECT x FROM a ORDER BY rows de|'])
+      expect(read(sql).site, sql).not.toEqual({ kind: 'keywords', keywords: [] })
+    for (const sql of ['SELECT SUM(a) OVER (PARTITION BY b ROWS be|', 'SELECT SUM(a) OVER (ROWS be|', 'SELECT SUM(a) OVER (w ROWS be|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords: ['BETWEEN', 'UNBOUNDED PRECEDING', 'CURRENT ROW'] })
+    expect(read('SELECT CASE WHEN a = 1 THEN CASE WHEN b = 2 THEN break el|').site).not.toEqual({ kind: 'keywords', keywords: [] })
+    expect(read('SELECT SUM(a) OVER w FROM d.t WINDOW v AS (ORDER BY a), w AS (ORDER BY b ROWS be|').site).toEqual({ kind: 'keywords', keywords: ['BETWEEN', 'UNBOUNDED PRECEDING', 'CURRENT ROW'] })
+    expect(read('ALTER TABLE t ALTER COLUMN name DROP de|').site).toEqual({ kind: 'keywords', keywords: ['DEFAULT', 'NOT NULL'] })
+    expect(read('ALTER TABLE sales.orders DROP co|').site).toEqual({ kind: 'keywords', keywords: ['COLUMN', 'CONSTRAINT', 'PRIMARY KEY'] })
+    expect(read('ALTER TABLE sales.orders ALTER COLUMN name SET da|').site).toEqual({ kind: 'keywords', keywords: ['DATA TYPE', 'DEFAULT', 'OPTIONS'] })
+    expect(read('ALTER TABLE sales.orders RENAME COLUMN IF EXISTS name TO dat|').site).toEqual({ kind: 'expression', columnName: 'renamed' })
+    // A MERGE's actions after WHEN [NOT] MATCHED ... THEN; a CASE's THEN is an expression's.
+    for (const sql of ['MERGE d.t USING d.s ON t.id = s.id WHEN MATCHED THEN up|', 'MERGE d.t USING d.s ON t.id = s.id WHEN NOT MATCHED BY TARGET AND s.x > 0 THEN in|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'keywords', keywords: ['UPDATE SET', 'DELETE', 'INSERT'] })
+    expect(read('MERGE d.t USING d.s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = CASE WHEN b THEN up|').site).not.toMatchObject({ kind: 'keywords' })
+    // An array's element is a type; a STRUCT's or table's first word is a field's name.
+    for (const sql of ['CREATE TABLE d.t (a ARRAY<st|', 'CREATE FUNCTION d.f() RETURNS TABLE<a INT64, b in|'])
+      expect(read(sql).site, sql).toEqual({ kind: 'castType' })
+    // DELETE without FROM names its table, as UPDATE does; MERGE's THEN DELETE names none.
+    expect(read('DELETE ord|').site).toMatchObject({ kind: 'object' })
+    expect(read('MERGE d.t USING d.s ON t.id = s.id WHEN MATCHED THEN DELETE wh|').site).not.toMatchObject({ kind: 'object' })
+    expect(read('IF x THEN DELETE or|').site).toMatchObject({ kind: 'object' })
+    // A table named returns is no function's header.
+    for (const sql of ['SELECT * FROM sales.returns in|', 'SELECT * FROM returns da|', 'INSERT INTO returns va|'])
+      expect(read(sql).site, sql).not.toEqual({ kind: 'castType' })
+    // What is open is read from the tokens: strings, `#` comments and arrays hide nothing, and a parenthesis is its own level.
+    const open = { caseOpen: true, mergeOpen: false, sortsFollow: false }
+    for (const sql of ['SELECT CASE WHEN a = 1 THEN 1 wh|', "SELECT 'C:\\\\Temp\\\\' AS p, CASE WHEN a = 1 THEN 1 wh|", "SELECT 'it\\'s', CASE WHEN a = 1 THEN 1 wh|",
+      "# it's fine\nSELECT CASE WHEN a = 1 THEN 1 wh|",
+      "SELECT '''it's''', CASE WHEN a = 1 THEN 1 wh|", 'SELECT [1, 2, CASE WHEN a = 1 THEN 1 wh|', 'SELECT t.end, CASE WHEN a = 1 THEN 1 wh|'])
+      expect(read(sql).blocks, sql).toEqual(open)
+    for (const sql of ['SELECT CASE WHEN EXISTS (SELECT 1 FROM u JOIN v ON u.id = v.id wh|', 'SELECT CASE WHEN a = 1 THEN 1 END wh|',
+      'SELECT CASE WHEN a = 1 THEN (SELECT MAX(x) FROM u wh|'])
+      expect(read(sql).blocks?.caseOpen, sql).toBe(false)
+    expect(read('MERGE d.t USING d.s ON t.id = s.id wh|').blocks?.mergeOpen).toBe(true)
+    expect(read('MERGE d.t USING (SELECT id FROM d.s s JOIN d.u u ON s.id = u.id wh|').blocks?.mergeOpen).toBe(false)
+    expect(read('SELECT a FROM t ORDER BY a de|').blocks?.sortsFollow).toBe(true)
+    expect(read('SELECT a FROM t ORDER BY a LIMIT 1 de|').blocks?.sortsFollow).toBe(false)
+    expect(read('SELECT a FROM (SELECT a FROM t ORDER BY a) x WHERE b = 1 de|').blocks?.sortsFollow).toBe(false)
+    expect(read('SELECT a FROM t WHERE x IN (1, 2 de|').blocks?.sortsFollow).toBe(false)
+    expect(read('SELECT ROW_NUMBER() OVER (ORDER BY a de|').blocks?.sortsFollow).toBe(true)
+    expect(read('SELECT x FROM UNNEST(arr) AS x WITH OFFSET ORDER BY offset de|').blocks?.sortsFollow).toBe(true)
+    expect(read('SELECT a FROM t ORDER BY a, rows de|').blocks?.sortsFollow).toBe(true)
 
     // [Low 1] Scientific-notation-like segment after a dashed-digit project (`my-project-123456.2024e1`).
     expect(read('SELECT * FROM my-project-123456.2024e1|')).toMatchObject({

@@ -1379,6 +1379,121 @@ internal static class SsisStudioChecks
             check(format2DowngradeErr == SsisCryptoErrorCodes.UnsupportedProtectionLevel,
                 $"applyPackageXml refuses Format 2/6 ProtectionLevel=0 downgrade on UserKey package ({format2DowngradeErr})");
 
+            // 2d: Tier 2B RDS RemoteApp forwarding (AllowUserKeyForRemoteApp=true) preserves DPAPI payloads for
+            //     EncryptSensitiveWithUserKey (1), EncryptAllWithUserKey (4), and omitted ProtectionLevel while enforcing no-downgrade!
+            var rdsRead1 = (SsisStudioReadPackageXmlResult)await dispatcher.DispatchAsync(
+                "ssisStudio.readPackageXml",
+                JsonSerializer.SerializeToElement(new SsisStudioReadPackageXmlArgs(tempDir, userKeyDpapiPath, AllowUserKeyForRemoteApp: true), json),
+                json,
+                CancellationToken.None);
+            check(rdsRead1.ProtectionLevel == "EncryptSensitiveWithUserKey" && rdsRead1.PackageXml.Contains("DPAPI_REENCRYPTED_PAYLOAD"),
+                "readPackageXml with AllowUserKeyForRemoteApp=true preserves UserKey DPAPI payload");
+
+            var rdsUpdated1 = rdsRead1.PackageXml.Replace("DPAPI_REENCRYPTED_PAYLOAD", "DPAPI_RDS_ROUNDTRIP_PAYLOAD");
+            var rdsApply1 = (SsisStudioApplyPackageXmlResult)await dispatcher.DispatchAsync(
+                "ssisStudio.applyPackageXml",
+                JsonSerializer.SerializeToElement(new SsisStudioApplyPackageXmlArgs(tempDir, userKeyDpapiPath, PackageXml: rdsUpdated1, AllowUserKeyForRemoteApp: true), json),
+                json,
+                CancellationToken.None);
+            check(rdsApply1.Saved && rdsApply1.ProtectionLevel == "EncryptSensitiveWithUserKey" && File.ReadAllText(userKeyDpapiPath).Contains("DPAPI_RDS_ROUNDTRIP_PAYLOAD"),
+                "applyPackageXml with AllowUserKeyForRemoteApp=true saves DPAPI payload intact");
+
+            string? rdsDowngradeErr = null;
+            try
+            {
+                var rdsDowngraded = rdsUpdated1.Replace("DTS:ProtectionLevel=\"1\"", "DTS:ProtectionLevel=\"0\"");
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.applyPackageXml",
+                    JsonSerializer.SerializeToElement(new SsisStudioApplyPackageXmlArgs(tempDir, userKeyDpapiPath, PackageXml: rdsDowngraded, AllowUserKeyForRemoteApp: true), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) { rdsDowngradeErr = ex.Code; }
+            check(rdsDowngradeErr == SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                $"applyPackageXml with AllowUserKeyForRemoteApp=true still refuses downgrade to DontSaveSensitive ({rdsDowngradeErr})");
+
+            const string userKeyAllDpapiXml = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>DPAPI_ALL_ORIG</CipherValue></CipherData></EncryptedData>
+                """;
+            var userKeyAllPath = Path.Combine(tempDir, "UserKeyAll.dtsx");
+            File.WriteAllText(userKeyAllPath, userKeyAllDpapiXml);
+            var rdsRead4 = (SsisStudioReadPackageXmlResult)await dispatcher.DispatchAsync(
+                "ssisStudio.readPackageXml",
+                JsonSerializer.SerializeToElement(new SsisStudioReadPackageXmlArgs(tempDir, userKeyAllPath, AllowUserKeyForRemoteApp: true), json),
+                json,
+                CancellationToken.None);
+            check(rdsRead4.ProtectionLevel == "EncryptAllWithUserKey" && rdsRead4.PackageXml.Contains("DPAPI_ALL_ORIG"),
+                "readPackageXml with AllowUserKeyForRemoteApp=true preserves EncryptAllWithUserKey root DPAPI payload");
+
+            var rdsApply4 = (SsisStudioApplyPackageXmlResult)await dispatcher.DispatchAsync(
+                "ssisStudio.applyPackageXml",
+                JsonSerializer.SerializeToElement(new SsisStudioApplyPackageXmlArgs(tempDir, userKeyAllPath, PackageXml: userKeyAllDpapiXml.Replace("DPAPI_ALL_ORIG", "DPAPI_ALL_RDS_SAVED"), AllowUserKeyForRemoteApp: true), json),
+                json,
+                CancellationToken.None);
+            check(rdsApply4.Saved && rdsApply4.ProtectionLevel == "EncryptAllWithUserKey" && File.ReadAllText(userKeyAllPath).Contains("DPAPI_ALL_RDS_SAVED"),
+                "applyPackageXml with AllowUserKeyForRemoteApp=true preserves EncryptAllWithUserKey root DPAPI payload on save");
+
+            string? rdsDowngradeAllErr = null;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.applyPackageXml",
+                    JsonSerializer.SerializeToElement(new SsisStudioApplyPackageXmlArgs(tempDir, userKeyAllPath, PackageXml: "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\" />", AllowUserKeyForRemoteApp: true), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) { rdsDowngradeAllErr = ex.Code; }
+            check(rdsDowngradeAllErr == SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                $"applyPackageXml with AllowUserKeyForRemoteApp=true refuses downgrading EncryptAllWithUserKey ({rdsDowngradeAllErr})");
+
+            // Format 2/6 <DTS:Property DTS:Name="ProtectionLevel">0</DTS:Property> downgrade refusal with AllowUserKeyForRemoteApp=true!
+            string? rdsFormat2DowngradeErr = null;
+            try
+            {
+                const string format2DowngradedXml = """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="UserKeyDpapiPkg">
+                      <DTS:Property DTS:Name="ProtectionLevel">0</DTS:Property>
+                    </DTS:Executable>
+                    """;
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.applyPackageXml",
+                    JsonSerializer.SerializeToElement(new SsisStudioApplyPackageXmlArgs(tempDir, userKeyDpapiPath, PackageXml: format2DowngradedXml, AllowUserKeyForRemoteApp: true), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch (RequestException ex) { rdsFormat2DowngradeErr = ex.Code; }
+            check(rdsFormat2DowngradeErr == SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                $"applyPackageXml with AllowUserKeyForRemoteApp=true refuses Format 2/6 ProtectionLevel=0 downgrade ({rdsFormat2DowngradeErr})");
+
+            // Omitted-default ProtectionLevel read & save round-trip with AllowUserKeyForRemoteApp=true!
+            const string omittedProtRdsXml = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="OmittedDefaultRdsPkg">
+                  <DTS:Property DTS:Name="SecretConn" DTS:Sensitive="1">
+                    <EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>DPAPI_OMITTED_ORIG</CipherValue></CipherData></EncryptedData>
+                  </DTS:Property>
+                </DTS:Executable>
+                """;
+            var omittedProtRdsPath = Path.Combine(tempDir, "OmittedDefaultRdsPkg.dtsx");
+            File.WriteAllText(omittedProtRdsPath, omittedProtRdsXml);
+            var rdsReadOmitted = (SsisStudioReadPackageXmlResult)await dispatcher.DispatchAsync(
+                "ssisStudio.readPackageXml",
+                JsonSerializer.SerializeToElement(new SsisStudioReadPackageXmlArgs(tempDir, omittedProtRdsPath, AllowUserKeyForRemoteApp: true), json),
+                json,
+                CancellationToken.None);
+            check(rdsReadOmitted.ProtectionLevel == "EncryptSensitiveWithUserKey" && rdsReadOmitted.PackageXml.Contains("DPAPI_OMITTED_ORIG"),
+                "readPackageXml with AllowUserKeyForRemoteApp=true preserves omitted-default UserKey DPAPI payload");
+
+            var rdsApplyOmitted = (SsisStudioApplyPackageXmlResult)await dispatcher.DispatchAsync(
+                "ssisStudio.applyPackageXml",
+                JsonSerializer.SerializeToElement(new SsisStudioApplyPackageXmlArgs(tempDir, omittedProtRdsPath, PackageXml: rdsReadOmitted.PackageXml.Replace("DPAPI_OMITTED_ORIG", "DPAPI_OMITTED_SAVED"), AllowUserKeyForRemoteApp: true), json),
+                json,
+                CancellationToken.None);
+            check(rdsApplyOmitted.Saved && rdsApplyOmitted.ProtectionLevel == "EncryptSensitiveWithUserKey" && File.ReadAllText(omittedProtRdsPath).Contains("DPAPI_OMITTED_SAVED"),
+                "applyPackageXml with AllowUserKeyForRemoteApp=true saves omitted-default UserKey DPAPI payload intact");
+
             // 3. Fail closed on locked password-protected package, and prevent downgrade when unlocked!
             var pwdPkg = new DtsxPackage
             {

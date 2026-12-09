@@ -37,6 +37,7 @@ static class SsisLinkedScriptChecks
             await RunRoslynContractDiagnosticChecksAsync(check);
             await RunBackendDispatcherRpcChecksAsync(check, tempRoot, json);
             await RunReviewFindingRegressionChecksAsync(check, tempRoot, json);
+            RunLinkAndPromoteChecks(check, tempRoot);
         }
         finally
         {
@@ -988,6 +989,107 @@ static class SsisLinkedScriptChecks
             && idxWithBom.SharedScripts[0].PackageCount == 2
             && idxWithBom.SharedScripts[0].Usages.Any(u => u.PackageName == "BomPkg" && u.TargetId == "{BOM-TASK}"),
             "SharedScriptIndex strips UTF-8 BOM from .varia.json sidecars when reading via bounded FileStream");
+    }
+
+    private static void RunLinkAndPromoteChecks(Action<bool, string> check, string tempRoot)
+    {
+        var solRoot = Path.Combine(tempRoot, "promote-link-sol");
+        var projDir = Path.Combine(solRoot, "ProjA");
+        Directory.CreateDirectory(projDir);
+
+        var pkg1 = BuildSampleScriptTaskPackage("PkgOne", "{PROMO-TASK-1}", "ST_10101010101010101010101010101010");
+        var pkg1Path = Path.Combine(projDir, "PkgOne.dtsx");
+        File.WriteAllText(pkg1Path, DtsxSerializer.Write(pkg1, DtsxSaveMode.CleanGit), Utf8NoBom);
+        Directory.CreateDirectory(Path.Combine(solRoot, "libs", "SharedMath"));
+
+        var ensured = ExternalizedScriptStore.EnsureExternalized(
+            solRoot,
+            pkg1Path,
+            pkg1,
+            "{PROMO-TASK-1}",
+            tier: "tierB",
+            initialPackages: [new ScriptNuGetPackageRef("Polly", "8.4.2")],
+            initialSharedLibraries: [new ScriptSharedLibraryRef("libs/SharedMath", "netstandard2.0")]);
+        check(ensured.Extracted && ensured.Tier == "tierB", "EnsureExternalized extracts inline ScriptTask into Tier B with initial refs");
+
+        // Invalid shared names must fail closed.
+        var badNamesRejected = true;
+        foreach (var bad in new[] { "", "../escape", "has space", "CON", "a/b", new string('x', 65) })
+        {
+            try
+            {
+                ExternalizedScriptStore.PromoteToSharedScript(solRoot, pkg1Path, pkg1, "{PROMO-TASK-1}", bad);
+                badNamesRejected = false;
+            }
+            catch (SsisCoreException)
+            {
+            }
+        }
+        check(badNamesRejected, "PromoteToSharedScript rejects invalid, traversal, reserved, and oversized shared names");
+
+        // Promote with removeLocalFolder=true preserves packages/sharedLibraries/tier and omits vstaProjectName/targetServerVersion.
+        var promoted = ExternalizedScriptStore.PromoteToSharedScript(
+            solRoot,
+            pkg1Path,
+            pkg1,
+            "{PROMO-TASK-1}",
+            "CommonPollyTask",
+            removeLocalFolder: true);
+        var (sharedManifest, sharedFiles) = ExternalizedScriptStore.ReadExternalFolder(solRoot, promoted.NewSourcePath);
+        var rawSharedManifestJson = File.ReadAllText(Path.Combine(solRoot, promoted.NewSourcePath, SsisScriptManifest.FileName), Utf8NoBom);
+        check(promoted.NewSourcePath == "shared-scripts/CommonPollyTask"
+            && promoted.RemovedLocalFolder
+            && !Directory.Exists(Path.Combine(solRoot, promoted.PreviousSourcePath))
+            && sharedManifest.IsShared
+            && sharedManifest.VstaProjectName is null
+            && !rawSharedManifestJson.Contains("vstaProjectName", StringComparison.OrdinalIgnoreCase)
+            && !rawSharedManifestJson.Contains("targetServerVersion", StringComparison.OrdinalIgnoreCase)
+            && sharedManifest.Tier == "tierB"
+            && sharedManifest.Packages.Any(p => p.Id == "Polly" && p.Version == "8.4.2")
+            && sharedManifest.SharedLibraries.Any(l => l.Path == "libs/SharedMath")
+            && !sharedFiles.Any(f => f.RelativePath.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase)),
+            "PromoteToSharedScript preserves full portable manifest metadata and removes superseded local folder");
+
+        // Duplicate promotion fails closed with ALREADY_EXISTS.
+        check(ExpectCoreError(() => ExternalizedScriptStore.PromoteToSharedScript(solRoot, pkg1Path, pkg1, "{PROMO-TASK-1}", "CommonPollyTask"), "ALREADY_EXISTS"),
+            "PromoteToSharedScript fails closed with ALREADY_EXISTS when destination exists");
+
+        // Link a second package's uninitialized ScriptTask to the promoted shared script.
+        var pkg2 = new DtsxPackage { ObjectName = "PkgTwo", DtsId = "{20202020-2020-2020-2020-202020202020}" };
+        var uninitTask = new DtsxExecutable
+        {
+            ObjectName = "ReusePolly",
+            DtsId = "{PROMO-TASK-2}",
+            RefId = @"Package\ReusePolly",
+            CreationName = "Microsoft.ScriptTask",
+            ExecutableType = "Microsoft.ScriptTask",
+        };
+        var dft = new DtsxExecutable
+        {
+            ObjectName = "DFT",
+            DtsId = "{PROMO-DFT-2}",
+            RefId = @"Package\DFT",
+            CreationName = "Microsoft.Pipeline",
+            ExecutableType = "Microsoft.Pipeline",
+            DataFlow = new DtsxDataFlowPipeline(),
+        };
+        dft.DataFlow.Components.Add(BuildSampleScriptComponent("SC_20202020202020202020202020202020", "InCol", "1", "OutCol", "2"));
+        pkg2.Executables.Add(uninitTask);
+        pkg2.Executables.Add(dft);
+        var pkg2Path = Path.Combine(projDir, "PkgTwo.dtsx");
+        File.WriteAllText(pkg2Path, DtsxSerializer.Write(pkg2, DtsxSaveMode.CleanGit), Utf8NoBom);
+
+        var linked = ExternalizedScriptStore.LinkToSharedScript(solRoot, pkg2Path, pkg2, "{PROMO-TASK-2}", "shared-scripts/CommonPollyTask");
+        check(linked.IsLinked
+            && linked.PackageModified
+            && linked.VstaProjectName.StartsWith("ST_", StringComparison.Ordinal)
+            && linked.SourcePath == "shared-scripts/CommonPollyTask"
+            && linked.Tier == "tierB",
+            "LinkToSharedScript initializes missing VSTAProjectName on package and links to shared-scripts folder");
+
+        // Kind mismatch (linking scriptTask shared folder to scriptComponent) must be rejected.
+        check(ExpectCoreError(() => ExternalizedScriptStore.LinkToSharedScript(solRoot, pkg2Path, pkg2, @"Package\DFT\EmailScript", "shared-scripts/CommonPollyTask"), SsisErrorCodes.ScriptFormatError),
+            "LinkToSharedScript rejects linking a scriptTask shared script to a scriptComponent target");
     }
 
     private static DtsxPackage BuildSampleScriptTaskPackage(string packageName, string taskDtsId, string vstaProjectName)

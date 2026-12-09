@@ -280,7 +280,7 @@ internal static class Wave6RemoteHostAuditChecks
             check(service.ActiveSessionCount == 0, "H-45: Denied RDS session did not consume a slot");
 
             // 2. Allowed XML with PackagePassword forwards password + policy map over pipe, AND un-awaited completed session is evicted after retention TTL!
-            var okXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"></DTS:Executable>";
+            var okXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\"></DTS:Executable>";
             var created = service.CreateSession(thumb, "127.0.0.1", new RemoteAppSessionCreateRequest(
                 "task", "16.0", Convert.ToBase64String(Encoding.UTF8.GetBytes(okXml)),
                 "{11111111-1111-1111-1111-111111111111}", null, "SafeTask", null, null,
@@ -570,7 +570,7 @@ internal static class Wave6RemoteHostAuditChecks
                 }
 
                 // Atomic MaxActiveSessions under parallel burst of 32 CreateSession calls!
-                var safeXmlB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" />"));
+                var safeXmlB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"0\" />"));
                 var thumb = new string('e', 64);
                 var results = new ConcurrentBag<RemoteAppSessionCreateOutcome>();
                 Parallel.For(0, 32, _ =>

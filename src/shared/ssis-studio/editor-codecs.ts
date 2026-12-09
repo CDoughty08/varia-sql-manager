@@ -6,9 +6,11 @@ import type {
   SsisDataFlowColumnDto,
   SsisDataFlowComponentDto,
   SsisDataFlowConnectionRefDto,
+  SsisDataFlowEndpointDto,
   SsisDataFlowInputDetailDto,
   SsisDataFlowOutputDetailDto,
-  SsisDataFlowPropertyDto
+  SsisDataFlowPropertyDto,
+  SsisDataFlowRole
 } from './dataflow.ts'
 import type {
   SsisConstraintEvalOp,
@@ -2838,4 +2840,747 @@ export function serializeDataFlowComponentXml(comp: SsisDataFlowComponentDto): s
   }
 
   return serializeXmlElement({ name: 'component', attributes: attrs, children, text: '' })
+}
+
+// ============================================================================
+// 7. Script Task XML Codec (<DTS:ObjectData><ScriptProject ...>)
+// ============================================================================
+
+export function parseScriptVariableCsv(csv: string | undefined): readonly string[] {
+  if (!csv || !csv.trim()) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of csv.split(',')) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(trimmed)
+  }
+  return out
+}
+
+export function formatScriptVariableCsv(variables: readonly string[]): string {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of variables) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(trimmed)
+  }
+  return out.join(',')
+}
+
+export interface ScriptTaskConfig {
+  readonly projectName: string
+  readonly language: string
+  readonly entryPoint: string
+  readonly readOnlyVariables: readonly string[]
+  readonly readWriteVariables: readonly string[]
+  readonly vstaMajorVersion: number
+  readonly vstaMinorVersion: number
+  readonly hasInlineSource: boolean
+  readonly hasInlineBinary: boolean
+  readonly projectItemCount: number
+  readonly binaryItemCount: number
+  /** Preserved lossless unknown attributes on `<ScriptProject>`. */
+  readonly unknownScriptAttributes?: Readonly<Record<string, string>>
+  /** Preserved lossless child elements (`<ProjectItem>`, `<BinaryItem>`, unknown elements) inside `<ScriptProject>`. */
+  readonly preservedScriptChildren?: readonly XmlElementNode[]
+  /** Preserved ordered child content (elements, comments, mixed text) inside `<ScriptProject>`. */
+  readonly preservedScriptContent?: readonly XmlChildContent[]
+  /** Preserved lossless sibling elements inside `<DTS:ObjectData>`. */
+  readonly extraObjectDataChildren?: readonly XmlElementNode[]
+  /** Preserved attributes on `<DTS:ObjectData>`. */
+  readonly objectDataAttributes?: Readonly<Record<string, string>>
+  /** Preserved `<DTS:ObjectData>` tag name. */
+  readonly objectDataTagName?: string
+  /** Preserved `<ScriptProject>` tag name. */
+  readonly scriptProjectTagName?: string
+  /** Set when `<DTS:ObjectData>` failed to parse; `rawObjectDataXml` is preserved untouched on save. */
+  readonly parseError?: string
+  readonly rawObjectDataXml?: string
+}
+
+export type ParseScriptTaskResult =
+  | { readonly ok: true; readonly config: ScriptTaskConfig }
+  | { readonly ok: false; readonly error: string; readonly rawXml: string; readonly config: ScriptTaskConfig }
+
+const knownScriptProjectAttrs = [
+  'Name',
+  'VSTAMajorVersion',
+  'VSTAMinorVersion',
+  'Language',
+  'EntryPoint',
+  'ReadOnlyVariables',
+  'ReadWriteVariables'
+] as const
+
+export function parseScriptTaskConfigResult(objectDataXml?: string): ParseScriptTaskResult {
+  const empty: ScriptTaskConfig = {
+    projectName: '',
+    language: 'CSharp',
+    entryPoint: 'Main',
+    readOnlyVariables: [],
+    readWriteVariables: [],
+    vstaMajorVersion: 17,
+    vstaMinorVersion: 0,
+    hasInlineSource: false,
+    hasInlineBinary: false,
+    projectItemCount: 0,
+    binaryItemCount: 0
+  }
+  if (!objectDataXml?.trim()) return { ok: true, config: empty }
+
+  let root: XmlElementNode | null = null
+  try {
+    root = parseXmlElement(objectDataXml)
+  } catch (err) {
+    const error = err instanceof Error ? err.message : 'Failed to parse Script Task XML payload.'
+    return {
+      ok: false,
+      error,
+      rawXml: objectDataXml,
+      config: { ...empty, parseError: error, rawObjectDataXml: objectDataXml }
+    }
+  }
+  if (!root) return { ok: true, config: empty }
+
+  const isWrapper = localXmlName(root.name) === 'ObjectData'
+  const scriptNode = isWrapper
+    ? root.children.find(c => localXmlName(c.name) === 'ScriptProject')
+    : (localXmlName(root.name) === 'ScriptProject' ? root : undefined)
+
+  if (!scriptNode) {
+    return {
+      ok: true,
+      config: {
+        ...empty,
+        ...(isWrapper ? {
+          extraObjectDataChildren: root.children,
+          objectDataAttributes: root.attributes,
+          objectDataTagName: root.name
+        } : {})
+      }
+    }
+  }
+
+  const extraObjectDataChildren = isWrapper
+    ? root.children.filter(c => c !== scriptNode)
+    : []
+
+  const unknownScriptAttributes = omitAttrsByLocal(scriptNode.attributes, knownScriptProjectAttrs)
+  const rawMajor = Number.parseInt(getAttrByLocal(scriptNode.attributes, 'VSTAMajorVersion') ?? '', 10)
+  const rawMinor = Number.parseInt(getAttrByLocal(scriptNode.attributes, 'VSTAMinorVersion') ?? '', 10)
+  const rawLang = (getAttrByLocal(scriptNode.attributes, 'Language') ?? '').trim()
+  const rawEntry = (getAttrByLocal(scriptNode.attributes, 'EntryPoint') ?? '').trim()
+
+  let projectItemCount = 0
+  let binaryItemCount = 0
+  for (const child of scriptNode.children) {
+    const local = localXmlName(child.name)
+    if (local === 'ProjectItem') projectItemCount++
+    else if (local === 'BinaryItem') binaryItemCount++
+  }
+
+  return {
+    ok: true,
+    config: {
+      projectName: (getAttrByLocal(scriptNode.attributes, 'Name') ?? '').trim(),
+      language: rawLang || 'CSharp',
+      entryPoint: rawEntry || 'Main',
+      readOnlyVariables: parseScriptVariableCsv(getAttrByLocal(scriptNode.attributes, 'ReadOnlyVariables')),
+      readWriteVariables: parseScriptVariableCsv(getAttrByLocal(scriptNode.attributes, 'ReadWriteVariables')),
+      vstaMajorVersion: Number.isFinite(rawMajor) && rawMajor >= 0 ? rawMajor : 17,
+      vstaMinorVersion: Number.isFinite(rawMinor) && rawMinor >= 0 ? rawMinor : 0,
+      hasInlineSource: projectItemCount > 0,
+      hasInlineBinary: binaryItemCount > 0,
+      projectItemCount,
+      binaryItemCount,
+      ...(Object.keys(unknownScriptAttributes).length > 0 ? { unknownScriptAttributes } : {}),
+      ...(scriptNode.children.length > 0 ? { preservedScriptChildren: scriptNode.children } : {}),
+      ...(scriptNode.content && scriptNode.content.length > 0 ? { preservedScriptContent: scriptNode.content } : {}),
+      ...(extraObjectDataChildren.length > 0 ? { extraObjectDataChildren } : {}),
+      ...(isWrapper && Object.keys(root.attributes).length > 0 ? { objectDataAttributes: root.attributes } : {}),
+      ...(isWrapper ? { objectDataTagName: root.name } : {}),
+      scriptProjectTagName: scriptNode.name
+    }
+  }
+}
+
+export function parseScriptTaskConfig(objectDataXml?: string): ScriptTaskConfig {
+  return parseScriptTaskConfigResult(objectDataXml).config
+}
+
+export function serializeScriptTaskConfig(config: ScriptTaskConfig, existingObjectDataXml?: string): string {
+  if (config.parseError && config.rawObjectDataXml !== undefined) {
+    return config.rawObjectDataXml
+  }
+
+  let fallback: ScriptTaskConfig | undefined
+  if (existingObjectDataXml?.trim()) {
+    const parsedExisting = parseScriptTaskConfigResult(existingObjectDataXml)
+    if (parsedExisting.ok) {
+      fallback = parsedExisting.config
+    }
+  }
+
+  const unknownScriptAttributes = config.unknownScriptAttributes ?? fallback?.unknownScriptAttributes
+  const preservedScriptChildren = config.preservedScriptChildren ?? fallback?.preservedScriptChildren
+  const preservedScriptContent = config.preservedScriptContent ?? fallback?.preservedScriptContent
+  const extraObjectDataChildren = config.extraObjectDataChildren ?? fallback?.extraObjectDataChildren
+  const objectDataAttributes = config.objectDataAttributes ?? fallback?.objectDataAttributes
+  const objectDataTagName = config.objectDataTagName ?? fallback?.objectDataTagName ?? 'DTS:ObjectData'
+  const scriptProjectTagName = config.scriptProjectTagName ?? fallback?.scriptProjectTagName ?? 'ScriptProject'
+
+  const scriptAttrs: Record<string, string> = {
+    ...(unknownScriptAttributes ? omitAttrsByLocal(unknownScriptAttributes, knownScriptProjectAttrs) : {})
+  }
+  const projectName = config.projectName.trim()
+  if (projectName) scriptAttrs.Name = projectName
+  scriptAttrs.VSTAMajorVersion = String(Number.isFinite(config.vstaMajorVersion) && config.vstaMajorVersion >= 0 ? Math.floor(config.vstaMajorVersion) : 17)
+  scriptAttrs.VSTAMinorVersion = String(Number.isFinite(config.vstaMinorVersion) && config.vstaMinorVersion >= 0 ? Math.floor(config.vstaMinorVersion) : 0)
+  scriptAttrs.Language = config.language.trim() || 'CSharp'
+  scriptAttrs.EntryPoint = config.entryPoint.trim() || 'Main'
+
+  const roCsv = formatScriptVariableCsv(config.readOnlyVariables)
+  if (roCsv) scriptAttrs.ReadOnlyVariables = roCsv
+  const rwCsv = formatScriptVariableCsv(config.readWriteVariables)
+  if (rwCsv) scriptAttrs.ReadWriteVariables = rwCsv
+
+  const scriptNode: XmlElementNode = {
+    name: scriptProjectTagName,
+    attributes: scriptAttrs,
+    children: preservedScriptChildren ? [...preservedScriptChildren] : [],
+    text: '',
+    ...(preservedScriptContent && preservedScriptContent.length > 0 ? { content: preservedScriptContent } : {})
+  }
+
+  const objAttrs: Record<string, string> = {
+    ...(objectDataAttributes ?? {})
+  }
+  if (objectDataTagName.startsWith('DTS:') && !('xmlns:DTS' in objAttrs)) {
+    objAttrs['xmlns:DTS'] = SSIS_DTS_NS
+  }
+
+  const wrapper: XmlElementNode = {
+    name: objectDataTagName,
+    attributes: objAttrs,
+    children: [scriptNode, ...(extraObjectDataChildren ?? [])],
+    text: ''
+  }
+
+  return serializeXmlElement(wrapper)
+}
+
+// ============================================================================
+// 8. Data Flow Script Component Codec (never clobbers array code properties)
+// ============================================================================
+
+export type ScriptComponentInputUsage = 'readOnly' | 'readWrite'
+
+export interface ScriptComponentInputColumnConfig {
+  readonly id: string
+  readonly colId?: string
+  readonly refId?: string
+  readonly lineageId: string
+  readonly name: string
+  readonly cachedName?: string
+  readonly usageType: ScriptComponentInputUsage
+  readonly dataType?: string
+  readonly length?: number
+  readonly precision?: number
+  readonly scale?: number
+  readonly codePage?: number
+}
+
+export interface ScriptComponentOutputColumnConfig {
+  readonly id: string
+  readonly colId?: string
+  readonly refId?: string
+  readonly lineageId?: string
+  readonly name: string
+  readonly dataType: string
+  readonly length?: number
+  readonly precision?: number
+  readonly scale?: number
+  readonly codePage?: number
+  readonly errorRowDisposition?: string
+  readonly truncationRowDisposition?: string
+}
+
+export interface ScriptComponentOutputConfig {
+  readonly id: string
+  readonly refId?: string
+  readonly name: string
+  readonly isSynchronous: boolean
+  readonly synchronousInputId?: string
+  readonly exclusionGroup?: number
+  readonly columns: readonly ScriptComponentOutputColumnConfig[]
+}
+
+export interface ScriptComponentConnectionConfig {
+  readonly id?: string
+  readonly refId?: string
+  readonly name: string
+  readonly connectionManagerId?: string
+  readonly connectionManagerRefId: string
+  readonly description?: string
+}
+
+export interface ScriptComponentConfig {
+  readonly name: string
+  readonly description: string
+  readonly role: SsisDataFlowRole
+  readonly userComponentTypeName: string
+  readonly vstaProjectName: string
+  readonly language: string
+  readonly readOnlyVariables: readonly string[]
+  readonly readWriteVariables: readonly string[]
+  readonly inputColumns: readonly ScriptComponentInputColumnConfig[]
+  readonly outputs: readonly ScriptComponentOutputConfig[]
+  readonly connections: readonly ScriptComponentConnectionConfig[]
+}
+
+function normalizeScriptInputUsage(raw: string | undefined): ScriptComponentInputUsage {
+  return raw?.trim().toLowerCase() === 'readwrite' ? 'readWrite' : 'readOnly'
+}
+
+function normalizeSyncInputId(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim()
+  if (!trimmed || trimmed === '0') return undefined
+  return trimmed
+}
+
+function inferScriptComponentRole(comp: SsisDataFlowComponentDto): SsisDataFlowRole {
+  const inputCount = comp.inputDetails ? comp.inputDetails.length : comp.inputs.length
+  const dataOutputCount = comp.outputDetails
+    ? comp.outputDetails.filter(o => !o.isErrorOut).length
+    : comp.outputs.filter(o => !o.isErrorOut).length
+  if (inputCount === 0 && dataOutputCount > 0) return 'Source'
+  if (inputCount > 0 && dataOutputCount === 0) return 'Destination'
+  if (inputCount > 0 && dataOutputCount > 0) return 'Transform'
+  return comp.role
+}
+
+export function extractScriptComponentConfig(comp: SsisDataFlowComponentDto): ScriptComponentConfig {
+  const primaryIn = comp.inputDetails?.[0]
+  const inputColumns: ScriptComponentInputColumnConfig[] = (primaryIn?.inputColumns ?? []).map((col, idx) => ({
+    id: col.id || col.refId || col.lineageId || `sc-in-${idx}`,
+    ...(col.id ? { colId: col.id } : {}),
+    ...(col.refId ? { refId: col.refId } : {}),
+    lineageId: col.lineageId ?? col.name,
+    name: col.cachedName || col.name,
+    ...(col.cachedName ? { cachedName: col.cachedName } : {}),
+    usageType: normalizeScriptInputUsage(col.usageType),
+    ...(col.dataType ? { dataType: col.dataType } : {}),
+    ...(col.length !== undefined ? { length: col.length } : {}),
+    ...(col.precision !== undefined ? { precision: col.precision } : {}),
+    ...(col.scale !== undefined ? { scale: col.scale } : {}),
+    ...(col.codePage !== undefined ? { codePage: col.codePage } : {})
+  }))
+
+  const rawDataOutputs: readonly SsisDataFlowOutputDetailDto[] = comp.outputDetails
+    ? comp.outputDetails.filter(o => !o.isErrorOut)
+    : comp.outputs.filter(o => !o.isErrorOut).map(ep => ({
+        id: ep.id,
+        refId: ep.refId,
+        name: ep.name,
+        isErrorOut: false,
+        ...(ep.synchronousInputId ? { synchronousInputId: ep.synchronousInputId } : {}),
+        outputColumns: [],
+        externalMetadataColumns: []
+      }))
+
+  const outputs: ScriptComponentOutputConfig[] = rawDataOutputs.map((out, outIdx) => {
+    const syncId = normalizeSyncInputId(out.synchronousInputId)
+    return {
+      id: out.id || out.refId || `sc-out-${outIdx}`,
+      ...(out.refId ? { refId: out.refId } : {}),
+      name: out.name,
+      isSynchronous: Boolean(syncId),
+      ...(syncId ? { synchronousInputId: syncId } : {}),
+      ...(out.exclusionGroup !== undefined ? { exclusionGroup: out.exclusionGroup } : {}),
+      columns: out.outputColumns.map((col, colIdx) => ({
+        id: col.id || col.refId || col.lineageId || `sc-out-${outIdx}-col-${colIdx}`,
+        ...(col.id ? { colId: col.id } : {}),
+        ...(col.refId ? { refId: col.refId } : {}),
+        ...(col.lineageId ? { lineageId: col.lineageId } : {}),
+        name: col.name,
+        dataType: col.dataType ?? 'wstr',
+        ...(col.length !== undefined ? { length: col.length } : {}),
+        ...(col.precision !== undefined ? { precision: col.precision } : {}),
+        ...(col.scale !== undefined ? { scale: col.scale } : {}),
+        ...(col.codePage !== undefined ? { codePage: col.codePage } : {}),
+        ...(col.errorRowDisposition ? { errorRowDisposition: col.errorRowDisposition } : {}),
+        ...(col.truncationRowDisposition ? { truncationRowDisposition: col.truncationRowDisposition } : {})
+      }))
+    }
+  })
+
+  const connections: ScriptComponentConnectionConfig[] = (comp.connections ?? []).map(c => ({
+    ...(c.id ? { id: c.id } : {}),
+    ...(c.refId ? { refId: c.refId } : {}),
+    name: c.name,
+    ...(c.connectionManagerId ? { connectionManagerId: c.connectionManagerId } : {}),
+    connectionManagerRefId: c.connectionManagerRefId ?? c.connectionManagerId ?? '',
+    ...(c.description ? { description: c.description } : {})
+  }))
+
+  return {
+    name: comp.name,
+    description: comp.description ?? '',
+    role: inferScriptComponentRole(comp),
+    userComponentTypeName: getDfPropVal(comp.properties, 'UserComponentTypeName', 'Microsoft.ScriptComponentHost') || 'Microsoft.ScriptComponentHost',
+    vstaProjectName: getDfPropVal(comp.properties, 'VSTAProjectName', ''),
+    language: getDfPropVal(comp.properties, 'ScriptLanguage', 'CSharp') || 'CSharp',
+    readOnlyVariables: parseScriptVariableCsv(getDfPropVal(comp.properties, 'ReadOnlyVariables', '')),
+    readWriteVariables: parseScriptVariableCsv(getDfPropVal(comp.properties, 'ReadWriteVariables', '')),
+    inputColumns,
+    outputs,
+    connections
+  }
+}
+
+export function applyScriptComponentConfig(
+  comp: SsisDataFlowComponentDto,
+  config: ScriptComponentConfig
+): SsisDataFlowComponentDto {
+  const nextName = config.name.trim() || comp.name
+  const compRef = comp.refId || comp.id
+
+  // Update ONLY scalar properties; never touch SourceCode, BinaryCode, BreakpointCollection, or unknown properties.
+  const propUpdates: Record<string, { readonly value: string | undefined; readonly dataType?: string }> = {
+    UserComponentTypeName: {
+      value: config.userComponentTypeName.trim() || 'Microsoft.ScriptComponentHost',
+      dataType: 'System.String'
+    },
+    ScriptLanguage: {
+      value: config.language.trim() || 'CSharp',
+      dataType: 'System.String'
+    },
+    ReadOnlyVariables: {
+      value: formatScriptVariableCsv(config.readOnlyVariables),
+      dataType: 'System.String'
+    },
+    ReadWriteVariables: {
+      value: formatScriptVariableCsv(config.readWriteVariables),
+      dataType: 'System.String'
+    }
+  }
+  const trimmedVsta = config.vstaProjectName.trim()
+  if (trimmedVsta) {
+    propUpdates.VSTAProjectName = { value: trimmedVsta, dataType: 'System.String' }
+  }
+  const nextProps = upsertDfProps(comp.properties, propUpdates)
+
+  // Inputs & input column selections (ReadOnly / ReadWrite).
+  let nextInputDetails: SsisDataFlowInputDetailDto[]
+  if (config.role === 'Source') {
+    nextInputDetails = []
+  } else {
+    const existingPrimaryIn = comp.inputDetails?.[0]
+    const epIn = comp.inputs[0]
+    const baseIn: SsisDataFlowInputDetailDto = existingPrimaryIn ?? {
+      id: epIn?.id ?? `${compRef}.Inputs[Input 0]`,
+      refId: epIn?.refId ?? `${compRef}.Inputs[Input 0]`,
+      name: epIn?.name ?? 'Input 0',
+      inputColumns: [],
+      externalMetadataColumns: []
+    }
+    const inRef = baseIn.refId || baseIn.id
+    const existingInByLid = new Map<string, SsisDataFlowColumnDetailDto>()
+    const existingInByName = new Map<string, SsisDataFlowColumnDetailDto>()
+    for (const col of baseIn.inputColumns) {
+      if (col.lineageId) existingInByLid.set(col.lineageId, col)
+      existingInByName.set((col.cachedName || col.name).toLowerCase(), col)
+    }
+
+    const seenInKeys = new Set<string>()
+    const nextInCols: SsisDataFlowColumnDetailDto[] = []
+    for (const item of config.inputColumns) {
+      const colName = item.name.trim()
+      const lid = item.lineageId.trim() || colName
+      if (!colName || !lid) continue
+      const dedupeKey = lid.toLowerCase()
+      if (seenInKeys.has(dedupeKey)) continue
+      seenInKeys.add(dedupeKey)
+
+      const existing = existingInByLid.get(lid) ?? existingInByName.get(colName.toLowerCase())
+      const colRef = existing?.refId || item.refId || `${inRef}.Columns[${colName}]`
+      const dt = item.dataType ?? existing?.dataType
+      const facets = dt ? normalizeDerivedColumnFacets(dt, {
+        length: item.length ?? existing?.length,
+        precision: item.precision ?? existing?.precision,
+        scale: item.scale ?? existing?.scale,
+        codePage: item.codePage ?? existing?.codePage
+      }) : {}
+
+      const merged: Record<string, unknown> = {
+        ...(existing ?? {}),
+        id: existing?.id || item.colId || colRef,
+        refId: colRef,
+        name: colName,
+        cachedName: item.cachedName || existing?.cachedName || colName,
+        lineageId: lid,
+        usageType: normalizeScriptInputUsage(item.usageType)
+      }
+      if (dt) merged.dataType = dt
+      if (facets.length !== undefined) merged.length = facets.length
+      else delete merged.length
+      if (facets.precision !== undefined) merged.precision = facets.precision
+      else delete merged.precision
+      if (facets.scale !== undefined) merged.scale = facets.scale
+      else delete merged.scale
+      if (facets.codePage !== undefined) merged.codePage = facets.codePage
+      else delete merged.codePage
+
+      nextInCols.push(merged as unknown as SsisDataFlowColumnDetailDto)
+    }
+
+    const updatedBaseIn: SsisDataFlowInputDetailDto = {
+      ...baseIn,
+      inputColumns: nextInCols
+    }
+    nextInputDetails = [updatedBaseIn, ...(comp.inputDetails?.slice(1) ?? [])]
+  }
+
+  // Track existing lineage IDs to match Format-8 (RefId) or legacy numeric lineage allocation consistently with DerivedColumnEditor.
+  const existingInputLids = new Set<string>()
+  const existingOutputLids = new Set<string>()
+  const allExistingLids: string[] = []
+  for (const inp of comp.inputDetails ?? []) {
+    for (const col of inp.inputColumns) {
+      if (col.lineageId) {
+        existingInputLids.add(col.lineageId)
+        allExistingLids.push(col.lineageId)
+      }
+    }
+  }
+  for (const inp of nextInputDetails) {
+    for (const col of inp.inputColumns) {
+      if (col.lineageId) existingInputLids.add(col.lineageId)
+    }
+  }
+  for (const out of comp.outputDetails ?? []) {
+    for (const col of out.outputColumns) {
+      if (col.lineageId) {
+        existingOutputLids.add(col.lineageId)
+        allExistingLids.push(col.lineageId)
+      }
+    }
+  }
+  for (const col of comp.columns) {
+    if (col.lineageId) allExistingLids.push(col.lineageId)
+  }
+
+  const useNumericLineage = allExistingLids.length > 0 && allExistingLids.every(l => /^\d+$/.test(l))
+  let nextNumericLineageId = useNumericLineage
+    ? Math.max(...allExistingLids.map(l => Number.parseInt(l, 10))) + 1
+    : 1
+  const allocatedOutLids = new Set<string>()
+
+  const errorOutputs = (comp.outputDetails ?? []).filter(o => o.isErrorOut)
+  const existingDataOutputs = (comp.outputDetails ?? []).filter(o => !o.isErrorOut)
+  const existingOutById = new Map<string, SsisDataFlowOutputDetailDto>()
+  const existingOutByName = new Map<string, SsisDataFlowOutputDetailDto>()
+  for (const out of existingDataOutputs) {
+    if (out.id) existingOutById.set(out.id, out)
+    if (out.refId) existingOutById.set(out.refId, out)
+    existingOutByName.set(out.name.toLowerCase(), out)
+  }
+
+  const primaryInputId = nextInputDetails[0]?.refId || nextInputDetails[0]?.id
+  const nextDataOutputs: SsisDataFlowOutputDetailDto[] = []
+
+  if (config.role !== 'Destination') {
+    for (const outCfg of config.outputs) {
+      const outName = outCfg.name.trim()
+      if (!outName) continue
+      const existingOut = existingOutById.get(outCfg.id)
+        ?? (outCfg.refId ? existingOutById.get(outCfg.refId) : undefined)
+        ?? existingOutByName.get(outName.toLowerCase())
+      const outRef = existingOut?.refId || outCfg.refId || `${compRef}.Outputs[${outName}]`
+      const outId = existingOut?.id || (outCfg.id && !outCfg.id.startsWith('sc-out-') ? outCfg.id : outRef)
+
+      const existingColByLid = new Map<string, SsisDataFlowColumnDetailDto>()
+      const existingColByName = new Map<string, SsisDataFlowColumnDetailDto>()
+      for (const c of existingOut?.outputColumns ?? []) {
+        if (c.lineageId) existingColByLid.set(c.lineageId, c)
+        existingColByName.set(c.name.toLowerCase(), c)
+      }
+
+      const nextOutCols: SsisDataFlowColumnDetailDto[] = []
+      for (const colCfg of outCfg.columns) {
+        const colName = colCfg.name.trim()
+        if (!colName) continue
+        const candidateLid = colCfg.lineageId && (!existingInputLids.has(colCfg.lineageId) || existingOutputLids.has(colCfg.lineageId))
+          ? colCfg.lineageId
+          : undefined
+        const existingCol = (candidateLid ? existingColByLid.get(candidateLid) : undefined)
+          ?? existingColByName.get(colName.toLowerCase())
+        const colRef = existingCol?.refId || colCfg.refId || `${outRef}.Columns[${colName}]`
+
+        let lineageId = candidateLid || existingCol?.lineageId
+        if (!lineageId || allocatedOutLids.has(lineageId)) {
+          if (useNumericLineage) {
+            while (allocatedOutLids.has(String(nextNumericLineageId)) || existingInputLids.has(String(nextNumericLineageId))) {
+              nextNumericLineageId++
+            }
+            lineageId = String(nextNumericLineageId++)
+          } else {
+            lineageId = colRef
+            let suffix = 2
+            while (allocatedOutLids.has(lineageId)) {
+              lineageId = `${colRef}#${suffix++}`
+            }
+          }
+        }
+        allocatedOutLids.add(lineageId)
+
+        const dt = colCfg.dataType || 'wstr'
+        const facets = normalizeDerivedColumnFacets(dt, colCfg)
+        const baseCol: Record<string, unknown> = {
+          ...(existingCol ?? {}),
+          id: existingCol?.id || colCfg.colId || colRef,
+          refId: colRef,
+          name: colName,
+          lineageId,
+          dataType: dt
+        }
+        if (facets.length !== undefined) baseCol.length = facets.length
+        else delete baseCol.length
+        if (facets.precision !== undefined) baseCol.precision = facets.precision
+        else delete baseCol.precision
+        if (facets.scale !== undefined) baseCol.scale = facets.scale
+        else delete baseCol.scale
+        if (facets.codePage !== undefined) baseCol.codePage = facets.codePage
+        else delete baseCol.codePage
+        if (colCfg.errorRowDisposition) baseCol.errorRowDisposition = colCfg.errorRowDisposition
+        if (colCfg.truncationRowDisposition) baseCol.truncationRowDisposition = colCfg.truncationRowDisposition
+
+        nextOutCols.push(baseCol as unknown as SsisDataFlowColumnDetailDto)
+      }
+
+      const resolvedSyncId = config.role === 'Source'
+        ? undefined
+        : outCfg.isSynchronous
+          ? (normalizeSyncInputId(outCfg.synchronousInputId) ?? normalizeSyncInputId(existingOut?.synchronousInputId) ?? primaryInputId)
+          : undefined
+
+      const nextOut: SsisDataFlowOutputDetailDto = {
+        ...(existingOut ?? {}),
+        id: outId,
+        refId: outRef,
+        name: outName,
+        isErrorOut: false,
+        synchronousInputId: resolvedSyncId,
+        ...(outCfg.exclusionGroup !== undefined
+          ? { exclusionGroup: outCfg.exclusionGroup }
+          : existingOut?.exclusionGroup !== undefined
+            ? { exclusionGroup: existingOut.exclusionGroup }
+            : {}),
+        outputColumns: nextOutCols,
+        externalMetadataColumns: existingOut?.externalMetadataColumns ?? []
+      }
+      if (resolvedSyncId === undefined) {
+        const cleanedOut: Record<string, unknown> = { ...nextOut }
+        delete cleanedOut.synchronousInputId
+        nextDataOutputs.push(cleanedOut as unknown as SsisDataFlowOutputDetailDto)
+      } else {
+        nextDataOutputs.push(nextOut)
+      }
+    }
+  }
+
+  const nextOutputDetails: SsisDataFlowOutputDetailDto[] = [...nextDataOutputs, ...errorOutputs]
+
+  // Component connection manager references (this.Connections.<Name>).
+  const existingConnsByName = new Map<string, SsisDataFlowConnectionRefDto>()
+  for (const conn of comp.connections ?? []) {
+    existingConnsByName.set(conn.name.toLowerCase(), conn)
+  }
+  const nextConns: SsisDataFlowConnectionRefDto[] = []
+  const seenConnNames = new Set<string>()
+  for (const connCfg of config.connections) {
+    const connName = connCfg.name.trim()
+    if (!connName) continue
+    const key = connName.toLowerCase()
+    if (seenConnNames.has(key)) continue
+    seenConnNames.add(key)
+
+    const existingConn = existingConnsByName.get(key)
+    const connRefId = connCfg.connectionManagerRefId.trim()
+    const explicitId = connCfg.connectionManagerId?.trim()
+    const preservedId = existingConn && existingConn.connectionManagerRefId === connRefId && existingConn.connectionManagerId
+      ? existingConn.connectionManagerId
+      : undefined
+    const nextConnId = connRefId ? (explicitId || preservedId || connRefId) : undefined
+
+    nextConns.push({
+      ...(existingConn ?? {}),
+      ...(connCfg.id ? { id: connCfg.id } : existingConn?.id ? { id: existingConn.id } : {}),
+      ...(connCfg.refId ? { refId: connCfg.refId } : existingConn?.refId ? { refId: existingConn.refId } : {}),
+      name: connName,
+      ...(connRefId ? { connectionManagerRefId: connRefId, connectionManagerId: nextConnId } : { connectionManagerRefId: undefined, connectionManagerId: undefined }),
+      ...(connCfg.description !== undefined ? (connCfg.description ? { description: connCfg.description } : { description: undefined }) : {})
+    })
+  }
+
+  const nextInputs: SsisDataFlowEndpointDto[] = nextInputDetails.map(inp => ({
+    id: inp.id,
+    refId: inp.refId || inp.id,
+    name: inp.name,
+    isErrorOut: false,
+    columnCount: inp.inputColumns.length
+  }))
+
+  const nextOutputs: SsisDataFlowEndpointDto[] = nextOutputDetails.map(out => ({
+    id: out.id,
+    refId: out.refId || out.id,
+    name: out.name,
+    isErrorOut: out.isErrorOut,
+    ...(out.synchronousInputId ? { synchronousInputId: out.synchronousInputId } : {}),
+    columnCount: out.outputColumns.length
+  }))
+
+  const nextColumns: SsisDataFlowColumnDto[] = [
+    ...comp.columns.filter(c => c.isErrorColumn),
+    ...nextDataOutputs.flatMap(out => out.outputColumns.map(c => ({
+      lineageId: c.lineageId || c.name,
+      name: c.name,
+      ...(c.dataType ? { dataType: c.dataType } : {}),
+      ...(c.length !== undefined ? { length: c.length } : {}),
+      ...(c.precision !== undefined ? { precision: c.precision } : {}),
+      ...(c.scale !== undefined ? { scale: c.scale } : {}),
+      ...(c.codePage !== undefined ? { codePage: c.codePage } : {}),
+      formattedType: formatColType(c.dataType, c.length, c.precision, c.scale),
+      componentId: comp.id,
+      componentName: nextName,
+      originComponentId: comp.id,
+      originComponentName: nextName,
+      isErrorColumn: false,
+      isRenamed: false,
+      hasBrokenLineage: false
+    })))
+  ]
+
+  return {
+    ...comp,
+    name: nextName,
+    role: config.role,
+    ...(config.description ? { description: config.description } : { description: undefined }),
+    connectionManagerRef: nextConns[0]?.connectionManagerRefId || undefined,
+    properties: nextProps,
+    connections: nextConns,
+    inputs: nextInputs,
+    outputs: nextOutputs,
+    inputDetails: nextInputDetails,
+    outputDetails: nextOutputDetails,
+    columns: nextColumns
+  }
 }

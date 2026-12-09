@@ -27,13 +27,31 @@ export type SsisProxyDeliveryMode = typeof ssisProxyDeliveryModes[number]
 export const ssisRuntimeDeploymentModes = ['frameworkDependent', 'selfContained'] as const
 export type SsisRuntimeDeploymentMode = typeof ssisRuntimeDeploymentModes[number]
 
+export const ssisScriptLanguages = ['CSharp', 'VisualBasic'] as const
+export type SsisScriptLanguage = typeof ssisScriptLanguages[number]
+
+export const ssisScriptComponentRoles = ['Source', 'Transform', 'Destination'] as const
+export type SsisScriptComponentRole = typeof ssisScriptComponentRoles[number]
+
+export interface SsisScriptNuGetPackageRef {
+  readonly id: string
+  readonly version: string
+}
+
+export interface SsisScriptSharedLibraryRef {
+  readonly path: string
+  readonly targetFramework?: string
+}
+
 export const ssisScriptBuildLimits = {
   maxBuildTimeoutMs: 600_000,
   defaultBuildTimeoutMs: 120_000,
   maxOutputBytes: 256 * 1024,
   maxDiagnostics: 256,
   maxNuGetSources: 16,
-  maxSharedLibraries: 32
+  maxSharedLibraries: 32,
+  maxPackageReferences: 128,
+  maxVariables: 512
 } as const
 
 export interface SsisPackageScriptView {
@@ -158,6 +176,77 @@ export interface SsisScriptDetachView {
   readonly previousSourcePath: string
   readonly newVstaProjectName: string
   readonly copiedFiles: readonly string[]
+}
+
+export interface SsisScriptInspectTargetView {
+  readonly kind: SsisScriptKind
+  readonly targetId: string
+  readonly displayName: string
+  readonly vstaProjectName: string
+  readonly language: string
+  readonly entryPoint: string
+  readonly sourcePath: string
+  readonly externalized: boolean
+  readonly hasBinary: boolean
+  readonly isLinked: boolean
+  readonly tier: SsisScriptTier
+  readonly targetFramework?: string | null
+  readonly proxyDeliveryMode?: SsisProxyDeliveryMode | null
+  readonly runtimeDeployment?: SsisRuntimeDeploymentMode | null
+  readonly batchSize?: number | null
+  readonly readOnlyVariables: readonly string[]
+  readonly readWriteVariables: readonly string[]
+  readonly packages: readonly SsisScriptNuGetPackageRef[]
+  readonly sharedLibraries: readonly SsisScriptSharedLibraryRef[]
+  readonly initialized: boolean
+  readonly dataFlowRefId?: string | null
+  readonly role?: SsisScriptComponentRole | null
+}
+
+export interface SsisScriptEnsureExternalizedView {
+  readonly sourcePath: string
+  readonly vstaProjectName: string
+  readonly created: boolean
+  readonly extracted: boolean
+  readonly writtenFiles: readonly string[]
+  readonly strippedSourceBinary: boolean
+  readonly tier: SsisScriptTier
+  readonly kind: SsisScriptKind
+  readonly isLinked: boolean
+}
+
+export interface SsisScriptUpdateConfigView {
+  readonly targetId: string
+  readonly vstaProjectName: string
+  readonly language: string
+  readonly entryPoint: string
+  readonly readOnlyVariables: readonly string[]
+  readonly readWriteVariables: readonly string[]
+  readonly syncedManifest: boolean
+  readonly syncedWrappers: boolean
+}
+
+export interface SsisScriptSyncWrappersView {
+  readonly sourcePath: string
+  readonly writtenFiles: readonly string[]
+}
+
+export interface SsisScriptLinkSharedView {
+  readonly targetId: string
+  readonly vstaProjectName: string
+  readonly sourcePath: string
+  readonly tier: SsisScriptTier
+  readonly isLinked: boolean
+}
+
+export interface SsisScriptPromoteToSharedView {
+  readonly targetId: string
+  readonly vstaProjectName: string
+  readonly newSourcePath: string
+  readonly previousSourcePath: string
+  readonly copiedFiles: readonly string[]
+  readonly removedLocalFolder: boolean
+  readonly tier: SsisScriptTier
 }
 
 export interface SsisScriptBuildWarning {
@@ -400,10 +489,88 @@ export interface SsisStudioScriptMainMethods {
     }
     result: SsisScriptDetachView
   }
+  'ssisStudio.scripts.inspectTarget': {
+    params: {
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly targetId: string
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+    }
+    result: SsisScriptInspectTargetView
+  }
+  'ssisStudio.scripts.ensureExternalized': {
+    params: {
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly targetId: string
+      readonly targetServerVersion?: SsisTargetServerVersion
+      readonly tier?: SsisScriptTier
+      readonly role?: SsisScriptComponentRole
+      readonly initialPackages?: readonly SsisScriptNuGetPackageRef[]
+      readonly initialSharedLibraries?: readonly SsisScriptSharedLibraryRef[]
+      readonly stripSourceBinaries?: boolean
+      readonly cleanGitMode?: boolean
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+    }
+    result: SsisScriptEnsureExternalizedView
+  }
+  'ssisStudio.scripts.updateConfig': {
+    params: {
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly targetId: string
+      readonly language?: SsisScriptLanguage
+      readonly entryPoint?: string
+      readonly readOnlyVariables?: readonly string[]
+      readonly readWriteVariables?: readonly string[]
+      readonly cleanGitMode?: boolean
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+    }
+    result: SsisScriptUpdateConfigView
+  }
+  'ssisStudio.scripts.syncWrappers': {
+    params: {
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly targetId: string
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+    }
+    result: SsisScriptSyncWrappersView
+  }
+  'ssisStudio.scripts.linkShared': {
+    params: {
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly targetId: string
+      readonly sharedSourcePath: string
+      readonly cleanGitMode?: boolean
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+    }
+    result: SsisScriptLinkSharedView
+  }
+  'ssisStudio.scripts.promoteToShared': {
+    params: {
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly targetId: string
+      readonly sharedName: string
+      readonly removeLocalFolder?: boolean
+      readonly cleanGitMode?: boolean
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+    }
+    result: SsisScriptPromoteToSharedView
+  }
 }
 
 export const ssisScriptBuildRequestSchema = z.object({
   buildId: z.uuid(),
+  projectId: z.string().min(1).max(128).optional(),
   workspaceRoot: z.string().min(1).max(ssisStudioLimits.maxPathChars),
   stagingDir: z.string().min(1).max(ssisStudioLimits.maxPathChars),
   projectFilePath: z.string().min(1).max(ssisStudioLimits.maxPathChars),
@@ -418,6 +585,7 @@ export type SsisScriptBuildRequest = z.infer<typeof ssisScriptBuildRequestSchema
 
 export const ssisScriptTierBBuildRequestSchema = z.object({
   buildId: z.uuid(),
+  projectId: z.string().min(1).max(128).optional(),
   workspaceRoot: z.string().min(1).max(ssisStudioLimits.maxPathChars),
   stagingDir: z.string().min(1).max(ssisStudioLimits.maxPathChars),
   workerProjectFilePath: z.string().min(1).max(ssisStudioLimits.maxPathChars),
@@ -463,3 +631,94 @@ export const ssisScriptDetachSchema = z.object({
   cleanGitMode: z.boolean().optional()
 }).strict()
 export type SsisScriptDetachInput = z.infer<typeof ssisScriptDetachSchema>
+
+export const ssisNuGetPackageIdSchema = z.string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,126}[A-Za-z0-9])?$/)
+  .refine(value => !value.includes('..'), 'Package ID must not contain consecutive dots.')
+
+export const ssisNuGetPackageVersionSchema = z.string()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9](?:[A-Za-z0-9.+-]{0,62}[A-Za-z0-9])?$/)
+  .refine(value => !value.includes('..'), 'Package version must not contain consecutive dots.')
+
+export const ssisScriptNuGetPackageRefSchema = z.object({
+  id: ssisNuGetPackageIdSchema,
+  version: ssisNuGetPackageVersionSchema
+}).strict()
+
+export const ssisScriptSharedLibraryRefSchema = z.object({
+  path: z.string().min(1).max(ssisStudioLimits.maxPathChars),
+  targetFramework: z.string().min(1).max(64).regex(/^[A-Za-z0-9._-]+$/).optional()
+}).strict()
+
+const scriptVariableNameSchema = z.string().min(1).max(256).refine(
+  value => value.trim().length > 0 && !/[\u0000\r\n\u0085\u2028\u2029]/.test(value),
+  'Script variable name must be non-empty and free of control characters.'
+)
+
+const scriptEntryPointSchema = z.string().min(1).max(128).regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)
+const scriptSharedNameSchema = z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]{1,64}$/)
+
+export const ssisScriptInspectTargetSchema = z.object({
+  projectId: z.string().min(1).max(128).optional(),
+  packageId: z.string().min(1).max(128),
+  targetId: z.string().min(1).max(ssisStudioLimits.maxNameChars)
+}).strict()
+export type SsisScriptInspectTargetInput = z.infer<typeof ssisScriptInspectTargetSchema>
+
+export const ssisScriptEnsureExternalizedSchema = z.object({
+  projectId: z.string().min(1).max(128).optional(),
+  packageId: z.string().min(1).max(128),
+  targetId: z.string().min(1).max(ssisStudioLimits.maxNameChars),
+  tier: z.enum(ssisScriptTiers).optional(),
+  role: z.enum(ssisScriptComponentRoles).optional(),
+  initialPackages: z.array(ssisScriptNuGetPackageRefSchema).max(ssisScriptBuildLimits.maxPackageReferences).optional(),
+  initialSharedLibraries: z.array(ssisScriptSharedLibraryRefSchema).max(ssisScriptBuildLimits.maxSharedLibraries).optional(),
+  stripSourceBinaries: z.boolean().optional(),
+  cleanGitMode: z.boolean().optional()
+}).strict()
+export type SsisScriptEnsureExternalizedInput = z.infer<typeof ssisScriptEnsureExternalizedSchema>
+
+export const ssisScriptUpdateConfigSchema = z.object({
+  projectId: z.string().min(1).max(128).optional(),
+  packageId: z.string().min(1).max(128),
+  targetId: z.string().min(1).max(ssisStudioLimits.maxNameChars),
+  language: z.enum(ssisScriptLanguages).optional(),
+  entryPoint: scriptEntryPointSchema.optional(),
+  readOnlyVariables: z.array(scriptVariableNameSchema).max(ssisScriptBuildLimits.maxVariables).optional(),
+  readWriteVariables: z.array(scriptVariableNameSchema).max(ssisScriptBuildLimits.maxVariables).optional(),
+  cleanGitMode: z.boolean().optional()
+}).strict().refine(
+  input => (input.readOnlyVariables?.length ?? 0) + (input.readWriteVariables?.length ?? 0) <= ssisScriptBuildLimits.maxVariables,
+  `At most ${ssisScriptBuildLimits.maxVariables} total variables are allowed.`
+)
+export type SsisScriptUpdateConfigInput = z.infer<typeof ssisScriptUpdateConfigSchema>
+
+export const ssisScriptSyncWrappersSchema = z.object({
+  projectId: z.string().min(1).max(128).optional(),
+  packageId: z.string().min(1).max(128),
+  targetId: z.string().min(1).max(ssisStudioLimits.maxNameChars)
+}).strict()
+export type SsisScriptSyncWrappersInput = z.infer<typeof ssisScriptSyncWrappersSchema>
+
+export const ssisScriptLinkSharedSchema = z.object({
+  projectId: z.string().min(1).max(128).optional(),
+  packageId: z.string().min(1).max(128),
+  targetId: z.string().min(1).max(ssisStudioLimits.maxNameChars),
+  sharedSourcePath: z.string().min(1).max(ssisStudioLimits.maxPathChars),
+  cleanGitMode: z.boolean().optional()
+}).strict()
+export type SsisScriptLinkSharedInput = z.infer<typeof ssisScriptLinkSharedSchema>
+
+export const ssisScriptPromoteToSharedSchema = z.object({
+  projectId: z.string().min(1).max(128).optional(),
+  packageId: z.string().min(1).max(128),
+  targetId: z.string().min(1).max(ssisStudioLimits.maxNameChars),
+  sharedName: scriptSharedNameSchema,
+  removeLocalFolder: z.boolean().optional(),
+  cleanGitMode: z.boolean().optional()
+}).strict()
+export type SsisScriptPromoteToSharedInput = z.infer<typeof ssisScriptPromoteToSharedSchema>

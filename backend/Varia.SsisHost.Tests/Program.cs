@@ -914,7 +914,7 @@ public static class Program
         }
 
         // 3. Fail-closed on locked password-encrypted package (ProtectionLevel=3, no password)
-        var pwdXml = "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"3\"><EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>AAAA</CipherValue></CipherData></EncryptedData></DTS:Executable>";
+        var pwdXml = "<?xml version=\"1.0\"?><DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ProtectionLevel=\"3\"><EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\" Salt=\"c2FsdA==\" IV=\"aXY=\"><CipherData><CipherValue>AAAA</CipherValue></CipherData></EncryptedData></DTS:Executable>";
         using (var ctx = new RequestContext(3, MetadataRefreshHandler.MethodName, 5000))
         {
             try

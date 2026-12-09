@@ -102,7 +102,7 @@ describe('DialogWindow', () => {
     expect(name).toMatch(dialogWindowName)
     expect(name.startsWith('varia-dialog-options-')).toBe(true)
     expect(features).toMatch(/^left=-?\d+,top=-?\d+,width=960,height=700$/)
-    expect(view.attachWindow).toHaveBeenCalledWith(view.fake.child)
+    expect(view.attachWindow).toHaveBeenCalledWith(view.fake.child, 'sql')
     const doc = view.fake.child.document
     expect(view.host.querySelector('[role="dialog"]')).toBeNull()
     expect(doc.querySelector('.dialog-window-root [role="dialog"]')).not.toBeNull()
@@ -632,5 +632,50 @@ describe('preparePopoutDocument', () => {
     } finally {
       frame.dispose()
     }
+  })
+
+  it('anchors DialogWindow bounds to the active popout window on Monitor 2 and attaches with its workspace scope', async () => {
+    const monitor2Popout = {
+      closed: false,
+      screenX: 1920,
+      screenY: 40,
+      outerWidth: 1200,
+      outerHeight: 900,
+      screen: { availWidth: 2560, availHeight: 1440 },
+      focus: vi.fn()
+    } as unknown as Window
+    vi.spyOn(windows, 'active').mockReturnValue(monitor2Popout)
+    vi.spyOn(windows, 'workspaceOf').mockImplementation(target => (target === monitor2Popout ? 'ssis' : 'sql'))
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const fake = fakeChild()
+    const attachWindow = vi.fn(() => ({ dispose: vi.fn() }))
+    const open = vi.spyOn(window, 'open').mockImplementation(() => fake.child as unknown as Window)
+    const workbench = { platform: 'win32', attachWindow, dialogWindows: true } as unknown as Workbench
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(DialogWindow, {
+          kind: 'ssisEditor',
+          title: 'Monitor 2 Task Editor',
+          onClose: vi.fn(),
+          children: createElement('div', { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'm2-t' },
+            createElement(DialogHeading, { id: 'm2-t', title: 'Monitor 2 Task Editor', closeLabel: 'Close', onClose: vi.fn() })
+          )
+        })
+      }))
+    })
+
+    const [, , features] = open.mock.calls[0] as [string, string, string]
+    const match = /^left=(-?\d+),top=(-?\d+),width=(\d+),height=(\d+)$/.exec(features)
+    expect(match).not.toBeNull()
+    const left = Number(match![1])
+    // Centred over Monitor 2 popout (screenX=1920, outerWidth=1200 -> left ~ 1990), never Monitor 1 Main!
+    expect(left).toBeGreaterThanOrEqual(1920)
+    expect(attachWindow).toHaveBeenCalledWith(fake.child, 'ssis')
   })
 })

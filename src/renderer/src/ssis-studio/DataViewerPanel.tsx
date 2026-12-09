@@ -13,6 +13,9 @@ import {
   type SsisDataViewerExportResult
 } from '../../../shared/ssis-studio/execution'
 import type { IconId } from '../../../shared/icons'
+import { windowOf } from '../core/windows'
+import ResizableDock from '../kit/ResizableDock'
+import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import DataViewerGrid, { type DataViewerRow } from './DataViewerGrid'
 
@@ -40,6 +43,7 @@ export interface SsisLiveDataViewerState {
 
 export interface DataViewerPanelProps {
   readonly open: boolean
+  readonly packageId?: string
   readonly packageName: string
   readonly runId?: string
   readonly executionActive: boolean
@@ -57,6 +61,7 @@ export interface DataViewerPanelProps {
   }) => Promise<SsisDataViewerExportResult | null>
   readonly onDetachAttachedSpec?: (pathId: string) => void
   readonly onClose: () => void
+  readonly dockLayout?: DockLayoutControl
 }
 
 function viewerStatusBadge(state: string, paused: boolean): { readonly label: string; readonly tone: string; readonly icon: IconId } {
@@ -70,6 +75,7 @@ function viewerStatusBadge(state: string, paused: boolean): { readonly label: st
 
 export default function DataViewerPanel({
   open,
+  packageId,
   packageName,
   runId,
   executionActive,
@@ -78,7 +84,8 @@ export default function DataViewerPanel({
   onControl,
   onExport,
   onDetachAttachedSpec,
-  onClose
+  onClose,
+  dockLayout
 }: DataViewerPanelProps) {
   const viewerEntries = useMemo(() => {
     const byId = new Map<string, { readonly viewerId: string; readonly pathId: string; readonly pathName: string; readonly live?: SsisLiveDataViewerState }>()
@@ -118,7 +125,10 @@ export default function DataViewerPanel({
 
   const currentOrderRef = useRef<readonly number[] | undefined>(undefined)
   const activeViewerIdRef = useRef<string | undefined>(undefined)
+  const barRef = useRef<HTMLDivElement>(null)
   const findInputRef = useRef<HTMLInputElement>(null)
+  const findRafRef = useRef<number | null>(null)
+  const findRafViewRef = useRef<(Window & typeof globalThis) | null>(null)
 
   const activeEntry = useMemo(() => {
     if (selectedViewerId) {
@@ -147,12 +157,35 @@ export default function DataViewerPanel({
     setFindMatchIndex(0)
   }, [findQuery, findCaseSensitive, activeEntry?.viewerId])
 
+  useEffect(() => () => {
+    if (findRafRef.current !== null) {
+      findRafViewRef.current?.cancelAnimationFrame?.(findRafRef.current)
+      findRafRef.current = null
+      findRafViewRef.current = null
+    }
+  }, [])
+
   const openAndFocusFind = useCallback(() => {
     setFindOpen(true)
-    requestAnimationFrame(() => {
+    if (findRafRef.current !== null) {
+      findRafViewRef.current?.cancelAnimationFrame?.(findRafRef.current)
+      findRafRef.current = null
+      findRafViewRef.current = null
+    }
+    const anchor = findInputRef.current ?? barRef.current
+    const view = anchor ? windowOf(anchor) : window
+    if (typeof view.requestAnimationFrame === 'function') {
+      findRafViewRef.current = view
+      findRafRef.current = view.requestAnimationFrame(() => {
+        findRafRef.current = null
+        findRafViewRef.current = null
+        findInputRef.current?.focus()
+        findInputRef.current?.select()
+      })
+    } else {
       findInputRef.current?.focus()
       findInputRef.current?.select()
-    })
+    }
   }, [])
 
   const activeLive = activeEntry?.live
@@ -243,9 +276,28 @@ export default function DataViewerPanel({
 
   const displayedMatch = findMatchCount > 0 ? ((findMatchIndex % findMatchCount) + findMatchCount) % findMatchCount + 1 : 0
 
-  return <section className="ssis-dv-panel" aria-label="Live Data Viewers" data-testid="ssis-data-viewer-panel">
+  return <ResizableDock
+    as="section"
+    side="bottom"
+    className="ssis-dv-panel"
+    aria-label="Live Data Viewers"
+    label="Resize Live Data Viewers"
+    data-testid="ssis-data-viewer-panel"
+    storageKey="ssis.pkg.dataViewer"
+    defaultSize={310}
+    minSize={160}
+    maxSize={760}
+    minOtherSize={160}
+    maxShare={0.72}
+    size={dockLayout?.size}
+    effectiveMin={dockLayout?.effectiveMin}
+    effectiveMax={dockLayout?.effectiveMax}
+    onDragPreview={dockLayout?.onDragPreview}
+    onSizeChange={dockLayout?.onSizeChange}
+    onSizeReset={dockLayout?.onSizeReset}
+  >
     {/* Top Header & Viewer Tabs + Backpressure / View / Export Toolbar */}
-    <div className="ssis-dv-bar" role="toolbar" aria-label="Live Data Viewer controls">
+    <div ref={barRef} className="ssis-dv-bar" role="toolbar" aria-label="Live Data Viewer controls">
       <span className="ssis-dv-title">
         <Icon name="eye" />
         <strong>Data Viewers</strong>
@@ -490,6 +542,7 @@ export default function DataViewerPanel({
     <div className="ssis-dv-body">
       {activeEntry ? <DataViewerGrid
         key={activeEntry.viewerId}
+        packageId={packageId}
         viewerId={activeEntry.viewerId}
         label={`Data Viewer: ${activeEntry.pathName}`}
         columns={activeLive?.columns ?? []}
@@ -512,5 +565,5 @@ export default function DataViewerPanel({
         <span>Right-click any Data Flow path and choose <strong>Attach Data Viewer</strong> to inspect live rows during Local Run.</span>
       </div>}
     </div>
-  </section>
+  </ResizableDock>
 }

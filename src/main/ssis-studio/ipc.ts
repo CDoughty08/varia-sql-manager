@@ -4,10 +4,13 @@ import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import {
   ssisCancelSchema,
+  ssisCloseSolutionSchema,
   ssisCreatePackageSchema,
   ssisCreateProjectSchema,
   ssisDuplicatePackageSchema,
+  ssisOpenDialogOptionsSchema,
   ssisOptionalProjectIdSchema,
+  ssisOptionalSolutionIdSchema,
   ssisPackageTargetSchema,
   ssisPinRecentSchema,
   ssisProjectIdSchema,
@@ -15,6 +18,7 @@ import {
   ssisRenamePackageSchema,
   ssisSetSecretSchema,
   ssisUnlockProjectSchema,
+  ssisUpdateSolutionMetaSchema,
   ssisVaultEntryIdSchema
 } from '../../shared/ssis-studio/schemas.ts'
 import {
@@ -26,8 +30,14 @@ import {
 } from '../../shared/ssis-studio/expressions.ts'
 import {
   ssisScriptDetachSchema,
+  ssisScriptEnsureExternalizedSchema,
+  ssisScriptInspectTargetSchema,
+  ssisScriptLinkSharedSchema,
+  ssisScriptPromoteToSharedSchema,
   ssisScriptScanContractSchema,
-  ssisScriptUpdateBindingsSchema
+  ssisScriptSyncWrappersSchema,
+  ssisScriptUpdateBindingsSchema,
+  ssisScriptUpdateConfigSchema
 } from '../../shared/ssis-studio/scripts.ts'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../shared/ssis-studio/contracts.ts'
 import { canonicalizeWorkspaceRoot, resolveContainedPath, type ExternalProjectAuthorizationRequest } from '../ssis-workspace-registry'
@@ -129,7 +139,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
 
   register('varia:ssis-studio-get-workspace', () => session.getWorkspace(), 'Could not read SSIS workspace state.')
 
-  register('varia:ssis-studio-open-solution-dialog', async () => {
+  register('varia:ssis-studio-open-solution-dialog', async arg => {
+    const opts = ssisOpenDialogOptionsSchema.parse(arg ?? {})
     const win = getWindow()
     const options: Electron.OpenDialogOptions = {
       title: 'Open SSIS Solution or Project',
@@ -144,10 +155,11 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
       ? await dialog.showOpenDialog(win, options)
       : await dialog.showOpenDialog(options)
     if (picked.canceled || picked.filePaths.length === 0) return null
-    return session.openFromDialogPath(picked.filePaths[0])
+    return session.openFromDialogPath(picked.filePaths[0], opts.requestId, opts.mode)
   }, 'Could not open SSIS solution or project.')
 
-  register('varia:ssis-studio-open-standalone-dialog', async () => {
+  register('varia:ssis-studio-open-standalone-dialog', async arg => {
+    const opts = ssisOpenDialogOptionsSchema.parse(arg ?? {})
     const win = getWindow()
     const options: Electron.OpenDialogOptions = {
       title: 'Open Standalone SSIS Package',
@@ -158,7 +170,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
       ? await dialog.showOpenDialog(win, options)
       : await dialog.showOpenDialog(options)
     if (picked.canceled || picked.filePaths.length === 0) return null
-    return session.openStandaloneFromDialogPath(picked.filePaths[0])
+    return session.openStandaloneFromDialogPath(picked.filePaths[0], opts.requestId, opts.mode)
   }, 'Could not open standalone SSIS package.')
 
   register('varia:ssis-studio-pick-folder', async () => {
@@ -179,12 +191,9 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
     return session.createProject(input)
   }, 'Could not create SSIS project.')
 
-  register('varia:ssis-studio-close-solution', () => {
-    deps.execution?.scrubDataViewers()
-    deps.diff?.reset()
-    deployCoordinator.clear()
-    deps.scriptEditor?.reset()
-    return session.closeSolution()
+  register('varia:ssis-studio-close-solution', arg => {
+    const opts = ssisCloseSolutionSchema.parse(arg ?? {})
+    return session.closeSolution(opts)
   }, 'Could not close SSIS solution.')
 
   register('varia:ssis-studio-load-project', async arg => {
@@ -264,13 +273,13 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
   }, 'Could not set startup SSIS project.')
 
   register('varia:ssis-studio-trust-workspace', async arg => {
-    const { projectId } = ssisOptionalProjectIdSchema.parse(arg ?? {})
-    return session.trustWorkspace(projectId)
+    const { projectId, solutionId } = ssisOptionalProjectIdSchema.parse(arg ?? {})
+    return session.trustWorkspace(projectId, solutionId)
   }, 'Could not trust SSIS workspace folder.')
 
   register('varia:ssis-studio-revoke-trust', async arg => {
-    const { projectId } = ssisOptionalProjectIdSchema.parse(arg ?? {})
-    return session.revokeTrust(projectId)
+    const { projectId, solutionId } = ssisOptionalProjectIdSchema.parse(arg ?? {})
+    return session.revokeTrust(projectId, solutionId)
   }, 'Could not revoke SSIS workspace trust.')
 
   register('varia:ssis-studio-list-vault', () => session.listVault(), 'Could not list saved project passwords.')
@@ -285,8 +294,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
   register('varia:ssis-studio-list-recent', () => session.listRecent(), 'Could not list recent SSIS workspaces.')
 
   register('varia:ssis-studio-open-recent', async arg => {
-    const { id, requestId } = ssisRecentIdSchema.parse(arg)
-    return session.openRecent(id, requestId)
+    const { id, mode, requestId } = ssisRecentIdSchema.parse(arg)
+    return session.openRecent(id, requestId, mode)
   }, 'Could not open recent SSIS workspace.')
 
   register('varia:ssis-studio-pin-recent', async arg => {
@@ -298,6 +307,11 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
     const { id } = ssisRecentIdSchema.parse(arg)
     return session.removeRecent(id)
   }, 'Could not remove recent SSIS workspace.')
+
+  register('varia:ssis-studio-update-solution-meta', async arg => {
+    const input = ssisUpdateSolutionMetaSchema.parse(arg)
+    return session.updateSolutionMeta(input)
+  }, 'Could not update SSIS solution presentation metadata.')
 
   register('varia:ssis-studio-probe-host', () => session.probeHost(), 'Could not probe Windows SSIS host.')
 
@@ -352,10 +366,21 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
     return { rootPath: canonicalRoot, packagePath: resolvedPkg, targetServerVersion: ctx.targetServerVersion }
   }
 
-  register('varia:ssis-studio-scripts-index-shared', async () => {
-    const ws = await session.getWorkspace()
-    if (ws.kind === 'none') {
+  register('varia:ssis-studio-scripts-index-shared', async arg => {
+    const { solutionId } = ssisOptionalSolutionIdSchema.parse(arg ?? {})
+    const ws = typeof session.getSolutionSnapshot === 'function'
+      ? await session.getSolutionSnapshot(solutionId)
+      : await session.getWorkspace()
+    if (!ws || ws.kind === 'none') {
       return { sharedScripts: [], totalUsages: 0, truncated: false }
+    }
+    if (ws.kind === 'standalone') {
+      const rootPath = session.getActiveWorkspaceRoot()
+      if (!rootPath) return { sharedScripts: [], totalUsages: 0, truncated: false }
+      return session.invokeBackend('ssisStudio.scripts.indexShared', {
+        rootPath,
+        projects: []
+      })
     }
     const loadedProjects = ws.projects.filter(p => p.state === 'loaded')
     if (loadedProjects.length === 0) {
@@ -431,9 +456,104 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
       ...(input.writeUpdatedPackage !== undefined ? { writeUpdatedPackage: input.writeUpdatedPackage } : {}),
       ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {})
     })
-    await session.refreshProjectSummary(input.projectId).catch(() => {})
+    await session.refreshAfterScriptMutation(input.projectId).catch(() => {})
     return detached
   }, 'Could not detach linked shared script to a local copy.')
+
+  register('varia:ssis-studio-scripts-inspect-target', async arg => {
+    const input = ssisScriptInspectTargetSchema.parse(arg)
+    const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
+    return session.invokeBackend('ssisStudio.scripts.inspectTarget', {
+      rootPath: resolved.rootPath,
+      packagePath: resolved.packagePath,
+      targetId: input.targetId,
+      ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
+      ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
+    })
+  }, 'Could not inspect script target metadata.')
+
+  register('varia:ssis-studio-scripts-ensure-externalized', async arg => {
+    const input = ssisScriptEnsureExternalizedSchema.parse(arg)
+    const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
+    const result = await session.invokeBackend('ssisStudio.scripts.ensureExternalized', {
+      rootPath: resolved.rootPath,
+      packagePath: resolved.packagePath,
+      targetId: input.targetId,
+      ...(resolved.targetServerVersion ? { targetServerVersion: resolved.targetServerVersion } : {}),
+      ...(input.tier ? { tier: input.tier } : {}),
+      ...(input.role ? { role: input.role } : {}),
+      ...(input.initialPackages ? { initialPackages: input.initialPackages } : {}),
+      ...(input.initialSharedLibraries ? { initialSharedLibraries: input.initialSharedLibraries } : {}),
+      ...(input.stripSourceBinaries !== undefined ? { stripSourceBinaries: input.stripSourceBinaries } : {}),
+      ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
+      ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
+      ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
+    })
+    await session.refreshAfterScriptMutation(resolved.projectId).catch(() => {})
+    return result
+  }, 'Could not externalize SSIS script.')
+
+  register('varia:ssis-studio-scripts-update-config', async arg => {
+    const input = ssisScriptUpdateConfigSchema.parse(arg)
+    const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
+    return session.invokeBackend('ssisStudio.scripts.updateConfig', {
+      rootPath: resolved.rootPath,
+      packagePath: resolved.packagePath,
+      targetId: input.targetId,
+      ...(input.language ? { language: input.language } : {}),
+      ...(input.entryPoint ? { entryPoint: input.entryPoint } : {}),
+      ...(input.readOnlyVariables ? { readOnlyVariables: input.readOnlyVariables } : {}),
+      ...(input.readWriteVariables ? { readWriteVariables: input.readWriteVariables } : {}),
+      ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
+      ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
+      ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
+    })
+  }, 'Could not update script configuration.')
+
+  register('varia:ssis-studio-scripts-sync-wrappers', async arg => {
+    const input = ssisScriptSyncWrappersSchema.parse(arg)
+    const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
+    return session.invokeBackend('ssisStudio.scripts.syncWrappers', {
+      rootPath: resolved.rootPath,
+      packagePath: resolved.packagePath,
+      targetId: input.targetId,
+      ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
+      ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
+    })
+  }, 'Could not synchronize script wrapper files.')
+
+  register('varia:ssis-studio-scripts-link-shared', async arg => {
+    const input = ssisScriptLinkSharedSchema.parse(arg)
+    const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
+    const result = await session.invokeBackend('ssisStudio.scripts.linkShared', {
+      rootPath: resolved.rootPath,
+      packagePath: resolved.packagePath,
+      targetId: input.targetId,
+      sharedSourcePath: input.sharedSourcePath,
+      ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
+      ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
+      ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
+    })
+    await session.refreshAfterScriptMutation(resolved.projectId).catch(() => {})
+    return result
+  }, 'Could not link shared script.')
+
+  register('varia:ssis-studio-scripts-promote-to-shared', async arg => {
+    const input = ssisScriptPromoteToSharedSchema.parse(arg)
+    const resolved = session.resolveScriptPackageTarget(input.packageId, input.projectId)
+    const result = await session.invokeBackend('ssisStudio.scripts.promoteToShared', {
+      rootPath: resolved.rootPath,
+      packagePath: resolved.packagePath,
+      targetId: input.targetId,
+      sharedName: input.sharedName,
+      ...(input.removeLocalFolder !== undefined ? { removeLocalFolder: input.removeLocalFolder } : {}),
+      ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
+      ...(resolved.solutionSessionId ? { solutionSessionId: resolved.solutionSessionId } : {}),
+      ...(resolved.projectKey ? { projectKey: resolved.projectKey } : {})
+    })
+    await session.refreshAfterScriptMutation(resolved.projectId).catch(() => {})
+    return result
+  }, 'Could not promote script to shared script.')
 
   if (deps.connections) {
     registerSsisConnectionsIpc({ register, connections: deps.connections })

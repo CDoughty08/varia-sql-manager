@@ -124,7 +124,7 @@ export const ssisRemoteWinFormsOpenSchema = z.object({
   componentId: z.string().min(1).max(260).optional(),
   componentName: z.string().min(1).max(260).optional(),
   targetId: z.string().min(1).max(128).optional(),
-  mode: z.enum(['embedded-stream', 'rdp-remoteapp']),
+  mode: z.enum(['auto', 'embedded-stream', 'rdp-remoteapp']),
   cleanGitMode: z.boolean().optional(),
   viewportWidth: z.number().int().min(ssisRemoteWinFormsLimits.minViewportWidth).max(ssisRemoteWinFormsLimits.maxViewportWidth).optional(),
   viewportHeight: z.number().int().min(ssisRemoteWinFormsLimits.minViewportHeight).max(ssisRemoteWinFormsLimits.maxViewportHeight).optional(),
