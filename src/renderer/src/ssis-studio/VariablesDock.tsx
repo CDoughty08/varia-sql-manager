@@ -6,13 +6,16 @@ import {
   type SsisEvaluateExpressionResult,
   type SsisPackageScopeView,
   type SsisPackageVariablesSnapshot,
-  type SsisPackageVariableView,
   type SsisScopeKind,
   type SsisVariableSaveItem
 } from '../../../shared/ssis-studio/expressions'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import PaneMenuButton from '../PaneMenuButton'
+import {
+  VariablesSessionStore,
+  type EditableVariableRow
+} from './variables/VariablesSessionStore'
 
 export interface VariablesDockProps {
   readonly projectId?: string
@@ -25,55 +28,10 @@ export interface VariablesDockProps {
     readonly variables: readonly SsisVariableSaveItem[]
   }) => Promise<SsisPackageVariablesSnapshot>
   readonly evaluateExpression?: (input: SsisEvaluateExpressionInput) => Promise<SsisEvaluateExpressionResult>
+  readonly sessionStore?: VariablesSessionStore
   readonly onDirtyChange?: (dirty: boolean, save: () => Promise<boolean>, revision?: number) => void
   readonly onConfirmDirtyReload?: () => Promise<boolean>
   readonly onClose?: () => void
-}
-
-interface EditableVariableRow {
-  readonly localKey: string
-  readonly dtsId?: string
-  readonly scopeId: string
-  readonly scopeName: string
-  readonly scopeKind: SsisScopeKind
-  readonly namespace: string
-  readonly name: string
-  readonly dataType: number
-  readonly ssisType: string
-  readonly value: string | null
-  readonly hasValue: boolean
-  readonly sensitive: boolean
-  readonly clearSecret: boolean
-  readonly readOnly: boolean
-  readonly raiseChangedEvent: boolean
-  readonly evaluateAsExpression: boolean
-  readonly expression: string
-  readonly evaluatedPreview: string | null
-  readonly evaluationError: string | null
-}
-
-function toEditableVariable(v: SsisPackageVariableView, index: number): EditableVariableRow {
-  return {
-    localKey: v.id || `var-${index}-${v.scopeId}-${v.name}`,
-    dtsId: v.dtsId || undefined,
-    scopeId: v.scopeId,
-    scopeName: v.scopeName,
-    scopeKind: v.scopeKind,
-    namespace: v.namespace,
-    name: v.name,
-    dataType: v.dataType,
-    ssisType: v.ssisType,
-    value: v.sensitive ? null : (v.value ?? ''),
-    hasValue: v.hasValue,
-    sensitive: v.sensitive,
-    clearSecret: false,
-    readOnly: v.readOnly,
-    raiseChangedEvent: v.raiseChangedEvent,
-    evaluateAsExpression: v.evaluateAsExpression,
-    expression: v.expression,
-    evaluatedPreview: v.evaluatedPreview,
-    evaluationError: v.evaluationError
-  }
 }
 
 function scopeKindLabel(kind: SsisScopeKind): string {
@@ -102,23 +60,12 @@ export default function VariablesDock({
   loadVariables,
   saveVariables,
   evaluateExpression,
+  sessionStore,
   onDirtyChange,
   onConfirmDirtyReload,
   onClose
 }: VariablesDockProps) {
   const workbench = useOptionalWorkbench()
-  const [snapshot, setSnapshot] = useState<SsisPackageVariablesSnapshot | null>(null)
-  const [rows, setRows] = useState<readonly EditableVariableRow[]>([])
-  const [scopeFilter, setScopeFilter] = useState<string>('all')
-  const [showSystem, setShowSystem] = useState(false)
-  const [filter, setFilter] = useState('')
-  const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-  const [dirty, setDirty] = useState(false)
-  const [dirtyRevision, setDirtyRevision] = useState(0)
-  const [error, setError] = useState('')
-  const counterRef = useRef(1)
-  const loadSeqRef = useRef(0)
   const evalSeqByRowRef = useRef<Map<string, number>>(new Map())
   const activePackageRef = useRef(packageId)
   activePackageRef.current = packageId
@@ -130,90 +77,78 @@ export default function VariablesDock({
   evaluateExpressionRef.current = evaluateExpression
   const onDirtyChangeRef = useRef(onDirtyChange)
   onDirtyChangeRef.current = onDirtyChange
-  const dirtyRef = useRef(dirty)
-  dirtyRef.current = dirty
 
-  const markDirty = useCallback(() => {
-    setDirty(true)
-    setDirtyRevision(rev => rev + 1)
-  }, [])
+  const durableStore = sessionStore ?? workbench?.ssisDocuments?.variables
+  const localStoreRef = useRef<VariablesSessionStore | null>(null)
+  if (!durableStore && !localStoreRef.current) {
+    localStoreRef.current = new VariablesSessionStore({
+      loadVariables: (projId, pkgId) => loadVariablesRef.current(projId, pkgId),
+      saveVariables: input => saveVariablesRef.current(input),
+      registerDirtyDocument: () => ({ dispose: () => {} }),
+      markDocumentClean: () => {}
+    })
+  }
+  const activeStore = durableStore ?? localStoreRef.current!
+  const isDurable = Boolean(durableStore)
 
-  // Reset scope filter when switching packages so stale scope IDs from Package A never hide all rows of Package B (P1-25).
+  const [, setStoreTick] = useState(0)
+  const session = activeStore.ensure(projectId, packageId, packageName)
+
   useEffect(() => {
-    setScopeFilter('all')
+    const unsub = activeStore.subscribe(packageId, () => setStoreTick(t => t + 1))
+    return unsub
+  }, [activeStore, packageId])
+
+  useEffect(() => () => {
+    if (!isDurable && localStoreRef.current) {
+      localStoreRef.current.disposeAll()
+    }
+  }, [isDurable])
+
+  // Clear pending per-row expression eval tokens when switching packages.
+  useEffect(() => {
     evalSeqByRowRef.current.clear()
   }, [packageId])
 
-  const refresh = useCallback(async () => {
-    const seq = ++loadSeqRef.current
-    setLoading(true)
-    setError('')
-    try {
-      const loaded = await loadVariablesRef.current(projectId, packageId)
-      if (seq !== loadSeqRef.current) return
-      setSnapshot(loaded)
-      setRows(loaded.variables.map(toEditableVariable))
-      setDirty(false)
-      setDirtyRevision(0)
-    } catch (err) {
-      if (seq !== loadSeqRef.current) return
-      setError(err instanceof Error ? err.message : 'Could not load package variables.')
-    } finally {
-      if (seq === loadSeqRef.current) setLoading(false)
-    }
-  }, [packageId, projectId])
+  const refresh = useCallback(async (force = false) => {
+    await activeStore.load(projectId, packageId, packageName, {
+      force,
+      loadVariables: (projId, pkgId) => loadVariablesRef.current(projId, pkgId)
+    })
+  }, [activeStore, packageId, packageName, projectId])
 
   useEffect(() => {
-    void refresh()
-  }, [refresh])
+    if (!activeStore.get(packageId)?.loaded) {
+      void refresh(false)
+    }
+  }, [activeStore, packageId, refresh])
 
   const handleReloadClick = useCallback(async () => {
-    if (dirtyRef.current && onConfirmDirtyReload) {
+    if (activeStore.get(packageId)?.dirty && onConfirmDirtyReload) {
       const ok = await onConfirmDirtyReload()
       if (!ok) return
     }
-    await refresh()
-  }, [onConfirmDirtyReload, refresh])
+    await refresh(true)
+  }, [activeStore, onConfirmDirtyReload, packageId, refresh])
 
-  const persistRows = useCallback(async (rowsToSave: readonly EditableVariableRow[]): Promise<boolean> => {
-    setSaving(true)
-    setError('')
-    try {
-      const items: SsisVariableSaveItem[] = rowsToSave.map(r => ({
-        ...(r.dtsId ? { dtsId: r.dtsId } : {}),
-        scopeId: r.scopeId,
-        namespace: r.namespace.trim() || 'User',
-        name: r.name.trim(),
-        dataType: r.dataType,
-        ...(r.sensitive ? {} : { value: r.value ?? '' }),
-        sensitive: r.sensitive,
-        clearSecret: r.clearSecret,
-        readOnly: r.readOnly,
-        raiseChangedEvent: r.raiseChangedEvent,
-        evaluateAsExpression: r.evaluateAsExpression && r.expression.trim().length > 0,
-        expression: r.expression
-      }))
-      const saved = await saveVariablesRef.current({
-        ...(projectId ? { projectId } : {}),
-        packageId,
-        variables: items
-      })
-      setSnapshot(saved)
-      setRows(saved.variables.map(toEditableVariable))
-      setDirty(false)
-      setDirtyRevision(0)
-      return true
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save package variables.')
-      return false
-    } finally {
-      setSaving(false)
-    }
-  }, [packageId, projectId])
-
-  const handleSave = useCallback(() => persistRows(rows), [persistRows, rows])
+  const handleSave = useCallback(async (): Promise<boolean> => {
+    return activeStore.save(packageId, { saveVariables: input => saveVariablesRef.current(input) })
+  }, [activeStore, packageId])
   const handleSaveRef = useRef(handleSave)
   handleSaveRef.current = handleSave
+
+  const {
+    snapshot,
+    rows,
+    scopeFilter,
+    showSystem,
+    filter,
+    loading,
+    saving,
+    dirty,
+    dirtyRevision,
+    error
+  } = session
 
   useEffect(() => {
     onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)
@@ -222,44 +157,15 @@ export default function VariablesDock({
   const scopes: readonly SsisPackageScopeView[] = snapshot?.scopes ?? []
 
   const updateRow = (localKey: string, patch: Partial<EditableVariableRow>) => {
-    setRows(prev => prev.map(row => row.localKey === localKey ? { ...row, ...patch } : row))
-    markDirty()
+    activeStore.updateRow(packageId, localKey, patch)
   }
 
   const addVariable = () => {
-    const defaultScope = scopes.find(s => scopeFilter !== 'all' && !scopeFilter.startsWith('kind:') && s.id === scopeFilter)
-      ?? scopes[0]
-    if (!defaultScope) return
-    const idx = counterRef.current++
-    const used = new Set(rows.map(r => r.name.toLowerCase()))
-    let name = `Variable_${idx}`
-    while (used.has(name.toLowerCase())) name = `Variable_${counterRef.current++}`
-    setRows(prev => [...prev, {
-      localKey: `new-var-${Date.now()}-${idx}`,
-      scopeId: defaultScope.id,
-      scopeName: defaultScope.name,
-      scopeKind: defaultScope.kind,
-      namespace: 'User',
-      name,
-      dataType: 8,
-      ssisType: 'DT_WSTR(4000)',
-      value: '',
-      hasValue: false,
-      sensitive: false,
-      clearSecret: false,
-      readOnly: false,
-      raiseChangedEvent: false,
-      evaluateAsExpression: false,
-      expression: '',
-      evaluatedPreview: '',
-      evaluationError: null
-    }])
-    markDirty()
+    activeStore.addVariable(packageId)
   }
 
   const removeVariable = (localKey: string) => {
-    setRows(prev => prev.filter(r => r.localKey !== localKey))
-    markDirty()
+    activeStore.removeVariable(packageId, localKey)
   }
 
   const getVariableRefsForScope = useCallback((targetScopeId: string): readonly SsisExpressionVariableRef[] => {
@@ -357,16 +263,12 @@ export default function VariablesDock({
     const fallbackPreview = trimmed.length === 0
       ? (row.sensitive ? (row.hasValue ? '[SENSITIVE]' : '(empty)') : (row.value ?? ''))
       : row.evaluatedPreview
-    setRows(prev => prev.map(r => r.localKey === row.localKey
-      ? {
-          ...r,
-          expression: result.expression,
-          evaluateAsExpression: trimmed.length > 0,
-          evaluatedPreview: fallbackPreview,
-          evaluationError: null
-        }
-      : r))
-    markDirty()
+    activeStore.updateRow(packageId, row.localKey, {
+      expression: result.expression,
+      evaluateAsExpression: trimmed.length > 0,
+      evaluatedPreview: fallbackPreview,
+      evaluationError: null
+    })
 
     // Live-evaluate preview in memory without persisting unrelated uncommitted variable edits to disk.
     const evalFn = evaluateExpressionRef.current
@@ -383,18 +285,15 @@ export default function VariablesDock({
         })
         if (activePackageRef.current !== requestedPkg || evalSeqByRowRef.current.get(row.localKey) !== evalSeq) return
         const firstErr = evalRes.diagnostics.find(d => d.severity === 'error')?.message ?? null
-        setRows(prev => prev.map(r => r.localKey === row.localKey
-          ? {
-              ...r,
-              evaluatedPreview: evalRes.valid ? (evalRes.isNull ? 'NULL' : (evalRes.resultValue ?? '')) : r.evaluatedPreview,
-              evaluationError: evalRes.valid ? null : (firstErr ?? 'Expression evaluation failed.')
-            }
-          : r))
+        activeStore.updateRow(requestedPkg, row.localKey, {
+          ...(evalRes.valid ? { evaluatedPreview: evalRes.isNull ? 'NULL' : (evalRes.resultValue ?? '') } : {}),
+          evaluationError: evalRes.valid ? null : (firstErr ?? 'Expression evaluation failed.')
+        }, false)
       } catch (err) {
         if (activePackageRef.current !== requestedPkg || evalSeqByRowRef.current.get(row.localKey) !== evalSeq) return
-        setRows(prev => prev.map(r => r.localKey === row.localKey
-          ? { ...r, evaluationError: err instanceof Error ? err.message : 'Expression evaluation failed.' }
-          : r))
+        activeStore.updateRow(requestedPkg, row.localKey, {
+          evaluationError: err instanceof Error ? err.message : 'Expression evaluation failed.'
+        }, false)
       }
     }
   }
@@ -448,7 +347,7 @@ export default function VariablesDock({
           className="ui-field ssis-compact-select"
           aria-label="Filter variables by scope"
           value={scopeFilter}
-          onChange={event => setScopeFilter(event.target.value)}
+          onChange={event => activeStore.setScopeFilter(packageId, event.target.value)}
         >
           <option value="all">All Scopes ({scopes.length})</option>
           <option value="kind:package">Package Scope</option>
@@ -467,7 +366,7 @@ export default function VariablesDock({
           value={filter}
           aria-label="Filter package variables"
           placeholder="Filter variables…"
-          onChange={event => setFilter(event.target.value)}
+          onChange={event => activeStore.setFilter(packageId, event.target.value)}
         />
       </div>
 
@@ -476,7 +375,7 @@ export default function VariablesDock({
           type="checkbox"
           aria-label="Show System variables"
           checked={showSystem}
-          onChange={event => setShowSystem(event.target.checked)}
+          onChange={event => activeStore.setShowSystem(packageId, event.target.checked)}
         />
         <span>System:: vars</span>
       </label>
@@ -509,7 +408,7 @@ export default function VariablesDock({
     {error && <div className="ssis-inline-banner is-error" role="alert">
       <Icon name="error" />
       <span>{error}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={() => setError('')}>
+      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={() => activeStore.setError(packageId, '')}>
         <Icon name="close" />
       </button>
     </div>}

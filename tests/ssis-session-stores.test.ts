@@ -1,0 +1,1540 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { realpathSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import type { SsisEnvMatrixLoadView } from '../src/shared/ssis-studio/env-matrix'
+import type { SsisPackageGraphDto, SsisSavePackageGraphResult, SsisSavePackageLayoutResult } from '../src/shared/ssis-studio/graph'
+import type { SsisScriptEditorSession } from '../src/shared/ssis-studio/script-lang'
+import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
+import type { LiveConnection } from '../src/renderer/src/services/connections'
+import { SsisScriptEditorHost, maxScriptSessions } from '../src/main/ssis-studio/script-lang-ipc'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import { PackageDesignerSessionStore } from '../src/renderer/src/ssis-studio/canvas/PackageDesignerSessionStore'
+import { ControlFlowHistory, addExecutableFromToolbox } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import { DataFlowHistory, addDataFlowComponentFromToolbox } from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import {
+  ScriptSessionStore,
+  scriptFileKey,
+  scriptSessionKey,
+  type ScriptStoreApi
+} from '../src/renderer/src/ssis-studio/scripts/ScriptSessionStore'
+import ScriptEditorTab from '../src/renderer/src/ssis-studio/ScriptEditorTab'
+import { ProjectParamsSessionStore } from '../src/renderer/src/ssis-studio/params/ProjectParamsSessionStore'
+import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
+import { EnvMatrixSessionStore } from '../src/renderer/src/ssis-studio/env-matrix/EnvMatrixSessionStore'
+import EnvMatrixTab from '../src/renderer/src/ssis-studio/EnvMatrixTab'
+import { SemanticDiffSessionStore } from '../src/renderer/src/ssis-studio/diff/SemanticDiffSessionStore'
+import SemanticDiffView from '../src/renderer/src/ssis-studio/SemanticDiffView'
+import { VariablesSessionStore } from '../src/renderer/src/ssis-studio/variables/VariablesSessionStore'
+import VariablesDock from '../src/renderer/src/ssis-studio/VariablesDock'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const cleanups: (() => void | Promise<void>)[] = []
+
+afterEach(async () => {
+  for (const fn of cleanups.splice(0).reverse()) {
+    await fn()
+  }
+  document.body.innerHTML = ''
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+function mountReact(element: ReturnType<typeof createElement>): { host: HTMLDivElement; root: Root; unmount: () => void } {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  let unmounted = false
+  act(() => { root.render(element) })
+  const unmount = () => {
+    if (unmounted) return
+    unmounted = true
+    act(() => { root.unmount() })
+    host.remove()
+  }
+  cleanups.push(unmount)
+  return { host, root, unmount }
+}
+
+async function flushMicrotasks(rounds = 4): Promise<void> {
+  for (let i = 0; i < rounds; i += 1) {
+    await act(async () => {
+      await Promise.resolve()
+    })
+  }
+}
+
+function createFakeMonaco() {
+  interface FakeModel {
+    uri: { toString(): string }
+    getValue(): string
+    setValue(v: string): void
+    pushUndoEdit(nextText: string): void
+    undo(): void
+    redo(): void
+    getVersionId(): number
+    isDisposed(): boolean
+    dispose(): void
+    onDidChangeContent(cb: () => void): { dispose(): void }
+    getWordUntilPosition(): { startColumn: number; endColumn: number }
+    updateOptions(opts: unknown): void
+  }
+  const models = new Map<string, FakeModel>()
+  const markers = new Map<string, unknown[]>()
+  const editors: {
+    activeModel: FakeModel | null
+    viewState: unknown
+    focused: boolean
+    container: HTMLElement
+    disposed: boolean
+  }[] = []
+
+  const monaco = {
+    MarkerSeverity: { Error: 8, Warning: 4, Info: 2 },
+    KeyCode: { F12: 70, KeyS: 49 },
+    KeyMod: { CtrlCmd: 2048 },
+    CompletionItemKind: { Method: 0, Property: 9, Field: 3, Constant: 14, Event: 10, Variable: 4, Module: 8, Interface: 7, Enum: 15, Struct: 6, Class: 5, Keyword: 17, Text: 18 },
+    Uri: { parse: (s: string) => ({ toString: () => s }) },
+    editor: {
+      getModel: (uri: { toString(): string }) => models.get(uri.toString()) ?? null,
+      createModel: (value: string, _lang: string, uri: { toString(): string }) => {
+        let text = value
+        const undoStack: string[] = []
+        const redoStack: string[] = []
+        let versionId = 1
+        let disposed = false
+        const listeners: (() => void)[] = []
+        const fire = () => { versionId += 1; listeners.forEach(fn => fn()) }
+        const model: FakeModel = {
+          uri,
+          getValue: () => text,
+          setValue: (v: string) => {
+            undoStack.push(text)
+            redoStack.length = 0
+            text = v
+            fire()
+          },
+          pushUndoEdit: (nextText: string) => {
+            undoStack.push(text)
+            redoStack.length = 0
+            text = nextText
+            fire()
+          },
+          undo: () => {
+            const prev = undoStack.pop()
+            if (prev === undefined) return
+            redoStack.push(text)
+            text = prev
+            fire()
+          },
+          redo: () => {
+            const next = redoStack.pop()
+            if (next === undefined) return
+            undoStack.push(text)
+            text = next
+            fire()
+          },
+          getVersionId: () => versionId,
+          isDisposed: () => disposed,
+          dispose: () => { disposed = true; models.delete(uri.toString()) },
+          onDidChangeContent: (cb: () => void) => {
+            listeners.push(cb)
+            return {
+              dispose: () => {
+                const idx = listeners.indexOf(cb)
+                if (idx >= 0) listeners.splice(idx, 1)
+              }
+            }
+          },
+          getWordUntilPosition: () => ({ startColumn: 1, endColumn: 1 }),
+          updateOptions: () => {}
+        }
+        models.set(uri.toString(), model)
+        return model
+      },
+      setModelMarkers: (model: { uri: { toString(): string } }, _owner: string, list: unknown[]) => {
+        markers.set(model.uri.toString(), list)
+      },
+      create: (container: HTMLElement, options: { model?: FakeModel }) => {
+        const state = {
+          activeModel: options.model ?? null,
+          viewState: { cursorState: [{ position: { lineNumber: 1, column: 1 } }] } as unknown,
+          focused: false,
+          container,
+          disposed: false
+        }
+        editors.push(state)
+        return {
+          getModel: () => state.activeModel,
+          setModel: (m: FakeModel | null) => { state.activeModel = m },
+          saveViewState: () => state.viewState,
+          restoreViewState: (vs: unknown) => { state.viewState = vs },
+          getContainerDomNode: () => state.container,
+          hasTextFocus: () => !state.disposed && state.focused,
+          updateOptions: () => {},
+          getPosition: () => ({ lineNumber: 1, column: 1 }),
+          setPosition: () => {},
+          revealPositionInCenter: () => {},
+          focus: () => { state.focused = true },
+          onDidChangeCursorPosition: () => ({ dispose: () => {} }),
+          addAction: () => ({ dispose: () => {} }),
+          dispose: () => { state.disposed = true }
+        }
+      }
+    },
+    languages: {
+      registerCompletionItemProvider: () => ({ dispose: () => {} }),
+      registerHoverProvider: () => ({ dispose: () => {} })
+    }
+  }
+
+  return { monaco, models, markers, editors }
+}
+
+function makeScriptSession(overrides: Partial<SsisScriptEditorSession> = {}): SsisScriptEditorSession {
+  const projectId = overrides.projectId ?? 'proj-1'
+  const sourcePath = overrides.sourcePath ?? 'Scripts/ScriptA'
+  return {
+    sessionId: overrides.sessionId ?? 'sess-a-1',
+    projectId,
+    sourcePath,
+    scriptName: overrides.scriptName ?? 'ScriptA',
+    packageName: overrides.packageName ?? 'Main.dtsx',
+    packageId: overrides.packageId ?? 'pkg-1',
+    kind: overrides.kind ?? 'scriptTask',
+    tier: overrides.tier ?? 'tierA',
+    trusted: overrides.trusted ?? true,
+    isLinked: overrides.isLinked ?? false,
+    targetFramework: overrides.targetFramework ?? 'net48',
+    targetServerVersion: overrides.targetServerVersion ?? 'SQLServer2022',
+    files: overrides.files ?? [
+      {
+        projectId,
+        projectName: 'SalesEtl',
+        relativePath: 'ScriptMain.cs',
+        displayPath: 'ScriptMain.cs',
+        language: 'csharp',
+        content: 'class ScriptMain { void Main() {} }',
+        readOnly: false,
+        isSharedLibrary: false
+      }
+    ],
+    sharedLibraries: overrides.sharedLibraries ?? [],
+    referenceCount: overrides.referenceCount ?? 3,
+    referenceNames: overrides.referenceNames ?? ['System'],
+    version: overrides.version ?? 1
+  }
+}
+
+function createScriptApiMock(overrides: Partial<ScriptStoreApi> = {}): ScriptStoreApi {
+  return {
+    updateScriptDocument: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-a', version: 2, fileCount: 1 } })),
+    saveScriptFile: vi.fn(async () => ({ ok: true as const, value: { saved: true as const, version: 2 } })),
+    scriptDiagnostics: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-a', version: 1, items: [], truncated: false } })),
+    scriptComplete: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-a', version: 1, items: [], isIncomplete: false } })),
+    scriptHover: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-a', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+    scriptDefinition: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-a', version: 1, found: false, startLine: 0, startColumn: 0, endLine: 0, endColumn: 0 } })),
+    buildScriptTierA: vi.fn(async () => ({ ok: true as const, value: { ok: true, buildId: 'b1', durationMs: 5, stdout: '', stderr: '', outputTruncated: false, diagnostics: [], warnings: [] } })),
+    buildScriptTierB: vi.fn(async () => ({ ok: true as const, value: { ok: true, buildId: 'b2', durationMs: 10, stdout: '', stderr: '', outputTruncated: false, diagnostics: [], warnings: [] } })),
+    setScriptTier: vi.fn(async () => ({ ok: true as const, value: makeScriptSession({ sessionId: 'sess-a-tierb', tier: 'tierB' }) })),
+    closeScriptSession: vi.fn(async () => ({ ok: true as const, value: { sessionId: 'sess-a', closed: true } })),
+    scanScriptContract: vi.fn(async () => ({ ok: true as const, value: { sourcePath: 'Scripts/ScriptA', variables: [], connectionManagers: [], parameters: [], hasDtsUsage: false, parseWarnings: [], readOnlyVariables: [], readWriteVariables: [] } })),
+    updateScriptBindings: vi.fn(async () => ({ ok: true as const, value: { updated: true, readOnlyVariables: [], readWriteVariables: [] } })),
+    detachSharedScript: vi.fn(async () => ({ ok: true as const, value: { newSourcePath: 'Scripts/LocalCopy', previousSourcePath: 'Scripts/ScriptA', newVstaProjectName: 'ST_Local', copiedFiles: ['ScriptMain.cs'] } })),
+    ...overrides
+  } as unknown as ScriptStoreApi
+}
+
+function createStudio(confirmAnswer: 'save' | 'discard' | 'cancel' = 'save'): SsisStudioService {
+  return new SsisStudioService({
+    platform: 'win32',
+    confirmClose: vi.fn(async () => ({ ok: true as const, value: confirmAnswer })),
+    ssisStudio: {
+      onWorkspaceChanged: vi.fn(() => () => {}),
+      onRecentChanged: vi.fn(() => () => {})
+    }
+  } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+}
+
+describe('PR 3 — Durable SSIS Session Stores', () => {
+  describe('PackageDesignerSessionStore (Control Flow + Data Flow)', () => {
+    it('survives unmount/remount with CF & DF edits, undo/redo stacks, cameras, and dirty save callbacks', async () => {
+      const studio = createStudio()
+      const saveOrder: string[] = []
+      const savePackageGraph = vi.fn(async (): Promise<SsisSavePackageGraphResult> => {
+        saveOrder.push('cf')
+        return { saved: true, layoutSaved: true, executableCount: 1 }
+      })
+      const savePackageLayout = vi.fn(async (): Promise<SsisSavePackageLayoutResult> => ({
+        saved: true
+      }))
+      const saveDataFlow = vi.fn(async (): Promise<import('../src/shared/ssis-studio/dataflow').SsisSaveDataFlowResult> => {
+        saveOrder.push('df')
+        return {
+          saved: true,
+          layoutSaved: true,
+          componentCount: 0,
+          dataFlow: {
+            packageId: 'pkg-1',
+            packageName: 'Main',
+            protectionLevel: 'DontSaveSensitive',
+            taskId: 'df-task-1',
+            taskName: 'Load Customers',
+            taskRefId: 'Package\\Load Customers',
+            components: [],
+            paths: [],
+            hasCycles: false,
+            cycleComponentIds: [],
+            taskLayout: { nodes: {}, annotations: [] },
+            layout: { schemaVersion: 1, packageName: 'Main', seededFromDesignTime: false, controlFlow: { nodes: {}, annotations: [] }, dataFlows: {}, eventHandlers: {} },
+            tracesByLineageId: {},
+            diagnostics: []
+          }
+        }
+      })
+      const detachActiveDataViewers = vi.fn()
+      const scrubDataViewers = vi.fn()
+
+      const store = new PackageDesignerSessionStore({
+        savePackageGraph,
+        savePackageLayout,
+        saveDataFlow,
+        registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
+        markDocumentClean: id => studio.markDocumentClean(id),
+        detachActiveDataViewers,
+        scrubDataViewers
+      })
+      cleanups.push(() => { store.dispose(); studio.dispose() })
+
+      const initialGraph: SsisPackageGraphDto = {
+        packageId: 'pkg-1',
+        packageName: 'Main',
+        relativePath: 'Main.dtsx',
+        dtsId: '{PKG-1}',
+        refId: 'Package',
+        protectionLevel: 'DontSaveSensitive',
+        executables: [],
+        precedenceConstraints: [],
+        eventHandlers: [],
+        layout: {
+          schemaVersion: 1,
+          packageName: 'Main',
+          seededFromDesignTime: false,
+          controlFlow: { nodes: {}, annotations: [] },
+          dataFlows: {},
+          eventHandlers: {}
+        }
+      }
+
+      const session = store.ensure('pkg-1', 'Main.dtsx', 'proj-1')
+      session.loaded = true
+      session.graphMeta = {
+        packageName: initialGraph.packageName,
+        relativePath: initialGraph.relativePath,
+        dtsId: initialGraph.dtsId,
+        refId: initialGraph.refId,
+        protectionLevel: initialGraph.protectionLevel
+      }
+      session.authoritativeLayout = initialGraph.layout
+      session.history = new ControlFlowHistory({
+        executables: initialGraph.executables,
+        precedenceConstraints: initialGraph.precedenceConstraints,
+        eventHandlers: initialGraph.eventHandlers,
+        layout: initialGraph.layout
+      })
+
+      // Push a Control Flow logical edit and record camera
+      const cfEdited = addExecutableFromToolbox(
+        {
+          executables: session.history.current.executables,
+          precedenceConstraints: session.history.current.precedenceConstraints,
+          layout: session.history.current.layout.controlFlow
+        },
+        'DataFlow',
+        { x: 120, y: 80 },
+        null,
+        'Package'
+      )
+      session.history.pushLogical({
+        ...session.history.current,
+        executables: cfEdited.state.executables,
+        precedenceConstraints: cfEdited.state.precedenceConstraints,
+        layout: { ...session.history.current.layout, controlFlow: cfEdited.state.layout }
+      })
+      session.cameras.set('Package', { x: -45, y: 120, scale: 1.35 })
+      session.subTab = 'dataFlow'
+      session.activeDataFlowId = 'df-task-1'
+      store.syncControlFlowDirty('pkg-1')
+
+      // Push a Data Flow logical edit with unsavedNewTask=true and DF camera
+      const dfHist = new DataFlowHistory({
+        components: [],
+        paths: [],
+        layout: { nodes: {}, annotations: [] },
+        tracesByLineageId: {},
+        diagnostics: []
+      })
+      const dfEdited = addDataFlowComponentFromToolbox(dfHist.current, 'OleDbSource', { x: 40, y: 60 }, 'Package\\Load Customers')
+      dfHist.pushLogical(dfEdited.state)
+      session.dataFlows.set('df-task-1', {
+        history: dfHist,
+        taskMeta: { taskId: 'df-task-1', taskName: 'Load Customers', taskRefId: 'Package\\Load Customers' },
+        tracesByLineageId: {},
+        diagnostics: [],
+        selectedComponents: new Set([dfEdited.created.id]),
+        selectedPaths: new Set(),
+        activeLineageId: null,
+        propagationPlan: null,
+        propagationPrevCols: [],
+        camera: { x: 88, y: -32, scale: 0.9 },
+        unsavedNewTask: true
+      })
+      store.syncDataFlowDirty('pkg-1')
+
+      // Simulate React unmount (store is NOT disposed on unmount!)
+      const remounted = store.get('pkg-1')!
+      expect(remounted.subTab).toBe('dataFlow')
+      expect(remounted.history?.canUndo).toBe(true)
+      expect(remounted.history?.current.executables).toHaveLength(1)
+      expect(remounted.cameras.get('Package')).toEqual({ x: -45, y: 120, scale: 1.35 })
+      expect(remounted.dataFlows.get('df-task-1')?.history.canUndo).toBe(true)
+      expect(remounted.dataFlows.get('df-task-1')?.history.current.components).toHaveLength(1)
+      expect(remounted.dataFlows.get('df-task-1')?.camera).toEqual({ x: 88, y: -32, scale: 0.9 })
+
+      // Verify dirty documents remain registered and saveAllDirty saves CF before DF while unmounted
+      expect(studio.getSnapshot().dirtyDocuments.map(d => d.id).sort()).toEqual(['df:pkg-1:df-task-1', 'pkg:pkg-1'])
+      const savedAll = await studio.saveAllDirty()
+      expect(savedAll).toBe(true)
+      expect(saveOrder[0]).toBe('cf')
+      expect(saveOrder).toContain('df')
+      expect(studio.getSnapshot().dirtyDocuments).toHaveLength(0)
+
+      // Explicit disposePackage cleans up everything and scrubs Data Viewers
+      store.disposePackage('pkg-1')
+      expect(store.has('pkg-1')).toBe(false)
+      expect(detachActiveDataViewers).toHaveBeenCalledWith('pkg-1')
+      expect(scrubDataViewers).toHaveBeenCalledWith('pkg-1')
+    })
+  })
+
+  describe('ScriptSessionStore + ScriptEditorTab + Main SsisScriptEditorHost', () => {
+    it('preserves multiple concurrent script ITextModels, undo stacks, viewStates, and diagnostics across unmount -> remount and setScriptTier', async () => {
+      const fake = createFakeMonaco()
+      const studio = createStudio()
+      const api = createScriptApiMock({
+        scriptDiagnostics: vi.fn(async ({ sessionId }) => ({
+          ok: true as const,
+          value: {
+            sessionId,
+            version: 1,
+            items: [{
+              id: 'CS0103',
+              severity: 'warning' as const,
+              message: `Diag for ${sessionId}`,
+              projectId: 'proj-1',
+              relativePath: 'ScriptMain.cs',
+              startLine: 1,
+              startColumn: 1,
+              endLine: 1,
+              endColumn: 5
+            }],
+            truncated: false
+          }
+        }))
+      })
+      const store = new ScriptSessionStore({
+        monaco: fake.monaco as unknown as typeof import('monaco-editor/editor/editor.api.js'),
+        api,
+        registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
+        markDocumentClean: id => studio.markDocumentClean(id)
+      })
+      cleanups.push(() => { store.dispose(); studio.dispose() })
+
+      const sessA = makeScriptSession({ sessionId: 'sess-a', sourcePath: 'Scripts/ScriptA', scriptName: 'ScriptA' })
+      const sessB = makeScriptSession({ sessionId: 'sess-b', sourcePath: 'Scripts/ScriptB', scriptName: 'ScriptB' })
+
+      const workbenchStub = {
+        monaco: fake.monaco,
+        ssisStudio: studio,
+        ssisDocuments: { scripts: store },
+        theme: { getSnapshot: () => ({ active: { id: 'dark' } }), subscribe: () => () => {} },
+        settings: { getSnapshot: () => ({}), subscribe: () => () => {} },
+        editorOptions: () => ({})
+      } as unknown as import('../src/renderer/src/core/workbench').Workbench
+
+      // Mount Script A, edit its model, set custom viewState, load diagnostics
+      const mountedA = mountReact(createElement(
+        WorkbenchProvider,
+        {
+          workbench: workbenchStub,
+          children: createElement(ScriptEditorTab, {
+            session: sessA,
+            sessionStore: store,
+            api,
+            onTrustWorkspace: () => {}
+          })
+        }
+      ))
+      await flushMicrotasks(6)
+
+      const keyA = scriptSessionKey('proj-1', 'Scripts/ScriptA')
+      const fKey = scriptFileKey('proj-1', 'ScriptMain.cs')
+      const recA = store.get(keyA)!
+      const modelA = recA.models.get(fKey)! as unknown as { pushUndoEdit(s: string): void; undo(): void; getValue(): string; isDisposed(): boolean }
+      expect(modelA).toBeTruthy()
+
+      // Register second concurrent Script B in parallel
+      const recB = store.ensureSession(sessB, { api })
+      const modelB = recB.models.get(fKey)! as unknown as { pushUndoEdit(s: string): void; getValue(): string; isDisposed(): boolean }
+      act(() => {
+        modelA.pushUndoEdit('class ScriptMain { void Main() { /* edited A */ } }')
+        modelB.pushUndoEdit('class ScriptMain { void Main() { /* edited B */ } }')
+      })
+      fake.editors[0]!.viewState = { cursorState: [{ position: { lineNumber: 42, column: 7 } }] }
+      fake.editors[0]!.focused = true
+      expect(store.hasEditorTextFocus(document)).toBe(true)
+      expect(store.containsTarget(fake.editors[0]!.container)).toBe(true)
+
+      // Unmount Script A (simulating tab switch / split / popout)
+      mountedA.unmount()
+
+      // Verify modelA was NOT disposed, undo history + viewState + diagnostics + dirty callback survived!
+      expect(modelA.isDisposed()).toBe(false)
+      expect(modelB.isDisposed()).toBe(false)
+      expect(modelA.getValue()).toContain('edited A')
+      expect(store.getViewState(keyA, fKey)).toEqual({ cursorState: [{ position: { lineNumber: 42, column: 7 } }] })
+      expect(recA.diagnostics).toHaveLength(1)
+      expect(studio.getSnapshot().dirtyDocuments.some(d => d.id === `ssis-script:sess-a:${fKey}`)).toBe(true)
+
+      // Switch Script A Tier A -> Tier B in place (new sessionId, same stable key!)
+      const sessATierB = makeScriptSession({ sessionId: 'sess-a-tierb', sourcePath: 'Scripts/ScriptA', scriptName: 'ScriptA', tier: 'tierB' })
+      store.updateSessionInPlace(keyA, sessATierB)
+      await flushMicrotasks(4)
+      expect(store.get(keyA)?.models.get(fKey)).toBe(modelA)
+      expect(modelA.getValue()).toContain('edited A')
+      expect(studio.getSnapshot().dirtyDocuments.some(d => d.id === `ssis-script:sess-a-tierb:${fKey}`)).toBe(true)
+      expect(studio.getSnapshot().dirtyDocuments.some(d => d.id === `ssis-script:sess-a:${fKey}`)).toBe(false)
+
+      // Undo still works on the preserved model!
+      modelA.undo()
+      expect(modelA.getValue()).toBe('class ScriptMain { void Main() {} }')
+
+      // Remount Script A -> reuses same ITextModel and restores saved viewState
+      const remountedA = mountReact(createElement(
+        WorkbenchProvider,
+        {
+          workbench: workbenchStub,
+          children: createElement(ScriptEditorTab, {
+            session: sessATierB,
+            sessionStore: store,
+            api,
+            onTrustWorkspace: () => {}
+          })
+        }
+      ))
+      await flushMicrotasks(6)
+      expect(fake.editors[fake.editors.length - 1]!.activeModel).toBe(modelA)
+      expect(fake.editors[fake.editors.length - 1]!.viewState).toEqual({ cursorState: [{ position: { lineNumber: 42, column: 7 } }] })
+      remountedA.unmount()
+
+      // Explicit disposeSession disposes Monaco models and notifies Main
+      store.disposeSession(keyA, { closeMainSession: true })
+      expect(modelA.isDisposed()).toBe(true)
+      expect(modelB.isDisposed()).toBe(false)
+      expect(api.closeScriptSession).toHaveBeenCalledWith({ sessionId: 'sess-a-tierb' })
+    })
+
+    it('Main SsisScriptEditorHost deduplicates sequential/concurrent openScript and enforces maxScriptSessions (16) cap', async () => {
+      const workDir = await mkdtemp(join(tmpdir(), 'varia-pr3-scripts-'))
+      cleanups.push(() => rm(workDir, { recursive: true, force: true }))
+      const canonicalRoot = realpathSync.native(workDir)
+
+      for (let i = 1; i <= maxScriptSessions + 1; i += 1) {
+        const dir = join(canonicalRoot, `Script${i}`)
+        await mkdir(dir, { recursive: true })
+        await writeFile(join(dir, 'ScriptMain.cs'), `class Script${i} { void Main() {} }\n`, 'utf8')
+      }
+
+      let openCalls = 0
+      const request = vi.fn(async (method: string) => {
+        if (method === 'scriptLang.openSession') {
+          openCalls += 1
+          await Promise.resolve()
+          return {
+            sessionId: `roslyn-${openCalls}`,
+            version: 1,
+            fileCount: 1,
+            sharedLibraryCount: 0,
+            referenceCount: 2,
+            referenceNames: ['System']
+          }
+        }
+        return { closed: true }
+      })
+
+      const host = new SsisScriptEditorHost({
+        scriptLang: {
+          state: { status: 'ready', generation: 1, pid: 100, runtime: '.NET 11', platform: 'win' },
+          request: request as never
+        },
+        registry: {
+          get: () => ({ id: 'proj-1', canonicalRoot, name: 'Test', kind: 'solution' } as never)
+        },
+        trust: {
+          isTrusted: async () => true
+        }
+      })
+      cleanups.push(() => { host.reset() })
+
+      // Concurrent + path-variant deduplication (POSIX-safe path variant that resolves on case-sensitive Linux too)
+      const [first, second] = await Promise.all([
+        host.openScript({ projectId: 'proj-1', sourcePath: 'Script1', scriptName: 'Script1' }),
+        host.openScript({ projectId: 'proj-1', sourcePath: './Script1/', scriptName: 'Script1' })
+      ])
+      expect(first.sessionId).toBe(second.sessionId)
+      expect(openCalls).toBe(1)
+
+      // Open up to maxScriptSessions (16)
+      for (let i = 2; i <= maxScriptSessions; i += 1) {
+        await host.openScript({ projectId: 'proj-1', sourcePath: `Script${i}`, scriptName: `Script${i}` })
+      }
+      expect(openCalls).toBe(maxScriptSessions)
+
+      // 17th distinct script rejects with clear cap message
+      await expect(
+        host.openScript({ projectId: 'proj-1', sourcePath: `Script${maxScriptSessions + 1}`, scriptName: 'Overflow' })
+      ).rejects.toThrow(/Maximum of 16 concurrent/i)
+
+      // Re-opening an already-open script still succeeds even at the cap!
+      const reopened = await host.openScript({ projectId: 'proj-1', sourcePath: 'Script1', scriptName: 'Script1' })
+      expect(reopened.sessionId).toBe(first.sessionId)
+    })
+  })
+
+  describe('ProjectParamsSessionStore + ProjectParamsTab', () => {
+    it('preserves unsaved edits & staged secret slot across unmount -> remount without plaintext retention or premature discard', async () => {
+      const studio = createStudio()
+      const loadParams = vi.fn(async () => ({
+        projectId: 'proj-1',
+        projectKey: 'proj-1',
+        locked: false,
+        protectionLevel: 'EncryptSensitiveWithPassword' as const,
+        requiresPassword: true,
+        parameters: [
+          { id: '{P1}', name: 'ApiKey', dataType: 18, dataTypeName: 'String', value: null, sensitive: true, required: true, hasValue: true, description: '' },
+          { id: '{P2}', name: 'BatchSize', dataType: 9, dataTypeName: 'Int32', value: '100', sensitive: false, required: false, hasValue: true, description: '' }
+        ]
+      }))
+      const saveParams = vi.fn(async () => ({
+        projectId: 'proj-1',
+        projectKey: 'proj-1',
+        locked: false,
+        protectionLevel: 'EncryptSensitiveWithPassword' as const,
+        requiresPassword: true,
+        parameters: [
+          { id: '{P1}', name: 'ApiKey', dataType: 18, dataTypeName: 'String', value: null, sensitive: true, required: true, hasValue: true, description: '' },
+          { id: '{P2}', name: 'BatchSize', dataType: 9, dataTypeName: 'Int32', value: '100', sensitive: false, required: false, hasValue: true, description: '' }
+        ]
+      }))
+      const setSecret = vi.fn(async () => true)
+
+      const store = new ProjectParamsSessionStore({
+        loadParams,
+        saveParams,
+        setSecret,
+        registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
+        markDocumentClean: id => studio.markDocumentClean(id)
+      })
+      cleanups.push(() => { store.dispose(); studio.dispose() })
+
+      const first = mountReact(createElement(ProjectParamsTab, {
+        projectId: 'proj-1',
+        projectName: 'SalesEtl',
+        sessionStore: store,
+        loadParams,
+        saveParams,
+        setSecret
+      }))
+      await flushMicrotasks(6)
+      expect(loadParams).toHaveBeenCalledTimes(1)
+
+      // Stage a secret write-only
+      const setSecretBtn = [...first.host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Replace') as HTMLButtonElement
+      expect(setSecretBtn).toBeTruthy()
+      act(() => { setSecretBtn.click() })
+      const secretInput = first.host.querySelector('input[aria-label="New secret value for ApiKey"]') as HTMLInputElement
+      act(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+        setter.call(secretInput, 'super-secret-plaintext-xyz')
+        secretInput.dispatchEvent(new Event('input', { bubbles: true }))
+        secretInput.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      const stageBtn = [...first.host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Set')!
+      await act(async () => { stageBtn.click() })
+      await flushMicrotasks(4)
+
+      expect(setSecret).toHaveBeenCalledWith(expect.objectContaining({
+        projectId: 'proj-1',
+        ownerId: 'Project.params',
+        secretName: 'ApiKey',
+        value: 'super-secret-plaintext-xyz'
+      }))
+
+      // Verify zero plaintext secret stored in ProjectParamsSessionStore!
+      const session = store.get('proj-1')!
+      expect(JSON.stringify({ rows: session.rows, protectionLevel: session.protectionLevel })).not.toContain('super-secret-plaintext-xyz')
+      expect(session.rows.find(r => r.name === 'ApiKey')?.secretStaged).toBe(true)
+
+      // Unmount ProjectParamsTab (simulating tab switch / split / popout)
+      first.unmount()
+
+      // Must NOT discard staged secret on unmount, and dirty callback remains registered!
+      expect(setSecret).toHaveBeenCalledTimes(1)
+      expect(studio.getSnapshot().dirtyDocuments.map(d => d.id)).toEqual(['ssis-params:proj-1'])
+
+      // Remount ProjectParamsTab -> hydrates from store with ZERO redundant loadParams call
+      const second = mountReact(createElement(ProjectParamsTab, {
+        projectId: 'proj-1',
+        projectName: 'SalesEtl',
+        sessionStore: store,
+        loadParams,
+        saveParams,
+        setSecret
+      }))
+      await flushMicrotasks(4)
+      expect(loadParams).toHaveBeenCalledTimes(1)
+      expect(second.host.textContent).toContain('Staged (write-only)')
+      second.unmount()
+
+      // Save while unmounted via SsisStudioService.saveAllDirty()!
+      const saved = await studio.saveAllDirty()
+      expect(saved).toBe(true)
+      expect(saveParams).toHaveBeenCalledTimes(1)
+      expect(studio.getSnapshot().dirtyDocuments).toHaveLength(0)
+
+      // Re-stage secret and explicitly disposeProject -> MUST scrub staged secret via setSecret(..., value: '')
+      const apiKeyRow = store.get('proj-1')!.rows.find(r => r.name === 'ApiKey')!
+      await store.stageSecret('proj-1', apiKeyRow.localKey, 'another-secret')
+      store.disposeProject('proj-1')
+      expect(setSecret).toHaveBeenLastCalledWith(expect.objectContaining({
+        projectId: 'proj-1',
+        ownerId: 'Project.params',
+        secretName: 'ApiKey',
+        value: ''
+      }))
+    })
+  })
+
+  describe('EnvMatrixSessionStore + EnvMatrixTab', () => {
+    it('preserves columns, queued syncs, and in-flight apply results across unmount -> remount without storing sensitiveDrafts', async () => {
+      const connId = '11111111-1111-4111-8111-111111111111'
+      const connections: LiveConnection[] = [{
+        id: connId,
+        targetId: 'target-dev',
+        name: 'DevSql',
+        server: 'sql-dev.local',
+        database: 'SSISDB',
+        status: 'connected',
+        options: {
+          provider: 'mssql',
+          server: 'sql-dev.local',
+          database: 'SSISDB',
+          authType: 'windows'
+        }
+      } as unknown as LiveConnection]
+
+      const matrixView: SsisEnvMatrixLoadView = {
+        catalogAvailable: true,
+        catalogDatabase: 'SSISDB',
+        localProjectName: 'SalesEtl',
+        localLocked: false,
+        authMode: 'windows',
+        engineEdition: 3,
+        windowsAuthBlocked: false,
+        windowsAuthMessage: null,
+        catalogError: null,
+        catalogErrorCode: null,
+        folderName: 'Finance',
+        projectName: 'SalesEtl',
+        projectDeployed: true,
+        folders: [{ folderId: 1, name: 'Finance', projects: [{ projectId: 10, name: 'SalesEtl' }] }],
+        environments: [{ folderName: 'Finance', environmentId: 101, environmentName: 'Dev', description: 'Dev', variableCount: 1 }],
+        warnings: [],
+        summary: {
+          totalParameterRows: 1,
+          totalOrphanRows: 0,
+          matchedCells: 0,
+          overrideActiveCells: 0,
+          missingRequiredCells: 1,
+          typeMismatchCells: 0,
+          sensitivityMismatchCells: 0,
+          unreferencedLocalParamCells: 0,
+          orphanEnvVariableCells: 0
+        },
+        columns: [{ columnId: 'Finance/Dev', folderName: 'Finance', environmentName: 'Dev', displayLabel: 'Dev', isReferenced: true, referenceType: 'R', referenceId: 1, existsInCatalog: true, variableCount: 1 }],
+        rows: [{
+          rowId: '20:SalesEtl:BatchSize',
+          rowKind: 'parameter',
+          objectType: 20,
+          objectName: 'SalesEtl',
+          parameterName: 'BatchSize',
+          dataType: 'Int32',
+          isSupportedType: true,
+          sensitive: false,
+          required: false,
+          hasLocalDefinition: true,
+          hasRemoteDefinition: true,
+          localDisplayValue: '1000',
+          referencedVariableName: 'BatchSize',
+          remoteValueType: 'R',
+          cells: [{
+            columnId: 'Finance/Dev',
+            folderName: 'Finance',
+            environmentName: 'Dev',
+            status: 'MissingRequired',
+            variableName: 'BatchSize',
+            variableDataType: 'Int32',
+            variableSensitive: false,
+            displayValue: null,
+            isBoundReference: false,
+            hasVariable: false,
+            needsBinding: true,
+            detail: 'Missing in Dev'
+          }]
+        }]
+      }
+
+      const store = new EnvMatrixSessionStore()
+      cleanups.push(() => store.dispose())
+
+      let resolveApply!: (val: { ok: boolean; appliedCount: number; message: string; errors: readonly string[] }) => void
+      const onLoadMatrix = vi.fn(async () => matrixView)
+      const onApplySync = vi.fn(() => new Promise<{ ok: boolean; appliedCount: number; message: string; errors: readonly string[] }>(res => {
+        resolveApply = res
+      })) as unknown as import('../src/renderer/src/ssis-studio/EnvMatrixTab').EnvMatrixTabProps['onApplySync']
+      const onGenerateSyncScript = vi.fn(async () => ({
+        script: 'SELECT 1',
+        operationCount: 1,
+        sensitivePlaceholderCount: 0,
+        catalogDatabase: 'SSISDB',
+        refusals: [],
+        warnings: []
+      }))
+
+      const first = mountReact(createElement(EnvMatrixTab, {
+        projectId: 'proj-1',
+        projectName: 'SalesEtl',
+        sessionStore: store,
+        trusted: true,
+        connections,
+        onLoadMatrix,
+        onGenerateSyncScript,
+        onApplySync,
+        onOpenSqlScript: vi.fn(),
+        onTrustWorkspace: vi.fn(),
+        onPinEnvPreview: vi.fn()
+      }))
+      await flushMicrotasks(6)
+
+      // Queue the missing cell via real UI, type a draft override, then unmount before debounce completes
+      const sess = store.get('proj-1')!
+      expect(sess.columnSpecs.length).toBeGreaterThan(0)
+      const queueAllBtn = [...first.host.querySelectorAll('button')].find(b => b.textContent?.includes('Select Syncable')) as HTMLButtonElement | undefined
+      expect(queueAllBtn).toBeTruthy()
+      act(() => { queueAllBtn!.click() })
+      await flushMicrotasks(2)
+      const draftInput = first.host.querySelector('input.ssis-env-draft-input') as HTMLInputElement | null
+      expect(draftInput).toBeTruthy()
+      act(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+        setter.call(draftInput!, '9999')
+        draftInput!.dispatchEvent(new Event('input', { bubbles: true }))
+        draftInput!.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+
+      // Unmount EnvMatrixTab before debounce completes -> draftOverrides flushes into queuedMap in store!
+      first.unmount()
+
+      const survived = store.get('proj-1')!
+      expect(Object.keys(survived.queuedMap).length).toBe(1)
+      expect(Object.values(survived.queuedMap)[0]?.draftValue).toBe('9999')
+      expect(JSON.stringify(survived)).not.toContain('sensitiveDrafts')
+
+      // Remount, click Apply Sync -> confirm Apply Ready, unmount while in-flight, resolve apply while unmounted
+      const second = mountReact(createElement(EnvMatrixTab, {
+        projectId: 'proj-1',
+        projectName: 'SalesEtl',
+        sessionStore: store,
+        trusted: true,
+        connections,
+        onLoadMatrix,
+        onGenerateSyncScript,
+        onApplySync,
+        onOpenSqlScript: vi.fn(),
+        onTrustWorkspace: vi.fn(),
+        onPinEnvPreview: vi.fn()
+      }))
+      await flushMicrotasks(4)
+      const openModalBtn = [...second.host.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Sync')) as HTMLButtonElement | undefined
+      expect(openModalBtn).toBeTruthy()
+      act(() => { openModalBtn!.click() })
+      await flushMicrotasks(2)
+      const applyReadyBtn = [...second.host.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Ready')) as HTMLButtonElement | undefined
+      expect(applyReadyBtn).toBeTruthy()
+      act(() => { applyReadyBtn!.click() })
+      await flushMicrotasks(2)
+      second.unmount()
+
+      // Resolve in-flight apply while unmounted -> persists into EnvMatrixSessionStore!
+      await act(async () => {
+        resolveApply({ ok: true, appliedCount: 1, message: 'Applied 1 environment sync change.', errors: [] })
+      })
+      await flushMicrotasks(6)
+      expect(store.get('proj-1')?.applyResultsByConn[connId]?.ok).toBe(true)
+      expect(Object.keys(store.get('proj-1')?.queuedMap ?? {})).toHaveLength(0)
+
+      // Explicit close disposes cleanly
+      store.disposeProject('proj-1')
+      expect(store.has('proj-1')).toBe(false)
+    })
+  })
+
+  describe('SemanticDiffSessionStore + SemanticDiffView', () => {
+    it('preserves diff mode, context, comparison result, and langOverrides across unmount -> remount without redundant reloads', async () => {
+      const store = new SemanticDiffSessionStore()
+      cleanups.push(() => store.dispose())
+
+      const contextView = {
+        isGitRepo: true,
+        trusted: true,
+        gitAvailable: true,
+        ghAvailable: false,
+        repoRoot: '/repo',
+        currentBranch: 'feature/pr3',
+        defaultBaseBranch: 'main',
+        refs: [
+          { refName: 'refs/heads/main', shortName: 'main', kind: 'local' as const, isCurrent: false },
+          { refName: 'refs/heads/feature/pr3', shortName: 'feature/pr3', kind: 'local' as const, isCurrent: true }
+        ],
+        remotes: [],
+        changedFiles: [{
+          relativePath: 'Pkg/Main.dtsx',
+          repoRelativePath: 'Pkg/Main.dtsx',
+          status: 'modified' as const,
+          fileKind: 'dtsx' as const
+        }]
+      }
+      const diffResult = {
+        fileKind: 'dtsx' as const,
+        fileStatus: 'modified' as const,
+        hintsLoaded: false,
+        wasEncrypted: false,
+        locked: false,
+        addedCount: 1,
+        modifiedCount: 0,
+        removedCount: 0,
+        items: [{
+          id: 'item-1',
+          section: 'controlFlow' as const,
+          changeKind: 'added' as const,
+          displayName: 'Execute SQL Task',
+          objectPath: 'Package\\Execute SQL Task',
+          summary: 'Added Execute SQL Task',
+          properties: [],
+          sensitive: false
+        }],
+        controlFlowCanvas: null,
+        dataFlowCanvases: [],
+        codeDocument: null
+      }
+
+      const onGetContext = vi.fn(async () => contextView)
+      const onCompare = vi.fn(async () => diffResult)
+      const workspace: SsisWorkspaceSnapshot = {
+        kind: 'solution',
+        solutionId: 'sol-1',
+        name: 'Sales.sln',
+        displayLocation: '/repo/Sales.sln',
+        trusted: true,
+        vaultAvailable: false,
+        hostState: { supported: false, status: 'stopped' },
+        projects: []
+      }
+
+      const onListBranchFiles = vi.fn(async () => ({ baseBranch: 'main', targetBranch: 'feature/pr3', mergeBaseSha: 'abc', files: [] })) as unknown as NonNullable<import('../src/renderer/src/ssis-studio/SemanticDiffView').SemanticDiffViewProps['onListBranchFiles']>
+      const onLoadPr = vi.fn(async () => ({ provider: 'github' as const, host: 'github.com', owner: 'o', repo: 'r', number: 1, title: 'PR', baseRef: 'main', headRef: 'feat', baseSha: '1', headSha: '2', files: [] })) as unknown as NonNullable<import('../src/renderer/src/ssis-studio/SemanticDiffView').SemanticDiffViewProps['onLoadPr']>
+
+      const first = mountReact(createElement(SemanticDiffView, {
+        diffId: 'diff-1',
+        sessionStore: store,
+        workspace,
+        visible: true,
+        initialTarget: { relativePath: 'Pkg/Main.dtsx' },
+        onGetContext: onGetContext as never,
+        onListBranchFiles,
+        onLoadPr,
+        onPickLocalFile: vi.fn(async () => null),
+        onCompare: onCompare as never,
+        onTrustWorkspace: vi.fn(),
+        onUnlockProject: vi.fn(),
+        onClose: vi.fn()
+      }))
+      await flushMicrotasks(8)
+      expect(onGetContext).toHaveBeenCalledTimes(1)
+      expect(onCompare).toHaveBeenCalledTimes(1)
+
+      // Persist an explicit language override in the session
+      store.get('diff-1')!.langOverrides = { 'Pkg/Main.dtsx::item-1::Sql': 'sql' }
+
+      // Unmount & remount
+      first.unmount()
+      const second = mountReact(createElement(SemanticDiffView, {
+        diffId: 'diff-1',
+        sessionStore: store,
+        workspace,
+        visible: true,
+        onGetContext: onGetContext as never,
+        onListBranchFiles,
+        onLoadPr,
+        onPickLocalFile: vi.fn(async () => null),
+        onCompare: onCompare as never,
+        onTrustWorkspace: vi.fn(),
+        onUnlockProject: vi.fn(),
+        onClose: vi.fn()
+      }))
+      await flushMicrotasks(6)
+
+      // Must NOT re-invoke onGetContext or lose comparison result / overrides!
+      expect(onGetContext).toHaveBeenCalledTimes(1)
+      expect(second.host.textContent).toContain('Execute SQL Task')
+      expect(store.get('diff-1')?.langOverrides).toEqual({ 'Pkg/Main.dtsx::item-1::Sql': 'sql' })
+      second.unmount()
+
+      // Explicit dispose clears session
+      store.disposeDiff('diff-1')
+      expect(store.has('diff-1')).toBe(false)
+    })
+  })
+
+  describe('VariablesSessionStore + VariablesDock', () => {
+    it('preserves unsaved drafts & dirty save callbacks across unmount -> remount and guards followActivePackage when dirty', async () => {
+      const studio = createStudio()
+      const loadVariables = vi.fn(async (_projId: string | undefined, pkgId: string) => ({
+        packageId: pkgId,
+        packageName: `${pkgId}.dtsx`,
+        protectionLevel: 'DontSaveSensitive' as const,
+        scopes: [{ id: 'Package', name: 'Package', path: 'Package', kind: 'package' as const }],
+        systemVariables: [],
+        projectParameters: [],
+        packageParameters: [],
+        variables: [{
+          id: 'v1',
+          dtsId: '{V1}',
+          scopeId: 'Package',
+          scopeName: 'Package',
+          scopeKind: 'package' as const,
+          namespace: 'User',
+          name: 'RowCount',
+          dataType: 3,
+          dataTypeName: 'Int32',
+          ssisType: 'DT_I4',
+          value: '10',
+          expression: '',
+          evaluateAsExpression: false,
+          readOnly: false,
+          raiseChangedEvent: false,
+          sensitive: false,
+          hasValue: true,
+          evaluatedPreview: null,
+          evaluationError: null
+        }]
+      }))
+      const saveVariables = vi.fn(async () => ({
+        packageId: 'pkg-1',
+        packageName: 'Main.dtsx',
+        protectionLevel: 'DontSaveSensitive' as const,
+        scopes: [{ id: 'Package', name: 'Package', path: 'Package', kind: 'package' as const }],
+        systemVariables: [],
+        projectParameters: [],
+        packageParameters: [],
+        variables: [{
+          id: 'v1',
+          dtsId: '{V1}',
+          scopeId: 'Package',
+          scopeName: 'Package',
+          scopeKind: 'package' as const,
+          namespace: 'User',
+          name: 'RowCount',
+          dataType: 3,
+          dataTypeName: 'Int32',
+          ssisType: 'DT_I4',
+          value: '250',
+          expression: '',
+          evaluateAsExpression: false,
+          readOnly: false,
+          raiseChangedEvent: false,
+          sensitive: false,
+          hasValue: true,
+          evaluatedPreview: null,
+          evaluationError: null
+        }]
+      }))
+      const evaluateExpression = vi.fn(async () => ({
+        valid: true,
+        resultType: 'Int32',
+        resultValue: '10',
+        isNull: false,
+        diagnostics: [],
+        tokens: [],
+        referencedVariables: []
+      }))
+
+      const store = new VariablesSessionStore({
+        loadVariables,
+        saveVariables,
+        registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
+        markDocumentClean: id => studio.markDocumentClean(id),
+        confirmDirtyDocument: id => studio.confirmDirtyDocument(id)
+      })
+      cleanups.push(() => { store.dispose(); studio.dispose() })
+
+      // Follow active package when clean
+      expect(store.followActivePackage({ projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Main.dtsx' })).toBe(true)
+
+      const first = mountReact(createElement(VariablesDock, {
+        projectId: 'proj-1',
+        packageId: 'pkg-1',
+        packageName: 'Main.dtsx',
+        sessionStore: store,
+        loadVariables,
+        saveVariables,
+        evaluateExpression,
+        onClose: vi.fn()
+      }))
+      await flushMicrotasks(6)
+      expect(loadVariables).toHaveBeenCalledTimes(1)
+
+      // Edit variable value in UI
+      const valInput = first.host.querySelector('input[aria-label="Value for RowCount"]') as HTMLInputElement
+      expect(valInput).toBeTruthy()
+      act(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+        setter.call(valInput, '250')
+        valInput.dispatchEvent(new Event('input', { bubbles: true }))
+        valInput.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await flushMicrotasks(2)
+
+      // Dirty variables refuse silent followActivePackage rebind!
+      expect(store.isDirty('pkg-1')).toBe(true)
+      expect(store.followActivePackage({ projectId: 'proj-1', packageId: 'pkg-2', packageName: 'Other.dtsx' })).toBe(false)
+      expect(store.boundTarget?.packageId).toBe('pkg-1')
+
+      // Unmount VariablesDock -> drafts & dirty callback survive!
+      first.unmount()
+      expect(studio.getSnapshot().dirtyDocuments.map(d => d.id)).toEqual(['ssis-vars:pkg-1'])
+
+      // Remount VariablesDock -> hydrates edited value with ZERO redundant loadVariables call
+      const second = mountReact(createElement(VariablesDock, {
+        projectId: 'proj-1',
+        packageId: 'pkg-1',
+        packageName: 'Main.dtsx',
+        sessionStore: store,
+        loadVariables,
+        saveVariables,
+        evaluateExpression,
+        onClose: vi.fn()
+      }))
+      await flushMicrotasks(4)
+      expect(loadVariables).toHaveBeenCalledTimes(1)
+      const remountedInput = second.host.querySelector('input[aria-label="Value for RowCount"]') as HTMLInputElement
+      expect(remountedInput.value).toBe('250')
+      second.unmount()
+
+      // Save while unmounted via studio.saveAllDirty()
+      expect(await studio.saveAllDirty()).toBe(true)
+      expect(saveVariables).toHaveBeenCalledTimes(1)
+      expect(store.isDirty('pkg-1')).toBe(false)
+
+      // Now clean -> followActivePackage smoothly follows pkg-2
+      expect(store.followActivePackage({ projectId: 'proj-1', packageId: 'pkg-2', packageName: 'Other.dtsx' })).toBe(true)
+      expect(store.boundTarget?.packageId).toBe('pkg-2')
+
+      // Explicit dispose cleans up
+      store.disposePackage('pkg-1')
+      expect(store.has('pkg-1')).toBe(false)
+    })
+
+    it('guards VariablesSessionStore.bindTarget against concurrent rebinds while confirmDirtyDocument is in flight (#8)', async () => {
+      const studio = createStudio()
+      let resolveConfirm!: (ok: boolean) => void
+      const confirmDirtyDocument = vi.fn(() => new Promise<boolean>(res => { resolveConfirm = res }))
+      const store = new VariablesSessionStore({
+        loadVariables: vi.fn(async (_projId, pkgId) => ({
+          packageId: pkgId,
+          packageName: `${pkgId}.dtsx`,
+          protectionLevel: 'DontSaveSensitive' as const,
+          scopes: [{ id: 'Package', name: 'Package', path: 'Package', kind: 'package' as const }],
+          systemVariables: [],
+          projectParameters: [],
+          packageParameters: [],
+          variables: []
+        })),
+        saveVariables: vi.fn(async () => ({
+          packageId: 'pkg-1',
+          packageName: 'Main.dtsx',
+          protectionLevel: 'DontSaveSensitive' as const,
+          scopes: [{ id: 'Package', name: 'Package', path: 'Package', kind: 'package' as const }],
+          systemVariables: [],
+          projectParameters: [],
+          packageParameters: [],
+          variables: []
+        })),
+        registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
+        markDocumentClean: id => studio.markDocumentClean(id),
+        confirmDirtyDocument
+      })
+      cleanups.push(() => { store.dispose(); studio.dispose() })
+
+      await store.bindTarget({ projectId: 'proj-1', packageId: 'pkg-1', packageName: 'Main.dtsx' }, { skipConfirm: true })
+      await store.load('proj-1', 'pkg-1', 'Main.dtsx')
+      store.addVariable('pkg-1')
+      expect(store.isDirty('pkg-1')).toBe(true)
+
+      // Start binding to pkg-2 (awaits confirmDirtyDocument)
+      const slowBind = store.bindTarget({ projectId: 'proj-1', packageId: 'pkg-2', packageName: 'Second.dtsx' })
+      // Concurrently rebind directly to pkg-3 (skipConfirm)
+      expect(await store.bindTarget({ projectId: 'proj-1', packageId: 'pkg-3', packageName: 'Third.dtsx' }, { skipConfirm: true })).toBe(true)
+      expect(store.boundTarget?.packageId).toBe('pkg-3')
+
+      // Resolving the stale first confirmation must NOT overwrite pkg-3!
+      resolveConfirm(true)
+      expect(await slowBind).toBe(false)
+      expect(store.boundTarget?.packageId).toBe('pkg-3')
+    })
+  })
+
+  describe('Round 1 review regressions (secrets, races, unmount survival, silent hydration, clean removal)', () => {
+    it('ProjectParamsSessionStore scrubs staged secret slots on clearRowSecret, removeRow, sensitive->false, rename+restage, and mid-flight dispose (#1)', async () => {
+      const studio = createStudio()
+      const setSecretCalls: { secretName: string; value: string }[] = []
+      let holdNextSecret: (() => void) | null = null
+      const setSecret = vi.fn(async (input: { readonly secretName: string; readonly value: string }) => {
+        setSecretCalls.push({ secretName: input.secretName, value: input.value })
+        if (holdNextSecret) {
+          await new Promise<void>(res => {
+            const done = holdNextSecret!
+            holdNextSecret = null
+            setTimeout(() => { done(); res() }, 0)
+          })
+        }
+        return true
+      })
+      const loadParams = vi.fn(async () => ({
+        projectKey: 'proj-1',
+        protectionLevel: 'EncryptSensitiveWithPassword' as const,
+        requiresPassword: true,
+        locked: false,
+        parameters: [
+          { id: '{P1}', name: 'SecretA', dataType: 18, dataTypeName: 'String', value: null, sensitive: true, required: false, hasValue: false, description: '' },
+          { id: '{P2}', name: 'SecretB', dataType: 18, dataTypeName: 'String', value: null, sensitive: true, required: false, hasValue: false, description: '' },
+          { id: '{P3}', name: 'SecretC', dataType: 18, dataTypeName: 'String', value: null, sensitive: true, required: false, hasValue: false, description: '' },
+          { id: '{P4}', name: 'SecretD', dataType: 18, dataTypeName: 'String', value: null, sensitive: true, required: false, hasValue: false, description: '' }
+        ]
+      }))
+      const store = new ProjectParamsSessionStore({
+        loadParams,
+        saveParams: vi.fn(async () => loadParams()),
+        setSecret,
+        registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
+        markDocumentClean: id => studio.markDocumentClean(id)
+      })
+      cleanups.push(() => { store.dispose(); studio.dispose() })
+
+      await store.load('proj-1', 'SalesEtl')
+      const rows = store.get('proj-1')!.rows
+
+      // 1. clearRowSecret scrubs staged slot
+      await store.stageSecret('proj-1', rows[0]!.localKey, 'val-a')
+      store.clearRowSecret('proj-1', rows[0]!.localKey)
+      expect(setSecretCalls).toContainEqual({ secretName: 'SecretA', value: '' })
+
+      // 2. removeRow scrubs staged slot
+      await store.stageSecret('proj-1', rows[1]!.localKey, 'val-b')
+      store.removeRow('proj-1', rows[1]!.localKey)
+      expect(setSecretCalls).toContainEqual({ secretName: 'SecretB', value: '' })
+
+      // 3. updateRow sensitive: true -> false scrubs staged slot
+      await store.stageSecret('proj-1', rows[2]!.localKey, 'val-c')
+      store.updateRow('proj-1', rows[2]!.localKey, { sensitive: false })
+      expect(setSecretCalls).toContainEqual({ secretName: 'SecretC', value: '' })
+      expect(store.get('proj-1')!.rows.find(r => r.localKey === rows[2]!.localKey)?.secretStaged).toBe(false)
+
+      // 4. rename + re-stage scrubs previous stagedSecretName
+      await store.stageSecret('proj-1', rows[3]!.localKey, 'val-d1')
+      store.updateRow('proj-1', rows[3]!.localKey, { name: 'SecretD_Renamed' })
+      await store.stageSecret('proj-1', rows[3]!.localKey, 'val-d2')
+      expect(setSecretCalls).toContainEqual({ secretName: 'SecretD', value: '' })
+
+      // 5. disposeProject while stageSecret is in flight scrubs the newly staged slot immediately on resolve
+      let resolveInFlight!: (v: boolean) => void
+      const blockingSetter = vi.fn(() => new Promise<boolean>(res => { resolveInFlight = res }))
+      const inFlightPromise = store.stageSecret('proj-1', rows[3]!.localKey, 'val-inflight', { setSecret: blockingSetter })
+      store.disposeProject('proj-1')
+      resolveInFlight(true)
+      expect(await inFlightPromise).toBe(false)
+      expect(blockingSetter).toHaveBeenLastCalledWith(expect.objectContaining({
+        projectId: 'proj-1',
+        secretName: 'SecretD_Renamed',
+        value: ''
+      }))
+    })
+
+    it('ScriptEditorTab.handleSetTier updates ScriptSessionStore even if unmounted mid-flight, and closes orphaned session if disposed (#3, #6, #9)', async () => {
+      const fake = createFakeMonaco()
+      const studio = createStudio()
+      let resolveTier!: (val: { ok: true; value: SsisScriptEditorSession }) => void
+      const api = createScriptApiMock({
+        setScriptTier: vi.fn(() => new Promise<{ ok: true; value: SsisScriptEditorSession }>(res => {
+          resolveTier = res
+        }))
+      })
+      const store = new ScriptSessionStore({
+        monaco: fake.monaco as unknown as typeof import('monaco-editor/editor/editor.api.js'),
+        api,
+        registerDirtyDocument: (doc, onSave) => studio.registerDirtyDocument(doc, onSave),
+        markDocumentClean: id => studio.markDocumentClean(id)
+      })
+      cleanups.push(() => { store.dispose(); studio.dispose() })
+
+      const sessA = makeScriptSession({ sessionId: 'sess-tier-a', sourcePath: 'Scripts/TierRace', scriptName: 'TierRace', tier: 'tierA' })
+      const key = scriptSessionKey('proj-1', 'Scripts/TierRace')
+
+      // #6: silent ensureSession does not notify subscribers synchronously during render
+      store.ensureSession(sessA, { api })
+      const sub = vi.fn()
+      store.subscribe(key, sub)
+      store.ensureSession(sessA, { api, silent: true })
+      expect(sub).not.toHaveBeenCalled()
+
+      // #9: removing a dirty file from session.files calls markDocumentClean
+      const extraFile = {
+        projectId: 'proj-1',
+        projectName: 'SalesEtl',
+        relativePath: 'Helper.cs',
+        displayPath: 'Helper.cs',
+        language: 'csharp' as const,
+        content: 'class Helper {}',
+        readOnly: false,
+        isSharedLibrary: false
+      }
+      store.updateSessionInPlace(key, { ...sessA, files: [...sessA.files, extraFile] })
+      const helperKey = scriptFileKey('proj-1', 'Helper.cs')
+      const helperModel = store.get(key)!.models.get(helperKey)! as unknown as { pushUndoEdit(s: string): void }
+      helperModel.pushUndoEdit('class Helper { int x; }')
+      expect(studio.getSnapshot().dirtyDocuments.some(d => d.id === `ssis-script:sess-tier-a:${helperKey}`)).toBe(true)
+      store.updateSessionInPlace(key, sessA)
+      expect(studio.getSnapshot().dirtyDocuments.some(d => d.id === `ssis-script:sess-tier-a:${helperKey}`)).toBe(false)
+
+      // #3: Unmount ScriptEditorTab while setScriptTier is in flight -> store still updates in place!
+      const workbenchStub = {
+        monaco: fake.monaco,
+        ssisStudio: studio,
+        ssisDocuments: { scripts: store, updateScriptSession: vi.fn((k: string, next: SsisScriptEditorSession) => store.updateSessionInPlace(k, next)) },
+        theme: { getSnapshot: () => ({ active: { id: 'dark' } }), subscribe: () => () => {} },
+        settings: { getSnapshot: () => ({}), subscribe: () => () => {} },
+        editorOptions: () => ({})
+      } as unknown as import('../src/renderer/src/core/workbench').Workbench
+
+      const mounted = mountReact(createElement(WorkbenchProvider, {
+        workbench: workbenchStub,
+        children: createElement(ScriptEditorTab, { session: sessA, sessionStore: store, api, onTrustWorkspace: () => {} })
+      }))
+      await flushMicrotasks(4)
+
+      const tierBBtn = [...mounted.host.querySelectorAll('button')].find(b => b.textContent?.includes('Tier B')) as HTMLButtonElement
+      expect(tierBBtn).toBeTruthy()
+      act(() => { tierBBtn.click() })
+      await flushMicrotasks(2)
+      mounted.unmount()
+
+      const nextTierB = makeScriptSession({ sessionId: 'sess-tier-b-new', sourcePath: 'Scripts/TierRace', scriptName: 'TierRace', tier: 'tierB' })
+      await act(async () => { resolveTier({ ok: true, value: nextTierB }) })
+      await flushMicrotasks(4)
+      expect(store.get(key)?.session.sessionId).toBe('sess-tier-b-new')
+      expect(store.get(key)?.session.tier).toBe('tierB')
+
+      // And if explicitly disposed while setScriptTier is in flight, closeScriptSession cleans up the newly minted session!
+      const mounted2 = mountReact(createElement(WorkbenchProvider, {
+        workbench: workbenchStub,
+        children: createElement(ScriptEditorTab, { session: nextTierB, sessionStore: store, api, onTrustWorkspace: () => {} })
+      }))
+      await flushMicrotasks(4)
+      const tierABtn = [...mounted2.host.querySelectorAll('button')].find(b => b.textContent?.includes('Tier A')) as HTMLButtonElement
+      act(() => { tierABtn.click() })
+      await flushMicrotasks(2)
+      mounted2.unmount()
+      store.disposeSession(key, { closeMainSession: false })
+
+      const orphanTierA = makeScriptSession({ sessionId: 'sess-orphan-a', sourcePath: 'Scripts/TierRace', scriptName: 'TierRace', tier: 'tierA' })
+      await act(async () => { resolveTier({ ok: true, value: orphanTierA }) })
+      await flushMicrotasks(4)
+      expect(api.closeScriptSession).toHaveBeenCalledWith({ sessionId: 'sess-orphan-a' })
+    })
+
+    it('SemanticDiffView commits context & initialTarget diff to store even when unmounted mid-flight so remount never blanks (#4)', async () => {
+      const store = new SemanticDiffSessionStore()
+      cleanups.push(() => store.dispose())
+
+      let resolveCtx!: (val: unknown) => void
+      let resolveCompare!: (val: unknown) => void
+      const onGetContext = vi.fn(() => new Promise(res => { resolveCtx = res }))
+      const onCompare = vi.fn(() => new Promise(res => { resolveCompare = res }))
+      const workspace: SsisWorkspaceSnapshot = {
+        kind: 'solution',
+        solutionId: 'sol-1',
+        name: 'Sales.sln',
+        displayLocation: '/repo/Sales.sln',
+        trusted: true,
+        vaultAvailable: false,
+        hostState: { supported: false, status: 'stopped' },
+        projects: []
+      }
+      const onListBranchFiles = vi.fn(async () => ({ baseBranch: 'main', targetBranch: 'feat', mergeBaseSha: 'abc', files: [] })) as never
+      const onLoadPr = vi.fn(async () => ({})) as never
+
+      // Mount and unmount BEFORE onGetContext resolves!
+      const first = mountReact(createElement(SemanticDiffView, {
+        diffId: 'diff-race',
+        sessionStore: store,
+        workspace,
+        visible: true,
+        initialTarget: { relativePath: 'Pkg/Main.dtsx' },
+        onGetContext: onGetContext as never,
+        onListBranchFiles,
+        onLoadPr,
+        onPickLocalFile: vi.fn(async () => null),
+        onCompare: onCompare as never,
+        onTrustWorkspace: vi.fn(),
+        onUnlockProject: vi.fn(),
+        onClose: vi.fn()
+      }))
+      await flushMicrotasks(2)
+      expect(onGetContext).toHaveBeenCalledTimes(1)
+      first.unmount()
+
+      // Resolve context while unmounted -> persists into store
+      await act(async () => {
+        resolveCtx({
+          isGitRepo: true,
+          trusted: true,
+          gitAvailable: true,
+          ghAvailable: false,
+          repoRoot: '/repo',
+          currentBranch: 'feat',
+          defaultBaseBranch: 'main',
+          refs: [{ refName: 'refs/heads/main', shortName: 'main', kind: 'local', isCurrent: false }],
+          remotes: [],
+          changedFiles: [{ relativePath: 'Pkg/Main.dtsx', repoRelativePath: 'Pkg/Main.dtsx', fileName: 'Main.dtsx', status: 'modified', fileKind: 'dtsx' }]
+        })
+      })
+      await flushMicrotasks(4)
+      expect(store.get('diff-race')?.context?.isGitRepo).toBe(true)
+
+      // Remount -> does NOT re-call onGetContext, triggers initialTarget onCompare, unmount mid-compare!
+      const second = mountReact(createElement(SemanticDiffView, {
+        diffId: 'diff-race',
+        sessionStore: store,
+        workspace,
+        visible: true,
+        initialTarget: { relativePath: 'Pkg/Main.dtsx' },
+        onGetContext: onGetContext as never,
+        onListBranchFiles,
+        onLoadPr,
+        onPickLocalFile: vi.fn(async () => null),
+        onCompare: onCompare as never,
+        onTrustWorkspace: vi.fn(),
+        onUnlockProject: vi.fn(),
+        onClose: vi.fn()
+      }))
+      await flushMicrotasks(4)
+      expect(onGetContext).toHaveBeenCalledTimes(1)
+      expect(onCompare).toHaveBeenCalledTimes(1)
+      second.unmount()
+
+      // Resolve compare while unmounted -> persists diffResult into store
+      await act(async () => {
+        resolveCompare({
+          fileKind: 'dtsx',
+          fileStatus: 'modified',
+          hintsLoaded: false,
+          wasEncrypted: false,
+          locked: false,
+          addedCount: 1,
+          modifiedCount: 0,
+          removedCount: 0,
+          items: [{ id: 'i1', category: 'controlFlow', name: 'MidFlight Task', changeKind: 'added', objectType: 'ExecuteSql', parentId: null, canvasNodeId: null, summary: 'Added', properties: [] }],
+          controlFlowCanvas: null,
+          dataFlowCanvases: [],
+          codeDocument: null
+        })
+      })
+      await flushMicrotasks(4)
+      expect(store.get('diff-race')?.diffResult?.items[0]?.name).toBe('MidFlight Task')
+
+      // Third remount immediately renders the persisted result with ZERO extra calls!
+      const third = mountReact(createElement(SemanticDiffView, {
+        diffId: 'diff-race',
+        sessionStore: store,
+        workspace,
+        visible: true,
+        initialTarget: { relativePath: 'Pkg/Main.dtsx' },
+        onGetContext: onGetContext as never,
+        onListBranchFiles,
+        onLoadPr,
+        onPickLocalFile: vi.fn(async () => null),
+        onCompare: onCompare as never,
+        onTrustWorkspace: vi.fn(),
+        onUnlockProject: vi.fn(),
+        onClose: vi.fn()
+      }))
+      await flushMicrotasks(4)
+      expect(third.host.textContent).toContain('MidFlight Task')
+      expect(onGetContext).toHaveBeenCalledTimes(1)
+      expect(onCompare).toHaveBeenCalledTimes(1)
+      third.unmount()
+    })
+
+    it('SsisScriptEditorHost.openScript captures epochs before first await and aborts if closeSessionsForProject runs during stat/realpath (#7)', async () => {
+      const workDir = await mkdtemp(join(tmpdir(), 'varia-pr3-epoch-'))
+      cleanups.push(() => rm(workDir, { recursive: true, force: true }))
+      const canonicalRoot = realpathSync.native(workDir)
+      const dir = join(canonicalRoot, 'ScriptEpoch')
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, 'ScriptMain.cs'), 'class ScriptEpoch {}\n', 'utf8')
+
+      const request = vi.fn(async () => ({ sessionId: 'should-never-open', version: 1, fileCount: 1, sharedLibraryCount: 0, referenceCount: 0, referenceNames: [] }))
+      const host = new SsisScriptEditorHost({
+        scriptLang: {
+          state: { status: 'ready', generation: 1, pid: 100, runtime: '.NET 11', platform: 'win' },
+          request: request as never
+        },
+        registry: { get: () => ({ id: 'proj-1', canonicalRoot, name: 'Test', kind: 'solution' } as never) },
+        trust: { isTrusted: async () => true }
+      })
+      cleanups.push(() => { host.reset() })
+
+      // Start openScript and immediately call closeSessionsForProject synchronously (while canonicalizeWorkspaceRoot/stat awaits!)
+      const opening = host.openScript({ projectId: 'proj-1', sourcePath: 'ScriptEpoch', scriptName: 'ScriptEpoch' })
+      host.closeSessionsForProject('proj-1')
+      await expect(opening).rejects.toThrow(/closed while opening/i)
+      expect(request).not.toHaveBeenCalled()
+    })
+  })
+})
