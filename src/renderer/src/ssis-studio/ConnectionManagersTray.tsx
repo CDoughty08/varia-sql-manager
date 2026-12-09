@@ -28,6 +28,8 @@ export interface ConnectionManagersTrayProps {
   readonly onToggleCollapse?: () => void
   readonly onOpenStudioTab: () => void
   readonly onNewConnection: () => void
+  readonly onSelectConnection?: (conn: SsisConnectionManagerView) => void
+  readonly onInspectConnection?: (conn: SsisConnectionManagerView) => void
   readonly onEditConnection: (conn: SsisConnectionManagerView) => void
   readonly onTestConnection: (conn: SsisConnectionManagerView) => void
   readonly onTestAll: () => void
@@ -80,6 +82,8 @@ export default function ConnectionManagersTray({
   onToggleCollapse,
   onOpenStudioTab,
   onNewConnection,
+  onSelectConnection,
+  onInspectConnection,
   onEditConnection,
   onTestConnection,
   onTestAll,
@@ -170,7 +174,12 @@ export default function ConnectionManagersTray({
           const primaryExpr = conn.propertyExpressions[0]
           const customIconUrl = resolveExtensionConnectionIcon(iconIndex, conn)
 
-          return <article key={conn.id} className="ssis-conn-tile" data-connection-scope={conn.scope}>
+          return <article
+            key={conn.id}
+            className="ssis-conn-tile"
+            data-connection-scope={conn.scope}
+            onClick={() => onSelectConnection?.(conn)}
+          >
             <div className="ssis-conn-tile-top">
               <span className={`ssis-cm-kind-ic kind-${conn.kind}`} aria-hidden="true">
                 <SsisComponentIcon iconDataUrl={customIconUrl} fallback={kindIcon(conn.kind)} size={16} />
@@ -179,7 +188,11 @@ export default function ConnectionManagersTray({
                 type="button"
                 className="ssis-conn-tile-name"
                 title={`Edit ${conn.name} (${connectionKindLabel(conn.kind)})`}
-                onClick={() => onEditConnection(conn)}
+                onClick={event => {
+                  event.stopPropagation()
+                  onSelectConnection?.(conn)
+                  onEditConnection(conn)
+                }}
               >
                 {conn.name}
               </button>
@@ -212,13 +225,31 @@ export default function ConnectionManagersTray({
 
               <div className="ssis-conn-tile-spacer" />
 
+              {onInspectConnection && <button
+                type="button"
+                className="ui-button ssis-tray-mini-btn"
+                data-control-variant="secondary"
+                aria-label={`Properties for ${conn.name}`}
+                title={`Inspect ${conn.name} in Properties (F4)`}
+                onClick={event => {
+                  event.stopPropagation()
+                  onInspectConnection(conn)
+                }}
+              >
+                <Icon name="settings-gear" />
+                <span>Properties</span>
+              </button>}
+
               <button
                 type="button"
                 className="ui-button ssis-tray-mini-btn"
                 data-control-variant="secondary"
                 disabled={!trusted || testing}
                 title={trusted ? `Test ${conn.name}` : 'Trust workspace to test connection'}
-                onClick={() => onTestConnection(conn)}
+                onClick={event => {
+                  event.stopPropagation()
+                  onTestConnection(conn)
+                }}
               >
                 <Icon name={testing ? 'loading' : trusted ? 'beaker' : 'lock'} spin={testing} />
                 <span>Test</span>

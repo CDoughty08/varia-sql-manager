@@ -43,6 +43,14 @@ import type {
   SsisSavePackageLayoutInput,
   SsisSavePackageLayoutResult
 } from '../../../../shared/ssis-studio/graph'
+import type {
+  SsisPackagePropertiesSnapshot,
+  SsisProjectPropertiesDto,
+  SsisSavePackagePropertiesInput,
+  SsisSavePackagePropertiesResult,
+  SsisSaveProjectPropertiesInput,
+  SsisSaveProjectPropertiesResult
+} from '../../../../shared/ssis-studio/properties'
 import { unwrap, type SsisConnectionEditorState, type SsisServiceHost } from './types'
 import { activeWorkspacesFromSnapshot } from './workspace-collection'
 
@@ -508,5 +516,57 @@ export class SsisConnectionsAndPackagesController {
     const ssis = this.host.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
     return unwrap(await ssis.evaluateExpression(input))
+  }
+
+  async getProjectProperties(projectId: string): Promise<SsisProjectPropertiesDto> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.getProjectProperties) throw new Error('SSIS Studio IPC is unavailable.')
+    return unwrap(await ssis.getProjectProperties(projectId))
+  }
+
+  async saveProjectProperties(input: SsisSaveProjectPropertiesInput): Promise<SsisSaveProjectPropertiesResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.saveProjectProperties) throw new Error('SSIS Studio IPC is unavailable.')
+    const saved = unwrap(await ssis.saveProjectProperties(input))
+    // A ProtectionLevel or password change rewrites member packages and connection managers on disk.
+    if (!this.host.isDisposed() && (saved.cascadedPackages > 0 || saved.cascadedConnections > 0)) {
+      void this.refreshConnections(input.projectId)
+      if (saved.cascadedPackages > 0) this.bumpPackageReloads(input.projectId)
+    }
+    return saved
+  }
+
+  async getPackageProperties(packageId: string): Promise<SsisPackagePropertiesSnapshot> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.getPackageProperties) throw new Error('SSIS Studio IPC is unavailable.')
+    return unwrap(await ssis.getPackageProperties(packageId))
+  }
+
+  /**
+   * Writes a closed package's root properties straight to its `.dtsx`. A package open in a designer is never written
+   * behind the designer's back: its properties are edited through the live model and saved with the package (Ctrl+S).
+   */
+  async savePackageProperties(input: SsisSavePackagePropertiesInput): Promise<SsisSavePackagePropertiesResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.savePackageProperties) throw new Error('SSIS Studio IPC is unavailable.')
+    const snap = this.host.getSnapshot()
+    const open = snap.openPackages.find(p => p.id === input.packageId)
+    if (open || this.host.dirtyMap.has(`pkg:${input.packageId}`)) {
+      throw new Error(`${open?.name ?? 'This package'} is open in a designer. Edit its properties there and save the package with Ctrl+S.`)
+    }
+    return unwrap(await ssis.savePackageProperties(input))
+  }
+
+  /** Asks open designers of a project's packages to reload after a cascade rewrote their files. */
+  private bumpPackageReloads(projectId: string): void {
+    const snap = this.host.getSnapshot()
+    const project = this.host.projectById(projectId)
+    if (!project) return
+    const ids = new Set(project.packages.map(p => p.id))
+    const open = snap.openPackages.filter(p => ids.has(p.id))
+    if (open.length === 0) return
+    const next = { ...snap.packageReloadSeqByPackage }
+    for (const pkg of open) next[pkg.id] = (next[pkg.id] ?? 0) + 1
+    this.host.patch({ packageReloadSeqByPackage: next })
   }
 }

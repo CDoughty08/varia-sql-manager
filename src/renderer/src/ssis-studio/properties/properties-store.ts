@@ -63,6 +63,8 @@ export interface SsisPropertiesSnapshot {
   /** Bumps when a command asks the shell to reveal (and focus) the Properties pane. */
   readonly revealSeq: number
   readonly revealFocus: boolean
+  /** Bumps when a toolbar toggle asks the shell to close the Properties pane. */
+  readonly closeSeq: number
   /** Bumps whenever a live source registers, unregisters or changes. */
   readonly sourcesRev: number
   /** Bumps whenever a disk-backed draft changes. */
@@ -144,7 +146,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
   private disposed = false
 
   constructor() {
-    super({ target: null, pinned: false, revealSeq: 0, revealFocus: false, sourcesRev: 0, draftsRev: 0 })
+    super({ target: null, pinned: false, revealSeq: 0, revealFocus: false, closeSeq: 0, sourcesRev: 0, draftsRev: 0 })
   }
 
   get target(): SsisPropertyTarget | null { return this.getSnapshot().target }
@@ -173,6 +175,12 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
       revealSeq: snap.revealSeq + 1,
       revealFocus: options?.focus ?? true
     })
+  }
+
+  requestClose(): void {
+    if (this.disposed) return
+    const snap = this.getSnapshot()
+    this.publish({ ...snap, closeSeq: snap.closeSeq + 1 })
   }
 
   setPinned(pinned: boolean): void {

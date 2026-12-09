@@ -58,6 +58,7 @@ export default function SsisStudioShell({
   const variablesLocation = useServiceSelector(ssisPanes, () => ssisPanes.location('variables'))
   const searchLocation = useServiceSelector(ssisPanes, () => ssisPanes.location('search'))
   const propertiesRevealSeq = useServiceSelector(ssisDocuments.properties, s => s.revealSeq)
+  const propertiesCloseSeq = useServiceSelector(ssisDocuments.properties, s => s.closeSeq)
   const lineageRevealSeq = useServiceSelector(ssisDocuments.columnLineage, s => s.revealSeq)
   const lineageCloseSeq = useServiceSelector(ssisDocuments.columnLineage, s => s.closeSeq)
 
@@ -392,6 +393,12 @@ export default function SsisStudioShell({
     const focus = ssisDocuments.properties.getSnapshot().revealFocus
     outerShellRef.current?.reveal('properties', focus ? { focus: true } : { raise: true })
   }, [propertiesRevealSeq, ssisDocuments])
+  const lastPropertiesCloseRef = useRef(propertiesCloseSeq)
+  useEffect(() => {
+    if (propertiesCloseSeq === lastPropertiesCloseRef.current) return
+    lastPropertiesCloseRef.current = propertiesCloseSeq
+    outerShellRef.current?.close('properties')
+  }, [propertiesCloseSeq])
   const lastLineageRevealRef = useRef(lineageRevealSeq)
   useEffect(() => {
     if (lineageRevealSeq === lastLineageRevealRef.current) return
