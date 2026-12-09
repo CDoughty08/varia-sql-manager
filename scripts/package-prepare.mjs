@@ -152,17 +152,17 @@ export function depsCompatibilityProblems(leftDeps, rightDeps, leftName = 'Varia
 
 /**
  * Deterministically merges separately staged co-located apphosts (`Varia.Backend` ReadyToRun +
- * IL-only `Varia.Ssis.ScriptLangHost` + optional IL-only `Varia.Ssis.Runner`) into `outputDir`.
- * Runs pairwise `.deps.json` compatibility checks across every apphost pair, retains `Varia.Backend`'s
- * ReadyToRun binaries for verified identical-version managed DLL overlaps, and hard-fails loudly on
- * any version mismatch or unverified binary hash collision.
+ * optional ReadyToRun `Varia.Ssis.Runner` + IL-only `Varia.Ssis.ScriptLangHost`) into `outputDir`.
+ * Runs pairwise `.deps.json` compatibility checks across every apphost pair, retains ReadyToRun
+ * binaries for verified identical-version managed DLL overlaps (`Backend` then `Runner` before
+ * IL-only `ScriptLangHost`), and hard-fails loudly on any version mismatch or unverified hash collision.
  */
 export function mergeCoLocatedApphosts({ backendDir, langHostDir, runnerDir, outputDir, rid }) {
   const exeSuffix = rid?.startsWith('win-') ? '.exe' : ''
   const apphosts = [
     { name: 'Varia.Backend', dir: backendDir, primary: true },
-    { name: 'Varia.Ssis.ScriptLangHost', dir: langHostDir, primary: false },
-    ...(runnerDir ? [{ name: 'Varia.Ssis.Runner', dir: runnerDir, primary: false }] : [])
+    ...(runnerDir ? [{ name: 'Varia.Ssis.Runner', dir: runnerDir, primary: false }] : []),
+    { name: 'Varia.Ssis.ScriptLangHost', dir: langHostDir, primary: false }
   ]
 
   for (const host of apphosts) {
@@ -216,8 +216,8 @@ export function mergeCoLocatedApphosts({ backendDir, langHostDir, runnerDir, out
         continue
       }
 
-      // Managed DLLs compiled ReadyToRun in Varia.Backend and IL-only in ScriptLangHost / Runner have different
-      // file hashes even when identical in version. Allow retaining the primary R2R binary ONLY when BOTH
+      // Managed DLLs compiled ReadyToRun in Varia.Backend / Varia.Ssis.Runner and IL-only in ScriptLangHost have different
+      // file hashes even when identical in version. Allow retaining the earlier ReadyToRun binary ONLY when BOTH
       // .deps.json files explicitly verify identical assembly & library versions for that DLL (and its .pdb).
       const fileName = rel.split('/').at(-1).toLowerCase()
       const isTopLevelDll = !rel.includes('/') && fileName.endsWith('.dll')

@@ -240,17 +240,17 @@ describe('Packaging (issue #163)', () => {
     const runnerDir = join(directory, 'staging-runner')
     await mkdir(runnerDir, { recursive: true })
     await writeFile(join(runnerDir, 'Varia.Ssis.Runner.exe'), 'runner-exe')
-    await writeFile(join(runnerDir, 'Varia.Ssis.Runner.dll'), 'runner-il')
+    await writeFile(join(runnerDir, 'Varia.Ssis.Runner.dll'), 'runner-r2r')
     await writeFile(join(runnerDir, 'Varia.Ssis.Runner.deps.json'), JSON.stringify(makeDeps('1.0.0', '1.0.0.0', 'Varia.Ssis.Runner')))
-    await writeFile(join(runnerDir, 'Shared.Pkg.dll'), 'SHARED-RUNNER-IL-ONLY')
+    await writeFile(join(runnerDir, 'Shared.Pkg.dll'), 'SHARED-RUNNER-R2R')
     await writeFile(join(runnerDir, 'coreclr.dll'), 'IDENTICAL-NATIVE-CORECLR')
-    await writeFile(join(runnerDir, 'Varia.Ssis.Engine.dll'), 'engine-il')
+    await writeFile(join(runnerDir, 'Varia.Ssis.Engine.dll'), 'engine-r2r')
 
     const triSummary = mergeCoLocatedApphosts({ backendDir, langHostDir, runnerDir, outputDir, rid: 'win-x64' })
     expect(triSummary.runnerUniqueFiles).toBe(4)
     expect(await readFile(join(outputDir, 'Shared.Pkg.dll'), 'utf8')).toBe('SHARED-R2R-BINARY')
     expect(await readFile(join(outputDir, 'Varia.Ssis.Runner.exe'), 'utf8')).toBe('runner-exe')
-    expect(await readFile(join(outputDir, 'Varia.Ssis.Engine.dll'), 'utf8')).toBe('engine-il')
+    expect(await readFile(join(outputDir, 'Varia.Ssis.Engine.dll'), 'utf8')).toBe('engine-r2r')
 
     // Pairwise conflict between Varia.Ssis.ScriptLangHost and Varia.Ssis.Runner fails loudly.
     const langOnlyConflictDeps = {
@@ -285,14 +285,14 @@ describe('Packaging (issue #163)', () => {
     }
     await writeFile(join(langHostDir, 'Varia.Ssis.ScriptLangHost.deps.json'), JSON.stringify(langWithSecondary))
     await writeFile(join(runnerDir, 'Varia.Ssis.Runner.deps.json'), JSON.stringify(langOnlyConflictDeps))
-    expect(() => mergeCoLocatedApphosts({ backendDir, langHostDir, runnerDir, outputDir, rid: 'win-x64' })).toThrow(/Co-located apphost \.deps\.json conflict between Varia\.Ssis\.ScriptLangHost and Varia\.Ssis\.Runner[\s\S]*Secondary\.Pkg/)
+    expect(() => mergeCoLocatedApphosts({ backendDir, langHostDir, runnerDir, outputDir, rid: 'win-x64' })).toThrow(/Co-located apphost \.deps\.json conflict between Varia\.Ssis\.Runner and Varia\.Ssis\.ScriptLangHost[\s\S]*Secondary\.Pkg/)
   })
-  it('configures Varia.Ssis.Runner as IL-only, zero-Roslyn, locked RID-guarded apphost in Varia.SqlManager.slnx', async () => {
+  it('configures Varia.Ssis.Runner as ReadyToRun, zero-Roslyn, locked RID-guarded apphost in Varia.SqlManager.slnx', async () => {
     const project = await readFile('backend/Varia.Ssis.Runner/Varia.Ssis.Runner.csproj', 'utf8')
     const mainSlnx = await readFile('Varia.SqlManager.slnx', 'utf8')
     expect(mainSlnx).toContain('backend/Varia.Ssis.Runner/Varia.Ssis.Runner.csproj')
     expect(project).toContain('<TargetFramework>$(VariaNetTargetFramework)</TargetFramework>')
-    expect(project).toContain('<PublishReadyToRun>false</PublishReadyToRun>')
+    expect(project).toContain(`<PublishReadyToRun Condition="'$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>`)
     expect(project).toContain('<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>')
     expect(project).toContain(`<EnableRuntimePackDownload Condition="'$(RuntimeIdentifier)' == ''">false</EnableRuntimePackDownload>`)
     expect(project).toContain(`<EnableAppHostPackDownload Condition="'$(RuntimeIdentifier)' == ''">false</EnableAppHostPackDownload>`)
