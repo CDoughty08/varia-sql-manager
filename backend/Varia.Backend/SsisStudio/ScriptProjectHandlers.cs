@@ -951,3 +951,345 @@ internal sealed class DetachScriptHandler(SsisStudioWorkspaceState state) : ISsi
             [.. result.CopiedFiles]);
     }
 }
+
+internal sealed class InspectScriptTargetHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.scripts.inspectTarget";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioScriptsInspectTargetArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.TargetId, "targetId", SsisStudioLimits.MaxNameChars);
+        if (args.SolutionSessionId is not null) SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null) SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+        var (package, _) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
+
+        var info = ExternalizedScriptStore.InspectTarget(canonicalRoot, resolvedPkg, package, args.TargetId);
+        return Task.FromResult<object>(new SsisStudioScriptsInspectTargetResult(
+            Kind: info.Kind == SsisScriptKind.ScriptComponent ? "scriptComponent" : "scriptTask",
+            TargetId: info.TargetId,
+            DisplayName: info.DisplayName,
+            VstaProjectName: info.VstaProjectName,
+            Language: info.Language,
+            EntryPoint: info.EntryPoint,
+            SourcePath: info.SourcePath,
+            Externalized: info.Externalized,
+            HasBinary: info.HasBinary,
+            IsLinked: info.IsLinked,
+            Tier: info.Tier,
+            TargetFramework: info.TargetFramework,
+            ProxyDeliveryMode: info.ProxyDeliveryMode,
+            RuntimeDeployment: info.RuntimeDeployment,
+            BatchSize: info.BatchSize,
+            ReadOnlyVariables: [.. info.ReadOnlyVariables],
+            ReadWriteVariables: [.. info.ReadWriteVariables],
+            Packages: info.Packages.Select(p => new SsisStudioScriptPackageRefDto(p.Id, p.Version)).ToList(),
+            SharedLibraries: info.SharedLibraries.Select(l => new SsisStudioScriptSharedLibraryRefDto(l.Path, l.TargetFramework)).ToList(),
+            Initialized: info.Initialized,
+            DataFlowRefId: info.DataFlowRefId,
+            Role: info.Role));
+    }
+}
+
+internal sealed class EnsureExternalizedScriptHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.scripts.ensureExternalized";
+
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioScriptsEnsureExternalizedArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.TargetId, "targetId", SsisStudioLimits.MaxNameChars);
+        if (args.Tier is not null) SsisStudioLimits.RequireBounded(args.Tier, "tier", 32);
+        if (args.Role is not null) SsisStudioLimits.RequireBounded(args.Role, "role", 32);
+        if (args.SolutionSessionId is not null) SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null) SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
+
+        var targetVersion = SsisTargetServerVersion.SqlServer2022;
+        if (!string.IsNullOrWhiteSpace(args.TargetServerVersion)
+            && !SsisEnumParsing.TryParseTargetServerVersion(args.TargetServerVersion, out targetVersion))
+        {
+            throw new RequestException("INVALID_PARAMS", "Unsupported targetServerVersion.");
+        }
+
+        List<ScriptNuGetPackageRef>? initialPackages = null;
+        if (args.InitialPackages is not null)
+        {
+            if (args.InitialPackages.Count > SsisScriptLimits.MaxPackageReferences)
+            {
+                throw new RequestException("INVALID_PARAMS", $"initialPackages exceeds maximum of {SsisScriptLimits.MaxPackageReferences}.");
+            }
+            initialPackages = new List<ScriptNuGetPackageRef>(args.InitialPackages.Count);
+            foreach (var p in args.InitialPackages)
+            {
+                SsisStudioLimits.RequireBounded(p.Id, "initialPackages.id", 128);
+                SsisStudioLimits.RequireBounded(p.Version, "initialPackages.version", 64);
+                initialPackages.Add(new ScriptNuGetPackageRef(p.Id, p.Version));
+            }
+        }
+
+        List<ScriptSharedLibraryRef>? initialSharedLibraries = null;
+        if (args.InitialSharedLibraries is not null)
+        {
+            if (args.InitialSharedLibraries.Count > SsisScriptLimits.MaxSharedLibraries)
+            {
+                throw new RequestException("INVALID_PARAMS", $"initialSharedLibraries exceeds maximum of {SsisScriptLimits.MaxSharedLibraries}.");
+            }
+            initialSharedLibraries = new List<ScriptSharedLibraryRef>(args.InitialSharedLibraries.Count);
+            foreach (var l in args.InitialSharedLibraries)
+            {
+                SsisStudioLimits.RequireBounded(l.Path, "initialSharedLibraries.path", SsisStudioLimits.MaxPathChars);
+                if (l.TargetFramework is not null) SsisStudioLimits.RequireBounded(l.TargetFramework, "initialSharedLibraries.targetFramework", 64);
+                initialSharedLibraries.Add(new ScriptSharedLibraryRef(l.Path, l.TargetFramework));
+            }
+        }
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
+
+        var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
+
+        var result = ExternalizedScriptStore.EnsureExternalized(
+            canonicalRoot,
+            resolvedPkg,
+            package,
+            args.TargetId,
+            targetVersion,
+            args.Tier,
+            args.Role,
+            initialPackages,
+            initialSharedLibraries,
+            args.StripSourceBinaries ?? true);
+
+        if (result.PackageModified)
+        {
+            ExtractScriptHandler.SavePackageWithProtection(
+                state,
+                resolvedPkg,
+                package,
+                passwordUsed,
+                args.SolutionSessionId,
+                args.ProjectKey,
+                args.CleanGitMode,
+                "write updated package after ensuring externalized script");
+        }
+
+        return new SsisStudioScriptsEnsureExternalizedResult(
+            SourcePath: result.SourcePath,
+            VstaProjectName: result.VstaProjectName,
+            Created: result.Created,
+            Extracted: result.Extracted,
+            WrittenFiles: [.. result.WrittenFiles],
+            StrippedSourceBinary: result.StrippedSourceBinary,
+            Tier: result.Tier,
+            Kind: result.Kind == SsisScriptKind.ScriptComponent ? "scriptComponent" : "scriptTask",
+            IsLinked: result.IsLinked);
+    }
+}
+
+internal sealed class UpdateScriptConfigHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.scripts.updateConfig";
+
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioScriptsUpdateConfigArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.TargetId, "targetId", SsisStudioLimits.MaxNameChars);
+        if (args.Language is not null) SsisStudioLimits.RequireBounded(args.Language, "language", 32);
+        if (args.EntryPoint is not null) SsisStudioLimits.RequireBounded(args.EntryPoint, "entryPoint", 128);
+        if (args.SolutionSessionId is not null) SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null) SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
+
+        ValidateBoundedStringList(args.ReadOnlyVariables, "readOnlyVariables", SsisScriptLimits.MaxVariables, 256);
+        ValidateBoundedStringList(args.ReadWriteVariables, "readWriteVariables", SsisScriptLimits.MaxVariables, 256);
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
+
+        var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
+
+        var result = ExternalizedScriptStore.UpdateConfig(
+            canonicalRoot,
+            resolvedPkg,
+            package,
+            args.TargetId,
+            args.Language,
+            args.EntryPoint,
+            args.ReadOnlyVariables,
+            args.ReadWriteVariables);
+
+        ExtractScriptHandler.SavePackageWithProtection(
+            state,
+            resolvedPkg,
+            package,
+            passwordUsed,
+            args.SolutionSessionId,
+            args.ProjectKey,
+            args.CleanGitMode,
+            "write updated package after updating script configuration");
+
+        return new SsisStudioScriptsUpdateConfigResult(
+            TargetId: result.TargetId,
+            VstaProjectName: result.VstaProjectName,
+            Language: result.Language,
+            EntryPoint: result.EntryPoint,
+            ReadOnlyVariables: [.. result.ReadOnlyVariables],
+            ReadWriteVariables: [.. result.ReadWriteVariables],
+            SyncedManifest: result.SyncedManifest,
+            SyncedWrappers: result.SyncedWrappers);
+    }
+
+    private static void ValidateBoundedStringList(List<string>? values, string fieldName, int maxItems, int maxChars)
+    {
+        if (values is null) return;
+        if (values.Count > maxItems)
+        {
+            throw new RequestException("INVALID_PARAMS", $"'{fieldName}' exceeds maximum of {maxItems} items.");
+        }
+        foreach (var v in values)
+        {
+            SsisStudioLimits.RequireBounded(v, fieldName, maxChars);
+        }
+    }
+}
+
+internal sealed class SyncScriptWrappersHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.scripts.syncWrappers";
+
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioScriptsSyncWrappersArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.TargetId, "targetId", SsisStudioLimits.MaxNameChars);
+        if (args.SolutionSessionId is not null) SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null) SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
+
+        var (package, _) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
+        var result = ExternalizedScriptStore.SyncWrappers(canonicalRoot, resolvedPkg, package, args.TargetId);
+
+        return new SsisStudioScriptsSyncWrappersResult(
+            SourcePath: result.SourcePath,
+            WrittenFiles: [.. result.WrittenFiles]);
+    }
+}
+
+internal sealed class LinkSharedScriptHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.scripts.linkShared";
+
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioScriptsLinkSharedArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.TargetId, "targetId", SsisStudioLimits.MaxNameChars);
+        SsisStudioLimits.RequireBounded(args.SharedSourcePath, "sharedSourcePath", SsisStudioLimits.MaxPathChars);
+        if (args.SolutionSessionId is not null) SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null) SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
+
+        var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
+        var result = ExternalizedScriptStore.LinkToSharedScript(canonicalRoot, resolvedPkg, package, args.TargetId, args.SharedSourcePath);
+
+        if (result.PackageModified)
+        {
+            ExtractScriptHandler.SavePackageWithProtection(
+                state,
+                resolvedPkg,
+                package,
+                passwordUsed,
+                args.SolutionSessionId,
+                args.ProjectKey,
+                args.CleanGitMode,
+                "write updated package after linking shared script");
+        }
+
+        return new SsisStudioScriptsLinkSharedResult(
+            TargetId: result.TargetId,
+            VstaProjectName: result.VstaProjectName,
+            SourcePath: result.SourcePath,
+            Tier: result.Tier,
+            IsLinked: result.IsLinked);
+    }
+}
+
+internal sealed class PromoteToSharedScriptHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.scripts.promoteToShared";
+
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioScriptsPromoteToSharedArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.TargetId, "targetId", SsisStudioLimits.MaxNameChars);
+        SsisStudioLimits.RequireBounded(args.SharedName, "sharedName", 64);
+        if (args.SolutionSessionId is not null) SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null) SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
+
+        var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
+        var result = ExternalizedScriptStore.PromoteToSharedScript(
+            canonicalRoot,
+            resolvedPkg,
+            package,
+            args.TargetId,
+            args.SharedName,
+            args.RemoveLocalFolder ?? false);
+
+        if (result.PackageModified)
+        {
+            ExtractScriptHandler.SavePackageWithProtection(
+                state,
+                resolvedPkg,
+                package,
+                passwordUsed,
+                args.SolutionSessionId,
+                args.ProjectKey,
+                args.CleanGitMode,
+                "write updated package after promoting script to shared");
+        }
+
+        return new SsisStudioScriptsPromoteToSharedResult(
+            TargetId: result.TargetId,
+            VstaProjectName: result.VstaProjectName,
+            NewSourcePath: result.NewSourcePath,
+            PreviousSourcePath: result.PreviousSourcePath,
+            CopiedFiles: [.. result.CopiedFiles],
+            RemovedLocalFolder: result.RemovedLocalFolder,
+            Tier: result.Tier);
+    }
+}

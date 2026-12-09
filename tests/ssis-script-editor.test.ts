@@ -10,6 +10,9 @@ import type { SsisScriptEditorSession, SsisScriptTierABuildOutcome } from '../sr
 import { defaultTierBDisplayName, defaultTierBTargetFramework } from '../src/shared/ssis-studio/scripts'
 import { scriptLangLimits } from '../src/shared/ssis-lang-host/methods'
 import { SsisScriptEditorHost } from '../src/main/ssis-studio/script-lang-ipc'
+import { registerSsisStudioIpc } from '../src/main/ssis-studio/ipc'
+import { SsisStudioSessionService } from '../src/main/ssis-studio/session'
+import { SsisWorkspaceRegistry } from '../src/main/ssis-workspace-registry'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import ScriptEditorTab, { type ScriptEditorApi } from '../src/renderer/src/ssis-studio/ScriptEditorTab'
 import ScriptBindingInspector from '../src/renderer/src/ssis-studio/ScriptBindingInspector'
@@ -1128,6 +1131,619 @@ describe('SsisScriptEditorHost bounds & atomic validation', () => {
       })
       expect(openedNested.sourcePath).toBe('SubProj/scripts/LoadSales/EnrichRates')
       expect(openedNested.files.some(f => f.relativePath === 'ScriptMain.cs')).toBe(true)
+    } finally {
+      await rm(temp, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+})
+
+describe('SsisScriptEditorHost Phase 2 manifest refs, file creation, library discovery, NuGet verify & standalone support', () => {
+  it('updates varia.script.json references atomically, reloads Roslyn without leaking NuGet packages, preserves shared-script cleanliness, and blocks traversal/overlaps', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'varia-script-refs-'))
+    try {
+      const canonicalRoot = realpathSync.native(temp)
+      const scriptDir = join(canonicalRoot, 'scripts', 'PkgA', 'TransformTask')
+      const sharedScriptDir = join(canonicalRoot, 'shared-scripts', 'CommonAudit')
+      const libDir = join(canonicalRoot, 'libs', 'CommonUtils')
+      const nestedInsideScript = join(scriptDir, 'NestedLib')
+      await mkdir(scriptDir, { recursive: true })
+      await mkdir(sharedScriptDir, { recursive: true })
+      await mkdir(libDir, { recursive: true })
+      await mkdir(nestedInsideScript, { recursive: true })
+
+      await writeFile(join(scriptDir, 'ScriptMain.cs'), 'public class ScriptMain {}\n', 'utf8')
+      await writeFile(join(scriptDir, 'varia.script.json'), JSON.stringify({
+        schemaVersion: 1,
+        kind: 'scriptTask',
+        vstaProjectName: 'ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        language: 'CSharp',
+        targetServerVersion: 'SQLServer2022',
+        tier: 'tierA',
+        entryPoint: 'Main',
+        readOnlyVariables: ['User::Region'],
+        packages: [{ id: 'OldPkg', version: '1.0.0' }],
+        sharedLibraries: []
+      }, null, 2) + '\n', 'utf8')
+
+      await writeFile(join(sharedScriptDir, 'AuditMain.cs'), 'public class AuditMain {}\n', 'utf8')
+      await writeFile(join(sharedScriptDir, 'varia.script.json'), JSON.stringify({
+        schemaVersion: 1,
+        kind: 'scriptTask',
+        isShared: true,
+        language: 'CSharp',
+        tier: 'tierB',
+        entryPoint: 'Main'
+      }, null, 2) + '\n', 'utf8')
+
+      await writeFile(join(libDir, 'CommonUtils.csproj'), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>netstandard2.0</TargetFramework></PropertyGroup></Project>\n', 'utf8')
+      await writeFile(join(libDir, 'Helpers.cs'), 'namespace CommonUtils; public static class Helpers {}\n', 'utf8')
+
+      const openCalls: Record<string, unknown>[] = []
+      let sessionCounter = 0
+      const host = new SsisScriptEditorHost({
+        scriptLang: {
+          state: { status: 'ready', generation: 1, pid: 200, runtime: '.NET 11', platform: process.platform },
+          request: vi.fn(async (method: string, params: Record<string, unknown>) => {
+            if (method === 'scriptLang.openSession') {
+              openCalls.push(params)
+              return { sessionId: `sess-${++sessionCounter}`, version: 1, fileCount: 1, sharedLibraryCount: 0, referenceCount: 2, referenceNames: ['System.Runtime.dll'] }
+            }
+            return { sessionId: params.sessionId, closed: true }
+          }) as never
+        },
+        registry: {
+          get: (id: string) => id === 'proj-1'
+            ? { id, kind: 'solution', canonicalRoot, canonicalPath: join(canonicalRoot, 'Demo.sln'), isExternal: false }
+            : undefined
+        },
+        trust: { isTrusted: async () => true }
+      })
+
+      const opened = await host.openScript({ projectId: 'proj-1', sourcePath: 'scripts/PkgA/TransformTask', scriptName: 'TransformTask' })
+      expect(opened.packages).toEqual([{ id: 'OldPkg', version: '1.0.0' }])
+
+      // Update packages + sharedLibraries on open session -> persists atomically, preserves readOnlyVariables, reloads Roslyn.
+      const updated = await host.updateScriptManifestReferences({
+        sessionId: opened.sessionId,
+        packages: [
+          { id: 'Newtonsoft.Json', version: '13.0.3' },
+          { id: 'newtonsoft.json', version: '12.0.0' }, // duplicate id ignored
+          { id: 'CsvHelper', version: '33.0.1' }
+        ],
+        sharedLibraries: [{ path: 'libs/CommonUtils/CommonUtils.csproj', targetFramework: 'netstandard2.0' }]
+      })
+      expect(updated.packages).toEqual([
+        { id: 'Newtonsoft.Json', version: '13.0.3' },
+        { id: 'CsvHelper', version: '33.0.1' }
+      ])
+      expect(updated.sharedLibraries).toEqual([
+        { path: 'libs/CommonUtils/CommonUtils.csproj', targetFramework: 'netstandard2.0' }
+      ])
+      expect(updated.reloadedSession).toBeDefined()
+      expect(updated.reloadedSession!.packages).toEqual(updated.packages)
+      expect(updated.reloadedSession!.sharedLibraries).toHaveLength(1)
+      expect(updated.reloadedSession!.sharedLibraries[0]!.manifestPath).toBe('libs/CommonUtils/CommonUtils.csproj')
+
+      // Roslyn openSession received sharedLibraries ONLY — never NuGet packages!
+      const lastOpenParams = openCalls[openCalls.length - 1]!
+      expect('packages' in lastOpenParams).toBe(false)
+      expect(Array.isArray(lastOpenParams.sharedLibraries)).toBe(true)
+
+      const persisted = JSON.parse(await readFile(join(scriptDir, 'varia.script.json'), 'utf8')) as Record<string, unknown>
+      expect(persisted.readOnlyVariables).toEqual(['User::Region'])
+      expect(persisted.vstaProjectName).toBe('ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+      expect(persisted.packages).toEqual(updated.packages)
+
+      // Shared script stays strictly free of vstaProjectName & targetServerVersion (headless update without open session).
+      // Also verify malformed/duplicate sharedLibraries entries in raw manifest are normalized cleanly on read-back.
+      await writeFile(join(sharedScriptDir, 'varia.script.json'), JSON.stringify({
+        schemaVersion: 1,
+        kind: 'scriptTask',
+        isShared: true,
+        language: 'CSharp',
+        tier: 'tierB',
+        entryPoint: 'Main',
+        sharedLibraries: [
+          null,
+          123,
+          { path: '' },
+          { path: 'libs/CommonUtils/CommonUtils.csproj', targetFramework: 'netstandard2.0' },
+          { path: 'libs/commonutils/commonutils.csproj' }
+        ]
+      }, null, 2) + '\n', 'utf8')
+      const sharedRes = await host.updateScriptManifestReferences({
+        projectId: 'proj-1',
+        sourcePath: 'shared-scripts/CommonAudit',
+        packages: [{ id: 'Dapper', version: '2.1.35' }]
+      })
+      expect(sharedRes.reloadedSession).toBeUndefined()
+      expect(sharedRes.sharedLibraries).toEqual([
+        { path: 'libs/CommonUtils/CommonUtils.csproj', targetFramework: 'netstandard2.0' }
+      ])
+      const persistedShared = JSON.parse(await readFile(join(sharedScriptDir, 'varia.script.json'), 'utf8')) as Record<string, unknown>
+      expect(persistedShared.isShared).toBe(true)
+      expect(persistedShared.vstaProjectName).toBeUndefined()
+      expect(persistedShared.targetServerVersion).toBeUndefined()
+      expect(persistedShared.tier).toBe('tierB')
+
+      // Security rejections: traversal, non-existent lib, and overlapping scriptDir (same, parent, child).
+      await expect(host.updateScriptManifestReferences({
+        sessionId: updated.reloadedSession!.sessionId,
+        sharedLibraries: [{ path: '../outside/Evil.csproj' }]
+      })).rejects.toThrow(/traversal|escapes|prohibited/i)
+
+      await expect(host.updateScriptManifestReferences({
+        sessionId: updated.reloadedSession!.sessionId,
+        sharedLibraries: [{ path: 'libs/DoesNotExist.csproj' }]
+      })).rejects.toThrow(/does not exist/i)
+
+      await expect(host.updateScriptManifestReferences({
+        sessionId: updated.reloadedSession!.sessionId,
+        sharedLibraries: [{ path: 'scripts/PkgA/TransformTask' }]
+      })).rejects.toThrow(/overlaps/i)
+
+      await expect(host.updateScriptManifestReferences({
+        sessionId: updated.reloadedSession!.sessionId,
+        sharedLibraries: [{ path: 'scripts/PkgA' }]
+      })).rejects.toThrow(/overlaps/i)
+
+      await expect(host.updateScriptManifestReferences({
+        sessionId: updated.reloadedSession!.sessionId,
+        sharedLibraries: [{ path: 'scripts/PkgA/TransformTask/NestedLib' }]
+      })).rejects.toThrow(/overlaps/i)
+    } finally {
+      await rm(temp, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('creates C# files atomically in createScriptFile and rejects generated/reserved/traversal/duplicate names and file-count overflow', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'varia-script-create-file-'))
+    try {
+      const canonicalRoot = realpathSync.native(temp)
+      const scriptDir = join(canonicalRoot, 'scripts', 'PkgA', 'MyTask')
+      await mkdir(scriptDir, { recursive: true })
+      await writeFile(join(scriptDir, 'ScriptMain.cs'), 'public class ScriptMain {}\n', 'utf8')
+
+      let sessionCounter = 0
+      const host = new SsisScriptEditorHost({
+        scriptLang: {
+          state: { status: 'ready', generation: 1, pid: 201, runtime: '.NET 11', platform: process.platform },
+          request: vi.fn(async (method: string, params: Record<string, unknown>) => {
+            if (method === 'scriptLang.openSession') {
+              return { sessionId: `sess-cf-${++sessionCounter}`, version: 1, fileCount: 1, sharedLibraryCount: 0, referenceCount: 1, referenceNames: [] }
+            }
+            return { sessionId: params.sessionId, closed: true }
+          }) as never
+        },
+        registry: {
+          get: (id: string) => id === 'proj-1'
+            ? { id, kind: 'solution', canonicalRoot, canonicalPath: join(canonicalRoot, 'Demo.sln'), isExternal: false }
+            : undefined
+        },
+        trust: { isTrusted: async () => true }
+      })
+
+      const opened = await host.openScript({ projectId: 'proj-1', sourcePath: 'scripts/PkgA/MyTask' })
+
+      // Valid creation
+      const created = await host.createScriptFile({ sessionId: opened.sessionId, fileName: 'RowParser.cs' })
+      expect(created.createdRelativePath).toBe('RowParser.cs')
+      expect(created.session.files.some(f => f.relativePath === 'RowParser.cs')).toBe(true)
+      const diskText = await readFile(join(scriptDir, 'RowParser.cs'), 'utf8')
+      expect(diskText).toContain('public sealed class RowParser')
+
+      const activeId = created.session.sessionId
+
+      // Rejections: generated suffixes, legacy wrappers, Windows reserved names, case-insensitive duplicates, traversal
+      for (const badName of [
+        'DtsVariables.g.cs',
+        'BufferWrapper.cs',
+        'ComponentWrapper.cs',
+        'CON.cs',
+        'NUL.helper.cs',
+        'COM1.cs',
+        'LPT9.cs',
+        'scriptmain.cs',
+        'rowparser.cs',
+        '../Escape.cs',
+        'sub/Nested.cs'
+      ]) {
+        await expect(host.createScriptFile({ sessionId: activeId, fileName: badName }), badName).rejects.toThrow()
+      }
+
+      // Enforce scriptLangLimits.maxFilesPerSession
+      const fullDir = join(canonicalRoot, 'scripts', 'PkgA', 'FullTask')
+      await mkdir(fullDir, { recursive: true })
+      for (let i = 0; i < scriptLangLimits.maxFilesPerSession; i++) {
+        await writeFile(join(fullDir, `File${i}.cs`), `public class File${i} {}\n`, 'utf8')
+      }
+      const fullSession = await host.openScript({ projectId: 'proj-1', sourcePath: 'scripts/PkgA/FullTask' })
+      await expect(host.createScriptFile({ sessionId: fullSession.sessionId, fileName: 'OneTooMany.cs' })).rejects.toThrow(/exceeds maximum/)
+    } finally {
+      await rm(temp, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('lists solution C# libraries inside canonicalRoot while skipping excluded folders and rejecting DTDs/escaped symlinks', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'varia-script-list-libs-'))
+    const outside = await mkdtemp(join(tmpdir(), 'varia-script-outside-'))
+    try {
+      const canonicalRoot = realpathSync.native(temp)
+      const outsideRoot = realpathSync.native(outside)
+
+      await mkdir(join(canonicalRoot, 'libs', 'Finance'), { recursive: true })
+      await mkdir(join(canonicalRoot, 'libs', 'MultiTfm'), { recursive: true })
+      await mkdir(join(canonicalRoot, 'libs', 'BadDtd'), { recursive: true })
+      await mkdir(join(canonicalRoot, 'scripts', 'PkgA', 'Task1'), { recursive: true })
+      await mkdir(join(canonicalRoot, 'shared-scripts', 'Shared1'), { recursive: true })
+      await mkdir(join(canonicalRoot, 'blueprints', 'Bp1'), { recursive: true })
+      await mkdir(join(canonicalRoot, 'bin', 'Debug'), { recursive: true })
+      await mkdir(join(canonicalRoot, '.varia'), { recursive: true })
+      await mkdir(join(outsideRoot, 'SecretLib'), { recursive: true })
+
+      await writeFile(join(canonicalRoot, 'libs', 'Finance', 'Finance.csproj'), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>netstandard2.0</TargetFramework></PropertyGroup></Project>\n', 'utf8')
+      await writeFile(join(canonicalRoot, 'libs', 'MultiTfm', 'MultiTfm.csproj'), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFrameworks>net472;net11.0</TargetFrameworks></PropertyGroup></Project>\n', 'utf8')
+      await writeFile(join(canonicalRoot, 'libs', 'BadDtd', 'BadDtd.csproj'), '<!DOCTYPE foo [<!ENTITY xxe "evil">]><Project><PropertyGroup><TargetFramework>net472</TargetFramework></PropertyGroup></Project>\n', 'utf8')
+      // Excluded folders should NEVER be enumerated
+      await writeFile(join(canonicalRoot, 'scripts', 'PkgA', 'Task1', 'Ignored1.csproj'), '<Project />', 'utf8')
+      await writeFile(join(canonicalRoot, 'shared-scripts', 'Shared1', 'Ignored2.csproj'), '<Project />', 'utf8')
+      await writeFile(join(canonicalRoot, 'blueprints', 'Bp1', 'Ignored3.csproj'), '<Project />', 'utf8')
+      await writeFile(join(canonicalRoot, 'bin', 'Debug', 'Ignored4.csproj'), '<Project />', 'utf8')
+      await writeFile(join(canonicalRoot, '.varia', 'Ignored5.csproj'), '<Project />', 'utf8')
+      await writeFile(join(outsideRoot, 'SecretLib', 'SecretLib.csproj'), '<Project />', 'utf8')
+
+      try {
+        await symlink(join(outsideRoot, 'SecretLib'), join(canonicalRoot, 'libs', 'LinkedOutside'), process.platform === 'win32' ? 'junction' : 'dir')
+      } catch {
+        // Ignore if OS denies symlink creation
+      }
+
+      const host = new SsisScriptEditorHost({
+        scriptLang: { state: { status: 'stopped' }, request: vi.fn() as never },
+        registry: {
+          get: (id: string) => id === 'proj-1'
+            ? { id, kind: 'solution', canonicalRoot, canonicalPath: join(canonicalRoot, 'Demo.sln'), isExternal: false }
+            : undefined
+        },
+        trust: { isTrusted: async () => true }
+      })
+
+      const listed = await host.listSolutionCSharpLibraries({ projectId: 'proj-1' })
+      expect(listed.truncated).toBe(false)
+      const paths = listed.libraries.map(l => l.relativePath)
+      expect(paths).toEqual([
+        'libs/BadDtd/BadDtd.csproj',
+        'libs/Finance/Finance.csproj',
+        'libs/MultiTfm/MultiTfm.csproj'
+      ])
+      expect(listed.libraries.find(l => l.name === 'Finance')?.targetFramework).toBe('netstandard2.0')
+      expect(listed.libraries.find(l => l.name === 'MultiTfm')?.targetFrameworks).toEqual(['net472', 'net11.0'])
+      // DTD-bearing .csproj metadata was NOT parsed
+      expect(listed.libraries.find(l => l.name === 'BadDtd')?.targetFramework).toBeUndefined()
+    } finally {
+      await rm(temp, { recursive: true, force: true }).catch(() => {})
+      await rm(outside, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('verifies NuGet packages offline via injectable fetchImpl with Trusted Mode gating, TFM compatibility, redirect refusal, 1 MiB cap, timeout, and DTD refusal', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'varia-script-nuget-'))
+    try {
+      const canonicalRoot = realpathSync.native(temp)
+      const makeHost = (opts: { trusted: boolean; fetchImpl: typeof fetch; timeoutMs?: number }) => new SsisScriptEditorHost({
+        scriptLang: { state: { status: 'stopped' }, request: vi.fn() as never },
+        registry: {
+          get: (id: string) => id === 'proj-1'
+            ? { id, kind: 'solution', canonicalRoot, canonicalPath: join(canonicalRoot, 'Demo.sln'), isExternal: false }
+            : undefined
+        },
+        trust: { isTrusted: async () => opts.trusted },
+        fetchImpl: opts.fetchImpl,
+        ...(opts.timeoutMs !== undefined ? { nugetVerifyTimeoutMs: opts.timeoutMs } : {})
+      })
+
+      // 1. Restricted Mode fails closed with WORKSPACE_UNTRUSTED and ZERO network calls.
+      const spyRestricted = vi.fn()
+      const untrustedHost = makeHost({ trusted: false, fetchImpl: spyRestricted as unknown as typeof fetch })
+      const restrictedRes = await untrustedHost.verifyNuGetPackage({ projectId: 'proj-1', packageId: 'Newtonsoft.Json', version: '13.0.3' })
+      expect(restrictedRes).toMatchObject({ ok: false, code: 'WORKSPACE_UNTRUSTED', exists: false })
+      expect(spyRestricted).not.toHaveBeenCalled()
+
+      // 2. Trusted Mode 200 + .nuspec dependency TFMs (net472 + net8.0 + netstandard2.0).
+      const fetchedUrls: string[] = []
+      const fetchedRedirects: (RequestRedirect | undefined)[] = []
+      const okFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        fetchedUrls.push(url)
+        fetchedRedirects.push(init?.redirect)
+        if (url.endsWith('/index.json')) {
+          return new Response(JSON.stringify({ versions: ['12.0.3', '13.0.3', '13.0.4-beta1'] }), { status: 200 })
+        }
+        return new Response(
+          `<?xml version="1.0" encoding="utf-8"?>
+          <package><metadata>
+            <dependencies>
+              <group targetFramework=".NETFramework4.7.2" />
+              <group targetFramework="net8.0" />
+              <group targetFramework=".NETStandard2.0" />
+            </dependencies>
+          </metadata></package>`,
+          { status: 200 }
+        )
+      }) as typeof fetch
+
+      const okHost = makeHost({ trusted: true, fetchImpl: okFetch })
+      const okRes = await okHost.verifyNuGetPackage({ projectId: 'proj-1', packageId: 'Newtonsoft.Json', version: '13.0.3' })
+      expect(okRes).toMatchObject({
+        ok: true,
+        exists: true,
+        latestStableVersion: '13.0.3',
+        tierACompatible: true,
+        tierBCompatible: true
+      })
+      expect(okRes.targetFrameworks).toEqual(['.NETFramework4.7.2', 'net8.0', '.NETStandard2.0'])
+      expect(fetchedUrls).toEqual([
+        'https://api.nuget.org/v3-flatcontainer/newtonsoft.json/index.json',
+        'https://api.nuget.org/v3-flatcontainer/newtonsoft.json/13.0.3/newtonsoft.json.nuspec'
+      ])
+      expect(fetchedRedirects).toEqual(['error', 'error'])
+
+      // 3. Version missing suggests latest stable (skipping prerelease 13.0.4-beta1).
+      const missingVer = await okHost.verifyNuGetPackage({ projectId: 'proj-1', packageId: 'Newtonsoft.Json', version: '99.0.0' })
+      expect(missingVer).toMatchObject({ ok: false, code: 'VERSION_NOT_FOUND', exists: false, latestStableVersion: '13.0.3' })
+
+      // 4. 404 package not found.
+      const notFoundHost = makeHost({ trusted: true, fetchImpl: (async () => new Response('Not Found', { status: 404 })) as typeof fetch })
+      const notFoundRes = await notFoundHost.verifyNuGetPackage({ projectId: 'proj-1', packageId: 'No.Such.Pkg', version: '1.0.0' })
+      expect(notFoundRes).toMatchObject({ ok: false, code: 'NOT_FOUND', exists: false })
+
+      // 5. Redirect refusal (both 302 response and fetch TypeError redirect error).
+      const redirect302Host = makeHost({ trusted: true, fetchImpl: (async () => new Response('', { status: 302, headers: { location: 'https://evil.example/' } })) as typeof fetch })
+      expect(await redirect302Host.verifyNuGetPackage({ projectId: 'proj-1', packageId: 'Foo', version: '1.0.0' })).toMatchObject({ ok: false, code: 'REDIRECT_REFUSED' })
+
+      const redirectErrHost = makeHost({
+        trusted: true,
+        fetchImpl: (async () => { throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') }) }) as typeof fetch
+      })
+      expect(await redirectErrHost.verifyNuGetPackage({ projectId: 'proj-1', packageId: 'Foo', version: '1.0.0' })).toMatchObject({ ok: false, code: 'REDIRECT_REFUSED' })
+
+      // 6. 1 MiB streaming byte ceiling (without Content-Length header).
+      const oversizedStreamHost = makeHost({
+        trusted: true,
+        fetchImpl: (async () => {
+          const chunk = new Uint8Array(300 * 1024)
+          let sent = 0
+          const stream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (sent >= 5) { controller.close(); return }
+              sent++
+              controller.enqueue(chunk)
+            }
+          })
+          return new Response(stream, { status: 200 })
+        }) as typeof fetch
+      })
+      expect(await oversizedStreamHost.verifyNuGetPackage({ projectId: 'proj-1', packageId: 'HugePkg', version: '1.0.0' })).toMatchObject({ ok: false, code: 'RESPONSE_TOO_LARGE' })
+
+      // 7. AbortController timeout.
+      const timeoutHost = makeHost({
+        trusted: true,
+        timeoutMs: 25,
+        fetchImpl: ((_url: RequestInfo | URL, init?: RequestInit) => new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted')
+            err.name = 'AbortError'
+            reject(err)
+          })
+        })) as typeof fetch
+      })
+      expect(await timeoutHost.verifyNuGetPackage({ projectId: 'proj-1', packageId: 'SlowPkg', version: '1.0.0' })).toMatchObject({ ok: false, code: 'TIMEOUT' })
+
+      // 8. DTD/ENTITY in .nuspec fails closed.
+      const dtdHost = makeHost({
+        trusted: true,
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          if (String(input).endsWith('/index.json')) return new Response(JSON.stringify({ versions: ['1.0.0'] }), { status: 200 })
+          return new Response('<!DOCTYPE package [<!ENTITY xxe "bad">]><package><metadata /></package>', { status: 200 })
+        }) as typeof fetch
+      })
+      expect(await dtdHost.verifyNuGetPackage({ projectId: 'proj-1', packageId: 'EvilNuspec', version: '1.0.0' })).toMatchObject({ ok: false, code: 'INVALID_RESPONSE' })
+
+      // 9. Dot-segment / leading-trailing-dot packageId & version rejected before network.
+      for (const bad of ['.', '..', '.foo', 'foo.', 'foo..bar']) {
+        await expect(okHost.verifyNuGetPackage({ projectId: 'proj-1', packageId: bad, version: '1.0.0' }), `id=${bad}`).rejects.toThrow()
+      }
+      for (const badVer of ['.', '..', '.1.0', '1.0.', '1..0']) {
+        await expect(okHost.verifyNuGetPackage({ projectId: 'proj-1', packageId: 'ValidPkg', version: badVer }), `ver=${badVer}`).rejects.toThrow()
+      }
+    } finally {
+      await rm(temp, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('supports standalone .dtsx packages across openScript, IPC handlers, and workspace refresh', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'varia-script-standalone-'))
+    try {
+      const canonicalRoot = realpathSync.native(temp)
+      const pkgPath = join(canonicalRoot, 'Standalone.dtsx')
+      const scriptDir = join(canonicalRoot, 'scripts', 'Standalone', 'RunScript')
+      const standaloneLibDir = join(canonicalRoot, 'libs', 'StandaloneLib')
+      await mkdir(scriptDir, { recursive: true })
+      await mkdir(standaloneLibDir, { recursive: true })
+      await writeFile(pkgPath, '<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" />', 'utf8')
+      await writeFile(join(standaloneLibDir, 'StandaloneLib.csproj'), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>netstandard2.0</TargetFramework></PropertyGroup></Project>\n', 'utf8')
+      await writeFile(join(scriptDir, 'ScriptMain.cs'), 'public class ScriptMain {}\n', 'utf8')
+      await writeFile(join(scriptDir, 'varia.script.json'), JSON.stringify({
+        schemaVersion: 1,
+        kind: 'scriptTask',
+        vstaProjectName: 'ST_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        language: 'CSharp',
+        tier: 'tierA',
+        packages: [{ id: 'Serilog', version: '4.1.0' }]
+      }, null, 2) + '\n', 'utf8')
+
+      const registry = new SsisWorkspaceRegistry()
+      const backendCalls: Array<{ method: string; params: Record<string, unknown> }> = []
+      const workspaceSnapshots: unknown[] = []
+      const session = new SsisStudioSessionService({
+        backend: {
+          request: vi.fn(async (method: string, params: Record<string, unknown>) => {
+            backendCalls.push({ method, params })
+            if (method === 'ssisStudio.openStandalonePackage') {
+              return {
+                solutionSessionId: 'sol-standalone',
+                requiresPassword: false,
+                locked: false,
+                package: {
+                  name: 'Standalone.dtsx',
+                  relativePath: 'Standalone.dtsx',
+                  entryPoint: true,
+                  protectionLevel: 'DontSaveSensitive',
+                  executableCount: 1,
+                  hasLayoutSidecar: false
+                }
+              }
+            }
+            if (method === 'ssisStudio.scripts.inspectTarget') {
+              return {
+                kind: 'scriptTask',
+                targetId: 'task-1',
+                displayName: 'RunScript',
+                vstaProjectName: 'ST_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                language: 'CSharp',
+                entryPoint: 'Main',
+                sourcePath: 'scripts/Standalone/RunScript',
+                externalized: true,
+                hasBinary: false,
+                isLinked: false,
+                tier: 'tierA',
+                readOnlyVariables: [],
+                readWriteVariables: [],
+                packages: [{ id: 'Serilog', version: '4.1.0' }],
+                sharedLibraries: [],
+                initialized: true
+              }
+            }
+            if (method === 'ssisStudio.scripts.ensureExternalized') {
+              return {
+                sourcePath: 'scripts/Standalone/RunScript',
+                vstaProjectName: 'ST_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                created: false,
+                extracted: false,
+                writtenFiles: ['DtsVariables.g.cs'],
+                strippedSourceBinary: false,
+                tier: 'tierA',
+                kind: 'scriptTask',
+                isLinked: false
+              }
+            }
+            if (method === 'ssisStudio.scripts.promoteToShared') {
+              return {
+                targetId: 'task-1',
+                vstaProjectName: 'ST_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                newSourcePath: 'shared-scripts/SharedRun',
+                previousSourcePath: 'scripts/Standalone/RunScript',
+                copiedFiles: ['ScriptMain.cs'],
+                removedLocalFolder: true,
+                tier: 'tierA'
+              }
+            }
+            return { sharedScripts: [], totalUsages: 0, truncated: false }
+          }) as never
+        },
+        registry,
+        trust: { isTrusted: async () => true, trust: async () => {}, revoke: async () => {} } as never,
+        vault: {
+          state: async () => ({ available: false }),
+          list: async () => ({ available: false, entries: [] }),
+          scrubAllSessions: () => {},
+          scrubProjectSession: () => {},
+          sessionPasswordEntries: () => []
+        } as never,
+        recent: {
+          load: async () => {},
+          list: () => [],
+          add: async () => {},
+          onDidChange: () => () => {}
+        } as never,
+        authorizeExternalProject: async () => false,
+        onWorkspaceChanged: snap => { workspaceSnapshots.push(snap) }
+      })
+
+      const ws = await session.openStandaloneFromDialogPath(pkgPath)
+      expect(ws.kind).toBe('standalone')
+      const pkgId = ws.standalonePackage!.id
+
+      // openScript, listSolutionCSharpLibraries, and verifyNuGetPackage work for standalone .dtsx without projectId.
+      const scriptHost = new SsisScriptEditorHost({
+        scriptLang: {
+          state: { status: 'ready', generation: 1, pid: 202, runtime: '.NET 11', platform: process.platform },
+          request: vi.fn(async (method: string) => {
+            if (method === 'scriptLang.openSession') {
+              return { sessionId: 'sess-sa', version: 1, fileCount: 1, sharedLibraryCount: 0, referenceCount: 1, referenceNames: [] }
+            }
+            return { sessionId: 'sess-sa', closed: true }
+          }) as never
+        },
+        registry,
+        trust: { isTrusted: async () => true },
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          if (String(input).endsWith('/index.json')) {
+            return new Response(JSON.stringify({ versions: ['4.1.0'] }), { status: 200 })
+          }
+          return new Response('<package><metadata><dependencies><group targetFramework="netstandard2.0" /></dependencies></metadata></package>', { status: 200 })
+        }) as typeof fetch
+      })
+      const openedStandalone = await scriptHost.openScript({ packageId: pkgId, sourcePath: 'scripts/Standalone/RunScript' })
+      expect(openedStandalone.projectId).toBe(pkgId)
+      expect(openedStandalone.packageId).toBe(pkgId)
+      expect(openedStandalone.packages).toEqual([{ id: 'Serilog', version: '4.1.0' }])
+
+      const standaloneLibs = await scriptHost.listSolutionCSharpLibraries({ packageId: pkgId })
+      expect(standaloneLibs.libraries.map(l => l.relativePath)).toEqual(['libs/StandaloneLib/StandaloneLib.csproj'])
+
+      const standaloneVerify = await scriptHost.verifyNuGetPackage({ ssisPackageId: pkgId, packageId: 'Serilog', version: '4.1.0' })
+      expect(standaloneVerify).toMatchObject({ ok: true, exists: true, tierACompatible: true, tierBCompatible: true })
+
+      // Register IPC and invoke new script handlers in standalone mode (projectId omitted).
+      const handlers = new Map<string, (event: unknown, arg: unknown) => Promise<unknown>>()
+      registerSsisStudioIpc({
+        ipcMain: {
+          handle: (channel: string, listener: (event: unknown, arg: unknown) => Promise<unknown>) => {
+            handlers.set(channel, listener)
+          }
+        } as never,
+        trusted: (e: unknown) => e === 'trusted-event',
+        getWindow: () => null,
+        session
+      })
+
+      // Untrusted sender rejected
+      const untrustedInspect = await handlers.get('varia:ssis-studio-scripts-inspect-target')!('untrusted', { packageId: pkgId, targetId: 'task-1' }) as { ok: boolean }
+      expect(untrustedInspect.ok).toBe(false)
+
+      // Trusted inspectTarget works without projectId
+      const inspectRes = await handlers.get('varia:ssis-studio-scripts-inspect-target')!('trusted-event', { packageId: pkgId, targetId: 'task-1' }) as { ok: boolean; value?: { vstaProjectName: string } }
+      expect(inspectRes.ok).toBe(true)
+      expect(inspectRes.value?.vstaProjectName).toBe('ST_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+
+      // ensureExternalized & promoteToShared trigger workspace changed notification
+      const snapCountBefore = workspaceSnapshots.length
+      const ensureRes = await handlers.get('varia:ssis-studio-scripts-ensure-externalized')!('trusted-event', { packageId: pkgId, targetId: 'task-1', tier: 'tierA' }) as { ok: boolean }
+      expect(ensureRes.ok).toBe(true)
+      expect(workspaceSnapshots.length).toBeGreaterThan(snapCountBefore)
+
+      const snapCountBeforePromote = workspaceSnapshots.length
+      const promoteRes = await handlers.get('varia:ssis-studio-scripts-promote-to-shared')!('trusted-event', { packageId: pkgId, targetId: 'task-1', sharedName: 'SharedRun', removeLocalFolder: true }) as { ok: boolean }
+      expect(promoteRes.ok).toBe(true)
+      expect(workspaceSnapshots.length).toBeGreaterThan(snapCountBeforePromote)
+
+      // indexShared works in standalone mode
+      const indexRes = await handlers.get('varia:ssis-studio-scripts-index-shared')!('trusted-event', undefined) as { ok: boolean }
+      expect(indexRes.ok).toBe(true)
+      expect(backendCalls.some(c => c.method === 'ssisStudio.scripts.indexShared' && c.params.rootPath === canonicalRoot)).toBe(true)
+
+      session.dispose()
     } finally {
       await rm(temp, { recursive: true, force: true }).catch(() => {})
     }

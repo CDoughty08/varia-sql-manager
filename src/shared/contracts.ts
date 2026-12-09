@@ -113,10 +113,22 @@ import type {
 import type {
   SsisScriptDetachInput,
   SsisScriptDetachView,
+  SsisScriptEnsureExternalizedInput,
+  SsisScriptEnsureExternalizedView,
+  SsisScriptInspectTargetInput,
+  SsisScriptInspectTargetView,
+  SsisScriptLinkSharedInput,
+  SsisScriptLinkSharedView,
+  SsisScriptPromoteToSharedInput,
+  SsisScriptPromoteToSharedView,
   SsisScriptScanContractInput,
   SsisScriptScanContractView,
+  SsisScriptSyncWrappersInput,
+  SsisScriptSyncWrappersView,
   SsisScriptUpdateBindingsInput,
   SsisScriptUpdateBindingsView,
+  SsisScriptUpdateConfigInput,
+  SsisScriptUpdateConfigView,
   SsisSharedScriptIndexResult,
   SsisStudioScriptMainMethods
 } from './ssis-studio/scripts.ts'
@@ -235,17 +247,25 @@ import type {
   SsisScriptBuildTierBInput,
   SsisScriptCloseInput,
   SsisScriptCompleteResult,
+  SsisScriptCreateFileInput,
+  SsisScriptCreateFileResult,
   SsisScriptDefinitionResult,
   SsisScriptDiagnosticsInput,
   SsisScriptDiagnosticsResult,
   SsisScriptEditorSession,
   SsisScriptHoverResult,
+  SsisScriptListCSharpLibrariesInput,
+  SsisScriptListCSharpLibrariesResult,
   SsisScriptOpenInput,
   SsisScriptPositionInput,
   SsisScriptSaveFileInput,
   SsisScriptSetTierInput,
   SsisScriptTierABuildOutcome,
-  SsisScriptUpdateInput
+  SsisScriptUpdateInput,
+  SsisScriptUpdateManifestRefsInput,
+  SsisScriptUpdateManifestRefsResult,
+  SsisScriptVerifyNuGetInput,
+  SsisScriptVerifyNuGetResult
 } from './ssis-studio/script-lang.ts'
 import type {
   SsisApplySchemaPropagationInput,
@@ -1904,6 +1924,16 @@ export interface SsisStudioApi {
   scanScriptContract?(input: SsisScriptScanContractInput): Promise<ApiResult<SsisScriptScanContractView>>
   updateScriptBindings?(input: SsisScriptUpdateBindingsInput): Promise<ApiResult<SsisScriptUpdateBindingsView>>
   detachSharedScript?(input: SsisScriptDetachInput): Promise<ApiResult<SsisScriptDetachView>>
+  inspectScriptTarget?(input: SsisScriptInspectTargetInput): Promise<ApiResult<SsisScriptInspectTargetView>>
+  ensureScriptExternalized?(input: SsisScriptEnsureExternalizedInput): Promise<ApiResult<SsisScriptEnsureExternalizedView>>
+  updateScriptConfig?(input: SsisScriptUpdateConfigInput): Promise<ApiResult<SsisScriptUpdateConfigView>>
+  syncScriptWrappers?(input: SsisScriptSyncWrappersInput): Promise<ApiResult<SsisScriptSyncWrappersView>>
+  linkSharedScript?(input: SsisScriptLinkSharedInput): Promise<ApiResult<SsisScriptLinkSharedView>>
+  promoteScriptToShared?(input: SsisScriptPromoteToSharedInput): Promise<ApiResult<SsisScriptPromoteToSharedView>>
+  updateScriptManifestReferences?(input: SsisScriptUpdateManifestRefsInput): Promise<ApiResult<SsisScriptUpdateManifestRefsResult>>
+  createScriptFile?(input: SsisScriptCreateFileInput): Promise<ApiResult<SsisScriptCreateFileResult>>
+  listSolutionCSharpLibraries?(input: SsisScriptListCSharpLibrariesInput): Promise<ApiResult<SsisScriptListCSharpLibrariesResult>>
+  verifyNuGetPackage?(input: SsisScriptVerifyNuGetInput): Promise<ApiResult<SsisScriptVerifyNuGetResult>>
 }
 
 /** Geometry of a visible Varia OS window in screen DIPs, for zoom- and DPI-exact cross-window drag & drop. */

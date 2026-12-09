@@ -24,6 +24,7 @@ internal sealed class SsisStudioDispatcher : IDisposable
         "ssisStudio.loadDataFlow",
         "ssisStudio.readPackageXml",
         "ssisStudio.scripts.inspect",
+        "ssisStudio.scripts.inspectTarget",
         "ssisStudio.scripts.stageTierA",
         "ssisStudio.scripts.stageTierB",
         "ssisStudio.scripts.discoverRefs",
@@ -92,6 +93,12 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new ScanScriptContractHandler(State));
         Register(new UpdateScriptBindingsHandler(State));
         Register(new DetachScriptHandler(State));
+        Register(new InspectScriptTargetHandler(State));
+        Register(new EnsureExternalizedScriptHandler(State));
+        Register(new UpdateScriptConfigHandler(State));
+        Register(new SyncScriptWrappersHandler(State));
+        Register(new LinkSharedScriptHandler(State));
+        Register(new PromoteToSharedScriptHandler(State));
         Register(new GetProjectParamsHandler(State));
         Register(new SaveProjectParamsHandler(State));
         Register(new GetPackageVariablesHandler(State));
