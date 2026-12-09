@@ -14,6 +14,8 @@ import {
 } from '../src/shared/ssis-studio/graph'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { ColumnLineageStore } from '../src/renderer/src/ssis-studio/properties/column-lineage-store'
+import { SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
 import PackageDesignerTab from '../src/renderer/src/ssis-studio/canvas/PackageDesignerTab'
 import DataFlowView from '../src/renderer/src/ssis-studio/canvas/DataFlowView'
 import type { SsisDataFlowGraphDto } from '../src/shared/ssis-studio/dataflow'
@@ -274,6 +276,15 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
       menuTargets: {
         register: () => () => {}
       },
+      ssisPanes: {
+        getSnapshot: () => ({}),
+        subscribe: () => () => {},
+        location: () => 'grid'
+      },
+      ssisDocuments: {
+        properties: new SsisPropertiesStore(),
+        columnLineage: new ColumnLineageStore()
+      },
       ssisStudio: ssisProxy
     } as unknown as Workbench
 
@@ -440,6 +451,15 @@ describe('large SSIS package limits, wire round-trip, and PackageDesignerTab err
       connections: { getSnapshot: () => emptyConnections, subscribe: () => () => {} },
       gestures: { getSnapshot: () => ({}), subscribe: () => () => {}, onGesture: () => () => {} },
       menuTargets: { register: () => () => {} },
+      ssisPanes: {
+        getSnapshot: () => ({}),
+        subscribe: () => () => {},
+        location: () => 'grid'
+      },
+      ssisDocuments: {
+        properties: new SsisPropertiesStore(),
+        columnLineage: new ColumnLineageStore()
+      },
       ssisStudio: ssisProxy
     } as unknown as Workbench
 
