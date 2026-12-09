@@ -132,7 +132,8 @@ public sealed record SqlBulkCopyRequest(
     int BatchSize,
     int BulkCopyTimeout,
     IReadOnlyList<(string SourceColumn, string DestinationColumn)> ColumnMappings,
-    PipelineBatch Batch);
+    PipelineBatch Batch,
+    IReadOnlyList<(string ColumnName, SortOrder Order)>? ColumnOrderHints = null);
 
 public sealed record SsisExecutionResult(
     bool Succeeded,

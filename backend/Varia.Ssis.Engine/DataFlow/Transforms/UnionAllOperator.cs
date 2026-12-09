@@ -17,7 +17,6 @@ public sealed class UnionAllOperator : IPipelineOperator
         }
 
         var outSchema = primaryOut.Schema;
-        var batchCap = context.ComputeBatchCapacity(outSchema);
         long totalRows = 0;
 
         if (context.Inputs.Count > 0)
@@ -25,6 +24,8 @@ public sealed class UnionAllOperator : IPipelineOperator
             // Drain all N inputs concurrently so diamond topologies (e.g., Multicast -> 2 branches -> UnionAll)
             // never deadlock on bounded channel backpressure!
             using var writeGate = new SemaphoreSlim(1, 1);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var ct = linkedCts.Token;
             var inputTasks = new Task[context.Inputs.Count];
 
             for (var i = 0; i < context.Inputs.Count; i++)
@@ -33,47 +34,59 @@ public sealed class UnionAllOperator : IPipelineOperator
                 var colMap = BuildInputToOutputMap(connectedIn, outSchema);
                 inputTasks[i] = Task.Run(async () =>
                 {
-                    var localBatch = new PipelineBatch(outSchema, batchCap);
-                    long localCount = 0;
-
-                    await foreach (var inBatch in connectedIn.Channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+                    try
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        for (var r = 0; r < inBatch.RowCount; r++)
+                        long localCount = 0;
+
+                        await foreach (var inBatch in connectedIn.Channel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
                         {
-                            localBatch.AppendRowCopy(inBatch, r, colMap);
-                            localCount++;
-                            if (localBatch.IsFull)
+                            ct.ThrowIfCancellationRequested();
+                            var rowCount = inBatch.RowCount;
+                            if (rowCount == 0) continue;
+
+                            var outCols = new PipelineColumnBuffer[outSchema.Count];
+                            for (var c = 0; c < outSchema.Count; c++)
                             {
-                                await writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                                try
+                                var srcOrd = colMap[c];
+                                if (srcOrd >= 0 && srcOrd < inBatch.Columns.Length
+                                    && inBatch.Columns[srcOrd].Column.DataType.Equals(outSchema[c].DataType))
                                 {
-                                    await primaryOut.WriteBatchAsync(localBatch, cancellationToken).ConfigureAwait(false);
+                                    outCols[c] = inBatch.Columns[srcOrd].ShareAs(outSchema[c]);
                                 }
-                                finally
+                                else
                                 {
-                                    writeGate.Release();
+                                    var buf = new PipelineColumnBuffer(outSchema[c], rowCount);
+                                    if (srcOrd >= 0 && srcOrd < inBatch.Columns.Length)
+                                    {
+                                        buf.CopyRangeFrom(0, inBatch.Columns[srcOrd], 0, rowCount);
+                                    }
+                                    outCols[c] = buf;
                                 }
-                                localBatch = new PipelineBatch(outSchema, batchCap);
+                            }
+
+                            var projected = new PipelineBatch(outSchema, outCols, rowCount, rowCount, 0);
+                            projected.RecomputeEstimatedBytes();
+                            localCount += rowCount;
+
+                            await writeGate.WaitAsync(ct).ConfigureAwait(false);
+                            try
+                            {
+                                await primaryOut.WriteBatchAsync(projected, ct).ConfigureAwait(false);
+                            }
+                            finally
+                            {
+                                writeGate.Release();
                             }
                         }
-                    }
 
-                    if (localBatch.RowCount > 0)
+                        Interlocked.Add(ref totalRows, localCount);
+                    }
+                    catch
                     {
-                        await writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                        try
-                        {
-                            await primaryOut.WriteBatchAsync(localBatch, cancellationToken).ConfigureAwait(false);
-                        }
-                        finally
-                        {
-                            writeGate.Release();
-                        }
+                        try { linkedCts.Cancel(); } catch { }
+                        throw;
                     }
-
-                    Interlocked.Add(ref totalRows, localCount);
-                }, cancellationToken);
+                }, ct);
             }
 
             await Task.WhenAll(inputTasks).ConfigureAwait(false);

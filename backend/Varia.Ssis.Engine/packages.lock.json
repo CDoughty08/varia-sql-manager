@@ -21,12 +21,6 @@
           "System.Threading.RateLimiting": "9.0.21"
         }
       },
-      "Microsoft.SqlServer.TransactSql.ScriptDom": {
-        "type": "Direct",
-        "requested": "[180.154.0, )",
-        "resolved": "180.154.0",
-        "contentHash": "epYZJ+0ZSx/u1KZwF8e8wfqPO3KS67EijVJi+EgveLuQaU3a4GRNP5R6kOUrGBv8K+kDpAtCcGBjn5c9NwWW6A=="
-      },
       "System.Data.Odbc": {
         "type": "Direct",
         "requested": "[11.0.0, )",

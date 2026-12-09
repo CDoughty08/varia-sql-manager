@@ -41,8 +41,14 @@ public sealed class MergeJoinOperator : IPipelineOperator
             numKeys = 1;
         }
         numKeys = Math.Min(numKeys, Math.Min(leftKeys.Count, rightKeys.Count));
-        var leftKeySlice = leftKeys.Take(numKeys).ToList();
-        var rightKeySlice = rightKeys.Take(numKeys).ToList();
+        var leftKeySlice = new List<SortKeySpec>(numKeys);
+        var rightKeySlice = new List<SortKeySpec>(numKeys);
+        for (var k = 0; k < numKeys; k++)
+        {
+            var combinedIgnoreCase = leftKeys[k].IgnoreCase || rightKeys[k].IgnoreCase;
+            leftKeySlice.Add(leftKeys[k] with { IgnoreCase = combinedIgnoreCase });
+            rightKeySlice.Add(rightKeys[k] with { IgnoreCase = combinedIgnoreCase });
+        }
 
         var bindings = BuildOutputBindings(context, leftIn.Channel.Schema, rightIn.Channel.Schema, outSchema);
 
@@ -86,9 +92,16 @@ public sealed class MergeJoinOperator : IPipelineOperator
             }
         }
 
+        var memBudget = Math.Max(4096L, context.SpillMemoryBudgetBytes);
+        var anchorLeft = new PipelineBatch(leftIn.Channel.Schema, 1);
+        var anchorRight = new PipelineBatch(rightIn.Channel.Schema, 1);
+        var rightRows = new List<PipelineBatch>();
+        PipelineBatch? reusableRightGroup = null;
+
+        long loopIters = 0;
         while (hasLeft && hasRight)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            if ((++loopIters & 255) == 0) cancellationToken.ThrowIfCancellationRequested();
 
             var leftHasNull = !treatNullsAsEqual && HasNullKey(leftCursor.Batch!, leftCursor.Row, leftKeySlice, numKeys);
             var rightHasNull = !treatNullsAsEqual && HasNullKey(rightCursor.Batch!, rightCursor.Row, rightKeySlice, numKeys);
@@ -134,17 +147,33 @@ public sealed class MergeJoinOperator : IPipelineOperator
             }
             else
             {
-                // H-43: Equal key group — never buffer the left group in RAM! Stream left rows against the right group,
-                // and spill the right group to AES-256-GCM encrypted temp disk if it exceeds SpillMemoryBudgetBytes.
-                var memBudget = Math.Max(4096L, context.SpillMemoryBudgetBytes);
-                var anchorLeft = new PipelineBatch(leftIn.Channel.Schema, 1);
-                anchorLeft.AppendRowCopy(leftCursor.Batch!, leftCursor.Row);
+                // H-43 + P3: Equal key group — reuse anchor scratch batches across keys with zero per-key allocations!
+                anchorLeft.OverwriteRowCopy(0, leftCursor.Batch!, leftCursor.Row);
+                anchorRight.OverwriteRowCopy(0, rightCursor.Batch!, rightCursor.Row);
 
-                var anchorRight = new PipelineBatch(rightIn.Channel.Schema, 1);
-                anchorRight.AppendRowCopy(rightCursor.Batch!, rightCursor.Row);
+                hasRight = await rightCursor.MoveNextAsync(cancellationToken).ConfigureAwait(false);
+                var rightHasMoreSameKey = hasRight
+                    && PipelineValueComparer.CompareRowsByKeys(anchorRight, 0, rightCursor.Batch!, rightCursor.Row, rightKeySlice) == 0;
 
-                var rightRows = new List<PipelineBatch>();
-                var rightGroup = new PipelineBatch(rightIn.Channel.Schema, 16);
+                if (!rightHasMoreSameKey)
+                {
+                    // Common 1-to-1 / unique-right fast path: zero right-group allocations!
+                    await EmitCombinedAsync(leftCursor.Batch, leftCursor.Row, anchorRight, 0).ConfigureAwait(false);
+                    hasLeft = await leftCursor.MoveNextAsync(cancellationToken).ConfigureAwait(false);
+                    while (hasLeft && PipelineValueComparer.CompareRowsByKeys(anchorLeft, 0, leftCursor.Batch!, leftCursor.Row, leftKeySlice) == 0)
+                    {
+                        await EmitCombinedAsync(leftCursor.Batch, leftCursor.Row, anchorRight, 0).ConfigureAwait(false);
+                        hasLeft = await leftCursor.MoveNextAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    continue;
+                }
+
+                // Multi-row right group path (many-to-many or 1-to-many) with encrypted spill support.
+                rightRows.Clear();
+                var rightGroup = reusableRightGroup ?? new PipelineBatch(rightIn.Channel.Schema, 64);
+                rightGroup.ResetForReuse();
+                rightGroup.AppendRowCopy(anchorRight, 0);
+                reusableRightGroup = rightGroup;
                 long rightBufferedBytes = 0;
                 EncryptedSpillPartition? rightSpill = null;
 
@@ -193,7 +222,6 @@ public sealed class MergeJoinOperator : IPipelineOperator
 
                     if (rightSpill is null)
                     {
-                        // Fast path: right group fits in RAM; stream each matching left row directly with zero left buffering!
                         while (hasLeft && PipelineValueComparer.CompareRowsByKeys(anchorLeft, 0, leftCursor.Batch!, leftCursor.Row, leftKeySlice) == 0)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
