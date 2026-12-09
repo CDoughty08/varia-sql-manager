@@ -12,6 +12,7 @@ import {
   type SsisPluginEntry,
   type SsisPluginProbeToolsResult,
   type SsisPluginsInstallInput,
+  type SsisPluginsListInput,
   type SsisPluginsPinInput,
   type SsisPluginsProbeToolsInput,
   type SsisPluginsRemoveInput,
@@ -39,6 +40,7 @@ export class SsisPluginUntrustedError extends Error {
 export interface SsisPluginsServiceDeps {
   readonly session: Pick<SsisStudioSessionService, 'invokeBackend'> & {
     readonly getActiveWorkspaceRoot?: () => string | undefined
+    readonly getWorkspaceRoot?: (solutionId?: string) => string | undefined
   }
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly getWindow?: () => BrowserWindow | null
@@ -74,8 +76,10 @@ function asFailure(error: unknown, fallback: string): ApiResult<never> {
 export class SsisPluginsService {
   constructor(private readonly deps: SsisPluginsServiceDeps) {}
 
-  private async resolveWorkspaceState(): Promise<{ readonly workspaceRoot?: string; readonly workspaceTrusted: boolean }> {
-    const workspaceRoot = this.deps.session.getActiveWorkspaceRoot?.()
+  private async resolveWorkspaceState(solutionId?: string): Promise<{ readonly workspaceRoot?: string; readonly workspaceTrusted: boolean }> {
+    const workspaceRoot = this.deps.session.getWorkspaceRoot
+      ? this.deps.session.getWorkspaceRoot(solutionId)
+      : this.deps.session.getActiveWorkspaceRoot?.()
     if (!workspaceRoot) {
       return { workspaceTrusted: false }
     }
@@ -83,8 +87,8 @@ export class SsisPluginsService {
     return { workspaceRoot, workspaceTrusted }
   }
 
-  private async requireTrustedWorkspace(actionLabel: string): Promise<{ readonly workspaceRoot: string; readonly workspaceTrusted: true }> {
-    const { workspaceRoot, workspaceTrusted } = await this.resolveWorkspaceState()
+  private async requireTrustedWorkspace(actionLabel: string, solutionId?: string): Promise<{ readonly workspaceRoot: string; readonly workspaceTrusted: true }> {
+    const { workspaceRoot, workspaceTrusted } = await this.resolveWorkspaceState(solutionId)
     if (!workspaceRoot || !workspaceTrusted) {
       throw new SsisPluginUntrustedError(
         `This SSIS workspace is in Restricted Mode. Trust the workspace folder before ${actionLabel}.`
@@ -93,8 +97,8 @@ export class SsisPluginsService {
     return { workspaceRoot, workspaceTrusted: true }
   }
 
-  async listPlugins(): Promise<SsisPluginsSnapshot> {
-    const { workspaceRoot, workspaceTrusted } = await this.resolveWorkspaceState()
+  async listPlugins(input: SsisPluginsListInput = {}): Promise<SsisPluginsSnapshot> {
+    const { workspaceRoot, workspaceTrusted } = await this.resolveWorkspaceState(input.solutionId)
     const res = await this.deps.session.invokeBackend('ssisStudio.plugins.list', {
       ...(workspaceRoot ? { workspaceRoot } : {}),
       ...(this.deps.storeRoot ? { storeRoot: this.deps.storeRoot } : {})
@@ -109,18 +113,19 @@ export class SsisPluginsService {
   }
 
   async installFromDialog(input: SsisPluginsInstallInput = {}): Promise<{ readonly plugin: SsisPluginEntry } | null> {
-    const { workspaceRoot } = await this.requireTrustedWorkspace('installing SSIS plugin bundles')
+    const { workspaceRoot } = await this.requireTrustedWorkspace('installing SSIS plugin bundles', input.solutionId)
     const picked = await this.pickArchiveFile()
     if (!picked) return null
-    return this.installArchivePath(picked, workspaceRoot, input.pinToWorkspace ?? true)
+    return this.installArchivePath(picked, workspaceRoot, input.pinToWorkspace ?? true, input.solutionId)
   }
 
   async installArchivePath(
     archivePath: string,
     workspaceRootOverride?: string,
-    pinToWorkspace = true
+    pinToWorkspace = true,
+    solutionId?: string
   ): Promise<{ readonly plugin: SsisPluginEntry }> {
-    const { workspaceRoot } = await this.requireTrustedWorkspace('installing SSIS plugin bundles')
+    const { workspaceRoot } = await this.requireTrustedWorkspace('installing SSIS plugin bundles', solutionId)
     const pathDeps = this.deps.pathGuardDeps ?? {}
     const platform = pathDeps.platform ?? process.platform
     const rp = pathDeps.realpath ?? nativeRealpath
@@ -153,7 +158,7 @@ export class SsisPluginsService {
   }
 
   async removePlugin(input: SsisPluginsRemoveInput): Promise<{ readonly id: string; readonly version: string; readonly removed: boolean }> {
-    const { workspaceRoot, workspaceTrusted } = await this.resolveWorkspaceState()
+    const { workspaceRoot, workspaceTrusted } = await this.resolveWorkspaceState(input.solutionId)
     return this.deps.session.invokeBackend('ssisStudio.plugins.remove', {
       id: input.id,
       version: input.version,
@@ -163,7 +168,7 @@ export class SsisPluginsService {
   }
 
   async pinPlugin(input: SsisPluginsPinInput): Promise<{ readonly plugin: SsisPluginEntry }> {
-    const { workspaceRoot } = await this.requireTrustedWorkspace('pinning plugin digests to .varia/plugins.lock.json')
+    const { workspaceRoot } = await this.requireTrustedWorkspace('pinning plugin digests to .varia/plugins.lock.json', input.solutionId)
     return this.deps.session.invokeBackend('ssisStudio.plugins.pin', {
       workspaceRoot,
       id: input.id,
@@ -174,7 +179,7 @@ export class SsisPluginsService {
   }
 
   async probeTools(input: SsisPluginsProbeToolsInput = {}): Promise<SsisPluginProbeToolsResult> {
-    const { workspaceRoot } = await this.requireTrustedWorkspace('probing plugin external tools')
+    const { workspaceRoot } = await this.requireTrustedWorkspace('probing plugin external tools', input.solutionId)
     return this.deps.session.invokeBackend('ssisStudio.plugins.probeTools', {
       workspaceTrusted: true,
       workspaceRoot,
@@ -221,8 +226,8 @@ export function registerSsisStudioPluginsIpc(deps: SsisStudioPluginsIpcDeps): vo
   }
 
   register('varia:ssis-studio-plugins-list', arg => {
-    ssisPluginsListSchema.parse(arg ?? {})
-    return plugins.listPlugins()
+    const input = ssisPluginsListSchema.parse(arg ?? {})
+    return plugins.listPlugins(input)
   }, 'Could not list installed SSIS plugins.')
 
   register('varia:ssis-studio-plugins-install', arg => {

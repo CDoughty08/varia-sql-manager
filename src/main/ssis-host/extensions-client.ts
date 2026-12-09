@@ -7,6 +7,7 @@ import {
   type SsisExtensionsCatalogResult,
   type SsisExtensionTaskView
 } from '../../shared/ssis-studio/extensions.ts'
+import { SsisHostError } from './errors'
 import type { SsisHostSupervisor } from './supervisor'
 
 export interface SsisHostExtensionsClientDeps {
@@ -134,6 +135,9 @@ export class SsisHostExtensionsClient {
       }
       return result
     } catch (error) {
+      if (error instanceof SsisHostError && error.code === 'SSIS_HOST_BAND_BUSY') {
+        throw error
+      }
       return {
         supported: true,
         installed: false,

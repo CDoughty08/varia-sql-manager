@@ -193,6 +193,21 @@ export class SsisHostConnection {
   get stderr(): readonly string[] { return (this.stderrPartial ? [...this.stderrLines, this.stderrPartial] : this.stderrLines).slice(-stderrRing.lines) }
   get silentMs(): number { return this.clock.now() - this.lastFrameAt }
 
+  hasPendingMethod(method: SsisHostMethod): boolean {
+    for (const pending of this.pending.values()) {
+      if (pending.method === method) return true
+    }
+    return false
+  }
+
+  hasActiveExecution(): boolean {
+    return this.hasPendingMethod('ssisHost.exec.run')
+  }
+
+  hasActiveBandOperation(): boolean {
+    return this.hasPendingMethod('ssisHost.exec.run') || this.hasPendingMethod('ssisHost.winforms.open')
+  }
+
   isMethodSupported(method: string): boolean {
     return this.hello ? this.hello.methods.includes(method) : false
   }

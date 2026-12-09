@@ -860,7 +860,7 @@ export class SsisWorkspaceRegistry {
       canonicalRoot: parent.canonicalRoot,
       canonicalPath,
       isExternal: parent.isExternal,
-      parentSolutionId: parent.parentSolutionId ?? (parent.kind === 'solution' ? parent.id : undefined)
+      parentSolutionId: parent.parentSolutionId ?? parent.id
     }
     this.handles.set(handle.id, handle)
     return handle
@@ -883,7 +883,7 @@ export class SsisWorkspaceRegistry {
     if (!isPathContained(parent.canonicalRoot, canonicalBase, true, this.platform)) {
       throw new SsisPathViolationError('Parent directory escapes workspace root.')
     }
-    const parentSolutionId = parent.parentSolutionId ?? (parent.kind === 'solution' ? parent.id : undefined)
+    const parentSolutionId = parent.parentSolutionId ?? parent.id
     const resolved = await mapBounded(relativePaths, 8, async relativePath => {
       try {
         const canonicalPath = await resolveContainedPathFromCanonicalRoot(canonicalBase, relativePath, this.deps)
@@ -924,6 +924,15 @@ export class SsisWorkspaceRegistry {
   deleteHandles(ids: Iterable<string>): void {
     for (const id of ids) {
       this.handles.delete(id)
+    }
+  }
+
+  deleteHandlesForSolution(solutionId: string): void {
+    this.handles.delete(solutionId)
+    for (const [id, handle] of [...this.handles.entries()]) {
+      if (handle.parentSolutionId === solutionId) {
+        this.handles.delete(id)
+      }
     }
   }
 
