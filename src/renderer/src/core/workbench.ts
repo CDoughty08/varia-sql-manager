@@ -61,7 +61,7 @@ import { WorkspaceService, withSqlWorkspace } from '../services/workspace'
 import { workspaceContribution } from '../contributions/workspace'
 import { SsisStudioService } from '../ssis-studio/SsisStudioService'
 import { ssisStudioContribution } from '../contributions/ssis-studio'
-import { EditorGroupService } from '../services/editor-groups'
+import { EditorGroupService, emptyEditorGroupDocuments } from '../services/editor-groups'
 import { ExplorerService } from '../explorer/ExplorerService'
 import { ServerDropService } from '../editor-groups/server-drop'
 import { ExplorerStatusService } from '../explorer/ExplorerStatusService'
@@ -265,6 +265,8 @@ export interface Workbench extends Disposable {
   readonly serverDrop: ServerDropService
   /** The query editor's editor groups (docs/editor-groups.md). */
   readonly editorGroups: EditorGroupService
+  /** SSIS Studio's document editor groups (shared `WorkbenchEditorArea` engine). */
+  readonly ssisEditorGroups: EditorGroupService
   readonly panes: PaneService
   /** Outer dock pane visibility and locations for SSIS Studio (`solutionExplorer`, `editor`, `variables`, `search`). */
   readonly ssisPanes: SsisPaneService
@@ -478,7 +480,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     { enabled: () => settings.get('textEditor.sql.errorChecking'), subscribe: listener => settings.subscribe(listener) }, backend)
   const refreshDocuments = settings.subscribe(() => documents.refreshOptions())
   const bookmarks = new BookmarkService(documents, events), editorDialogs = new EditorDialogs(), tabRename = new TabRenameService(documents)
-  const editorGroups = new EditorGroupService(documents)
+  const globalEditorWindowCount = () => windows.popoutCount('editor')
+  const editorGroups = new EditorGroupService(documents, { globalEditorWindowCount })
+  const ssisEditorGroups = new EditorGroupService(emptyEditorGroupDocuments, { globalEditorWindowCount })
   // Closing the active document shows the next one in its own editor group.
   const closeSuccessor = documents.useCloseSuccessor(id => editorGroups.successor(id))
   const resultClient = new ResultClient({ api, createWorker: () => new ResultsWorker(), window, schedule: callback => { frame(callback) } })
@@ -1038,6 +1042,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     tabRename,
     serverDrop,
     editorGroups,
+    ssisEditorGroups,
     panes,
     ssisPanes,
     workspace,
@@ -1228,6 +1233,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       ssisStudio.dispose()
       workspace.dispose()
       editorGroups.dispose()
+      ssisEditorGroups.dispose()
       resultSelection.dispose()
       peek.dispose()
       profilePeek.dispose()

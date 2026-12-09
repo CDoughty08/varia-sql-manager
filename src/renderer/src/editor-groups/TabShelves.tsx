@@ -1,14 +1,17 @@
-import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { OVERFLOW_WRAP_TABS_CLASS, type DockviewGroupPanel } from 'dockview-react'
 import { windowGroupId, type EditorTabRows } from '../../../shared/editor-groups'
 import { defaultDensity, densities } from '../../../shared/theme/metrics'
+import type { WorkspaceId } from '../../../shared/workspace'
 import { isElement } from '../core/focus'
 import { observeResize, windowOf } from '../core/windows'
 import { useWorkbench } from '../core/WorkbenchContext'
 import type { Workbench } from '../core/workbench'
 import type { QueryTab } from '../documents'
+import type { EditorGroupService } from '../services/editor-groups'
 import { afterPointer } from './pointer'
+import type { ExternalStore, TabDocumentItem, TabDocumentSnapshot, TabRenameHost } from './tab-document-host'
 
 const tabWidth = 196
 const wheelGestureMs = 220
@@ -20,7 +23,18 @@ export interface ShelfFeedback {
   readonly top: number
 }
 
-export interface ShelfState {
+/** Minimal tab fields `TabShelves` needs to position shelves and render overflow popovers. */
+export interface ShelfTabItem {
+  readonly id: string
+  readonly name: string
+  readonly pinned?: boolean
+  readonly tooltip?: string
+  readonly overflowTooltip?: string
+  readonly overflowKey?: string
+  readonly overflowBadge?: string
+}
+
+export interface ShelfState<TTab extends ShelfTabItem = ShelfTabItem> {
   readonly pinned: boolean
   readonly top: number
   readonly height: number
@@ -31,16 +45,55 @@ export interface ShelfState {
   readonly cellWidth: number
   readonly overflowLeft: number
   readonly overflowTop: number
-  readonly hidden: readonly QueryTab[]
+  readonly hidden: readonly TTab[]
+}
+
+/** Workspace-agnostic host contract injected into `TabShelfLayout` and `TabShelves`. */
+export interface TabShelfAdapter<TTab extends ShelfTabItem = TabDocumentItem> {
+  readonly workspace: WorkspaceId
+  readonly overflowNoun: string
+  readonly editorGroups: Pick<EditorGroupService, 'getTabRows' | 'setTabRows' | 'subscribe' | 'registerTabRows'>
+  readonly store: Pick<ExternalStore<TabDocumentSnapshot>, 'subscribe'>
+  readonly tabRename?: Pick<TabRenameHost, 'getSnapshot' | 'subscribe'>
+  get(id: string): TTab | undefined
+}
+
+/** Computes SQL-specific overflow tooltip, change-detection key, and badge from a `QueryTab`. */
+export function sqlOverflowInfo(tab: QueryTab): { readonly overflowTooltip: string; readonly overflowKey: string; readonly overflowBadge?: string } {
+  const enabledTargets = tab.multiMode === 'same' ? (tab.multiTargets ?? []).filter(target => target.enabled).length : 0
+  const multiHint = tab.multiMode === 'cross'
+    ? 'Cross-Engine SELECT'
+    : tab.multiMode === 'same'
+      ? `${enabledTargets} ${enabledTargets === 1 ? 'target' : 'targets'}`
+      : undefined
+  const overflowTooltip = [tab.file?.path ?? tab.name, multiHint].filter(Boolean).join(' · ')
+  const overflowKey = `${tab.name}\0${tab.multiMode ?? ''}\0${enabledTargets}\0${tab.file?.path ?? ''}`
+  return { overflowTooltip, overflowKey, ...(tab.multiMode ? { overflowBadge: tab.multiMode } : {}) }
+}
+
+/** Default SQL Workbench shelf adapter used when callers omit an explicit `TabShelfAdapter`. */
+function defaultSqlShelfAdapter(workbench: Workbench): TabShelfAdapter<QueryTab & ShelfTabItem> {
+  return {
+    workspace: 'sql',
+    overflowNoun: 'query',
+    editorGroups: workbench.editorGroups,
+    store: { subscribe: listener => workbench.documents.subscribe(listener) },
+    tabRename: workbench.tabRename,
+    get: id => {
+      const tab = workbench.documents.get(id)
+      return tab ? { ...tab, ...sqlOverflowInfo(tab) } : undefined
+    }
+  }
 }
 
 /**
  * Two shelves over the group's original native tab elements. Keeping their parent and Dockview's wrapped-tab hit
  * testing preserves roving focus, dragging between rows and groups, and splitting.
  */
-export class TabShelfLayout {
+export class TabShelfLayout<TTab extends ShelfTabItem = ShelfTabItem> {
   readonly list: HTMLElement
   private readonly header: HTMLElement
+  private readonly adapter: TabShelfAdapter<TTab>
   private rows: EditorTabRows
   private readonly offsets = { pinned: 0, unpinned: 0 }
   private scrollTop = 0
@@ -50,7 +103,7 @@ export class TabShelfLayout {
   private feedbackTimer?: ReturnType<typeof setTimeout>
   private readonly reveal = new Map<boolean, string>()
   private membership = ''
-  private shelves: ShelfState[] = []
+  private shelves: ShelfState<TTab>[] = []
   private signature = ''
   private frame = 0
   private frameView?: Window
@@ -62,9 +115,17 @@ export class TabShelfLayout {
   private readonly disposables: { dispose(): void }[] = []
 
   private readonly groupKey: string
-  constructor(private readonly group: DockviewGroupPanel, private readonly workbench: Workbench, private readonly changed: (shelves: ShelfState[]) => void, private readonly feedback: (feedback: ShelfFeedback | undefined) => void = () => {}, groupKey = group.id) {
+  constructor(
+    private readonly group: DockviewGroupPanel,
+    private readonly workbench: Workbench,
+    private readonly changed: (shelves: ShelfState<TTab>[]) => void,
+    private readonly feedback: (feedback: ShelfFeedback | undefined) => void = () => {},
+    groupKey = group.id,
+    adapter?: TabShelfAdapter<TTab>
+  ) {
     this.groupKey = groupKey
-    this.rows = { ...workbench.editorGroups.getTabRows(groupKey) }
+    this.adapter = adapter ?? (defaultSqlShelfAdapter(workbench) as unknown as TabShelfAdapter<TTab>)
+    this.rows = { ...this.adapter.editorGroups.getTabRows(groupKey) }
     this.list = group.model.tabsListElement
     this.header = this.list.closest<HTMLElement>('.dv-tabs-and-actions-container')!
     this.list.classList.add('query-shelves', OVERFLOW_WRAP_TABS_CLASS)
@@ -94,16 +155,16 @@ export class TabShelfLayout {
     this.list.addEventListener('focusin', this.refresh)
     this.disposables.push(
       group.api.onDidActivePanelChange(() => this.refresh()),
-      { dispose: workbench.documents.subscribe(() => this.schedule()) },
-      { dispose: workbench.tabRename.subscribe(() => this.refresh()) },
+      { dispose: this.adapter.store.subscribe(() => this.schedule()) },
+      ...this.adapter.tabRename ? [{ dispose: this.adapter.tabRename.subscribe(() => this.refresh()) }] : [],
       { dispose: workbench.theme.subscribe(() => this.schedule()) },
-      { dispose: workbench.editorGroups.subscribe(() => {
-        const rows = workbench.editorGroups.getTabRows(groupKey)
+      { dispose: this.adapter.editorGroups.subscribe(() => {
+        const rows = this.adapter.editorGroups.getTabRows(groupKey)
         if (rows.pinned === this.rows.pinned && rows.unpinned === this.rows.unpinned) return
         this.rows = { ...rows }
         this.refresh()
       }) },
-      workbench.editorGroups.registerTabRows(groupKey, (pinned, delta) => {
+      this.adapter.editorGroups.registerTabRows(groupKey, (pinned, delta) => {
         const shelf = this.shelves.find(value => value.pinned === pinned)
         if (shelf) this.setRows(pinned, shelf.rows + delta)
       }, (pinned, delta) => {
@@ -137,7 +198,7 @@ export class TabShelfLayout {
       if (this.frozen !== frozen) return
       this.frozen = undefined
       // A click on the already-active tab must also reveal actions clipped by manual scrolling.
-      const tab = id && this.group.panels.some(panel => panel.id === id) && this.workbench.documents.get(id)
+      const tab = id && this.group.panels.some(panel => panel.id === id) && this.adapter.get(id)
       if (tab) this.reveal.delete(!!tab.pinned)
       this.verticalReveal = undefined
       this.refresh()
@@ -153,7 +214,7 @@ export class TabShelfLayout {
     const rowHeight = parseFloat(view.getComputedStyle(this.list).getPropertyValue('--varia-documentTab')) || densities[defaultDensity].documentTab
     const groupHeight = this.group.element.clientHeight
     const headerTop = this.header.offsetTop
-    const tabs = this.group.panels.map(panel => this.workbench.documents.get(panel.id)).filter(tab => tab !== undefined)
+    const tabs = this.group.panels.map(panel => this.adapter.get(panel.id)).filter((tab): tab is TTab => tab !== undefined)
     const pinned = tabs.filter(tab => tab.pinned), unpinned = tabs.filter(tab => !tab.pinned)
     const membership = JSON.stringify([pinned.map(tab => tab.id), unpinned.map(tab => tab.id)])
     if (membership !== this.membership) { this.membership = membership; this.gesture = undefined }
@@ -164,12 +225,13 @@ export class TabShelfLayout {
     this.contentHeight = Math.max(rowHeight, allocated.reduce((sum, rows) => sum + rows, 0) * rowHeight)
     this.viewportHeight = Math.min(this.contentHeight, Math.max(rowHeight, groupHeight - headerTop))
     const focused = this.list.ownerDocument.activeElement?.closest('.dv-tab')?.querySelector<HTMLElement>('[data-tab-id]')?.dataset.tabId
-    const priorities = [this.workbench.tabRename.getSnapshot().id, this.group.activePanel?.id, focused]
+    const renamingId = this.adapter.tabRename?.getSnapshot().id ?? ''
+    const priorities = [renamingId, this.group.activePanel?.id, focused]
     const nodes = new Map(Array.from(this.list.querySelectorAll<HTMLElement>(':scope > .dv-tab')).map(node => [node.querySelector<HTMLElement>('[data-tab-id]')?.dataset.tabId, node]))
     const positions = new Map<string, number>()
     const planned: { node: HTMLElement; key: string; overflow: boolean; left: number }[] = []
     let top = 0
-    const shelves: ShelfState[] = []
+    const shelves: ShelfState<TTab>[] = []
     for (const [sectionIndex, section] of sections.entries()) {
       if (!section.length) continue
       const isPinned = !!section[0].pinned, key = isPinned ? 'pinned' : 'unpinned'
@@ -178,15 +240,14 @@ export class TabShelfLayout {
       const slots = columns * rows
       const capacity = rows === 1 ? section.length : section.length > slots ? slots - 1 : slots
       const frozen = this.frozen?.get(isPinned)
-      const visible = rows === 1 ? [...section] : frozen ? frozen.map(id => section.find(tab => tab.id === id)).filter(tab => tab !== undefined).slice(0, capacity) : section.slice(0, capacity)
-      const priority = this.frozen || rows === 1 ? [] : [...new Set(priorities.map(id => section.find(tab => tab.id === id)).filter(tab => tab !== undefined))].slice(0, capacity)
+      const visible = rows === 1 ? [...section] : frozen ? frozen.map(id => section.find(tab => tab.id === id)).filter((tab): tab is TTab => tab !== undefined).slice(0, capacity) : section.slice(0, capacity)
+      const priority = this.frozen || rows === 1 ? [] : [...new Set(priorities.map(id => section.find(tab => tab.id === id)).filter((tab): tab is TTab => tab !== undefined))].slice(0, capacity)
       for (const tab of priority) {
         if (visible.includes(tab)) continue
         const replace = visible.findLastIndex(candidate => !priority.includes(candidate))
         if (replace >= 0) visible[replace] = tab
       }
       const shown = new Set(visible), hidden = section.filter(tab => !shown.has(tab))
-      // Keep scrolling local to each shelf; the native tabs retain their shared parent for Dockview's drag resolver.
       const focusedIndex = section.findIndex(tab => tab.id === focused)
       const localPriorities = priorities.map(id => id !== undefined && section.some(tab => tab.id === id) ? id : null)
       const reveal = JSON.stringify([...localPriorities, width, rows, section.findIndex(tab => tab.id === priorities[1]), focusedIndex])
@@ -225,8 +286,6 @@ export class TabShelfLayout {
     // Single write pass: apply all tab styles and shelf heights with zero interleaved layout reads.
     const overflowTop = Math.max(groupHeight, this.contentHeight) + rowHeight
     for (const item of planned) {
-      // Overflow tabs keep real boxes below the group. Keyboard focus can reach and promote them, while native
-      // 2-D drag hit testing keeps them out of the visible rows' insertion slots.
       item.node.dataset.tabShelf = item.key
       item.node.toggleAttribute('data-tab-overflow', item.overflow)
       item.node.style.left = `${item.left}px`
@@ -243,7 +302,10 @@ export class TabShelfLayout {
     this.list.style.setProperty('--tab-stack-scroll-top', `${this.scrollTop}px`)
     this.resetScroll()
     this.shelves = shelves.map(shelf => ({ ...shelf, scrollTop: this.scrollTop }))
-    const signature = JSON.stringify([width, this.viewportHeight, this.scrollTop, shelves.map(shelf => [shelf.pinned, shelf.top, shelf.height, shelf.rows, shelf.limit, shelf.hidden.map(tab => [tab.id, tab.name, tab.multiMode ?? '', tab.multiMode === 'same' ? (tab.multiTargets ?? []).filter(target => target.enabled).length : 0, tab.file?.path ?? ''])])])
+    const signature = JSON.stringify([width, this.viewportHeight, this.scrollTop, shelves.map(shelf => [
+      shelf.pinned, shelf.top, shelf.height, shelf.rows, shelf.limit,
+      shelf.hidden.map(tab => [tab.id, tab.name, tab.overflowKey ?? tab.overflowTooltip ?? tab.tooltip ?? ''])
+    ])])
     if (signature !== this.signature) {
       this.signature = signature
       if (heightChanged) this.group.relayout()
@@ -257,7 +319,7 @@ export class TabShelfLayout {
     const next = Math.max(1, Math.min(rows, shelf.limit))
     if (next !== shelf.rows) {
       this.rows = { ...this.rows, [pinned ? 'pinned' : 'unpinned']: next }
-      this.workbench.editorGroups.setTabRows(this.groupKey, this.rows)
+      this.adapter.editorGroups.setTabRows(this.groupKey, this.rows)
       this.refresh()
     }
     const message = next === shelf.rows ? rows < 1 ? 'Minimum stack height · 1 row' : shelf.limit === 1 ? 'All tabs fit in one row' : `All tabs fit · ${shelf.limit} rows` : `${next} ${next === 1 ? 'row' : 'rows'}`
@@ -338,28 +400,42 @@ export class TabShelfLayout {
 }
 
 /** Each shelf's final cell offers the tabs that do not fit its stacked rows. */
-export default function TabShelves({ group, windowId }: { readonly group: DockviewGroupPanel; readonly windowId?: string }) {
+export default function TabShelves({ group, windowId, adapter }: {
+  readonly group: DockviewGroupPanel
+  readonly windowId?: string
+  readonly adapter?: TabShelfAdapter<ShelfTabItem>
+}) {
   const workbench = useWorkbench()
+  const resolvedAdapter = useMemo<TabShelfAdapter<ShelfTabItem>>(
+    () => adapter ?? defaultSqlShelfAdapter(workbench),
+    [adapter, workbench]
+  )
   const groupKey = windowGroupId(windowId, group.id)
-  const layout = useRef<TabShelfLayout | null>(null)
-  const [shelves, setShelves] = useState<ShelfState[]>([])
+  const layout = useRef<TabShelfLayout<ShelfTabItem> | null>(null)
+  const [shelves, setShelves] = useState<ShelfState<ShelfTabItem>[]>([])
   const [feedback, setFeedback] = useState<ShelfFeedback>()
   useLayoutEffect(() => {
-    const current = new TabShelfLayout(group, workbench, setShelves, setFeedback, groupKey)
+    const current = new TabShelfLayout<ShelfTabItem>(group, workbench, setShelves, setFeedback, groupKey, resolvedAdapter)
     layout.current = current
     return () => { current.dispose(); layout.current = null }
-  }, [group, groupKey, workbench])
+  }, [group, groupKey, resolvedAdapter, workbench])
   const refreshLayout = useCallback(() => { layout.current?.refresh() }, [])
   const list = group.model.tabsListElement
-  return <>{createPortal(shelves.map(shelf => <ShelfControls key={String(shelf.pinned)} group={group} shelf={shelf} onRefresh={refreshLayout} />), list)}
+  return <>{createPortal(shelves.map(shelf => <ShelfControls key={String(shelf.pinned)} group={group} shelf={shelf} workspace={resolvedAdapter.workspace} overflowNoun={resolvedAdapter.overflowNoun} onRefresh={refreshLayout} />), list)}
     {createPortal(<div className="query-shelf-feedback" role="status" aria-label="Tab stack height" aria-live="polite" aria-atomic="true" hidden={!feedback} style={{ top: feedback?.top ?? 0 }}>{feedback?.message}</div>, group.element)}
   </>
 }
 
-function ShelfControls({ group, shelf, onRefresh }: { readonly group: DockviewGroupPanel; readonly shelf: ShelfState; readonly onRefresh: () => void }) {
+function ShelfControls({ group, shelf, workspace, overflowNoun, onRefresh }: {
+  readonly group: DockviewGroupPanel
+  readonly shelf: ShelfState<ShelfTabItem>
+  readonly workspace: WorkspaceId
+  readonly overflowNoun: string
+  readonly onRefresh: () => void
+}) {
   const overflow = useRef<HTMLDivElement>(null)
   const { gestures } = useWorkbench()
-  const name = shelf.pinned ? 'pinned' : 'query', id = `tab-overflow-${group.id}-${name}`
+  const name = shelf.pinned ? 'pinned' : overflowNoun, id = `tab-overflow-${workspace}-${group.id}-${name}`
   const label = `Show ${shelf.hidden.length} more ${name} ${shelf.hidden.length === 1 ? 'tab' : 'tabs'}`
   useLayoutEffect(() => {
     const popup = overflow.current!
@@ -381,14 +457,8 @@ function ShelfControls({ group, shelf, onRefresh }: { readonly group: DockviewGr
       style={{ left: shelf.overflowLeft, top: shelf.overflowTop, width: shelf.cellWidth }} onPointerDown={event => event.stopPropagation()}>… {shelf.hidden.length} more</button>}
     <div className="query-shelf-overflow" id={id} popover="auto" ref={overflow} role="group" aria-label={`More ${name} tabs`}>
       {shelf.hidden.map(tab => {
-        const enabledTargets = tab.multiMode === 'same' ? (tab.multiTargets ?? []).filter(target => target.enabled).length : 0
-        const multiHint = tab.multiMode === 'cross'
-          ? 'Cross-Engine SELECT'
-          : tab.multiMode === 'same'
-            ? `${enabledTargets} ${enabledTargets === 1 ? 'target' : 'targets'}`
-            : undefined
-        const overflowTitle = [tab.file?.path ?? tab.name, multiHint].filter(Boolean).join(' · ')
-        return <button type="button" key={tab.id} data-multi-server={tab.multiMode || undefined} title={overflowTitle} onClick={() => {
+        const overflowTitle = tab.overflowTooltip ?? tab.tooltip ?? tab.name
+        return <button type="button" key={tab.id} data-multi-server={tab.overflowBadge || undefined} title={overflowTitle} onClick={() => {
           overflow.current?.hidePopover?.()
           group.panels.find(panel => panel.id === tab.id)?.api.setActive()
           onRefresh()
