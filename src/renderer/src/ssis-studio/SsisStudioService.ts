@@ -392,6 +392,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   confirmDirtyDocument(docId: string): Promise<boolean> { return this.dirtyPanelsCtrl.confirmDirtyDocument(docId) }
   setActivePanel(panelId: string | null): void { this.dirtyPanelsCtrl.setActivePanel(panelId) }
   registerPanelCloseHandler(handler: (panelId: string) => Promise<boolean> | boolean): Disposable { return this.dirtyPanelsCtrl.registerPanelCloseHandler(handler) }
+  registerActivePropertiesTargetProvider(provider: () => { readonly dirtyDocId?: string; readonly livePackageId?: string } | null): Disposable { return this.dirtyPanelsCtrl.registerActivePropertiesTargetProvider(provider) }
+  onDidDiscardDirtyDocument(listener: (docId: string) => void): Disposable { return this.dirtyPanelsCtrl.onDidDiscardDirtyDocument(listener) }
   canSaveActive(): boolean { return this.dirtyPanelsCtrl.canSaveActive() }
   saveActive(): Promise<boolean> { return this.dirtyPanelsCtrl.saveActive() }
   hasDirtyDocuments(): boolean { return this.dirtyPanelsCtrl.hasDirtyDocuments() }

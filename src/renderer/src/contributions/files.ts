@@ -23,7 +23,7 @@ export function filesContribution({ files, commands, documents, context, explore
   readonly recentFiles?: ExternalStore<readonly RecentFile[]>; readonly quickInput?: Pick<Workbench['quickInput'], 'pick'>
   readonly recovery?: Pick<Workbench['recovery'], 'getSnapshot' | 'refresh' | 'openDialog' | 'flush'>
   readonly editorGroups?: Pick<Workbench['editorGroups'], 'getSnapshot'> & Partial<Pick<Workbench['editorGroups'], 'withTargetGroup' | 'groupOf'>>
-  readonly ssisStudio?: Pick<Workbench['ssisStudio'], 'canSaveActive' | 'saveActive' | 'hasDirtyDocuments' | 'saveAllDirty' | 'canCloseActive' | 'closeActiveTab'>
+  readonly ssisStudio?: Pick<Workbench['ssisStudio'], 'canSaveActive' | 'saveActive' | 'hasDirtyDocuments' | 'saveAllDirty' | 'canCloseActive' | 'closeActiveTab'> & Partial<Pick<Workbench['ssisStudio'], 'getSnapshot'>>
   readonly ssisDocuments?: Pick<Workbench['ssisDocuments'], 'getSnapshot' | 'get' | 'isDirty' | 'save' | 'saveAll' | 'close' | 'closeIds' | 'closeOthers' | 'closeToRight' | 'closeAll'>
   readonly ssisEditorGroups?: Pick<Workbench['ssisEditorGroups'], 'groupOf'>
 }, api: Pick<VariaApi, 'writeClipboardText' | 'revealSqlFile'> & Partial<Pick<VariaApi, 'clearRecentFiles'>>): Disposable {
@@ -53,7 +53,13 @@ export function filesContribution({ files, commands, documents, context, explore
     const idx = list.findIndex(doc => doc.id === keepId)
     return idx < 0 ? [] : list.slice(idx + 1).filter(doc => !doc.pinned).map(doc => doc.id)
   }
+  const preferStudioDockSave = (args?: CommandArgs): boolean => {
+    if (args?.tabId) return false
+    const panelId = ssisStudio?.getSnapshot?.().activePanelId
+    return panelId === 'ssis-properties-dock' || panelId === 'ssis-variables-dock'
+  }
   const canSaveSsis = (args?: CommandArgs): boolean => {
+    if (preferStudioDockSave(args) && ssisStudio?.canSaveActive()) return true
     if (ssisDocuments) {
       const id = ssisTabOf(args)
       if (args?.tabId) return !!id && ssisDocuments.isDirty(id)
@@ -62,6 +68,10 @@ export function filesContribution({ files, commands, documents, context, explore
     return !args?.tabId && !!ssisStudio?.canSaveActive()
   }
   const saveSsis = async (args?: CommandArgs): Promise<void> => {
+    if (preferStudioDockSave(args) && ssisStudio?.canSaveActive()) {
+      await ssisStudio.saveActive()
+      return
+    }
     if (ssisDocuments) {
       const id = ssisTabOf(args)
       if (args?.tabId) { if (id) await ssisDocuments.save(id); return }

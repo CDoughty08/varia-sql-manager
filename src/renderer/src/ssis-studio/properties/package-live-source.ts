@@ -48,6 +48,7 @@ import {
 import type { PackageGraphMeta } from '../canvas/package-designer-session-types'
 import {
   liveSourceKeyForPackage,
+  samePropertyTarget,
   type SsisLivePropertySource,
   type SsisPropertyObjectOption
 } from './properties-store'
@@ -272,6 +273,33 @@ export function buildPackageObjectOptions(
   return options
 }
 
+export interface PackageCanvasSelectionSnapshot {
+  readonly active: boolean
+  readonly subTab: string
+  readonly nodes: ReadonlySet<string>
+  readonly constraints: ReadonlySet<string>
+  readonly handlerId: string | null
+}
+
+/**
+ * Guards Control Flow / Event Handlers selection publishing so background model or metadata updates
+ * only refresh an already-inspected target's label and never hijack Properties away from a Project
+ * or Connection Manager selected in Solution Explorer or the Connection Managers tray.
+ */
+export function shouldPublishPackagePropertySelection(
+  prev: PackageCanvasSelectionSnapshot,
+  next: PackageCanvasSelectionSnapshot,
+  currentTarget: SsisPropertyTarget | null,
+  candidateTarget: SsisPropertyTarget
+): boolean {
+  const selectionChanged = !prev.active
+    || prev.subTab !== next.subTab
+    || prev.nodes !== next.nodes
+    || prev.constraints !== next.constraints
+    || prev.handlerId !== next.handlerId
+  return selectionChanged || samePropertyTarget(currentTarget, candidateTarget)
+}
+
 export interface PackageLivePropertySourceDeps {
   readonly packageId: string
   readonly projectId?: string
@@ -283,7 +311,7 @@ export interface PackageLivePropertySourceDeps {
   readonly subscribe: (listener: () => void) => () => void
   readonly commitModel: (nextModel: PackageDesignerModel, rekeyedDataFlows?: boolean) => void
   readonly isDirty: () => boolean
-  readonly save: () => void
+  readonly save: () => Promise<boolean>
   readonly editExecutable?: (executableId: string) => void
   readonly editConstraint?: (constraintId: string) => void
 }

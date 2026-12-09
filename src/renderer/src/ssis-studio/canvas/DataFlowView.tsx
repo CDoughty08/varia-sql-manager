@@ -2264,12 +2264,12 @@ export default function DataFlowView({
     return options
   }, [model])
 
-  const saveAllDataFlowAndPackage = useCallback(async () => {
+  const saveAllDataFlowAndPackage = useCallback(async (): Promise<boolean> => {
     if (packageDirty && onEnsurePackageSaved) {
       const ok = await onEnsurePackageSaved()
-      if (!ok) return
+      if (!ok) return false
     }
-    await saveLogicalDataFlow()
+    return await saveLogicalDataFlow()
   }, [packageDirty, onEnsurePackageSaved, saveLogicalDataFlow])
 
   const handleOpenProperties = useCallback((targetNodeId?: string, targetConstraintId?: string) => {
@@ -2868,7 +2868,7 @@ export default function DataFlowView({
         if (currentSessionTaskIdRef.current !== targetTaskId) return
         livePropsHostRef.current.handleAttachDataViewer(pathId)
       },
-      save: () => { void livePropsHostRef.current.saveAllDataFlowAndPackage() },
+      save: () => livePropsHostRef.current.saveAllDataFlowAndPackage(),
       openComponentEditor: componentId => {
         if (currentSessionTaskIdRef.current !== targetTaskId) return
         livePropsHostRef.current.openComponentEditor(componentId)

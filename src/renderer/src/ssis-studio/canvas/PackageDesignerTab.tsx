@@ -107,7 +107,13 @@ import SaveBlueprintModal from '../SaveBlueprintModal'
 import BlueprintInstantiateModal from '../BlueprintInstantiateModal'
 import PromoteSharedScriptModal from '../PromoteSharedScriptModal'
 import ScriptBindingInspector from '../ScriptBindingInspector'
-import { createPackageLivePropertySource, findConstraintAnywhere, findExecutableAnywhere } from '../properties/package-live-source'
+import {
+  createPackageLivePropertySource,
+  findConstraintAnywhere,
+  findExecutableAnywhere,
+  shouldPublishPackagePropertySelection,
+  type PackageCanvasSelectionSnapshot
+} from '../properties/package-live-source'
 import type { PackageDesignerSessionStore, PackageSubTab } from './PackageDesignerSessionStore'
 
 export type { PackageSubTab }
@@ -2847,7 +2853,7 @@ export default function PackageDesignerTab({
         setRevisionTick(t => t + 1)
       },
       isDirty: () => Boolean(historyRef.current?.isLogicalDirty) || (durableStore ? durableStore.isAnyDataFlowDirty(packageId) : false),
-      save: () => { void propSourceStateRef.current.ensureAllPackageChangesSaved() },
+      save: () => propSourceStateRef.current.ensureAllPackageChangesSaved(),
       editExecutable: id => propSourceStateRef.current.openExecutableEditor(id, { forceModal: true }),
       editConstraint: id => propSourceStateRef.current.openConstraintEditor(id)
     })
@@ -2925,11 +2931,32 @@ export default function PackageDesignerTab({
 
   controllerActionsRef.current.openPropertiesForTarget = openPropertiesForTarget
 
+  const prevPropSelectionRef = useRef<PackageCanvasSelectionSnapshot>({
+    active: false,
+    subTab: '',
+    nodes: selectedNodes,
+    constraints: selectedConstraints,
+    handlerId: null
+  })
+
   useEffect(() => {
-    if (!active || subTab === 'dataFlow' || !ssisDocuments || !model || !graphMeta) return
+    const curHandlerId = subTab === 'eventHandlers' ? (activeScope?.handlerId ?? null) : null
+    const prev = prevPropSelectionRef.current
+    const nextSnap: PackageCanvasSelectionSnapshot = {
+      active: active && subTab !== 'dataFlow',
+      subTab,
+      nodes: selectedNodes,
+      constraints: selectedConstraints,
+      handlerId: curHandlerId
+    }
+    prevPropSelectionRef.current = nextSnap
+    if (!nextSnap.active || !ssisDocuments || !model || !graphMeta) return
     const target = resolveCanvasPropertyTarget()
-    if (target) ssisDocuments.properties.select(target, 'selection')
-  }, [active, subTab, ssisDocuments, model, graphMeta, resolveCanvasPropertyTarget])
+    if (!target) return
+    if (shouldPublishPackagePropertySelection(prev, nextSnap, ssisDocuments.properties.target, target)) {
+      ssisDocuments.properties.select(target, 'selection')
+    }
+  }, [active, subTab, selectedNodes, selectedConstraints, activeScope?.handlerId, ssisDocuments, model, graphMeta, resolveCanvasPropertyTarget])
 
   const dataFlowTasks = useMemo(
     () => (model ? collectDataFlowTasks(model.executables, model.eventHandlers) : []),

@@ -300,23 +300,22 @@ describe('SsisPropertyGrid', () => {
     expect(descInput.value).toBe('Nightly ETL')
     expect(onChange).not.toHaveBeenCalled()
 
-    // Invalid non-integer number shows aria-invalid, reverts, never commits
+    // Invalid non-integer number shows aria-invalid while typing, then reverts and clears aria-invalid on commit
     const maxErrInput = host.querySelector<HTMLInputElement>('input[aria-label="MaximumErrorCount"]')!
     act(() => { setFieldValue(maxErrInput, 'abc') })
     expect(maxErrInput.getAttribute('aria-invalid')).toBe('true')
     act(() => { pressKey(maxErrInput, 'Enter') })
     expect(onChange).not.toHaveBeenCalled()
     expect(maxErrInput.value).toBe('5')
-    expect(maxErrInput.getAttribute('aria-invalid')).toBe('true')
+    expect(maxErrInput.getAttribute('aria-invalid')).toBeNull()
 
-    // Out-of-range number (> max 100) also reverts and never commits
-    act(() => {
-      setFieldValue(maxErrInput, '250')
-      blurEl(maxErrInput)
-    })
+    // Out-of-range number (> max 100) marks invalid while typing, then reverts cleanly and clears aria-invalid on blur
+    act(() => { setFieldValue(maxErrInput, '250') })
+    expect(maxErrInput.getAttribute('aria-invalid')).toBe('true')
+    act(() => { blurEl(maxErrInput) })
     expect(onChange).not.toHaveBeenCalled()
     expect(maxErrInput.value).toBe('5')
-    expect(maxErrInput.getAttribute('aria-invalid')).toBe('true')
+    expect(maxErrInput.getAttribute('aria-invalid')).toBeNull()
 
     // Valid integer within [0, 100] clears aria-invalid and commits
     act(() => {
@@ -491,7 +490,7 @@ describe('SsisPropertyGrid', () => {
     act(() => { removeBtn.click() })
     expect(onRemoveCustom).toHaveBeenCalledWith(expect.objectContaining({ id: 'customAttr:DTS:Owner', xmlKey: 'DTS:Owner' }))
 
-    // Error path keeps inputs and renders role="alert"
+    // Error path keeps inputs and renders role="alert"; typing into value input clears alert, Escape clears both
     const keyInput = host.querySelector<HTMLInputElement>('input[aria-label="New attribute name"]')!
     const valInput = host.querySelector<HTMLInputElement>('input[aria-label="New attribute value"]')!
     const addBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Add Attribute'))!
@@ -504,13 +503,60 @@ describe('SsisPropertyGrid', () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('Invalid attribute name.')
     expect(keyInput.value).toBe('bad')
 
+    act(() => { setFieldValue(valInput, '456') })
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+
+    act(() => { pressKey(valInput, 'Escape') })
+    expect(keyInput.value).toBe('')
+    expect(valInput.value).toBe('')
+
     // Success path clears inputs and alert
-    act(() => { setFieldValue(keyInput, 'DTS:Team') })
+    act(() => {
+      setFieldValue(keyInput, 'DTS:Team')
+      setFieldValue(valInput, '123')
+    })
     act(() => { addBtn.click() })
     expect(onAddCustom).toHaveBeenCalledWith('DTS:Team', '123')
     expect(host.querySelector('[role="alert"]')).toBeNull()
     expect(keyInput.value).toBe('')
     expect(valInput.value).toBe('')
+  })
+
+  it('offers fx trigger on expressionEditor descriptors (pc:expression) without locking direct text editing', () => {
+    const onChange = vi.fn()
+    const onEditExpression = vi.fn()
+    const descriptors: readonly SsisPropertyDescriptor[] = [{
+      id: 'pc:expression',
+      xmlKey: 'DTS:Expression',
+      label: 'Expression',
+      category: 'Execution',
+      type: 'string',
+      value: '@[User::RowCount] > 0',
+      defaultValue: '',
+      expressionEditor: true,
+      description: 'Boolean SSIS expression evaluated by this constraint.'
+    }]
+    const { host } = mount(createElement(SsisPropertyGrid, {
+      descriptors,
+      targetKey: 'pc-1',
+      onChange,
+      onEditExpression
+    }))
+
+    // Value input stays editable directly
+    const exprInput = host.querySelector<HTMLInputElement>('input[aria-label="Expression"]')!
+    expect(exprInput.disabled).toBe(false)
+    expect(exprInput.readOnly).toBe(false)
+
+    // Inline fx trigger is available and opens the Expression Editor
+    const fxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for Expression"]')!
+    expect(fxBtn).not.toBeNull()
+    act(() => { fxBtn.click() })
+    expect(onEditExpression).toHaveBeenCalledWith(expect.objectContaining({ id: 'pc:expression' }))
+
+    // fx chip count stays 0 (direct expression values do not count as bound propertyExpressions)
+    const fxChip = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('fx'))!
+    expect(fxChip.textContent).toContain('0')
   })
 })
 

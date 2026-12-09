@@ -527,8 +527,19 @@ export class SsisConnectionsAndPackagesController {
   async saveProjectProperties(input: SsisSaveProjectPropertiesInput): Promise<SsisSaveProjectPropertiesResult> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.saveProjectProperties) throw new Error('SSIS Studio IPC is unavailable.')
+    const willCascade = Boolean(input.cascadeProtectionLevel || input.protectionLevel !== undefined || (input.password && input.password.length > 0))
+    if (willCascade) {
+      const pkgIds = new Set(this.host.projectById(input.projectId)?.packages.map(p => p.id) ?? [])
+      const dirtyMemberDocs = [...this.host.dirtyMap.values()].map(e => e.doc).filter(doc =>
+        doc.id.startsWith(`ssis-props:conn:${input.projectId}:`)
+        || [...pkgIds].some(id => doc.id === `pkg:${id}` || doc.id === `ssis-vars:${id}` || doc.id === `ssis-props:package:${id}` || doc.id.startsWith(`df:${id}:`))
+      )
+      if (dirtyMemberDocs.length > 0) {
+        const ok = await this.host.confirmDirtyDocs(dirtyMemberDocs, { commitDiscard: true })
+        if (!ok || this.host.isDisposed()) throw new Error('Save or discard unsaved member packages before cascading ProtectionLevel.')
+      }
+    }
     const saved = unwrap(await ssis.saveProjectProperties(input))
-    // A ProtectionLevel or password change rewrites member packages and connection managers on disk.
     if (!this.host.isDisposed() && (saved.cascadedPackages > 0 || saved.cascadedConnections > 0)) {
       void this.refreshConnections(input.projectId)
       if (saved.cascadedPackages > 0) this.bumpPackageReloads(input.projectId)

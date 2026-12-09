@@ -44,7 +44,7 @@ export interface DataFlowLivePropertySourceHost {
   isDirty(): boolean
   commitLogical(transform: (cur: DataFlowModelState) => DataFlowModelState): void
   toggleLiveDataViewer(pathId: string): void
-  save(): void
+  save(): Promise<boolean>
   openComponentEditor(componentId: string): void
 }
 
@@ -331,7 +331,7 @@ export function createDataFlowLivePropertySource(
       return options
     },
     isDirty: () => host.isDirty(),
-    save: () => { host.save() },
+    save: () => host.save(),
     editRich: target => {
       if (target.kind === 'dfComponent' && ownsTarget(target)) {
         host.openComponentEditor(target.componentId)

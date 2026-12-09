@@ -1,7 +1,10 @@
-// Write-only password prompt when upgrading an SSIS project's ProtectionLevel to a password-encrypted mode.
-import { useEffect, useRef, useState, type FormEvent } from 'react'
-import type { SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
+// Write-only password prompt when upgrading an unencrypted SSIS project's ProtectionLevel to a password-encrypted mode.
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { ssisStudioLimits, type SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
+import { focusToReturn, returnFocusTo } from '../../core/focus'
 import Icon from '../../Icon'
+import { trapFocus } from '../../trap-focus'
 
 export interface SsisProjectPasswordModalProps {
   readonly open: boolean
@@ -33,6 +36,8 @@ export default function SsisProjectPasswordModal({
   const [rememberInVault, setRememberInVault] = useState(false)
   const [localError, setLocalError] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const returnFocusRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
     if (!open) {
@@ -40,19 +45,42 @@ export default function SsisProjectPasswordModal({
       setConfirm('')
       setRememberInVault(false)
       setLocalError('')
+      const target = returnFocusRef.current
+      returnFocusRef.current = null
+      if (target) returnFocusTo(target)
       return
     }
+    returnFocusRef.current = focusToReturn()
     const timer = window.setTimeout(() => inputRef.current?.focus(), 0)
     return () => window.clearTimeout(timer)
   }, [open])
 
   if (!open) return null
 
+  const handleClose = () => {
+    if (busy) return
+    setPassword('')
+    setConfirm('')
+    setLocalError('')
+    onCancel()
+  }
+
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
     if (busy) return
     if (!password) {
       setLocalError('Enter an encryption password.')
+      inputRef.current?.focus()
+      return
+    }
+    if (password.length > ssisStudioLimits.maxPasswordChars) {
+      setLocalError(`Password cannot exceed ${ssisStudioLimits.maxPasswordChars} characters.`)
+      inputRef.current?.focus()
+      return
+    }
+    if (password.includes('\0')) {
+      setLocalError('Password contains an invalid NUL character.')
+      inputRef.current?.focus()
       return
     }
     if (password !== confirm) {
@@ -67,15 +95,27 @@ export default function SsisProjectPasswordModal({
     onSubmit({ password: submitted, rememberInVault: remember })
   }
 
-  const displayError = localError || error
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape' && !busy) {
+      event.preventDefault()
+      event.stopPropagation()
+      handleClose()
+      return
+    }
+    trapFocus(event)
+  }
 
-  return <div
+  const displayError = localError || error
+  const portalHost = returnFocusRef.current?.ownerDocument?.body ?? document.body
+
+  return createPortal(<div
     className="modal-backdrop"
     role="presentation"
-    onMouseDown={event => { if (event.target === event.currentTarget && !busy) onCancel() }}
-    onKeyDown={event => { if (event.key === 'Escape' && !busy) onCancel() }}
+    onMouseDown={event => { if (event.target === event.currentTarget && !busy) handleClose() }}
+    onKeyDown={handleKeyDown}
   >
     <div
+      ref={dialogRef}
       className="modal-card ssis-modal"
       role="dialog"
       aria-modal="true"
@@ -86,7 +126,7 @@ export default function SsisProjectPasswordModal({
           <Icon name="lock" />
           <h2 id="ssis-proj-pwd-title">Set Project Encryption Password</h2>
         </div>
-        <button type="button" className="ui-button icon-button" aria-label="Close dialog" disabled={busy} onClick={onCancel}>
+        <button type="button" className="ui-button icon-button" aria-label="Close dialog" disabled={busy} onClick={handleClose}>
           <Icon name="close" />
         </button>
       </div>
@@ -102,6 +142,7 @@ export default function SsisProjectPasswordModal({
             type="password"
             className="ui-input"
             autoComplete="new-password"
+            maxLength={ssisStudioLimits.maxPasswordChars}
             value={password}
             disabled={busy}
             onChange={event => {
@@ -116,6 +157,7 @@ export default function SsisProjectPasswordModal({
             type="password"
             className="ui-input"
             autoComplete="new-password"
+            maxLength={ssisStudioLimits.maxPasswordChars}
             value={confirm}
             disabled={busy}
             onChange={event => {
@@ -139,7 +181,7 @@ export default function SsisProjectPasswordModal({
         </label>
         {displayError && <p className="ssis-field-error" role="alert">{displayError}</p>}
         <div className="modal-actions">
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onCancel}>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={handleClose}>
             Cancel
           </button>
           <button type="submit" className="ui-button primary" disabled={busy}>
@@ -149,5 +191,5 @@ export default function SsisProjectPasswordModal({
         </div>
       </form>
     </div>
-  </div>
+  </div>, portalHost)
 }

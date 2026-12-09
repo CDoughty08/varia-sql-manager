@@ -1,14 +1,27 @@
 // Selection bus and durable state for SSIS Studio's docked Properties pane (F4).
 // Canvases, Solution Explorer and the Connection Managers tray publish the inspected target here; open package
 // designers register a live source so pane edits commit straight into their Undo/Redo history, while disk-backed
-// targets (.dtproj, .conmgr, closed .dtsx) keep their drafts here so they survive the pane being hidden or popped out.
+// targets (.dtproj, .conmgr, closed .dtsx) keep their drafts, write-only pending passwords, and dirty-document
+// registrations here so they survive the pane being hidden, closed, or popped out.
 import type { IconId } from '../../../../shared/icons'
 import type {
+  SsisConnectionManagerView,
+  SsisSaveConnectionManagerInput
+} from '../../../../shared/ssis-studio/connections'
+import type { SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
+import type {
+  SsisPackagePropertiesSnapshot,
+  SsisProjectPropertiesDto,
   SsisPropertyDescriptor,
-  SsisPropertyTarget
+  SsisPropertyTarget,
+  SsisSavePackagePropertiesInput,
+  SsisSavePackagePropertiesResult,
+  SsisSaveProjectPropertiesInput,
+  SsisSaveProjectPropertiesResult
 } from '../../../../shared/ssis-studio/properties'
 import { SnapshotStore } from '../../core/store'
 import type { Disposable } from '../../core/types'
+import type { SsisDirtyDocument } from '../../services/files'
 
 /** One entry in the pane's Object Picker. */
 export interface SsisPropertyObjectOption {
@@ -24,7 +37,7 @@ export interface SsisPropertyObjectOption {
 /**
  * A live, in-memory property source registered by an open designer (Control Flow / Event Handlers per package,
  * Data Flow per task). Edits apply to the designer's history as one undoable step and mark the package dirty;
- * `save()` is the designer's own Ctrl+S.
+ * `save()` is the designer's own Ctrl+S and resolves true only when persistence succeeded.
  */
 export interface SsisLivePropertySource {
   readonly key: string
@@ -48,7 +61,7 @@ export interface SsisLivePropertySource {
   /** Objects offered by the pane's Object Picker while this source's package is active. */
   objects(): readonly SsisPropertyObjectOption[]
   isDirty(): boolean
-  save(): void
+  save(): Promise<boolean>
   /** Opens the rich editor (double-click equivalent) for the target, when one exists. */
   editRich?(target: SsisPropertyTarget): void
   /** Optional project id used for `fx` Expression Editor variable scope. */
@@ -56,6 +69,17 @@ export interface SsisLivePropertySource {
 }
 
 export type SsisPropertySelectOrigin = 'selection' | 'explicit'
+
+export interface SsisProjectPasswordPromptState {
+  readonly projectId: string
+  readonly targetKey: string
+  readonly projectName: string
+  readonly nextProtectionLevel: SsisProtectionLevel
+  readonly packageCount: number
+  readonly connectionCount: number
+  readonly error: string
+  readonly busy: boolean
+}
 
 export interface SsisPropertiesSnapshot {
   readonly target: SsisPropertyTarget | null
@@ -67,8 +91,24 @@ export interface SsisPropertiesSnapshot {
   readonly closeSeq: number
   /** Bumps whenever a live source registers, unregisters or changes. */
   readonly sourcesRev: number
-  /** Bumps whenever a disk-backed draft changes. */
+  /** Bumps whenever a disk-backed draft or pending password state changes. */
   readonly draftsRev: number
+  /** Pending password prompt required when upgrading an unencrypted `.dtproj` to password encryption. */
+  readonly passwordPrompt: SsisProjectPasswordPromptState | null
+}
+
+export interface SsisPropertiesStoreHost {
+  saveProjectProperties?(input: SsisSaveProjectPropertiesInput): Promise<SsisSaveProjectPropertiesResult>
+  savePackageProperties?(input: SsisSavePackagePropertiesInput): Promise<SsisSavePackagePropertiesResult>
+  saveConnection?(input: SsisSaveConnectionManagerInput, pendingPassword?: string): Promise<SsisConnectionManagerView>
+  registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable
+  markDocumentClean(id: string): void
+  confirmDirtyDocument?(docId: string): Promise<boolean>
+  notify?(input: { readonly key: string; readonly severity: 'info' | 'warning' | 'error'; readonly message: string }): void
+}
+
+export function isPasswordProtectionLevel(level: SsisProtectionLevel): boolean {
+  return level === 'EncryptSensitiveWithPassword' || level === 'EncryptAllWithPassword'
 }
 
 export function liveSourceKeyForPackage(packageId: string): string {
@@ -117,13 +157,14 @@ export function samePropertyTarget(a: SsisPropertyTarget | null, b: SsisProperty
   return propertyTargetKey(a) === propertyTargetKey(b)
 }
 
-/** Dirty-document id the pane registers for a disk-backed draft. */
+/** Dirty-document id the store registers for a disk-backed draft. */
 export function propertiesDirtyDocId(targetKey: string): string {
   return `ssis-props:${targetKey}`
 }
 
 export interface SsisPropertyDraft<T = unknown> {
   readonly targetKey: string
+  readonly target: SsisPropertyTarget
   readonly label: string
   /** The last value read from disk (Revert restores it). */
   readonly base: T
@@ -138,15 +179,31 @@ export interface SsisPropertyDraft<T = unknown> {
  * Durable Properties state owned by `SsisDocumentService` (`ssisDocuments.properties`).
  * `select` follows canvas/explorer selection unless the pane is pinned; `open` is an explicit request (F4, the
  * `Properties` context menu item) that also asks the shell to reveal the pane and always retargets, even when pinned.
+ * Owns disk-backed drafts, write-only pending connection passwords (never exposed in snapshots), and dirty-document
+ * registration/save/discard lifecycle so hiding or popping out the pane never drops unsaved edits or leaks dirty entries.
  */
 export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> implements Disposable {
   private readonly sources = new Map<string, SsisLivePropertySource>()
   private readonly sourceUnsubs = new Map<string, () => void>()
   private readonly drafts = new Map<string, SsisPropertyDraft>()
+  /** Write-only pending connection manager passwords kept strictly outside snapshots and scrubbed on clear/save/dispose. */
+  private readonly pendingConnPasswords = new Map<string, string>()
+  private readonly dirtyDisposers = new Map<string, { readonly revision: number; readonly dispose: () => void }>()
+  private readonly draftEditRevs = new Map<string, number>()
+  private draftRevCounter = 0
   private disposed = false
 
-  constructor() {
-    super({ target: null, pinned: false, revealSeq: 0, revealFocus: false, closeSeq: 0, sourcesRev: 0, draftsRev: 0 })
+  constructor(private readonly host?: SsisPropertiesStoreHost) {
+    super({
+      target: null,
+      pinned: false,
+      revealSeq: 0,
+      revealFocus: false,
+      closeSeq: 0,
+      sourcesRev: 0,
+      draftsRev: 0,
+      passwordPrompt: null
+    })
   }
 
   get target(): SsisPropertyTarget | null { return this.getSnapshot().target }
@@ -190,6 +247,11 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
 
   togglePinned(): void { this.setPinned(!this.getSnapshot().pinned) }
 
+  dismissPasswordPrompt(): void {
+    const snap = this.getSnapshot()
+    if (snap.passwordPrompt) this.publish({ ...snap, passwordPrompt: null })
+  }
+
   /** Clears the target when it belongs to `packageId` (package closed) or matches `predicate`. */
   clearTargetIf(predicate: (target: SsisPropertyTarget) => boolean): void {
     const snap = this.getSnapshot()
@@ -205,6 +267,14 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
     prevUnsub?.()
     this.sources.set(source.key, source)
     this.sourceUnsubs.set(source.key, source.subscribe(() => this.bumpSources()))
+    // If a clean closed-package draft existed for this package, clear it immediately on live handoff.
+    if (source.key === liveSourceKeyForPackage(source.packageId)) {
+      const pkgKey = `package:${source.packageId}`
+      const existingDraft = this.drafts.get(pkgKey)
+      if (existingDraft && !existingDraft.dirty) {
+        this.clearDraft(pkgKey)
+      }
+    }
     this.bumpSources()
     return {
       dispose: () => {
@@ -230,7 +300,7 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
   }
 
   // ---------------------------------------------------------------------------
-  // Disk-backed drafts (.dtproj, .conmgr, closed .dtsx)
+  // Disk-backed drafts (.dtproj, .conmgr, closed .dtsx) & write-only passwords
   // ---------------------------------------------------------------------------
 
   draft<T>(targetKey: string): SsisPropertyDraft<T> | undefined {
@@ -239,27 +309,363 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
 
   setDraft<T>(draft: SsisPropertyDraft<T>): void {
     if (this.disposed) return
+    const prev = this.drafts.get(draft.targetKey)
+    const contentChanged = !prev || prev.value !== draft.value || prev.dirty !== draft.dirty
     this.drafts.set(draft.targetKey, draft)
+    if (contentChanged || !this.draftEditRevs.has(draft.targetKey)) {
+      this.draftRevCounter += 1
+      this.draftEditRevs.set(draft.targetKey, this.draftRevCounter)
+    }
+    this.syncDirtyRegistration(draft)
     this.bumpDrafts()
   }
 
   clearDraft(targetKey: string): void {
-    if (this.drafts.delete(targetKey)) this.bumpDrafts()
+    const hadDraft = this.drafts.delete(targetKey)
+    const hadPwd = this.pendingConnPasswords.delete(targetKey)
+    this.draftEditRevs.delete(targetKey)
+    this.disposeDirtyRegistration(targetKey)
+    const snap = this.getSnapshot()
+    const clearPrompt = snap.passwordPrompt?.targetKey === targetKey
+    if (hadDraft || hadPwd || clearPrompt) {
+      this.draftRevCounter += 1
+      this.publish({
+        ...snap,
+        draftsRev: snap.draftsRev + 1,
+        ...(clearPrompt ? { passwordPrompt: null } : {})
+      })
+    }
+  }
+
+  revertDraft(targetKey: string, options?: { readonly silent?: boolean }): void {
+    const existing = this.drafts.get(targetKey)
+    this.pendingConnPasswords.delete(targetKey)
+    this.draftEditRevs.delete(targetKey)
+    if (!existing) {
+      this.disposeDirtyRegistration(targetKey)
+      return
+    }
+    const reverted: SsisPropertyDraft = {
+      ...existing,
+      value: existing.base,
+      dirty: false,
+      saving: false,
+      error: undefined
+    }
+    this.drafts.set(targetKey, reverted)
+    this.draftRevCounter += 1
+    this.disposeDirtyRegistration(targetKey)
+    const snap = this.getSnapshot()
+    const clearPrompt = snap.passwordPrompt?.targetKey === targetKey
+    this.publish({
+      ...snap,
+      draftsRev: snap.draftsRev + 1,
+      ...(clearPrompt ? { passwordPrompt: null } : {})
+    })
+    if (!options?.silent) {
+      this.host?.notify?.({
+        key: `ssis:props-revert:${targetKey}`,
+        severity: 'info',
+        message: `Reverted unsaved changes to ${existing.label}.`
+      })
+    }
+  }
+
+  /** Called when `confirmDirtyDocument`/`confirmDirtyDocs` discards a `ssis-props:*` dirty entry. */
+  discardByDirtyDocId(docId: string): void {
+    if (!docId.startsWith('ssis-props:')) return
+    const targetKey = docId.slice('ssis-props:'.length)
+    this.revertDraft(targetKey, { silent: true })
+  }
+
+  /** Write-only pending password for a connection manager draft; never serialized into snapshots. */
+  hasPendingConnectionPassword(targetKey: string): boolean {
+    const pwd = this.pendingConnPasswords.get(targetKey)
+    return Boolean(pwd && pwd.length > 0)
+  }
+
+  setPendingConnectionPassword(targetKey: string, password: string): void {
+    if (this.disposed || !password) return
+    const cur = this.drafts.get(targetKey)
+    if (!cur) return
+    this.pendingConnPasswords.set(targetKey, password)
+    this.draftRevCounter += 1
+    this.draftEditRevs.set(targetKey, this.draftRevCounter)
+    this.setDraft({ ...cur, dirty: true, error: undefined })
+  }
+
+  /** Describes what `Ctrl+S` / `File › Save` should persist when the Properties pane is active. */
+  activeTargetSaveDescriptor(): { readonly dirtyDocId?: string; readonly livePackageId?: string } | null {
+    const target = this.getSnapshot().target
+    if (!target) return null
+    const live = this.liveSourceFor(target)
+    if (live) return { livePackageId: live.packageId }
+    return { dirtyDocId: propertiesDirtyDocId(propertyTargetKey(target)) }
+  }
+
+  clearPendingConnectionPassword(targetKey: string): void {
+    if (this.pendingConnPasswords.delete(targetKey)) {
+      this.draftRevCounter += 1
+      this.bumpDrafts()
+    }
   }
 
   dirtyDraftKeys(): readonly string[] {
     return [...this.drafts.values()].filter(d => d.dirty).map(d => d.targetKey)
   }
 
-  /** Drops drafts and the target for projects/packages no longer in the workspace. */
+  /**
+   * Saves a disk-backed draft (`.dtproj`, closed `.dtsx`, or `.conmgr`). Safe to call even when the Properties pane
+   * is closed/unmounted (e.g. from solution close or File › Save). If upgrading an unencrypted `.dtproj` into a
+   * password-encrypted mode without a supplied password, reveals the Properties pane with the password modal and
+   * returns `false` so any pending close waits cleanly.
+   */
+  async saveDraft(
+    targetKey: string,
+    pwdOptions?: { readonly password: string; readonly rememberInVault: boolean }
+  ): Promise<boolean> {
+    if (this.disposed || !this.host) return false
+    const current = this.drafts.get(targetKey)
+    if (!current) return true
+
+    const { target } = current
+
+    if (target.kind === 'project') {
+      if (!this.host.saveProjectProperties) return false
+      const projDraft = current as SsisPropertyDraft<SsisProjectPropertiesDto>
+      const base = projDraft.base
+      const next = projDraft.value
+      const protectionChanged = next.protectionLevel !== base.protectionLevel
+      const upgradingFromUnencryptedToPassword = protectionChanged
+        && !base.requiresPassword
+        && isPasswordProtectionLevel(next.protectionLevel)
+
+      // Only prompt for a new password when upgrading from unencrypted → password-encrypted mode.
+      // Switching EncryptSensitiveWithPassword ↔ EncryptAllWithPassword uses the already-unlocked session password.
+      if (upgradingFromUnencryptedToPassword && !pwdOptions) {
+        const snap = this.getSnapshot()
+        this.publish({
+          ...snap,
+          target,
+          pinned: false,
+          revealSeq: snap.revealSeq + 1,
+          revealFocus: true,
+          passwordPrompt: {
+            projectId: target.projectId,
+            targetKey,
+            projectName: next.name,
+            nextProtectionLevel: next.protectionLevel,
+            packageCount: next.packageCount,
+            connectionCount: next.connectionCount,
+            error: '',
+            busy: false
+          }
+        })
+        return false
+      }
+
+      this.setDraft<SsisProjectPropertiesDto>({ ...projDraft, saving: true, error: undefined })
+      if (pwdOptions) {
+        const snap = this.getSnapshot()
+        if (snap.passwordPrompt?.targetKey === targetKey) {
+          this.publish({ ...snap, passwordPrompt: { ...snap.passwordPrompt, busy: true, error: '' } })
+        }
+      }
+
+      try {
+        const saved = await this.host.saveProjectProperties({
+          projectId: target.projectId,
+          description: next.description,
+          targetServerVersion: next.targetServerVersion,
+          ...(protectionChanged ? { protectionLevel: next.protectionLevel, cascadeProtectionLevel: true } : {}),
+          ...(pwdOptions ? {
+            password: pwdOptions.password,
+            rememberInVault: pwdOptions.rememberInVault,
+            cascadeProtectionLevel: true
+          } : {}),
+          properties: next.properties
+        })
+        if (this.disposed) return true
+        this.setDraft<SsisProjectPropertiesDto>({
+          targetKey,
+          target,
+          label: `${saved.properties.name}.dtproj`,
+          base: saved.properties,
+          value: saved.properties,
+          dirty: false,
+          saving: false
+        })
+        const snap = this.getSnapshot()
+        if (snap.passwordPrompt?.targetKey === targetKey) {
+          this.publish({ ...snap, passwordPrompt: null })
+        }
+        const cascadeSuffix = saved.cascadedPackages > 0 || saved.cascadedConnections > 0
+          ? ` (updated ${saved.cascadedPackages} ${saved.cascadedPackages === 1 ? 'package' : 'packages'}, ${saved.cascadedConnections} ${saved.cascadedConnections === 1 ? 'connection' : 'connections'})`
+          : ''
+        this.host.notify?.({
+          key: `ssis:props-save:${targetKey}`,
+          severity: saved.vaultWarning ? 'warning' : 'info',
+          message: saved.vaultWarning
+            ? `Saved ${saved.properties.name}.dtproj${cascadeSuffix}. ${saved.vaultWarning}`
+            : `Saved ${saved.properties.name}.dtproj${cascadeSuffix}.`
+        })
+        return true
+      } catch (err) {
+        if (this.disposed) return false
+        const msg = err instanceof Error ? err.message : 'Could not save project properties.'
+        const latest = this.draft<SsisProjectPropertiesDto>(targetKey) ?? projDraft
+        this.setDraft<SsisProjectPropertiesDto>({ ...latest, saving: false, error: msg })
+        if (pwdOptions) {
+          const snap = this.getSnapshot()
+          if (snap.passwordPrompt?.targetKey === targetKey) {
+            this.publish({ ...snap, passwordPrompt: { ...snap.passwordPrompt, busy: false, error: msg } })
+          }
+        }
+        this.host.notify?.({ key: `ssis:props-err:${targetKey}`, severity: 'error', message: msg })
+        return false
+      }
+    }
+
+    if (target.kind === 'package') {
+      if (this.hasLivePackage(target.packageId)) {
+        const live = this.liveSource(liveSourceKeyForPackage(target.packageId))
+        const ok = live ? await live.save() : false
+        if (ok) this.clearDraft(targetKey)
+        return ok
+      }
+      if (!this.host.savePackageProperties) return false
+      const pkgDraft = current as SsisPropertyDraft<SsisPackagePropertiesSnapshot>
+      if (!pkgDraft.dirty) return true
+      this.setDraft<SsisPackagePropertiesSnapshot>({ ...pkgDraft, saving: true, error: undefined })
+      try {
+        const saved = await this.host.savePackageProperties({
+          packageId: target.packageId,
+          packageProperties: pkgDraft.value.properties
+        })
+        if (this.disposed) return true
+        const nextSnap: SsisPackagePropertiesSnapshot = {
+          ...pkgDraft.value,
+          properties: saved.properties
+        }
+        this.setDraft<SsisPackagePropertiesSnapshot>({
+          targetKey,
+          target,
+          label: `${saved.packageName}.dtsx`,
+          base: nextSnap,
+          value: nextSnap,
+          dirty: false,
+          saving: false
+        })
+        this.host.notify?.({
+          key: `ssis:props-save:${targetKey}`,
+          severity: 'info',
+          message: `Saved ${saved.packageName}.dtsx properties.`
+        })
+        return true
+      } catch (err) {
+        if (this.disposed) return false
+        const msg = err instanceof Error ? err.message : 'Could not save package properties.'
+        const latest = this.draft<SsisPackagePropertiesSnapshot>(targetKey) ?? pkgDraft
+        this.setDraft<SsisPackagePropertiesSnapshot>({ ...latest, saving: false, error: msg })
+        this.host.notify?.({ key: `ssis:props-err:${targetKey}`, severity: 'error', message: msg })
+        return false
+      }
+    }
+
+    if (target.kind === 'connection') {
+      if (!this.host.saveConnection) return false
+      const connDraft = current as SsisPropertyDraft<SsisConnectionManagerView>
+      if (!connDraft.dirty) return true
+      const conn = connDraft.value
+      const pendingPwd = this.pendingConnPasswords.get(targetKey)
+      this.setDraft<SsisConnectionManagerView>({ ...connDraft, saving: true, error: undefined })
+      try {
+        const saved = await this.host.saveConnection({
+          projectId: conn.projectId,
+          scope: conn.scope,
+          ...(conn.packageId ? { packageId: conn.packageId } : {}),
+          originalId: conn.id,
+          name: conn.name,
+          creationName: conn.creationName,
+          ...(conn.description ? { description: conn.description } : {}),
+          delayValidation: conn.delayValidation,
+          retainSameConnection: conn.retainSameConnection,
+          connectionString: conn.sanitizedConnectionString,
+          secretSlotOwnerId: conn.secretSlotOwnerId,
+          propertyExpressions: conn.propertyExpressions
+        }, pendingPwd)
+        this.pendingConnPasswords.delete(targetKey)
+        if (this.disposed) return true
+        this.setDraft<SsisConnectionManagerView>({
+          targetKey,
+          target,
+          label: `${saved.name}${saved.scope === 'project' ? '.conmgr' : ''}`,
+          base: saved,
+          value: saved,
+          dirty: false,
+          saving: false
+        })
+        this.host.notify?.({
+          key: `ssis:props-save:${targetKey}`,
+          severity: 'info',
+          message: `Saved connection manager "${saved.name}".`
+        })
+        return true
+      } catch (err) {
+        if (this.disposed) return false
+        const msg = err instanceof Error ? err.message : 'Could not save connection manager.'
+        const latest = this.draft<SsisConnectionManagerView>(targetKey) ?? connDraft
+        this.setDraft<SsisConnectionManagerView>({ ...latest, saving: false, error: msg })
+        this.host.notify?.({ key: `ssis:props-err:${targetKey}`, severity: 'error', message: msg })
+        return false
+      }
+    }
+
+    return true
+  }
+
+  /**
+   * Guards opening a closed `.dtsx` in a designer: if the user has unsaved closed-package edits in Properties,
+   * confirms Save / Don't Save / Cancel first, and clears the closed-package draft on handoff.
+   */
+  async confirmClosedPackageBeforeOpen(packageId: string): Promise<boolean> {
+    const key = `package:${packageId}`
+    const existing = this.drafts.get(key)
+    if (!existing) return true
+    if (existing.dirty) {
+      const ok = this.host?.confirmDirtyDocument
+        ? await this.host.confirmDirtyDocument(propertiesDirtyDocId(key))
+        : false
+      if (!ok) return false
+    }
+    this.clearDraft(key)
+    return true
+  }
+
+  /** Drops drafts, passwords, dirty registrations, and the target for projects/packages no longer in the workspace. */
   prune(valid: { readonly projectIds: ReadonlySet<string>; readonly packageIds: ReadonlySet<string> }): void {
     let changed = false
     for (const key of [...this.drafts.keys()]) {
       const [kind, id] = splitTargetKey(key)
       const keep = kind === 'package' ? valid.packageIds.has(id) : (kind === 'project' || kind === 'conn') ? valid.projectIds.has(id) : true
-      if (!keep) { this.drafts.delete(key); changed = true }
+      if (!keep) {
+        this.drafts.delete(key)
+        this.pendingConnPasswords.delete(key)
+        this.draftEditRevs.delete(key)
+        this.disposeDirtyRegistration(key)
+        changed = true
+      }
     }
-    if (changed) this.bumpDrafts()
+    const snap = this.getSnapshot()
+    const clearPrompt = Boolean(snap.passwordPrompt && !valid.projectIds.has(snap.passwordPrompt.projectId))
+    if (changed || clearPrompt) {
+      this.draftRevCounter += 1
+      this.publish({
+        ...snap,
+        draftsRev: snap.draftsRev + 1,
+        ...(clearPrompt ? { passwordPrompt: null } : {})
+      })
+    }
     this.clearTargetIf(target => {
       if (target.kind === 'project' || target.kind === 'connection') return !valid.projectIds.has(target.projectId)
       return !valid.packageIds.has(target.packageId)
@@ -267,19 +673,61 @@ export class SsisPropertiesStore extends SnapshotStore<SsisPropertiesSnapshot> i
   }
 
   disposeAll(): void {
+    for (const key of [...this.dirtyDisposers.keys()]) {
+      this.disposeDirtyRegistration(key)
+    }
     this.drafts.clear()
+    this.pendingConnPasswords.clear()
+    this.draftEditRevs.clear()
     const snap = this.getSnapshot()
-    this.publish({ ...snap, target: null, pinned: false, draftsRev: snap.draftsRev + 1 })
+    this.publish({ ...snap, target: null, pinned: false, passwordPrompt: null, draftsRev: snap.draftsRev + 1 })
   }
 
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    for (const key of [...this.dirtyDisposers.keys()]) {
+      this.disposeDirtyRegistration(key)
+    }
     for (const unsub of this.sourceUnsubs.values()) unsub()
     this.sourceUnsubs.clear()
     this.sources.clear()
     this.drafts.clear()
+    this.pendingConnPasswords.clear()
+    this.draftEditRevs.clear()
     this.clearListeners()
+  }
+
+  private syncDirtyRegistration(draft: SsisPropertyDraft): void {
+    if (!this.host) return
+    const key = draft.targetKey
+    const docId = propertiesDirtyDocId(key)
+    if (!draft.dirty) {
+      this.disposeDirtyRegistration(key)
+      return
+    }
+    const rev = this.draftEditRevs.get(key) ?? this.draftRevCounter
+    const existing = this.dirtyDisposers.get(key)
+    if (!existing || existing.revision !== rev) {
+      existing?.dispose()
+      const projectId = 'projectId' in draft.target ? draft.target.projectId : undefined
+      const disp = this.host.registerDirtyDocument({
+        id: docId,
+        name: draft.label,
+        ...(projectId ? { projectId } : {}),
+        revision: rev
+      }, () => this.saveDraft(key))
+      this.dirtyDisposers.set(key, { revision: rev, dispose: () => disp.dispose() })
+    }
+  }
+
+  private disposeDirtyRegistration(targetKey: string): void {
+    const existing = this.dirtyDisposers.get(targetKey)
+    if (existing) {
+      existing.dispose()
+      this.dirtyDisposers.delete(targetKey)
+    }
+    this.host?.markDocumentClean(propertiesDirtyDocId(targetKey))
   }
 
   private bumpSources(): void {

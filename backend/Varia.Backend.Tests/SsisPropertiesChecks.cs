@@ -490,6 +490,7 @@ internal static class SsisPropertiesChecks
                           <SSIS:Property SSIS:Name="CreatorName">CORP\author</SSIS:Property>
                           <SSIS:Property SSIS:Name="Name">SalesEtl</SSIS:Property>
                           <SSIS:Property SSIS:Name="ProtectionLevel">DontSaveSensitive</SSIS:Property>
+                          <SSIS:Property SSIS:Name="TargetServerVersion">160</SSIS:Property>
                           <SSIS:Property SSIS:Name="Description">Original project</SSIS:Property>
                           <SSIS:Property SSIS:Name="TeamOwner">DataPlatform</SSIS:Property>
                           <SSIS:Property SSIS:Name="PasswordVerifier">TOP-SECRET-VERIFIER</SSIS:Property>
@@ -526,9 +527,10 @@ internal static class SsisPropertiesChecks
             check(fetched.Properties.GetValueOrDefault("TeamOwner") == "DataPlatform", "Custom non-sensitive property loaded");
             check(!fetched.Properties.ContainsKey("PasswordVerifier") && !fetched.Properties.ContainsKey("CustomSecretKey")
                 && !fetched.Properties.ContainsKey("Name") && !fetched.Properties.ContainsKey("ProtectionLevel")
+                && !fetched.Properties.ContainsKey("TargetServerVersion")
                 && !fetched.Properties.ContainsKey("ID") && !fetched.Properties.ContainsKey("FormatVersion")
                 && !fetched.Properties.ContainsKey("CreationDate") && !fetched.Properties.ContainsKey("CreatorName"),
-                "Sensitive, managed, and manifest properties filtered out of getProjectProperties.Properties");
+                "Sensitive, managed (including TargetServerVersion), and manifest properties filtered out of getProjectProperties.Properties");
             check(fetched.ManifestProperties is not null
                 && fetched.ManifestProperties.GetValueOrDefault("ID") == "{12345678-1234-1234-1234-1234567890AB}"
                 && fetched.ManifestProperties.GetValueOrDefault("FormatVersion") == "1"
@@ -565,6 +567,8 @@ internal static class SsisPropertiesChecks
 
             // Reload from disk and verify lossless preservation of unknown XML, extra config options, manifest keys, and sensitive props.
             var diskXml = File.ReadAllText(dtprojPath);
+            check(diskXml.Contains("<SSIS:Property SSIS:Name=\"TargetServerVersion\">170</SSIS:Property>", StringComparison.Ordinal),
+                "Existing SSIS:Property TargetServerVersion stays synced to numeric code 170 on SQLServer2025 save");
             check(diskXml.Contains("UnknownTopLevel", StringComparison.Ordinal) && diskXml.Contains("keep-top-level", StringComparison.Ordinal),
                 "UnknownTopLevel element preserved losslessly");
             check(diskXml.Contains("UnknownManifestChild", StringComparison.Ordinal) && diskXml.Contains("keep-manifest-child", StringComparison.Ordinal),

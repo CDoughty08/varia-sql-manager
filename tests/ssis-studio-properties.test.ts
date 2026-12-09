@@ -179,7 +179,10 @@ describe('SSIS Studio Unified Property Engine', () => {
     expect(isPropertyModified(targetDesc)).toBe(false)
     expect(isPropertyModified(protDesc)).toBe(false)
 
-    // Sensitive & manifest keys are never surfaced as editable custom properties
+    // Sensitive, managed (including TargetServerVersion), & manifest keys are never surfaced as editable custom properties
+    const projWithTsv = makeProjectProps({ properties: { ...proj.properties, TargetServerVersion: '160' } })
+    const tsvDescs = buildProjectPropertyDescriptors(projWithTsv)
+    expect(tsvDescs.some(d => d.id === 'projectProp:TargetServerVersion')).toBe(false)
     expect(descriptors.find(d => d.id === 'projectProp:TeamOwner')?.value).toBe('DataEng')
     expect(descriptors.some(d => d.id === 'projectProp:PasswordVerifier' || d.id === 'projectProp:ApiSecret' || d.id === 'projectProp:ID')).toBe(false)
 
@@ -238,6 +241,7 @@ describe('SSIS Studio Unified Property Engine', () => {
       attributes: {
         'DTS:MaxErrorCount': '5',
         'DTS:TransactionOption': 'Required',
+        'DTS:PackageFormatVersion': '8',
         'DTS:LastModifiedProductVersion': '16.0.5035.3',
         'DTS:CustomFlag': 'Yes',
         '{urn:vendor}Tag': 'V1',
@@ -251,6 +255,9 @@ describe('SSIS Studio Unified Property Engine', () => {
     expect(descriptors.find(d => d.id === 'pkg:maxConcurrentExecutables')?.expression).toBe('@[$Project::Workers]')
     expect(descriptors.find(d => d.id === 'attr:DTS:MaxErrorCount')?.value).toBe('5')
     expect(descriptors.find(d => d.id === 'attr:DTS:TransactionOption')?.value).toBe('2')
+    const formatVerDesc = descriptors.find(d => d.id === 'readonlyAttr:DTS:PackageFormatVersion')!
+    expect(formatVerDesc).toMatchObject({ readOnly: true, value: '8', category: 'General' })
+    expect(isPropertyModified(formatVerDesc)).toBe(false)
     expect(descriptors.find(d => d.id === 'readonlyAttr:DTS:LastModifiedProductVersion')).toMatchObject({ readOnly: true, value: '16.0.5035.3' })
     expect(descriptors.find(d => d.id === 'customAttr:DTS:CustomFlag')?.isCustom).toBe(true)
     expect(descriptors.find(d => d.id === 'customAttr:{urn:vendor}Tag')?.value).toBe('V1')

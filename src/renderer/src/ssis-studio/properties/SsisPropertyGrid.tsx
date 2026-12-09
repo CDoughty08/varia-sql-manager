@@ -135,6 +135,12 @@ export default function SsisPropertyGrid({
             if (event.key === 'Enter') {
               event.preventDefault()
               handleAddCustom()
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              setNewCustomKey('')
+              setNewCustomValue('')
+              setAddError(null)
             }
           }}
         />
@@ -146,11 +152,20 @@ export default function SsisPropertyGrid({
           placeholder="Value"
           disabled={readOnly}
           value={newCustomValue}
-          onChange={event => setNewCustomValue(event.target.value)}
+          onChange={event => {
+            setNewCustomValue(event.target.value)
+            if (addError) setAddError(null)
+          }}
           onKeyDown={event => {
             if (event.key === 'Enter') {
               event.preventDefault()
               handleAddCustom()
+            } else if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              setNewCustomKey('')
+              setNewCustomValue('')
+              setAddError(null)
             }
           }}
         />
@@ -196,9 +211,9 @@ export default function SsisPropertyGrid({
           {descriptor.warning && <span className="ssis-props-warn-icon" title={descriptor.warning}>
             <Icon name="warning" />
           </span>}
-          {descriptor.supportsExpression && onEditExpression && <button
+          {(descriptor.supportsExpression || descriptor.expressionEditor) && onEditExpression && <button
             type="button"
-            className={`ssis-props-fx-btn${exprActive || descriptor.expressionMixed ? ' has-expr' : ''}`}
+            className={`ssis-props-fx-btn${exprActive || descriptor.expressionMixed || (descriptor.expressionEditor && descriptor.value.trim().length > 0) ? ' has-expr' : ''}`}
             aria-label={`Edit expression for ${descriptor.label}`}
             title={exprActive ? `Edit expression: ${descriptor.expression}` : `Edit expression for ${descriptor.label}`}
             disabled={readOnly}
@@ -526,12 +541,12 @@ function PropertyValueEditor({
   }
 
   if (descriptor.type === 'number') {
-    const liveInvalid = invalid || (edited && parseStrictInt(draft, descriptor.min, descriptor.max) === null)
+    const liveInvalid = edited && parseStrictInt(draft, descriptor.min, descriptor.max) === null
     const commitNumber = () => {
       if (locked || !edited) return
       const parsed = parseStrictInt(draft, descriptor.min, descriptor.max)
       if (parsed === null) {
-        setInvalid(true)
+        setInvalid(false)
         setDraft(committedText)
         setEdited(false)
         return

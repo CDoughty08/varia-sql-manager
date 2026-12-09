@@ -77,6 +77,14 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       const disp = ssisStudio.onSolutionClosed(() => { this.syncFromStudio() })
       this.unsubscribers.push(() => disp.dispose())
     }
+    if (ssisStudio.onDidDiscardDirtyDocument) {
+      const disp = ssisStudio.onDidDiscardDirtyDocument(docId => this.properties.discardByDirtyDocId(docId))
+      this.unsubscribers.push(() => disp.dispose())
+    }
+    if (ssisStudio.registerActivePropertiesTargetProvider) {
+      const disp = ssisStudio.registerActivePropertiesTargetProvider(() => this.properties.activeTargetSaveDescriptor())
+      this.unsubscribers.push(() => disp.dispose())
+    }
   }
 
   get(id: string): SsisDocument | undefined { return this.getSnapshot().documents.find(doc => doc.id === id) }
@@ -163,6 +171,10 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     readonly navigationRequest?: SsisPackageNavigationRequest
     readonly activate?: boolean
   }): SsisDocument {
+    const closedPkgDraftKey = `package:${input.id}`
+    if (this.properties.draft(closedPkgDraftKey)?.dirty === false) {
+      this.properties.clearDraft(closedPkgDraftKey)
+    }
     this.packages.ensure(input.id, input.name, input.projectId, input.initialSubTab)
     const doc = this.upsertDocument({
       id: ssisPackageDocId(input.id),
@@ -506,7 +518,13 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       this.properties.disposeAll()
       this.columnLineage.disposeAll()
     } else {
-      this.properties.prune({ projectIds: loadedProjectIds, packageIds: validPackageIds })
+      const propertiesProjectIds = new Set(loadedProjectIds)
+      for (const ws of workspaces) {
+        for (const p of ws.projects) {
+          if (p.state === 'locked') propertiesProjectIds.add(p.id)
+        }
+      }
+      this.properties.prune({ projectIds: propertiesProjectIds, packageIds: validPackageIds })
       const lineagePkg = this.columnLineage.binding?.packageId
       if (lineagePkg && !validPackageIds.has(lineagePkg)) this.columnLineage.clearPackage(lineagePkg)
     }

@@ -1,10 +1,9 @@
 // Docked SSIS Studio Properties pane (F4 / Alt+Enter).
 // Renders live open-package targets (synced directly to Undo/Redo history & Ctrl+S) and disk-backed targets
-// (.dtproj, .conmgr, closed .dtsx) with durable drafts, dirty-document guards, and a fixed-height 28px footer.
+// (.dtproj, .conmgr, closed .dtsx) whose drafts, write-only passwords, and dirty guards live in `SsisPropertiesStore`.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { IconId } from '../../../../shared/icons'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
-import type { SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
 import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import {
   addCustomPackageAttribute,
@@ -32,7 +31,6 @@ import { activeWorkspacesFromSnapshot, allProjectsOf, projectByIdInWorkspaces } 
 import {
   liveSourceKeyForDataFlow,
   liveSourceKeyForPackage,
-  propertiesDirtyDocId,
   propertyTargetKey,
   type SsisPropertyDraft,
   type SsisPropertyObjectOption
@@ -41,10 +39,6 @@ import SsisProjectPasswordModal from './SsisProjectPasswordModal'
 import SsisPropertiesObjectPicker from './SsisPropertiesObjectPicker'
 import SsisPropertyGrid from './SsisPropertyGrid'
 import './ssis-properties.css'
-
-function isPasswordProtection(level: SsisProtectionLevel): boolean {
-  return level === 'EncryptSensitiveWithPassword' || level === 'EncryptAllWithPassword'
-}
 
 function targetMeta(target: SsisPropertyTarget | null): { readonly kindLabel: string; readonly icon: IconId; readonly fallbackLabel: string } {
   if (!target) return { kindLabel: '', icon: 'settings-gear', fallbackLabel: 'Nothing selected' }
@@ -62,13 +56,14 @@ function targetMeta(target: SsisPropertyTarget | null): { readonly kindLabel: st
 }
 
 export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequestClose: () => void }) {
-  const { ssisStudio, ssisDocuments, notifications } = useWorkbench()
+  const { ssisStudio, ssisDocuments } = useWorkbench()
   const store = ssisDocuments.properties
 
   const target = useServiceSelector(store, s => s.target)
   const pinned = useServiceSelector(store, s => s.pinned)
   const sourcesRev = useServiceSelector(store, s => s.sourcesRev)
   const draftsRev = useServiceSelector(store, s => s.draftsRev)
+  const passwordPrompt = useServiceSelector(store, s => s.passwordPrompt)
   const workspaces = useServiceSelector(ssisStudio, activeWorkspacesFromSnapshot)
   const connectionsByProject = useServiceSelector(ssisStudio, s => s.connectionsByProject)
   const vaultAvailable = useServiceSelector(ssisStudio, s => s.vault.available)
@@ -82,20 +77,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   // Disk-backed load state for .dtproj, closed .dtsx, .conmgr
   const [loadingKey, setLoadingKey] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string>('')
-  // Write-only pending password for connection manager drafts (never stored in snapshot/draft text).
-  const pendingConnPasswordsRef = useRef<Map<string, string>>(new Map())
-  const [pendingPasswordKeysRev, setPendingPasswordKeysRev] = useState(0)
-
-  // Password prompt state for upgrading .dtproj ProtectionLevel to a password mode.
-  const [pwdPrompt, setPwdPrompt] = useState<{
-    readonly projectId: string
-    readonly projectName: string
-    readonly nextProtectionLevel: SsisProtectionLevel
-    readonly packageCount: number
-    readonly connectionCount: number
-    readonly error: string
-    readonly busy: boolean
-  } | null>(null)
+  const loadedProjectSigRef = useRef<Map<string, string>>(new Map())
 
   const draft = useMemo(() => {
     void draftsRev
@@ -108,12 +90,72 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     return pid ? projectByIdInWorkspaces(workspaces, pid) : undefined
   }, [target, workspaces])
 
+  const projectRefreshSig = ownerProject
+    ? `${ownerProject.state}|${ownerProject.protectionLevel}|${ownerProject.targetServerVersion ?? ''}|${ownerProject.packages.length}|${ownerProject.connectionManagers.length}`
+    : ''
+
+  // Clear activePanelId on unmount so Ctrl+S / File › Save never stays stuck on an unmounted Properties pane.
+  useEffect(() => () => {
+    if (ssisStudio.getSnapshot().activePanelId === 'ssis-properties-dock') {
+      ssisStudio.setActivePanel(null)
+    }
+  }, [ssisStudio])
+
   // If a closed package with a clean draft is later opened in a designer, switch cleanly to the live source.
   useEffect(() => {
     if (liveSource && target?.kind === 'package' && draft && !draft.dirty) {
       store.clearDraft(targetKey)
     }
   }, [liveSource, target, draft, store, targetKey])
+
+  // Refresh clean project drafts whenever workspace metadata changes (e.g. after Unlock… or ProtectionLevel cascade).
+  useEffect(() => {
+    if (!target || target.kind !== 'project' || liveSource || !draft || draft.dirty || draft.saving) return
+    if (!projectRefreshSig) return
+    const prevSig = loadedProjectSigRef.current.get(targetKey)
+    if (prevSig === undefined) {
+      loadedProjectSigRef.current.set(targetKey, projectRefreshSig)
+      return
+    }
+    if (prevSig === projectRefreshSig) return
+    let cancelled = false
+    const key = targetKey
+    const sigAtStart = projectRefreshSig
+    void ssisStudio.getProjectProperties(target.projectId).then(props => {
+      if (cancelled) return
+      const latest = store.draft(key)
+      if (latest?.dirty) return
+      loadedProjectSigRef.current.set(key, sigAtStart)
+      store.setDraft<SsisProjectPropertiesDto>({
+        targetKey: key,
+        target,
+        label: `${props.name}.dtproj`,
+        base: props,
+        value: props,
+        dirty: false,
+        saving: false
+      })
+    }).catch(() => {
+      // Keep the last clean snapshot if a background refresh fails transiently.
+    })
+    return () => { cancelled = true }
+  }, [target, targetKey, liveSource, draft, projectRefreshSig, ssisStudio, store])
+
+  // Refresh clean connection manager drafts when the Connection Managers store reloads (e.g. after editing in modal).
+  useEffect(() => {
+    if (!target || target.kind !== 'connection' || liveSource || !draft || draft.dirty || draft.saving) return
+    const latest = connectionsByProject[target.projectId]?.find(c => c.id === target.connectionId)
+    if (!latest || latest === draft.base) return
+    store.setDraft<SsisConnectionManagerView>({
+      targetKey,
+      target,
+      label: `${latest.name}${latest.scope === 'project' ? '.conmgr' : ''}`,
+      base: latest,
+      value: latest,
+      dirty: false,
+      saving: false
+    })
+  }, [target, targetKey, liveSource, draft, connectionsByProject, store])
 
   // Load disk-backed target (.dtproj, closed .dtsx, or .conmgr) when no draft exists yet.
   useEffect(() => {
@@ -132,12 +174,15 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     const key = targetKey
 
     if (target.kind === 'project') {
+      const sigAtStart = projectRefreshSig
       setLoadingKey(key)
       setLoadError('')
       void ssisStudio.getProjectProperties(target.projectId).then(props => {
         if (cancelled) return
+        if (sigAtStart) loadedProjectSigRef.current.set(key, sigAtStart)
         store.setDraft<SsisProjectPropertiesDto>({
           targetKey: key,
+          target,
           label: `${props.name}.dtproj`,
           base: props,
           value: props,
@@ -160,6 +205,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
         if (cancelled) return
         store.setDraft<SsisPackagePropertiesSnapshot>({
           targetKey: key,
+          target,
           label: `${snapshot.packageName}.dtsx`,
           base: snapshot,
           value: snapshot,
@@ -181,6 +227,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       if (found) {
         store.setDraft<SsisConnectionManagerView>({
           targetKey: key,
+          target,
           label: `${found.name}${found.scope === 'project' ? '.conmgr' : ''}`,
           base: found,
           value: found,
@@ -202,6 +249,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
         }
         store.setDraft<SsisConnectionManagerView>({
           targetKey: key,
+          target,
           label: `${view.name}${view.scope === 'project' ? '.conmgr' : ''}`,
           base: view,
           value: view,
@@ -216,223 +264,12 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       })
       return () => { cancelled = true }
     }
-  }, [target, targetKey, liveSource, draft, store, ssisStudio, connectionsByProject])
-
-  // Keep disk-backed project save helper callable from Save button, Ctrl+S, dirty guard, and password modal.
-  const executeSaveProject = useCallback(async (
-    projectId: string,
-    key: string,
-    pwdOptions?: { readonly password: string; readonly rememberInVault: boolean }
-  ): Promise<boolean> => {
-    const current = store.draft<SsisProjectPropertiesDto>(key)
-    if (!current) return true
-    const base = current.base
-    const next = current.value
-    const protectionChanged = next.protectionLevel !== base.protectionLevel
-
-    // Prompt for write-only password when upgrading into a password-encrypted protection level.
-    if (protectionChanged && isPasswordProtection(next.protectionLevel) && !pwdOptions) {
-      setPwdPrompt({
-        projectId,
-        projectName: next.name,
-        nextProtectionLevel: next.protectionLevel,
-        packageCount: next.packageCount,
-        connectionCount: next.connectionCount,
-        error: '',
-        busy: false
-      })
-      return false
-    }
-
-    store.setDraft<SsisProjectPropertiesDto>({ ...current, saving: true, error: undefined })
-    if (pwdOptions) setPwdPrompt(prev => (prev ? { ...prev, busy: true, error: '' } : null))
-    try {
-      const saved = await ssisStudio.saveProjectProperties({
-        projectId,
-        description: next.description,
-        targetServerVersion: next.targetServerVersion,
-        ...(protectionChanged ? { protectionLevel: next.protectionLevel, cascadeProtectionLevel: true } : {}),
-        ...(pwdOptions ? {
-          password: pwdOptions.password,
-          rememberInVault: pwdOptions.rememberInVault,
-          cascadeProtectionLevel: true
-        } : {}),
-        properties: next.properties
-      })
-      store.setDraft<SsisProjectPropertiesDto>({
-        targetKey: key,
-        label: `${saved.properties.name}.dtproj`,
-        base: saved.properties,
-        value: saved.properties,
-        dirty: false,
-        saving: false
-      })
-      ssisStudio.markDocumentClean(propertiesDirtyDocId(key))
-      setPwdPrompt(null)
-      const cascadeSuffix = saved.cascadedPackages > 0 || saved.cascadedConnections > 0
-        ? ` (updated ${saved.cascadedPackages} ${saved.cascadedPackages === 1 ? 'package' : 'packages'}, ${saved.cascadedConnections} ${saved.cascadedConnections === 1 ? 'connection' : 'connections'})`
-        : ''
-      notifications?.notify({
-        key: `ssis:props-save:${key}`,
-        severity: saved.vaultWarning ? 'warning' : 'info',
-        message: saved.vaultWarning
-          ? `Saved ${saved.properties.name}.dtproj${cascadeSuffix}. ${saved.vaultWarning}`
-          : `Saved ${saved.properties.name}.dtproj${cascadeSuffix}.`
-      })
-      return true
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not save project properties.'
-      store.setDraft<SsisProjectPropertiesDto>({ ...current, saving: false, error: msg })
-      if (pwdOptions) setPwdPrompt(prev => (prev ? { ...prev, busy: false, error: msg } : null))
-      notifications?.notify({ key: `ssis:props-err:${key}`, severity: 'error', message: msg })
-      return false
-    }
-  }, [store, ssisStudio, notifications])
-
-  const saveDiskDraft = useCallback(async (
-    forTarget: SsisPropertyTarget | null = target
-  ): Promise<boolean> => {
-    if (!forTarget) return true
-    const key = propertyTargetKey(forTarget)
-    if (forTarget.kind === 'project') {
-      return executeSaveProject(forTarget.projectId, key)
-    }
-    if (forTarget.kind === 'package') {
-      if (store.hasLivePackage(forTarget.packageId)) {
-        const live = store.liveSource(liveSourceKeyForPackage(forTarget.packageId))
-        live?.save()
-        return true
-      }
-      const current = store.draft<SsisPackagePropertiesSnapshot>(key)
-      if (!current || !current.dirty) return true
-      store.setDraft<SsisPackagePropertiesSnapshot>({ ...current, saving: true, error: undefined })
-      try {
-        const saved = await ssisStudio.savePackageProperties({
-          packageId: forTarget.packageId,
-          packageProperties: current.value.properties
-        })
-        const nextSnap: SsisPackagePropertiesSnapshot = {
-          ...current.value,
-          properties: saved.properties
-        }
-        store.setDraft<SsisPackagePropertiesSnapshot>({
-          targetKey: key,
-          label: `${saved.packageName}.dtsx`,
-          base: nextSnap,
-          value: nextSnap,
-          dirty: false,
-          saving: false
-        })
-        ssisStudio.markDocumentClean(propertiesDirtyDocId(key))
-        notifications?.notify({
-          key: `ssis:props-save:${key}`,
-          severity: 'info',
-          message: `Saved ${saved.packageName}.dtsx properties.`
-        })
-        return true
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Could not save package properties.'
-        store.setDraft<SsisPackagePropertiesSnapshot>({ ...current, saving: false, error: msg })
-        notifications?.notify({ key: `ssis:props-err:${key}`, severity: 'error', message: msg })
-        return false
-      }
-    }
-    if (forTarget.kind === 'connection') {
-      const current = store.draft<SsisConnectionManagerView>(key)
-      if (!current || !current.dirty) return true
-      const conn = current.value
-      const pendingPwd = pendingConnPasswordsRef.current.get(key)
-      store.setDraft<SsisConnectionManagerView>({ ...current, saving: true, error: undefined })
-      try {
-        const saved = await ssisStudio.saveConnection({
-          projectId: conn.projectId,
-          scope: conn.scope,
-          ...(conn.packageId ? { packageId: conn.packageId } : {}),
-          originalId: conn.id,
-          name: conn.name,
-          creationName: conn.creationName,
-          ...(conn.description ? { description: conn.description } : {}),
-          delayValidation: conn.delayValidation,
-          retainSameConnection: conn.retainSameConnection,
-          connectionString: conn.sanitizedConnectionString,
-          secretSlotOwnerId: conn.secretSlotOwnerId,
-          propertyExpressions: conn.propertyExpressions
-        }, pendingPwd)
-        pendingConnPasswordsRef.current.delete(key)
-        setPendingPasswordKeysRev(r => r + 1)
-        store.setDraft<SsisConnectionManagerView>({
-          targetKey: key,
-          label: `${saved.name}${saved.scope === 'project' ? '.conmgr' : ''}`,
-          base: saved,
-          value: saved,
-          dirty: false,
-          saving: false
-        })
-        ssisStudio.markDocumentClean(propertiesDirtyDocId(key))
-        notifications?.notify({
-          key: `ssis:props-save:${key}`,
-          severity: 'info',
-          message: `Saved connection manager "${saved.name}".`
-        })
-        return true
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Could not save connection manager.'
-        store.setDraft<SsisConnectionManagerView>({ ...current, saving: false, error: msg })
-        notifications?.notify({ key: `ssis:props-err:${key}`, severity: 'error', message: msg })
-        return false
-      }
-    }
-    return true
-  }, [target, store, ssisStudio, notifications, executeSaveProject])
-
-  const saveDiskDraftRef = useRef(saveDiskDraft)
-  saveDiskDraftRef.current = saveDiskDraft
-
-  // Register dirty-document close guard for any dirty disk-backed draft on the current target.
-  const draftDirty = Boolean(!liveSource && draft?.dirty)
-  const draftLabel = draft?.label ?? ''
-  const draftProjectId = target && ('projectId' in target ? target.projectId : undefined)
-  useEffect(() => {
-    if (!target || liveSource || !draftDirty || !targetKey) return
-    const docId = propertiesDirtyDocId(targetKey)
-    const capturedTarget = target
-    const disp = ssisStudio.registerDirtyDocument({
-      id: docId,
-      name: draftLabel || targetMeta(capturedTarget).fallbackLabel,
-      ...(draftProjectId ? { projectId: draftProjectId } : {}),
-      revision: draftsRev
-    }, () => saveDiskDraftRef.current(capturedTarget))
-    return () => {
-      // Only dispose when clean; dirty drafts persist across pane hide/target switch until saved or reverted!
-      const stillDirty = store.draft(targetKey)?.dirty
-      if (!stillDirty) disp.dispose()
-    }
-  }, [target, targetKey, liveSource, draftDirty, draftLabel, draftProjectId, draftsRev, ssisStudio, store])
-
-  const handleRevertDraft = useCallback(() => {
-    if (!targetKey || !draft) return
-    pendingConnPasswordsRef.current.delete(targetKey)
-    setPendingPasswordKeysRev(r => r + 1)
-    store.setDraft({
-      ...draft,
-      value: draft.base,
-      dirty: false,
-      saving: false,
-      error: undefined
-    })
-    ssisStudio.markDocumentClean(propertiesDirtyDocId(targetKey))
-    notifications?.notify({
-      key: `ssis:props-revert:${targetKey}`,
-      severity: 'info',
-      message: `Reverted unsaved changes to ${draft.label}.`
-    })
-  }, [targetKey, draft, store, ssisStudio, notifications])
+  }, [target, targetKey, liveSource, draft, projectRefreshSig, store, ssisStudio, connectionsByProject])
 
   // Build descriptors from either the live designer source or the disk-backed draft.
   const descriptors = useMemo<readonly SsisPropertyDescriptor[] | null>(() => {
     void sourcesRev
     void draftsRev
-    void pendingPasswordKeysRev
     if (!target) return null
     if (liveSource) {
       return liveSource.describe(target)
@@ -450,12 +287,12 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     }
     if (target.kind === 'connection') {
       const view = draft.value as SsisConnectionManagerView
-      const hasPendingPwd = Boolean(pendingConnPasswordsRef.current.get(targetKey))
+      const hasPendingPwd = store.hasPendingConnectionPassword(targetKey)
       const effectiveView: SsisConnectionManagerView = hasPendingPwd ? { ...view, hasPassword: true } : view
       return buildConnectionPropertyDescriptors(effectiveView)
     }
     return null
-  }, [target, targetKey, liveSource, draft, ownerProject, sourcesRev, draftsRev, pendingPasswordKeysRev])
+  }, [target, targetKey, liveSource, draft, ownerProject, sourcesRev, draftsRev, store])
 
   // Build Object Picker entries (projects, active package graph objects, active Data Flow objects, connection managers).
   const pickerOptions = useMemo<readonly SsisPropertyObjectOption[]>(() => {
@@ -490,8 +327,13 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       if (pkgSource) {
         for (const obj of pkgSource.objects()) push(obj)
       }
-      if (target && (target.kind === 'dfComponent' || target.kind === 'dfPath')) {
-        const dfSource = store.liveSource(liveSourceKeyForDataFlow(target.packageId, target.taskId))
+      const dfTaskId = target && (target.kind === 'dfComponent' || target.kind === 'dfPath')
+        ? target.taskId
+        : target?.kind === 'executable'
+          ? target.executableId
+          : undefined
+      if (dfTaskId) {
+        const dfSource = store.liveSource(liveSourceKeyForDataFlow(activePkgId, dfTaskId))
         if (dfSource) {
           for (const obj of dfSource.objects()) push(obj)
         }
@@ -547,9 +389,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       const cur = draft as SsisPropertyDraft<SsisConnectionManagerView>
       if (descriptorId === 'conn:password') {
         if (nextValue && nextValue.length > 0) {
-          pendingConnPasswordsRef.current.set(targetKey, nextValue)
-          setPendingPasswordKeysRev(r => r + 1)
-          store.setDraft({ ...cur, dirty: true, error: undefined })
+          store.setPendingConnectionPassword(targetKey, nextValue)
         }
         return
       }
@@ -560,7 +400,8 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
   }, [target, targetKey, liveSource, draft, store])
 
   const handleEditExpression = useCallback((descriptor: SsisPropertyDescriptor) => {
-    if (!target || !descriptor.supportsExpression) return
+    if (!target || (!descriptor.supportsExpression && !descriptor.expressionEditor)) return
+    const isDirectValueExpression = Boolean(descriptor.expressionEditor && !descriptor.supportsExpression)
     const expressionName = descriptor.expressionName ?? descriptor.label
     const projectId = ('projectId' in target && target.projectId)
       ? target.projectId
@@ -575,11 +416,15 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
       ...(scopeId ? { scopeId } : {}),
       targetLabel,
       propertyName: expressionName,
-      initialExpression: descriptor.expression ?? ''
+      initialExpression: isDirectValueExpression ? descriptor.value : (descriptor.expression ?? '')
     }).then(res => {
       if (!res.accepted) return
       const trimmed = res.expression.trim()
       const nextExpr = trimmed ? res.expression : undefined
+      if (isDirectValueExpression) {
+        if (liveSource) liveSource.apply(target, descriptor.id, nextExpr)
+        return
+      }
       if (liveSource) {
         liveSource.applyExpression(target, expressionName, nextExpr)
         return
@@ -714,20 +559,26 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
 
   const liveDirty = Boolean(liveSource?.isDirty())
 
-  const handleKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => {
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's') {
-      event.preventDefault()
-      event.stopPropagation()
-      if (liveSource) liveSource.save()
-      else if (draft?.dirty && !draft.saving) void saveDiskDraft()
+  const handleFocusCapture = useCallback(() => {
+    ssisStudio.setActivePanel('ssis-properties-dock')
+  }, [ssisStudio])
+
+  const handleBlurCapture = useCallback((event: React.FocusEvent<HTMLElement>) => {
+    const nextFocus = event.relatedTarget as HTMLElement | null
+    if (nextFocus && event.currentTarget.contains(nextFocus)) return
+    // Keep activePanelId when focus moves into menus (e.g. clicking File › Save) or native window chrome.
+    if (!nextFocus || nextFocus.closest('[role="menubar"], [role="menu"], [role="menuitem"], .menu-bar')) return
+    if (ssisStudio.getSnapshot().activePanelId === 'ssis-properties-dock') {
+      ssisStudio.setActivePanel(null)
     }
-  }, [liveSource, draft, saveDiskDraft])
+  }, [ssisStudio])
 
   return <section
     className="ssis-properties-pane"
     aria-label="Properties"
     tabIndex={-1}
-    onKeyDown={handleKeyDown}
+    onFocusCapture={handleFocusCapture}
+    onBlurCapture={handleBlurCapture}
   >
     {/* 40px Flush Header */}
     <div className="ssis-props-header" role="toolbar" aria-label="Properties toolbar">
@@ -821,7 +672,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
           {liveDirty && <button
             type="button"
             className="ui-button primary ssis-props-footer-btn"
-            onClick={() => liveSource.save()}
+            onClick={() => { void liveSource.save() }}
           >
             <Icon name="save" />
             <span>Save</span>
@@ -842,7 +693,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
               className="ui-button ssis-props-footer-btn"
               data-control-variant="secondary"
               disabled={draft.saving}
-              onClick={handleRevertDraft}
+              onClick={() => store.revertDraft(targetKey)}
             >
               Revert
             </button>
@@ -850,7 +701,7 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
               type="button"
               className="ui-button primary ssis-props-footer-btn"
               disabled={draft.saving}
-              onClick={() => { void saveDiskDraft() }}
+              onClick={() => { void store.saveDraft(targetKey) }}
             >
               <Icon name="save" />
               <span>Save</span>
@@ -860,19 +711,19 @@ export default function SsisPropertiesPane({ onRequestClose }: { readonly onRequ
     </div>
 
     <SsisProjectPasswordModal
-      open={Boolean(pwdPrompt)}
-      projectName={pwdPrompt?.projectName ?? ''}
-      nextProtectionLevel={pwdPrompt?.nextProtectionLevel ?? 'EncryptSensitiveWithPassword'}
-      packageCount={pwdPrompt?.packageCount ?? 0}
-      connectionCount={pwdPrompt?.connectionCount ?? 0}
+      open={Boolean(passwordPrompt)}
+      projectName={passwordPrompt?.projectName ?? ''}
+      nextProtectionLevel={passwordPrompt?.nextProtectionLevel ?? 'EncryptSensitiveWithPassword'}
+      packageCount={passwordPrompt?.packageCount ?? 0}
+      connectionCount={passwordPrompt?.connectionCount ?? 0}
       vaultAvailable={vaultAvailable}
-      busy={Boolean(pwdPrompt?.busy)}
-      error={pwdPrompt?.error ?? ''}
+      busy={Boolean(passwordPrompt?.busy)}
+      error={passwordPrompt?.error ?? ''}
       onSubmit={opts => {
-        if (!pwdPrompt) return
-        void executeSaveProject(pwdPrompt.projectId, `project:${pwdPrompt.projectId}`, opts)
+        if (!passwordPrompt) return
+        void store.saveDraft(passwordPrompt.targetKey, opts)
       }}
-      onCancel={() => setPwdPrompt(null)}
+      onCancel={() => store.dismissPasswordPrompt()}
     />
   </section>
 }

@@ -2,17 +2,28 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
 import type { SsisPackageGraphDto, SsisPackagePropertiesDto } from '../src/shared/ssis-studio/graph'
+import { registerExpressionEditorHook } from '../src/shared/ssis-studio/expression-hook'
 import type { SsisProjectPropertiesDto } from '../src/shared/ssis-studio/properties'
 import {
   ControlFlowHistory,
   type PackageDesignerModel
 } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
-import { createPackageLivePropertySource } from '../src/renderer/src/ssis-studio/properties/package-live-source'
-import { SsisPropertiesStore } from '../src/renderer/src/ssis-studio/properties/properties-store'
+import {
+  createPackageLivePropertySource,
+  shouldPublishPackagePropertySelection
+} from '../src/renderer/src/ssis-studio/properties/package-live-source'
+import {
+  liveSourceKeyForDataFlow,
+  propertiesDirtyDocId,
+  SsisPropertiesStore,
+  type SsisLivePropertySource
+} from '../src/renderer/src/ssis-studio/properties/properties-store'
 import SsisPropertiesPane from '../src/renderer/src/ssis-studio/properties/SsisPropertiesPane'
 import ProjectParamsTab from '../src/renderer/src/ssis-studio/ProjectParamsTab'
 import { SsisConnectionsAndPackagesController } from '../src/renderer/src/ssis-studio/services/connections-and-packages'
+import { SsisDirtyAndPanelsController } from '../src/renderer/src/ssis-studio/services/dirty-and-panels'
 import { emptySsisWorkspace, initialSsisStudioSnapshot, type DirtyEntry, type SsisServiceHost } from '../src/renderer/src/ssis-studio/services/types'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 
@@ -158,7 +169,7 @@ describe('SSIS Properties Store & Live Package Source', () => {
     store.dispose()
   })
 
-  it('commits live Package, Multi-Select, Constraint, and Event Handler edits into ControlFlowHistory with Undo/Redo', () => {
+  it('commits live Package, Multi-Select, Constraint, and Event Handler edits into ControlFlowHistory with Undo/Redo', async () => {
     const history = new ControlFlowHistory(sampleModel())
     const meta: Pick<SsisPackageGraphDto, 'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel' | 'packageProperties'> = {
       packageName: 'LoadSales',
@@ -170,7 +181,7 @@ describe('SSIS Properties Store & Live Package Source', () => {
     }
     let rev = 0
     const listeners = new Set<() => void>()
-    const saveSpy = vi.fn()
+    const saveSpy = vi.fn().mockResolvedValue(true)
     const source = createPackageLivePropertySource({
       packageId: 'pkg-1',
       projectId: 'proj-1',
@@ -225,7 +236,7 @@ describe('SSIS Properties Store & Live Package Source', () => {
     // 5. Object Picker entries include Package, tasks, constraints, event handlers
     const objects = source.objects()
     expect(objects.map(o => o.target.kind)).toEqual(['package', 'executable', 'executable', 'constraint', 'eventHandler'])
-    source.save()
+    await expect(source.save()).resolves.toBe(true)
     expect(saveSpy).toHaveBeenCalledTimes(1)
   })
 })
@@ -301,9 +312,6 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
       properties: {}
     }
 
-    const store = new SsisPropertiesStore()
-    store.select({ kind: 'project', projectId: 'proj-1', projectName: 'SalesEtl' })
-
     const saveProjectProperties = vi.fn().mockImplementation(async input => ({
       properties: { ...projectDto, protectionLevel: input.protectionLevel ?? projectDto.protectionLevel, requiresPassword: true },
       cascadedPackages: 2,
@@ -312,6 +320,17 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
       passwordChanged: true,
       protectionChanged: true
     }))
+    const registerDirtyDocument = vi.fn().mockReturnValue({ dispose: vi.fn() })
+    const markDocumentClean = vi.fn()
+    const notify = vi.fn()
+
+    const store = new SsisPropertiesStore({
+      saveProjectProperties,
+      registerDirtyDocument,
+      markDocumentClean,
+      notify
+    })
+    store.select({ kind: 'project', projectId: 'proj-1', projectName: 'SalesEtl' })
 
     const studioSnap = {
       ...initialSsisStudioSnapshot(),
@@ -323,15 +342,16 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
         getSnapshot: () => studioSnap,
         subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn) },
         activeProjectId: () => 'proj-1',
+        setActivePanel: vi.fn(),
         getProjectProperties: vi.fn().mockResolvedValue(projectDto),
         saveProjectProperties,
-        registerDirtyDocument: vi.fn().mockReturnValue({ dispose: vi.fn() }),
-        markDocumentClean: vi.fn()
+        registerDirtyDocument,
+        markDocumentClean
       },
       ssisDocuments: { properties: store },
       ssisPanes: { location: () => 'grid' },
       panes: { location: () => 'grid' },
-      notifications: { notify: vi.fn() },
+      notifications: { notify },
       menuTargets: { register: () => {} },
       menus: {
         menuFor: { getSnapshot: () => null, subscribe: () => () => {} },
@@ -359,17 +379,28 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
     expect(saveBtn).toBeDefined()
     act(() => { saveBtn.click() })
 
-    // Upgrading to password-encrypted mode must open the write-only password prompt modal
-    const dialog = host.querySelector('[role="dialog"]') as HTMLElement
+    // Upgrading to password-encrypted mode must open the write-only password prompt modal portaled to document.body
+    expect(host.querySelector('[role="dialog"]')).toBeNull()
+    const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement
     expect(dialog).not.toBeNull()
     expect(dialog.textContent).toContain('Set Project Encryption Password')
 
+    // Client-side validation rejects NUL character before calling backend
     const pwdInputs = dialog.querySelectorAll('input[type="password"]')
+    act(() => {
+      setFieldValue(pwdInputs[0] as HTMLInputElement, 'bad\0pwd')
+      setFieldValue(pwdInputs[1] as HTMLInputElement, 'bad\0pwd')
+    })
+    const encryptBtn = [...dialog.querySelectorAll('button')].find(b => b.textContent?.includes('Encrypt & Save'))!
+    act(() => { encryptBtn.click() })
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toMatch(/NUL/i)
+    expect(saveProjectProperties).not.toHaveBeenCalled()
+
+    // Valid password submits cleanly
     act(() => {
       setFieldValue(pwdInputs[0] as HTMLInputElement, 'S3cretPass!')
       setFieldValue(pwdInputs[1] as HTMLInputElement, 'S3cretPass!')
     })
-    const encryptBtn = [...dialog.querySelectorAll('button')].find(b => b.textContent?.includes('Encrypt & Save'))!
     await act(async () => { encryptBtn.click(); await Promise.resolve() })
 
     expect(saveProjectProperties).toHaveBeenCalledWith(expect.objectContaining({
@@ -378,7 +409,7 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
       cascadeProtectionLevel: true,
       password: 'S3cretPass!'
     }))
-    expect(host.querySelector('[role="dialog"]')).toBeNull()
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
     store.dispose()
   })
 
@@ -406,5 +437,432 @@ describe('SsisPropertiesPane & ProjectParamsTab integration', () => {
     expect(pillBtn).not.toBeNull()
     act(() => { pillBtn.click() })
     expect(openProps).toHaveBeenCalledTimes(1)
+  })
+})
+
+
+describe('PR 2 round-1 review regression guards', () => {
+  it('guards cascading ProtectionLevel save against dirty open member packages (#1)', async () => {
+    const saveProjectPropertiesApi = vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        properties: { projectId: 'proj-1', name: 'SalesEtl' },
+        cascadedPackages: 1,
+        cascadedConnections: 0,
+        cascadedProjectParams: true
+      }
+    })
+    const dirtyMap = new Map<string, DirtyEntry>([
+      ['pkg:pkg-1', { doc: { id: 'pkg:pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', revision: 1 }, onSave: async () => true }]
+    ])
+    const confirmDirtyDocs = vi.fn().mockResolvedValue(false)
+    const snapshot = {
+      ...initialSsisStudioSnapshot(),
+      workspace: emptySsisWorkspace(),
+      openPackages: [{ id: 'pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1' }]
+    }
+    const host = {
+      api: { confirmClose: vi.fn(), ssisStudio: { saveProjectProperties: saveProjectPropertiesApi } },
+      dirtyMap,
+      isDisposed: () => false,
+      getSnapshot: () => snapshot,
+      patch: vi.fn(),
+      projectById: (id: string) => id === 'proj-1' ? {
+        id: 'proj-1',
+        name: 'SalesEtl',
+        packages: [{ id: 'pkg-1', name: 'LoadSales.dtsx' }],
+        connectionManagers: []
+      } : undefined,
+      confirmDirtyDocs,
+      refreshConnections: vi.fn()
+    } as unknown as SsisServiceHost
+
+    const ctrl = new SsisConnectionsAndPackagesController(host)
+    await expect(ctrl.saveProjectProperties({
+      projectId: 'proj-1',
+      protectionLevel: 'EncryptSensitiveWithPassword',
+      cascadeProtectionLevel: true
+    })).rejects.toThrow(/unsaved member packages/i)
+    expect(confirmDirtyDocs).toHaveBeenCalledTimes(1)
+    expect(saveProjectPropertiesApi).not.toHaveBeenCalled()
+
+    // Confirming allows cascade and triggers open package reload bump
+    confirmDirtyDocs.mockResolvedValueOnce(true)
+    await expect(ctrl.saveProjectProperties({
+      projectId: 'proj-1',
+      protectionLevel: 'EncryptSensitiveWithPassword',
+      cascadeProtectionLevel: true
+    })).resolves.toMatchObject({ cascadedPackages: 1 })
+    expect(saveProjectPropertiesApi).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps drafts, write-only passwords, dirty registrations, and unmounted close-save durable in SsisPropertiesStore (#2, #7)', async () => {
+    const connBase: SsisConnectionManagerView = {
+      id: 'conn-1',
+      projectId: 'proj-1',
+      projectName: 'SalesEtl',
+      dtsId: '{55555555-5555-5555-5555-555555555555}',
+      scope: 'project',
+      name: 'SalesDb',
+      creationName: 'OLEDB',
+      kind: 'oledb',
+      delayValidation: false,
+      retainSameConnection: false,
+      sanitizedConnectionString: 'Data Source=.;Initial Catalog=Sales;',
+      parsedFields: {},
+      isSqlServerTarget: true,
+      secretSlotOwnerId: 'slot-1',
+      hasPassword: false,
+      propertyExpressions: []
+    }
+    const projectBase: SsisProjectPropertiesDto = {
+      projectId: 'proj-1',
+      projectKey: 'SalesEtl',
+      name: 'SalesEtl',
+      projectGuid: '{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}',
+      productVersion: '16.0',
+      schemaVersion: '2.0',
+      description: 'Desc',
+      deploymentModel: 'Project',
+      targetServerVersion: 'SQLServer2022',
+      activeConfiguration: 'Development',
+      configurations: [{ name: 'Development', targetServerVersion: 'SQLServer2022', protectionLevel: 'EncryptSensitiveWithPassword' }],
+      protectionLevel: 'EncryptSensitiveWithPassword',
+      requiresPassword: true,
+      locked: false,
+      packageCount: 1,
+      connectionCount: 1,
+      properties: {}
+    }
+
+    const registered = new Map<string, () => Promise<boolean>>()
+    const saveConnection = vi.fn().mockResolvedValue({ ...connBase, hasPassword: true })
+    const saveProjectProperties = vi.fn().mockResolvedValue({
+      properties: { ...projectBase, protectionLevel: 'EncryptAllWithPassword' },
+      cascadedPackages: 1,
+      cascadedConnections: 1,
+      cascadedProjectParams: true
+    })
+    const markDocumentClean = vi.fn((id: string) => { registered.delete(id) })
+
+    const store = new SsisPropertiesStore({
+      saveConnection,
+      saveProjectProperties,
+      registerDirtyDocument: (doc, onSave) => {
+        registered.set(doc.id, onSave)
+        return { dispose: () => { registered.delete(doc.id) } }
+      },
+      markDocumentClean
+    })
+
+    // 1. Write-only connection password is never serialized into snapshots and saves even without a mounted pane
+    const connTarget = { kind: 'connection' as const, projectId: 'proj-1', connectionId: 'conn-1', connectionName: 'SalesDb' }
+    const connKey = 'conn:proj-1:conn-1'
+    store.setDraft({ targetKey: connKey, target: connTarget, label: 'SalesDb.conmgr', base: connBase, value: connBase, dirty: false, saving: false })
+    store.setPendingConnectionPassword(connKey, 'TopSecretConn#1')
+    expect(store.hasPendingConnectionPassword(connKey)).toBe(true)
+    expect(JSON.stringify(store.getSnapshot())).not.toContain('TopSecretConn#1')
+    expect(registered.has(propertiesDirtyDocId(connKey))).toBe(true)
+
+    const savedOk = await registered.get(propertiesDirtyDocId(connKey))!()
+    expect(savedOk).toBe(true)
+    expect(saveConnection).toHaveBeenCalledWith(expect.objectContaining({ name: 'SalesDb' }), 'TopSecretConn#1')
+    expect(store.hasPendingConnectionPassword(connKey)).toBe(false)
+    expect(registered.has(propertiesDirtyDocId(connKey))).toBe(false)
+
+    // 2. Switching EncryptSensitiveWithPassword -> EncryptAllWithPassword cascades directly without re-prompting (#7)
+    const projTarget = { kind: 'project' as const, projectId: 'proj-1', projectName: 'SalesEtl' }
+    const projKey = 'project:proj-1'
+    store.setDraft({
+      targetKey: projKey,
+      target: projTarget,
+      label: 'SalesEtl.dtproj',
+      base: projectBase,
+      value: { ...projectBase, protectionLevel: 'EncryptAllWithPassword' },
+      dirty: true,
+      saving: false
+    })
+    expect(await store.saveDraft(projKey)).toBe(true)
+    expect(store.getSnapshot().passwordPrompt).toBeNull()
+    expect(saveProjectProperties).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: 'proj-1',
+      protectionLevel: 'EncryptAllWithPassword',
+      cascadeProtectionLevel: true
+    }))
+
+    // 3. Unmounted close-save upgrading unencrypted -> password mode reveals pane and opens passwordPrompt (#2c)
+    const unencBase: SsisProjectPropertiesDto = { ...projectBase, protectionLevel: 'DontSaveSensitive', requiresPassword: false }
+    store.setDraft({
+      targetKey: projKey,
+      target: projTarget,
+      label: 'SalesEtl.dtproj',
+      base: unencBase,
+      value: { ...unencBase, protectionLevel: 'EncryptSensitiveWithPassword' },
+      dirty: true,
+      saving: false
+    })
+    const prevReveal = store.getSnapshot().revealSeq
+    expect(await store.saveDraft(projKey)).toBe(false)
+    expect(store.getSnapshot().revealSeq).toBe(prevReveal + 1)
+    expect(store.getSnapshot().passwordPrompt?.projectId).toBe('proj-1')
+
+    // 4. discardByDirtyDocId reverts draft and clears passwordPrompt & dirty registration (#2d)
+    store.discardByDirtyDocId(propertiesDirtyDocId(projKey))
+    expect(store.draft(projKey)?.dirty).toBe(false)
+    expect(store.getSnapshot().passwordPrompt).toBeNull()
+    expect(registered.has(propertiesDirtyDocId(projKey))).toBe(false)
+
+    // 5. prune disposes dirty registrations for removed projects (zero leaks, #2b)
+    store.setDraft({
+      targetKey: projKey,
+      target: projTarget,
+      label: 'SalesEtl.dtproj',
+      base: unencBase,
+      value: { ...unencBase, description: 'Dirty' },
+      dirty: true,
+      saving: false
+    })
+    expect(registered.has(propertiesDirtyDocId(projKey))).toBe(true)
+    store.prune({ projectIds: new Set(), packageIds: new Set() })
+    expect(registered.size).toBe(0)
+    store.dispose()
+  })
+
+  it('guards closed-package dirty drafts on confirmDirty, openPackage, and routes Ctrl+S for ssis-properties-dock (#3, #11)', async () => {
+    const dirtyMap = new Map<string, DirtyEntry>()
+    let snap = { ...initialSsisStudioSnapshot(), workspace: emptySsisWorkspace() }
+    const confirmClose = vi.fn().mockResolvedValue({ ok: true, value: 'cancel' })
+    const host = {
+      api: { confirmClose },
+      dirtyMap,
+      isDisposed: () => false,
+      getSnapshot: () => snap,
+      patch: (update: Partial<typeof snap>) => { snap = { ...snap, ...update } },
+      syncDirtyList: () => { snap = { ...snap, dirtyDocuments: [...dirtyMap.values()].map(e => e.doc) } },
+      solutionForProject: () => undefined,
+      solutionForPackage: () => undefined,
+      detachActiveDataViewers: vi.fn(),
+      scrubDataViewers: vi.fn()
+    } as unknown as SsisServiceHost
+
+    const ctrl = new SsisDirtyAndPanelsController(host, vi.fn(), vi.fn())
+    const discarded: string[] = []
+    ctrl.onDidDiscardDirtyDocument(id => discarded.push(id))
+
+    const saveClosedPkg = vi.fn().mockResolvedValue(true)
+    ctrl.registerDirtyDocument(
+      { id: 'ssis-props:package:pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', revision: 1 },
+      saveClosedPkg
+    )
+
+    // 1. confirmDirty with packageIds catches closed-package draft
+    expect(await ctrl.confirmDirty(undefined, { packageIds: new Set(['pkg-1']) })).toBe(false)
+    expect(confirmClose).toHaveBeenCalledWith('LoadSales.dtsx')
+
+    // 2. openPackage blocks when user cancels confirmDirtyDocument
+    ctrl.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1' })
+    await Promise.resolve()
+    expect(snap.openPackages).toHaveLength(0)
+
+    // 3. When activePanelId is ssis-properties-dock, saveActive routes to the active Properties target (#11)
+    ctrl.setActivePanel('ssis-properties-dock')
+    ctrl.registerActivePropertiesTargetProvider(() => ({ dirtyDocId: 'ssis-props:package:pkg-1' }))
+    expect(ctrl.canSaveActive()).toBe(true)
+    expect(await ctrl.saveActive()).toBe(true)
+    expect(saveClosedPkg).toHaveBeenCalledTimes(1)
+
+    // 4. Discarding emits onDidDiscardDirtyDocument so SsisPropertiesStore reverts cleanly
+    ctrl.registerDirtyDocument(
+      { id: 'ssis-props:package:pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1', revision: 2 },
+      saveClosedPkg
+    )
+    confirmClose.mockResolvedValueOnce({ ok: true, value: 'discard' })
+    ctrl.openPackage({ id: 'pkg-1', name: 'LoadSales.dtsx', projectId: 'proj-1' })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(discarded).toContain('ssis-props:package:pkg-1')
+    expect(snap.openPackages.map(p => p.id)).toEqual(['pkg-1'])
+  })
+
+  it('refreshes clean project/connection drafts on unlock/reload, opens fx editor on pc:expression, and lists Data Flow objects for parent task (#5, #6, #9, #10)', async () => {
+    // #6: Background model updates must not hijack away from a Project or Connection Manager
+    const emptyNodes = new Set<string>()
+    const emptyConstraints = new Set<string>()
+    const prevSel = { active: true, subTab: 'controlFlow', nodes: emptyNodes, constraints: emptyConstraints, handlerId: null }
+    const sameSel = { active: true, subTab: 'controlFlow', nodes: emptyNodes, constraints: emptyConstraints, handlerId: null }
+    const pkgTarget = { kind: 'package' as const, packageId: 'pkg-1', projectId: 'proj-1', packageName: 'LoadSales' }
+    const projTarget = { kind: 'project' as const, projectId: 'proj-1', projectName: 'SalesEtl' }
+    expect(shouldPublishPackagePropertySelection(prevSel, sameSel, projTarget, pkgTarget)).toBe(false)
+    expect(shouldPublishPackagePropertySelection(prevSel, sameSel, pkgTarget, pkgTarget)).toBe(true)
+    expect(shouldPublishPackagePropertySelection(prevSel, { ...sameSel, nodes: new Set() }, projTarget, pkgTarget)).toBe(true)
+
+    // #5 + #9 + #10: Mounted SsisPropertiesPane integration
+    const lockedProj: SsisProjectPropertiesDto = {
+      projectId: 'proj-1',
+      projectKey: 'SalesEtl',
+      name: 'SalesEtl',
+      projectGuid: '{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}',
+      productVersion: '16.0',
+      schemaVersion: '2.0',
+      description: 'Locked view',
+      deploymentModel: 'Project',
+      targetServerVersion: 'SQLServer2022',
+      activeConfiguration: 'Development',
+      configurations: [{ name: 'Development', targetServerVersion: 'SQLServer2022', protectionLevel: 'EncryptSensitiveWithPassword' }],
+      protectionLevel: 'EncryptSensitiveWithPassword',
+      requiresPassword: true,
+      locked: true,
+      packageCount: 1,
+      connectionCount: 1,
+      properties: {}
+    }
+    const unlockedProj: SsisProjectPropertiesDto = { ...lockedProj, locked: false, description: 'Unlocked view' }
+    const getProjectProperties = vi.fn()
+      .mockResolvedValueOnce(lockedProj)
+      .mockResolvedValueOnce(unlockedProj)
+
+    let studioSnap = {
+      ...initialSsisStudioSnapshot(),
+      activePackageId: 'pkg-1',
+      workspace: {
+        ...emptySsisWorkspace(),
+        kind: 'solution' as const,
+        solutionId: 'sol-1',
+        projects: [{
+          id: 'proj-1',
+          name: 'SalesEtl',
+          relativePath: 'SalesEtl/SalesEtl.dtproj',
+          state: 'locked' as 'locked' | 'loaded',
+          protectionLevel: 'EncryptSensitiveWithPassword' as const,
+          targetServerVersion: 'SQLServer2022' as const,
+          trusted: true,
+          packages: [],
+          connectionManagers: [],
+          scripts: []
+        }]
+      }
+    }
+    const studioListeners = new Set<() => void>()
+    const store = new SsisPropertiesStore()
+    store.select(projTarget)
+
+    const fakeWorkbench = {
+      ssisStudio: {
+        getSnapshot: () => studioSnap,
+        subscribe: (fn: () => void) => { studioListeners.add(fn); return () => studioListeners.delete(fn) },
+        activeProjectId: () => 'proj-1',
+        setActivePanel: vi.fn(),
+        getProjectProperties
+      },
+      ssisDocuments: { properties: store },
+      ssisPanes: { location: () => 'grid' },
+      panes: { location: () => 'grid' },
+      notifications: { notify: vi.fn() },
+      menuTargets: { register: () => {} },
+      menus: {
+        menuFor: { getSnapshot: () => null, subscribe: () => () => {} },
+        register: () => ({ dispose: () => {} }),
+        openForElement: vi.fn()
+      }
+    }
+
+    const { host } = mount(
+      createElement(WorkbenchProvider, {
+        workbench: fakeWorkbench as never,
+        children: createElement(SsisPropertiesPane, { onRequestClose: vi.fn() })
+      })
+    )
+    await act(async () => { await Promise.resolve() })
+    expect(host.textContent).toContain('Unlock…')
+
+    // Flip project state locked -> loaded; clean draft must re-fetch unlocked properties (#5)
+    studioSnap = {
+      ...studioSnap,
+      workspace: {
+        ...studioSnap.workspace,
+        projects: [{ ...studioSnap.workspace.projects[0]!, state: 'loaded' }]
+      }
+    }
+    await act(async () => {
+      for (const fn of studioListeners) fn()
+      await Promise.resolve()
+    })
+    expect(getProjectProperties).toHaveBeenCalledTimes(2)
+    expect(host.textContent).not.toContain('Unlock…')
+
+    // #10: Inspecting parent Data Flow Task includes Data Flow components in Object Picker
+    const history = new ControlFlowHistory(sampleModel())
+    const pkgMeta: Pick<SsisPackageGraphDto, 'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel' | 'packageProperties'> = {
+      packageName: 'LoadSales',
+      relativePath: 'LoadSales.dtsx',
+      dtsId: '{00000000-0000-0000-0000-000000000001}',
+      refId: 'Package',
+      protectionLevel: 'DontSaveSensitive',
+      packageProperties: samplePackageProps()
+    }
+    const pkgLive = createPackageLivePropertySource({
+      packageId: 'pkg-1',
+      projectId: 'proj-1',
+      getModel: () => history.current,
+      getGraphMeta: () => pkgMeta,
+      getAuthoritativeDataFlows: () => history.current.layout.dataFlows,
+      getProjectProtectionLevel: () => 'DontSaveSensitive',
+      getRevision: () => 1,
+      subscribe: () => () => {},
+      commitModel: next => { history.pushLogical(next) },
+      isDirty: () => history.isLogicalDirty,
+      save: async () => true
+    })
+    const dfLive: SsisLivePropertySource = {
+      key: liveSourceKeyForDataFlow('pkg-1', 'exec-1'),
+      packageId: 'pkg-1',
+      packageName: 'LoadSales',
+      projectId: 'proj-1',
+      revision: () => 1,
+      subscribe: () => () => {},
+      describe: () => null,
+      labelOf: () => '',
+      apply: () => false,
+      applyExpression: () => false,
+      supportsCustomAttributes: () => false,
+      objects: () => [{
+        key: 'dfc:pkg-1:exec-1:comp-1',
+        target: { kind: 'dfComponent', packageId: 'pkg-1', projectId: 'proj-1', taskId: 'exec-1', componentId: 'comp-1', componentName: 'OLE DB Source' },
+        label: 'OLE DB Source',
+        kindLabel: 'Component',
+        icon: 'ssis-dataflow'
+      }],
+      isDirty: () => false,
+      save: async () => true
+    }
+    let dispPkg!: { dispose(): void }
+    let dispDf!: { dispose(): void }
+    act(() => {
+      dispPkg = store.registerLiveSource(pkgLive)
+      dispDf = store.registerLiveSource(dfLive)
+      store.select({ kind: 'executable', packageId: 'pkg-1', projectId: 'proj-1', executableId: 'exec-1', executableName: 'Exec SQL A' })
+    })
+    const pickerSelect = host.querySelector('select[aria-label="Inspected SSIS object"]') as HTMLSelectElement
+    expect([...pickerSelect.options].some(o => o.textContent?.includes('OLE DB Source'))).toBe(true)
+
+    // #9: Clicking fx on precedence constraint Expression opens Expression Editor and commits pc.expression
+    const disposeFx = registerExpressionEditorHook(async req => {
+      expect(req.propertyName).toBe('Expression')
+      return { accepted: true, expression: '@[User::Rows] > 0' }
+    })
+    cleanups.push(disposeFx)
+    act(() => {
+      store.select({ kind: 'constraint', packageId: 'pkg-1', projectId: 'proj-1', constraintId: 'pc-1', constraintName: 'Constraint' })
+    })
+    const fxBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Edit expression for Expression"]')!
+    expect(fxBtn).not.toBeNull()
+    await act(async () => { fxBtn.click(); await Promise.resolve() })
+    expect(history.current.precedenceConstraints[0]!.expression).toBe('@[User::Rows] > 0')
+
+    act(() => {
+      dispDf.dispose()
+      dispPkg.dispose()
+      store.dispose()
+    })
   })
 })

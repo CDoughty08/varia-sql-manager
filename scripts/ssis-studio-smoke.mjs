@@ -739,6 +739,12 @@ try {
   await secretCancelBtn.click()
 
   // Verify default right-dock Properties pane, Project.params Protection Level pill, and .dtproj edit/save/reload.
+  const dismissNotifications = async targetPage => {
+    const dismissButtons = targetPage.getByRole('button', { name: 'Dismiss notification', exact: true })
+    while ((await dismissButtons.count()) > 0) {
+      await dismissButtons.first().click()
+    }
+  }
   const propsPane = ssisPane(page, 'properties')
   await expect(propsPane).toBeVisible()
   const protectionPill = page.getByRole('button', { name: /Protection Level: DontSaveSensitive/ })
@@ -747,7 +753,9 @@ try {
   const projDescInput = propsPane.getByRole('textbox', { name: 'Description', exact: true })
   await expect(projDescInput).toBeVisible({ timeout: 15_000 })
   await expect(propsPane.getByRole('combobox', { name: 'TargetServerVersion', exact: true })).toHaveValue('SQLServer2022')
+  await expect(propsPane.getByRole('textbox', { name: 'TargetServerVersion', exact: true })).toHaveCount(0)
   if (process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR) {
+    await dismissNotifications(page)
     await page.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-project-dark.png') })
   }
   await projDescInput.fill('Updated SalesEtl project description')
@@ -845,9 +853,11 @@ try {
   await expect(propsRightTab).toBeVisible()
   await expect(lineageRightTab).toBeVisible()
   if (process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR) {
+    await dismissNotifications(page)
     await page.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-dataflow-dark.png') })
     await page.evaluate(() => window.varia.setThemePreference({ mode: 'light' }))
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('light', { timeout: 10_000 })
+    await dismissNotifications(page)
     await page.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-dataflow-light.png') })
     await page.evaluate(() => window.varia.setThemePreference({ mode: 'dark' }))
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('dark', { timeout: 10_000 })
@@ -947,6 +957,9 @@ try {
   await expect(modalGridDialog.getByRole('searchbox', { name: 'Search properties', exact: true })).toBeVisible()
   await expect(modalGridDialog.getByRole('button', { name: 'Categorized', exact: true })).toBeVisible()
   await expect(modalGridDialog.getByRole('button', { name: 'Alphabetical', exact: true })).toBeVisible()
+  if (process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR) {
+    await execSqlWin.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-modal-grid-dark.png') })
+  }
   await modalGridDialog.getByRole('button', { name: 'Native View', exact: true }).click()
   await clickToClose(execSqlDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(execSqlWin, /Execute SQL Task/)
@@ -956,6 +969,7 @@ try {
   await page.keyboard.press('ControlOrMeta+a')
   await expect(propsPane.getByRole('combobox', { name: 'Inspected SSIS object', exact: true }).locator('option:checked')).toContainText('Multi-select')
   if (process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR) {
+    await dismissNotifications(page)
     await page.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-multiselect-dark.png') })
   }
   const multiDelaySelect = propsPane.getByRole('combobox', { name: 'DelayValidation', exact: true })
@@ -974,7 +988,9 @@ try {
   await expect(propsPane.getByRole('combobox', { name: 'Inspected SSIS object', exact: true }).locator('option:checked')).toContainText('LoadSales (Package)')
   const maxErrInput = propsPane.getByRole('textbox', { name: 'MaximumErrorCount', exact: true })
   await expect(maxErrInput).toBeVisible()
+  await expect(propsPane.getByRole('button', { name: /^Modified\s+0$/ })).toBeVisible()
   if (process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR) {
+    await dismissNotifications(page)
     await page.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-package-dark.png') })
   }
   await maxErrInput.fill('7')
