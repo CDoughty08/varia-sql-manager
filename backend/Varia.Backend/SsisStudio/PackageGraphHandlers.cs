@@ -128,15 +128,58 @@ internal static class PackageGraphMapper
         "DelayValidation",
     };
 
+    private static readonly HashSet<string> KnownEventHandlerAttrLocalNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "refId",
+        "CreationName",
+        "DTSID",
+        "EventID",
+        "EventName",
+        "Disabled",
+        "DelayValidation",
+    };
+
+    private static readonly HashSet<string> KnownPackageRootAttrLocalNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "refId",
+        "CreationDate",
+        "CreationName",
+        "CreatorComputerName",
+        "CreatorName",
+        "Description",
+        "DTSID",
+        "ExecutableType",
+        "LocaleID",
+        "ObjectName",
+        "PackageType",
+        "ProtectionLevel",
+        "VersionBuild",
+        "VersionGUID",
+        "DelayValidation",
+        "DisableEventHandlers",
+        "MaxConcurrentExecutables",
+    };
+
     private static bool IsKnownExecutableAttr(XName name) =>
         (name.Namespace == SsisNamespaces.Dts || name.Namespace == XNamespace.None)
         && KnownExecutableAttrLocalNames.Contains(name.LocalName);
 
+    private static bool IsKnownEventHandlerAttr(XName name) =>
+        (name.Namespace == SsisNamespaces.Dts || name.Namespace == XNamespace.None)
+        && KnownEventHandlerAttrLocalNames.Contains(name.LocalName);
+
+    private static bool IsKnownPackageRootAttr(XName name) =>
+        (name.Namespace == SsisNamespaces.Dts || name.Namespace == XNamespace.None)
+        && KnownPackageRootAttrLocalNames.Contains(name.LocalName);
+
     private static bool IsSensitiveAttrLocalName(string localName) =>
         localName.Equals("Password", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("PasswordVerifier", StringComparison.OrdinalIgnoreCase)
         || localName.Equals("Salt", StringComparison.OrdinalIgnoreCase)
         || localName.Equals("IV", StringComparison.OrdinalIgnoreCase)
-        || localName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase);
+        || localName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("CipherValue", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsProtectedRawObjectData(XElement el) =>
         ContainsSensitiveXml(el)
@@ -194,7 +237,9 @@ internal static class PackageGraphMapper
         }
     }
 
-    private static Dictionary<string, string>? ExportNonSensitiveAttributes(Dictionary<XName, string> attrs)
+    private static Dictionary<string, string>? ExportNonSensitiveAttributes(
+        Dictionary<XName, string> attrs,
+        Func<XName, bool> isKnownAttr)
     {
         if (attrs.Count == 0) return null;
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -202,10 +247,120 @@ internal static class PackageGraphMapper
         {
             if (name.Namespace == XNamespace.Xmlns || name.LocalName == "xmlns") continue;
             if (IsSensitiveAttrLocalName(name.LocalName)) continue;
-            if (IsKnownExecutableAttr(name)) continue;
+            if (isKnownAttr(name)) continue;
             map[FormatAttrKey(name)] = value;
         }
         return map.Count > 0 ? map : null;
+    }
+
+    private static void ApplyNonSensitiveAttributes(
+        Dictionary<XName, string> targetAttrs,
+        Dictionary<string, string> incomingAttrs,
+        Func<XName, bool> isKnownAttr,
+        string fieldPrefix)
+    {
+        if (incomingAttrs.Count > SsisGraphLimits.MaxAttributes)
+            throw new RequestException("INVALID_PARAMS", $"{fieldPrefix}.attributes exceeds maximum count.");
+        // Remove prior non-sensitive, non-xmlns attributes while preserving xmlns & sensitive entries untouched.
+        var toRemove = targetAttrs.Keys
+            .Where(k => k.Namespace != XNamespace.Xmlns && k.LocalName != "xmlns" && !IsSensitiveAttrLocalName(k.LocalName))
+            .ToList();
+        foreach (var k in toRemove) targetAttrs.Remove(k);
+        foreach (var (key, value) in incomingAttrs)
+        {
+            SsisStudioLimits.RequireBounded(key, $"{fieldPrefix}.attributes key", SsisGraphLimits.MaxAttributeKeyChars);
+            SsisStudioLimits.RequireBounded(value, $"{fieldPrefix}.attributes value", SsisGraphLimits.MaxAttributeValueChars, allowEmpty: true);
+            if (key.StartsWith("xmlns", StringComparison.OrdinalIgnoreCase)) continue;
+            var xname = ParseAttrKey(key);
+            if (xname.Namespace == XNamespace.Xmlns
+                || xname.LocalName.Equals("xmlns", StringComparison.OrdinalIgnoreCase)
+                || IsSensitiveAttrLocalName(xname.LocalName)
+                || isKnownAttr(xname))
+            {
+                continue;
+            }
+            targetAttrs[xname] = value;
+        }
+    }
+
+    private static void ApplyPropertyExpressions(
+        List<SsisPropertyExpression> targetList,
+        List<SsisStudioPropertyExpressionDto> incomingList,
+        string fieldPrefix)
+    {
+        if (incomingList.Count > SsisGraphLimits.MaxPropertyExpressions)
+            throw new RequestException("INVALID_PARAMS", $"Too many {fieldPrefix} property expressions.");
+        targetList.Clear();
+        foreach (var pe in incomingList)
+        {
+            SsisStudioLimits.RequireBounded(pe.Name, $"{fieldPrefix}.propertyExpression.name", SsisGraphLimits.MaxNameChars);
+            SsisStudioLimits.RequireBounded(pe.Expression, $"{fieldPrefix}.propertyExpression.expression", SsisGraphLimits.MaxExpressionChars, allowEmpty: true);
+            targetList.Add(new SsisPropertyExpression(pe.Name, pe.Expression));
+        }
+    }
+
+    public static SsisStudioPackagePropertiesDto ToPackagePropertiesDto(DtsxPackage package) => new(
+        ObjectName: package.ObjectName,
+        Description: package.Description,
+        LocaleId: package.LocaleId,
+        VersionBuild: package.VersionBuild,
+        VersionGuid: package.VersionGuid,
+        CreatorName: package.CreatorName,
+        CreatorComputerName: package.CreatorComputerName,
+        CreationDate: package.CreationDate,
+        DtsId: package.DtsId,
+        ProtectionLevel: package.ProtectionLevel.ToString(),
+        DelayValidation: package.DelayValidation,
+        DisableEventHandlers: package.DisableEventHandlers,
+        MaxConcurrentExecutables: package.MaxConcurrentExecutables,
+        PropertyExpressions: package.PropertyExpressions
+            .Select(pe => new SsisStudioPropertyExpressionDto(pe.Name, pe.Expression))
+            .ToList(),
+        Attributes: ExportNonSensitiveAttributes(package.UnknownAttributes, IsKnownPackageRootAttr));
+
+    public static void ApplyPackageProperties(DtsxPackage package, SsisStudioPackagePropertiesDto dto)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+        SsisStudioLimits.RequireBounded(dto.ObjectName, "packageProperties.objectName", SsisGraphLimits.MaxNameChars);
+        if (dto.Description is not null)
+            SsisStudioLimits.RequireBounded(dto.Description, "packageProperties.description", SsisGraphLimits.MaxDescriptionChars, allowEmpty: true);
+
+        if (dto.LocaleId is < 0)
+            throw new RequestException("INVALID_PARAMS", "packageProperties.localeId must be a non-negative integer.");
+        if (dto.VersionBuild is < 0)
+            throw new RequestException("INVALID_PARAMS", "packageProperties.versionBuild must be a non-negative integer.");
+        if (dto.MaxConcurrentExecutables is < -1 or > 1024)
+            throw new RequestException("INVALID_PARAMS", "packageProperties.maxConcurrentExecutables must be between -1 and 1024.");
+
+        if (!SsisEnumParsing.TryParseProtectionLevel(dto.ProtectionLevel, out var nextProt))
+            throw new RequestException("INVALID_PARAMS", $"Unsupported package protectionLevel '{dto.ProtectionLevel}'.");
+
+        if (nextProt is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey
+            && nextProt != package.ProtectionLevel)
+        {
+            throw new SsisCoreException(
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                "UserKey (DPAPI) protection level cannot be written in plaintext; choose DontSaveSensitive or a password-encrypted protection level.");
+        }
+
+        package.ObjectName = dto.ObjectName.Trim();
+        package.Description = string.IsNullOrEmpty(dto.Description) ? null : dto.Description;
+        package.LocaleId = dto.LocaleId;
+        package.VersionBuild = dto.VersionBuild;
+        // Read-only metadata (VersionGuid, CreatorName, CreatorComputerName, CreationDate, DtsId) is preserved from disk.
+        package.ProtectionLevel = nextProt;
+        package.DelayValidation = dto.DelayValidation;
+        package.DisableEventHandlers = dto.DisableEventHandlers;
+        package.MaxConcurrentExecutables = dto.MaxConcurrentExecutables;
+
+        if (dto.PropertyExpressions is not null)
+        {
+            ApplyPropertyExpressions(package.PropertyExpressions, dto.PropertyExpressions, "packageProperties");
+        }
+        if (dto.Attributes is not null)
+        {
+            ApplyNonSensitiveAttributes(package.UnknownAttributes, dto.Attributes, IsKnownPackageRootAttr, "packageProperties");
+        }
     }
 
     private static string? ExportForEachXml(DtsxExecutable exec)
@@ -255,7 +410,7 @@ internal static class PackageGraphMapper
             }
         }
 
-        var attrs = ExportNonSensitiveAttributes(exec.UnknownAttributes);
+        var attrs = ExportNonSensitiveAttributes(exec.UnknownAttributes, IsKnownExecutableAttr);
         var forEachXml = ExportForEachXml(exec);
 
         return new SsisStudioExecutableDto(
@@ -318,7 +473,12 @@ internal static class PackageGraphMapper
             EventId: eh.EventId,
             Disabled: eh.Disabled,
             Executables: eh.Executables.Select(ToExecutableDto).ToList(),
-            PrecedenceConstraints: eh.PrecedenceConstraints.Select(ToConstraintDto).ToList());
+            PrecedenceConstraints: eh.PrecedenceConstraints.Select(ToConstraintDto).ToList(),
+            DelayValidation: eh.DelayValidation,
+            PropertyExpressions: eh.PropertyExpressions
+                .Select(pe => new SsisStudioPropertyExpressionDto(pe.Name, pe.Expression))
+                .ToList(),
+            Attributes: ExportNonSensitiveAttributes(eh.UnknownAttributes, IsKnownEventHandlerAttr));
     }
 
     public static SsisStudioLayoutSidecarDto ToLayoutDto(VariaLayoutSidecar sidecar) => new(
@@ -633,22 +793,7 @@ internal static class PackageGraphMapper
 
             if (dto.Attributes is not null)
             {
-                if (dto.Attributes.Count > SsisGraphLimits.MaxAttributes)
-                    throw new RequestException("INVALID_PARAMS", "executable.attributes exceeds maximum count.");
-                // Remove prior non-sensitive, non-xmlns attributes and apply incoming attributes cleanly.
-                var toRemove = target.UnknownAttributes.Keys
-                    .Where(k => k.Namespace != XNamespace.Xmlns && k.LocalName != "xmlns" && !IsSensitiveAttrLocalName(k.LocalName))
-                    .ToList();
-                foreach (var k in toRemove) target.UnknownAttributes.Remove(k);
-                foreach (var (key, value) in dto.Attributes)
-                {
-                    SsisStudioLimits.RequireBounded(key, "executable.attributes key", SsisGraphLimits.MaxAttributeKeyChars);
-                    SsisStudioLimits.RequireBounded(value, "executable.attributes value", SsisGraphLimits.MaxAttributeValueChars, allowEmpty: true);
-                    if (key.StartsWith("xmlns", StringComparison.OrdinalIgnoreCase)) continue;
-                    var xname = ParseAttrKey(key);
-                    if (IsSensitiveAttrLocalName(xname.LocalName) || IsKnownExecutableAttr(xname)) continue;
-                    target.UnknownAttributes[xname] = value;
-                }
+                ApplyNonSensitiveAttributes(target.UnknownAttributes, dto.Attributes, IsKnownExecutableAttr, "executable");
             }
 
             if (dto.ForEachXml is not null)
@@ -684,15 +829,7 @@ internal static class PackageGraphMapper
 
             if (dto.PropertyExpressions is not null)
             {
-                if (dto.PropertyExpressions.Count > SsisGraphLimits.MaxPropertyExpressions)
-                    throw new RequestException("INVALID_PARAMS", "Too many property expressions.");
-                target.PropertyExpressions.Clear();
-                foreach (var pe in dto.PropertyExpressions)
-                {
-                    SsisStudioLimits.RequireBounded(pe.Name, "propertyExpression.name", SsisGraphLimits.MaxNameChars);
-                    SsisStudioLimits.RequireBounded(pe.Expression, "propertyExpression.expression", SsisGraphLimits.MaxExpressionChars, allowEmpty: true);
-                    target.PropertyExpressions.Add(new SsisPropertyExpression(pe.Name, pe.Expression));
-                }
+                ApplyPropertyExpressions(target.PropertyExpressions, dto.PropertyExpressions, "executable");
             }
 
             var nestedExecs = MergeExecutableList(
@@ -869,6 +1006,18 @@ internal static class PackageGraphMapper
             target.EventName = dto.EventName;
             if (!string.IsNullOrWhiteSpace(dto.EventId)) target.EventId = dto.EventId;
             target.Disabled = dto.Disabled;
+            if (dto.DelayValidation.HasValue)
+            {
+                target.DelayValidation = dto.DelayValidation.Value;
+            }
+            if (dto.PropertyExpressions is not null)
+            {
+                ApplyPropertyExpressions(target.PropertyExpressions, dto.PropertyExpressions, "eventHandler");
+            }
+            if (dto.Attributes is not null)
+            {
+                ApplyNonSensitiveAttributes(target.UnknownAttributes, dto.Attributes, IsKnownEventHandlerAttr, "eventHandler");
+            }
 
             var childExecs = MergeExecutableList(
                 dto.Executables ?? [],
@@ -1141,6 +1290,7 @@ internal sealed class LoadPackageGraphHandler(SsisStudioWorkspaceState state) : 
             DtsId: package.DtsId,
             RefId: package.RefId,
             ProtectionLevel: package.ProtectionLevel.ToString(),
+            PackageProperties: PackageGraphMapper.ToPackagePropertiesDto(package),
             Executables: package.Executables.Select(PackageGraphMapper.ToExecutableDto).ToList(),
             PrecedenceConstraints: package.PrecedenceConstraints.Select(PackageGraphMapper.ToConstraintDto).ToList(),
             EventHandlers: package.EventHandlers.Select(PackageGraphMapper.ToEventHandlerDto).ToList(),
@@ -1208,6 +1358,11 @@ internal sealed class SavePackageGraphHandler(SsisStudioWorkspaceState state) : 
             args.SolutionSessionId,
             args.ProjectKey);
 
+        if (args.PackageProperties is not null)
+        {
+            PackageGraphMapper.ApplyPackageProperties(package, args.PackageProperties);
+        }
+
         PackageGraphMapper.MergeGraphIntoPackage(
             package,
             args.Executables ?? [],
@@ -1262,6 +1417,7 @@ internal sealed class SavePackageGraphHandler(SsisStudioWorkspaceState state) : 
         return new SsisStudioSavePackageGraphResult(
             Saved: true,
             LayoutSaved: layoutSaved,
-            ExecutableCount: package.Executables.Count);
+            ExecutableCount: package.Executables.Count,
+            ProtectionLevel: package.ProtectionLevel.ToString());
     }
 }

@@ -4,7 +4,7 @@
 import { z } from 'zod'
 import type { SvgIconId } from '../icons.ts'
 import { boundedRecord } from '../zod-bounds.ts'
-import type { SsisProtectionLevel } from './contracts.ts'
+import { ssisProtectionLevels, type SsisProtectionLevel } from './contracts.ts'
 
 export const ssisConstraintValues = ['Success', 'Failure', 'Completion'] as const
 export type SsisConstraintValue = typeof ssisConstraintValues[number]
@@ -95,8 +95,29 @@ export interface SsisEventHandlerDto {
   readonly eventName: string
   readonly eventId?: string
   readonly disabled: boolean
+  readonly delayValidation?: boolean
+  readonly propertyExpressions?: readonly SsisPropertyExpressionDto[]
+  readonly attributes?: Readonly<Record<string, string>>
   readonly executables: readonly SsisExecutableDto[]
   readonly precedenceConstraints: readonly SsisPrecedenceConstraintDto[]
+}
+
+export interface SsisPackagePropertiesDto {
+  readonly objectName: string
+  readonly description?: string
+  readonly localeId?: number
+  readonly versionBuild?: number
+  readonly versionGuid?: string
+  readonly creatorName?: string
+  readonly creatorComputerName?: string
+  readonly creationDate?: string
+  readonly dtsId?: string
+  readonly protectionLevel: SsisProtectionLevel
+  readonly delayValidation: boolean
+  readonly disableEventHandlers: boolean
+  readonly maxConcurrentExecutables?: number
+  readonly propertyExpressions: readonly SsisPropertyExpressionDto[]
+  readonly attributes?: Readonly<Record<string, string>>
 }
 
 export interface SsisExecutableDto {
@@ -175,6 +196,7 @@ export interface SsisPackageGraphDto {
   readonly dtsId: string
   readonly refId: string
   readonly protectionLevel: SsisProtectionLevel
+  readonly packageProperties: SsisPackagePropertiesDto
   readonly executables: readonly SsisExecutableDto[]
   readonly precedenceConstraints: readonly SsisPrecedenceConstraintDto[]
   readonly eventHandlers: readonly SsisEventHandlerDto[]
@@ -183,6 +205,7 @@ export interface SsisPackageGraphDto {
 
 export interface SsisSavePackageGraphInput {
   readonly packageId: string
+  readonly packageProperties?: SsisPackagePropertiesDto
   readonly executables: readonly SsisExecutableDto[]
   readonly precedenceConstraints: readonly SsisPrecedenceConstraintDto[]
   readonly eventHandlers: readonly SsisEventHandlerDto[]
@@ -201,6 +224,7 @@ export interface SsisSavePackageGraphResult {
   readonly saved: boolean
   readonly layoutSaved: boolean
   readonly executableCount: number
+  readonly protectionLevel?: SsisProtectionLevel
 }
 
 export interface SsisSavePackageLayoutResult {
@@ -475,6 +499,29 @@ export const ssisPrecedenceConstraintSchema = z.object({
   disabled: z.boolean()
 }).strict()
 
+const ssisAttributeRecordSchema = boundedRecord(z.record(
+  z.string().min(1).max(ssisGraphLimits.maxAttributeKeyChars).refine(k => !k.includes('\0'), 'Attribute key contains NUL.'),
+  z.string().max(ssisGraphLimits.maxAttributeValueChars).refine(v => !v.includes('\0'), 'Attribute value contains NUL.')
+), ssisGraphLimits.maxAttributes, 'Too many attributes.')
+
+export const ssisPackagePropertiesSchema = z.object({
+  objectName: z.string().trim().min(1).max(ssisGraphLimits.maxNameChars).refine(s => !s.includes('\0'), 'ObjectName contains NUL.'),
+  description: z.string().max(ssisGraphLimits.maxDescriptionChars).refine(s => !s.includes('\0'), 'Description contains NUL.').optional(),
+  localeId: z.number().int().min(0).max(0x7FFFFFFF).optional(),
+  versionBuild: z.number().int().min(0).max(0x7FFFFFFF).optional(),
+  versionGuid: z.string().max(128).optional(),
+  creatorName: z.string().max(ssisGraphLimits.maxNameChars).optional(),
+  creatorComputerName: z.string().max(ssisGraphLimits.maxNameChars).optional(),
+  creationDate: z.string().max(128).optional(),
+  dtsId: z.string().max(ssisGraphLimits.maxRefIdChars).optional(),
+  protectionLevel: z.enum(ssisProtectionLevels),
+  delayValidation: z.boolean(),
+  disableEventHandlers: z.boolean(),
+  maxConcurrentExecutables: z.number().int().min(-1).max(1024).optional(),
+  propertyExpressions: z.array(ssisPropertyExpressionSchema).max(ssisGraphLimits.maxPropertyExpressions),
+  attributes: ssisAttributeRecordSchema.optional()
+}).strict()
+
 export const ssisEventHandlerSchema: z.ZodType<SsisEventHandlerDto> = z.lazy(() => z.object({
   id: z.string().min(1).max(ssisGraphLimits.maxRefIdChars),
   refId: z.string().max(ssisGraphLimits.maxRefIdChars),
@@ -482,6 +529,9 @@ export const ssisEventHandlerSchema: z.ZodType<SsisEventHandlerDto> = z.lazy(() 
   eventName: z.string().min(1).max(ssisGraphLimits.maxNameChars),
   eventId: z.string().max(ssisGraphLimits.maxNameChars).optional(),
   disabled: z.boolean(),
+  delayValidation: z.boolean().optional(),
+  propertyExpressions: z.array(ssisPropertyExpressionSchema).max(ssisGraphLimits.maxPropertyExpressions).optional(),
+  attributes: ssisAttributeRecordSchema.optional(),
   executables: z.array(ssisExecutableSchema).max(ssisGraphLimits.maxExecutables),
   precedenceConstraints: z.array(ssisPrecedenceConstraintSchema).max(ssisGraphLimits.maxConstraints)
 }).strict())
@@ -538,6 +588,7 @@ export const ssisLoadPackageGraphSchema = z.object({
 
 export const ssisSavePackageGraphSchema = z.object({
   packageId: opaqueId,
+  packageProperties: ssisPackagePropertiesSchema.optional(),
   executables: z.array(ssisExecutableSchema).max(ssisGraphLimits.maxExecutables),
   precedenceConstraints: z.array(ssisPrecedenceConstraintSchema).max(ssisGraphLimits.maxConstraints),
   eventHandlers: z.array(ssisEventHandlerSchema).max(ssisGraphLimits.maxEventHandlers),

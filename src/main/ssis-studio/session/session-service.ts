@@ -4,7 +4,7 @@ import type { SsisHostTargetBand } from '../../../shared/ssis-host/methods'
 import {
   ssisStudioLimits, type SsisCloseSolutionInput, type SsisCreatePackageInput, type SsisCreateProjectInput,
   type SsisDeletePackageInput, type SsisDeletePackageResult, type SsisDuplicatePackageInput, type SsisHostStatusView,
-  type SsisPackageCrudResult, type SsisPickedFolder, type SsisProjectSummary, type SsisRecentView,
+  type SsisPackageCrudResult, type SsisPickedFolder, type SsisProjectSummary, type SsisProtectionLevel, type SsisRecentView,
   type SsisRenamePackageInput, type SsisSetEntryPointPackageInput, type SsisSetSecretInput, type SsisStudioBackendMethod,
   type SsisStudioMainMethods, type SsisUnlockProjectInput, type SsisUnlockProjectResult, type SsisUpdateSolutionMetaInput,
   type SsisUpdateSolutionMetaResult, type SsisVaultListResult, type SsisWorkspaceOpenMode, type SsisWorkspaceSnapshot
@@ -13,6 +13,10 @@ import type {
   SsisEvaluateExpressionInput, SsisEvaluateExpressionResult, SsisPackageVariablesSnapshot,
   SsisProjectParamsSnapshot, SsisSavePackageVariablesInput, SsisSaveProjectParamsInput
 } from '../../../shared/ssis-studio/expressions.ts'
+import type {
+  SsisPackagePropertiesSnapshot, SsisProjectPropertiesDto, SsisSavePackagePropertiesInput,
+  SsisSavePackagePropertiesResult, SsisSaveProjectPropertiesInput, SsisSaveProjectPropertiesResult
+} from '../../../shared/ssis-studio/properties.ts'
 import { displayLocationOf, SsisPathViolationError, type RegisteredSsisHandle } from '../../ssis-workspace-registry'
 import { SsisPackageOps } from './package-ops'
 import { resolveSsisSessionWrite, validateRestoredSsisDocument, type ResolvedSsisSessionWrite, type ScriptSessionSourceInfo } from './hot-exit'
@@ -95,6 +99,7 @@ export class SsisStudioSessionService {
       resolveScopedPackageTarget: (pid, pkgId) => resolveScopedPackageTargetInSessions(this.sessions, this.deps.registry, pid, pkgId),
       getActiveSolutionSessionId: () => activeSolutionOf(this.sessions, this.activeSolutionId)?.solutionSessionId,
       refreshProjectSummary: id => this.refreshProjectSummary(id),
+      updatePackageMetadata: (pkgId, patch) => this.updatePackageMetadata(pkgId, patch),
       buildSnapshot: () => this.buildSnapshot(),
       emitWorkspaceChanged: () => this.emitWorkspaceChanged()
     })
@@ -473,6 +478,10 @@ export class SsisStudioSessionService {
   }
   savePackageVariables(input: SsisSavePackageVariablesInput): Promise<SsisPackageVariablesSnapshot> { return this.packageOps.savePackageVariables(input) }
   evaluateExpression(input: SsisEvaluateExpressionInput): Promise<SsisEvaluateExpressionResult> { return this.packageOps.evaluateExpression(input) }
+  getProjectProperties(projectId: string, requestId?: string): Promise<SsisProjectPropertiesDto> { return this.packageOps.getProjectProperties(projectId, requestId) }
+  saveProjectProperties(input: SsisSaveProjectPropertiesInput): Promise<SsisSaveProjectPropertiesResult> { return this.packageOps.saveProjectProperties(input) }
+  getPackageProperties(packageId: string, requestId?: string): Promise<SsisPackagePropertiesSnapshot> { return this.packageOps.getPackageProperties(packageId, requestId) }
+  savePackageProperties(input: SsisSavePackagePropertiesInput): Promise<SsisSavePackagePropertiesResult> { return this.packageOps.savePackageProperties(input) }
 
   resolveSearchWorkspaces(solutionId?: string): readonly SsisResolvedSearchWorkspace[] {
     if (solutionId !== undefined) {
@@ -498,7 +507,7 @@ export class SsisStudioSessionService {
   isRequestCancelled(requestId: string | undefined): boolean { return this.requests.isRequestCancelled(requestId) }
   cancel(requestIds: readonly string[]): { readonly cancelled: number } { return this.requests.cancel(requestIds) }
 
-  updatePackageMetadata(packageId: string, patch: { readonly executableCount?: number; readonly hasLayoutSidecar?: boolean }): void {
+  updatePackageMetadata(packageId: string, patch: { readonly executableCount?: number; readonly hasLayoutSidecar?: boolean; readonly protectionLevel?: SsisProtectionLevel }): void {
     if (applyPackageMetadataPatch(this.sessions, packageId, patch)) {
       void this.emitWorkspaceChanged()
     }

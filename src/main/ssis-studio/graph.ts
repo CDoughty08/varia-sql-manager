@@ -62,6 +62,7 @@ export async function loadSsisPackageGraph(
     dtsId: res.dtsId,
     refId: res.refId,
     protectionLevel: res.protectionLevel,
+    packageProperties: res.packageProperties,
     executables: res.executables,
     precedenceConstraints: res.precedenceConstraints,
     eventHandlers: res.eventHandlers,
@@ -83,6 +84,7 @@ export async function saveSsisPackageGraph(
     ...(target.projectKey ? { projectKey: target.projectKey } : {}),
     rootPath: target.canonicalRoot,
     packagePath: target.canonicalPath,
+    ...(input.packageProperties ? { packageProperties: input.packageProperties } : {}),
     executables: input.executables,
     precedenceConstraints: input.precedenceConstraints,
     eventHandlers: input.eventHandlers,
@@ -92,7 +94,8 @@ export async function saveSsisPackageGraph(
 
   session.updatePackageMetadata(target.packageId, {
     executableCount: result.executableCount,
-    ...(result.layoutSaved ? { hasLayoutSidecar: true } : {})
+    ...(result.layoutSaved ? { hasLayoutSidecar: true } : {}),
+    ...(result.protectionLevel ? { protectionLevel: result.protectionLevel } : {})
   })
   return result
 }

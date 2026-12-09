@@ -1,0 +1,755 @@
+using System.Text.Json;
+using System.Xml.Linq;
+using Varia.Ssis.Core;
+using Varia.Ssis.Core.Crypto;
+
+namespace Varia.Backend.SsisStudio;
+
+internal sealed record SsisPreparedMemberCascade(
+    List<(string Path, string Xml)> Writes,
+    int PackageCount,
+    int ConnectionCount);
+
+/// <summary>
+/// Shared H-36 atomic multi-file locking, two-phase prepare-all-before-write protection-level cascade,
+/// and byte-level rollback helper used by both <see cref="SaveProjectParamsHandler"/> and
+/// <see cref="SaveProjectPropertiesHandler"/>.
+/// </summary>
+internal static class SsisProjectProtectionCascade
+{
+    private static readonly StringComparer PathComparer =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+
+    public static IEnumerable<string> EnumerateProjectMemberLockPaths(SsisProject project, string canonicalProjectDir)
+    {
+        foreach (var pkgEntry in project.Packages.Take(SsisStudioLimits.MaxPackagesPerProject))
+        {
+            var pkgRel = SsisPathGuard.NormalizeRelativeSsisPath(pkgEntry.RelativePath);
+            yield return SsisPathGuard.ResolveContainedPath(canonicalProjectDir, pkgRel);
+        }
+        foreach (var connEntry in project.ConnectionManagers.Take(SsisStudioLimits.MaxConnectionsPerProject))
+        {
+            var connRel = SsisPathGuard.NormalizeRelativeSsisPath(connEntry.RelativePath);
+            yield return SsisPathGuard.ResolveContainedPath(canonicalProjectDir, connRel);
+        }
+    }
+
+    public static void CollectProjectMemberLockPaths(SsisProject project, string canonicalProjectDir, List<string?> destination)
+    {
+        foreach (var path in EnumerateProjectMemberLockPaths(project, canonicalProjectDir))
+        {
+            destination.Add(path);
+        }
+    }
+
+    /// <summary>
+    /// Acquires deadlock-free sorted multi-file locks for `.dtproj` (plus `Project.params` and all member
+    /// `.dtsx` / `.conmgr` files when <paramref name="includeMembers"/> is true), re-expanding once if a
+    /// concurrent edit added a member between peek and lock acquisition.
+    /// </summary>
+    public static async Task<(
+        IDisposable LockLease,
+        SsisProject Project,
+        string CanonicalProjectDir,
+        string? CachedPassword,
+        bool NeedsPassword,
+        bool Locked)> AcquireProjectWriteLocksAsync(
+        SsisStudioWorkspaceState state,
+        string sessionId,
+        string rootPath,
+        string projectPath,
+        string projectKey,
+        string resolvedDtproj,
+        string preProjectDir,
+        string? paramsPath,
+        bool includeMembers,
+        CancellationToken token)
+    {
+        var lockTargets = new List<string?> { resolvedDtproj };
+        if (!string.IsNullOrWhiteSpace(paramsPath)) lockTargets.Add(paramsPath);
+
+        if (includeMembers)
+        {
+            using (await state.AcquireFileLockAsync(resolvedDtproj, token).ConfigureAwait(false))
+            {
+                var (peekProject, _, _, _, peekLocked) = SsisStudioExpressionHelpers.LoadProjectContext(
+                    state, sessionId, rootPath, projectPath, projectKey);
+                if (!peekLocked)
+                {
+                    CollectProjectMemberLockPaths(peekProject, preProjectDir, lockTargets);
+                }
+            }
+        }
+
+        IDisposable fileLock = await state.AcquireFileLocksAsync(lockTargets, token).ConfigureAwait(false);
+        try
+        {
+            var (project, canonicalProjectDir, password, needsPassword, locked) = SsisStudioExpressionHelpers.LoadProjectContext(
+                state, sessionId, rootPath, projectPath, projectKey);
+
+            if (!locked && includeMembers)
+            {
+                var currentSet = new HashSet<string>(
+                    lockTargets.Where(static p => !string.IsNullOrWhiteSpace(p))!,
+                    PathComparer);
+                var updatedTargets = new List<string?>(lockTargets);
+                var expanded = false;
+                foreach (var memberPath in EnumerateProjectMemberLockPaths(project, canonicalProjectDir))
+                {
+                    if (currentSet.Add(memberPath))
+                    {
+                        updatedTargets.Add(memberPath);
+                        expanded = true;
+                    }
+                }
+                if (expanded)
+                {
+                    fileLock.Dispose();
+                    fileLock = await state.AcquireFileLocksAsync(updatedTargets, token).ConfigureAwait(false);
+                    (project, canonicalProjectDir, password, needsPassword, locked) = SsisStudioExpressionHelpers.LoadProjectContext(
+                        state, sessionId, rootPath, projectPath, projectKey);
+                }
+            }
+
+            return (fileLock, project, canonicalProjectDir, password, needsPassword, locked);
+        }
+        catch
+        {
+            fileLock.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Validates and prepares all member `.dtsx` and `.conmgr` XML payloads in memory before anything is
+    /// written to disk, failing closed on DPAPI UserKey encrypted files or missing encryption keys.
+    /// </summary>
+    public static SsisPreparedMemberCascade PrepareMemberProtectionWrites(
+        SsisStudioWorkspaceState state,
+        SsisProject project,
+        string canonicalProjectDir,
+        SsisProtectionLevel nextProtectionLevel,
+        string? readPassword,
+        string? writePassword)
+    {
+        var nextNeedsPassword = SsisProjectInspector.RequiresPassword(nextProtectionLevel);
+        var stripSensitive = nextProtectionLevel is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage;
+        var prepared = new List<(string Path, string Xml)>();
+        var packageCount = 0;
+        var connectionCount = 0;
+
+        foreach (var pkgEntry in project.Packages.Take(SsisStudioLimits.MaxPackagesPerProject))
+        {
+            var pkgRel = SsisPathGuard.NormalizeRelativeSsisPath(pkgEntry.RelativePath);
+            var resolvedPkgPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, pkgRel);
+            if (!File.Exists(resolvedPkgPath)) continue;
+
+            // Fail closed on UserKey DPAPI encrypted payloads before attempting password decryption.
+            var rawPkgDoc = SsisXml.LoadFile(canonicalProjectDir, resolvedPkgPath);
+            if (SsisProjectInspector.HasEncryptedXml(rawPkgDoc))
+            {
+                var rawProt = rawPkgDoc.Root?.Attribute(SsisNamespaces.Dts + "ProtectionLevel")?.Value;
+                if (SsisEnumParsing.TryParseProtectionLevel(rawProt, out var parsedProt)
+                    && parsedProt is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+                {
+                    throw new SsisCoreException(
+                        SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                        $"Package '{pkgRel}' contains DPAPI UserKey encrypted payloads and cannot be migrated automatically.");
+                }
+            }
+
+            var pkg = SsisStudioExpressionHelpers.LoadPackage(state, canonicalProjectDir, resolvedPkgPath, readPassword);
+            if (pkg.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey
+                && SsisProjectInspector.HasEncryptedXml(rawPkgDoc))
+            {
+                throw new SsisCoreException(
+                    SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                    $"Package '{pkgRel}' contains DPAPI UserKey encrypted payloads and cannot be migrated automatically.");
+            }
+
+            pkg.ProtectionLevel = nextProtectionLevel;
+            var pkgSaveMode = pkg.RawDesignTimeProperties is not null ? DtsxSaveMode.MixedTeam : DtsxSaveMode.CleanGit;
+            var pkgXml = DtsxSerializer.Write(pkg, pkgSaveMode, stripSensitive: stripSensitive);
+            if (nextNeedsPassword)
+            {
+                if (string.IsNullOrEmpty(writePassword))
+                    throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "Project password is required to encrypt packages.");
+                pkgXml = state.PasswordCrypto.EncryptPackageXml(pkgXml, writePassword.AsSpan(), nextProtectionLevel);
+            }
+            prepared.Add((resolvedPkgPath, pkgXml));
+            packageCount++;
+        }
+
+        foreach (var connEntry in project.ConnectionManagers.Take(SsisStudioLimits.MaxConnectionsPerProject))
+        {
+            var connRel = SsisPathGuard.NormalizeRelativeSsisPath(connEntry.RelativePath);
+            var resolvedConnPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, connRel);
+            if (!File.Exists(resolvedConnPath)) continue;
+
+            var rawConnDoc = SsisXml.LoadFile(canonicalProjectDir, resolvedConnPath);
+            if (SsisProjectInspector.HasEncryptedXml(rawConnDoc)
+                && project.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+            {
+                throw new SsisCoreException(
+                    SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                    $"Connection manager '{connRel}' contains DPAPI UserKey encrypted payloads and cannot be migrated automatically.");
+            }
+
+            var conmgrDoc = SsisConnectionProjectIo.LoadConmgr(state, canonicalProjectDir, connRel, readPassword);
+            if (stripSensitive)
+            {
+                SsisConnectionSecretHelper.StripSensitiveRawObjectData(conmgrDoc);
+            }
+            var conmgrXml = ConnectionManagerSerializer.Write(conmgrDoc, stripSensitive: stripSensitive);
+            if (nextNeedsPassword)
+            {
+                if (string.IsNullOrEmpty(writePassword))
+                    throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "Project password is required to encrypt connection managers.");
+                if (state.PasswordCrypto is not SsisPasswordCryptoProvider conmgrProvider)
+                    throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "Password encryption provider is unavailable; refusing to write unencrypted .conmgr.");
+                conmgrXml = conmgrProvider.EncryptConnectionManagerXml(conmgrXml, writePassword.AsSpan(), nextProtectionLevel);
+            }
+            prepared.Add((resolvedConnPath, conmgrXml));
+            connectionCount++;
+        }
+
+        return new SsisPreparedMemberCascade(prepared, packageCount, connectionCount);
+    }
+
+    /// <summary>
+    /// Snapshots original file bytes before writing so any mid-migration I/O failure rolls back cleanly
+    /// instead of leaving the project half-migrated.
+    /// </summary>
+    public static void ExecuteAtomicWritePlan(IReadOnlyList<(string Path, string Xml)> writePlan)
+    {
+        var backups = new List<(string Path, byte[]? OriginalBytes)>(writePlan.Count);
+        foreach (var (targetPath, _) in writePlan)
+        {
+            backups.Add((targetPath, File.Exists(targetPath) ? File.ReadAllBytes(targetPath) : null));
+        }
+
+        var writtenCount = 0;
+        try
+        {
+            foreach (var (targetPath, targetXml) in writePlan)
+            {
+                SsisStudioExpressionHelpers.WriteUtf8Atomic(targetPath, targetXml);
+                writtenCount++;
+            }
+        }
+        catch
+        {
+            for (var i = writtenCount - 1; i >= 0; i--)
+            {
+                var (rollbackPath, originalBytes) = backups[i];
+                try
+                {
+                    if (originalBytes is not null)
+                    {
+                        var temp = rollbackPath + "." + Guid.NewGuid().ToString("N") + ".rollback.tmp";
+                        File.WriteAllBytes(temp, originalBytes);
+                        File.Move(temp, rollbackPath, overwrite: true);
+                    }
+                    else if (File.Exists(rollbackPath))
+                    {
+                        File.Delete(rollbackPath);
+                    }
+                }
+                catch
+                {
+                    // Best-effort rollback of already-written files.
+                }
+            }
+            throw;
+        }
+    }
+}
+
+internal static class SsisProjectPropertiesMapper
+{
+    private static readonly HashSet<string> ManagedPropertyKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Name",
+        "ProtectionLevel",
+        "Description",
+    };
+
+    public static bool IsSensitiveProjectPropertyKey(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        var k = key.Trim();
+        return k.Equals("Password", StringComparison.OrdinalIgnoreCase)
+            || k.Equals("PasswordVerifier", StringComparison.OrdinalIgnoreCase)
+            || k.Equals("Salt", StringComparison.OrdinalIgnoreCase)
+            || k.Equals("IV", StringComparison.OrdinalIgnoreCase)
+            || k.Equals("Sensitive", StringComparison.OrdinalIgnoreCase)
+            || k.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase)
+            || k.Equals("CipherValue", StringComparison.OrdinalIgnoreCase)
+            || k.Contains("Password", StringComparison.OrdinalIgnoreCase)
+            || k.Contains("Secret", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsManagedProjectPropertyKey(string key) => ManagedPropertyKeys.Contains(key.Trim());
+
+    public static SsisStudioProjectPropertiesDto ToDto(
+        SsisProject project,
+        string projectKey,
+        bool needsPassword,
+        bool locked)
+    {
+        var configs = project.Configurations.Count > 0
+            ? project.Configurations
+                .Select(c => new SsisStudioProjectConfigurationDto(
+                    c.Name,
+                    c.TargetServerVersion.ToDtprojString(),
+                    c.ProtectionLevel.ToString()))
+                .ToList()
+            : [new SsisStudioProjectConfigurationDto(
+                string.IsNullOrWhiteSpace(project.ActiveConfiguration) ? "Development" : project.ActiveConfiguration,
+                project.TargetServerVersion.ToDtprojString(),
+                project.ProtectionLevel.ToString())];
+
+        var filteredProps = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (key, value) in project.Properties.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
+        {
+            if (IsManagedProjectPropertyKey(key) || IsSensitiveProjectPropertyKey(key)) continue;
+            filteredProps[key] = value;
+        }
+
+        project.Properties.TryGetValue("Description", out var description);
+
+        return new SsisStudioProjectPropertiesDto(
+            ProjectKey: projectKey,
+            Name: project.Name,
+            ProjectGuid: project.ProjectGuid,
+            ProductVersion: project.ProductVersion,
+            SchemaVersion: project.SchemaVersion,
+            Description: description ?? string.Empty,
+            DeploymentModel: project.DeploymentModel.ToString(),
+            TargetServerVersion: project.TargetServerVersion.ToDtprojString(),
+            ActiveConfiguration: string.IsNullOrWhiteSpace(project.ActiveConfiguration) ? configs[0].Name : project.ActiveConfiguration,
+            Configurations: configs,
+            ProtectionLevel: project.ProtectionLevel.ToString(),
+            RequiresPassword: needsPassword,
+            Locked: locked,
+            PackageCount: project.Packages.Count,
+            ConnectionCount: project.ConnectionManagers.Count,
+            Properties: filteredProps);
+    }
+}
+
+internal sealed class GetProjectPropertiesHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.getProjectProperties";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioGetProjectPropertiesArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.SolutionSessionId, nameof(args.SolutionSessionId), SsisStudioLimits.MaxNameChars);
+        SsisStudioLimits.RequireBounded(args.RootPath, nameof(args.RootPath), SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.ProjectPath, nameof(args.ProjectPath), SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.ProjectKey, nameof(args.ProjectKey), SsisStudioLimits.MaxNameChars);
+
+        var (project, _, _, needsPassword, locked) = SsisStudioExpressionHelpers.LoadProjectContext(
+            state, args.SolutionSessionId, args.RootPath, args.ProjectPath, args.ProjectKey);
+
+        var dto = SsisProjectPropertiesMapper.ToDto(project, args.ProjectKey, needsPassword, locked);
+        return Task.FromResult<object>(dto);
+    }
+}
+
+internal sealed class SaveProjectPropertiesHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.saveProjectProperties";
+
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioSaveProjectPropertiesArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.SolutionSessionId, nameof(args.SolutionSessionId), SsisStudioLimits.MaxNameChars);
+        SsisStudioLimits.RequireBounded(args.RootPath, nameof(args.RootPath), SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.ProjectPath, nameof(args.ProjectPath), SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.ProjectKey, nameof(args.ProjectKey), SsisStudioLimits.MaxNameChars);
+
+        if (args.Description is not null)
+            SsisStudioLimits.RequireBounded(args.Description, "description", SsisGraphLimits.MaxDescriptionChars, allowEmpty: true);
+        if (args.ActiveConfiguration is not null)
+            SsisStudioLimits.RequireBounded(args.ActiveConfiguration, "activeConfiguration", SsisStudioLimits.MaxNameChars);
+        if (args.Password is not null)
+            SsisStudioLimits.RequireBounded(args.Password, "password", SsisStudioLimits.MaxPasswordChars, allowEmpty: true);
+
+        SsisDeploymentModel? parsedDeploymentModel = null;
+        if (args.DeploymentModel is not null)
+        {
+            if (!SsisEnumParsing.TryParseDeploymentModel(args.DeploymentModel, out var dm))
+                throw new RequestException("INVALID_PARAMS", $"Unsupported deploymentModel '{args.DeploymentModel}'.");
+            parsedDeploymentModel = dm;
+        }
+
+        SsisTargetServerVersion? parsedTargetVersion = null;
+        if (args.TargetServerVersion is not null)
+        {
+            if (!SsisEnumParsing.TryParseTargetServerVersion(args.TargetServerVersion, out var tsv))
+                throw new RequestException("INVALID_PARAMS", $"Unsupported targetServerVersion '{args.TargetServerVersion}'.");
+            parsedTargetVersion = tsv;
+        }
+
+        SsisProtectionLevel? requestedProtectionLevel = null;
+        if (!string.IsNullOrWhiteSpace(args.ProtectionLevel))
+        {
+            if (!SsisEnumParsing.TryParseProtectionLevel(args.ProtectionLevel, out var pl))
+                throw new RequestException("INVALID_PARAMS", $"Unsupported protectionLevel '{args.ProtectionLevel}'.");
+            requestedProtectionLevel = pl;
+        }
+
+        if (args.Properties is not null)
+        {
+            if (args.Properties.Count > SsisGraphLimits.MaxAttributes)
+                throw new RequestException("INVALID_PARAMS", $"properties exceeds maximum count of {SsisGraphLimits.MaxAttributes}.");
+            foreach (var (key, value) in args.Properties)
+            {
+                SsisStudioLimits.RequireBounded(key, "properties key", SsisGraphLimits.MaxAttributeKeyChars);
+                SsisStudioLimits.RequireBounded(value, "properties value", SsisGraphLimits.MaxAttributeValueChars, allowEmpty: true);
+                if (SsisProjectPropertiesMapper.IsSensitiveProjectPropertyKey(key))
+                    throw new RequestException("INVALID_PARAMS", $"Sensitive project property '{key}' cannot be edited through saveProjectProperties.");
+            }
+        }
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedDtproj = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.ProjectPath);
+        if (!resolvedDtproj.EndsWith(".dtproj", StringComparison.OrdinalIgnoreCase))
+            throw new RequestException("INVALID_PARAMS", "Project path must end with .dtproj.");
+        var preProjectDir = SsisPathGuard.CanonicalizeRoot(Path.GetDirectoryName(resolvedDtproj)
+            ?? throw new SsisCoreException(SsisErrorCodes.PathViolation, "Project directory could not be resolved."));
+        var paramsPath = SsisPathGuard.ResolveContainedPath(preProjectDir, "Project.params");
+
+        var mayCascade = args.CascadeProtectionLevel == true
+            && (requestedProtectionLevel.HasValue || !string.IsNullOrEmpty(args.Password));
+        var (fileLock, project, canonicalProjectDir, cachedPassword, oldNeedsPassword, locked) =
+            await SsisProjectProtectionCascade.AcquireProjectWriteLocksAsync(
+                state,
+                args.SolutionSessionId,
+                args.RootPath,
+                args.ProjectPath,
+                args.ProjectKey,
+                resolvedDtproj,
+                preProjectDir,
+                paramsPath: mayCascade ? paramsPath : null,
+                includeMembers: mayCascade,
+                token).ConfigureAwait(false);
+
+        using (fileLock)
+        {
+            if (locked)
+                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "Project is locked. Unlock the project before saving project properties.");
+
+            // Fail closed if .dtproj itself carries DPAPI UserKey encrypted XML.
+            var rawDtprojDoc = SsisXml.LoadFile(canonicalRoot, resolvedDtproj);
+            if (SsisProjectInspector.HasEncryptedXml(rawDtprojDoc)
+                && project.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+            {
+                throw new SsisCoreException(
+                    SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                    "Project file contains DPAPI UserKey encrypted payloads and cannot be modified outside Varia.SsisHost.");
+            }
+
+            var previousProtectionLevel = project.ProtectionLevel;
+            var nextProtectionLevel = requestedProtectionLevel ?? previousProtectionLevel;
+            var protectionChanged = nextProtectionLevel != previousProtectionLevel;
+            var nextNeedsPassword = SsisProjectInspector.RequiresPassword(nextProtectionLevel);
+            var isUserKeyMode = nextProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey;
+
+            if (isUserKeyMode && protectionChanged)
+            {
+                throw new SsisCoreException(
+                    SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                    $"Protection level '{nextProtectionLevel}' requires DPAPI UserKey encryption, which is not supported for cross-platform project writes. Choose DontSaveSensitive or a password-encrypted protection level.");
+            }
+
+            var writePassword = !string.IsNullOrEmpty(args.Password) ? args.Password : cachedPassword;
+            var passwordChanged = nextNeedsPassword
+                && !string.IsNullOrEmpty(args.Password)
+                && !string.Equals(args.Password, cachedPassword, StringComparison.Ordinal);
+            if (passwordChanged && oldNeedsPassword && args.CascadeProtectionLevel != true)
+            {
+                throw new RequestException(
+                    "INVALID_PARAMS",
+                    "Changing the password of an already password-encrypted project requires cascadeProtectionLevel=true so all member files stay in sync.");
+            }
+            if (nextNeedsPassword && string.IsNullOrEmpty(writePassword))
+            {
+                throw new RequestException(
+                    "INVALID_PARAMS",
+                    "Supply a project password or unlock the project before saving with a password-encrypted protection level.");
+            }
+            if (nextNeedsPassword && state.PasswordCrypto is not SsisPasswordCryptoProvider)
+            {
+                throw new SsisCoreException(
+                    SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                    "Password encryption provider is unavailable; refusing to write unencrypted project files.");
+            }
+
+            // Apply editable project properties losslessly.
+            if (args.Description is not null)
+            {
+                if (string.IsNullOrEmpty(args.Description))
+                    project.Properties.Remove("Description");
+                else
+                    project.Properties["Description"] = args.Description;
+            }
+
+            if (parsedDeploymentModel.HasValue)
+            {
+                project.DeploymentModel = parsedDeploymentModel.Value;
+            }
+
+            if (args.ActiveConfiguration is not null)
+            {
+                var requestedCfg = args.ActiveConfiguration.Trim();
+                if (project.Configurations.Count > 0)
+                {
+                    var matchIdx = project.Configurations.FindIndex(c => c.Name.Equals(requestedCfg, StringComparison.OrdinalIgnoreCase));
+                    if (matchIdx < 0)
+                        throw new RequestException("INVALID_PARAMS", $"Configuration '{requestedCfg}' does not exist in this project.");
+                    if (matchIdx > 0)
+                    {
+                        var selected = project.Configurations[matchIdx];
+                        project.Configurations.RemoveAt(matchIdx);
+                        project.Configurations.Insert(0, selected);
+                    }
+                    project.ActiveConfiguration = project.Configurations[0].Name;
+                    project.TargetServerVersion = project.Configurations[0].TargetServerVersion;
+                }
+                else
+                {
+                    project.ActiveConfiguration = requestedCfg;
+                }
+            }
+
+            if (parsedTargetVersion.HasValue)
+            {
+                project.TargetServerVersion = parsedTargetVersion.Value;
+                if (project.Configurations.Count > 0)
+                {
+                    project.Configurations[0].TargetServerVersion = parsedTargetVersion.Value;
+                }
+            }
+
+            if (args.Properties is not null)
+            {
+                var toRemove = project.Properties.Keys
+                    .Where(k => !SsisProjectPropertiesMapper.IsManagedProjectPropertyKey(k)
+                        && !SsisProjectPropertiesMapper.IsSensitiveProjectPropertyKey(k))
+                    .ToList();
+                foreach (var k in toRemove) project.Properties.Remove(k);
+
+                foreach (var (key, value) in args.Properties)
+                {
+                    var trimmedKey = key.Trim();
+                    if (SsisProjectPropertiesMapper.IsManagedProjectPropertyKey(trimmedKey)
+                        || SsisProjectPropertiesMapper.IsSensitiveProjectPropertyKey(trimmedKey))
+                    {
+                        continue;
+                    }
+                    project.Properties[trimmedKey] = value;
+                }
+            }
+
+            var writePlan = new List<(string Path, string Xml)>();
+            var cascadedPackages = 0;
+            var cascadedConnections = 0;
+            var cascadedProjectParams = false;
+
+            if ((protectionChanged || passwordChanged) && args.CascadeProtectionLevel == true)
+            {
+                var stripSensitive = nextProtectionLevel is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage;
+
+                // 1. Cascade Project.params if present on disk.
+                var resolvedParamsPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, "Project.params");
+                if (File.Exists(resolvedParamsPath))
+                {
+                    var rawParamsDoc = SsisXml.LoadFile(canonicalProjectDir, resolvedParamsPath);
+                    if (SsisProjectInspector.HasEncryptedXml(rawParamsDoc)
+                        && previousProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+                    {
+                        throw new SsisCoreException(
+                            SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                            "Project.params contains DPAPI UserKey encrypted payloads and cannot be migrated automatically.");
+                    }
+
+                    var paramsDoc = SsisStudioExpressionHelpers.LoadProjectParams(state, canonicalProjectDir, oldNeedsPassword, cachedPassword);
+                    var paramsXml = ProjectParamsSerializer.Write(paramsDoc, stripSensitive: stripSensitive);
+                    if (nextNeedsPassword)
+                    {
+                        var paramsProvider = (SsisPasswordCryptoProvider)state.PasswordCrypto;
+                        paramsXml = paramsProvider.EncryptProjectParamsXml(paramsXml, writePassword!.AsSpan(), nextProtectionLevel);
+                    }
+                    writePlan.Add((resolvedParamsPath, paramsXml));
+                    cascadedProjectParams = true;
+                }
+
+                // 2. Cascade all member .dtsx packages and .conmgr connection managers.
+                var cascade = SsisProjectProtectionCascade.PrepareMemberProtectionWrites(
+                    state,
+                    project,
+                    canonicalProjectDir,
+                    nextProtectionLevel,
+                    readPassword: cachedPassword,
+                    writePassword: writePassword);
+                writePlan.AddRange(cascade.Writes);
+                cascadedPackages = cascade.PackageCount;
+                cascadedConnections = cascade.ConnectionCount;
+            }
+
+            if (protectionChanged)
+            {
+                project.ProtectionLevel = nextProtectionLevel;
+                foreach (var config in project.Configurations)
+                {
+                    config.ProtectionLevel = nextProtectionLevel;
+                }
+            }
+
+            var dtprojXml = SsisProjectSerializer.Write(project);
+            if (nextNeedsPassword)
+            {
+                var dtprojProvider = (SsisPasswordCryptoProvider)state.PasswordCrypto;
+                dtprojXml = dtprojProvider.EncryptDtprojXml(dtprojXml, writePassword!.AsSpan(), nextProtectionLevel);
+            }
+            writePlan.Add((resolvedDtproj, dtprojXml));
+
+            // Atomic commit with byte-level rollback on any I/O failure.
+            SsisProjectProtectionCascade.ExecuteAtomicWritePlan(writePlan);
+
+            // Only update session password cache AFTER disk writes succeed!
+            if (nextNeedsPassword && !string.IsNullOrEmpty(args.Password))
+            {
+                state.SetProjectPassword(args.SolutionSessionId, args.ProjectKey, args.Password);
+            }
+
+            var resultDto = SsisProjectPropertiesMapper.ToDto(project, args.ProjectKey, nextNeedsPassword, locked: false);
+            return new SsisStudioSaveProjectPropertiesResult(
+                Properties: resultDto,
+                CascadedPackages: cascadedPackages,
+                CascadedConnections: cascadedConnections,
+                CascadedProjectParams: cascadedProjectParams);
+        }
+    }
+}
+
+internal sealed class GetPackagePropertiesHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.getPackageProperties";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioGetPackagePropertiesArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        if (args.SolutionSessionId is not null)
+            SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null)
+            SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+        if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
+            throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
+
+        var (package, _) = PackageGraphMapper.LoadPackageForEditing(
+            state,
+            canonicalRoot,
+            resolvedPkg,
+            args.SolutionSessionId,
+            args.ProjectKey);
+
+        var result = new SsisStudioGetPackagePropertiesResult(
+            PackageName: package.ObjectName,
+            DtsId: package.DtsId,
+            RefId: package.RefId,
+            Properties: PackageGraphMapper.ToPackagePropertiesDto(package));
+        return Task.FromResult<object>(result);
+    }
+}
+
+internal sealed class SavePackagePropertiesHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.savePackageProperties";
+
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioSavePackagePropertiesArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        if (args.SolutionSessionId is not null)
+            SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars);
+        if (args.ProjectKey is not null)
+            SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars);
+        if (args.PackageProperties is null)
+            throw new RequestException("INVALID_PARAMS", "packageProperties is required.");
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+        if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
+            throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
+
+        using var fileLock = await state.AcquireFileLockAsync(resolvedPkg, token).ConfigureAwait(false);
+
+        var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(
+            state,
+            canonicalRoot,
+            resolvedPkg,
+            args.SolutionSessionId,
+            args.ProjectKey);
+
+        PackageGraphMapper.ApplyPackageProperties(package, args.PackageProperties);
+
+        // Fail closed on UserKey (DPAPI) or password-protected packages without an unlocked password — never downgrade to plaintext!
+        if (package.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+        {
+            throw new SsisCoreException(
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                "UserKey (DPAPI) encrypted packages cannot be saved in plaintext; change ProtectionLevel or save via Varia.SsisHost.");
+        }
+
+        string? effectivePassword = passwordUsed;
+        if (SsisProjectInspector.RequiresPassword(package.ProtectionLevel))
+        {
+            if (string.IsNullOrEmpty(effectivePassword)
+                && !string.IsNullOrWhiteSpace(args.SolutionSessionId)
+                && !string.IsNullOrWhiteSpace(args.ProjectKey)
+                && state.TryGetProjectPassword(args.SolutionSessionId, args.ProjectKey, out var cached))
+            {
+                effectivePassword = cached;
+            }
+            if (string.IsNullOrEmpty(effectivePassword))
+            {
+                throw new SsisCoreException(
+                    SsisErrorCodes.InvalidPassword,
+                    "Password-protected package requires an unlocked project session before saving.");
+            }
+        }
+
+        var saveMode = args.CleanGitMode == true ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
+        var xml = DtsxSerializer.Write(package, saveMode);
+
+        if (SsisProjectInspector.RequiresPassword(package.ProtectionLevel))
+        {
+            xml = state.PasswordCrypto.EncryptPackageXml(xml, effectivePassword!.AsSpan(), package.ProtectionLevel);
+        }
+
+        PackageGraphMapper.WriteTextAtomic(canonicalRoot, resolvedPkg, xml);
+
+        return new SsisStudioSavePackagePropertiesResult(
+            Saved: true,
+            PackageName: package.ObjectName,
+            DtsId: package.DtsId,
+            RefId: package.RefId,
+            Properties: PackageGraphMapper.ToPackagePropertiesDto(package));
+    }
+}

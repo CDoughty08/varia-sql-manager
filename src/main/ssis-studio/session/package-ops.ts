@@ -4,6 +4,7 @@ import type {
   SsisDeletePackageResult,
   SsisDuplicatePackageInput,
   SsisPackageCrudResult,
+  SsisProtectionLevel,
   SsisRenamePackageInput,
   SsisSetEntryPointPackageInput,
   SsisWorkspaceSnapshot
@@ -16,6 +17,14 @@ import type {
   SsisSavePackageVariablesInput,
   SsisSaveProjectParamsInput
 } from '../../../shared/ssis-studio/expressions.ts'
+import type {
+  SsisPackagePropertiesSnapshot,
+  SsisProjectPropertiesDto,
+  SsisSavePackagePropertiesInput,
+  SsisSavePackagePropertiesResult,
+  SsisSaveProjectPropertiesInput,
+  SsisSaveProjectPropertiesResult
+} from '../../../shared/ssis-studio/properties.ts'
 import { SsisPathViolationError } from '../../ssis-workspace-registry'
 import type { SsisSecretStagingManager } from './secret-staging'
 import type {
@@ -42,6 +51,7 @@ export interface SsisPackageOpsHost {
   }
   getActiveSolutionSessionId(): string | undefined
   refreshProjectSummary(projectId: string): Promise<void>
+  updatePackageMetadata(packageId: string, patch: { readonly executableCount?: number; readonly hasLayoutSidecar?: boolean; readonly protectionLevel?: SsisProtectionLevel }): void
   buildSnapshot(): Promise<SsisWorkspaceSnapshot>
   emitWorkspaceChanged(): Promise<SsisWorkspaceSnapshot>
 }
@@ -265,5 +275,99 @@ export class SsisPackageOps {
       ...(input.scopeId ? { scopeId: input.scopeId } : {}),
       ...(input.overrides ? { overrides: input.overrides } : {})
     }, input.requestId)
+  }
+
+  async getProjectProperties(projectId: string, requestId?: string): Promise<SsisProjectPropertiesDto> {
+    const { solution, record: rec } = this.host.requireProjectWithSolution(projectId)
+    const props = await this.host.requestBackend('ssisStudio.getProjectProperties', {
+      solutionSessionId: solution.solutionSessionId,
+      rootPath: rec.handle.canonicalRoot,
+      projectPath: rec.handle.canonicalPath,
+      projectKey: rec.projectKey
+    }, requestId)
+    return { ...props, projectId: rec.handle.id }
+  }
+
+  async saveProjectProperties(input: SsisSaveProjectPropertiesInput): Promise<SsisSaveProjectPropertiesResult> {
+    const { solution, record: rec } = this.host.requireProjectWithSolution(input.projectId)
+    const saved = await this.host.requestBackend('ssisStudio.saveProjectProperties', {
+      solutionSessionId: solution.solutionSessionId,
+      rootPath: rec.handle.canonicalRoot,
+      projectPath: rec.handle.canonicalPath,
+      projectKey: rec.projectKey,
+      ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.deploymentModel !== undefined ? { deploymentModel: input.deploymentModel } : {}),
+      ...(input.targetServerVersion !== undefined ? { targetServerVersion: input.targetServerVersion } : {}),
+      ...(input.activeConfiguration !== undefined ? { activeConfiguration: input.activeConfiguration } : {}),
+      ...(input.protectionLevel !== undefined ? { protectionLevel: input.protectionLevel } : {}),
+      ...(input.cascadeProtectionLevel !== undefined ? { cascadeProtectionLevel: input.cascadeProtectionLevel } : {}),
+      ...(input.password !== undefined ? { password: input.password } : {}),
+      ...(input.properties !== undefined ? { properties: input.properties } : {})
+    }, input.requestId)
+
+    let savedToVault: boolean | undefined
+    let vaultWarning: string | undefined
+    if (input.password && saved.properties.requiresPassword) {
+      this.host.deps.vault.rememberSessionPassword(rec.handle.id, input.password)
+      if (input.rememberInVault) {
+        try {
+          await this.host.deps.vault.set({
+            canonicalProjectPath: rec.handle.canonicalPath,
+            projectKey: rec.projectKey,
+            projectName: rec.name
+          }, input.password)
+          savedToVault = true
+        } catch (error) {
+          savedToVault = false
+          vaultWarning = error instanceof Error ? error.message : 'Project properties saved, but the password could not be stored in the vault.'
+        }
+      }
+    }
+
+    await this.host.refreshProjectSummary(rec.handle.id)
+
+    return {
+      ...saved,
+      properties: { ...saved.properties, projectId: rec.handle.id },
+      ...(savedToVault !== undefined ? { savedToVault } : {}),
+      ...(vaultWarning ? { vaultWarning } : {})
+    }
+  }
+
+  async getPackageProperties(packageId: string, requestId?: string): Promise<SsisPackagePropertiesSnapshot> {
+    const target = this.host.resolvePackageTarget(packageId)
+    const res = await this.host.requestBackend('ssisStudio.getPackageProperties', {
+      ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+      ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+      rootPath: target.canonicalRoot,
+      packagePath: target.canonicalPath
+    }, requestId)
+    return {
+      ...res,
+      packageId: target.packageId,
+      ...(target.projectId ? { projectId: target.projectId } : {}),
+      relativePath: target.relativePath
+    }
+  }
+
+  async savePackageProperties(input: SsisSavePackagePropertiesInput): Promise<SsisSavePackagePropertiesResult> {
+    const target = this.host.resolvePackageTarget(input.packageId)
+    const saved = await this.host.requestBackend('ssisStudio.savePackageProperties', {
+      ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+      ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+      rootPath: target.canonicalRoot,
+      packagePath: target.canonicalPath,
+      packageProperties: input.packageProperties,
+      ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {})
+    }, input.requestId)
+    this.host.updatePackageMetadata(target.packageId, {
+      protectionLevel: saved.properties.protectionLevel
+    })
+    return {
+      ...saved,
+      packageId: target.packageId,
+      ...(target.projectId ? { projectId: target.projectId } : {}),
+      relativePath: target.relativePath
+    }
   }
 }

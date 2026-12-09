@@ -29,6 +29,12 @@ import {
   ssisSaveProjectParamsSchema
 } from '../../shared/ssis-studio/expressions.ts'
 import {
+  ssisGetPackagePropertiesSchema,
+  ssisGetProjectPropertiesSchema,
+  ssisSavePackagePropertiesSchema,
+  ssisSaveProjectPropertiesSchema
+} from '../../shared/ssis-studio/properties.ts'
+import {
   ssisScriptDetachSchema,
   ssisScriptEnsureExternalizedSchema,
   ssisScriptInspectTargetSchema,
@@ -344,6 +350,26 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
     const input = ssisEvaluateExpressionSchema.parse(arg)
     return session.evaluateExpression(input)
   }, 'Could not evaluate SSIS expression.')
+
+  register('varia:ssis-studio-get-project-properties', async arg => {
+    const { projectId, requestId } = ssisGetProjectPropertiesSchema.parse(arg)
+    return session.getProjectProperties(projectId, requestId)
+  }, 'Could not load SSIS project properties.')
+
+  register('varia:ssis-studio-save-project-properties', async arg => {
+    const input = ssisSaveProjectPropertiesSchema.parse(arg)
+    return session.saveProjectProperties(input)
+  }, 'Could not save SSIS project properties.')
+
+  register('varia:ssis-studio-get-package-properties', async arg => {
+    const { packageId, requestId } = ssisGetPackagePropertiesSchema.parse(arg)
+    return session.getPackageProperties(packageId, requestId)
+  }, 'Could not load SSIS package properties.')
+
+  register('varia:ssis-studio-save-package-properties', async arg => {
+    const input = ssisSavePackagePropertiesSchema.parse(arg)
+    return session.savePackageProperties(input)
+  }, 'Could not save SSIS package properties.')
 
   register('varia:ssis-studio-cancel', arg => {
     const { requestIds } = ssisCancelSchema.parse(arg)

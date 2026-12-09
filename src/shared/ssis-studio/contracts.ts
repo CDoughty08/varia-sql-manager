@@ -14,11 +14,13 @@ import type { SsisStudioBlueprintsMainMethods } from './blueprints.ts'
 import type { SsisStudioDiffMainMethods } from './diff.ts'
 import type { SsisStudioPerfMainMethods } from './perf.ts'
 import type { SsisPluginEntry, SsisPluginToolProbeGroup } from './plugins.ts'
+import type { SsisStudioPropertiesMainMethods } from './properties.ts'
 
 import type {
   SsisEventHandlerDto,
   SsisExecutableDto,
   SsisLayoutSidecarDto,
+  SsisPackagePropertiesDto,
   SsisPrecedenceConstraintDto,
   SsisSavePackageGraphResult,
   SsisSavePackageLayoutResult
@@ -389,7 +391,7 @@ export interface BackendSsisStandaloneResult {
 }
 
 /** Main-only Varia.Backend RPCs on the dedicated `ssisStudio` lane. */
-export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, SsisStudioConnectionMainMethods, SsisStudioWinFormsMainMethods, SsisStudioDataFlowMainMethods, SsisStudioDeployMainMethods, SsisStudioDiagnosticsMainMethods, SsisStudioScriptMainMethods, SsisStudioSearchMainMethods, SsisStudioEnvMatrixMainMethods, SsisStudioBlueprintsMainMethods, SsisStudioDiffMainMethods, SsisStudioPerfMainMethods {
+export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, SsisStudioConnectionMainMethods, SsisStudioWinFormsMainMethods, SsisStudioDataFlowMainMethods, SsisStudioDeployMainMethods, SsisStudioDiagnosticsMainMethods, SsisStudioScriptMainMethods, SsisStudioSearchMainMethods, SsisStudioEnvMatrixMainMethods, SsisStudioBlueprintsMainMethods, SsisStudioDiffMainMethods, SsisStudioPerfMainMethods, SsisStudioPropertiesMainMethods {
   'ssisStudio.openSolution': {
     params: { readonly rootPath: string; readonly solutionPath: string }
     result: BackendSsisOpenSolutionResult
@@ -519,6 +521,7 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
       readonly dtsId: string
       readonly refId: string
       readonly protectionLevel: SsisProtectionLevel
+      readonly packageProperties: SsisPackagePropertiesDto
       readonly executables: readonly SsisExecutableDto[]
       readonly precedenceConstraints: readonly SsisPrecedenceConstraintDto[]
       readonly eventHandlers: readonly SsisEventHandlerDto[]
@@ -531,6 +534,7 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
       readonly projectKey?: string
       readonly rootPath: string
       readonly packagePath: string
+      readonly packageProperties?: SsisPackagePropertiesDto
       readonly executables: readonly SsisExecutableDto[]
       readonly precedenceConstraints: readonly SsisPrecedenceConstraintDto[]
       readonly eventHandlers: readonly SsisEventHandlerDto[]

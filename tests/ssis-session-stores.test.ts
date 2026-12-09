@@ -319,6 +319,14 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         dtsId: '{PKG-1}',
         refId: 'Package',
         protectionLevel: 'DontSaveSensitive',
+        packageProperties: {
+          objectName: 'Main',
+          dtsId: '{PKG-1}',
+          protectionLevel: 'DontSaveSensitive',
+          delayValidation: false,
+          disableEventHandlers: false,
+          propertyExpressions: []
+        },
         executables: [],
         precedenceConstraints: [],
         eventHandlers: [],
