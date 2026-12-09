@@ -1156,13 +1156,16 @@ internal static class IndexCacheCoreChecks
                     tc2.Put(g2);
                     await tightSearch.Store.Idle();
                     tightSearch.Forget("tight-2");
-                    // Fill almost the entire 256 KiB budget with an evictable saved sibling so Budget.Free < adoption estimate,
-                    // forcing the admission queue to genuinely evict filler during adoption.
-                    var filler = ManyNames(tightSearch.Budget, tightSearch.Pool, "TightFillerDb", 1100);
+                    // Fill budget with an evictable saved sibling kept below the Names cap (so background EnforceNamesCap
+                    // does not race and evict filler before pinPad is computed), then force-pin remaining free bytes so
+                    // Budget.Free < adoption estimate, forcing the admission queue to genuinely evict filler during adoption.
+                    var filler = ManyNames(tightSearch.Budget, tightSearch.Pool, "TightFillerDb", 250);
                     filler.Number = tightSearch.Store.ReadNumber();
                     tc1.Put(filler);
                     await tightSearch.Store.Idle();
                     tc1.Evict(g1, IndexLedgerTier.Names);
+                    check(filler.FullyHot && !filler.StubOnly && tightSearch.NamesCap.RecordedOverageBytes == 0,
+                        $"T-3a-2 R4 #86.6: tight-budget filler stays hot under NamesCap before adoption (hot={filler.FullyHot}, stub={filler.StubOnly}, overage={tightSearch.NamesCap.RecordedOverageBytes})");
                     var pinPad = Math.Max(0, tightSearch.Budget.Free - 2048);
                     tightSearch.Budget.Force(pinPad);
                     var rTight = await tightSearch.LoadPartAsync("tight-1", "TightAdoptDb", IndexLedgerTier.Names);

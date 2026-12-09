@@ -205,6 +205,8 @@ try {
 
   step = 'save'
   await documentVerb(job, 'Nightly', /^Save/).click()
+  await expect(job.getByRole('status').filter({ hasText: 'The job was saved.' })).toBeVisible()
+  await expect(documentVerb(job, 'Nightly', 'Save')).toBeDisabled()
   await expect.poll(async () => (await saves()).length).toBe(1)
   const writes = (await saves())[0].agentJob.steps.writes
   const written = id => { const write = writes.find(item => item.id === id); return write && [write.onSuccessAction, write.onFailAction, write.onFailStepId] }

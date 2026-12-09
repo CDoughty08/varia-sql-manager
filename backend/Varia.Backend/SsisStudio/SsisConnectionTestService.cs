@@ -526,24 +526,8 @@ internal static class SsisConnectionProjectIo
         }
     }
 
-    public static void WriteFileAtomic(string path, string content)
-    {
-        var dir = Path.GetDirectoryName(path)
-            ?? throw new SsisCoreException(SsisErrorCodes.PathViolation, "Target file directory could not be resolved.");
-        var temp = Path.Combine(dir, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
-        try
-        {
-            File.WriteAllText(temp, content, Utf8NoBom);
-            File.Move(temp, path, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temp))
-            {
-                try { File.Delete(temp); } catch { }
-            }
-        }
-    }
+    public static void WriteFileAtomic(string path, string content) =>
+        SsisAtomicFile.WriteUtf8Atomic(path, content);
 }
 
 /// <summary>

@@ -119,7 +119,7 @@ export class SsisWorkspaceLifecycleController {
       const result = unwrap(await ssis.updateSolutionMeta!(input))
       if (!this.host.isDisposed()) {
         this.host.patch({ recent: result.recent })
-        this.host.applyWorkspace(result.workspace)
+        this.host.applyWorkspace(result.workspace, { preserveRestoreSeq: true })
       }
       return result
     })
@@ -364,6 +364,7 @@ export class SsisWorkspaceLifecycleController {
         ...(closingEntireWorkspace ? {} : { packageIds: closingPackageIds })
       })) return
       await this.host.stopActiveExecutions(execScope)
+      this.bumpRestoreSeq()
 
       const ipcArgs: SsisCloseSolutionInput | undefined = closeAll
         ? { all: true }
@@ -407,7 +408,7 @@ export class SsisWorkspaceLifecycleController {
     if (!ssis) return
     await this.host.runBusy(async () => {
       const next = unwrap(await ssis.loadProject(projectId))
-      this.host.applyWorkspace(next)
+      this.host.applyWorkspace(next, { preserveRestoreSeq: true })
       await this.refreshVault()
     })
   }
@@ -433,7 +434,7 @@ export class SsisWorkspaceLifecycleController {
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
     const result = unwrap(await ssis.unlockProject(input))
     if (!this.host.isDisposed()) {
-      this.host.applyWorkspace(result.workspace)
+      this.host.applyWorkspace(result.workspace, { preserveRestoreSeq: true })
       if (result.warning) this.host.patch({ notice: result.warning })
       await this.refreshVault()
     }
@@ -445,7 +446,7 @@ export class SsisWorkspaceLifecycleController {
     if (!ssis) return
     await this.host.runBusy(async () => {
       const next = unwrap(await ssis.setStartupProject(projectId))
-      this.host.applyWorkspace(next)
+      this.host.applyWorkspace(next, { preserveRestoreSeq: true })
     })
   }
 
@@ -461,7 +462,7 @@ export class SsisWorkspaceLifecycleController {
             ? { solutionId: this.host.getSnapshot().activeSolutionId! }
             : undefined
       const next = unwrap(await ssis.trustWorkspace(arg))
-      this.host.applyWorkspace(next)
+      this.host.applyWorkspace(next, { preserveRestoreSeq: true })
     })
   }
 
@@ -477,7 +478,7 @@ export class SsisWorkspaceLifecycleController {
             ? { solutionId: this.host.getSnapshot().activeSolutionId! }
             : undefined
       const next = unwrap(await ssis.revokeTrust(arg))
-      this.host.applyWorkspace(next)
+      this.host.applyWorkspace(next, { preserveRestoreSeq: true })
     })
   }
 
@@ -549,7 +550,7 @@ export class SsisWorkspaceLifecycleController {
         }
         this.host.syncDirtyList()
       }
-      this.host.applyWorkspace(next)
+      this.host.applyWorkspace(next, { preserveRestoreSeq: true })
       await this.refreshVault()
     })
   }
@@ -575,7 +576,7 @@ export class SsisWorkspaceLifecycleController {
         }
         this.host.syncDirtyList()
       }
-      this.host.applyWorkspace(next)
+      this.host.applyWorkspace(next, { preserveRestoreSeq: true })
       await this.refreshVault()
     })
   }

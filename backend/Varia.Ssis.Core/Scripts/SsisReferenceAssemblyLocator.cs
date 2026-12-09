@@ -679,20 +679,6 @@ public static class SsisReferenceAssemblyLocator
         return path;
     }
 
-    private static void WriteAtomicBytes(string path, byte[] bytes)
-    {
-        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllBytes(temp, bytes);
-            File.Move(temp, path, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temp))
-            {
-                try { File.Delete(temp); } catch (IOException) { }
-            }
-        }
-    }
+    private static void WriteAtomicBytes(string path, byte[] bytes) =>
+        SsisAtomicFile.WriteBytesAtomic(path, bytes);
 }

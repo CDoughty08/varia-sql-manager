@@ -90,7 +90,7 @@ public static class SsisXml
             throw new SsisCoreException(SsisErrorCodes.XmlTooLarge, $"XML file exceeds the maximum allowed size ({effective.MaxCharacters} characters).");
         }
 
-        return new FileStream(resolved, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
+        return SsisAtomicFile.OpenReadShared(resolved, 65536, FileOptions.SequentialScan);
     }
 
     public static string WriteCanonical(XDocument document, bool omitXmlDeclaration = false)
