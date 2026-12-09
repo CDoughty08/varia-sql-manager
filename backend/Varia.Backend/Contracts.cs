@@ -3585,7 +3585,6 @@ internal sealed record SsisStudioTargetCapabilitiesDto(
     string Os,
     string Arch,
     string? SsisBand = null,
-    bool Supports32BitRuntime = false,
     List<string>? InstalledProviders = null,
     List<string>? InstalledExtensions = null,
     List<string>? InstalledTools = null,

@@ -781,7 +781,6 @@ public static class Program
             var policyWinFormsEnabled = new RemotePolicyConfig
             {
                 DataDirectory = temp,
-                Allow32BitRuntime = true,
                 AllowRemoteWinForms = true
             }.Validate();
 
@@ -791,7 +790,7 @@ public static class Program
             var s0Caps = CapabilityProber.Probe(policyWinFormsEnabled, session0Probe);
             Check(s0Caps.IsSession0 && !s0Caps.IsInteractiveUserSession, "Session 0 reported accurately");
             Check(s0Caps.RemoteWinFormsModes.Count == 0, "Session 0 reports zero remoteWinFormsModes");
-            Check(s0Caps.HighestSsisBand == "17.0" && s0Caps.Supports64BitRuntime && !s0Caps.Supports32BitRuntime, "SSIS bands and 64-bit reported; 32-bit accurately false without x86 host binary (H-47)");
+            Check(s0Caps.HighestSsisBand == "17.0" && s0Caps.Supports64BitRuntime, "SSIS bands and 64-bit runtime reported");
             Check(s0Caps.InstalledOleDbProviders.Contains("MSOLEDBSQL19") && s0Caps.MsdtcAvailable, "OLE DB providers and MSDTC reported");
 
             // 2. Interactive User-Session -> advertises embedded-stream!
@@ -810,7 +809,6 @@ public static class Program
             var policyWinFormsMapped = new RemotePolicyConfig
             {
                 DataDirectory = temp,
-                Allow32BitRuntime = true,
                 AllowRemoteWinForms = true,
                 MappedUserSid = "S-1-5-21-3623811015-3361044348-30300820-1001"
             }.Validate();
@@ -1138,7 +1136,6 @@ public static class Program
             new("16.0", "SQL Server 2022", true, @"C:\Program Files\Microsoft SQL Server\160\DTS"),
             new("17.0", "SQL Server 2025", true, @"C:\Program Files\Microsoft SQL Server\170\DTS")
         ];
-        public bool Probe32BitRuntimeAvailable() => true;
         public IReadOnlyList<string> ProbeOleDbProviders() => ["MSOLEDBSQL19", "Microsoft.ACE.OLEDB.16.0"];
         public IReadOnlyList<string> ProbeInstalledExtensions(IReadOnlyList<SsisBandCapability> bands) => ["Tasks/SampleCustomTask"];
         public bool ProbeMsdtcAvailable() => true;

@@ -213,7 +213,9 @@ describe('Release builds', () => {
     const ssisProject = mkdtempSync(join(tmpdir(), 'varia-ssis-host-check-'))
     try {
       mkdirSync(join(ssisProject, 'artifacts', 'ssis-host'), { recursive: true })
-      writeFileSync(join(ssisProject, 'artifacts', 'ssis-host', 'Varia.SsisHost.exe'), '')
+      writeFileSync(join(ssisProject, 'artifacts', 'ssis-host', 'Varia.SsisHost.exe'), 'MZ')
+      expect(ssisHostProblem('win32', ssisProject)).toMatch(/Varia\.SsisHost\.exe\.config/)
+      writeFileSync(join(ssisProject, 'artifacts', 'ssis-host', 'Varia.SsisHost.exe.config'), '<configuration/>')
       expect(ssisHostProblem('win32', ssisProject)).toBeNull()
     } finally { rmSync(ssisProject, { recursive: true, force: true }) }
     const { remoteHostProblem } = createRequire(import.meta.url)('../build/remote-host-check.cjs')
@@ -226,6 +228,8 @@ describe('Release builds', () => {
       writeFileSync(join(remoteProject, 'artifacts', 'remote-host', 'Varia.SsisRemoteHost.exe'), 'MZ')
       expect(remoteHostProblem('win32', remoteProject)).toMatch(/ssis-host\/Varia\.SsisHost\.exe/)
       writeFileSync(join(remoteProject, 'artifacts', 'remote-host', 'ssis-host', 'Varia.SsisHost.exe'), 'MZ')
+      expect(remoteHostProblem('win32', remoteProject)).toMatch(/ssis-host\/Varia\.SsisHost\.exe\.config/)
+      writeFileSync(join(remoteProject, 'artifacts', 'remote-host', 'ssis-host', 'Varia.SsisHost.exe.config'), '<configuration/>')
       expect(remoteHostProblem('win32', remoteProject)).toBeNull()
     } finally { rmSync(remoteProject, { recursive: true, force: true }) }
     const { ssisSdkProblem } = createRequire(import.meta.url)('../build/ssis-sdk-check.cjs')

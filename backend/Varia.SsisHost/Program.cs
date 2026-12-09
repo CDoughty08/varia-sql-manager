@@ -37,6 +37,10 @@ internal static class Program
         Console.SetOut(Console.Error);
         Console.SetIn(TextReader.Null);
 
+        var defaultBand = WindowsManagedDtsLocator.TryGetConfiguredDefaultBand();
+        if (defaultBand is not null)
+            SsisAssemblyResolver.Shared.ActivateBand(defaultBand);
+
         using var sta = new StaDispatcher();
         var host = new ProtocolHost(input, output, () => new SsisHostDispatcher(staDispatcher: sta));
         AppDomain.CurrentDomain.UnhandledException += (_, exArgs) => host.Crash(exArgs.ExceptionObject);
@@ -501,6 +505,10 @@ internal static class Program
                 }
                 else
                 {
+                    var defaultBand = WindowsManagedDtsLocator.TryGetConfiguredDefaultBand();
+                    if (defaultBand is not null)
+                        SsisAssemblyResolver.Shared.ActivateBand(defaultBand);
+
                     using var sta = new StaDispatcher();
                     var locator = new WindowsManagedDtsLocator();
                     var loader = new RuntimeAssemblyLoader(locator);

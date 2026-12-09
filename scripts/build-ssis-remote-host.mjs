@@ -32,6 +32,9 @@ export function copyBundledSsisHost(ssisHostDir, remoteHostOutputDir) {
   if (!existsSync(join(ssisHostDir, 'Varia.SsisHost.exe'))) {
     throw new Error(`Missing ${join(ssisHostDir, 'Varia.SsisHost.exe')}; build artifacts/ssis-host before staging remote-host.`)
   }
+  if (!existsSync(join(ssisHostDir, 'Varia.SsisHost.exe.config'))) {
+    throw new Error(`Missing ${join(ssisHostDir, 'Varia.SsisHost.exe.config')}; build artifacts/ssis-host before staging remote-host.`)
+  }
   const targetDir = join(remoteHostOutputDir, 'ssis-host')
   rmSync(targetDir, { recursive: true, force: true })
   mkdirSync(targetDir, { recursive: true })
