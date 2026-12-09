@@ -442,8 +442,9 @@ function SsisSemanticDiffPanel({ doc, api }: { readonly doc: SsisDocument; reado
 
 function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api: IDockviewPanelProps['api'] }) {
   const shell = useContext(SsisShellActionsContext)!
-  const { ssisDocuments } = useWorkbench()
+  const { ssisDocuments, ssisEditorGroups } = useWorkbench()
   const doc = useServiceSelector(ssisDocuments, s => s.documents.find(item => item.id === id))
+  const inPopout = useServiceSelector(ssisEditorGroups, snap => snap.groups.some(g => g.windowId !== null && g.documents.includes(id)))
   const [panelVisible, setPanelVisible] = useState(() => api.isVisible)
   useEffect(() => {
     setPanelVisible(api.isVisible)
@@ -458,7 +459,7 @@ function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api:
       projectId={doc.projectId}
       initialSubTab={doc.initialSubTab}
       navigationRequest={doc.navigationRequest}
-      active={shell.active && panelVisible}
+      active={panelVisible && (shell.active || inPopout)}
       sessionStore={ssisDocuments.packages}
     />}
     {doc.kind === 'script' && <SsisScriptPanel doc={doc} />}
