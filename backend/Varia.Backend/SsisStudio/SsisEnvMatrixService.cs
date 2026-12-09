@@ -723,7 +723,7 @@ internal sealed class SsisEnvMatrixService
         return canonicalType switch
         {
             "String" => rawValue,
-            "Boolean" => bool.TryParse(trimmed, out var b) ? b : trimmed == "1",
+            "Boolean" => bool.TryParse(trimmed, out var b) ? b : trimmed is "1" or "-1",
             "Byte" => byte.Parse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture),
             "SByte" => (short)sbyte.Parse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture),
             "Int16" => short.Parse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture),

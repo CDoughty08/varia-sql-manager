@@ -136,6 +136,32 @@ export function patchMonacoStandaloneLayoutService(code: string): string {
 }
 
 /**
+ * Patches Monaco 0.58 `platform/hover/browser/hoverService.js` so workbench tooltips mount in the target element's
+ * window body (or enclosing dialog backdrop) instead of the active editor's `.editor-host`, avoiding Dockview
+ * split-pane `overflow: hidden` clipping when hovering controls in an inactive or narrow split pane.
+ */
+export function patchMonacoHoverService(code: string): string {
+  return replaceExact(
+    code,
+    [
+      '        if (!options.container) {',
+      '            const targetElement = isHTMLElement(options.target) ? options.target : options.target.targetElements[0];',
+      '            options.container = this._layoutService.getContainer(getWindow(targetElement));',
+      '        }'
+    ].join('\n'),
+    [
+      '        if (!options.container) {',
+      '            const targetElement = isHTMLElement(options.target) ? options.target : options.target.targetElements[0];',
+      '            options.container = targetElement?.closest?.(\'[aria-modal="true"]\')?.parentElement',
+      '                ?? getWindow(targetElement).document?.body',
+      '                ?? this._layoutService.getContainer(getWindow(targetElement));',
+      '        }'
+    ].join('\n'),
+    'patchMonacoHoverService(container)'
+  )
+}
+
+/**
  * Patches Dockview 8.9.0 `main.esm.mjs` for same-renderer `about:blank` popouts: element-window resize observers and
  * animation frames, cross-realm DOM/event checks (including `isInDocument`, `allTagsNamesInclusiveOfShadowDoms`, and
  * `disableTextSelection`), per-window `Tabs` pointer-drag filtering, `PopupService` window tracking, and `groupApi.getWindow()`.
@@ -341,7 +367,8 @@ const monacoMultiWindowTargets: readonly { suffix: string; patch: (code: string)
   { suffix: '/monaco-editor/esm/vs/base/browser/dom.js', patch: patchMonacoDom },
   { suffix: '/monaco-editor/esm/vs/base/browser/domStylesheets.js', patch: patchMonacoDomStylesheets },
   { suffix: '/monaco-editor/esm/vs/editor/standalone/browser/standaloneServices.js', patch: patchMonacoStandaloneServices },
-  { suffix: '/monaco-editor/esm/vs/editor/standalone/browser/standaloneLayoutService.js', patch: patchMonacoStandaloneLayoutService }
+  { suffix: '/monaco-editor/esm/vs/editor/standalone/browser/standaloneLayoutService.js', patch: patchMonacoStandaloneLayoutService },
+  { suffix: '/monaco-editor/esm/vs/platform/hover/browser/hoverService.js', patch: patchMonacoHoverService }
 ]
 
 const dockviewMultiWindowSuffix = '/dockview-core/dist/package/main.esm.mjs'
@@ -377,6 +404,7 @@ export function patchedMonacoMultiWindow(): Plugin {
       }
       if (!/_documentHasFocus\(\)\{return\s+[\w$]+\(\)\.hasFocus\(\)\}/.test(code)) missing.push('getActiveDocument().hasFocus() in _documentHasFocus()')
       if (!/getContainer\(([\w$]+)\)\{if\(!\1\)return\s+this\.activeContainer;[\s\S]*?ownerDocument\?\.defaultView===\1/.test(code)) missing.push('targetWindow-aware StandaloneLayoutService.getContainer(targetWindow)')
+      if (!/\.closest\?\.\(["'`]\[aria-modal="true"\]["'`]\)\?\.parentElement\?\?[\w$]+\([\w$]+\)\.document\?\.body/.test(code)) missing.push('viewport-mounted HoverService container in hoverService.js')
       if (!/vscodeWindowId/.test(code) || !/\bregisterWindow\s*:\s*[\w$]+/.test(code) || !/\.addEventListener\(["'`]beforeunload["'`]|EventType\.BEFORE_UNLOAD|["'`]beforeunload["'`]/.test(code)) {
         missing.push('registerWindow window registration in dom.js')
       }

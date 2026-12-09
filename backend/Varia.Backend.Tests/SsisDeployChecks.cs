@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
 using Microsoft.Data.SqlClient;
 using Varia.Backend.Explorer;
 using Varia.Backend.Ssis;
@@ -759,6 +761,176 @@ internal static class SsisDeployChecks
             .Where(b => b.Name.Equals("bin/VariaProxyWorker.dll", StringComparison.OrdinalIgnoreCase)).ToList();
         check(dedupWorkers.Count == 1 && dedupWorkers[0].Bytes.SequenceEqual(workerV2),
             "Re-injecting a Tier B worker binary replaces existing case-insensitive BinaryItems entry without duplicates");
+
+        // Regression #12 (Issue #10): @Project.manifest normalizes COM/SSDT Boolean (-1/0/True/False) and US DateTime
+        // package parameter values to XSD-valid XmlConvert formats so ManagedDTS Project.OpenProject succeeds.
+        var (boolProjDir, boolDtproj, boolPkgPath) = ScaffoldSampleProject(root, "BoolManifestProj", includeScriptTask: false, includeTierBManifest: false);
+        var boolPkg = DtsxSerializer.Parse(File.ReadAllText(boolPkgPath));
+        boolPkg.PackageParameters.Add(new DtsxPackageParameter
+        {
+            ObjectName = "FlagNegOne",
+            DtsId = "{11111111-1111-1111-1111-111111111101}",
+            DataType = 11, // VT_BOOL -> TypeCode.Boolean (3)
+            Value = "-1",
+        });
+        boolPkg.PackageParameters.Add(new DtsxPackageParameter
+        {
+            ObjectName = "FlagZero",
+            DtsId = "{11111111-1111-1111-1111-111111111102}",
+            DataType = 11,
+            Value = "0",
+        });
+        boolPkg.PackageParameters.Add(new DtsxPackageParameter
+        {
+            ObjectName = "FlagTitleCase",
+            DtsId = "{11111111-1111-1111-1111-111111111103}",
+            DataType = 11,
+            Value = "True",
+        });
+        boolPkg.PackageParameters.Add(new DtsxPackageParameter
+        {
+            ObjectName = "CutoffDateUs",
+            DtsId = "{11111111-1111-1111-1111-111111111104}",
+            DataType = 7, // VT_DATE -> TypeCode.DateTime (16)
+            Value = "1/15/2026 12:00:00 AM",
+        });
+        boolPkg.PackageParameters.Add(new DtsxPackageParameter
+        {
+            ObjectName = "UtcTimestampPrecise",
+            DtsId = "{11111111-1111-1111-1111-111111111105}",
+            DataType = 7,
+            Value = "2026-01-15T14:30:45.123Z",
+        });
+        File.WriteAllText(boolPkgPath, DtsxSerializer.Write(boolPkg, DtsxSaveMode.CleanGit), new UTF8Encoding(false));
+
+        // Round 1 Finding #2: Also put '-1' Boolean and precise UTC DateTime into Project.params and verify
+        // staged Project.params is normalized in the .ispac without mutating the source file on disk!
+        var boolProjectParamsPath = Path.Combine(boolProjDir, "Project.params");
+        const string rawNegOneProjectParams = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <SSIS:Parameters xmlns:SSIS="www.microsoft.com/SqlServer/SSIS">
+              <SSIS:Parameter SSIS:Name="ProjectFlagNegOne">
+                <SSIS:Properties>
+                  <SSIS:Property SSIS:Name="ID">{22222222-2222-2222-2222-222222222201}</SSIS:Property>
+                  <SSIS:Property SSIS:Name="CreationName" />
+                  <SSIS:Property SSIS:Name="Description" />
+                  <SSIS:Property SSIS:Name="IncludeInDebugDump">0</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Required">0</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Sensitive">0</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Value">-1</SSIS:Property>
+                  <SSIS:Property SSIS:Name="DataType">3</SSIS:Property>
+                </SSIS:Properties>
+              </SSIS:Parameter>
+              <SSIS:Parameter SSIS:Name="ProjectCutoffUtc">
+                <SSIS:Properties>
+                  <SSIS:Property SSIS:Name="ID">{22222222-2222-2222-2222-222222222202}</SSIS:Property>
+                  <SSIS:Property SSIS:Name="CreationName" />
+                  <SSIS:Property SSIS:Name="Description" />
+                  <SSIS:Property SSIS:Name="IncludeInDebugDump">0</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Required">0</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Sensitive">0</SSIS:Property>
+                  <SSIS:Property SSIS:Name="Value">2026-01-15T14:30:45.123Z</SSIS:Property>
+                  <SSIS:Property SSIS:Name="DataType">16</SSIS:Property>
+                </SSIS:Properties>
+              </SSIS:Parameter>
+            </SSIS:Parameters>
+            """;
+        File.WriteAllText(boolProjectParamsPath, rawNegOneProjectParams, new UTF8Encoding(false));
+
+        using (var boolStream = new MemoryStream())
+        {
+            IspacBuilder.BuildToStream(new IspacBuildRequest(root, boolDtproj, Configuration: "Validation", ProtectionLevelOverride: SsisProtectionLevel.ServerStorage), boolStream);
+            boolStream.Position = 0;
+            using var zip = new ZipArchive(boolStream, ZipArchiveMode.Read);
+            var manifestEntry = zip.GetEntry(IspacLimits.ProjectManifestEntryName)!;
+            using var mr = new StreamReader(manifestEntry.Open(), Encoding.UTF8);
+            var manifestDoc = XDocument.Parse(mr.ReadToEnd());
+            var paramValues = manifestDoc.Descendants()
+                .Where(e => e.Name.LocalName == "Parameter")
+                .ToDictionary(
+                    e => e.Attributes().First(a => a.Name.LocalName == "Name").Value,
+                    e => e.Descendants().First(p => p.Name.LocalName == "Property" && p.Attributes().Any(a => a.Name.LocalName == "Name" && a.Value == "Value")).Value,
+                    StringComparer.Ordinal);
+            check(paramValues["FlagNegOne"] == "true" && XmlConvert.ToBoolean(paramValues["FlagNegOne"]),
+                $"@Project.manifest normalized Boolean '-1' to XSD 'true' (got '{paramValues["FlagNegOne"]}')");
+            check(paramValues["FlagZero"] == "false" && !XmlConvert.ToBoolean(paramValues["FlagZero"]),
+                $"@Project.manifest normalized Boolean '0' to XSD 'false' (got '{paramValues["FlagZero"]}')");
+            check(paramValues["FlagTitleCase"] == "true" && XmlConvert.ToBoolean(paramValues["FlagTitleCase"]),
+                $"@Project.manifest normalized Boolean 'True' to XSD 'true' (got '{paramValues["FlagTitleCase"]}')");
+            var parsedDt = XmlConvert.ToDateTime(paramValues["CutoffDateUs"], XmlDateTimeSerializationMode.RoundtripKind);
+            check(parsedDt.Year == 2026 && parsedDt.Month == 1 && parsedDt.Day == 15,
+                $"@Project.manifest normalized US DateTime to XSD ISO-8601 (got '{paramValues["CutoffDateUs"]}')");
+            check(paramValues["UtcTimestampPrecise"] == "2026-01-15T14:30:45.123Z",
+                $"@Project.manifest preserves DateTime fractional seconds and UTC 'Z' (got '{paramValues["UtcTimestampPrecise"]}')");
+
+            var stagedParamsEntry = zip.GetEntry("Project.params")!;
+            using var ppr = new StreamReader(stagedParamsEntry.Open(), Encoding.UTF8);
+            var stagedParamsDoc = XDocument.Parse(ppr.ReadToEnd());
+            var stagedProjParams = stagedParamsDoc.Descendants()
+                .Where(e => e.Name.LocalName == "Parameter")
+                .ToDictionary(
+                    e => e.Attributes().First(a => a.Name.LocalName == "Name").Value,
+                    e => e.Descendants().First(p => p.Name.LocalName == "Property" && p.Attributes().Any(a => a.Name.LocalName == "Name" && a.Value == "Value")).Value,
+                    StringComparer.Ordinal);
+            check(stagedProjParams["ProjectFlagNegOne"] == "true" && XmlConvert.ToBoolean(stagedProjParams["ProjectFlagNegOne"]),
+                $"Staged Project.params normalized Boolean '-1' to XSD 'true' (got '{stagedProjParams["ProjectFlagNegOne"]}')");
+            check(stagedProjParams["ProjectCutoffUtc"] == "2026-01-15T14:30:45.123Z",
+                $"Staged Project.params preserved fractional UTC timestamp (got '{stagedProjParams["ProjectCutoffUtc"]}')");
+            check(File.ReadAllText(boolProjectParamsPath).Contains(">\n", StringComparison.Ordinal) || File.ReadAllText(boolProjectParamsPath).Contains(">-1<", StringComparison.Ordinal),
+                "Disk source Project.params was not mutated during .ispac normalization");
+        }
+
+        // Regression #13 (Issue #7): IspacBuilder.BuildToStream preserves DPAPI UserKey payloads ONLY when AllowUserKeyForLocalHost is true.
+        var (ukDir, ukDtproj, ukPkgPath) = ScaffoldSampleProject(root, "UserKeyLocalProj", includeScriptTask: false, includeTierBManifest: false);
+        var ukDtprojXml = File.ReadAllText(ukDtproj).Replace("DontSaveSensitive", "EncryptSensitiveWithUserKey");
+        File.WriteAllText(ukDtproj, ukDtprojXml, new UTF8Encoding(false));
+        const string ukDpapiPkgXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:ObjectName="DailyLoad" DTS:DTSID="{99999999-9999-9999-9999-999999999991}" DTS:ProtectionLevel="1">
+              <DTS:Property DTS:Name="PackageFormatVersion">8</DTS:Property>
+              <DTS:PackageParameters>
+                <DTS:PackageParameter DTS:DataType="8" DTS:DTSID="{99999999-9999-9999-9999-999999999992}" DTS:ObjectName="ApiKey" DTS:Sensitive="True">
+                  <DTS:Property DTS:DataType="8" DTS:Name="ParameterValue" DTS:Sensitive="1"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>DPAPI_BLOB_PRESERVED</CipherValue></CipherData></EncryptedData></DTS:Property>
+                </DTS:PackageParameter>
+              </DTS:PackageParameters>
+            </DTS:Executable>
+            """;
+        File.WriteAllText(ukPkgPath, ukDpapiPkgXml, new UTF8Encoding(false));
+        check(ExpectError(() =>
+        {
+            using var blockedMs = new MemoryStream();
+            IspacBuilder.BuildToStream(new IspacBuildRequest(root, ukDtproj, Configuration: "Validation", ProtectionLevelOverride: null), blockedMs);
+        }, SsisCryptoErrorCodes.UnsupportedProtectionLevel),
+            "IspacBuilder.BuildToStream fails closed on UserKey by default (AllowUserKeyForLocalHost=false)");
+
+        using (var ukMs = new MemoryStream())
+        {
+            IspacBuilder.BuildToStream(new IspacBuildRequest(root, ukDtproj, Configuration: "Validation", ProtectionLevelOverride: null, AllowUserKeyForLocalHost: true), ukMs);
+            ukMs.Position = 0;
+            using var ukZip = new ZipArchive(ukMs, ZipArchiveMode.Read);
+            using var pr = new StreamReader(ukZip.GetEntry("DailyLoad.dtsx")!.Open(), Encoding.UTF8);
+            var stagedUkPkg = pr.ReadToEnd();
+            check(stagedUkPkg.Contains("DPAPI_BLOB_PRESERVED") && stagedUkPkg.Contains("DTS:ProtectionLevel=\"1\""),
+                "IspacBuilder.BuildToStream with AllowUserKeyForLocalHost=true preserves DPAPI EncryptedData intact");
+        }
+
+        // Regression #14 (Round 1 Finding #6): Mixed-level project (.dtproj DontSaveSensitive + .dtsx DPAPI payload)
+        // with AllowUserKeyForLocalHost=true promotes @Project.manifest ProtectionLevel to EncryptSensitiveWithUserKey!
+        var (mixedDir, mixedDtproj, mixedPkgPath) = ScaffoldSampleProject(root, "MixedLevelDpapiProj", includeScriptTask: false, includeTierBManifest: false);
+        File.WriteAllText(mixedPkgPath, ukDpapiPkgXml, new UTF8Encoding(false));
+        using (var mixedMs = new MemoryStream())
+        {
+            IspacBuilder.BuildToStream(new IspacBuildRequest(root, mixedDtproj, Configuration: "Validation", ProtectionLevelOverride: SsisProtectionLevel.ServerStorage, AllowUserKeyForLocalHost: true), mixedMs);
+            mixedMs.Position = 0;
+            using var mixedZip = new ZipArchive(mixedMs, ZipArchiveMode.Read);
+            using var mmr = new StreamReader(mixedZip.GetEntry(IspacLimits.ProjectManifestEntryName)!.Open(), Encoding.UTF8);
+            var mixedManifestXml = mmr.ReadToEnd();
+            check(mixedManifestXml.Contains("SSIS:ProtectionLevel=\"EncryptSensitiveWithUserKey\"", StringComparison.Ordinal),
+                $"Mixed-level DPAPI .ispac promotes @Project.manifest ProtectionLevel to EncryptSensitiveWithUserKey");
+        }
+        _ = mixedDir;
+        _ = boolProjDir;
+        _ = ukDir;
         _ = projDir;
         _ = tierBDir;
         _ = json;

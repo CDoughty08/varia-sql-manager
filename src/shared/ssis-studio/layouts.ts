@@ -1,0 +1,125 @@
+import {
+  createLayoutStateParser,
+  createWorkspaceLayoutSchema,
+  maxLayoutFileBytes,
+  maxLayoutStateBytes,
+  mergeHiddenPopoutLayout as mergeHiddenPopoutLayoutGeneric,
+  positiveLayoutSize,
+  withoutHeaderState as withoutHeaderStateGeneric,
+  type GenericLayoutLoad,
+  type GenericLayoutState,
+  type GenericPopoutLayout,
+  type GenericSavedLayout,
+  type GenericWorkspaceLayout
+} from '../dock-layout-schema'
+
+export const ssisPaneIds = ['solutionExplorer', 'editor', 'variables', 'search'] as const
+export type SsisPaneId = typeof ssisPaneIds[number]
+export const isSsisPaneId = (id: string): id is SsisPaneId => (ssisPaneIds as readonly string[]).includes(id)
+
+export const ssisPopoutPaneIds = ['solutionExplorer', 'variables', 'search'] as const
+export type SsisPopoutPaneId = typeof ssisPopoutPaneIds[number]
+export const isSsisPopoutPane = (id: string): id is SsisPopoutPaneId => (ssisPopoutPaneIds as readonly string[]).includes(id)
+
+export const ssisPaneTitles: Record<SsisPaneId, string> = {
+  solutionExplorer: 'Solution Explorer',
+  editor: 'SSIS Editor',
+  variables: 'Variables',
+  search: 'Find in Solution'
+}
+
+export type SsisPopoutLayout = GenericPopoutLayout<SsisPopoutPaneId>
+export type SsisWorkspaceLayout = GenericWorkspaceLayout<SsisPopoutPaneId>
+export type SsisSavedLayout = GenericSavedLayout<SsisWorkspaceLayout>
+export type SsisLayoutState = GenericLayoutState<SsisWorkspaceLayout, 1>
+export type SsisLayoutLoad = GenericLayoutLoad<SsisLayoutState>
+
+const { parseLayout } = createWorkspaceLayoutSchema({
+  paneIds: ssisPaneIds,
+  popoutPaneIds: ssisPopoutPaneIds,
+  paneTitles: ssisPaneTitles,
+  maxFileBytes: maxLayoutFileBytes,
+  errorPrefix: 'Invalid or unsupported SSIS Studio layout'
+})
+
+export function parseSsisLayout(value: unknown): SsisWorkspaceLayout {
+  return parseLayout(value)
+}
+
+const stateParser = createLayoutStateParser({
+  version: 1 as const,
+  fileKind: 'varia-ssis-layout' as const,
+  parseLayout: parseSsisLayout,
+  maxStateBytes: maxLayoutStateBytes,
+  maxFileBytes: maxLayoutFileBytes,
+  invalidFileError: 'Invalid or unsupported Varia SSIS Studio layout file.'
+})
+
+export const emptySsisLayoutState = (): SsisLayoutState => stateParser.emptyState()
+export const parseSsisLayoutState = (value: unknown): SsisLayoutState => stateParser.parseState(value)
+export const ssisLayoutFile = (layout: SsisWorkspaceLayout) => stateParser.formatFile(layout)
+export const parseSsisLayoutFile = (value: unknown): SsisWorkspaceLayout => stateParser.parseFile(value)
+
+/**
+ * Default SSIS Studio outer layout: Solution Explorer on the left (278 px), SSIS Editor on the right.
+ * Variables and Find in Solution open on demand below the editor (240 px).
+ */
+export function defaultSsisLayout(width: number, height: number): SsisWorkspaceLayout {
+  const effectiveWidth = positiveLayoutSize(width) ?? 800
+  const effectiveHeight = positiveLayoutSize(height) ?? 600
+  const explorerWidth = Math.min(278, Math.max(200, effectiveWidth - 320))
+  const editorWidth = Math.max(320, effectiveWidth - explorerWidth)
+  return parseSsisLayout({
+    grid: {
+      width: effectiveWidth,
+      height: effectiveHeight,
+      orientation: 'HORIZONTAL',
+      root: {
+        type: 'branch',
+        size: effectiveHeight,
+        data: [
+          { type: 'leaf', size: explorerWidth, data: { id: '2', views: ['solutionExplorer'], activeView: 'solutionExplorer' } },
+          { type: 'leaf', size: editorWidth, data: { id: '1', views: ['editor'], activeView: 'editor' } }
+        ]
+      }
+    },
+    panels: {
+      editor: {
+        id: 'editor',
+        contentComponent: 'workbench',
+        title: ssisPaneTitles.editor,
+        renderer: 'always',
+        minimumWidth: 320,
+        minimumHeight: 180
+      },
+      solutionExplorer: {
+        id: 'solutionExplorer',
+        contentComponent: 'workbench',
+        title: ssisPaneTitles.solutionExplorer,
+        renderer: 'always',
+        minimumWidth: 200,
+        minimumHeight: 100
+      }
+    },
+    activeGroup: '1'
+  })
+}
+
+/** Single-panel docked outer groups hide their tab header unless Window › Panel Tabs is enabled. */
+export function ssisHidesHeader(group: { readonly location: string; readonly panels: readonly string[] }, panelTabs: boolean): boolean {
+  return !panelTabs && group.location === 'grid' && group.panels.length === 1
+}
+
+export function ssisDockReference<T extends { readonly id: string; readonly location: string }>(id: SsisPaneId, panels: readonly T[]): T | undefined {
+  const docked = panels.filter(panel => panel.id !== id && panel.location === 'grid')
+  const preferred = id === 'editor' ? 'solutionExplorer' : 'editor'
+  return docked.find(panel => panel.id === preferred) ?? docked[0]
+}
+
+export function withoutSsisHeaderState(layout: SsisWorkspaceLayout): SsisWorkspaceLayout {
+  return withoutHeaderStateGeneric(layout)
+}
+
+export function mergeHiddenSsisPopoutLayout(current: SsisWorkspaceLayout, popped: readonly SsisPopoutLayout[]): SsisWorkspaceLayout {
+  return mergeHiddenPopoutLayoutGeneric(current, popped, parseSsisLayout)
+}

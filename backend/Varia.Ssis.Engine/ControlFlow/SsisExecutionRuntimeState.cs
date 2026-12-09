@@ -883,7 +883,7 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
                 {
                     var trimmed = sBool.Trim();
                     if (bool.TryParse(trimmed, out var pb)) return pb;
-                    if (trimmed == "1") return true;
+                    if (trimmed is "1" or "-1") return true;
                     if (trimmed == "0") return false;
                     throw new FormatException($"Cannot parse '{sBool}' as DT_BOOL.");
                 }

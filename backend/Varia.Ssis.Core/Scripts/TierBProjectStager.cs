@@ -538,7 +538,14 @@ public static class TierBProjectStager
                         {
                             switch (typeCode)
                             {
-                                case TypeCode.Boolean: return Convert.ToBoolean(value, CultureInfo.InvariantCulture);
+                                case TypeCode.Boolean:
+                                    if (value is string bs)
+                                    {
+                                        var bt = bs.Trim();
+                                        if (bt == "-1" || bt == "1") return true;
+                                        if (bt == "0") return false;
+                                    }
+                                    return Convert.ToBoolean(value, CultureInfo.InvariantCulture);
                                 case TypeCode.SByte: return Convert.ToSByte(value, CultureInfo.InvariantCulture);
                                 case TypeCode.Byte: return Convert.ToByte(value, CultureInfo.InvariantCulture);
                                 case TypeCode.Int16: return Convert.ToInt16(value, CultureInfo.InvariantCulture);
@@ -1232,7 +1239,14 @@ public static class TierBProjectStager
                         {
                             switch (varEnumDataType)
                             {
-                                case 11: return Convert.ToBoolean(value, CultureInfo.InvariantCulture); // VT_BOOL
+                                case 11: // VT_BOOL
+                                    if (value is string bcs)
+                                    {
+                                        var bct = bcs.Trim();
+                                        if (bct == "-1" || bct == "1") return true;
+                                        if (bct == "0") return false;
+                                    }
+                                    return Convert.ToBoolean(value, CultureInfo.InvariantCulture);
                                 case 16: return Convert.ToSByte(value, CultureInfo.InvariantCulture); // VT_I1
                                 case 17: return Convert.ToByte(value, CultureInfo.InvariantCulture); // VT_UI1
                                 case 2: return Convert.ToInt16(value, CultureInfo.InvariantCulture); // VT_I2

@@ -431,6 +431,9 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     muted: colors.descriptionForeground, border: colors['panel.border'], accent: colors.focusBorder, warning: colors.warningForeground }), [colors])
   const paletteRef = useRef(palette)
   paletteRef.current = palette
+  const liveRunning = Boolean(live?.running)
+  const liveRunningRef = useRef(liveRunning)
+  liveRunningRef.current = liveRunning
   // The canvas is created after an asynchronous import, so it reads the preferences current at that moment.
   const canvasPreferences = useRef({ minimap, flow, collapsed, matchedIds })
   canvasPreferences.current = { minimap, flow, collapsed, matchedIds }
@@ -445,11 +448,13 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
         select: id => selection.current(id), hover: setHovered,
         minimap: canvasPreferences.current.minimap, rowFlow: canvasPreferences.current.flow, collapsed: canvasPreferences.current.collapsed, matchedIds: canvasPreferences.current.matchedIds,
         cameraChanged: value => { camera.current = value; notifyZoom(value.scale); events.current.onCameraChanged?.(value); navigationRef.current?.cameraChanged?.(value) }, failed: () => setGpuFailed(true) })
+      canvas.current.setLiveTelemetry?.(liveRunningRef.current)
       canvas.current.select(latest.current.selected, revealPending.current)
       revealPending.current = false
     }).catch(() => { if (!disposed) setGpuFailed(true) })
     return () => { disposed = true; canvas.current?.dispose(); canvas.current = undefined }
   }, [identity, scope, graphActive, retry, hasLayout])
+  useEffect(() => { canvas.current?.setLiveTelemetry?.(liveRunning) }, [liveRunning])
   useEffect(() => {
     if (!content.layout || !canvas.current) return
     canvas.current.setLayout(content.layout, layoutRef.current.statements)

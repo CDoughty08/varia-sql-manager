@@ -46,7 +46,32 @@ public static class SsisXml
     public static XDocument LoadFile(string rootPath, string candidatePath, SsisXmlLimits? limits = null)
     {
         var resolved = SsisPathGuard.ResolveContainedPath(rootPath, candidatePath);
+        return LoadResolvedFile(resolved, limits);
+    }
+
+    public static XDocument LoadFileFromCanonicalRoot(
+        string canonicalRoot,
+        string candidatePath,
+        SsisXmlLimits? limits = null,
+        bool canonicalizeRegularSegments = true)
+    {
+        var resolved = SsisPathGuard.ResolveContainedFromCanonicalRoot(
+            canonicalRoot,
+            candidatePath,
+            allowRoot: false,
+            canonicalizeRegularSegments: canonicalizeRegularSegments);
+        return LoadResolvedFile(resolved, limits);
+    }
+
+    internal static XDocument LoadResolvedFile(string resolved, SsisXmlLimits? limits = null)
+    {
         var effective = ValidateLimits(limits);
+        using var stream = OpenRegularXmlFile(resolved, effective);
+        return Load(stream, effective);
+    }
+
+    internal static FileStream OpenRegularXmlFile(string resolved, SsisXmlLimits effective)
+    {
         var info = new FileInfo(resolved);
         if (!info.Exists)
         {
@@ -65,8 +90,7 @@ public static class SsisXml
             throw new SsisCoreException(SsisErrorCodes.XmlTooLarge, $"XML file exceeds the maximum allowed size ({effective.MaxCharacters} characters).");
         }
 
-        using var stream = new FileStream(resolved, FileMode.Open, FileAccess.Read, FileShare.Read);
-        return Load(stream, effective);
+        return new FileStream(resolved, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
     }
 
     public static string WriteCanonical(XDocument document, bool omitXmlDeclaration = false)
@@ -105,7 +129,7 @@ public static class SsisXml
         return new XDocument(new XDeclaration("1.0", "utf-8", null), root);
     }
 
-    private static SsisXmlLimits ValidateLimits(SsisXmlLimits? limits)
+    internal static SsisXmlLimits ValidateLimits(SsisXmlLimits? limits)
     {
         var effective = limits ?? SsisXmlLimits.Default;
         if (effective.MaxCharacters <= 0)
@@ -123,7 +147,12 @@ public static class SsisXml
         return effective;
     }
 
-    private static XDocument LoadCore(TextReader textReader, SsisXmlLimits limits)
+    internal static void ReadWithHardenedXmlReader(
+        TextReader textReader,
+        SsisXmlLimits limits,
+        Action<XmlReader> consume,
+        bool ignoreWhitespace = false,
+        bool ignoreComments = false)
     {
         var settings = new XmlReaderSettings
         {
@@ -132,9 +161,9 @@ public static class SsisXml
             MaxCharactersInDocument = limits.MaxCharacters,
             MaxCharactersFromEntities = limits.MaxCharactersFromEntities,
             CheckCharacters = true,
-            IgnoreComments = false,
-            IgnoreProcessingInstructions = false,
-            IgnoreWhitespace = false,
+            IgnoreComments = ignoreComments,
+            IgnoreProcessingInstructions = ignoreComments,
+            IgnoreWhitespace = ignoreWhitespace,
             CloseInput = false,
         };
 
@@ -143,7 +172,7 @@ public static class SsisXml
             using var boundedText = new BoundedXmlTextReader(textReader, limits.MaxCharacters);
             using var inner = XmlReader.Create(boundedText, settings);
             using var bounded = new DepthBoundedXmlReader(inner, limits.MaxDepth);
-            return XDocument.Load(bounded, LoadOptions.None);
+            consume(bounded);
         }
         catch (SsisCoreException)
         {
@@ -153,6 +182,16 @@ public static class SsisXml
         {
             throw new SsisCoreException(SsisErrorCodes.InvalidXml, "XML document is malformed: " + error.Message, error);
         }
+    }
+
+    private static XDocument LoadCore(TextReader textReader, SsisXmlLimits limits)
+    {
+        XDocument? loaded = null;
+        ReadWithHardenedXmlReader(
+            textReader,
+            limits,
+            reader => loaded = XDocument.Load(reader, LoadOptions.None));
+        return loaded!;
     }
 
     private sealed class Utf8StringWriter(StringBuilder builder) : StringWriter(builder)

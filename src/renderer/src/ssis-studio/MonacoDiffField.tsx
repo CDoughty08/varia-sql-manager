@@ -7,6 +7,7 @@ import { ssisDiffLanguages, type SsisDiffLanguage } from '../../../shared/ssis-s
 import { typeScale } from '../../../shared/theme/metrics'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { editorFontFamily } from '../fonts'
+import { observeResize, windowOf } from '../core/windows'
 import Icon from '../Icon'
 
 const LANGUAGE_LABELS: Readonly<Record<SsisDiffLanguage, string>> = {
@@ -30,6 +31,7 @@ export interface MonacoDiffFieldProps {
   readonly afterLabel?: string
   readonly height?: number
   readonly ariaLabel?: string
+  readonly visible?: boolean
   readonly onClose?: () => void
   readonly closeLabel?: string
 }
@@ -45,6 +47,7 @@ export default function MonacoDiffField({
   afterLabel,
   height = 280,
   ariaLabel = 'Semantic property diff',
+  visible = true,
   onClose,
   closeLabel = 'Close Monaco diff'
 }: MonacoDiffFieldProps) {
@@ -71,6 +74,19 @@ export default function MonacoDiffField({
   useEffect(() => {
     setLocalOverride(undefined)
   }, [detectedLanguage, title])
+
+  // Re-layout embedded Monaco diff editor when returning from an inactive tab or workspace layer.
+  useEffect(() => {
+    if (!visible) return
+    const view = hostRef.current ? windowOf(hostRef.current) : window
+    const frame = typeof view.requestAnimationFrame === 'function'
+      ? view.requestAnimationFrame(() => { diffEditorRef.current?.layout() })
+      : null
+    if (frame === null) diffEditorRef.current?.layout()
+    return () => {
+      if (frame !== null && typeof view.cancelAnimationFrame === 'function') view.cancelAnimationFrame(frame)
+    }
+  }, [visible])
 
   const hostRef = useRef<HTMLDivElement | null>(null)
   const diffEditorRef = useRef<Monaco.editor.IStandaloneDiffEditor | null>(null)
@@ -113,7 +129,7 @@ export default function MonacoDiffField({
       renderSideBySide: sideBySideRef.current,
       enableSplitViewResizing: true,
       ignoreTrimWhitespace: false,
-      automaticLayout: true,
+      automaticLayout: false,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       wordWrap: 'on',
@@ -139,17 +155,11 @@ export default function MonacoDiffField({
         })
       : undefined
 
-    const ownerWin = container.ownerDocument.defaultView
-    const ResizeObs = ownerWin?.ResizeObserver ?? globalThis.ResizeObserver
-    let resizeObserver: ResizeObserver | undefined
-    if (typeof ResizeObs === 'function') {
-      resizeObserver = new ResizeObs(() => { diffEditor.layout() })
-      resizeObserver.observe(container)
-    }
+    const resizeObserver = observeResize(container, () => { diffEditor.layout?.() })
 
     return () => {
       unsubscribeOptions?.()
-      resizeObserver?.disconnect()
+      resizeObserver.dispose()
       try {
         diffEditor.setModel(null)
       } catch {

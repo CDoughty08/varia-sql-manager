@@ -67,6 +67,52 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
         }
     }
 
+    /// <summary>
+    /// Verifies and decrypts all encrypted elements inside an isolated XML fragment (such as a single
+    /// <c>&lt;EncryptedData&gt;</c> or <c>Salt</c>+<c>IV</c> leaf scanned by <see cref="DtsxHeaderScanner"/>)
+    /// with full parity to <see cref="DecryptPackageXml"/> (including DPAPI and UserKey rejection) without
+    /// materializing the surrounding package DOM.
+    /// </summary>
+    internal void VerifyEncryptedSubtree(
+        XElement subtree,
+        ReadOnlySpan<char> password,
+        bool hasExplicitProtectionLevel = false,
+        SsisProtectionLevel protectionLevel = SsisProtectionLevel.EncryptSensitiveWithPassword)
+    {
+        ArgumentNullException.ThrowIfNull(subtree);
+        if (hasExplicitProtectionLevel
+            && protectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+        {
+            throw new SsisCoreException(
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                "Package protection level is not password-based.");
+        }
+
+        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        try
+        {
+            var wrapper = new XElement("Wrapper", new XElement(subtree));
+            if (HasDpapiEncryptedMarker(wrapper))
+            {
+                throw new SsisCoreException(
+                    SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                    "Package uses DPAPI UserKey encryption, which is not supported by password crypto.");
+            }
+            if (passwordUtf8.Length == 0)
+            {
+                throw new SsisCoreException(
+                    SsisCryptoErrorCodes.InvalidPassword,
+                    "SSIS protection password cannot be empty.");
+            }
+
+            DecryptNestedPackageElements(wrapper, passwordUtf8);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordUtf8);
+        }
+    }
+
     private string DecryptPackageXmlCore(string encryptedPackageXml, ReadOnlySpan<byte> passwordUtf8)
     {
         var doc = SsisXml.Parse(encryptedPackageXml, _xmlLimits);
@@ -1923,8 +1969,12 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
             a.Name.LocalName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase) && IsSensitiveTrue(a.Value));
     }
 
-    private static bool IsSensitiveTrue(string? value) =>
-        value is not null && (value == "1" || value.Equals("True", StringComparison.OrdinalIgnoreCase));
+    private static bool IsSensitiveTrue(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var trimmed = value.Trim();
+        return trimmed is "1" or "-1" || trimmed.Equals("True", StringComparison.OrdinalIgnoreCase);
+    }
 
     private static string? FindLocalAttribute(XElement element, string localName) =>
         element.Attributes().FirstOrDefault(a => a.Name.LocalName == localName)?.Value;

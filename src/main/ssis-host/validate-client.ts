@@ -7,6 +7,7 @@ import {
   type SsisDiagnosticItem,
   type SsisValidatePackageResult
 } from '../../shared/ssis-studio/diagnostics.ts'
+import { SsisHostError } from './errors'
 import type { SsisHostRequestOptions } from './supervisor'
 
 /**
@@ -34,6 +35,7 @@ export interface HostValidateStandaloneParams {
   readonly targetBand: SsisHostTargetBand
   readonly packageXml: string
   readonly packagePassword?: string
+  readonly allowUserKey?: boolean
 }
 
 export interface HostValidateProjectParams {
@@ -44,6 +46,7 @@ export interface HostValidateProjectParams {
   readonly targetBand: SsisHostTargetBand
   readonly ispacBytes: Uint8Array
   readonly packagePassword?: string
+  readonly allowUserKey?: boolean
 }
 
 export interface SsisHostValidateClientDeps {
@@ -96,6 +99,7 @@ export class SsisHostValidateClient {
           kind: 'package',
           stageId: staged.stageId,
           ...(params.packagePassword ? { packagePassword: params.packagePassword } : {}),
+          ...(params.allowUserKey ? { allowUserKey: true } : {}),
           targetBand: effectiveBand
         }
       } else {
@@ -104,6 +108,7 @@ export class SsisHostValidateClient {
           kind: 'package',
           packageXmlBase64: xmlBytes.toString('base64'),
           ...(params.packagePassword ? { packagePassword: params.packagePassword } : {}),
+          ...(params.allowUserKey ? { allowUserKey: true } : {}),
           targetBand: effectiveBand
         }
       }
@@ -142,6 +147,7 @@ export class SsisHostValidateClient {
         stageId: staged.stageId,
         packageEntryName: params.packageEntryName,
         ...(params.packagePassword ? { packagePassword: params.packagePassword } : {}),
+        ...(params.allowUserKey ? { allowUserKey: true } : {}),
         targetBand: effectiveBand
       }, {
         generation: staged.generation,
@@ -189,6 +195,9 @@ export class SsisHostValidateClient {
     try {
       probeResult = await host.probe(targetBand)
     } catch (error) {
+      if (error instanceof SsisHostError && error.code === 'SSIS_HOST_BAND_BUSY') {
+        throw error
+      }
       const detail = error instanceof Error && error.message ? error.message : 'Varia.SsisHost could not be started.'
       return {
         ok: false,

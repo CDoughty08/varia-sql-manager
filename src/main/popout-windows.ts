@@ -134,8 +134,19 @@ const teardownMs = 500
 
 type TrackedWindowKind = 'panel' | 'editor' | 'dialog'
 
+interface TrackedWindow<W> {
+  window: W
+  activation: UserActivation
+  focusSeq: number
+  zSeq: number
+  kind: TrackedWindowKind
+  name?: string
+  dialog?: DialogWindowKind
+  parentId?: number
+}
+
 export class PopoutWindows<W extends PopoutWindow<W>> {
-  private readonly windows = new Map<number, { window: W; activation: UserActivation; focusSeq: number; zSeq: number; kind: TrackedWindowKind; name?: string; dialog?: DialogWindowKind }>()
+  private readonly windows = new Map<number, TrackedWindow<W>>()
   /** When each allowed panel popout that Electron has not created yet was allowed: they count against the panel limit. */
   private panelPending: number[] = []
   /** When each allowed OS query popout that Electron has not created yet was allowed: they count against the editor limit. */
@@ -168,7 +179,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     parentFocusSeq?(): number
     /** While true (quit/session-end in progress before approval), hold OS close on popouts so they do not collapse into Main before session capture. */
     holdClose?(): boolean
-    /** Optional OS window icon path (used on Linux where BrowserWindows do not inherit an executable icon). */
+    /** Optional OS window icon path (used on Windows and Linux for main, popout and dialog windows). */
     readonly icon?: string
   }) {}
   private now(): number { return this.options.now?.() ?? Date.now() }
@@ -253,17 +264,33 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     }
     const id = window.id
     const seq = nextActivationSequence()
-    const tracked = { window, activation, focusSeq: window.isFocused() ? seq : 0, zSeq: seq, kind, ...name !== undefined && (anyPopoutWindowName(name) || dialog) ? { name } : {}, ...dialog ? { dialog } : {} }
+    const parentId = dialog ? this.resolveDialogParentId(window) : undefined
+    const tracked: TrackedWindow<W> = {
+      window,
+      activation,
+      focusSeq: window.isFocused() ? seq : 0,
+      zSeq: seq,
+      kind,
+      ...name !== undefined && (anyPopoutWindowName(name) || dialog) ? { name } : {},
+      ...dialog ? { dialog } : {},
+      ...parentId !== undefined ? { parentId } : {}
+    }
     this.windows.set(id, tracked)
     window.on('focus', () => { tracked.focusSeq = nextActivationSequence(); tracked.zSeq = tracked.focusSeq })
     window.on('restore', () => { tracked.zSeq = nextActivationSequence() })
     window.on('show', () => { tracked.zSeq = nextActivationSequence() })
     if (kind !== 'dialog') {
-      window.on('close', event => { if (this.options.holdClose?.() || this.hasAttachedDialog(window)) event.preventDefault() })
+      window.on('close', event => {
+        if (this.options.holdClose?.() || this.hasAttachedDialog(window)) {
+          event.preventDefault()
+          return
+        }
+        this.detachChildDialogs(id)
+      })
     }
     const contents = window.webContents
     if (dialog) {
-      const parent = this.options.parent?.()
+      const parent = (parentId !== undefined ? this.windows.get(parentId)?.window : undefined) ?? this.options.parent?.()
       if (parent && !parent.isDestroyed()) window.setParentWindow?.(parent)
       // The OS picks the next window when the active one goes, and may pick another app's (Connect left Varia behind), so
       // the Varia window the user was in takes activation first. The contents go before the native window on every close.
@@ -290,6 +317,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
       this.zoom(level)
     }))
     window.on('closed', () => {
+      this.detachChildDialogs(id)
       this.windows.delete(id)
       this.dialogOwners.delete(id)
       this.retiringDialogs.delete(id)
@@ -297,6 +325,62 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
       this.quietUntil = this.now() + teardownMs
     })
     this.options.changed(this.windows.size)
+  }
+  /**
+   * Resolves the owning popout window ID for a newly adopted dialog window:
+   * - If an existing non-`child` dialog is focused/recent and has a live `parentId` popout, inherits that `parentId` (nested dialogs).
+   * - Else picks the focused non-dialog popout, or the most recently focused/used non-dialog popout beating Main's `parentFocusSeq`
+   *   (handling `show: true` activation timing where `child` itself may already be focused before `adopt()` runs).
+   * - Returns `undefined` when Main Window is the parent.
+   */
+  private resolveDialogParentId(child: W): number | undefined {
+    const isLivePopout = (candidateId: number | undefined): boolean => {
+      if (candidateId === undefined) return false
+      const target = this.windows.get(candidateId)
+      return !!target && target.kind !== 'dialog' && !target.window.isDestroyed()
+    }
+
+    for (const item of this.windows.values()) {
+      if (item.window === child || item.window.isDestroyed() || !item.window.isFocused()) continue
+      if (item.kind === 'dialog') {
+        if (isLivePopout(item.parentId)) return item.parentId
+        return undefined
+      }
+      return item.window.id
+    }
+
+    const mainSeq = this.options.parentFocusSeq?.() ?? 0
+    const childFocused = child.isFocused()
+    const hasMainSeq = typeof this.options.parentFocusSeq === 'function'
+    let bestSeq = mainSeq
+    let bestParentId: number | undefined
+
+    for (const item of this.windows.values()) {
+      if (item.window === child || item.window.isDestroyed()) continue
+      const recentSeq = item.activation.recent() ? item.activation.sequence : 0
+      const focusFallbackSeq = childFocused && hasMainSeq ? item.focusSeq : 0
+      const candidateSeq = Math.max(recentSeq, focusFallbackSeq)
+      if (candidateSeq <= bestSeq) continue
+      if (item.kind === 'dialog') {
+        if (!item.window.isMinimized() && item.window.isVisible?.() !== false) {
+          bestSeq = candidateSeq
+          bestParentId = isLivePopout(item.parentId) ? item.parentId : undefined
+        }
+      } else if (!item.window.isMinimized() && item.window.isVisible?.() !== false) {
+        bestSeq = candidateSeq
+        bestParentId = item.window.id
+      }
+    }
+
+    return bestParentId
+  }
+  /** Detaches any child dialog windows parented to `parentId` before that popout closes or docks back. */
+  private detachChildDialogs(parentId: number): void {
+    for (const item of this.windows.values()) {
+      if (item.kind !== 'dialog' || item.parentId !== parentId) continue
+      item.parentId = undefined
+      if (!item.window.isDestroyed()) item.window.setParentWindow?.(null)
+    }
   }
   /** The window a closing dialog hands activation to: the main window, or a newer-focused open popout or dialog it opened from. */
   private handBackTarget(closing: W): W | undefined {
@@ -344,7 +428,10 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     if (focused) {
       const focusedSeq = Math.max(focused.focusSeq, focused.activation.sequence)
       if (recent && recent.window !== focused.window && recent.activation.sequence > focusedSeq && (!mainWindow || !main!.activation.recent() || recent.activation.sequence > main!.activation.sequence)) return recent.window
-      if (focused.kind === 'dialog') return mainWindow
+      if (focused.kind === 'dialog') {
+        const dialogOwner = focused.parentId !== undefined ? this.windows.get(focused.parentId)?.window : undefined
+        return dialogOwner && !dialogOwner.isDestroyed() ? dialogOwner : mainWindow
+      }
       if (mainWindow && main!.activation.recent() && main!.activation.sequence > focusedSeq) return mainWindow
       return focused.window
     }
@@ -411,7 +498,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
   windowRects(main?: { readonly window: W; readonly zSeq: number }, options?: { readonly includeHidden?: boolean }): WindowRect[] {
     const includeHidden = options?.includeHidden === true
     const entries: { readonly rect: WindowRect; readonly rank: number; readonly zSeq: number; readonly focused: boolean }[] = []
-    let mainRank = -1
+    const mainRank = main && !main.window.isDestroyed() ? main.zSeq : -1
     const normalizeBounds = (window: W, rawBounds: Bounds, contentBounds: Bounds): Bounds => {
       // On Windows, BrowserWindow.getBounds() includes ~7-8 px invisible DWM resize borders on left/right/bottom
       // (and an 8 px top overhang when maximized); strip those while keeping any visible OS titlebar above contentBounds.y.
@@ -421,7 +508,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
       const top = Math.min(rawTop, contentBounds.y)
       return { x: contentBounds.x, y: top, width: contentBounds.width, height: contentBounds.y + contentBounds.height - top }
     }
-    const push = (name: string, window: W, zSeq: number, isDialog: boolean) => {
+    const push = (name: string, window: W, zSeq: number, isDialog: boolean, parentId?: number) => {
       if (window.isDestroyed() || window.isMinimized()) return
       if (!includeHidden && window.isVisible && !window.isVisible()) return
       if (typeof window.getContentBounds !== 'function') return
@@ -429,14 +516,15 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
       const rawBounds = typeof window.getBounds === 'function' ? window.getBounds() : contentBounds
       const bounds = normalizeBounds(window, rawBounds, contentBounds)
       const factor = zoomFactor(window.webContents.getZoomLevel())
-      // Dialogs use setParentWindow(main) and always stay stacked above main even after main is focused.
-      const rank = isDialog && mainRank >= 0 ? Math.max(zSeq, mainRank + 0.5) : zSeq
-      if (name === 'main') mainRank = rank
+      // Dialogs stay stacked above their parent window (owning popout when parentId is set, else Main) order-independently.
+      const parentItem = parentId !== undefined ? this.windows.get(parentId) : undefined
+      const parentRank = parentItem && !parentItem.window.isDestroyed() ? parentItem.zSeq : mainRank
+      const rank = isDialog && parentRank >= 0 ? Math.max(zSeq, parentRank + 0.5) : zSeq
       entries.push({ rect: { name, contentBounds, bounds, zoomFactor: factor }, rank, zSeq, focused: window.isFocused() })
     }
     if (main) push('main', main.window, main.zSeq, false)
     for (const item of this.windows.values()) {
-      if (item.name) push(item.name, item.window, item.zSeq, item.kind === 'dialog')
+      if (item.name) push(item.name, item.window, item.zSeq, item.kind === 'dialog', item.parentId)
     }
     entries.sort((a, b) => (b.rank - a.rank) || ((b.focused ? 1 : 0) - (a.focused ? 1 : 0)) || (b.zSeq - a.zSeq))
     return entries.map(entry => entry.rect)
@@ -467,6 +555,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
   closeByName(name: string): boolean {
     const item = [...this.windows.values()].find(value => value.name === name && !value.window.isDestroyed())
     if (!item || item.kind === 'dialog' || this.hasAttachedDialog(item.window)) return false
+    this.detachChildDialogs(item.window.id)
     item.window.destroy()
     return true
   }
@@ -480,12 +569,16 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     return { maximized: typeof item.window.isMaximized === 'function' ? Boolean(item.window.isMaximized()) : !wasMaximized }
   }
   /** The page that owns them is going (reload, crash, close): its popouts go at once, without asking.
-   *  A popout currently parenting an open native modal dialog is detached and destroyed as soon as that dialog settles,
-   *  so Electron never destroys a parent HWND/NSWindow underneath an active OS modal dialog. */
+   *  Dialog windows are destroyed first (preventing parent-before-child teardown crashes when a dialog is parented on a
+   *  popout), and a popout currently parenting an open native modal dialog is detached and destroyed as soon as that
+   *  dialog settles so Electron never destroys a parent HWND/NSWindow underneath an active OS modal dialog. */
   closeAll(): void {
     const had = this.windows.size > 0
-    for (const [id, { window }] of [...this.windows.entries()]) {
+    const ordered = [...this.windows.entries()].sort((a, b) => (a[1].kind === 'dialog' ? 0 : 1) - (b[1].kind === 'dialog' ? 0 : 1))
+    for (const [id, item] of ordered) {
+      const { window } = item
       if (window.isDestroyed()) { this.dialogOwners.delete(id); continue }
+      if (item.kind !== 'dialog') this.detachChildDialogs(id)
       if ((this.dialogOwners.get(id) ?? 0) > 0) {
         this.retiringDialogs.set(id, window)
       } else {

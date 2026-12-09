@@ -37,10 +37,13 @@ Monaco editor, and groups split side by side or stack inside the editor area.
 
 ## Model
 
-- **Editor area.** `src/renderer/src/editor-groups/EditorArea.tsx` is a Dockview nested in the workspace's "Query editor"
-  panel. Each open document is one of its panels (panel id = document id); Dockview's tab element is the document's tab
-  (role `tab`, name, selection, roving focus). Each group's pinned and unpinned shelves share a `tablist` named "Query
-  documents", and each group is a region named "Editor group: " plus its shown document's name.
+- **Editor area.** `src/renderer/src/editor-groups/WorkbenchEditorArea.tsx` is a shared Dockview nested inside both SQL
+  Workbench's "Query editor" panel (`EditorArea.tsx`, tablist "Query documents") and SSIS Studio's center editor panel
+  (`SsisDocumentPanels.tsx`, tablist "SSIS documents"). Each open document is one of its panels (panel id = document
+  id); Dockview's tab element is the document's tab (role `tab`, name, selection, roving focus). Each group's pinned
+  and unpinned shelves stay visible while at least one tab is open (closing the last tab reveals the workspace
+  watermark cleanly), and each group is a region named "Editor group: " plus its shown document's name. Cross-workspace
+  tab drags are isolated so SQL and SSIS tabs never drop into the opposite workspace.
 - **Tab keys.** Left, Right, Home and End on a focused tab choose the tab they reach (focus restored by a closing menu, or
   a right-click, chooses nothing); Delete or Backspace is File › Close. These are catalogue keys KeybindingService takes
   before Dockview. Keys on a focused tab (Delete, Ctrl+W, F2, Split Editor, the moves) act on that tab, shown or not:
@@ -118,12 +121,13 @@ Last Query, or results while focus is in the results pane):
 
 ## Popouts
 
-- **OS query popout windows.** Text documents (SQL queries, Multi-Server and Cross-Engine SELECT tabs, and XML/JSON/plan
-  values) can open in independent OS windows via **Move Editor into New Window** (tab menu **Move into New Window**) or
-  tear-off drag past a window edge (docs/popout-windows.md); **Move Editor into Next/Previous Group** moves tabs across
-  already-open groups and windows, **Move Editor Back into Main Window** (tab menu **Move Back into Main Window**)
+- **OS editor popout windows.** SQL text documents (SQL queries, Multi-Server and Cross-Engine SELECT tabs, and XML/JSON/plan
+  values) and SSIS Studio document tabs (`.dtsx` packages, C# scripts, `Project.params`, `Env Matrix`, `Connections`,
+  `Overview`, and `Semantic Diff`) can open in independent OS windows via **Move Editor into New Window** (tab menu **Move into New Window**) or
+  tear-off drag past a window edge (docs/popout-windows.md), sharing the global 16-window editor popout cap; **Move Editor into Next/Previous Group** moves tabs across
+  already-open groups and windows within the same workspace, **Move Editor Back into Main Window** (tab menu **Move Back into Main Window**)
   returns a single tab, and the popout header's **Move window back into main window** button docks the entire window.
-  Each OS query window hosts a full Dockview editor area with window-qualified group IDs (`main:<id>` / `<windowId>:<id>`),
+  Each OS editor window hosts a full Dockview editor area with window-qualified group IDs (`main:<id>` / `<windowId>:<id>`),
   independent splits, `TabShelves`, per-window **Join All Editor Groups**, and its own status bar.
 - **Custom documents stay in Main.** Table Designer, properties, monitors, SQL Server Agent documents, Object Search,
   Help, and Release Notes cannot pop out and skip popout groups during **Move Editor into Next/Previous Group**.

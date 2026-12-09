@@ -1044,7 +1044,7 @@ public static class SsisExpressionEngine
                         {
                             var t = s.Trim();
                             if (bool.TryParse(t, out var pb)) return SsisValue.FromBool(pb);
-                            if (t == "1") return SsisValue.FromBool(true);
+                            if (t is "1" or "-1") return SsisValue.FromBool(true);
                             if (t == "0") return SsisValue.FromBool(false);
                         }
                         AddError(SsisExpressionDiagnosticCodes.TypeMismatch, $"Cannot cast value '{source.FormatDisplay()}' to DT_BOOL.", node);

@@ -9,7 +9,7 @@ import type { BookmarkSnapshot } from '../editor/bookmarks'
 import type { EditorOptions } from '../services/editor-options'
 import { isOutputPane, outputPaneIds } from '../../../shared/layouts'
 import type { PaneVisibility } from '../services/panes'
-import { windows } from './windows'
+import { windows, type WindowRegistry } from './windows'
 import type { ShellOptions } from '../services/shell-options'
 import type { QuerySnapshot } from '../services/queries'
 import type { RecoverySnapshot } from '../services/recovery'
@@ -36,6 +36,7 @@ export interface FocusFacts {
   readonly agentStepsFocus: boolean
   readonly agentFlowFocus: boolean
   readonly ssisCanvasFocus: boolean
+  readonly ssisCanvasSurfaceFocus: boolean
   readonly messagesFocus: boolean; readonly resultsFocus: boolean; readonly explorerFocus: boolean; readonly explorerTypeAhead: boolean; readonly explorerServerFocus: boolean; readonly optionsDialogFocus: boolean
 }
 /** A table designer's state for its commands: TableDesignerService publishes one per open designer. */
@@ -69,7 +70,7 @@ export interface JobHistoryContextState { readonly byDocument: Readonly<Record<s
 export interface FocusElement { matches(selector: string): boolean; closest(selector: string): { getAttribute(name: string): string | null } | null }
 export interface FocusEditor<E> { getContainerDomNode(): { contains(node: E): boolean }; getId?(): string; hasTextFocus(): boolean }
 
-const noFocus: FocusFacts = { editorFocus: false, editorTextFocus: false, inputFocus: false, activePanel: '', outputGridFocus: false, liveGridFocus: false, searchHitsFocus: false, planOutlineFocus: false, designerFocus: false, queryBarFocus: false, activityMonitorFocus: false, documentTabFocus: false, peekFocus: false, peekTabFocus: false, peekEditorFocus: false, objectInspectorFocus: false, agentStepsFocus: false, agentFlowFocus: false, ssisCanvasFocus: false,
+const noFocus: FocusFacts = { editorFocus: false, editorTextFocus: false, inputFocus: false, activePanel: '', outputGridFocus: false, liveGridFocus: false, searchHitsFocus: false, planOutlineFocus: false, designerFocus: false, queryBarFocus: false, activityMonitorFocus: false, documentTabFocus: false, peekFocus: false, peekTabFocus: false, peekEditorFocus: false, objectInspectorFocus: false, agentStepsFocus: false, agentFlowFocus: false, ssisCanvasFocus: false, ssisCanvasSurfaceFocus: false,
   messagesFocus: false, resultsFocus: false, explorerFocus: false, explorerTypeAhead: false, explorerServerFocus: false, optionsDialogFocus: false }
 const panels: ReadonlySet<string> = new Set(['explorer', 'editor'])
 
@@ -118,7 +119,10 @@ export function focusFacts<E extends FocusElement>(element: E | null, editor: Fo
     // M-13: Treat toolbar, selection bar, Toolbox, and Lineage panel inside an active SSIS canvas designer tab
     // as canvas focus (while excluding open modal dialogs so shortcuts never fire behind a modal).
     ssisCanvasFocus: !element.closest('[role="dialog"], .modal-backdrop, .ssis-editor-backdrop, .ssis-expr-backdrop, .ssis-winforms-backdrop')
-      && (!!element.closest('[data-ssis-canvas]') || !!element.closest('[data-ssis-designer="canvas"]'))
+      && (!!element.closest('[data-ssis-canvas]') || !!element.closest('[data-ssis-designer="canvas"]')),
+    ssisCanvasSurfaceFocus: !element.closest('[role="dialog"], .modal-backdrop, .ssis-editor-backdrop, .ssis-expr-backdrop, .ssis-winforms-backdrop')
+      && !!element.closest('[data-ssis-canvas]')
+      && !element.closest('button, a, input, select, textarea, [role="tab"], [role="option"], [role="menuitem"], [role="listbox"]')
   }
 }
 
@@ -137,6 +141,12 @@ export interface ContextInputs {
   readonly ssisSolutionOpen?: boolean
   /** Whether the open SSIS Studio workspace root is trusted (`ssisWorkspaceTrusted`). */
   readonly ssisWorkspaceTrusted?: boolean
+  /** SSIS Studio document tabs for workspace-aware `hasActiveDocument`/`anyDocumentDirty`/`multipleDocuments`/`documentBusy`. */
+  readonly ssisDocuments?: { readonly documents: readonly { readonly id: string; readonly dirty: boolean }[]; readonly activeId: string; readonly busy: boolean }
+  /** SSIS Studio editor groups for workspace-aware `multipleEditorGroups`/`activeDocumentPopout`. */
+  readonly ssisEditorGroups?: EditorGroupSnapshot
+  /** Whether SSIS Studio has any dirty document (including outer panes such as Variables). */
+  readonly ssisHasDirtyDocuments?: boolean
   readonly wordWrap: boolean
   /** View White Space and line numbers in the query editor; without them, those keys are false. */
   readonly whitespace?: boolean
@@ -240,9 +250,14 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
   const operations = active ? inputs.ssis?.byDocument[active.id] : undefined
   const history = active ? inputs.jobHistory?.byDocument[active.id] : undefined
   const groups = inputs.editorGroups?.groups ?? []
+  const effectiveWorkspace = inputs.activeWorkspace ?? 'sql'
+  const inSsis = effectiveWorkspace === 'ssis'
+  const ssisDocs = inputs.ssisDocuments
+  const ssisActive = ssisDocs?.documents.find(doc => doc.id === ssisDocs.activeId)
+  const ssisGroups = inputs.ssisEditorGroups?.groups ?? []
   return contextRecord(inputs.platform, {
     ...focus, textInputFocus: focus.editorTextFocus || focus.inputFocus || focus.peekEditorFocus,
-    quickInputVisible: inputs.quickInputVisible, activeWorkspace: inputs.activeWorkspace ?? 'sql', ssisStudioEnabled: inputs.ssisStudioEnabled ?? true, ssisSolutionOpen: !!inputs.ssisSolutionOpen, ssisWorkspaceTrusted: !!inputs.ssisWorkspaceTrusted, backendStatus: inputs.backendStatus, backendReady: inputs.backendStatus === 'ready', editorWordWrap: inputs.wordWrap,
+    quickInputVisible: inputs.quickInputVisible, activeWorkspace: effectiveWorkspace, ssisStudioEnabled: inputs.ssisStudioEnabled ?? true, ssisSolutionOpen: !!inputs.ssisSolutionOpen, ssisWorkspaceTrusted: !!inputs.ssisWorkspaceTrusted, backendStatus: inputs.backendStatus, backendReady: inputs.backendStatus === 'ready', editorWordWrap: inputs.wordWrap,
     editorWhitespace: !!inputs.whitespace, editorLineNumbers: !!inputs.lineNumbers,
     resultsWhitespaceSpaces: inputs.resultsWhitespace === 'spaces', resultsWhitespaceAll: inputs.resultsWhitespace === 'all',
     resultsSortTextChars: inputs.resultsSortText === 'chars', resultsSortTextBytes: inputs.resultsSortText === 'bytes',
@@ -252,9 +267,12 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     comparisonExactText: !!active && !!inputs.comparisonToggles?.[active.id]?.exact, comparisonOneRow: !!active && !!inputs.comparisonToggles?.[active.id]?.oneRow, comparisonChangesOnly: !!active && !!inputs.comparisonToggles?.[active.id]?.changesOnly,
     comparisonRowHasPartner: !!active && !!inputs.comparisonToggles?.[active.id]?.partner,
     hasBookmarks: Object.values(inputs.bookmarks ?? {}).some(count => count > 0), activeDocumentHasBookmarks: !!active && (inputs.bookmarks?.[active.id] ?? 0) > 0,
-    anyDocumentDirty: !!documents.unsavedFill || documents.documents.some(document => document.dirty), editorOvertype: !!inputs.overtype, hasRecentFiles: !!inputs.recentFiles, hasRecoveryFiles: !!inputs.recoveryFiles,
+    anyDocumentDirty: inSsis
+      ? (!!inputs.ssisHasDirtyDocuments || !!ssisDocs?.documents.some(doc => doc.dirty))
+      : (!!documents.unsavedFill || documents.documents.some(document => document.dirty)),
+    editorOvertype: !!inputs.overtype, hasRecentFiles: !!inputs.recentFiles, hasRecoveryFiles: !!inputs.recoveryFiles,
     // A query's engine follows its connection (and activePane in Cross-Engine Split); every other document is SQL Server's.
-    hasActiveDocument: !!active, activeDocumentProvider: documentProvider(active), activeDocumentIsQuery: isQueryDocument(active), activeDocumentIsMultiServer: isMultiServerDocument(active), activeDocumentCrossFile: isQueryDocument(active) && active?.multiMode === 'cross' && active.crossView === 'file', activeDocumentIsText: isTextDocument(active), activeDocumentIsDesigner: active?.kind === 'tableDesigner', activeDocumentIsSsis: isSsisDocumentKind(active?.kind),
+    hasActiveDocument: inSsis ? !!ssisActive : !!active, activeDocumentProvider: documentProvider(active), activeDocumentIsQuery: isQueryDocument(active), activeDocumentIsMultiServer: isMultiServerDocument(active), activeDocumentCrossFile: isQueryDocument(active) && active?.multiMode === 'cross' && active.crossView === 'file', activeDocumentIsText: isTextDocument(active), activeDocumentIsDesigner: active?.kind === 'tableDesigner', activeDocumentIsSsis: isSsisDocumentKind(active?.kind),
     activeDocumentIsProperties: active?.kind === 'databaseProperties', propertiesChanged: !!properties?.changed, propertiesApplicable: !!properties?.applicable, propertiesApplying: !!properties?.applying,
     propertiesRefreshable: !!properties?.refreshable, activeDocumentIsTableProperties: active?.kind === 'tableProperties',
     activeDocumentIsNewDatabase: active?.kind === 'newDatabase', newDatabaseCreatable: !!newDatabase?.creatable, newDatabaseCreating: !!newDatabase?.creating,
@@ -269,9 +287,13 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     activeDocumentIsJobHistory: active?.kind === 'bigQueryJobs', jobHistoryPaused: !!history?.paused, jobHistoryRefreshable: !!history?.refreshable, jobHistoryPausable: !!history?.pausable,
     jobHistoryJobSelected: !!history?.selected, jobHistoryCanOpenResults: !!history?.openResults, jobHistoryCanReattach: !!history?.reattach, jobHistoryCanOpenSql: !!history?.openSql,
     jobHistoryCanRerun: !!history?.rerun, jobHistoryCanCancel: !!history?.cancel,
-    designerEditable: !!designer?.editable, designerRowSelected: !!designer?.rowSelected, designerPrimaryKeyRemovable: !!designer?.keyRemovable, designerSaving: !!inputs.designer?.saving, multipleDocuments: documents.documents.length > 1, multipleEditorGroups: groups.length > 1,
-    activeDocumentPopout: !!active && groups.some(group => !!group.windowId && group.documents.includes(active.id)),
-    documentBusy: documents.busy,
+    designerEditable: !!designer?.editable, designerRowSelected: !!designer?.rowSelected, designerPrimaryKeyRemovable: !!designer?.keyRemovable, designerSaving: !!inputs.designer?.saving,
+    multipleDocuments: inSsis ? (ssisDocs?.documents.length ?? 0) > 1 : documents.documents.length > 1,
+    multipleEditorGroups: inSsis ? ssisGroups.length > 1 : groups.length > 1,
+    activeDocumentPopout: inSsis
+      ? (!!ssisActive && ssisGroups.some(group => !!group.windowId && group.documents.includes(ssisActive.id)))
+      : (!!active && groups.some(group => !!group.windowId && group.documents.includes(active.id))),
+    documentBusy: inSsis ? !!ssisDocs?.busy : documents.busy,
     hasConnection: connections.some(connected), hasLostConnection: connections.some(connection => connection.inExplorer !== false && offline(connection)),
     hasReconnectableConnection: inputs.canReconnectAll !== undefined
       ? inputs.canReconnectAll
@@ -301,8 +323,12 @@ export interface ContextKeyOptions {
   readonly quickInput?: ExternalStore<{ readonly visible: boolean }>
   /** The active workspace (`activeWorkspace`, `ssisStudioEnabled`). */
   readonly workspace?: ExternalStore<WorkspaceSnapshot>
-  /** SSIS Studio local workspace state (`ssisSolutionOpen`, `ssisWorkspaceTrusted`). */
-  readonly ssisStudio?: ExternalStore<{ readonly solutionOpen: boolean; readonly trusted: boolean }>
+  /** SSIS Studio local workspace state (`ssisSolutionOpen`, `ssisWorkspaceTrusted`, `hasDirty`). */
+  readonly ssisStudio?: ExternalStore<{ readonly solutionOpen: boolean; readonly trusted: boolean; readonly hasDirty?: boolean }>
+  /** SSIS Studio open document tabs (`hasActiveDocument`, `anyDocumentDirty`, `multipleDocuments`, `documentBusy` in SSIS). */
+  readonly ssisDocuments?: ExternalStore<{ readonly documents: readonly { readonly id: string; readonly dirty: boolean }[]; readonly activeId: string; readonly busy: boolean }>
+  /** SSIS Studio editor groups (`multipleEditorGroups`, `activeDocumentPopout` in SSIS). */
+  readonly ssisEditorGroups?: ExternalStore<EditorGroupSnapshot>
   readonly panes?: ExternalStore<PaneVisibility>
   /** The shell's layout options (`panelTabsVisible`). */
   readonly shell?: ExternalStore<ShellOptions>
@@ -360,6 +386,7 @@ export interface ContextKeyOptions {
   readonly editor?: () => FocusEditor<Element> | readonly FocusEditor<Element>[] | undefined
   readonly editors?: () => readonly FocusEditor<Element>[]
   readonly activeElement?: () => Element | null
+  readonly windows?: Pick<WindowRegistry, 'main' | 'active' | 'activeElement' | 'workspaceOf' | 'onDidChangeActive' | 'hasMainWorkspace'>
 }
 
 function contextKeysEqual(a: ContextKeys, b: ContextKeys): boolean {
@@ -382,37 +409,52 @@ export class ContextKeyService implements Disposable {
   private listeners = new Set<() => void>()
   private keyListeners = new Set<() => void>()
   private lastKeys?: ContextKeys
-  private cache?: { readonly inputs: readonly unknown[]; readonly keys: ContextKeys }
+  private readonly caches = new Map<WorkspaceId, { readonly inputs: readonly unknown[]; readonly keys: ContextKeys }>()
   private readonly unsubscribe: (() => void)[]
   constructor(private readonly options: ContextKeyOptions) {
-    this.unsubscribe = [options.documents, options.queries, options.connections, options.backend, options.editorOptions, options.quickInput, options.workspace, options.ssisStudio, options.panes, options.explorer, options.results, options.resultSets, options.resultsSteppable, options.resultsTurned, options.resultsComparing, options.scripting, options.bookmarks, options.inputMode, options.recentFiles, options.recovery, options.designer, options.shell, options.properties, options.tableProperties, options.newDatabase, options.restore, options.notifications, options.updates, options.activity, options.ssis, options.ssisExplorer, options.jobHistory, options.tabCostPrompts, options.editorGroups, options.settings, options.comparisonToggles, options.startupReconnect].flatMap(store => store ? [store.subscribe(() => this.changed())] : [])
+    const registry = options.windows ?? windows
+    const activeSub = registry.onDidChangeActive(() => this.changed())
+    this.unsubscribe = [
+      () => activeSub.dispose(),
+      ...[options.documents, options.queries, options.connections, options.backend, options.editorOptions, options.quickInput, options.workspace, options.ssisStudio, options.ssisDocuments, options.ssisEditorGroups, options.panes, options.explorer, options.results, options.resultSets, options.resultsSteppable, options.resultsTurned, options.resultsComparing, options.scripting, options.bookmarks, options.inputMode, options.recentFiles, options.recovery, options.designer, options.shell, options.properties, options.tableProperties, options.newDatabase, options.restore, options.notifications, options.updates, options.activity, options.ssis, options.ssisExplorer, options.jobHistory, options.tabCostPrompts, options.editorGroups, options.settings, options.comparisonToggles, options.startupReconnect].flatMap(store => store ? [store.subscribe(() => this.changed())] : [])
+    ]
   }
-  private inputs(focus?: FocusFacts): ContextInputs {
+  private resolveWorkspace(workspaceOverride?: WorkspaceId): WorkspaceId {
+    if (workspaceOverride) return workspaceOverride
+    const registry = this.options.windows ?? windows
+    const active = registry.active()
+    if (active && active !== registry.main) return registry.workspaceOf(active)
+    return this.options.workspace?.getSnapshot().active ?? (registry.hasMainWorkspace() ? registry.workspaceOf(registry.main) : 'sql')
+  }
+  private inputs(focus?: FocusFacts, workspaceOverride?: WorkspaceId): ContextInputs {
     const { options } = this, editor = options.editorOptions.getSnapshot(), workspace = options.workspace?.getSnapshot(), ssisStudio = options.ssisStudio?.getSnapshot()
+    const effectiveWorkspace = this.resolveWorkspace(workspaceOverride)
     return {
       platform: options.platform, focus, documents: options.documents.getSnapshot(), queries: options.queries.getSnapshot(), connections: options.connections.getSnapshot(),
-      quickInputVisible: !!options.quickInput?.getSnapshot().visible, activeWorkspace: workspace?.active ?? 'sql', ssisStudioEnabled: workspace?.ssisEnabled ?? options.settings?.getSnapshot().values['ssisStudio.enabled'] ?? true, ssisSolutionOpen: !!ssisStudio?.solutionOpen, ssisWorkspaceTrusted: !!ssisStudio?.trusted, wordWrap: editor.wordWrap, whitespace: editor.whitespace, lineNumbers: editor.lineNumbers, resultsWhitespace: options.settings?.getSnapshot().values['queryResults.grid.whitespace'], resultsSortText: options.settings?.getSnapshot().values['queryResults.grid.sortText'], resultsCellPreview: options.settings?.getSnapshot().values['queryResults.grid.cellPreview'], resultsCellPreviewPosition: options.settings?.getSnapshot().values['queryResults.grid.cellPreviewPosition'], resultsColumnProfile: options.settings?.getSnapshot().values['queryResults.grid.columnProfile'], resultsProfileSelectedOnly: options.settings?.getSnapshot().values['queryResults.grid.columnProfileSelectedOnly'], resultsProfilePosition: options.settings?.getSnapshot().values['queryResults.grid.columnProfilePosition'], resultsRowSize: options.settings?.getSnapshot().values['queryResults.grid.rowSize'], resultsLayout: options.settings?.getSnapshot().values['queryResults.grid.layout'], bookmarks: options.bookmarks?.getSnapshot().counts, backendStatus: options.backend.getSnapshot().state.status,
+      quickInputVisible: !!options.quickInput?.getSnapshot().visible, activeWorkspace: effectiveWorkspace, ssisStudioEnabled: workspace?.ssisEnabled ?? options.settings?.getSnapshot().values['ssisStudio.enabled'] ?? true, ssisSolutionOpen: !!ssisStudio?.solutionOpen, ssisWorkspaceTrusted: !!ssisStudio?.trusted, ssisDocuments: options.ssisDocuments?.getSnapshot(), ssisEditorGroups: options.ssisEditorGroups?.getSnapshot(), ssisHasDirtyDocuments: !!ssisStudio?.hasDirty, wordWrap: editor.wordWrap, whitespace: editor.whitespace, lineNumbers: editor.lineNumbers, resultsWhitespace: options.settings?.getSnapshot().values['queryResults.grid.whitespace'], resultsSortText: options.settings?.getSnapshot().values['queryResults.grid.sortText'], resultsCellPreview: options.settings?.getSnapshot().values['queryResults.grid.cellPreview'], resultsCellPreviewPosition: options.settings?.getSnapshot().values['queryResults.grid.cellPreviewPosition'], resultsColumnProfile: options.settings?.getSnapshot().values['queryResults.grid.columnProfile'], resultsProfileSelectedOnly: options.settings?.getSnapshot().values['queryResults.grid.columnProfileSelectedOnly'], resultsProfilePosition: options.settings?.getSnapshot().values['queryResults.grid.columnProfilePosition'], resultsRowSize: options.settings?.getSnapshot().values['queryResults.grid.rowSize'], resultsLayout: options.settings?.getSnapshot().values['queryResults.grid.layout'], bookmarks: options.bookmarks?.getSnapshot().counts, backendStatus: options.backend.getSnapshot().state.status,
       panes: options.panes?.getSnapshot(), panelTabs: options.shell?.getSnapshot().panelTabs, explorer: options.explorer?.getSnapshot(), results: options.results?.getSnapshot(), resultSets: options.resultSets?.getSnapshot(), resultsSteppable: options.resultsSteppable?.getSnapshot(), resultsTurned: options.resultsTurned?.getSnapshot(), resultsComparing: options.resultsComparing?.getSnapshot(), comparisonToggles: options.comparisonToggles?.getSnapshot(), scriptingRunning: options.scripting?.getSnapshot(),
       overtype: options.inputMode?.getSnapshot().mode === 'overtype', recentFiles: !!options.recentFiles?.getSnapshot().length,
       recoveryFiles: !!options.recovery?.getSnapshot().entries.length, designer: options.designer?.getSnapshot(), properties: options.properties?.getSnapshot(), tableProperties: options.tableProperties?.getSnapshot(), newDatabase: options.newDatabase?.getSnapshot(), restore: options.restore?.getSnapshot(),
       notifications: !!options.notifications && options.notifications.getSnapshot().visible.length > 0, update: options.updates?.getSnapshot(), activity: options.activity?.getSnapshot(), ssis: options.ssis?.getSnapshot(), ssisPackageRunning: options.ssisPackageRunning?.() ?? false, jobHistory: options.jobHistory?.getSnapshot(), tabCostPrompts: options.tabCostPrompts?.getSnapshot(), editorGroups: options.editorGroups?.getSnapshot(), canReconnectAll: options.startupReconnect?.getSnapshot()
     }
   }
-  /** Static and state keys, for enablement: focus keys are false or ''. Cached until a snapshot changes. */
-  getState(): ContextKeys {
+  /** Static and state keys, for enablement: focus keys are false or ''. Cached per effective workspace until a snapshot changes. */
+  getState(workspaceOverride?: WorkspaceId): ContextKeys {
     const { options } = this
-    const inputs = [options.documents.getSnapshot(), options.queries.getSnapshot(), options.connections.getSnapshot(), options.backend.getSnapshot(), options.editorOptions.getSnapshot(), options.quickInput?.getSnapshot(), options.workspace?.getSnapshot(), options.ssisStudio?.getSnapshot(), options.panes?.getSnapshot(), options.explorer?.getSnapshot(), options.results?.getSnapshot(), options.resultSets?.getSnapshot(), options.resultsSteppable?.getSnapshot(), options.resultsTurned?.getSnapshot(), options.resultsComparing?.getSnapshot(), options.scripting?.getSnapshot(), options.bookmarks?.getSnapshot(), options.inputMode?.getSnapshot(), options.recentFiles?.getSnapshot(), options.recovery?.getSnapshot(), options.designer?.getSnapshot(), options.shell?.getSnapshot(), options.properties?.getSnapshot(), options.tableProperties?.getSnapshot(), options.newDatabase?.getSnapshot(), options.restore?.getSnapshot(), options.notifications?.getSnapshot(), options.updates?.getSnapshot(), options.activity?.getSnapshot(), options.ssis?.getSnapshot(), options.ssisExplorer?.getSnapshot(), options.ssisPackageRunning?.() ?? false, options.jobHistory?.getSnapshot(), options.tabCostPrompts?.getSnapshot(), options.editorGroups?.getSnapshot(), options.settings?.getSnapshot(), options.comparisonToggles?.getSnapshot(), options.startupReconnect?.getSnapshot()]
-    if (this.cache?.inputs.every((value, index) => value === inputs[index])) return this.cache.keys
-    const keys = computeContextKeys(this.inputs())
-    const stable = this.cache && contextKeysEqual(this.cache.keys, keys) ? this.cache.keys : keys
-    this.cache = { inputs, keys: stable }
+    const effectiveWorkspace = this.resolveWorkspace(workspaceOverride)
+    const inputs = [effectiveWorkspace, options.documents.getSnapshot(), options.queries.getSnapshot(), options.connections.getSnapshot(), options.backend.getSnapshot(), options.editorOptions.getSnapshot(), options.quickInput?.getSnapshot(), options.workspace?.getSnapshot(), options.ssisStudio?.getSnapshot(), options.ssisDocuments?.getSnapshot(), options.ssisEditorGroups?.getSnapshot(), options.panes?.getSnapshot(), options.explorer?.getSnapshot(), options.results?.getSnapshot(), options.resultSets?.getSnapshot(), options.resultsSteppable?.getSnapshot(), options.resultsTurned?.getSnapshot(), options.resultsComparing?.getSnapshot(), options.scripting?.getSnapshot(), options.bookmarks?.getSnapshot(), options.inputMode?.getSnapshot(), options.recentFiles?.getSnapshot(), options.recovery?.getSnapshot(), options.designer?.getSnapshot(), options.shell?.getSnapshot(), options.properties?.getSnapshot(), options.tableProperties?.getSnapshot(), options.newDatabase?.getSnapshot(), options.restore?.getSnapshot(), options.notifications?.getSnapshot(), options.updates?.getSnapshot(), options.activity?.getSnapshot(), options.ssis?.getSnapshot(), options.ssisExplorer?.getSnapshot(), options.ssisPackageRunning?.() ?? false, options.jobHistory?.getSnapshot(), options.tabCostPrompts?.getSnapshot(), options.editorGroups?.getSnapshot(), options.settings?.getSnapshot(), options.comparisonToggles?.getSnapshot(), options.startupReconnect?.getSnapshot()]
+    const cached = this.caches.get(effectiveWorkspace)
+    if (cached?.inputs.every((value, index) => value === inputs[index])) return cached.keys
+    const keys = computeContextKeys(this.inputs(undefined, effectiveWorkspace))
+    const stable = cached && contextKeysEqual(cached.keys, keys) ? cached.keys : keys
+    this.caches.set(effectiveWorkspace, { inputs, keys: stable })
     return stable
   }
   /** Every key, focus included, for keybinding `when` clauses. */
-  get(): ContextKeys {
+  get(workspaceOverride?: WorkspaceId): ContextKeys {
     // The focused element of the window the user is in (a popout's, when one has focus).
-    const element = this.options.activeElement ? this.options.activeElement() : typeof document === 'undefined' ? null : windows.activeElement()
-    return computeContextKeys(this.inputs(focusFacts(element, this.options.editors ? this.options.editors() : this.options.editor?.())))
+    const element = this.options.activeElement ? this.options.activeElement() : typeof document === 'undefined' ? null : (this.options.windows ?? windows).activeElement()
+    return computeContextKeys(this.inputs(focusFacts(element, this.options.editors ? this.options.editors() : this.options.editor?.()), workspaceOverride))
   }
   private changed(): void {
     for (const listener of [...this.listeners]) {
@@ -440,5 +482,5 @@ export class ContextKeyService implements Disposable {
       if (!this.keyListeners.size) this.lastKeys = undefined
     }
   }
-  dispose(): void { this.unsubscribe.forEach(unsubscribe => unsubscribe()); this.listeners.clear(); this.keyListeners.clear(); this.lastKeys = undefined }
+  dispose(): void { this.unsubscribe.forEach(unsubscribe => unsubscribe()); this.listeners.clear(); this.keyListeners.clear(); this.caches.clear(); this.lastKeys = undefined }
 }

@@ -1,6 +1,8 @@
 import type { IconId } from '../../../shared/icons'
 import type { Platform } from '../../../shared/commands/keybindings'
 import Icon from '../Icon'
+import { useOptionalConnectionAccent } from './explorer/solution-accent'
+import type { SsisSolutionAppearanceTarget } from './services/types'
 
 export interface SsisStartRecentEntry {
   readonly id: string
@@ -8,6 +10,9 @@ export interface SsisStartRecentEntry {
   readonly path: string
   readonly kind: 'sln' | 'slnx' | 'dtproj' | 'dtsx'
   readonly pinned?: boolean
+  readonly favorite?: boolean
+  readonly alias?: string
+  readonly color?: string
   readonly targetSqlVersion?: string
   readonly projectCount?: number
 }
@@ -16,6 +21,7 @@ export interface SsisStartPageProps {
   readonly platform: Platform
   readonly recentEntries?: readonly SsisStartRecentEntry[]
   readonly liveConnectionCount?: number
+  readonly openSolutionCount?: number
   readonly onOpenSolution?: () => void
   readonly onNewProject?: () => void
   readonly onImportSsisdb?: () => void
@@ -23,9 +29,12 @@ export interface SsisStartPageProps {
   readonly onOpenRecent?: (id: string) => void
   readonly onPinRecent?: (id: string, pinned: boolean) => void
   readonly onRemoveRecent?: (id: string) => void
+  readonly onEditAppearance?: (target: SsisSolutionAppearanceTarget) => void
+  readonly onToggleFavorite?: (input: { readonly solutionId?: string; readonly recentId?: string; readonly favorite: boolean }) => void
   readonly onManageVault?: () => void
   readonly statusNotice?: string
   readonly onDismissNotice?: () => void
+  readonly restoringWorkspaceName?: string | null
 }
 
 interface ReadinessCard {
@@ -69,15 +78,162 @@ function recentIcon(kind: SsisStartRecentEntry['kind']): IconId {
   return 'file-code'
 }
 
+function StartRecentEntryRow({
+  entry,
+  onOpenRecent,
+  onPinRecent,
+  onRemoveRecent,
+  onEditAppearance,
+  onToggleFavorite
+}: {
+  readonly entry: SsisStartRecentEntry
+  readonly onOpenRecent?: (id: string) => void
+  readonly onPinRecent?: (id: string, pinned: boolean) => void
+  readonly onRemoveRecent?: (id: string) => void
+  readonly onEditAppearance?: (target: SsisSolutionAppearanceTarget) => void
+  readonly onToggleFavorite?: (input: { readonly solutionId?: string; readonly recentId?: string; readonly favorite: boolean }) => void
+}) {
+  const accent = useOptionalConnectionAccent(entry.color)
+  const isFav = Boolean(entry.favorite || entry.pinned)
+  const label = entry.alias?.trim() || entry.name
+  const hasAlias = Boolean(entry.alias?.trim() && entry.alias.trim() !== entry.name)
+
+  const handleToggleFav = () => {
+    if (onToggleFavorite) onToggleFavorite({ recentId: entry.id, favorite: !isFav })
+    else if (onPinRecent) onPinRecent(entry.id, !isFav)
+  }
+
+  return <div
+    className={`ssis-recent-row-wrap${accent ? ' has-accent' : ''}`}
+    style={accent ? ({ '--ssis-sol-accent': accent } as React.CSSProperties) : undefined}
+  >
+    <button type="button" className="ssis-recent-row" onClick={() => onOpenRecent?.(entry.id)}>
+      {accent && <span className="ssis-sol-color-dot" style={{ background: accent }} aria-hidden="true" />}
+      <span className="ssis-recent-icon" aria-hidden="true"><Icon name={recentIcon(entry.kind)} /></span>
+      <span className="ssis-recent-body">
+        <span className="ssis-recent-name">
+          {label}
+          {hasAlias && <span className="ssis-recent-orig-name">{entry.name}</span>}
+        </span>
+        <span className="ssis-recent-path">{entry.path}</span>
+      </span>
+      {isFav && <span className="ssis-pill neutral"><Icon name="star-full" />Favorite</span>}
+      {entry.targetSqlVersion && <span className="ssis-pill info">{entry.targetSqlVersion}</span>}
+      {entry.projectCount !== undefined && entry.projectCount > 0 && <span className="ssis-pill neutral">{entry.projectCount} {entry.projectCount === 1 ? 'project' : 'projects'}</span>}
+    </button>
+    {(onToggleFavorite || onPinRecent || onEditAppearance || onRemoveRecent) && <div className="ssis-recent-actions">
+      {onEditAppearance && <button
+        type="button"
+        className="ui-button icon-button"
+        title="Set Color & Alias…"
+        aria-label={`Set Color and Alias for ${label}`}
+        onClick={() => onEditAppearance({
+          recentId: entry.id,
+          name: entry.name,
+          displayLocation: entry.path,
+          alias: entry.alias,
+          color: entry.color,
+          favorite: isFav
+        })}
+      >
+        <Icon name="symbol-color" />
+      </button>}
+      {(onToggleFavorite || onPinRecent) && <button
+        type="button"
+        className={`ui-button icon-button${isFav ? ' is-starred' : ''}`}
+        title={isFav ? 'Remove from Favorites' : 'Add to Favorites'}
+        aria-label={isFav ? `Remove ${label} from Favorites` : `Add ${label} to Favorites`}
+        onClick={handleToggleFav}
+      >
+        <Icon name={isFav ? 'star-full' : 'star-empty'} />
+      </button>}
+      {onRemoveRecent && !isFav && <button
+        type="button"
+        className="ui-button icon-button"
+        title="Remove from Recent"
+        aria-label={`Remove ${label} from Recent`}
+        onClick={() => onRemoveRecent(entry.id)}
+      >
+        <Icon name="close" />
+      </button>}
+    </div>}
+  </div>
+}
+
+function StartFavoriteCard({
+  entry,
+  onOpenRecent,
+  onEditAppearance,
+  onToggleFavorite,
+  onPinRecent
+}: {
+  readonly entry: SsisStartRecentEntry
+  readonly onOpenRecent?: (id: string) => void
+  readonly onEditAppearance?: (target: SsisSolutionAppearanceTarget) => void
+  readonly onToggleFavorite?: (input: { readonly solutionId?: string; readonly recentId?: string; readonly favorite: boolean }) => void
+  readonly onPinRecent?: (id: string, pinned: boolean) => void
+}) {
+  const accent = useOptionalConnectionAccent(entry.color)
+  const label = entry.alias?.trim() || entry.name
+  const hasAlias = Boolean(entry.alias?.trim() && entry.alias.trim() !== entry.name)
+  const handleUnstar = () => {
+    if (onToggleFavorite) onToggleFavorite({ recentId: entry.id, favorite: false })
+    else if (onPinRecent) onPinRecent(entry.id, false)
+  }
+
+  return <article
+    className={`ssis-favorite-card${accent ? ' has-accent' : ''}`}
+    style={accent ? ({ '--ssis-sol-accent': accent } as React.CSSProperties) : undefined}
+    data-ssis-start-favorite={entry.id}
+  >
+    <button type="button" className="ssis-favorite-card-main" onClick={() => onOpenRecent?.(entry.id)}>
+      <div className="ssis-favorite-card-top">
+        {accent && <span className="ssis-sol-color-dot" style={{ background: accent }} aria-hidden="true" />}
+        <Icon name={recentIcon(entry.kind)} />
+        <strong className="ssis-favorite-card-title">{label}</strong>
+      </div>
+      {hasAlias && <span className="ssis-favorite-card-orig">{entry.name}</span>}
+      <span className="ssis-favorite-card-path">{entry.path}</span>
+    </button>
+    <div className="ssis-favorite-card-actions">
+      {onEditAppearance && <button
+        type="button"
+        className="ui-button icon-button"
+        title="Set Color & Alias…"
+        aria-label={`Set Color and Alias for ${label}`}
+        onClick={() => onEditAppearance({
+          recentId: entry.id,
+          name: entry.name,
+          displayLocation: entry.path,
+          alias: entry.alias,
+          color: entry.color,
+          favorite: true
+        })}
+      >
+        <Icon name="symbol-color" />
+      </button>}
+      {(onToggleFavorite || onPinRecent) && <button
+        type="button"
+        className="ui-button icon-button is-starred"
+        title="Remove from Favorites"
+        aria-label={`Remove ${label} from Favorites`}
+        onClick={handleUnstar}
+      >
+        <Icon name="star-full" />
+      </button>}
+    </div>
+  </article>
+}
+
 /**
  * Calm Pro empty Start Surface for SSIS Studio: entry actions (Open Solution/Project, New SSIS Project, Import from
- * SSISDB/.ispac, Open Standalone .dtsx), Recent Solutions & Projects empty state (or list once wired), and Local
- * Toolchain & Runtime Readiness cards.
+ * SSISDB/.ispac, Open Standalone .dtsx), Favorites cards, Recent Solutions & Projects list, and Runtime Readiness cards.
  */
 export default function StartPage({
   platform,
   recentEntries = [],
   liveConnectionCount = 0,
+  openSolutionCount = 0,
   onOpenSolution,
   onNewProject,
   onImportSsisdb,
@@ -85,11 +241,17 @@ export default function StartPage({
   onOpenRecent,
   onPinRecent,
   onRemoveRecent,
+  onEditAppearance,
+  onToggleFavorite,
   onManageVault,
   statusNotice,
-  onDismissNotice
+  onDismissNotice,
+  restoringWorkspaceName
 }: SsisStartPageProps) {
   const cards = readinessCards(platform)
+  const favorites = recentEntries.filter(entry => Boolean(entry.favorite || entry.pinned))
+  const addMode = openSolutionCount > 0
+
   return <main className="ssis-start-page" aria-label="SSIS Studio Start Page">
     <div className="ssis-start-inner">
       <header className="ssis-start-hero">
@@ -100,10 +262,15 @@ export default function StartPage({
           <h1>SSIS Studio</h1>
           <p>
             Design, script, build, and deploy SQL Server Integration Services solutions without Visual Studio or VSTA.
-            Your SQL Workbench connections and query tabs stay live while you work here.
+            Open multiple solutions side by side while your SQL Workbench connections and query tabs stay live.
           </p>
         </div>
       </header>
+
+      {restoringWorkspaceName && <div className="ssis-start-notice ssis-restoring-banner" role="status" aria-live="polite" data-ssis-restoring="true">
+        <Icon name="loading" />
+        <span>Restoring <strong>{restoringWorkspaceName}</strong>…</span>
+      </div>}
 
       {statusNotice && <div className="ssis-start-notice" role="status">
         <Icon name="info" />
@@ -116,9 +283,9 @@ export default function StartPage({
       <section className="ssis-start-actions" aria-label="Get started actions">
         <button type="button" className="ssis-start-card" onClick={onOpenSolution}>
           <span className="ssis-start-card-icon tone-accent" aria-hidden="true"><Icon name="folder-opened" /></span>
-          <span className="ssis-start-card-title">Open Solution / Project</span>
+          <span className="ssis-start-card-title">{addMode ? 'Open Another Solution' : 'Open Solution / Project'}</span>
           <span className="ssis-start-card-desc">Open a Visual Studio <code>.sln</code>, <code>.slnx</code>, or <code>.dtproj</code>. Encrypted projects auto-unlock via your OS credential store.</span>
-          <span className="ssis-start-card-foot"><span>Open workspace</span><Icon name="arrow-right" /></span>
+          <span className="ssis-start-card-foot"><span>{addMode ? 'Add to workspace' : 'Open workspace'}</span><Icon name="arrow-right" /></span>
         </button>
 
         <button type="button" className="ssis-start-card" onClick={onNewProject}>
@@ -146,6 +313,23 @@ export default function StartPage({
         </button>
       </section>
 
+      {favorites.length > 0 && <section className="ssis-start-section" aria-labelledby="ssis-favorites-heading">
+        <div className="ssis-section-header">
+          <h2 id="ssis-favorites-heading">Favorite Solutions</h2>
+          <span className="ssis-pill neutral"><Icon name="star-full" />{favorites.length}</span>
+        </div>
+        <div className="ssis-start-favorites-grid">
+          {favorites.map(entry => <StartFavoriteCard
+            key={entry.id}
+            entry={entry}
+            onOpenRecent={onOpenRecent}
+            onEditAppearance={onEditAppearance}
+            onToggleFavorite={onToggleFavorite}
+            onPinRecent={onPinRecent}
+          />)}
+        </div>
+      </section>}
+
       <section className="ssis-start-section" aria-labelledby="ssis-recent-heading">
         <div className="ssis-section-header">
           <h2 id="ssis-recent-heading">Recent Solutions &amp; Projects</h2>
@@ -159,40 +343,17 @@ export default function StartPage({
             <span className="ssis-recent-empty-icon" aria-hidden="true"><Icon name="history" /></span>
             <div className="ssis-recent-empty-copy">
               <strong>No recent solutions or projects yet</strong>
-              <span>Open an existing <code>.sln</code>, <code>.slnx</code>, <code>.dtproj</code>, or standalone <code>.dtsx</code> to pin and revisit it here.</span>
+              <span>Open an existing <code>.sln</code>, <code>.slnx</code>, <code>.dtproj</code>, or standalone <code>.dtsx</code> to favorite and revisit it here.</span>
             </div>
-          </div> : recentEntries.map(entry => <div key={entry.id} className="ssis-recent-row-wrap">
-            <button type="button" className="ssis-recent-row" onClick={() => onOpenRecent?.(entry.id)}>
-              <span className="ssis-recent-icon" aria-hidden="true"><Icon name={recentIcon(entry.kind)} /></span>
-              <span className="ssis-recent-body">
-                <span className="ssis-recent-name">{entry.name}</span>
-                <span className="ssis-recent-path">{entry.path}</span>
-              </span>
-              {entry.pinned && <span className="ssis-pill neutral"><Icon name="pinned" />Pinned</span>}
-              {entry.targetSqlVersion && <span className="ssis-pill info">{entry.targetSqlVersion}</span>}
-              {entry.projectCount !== undefined && entry.projectCount > 0 && <span className="ssis-pill neutral">{entry.projectCount} {entry.projectCount === 1 ? 'project' : 'projects'}</span>}
-            </button>
-            {(onPinRecent || onRemoveRecent) && <div className="ssis-recent-actions">
-              {onPinRecent && <button
-                type="button"
-                className="ui-button icon-button"
-                title={entry.pinned ? 'Unpin from Recent' : 'Pin to Top'}
-                aria-label={entry.pinned ? `Unpin ${entry.name}` : `Pin ${entry.name}`}
-                onClick={() => onPinRecent(entry.id, !entry.pinned)}
-              >
-                <Icon name={entry.pinned ? 'pinned' : 'pin'} />
-              </button>}
-              {onRemoveRecent && <button
-                type="button"
-                className="ui-button icon-button"
-                title="Remove from Recent"
-                aria-label={`Remove ${entry.name} from Recent`}
-                onClick={() => onRemoveRecent(entry.id)}
-              >
-                <Icon name="close" />
-              </button>}
-            </div>}
-          </div>)}
+          </div> : recentEntries.map(entry => <StartRecentEntryRow
+            key={entry.id}
+            entry={entry}
+            onOpenRecent={onOpenRecent}
+            onPinRecent={onPinRecent}
+            onRemoveRecent={onRemoveRecent}
+            onEditAppearance={onEditAppearance}
+            onToggleFavorite={onToggleFavorite}
+          />)}
         </div>
       </section>
 

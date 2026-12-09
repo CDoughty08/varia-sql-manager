@@ -1237,6 +1237,67 @@ try {
   await expect.poll(editorText).toBe('first\nsecond\nthird')
   console.log('Editor checks: case-insensitive selectionHighlight, Ctrl+F2 Change All Occurrences, Alt+Up/Down Move Line, Shift+Alt+Down Copy Line, Ctrl+Shift+K Delete Line, and F1 Sort Lines Ascending work.')
 
+  // Split-pane Find & Replace close button: hovering past Monaco's hover delay must not wrap the compact tooltip over
+  // .codicon-widget-close or intercept pointer hits, and clicking Close must close .find-widget in both active and inactive panes.
+  await page.keyboard.press('Control+N')
+  await expect(textbox().last()).toBeFocused()
+  await page.keyboard.insertText('SELECT 2')
+  await page.keyboard.press('Control+\\')
+  await expect(editorGroups(page)).toHaveCount(2)
+  const splitLeftGroup = editorGroups(page).nth(0)
+  const splitRightGroup = editorGroups(page).nth(1)
+  // Open Find & Replace in the left pane, then focus and open Find & Replace in the right pane (leaving left inactive).
+  await splitLeftGroup.locator('.monaco-editor .view-lines').click()
+  await page.keyboard.press('Control+H')
+  await expect(splitLeftGroup.locator('.find-widget.visible')).toBeVisible()
+  await splitRightGroup.locator('.monaco-editor .view-lines').click()
+  await page.keyboard.press('Control+H')
+  await expect(splitRightGroup.locator('.find-widget.visible')).toBeVisible()
+  // Wait for Monaco's Find & Replace slide-in transform to settle inside each editor before reading button coordinates.
+  for (const group of [splitLeftGroup, splitRightGroup]) {
+    await expect.poll(async () => group.locator('.find-widget.visible').evaluate(el => {
+      const fw = el.getBoundingClientRect()
+      const editor = el.closest('.monaco-editor').getBoundingClientRect()
+      return fw.top >= editor.top
+    })).toBe(true)
+  }
+  // Test closing the INACTIVE left pane first (with right pane active), then the right pane (now inactive after left click).
+  for (const [label, group] of [['inactive left', splitLeftGroup], ['right', splitRightGroup]]) {
+    const closeBtn = group.locator('.find-widget.visible .button.codicon-widget-close')
+    await expect(closeBtn).toBeVisible()
+    const box = await closeBtn.boundingBox()
+    const cx = box.x + box.width / 2
+    const cy = box.y + box.height / 2
+    await page.mouse.move(cx, cy)
+    const visibleHover = page.locator('.monaco-hover:visible')
+    await expect(visibleHover).toBeVisible()
+    // Verify the compact tooltip is single-line, mounted outside any overflow-clipping editor pane, and never intercepts clicks on Close.
+    const hitCheck = await page.evaluate(({ x, y }) => {
+      const top = document.elementFromPoint(x, y)
+      const hover = [...document.querySelectorAll('.monaco-hover')].find(el => getComputedStyle(el).display !== 'none')
+      const rect = hover ? hover.getBoundingClientRect() : null
+      return {
+        hitsClose: Boolean(top && top.closest('.codicon-widget-close')),
+        topClass: top ? top.className : '',
+        hoverText: hover ? (hover.textContent ?? '').trim() : '',
+        hoverHeight: rect ? rect.height : 0,
+        hoverWidth: rect ? rect.width : 0,
+        unclippedHost: Boolean(hover && !hover.closest('.monaco-editor')),
+        inViewport: Boolean(rect && rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0 && rect.bottom <= window.innerHeight)
+      }
+    }, { x: cx, y: cy })
+    expect(hitCheck.hitsClose, `${label} pane elementFromPoint hit "${hitCheck.topClass}" instead of .codicon-widget-close`).toBe(true)
+    expect(hitCheck.hoverText, `${label} pane compact tooltip text`).toContain('Close')
+    expect(hitCheck.hoverHeight, `${label} pane compact tooltip wrapped unexpectedly tall (${hitCheck.hoverHeight}px)`).toBeLessThan(48)
+    expect(hitCheck.unclippedHost, `${label} pane compact tooltip mounted inside clipping .monaco-editor`).toBe(true)
+    expect(hitCheck.inViewport, `${label} pane compact tooltip clipped outside viewport`).toBe(true)
+    await page.mouse.click(cx, cy)
+    await expect(group.locator('.find-widget.visible')).toHaveCount(0)
+  }
+  await page.keyboard.press('Control+Alt+ArrowLeft')
+  await expect(editorGroups(page)).toHaveCount(1)
+  console.log('Editor checks: split-pane Find & Replace Close button stays clickable through compact hover tooltip in both active and inactive panes.')
+
   expect(failures).toEqual([])
   await close()
   console.log('Editor suite passed.')

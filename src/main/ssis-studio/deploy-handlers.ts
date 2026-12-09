@@ -118,6 +118,7 @@ function relativeDisplay(root: string, target: string): string {
  *   cancels active builds, diffs, deployments, and imports cleanly.
  */
 interface MemoizedScriptBuildArtifact {
+  readonly projectId: string
   readonly canonicalRoot: string
   readonly memoKey: string
   readonly tier: 'TierA' | 'TierB'
@@ -143,6 +144,22 @@ export class SsisDeployCoordinator {
     this.artifacts.clear()
     this.pickedFiles.clear()
     this.scriptBuildCache.clear()
+  }
+
+  /** Clears built .ispac artifacts and memoized script builds strictly for the specified projects. */
+  clearForProjects(projectIds: Iterable<string>): void {
+    const targetIds = new Set(projectIds)
+    if (targetIds.size === 0) return
+    for (const [artifactId, artifact] of [...this.artifacts.entries()]) {
+      if (targetIds.has(artifact.projectId)) {
+        this.artifacts.delete(artifactId)
+      }
+    }
+    for (const [cacheKey, entry] of [...this.scriptBuildCache.entries()]) {
+      if (targetIds.has(entry.projectId)) {
+        this.scriptBuildCache.delete(cacheKey)
+      }
+    }
   }
 
   async registerPickedIspacFile(rawPath: string): Promise<SsisPickedIspacFile> {
@@ -413,6 +430,7 @@ export class SsisDeployCoordinator {
           try {
             buildResult = await buildRunner.runTierBBuild({
               buildId: scriptBuildId,
+              projectId: project.projectId,
               workspaceRoot: canonicalRoot,
               stagingDir: staged.stagingDir,
               workerProjectFilePath: staged.workerProjectFilePath,
@@ -456,6 +474,7 @@ export class SsisDeployCoordinator {
           }
 
           const memoRecord: MemoizedScriptBuildArtifact = {
+            projectId: project.projectId,
             canonicalRoot,
             memoKey,
             tier: 'TierB',
@@ -499,6 +518,7 @@ export class SsisDeployCoordinator {
           try {
             buildResult = await buildRunner.runTierABuild({
               buildId: scriptBuildId,
+              projectId: project.projectId,
               workspaceRoot: canonicalRoot,
               stagingDir: staged.stagingDir,
               projectFilePath: staged.projectFilePath,
@@ -530,6 +550,7 @@ export class SsisDeployCoordinator {
           await copyFile(stagedDllPath, cachedDllPath)
 
           const memoRecord: MemoizedScriptBuildArtifact = {
+            projectId: project.projectId,
             canonicalRoot,
             memoKey,
             tier: 'TierA',
@@ -723,7 +744,7 @@ export class SsisDeployCoordinator {
     if (res.ok && input.openAfterImport !== false) {
       const toOpen = res.solutionPath || res.projectFilePath
       if (toOpen) {
-        workspace = await this.deps.session.openFromDialogPath(toOpen)
+        workspace = await this.deps.session.openFromDialogPath(toOpen, input.requestId, input.mode)
       }
     }
 

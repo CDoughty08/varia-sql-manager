@@ -102,6 +102,6 @@ describe('number input wheel guard (fe-kit-menus-settings-3)', () => {
 
     const workbench = readFileSync(join('src', 'renderer', 'src', 'core', 'workbench.ts'), 'utf8')
     expect(workbench.match(/guardNumberWheel\(window\)/g)).toHaveLength(1)
-    expect(workbench).toMatch(/attachWindow: target => \{\n\s+const attached = \[[^\]]*guardNumberWheel\(target\)/)
+    expect(workbench).toMatch(/attachWindow: \(?target[^)]*\)? => \{\n\s+const attached = \[[^\]]*guardNumberWheel\(target\)/)
   })
 })

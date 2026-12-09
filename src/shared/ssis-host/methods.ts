@@ -40,7 +40,7 @@ export const ssisHostErrorCodes = [
   'INVALID_REQUEST', 'INVALID_PARAMS', 'METHOD_NOT_FOUND', 'BUSY', 'CANCELLED', 'TIMEOUT',
   'TOO_LARGE', 'RESPONSE_TOO_LARGE', 'NOT_FOUND', 'DPAPI_ERROR', 'BACKEND_ERROR', 'BACKEND_CRASH',
   'PROTOCOL_ERROR', 'PROTOCOL_UNSUPPORTED', 'HOST_LOST', 'HOST_UNAVAILABLE', 'TOO_MANY_REQUESTS',
-  'STREAM_PROTOCOL', 'UNSUPPORTED_PLATFORM'
+  'STREAM_PROTOCOL', 'UNSUPPORTED_PLATFORM', 'SSIS_HOST_BAND_BUSY'
 ] as const
 export type SsisHostErrorCode = typeof ssisHostErrorCodes[number]
 
@@ -257,6 +257,8 @@ export interface SsisHostMethods {
       readonly targetBand: SsisHostTargetBand
       readonly stageId?: string
       readonly packageXmlBase64?: string
+      readonly packagePassword?: string
+      readonly allowUserKey?: boolean
       readonly taskId?: string
       readonly taskRefId?: string
       readonly taskName?: string
@@ -342,6 +344,7 @@ export interface SsisHostMethods {
       readonly stageId?: string
       readonly packageXmlBase64?: string
       readonly packagePassword?: string
+      readonly allowUserKey?: boolean
       readonly targetBand?: SsisHostTargetBand
       readonly timeoutSeconds?: number
     }
@@ -374,6 +377,7 @@ export interface SsisHostMethods {
       readonly packageXmlBase64?: string
       readonly packageEntryName?: string
       readonly packagePassword?: string
+      readonly allowUserKey?: boolean
       readonly targetBand?: SsisHostTargetBand
       readonly targetExecutableId?: string
       readonly selectedExecutableIds?: readonly string[]
@@ -489,6 +493,7 @@ export interface SsisHostMethods {
       readonly packageXmlBase64?: string
       readonly packageEntryName?: string
       readonly packagePassword?: string
+      readonly allowUserKey?: boolean
       readonly targetBand?: SsisHostTargetBand
     }
     result: {
@@ -532,6 +537,7 @@ export interface SsisHostMethods {
       readonly packageXmlBase64?: string
       readonly packageEntryName?: string
       readonly packagePassword?: string
+      readonly allowUserKey?: boolean
       readonly taskId?: string
       readonly taskRefId?: string
       readonly taskName?: string
@@ -550,6 +556,7 @@ export interface SsisHostMethods {
       readonly packageXmlBase64?: string
       readonly packageEntryName?: string
       readonly packagePassword?: string
+      readonly allowUserKey?: boolean
       readonly taskId?: string
       readonly taskRefId?: string
       readonly taskName?: string

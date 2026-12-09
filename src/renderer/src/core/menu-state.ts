@@ -1,9 +1,11 @@
 import type { ContextKeys } from '../../../shared/commands/context-keys'
 import { menuCommandIds, toggleCommandIds, type MenuState } from '../../../shared/commands/menus'
+import type { WorkspaceId } from '../../../shared/workspace'
 import type { CommandService } from './commands'
 import { onUnexpectedError } from './errors'
 import { browserTimers, type Timers } from './timers'
 import type { Disposable } from './types'
+import { windows } from './windows'
 
 /** Which native menu commands are unavailable and which checkboxes are on. */
 export function computeMenuState(commands: Pick<CommandService, 'isEnabled' | 'isToggled'>, state?: Partial<ContextKeys>): MenuState {
@@ -24,7 +26,8 @@ export class MenuStatePublisher implements Disposable {
   private stop?: () => void
   constructor(private readonly options: {
     commands: Pick<CommandService, 'isEnabled' | 'isToggled' | 'onDidChangeHandlers'>
-    context: { subscribe(listener: () => void): () => void; getState?(): ContextKeys }
+    context: { subscribe(listener: () => void): () => void; getState?(workspace?: WorkspaceId): ContextKeys }
+    mainWorkspace?: () => WorkspaceId
     send(state: MenuState): void
     timers?: Timers
   }) {}
@@ -45,8 +48,10 @@ export class MenuStatePublisher implements Disposable {
   flush(): void {
     this.cancel()
     try {
-      const mainState = this.options.context.getState?.()
-      const state = computeMenuState(this.options.commands, mainState ? { activeWorkspace: mainState.activeWorkspace } : undefined), text = JSON.stringify(state)
+      const mainWs = this.options.mainWorkspace?.() ?? (windows.hasMainWorkspace() ? windows.workspaceOf(windows.main) : undefined)
+      const mainState = this.options.context.getState?.(mainWs)
+      const activeWorkspace = mainWs ?? mainState?.activeWorkspace
+      const state = computeMenuState(this.options.commands, activeWorkspace ? { activeWorkspace } : undefined), text = JSON.stringify(state)
       if (text === this.last) return
       this.last = text
       this.options.send(state)

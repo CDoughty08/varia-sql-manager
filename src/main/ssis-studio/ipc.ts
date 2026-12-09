@@ -4,13 +4,21 @@ import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import {
   ssisCancelSchema,
+  ssisCloseSolutionSchema,
+  ssisCreatePackageSchema,
   ssisCreateProjectSchema,
+  ssisDuplicatePackageSchema,
+  ssisOpenDialogOptionsSchema,
   ssisOptionalProjectIdSchema,
+  ssisOptionalSolutionIdSchema,
+  ssisPackageTargetSchema,
   ssisPinRecentSchema,
   ssisProjectIdSchema,
   ssisRecentIdSchema,
+  ssisRenamePackageSchema,
   ssisSetSecretSchema,
   ssisUnlockProjectSchema,
+  ssisUpdateSolutionMetaSchema,
   ssisVaultEntryIdSchema
 } from '../../shared/ssis-studio/schemas.ts'
 import {
@@ -125,7 +133,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
 
   register('varia:ssis-studio-get-workspace', () => session.getWorkspace(), 'Could not read SSIS workspace state.')
 
-  register('varia:ssis-studio-open-solution-dialog', async () => {
+  register('varia:ssis-studio-open-solution-dialog', async arg => {
+    const opts = ssisOpenDialogOptionsSchema.parse(arg ?? {})
     const win = getWindow()
     const options: Electron.OpenDialogOptions = {
       title: 'Open SSIS Solution or Project',
@@ -140,10 +149,11 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
       ? await dialog.showOpenDialog(win, options)
       : await dialog.showOpenDialog(options)
     if (picked.canceled || picked.filePaths.length === 0) return null
-    return session.openFromDialogPath(picked.filePaths[0])
+    return session.openFromDialogPath(picked.filePaths[0], opts.requestId, opts.mode)
   }, 'Could not open SSIS solution or project.')
 
-  register('varia:ssis-studio-open-standalone-dialog', async () => {
+  register('varia:ssis-studio-open-standalone-dialog', async arg => {
+    const opts = ssisOpenDialogOptionsSchema.parse(arg ?? {})
     const win = getWindow()
     const options: Electron.OpenDialogOptions = {
       title: 'Open Standalone SSIS Package',
@@ -154,7 +164,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
       ? await dialog.showOpenDialog(win, options)
       : await dialog.showOpenDialog(options)
     if (picked.canceled || picked.filePaths.length === 0) return null
-    return session.openStandaloneFromDialogPath(picked.filePaths[0])
+    return session.openStandaloneFromDialogPath(picked.filePaths[0], opts.requestId, opts.mode)
   }, 'Could not open standalone SSIS package.')
 
   register('varia:ssis-studio-pick-folder', async () => {
@@ -175,18 +185,61 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
     return session.createProject(input)
   }, 'Could not create SSIS project.')
 
-  register('varia:ssis-studio-close-solution', () => {
-    deps.execution?.scrubDataViewers()
-    deps.diff?.reset()
-    deployCoordinator.clear()
-    deps.scriptEditor?.reset()
-    return session.closeSolution()
+  register('varia:ssis-studio-close-solution', arg => {
+    const opts = ssisCloseSolutionSchema.parse(arg ?? {})
+    return session.closeSolution(opts)
   }, 'Could not close SSIS solution.')
 
   register('varia:ssis-studio-load-project', async arg => {
     const { projectId, requestId } = ssisProjectIdSchema.parse(arg)
     return session.loadProject(projectId, requestId)
   }, 'Could not load SSIS project.')
+
+  register('varia:ssis-studio-refresh-project', async arg => {
+    const { projectId } = ssisProjectIdSchema.parse(arg)
+    return session.refreshProject(projectId)
+  }, 'Could not refresh SSIS project.')
+
+  register('varia:ssis-studio-create-package', async arg => {
+    const input = ssisCreatePackageSchema.parse(arg)
+    return session.createPackage(input)
+  }, 'Could not create SSIS package.')
+
+  register('varia:ssis-studio-add-existing-package-dialog', async arg => {
+    const { projectId, requestId } = ssisProjectIdSchema.parse(arg)
+    const win = getWindow()
+    const options: Electron.OpenDialogOptions = {
+      title: 'Add Existing SSIS Package',
+      properties: ['openFile'],
+      filters: [{ name: 'SSIS Packages', extensions: ['dtsx'] }]
+    }
+    const picked = win && !win.isDestroyed()
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options)
+    if (picked.canceled || picked.filePaths.length === 0) return null
+    return session.addExistingPackageFromDialogPath(projectId, picked.filePaths[0], requestId)
+  }, 'Could not add existing SSIS package.')
+
+  register('varia:ssis-studio-rename-package', async arg => {
+    const input = ssisRenamePackageSchema.parse(arg)
+    return session.renamePackage(input)
+  }, 'Could not rename SSIS package.')
+
+  register('varia:ssis-studio-duplicate-package', async arg => {
+    const input = ssisDuplicatePackageSchema.parse(arg)
+    return session.duplicatePackage(input)
+  }, 'Could not duplicate SSIS package.')
+
+  register('varia:ssis-studio-delete-package', async arg => {
+    const input = ssisPackageTargetSchema.parse(arg)
+    deps.execution?.scrubDataViewers({ packageId: input.packageId })
+    return session.deletePackage(input)
+  }, 'Could not delete SSIS package.')
+
+  register('varia:ssis-studio-set-entry-point-package', async arg => {
+    const input = ssisPackageTargetSchema.parse(arg)
+    return session.setEntryPointPackage(input)
+  }, 'Could not set package as entry point.')
 
   register('varia:ssis-studio-unload-project', async arg => {
     const { projectId } = ssisProjectIdSchema.parse(arg)
@@ -214,13 +267,13 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
   }, 'Could not set startup SSIS project.')
 
   register('varia:ssis-studio-trust-workspace', async arg => {
-    const { projectId } = ssisOptionalProjectIdSchema.parse(arg ?? {})
-    return session.trustWorkspace(projectId)
+    const { projectId, solutionId } = ssisOptionalProjectIdSchema.parse(arg ?? {})
+    return session.trustWorkspace(projectId, solutionId)
   }, 'Could not trust SSIS workspace folder.')
 
   register('varia:ssis-studio-revoke-trust', async arg => {
-    const { projectId } = ssisOptionalProjectIdSchema.parse(arg ?? {})
-    return session.revokeTrust(projectId)
+    const { projectId, solutionId } = ssisOptionalProjectIdSchema.parse(arg ?? {})
+    return session.revokeTrust(projectId, solutionId)
   }, 'Could not revoke SSIS workspace trust.')
 
   register('varia:ssis-studio-list-vault', () => session.listVault(), 'Could not list saved project passwords.')
@@ -235,8 +288,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
   register('varia:ssis-studio-list-recent', () => session.listRecent(), 'Could not list recent SSIS workspaces.')
 
   register('varia:ssis-studio-open-recent', async arg => {
-    const { id, requestId } = ssisRecentIdSchema.parse(arg)
-    return session.openRecent(id, requestId)
+    const { id, mode, requestId } = ssisRecentIdSchema.parse(arg)
+    return session.openRecent(id, requestId, mode)
   }, 'Could not open recent SSIS workspace.')
 
   register('varia:ssis-studio-pin-recent', async arg => {
@@ -248,6 +301,11 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
     const { id } = ssisRecentIdSchema.parse(arg)
     return session.removeRecent(id)
   }, 'Could not remove recent SSIS workspace.')
+
+  register('varia:ssis-studio-update-solution-meta', async arg => {
+    const input = ssisUpdateSolutionMetaSchema.parse(arg)
+    return session.updateSolutionMeta(input)
+  }, 'Could not update SSIS solution presentation metadata.')
 
   register('varia:ssis-studio-probe-host', () => session.probeHost(), 'Could not probe Windows SSIS host.')
 
@@ -302,9 +360,12 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
     return { rootPath: canonicalRoot, packagePath: resolvedPkg, targetServerVersion: ctx.targetServerVersion }
   }
 
-  register('varia:ssis-studio-scripts-index-shared', async () => {
-    const ws = await session.getWorkspace()
-    if (ws.kind === 'none') {
+  register('varia:ssis-studio-scripts-index-shared', async arg => {
+    const { solutionId } = ssisOptionalSolutionIdSchema.parse(arg ?? {})
+    const ws = typeof session.getSolutionSnapshot === 'function'
+      ? await session.getSolutionSnapshot(solutionId)
+      : await session.getWorkspace()
+    if (!ws || ws.kind === 'none') {
       return { sharedScripts: [], totalUsages: 0, truncated: false }
     }
     const loadedProjects = ws.projects.filter(p => p.state === 'loaded')
@@ -392,7 +453,10 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
   if (deps.winforms) {
     registerSsisStudioWinFormsIpc({ ipcMain, trusted, winforms: deps.winforms })
   }
-  registerSsisStudioDataFlowIpc(deps)
+  registerSsisStudioDataFlowIpc({
+    ...deps,
+    ...(deps.remoteHosts?.router ? { router: deps.remoteHosts.router } : {})
+  })
   if (deps.execution) {
     registerSsisStudioExecutionIpc({ ipcMain, trusted, execution: deps.execution })
   }

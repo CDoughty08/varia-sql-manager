@@ -268,6 +268,12 @@ if (args is [SsisStudioChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS Studio checks.");
     return;
 }
+if (args is [SsisStudioPerfChecks.Argument])
+{
+    await SsisStudioPerfChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS Studio performance & streaming parity checks.");
+    return;
+}
 if (args is [SsisScriptCodecChecks.Argument])
 {
     await SsisScriptCodecChecks.RunAsync(Check, json);
@@ -992,6 +998,7 @@ if (liveGroup is null)
         ("SsisWave4Audit", () => SsisWave4AuditChecks.RunAsync(Check, json)),
         ("SsisCrypto", Sync(() => SsisCryptoChecks.Run(Check))),
         ("SsisStudio", () => SsisStudioChecks.RunAsync(Check, json)),
+        ("SsisStudioPerf", () => SsisStudioPerfChecks.RunAsync(Check, json)),
         ("SsisScriptCodec", () => SsisScriptCodecChecks.RunAsync(Check, json)),
         ("SsisExpression", () => SsisExpressionChecks.RunAsync(Check, json)),
         ("SsisScriptLang", () => SsisScriptLangChecks.RunAsync(Check, json)),

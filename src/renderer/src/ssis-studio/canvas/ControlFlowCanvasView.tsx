@@ -37,6 +37,7 @@ export interface ControlFlowCanvasHandle {
   zoomOut(): void
   zoomToFit(): void
   resetZoom(): void
+  cancelInteraction(): boolean
   getViewportCenterWorld(): Point
   panToNode(nodeId: string): boolean
 }
@@ -68,6 +69,8 @@ export interface ControlFlowCanvasViewProps {
   readonly onDoubleClickNode: (nodeId: string) => void
   readonly onDoubleClickConstraint: (constraintId: string) => void
   readonly onViewportChanged: (camera: Camera, scopeKey: string) => void
+  readonly initialCamera?: Camera
+  readonly onCameraLiveChanged?: (camera: Camera, scopeKey: string) => void
   readonly canvasHandleRef?: React.MutableRefObject<ControlFlowCanvasHandle | null>
   readonly active?: boolean
   readonly emptyMessage?: string
@@ -156,6 +159,8 @@ export default function ControlFlowCanvasView({
   onDoubleClickNode,
   onDoubleClickConstraint,
   onViewportChanged,
+  initialCamera,
+  onCameraLiveChanged,
   canvasHandleRef,
   active = true,
   emptyMessage
@@ -176,9 +181,10 @@ export default function ControlFlowCanvasView({
 
   // M-01: Keep live camera/viewport in refs + subscription set so pan/zoom frames trigger ZERO React re-renders.
   const cameraRef = useRef<Camera>(
-    layout.viewport
-      ? { x: layout.viewport.x, y: layout.viewport.y, scale: layout.viewport.zoom }
-      : { x: 0, y: 0, scale: 1 }
+    initialCamera
+      ?? (layout.viewport
+        ? { x: layout.viewport.x, y: layout.viewport.y, scale: layout.viewport.zoom }
+        : { x: 0, y: 0, scale: 1 })
   )
   const viewportSizeRef = useRef<{ readonly width: number; readonly height: number }>({ width: 960, height: 600 })
   const cameraListenersRef = useRef<Set<() => void>>(new Set())
@@ -224,7 +230,10 @@ export default function ControlFlowCanvasView({
     onConnect,
     onDoubleClickNode,
     onDoubleClickConstraint,
-    onViewportChanged
+    onViewportChanged,
+    initialCamera,
+    onCameraLiveChanged,
+    active
   })
   latestRef.current = {
     packageId,
@@ -247,7 +256,10 @@ export default function ControlFlowCanvasView({
     onConnect,
     onDoubleClickNode,
     onDoubleClickConstraint,
-    onViewportChanged
+    onViewportChanged,
+    initialCamera,
+    onCameraLiveChanged,
+    active
   }
 
   const flushViewportTimer = useCallback(() => {
@@ -380,9 +392,10 @@ export default function ControlFlowCanvasView({
     void import('./SsisCanvasEngine').then(({ SsisCanvasEngine }) => {
       if (disposed) return
       const cur = latestRef.current
-      const initialCamera = cur.layout.viewport
-        ? { x: cur.layout.viewport.x, y: cur.layout.viewport.y, scale: cur.layout.viewport.zoom }
-        : undefined
+      const restoredCamera = cur.initialCamera
+        ?? (cur.layout.viewport
+          ? { x: cur.layout.viewport.x, y: cur.layout.viewport.y, scale: cur.layout.viewport.zoom }
+          : undefined)
       engineRef.current = new SsisCanvasEngine({
         root: element,
         scene: cur.scene,
@@ -393,9 +406,10 @@ export default function ControlFlowCanvasView({
         heatMapMetrics: cur.heatMapMetrics,
         portabilityTiers: cur.portabilityTiers,
         resolveTaskIcon: cur.resolveTaskIcon,
-        ...(initialCamera ? { camera: initialCamera } : {}),
+        ...(restoredCamera ? { camera: restoredCamera } : {}),
         interactionMode: cur.interactionMode,
         platform,
+        initialActive: cur.active,
         onSelectNodes: ids => latestRef.current.onSelectNodes(ids),
         onSelectConstraint: id => latestRef.current.onSelectConstraint(id),
         onToggleContainerCollapse: id => latestRef.current.onToggleContainerCollapse(id),
@@ -412,6 +426,7 @@ export default function ControlFlowCanvasView({
             viewportSizeRef.current = { width: w, height: h }
           }
           notifyCameraListeners()
+          latestRef.current.onCameraLiveChanged?.(nextCam, latestRef.current.scopeKey)
           if (userInitiated) scheduleViewportCommit(nextCam)
         },
         onInitialized: () => {
@@ -481,11 +496,12 @@ export default function ControlFlowCanvasView({
     }
   }, [packageId, scopeKey, flushViewportTimer, notifyCameraListeners])
 
-  // M-02: Resync PixiJS surface cleanly when hidden Control Flow canvas becomes visible again,
-  // and flush any pending viewport commit immediately when hiding.
+  // M-02 & Path A WebGL budget: immediately release hidden sub-tab WebGL contexts to 2D snapshots on inactive,
+  // and rehydrate + resync cleanly when active again.
   useEffect(() => {
+    engineRef.current?.setActive?.(active)
     if (active) {
-      engineRef.current?.syncSurface()
+      engineRef.current?.syncSurface?.()
     } else {
       flushViewportTimer()
     }
@@ -535,6 +551,7 @@ export default function ControlFlowCanvasView({
         eng.zoomToFit()
       },
       resetZoom: () => engineRef.current?.resetZoom(),
+      cancelInteraction: () => engineRef.current?.cancelInteraction() ?? false,
       getViewportCenterWorld: () => {
         const eng = engineRef.current
         if (!eng) return { x: 160, y: 120 }
@@ -575,6 +592,20 @@ export default function ControlFlowCanvasView({
     ref={menuTargetRef}
     className={`ssis-canvas-shell${dropActive ? ' is-drop-active' : ''}`}
     data-ssis-canvas="true"
+    onKeyDown={event => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      const target = event.target instanceof HTMLElement ? event.target : null
+      if (target && (target.matches('input, textarea, select') || target.isContentEditable || target.closest('[aria-modal="true"]'))) return
+      if (engineRef.current?.cancelInteraction()) {
+        event.preventDefault()
+        return
+      }
+      if (latestRef.current.selectedNodes.size > 0 || latestRef.current.selectedConstraints.size > 0) {
+        event.preventDefault()
+        latestRef.current.onSelectNodes(new Set())
+        latestRef.current.onSelectConstraint(null)
+      }
+    }}
     onContextMenuCapture={event => {
       lastPointerRef.current = { x: event.clientX, y: event.clientY }
     }}
