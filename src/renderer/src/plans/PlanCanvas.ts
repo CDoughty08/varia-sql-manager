@@ -1,10 +1,11 @@
 // Shares Pixi WebGL lifecycle, CSP unsafe-eval setup, and crisp text/camera helpers via core/pixi-canvas.ts.
-import { CanvasTextMetrics, Container, Graphics, GraphicsPath, TextStyle, TexturePool } from 'pixi.js'
+import { CanvasTextMetrics, Container, Graphics, GraphicsPath, Text, TextStyle } from 'pixi.js'
 import type { PlanStatement } from '../../../shared/plans'
 import { svgIcons, iconStroke } from '../../../shared/icons'
 import { radii, typeScale } from '../../../shared/theme/metrics'
 import {
   PixiCanvasHost,
+  clearPixiTexturePoolIfIdle,
   computeTextResolution,
   createCrispLabelPool,
   placeCrispLabel,
@@ -12,6 +13,7 @@ import {
   quantizeTextResolution,
   snapWorldPosition
 } from '../core/pixi-canvas'
+import type { LabelPool } from './labels'
 import { uiFontFamily } from '../fonts'
 import { SpatialIndex, fit, intersects, viewport, zoomAt, type Camera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
 import { allOperatorCosts, batchStatementCostShares, formatCostPercent, type OperatorCostInfo } from './diagnostics'
@@ -44,20 +46,20 @@ const iconPaths = new Map(Object.entries(svgIcons).map(([key, icon]) => [key, ne
 export const minimapSize = { width: 160, height: 96, margin: 12 } as const
 export class PlanCanvas {
   private readonly host: PixiCanvasHost
-  private readonly world = new Container()
-  private readonly edges = new Graphics()
-  private readonly matchedEdges = new Graphics()
-  private readonly lodEdges = new Graphics()
-  private readonly cards = new Graphics()
-  private readonly lodCards = new Graphics()
-  private readonly lodMatchedCards = new Graphics()
-  private readonly cardIcons = new Graphics()
-  private readonly matchedCards = new Graphics()
-  private readonly matchedIcons = new Graphics()
-  private readonly overlay = new Graphics()
-  private readonly labels = new Container()
-  private readonly overview = new Graphics()
-  private readonly overviewCamera = new Graphics()
+  private world?: Container
+  private edges?: Graphics
+  private matchedEdges?: Graphics
+  private lodEdges?: Graphics
+  private cards?: Graphics
+  private lodCards?: Graphics
+  private lodMatchedCards?: Graphics
+  private cardIcons?: Graphics
+  private matchedCards?: Graphics
+  private matchedIcons?: Graphics
+  private overlay?: Graphics
+  private labels?: Container
+  private overview?: Graphics
+  private overviewCamera?: Graphics
   private overviewCells: { x: number; y: number }[]
   private overviewDirty = true
   private edgesDirty = true
@@ -78,8 +80,9 @@ export class PlanCanvas {
   private activeNodes: PlacedNode[] = []
   private readonly textStyle = new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.sm.size, fontWeight: '600' })
   private readonly mutedStyle = new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.sm.size })
-  private readonly pool = createCrispLabelPool(this.labels, this.textStyle)
+  private pool?: LabelPool<Text>
   private readonly fittedLabels = new Map<string, string>()
+  private liveRunning = false
   private index: SpatialIndex<PlacedNode>
   private edgeIndex: SpatialIndex<PlacedEdge>
   private placed: Map<string, PlacedNode>
@@ -118,6 +121,24 @@ export class PlanCanvas {
     this.host = new PixiCanvasHost({
       root: options.root,
       onReady: app => {
+        this.world = new Container()
+        this.edges = new Graphics()
+        this.matchedEdges = new Graphics()
+        this.lodEdges = new Graphics()
+        this.cards = new Graphics()
+        this.lodCards = new Graphics()
+        this.lodMatchedCards = new Graphics()
+        this.cardIcons = new Graphics()
+        this.matchedCards = new Graphics()
+        this.matchedIcons = new Graphics()
+        this.overlay = new Graphics()
+        this.labels = new Container()
+        this.overview = new Graphics()
+        this.overviewCamera = new Graphics()
+        this.pool = createCrispLabelPool(this.labels, this.textStyle)
+        this.edgesDirty = this.cardsDirty = this.lodEdgesDirty = this.lodCardsDirty = this.matchedDirty = this.lodMatchedDirty = this.overlayDirty = this.overviewDirty = true
+        this.lastOverlayLowZoom = false
+        this.edgeWidths = []; this.edgeColors = []; this.edgeAlphas = []; this.cardWarnings = []; this.cardCostBars = []
         this.world.addChild(
           this.edges, this.matchedEdges, this.lodEdges,
           this.cards, this.cardIcons, this.matchedCards, this.matchedIcons,
@@ -126,20 +147,48 @@ export class PlanCanvas {
         app.stage.addChild(this.world)
         app.stage.addChild(this.overview, this.overviewCamera)
       },
+      onRelease: () => {
+        this.pool?.dispose()
+        this.pool = undefined
+        this.world = undefined
+        this.edges = undefined
+        this.matchedEdges = undefined
+        this.lodEdges = undefined
+        this.cards = undefined
+        this.lodCards = undefined
+        this.lodMatchedCards = undefined
+        this.cardIcons = undefined
+        this.matchedCards = undefined
+        this.matchedIcons = undefined
+        this.overlay = undefined
+        this.labels = undefined
+        this.overview = undefined
+        this.overviewCamera = undefined
+      },
       onBeforeResize: () => this.dismissHover(),
       onInitialized: () => { if (!this.cameraRequested) this.fit() },
       onSuspend: () => { this.dismissHover(); this.clearInteractiveZoom() },
       onDraw: () => this.draw(),
       onFailed: () => this.options.failed()
     })
+    if (this.activeNodes.length > 0) this.host.setLiveTelemetry(true)
   }
   private get app() { return this.host.app }
   private get width(): number { return this.host.width }
   private get height(): number { return this.host.height }
   resize(): void { this.host.resize() }
   private invalidate(): void { this.host.invalidate() }
+  setLiveTelemetry(active: boolean): void {
+    this.liveRunning = active
+    this.host.setLiveTelemetry(this.liveRunning || this.activeNodes.length > 0)
+  }
   /** Public camera hook for linked viewers. Values are copied and invalid cameras are ignored. */
-  setCamera(camera: Camera, notify = true): void { if (this.moveCamera(camera, notify)) this.cameraRequested = true }
+  setCamera(camera: Camera, notify = true): void {
+    if (this.moveCamera(camera, notify)) {
+      this.cameraRequested = true
+      this.host.requestRehydrate()
+    }
+  }
   /** Fit, zoom and reveal derive the camera from the measured viewport, so before initialization they do not count as requests. */
   private moveCamera(camera: Camera, notify = true): boolean {
     if (![camera.x, camera.y, camera.scale].every(Number.isFinite) || camera.scale <= 0) return false
@@ -201,8 +250,12 @@ export class PlanCanvas {
   fit(statement?: number): void {
     const bounds = statement === undefined ? this.options.layout.bounds : this.options.layout.statements[statement] ?? this.options.layout.bounds
     this.moveCamera(fit(bounds, this.width, this.height))
+    this.host.requestRehydrate()
   }
-  zoom(factor: number): void { this.moveCamera(zoomAt(this.camera, this.width / 2, this.height / 2, factor)) }
+  zoom(factor: number): void {
+    this.moveCamera(zoomAt(this.camera, this.width / 2, this.height / 2, factor))
+    this.host.requestRehydrate()
+  }
   actualSize(): void { this.zoom(1 / this.camera.scale) }
   select(id: string, reveal = false): void {
     if (this.selected !== id) {
@@ -263,6 +316,7 @@ export class PlanCanvas {
     if (nextActive.length !== this.activeNodes.length || nextActive.some((node, i) => node !== this.activeNodes[i])) {
       this.activeNodes = nextActive
       this.overlayDirty = true
+      this.host.setLiveTelemetry(this.liveRunning || this.activeNodes.length > 0)
     }
     this.invalidate()
   }
@@ -491,10 +545,12 @@ export class PlanCanvas {
     }
   }
   private rebuildEdges(colors: CanvasColors): void {
+    if (!this.edges) return
     this.drawBatchedEdges(this.edges, this.options.layout.edges, colors, true)
     this.edgesDirty = false
   }
   private rebuildCards(colors: CanvasColors): void {
+    if (!this.cards || !this.cardIcons) return
     this.cards.clear()
     this.cardIcons.clear()
     if (this.options.layout.statements.length > 0) {
@@ -544,6 +600,7 @@ export class PlanCanvas {
   }
   /** Rebuilds only the matched overlay layers in O(|matchedIds|) without touching base layers. */
   private rebuildMatched(colors: CanvasColors): void {
+    if (!this.matchedEdges || !this.matchedCards || !this.matchedIcons) return
     this.matchedEdges.clear()
     this.matchedCards.clear()
     this.matchedIcons.clear()
@@ -597,6 +654,7 @@ export class PlanCanvas {
     this.matchedDirty = false
   }
   private rebuildLodEdges(colors: CanvasColors): void {
+    if (!this.lodEdges) return
     this.lodEdges.clear()
     let drawn = false
     for (const edge of this.options.layout.edges) {
@@ -610,6 +668,7 @@ export class PlanCanvas {
     this.lodEdgesDirty = false
   }
   private rebuildLodCards(colors: CanvasColors): void {
+    if (!this.lodCards) return
     this.lodCards.clear()
     if (this.options.layout.statements.length) {
       for (const section of this.options.layout.statements) this.lodCards.rect(section.x, section.y, section.width, section.height)
@@ -622,6 +681,7 @@ export class PlanCanvas {
     this.lodCardsDirty = false
   }
   private rebuildLodMatchedCards(colors: CanvasColors): void {
+    if (!this.lodMatchedCards) return
     this.lodMatchedCards.clear()
     const matchedIds = this.matchedIds
     if (matchedIds && matchedIds.size > 0) {
@@ -637,6 +697,7 @@ export class PlanCanvas {
     this.lodMatchedDirty = false
   }
   private rebuildOverlay(colors: CanvasColors, lowZoom: boolean): void {
+    if (!this.overlay) return
     this.overlay.clear()
     const highlighted = new Set<PlacedNode>()
     if (this.selected) {
@@ -653,17 +714,19 @@ export class PlanCanvas {
     this.lastOverlayLowZoom = lowZoom
   }
   private draw(): void {
+    const app = this.app
+    if (!this.host.ready || !app || !this.world || !this.pool || !this.edges || !this.matchedEdges || !this.lodEdges || !this.cards || !this.cardIcons || !this.matchedCards || !this.matchedIcons || !this.lodCards || !this.lodMatchedCards || !this.overview || !this.overviewCamera) return
     const colors = this.options.colors, area = viewport(this.camera, this.width, this.height)
     const lowZoom = this.camera.scale < lowZoomThreshold
     // Pixi's automatic text resolution follows the renderer, not the parent transform.
     // Quantize to coarse buckets during active interactive zoom so gestures reuse cached textures,
     // then rasterize at the exact displayed size once zoom settles so text stays crisp.
     const textResolution = this.zoomInteractive
-      ? quantizeTextResolution(this.app.renderer.resolution, this.camera.scale)
-      : computeTextResolution(this.app.renderer.resolution, this.camera.scale)
+      ? quantizeTextResolution(app.renderer.resolution, this.camera.scale)
+      : computeTextResolution(app.renderer.resolution, this.camera.scale)
     if (this.textStyle.fill !== colors.text) this.textStyle.fill = colors.text
     if (this.mutedStyle.fill !== colors.muted) this.mutedStyle.fill = colors.muted
-    snapWorldPosition(this.world, this.camera, this.app.renderer.resolution)
+    snapWorldPosition(this.world, this.camera, app.renderer.resolution)
     const filtering = this.matchedIds !== undefined
     const baseAlpha = filtering ? dimmedGraphicAlpha : 1
     this.edges.alpha = baseAlpha
@@ -690,9 +753,10 @@ export class PlanCanvas {
       if (filtering && this.matchedDirty) this.rebuildMatched(colors)
     }
     if (this.overlayDirty || this.lastOverlayLowZoom !== lowZoom) this.rebuildOverlay(colors, lowZoom)
-    this.pool.begin()
+    const pool = this.pool
+    pool.begin()
     const label = (key: string, text: string, x: number, y: number, muted = false, alpha = 1) => {
-      placeCrispLabel(this.pool.get(key), text, x, y, muted ? this.mutedStyle : this.textStyle, textResolution, 0, undefined, alpha)
+      placeCrispLabel(pool.get(key), text, x, y, muted ? this.mutedStyle : this.textStyle, textResolution, 0, undefined, alpha)
     }
     if (this.camera.scale >= 0.3) {
       for (const section of this.options.layout.statements) {
@@ -736,9 +800,8 @@ export class PlanCanvas {
         }
       }
     }
-    // Text.destroy returns its managed texture to Pixi's global idle pool. Release that surplus too;
-    // clear only touches idle textures, so other canvases' borrowed textures remain valid.
-    if (this.pool.end()) TexturePool.clear(true)
+    // Text.destroy returns its managed texture to Pixi's global idle pool. Release that surplus only when no live contexts remain.
+    if (this.pool.end()) clearPixiTexturePoolIfIdle()
     const showOverview = !!this.options.minimap && this.width >= 240 && this.height >= 160
     this.overview.visible = this.overviewCamera.visible = showOverview
     if (showOverview) {
@@ -754,8 +817,8 @@ export class PlanCanvas {
       const right = Math.max(0, Math.min(width, (area.x + area.width - bounds.x) / bounds.width * width)), bottom = Math.max(0, Math.min(height, (area.y + area.height - bounds.y) / bounds.height * height))
       this.overviewCamera.clear().rect(left, top, Math.max(1, right - left), Math.max(1, bottom - top)).stroke({ color: colors.accent, width: 2 })
     }
-    this.app.render()
-    prunePixiTextCache(this.app)
+    app.render()
+    prunePixiTextCache(app)
   }
   dispose(): void {
     this.dismissHover()
@@ -764,7 +827,7 @@ export class PlanCanvas {
     root.removeEventListener('wheel', this.wheel); root.removeEventListener('pointerdown', this.down); root.removeEventListener('pointermove', this.move)
     root.removeEventListener('pointerup', this.up); root.removeEventListener('pointercancel', this.cancelDrag); root.removeEventListener('lostpointercapture', this.cancelDrag)
     root.removeEventListener('pointerleave', this.leaveHover)
-    this.pool.dispose(); this.fittedLabels.clear()
+    this.pool?.dispose(); this.fittedLabels.clear()
     this.host.dispose()
     this.textStyle.destroy(); this.mutedStyle.destroy()
   }

@@ -7,6 +7,7 @@ import {
   type SsisDiagnosticItem,
   type SsisValidatePackageResult
 } from '../../shared/ssis-studio/diagnostics.ts'
+import { SsisHostError } from './errors'
 import type { SsisHostRequestOptions } from './supervisor'
 
 /**
@@ -194,6 +195,9 @@ export class SsisHostValidateClient {
     try {
       probeResult = await host.probe(targetBand)
     } catch (error) {
+      if (error instanceof SsisHostError && error.code === 'SSIS_HOST_BAND_BUSY') {
+        throw error
+      }
       const detail = error instanceof Error && error.message ? error.message : 'Varia.SsisHost could not be started.'
       return {
         ok: false,

@@ -168,7 +168,10 @@
   {"id":"ssisStudio.manageRemoteHosts","label":"SSIS Remote Execution Hosts…","registerAccelerator":false,"type":"normal","click":[["command","ssisStudio.manageRemoteHosts"]]}
 {"id":"menu.window","label":"Window","role":"window"}
   {"id":"window.explorer","label":"Object Explorer","registerAccelerator":false,"type":"normal","click":[["command","window.explorer"]]}
+  {"id":"ssisWindow.solutionExplorer","label":"Solution Explorer","registerAccelerator":false,"type":"normal","click":[["command","ssisWindow.solutionExplorer"]]}
   {"id":"window.editor","label":"Query Editor","registerAccelerator":false,"type":"normal","click":[["command","window.editor"]]}
+  {"id":"ssisWindow.variables","label":"Variables","registerAccelerator":false,"type":"normal","click":[["command","ssisWindow.variables"]]}
+  {"id":"ssisWindow.search","label":"Find in Solution","registerAccelerator":false,"type":"normal","click":[["command","ssisWindow.search"]]}
   {"id":"window.results","label":"Results","registerAccelerator":false,"type":"normal","click":[["command","window.results"]]}
   {"id":"window.messages","label":"Messages","registerAccelerator":false,"type":"normal","click":[["command","window.messages"]]}
   {"id":"window.plan","label":"Execution Plan","registerAccelerator":false,"type":"normal","click":[["command","window.plan"]]}

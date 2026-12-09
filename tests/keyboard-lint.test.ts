@@ -10,6 +10,12 @@ const allowed: Readonly<Record<string, string>> = {
   'src/docking-guides.ts': 'cancels an active panel drag on Escape; it dispatches no command'
 }
 
+/** The renderer modules allowed their own contextmenu listener, and why. */
+const allowedContextMenu: Readonly<Record<string, string>> = {
+  'src/menus/MenuService.ts': 'the workbench context-menu service',
+  'src/core/pixi-host-utils.ts': 'clears active Pixi drag-pin state on right-click without opening or preventing any menu'
+}
+
 describe('keyboard lint', () => {
   it('keeps workbench key handling in the dispatcher', () => {
     const listeners = files(renderer).filter(file => /addEventListener\(\s*['"`]key(down|up)['"`]/.test(readFileSync(file, 'utf8'))).map(file => relative(renderer, file).replaceAll('\\', '/'))
@@ -21,7 +27,7 @@ describe('keyboard lint', () => {
   it('opens context menus only through the menu service, and leaves the page no clipboard read but the gated Paste role', () => {
     // Right-clicks, Ctrl+clicks, and the context-menu key all arrive as one window contextmenu event.
     const listeners = files(renderer).filter(file => /addEventListener\(\s*['"`]contextmenu['"`]/.test(readFileSync(file, 'utf8'))).map(file => relative(renderer, file).replaceAll('\\', '/'))
-    expect(listeners).toEqual(['src/menus/MenuService.ts'])
+    expect(listeners.sort()).toEqual(Object.keys(allowedContextMenu).sort())
     // Monaco's own menu and Dockview's tab menu are replaced; the clipboard is written through main and read only by Paste.
     expect(readFileSync(join(renderer, 'src', 'DockWorkspace.tsx'), 'utf8')).not.toMatch(/getTabContextMenuItems/)
     expect(readFileSync(join('src', 'main', 'index.ts'), 'utf8')).not.toMatch(/clipboard-read/)

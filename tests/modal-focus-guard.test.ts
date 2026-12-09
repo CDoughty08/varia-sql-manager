@@ -280,7 +280,7 @@ describe('modal focus guard (fe-kit-menus-settings-2)', () => {
       'src/renderer/src/explorer/FilterDialog.tsx',
       'src/renderer/src/editor/GoToLineDialog.tsx',
       'src/renderer/src/EnvironmentDialog.tsx',
-      'src/renderer/src/DockWorkspace.tsx'
+      'src/renderer/src/dock/LayoutManagerDialog.tsx'
     ]
     for (const file of dialogFiles) {
       const source = readFileSync(join(file), 'utf8')

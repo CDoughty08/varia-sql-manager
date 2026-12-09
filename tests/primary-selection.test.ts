@@ -86,7 +86,7 @@ describe('PRIMARY selection paste', () => {
     const workbench = readFileSync(join('src', 'renderer', 'src', 'core', 'workbench.ts'), 'utf8')
     expect(workbench.match(/blockPrimaryPaste\(window, platform\)/g)).toHaveLength(1)
     // attachWindow: each popout window while it is open.
-    expect(workbench).toMatch(/attachWindow: target => \{\n\s+const attached = \[[^\]]*blockPrimaryPaste\(target, platform\)/)
+    expect(workbench).toMatch(/attachWindow: \(?target[^)]*\)? => \{\n\s+const attached = \[[^\]]*blockPrimaryPaste\(target, platform\)/)
     // Not a paste guard (standalone Monaco has no selection clipboard): Linux's middle-drag selects a column, as elsewhere.
     expect(readFileSync(join('src', 'renderer', 'src', 'editor', 'create-editor.ts'), 'utf8')).toMatch(/selectionClipboard: false/)
   })

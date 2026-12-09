@@ -808,4 +808,108 @@ describe('editor popout windows', () => {
     expect(stillLive.window.destroy).toHaveBeenCalledTimes(1)
     expect(popouts.size).toBe(0)
   })
+
+  it('tracks dialog parentId for popouts & nested dialogs, resolves dialogParent & windowRects order-independently, detaches on parent close, and destroys dialogs first in closeAll()', () => {
+    const main = fakeWindow(1)
+    let mainFocusSeq = 1
+    const popouts = new PopoutWindows<PopoutWindow>({
+      platform: 'win32',
+      workAreas: () => [primary],
+      zoomLevel: () => 0,
+      setZoomLevel: vi.fn(),
+      changed: vi.fn(),
+      parent: () => main.window,
+      parentFocusSeq: () => mainFocusSeq
+    })
+    const attachBounds = (win: PopoutWindow, content: { x: number; y: number; width: number; height: number }) => {
+      Object.assign(win, { getContentBounds: () => content, getBounds: () => content, isVisible: () => true })
+    }
+    attachBounds(main.window, { x: 0, y: 0, width: 1200, height: 800 })
+
+    // Open an SSIS editor popout on Monitor 2 and focus it.
+    const ssisPopout = fakeWindow(2)
+    const ssisPopoutName = `varia-editor-${crypto.randomUUID()}`
+    attachBounds(ssisPopout.window, { x: 1920, y: 60, width: 1000, height: 700 })
+    popouts.adopt(ssisPopout.window, ssisPopoutName)
+    ssisPopout.focus(true)
+    ssisPopout.emit('focus')
+
+    // Open a DialogWindow (e.g. SsisEditorModal) from that focused popout -> parented on ssisPopout!
+    const editorDlg = fakeWindow(3)
+    const editorDlgName = `varia-dialog-ssisEditor-${crypto.randomUUID()}`
+    attachBounds(editorDlg.window, { x: 2020, y: 120, width: 800, height: 600 })
+    Object.assign(editorDlg.window, { setParentWindow: vi.fn() })
+    popouts.adopt(editorDlg.window, editorDlgName)
+    expect(editorDlg.window.setParentWindow).toHaveBeenCalledWith(ssisPopout.window)
+
+    // Native OS dialogParent() while editorDlg is focused resolves to ssisPopout (Monitor 2), NOT Main Window!
+    ssisPopout.focus(false)
+    editorDlg.focus(true)
+    editorDlg.emit('focus')
+    expect(popouts.dialogParent({ window: main.window, activation: new UserActivation(), focusSeq: mainFocusSeq })).toBe(ssisPopout.window)
+
+    // Nested dialog (e.g. ExpressionEditorModal opened from SsisEditorModal) inherits ssisPopout as parentId.
+    const exprDlg = fakeWindow(4)
+    const exprDlgName = `varia-dialog-ssisExpression-${crypto.randomUUID()}`
+    attachBounds(exprDlg.window, { x: 2080, y: 160, width: 700, height: 500 })
+    Object.assign(exprDlg.window, { setParentWindow: vi.fn() })
+    popouts.adopt(exprDlg.window, exprDlgName)
+    expect(exprDlg.window.setParentWindow).toHaveBeenCalledWith(ssisPopout.window)
+
+    // windowRects ranks dialogs above their parent popout order-independently (even after parent raises).
+    popouts.raise(ssisPopoutName)
+    const rects = popouts.windowRects({ window: main.window, zSeq: 1 })
+    expect(rects.findIndex(r => r.name === editorDlgName)).toBeLessThan(rects.findIndex(r => r.name === ssisPopoutName))
+    expect(rects.findIndex(r => r.name === exprDlgName)).toBeLessThan(rects.findIndex(r => r.name === ssisPopoutName))
+
+    // Closing parent popout via closeByName detaches child dialogs cleanly BEFORE destroying the parent!
+    expect(popouts.closeByName(ssisPopoutName)).toBe(true)
+    expect(editorDlg.window.setParentWindow).toHaveBeenLastCalledWith(null)
+    expect(exprDlg.window.setParentWindow).toHaveBeenLastCalledWith(null)
+
+    // Verify closeAll() destroys kind === 'dialog' windows strictly BEFORE panel/editor popouts.
+    const destroyOrder: string[] = []
+    const parentPopout = fakeWindow(10)
+    const childDialog = fakeWindow(11)
+    Object.assign(parentPopout.window, { destroy: vi.fn(() => { destroyOrder.push('popout') }) })
+    Object.assign(childDialog.window, {
+      setParentWindow: vi.fn(),
+      destroy: vi.fn(() => { destroyOrder.push('dialog') })
+    })
+    popouts.adopt(parentPopout.window, `varia-editor-${crypto.randomUUID()}`)
+    parentPopout.focus(true)
+    parentPopout.emit('focus')
+    popouts.adopt(childDialog.window, `varia-dialog-ssisEditor-${crypto.randomUUID()}`)
+    popouts.closeAll()
+    expect(destroyOrder).toEqual(['dialog', 'popout'])
+
+    // Regression: nested dialog D2 opened from a Main-owned dialog D1 (focusSeq > background popout P1 > mainSeq)
+    // stays parented on Main Window rather than being mis-parented onto stale background popout P1.
+    mainFocusSeq = 1
+    const bgPopout = fakeWindow(20)
+    attachBounds(bgPopout.window, { x: 1920, y: 60, width: 900, height: 600 })
+    popouts.adopt(bgPopout.window, `varia-editor-${crypto.randomUUID()}`)
+    bgPopout.focus(true)
+    bgPopout.emit('focus')
+    bgPopout.focus(false)
+
+    // Main-owned dialog D1 opens while Main is active (parentId === undefined), then takes higher focusSeq than bgPopout.
+    mainFocusSeq = 100
+    const mainOwnedD1 = fakeWindow(21)
+    attachBounds(mainOwnedD1.window, { x: 100, y: 100, width: 700, height: 500 })
+    Object.assign(mainOwnedD1.window, { setParentWindow: vi.fn() })
+    popouts.adopt(mainOwnedD1.window, `varia-dialog-ssisEditor-${crypto.randomUUID()}`)
+    expect(mainOwnedD1.window.setParentWindow).toHaveBeenCalledWith(main.window)
+    mainOwnedD1.focus(true)
+    mainOwnedD1.emit('focus')
+    // Simulate bgPopout having an earlier focusSeq > mainSeq=1 while D1 has the highest focusSeq when D2 is already focused on adopt.
+    mainFocusSeq = 1
+    mainOwnedD1.focus(false)
+    const nestedD2 = fakeWindow(22)
+    attachBounds(nestedD2.window, { x: 140, y: 140, width: 640, height: 420 })
+    Object.assign(nestedD2.window, { setParentWindow: vi.fn() })
+    nestedD2.focus(true)
+    popouts.adopt(nestedD2.window, `varia-dialog-ssisExpression-${crypto.randomUUID()}`)
+    expect(nestedD2.window.setParentWindow).toHaveBeenCalledWith(main.window)
+  })
 })
