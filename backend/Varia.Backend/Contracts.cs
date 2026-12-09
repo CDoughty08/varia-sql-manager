@@ -1424,11 +1424,17 @@ internal static class ErrorDetailsLimits
     /// hold paths, names or SQL text.</summary>
     internal static string Summary(Exception error)
     {
-        var parts = new List<string>();
-        for (Exception? current = error; current is not null && parts.Count < 4; current = current.InnerException)
-            parts.Add($"{current.GetType().FullName} (0x{current.HResult:X8})");
-        var text = string.Join(" > ", parts);
-        return text.Length > MaxExceptionLength ? text[..MaxExceptionLength] : text;
+        var sb = new System.Text.StringBuilder();
+        var count = 0;
+        for (Exception? current = error; current is not null && count < 4; current = current.InnerException, count++)
+        {
+            var segment = $"{current.GetType().FullName} (0x{current.HResult:X8})";
+            var addedLen = (sb.Length > 0 ? 3 : 0) + segment.Length;
+            if (sb.Length > 0 && sb.Length + addedLen > MaxExceptionLength) break;
+            if (sb.Length > 0) sb.Append(" > ");
+            sb.Append(segment);
+        }
+        return sb.Length > MaxExceptionLength ? sb.ToString(0, MaxExceptionLength) : sb.ToString();
     }
 }
 

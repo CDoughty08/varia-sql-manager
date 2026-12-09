@@ -28,6 +28,7 @@ internal sealed class ScriptLangProtocolHost
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         PropertyNameCaseInsensitive = false,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        MaxDepth = JsonBridge.MaxDepth,
     };
 
     private readonly FrameReader reader;

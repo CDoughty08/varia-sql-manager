@@ -120,7 +120,7 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
             }
             _pendingStatuses[key] = new ExecutionNodeStateUpdate(
                 ExecutableId: string.IsNullOrWhiteSpace(update.ExecutableId) ? null : Clip(update.ExecutableId!, MaxSourceChars),
-                RefId: string.IsNullOrWhiteSpace(update.RefId) ? null : Clip(update.RefId!, 1024),
+                RefId: string.IsNullOrWhiteSpace(update.RefId) ? null : Clip(update.RefId!, 4096),
                 Name: string.IsNullOrWhiteSpace(update.Name) ? null : Clip(update.Name!, MaxSourceChars),
                 Status: update.Status,
                 DurationMs: update.DurationMs,

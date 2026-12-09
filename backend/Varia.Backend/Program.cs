@@ -13,7 +13,8 @@ Varia.Backend.Search.IndexDbNative.Start();
 var json = new JsonSerializerOptions(JsonSerializerDefaults.Web)
 {
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+    MaxDepth = JsonBridge.MaxDepth
 };
 ProtocolHost host = null!;
 host = new ProtocolHost(input, output, () => SqlService.FromEnvironment(host.Publish), json);
