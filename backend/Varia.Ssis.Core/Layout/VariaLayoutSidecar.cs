@@ -169,19 +169,7 @@ public static class VariaLayoutSerializer
             Directory.CreateDirectory(safeDir);
         }
 
-        var tempPath = sidecarPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(tempPath, WriteJson(sidecar), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            File.Move(tempPath, sidecarPath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(tempPath))
-            {
-                try { File.Delete(tempPath); } catch (IOException) { }
-            }
-        }
+        SsisAtomicFile.WriteUtf8Atomic(sidecarPath, WriteJson(sidecar));
     }
 
     public const int MaxBindingEntriesPerMap = 512;
@@ -453,32 +441,14 @@ public static class VariaLayoutSerializer
             {
                 throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Layout sidecar exceeds the maximum size of {MaxSidecarBytes} bytes.");
             }
-            var existingJson = File.ReadAllText(sidecarPath, Encoding.UTF8);
+            var existingJson = SsisAtomicFile.ReadAllTextShared(sidecarPath);
             return ParseJson(existingJson);
         }
 
         var seeded = SeedFromDesignTimeProperties(package, limits);
         if (persistIfSeeded)
         {
-            var dir = Path.GetDirectoryName(sidecarPath);
-            if (!string.IsNullOrEmpty(dir))
-            {
-                var safeDir = SsisPathGuard.ResolveContainedPath(rootPath, dir);
-                Directory.CreateDirectory(safeDir);
-            }
-            var tempPath = sidecarPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                File.WriteAllText(tempPath, WriteJson(seeded), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-                File.Move(tempPath, sidecarPath, overwrite: true);
-            }
-            finally
-            {
-                if (File.Exists(tempPath))
-                {
-                    try { File.Delete(tempPath); } catch (IOException) { }
-                }
-            }
+            SsisAtomicFile.WriteUtf8ContainedAtomic(rootPath, sidecarPath, WriteJson(seeded), createDirectory: true);
         }
 
         return seeded;

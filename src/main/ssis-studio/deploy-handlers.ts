@@ -338,6 +338,9 @@ export class SsisDeployCoordinator {
     }
 
     for (const pkg of project.packages) {
+      if (requestId && this.deps.session.isRequestCancelled?.(requestId)) {
+        throw makeCodedError('BUILD_CANCELLED', 'SSIS script build was cancelled.')
+      }
       const pkgRelFromRoot = relative(canonicalRoot, join(projectDir, pkg.relativePath)).replace(/\\/g, '/')
       const resolvedPkgPath = await resolveContainedPath(canonicalRoot, pkgRelFromRoot).catch(() => null)
       if (!resolvedPkgPath) continue

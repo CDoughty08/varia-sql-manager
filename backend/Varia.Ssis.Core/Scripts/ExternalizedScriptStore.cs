@@ -2361,27 +2361,8 @@ public static partial class ExternalizedScriptStore
         written.Add(rel);
     }
 
-    private static void WriteUtf8Atomic(string path, string content)
-    {
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temp, content, Utf8NoBom);
-            File.Move(temp, path, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temp))
-            {
-                try { File.Delete(temp); } catch (IOException) { }
-            }
-        }
-    }
+    private static void WriteUtf8Atomic(string path, string content) =>
+        SsisAtomicFile.WriteUtf8Atomic(path, content, createDirectory: true);
 
     private static string ResolveTargetSourcePath(string? explicitSourcePath, string? existingSourcePath, string packageName, string taskName)
     {

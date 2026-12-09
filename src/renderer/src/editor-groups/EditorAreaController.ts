@@ -330,7 +330,9 @@ export class EditorAreaController implements EditorGroupHost, EditorPopoutWindow
   }
 
   private addToPane(pane: PaneRuntime, id: string, title: string, inactive: boolean, preferredGroupId?: string): IDockviewPanel {
-    const group = (preferredGroupId ? pane.api.groups.find(item => item.id === preferredGroupId) : undefined) ?? pane.api.activeGroup
+    const group = (preferredGroupId ? pane.api.groups.find(item => item.id === preferredGroupId) : undefined)
+      ?? pane.api.activeGroup
+      ?? pane.api.groups[0]
     const panel = pane.api.addPanel({ ...addOptions(id, title), ...group ? { position: { referenceGroup: group } } : {}, inactive })
     this.guard(panel)
     return panel

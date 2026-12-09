@@ -49,6 +49,19 @@ export function Legend({ history }: { readonly history: RunHistoryModel }) {
 
 /** Where a card points: its run, the bar's centre in the plot (px) and the plot's width. */
 interface CardAt { readonly id: number; readonly x: number; readonly width: number }
+/** Computes whether a run card placed above its plot would clip past the scrollable page's top edge. */
+export function shouldPlaceRunCardBelow(
+  clipTop: number,
+  cardTop: number,
+  cardHeight: number,
+  plotRect?: Pick<DOMRect, 'top' | 'bottom' | 'height'>
+): boolean {
+  const hasPlotBounds = !!plotRect && (plotRect.height > 0 || plotRect.top !== 0 || plotRect.bottom !== 0)
+  return hasPlotBounds
+    ? (plotRect.top - clipTop) < cardHeight + 4
+    : cardTop < clipTop
+}
+
 /** One run's card: what its bar stands for, over the bar, kept inside the plot near its edges, and under the plot when the
  *  page has no room for it above (a short page, or the chart near the top of a scrolled one). Keyed by run, so each card
  *  measures itself afresh. */
@@ -57,8 +70,30 @@ function RunCard({ bar, at, id }: { readonly bar: RunBar; readonly at: CardAt; r
   const [below, setBelow] = useState(false)
   useLayoutEffect(() => {
     const card = ref.current, clip = card?.closest('.ssis-page')
-    if (card && clip && card.getBoundingClientRect().top < clip.getBoundingClientRect().top) setBelow(true)
-  }, [])
+    if (!card || !clip) return
+    let frame = 0
+    const measure = () => {
+      const cardRect = card.getBoundingClientRect(), clipRect = clip.getBoundingClientRect()
+      if (cardRect.height === 0 || clipRect.height === 0) return
+      const overflowsTop = shouldPlaceRunCardBelow(
+        clipRect.top,
+        cardRect.top,
+        cardRect.height,
+        card.parentElement?.getBoundingClientRect()
+      )
+      setBelow(current => (current === overflowsTop ? current : overflowsTop))
+    }
+    measure()
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; measure() }) }
+    const watched = card.parentElement ? [clip, card, card.parentElement] : [clip, card]
+    const resize = observeResize(watched, schedule)
+    clip.addEventListener('scroll', schedule, { passive: true })
+    return () => {
+      if (frame) cancelAnimationFrame(frame)
+      resize.dispose()
+      clip.removeEventListener('scroll', schedule)
+    }
+  }, [at.id, at.x, at.width])
   const share = at.width > 0 ? at.x / at.width : 0.5
   const align = share < 0.2 ? 'start' : share > 0.8 ? 'end' : 'center'
   const rows: [string, ReactNode][] = [
