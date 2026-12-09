@@ -335,38 +335,16 @@ internal static class Wave6RemoteHostAuditChecks
         {
             var probe = new StaticEnvProbe(new SessionEnvironmentInfo(2, false, true, false, false));
 
-            // 1. x64-only host binary -> Supports32BitRuntime MUST be false even if Allow32BitRuntime=true.
+            // x64-only host reports Supports64BitRuntime=true and ignores legacy allow32BitRuntime policy JSON cleanly.
             var x64Dir = Path.Combine(temp, "x64only");
             Directory.CreateDirectory(x64Dir);
             var x64Host = Path.Combine(x64Dir, "Varia.SsisHost.exe");
             WriteMinimalPeHeader(x64Host, machine: 0x8664 /* AMD64 */);
-            var policyWithX64Host = new RemotePolicyConfig
-            {
-                DataDirectory = temp,
-                Allow32BitRuntime = true,
-                SsisHostExecutablePath = x64Host
-            }.Validate();
-            var capsX64Only = CapabilityProber.Probe(policyWithX64Host, probe);
-            check(capsX64Only.Supports64BitRuntime && !capsX64Only.Supports32BitRuntime,
-                "H-47: CapabilityProber reports Supports32BitRuntime=false when only x64 Varia.SsisHost.exe exists");
-
-            // 2. Companion x86 PE binary alongside x64 host + Allow32BitRuntime=true -> Supports32BitRuntime == true!
-            var x86Host = Path.Combine(x64Dir, "Varia.SsisHost.x86.exe");
-            WriteMinimalPeHeader(x86Host, machine: 0x014C /* I386 */);
-            var capsWithX86 = CapabilityProber.Probe(policyWithX64Host, probe);
-            check(capsWithX86.Supports32BitRuntime,
-                "H-47: CapabilityProber reports Supports32BitRuntime=true when verified x86 host PE binary is present and policy allows it");
-
-            // 3. Policy Allow32BitRuntime=false still suppresses Supports32BitRuntime even when x86 binary exists!
-            var policyNo32 = new RemotePolicyConfig
-            {
-                DataDirectory = temp,
-                Allow32BitRuntime = false,
-                SsisHostExecutablePath = x64Host
-            }.Validate();
-            var capsPolicyOff = CapabilityProber.Probe(policyNo32, probe);
-            check(!capsPolicyOff.Supports32BitRuntime,
-                "H-47: Allow32BitRuntime=false suppresses Supports32BitRuntime even when x86 binary is present");
+            var legacyJson = $$"""{ "dataDirectory": "{{temp.Replace("\\", "\\\\")}}", "allow32BitRuntime": true, "ssisHostExecutablePath": "{{x64Host.Replace("\\", "\\\\")}}" }""";
+            var loadedLegacy = JsonSerializer.Deserialize<RemotePolicyConfig>(legacyJson, RemotePolicyConfig.JsonOptions)!.Validate();
+            var capsX64Only = CapabilityProber.Probe(loadedLegacy, probe);
+            check(capsX64Only.Supports64BitRuntime,
+                "H-47: CapabilityProber reports x64-only capabilities and ignores legacy allow32BitRuntime policy JSON cleanly");
         }
         finally
         {
@@ -777,7 +755,6 @@ internal static class Wave6RemoteHostAuditChecks
     {
         public SessionEnvironmentInfo ProbeSessionEnvironment() => info;
         public IReadOnlyList<SsisBandCapability> ProbeSsisBands() => [new("16.0", "SQL Server 2022", true, @"C:\Program Files\Microsoft SQL Server\160\DTS")];
-        public bool Probe32BitRuntimeAvailable() => true;
         public IReadOnlyList<string> ProbeOleDbProviders() => ["MSOLEDBSQL19"];
         public bool ProbeMsdtcAvailable() => true;
         public IReadOnlyList<string> ProbeInstalledExtensions(IReadOnlyList<SsisBandCapability> bands) => [];

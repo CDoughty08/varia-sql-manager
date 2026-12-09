@@ -166,7 +166,7 @@ an array is an error. The C# writer produces identical bytes (`tests/fixtures/ip
 - Strict UTF-8 (overlong forms, surrogates, truncated sequences rejected); NaN and ±Infinity rejected; float64 `-0`
   decodes as 0.
 - Integers of any width, range-checked to ±(2⁵³ − 1).
-- Depth ≤ 16 (tracked without recursion), maps ≤ 4,096 entries, arrays ≤ 1,048,576 items, keys ≤ 128 bytes, every
+- Depth ≤ 128 (tracked without recursion), maps ≤ 32,768 entries, arrays ≤ 1,048,576 items, keys ≤ 4,096 bytes, every
   length checked against the remaining bytes before allocating. The whole body must be consumed.
 
 The backend transcodes REQUEST params to a `JsonElement` and results from System.Text.Json output (`JsonBridge`), so STJ
@@ -2644,7 +2644,7 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
 | Request body (main → backend) | 4 MiB; a 1,000,000-character script is at most 3,000,000 UTF-8 bytes | main before writing (`TOO_LARGE`); backend skips larger |
 | Response body (backend → main) | 16 MiB | backend (`RESPONSE_TOO_LARGE`); main skips larger |
 | Event body | 256 KiB; `resultSet.*` 4 MiB | backend |
-| Control decoding | depth 16; 4,096 map entries; 1,048,576 array items; 128-byte keys; integers within ±(2⁵³ − 1) | both |
+| Control decoding | depth 128; 32,768 map entries; 1,048,576 array items; 4,096-byte keys; integers within ±(2⁵³ − 1) | both |
 | Page | 1 – 4,096 rows and columns; sealed at 256 KiB or 4,096 rows; first page at 64 rows or 20 ms; idle seal 200 ms | backend; checked by the worker |
 | Encoded row | 8 MiB; later cells become truncated prefixes | backend |
 | Stored cells | text 65,535 characters (configurable 1 – 2,097,152 via `maxTextChars`); xml and json 2,097,152 (configurable 1 – 4,194,304 via `maxDocumentChars`; showplan keeps at least 2,097,152); vector follows `maxTextChars` (default 65,535); binary and CLR types 32,766 bytes (configurable 1 – 4,194,304 via `maxBinaryBytes`) — all strictly below the 8 MiB row limit | zod and backend |

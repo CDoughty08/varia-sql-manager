@@ -37,7 +37,7 @@ public sealed class RpcModeHandler : IDisposable
 {
     public const int MaxInlineXmlBytes = 2 * 1024 * 1024;
     public const int MaxStagePayloadBytes = 64 * 1024 * 1024;
-    public const int MaxIdChars = 1024;
+    public const int MaxIdChars = 4096;
     public const int MaxPasswordChars = 1024;
     public const int MaxSelectedExecutables = 512;
     public const int MaxValidationDiagnostics = 2_000;
@@ -97,7 +97,6 @@ public sealed class RpcModeHandler : IDisposable
             Kind: "localCrossPlatform",
             Os: os,
             Arch: CurrentArchToken(),
-            Supports32BitRuntime: false,
             InstalledProviders: ["Microsoft.Data.SqlClient", "FlatFile", "ODBC"],
             SupportsWindowsAuth: OperatingSystem.IsWindows(),
             SupportsMsdtc: false,
@@ -1058,7 +1057,7 @@ public sealed class RpcModeHandler : IDisposable
                     ["source"] = "validate",
                     ["message"] = Clip(RunnerSecretScrubber.Scrub(message, secrets), 4096),
                 };
-                if (!string.IsNullOrWhiteSpace(nodeId)) entry["nodeId"] = Clip(nodeId, 1024);
+                if (!string.IsNullOrWhiteSpace(nodeId)) entry["nodeId"] = Clip(nodeId, 4096);
                 if (!string.IsNullOrWhiteSpace(objectName)) entry["objectName"] = Clip(objectName, 260);
                 diagnostics.Add(entry);
             }

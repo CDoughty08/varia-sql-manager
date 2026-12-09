@@ -867,6 +867,8 @@ internal static class RemoteWinFormsChecks
         public bool IsValidWindow(IntPtr hwnd) => hwnd != IntPtr.Zero;
         public bool BringToFront(IntPtr hwnd) => hwnd != IntPtr.Zero;
         public void RequestClose(IntPtr hwnd) { }
+        public IntPtr FindVisibleThreadWindow(uint nativeThreadId, IntPtr excludeHwnd) => IntPtr.Zero;
+        public IntPtr ResolveActivePopup(IntPtr hwnd) => hwnd;
     }
 
     private sealed class EmptyDtsLocator : IManagedDtsLocator

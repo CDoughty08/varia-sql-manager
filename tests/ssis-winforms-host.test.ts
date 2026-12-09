@@ -773,4 +773,75 @@ describe('Windows WinForms Host Orchestration (Node mock sidecar)', () => {
     expect(res).toMatchObject({ supported: true, changed: true, dialogResult: 'OK' })
     expect(remoteCalls).toEqual([{ targetId: 'remote:healthy-rds', mode: 'auto' }])
   })
+
+  it('keeps state in opening until winforms.windowReady arrives, forwards ownerBounds, and yields Electron focus before open and bringToFront', async () => {
+    const sessions: (SsisWinFormsActiveSession | null)[] = []
+    let capturedOpenParams: Record<string, unknown> | undefined
+    let capturedOnEvent: ((event: unknown, bytes: number) => void) | undefined
+    let resolveOpenDispatched!: () => void
+    const openDispatched = new Promise<void>(resolve => { resolveOpenDispatched = resolve })
+    let resolveOpen!: (val: { changed: boolean; cancelled: boolean; dialogResult: string }) => void
+    const yieldFocus = vi.fn()
+    const bringSpy = vi.fn(async () => ({ focused: true, active: true, hasWindow: true }))
+
+    const coordinator = new WinFormsModalCoordinator({
+      host: {
+        supported: true,
+        probe: async () => ({
+          supported: true,
+          arch: 'x64',
+          runtime: '.NET Framework 4.8',
+          dpapiAvailable: true,
+          staReady: true,
+          bands: [{ band: '17.0', sqlVersion: '2025', installed: true }]
+        }),
+        stageSnapshot: vi.fn(),
+        openWinForms: (params, options) => {
+          capturedOpenParams = params as Record<string, unknown>
+          capturedOnEvent = options?.onEvent
+          resolveOpenDispatched()
+          return new Promise(resolve => { resolveOpen = resolve })
+        },
+        bringWinFormsToFront: bringSpy,
+        stop: vi.fn()
+      },
+      onSessionChanged: s => sessions.push(s),
+      getOwnerBounds: () => ({ x: 120.4, y: 80.6, width: 1280, height: 820 }),
+      yieldFocus
+    })
+
+    const openPromise = coordinator.open({
+      packageId: 'pkg-focus',
+      packageName: 'FocusPkg.dtsx',
+      targetKind: 'task',
+      targetName: 'Execute SQL Task',
+      targetTypeLabel: 'Execute SQL Task',
+      targetBand: '17.0',
+      taskName: 'Execute SQL Task',
+      packageXml: '<DTS:Executable />',
+      applyUpdatedXml: async () => ({})
+    })
+
+    // Wait deterministically for probe -> openWinForms dispatch; session MUST remain in 'opening' until winforms.windowReady arrives.
+    await openDispatched
+    expect(capturedOpenParams?.ownerBounds).toEqual({ x: 120, y: 81, width: 1280, height: 820 })
+    expect(coordinator.activeSession?.state).toBe('opening')
+    expect(yieldFocus).toHaveBeenCalledTimes(1)
+
+    // Emit winforms.windowReady -> transitions to 'open' without blurring again (avoids racing with WinForms BringToFront).
+    capturedOnEvent!({ type: 'winforms.windowReady', sessionId: coordinator.activeSession!.sessionId }, 32)
+    expect(coordinator.activeSession?.state).toBe('open')
+    expect(yieldFocus).toHaveBeenCalledTimes(1)
+
+    // Calling bringToFront yields Electron focus BEFORE invoking host.bringWinFormsToFront.
+    const btf = await coordinator.bringToFront()
+    expect(btf).toEqual({ focused: true, active: true, hasWindow: true })
+    expect(yieldFocus).toHaveBeenCalledTimes(2)
+    expect(bringSpy).toHaveBeenCalledTimes(1)
+
+    resolveOpen({ changed: false, cancelled: true, dialogResult: 'Cancel' })
+    const outcome = await openPromise
+    expect(outcome).toMatchObject({ supported: true, changed: false, cancelled: true })
+    expect(sessions.map(s => s?.state ?? null)).toEqual(['opening', 'open', null])
+  })
 })

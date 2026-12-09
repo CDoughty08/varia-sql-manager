@@ -10,7 +10,7 @@ public sealed record SsisXmlLimits(
     long MaxCharactersFromEntities = SsisXmlLimits.DefaultMaxCharactersFromEntities)
 {
     public const long DefaultMaxCharacters = 32L * 1024 * 1024;
-    public const int DefaultMaxDepth = 128;
+    public const int DefaultMaxDepth = 256;
     public const long DefaultMaxCharactersFromEntities = 1;
 
     public static SsisXmlLimits Default { get; } = new();

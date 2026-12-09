@@ -159,7 +159,6 @@ export class LocalCrossPlatformPreviewProvider implements ISsisExecutionProvider
       kind: this.kind,
       os: this.os,
       arch: this.arch,
-      supports32BitRuntime: false,
       installedProviders: ['Microsoft.Data.SqlClient', 'FlatFile', 'ODBC'],
       supportsWindowsAuth: this.os === 'win32',
       supportsMsdtc: false,

@@ -47,26 +47,26 @@ export const ssisStandardEventTypes = [
 export type SsisStandardEventType = typeof ssisStandardEventTypes[number]
 
 export const ssisGraphLimits = {
-  maxExecutables: 512,
-  maxConstraints: 1024,
-  maxEventHandlers: 128,
-  maxPropertyExpressions: 128,
-  maxLayoutNodes: 2048,
-  maxAnnotations: 256,
-  maxDataFlowLayouts: 256,
-  maxEventHandlerLayouts: 256,
-  maxNestingDepth: 16,
-  maxNameChars: 260,
-  maxRefIdChars: 1024,
-  maxCreationNameChars: 512,
-  maxDescriptionChars: 4096,
-  maxExpressionChars: 16_384,
-  maxAnnotationChars: 8192,
-  maxObjectDataXmlChars: 524_288,
-  maxForEachXmlChars: 131_072,
-  maxAttributes: 128,
-  maxAttributeKeyChars: 260,
-  maxAttributeValueChars: 16_384
+  maxExecutables: 4096,
+  maxConstraints: 8192,
+  maxEventHandlers: 512,
+  maxPropertyExpressions: 512,
+  maxLayoutNodes: 16_384,
+  maxAnnotations: 1024,
+  maxDataFlowLayouts: 1024,
+  maxEventHandlerLayouts: 1024,
+  maxNestingDepth: 48,
+  maxNameChars: 512,
+  maxRefIdChars: 4096,
+  maxCreationNameChars: 1024,
+  maxDescriptionChars: 16_384,
+  maxExpressionChars: 131_072,
+  maxAnnotationChars: 32_768,
+  maxObjectDataXmlChars: 2_097_152,
+  maxForEachXmlChars: 524_288,
+  maxAttributes: 512,
+  maxAttributeKeyChars: 2048,
+  maxAttributeValueChars: 262_144
 } as const
 
 export interface SsisPropertyExpressionDto {

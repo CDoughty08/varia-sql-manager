@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -17,6 +18,7 @@ internal sealed class StaDispatcher : IDisposable
     private ApplicationContext? appContext;
     private Exception? startupError;
     private int managedThreadId;
+    private int nativeThreadId;
     private bool disposed;
 
     public StaDispatcher()
@@ -37,6 +39,7 @@ internal sealed class StaDispatcher : IDisposable
     }
 
     public int ThreadId => Volatile.Read(ref managedThreadId);
+    public uint NativeThreadId => unchecked((uint)Volatile.Read(ref nativeThreadId));
 
     public bool IsReady
     {
@@ -117,6 +120,7 @@ internal sealed class StaDispatcher : IDisposable
     private void RunPump()
     {
         managedThreadId = Thread.CurrentThread.ManagedThreadId;
+        Volatile.Write(ref nativeThreadId, unchecked((int)GetCurrentThreadId()));
         Control? control = null;
         ApplicationContext? context = null;
         try
@@ -175,4 +179,7 @@ internal sealed class StaDispatcher : IDisposable
             thread.Join(TimeSpan.FromSeconds(2));
         ready.Dispose();
     }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
 }

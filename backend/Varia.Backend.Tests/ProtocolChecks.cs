@@ -46,7 +46,7 @@ internal static class ProtocolChecks
 
     public static void Run(Action<bool, string> check)
     {
-        using var vectors = JsonDocument.Parse(File.ReadAllText(Fixtures.Path("tests/fixtures/ipc-vectors.json")));
+        using var vectors = JsonDocument.Parse(File.ReadAllText(Fixtures.Path("tests/fixtures/ipc-vectors.json")), new JsonDocumentOptions { MaxDepth = JsonBridge.MaxDepth + 16 });
         var root = vectors.RootElement;
         List<string> decoded = [], encoded = [], rejected = [];
         var controls = root.GetProperty("control").EnumerateArray().ToList();
@@ -111,16 +111,19 @@ internal static class ProtocolChecks
             && Hex(Encode(writer => writer.WriteNumber(2.0))) == "02" && Hex(Encode(writer => writer.WriteNumber(9_007_199_254_740_992))) == "cb4340000000000000"
             && Throws<ArgumentOutOfRangeException>(() => Encode(writer => writer.WriteInt64(9_007_199_254_740_992))) && Throws<ArgumentOutOfRangeException>(() => Encode(writer => writer.WriteInt64(-9_007_199_254_740_992))),
             "the writer replaces lone surrogates, writes integral numbers as integers, and refuses integers JavaScript cannot hold");
-        check(Code(() => JsonBridge.ParseControl([.. Enumerable.Repeat((byte)0x91, 16), 0x90])) == "DEPTH" && Code(() => JsonBridge.ParseControl([.. Enumerable.Repeat((byte)0x91, 15), 0x90])) is null
+        check(Code(() => JsonBridge.ParseControl([.. Enumerable.Repeat((byte)0x91, JsonBridge.MaxDepth), 0x90])) == "DEPTH" && Code(() => JsonBridge.ParseControl([.. Enumerable.Repeat((byte)0x91, JsonBridge.MaxDepth - 1), 0x90])) is null
+            && Code(() => JsonBridge.ParseControl([.. Enumerable.Repeat((byte)0x91, JsonBridge.MaxDepth), 0x01])) is null
+            && Code(() => JsonBridge.ParseControl([.. Enumerable.Repeat((byte)0x91, JsonBridge.MaxDepth + 1), 0x01])) == "DEPTH"
             && Code(() => JsonBridge.ParseControl(Convert.FromHexString("82a16101a16102"))) == "KEY_DUPLICATE" && Code(() => JsonBridge.ParseControl(Convert.FromHexString("cb7ff8000000000000"))) == "NUMBER"
             && Code(() => JsonBridge.ParseControl([.. Enumerable.Repeat((byte)0x91, 1_000_000)])) == "DEPTH",
-            "JsonBridge rejects duplicate keys, depth 17 (without deep recursion) and NaN");
+            $"JsonBridge rejects duplicate keys, depth {JsonBridge.MaxDepth + 1} (including scalar leaves, without deep recursion) and NaN");
 
         // The backend's options (Program.cs).
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web)
         {
             DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
-            UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+            UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+            MaxDepth = JsonBridge.MaxDepth
         };
         var options = JsonBridge.ParseControl(JsonBridge.Encode(new { server = "localhost", database = "master", authentication = "sql", username = "sa", password = "secret", trustServerCertificate = true }, json), sensitive: true)
             .Deserialize<ConnectOptions>(json);

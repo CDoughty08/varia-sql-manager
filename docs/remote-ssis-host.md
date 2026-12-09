@@ -125,7 +125,6 @@ Default location: `%LOCALAPPDATA%\Varia\RemoteHost\remote-host.policy.json` (ove
   "maxStagedPayloadBytes": 67108864,
   "maxRunDurationSeconds": 1800,
   "idleTimeoutSeconds": 300,
-  "allow32BitRuntime": false,
   "allowRemoteWinForms": false,
   "allowExecuteProcess": false,
   "allowPrivateTargetHosts": false,
@@ -149,7 +148,6 @@ Default location: `%LOCALAPPDATA%\Varia\RemoteHost\remote-host.policy.json` (ove
 | `maxStagedPayloadBytes` | `67108864` (64 MiB) | `1024`–`67108864`; bounds staged package/project payloads and ephemeral file sync. |
 | `maxRunDurationSeconds` | `1800` (30 min) | `1`–`86400`; cancels and terminates overdue sessions. |
 | `idleTimeoutSeconds` | `300` (5 min) | `1`–`86400`; reclaims idle session bridges and child `Varia.SsisHost.exe` processes. |
-| `allow32BitRuntime` | `false` | Advertises whether 32-bit SSIS runtime execution is permitted on this host. |
 | `allowRemoteWinForms` | `false` | Opt-in gate for Tier 2 remote WinForms editing (2A PNG-tile stream / 2B RDS RemoteApp). |
 | `allowExecuteProcess` | `false` | Defense-in-depth policy flag passed to child `Varia.SsisHost.exe` via trusted environment config. |
 | `allowPrivateTargetHosts` | `false` | Controls whether `ConnectionTestHandler` permits non-metadata private targets (`blockedTargetHosts` always take precedence). |

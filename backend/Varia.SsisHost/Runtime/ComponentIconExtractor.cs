@@ -474,24 +474,38 @@ internal sealed class ComponentIconExtractor : IDisposable
         private void AddDefaultProbeDirectoriesLocked()
         {
             AddProbeDirectoryLocked(AppDomain.CurrentDomain.BaseDirectory);
-            var roots = new[]
+            // Strictly x64 SQL Server bands (2019/2022/2025) — 32-bit SSIS installations are unsupported.
+            var bands = new[] { "170", "160", "150" };
+            for (var b = 0; b < bands.Length; b++)
             {
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
-            };
-            var bands = new[] { "170", "160", "150", "140", "130" };
-            for (var r = 0; r < roots.Length; r++)
+                var sqlRoot = SsisAssemblyResolver.DefaultResolveBandRoot(bands[b]);
+                if (string.IsNullOrEmpty(sqlRoot) || !Directory.Exists(sqlRoot)) continue;
+                AddProbeDirectoryLocked(Path.Combine(sqlRoot!, "SDK", "Assemblies"));
+                AddProbeDirectoryWithChildrenLocked(Path.Combine(sqlRoot!, "DTS", "PipelineComponents"));
+                AddProbeDirectoryWithChildrenLocked(Path.Combine(sqlRoot!, "DTS", "Tasks"));
+                AddProbeDirectoryWithChildrenLocked(Path.Combine(sqlRoot!, "DTS", "Connections"));
+                AddProbeDirectoryLocked(Path.Combine(sqlRoot!, "DTS", "ForEachEnumerators"));
+                AddProbeDirectoryLocked(Path.Combine(sqlRoot!, "DTS", "LogProviders"));
+                AddProbeDirectoryLocked(Path.Combine(sqlRoot!, "DTS", "Binn"));
+                AddProbeDirectoryLocked(Path.Combine(sqlRoot!, "DTS", "Binn", "Smo"));
+                AddProbeDirectoryWithChildrenLocked(Path.Combine(sqlRoot!, "DTS", "Extensions"));
+            }
+        }
+
+        private void AddProbeDirectoryWithChildrenLocked(string dir)
+        {
+            AddProbeDirectoryLocked(dir);
+            if (!Directory.Exists(dir)) return;
+            try
             {
-                if (string.IsNullOrEmpty(roots[r])) continue;
-                for (var b = 0; b < bands.Length; b++)
-                {
-                    var sqlRoot = Path.Combine(roots[r], "Microsoft SQL Server", bands[b]);
-                    AddProbeDirectoryLocked(Path.Combine(sqlRoot, "SDK", "Assemblies"));
-                    AddProbeDirectoryLocked(Path.Combine(sqlRoot, "DTS", "Tasks"));
-                    AddProbeDirectoryLocked(Path.Combine(sqlRoot, "DTS", "PipelineComponents"));
-                    AddProbeDirectoryLocked(Path.Combine(sqlRoot, "DTS", "Connections"));
-                    AddProbeDirectoryLocked(Path.Combine(sqlRoot, "DTS", "Binn"));
-                }
+                var children = Directory.GetDirectories(dir);
+                Array.Sort(children, StringComparer.OrdinalIgnoreCase);
+                var limit = Math.Min(children.Length, 32);
+                for (var i = 0; i < limit; i++)
+                    AddProbeDirectoryLocked(children[i]);
+            }
+            catch
+            {
             }
         }
 

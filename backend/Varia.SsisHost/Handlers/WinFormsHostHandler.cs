@@ -19,7 +19,7 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
     public const string MethodName = "ssisHost.winforms.open";
     public const int MaxInlineXmlBytes = 2 * 1024 * 1024;
     public const int MaxIdChars = 260;
-    public const int MaxRefIdChars = 1024;
+    public const int MaxRefIdChars = 4096;
     public const int MaxSessionIdChars = 64;
 
     private readonly StageStore stageStore;
@@ -91,7 +91,8 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
                 "viewportWidth",
                 "viewportHeight",
                 "clientDpiScale",
-                "allowUserKey");
+                "allowUserKey",
+                "ownerBounds");
 
             context.Token.ThrowIfCancellationRequested();
 
@@ -146,6 +147,19 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
                 _ = ParamValidation.RequireInt64(parameters, "viewportWidth", 320, 3840);
             if (parameters.TryGetValue("viewportHeight", out var vhRaw) && vhRaw is not null)
                 _ = ParamValidation.RequireInt64(parameters, "viewportHeight", 240, 2160);
+
+            WinFormsOwnerBounds? ownerBounds = null;
+            if (parameters.TryGetValue("ownerBounds", out var obRaw) && obRaw is not null)
+            {
+                if (obRaw is not IReadOnlyDictionary<string, object?> obMap)
+                    throw new RequestException("INVALID_PARAMS", "Parameter 'ownerBounds' must be an object.");
+                ParamValidation.EnsureOnlyKeys(obMap, "x", "y", "width", "height");
+                var bx = checked((int)ParamValidation.RequireInt64(obMap, "x", -32768, 32768));
+                var by = checked((int)ParamValidation.RequireInt64(obMap, "y", -32768, 32768));
+                var bw = checked((int)ParamValidation.RequireInt64(obMap, "width", 1, 16384));
+                var bh = checked((int)ParamValidation.RequireInt64(obMap, "height", 1, 16384));
+                ownerBounds = new WinFormsOwnerBounds(bx, by, bw, bh);
+            }
 
             var requestedAllowUserKey = MetadataRefreshHandler.ParseOptionalAllowUserKey(parameters);
             var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
@@ -231,6 +245,29 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
                 streamSession.Start();
             }
 
+            Action<string> notifyWindowReady = sid =>
+            {
+                // M5: Queue non-droppable event onto the ThreadPool so the STA WinForms UI thread never blocks on
+                // outbound pipe backpressure / Monitor.Wait while emitting winforms.windowReady.
+                System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try
+                    {
+                        context.SendEvent(
+                            new Dictionary<string, object?>(StringComparer.Ordinal)
+                            {
+                                ["type"] = "winforms.windowReady",
+                                ["sessionId"] = sid
+                            },
+                            droppable: false,
+                            sensitive: true);
+                    }
+                    catch
+                    {
+                    }
+                });
+            };
+
             WinFormsOpenOutcome outcome;
             try
             {
@@ -245,7 +282,9 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
                         taskName,
                         componentId,
                         componentName,
-                        packagePassword),
+                        packagePassword,
+                        ownerBounds,
+                        notifyWindowReady),
                     context.Token).ConfigureAwait(false);
             }
             finally

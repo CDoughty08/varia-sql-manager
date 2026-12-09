@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Reflection;
 using Varia.SsisHost.Runtime;
 
@@ -297,5 +298,78 @@ internal sealed class DtsDesignServiceProvider : IServiceProvider
     {
         var prop = target.GetType().GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
         return prop?.GetValue(target);
+    }
+
+    /// <summary>
+    /// Attaches a temporary <see cref="ISite"/> backed by <paramref name="serviceProvider"/> to an SSIS
+    /// <c>DtsContainer</c> (<c>Package</c> or <c>TaskHost</c>) whose native WinForms UI dereferences
+    /// <c>taskHost.Site.GetService(...)</c> (such as SQL Server 2025 / SSMS 22 <c>ExecuteSQLTask.GeneralNode</c>).
+    /// Restores the original <c>Site</c> on dispose so package serialization is unaffected.
+    /// </summary>
+    public static IDisposable AttachTemporarySite(object target, IServiceProvider serviceProvider)
+    {
+        if (target is null || serviceProvider is null) return EmptyDisposable.Instance;
+        try
+        {
+            var siteProp = target.GetType().GetProperty("Site", BindingFlags.Public | BindingFlags.Instance);
+            if (siteProp is null || !siteProp.CanWrite || !typeof(ISite).IsAssignableFrom(siteProp.PropertyType))
+                return EmptyDisposable.Instance;
+            var previous = siteProp.GetValue(target) as ISite;
+            if (previous is not null)
+                return EmptyDisposable.Instance;
+            var site = new DtsComponentSite(target as IComponent, serviceProvider, ReadProperty(target, "Name") as string);
+            siteProp.SetValue(target, site);
+            return new SiteRestoreScope(target, siteProp, previous);
+        }
+        catch
+        {
+            return EmptyDisposable.Instance;
+        }
+    }
+
+    private sealed class EmptyDisposable : IDisposable
+    {
+        public static readonly EmptyDisposable Instance = new();
+        public void Dispose() { }
+    }
+
+    private sealed class SiteRestoreScope : IDisposable
+    {
+        private readonly object target;
+        private readonly PropertyInfo siteProp;
+        private readonly ISite? previous;
+        private bool disposed;
+
+        public SiteRestoreScope(object target, PropertyInfo siteProp, ISite? previous)
+        {
+            this.target = target;
+            this.siteProp = siteProp;
+            this.previous = previous;
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            try { siteProp.SetValue(target, previous); } catch { }
+        }
+    }
+
+    private sealed class DtsComponentSite : ISite
+    {
+        private readonly IServiceProvider serviceProvider;
+
+        public DtsComponentSite(IComponent? component, IServiceProvider serviceProvider, string? name)
+        {
+            Component = component;
+            this.serviceProvider = serviceProvider;
+            Name = name ?? string.Empty;
+        }
+
+        public IComponent? Component { get; }
+        public IContainer? Container => null;
+        public bool DesignMode => true;
+        public string Name { get; set; }
+        public object? GetService(Type serviceType) => serviceProvider.GetService(serviceType);
     }
 }
