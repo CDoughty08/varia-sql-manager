@@ -317,10 +317,11 @@ internal static class SsisStudioPerfChecks
             check(xxeRejected, "DtsxHeaderScanner prohibits DTD/XXE with XmlSecurityViolation");
 
             // 2. Depth bomb (> MaxDepth) rejected with XmlDepthExceeded.
+            var bombDepth = SsisXmlLimits.DefaultMaxDepth + 16;
             var depthSb = new StringBuilder();
             depthSb.Append("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\">");
-            for (var d = 0; d < 160; d++) depthSb.Append("<n>");
-            for (var d = 0; d < 160; d++) depthSb.Append("</n>");
+            for (var d = 0; d < bombDepth; d++) depthSb.Append("<n>");
+            for (var d = 0; d < bombDepth; d++) depthSb.Append("</n>");
             depthSb.Append("</DTS:Executable>");
             var depthPath = Path.Combine(tempRoot, "depth.dtsx");
             File.WriteAllText(depthPath, depthSb.ToString(), Encoding.UTF8);
@@ -341,8 +342,8 @@ internal static class SsisStudioPerfChecks
             // 3b. Root-encrypted <EncryptedData> drains full stream and rejects depth bombs & prohibited entities.
             var encDepthSb = new StringBuilder();
             encDepthSb.Append("<EncryptedData Type=\"http://www.w3.org/2001/04/xmlenc#Element\" xmlns=\"http://www.w3.org/2001/04/xmlenc#\">");
-            for (var d = 0; d < 160; d++) encDepthSb.Append("<n>");
-            for (var d = 0; d < 160; d++) encDepthSb.Append("</n>");
+            for (var d = 0; d < bombDepth; d++) encDepthSb.Append("<n>");
+            for (var d = 0; d < bombDepth; d++) encDepthSb.Append("</n>");
             encDepthSb.Append("</EncryptedData>");
             var encDepthPath = Path.Combine(tempRoot, "enc-depth.dtsx");
             File.WriteAllText(encDepthPath, encDepthSb.ToString(), Encoding.UTF8);

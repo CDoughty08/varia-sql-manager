@@ -19,7 +19,7 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
     public const string MethodName = "ssisHost.winforms.open";
     public const int MaxInlineXmlBytes = 2 * 1024 * 1024;
     public const int MaxIdChars = 260;
-    public const int MaxRefIdChars = 1024;
+    public const int MaxRefIdChars = 4096;
     public const int MaxSessionIdChars = 64;
 
     private readonly StageStore stageStore;

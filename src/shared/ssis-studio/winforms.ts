@@ -7,7 +7,7 @@ export type SsisWinFormsTargetKind = typeof ssisWinFormsTargetKinds[number]
 
 export const ssisWinFormsLimits = {
   maxIdChars: 260,
-  maxRefIdChars: 1024,
+  maxRefIdChars: 4096,
   maxNameChars: 260,
   maxTypeLabelChars: 260,
   maxDiagnostics: 128,

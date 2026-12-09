@@ -83,7 +83,7 @@ internal sealed class HostMetadataRefreshOutcome
 internal sealed class MetadataRefreshHandler : ISsisHostHandler
 {
     public const string MethodName = "ssisHost.metadata.refresh";
-    public const int MaxIdChars = 1024;
+    public const int MaxIdChars = 4096;
     public const int MaxPasswordChars = 1024;
     public const int MaxInlineXmlBytes = 2 * 1024 * 1024;
     public const int MinTimeoutSeconds = 1;

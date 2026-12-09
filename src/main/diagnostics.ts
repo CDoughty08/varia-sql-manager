@@ -1,5 +1,16 @@
 import type { BackendState } from '../shared/contracts'
-import { DiagnosticsRing, diagnosticsLimits, sanitizeErrorForDiagnostics, sanitizeReasonToken, type MainDiagnosticEvent, type MainDiagnosticsSnapshot } from '../shared/diagnostics'
+import { DiagnosticsRing, diagnosticsLimits, sanitizeErrorCode, sanitizeErrorForDiagnostics, sanitizeExceptionSummary, sanitizeMethodToken, sanitizeReasonToken, type MainDiagnosticEvent, type MainDiagnosticsSnapshot } from '../shared/diagnostics'
+
+const recordedBackendErrorCodes = new Set([
+  'BACKEND_ERROR',
+  'BACKEND_CRASH',
+  'PROTOCOL_ERROR',
+  'STREAM_PROTOCOL',
+  'RESPONSE_TOO_LARGE',
+  'TOO_LARGE',
+  'HOST_UNAVAILABLE',
+  'HOST_LOST'
+])
 
 export interface MainDiagnosticsMeta {
   readonly appVersion: string
@@ -79,6 +90,22 @@ export class MainDiagnostics {
         queries: state.lost?.queries ?? 0
       })
     }
+  }
+
+  /** Records unexpected backend or SSIS host RPC failures (fixed method name, code, and exception type chain only; never messages or paths). */
+  recordBackendError(source: 'backend' | 'ssisHost', details: { readonly method: unknown; readonly code: unknown; readonly exception?: unknown }): void {
+    const code = sanitizeErrorCode({ code: details.code })
+    if (!code || !recordedBackendErrorCodes.has(code)) return
+    const method = sanitizeMethodToken(details.method) ?? 'unknown'
+    const exception = sanitizeExceptionSummary(details.exception)
+    this.ring.push({
+      at: this.now(),
+      kind: 'backend.error',
+      source,
+      method,
+      code,
+      ...(exception ? { exception } : {})
+    })
   }
 
   snapshot(meta: MainDiagnosticsMeta): MainDiagnosticsSnapshot {

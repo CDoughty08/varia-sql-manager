@@ -14,19 +14,19 @@ namespace Varia.Backend.SsisStudio;
 
 internal static class SsisDataFlowLimits
 {
-    public const int MaxComponents = 512;
-    public const int MaxPaths = 1024;
-    public const int MaxColumnsPerComponent = 1024;
-    public const int MaxNameChars = 260;
+    public const int MaxComponents = 2048;
+    public const int MaxPaths = 4096;
+    public const int MaxColumnsPerComponent = 4096;
+    public const int MaxNameChars = 512;
     public const int MaxComponentClassIdChars = 512;
-    public const int MaxRefIdChars = 1024;
-    public const int MaxDescriptionChars = 4096;
+    public const int MaxRefIdChars = 4096;
+    public const int MaxDescriptionChars = 16_384;
     public const int MaxSqlCommandChars = 262_144;
-    public const int MaxObjectNameChars = 260;
-    public const int MaxPropertiesPerComponent = 128;
-    public const int MaxConnectionsPerComponent = 16;
-    public const int MaxInputsPerComponent = 32;
-    public const int MaxOutputsPerComponent = 128;
+    public const int MaxObjectNameChars = 512;
+    public const int MaxPropertiesPerComponent = 512;
+    public const int MaxConnectionsPerComponent = 64;
+    public const int MaxInputsPerComponent = 128;
+    public const int MaxOutputsPerComponent = 512;
     public const int MaxPropertyValueChars = 262_144;
     public const int MaxPropagationChanges = 2_048;
     public const int MaxPropagationChangeIdChars = 1_536;
@@ -773,6 +773,8 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
             SsisStudioLimits.RequireBounded(comp.Id, "component.id", SsisDataFlowLimits.MaxRefIdChars);
             SsisStudioLimits.RequireBounded(comp.Name, "component.name", SsisDataFlowLimits.MaxNameChars);
             SsisStudioLimits.RequireBounded(comp.ComponentClassId, "component.componentClassId", SsisDataFlowLimits.MaxComponentClassIdChars);
+            if (comp.RefId is not null)
+                SsisStudioLimits.RequireBounded(comp.RefId, "component.refId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
             if (comp.Description is not null)
                 SsisStudioLimits.RequireBounded(comp.Description, "component.description", SsisDataFlowLimits.MaxDescriptionChars, allowEmpty: true);
 
@@ -784,6 +786,8 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
                 colEdits = comp.OutputColumns.Select(c =>
                 {
                     SsisStudioLimits.RequireBounded(c.Name, "column.name", SsisDataFlowLimits.MaxNameChars);
+                    if (c.LineageId is not null) SsisStudioLimits.RequireBounded(c.LineageId, "column.lineageId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+                    if (c.DataType is not null) SsisStudioLimits.RequireBounded(c.DataType, "column.dataType", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
                     return new DataFlowColumnEdit(c.LineageId ?? string.Empty, c.Name, c.DataType, c.Length, c.Precision, c.Scale, c.CodePage);
                 }).ToList();
             }
@@ -804,8 +808,11 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
                 connEdits = comp.Connections.Select(c =>
                 {
                     SsisStudioLimits.RequireBounded(c.Name, "connection.name", SsisDataFlowLimits.MaxNameChars);
+                    if (c.Id is not null) SsisStudioLimits.RequireBounded(c.Id, "connection.id", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+                    if (c.RefId is not null) SsisStudioLimits.RequireBounded(c.RefId, "connection.refId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
                     if (c.ConnectionManagerId is not null) SsisStudioLimits.RequireBounded(c.ConnectionManagerId, "connection.connectionManagerId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
                     if (c.ConnectionManagerRefId is not null) SsisStudioLimits.RequireBounded(c.ConnectionManagerRefId, "connection.connectionManagerRefId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+                    if (c.Description is not null) SsisStudioLimits.RequireBounded(c.Description, "connection.description", SsisDataFlowLimits.MaxDescriptionChars, allowEmpty: true);
                     return new DataFlowConnectionRefEdit(c.Name, c.Id, c.RefId, c.ConnectionManagerId, c.ConnectionManagerRefId, c.Description);
                 }).ToList();
             }
@@ -885,6 +892,8 @@ internal sealed class SaveDataFlowHandler(SsisStudioWorkspaceState state) : ISsi
             SsisStudioLimits.RequireBounded(p.Id, "path.id", SsisDataFlowLimits.MaxRefIdChars);
             SsisStudioLimits.RequireBounded(p.StartId, "path.startId", SsisDataFlowLimits.MaxRefIdChars);
             SsisStudioLimits.RequireBounded(p.EndId, "path.endId", SsisDataFlowLimits.MaxRefIdChars);
+            if (p.RefId is not null) SsisStudioLimits.RequireBounded(p.RefId, "path.refId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+            if (p.Name is not null) SsisStudioLimits.RequireBounded(p.Name, "path.name", SsisDataFlowLimits.MaxNameChars, allowEmpty: true);
             pathEdits.Add(new DataFlowPathEdit(p.Id, p.RefId ?? string.Empty, p.Name ?? string.Empty, p.StartId, p.EndId));
         }
         return pathEdits;

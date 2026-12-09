@@ -2469,11 +2469,199 @@ internal static class SsisStudioChecks
                   && Path.GetFileNameWithoutExtension(maxLenDup2.Name).Length == 120
                   && maxLenDup1.Name != maxLenDup2.Name,
                 "#9: duplicatePackage handles 120-char package names across multiple copies without truncation collision");
+
+            // Large-package simulation over the real Protocol v2 MessagePack wire:
+            // > 2,500 XML lines (> 550 KB), 20 nested container levels (deep JSON/XML), > 1,024-byte refId layout/annotation keys,
+            // > 260-byte XML attribute keys/values, and a Data Flow inside the deepest container with long lineage refIds.
+            await CheckLargePackageWireRoundTrip(dispatcher, tempDir, check);
         }
         finally
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
             try { Directory.Delete(externalDir, recursive: true); } catch { }
         }
+    }
+
+    private static async Task CheckLargePackageWireRoundTrip(
+        SsisStudioDispatcher dispatcher,
+        string tempDir,
+        Action<bool, string> check)
+    {
+        var wireJson = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+            UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+            MaxDepth = JsonBridge.MaxDepth,
+        };
+
+        var largeRoot = Path.Combine(tempDir, "large-pkg-sim");
+        Directory.CreateDirectory(largeRoot);
+        var largePath = Path.Combine(largeRoot, "EnterpriseMegaEtl.dtsx");
+
+        const int nestDepth = 20;
+        var longAttrKey = "CustomLongProperty_" + new string('X', 260);
+        var longAttrVal = "PropertyValue_" + new string('V', 360);
+
+        // Build 20 nested Sequence containers, each with sibling Execute SQL tasks & padding variables/expressions
+        // so the resulting .dtsx exceeds 2,500 lines and 550 KB while producing > 1,024-byte refId layout & annotation parentId keys.
+        var xml = new System.Text.StringBuilder(700_000);
+        var layoutNodes = new System.Text.StringBuilder(64_000);
+        xml.AppendLine("<?xml version=\"1.0\"?>");
+        xml.AppendLine("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:refId=\"Package\" DTS:CreationName=\"Microsoft.Package\" DTS:DTSID=\"{11111111-1111-1111-1111-111111111111}\" DTS:ExecutableType=\"Microsoft.Package\" DTS:ObjectName=\"EnterpriseMegaEtl\" DTS:ProtectionLevel=\"0\">");
+        xml.AppendLine("  <DTS:Variables>");
+        for (var v = 0; v < 200; v++)
+        {
+            xml.AppendLine($"    <DTS:Variable DTS:CreationName=\"\" DTS:DTSID=\"{{{Guid.NewGuid().ToString("D").ToUpperInvariant()}}}\" DTS:Namespace=\"User\" DTS:ObjectName=\"LargePackageVar_{v:D3}\">");
+            xml.AppendLine($"      <DTS:VariableValue DTS:DataType=\"8\">DefaultPayloadValue_{v:D3}_{new string('P', 120)}</DTS:VariableValue>");
+            xml.AppendLine("    </DTS:Variable>");
+        }
+        xml.AppendLine("  </DTS:Variables>");
+
+        var currentRefId = "Package";
+        string deepestDataFlowId = "";
+        string deepestDataFlowRefId = "";
+        string deepestLineageRefId = "";
+        for (var level = 1; level <= nestDepth; level++)
+        {
+            var seqName = $"SequenceContainer_Level{level:D2}_WarehouseStagingPipeline";
+            currentRefId = $"{currentRefId}\\{seqName}";
+            var seqId = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
+            xml.AppendLine("  <DTS:Executables>");
+            xml.AppendLine($"    <DTS:Executable DTS:refId=\"{currentRefId}\" DTS:CreationName=\"STOCK:SEQUENCE\" DTS:DTSID=\"{seqId}\" DTS:ExecutableType=\"STOCK:SEQUENCE\" DTS:ObjectName=\"{seqName}\" {longAttrKey}=\"{longAttrVal}\">");
+            xml.AppendLine($"      <DTS:PropertyExpression DTS:Name=\"Description\">\"Level {level} \" + @[User::LargePackageVar_000]</DTS:PropertyExpression>");
+            layoutNodes.AppendLine($"        <ContainerLayout HeaderHeight=\"43\" IsExpanded=\"True\" PanelSize=\"240,120\" Size=\"240,163\" Id=\"{currentRefId}\" TopLeft=\"{level * 20},{level * 15}\" />");
+
+            // Add 12 sibling tasks at each level (240 tasks total) with multi-line SQL payloads -> > 2,500 lines & > 550 KB.
+            for (var t = 0; t < 12; t++)
+            {
+                var taskName = $"ExecuteSql_L{level:D2}_Step{t:D2}";
+                var taskRefId = $"{currentRefId}\\{taskName}";
+                var taskId = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
+                layoutNodes.AppendLine($"        <NodeLayout Size=\"180,42\" Id=\"{taskRefId}\" TopLeft=\"{t * 200},{level * 60}\" />");
+                xml.AppendLine("      <DTS:Executables>");
+                xml.AppendLine($"        <DTS:Executable DTS:refId=\"{taskRefId}\" DTS:CreationName=\"Microsoft.ExecuteSQLTask\" DTS:DTSID=\"{taskId}\" DTS:ExecutableType=\"Microsoft.ExecuteSQLTask\" DTS:ObjectName=\"{taskName}\" {longAttrKey}=\"{longAttrVal}\">");
+                xml.AppendLine("          <DTS:ObjectData>");
+                xml.AppendLine($"            <SQLTask:SqlTaskData xmlns:SQLTask=\"www.microsoft.com/sqlserver/dts/tasks/sqltask\" SQLTask:SqlStatementSource=\"SELECT {level} AS LevelNum, {t} AS StepNum, '{new string('Q', 1200)}' AS PaddingPayload\" />");
+                xml.AppendLine("          </DTS:ObjectData>");
+                xml.AppendLine("        </DTS:Executable>");
+                xml.AppendLine("      </DTS:Executables>");
+            }
+
+            if (level == nestDepth)
+            {
+                deepestDataFlowId = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
+                deepestDataFlowRefId = $"{currentRefId}\\DataFlow_DeepestStage_LoadFactSales";
+                deepestLineageRefId = $"{deepestDataFlowRefId}\\OLE DB Source.Outputs[OLE DB Source Output].Columns[CustomerAccountIdentifier]";
+                layoutNodes.AppendLine($"        <NodeLayout Size=\"200,42\" Id=\"{deepestDataFlowRefId}\" TopLeft=\"100,100\" />");
+                xml.AppendLine("      <DTS:Executables>");
+                xml.AppendLine($"        <DTS:Executable DTS:refId=\"{deepestDataFlowRefId}\" DTS:CreationName=\"Microsoft.Pipeline\" DTS:DTSID=\"{deepestDataFlowId}\" DTS:ExecutableType=\"Microsoft.Pipeline\" DTS:ObjectName=\"DataFlow_DeepestStage_LoadFactSales\">");
+                xml.AppendLine("          <DTS:ObjectData>");
+                xml.AppendLine("            <pipeline version=\"1\">");
+                xml.AppendLine("              <components>");
+                xml.AppendLine($"                <component refId=\"{deepestDataFlowRefId}\\OLE DB Source\" componentClassID=\"Microsoft.OLEDBSource\" name=\"OLE DB Source\">");
+                xml.AppendLine("                  <outputs>");
+                xml.AppendLine($"                    <output refId=\"{deepestDataFlowRefId}\\OLE DB Source.Outputs[OLE DB Source Output]\" name=\"OLE DB Source Output\">");
+                xml.AppendLine("                      <outputColumns>");
+                xml.AppendLine($"                        <outputColumn refId=\"{deepestLineageRefId}\" dataType=\"wstr\" length=\"128\" lineageId=\"{deepestLineageRefId}\" name=\"CustomerAccountIdentifier\" />");
+                xml.AppendLine("                      </outputColumns>");
+                xml.AppendLine("                    </output>");
+                xml.AppendLine("                  </outputs>");
+                xml.AppendLine("                </component>");
+                xml.AppendLine("              </components>");
+                xml.AppendLine("            </pipeline>");
+                xml.AppendLine("          </DTS:ObjectData>");
+                xml.AppendLine("        </DTS:Executable>");
+                xml.AppendLine("      </DTS:Executables>");
+            }
+        }
+        for (var level = 1; level <= nestDepth; level++)
+        {
+            xml.AppendLine("    </DTS:Executable>");
+            xml.AppendLine("  </DTS:Executables>");
+        }
+        xml.AppendLine("  <DTS:DesignTimeProperties><![CDATA[<?xml version=\"1.0\"?>");
+        xml.AppendLine("<Objects Version=\"8\">");
+        xml.AppendLine("  <Package>");
+        xml.AppendLine("    <LayoutInfo>");
+        xml.AppendLine("      <GraphLayout xmlns=\"clr-namespace:Microsoft.SqlServer.IntegrationServices.Designer.Model.Serialization;assembly=Microsoft.SqlServer.IntegrationServices.Graph\">");
+        xml.Append(layoutNodes);
+        xml.AppendLine($"        <AnnotationLayout Text=\"Deep container note\" ParentId=\"{currentRefId}\" Size=\"200,48\" Id=\"ann-deep-01\" TopLeft=\"12,12\" />");
+        xml.AppendLine("      </GraphLayout>");
+        xml.AppendLine("    </LayoutInfo>");
+        xml.AppendLine("  </Package>");
+        xml.AppendLine($"  <TaskHost design-time-name=\"{deepestDataFlowRefId}\">");
+        xml.AppendLine("    <LayoutInfo>");
+        xml.AppendLine("      <GraphLayout xmlns=\"clr-namespace:Microsoft.SqlServer.IntegrationServices.Designer.Model.Serialization;assembly=Microsoft.SqlServer.IntegrationServices.Graph\">");
+        xml.AppendLine($"        <NodeLayout Size=\"160,42\" Id=\"{deepestDataFlowRefId}\\OLE DB Source\" TopLeft=\"40,40\" />");
+        xml.AppendLine("      </GraphLayout>");
+        xml.AppendLine("    </LayoutInfo>");
+        xml.AppendLine("  </TaskHost>");
+        xml.AppendLine("</Objects>]]></DTS:DesignTimeProperties>");
+        xml.AppendLine("</DTS:Executable>");
+
+        var dtsxText = xml.ToString();
+        var lineCount = dtsxText.Split('\n').Length;
+        File.WriteAllText(largePath, dtsxText);
+        check(lineCount >= 2_500 && dtsxText.Length >= 550_000 && currentRefId.Length > 1024 && deepestDataFlowRefId.Length > 1024 && longAttrKey.Length > 250,
+            $"large-package simulation fixture is realistic ({lineCount} lines, {dtsxText.Length} chars, deepest refId={deepestDataFlowRefId.Length} chars, attrKey={longAttrKey.Length} chars)");
+
+        // 1. Load package graph and encode/decode across real Protocol v2 MessagePack framing (JsonBridge.EncodeFrame + ParseControl).
+        var loadedGraph = (SsisStudioLoadPackageGraphResult)await dispatcher.DispatchAsync(
+            "ssisStudio.loadPackageGraph",
+            JsonSerializer.SerializeToElement(new SsisStudioLoadPackageGraphArgs(largeRoot, largePath), wireJson),
+            wireJson,
+            CancellationToken.None);
+        var graphFrame = JsonBridge.EncodeFrame(FrameKind.Response, 1001, 0, loadedGraph, wireJson, ProtocolLimits.ResponseBody, out var graphBodyLen, wrapperKey: "result");
+        var graphWireOk = graphFrame is not null && graphBodyLen > 0;
+        var decodedGraph = graphWireOk ? JsonBridge.ParseControl(graphFrame!.AsSpan(FrameHeader.Size)).GetProperty("result") : default;
+        check(graphWireOk
+              && decodedGraph.GetProperty("packageName").GetString() == "EnterpriseMegaEtl"
+              && decodedGraph.GetProperty("layout").GetProperty("controlFlow").GetProperty("nodes").TryGetProperty(deepestDataFlowRefId, out _)
+              && decodedGraph.GetProperty("layout").GetProperty("dataFlows").TryGetProperty(deepestDataFlowRefId, out _),
+            "large deeply nested SSIS package (20 levels, >500-byte refId keys, >250-byte XML attributes) loads and round-trips through Protocol v2 JsonBridge without hitting depth/key limits");
+
+        // 2. Load deepest Data Flow (with >500-byte lineageId map key in tracesByLineageId) over real Protocol v2 wire.
+        var loadedDf = (SsisStudioLoadDataFlowResult)await dispatcher.DispatchAsync(
+            "ssisStudio.loadDataFlow",
+            JsonSerializer.SerializeToElement(new SsisStudioLoadDataFlowArgs(largeRoot, largePath, deepestDataFlowId), wireJson),
+            wireJson,
+            CancellationToken.None);
+        var dfFrame = JsonBridge.EncodeFrame(FrameKind.Response, 1002, 0, loadedDf, wireJson, ProtocolLimits.ResponseBody, out _, wrapperKey: "result");
+        var decodedDf = dfFrame is not null ? JsonBridge.ParseControl(dfFrame.AsSpan(FrameHeader.Size)).GetProperty("result") : default;
+        check(dfFrame is not null
+              && decodedDf.GetProperty("tracesByLineageId").TryGetProperty(deepestLineageRefId, out _),
+            "Data Flow inside 20-level nested container with >500-byte lineage refId keys round-trips through Protocol v2 JsonBridge");
+
+        // 3. Round-trip savePackageGraph over real Protocol v2 request encoding (JsonBridge.Encode + ParseControl + DispatchAsync).
+        var saveArgs = new SsisStudioSavePackageGraphArgs(
+            RootPath: largeRoot,
+            PackagePath: largePath,
+            Executables: loadedGraph.Executables,
+            PrecedenceConstraints: loadedGraph.PrecedenceConstraints,
+            EventHandlers: loadedGraph.EventHandlers,
+            Layout: loadedGraph.Layout,
+            CleanGitMode: true);
+        var saveBytes = JsonBridge.Encode(saveArgs, wireJson);
+        var saveParams = JsonBridge.ParseControl(saveBytes);
+        var saved = (SsisStudioSavePackageGraphResult)await dispatcher.DispatchAsync(
+            "ssisStudio.savePackageGraph",
+            saveParams,
+            wireJson,
+            CancellationToken.None);
+        var reloadedAfterSave = (SsisStudioLoadPackageGraphResult)await dispatcher.DispatchAsync(
+            "ssisStudio.loadPackageGraph",
+            JsonSerializer.SerializeToElement(new SsisStudioLoadPackageGraphArgs(largeRoot, largePath), wireJson),
+            wireJson,
+            CancellationToken.None);
+        static int CountAllExecutables(IReadOnlyList<SsisStudioExecutableDto> list)
+        {
+            var total = 0;
+            foreach (var e in list) total += 1 + CountAllExecutables(e.Executables);
+            return total;
+        }
+        var totalSavedExecs = CountAllExecutables(reloadedAfterSave.Executables);
+        check(saved.Saved && saved.LayoutSaved && saved.ExecutableCount == 1 && totalSavedExecs == nestDepth * 13 + 1
+              && reloadedAfterSave.Layout.ControlFlow.Annotations.Any(a => a.ParentId == currentRefId),
+            $"large deeply nested SSIS package (incl. >1024-char annotation parentId) saves and reloads cleanly through Protocol v2 wire ({totalSavedExecs} total executables across {nestDepth} levels, {saveBytes.Length} wire bytes)");
     }
 }

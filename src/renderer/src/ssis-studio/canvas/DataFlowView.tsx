@@ -172,7 +172,7 @@ export default function DataFlowView({
   onRunPackage,
   onStopExecution
 }: SsisDataFlowSlotProps) {
-  const { platform, gestures, ssisStudio, connections } = useWorkbench()
+  const { platform, gestures, ssisStudio, connections, commands } = useWorkbench()
   const ownerProject = useServiceSelector(ssisStudio, s => (
     packageGraph.projectId ? s.workspace.projects.find(p => p.id === packageGraph.projectId) : undefined
   ))
@@ -220,6 +220,8 @@ export default function DataFlowView({
 
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
+  const [loadErrorCode, setLoadErrorCode] = useState('')
+  const [loadRetrySeq, setLoadRetrySeq] = useState(0)
   const [saveError, setSaveError] = useState('')
   const [saving, setSaving] = useState(false)
   const [layoutSaving, setLayoutSaving] = useState(false)
@@ -682,6 +684,7 @@ export default function DataFlowView({
       setTracesByLineageId({})
       setDiagnostics([])
       setLoadError('')
+      setLoadErrorCode('')
       setLoading(false)
       return
     }
@@ -691,6 +694,7 @@ export default function DataFlowView({
     if (cachedSession) {
       void flushPendingSidecar()
       setLoadError('')
+      setLoadErrorCode('')
       setSaveError('')
       setLoading(false)
       activateSession(resolvedTaskId, cachedSession)
@@ -700,6 +704,7 @@ export default function DataFlowView({
     let cancelled = false
     setLoading(true)
     setLoadError('')
+    setLoadErrorCode('')
     setSaveError('')
     setRefreshNotice(null)
     const flushPrevious = flushPendingSidecar()
@@ -748,14 +753,16 @@ export default function DataFlowView({
         taskSessionsRef.current.set(resolvedTaskId, newSession)
         activateSession(resolvedTaskId, newSession)
         setLoadError('')
+        setLoadErrorCode('')
         setLoading(false)
         return
       }
       setLoadError(errMsg || 'Could not load SSIS Data Flow pipeline.')
+      setLoadErrorCode(error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : '')
       setLoading(false)
     })
     return () => { cancelled = true }
-  }, [packageGraph.packageId, resolvedTaskId, ssisStudio, applyLoadedGraph, activateSession, snapshotActiveUiToSession, readAuthoritativeSidecar])
+  }, [packageGraph.packageId, resolvedTaskId, loadRetrySeq, ssisStudio, applyLoadedGraph, activateSession, snapshotActiveUiToSession, readAuthoritativeSidecar])
 
   const cancelPendingViewportAndLayout = useCallback(() => {
     if (viewportDebounceTimerRef.current) { clearTimeout(viewportDebounceTimerRef.current); viewportDebounceTimerRef.current = null }
@@ -783,10 +790,13 @@ export default function DataFlowView({
       taskId: targetTaskId
     }).then(loaded => {
       if (cancelled || !mountedRef.current || loadGenerationRef.current !== reloadGen) return
+      setLoadError('')
+      setLoadErrorCode('')
       applyLoadedGraph(loaded)
     }).catch(error => {
       if (!cancelled && mountedRef.current && loadGenerationRef.current === reloadGen) {
         setLoadError(error instanceof Error ? error.message : 'Could not reload updated SSIS Data Flow pipeline.')
+        setLoadErrorCode(error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : '')
       }
     })
     return () => { cancelled = true }
@@ -2758,8 +2768,21 @@ export default function DataFlowView({
           </div>}
 
           {!loading && loadError && <div className="ssis-canvas-fallback is-error" role="alert">
-            <Icon name="warning" />
-            <span>{loadError}</span>
+            <div className="ssis-designer-state-title">
+              <Icon name="warning" />
+              <span>{loadError}</span>
+            </div>
+            {loadErrorCode && <span className="ssis-designer-state-meta">Error code: {loadErrorCode}</span>}
+            <div className="ssis-designer-state-actions">
+              <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { if (resolvedTaskId) taskSessionsRef.current.delete(resolvedTaskId); setLoadRetrySeq(s => s + 1) }}>
+                <Icon name="refresh" />
+                <span>Retry</span>
+              </button>
+              <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { void commands.execute('help.copyDiagnostics', undefined, 'toolbar') }}>
+                <Icon name="copy" />
+                <span>Copy Diagnostics</span>
+              </button>
+            </div>
           </div>}
 
           {!loading && !loadError && failed && <div className="ssis-canvas-fallback" role="alert">

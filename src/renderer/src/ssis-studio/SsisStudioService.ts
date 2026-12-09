@@ -523,7 +523,11 @@ function indexPackageExecutablesMeta(
 }
 
 function unwrap<T>(result: ApiResult<T>): T {
-  if (!result.ok) throw new Error(result.error)
+  if (!result.ok) {
+    const err = new Error(result.error)
+    if (result.code) Object.assign(err, { code: result.code })
+    throw err
+  }
   return result.value
 }
 

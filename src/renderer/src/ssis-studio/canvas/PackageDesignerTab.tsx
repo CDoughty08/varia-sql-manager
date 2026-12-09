@@ -194,7 +194,7 @@ export default function PackageDesignerTab({
   initialSubTab = 'controlFlow',
   navigationRequest
 }: PackageDesignerTabProps) {
-  const { platform, ssisStudio, connections } = useWorkbench()
+  const { platform, ssisStudio, connections, commands } = useWorkbench()
   const packageReloadSeq = useServiceSelector(ssisStudio, s => s.packageReloadSeqByPackage[packageId] ?? 0)
   const ownerProject = useServiceSelector(ssisStudio, s => (projectId ? s.workspace.projects.find(p => p.id === projectId) : undefined))
   const workspaceTrusted = useServiceSelector(ssisStudio, s => s.workspace.trusted)
@@ -226,6 +226,8 @@ export default function PackageDesignerTab({
   )
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
+  const [loadErrorCode, setLoadErrorCode] = useState('')
+  const [loadRetrySeq, setLoadRetrySeq] = useState(0)
   const [saveError, setSaveError] = useState('')
   const [winFormsNotice, setWinFormsNotice] = useState('')
   const [saving, setSaving] = useState(false)
@@ -432,6 +434,8 @@ export default function PackageDesignerTab({
       protectionLevel: loaded.protectionLevel
     })
     setModel(nextModel)
+    setLoadError('')
+    setLoadErrorCode('')
     const dfTasks = collectDataFlowTasks(loaded.executables, loaded.eventHandlers)
     setActiveDataFlowId(prev => (prev && dfTasks.some(t => t.id === prev) ? prev : (dfTasks[0]?.id ?? null)))
     setRevisionTick(t => t + 1)
@@ -456,6 +460,7 @@ export default function PackageDesignerTab({
     }).catch(error => {
       if (mountedRef.current) {
         setLoadError(error instanceof Error ? error.message : 'Could not reload updated SSIS package.')
+        setLoadErrorCode(error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : '')
       }
     })
   }, [packageReloadSeq, packageId, reloadPackageGraph, ssisStudio, schedulePortabilityAnalyze])
@@ -464,6 +469,7 @@ export default function PackageDesignerTab({
     let cancelled = false
     setLoading(true)
     setLoadError('')
+    setLoadErrorCode('')
     void ssisStudio.loadPackageGraph(packageId).then(loaded => {
       if (cancelled) return
       const initial: PackageDesignerModel = {
@@ -494,10 +500,11 @@ export default function PackageDesignerTab({
     }).catch(error => {
       if (cancelled) return
       setLoadError(error instanceof Error ? error.message : 'Could not load SSIS package.')
+      setLoadErrorCode(error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : '')
       setLoading(false)
     })
     return () => { cancelled = true }
-  }, [packageId, ssisStudio, schedulePortabilityAnalyze])
+  }, [packageId, loadRetrySeq, ssisStudio, schedulePortabilityAnalyze])
 
   // Debounced Clean-Git layout-only save (writes strictly to .varia/<Package>.dtsx.varia.json, NEVER touches .dtsx!)
   const scheduleLayoutSave = useCallback((nextLayout: SsisLayoutSidecarDto, options?: { readonly replaceDataFlows?: boolean }) => {
@@ -2338,8 +2345,21 @@ export default function PackageDesignerTab({
 
   if (loadError || !model || !graphMeta) {
     return <div className="ssis-designer-state is-error" role="alert">
-      <Icon name="warning" />
-      <span>{loadError || 'Package could not be loaded.'}</span>
+      <div className="ssis-designer-state-title">
+        <Icon name="warning" />
+        <span>{loadError || 'Package could not be loaded.'}</span>
+      </div>
+      {loadErrorCode && <span className="ssis-designer-state-meta">Error code: {loadErrorCode}</span>}
+      <div className="ssis-designer-state-actions">
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setLoadRetrySeq(s => s + 1)}>
+          <Icon name="refresh" />
+          <span>Retry</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { void commands.execute('help.copyDiagnostics', undefined, 'toolbar') }}>
+          <Icon name="copy" />
+          <span>Copy Diagnostics</span>
+        </button>
+      </div>
     </div>
   }
 

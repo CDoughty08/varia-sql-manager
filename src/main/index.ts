@@ -1207,6 +1207,7 @@ app.whenReady().then(async () => {
     keepJobKeys: () => quitKeepJobKeys,
     // Shown by the page as a notification; one that reloads meanwhile gets it once it is ready.
     onFailedAborts: count => { pendingFailedAborts += count; deliverFailedAborts() },
+    onBackendError: event => diagnostics.recordBackendError('backend', event),
     environment: () => resultMemoryEnvironment(settings.current()['queryResults.grid.memoryLimitGiB']),
     // Frame kinds, ids and lengths only; never bodies.
     trace: !app.isPackaged && process.env.VARIA_IPC_TRACE === '1' ? line => console.error(line) : undefined,
@@ -1226,7 +1227,8 @@ app.whenReady().then(async () => {
     appVersion: app.getVersion(),
     platform: process.platform,
     trace: !app.isPackaged && process.env.VARIA_IPC_TRACE === '1' ? line => console.error(line) : undefined,
-    power: powerMonitor
+    power: powerMonitor,
+    onHostError: event => diagnostics.recordBackendError('ssisHost', event)
   })
   // Isolated .NET 11 Roslyn C# script language host: lazy-spawned (0 MB idle until a C# script opens).
   scriptLang = new ScriptLangSupervisor(scriptLangSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: testSeams, env: process.env }), {
@@ -1393,7 +1395,8 @@ app.whenReady().then(async () => {
       platform: process.platform,
       arch: process.arch,
       trace: !app.isPackaged && process.env.VARIA_IPC_TRACE === '1' ? line => console.error(line) : undefined,
-      power: powerMonitor
+      power: powerMonitor,
+      onHostError: event => diagnostics.recordBackendError('ssisHost', event)
     }
   )
   ssisExecutionRouter.register(ssisRunner)

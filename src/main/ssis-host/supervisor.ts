@@ -35,6 +35,8 @@ export interface SsisHostSupervisorDeps extends SsisHostConnectionDeps {
   power?: PowerMonitorLike
   /** Optional hook to check existence of `spec.requires` (injectable for tests). */
   exists?: (path: string) => boolean
+  /** Called on host RPC errors so main diagnostics can record sanitized method and error code. */
+  onHostError?: (event: { readonly method: SsisHostMethod; readonly code: string }) => void
 }
 
 export interface SsisHostRequestOptions {
@@ -146,7 +148,7 @@ export const winFormsResizeResultSchema = z.object({
 
 const refreshedHostColumnSchema = z.object({
   name: z.string().min(1).max(260),
-  lineageId: z.string().max(1024).optional(),
+  lineageId: z.string().max(4096).optional(),
   dataType: z.string().max(64).optional(),
   length: z.number().int().min(0).max(1_000_000).optional(),
   precision: z.number().int().min(0).max(128).optional(),
@@ -159,9 +161,9 @@ const metadataRefreshResultSchema = z.object({
   status: z.enum(['succeeded', 'failed', 'unsupported']),
   elapsedMs: z.number().int().min(0),
   message: z.string().max(2048),
-  componentId: z.string().max(1024).optional(),
+  componentId: z.string().max(4096).optional(),
   componentName: z.string().max(260).optional(),
-  columns: z.array(refreshedHostColumnSchema).max(1024),
+  columns: z.array(refreshedHostColumnSchema).max(4096),
   code: z.string().max(64).optional()
 }).strict()
 
@@ -183,7 +185,7 @@ export const execRunResultSchema = z.object({
   errorCount: z.number().int().min(0),
   warningCount: z.number().int().min(0),
   droppedEvents: z.number().int().min(0),
-  skippedExecutableIds: z.array(z.string().max(1024)).max(2048),
+  skippedExecutableIds: z.array(z.string().max(4096)).max(4096),
   message: z.string().max(4096),
   code: z.string().max(64).optional(),
   spans: z.array(ssisExecutionSpanSchema).max(ssisExecutionLimits.maxSpans).optional(),
@@ -219,8 +221,8 @@ const validationDiagnosticSchema = z.object({
   severity: z.enum(['error', 'warning', 'info']),
   source: z.literal('validate'),
   message: z.string().max(4096),
-  nodeId: z.string().max(1024).optional(),
-  refId: z.string().max(1024).optional(),
+  nodeId: z.string().max(4096).optional(),
+  refId: z.string().max(4096).optional(),
   objectName: z.string().max(260).optional(),
   subComponent: z.string().max(260).optional(),
   errorCode: z.number().int().optional()
@@ -673,40 +675,47 @@ export class SsisHostSupervisor {
     params: SsisHostMethods[M]['params'],
     options: SsisHostRequestOptions = {}
   ): Promise<SsisHostMethods[M]['result']> {
-    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
-    if (this.closing) throw new SsisHostError('HOST_UNAVAILABLE', ssisHostSentences.closing)
-
-    if (options.generation !== undefined) {
-      if (!this.connection || this.connection.lost || this.connection.generation !== options.generation) {
-        throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
-      }
-      if (!this.crossPlatform && options.targetBand !== undefined && this.activeBand !== options.targetBand) {
-        throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
-      }
-    }
-
-    if (this.snapshot.status === 'failed') {
-      throw this.unavailable()
-    }
-
-    // Switching ManagedDTS target band (including undefined -> explicit band) retires the active Windows host cleanly,
-    // re-checking lifecycle invariants after each await so concurrent stop()/crash/band switches never orphan a process.
-    // Cross-platform Varia.Ssis.Runner handles all target bands in-process without restarting.
-    while (!this.crossPlatform && options.targetBand !== undefined && this.connection && !this.connection.lost && this.activeBand !== options.targetBand) {
-      await this.retireActive('bandSwitch')
+    try {
+      if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
       if (this.closing) throw new SsisHostError('HOST_UNAVAILABLE', ssisHostSentences.closing)
-      if (this.state.status === 'failed') throw this.unavailable()
-      if (options.generation !== undefined) throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
-    }
 
-    const connection = this.ensureLaunched(options.targetBand)
-    const sent = connection.send(method, params, {
-      ...ssisHostDeadlineFor(method),
-      onEvent: options.onEvent
-    })
-    if (sent.id) options.onSent?.(sent.id, connection.generation)
-    const raw = await sent.done
-    return this.validateResult(method, raw) as SsisHostMethods[M]['result']
+      if (options.generation !== undefined) {
+        if (!this.connection || this.connection.lost || this.connection.generation !== options.generation) {
+          throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
+        }
+        if (!this.crossPlatform && options.targetBand !== undefined && this.activeBand !== options.targetBand) {
+          throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
+        }
+      }
+
+      if (this.snapshot.status === 'failed') {
+        throw this.unavailable()
+      }
+
+      // Switching ManagedDTS target band (including undefined -> explicit band) retires the active Windows host cleanly,
+      // re-checking lifecycle invariants after each await so concurrent stop()/crash/band switches never orphan a process.
+      // Cross-platform Varia.Ssis.Runner handles all target bands in-process without restarting.
+      while (!this.crossPlatform && options.targetBand !== undefined && this.connection && !this.connection.lost && this.activeBand !== options.targetBand) {
+        await this.retireActive('bandSwitch')
+        if (this.closing) throw new SsisHostError('HOST_UNAVAILABLE', ssisHostSentences.closing)
+        if (this.state.status === 'failed') throw this.unavailable()
+        if (options.generation !== undefined) throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
+      }
+
+      const connection = this.ensureLaunched(options.targetBand)
+      const sent = connection.send(method, params, {
+        ...ssisHostDeadlineFor(method),
+        onEvent: options.onEvent
+      })
+      if (sent.id) options.onSent?.(sent.id, connection.generation)
+      const raw = await sent.done
+      return this.validateResult(method, raw) as SsisHostMethods[M]['result']
+    } catch (error) {
+      if (error instanceof SsisHostError) {
+        this.deps.onHostError?.({ method, code: error.code })
+      }
+      throw error
+    }
   }
 
   cancel(generation: number, id: number, reason: CancelReason): void {
