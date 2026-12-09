@@ -290,6 +290,7 @@ export const part = {
   stepFlowType: '.agent-step-type',
   stepFlowOk: '.agent-step-ok',
   stepFlowBad: '.agent-step-bad',
+  ssisPage: '.ssis-page',
   // Stand-ins: page code gives a probe element these classes to read what the stylesheet gives that surface (a menu's
   // entrance, a selected tree row, the current dialog page, an open menu-bar button) without opening one.
   menu: '.menu',
@@ -1210,6 +1211,8 @@ export const documentTitle = frame => frame.getByRole('heading', { level: 1 })
 /** The header's controls and verbs, a group named after the document's title. */
 export const documentActions = (frame, title) => frame.getByRole('group', named(title + ' actions'))
 export const documentContent = frame => frame.locator(part.documentContent)
+/** Scrolling SSIS operations/execution page inside a document frame. */
+export const ssisPage = frame => frame.locator(part.ssisPage)
 /** An Activity Monitor's banner, and its error glyph. */
 export const activityBanner = frame => frame.locator(part.activityBanner)
 export const bannerGlyph = banner => banner.locator(':scope > .codicon')

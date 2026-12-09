@@ -474,12 +474,25 @@ try {
     const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14), name = `VariaScratch_${stamp}_${randomBytes(4).toString('hex')}`, copy = `${name}_rt`
     const wait = { timeout: 30000 }
     async function run(sql, marker) {
+      const mod = mac ? 'Meta' : 'Control'
       await textbox().focus()
-      await page.keyboard.press('Control+A')
-      await page.keyboard.insertText(`${sql}\nPRINT '${marker}';`)
+      await expect(textbox()).toBeFocused()
+      await page.keyboard.press(`${mod}+A`)
+      await page.keyboard.press('Delete')
+      await expect.poll(async () => (await editorText()).trim(), wait).toBe('')
+      const text = `${sql.replaceAll('\r\n', '\n')}\nPRINT '${marker}';`
+      await application.evaluate(({ clipboard }, value) => clipboard.writeText(value), text)
+      await page.keyboard.press(`${mod}+V`)
+      await expect.poll(editorText, wait).toContain(`PRINT '${marker}';`)
       await page.keyboard.press('F5')
       await outputView(page, /^Messages/).click()
       await expect(messages(page)).toContainText(marker, wait)
+      const errors = await errorMessages(page).count()
+      if (errors > 0) {
+        const msgText = await messages(page).innerText().catch(() => '')
+        const sqlText = await editorText().catch(() => '')
+        throw new Error(`Expected 0 SQL errors for marker '${marker}', received ${errors}.\nMessages:\n${msgText}\nEditor:\n${sqlText}`)
+      }
       await expect(errorMessages(page)).toHaveCount(0)
     }
     await connect(process.env.VARIA_TEST_SQL_SERVER)

@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { Profiler, act, createElement } from 'react'
+import { act, createElement } from 'react'
+import { EnvMatrixSessionStore } from '../src/renderer/src/ssis-studio/env-matrix/EnvMatrixSessionStore'
 import { createRoot } from 'react-dom/client'
 import {
   ssisEnvApplySyncSchema,
@@ -763,32 +764,27 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
       refusals: []
     })
 
-    let fullMatrixCommits = 0
-    const { host } = mountMatrix(createElement(
-      Profiler,
-      {
-        id: 'env-test',
-        onRender: (_id, _phase, actualDuration, baseDuration) => {
-          if (actualDuration >= baseDuration * 0.25) fullMatrixCommits++
-        }
+    const sessionStore = new EnvMatrixSessionStore()
+    matrixCleanups.push(() => sessionStore.dispose())
+    const ensureSpy = vi.spyOn(sessionStore, 'ensure')
+    const notifySpy = vi.spyOn(sessionStore, 'notify')
+    const { host } = mountMatrix(createElement(EnvMatrixTab, {
+      projectId: 'proj-1',
+      projectName: 'SalesEtl',
+      trusted: true,
+      connections,
+      initialColumns: [devSpec, devQaSpec],
+      initialResultsByGroup: {
+        [makeLoadGroupKey(devConn, 'Finance', 'SalesEtl')]: sampleMatrix
       },
-      createElement(EnvMatrixTab, {
-        projectId: 'proj-1',
-        projectName: 'SalesEtl',
-        trusted: true,
-        connections,
-        initialColumns: [devSpec, devQaSpec],
-        initialResultsByGroup: {
-          [makeLoadGroupKey(devConn, 'Finance', 'SalesEtl')]: sampleMatrix
-        },
-        onLoadMatrix,
-        onGenerateSyncScript,
-        onApplySync: vi.fn(),
-        onOpenSqlScript: vi.fn(),
-        onTrustWorkspace: vi.fn(),
-        onPinEnvPreview: vi.fn()
-      })
-    ))
+      onLoadMatrix,
+      onGenerateSyncScript,
+      onApplySync: vi.fn(),
+      onOpenSqlScript: vi.fn(),
+      onTrustWorkspace: vi.fn(),
+      onPinEnvPreview: vi.fn(),
+      sessionStore
+    }))
 
     // Consistent ROW counts on status pills: BatchSize has OverrideActive in QA, ApiSecret has OverrideActive in Dev -> 2 rows (not 3 cells!)
     const overridePill = [...host.querySelectorAll('.ssis-filter-pill')].find(b => b.textContent?.includes('Override ('))!
@@ -803,17 +799,25 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     // AND clicking Generate Sync T-SQL immediately uses the latest draft value!
     const draftInput = host.querySelector<HTMLInputElement>('input[aria-label="Sync value for BatchSize on SQL-DEV Dev"]')!
     const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-    fullMatrixCommits = 0
-    for (const val of ['2', '25', '250', '2500']) {
-      act(() => {
-        setVal.call(draftInput, val)
-        draftInput.dispatchEvent(new Event('input', { bubbles: true }))
-      })
-    }
-    expect(fullMatrixCommits).toBe(0)
+    vi.useFakeTimers()
+    try {
+      ensureSpy.mockClear()
+      notifySpy.mockClear()
+      for (const val of ['2', '25', '250', '2500']) {
+        act(() => {
+          setVal.call(draftInput, val)
+          draftInput.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+      }
+      expect(ensureSpy).toHaveBeenCalledTimes(0)
+      expect(notifySpy).toHaveBeenCalledTimes(0)
+      expect(draftInput.value).toBe('2500')
 
-    const genBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Generate Sync T-SQL'))!
-    await act(async () => { genBtn.click(); await Promise.resolve() })
+      const genBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Generate Sync T-SQL'))!
+      await act(async () => { genBtn.click(); await Promise.resolve() })
+    } finally {
+      vi.useRealTimers()
+    }
     expect(onGenerateSyncScript).toHaveBeenCalledWith(expect.objectContaining({
       operations: [expect.objectContaining({ variableName: 'BatchSize', value: '2500' })]
     }))

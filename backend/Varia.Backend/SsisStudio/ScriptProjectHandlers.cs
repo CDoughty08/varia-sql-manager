@@ -181,22 +181,8 @@ internal sealed class ExtractScriptHandler(SsisStudioWorkspaceState state) : ISs
         return package.RawDesignTimeProperties is not null ? DtsxSaveMode.MixedTeam : DtsxSaveMode.CleanGit;
     }
 
-    internal static void WriteAtomicUtf8(string path, string content)
-    {
-        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temp, content, Utf8NoBom);
-            File.Move(temp, path, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(temp))
-            {
-                try { File.Delete(temp); } catch (IOException) { }
-            }
-        }
-    }
+    internal static void WriteAtomicUtf8(string path, string content) =>
+        SsisAtomicFile.WriteUtf8Atomic(path, content);
 }
 
 internal sealed class StageTierAScriptHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler

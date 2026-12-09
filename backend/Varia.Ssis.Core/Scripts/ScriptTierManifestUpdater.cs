@@ -147,20 +147,6 @@ public static class ScriptTierManifestUpdater
             UpdatedFiles: written);
     }
 
-    private static void WriteAtomicUtf8(string targetPath, string content)
-    {
-        var tmpPath = targetPath + $".{Guid.NewGuid():N}.tmp";
-        try
-        {
-            File.WriteAllText(tmpPath, content, Utf8NoBom);
-            File.Move(tmpPath, targetPath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(tmpPath))
-            {
-                try { File.Delete(tmpPath); } catch { /* Best-effort cleanup */ }
-            }
-        }
-    }
+    private static void WriteAtomicUtf8(string targetPath, string content) =>
+        SsisAtomicFile.WriteUtf8Atomic(targetPath, content);
 }
