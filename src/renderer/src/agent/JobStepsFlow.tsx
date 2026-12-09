@@ -2,7 +2,7 @@
 // same draft as List, drawn as a graph by FlowCanvas (Pixi, loaded on first use as the plan viewer's canvas is). A visually hidden tree of
 // the steps carries focus and the step menu over the canvas; beside it, the selected step's summary, the flow checks and the key, or the
 // step's editor (the List's) docked. Every edit goes through JobDocumentService, so Undo, Save, Script and the dirty dot are List's.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { flowActionWords, flowChecks, flowEdgeKey, flowLayout, flowMetrics, flowNeverRuns, flowReachedFrom, stepsFlow, type FlowCheck, type FlowEdge, type FlowWhich, type StepsFlow } from '../../../shared/agent/flow.ts'
 import { agentLimits } from '../../../shared/agent/catalog.ts'
 import { parseSsisCommand } from '../../../shared/agent/ssis-step.ts'
@@ -10,7 +10,14 @@ import { initialStepsDraft, stepText, stepTypeShort, type AgentStepDraft, type A
 import type { AgentJobDocumentModel, AgentJobDraft } from '../../../shared/actions/agent-job.ts'
 import type { SvgIconId } from '../../../shared/icons.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { observeIntersection, windows } from '../core/windows'
+import { observeIntersection, observeResize, windows } from '../core/windows'
+import { SplitSash } from '../kit/ResizableSplit'
+import {
+  clampSplitWidth,
+  loadSplitWidth,
+  saveSplitWidth,
+  type SplitBounds
+} from '../kit/resizable-split'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import Icon from '../Icon'
 import type { Camera } from '../plans/geometry'
@@ -19,6 +26,25 @@ import type { JobDocumentService, JobDocumentState } from './JobDocumentService'
 import { LastRunPanel, LiveRunPanel, RunPicker, useFlowRun } from './FlowRunPanel'
 import { flowCamera, setFlowCamera } from './step-models'
 import { jobHistoryCopy } from './JobHistory'
+
+const AGENT_FLOW_SIDE_KEY = 'agent.jobFlow.side'
+const AGENT_FLOW_EDIT_SIDE_KEY = 'agent.jobFlow.editSide'
+
+const AGENT_FLOW_SIDE_BOUNDS: SplitBounds = {
+  defaultWidth: 380,
+  minWidth: 280,
+  maxWidth: 680,
+  minOtherWidth: 280,
+  maxShare: 0.55
+}
+
+const AGENT_FLOW_EDIT_SIDE_BOUNDS: SplitBounds = {
+  defaultWidth: 560,
+  minWidth: 360,
+  maxWidth: 840,
+  minOtherWidth: 280,
+  maxShare: 0.62
+}
 
 interface FlowProps {
   readonly state: JobDocumentState
@@ -114,7 +140,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const [focused, setFocused] = useState(false)
   const [failed, setFailed] = useState(false)
   const [retry, setRetry] = useState(0)
-  const root = useRef<HTMLDivElement>(null), surface = useRef<HTMLDivElement>(null)
+  const root = useRef<HTMLDivElement>(null), surface = useRef<HTMLDivElement>(null), bodyRef = useRef<HTMLDivElement>(null)
   const canvas = useRef<FlowCanvas | undefined>(undefined)
   const items = useRef(new Map<string, HTMLDivElement>())
   const dropMarker = useRef<HTMLSpanElement>(null)
@@ -256,6 +282,70 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   const firstPlace = useRef(true)
   useEffect(() => { if (firstPlace.current) { firstPlace.current = false; return } canvas.current?.recenter() }, [editing])
 
+  const [bodyMetrics, setBodyMetrics] = useState<{ readonly inlineWidth: number | undefined; readonly clientWidth: number | undefined }>({
+    inlineWidth: undefined,
+    clientWidth: undefined
+  })
+  useLayoutEffect(() => {
+    const bodyEl = bodyRef.current
+    if (!bodyEl) return
+    const measure = () => {
+      const rectWidth = bodyEl.getBoundingClientRect().width
+      const clientWidth = bodyEl.clientWidth
+      const inlineWidth = rectWidth > 0 ? rectWidth : (clientWidth > 0 ? clientWidth : undefined)
+      const measuredClient = clientWidth > 0 ? clientWidth : (rectWidth > 0 ? Math.round(rectWidth) : undefined)
+      setBodyMetrics(prev => (
+        prev.inlineWidth === inlineWidth && prev.clientWidth === measuredClient
+          ? prev
+          : { inlineWidth, clientWidth: measuredClient }
+      ))
+    }
+    measure()
+    const observer = observeResize(bodyEl, measure)
+    return () => observer.dispose()
+  }, [])
+
+  const [summaryWidth, setSummaryWidth] = useState<number>(() => loadSplitWidth(AGENT_FLOW_SIDE_KEY, AGENT_FLOW_SIDE_BOUNDS))
+  const [editWidth, setEditWidth] = useState<number>(() => loadSplitWidth(AGENT_FLOW_EDIT_SIDE_KEY, AGENT_FLOW_EDIT_SIDE_BOUNDS))
+  const [dragWidth, setDragWidth] = useState<number | undefined>(undefined)
+
+  const stacked = bodyMetrics.inlineWidth !== undefined
+    && (bodyMetrics.inlineWidth <= 760 || (editing && bodyMetrics.inlineWidth <= 1040))
+
+  useEffect(() => {
+    setDragWidth(undefined)
+  }, [editing, stacked])
+
+  const activeSideBounds = editing ? AGENT_FLOW_EDIT_SIDE_BOUNDS : AGENT_FLOW_SIDE_BOUNDS
+  const activeSideKey = editing ? AGENT_FLOW_EDIT_SIDE_KEY : AGENT_FLOW_SIDE_KEY
+  const activeSideStored = editing ? editWidth : summaryWidth
+  const effectiveSideWidth = clampSplitWidth(dragWidth ?? activeSideStored, activeSideBounds, bodyMetrics.clientWidth)
+  const effectiveSummaryWidth = editing
+    ? clampSplitWidth(summaryWidth, AGENT_FLOW_SIDE_BOUNDS, bodyMetrics.clientWidth)
+    : effectiveSideWidth
+  const effectiveEditWidth = editing
+    ? effectiveSideWidth
+    : clampSplitWidth(editWidth, AGENT_FLOW_EDIT_SIDE_BOUNDS, bodyMetrics.clientWidth)
+
+  const commitSideWidth = (next: number) => {
+    const clamped = clampSplitWidth(next, activeSideBounds)
+    if (editing) setEditWidth(clamped)
+    else setSummaryWidth(clamped)
+    saveSplitWidth(activeSideKey, clamped, activeSideBounds)
+  }
+
+  const resetSideWidth = () => {
+    const next = clampSplitWidth(activeSideBounds.defaultWidth, activeSideBounds)
+    if (editing) setEditWidth(next)
+    else setSummaryWidth(next)
+    saveSplitWidth(activeSideKey, next, activeSideBounds)
+  }
+
+  const bodyStyle = {
+    '--agent-flow-side-width': `${effectiveSummaryWidth}px`,
+    '--agent-flow-edit-side-width': `${effectiveEditWidth}px`
+  } as CSSProperties
+
   // A keyboard menu opens on the tree's active item (the selected step); a pointer menu on the canvas is the menu of the step under the pointer,
   // and none over empty canvas, an edge or a pill (it never acts on a selected step that may be off screen).
   const menuTarget = useMenuTarget<HTMLElement>((tree, from) => {
@@ -341,7 +431,7 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
       <button type="button" className="icon-button" aria-label="Zoom in" title="Zoom in" disabled={failed} onClick={() => canvas.current?.zoom(1.2)}><Icon name="zoom-in" /></button>
       <button type="button" disabled={failed} onClick={() => canvas.current?.fit()}><Icon name="screen-full" />Fit</button>
     </div>
-    <div className="agent-flow-body" data-wide={editing || undefined}>
+    <div ref={bodyRef} className="agent-flow-body" data-wide={editing || undefined} style={bodyStyle}>
       <div ref={surface} className="agent-flow-canvas">
         {failed ? <div className="agent-flow-failed" role="status">
           <p className="field-note"><Icon name="info" />GPU drawing is unavailable, so the Flow view cannot draw. List shows the same steps and targets.</p>
@@ -364,6 +454,20 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
           <span ref={dropMarker} className="agent-flow-drop" aria-hidden="true" />
         </div>
       </div>
+      <SplitSash
+        key={editing ? 'edit' : 'summary'}
+        className="agent-flow-sash"
+        side="right"
+        label={editing ? 'Resize step editor panel' : 'Resize step details panel'}
+        value={effectiveSideWidth}
+        bounds={activeSideBounds}
+        containerWidth={bodyMetrics.clientWidth}
+        getContainerWidth={() => bodyRef.current?.clientWidth || bodyMetrics.clientWidth}
+        disabled={stacked}
+        onDragPreview={setDragWidth}
+        onCommit={commitSideWidth}
+        onReset={resetSideWidth}
+      />
       <div className="agent-flow-side" ref={sideRef}>
         {run && !editing ? <>
           {run.overlay === 'last' ? <LastRunPanel state={state} model={model} run={run} service={service} select={at => { const step = steps[at]; if (step) service.selectStep(state.id, step.key) }} />

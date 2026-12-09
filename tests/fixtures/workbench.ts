@@ -2,6 +2,7 @@ import { vi } from 'vitest'
 import type { BackendState, ConnectionInfo, ConnectionOptions, ExplorerChildrenResult, ExplorerNode as WireNode, QueryResult, RecentFile, RecoveredDocument, RecoveryEntry, RecoveryWrite, VariaApi } from '../../src/shared/contracts'
 import { folderSpecs, kindSpecs, type FolderId } from '../../src/shared/explorer/catalog'
 import type { ExplorerChildrenParams, ObjectRef } from '../../src/shared/explorer/refs'
+import { actsOnTab } from '../../src/shared/commands/catalog'
 import type { Platform } from '../../src/shared/commands/keybindings'
 import { CommandService } from '../../src/renderer/src/core/commands'
 import { ContextKeyService } from '../../src/renderer/src/core/contextkeys'
@@ -25,9 +26,10 @@ import { RecentFilesService } from '../../src/renderer/src/services/recent-files
 import { RecoveryService } from '../../src/renderer/src/services/recovery'
 import { QueryService, type QueryApi } from '../../src/renderer/src/services/queries'
 import { TargetService } from '../../src/renderer/src/services/targets'
-import { PaneService } from '../../src/renderer/src/services/panes'
+import { PaneService, SsisPaneService } from '../../src/renderer/src/services/panes'
 import { WorkspaceService } from '../../src/renderer/src/services/workspace'
 import { workspaceContribution } from '../../src/renderer/src/contributions/workspace'
+import { SsisDocumentService } from '../../src/renderer/src/ssis-studio/SsisDocumentService'
 import { SsisStudioService } from '../../src/renderer/src/ssis-studio/SsisStudioService'
 import { ssisStudioContribution } from '../../src/renderer/src/contributions/ssis-studio'
 import { ExplorerService } from '../../src/renderer/src/explorer/ExplorerService'
@@ -410,7 +412,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   // Seeded values apply at once, as if main had answered before the workbench was created.
   const settings = new SettingsService(api, { ...defaultSettings, ...options.settings })
   settings.subscribe(() => documents.refreshOptions())
-  const connectionTargets = new ConnectionTargetService(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService()
+  const connectionTargets = new ConnectionTargetService(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), ssisPanes = new SsisPaneService()
   const bookmarks = new BookmarkService(documents, events), editorDialogs = new EditorDialogs(), tabRename = new TabRenameService(documents)
   const editorGroups = new EditorGroupService(documents)
   // Monaco's command and keybinding registries, for the editor chords the bridge registers.
@@ -525,6 +527,9 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
   const workspace = new WorkspaceService({ settings })
   const ssisStudio = new SsisStudioService(api, workspace)
+  const ssisDocuments = new SsisDocumentService({ ssisStudio, monaco: monaco as never })
+  const ssisEditorGroups = new EditorGroupService(ssisDocuments)
+  const ssisCloseSuccessor = ssisDocuments.useCloseSuccessor(id => ssisEditorGroups.successor(id))
   const updates = new UpdateService(api)
   const releaseNotes = new ReleaseNotesService(documents, () => updates.getSnapshot().currentVersion, vi.fn())
   const help = new HelpService(documents, options.helpFocus ?? vi.fn()), gestures = new GestureService(platform)
@@ -541,6 +546,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     panes,
     workspace,
     ssisStudio: ssisStudio.context,
+    ssisDocuments,
+    ssisEditorGroups,
     shell: shellOptions,
     quickInput: quickInput.visibility,
     explorer: explorer.context,
@@ -572,7 +579,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     startupReconnect,
     activeElement
   })
-  const commands = new CommandService({ state: () => context.getState(), modalOpen: options.modal })
+  const commands = new CommandService({ state: ws => context.getState(ws), modalOpen: options.modal, workspace: () => workspace.active })
   const stopConnectionBindings = api.onConnectionBindingsChanged(update => { if (connections.bindingsChanged(update) && update.warning) commands.reportWarning(update.warning) })
   const actions = new ObjectActionService({
     api, explorer, documents, queries, connections, selectTopCount: () => settings.get('objectExplorer.selectTopRows'),
@@ -581,7 +588,13 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     databases: databaseRenameHooks({ documents, queries, connections, targets, properties }), notify: notice => { notifications.notify(notice) }
   })
   const inspector = new InspectorService({ platform, activeElement })
-  const keybindings = new KeybindingService({ platform, commands, context, modalOpen: options.modal ?? (() => false), editorHasTextFocus: () => false,
+  const keybindings = new KeybindingService({ platform, commands, context, modalOpen: options.modal ?? (() => false), workspace: () => workspace.active,
+    keyArgs: command => {
+      if (!actsOnTab(command)) return undefined
+      const tabId = (workspace.active === 'ssis' ? ssisEditorGroups : editorGroups).focusedDocument()
+      return tabId ? { tabId } : undefined
+    },
+    editorHasTextFocus: () => false,
     keyDown: event => inspector.keyDown(event.key, event.repeat), keyUp: event => inspector.keyUp(event.key), blur: () => inspector.blur() })
   const host: ShellHost & LayoutCloseHost = {
     disconnect: vi.fn(async () => {}), removeConnection: vi.fn(), reveal: vi.fn(), manageLayouts: vi.fn(), resetLayout: vi.fn(), flushLayout: vi.fn(async () => {}), layoutCloseCancelled: vi.fn(), showConnect: vi.fn(), reconnect: vi.fn(), editEnvironment: vi.fn(), closePane: vi.fn(),
@@ -637,6 +650,10 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     events,
     theme,
     panes,
+    ssisPanes,
+    ssisDocuments,
+    ssisEditorGroups,
+    attachLayoutHost: () => ({ dispose: () => {} }),
     ssisStudio,
     menus,
     explorer,
@@ -807,8 +824,12 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisExplorer.dispose()
     ssisExecute.dispose()
     notifications.dispose()
+    ssisCloseSuccessor.dispose()
+    ssisDocuments.dispose()
     ssisStudio.dispose()
     workspace.dispose()
+    editorGroups.dispose()
+    ssisEditorGroups.dispose()
     updates.dispose()
     releaseNotes.dispose()
     help.dispose()
@@ -832,11 +853,15 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     disconnectPrompts,
     disconnectCoordinator,
     editorGroups,
+    ssisDocuments,
+    ssisEditorGroups,
     shellOptions,
     bookmarks,
     editorDialogs,
     monaco,
     panes,
+    ssisPanes,
+    attachLayoutHost: () => ({ dispose: () => {} }),
     workspace,
     ssisStudio,
     explorer,

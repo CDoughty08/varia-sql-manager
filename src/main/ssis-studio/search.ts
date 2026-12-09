@@ -3,6 +3,7 @@ import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import {
   ssisFindReferencesSchema,
+  ssisSearchLimits,
   ssisSearchQuerySchema,
   type BackendSsisSearchMatch,
   type BackendSsisSearchResult,
@@ -12,12 +13,15 @@ import {
   type SsisSolutionSearchResult
 } from '../../shared/ssis-studio/search.ts'
 import { SsisPathViolationError } from '../ssis-workspace-registry'
-import type { SsisStudioSessionService } from './session'
+import type { SsisResolvedSearchWorkspace, SsisStudioSessionService } from './session'
+
+export type SsisSearchSessionLike = Pick<SsisStudioSessionService, 'resolveSearchWorkspace' | 'requestTrackedBackend'>
+  & Partial<Pick<SsisStudioSessionService, 'resolveSearchWorkspaces'>>
 
 export interface SsisStudioSearchIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
   readonly trusted: (event: IpcMainInvokeEvent) => boolean
-  readonly session: Pick<SsisStudioSessionService, 'resolveSearchWorkspace' | 'requestTrackedBackend'>
+  readonly session: SsisSearchSessionLike
 }
 
 function emptySearchResult(normalizedSymbol?: string, symbolKind?: SsisSolutionSearchResult['symbolKind']): SsisSolutionSearchResult {
@@ -40,8 +44,41 @@ function normalizeRel(rel: string): string {
   return rel.replaceAll('\\', '/').toLowerCase()
 }
 
+function resolveTargetWorkspaces(
+  session: SsisSearchSessionLike,
+  solutionId?: string,
+  projectId?: string
+): { readonly workspaces: readonly SsisResolvedSearchWorkspace[]; readonly projectKeyBySolution: Map<string, string> } {
+  const all: readonly SsisResolvedSearchWorkspace[] = typeof session.resolveSearchWorkspaces === 'function'
+    ? session.resolveSearchWorkspaces(solutionId)
+    : (() => {
+        const single = session.resolveSearchWorkspace(solutionId)
+        return single ? [single] : []
+      })()
+
+  const projectKeyBySolution = new Map<string, string>()
+  if (all.length === 0) return { workspaces: [], projectKeyBySolution }
+
+  if (projectId) {
+    const matched: SsisResolvedSearchWorkspace[] = []
+    for (const ws of all) {
+      const found = ws.projects.find(p => p.projectId === projectId)
+      if (found) {
+        matched.push(ws)
+        projectKeyBySolution.set(ws.solutionSessionId, found.projectKey)
+      }
+    }
+    if (matched.length === 0) {
+      throw new SsisPathViolationError('Project handle is not registered in the active workspace.')
+    }
+    return { workspaces: matched, projectKeyBySolution }
+  }
+
+  return { workspaces: all, projectKeyBySolution }
+}
+
 function mapBackendResult(
-  workspace: NonNullable<ReturnType<SsisStudioSessionService['resolveSearchWorkspace']>>,
+  workspace: SsisResolvedSearchWorkspace,
   backend: BackendSsisSearchResult
 ): SsisSolutionSearchResult {
   const projectByKey = new Map(workspace.projects.map(p => [p.projectKey.toLowerCase(), p]))
@@ -77,6 +114,7 @@ function mapBackendResult(
       matchLength: m.matchLength,
       ...(m.referenceKind ? { referenceKind: m.referenceKind } : {}),
       target: {
+        ...(workspace.solutionId ? { solutionId: workspace.solutionId } : {}),
         ...(projectId ? { projectId } : {}),
         ...(packageId ? { packageId } : {}),
         surface: m.surface,
@@ -104,95 +142,157 @@ function mapBackendResult(
   }
 }
 
-export async function searchSsisSolution(
-  session: Pick<SsisStudioSessionService, 'resolveSearchWorkspace' | 'requestTrackedBackend'>,
-  input: SsisSolutionSearchInput
+async function runAcrossWorkspaces(
+  workspaces: readonly SsisResolvedSearchWorkspace[],
+  maxMatches: number,
+  runOne: (workspace: SsisResolvedSearchWorkspace, remainingMatches: number) => Promise<BackendSsisSearchResult>,
+  fallbackSymbol?: string,
+  fallbackKind?: SsisSolutionSearchResult['symbolKind']
 ): Promise<SsisSolutionSearchResult> {
-  const workspace = session.resolveSearchWorkspace()
-  if (!workspace) return emptySearchResult()
-
-  let projectKeyFilter: string | undefined
-  if (input.projectId) {
-    const found = workspace.projects.find(p => p.projectId === input.projectId)
-    if (!found) {
-      throw new SsisPathViolationError('Project handle is not registered in the active workspace.')
-    }
-    projectKeyFilter = found.projectKey
+  if (workspaces.length === 0) return emptySearchResult(fallbackSymbol, fallbackKind)
+  if (workspaces.length === 1) {
+    const ws = workspaces[0]!
+    const res = await runOne(ws, maxMatches)
+    return mapBackendResult(ws, res)
   }
 
-  const backend = await session.requestTrackedBackend('ssisStudio.search.query', {
-    solutionSessionId: workspace.solutionSessionId,
-    pattern: input.pattern,
-    projects: workspace.projects.map(p => ({
-      projectKey: p.projectKey,
-      projectName: p.projectName,
-      rootPath: p.rootPath,
-      projectPath: p.projectPath,
-      locked: p.locked,
-      unloaded: p.unloaded
-    })),
-    ...(workspace.standalonePackage ? {
-      standalonePackage: {
-        rootPath: workspace.standalonePackage.rootPath,
-        packagePath: workspace.standalonePackage.packagePath,
-        packageName: workspace.standalonePackage.packageName,
-        locked: workspace.standalonePackage.locked
-      }
-    } : {}),
-    ...(input.categories && input.categories.length > 0 ? { categories: input.categories } : {}),
-    ...(projectKeyFilter ? { projectKey: projectKeyFilter } : {}),
-    ...(input.caseSensitive !== undefined ? { caseSensitive: input.caseSensitive } : {}),
-    ...(input.wholeWord !== undefined ? { wholeWord: input.wholeWord } : {}),
-    ...(input.useRegex !== undefined ? { useRegex: input.useRegex } : {}),
-    ...(input.maxMatches !== undefined ? { maxMatches: input.maxMatches } : {}),
-    ...(input.forceRefresh !== undefined ? { forceRefresh: input.forceRefresh } : {})
-  }, input.requestId)
+  const startedAt = Date.now()
+  const allMatches: SsisSolutionSearchMatch[] = []
+  let totalMatches = 0
+  let truncated = false
+  let timedOut = false
+  let filesIndexed = 0
+  let filesTruncated = false
+  let fromCache = true
+  const lockedSet = new Set<string>()
+  let normalizedSymbol = fallbackSymbol
+  let symbolKind = fallbackKind
 
-  return mapBackendResult(workspace, backend)
+  for (let i = 0; i < workspaces.length; i++) {
+    const remainingMatches = maxMatches - allMatches.length
+    if (remainingMatches <= 0) {
+      truncated = true
+      break
+    }
+    if (filesIndexed >= ssisSearchLimits.maxFiles) {
+      filesTruncated = true
+      truncated = true
+      break
+    }
+    if (i > 0 && Date.now() - startedAt >= ssisSearchLimits.regexTimeoutMs) {
+      timedOut = true
+      truncated = true
+      break
+    }
+
+    const ws = workspaces[i]!
+    const raw = await runOne(ws, remainingMatches)
+    const mapped = mapBackendResult(ws, raw)
+    const slice = mapped.matches.slice(0, remainingMatches)
+    allMatches.push(...slice)
+    totalMatches += mapped.totalMatches
+    if (mapped.truncated || slice.length < mapped.matches.length) truncated = true
+    if (mapped.timedOut) timedOut = true
+    filesIndexed += mapped.filesIndexed
+    if (filesIndexed > ssisSearchLimits.maxFiles) {
+      filesIndexed = ssisSearchLimits.maxFiles
+      filesTruncated = true
+    }
+    if (mapped.filesTruncated) filesTruncated = true
+    if (!mapped.fromCache) fromCache = false
+    for (const locked of mapped.lockedProjectsSkipped) lockedSet.add(locked)
+    if (mapped.normalizedSymbol !== undefined) normalizedSymbol = mapped.normalizedSymbol
+    if (mapped.symbolKind !== undefined) symbolKind = mapped.symbolKind
+  }
+
+  return {
+    matches: allMatches,
+    totalMatches,
+    truncated,
+    timedOut,
+    filesIndexed,
+    filesTruncated,
+    fromCache,
+    lockedProjectsSkipped: [...lockedSet],
+    elapsedMs: Date.now() - startedAt,
+    ...(normalizedSymbol !== undefined ? { normalizedSymbol } : {}),
+    ...(symbolKind !== undefined ? { symbolKind } : {})
+  }
+}
+
+export async function searchSsisSolution(
+  session: SsisSearchSessionLike,
+  input: SsisSolutionSearchInput
+): Promise<SsisSolutionSearchResult> {
+  const { workspaces, projectKeyBySolution } = resolveTargetWorkspaces(session, input.solutionId, input.projectId)
+  const cap = input.maxMatches ?? ssisSearchLimits.maxMatches
+
+  return runAcrossWorkspaces(workspaces, cap, (workspace, remainingMatches) => {
+    const projectKeyFilter = projectKeyBySolution.get(workspace.solutionSessionId)
+    return session.requestTrackedBackend('ssisStudio.search.query', {
+      solutionSessionId: workspace.solutionSessionId,
+      pattern: input.pattern,
+      projects: workspace.projects.map(p => ({
+        projectKey: p.projectKey,
+        projectName: p.projectName,
+        rootPath: p.rootPath,
+        projectPath: p.projectPath,
+        locked: p.locked,
+        unloaded: p.unloaded
+      })),
+      ...(workspace.standalonePackage ? {
+        standalonePackage: {
+          rootPath: workspace.standalonePackage.rootPath,
+          packagePath: workspace.standalonePackage.packagePath,
+          packageName: workspace.standalonePackage.packageName,
+          locked: workspace.standalonePackage.locked
+        }
+      } : {}),
+      ...(input.categories && input.categories.length > 0 ? { categories: input.categories } : {}),
+      ...(projectKeyFilter ? { projectKey: projectKeyFilter } : {}),
+      ...(input.caseSensitive !== undefined ? { caseSensitive: input.caseSensitive } : {}),
+      ...(input.wholeWord !== undefined ? { wholeWord: input.wholeWord } : {}),
+      ...(input.useRegex !== undefined ? { useRegex: input.useRegex } : {}),
+      maxMatches: remainingMatches,
+      ...(input.forceRefresh !== undefined ? { forceRefresh: input.forceRefresh } : {})
+    }, input.requestId)
+  })
 }
 
 export async function findSsisReferences(
-  session: Pick<SsisStudioSessionService, 'resolveSearchWorkspace' | 'requestTrackedBackend'>,
+  session: SsisSearchSessionLike,
   input: SsisFindReferencesInput
 ): Promise<SsisSolutionSearchResult> {
-  const workspace = session.resolveSearchWorkspace()
-  if (!workspace) return emptySearchResult(input.symbolName, input.symbolKind ?? 'auto')
+  const { workspaces, projectKeyBySolution } = resolveTargetWorkspaces(session, input.solutionId, input.projectId)
+  const cap = input.maxMatches ?? ssisSearchLimits.maxMatches
 
-  let projectKeyFilter: string | undefined
-  if (input.projectId) {
-    const found = workspace.projects.find(p => p.projectId === input.projectId)
-    if (!found) {
-      throw new SsisPathViolationError('Project handle is not registered in the active workspace.')
-    }
-    projectKeyFilter = found.projectKey
-  }
-
-  const backend = await session.requestTrackedBackend('ssisStudio.search.references', {
-    solutionSessionId: workspace.solutionSessionId,
-    symbolName: input.symbolName,
-    ...(input.symbolKind ? { symbolKind: input.symbolKind } : {}),
-    projects: workspace.projects.map(p => ({
-      projectKey: p.projectKey,
-      projectName: p.projectName,
-      rootPath: p.rootPath,
-      projectPath: p.projectPath,
-      locked: p.locked,
-      unloaded: p.unloaded
-    })),
-    ...(workspace.standalonePackage ? {
-      standalonePackage: {
-        rootPath: workspace.standalonePackage.rootPath,
-        packagePath: workspace.standalonePackage.packagePath,
-        packageName: workspace.standalonePackage.packageName,
-        locked: workspace.standalonePackage.locked
-      }
-    } : {}),
-    ...(projectKeyFilter ? { projectKey: projectKeyFilter } : {}),
-    ...(input.maxMatches !== undefined ? { maxMatches: input.maxMatches } : {}),
-    ...(input.forceRefresh !== undefined ? { forceRefresh: input.forceRefresh } : {})
-  }, input.requestId)
-
-  return mapBackendResult(workspace, backend)
+  return runAcrossWorkspaces(workspaces, cap, (workspace, remainingMatches) => {
+    const projectKeyFilter = projectKeyBySolution.get(workspace.solutionSessionId)
+    return session.requestTrackedBackend('ssisStudio.search.references', {
+      solutionSessionId: workspace.solutionSessionId,
+      symbolName: input.symbolName,
+      ...(input.symbolKind ? { symbolKind: input.symbolKind } : {}),
+      projects: workspace.projects.map(p => ({
+        projectKey: p.projectKey,
+        projectName: p.projectName,
+        rootPath: p.rootPath,
+        projectPath: p.projectPath,
+        locked: p.locked,
+        unloaded: p.unloaded
+      })),
+      ...(workspace.standalonePackage ? {
+        standalonePackage: {
+          rootPath: workspace.standalonePackage.rootPath,
+          packagePath: workspace.standalonePackage.packagePath,
+          packageName: workspace.standalonePackage.packageName,
+          locked: workspace.standalonePackage.locked
+        }
+      } : {}),
+      ...(projectKeyFilter ? { projectKey: projectKeyFilter } : {}),
+      maxMatches: remainingMatches,
+      ...(input.forceRefresh !== undefined ? { forceRefresh: input.forceRefresh } : {})
+    }, input.requestId)
+  }, input.symbolName, input.symbolKind ?? 'auto')
 }
 
 function asFailure(error: unknown, fallback: string): ApiResult<never> {
@@ -203,7 +303,7 @@ function asFailure(error: unknown, fallback: string): ApiResult<never> {
   return { ok: false, error: message, ...(code ? { code } : {}) }
 }
 
-/** Registers opaque-handle IPC handlers for SSIS Solution Search & Find All References (PR 7C). */
+/** Registers opaque-handle IPC handlers for SSIS Solution Search & Find All References (PR 7C / PR 6 multi-solution). */
 export function registerSsisStudioSearchIpc(deps: SsisStudioSearchIpcDeps): void {
   const { ipcMain, trusted, session } = deps
 

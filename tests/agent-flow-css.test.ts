@@ -9,10 +9,15 @@ const valueOf = (selector: string, property: string, at: readonly string[] = [])
 
 it('stacks the Flow side panel under the graph when the pane cannot fit both, on Flow\'s own width', () => {
   expect(valueOf('.agent-flow', 'container')).toBe('agent-flow / inline-size')
-  expect(valueOf('.agent-flow-body[data-wide]', 'grid-template-columns')).toBe('minmax(0, 1fr) 560px')
+  expect(valueOf('.agent-flow-body', 'grid-template-columns')).toBe('minmax(0, 1fr) auto var(--agent-flow-side-width, 380px)')
+  expect(valueOf('.agent-flow-body[data-wide]', 'grid-template-columns')).toBe('minmax(0, 1fr) auto var(--agent-flow-edit-side-width, 560px)')
   const narrow = ['@container agent-flow (max-width: 760px)'], editing = ['@container agent-flow (min-width: 761px) and (max-width: 1040px)']
   expect(valueOf('.agent-flow-body, .agent-flow-body[data-wide]', 'grid-template-columns', narrow)).toBe('minmax(0, 1fr)')
+  expect(valueOf('.agent-flow-sash', 'display', narrow)).toBe('none')
   expect(valueOf('.agent-flow-body[data-wide]', 'grid-template-columns', editing)).toBe('minmax(0, 1fr)')
+  expect(valueOf('.agent-flow-body[data-wide] .agent-flow-sash', 'display', editing)).toBe('none')
+  // Summary mode in 761..1040px keeps its 3-column track and draggable sash.
+  expect(valueOf('.agent-flow-sash', 'display', editing)).toBeUndefined()
   // Stacked, the graph keeps a height of its own: a grid row, not what is left of a fixed body.
   expect(valueOf('.agent-flow-body, .agent-flow-body[data-wide]', 'grid-template-rows', narrow)).toBe('clamp(280px, 50vh, 520px) auto')
   expect(valueOf('.agent-flow-body, .agent-flow-body[data-wide]', 'height', narrow)).toBe('auto')

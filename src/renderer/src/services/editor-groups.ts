@@ -1,9 +1,36 @@
 import type { EditorGroupNode, EditorGroupsLayout, EditorTabRows } from '../../../shared/editor-groups'
 import { editorGroupLimits } from '../../../shared/editor-groups'
-import { isTextDocument } from '../documents'
+import { isTextDocument, type QueryTab } from '../documents'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
-import type { DocumentService } from './documents'
+
+/** Minimal document metadata `EditorGroupService` reads from any workspace's document store. */
+export interface EditorGroupDocument {
+  readonly id: string
+  readonly pinned?: boolean
+}
+
+/** Narrow document-store contract `EditorGroupService` requires (implemented by SQL `DocumentService` and SSIS `SsisDocumentService`). */
+export interface EditorGroupDocuments {
+  getSnapshot(): { readonly documents: readonly EditorGroupDocument[]; readonly activeId: string }
+  get(id: string): EditorGroupDocument | undefined
+  move(id: string, to: number): void
+  canPopOut?(id: string): boolean
+}
+
+export interface EditorGroupServiceOptions {
+  /** Override for whether `id` can move into an OS popout window (defaults to `documents.canPopOut` or SQL `isTextDocument`). */
+  readonly canPopOut?: (id: string) => boolean
+  /** Global count of open OS editor popout windows across all workspaces, used to enforce the shared 16-window cap. */
+  readonly globalEditorWindowCount?: () => number
+}
+
+export const emptyEditorGroupDocuments: EditorGroupDocuments = {
+  getSnapshot: () => ({ documents: [], activeId: '' }),
+  get: () => undefined,
+  move: () => {},
+  canPopOut: () => false
+}
 
 /** One editor group: its documents in tab order, the one it shows, the OS query window holding it, and whether it is its window's active group. */
 export interface EditorGroupInfo { readonly id: string; readonly documents: readonly string[]; readonly active?: string; readonly windowId?: string; readonly activeInWindow?: boolean }
@@ -62,7 +89,23 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
   private pending?: { layout: EditorGroupsLayout; id: (place: number) => string | undefined }
   /** Scoped destination group while `file.new { editorGroup }` synchronously creates a new document. */
   private nextGroup?: string
-  constructor(private readonly documents: Pick<DocumentService, 'getSnapshot' | 'move' | 'get'>) { super({ groups: [], activeGroup: '' }) }
+  constructor(
+    private readonly documents: EditorGroupDocuments,
+    private readonly options?: EditorGroupServiceOptions
+  ) { super({ groups: [], activeGroup: '' }) }
+
+  private canDocumentPopOut(id: string): boolean {
+    const document = this.documents.get(id)
+    if (!document) return false
+    if (this.options?.canPopOut) return this.options.canPopOut(id)
+    if (this.documents.canPopOut) return this.documents.canPopOut(id)
+    return isTextDocument(document as QueryTab)
+  }
+
+  /** Total open OS editor popout windows across all workspaces (or this service alone when no global counter is bound). */
+  globalWindowCount(): number {
+    return Math.max(this.windowCount(), this.options?.globalEditorWindowCount?.() ?? 0)
+  }
 
   /** Runs `run` with `groupId` marked as the destination group for any document opened synchronously inside it. */
   withTargetGroup<T>(groupId: string, run: () => T): T {
@@ -170,11 +213,11 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
     const group = this.groupOf(id)
     if (this.canSplit(id) && group) this.host!.move(id, { split: direction, beside: group.id })
   }
-  /** Whether Move Editor into New Window can pop `id` out: text document under the 16-window and 64-total-group caps, in Main or in a multi-tab popout. */
+  /** Whether Move Editor into New Window can pop `id` out: popout-capable document under the global 16-window and 64-total-group caps, in Main or in a multi-tab popout. */
   canPopOut(id: string, options?: { readonly wholeGroup?: boolean }): boolean {
-    const document = this.documents.get(id), group = this.groupOf(id)
-    if (!this.host || !group || !isTextDocument(document) || this.windowCount() >= editorGroupLimits.windows) return false
-    if (options?.wholeGroup && !group.documents.every(docId => isTextDocument(this.documents.get(docId)))) return false
+    const group = this.groupOf(id)
+    if (!this.host || !group || !this.canDocumentPopOut(id) || this.globalWindowCount() >= editorGroupLimits.windows) return false
+    if (options?.wholeGroup && !group.documents.every(docId => this.canDocumentPopOut(docId))) return false
     const addsGroup = !options?.wholeGroup && group.documents.length > 1
     if (addsGroup && this.count >= editorGroupLimits.maxTotalGroups) return false
     if (!group.windowId) return true
@@ -194,10 +237,9 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
       ? { ...drop, position: 'center' as const } : drop
     this.host.move(id, { moveToMain: true, ...normalized })
   }
-  /** Moves a text document into an existing OS query popout window. */
+  /** Moves a popout-capable document into an existing OS editor popout window. */
   moveToWindow(id: string, targetWindowId: string, drop?: { readonly group?: string; readonly position?: 'center' | 'left' | 'right' | 'top' | 'bottom'; readonly index?: number }): void {
-    const document = this.documents.get(id)
-    if (!this.host || !targetWindowId || !isTextDocument(document)) return
+    if (!this.host || !targetWindowId || !this.canDocumentPopOut(id)) return
     const splitDrop = drop?.position && drop.position !== 'center'
     const normalized = splitDrop && (this.groupsInWindow(targetWindowId).length >= editorGroupLimits.groups || this.count >= editorGroupLimits.maxTotalGroups)
       ? { ...drop, position: 'center' as const } : drop
@@ -205,10 +247,10 @@ export class EditorGroupService extends SnapshotStore<EditorGroupSnapshot> imple
   }
   /** Docks every OS query popout window back into the main window. */
   moveAllToMainWindow(): void { this.host?.moveAllToMain?.() }
-  /** Candidate groups `id` may move across with Move to Next/Previous Group: custom documents stay in Main Window. */
+  /** Candidate groups `id` may move across with Move to Next/Previous Group: non-popoutable documents stay in Main Window. */
   private moveGroupsFor(id: string, view: EditorGroupSnapshot): EditorGroupSnapshot {
     const document = this.documents.get(id)
-    if (document && !isTextDocument(document)) {
+    if (document && !this.canDocumentPopOut(id)) {
       const mainGroups = view.groups.filter(group => !group.windowId)
       return { groups: mainGroups, activeGroup: view.activeGroup }
     }

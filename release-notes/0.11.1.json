@@ -1,0 +1,111 @@
+{
+  "schema": 1,
+  "version": "0.11.1",
+  "releasedOn": "2026-12-07",
+  "summary": "Fixes for 0.11.0 auto-updater redirect checks and Windows taskbar icons; SSIS Studio Solution Explorer alphabetical sorting, full package and folder context menus, designer keyboard shortcuts, faster large-project loading, SSDT layout translation, WinForms UserKey forwarding, Boolean (-1) execution, and PR diff containment; Search Objects option to ignore module declarations in definition searches; and split-pane Find close-button hover stability.",
+  "changes": [
+    {
+      "category": "added",
+      "area": "SSIS Studio",
+      "title": "Lexicographical Solution Explorer ordering",
+      "text": "Projects, packages, connection managers, externalized scripts, .varia layouts, shared scripts, and blueprints now display in natural case-insensitive alphabetical order across Solution Explorer, the Start overview, and Semantic Diff while keeping .sln and .dtproj file write order untouched for clean Git diffs."
+    },
+    {
+      "category": "added",
+      "area": "SSIS Studio",
+      "title": "Full Solution Explorer context menus and package CRUD",
+      "text": "Added right-click menus on the SSIS Packages folder (New SSIS Package…, Add Existing Package…, Import from SSISDB / .ispac…, Refresh, Compare with Git HEAD / Branch / PR…, Expand / Collapse), Connection Managers and Blueprints folders, and individual package, connection, and Project.params nodes (Open, Variables, Rename…, Duplicate, Delete… with confirmation, Set as Entry Point, Edit…, Test Connection, Open in SQL Workbench, Find All References)."
+    },
+    {
+      "category": "added",
+      "area": "SSIS Studio",
+      "title": "Package designer keyboard shortcuts and SSIS Canvas scope",
+      "text": "Hooked up Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z (⌘Z / ⌘⇧Z on macOS) Undo/Redo on Control Flow, Data Flow, and Event Handlers canvases, fixed Edit menu routing and Ctrl+S saving across sub-tabs and text inputs, and added Enter (Edit), Escape (cancel drag/connect or clear selection), F5 / Shift+F5 (Run / Stop), Ctrl+Alt+0 (Reset Zoom 100%), Arrow / Shift+Arrow nudging, and a dedicated SSIS Canvas shortcut scope."
+    },
+    {
+      "category": "added",
+      "area": "SSIS Studio",
+      "title": "Wide-screen parameter and variable editor widths",
+      "text": "Replaced fixed narrow inputs in Project.params and Package Variables with proportional column layouts and full-width fluid inputs so long names, design values, expressions, and previews remain readable on wide displays."
+    },
+    {
+      "category": "added",
+      "area": "Search Objects",
+      "title": "Ignore object declaration in definition searches",
+      "text": "Added an Ignore object declaration option (on by default when searching definitions) in Search Objects and Object Explorer's Search options so searching definitions skips each T-SQL module's own CREATE [OR ALTER] or ALTER object header name across both hot and cold searches while keeping body references, comments, triggers' ON targets, parameters, and explicit CREATE queries searchable."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Auto-updater redirect checks and startup checks",
+      "text": "Fixed UPDATE_UNKNOWN (Detail: Error) when checking for updates on 0.11.0 caused by passing redirect: 'manual' to Electron's session.fetch; update requests now follow redirects while enforcing HTTPS-only hops via webRequest.onBeforeRequest, preserve safe non-path error codes and names in error details, and keep automatic startup checks wired across settings loads."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Windows taskbar and window icons",
+      "text": "Packaged and development Windows builds now pass Varia's multi-size icon.ico to main, popout, and dialog BrowserWindow instances, set Windows AppUserModelID (com.varia.sqlmanager) to match installer shortcuts, explicitly configure NSIS installer and uninstaller icons, and notify Windows Shell to refresh cached icons after staged updates."
+    },
+    {
+      "category": "fixed",
+      "area": "Query editor",
+      "title": "Split-pane Find and Replace close button hover flicker",
+      "text": "Prevented compact Monaco widget tooltips from wrapping onto multiple lines over the Find and Replace Close button or intercepting pointer clicks in side-by-side split editors."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "SSIS Studio native WinForms and local Windows UserKey forwarding",
+      "text": "Fixed unencrypted DontSaveSensitive packages falsely reporting \"Encrypted or sensitive package requires an unlocked password before refreshing metadata\" when opening native WinForms editors, forwarded unlocked project passwords across local and remote WinForms, validation, execution, and metadata refresh, enabled local Windows Varia.SsisHost DPAPI UserKey (EncryptSensitiveWithUserKey / EncryptAllWithUserKey) forwarding with no-downgrade round-trip protection and clear DPAPI decryption errors, and corrected operation-specific error messages."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "SSDT package layout translation",
+      "text": "Fixed nested SSDT DesignTimeProperties coordinate translation (two-pass ancestor (X, Y + HeaderHeight) accumulation for arbitrarily nested containers, child-before-parent order, GroupLayout, Event Handlers, collapsed PanelSize, container-scoped annotations, and non-CDATA XML), case-insensitive layout matching, gentle intra-scope de-overlap for compact SSDT cards, and vertical top-to-bottom Data Flow edge routing."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "SSIS project execution with Boolean (-1) and US-culture DateTime parameters",
+      "text": "Fixed \"The string '-1' is not a valid boolean value\" when running or validating packages in project mode by normalizing COM/SSDT Boolean (-1/1/True → true, 0/False → false) and DateTime parameter values in @Project.manifest and Project.params, and accepting -1 booleans across all SSIS XML and override parsers."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Fast large-project SSIS loading and non-blocking Hot-Exit reopen",
+      "text": "Opening or reopening large SSIS solutions now scans .dtsx headers and connection managers in parallel with a hardened single-pass streaming XML reader (skipping heavy pipeline and DesignTimeProperties subtrees until a package is opened), batch-registers workspace handles in Electron Main, eliminates duplicate post-open refreshes, and defers Hot-Exit restoration until after first paint with an inline Restoring… status indicator in Solution Explorer and the Start Page."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "SSIS Semantic / PR Diff containment and Close controls",
+      "text": "Hardened inactive workspace layers and Dockview panel overlays so an open Semantic / PR Diff view no longer stays visible over other SSIS Studio tabs or SQL Workbench after switching workspaces (Ctrl+Shift+W), and added a dedicated closeable tab header plus an explicit Close button in the diff header."
+    },
+    {
+      "category": "limits",
+      "title": "SSIS Studio Workspace Trust and platform runtimes",
+      "text": "Newly opened SSIS folders start in Restricted Mode until explicitly trusted; building scripts, testing connections, refreshing metadata, building .ispac packages, deploying, and executing packages require Trusted Mode. Native ManagedDTS execution, WinForms component editors, and local Installed Extensions discovery require Windows with SQL Server Integration Services 2019–2025 (or a paired opt-in Remote Windows Execution Host on macOS, Linux, or SSIS-less Windows workstations); the built-in cross-platform .NET runtime runs supported packages directly on all platforms."
+    },
+    {
+      "category": "limits",
+      "title": "Apple silicon only on macOS",
+      "text": "Varia for macOS ships for Apple silicon only. A copy on an Intel Mac still says when a release is out but finds nothing to install for it."
+    },
+    {
+      "category": "limits",
+      "title": "BigQuery bills its queries",
+      "text": "Metadata, previews, dry runs and reading results are free, but queries and scripts are billed by Google. Varia estimates each one before it runs and asks above your cost threshold; an estimate can be low for scripts and external tables."
+    },
+    {
+      "category": "limits",
+      "title": "Saved search indexes on older Linux",
+      "text": "Saving Search Objects indexes needs glibc 2.34 or later; on older systems such as RHEL 8 indexes are not saved between sessions."
+    },
+    {
+      "category": "limits",
+      "title": "Unsigned builds",
+      "text": "Builds remain unsigned, and macOS builds are not notarized. Your operating system may ask you to confirm that you trust the application."
+    }
+  ]
+}

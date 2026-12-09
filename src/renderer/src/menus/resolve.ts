@@ -129,7 +129,9 @@ export function resolveMenu(menu: MenuId, options: ResolveOptions): readonly Res
     // `keep` has already dropped roles.
     if (entry.kind === 'separator' || entry.kind === 'role') return { kind: 'separator' }
     if (entry.kind === 'command') {
-      const dynamicTitle = isMenubar ? guarded(() => commands.titleFor?.(entry.id, args), undefined) : undefined
+      const dynamicTitle = (isMenubar || (menu === 'documentTab.context' && entry.id === 'document.pin'))
+        ? guarded(() => commands.titleFor?.(entry.id, args), undefined)
+        : undefined
       return command(entry.id, dynamicTitle ?? commandTitle(entry.id, options.settings, entry.title), { key: entry.nativeId, mnemonic: entry.mnemonic, toggle: entry.toggle })
     }
     const provider = entry.dynamic && options.dynamic?.[entry.dynamic]

@@ -38,17 +38,20 @@ import type { SsisStudioSessionService } from './session'
 
 export interface SsisDiffServiceDeps {
   readonly session: Pick<SsisStudioSessionService, 'getWorkspace' | 'resolveConnectionProject' | 'invokeBackend'>
+    & Partial<Pick<SsisStudioSessionService, 'getSolutionSnapshot' | 'resolvePackageTarget'>>
   readonly gitRunner: GitDiffRunner
   readonly getWindow: () => BrowserWindow | null
 }
 
 interface ResolvedWorkspaceTarget {
+  readonly solutionId?: string
   readonly solutionSessionId: string
   readonly canonicalRoot: string
   readonly projectId?: string
   readonly projectKey?: string
   readonly projectDirectory?: string
   readonly trusted: boolean
+  readonly snapshot?: import('../../shared/ssis-studio/contracts.ts').SsisWorkspaceSnapshot
 }
 
 function asFailure(error: unknown, fallback: string): ApiResult<never> {
@@ -113,7 +116,7 @@ function resolveFileKind(explicit?: SsisDiffFileKind, relPath?: string, fileName
  *   to `DiffBlobStageStore` (`<= 2 MiB` chunks, `stageAbort` in `finally`, buffer zeroing)
  */
 export class SsisDiffService {
-  private readonly pickedFiles = new Map<string, { readonly path: string; readonly fileName: string; readonly fileKind: SsisDiffFileKind }>()
+  private readonly pickedFiles = new Map<string, { readonly path: string; readonly fileName: string; readonly fileKind: SsisDiffFileKind; readonly solutionId?: string }>()
 
   constructor(private readonly deps: SsisDiffServiceDeps) {}
 
@@ -121,36 +124,106 @@ export class SsisDiffService {
     this.pickedFiles.clear()
   }
 
-  private async resolveWorkspaceTarget(projectId?: string): Promise<ResolvedWorkspaceTarget | null> {
-    const ws = await this.deps.session.getWorkspace()
-    if (ws.kind === 'none') return null
+  /** Clears any diff state associated with a closing solution while keeping offline local picks and sibling solutions intact. */
+  resetForSolution(solutionId: string): void {
+    for (const [fileId, entry] of [...this.pickedFiles.entries()]) {
+      if (entry.solutionId === solutionId) {
+        this.pickedFiles.delete(fileId)
+      }
+    }
+  }
 
-    if (ws.kind === 'standalone' && ws.standalonePackage) {
-      const ctx = this.deps.session.resolveConnectionProject(ws.standalonePackage.id)
+  private async getSolutionSnapshotOrActive(solutionId?: string): Promise<import('../../shared/ssis-studio/contracts.ts').SsisWorkspaceSnapshot | null> {
+    if (typeof this.deps.session.getSolutionSnapshot === 'function') {
+      return this.deps.session.getSolutionSnapshot(solutionId)
+    }
+    const ws = await this.deps.session.getWorkspace()
+    if (solutionId && ws.solutionId !== solutionId) {
+      throw new SsisPathViolationError('Solution handle is not open in the active workspace.')
+    }
+    return ws.kind === 'none' ? null : ws
+  }
+
+  private async resolveWorkspaceTarget(projectId?: string, packageId?: string, solutionId?: string): Promise<ResolvedWorkspaceTarget | null> {
+    if (packageId && typeof this.deps.session.resolvePackageTarget === 'function') {
+      const pkgTarget = this.deps.session.resolvePackageTarget(packageId)
+      if (solutionId && pkgTarget.solutionId && pkgTarget.solutionId !== solutionId) {
+        throw new SsisPathViolationError('Package handle does not belong to the specified SSIS solution.')
+      }
+      if (projectId && (pkgTarget.projectId
+        ? pkgTarget.projectId !== projectId
+        : (projectId !== pkgTarget.packageId && projectId !== pkgTarget.solutionId))) {
+        throw new SsisPathViolationError('Package handle does not belong to the specified SSIS project.')
+      }
+      const ws = await this.getSolutionSnapshotOrActive(pkgTarget.solutionId)
+      const ownerProjectId = pkgTarget.projectId ?? (ws?.standalonePackage?.id === packageId ? ws.standalonePackage.id : undefined)
+      if (ownerProjectId) {
+        const ctx = this.deps.session.resolveConnectionProject(ownerProjectId)
+        const projMeta = ws?.projects.find(p => p.id === ownerProjectId)
+        return {
+          solutionId: pkgTarget.solutionId,
+          solutionSessionId: ctx.solutionSessionId,
+          canonicalRoot: ctx.canonicalRoot,
+          projectId: ctx.projectId,
+          projectKey: ctx.projectKey,
+          projectDirectory: dirname(ctx.canonicalPath),
+          trusted: projMeta?.trusted ?? ws?.trusted ?? false,
+          ...(ws ? { snapshot: ws } : {})
+        }
+      }
+    }
+
+    if (projectId) {
+      const ctx = this.deps.session.resolveConnectionProject(projectId)
+      if (solutionId && ctx.solutionId && ctx.solutionId !== solutionId) {
+        throw new SsisPathViolationError('Project handle does not belong to the specified SSIS solution.')
+      }
+      const ws = await this.getSolutionSnapshotOrActive(ctx.solutionId ?? solutionId)
+      const projMeta = ws?.projects.find(p => p.id === projectId)
       return {
+        ...(ctx.solutionId ? { solutionId: ctx.solutionId } : {}),
         solutionSessionId: ctx.solutionSessionId,
         canonicalRoot: ctx.canonicalRoot,
         projectId: ctx.projectId,
         projectKey: ctx.projectKey,
         projectDirectory: dirname(ctx.canonicalPath),
-        trusted: ws.trusted
+        trusted: projMeta?.trusted ?? ws?.trusted ?? false,
+        ...(ws ? { snapshot: ws } : {})
       }
     }
 
-    const chosen = (projectId ? ws.projects.find(p => p.id === projectId) : undefined)
-      ?? ws.projects.find(p => p.startup && p.state !== 'unloaded')
+    const ws = await this.getSolutionSnapshotOrActive(solutionId)
+    if (!ws || ws.kind === 'none') return null
+
+    if (ws.kind === 'standalone' && ws.standalonePackage) {
+      const ctx = this.deps.session.resolveConnectionProject(ws.standalonePackage.id)
+      return {
+        ...(ws.solutionId ? { solutionId: ws.solutionId } : {}),
+        solutionSessionId: ctx.solutionSessionId,
+        canonicalRoot: ctx.canonicalRoot,
+        projectId: ctx.projectId,
+        projectKey: ctx.projectKey,
+        projectDirectory: dirname(ctx.canonicalPath),
+        trusted: ws.trusted,
+        snapshot: ws
+      }
+    }
+
+    const chosen = ws.projects.find(p => p.startup && p.state !== 'unloaded')
       ?? ws.projects.find(p => p.state === 'loaded')
       ?? ws.projects[0]
     if (!chosen) return null
 
     const ctx = this.deps.session.resolveConnectionProject(chosen.id)
     return {
+      ...(ws.solutionId ? { solutionId: ws.solutionId } : {}),
       solutionSessionId: ctx.solutionSessionId,
       canonicalRoot: ctx.canonicalRoot,
       projectId: ctx.projectId,
       projectKey: ctx.projectKey,
       projectDirectory: dirname(ctx.canonicalPath),
-      trusted: chosen.trusted
+      trusted: chosen.trusted,
+      snapshot: ws
     }
   }
 
@@ -160,8 +233,8 @@ export class SsisDiffService {
     cleanRel: string,
     fallback?: ResolvedWorkspaceTarget
   ): Promise<{ readonly projectId?: string; readonly projectKey?: string; readonly projectDirectory?: string }> {
-    const ws = await this.deps.session.getWorkspace()
-    if (ws.kind !== 'solution' && ws.kind !== 'project') {
+    const ws = fallback?.snapshot ?? await this.getSolutionSnapshotOrActive(fallback?.solutionId)
+    if (!ws || (ws.kind !== 'solution' && ws.kind !== 'project')) {
       return {
         projectId: fallback?.projectId,
         projectKey: fallback?.projectKey,
@@ -207,10 +280,11 @@ export class SsisDiffService {
 
   private async enrichChangedFiles(
     canonicalRoot: string,
-    files: readonly SsisGitChangedFile[]
+    files: readonly SsisGitChangedFile[],
+    target?: ResolvedWorkspaceTarget
   ): Promise<SsisGitChangedFile[]> {
-    const ws = await this.deps.session.getWorkspace()
-    if (ws.kind === 'none') return [...files]
+    const ws = target?.snapshot ?? await this.getSolutionSnapshotOrActive(target?.solutionId)
+    if (!ws || ws.kind === 'none') return [...files]
 
     const pathToMeta = new Map<string, { projectId: string; packageId?: string }>()
     const dirPrefixes: Array<{ prefix: string; projectId: string }> = []
@@ -248,8 +322,8 @@ export class SsisDiffService {
     })
   }
 
-  async getContext(projectId?: string, baseRef?: string): Promise<SsisGitDiffContextResult> {
-    const target = await this.resolveWorkspaceTarget(projectId)
+  async getContext(projectId?: string, baseRef?: string, solutionId?: string): Promise<SsisGitDiffContextResult> {
+    const target = await this.resolveWorkspaceTarget(projectId, undefined, solutionId)
     if (!target) {
       return {
         isGitRepo: false,
@@ -264,7 +338,7 @@ export class SsisDiffService {
     }
 
     const ctx = await this.deps.gitRunner.getContext(target.canonicalRoot, baseRef)
-    const enriched = await this.enrichChangedFiles(target.canonicalRoot, ctx.changedFiles)
+    const enriched = await this.enrichChangedFiles(target.canonicalRoot, ctx.changedFiles, target)
     return { ...ctx, changedFiles: enriched }
   }
 
@@ -272,26 +346,28 @@ export class SsisDiffService {
     projectId: string | undefined,
     baseRef: string,
     headRef: string,
-    useMergeBase = true
+    useMergeBase = true,
+    solutionId?: string
   ): Promise<SsisBranchDiffListResult> {
-    const target = await this.resolveWorkspaceTarget(projectId)
+    const target = await this.resolveWorkspaceTarget(projectId, undefined, solutionId)
     if (!target) throw new Error('Open an SSIS solution or package before comparing Git branches.')
 
     const res = await this.deps.gitRunner.listBranchDiffFiles(target.canonicalRoot, baseRef, headRef, useMergeBase)
-    const enriched = await this.enrichChangedFiles(target.canonicalRoot, res.changedFiles)
+    const enriched = await this.enrichChangedFiles(target.canonicalRoot, res.changedFiles, target)
     return { ...res, changedFiles: enriched }
   }
 
   async loadPullRequest(
     projectId: string | undefined,
     prInput: string,
-    baseRefOverride?: string
+    baseRefOverride?: string,
+    solutionId?: string
   ): Promise<SsisPrDiffResolution> {
-    const target = await this.resolveWorkspaceTarget(projectId)
+    const target = await this.resolveWorkspaceTarget(projectId, undefined, solutionId)
     if (!target) throw new Error('Open an SSIS solution or package before loading a Pull Request diff.')
 
     const res = await this.deps.gitRunner.resolvePullRequestDiff(target.canonicalRoot, prInput, baseRefOverride)
-    const enriched = await this.enrichChangedFiles(target.canonicalRoot, res.changedFiles)
+    const enriched = await this.enrichChangedFiles(target.canonicalRoot, res.changedFiles, target)
     return { ...res, changedFiles: enriched }
   }
 
@@ -425,7 +501,9 @@ export class SsisDiffService {
 
   /** Runs a 4-layer semantic diff across any of the 4 comparison modes with symmetric inline/chunked staging. */
   async compare(input: SsisDiffCompareInput): Promise<SsisSemanticDiffResultDto> {
-    const target = await this.resolveWorkspaceTarget(input.projectId)
+    const target = input.mode === 'localFile' && !input.projectId && !input.packageId && !input.solutionId && !input.relativePath
+      ? null
+      : await this.resolveWorkspaceTarget(input.projectId, input.packageId, input.solutionId)
     const sessionId = target?.solutionSessionId ?? `local-diff-${randomUUID()}`
 
     let beforeBuf: Buffer | null = null
@@ -611,17 +689,17 @@ export function registerSsisStudioDiffIpc(deps: SsisStudioDiffIpcDeps): void {
 
   register('varia:ssis-studio-diff-context', async arg => {
     const input = ssisDiffContextInputSchema.parse(arg ?? {})
-    return diff.getContext(input.projectId, input.baseRef)
+    return diff.getContext(input.projectId, input.baseRef, input.solutionId)
   }, 'Could not inspect Git diff status for this SSIS workspace.')
 
   register('varia:ssis-studio-diff-list-branch-files', async arg => {
     const input = ssisDiffListBranchFilesSchema.parse(arg)
-    return diff.listBranchFiles(input.projectId, input.baseRef, input.headRef, input.useMergeBase ?? true)
+    return diff.listBranchFiles(input.projectId, input.baseRef, input.headRef, input.useMergeBase ?? true, input.solutionId)
   }, 'Could not list changed SSIS files between Git branches.')
 
   register('varia:ssis-studio-diff-load-pr', async arg => {
     const input = ssisDiffLoadPrSchema.parse(arg)
-    return diff.loadPullRequest(input.projectId, input.prInput, input.baseRefOverride)
+    return diff.loadPullRequest(input.projectId, input.prInput, input.baseRefOverride, input.solutionId)
   }, 'Could not load Pull Request diff.')
 
   register('varia:ssis-studio-diff-pick-file', async () => {

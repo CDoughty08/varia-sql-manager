@@ -6,8 +6,8 @@ menu, the window's header button, or dragging its tab onto the main window, wher
 where it was, or where it is dropped. Closing a popout docks its panels back; closing or reloading the main window closes
 every popout.
 
-Panels that can pop out: Object Explorer, Results, Messages, Execution plan and Client Statistics (`popoutPaneIds` in `src/shared/layouts.ts`).
-Text editor tabs (SQL queries, Multi-Server and Cross-Engine SELECT tabs, and XML/JSON/plan value tabs) can also pop out into full-Dockview **OS query popout windows** (see [OS query popout windows](#os-query-popout-windows) and [Editor groups](editor-groups.md)).
+Panels that can pop out: SQL Workbench's Object Explorer, Results, Messages, Execution plan and Client Statistics (`popoutPaneIds` in `src/shared/layouts.ts`), and SSIS Studio's Solution Explorer, Variables and Find in Solution (`ssisPopoutPaneIds` in `src/shared/ssis-studio/layouts.ts`), sharing the global 16-window panel popout cap.
+Document tabs that can pop out into full-Dockview **OS editor popout windows** (sharing the global 16-window editor cap): SQL text tabs (queries, Multi-Server and Cross-Engine SELECT tabs, XML/JSON/plan values) and SSIS Studio document tabs (`.dtsx` packages, C# scripts, `Project.params`, `Env Matrix`, `Connections`, `Overview`, and `Semantic Diff`) — see [OS query popout windows](#os-query-popout-windows) and [Editor groups](editor-groups.md). Each child window is tagged with its owning workspace in `WindowRegistry` so shortcuts, context menus, drags, and `DialogWindow` parenting route to the focused window's workspace without flipping the main window's menubar; popped-out `.dtsx` canvases share `PixiCanvasHost`'s global WebGL context budget (`MAX_LIVE_WEBGL_CONTEXTS = 10`) alongside SQL execution plans and Agent flows and stay live when the main window switches to SQL Workbench.
 
 ## Trust model
 

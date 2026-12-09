@@ -169,6 +169,15 @@ export class SsisWinFormsService {
     return this.deps.coordinator.forceClose()
   }
 
+  async resetIfPackageIn(packageIds: Iterable<string>): Promise<boolean> {
+    const active = this.deps.coordinator.activeSession
+    if (!active) return false
+    const targetIds = new Set(packageIds)
+    if (!targetIds.has(active.packageId)) return false
+    await this.deps.coordinator.reset()
+    return true
+  }
+
   reset(): Promise<void> {
     return this.deps.coordinator.reset()
   }

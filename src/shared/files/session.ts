@@ -12,6 +12,28 @@ import type { WorkspaceId } from '../workspace'
 export const ssisSessionKinds = ['solution', 'project', 'standalone'] as const
 export type SsisSessionKind = typeof ssisSessionKinds[number]
 
+/** Persistable SSIS Studio document tab kinds (ephemeral views such as `semanticDiff` are omitted). */
+export const ssisSessionDocumentKinds = ['overview', 'package', 'script', 'projectParams', 'envMatrix', 'connections'] as const
+export type SsisSessionDocumentKind = typeof ssisSessionDocumentKinds[number]
+
+/** Normalizes separators in an SSIS relative path before strict validation. */
+export function normalizeSsisRelativePath(value: string): string {
+  return value.replaceAll('\\', '/').replace(/^(?:\.\/)+/, '')
+}
+
+/** Strict relative-path validator for `session.json` v5 SSIS entries (no leading slash, drive, `:`, `..`, `.`, empty segment, `\0`, or control chars). */
+export function isValidSsisRelativePath(value: string): boolean {
+  if (!value || value.length > sessionLimits.ssisRelativePathChars) return false
+  if (value.startsWith('/') || value.startsWith('\\')) return false
+  if (value.includes(':') || /[\u0000-\u001f\u007f]/.test(value)) return false
+  const segments = value.split(/[/\\]/)
+  if (segments.length === 0) return false
+  for (const segment of segments) {
+    if (!segment || segment === '.' || segment === '..') return false
+  }
+  return true
+}
+
 /** Custom document kinds kept by hot exit and AutoRecover (SQL Server Agent documents and Table Designer drafts). */
 export const keptCustomKinds = [...keptAgentKinds, 'tableDesigner'] as const
 export type KeptCustomKind = typeof keptCustomKinds[number]
@@ -41,7 +63,7 @@ export const sessionLimits = {
   documents: 64,
   /** The session file's bytes. The page budgets its tabs to fit, with `slackBytes` to spare for main's own fields. */
   totalBytes: 64 * 1024 * 1024,
-  slackBytes: 64 * 1024,
+  slackBytes: 512 * 1024,
   nameChars: 512,
   pathChars: 4096,
   serverChars: 256,
@@ -49,7 +71,13 @@ export const sessionLimits = {
   /** A BigQuery tab's dataset (its `database`): BigQuery's 1,024 characters, on BigQuery tabs only. */
   datasetChars: 1024,
   /** Targets kept on a multi-server or cross-engine query tab. */
-  multiTargets: 32
+  multiTargets: 32,
+  /** Maximum open SSIS Studio solutions/projects/standalone files persisted in `session.json` v5. */
+  ssisWorkspaces: 12,
+  /** Maximum open SSIS Studio document tabs persisted in `session.json` v5. */
+  ssisDocuments: 64,
+  /** Maximum length of a project- or workspace-relative path stored for an SSIS Studio document tab. */
+  ssisRelativePathChars: 512
 } as const
 
 /** A tab name the user chose (Rename Tab): trimmed, at most this many characters. */
@@ -99,6 +127,20 @@ export interface SessionDocumentWrite {
   readonly crossView?: 'split' | 'file'
 }
 /**
+ * Opaque renderer → Main reference for an open SSIS Studio document tab.
+ * Main resolves every UUID handle and `scriptSessionId` synchronously into validated relative paths;
+ * the renderer never supplies filesystem paths.
+ */
+export interface SsisSessionDocumentWrite {
+  readonly solutionId: string
+  readonly kind: SsisSessionDocumentKind
+  readonly projectId?: string
+  readonly packageId?: string
+  readonly scriptSessionId?: string
+  readonly pinned?: boolean
+}
+
+/**
  * The tabs in group order (each group's tabs in strip order), the active one's index (-1 when none of them is active),
  * and the editor groups they are in, by index; without `groups`, one group holds them all.
  */
@@ -108,6 +150,13 @@ export interface SessionWrite {
   readonly groups?: EditorGroupsLayout
   readonly workspace?: ConnectionWorkspace
   readonly activeWorkspace?: WorkspaceId
+  /** Opaque renderer-selected active SSIS solution UUID resolved synchronously against Main's open sessions. */
+  readonly ssisActiveSolutionId?: string
+  readonly ssisDocuments?: readonly SsisSessionDocumentWrite[]
+  readonly ssisActiveIndex?: number
+  readonly ssisGroups?: EditorGroupsLayout
+  /** Fail-closed flag set ONLY when Hot Exit is ON; absent/false restricts Main to solutions referenced by pinned `ssisDocuments`. */
+  readonly keepAllSsisWorkspaces?: boolean
 }
 
 /** A one-use Reload Window snapshot and each eligible tab's AutoRecover id, in the same order as the tabs. */
@@ -137,6 +186,22 @@ export interface RestoredDocument {
   readonly multiTargets?: readonly MultiTargetSessionEntry[]
   readonly crossView?: 'split' | 'file'
 }
+/** Opaque validated SSIS workspace entry handed from Main to Renderer on Hot Exit restore (never a filesystem path). */
+export interface RestoredSsisWorkspace {
+  readonly token: string
+  readonly name: string
+  readonly kind: SsisSessionKind
+}
+
+/** Restorable SSIS document tab handed from Main to Renderer after `resolveContainedPath` validation. */
+export interface RestoredSsisDocument {
+  readonly workspaceIndex: number
+  readonly kind: SsisSessionDocumentKind
+  readonly projectRelativePath?: string
+  readonly relativePath?: string
+  readonly pinned?: boolean
+}
+
 /** What the next start reopens; `problems` are fixed sentences about tabs that could not reopen (their file is gone). */
 export interface RestoredSession {
   readonly documents: readonly RestoredDocument[]
@@ -145,10 +210,20 @@ export interface RestoredSession {
   readonly groups?: EditorGroupsLayout
   readonly workspace?: ConnectionWorkspace
   readonly activeWorkspace?: WorkspaceId
-  /** Opaque one-time handle minted by Main after safely validating the previously open SSIS solution/project/package. */
+  /** Opaque one-time handle minted by Main after safely validating the first previously open SSIS solution/project/package. */
   readonly ssisRestoreToken?: string
-  /** Safe display basename (never a filesystem path) for the SSIS workspace being restored, if any. */
+  /** Safe display basename (never a filesystem path) for the first SSIS workspace being restored, if any. */
   readonly ssisRestoreName?: string
+  /** Ordered validated SSIS workspaces to restore (one-time opaque tokens, never filesystem paths). */
+  readonly ssisWorkspaces?: readonly RestoredSsisWorkspace[]
+  readonly ssisActiveWorkspaceIndex?: number
+  /** Validated SSIS document tabs referencing `ssisWorkspaces` by index. */
+  readonly ssisDocuments?: readonly RestoredSsisDocument[]
+  readonly ssisActiveIndex?: number
+  /** Remapped SSIS editor groups layout by `ssisDocuments` index. */
+  readonly ssisGroups?: EditorGroupsLayout
+  /** Concise item labels for SSIS workspaces or tabs Main could not reopen, combined with renderer skips into one notice. */
+  readonly ssisProblems?: readonly string[]
   readonly problems: readonly string[]
   /** The checkpoint is released once this page has reopened its tabs. */
   readonly restoreGeneration?: number
