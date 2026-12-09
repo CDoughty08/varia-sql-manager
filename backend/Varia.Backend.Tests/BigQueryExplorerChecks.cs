@@ -281,7 +281,7 @@ internal static class BigQueryExplorerChecks
             && heavyText.SchemaTruncated == true && heavyText.Schema!.Count < 6000,
             $"Schema depth, field count, text byte budget, labels and clustering enforce bounds cleanly: depth={depthCount} wide={wide.Schema?.Count} heavy={heavyText.Schema?.Count}");
 
-        // Wire round-trip at exact RESPONSE depth=1 proves 7-level nested schema + max safe counts + worst-case combined heavy payload fit protocol v2 (MaxDepth=16, 16 MiB).
+        // Wire round-trip at exact RESPONSE depth=1 proves 7-level nested schema + max safe counts + worst-case combined heavy payload fit protocol v2 (MaxDepth=128, 16 MiB).
         byte[] EncodeResponse(BigQueryProperties payload)
         {
             var buffer = new System.Buffers.ArrayBufferWriter<byte>();

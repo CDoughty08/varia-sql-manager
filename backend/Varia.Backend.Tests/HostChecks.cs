@@ -16,7 +16,8 @@ internal static class HostChecks
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        MaxDepth = JsonBridge.MaxDepth
     };
 
     private static JsonElement Body(Frame frame) => JsonBridge.ParseControl(frame.Body);
@@ -58,6 +59,13 @@ internal static class HostChecks
             var deep = new Exception("1", new Exception("2", new Exception("3", new Exception("4", new Exception("5")))));
             var summary = ErrorDetailsLimits.Summary(deep);
             check(summary == string.Join(" > ", Enumerable.Repeat("System.Exception (0x80131500)", 4)), "the exception summary names at most four exceptions, from the outer one inwards");
+            host.Request(93, "ssisStudio.testCrash", new { });
+            var ssisCrashed = host.Next(FrameKind.Response);
+            var ssisCrash = ssisCrashed is null ? default : Body(ssisCrashed.Value).GetProperty("error");
+            check(ssisCrashed?.Header.Id == 93 && ssisCrash.GetProperty("code").GetString() == "BACKEND_ERROR"
+                && ssisCrash.GetProperty("message").GetString() == "The SSIS Studio backend operation failed."
+                && ssisCrash.GetProperty("details").GetProperty("exception").GetString() == "System.InvalidOperationException (0x80131509)",
+                "an unexpected failure on ssisStudio.* answers BACKEND_ERROR with the SSIS Studio message (not SQL connection/permissions) and exception summary");
 
             host.Request(2, "test.wait", new { });
             Thread.Sleep(50);
@@ -105,6 +113,13 @@ internal static class HostChecks
                 && plainResp.Value.Body.AsSpan().SequenceEqual(sensitiveResp.Value.Body)
                 && Body(sensitiveResp.Value).GetProperty("result").GetProperty("secret").GetString() == sensitivePayload.secret,
                 "sensitive responses produce identical canonical MessagePack bodies to non-sensitive responses across buffer growth");
+            // Sensitive responses deeper than STJ's default 64 (e.g., 72 nested containers) must encode cleanly under JsonBridge.MaxDepth.
+            object deepSensitive = new { ok = true };
+            for (var level = 0; level < 72; level++) deepSensitive = new { child = deepSensitive };
+            host.Request(66, "test.secretResponse", deepSensitive);
+            var deepSensitiveResp = host.Next(FrameKind.Response);
+            check(deepSensitiveResp?.Header.Id == 66 && ErrorCode(deepSensitiveResp.Value) is null,
+                "sensitive responses nested deeper than 64 containers encode cleanly under JsonBridge.MaxDepth");
             host.Request(64, "test.secretResponseTooLarge", new { });
             var sensitiveTooLarge = host.Next(FrameKind.Response);
             host.Request(65, "test.echo", new { ok = true });
@@ -286,10 +301,10 @@ internal static class HostChecks
             check(answers.All(code => code == "INVALID_PARAMS") && host.Next(FrameKind.Response)?.Header.Id == 33 && host.Exits.IsEmpty,
                 "malformed MessagePack inside params is answered INVALID_PARAMS and the host carries on: " + string.Join(", ", answers));
 
-            // The { result } wrapper is one level of the body, so an echoed value 16 containers deep would be 17 on the wire,
-            // past what main's decoder (and ParseControl) accepts: it must be refused, and 15 must pass.
+            // The { result } wrapper is one level of the body, so an echoed value MaxDepth containers deep would be MaxDepth + 1 on the wire,
+            // past what main's decoder (and ParseControl) accepts: it must be refused, and MaxDepth - 1 must pass.
             var nested = new List<string?>();
-            foreach (var depth in new[] { 15, 16 })
+            foreach (var depth in new[] { JsonBridge.MaxDepth - 1, JsonBridge.MaxDepth })
             {
                 var raw = new ArrayBufferWriter<byte>();
                 var envelope = new MsgPackWriter(raw);
@@ -301,7 +316,7 @@ internal static class HostChecks
                 envelope.WriteString("a");
                 for (var level = 2; level < depth; level++) envelope.WriteArrayHeader(1);
                 envelope.WriteArrayHeader(0);
-                host.Send(FrameKind.Request, 40 + (uint)depth, 0, raw.WrittenSpan);
+                host.Send(FrameKind.Request, 400 + (uint)depth, 0, raw.WrittenSpan);
                 var answer = host.Next(FrameKind.Response);
                 try { nested.Add(answer is { } frame ? ErrorCode(frame) ?? "ok" : "missing"); }
                 catch (ProtocolException error) { nested.Add("undecodable " + error.Code); }
@@ -677,7 +692,7 @@ internal sealed class StubDispatcher : IRequestDispatcher
     public TaskCompletionSource Release { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool Disposed;
     public bool Created;
-    public IReadOnlyList<string> Methods { get; } = ["test.echo", "test.slow", "test.hold", "test.park","test.wait", "test.waitAsync", "test.stream", "test.events", "test.unsent", "test.unsentLate", "test.failure", "test.certificate", "test.crash", "test.settle", "test.settleSsis", "test.secret", "test.secretResponse", "test.secretResponseTooLarge", "test.blockingStop"];
+    public IReadOnlyList<string> Methods { get; } = ["test.echo", "test.slow", "test.hold", "test.park","test.wait", "test.waitAsync", "test.stream", "test.events", "test.unsent", "test.unsentLate", "test.failure", "test.certificate", "test.crash", "ssisStudio.testCrash", "test.settle", "test.settleSsis", "test.secret", "test.secretResponse", "test.secretResponseTooLarge", "test.blockingStop"];
     public RequestLane LaneOf(string method) => method switch { "test.slow" or "test.hold" => RequestLane.Metadata, "test.stream" => RequestLane.Results, "test.settle" => RequestLane.Actions, "test.settleSsis" => RequestLane.Ssis, "test.blockingStop" => RequestLane.Query, _ => RequestLane.Control };
     public bool AnswersStop(string method) => method is "test.settle" or "test.settleSsis";
     public readonly ConcurrentQueue<string> AskedSensitive = new();
@@ -740,6 +755,7 @@ internal sealed class StubDispatcher : IRequestDispatcher
             // An unexpected failure whose messages hold what must never leave the backend (a path, a name, a password).
             case "test.crash": throw new InvalidOperationException("crash-message-marker Password=secret", new TypeInitializationException("Interop+Sni",
                 new DllNotFoundException(@"C:\deep\path-marker\Microsoft.Data.SqlClient.SNI.dll: The filename or extension is too long.")));
+            case "ssisStudio.testCrash": throw new InvalidOperationException("ssis-internal-marker");
             case "test.unsent":
                 context!.Unsent = () => Interlocked.Increment(ref Unsent);
                 return new { Text = new string('x', ProtocolLimits.ResponseBody) };

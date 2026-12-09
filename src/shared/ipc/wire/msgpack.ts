@@ -3,7 +3,7 @@
 // form; non-negative integers use the unsigned family), so the C# MsgPackWriter produces identical bytes.
 
 export interface ControlLimits { readonly maxDepth: number; readonly maxMapEntries: number; readonly maxArrayLength: number; readonly maxKeyBytes: number }
-export const controlLimits: ControlLimits = Object.freeze({ maxDepth: 16, maxMapEntries: 4096, maxArrayLength: 1_048_576, maxKeyBytes: 128 })
+export const controlLimits: ControlLimits = Object.freeze({ maxDepth: 128, maxMapEntries: 32_768, maxArrayLength: 1_048_576, maxKeyBytes: 4096 })
 
 export type DecodeErrorCode = 'TRUNCATED' | 'TRAILING' | 'TYPE' | 'DEPTH' | 'LIMIT' | 'KEY_TYPE' | 'KEY_LENGTH' | 'KEY_FORBIDDEN' | 'KEY_DUPLICATE' | 'UTF8' | 'NUMBER'
 /** Carries only a code and an offset: never the bytes, which may hold SQL text or a password. */
@@ -394,7 +394,7 @@ const keyCache: (string | undefined)[] = new Array(512).fill(undefined)
  */
 export function decodeControl(bytes: Uint8Array, limits: ControlLimits = controlLimits): unknown {
   const c = new MsgPackCursor(bytes)
-  // One Level per depth, reused by every container at that depth (at most 16), not one per container.
+  // One Level per depth, reused by every container at that depth (at most 128), not one per container.
   const levels: Level[] = []
   const stack: Level[] = []
   for (;;) {

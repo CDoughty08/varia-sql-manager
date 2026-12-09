@@ -27,7 +27,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
     public const string MethodName = "ssisHost.exec.run";
     public const int MaxInlineXmlBytes = 2 * 1024 * 1024;
     public const int MaxStagePayloadBytes = 64 * 1024 * 1024;
-    public const int MaxIdChars = 1024;
+    public const int MaxIdChars = 4096;
     public const int MaxPasswordChars = 1024;
     public const int MaxSelectedExecutables = 512;
     public const int MaxVariableOverrides = 256;

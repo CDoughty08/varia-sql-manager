@@ -29,7 +29,11 @@ public sealed class RunnerProtocolHost
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         PropertyNameCaseInsensitive = false,
+        MaxDepth = JsonBridge.MaxDepth,
     };
+
+    private static readonly JsonWriterOptions SensitiveWriterOptions = new() { MaxDepth = JsonBridge.MaxDepth };
+    private static readonly JsonDocumentOptions SensitiveDocumentOptions = new() { MaxDepth = JsonBridge.MaxDepth };
 
     private readonly FrameReader _reader;
     private readonly Outbound _outbound;
@@ -278,11 +282,11 @@ public sealed class RunnerProtocolHost
             var msgBuf = new ArrayBufferWriter<byte>(initialCap);
             try
             {
-                using (var writer = new Utf8JsonWriter(jsonBuf))
+                using (var writer = new Utf8JsonWriter(jsonBuf, SensitiveWriterOptions))
                 {
                     JsonSerializer.Serialize(writer, payload, JsonOptions);
                 }
-                using var doc = JsonDocument.Parse(jsonBuf.WrittenMemory);
+                using var doc = JsonDocument.Parse(jsonBuf.WrittenMemory, SensitiveDocumentOptions);
                 JsonBridge.FromJson(doc.RootElement, new MsgPackWriter(msgBuf));
                 if (msgBuf.WrittenCount > maxBytes) return false;
                 var frame = Frames.Encode(FrameKind.Event, requestId, 0, msgBuf.WrittenSpan);
@@ -379,8 +383,10 @@ public sealed class RunnerProtocolHost
             {
                 if (seenParams) throw new ProtocolException("ENVELOPE_DUP", keyAt);
                 seenParams = true;
+                if (reader.PeekType() != MsgPackType.Map) throw new ProtocolException("ENVELOPE", keyAt);
                 paramsStart = reader.Consumed;
-                SkipValue(ref reader, 0);
+                try { reader.Skip(); }
+                catch (ProtocolException) { return (method ?? "", -1, 0); }
                 paramsLength = reader.Consumed - paramsStart;
             }
             else
@@ -392,35 +398,6 @@ public sealed class RunnerProtocolHost
         if (reader.Remaining != 0 || !seenMethod || method is null)
             throw new ProtocolException("ENVELOPE", reader.Consumed);
         return (method, paramsStart, paramsLength);
-    }
-
-    private static void SkipValue(ref MsgPackReader reader, int depth)
-    {
-        if (depth >= JsonBridge.MaxDepth) throw new ProtocolException("DEPTH", reader.Consumed);
-        switch (reader.PeekType())
-        {
-            case MsgPackType.Nil: reader.ReadNil(); break;
-            case MsgPackType.Boolean: _ = reader.ReadBoolean(); break;
-            case MsgPackType.Integer: _ = reader.ReadInt64(); break;
-            case MsgPackType.Float: _ = reader.ReadDouble(); break;
-            case MsgPackType.String:
-                var len = reader.ReadStringHeader();
-                _ = reader.ReadUtf8Payload(len, reader.Consumed);
-                break;
-            case MsgPackType.Binary: throw new ProtocolException("TYPE", reader.Consumed);
-            case MsgPackType.Array:
-                var arrCount = reader.ReadArrayHeader();
-                for (var i = 0u; i < arrCount; i++) SkipValue(ref reader, depth + 1);
-                break;
-            case MsgPackType.Map:
-                var mapCount = reader.ReadMapHeader();
-                for (var i = 0u; i < mapCount; i++)
-                {
-                    SkipValue(ref reader, depth + 1);
-                    SkipValue(ref reader, depth + 1);
-                }
-                break;
-        }
     }
 
     private int Fatal(string code, string message, int exitStatus, string? note, bool supported = false)

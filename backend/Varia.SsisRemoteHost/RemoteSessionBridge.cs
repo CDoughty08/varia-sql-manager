@@ -84,9 +84,10 @@ public static class RemoteProtocolV2
 {
     public const int MaxRequestBodyBytes = 4 * 1024 * 1024;
     public const int MaxResponseBodyBytes = 16 * 1024 * 1024;
-    private const int MaxMsgPackDepth = 16;
-    private const int MaxMsgPackMapEntries = 4096;
+    private const int MaxMsgPackDepth = 128;
+    private const int MaxMsgPackMapEntries = 32_768;
     private const int MaxMsgPackArrayLength = 1_048_576;
+    private const int MaxMsgPackKeyBytes = 4096;
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -232,7 +233,6 @@ public static class RemoteProtocolV2
 
     private static object? ReadValue(byte[] data, ref int pos, int depth)
     {
-        if (depth > MaxMsgPackDepth) throw new InvalidDataException("DEPTH");
         if (pos >= data.Length) throw new InvalidDataException("TRUNCATED");
         var tag = data[pos++];
 
@@ -257,41 +257,58 @@ public static class RemoteProtocolV2
         if (tag == 0xD3) return (long)ReadUInt64BE(data, ref pos);
         if (tag == 0xCB) return BitConverter.Int64BitsToDouble((long)ReadUInt64BE(data, ref pos));
 
-        if (tag >= 0x90 && tag <= 0x9F) return ReadArray(data, ref pos, tag & 0x0F, depth + 1);
-        if (tag == 0xDC) return ReadArray(data, ref pos, ReadUInt16BE(data, ref pos), depth + 1);
-        if (tag == 0xDD) return ReadArray(data, ref pos, checked((int)ReadUInt32BE(data, ref pos)), depth + 1);
+        if (tag >= 0x90 && tag <= 0x9F) return ReadArray(data, ref pos, tag & 0x0F, depth);
+        if (tag == 0xDC) return ReadArray(data, ref pos, ReadUInt16BE(data, ref pos), depth);
+        if (tag == 0xDD) return ReadArray(data, ref pos, checked((int)ReadUInt32BE(data, ref pos)), depth);
 
-        if (tag >= 0x80 && tag <= 0x8F) return ReadMap(data, ref pos, tag & 0x0F, depth + 1);
-        if (tag == 0xDE) return ReadMap(data, ref pos, ReadUInt16BE(data, ref pos), depth + 1);
-        if (tag == 0xDF) return ReadMap(data, ref pos, checked((int)ReadUInt32BE(data, ref pos)), depth + 1);
+        if (tag >= 0x80 && tag <= 0x8F) return ReadMap(data, ref pos, tag & 0x0F, depth);
+        if (tag == 0xDE) return ReadMap(data, ref pos, ReadUInt16BE(data, ref pos), depth);
+        if (tag == 0xDF) return ReadMap(data, ref pos, checked((int)ReadUInt32BE(data, ref pos)), depth);
 
         throw new InvalidDataException("TYPE");
     }
 
     private static List<object?> ReadArray(byte[] data, ref int pos, int count, int depth)
     {
+        if (depth >= MaxMsgPackDepth) throw new InvalidDataException("DEPTH");
         if (count > MaxMsgPackArrayLength) throw new InvalidDataException("ARRAY_LIMIT");
+        if ((long)count > data.Length - pos) throw new InvalidDataException("TRUNCATED");
         var list = new List<object?>(Math.Min(count, 4096));
         for (var i = 0; i < count; i++)
-            list.Add(ReadValue(data, ref pos, depth));
+            list.Add(ReadValue(data, ref pos, depth + 1));
         return list;
     }
 
     private static Dictionary<string, object?> ReadMap(byte[] data, ref int pos, int count, int depth)
     {
+        if (depth >= MaxMsgPackDepth) throw new InvalidDataException("DEPTH");
         if (count > MaxMsgPackMapEntries) throw new InvalidDataException("MAP_LIMIT");
-        var map = new Dictionary<string, object?>(count, StringComparer.Ordinal);
+        if ((long)count * 2 > data.Length - pos) throw new InvalidDataException("TRUNCATED");
+        var map = new Dictionary<string, object?>(Math.Min(count, 4096), StringComparer.Ordinal);
         for (var i = 0; i < count; i++)
         {
-            if (ReadValue(data, ref pos, depth) is not string key)
-                throw new InvalidDataException("MAP_KEY");
+            var key = ReadMapKey(data, ref pos);
             if (key is "__proto__" or "constructor" or "prototype")
                 throw new InvalidDataException("FORBIDDEN_KEY");
             if (map.ContainsKey(key))
                 throw new InvalidDataException("DUP_KEY");
-            map[key] = ReadValue(data, ref pos, depth);
+            map[key] = ReadValue(data, ref pos, depth + 1);
         }
         return map;
+    }
+
+    private static string ReadMapKey(byte[] data, ref int pos)
+    {
+        if (pos >= data.Length) throw new InvalidDataException("TRUNCATED");
+        var tag = data[pos++];
+        int len;
+        if (tag >= 0xA0 && tag <= 0xBF) len = tag & 0x1F;
+        else if (tag == 0xD9) len = ReadByte(data, ref pos);
+        else if (tag == 0xDA) len = ReadUInt16BE(data, ref pos);
+        else if (tag == 0xDB) len = checked((int)ReadUInt32BE(data, ref pos));
+        else throw new InvalidDataException("MAP_KEY");
+        if (len > MaxMsgPackKeyBytes) throw new InvalidDataException("KEY_LENGTH");
+        return ReadUtf8(data, ref pos, len);
     }
 
     private static string ReadUtf8(byte[] data, ref int pos, int len)

@@ -81,15 +81,26 @@ separate installation, path setting, or first-launch download.
   option after `ALTER DATABASE db SET` and `ON` or `OFF` after one, a scoped configuration's options and values, a login's or a user's options after `WITH` or a comma, a `SET` list's next switch, statistics' options after `WITH`,
   an event notification's scope after its `ON`, a permission after `GRANT`, `DENY` or `REVOKE` (`CREATE TABLE` and `VIEW DATABASE STATE` too), a
   securable's class after its `ON` and `TO` after its object, `ALL` after `ENABLE TRIGGER`, a query hint in
-  `OPTION (`, `SELECT` after a cursor's `FOR`, a window frame's words after `ROWS` or `RANGE` (`BETWEEN`,
+  `OPTION (`, `SELECT` after a cursor's `FOR`, `UPDATE` or `READ ONLY` (and `SYSTEM_TIME` after a table) after its query's `FOR` and `OF` after `FOR UPDATE`, a window frame's words after `ROWS` or `RANGE` (`BETWEEN`,
   `UNBOUNDED PRECEDING`, `CURRENT ROW`), a foreign
   key's `DELETE` and `UPDATE` after its `ON` and its actions after them (`CASCADE`, `NO ACTION`, `SET NULL`,
   `SET DEFAULT`, and `NULL` or `DEFAULT` after `SET`), `SELECT` after `UNION`, `EXCEPT` or `INTERSECT`, `INTO` after a cursor's `FETCH ... FROM c`, an
   INSERT's sources (`VALUES`, `SELECT`, `DEFAULT VALUES`, `EXEC`) after its target, hint, column list or `OUTPUT` clause
-  (only `VALUES` and `DEFAULT VALUES` in a MERGE), and in BigQuery
-  `REFERENCES` after a foreign key's columns and `ENFORCED` or `NOT ENFORCED` after a primary key or a referenced table's columns. After `FETCH ... FROM c` or
+  (only `VALUES` and `DEFAULT VALUES` in a MERGE), an object's kind after `CREATE` (`CREATE un` accepts `UNIQUE`, never
+  `UNICODE`), `CREATE UNIQUE` or `CREATE OR ALTER`, a collation after `COLLATE`, a database's next option after a comma and
+  `ROLLBACK IMMEDIATE`, `ROLLBACK AFTER` or `NO_WAIT` after its `WITH`, `WITH STATUSONLY` after `KILL`'s session, a `DBCC`
+  command and its `WITH` options, `TRANSACTION` after `BEGIN DISTRIBUTED` (and with the statement keywords after `BEGIN`),
+  `ALTER AUTHORIZATION`'s `ON` and `TO` (after `ON` the classes are listed with the objects, since a bare name is an object's, and
+  `TO` lists `SCHEMA OWNER` while a typed principal's name stays on Enter), `ALTER LOGIN`'s `ENABLE`, `DISABLE` and `WITH`, what `CREATE
+  USER`'s `FOR` or `FROM` maps, an application role's options, `GRANT OPTION` after a grant's `WITH`, and server permissions
+  (`BACKUP DATABASE`, `CONNECT SQL`, `CONNECT ANY DATABASE`, `CONTROL SERVER`, `IMPERSONATE ANY LOGIN`, `ALTER ANY ...`); in BigQuery
+  `REFERENCES` after a foreign key's columns, `ENFORCED` or `NOT ENFORCED` after a primary key or a referenced table's columns,
+  what `DROP` removes, what `ALTER TABLE ... ADD` adds, `COLUMN` after `ALTER VIEW ... ALTER` and `OPTIONS` after its `SET`, and a
+  window's `ASC`, `DESC`, `NULLS FIRST`, `NULLS LAST`, `ROWS` and `RANGE` after its `ORDER BY` item, with the operators its expression
+  may go on with (`IS`, `AND`, `COLLATE`). Each list reads only its own
+  statement's words, so it never reaches the next statement. After `FETCH ... FROM c` or
   `OFFSET 5 ROWS` a new line lists those words with the statement keywords and ranks them first (`int` accepts `INTO`;
-  `in` stays `IN`, which an exact match always wins), `ROWS` and `RANGE` rank first after a window's `ORDER BY` item, and `OPTION` and `FOR` on a new line after a finished
+  `in` stays `IN`, which an exact match always wins), `ROWS` and `RANGE` rank first after a SQL Server window's `ORDER BY` item, and `OPTION` and `FOR` on a new line after a finished
   query clause, `OPTION` alone after an UPDATE's, DELETE's or MERGE's (`⏎op` highlights `OPTION`, not `OPEN`; one letter
   still ranks `FROM` and `ORDER BY` first, and none of these are listed inside an open `CASE`). An index's, a trigger's or
   statistics' `ON` lists tables, not functions, a database trigger's or event notification's events follow its `ON DATABASE`, and `WHERE` ranks

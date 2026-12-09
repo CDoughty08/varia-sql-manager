@@ -522,10 +522,10 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
         var parentNodeId = !string.IsNullOrWhiteSpace(parentId)
             ? Clip(parentId!.Trim(), ExecutionEventBatcher.MaxSourceChars)
             : !string.IsNullOrWhiteSpace(parentRefId)
-                ? Clip(parentRefId!.Trim(), 1024)
+                ? Clip(parentRefId!.Trim(), 4096)
                 : null;
         var execName = Clip(string.IsNullOrWhiteSpace(name) ? nodeId : name!.Trim(), ExecutionEventBatcher.MaxSourceChars);
-        var execPath = string.IsNullOrWhiteSpace(refId) ? null : Clip(refId!.Trim(), 1024);
+        var execPath = string.IsNullOrWhiteSpace(refId) ? null : Clip(refId!.Trim(), 4096);
         var baseRows = GetCurrentTaskRows(id, refId, name);
 
         activeSpans
@@ -602,12 +602,12 @@ internal sealed class DtsEventsBridge : IDynamicMethodBridge
             ?? (!string.IsNullOrWhiteSpace(parentId)
                 ? Clip(parentId!.Trim(), ExecutionEventBatcher.MaxSourceChars)
                 : !string.IsNullOrWhiteSpace(parentRefId)
-                    ? Clip(parentRefId!.Trim(), 1024)
+                    ? Clip(parentRefId!.Trim(), 4096)
                     : null);
         var effectiveExecId = activeStart?.ExecutableId
             ?? (string.IsNullOrWhiteSpace(id) ? null : Clip(id!.Trim(), ExecutionEventBatcher.MaxSourceChars));
         var effectiveName = activeStart?.ExecutableName ?? Clip(string.IsNullOrWhiteSpace(name) ? nodeId : name!.Trim(), ExecutionEventBatcher.MaxSourceChars);
-        var effectivePath = activeStart?.ExecutablePath ?? (string.IsNullOrWhiteSpace(refId) ? null : Clip(refId!.Trim(), 1024));
+        var effectivePath = activeStart?.ExecutablePath ?? (string.IsNullOrWhiteSpace(refId) ? null : Clip(refId!.Trim(), 4096));
         var effectiveKind = activeStart?.Kind ?? kind;
 
         var currentTaskRows = GetCurrentTaskRows(id, refId, name);
