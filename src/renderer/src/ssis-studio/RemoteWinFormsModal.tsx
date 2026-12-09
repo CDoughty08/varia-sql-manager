@@ -160,6 +160,61 @@ export async function drainTileBatchesToCanvas(
   return drawnCount
 }
 
+/**
+ * Bootstraps a `RemoteWinFormsSessionView` from an incoming main-process `winforms.sessionReady` or
+ * `winforms.remoteAppLaunched` event when no modal was pre-mounted (e.g., `openWinFormsEditor` routing
+ * directly through `RemoteWinFormsClient` in `auto` mode).
+ */
+export function bootstrapRemoteWinFormsSessionFromEvent(
+  event: SsisRemoteWinFormsEvent
+): RemoteWinFormsSessionView | null {
+  if (event.type === 'winforms.sessionReady') {
+    const base: RemoteWinFormsSessionView = {
+      sessionId: event.sessionId,
+      mode: event.mode,
+      availableModes: [event.mode],
+      targetLabel: event.targetLabel,
+      targetName: event.targetName,
+      status: 'connecting',
+      width: event.width,
+      height: event.height,
+      dpi: event.dpi,
+      dpiScale: event.dpiScale,
+      virtualOriginX: event.virtualOriginX,
+      virtualOriginY: event.virtualOriginY,
+      frameCount: 0,
+      hostDesktopVisibleWarning: event.hostDesktopVisibleWarning,
+      pendingTiles: [],
+      tilesRevision: 0,
+      tileQueue: []
+    }
+    return applyRemoteWinFormsEvent(base, event)
+  }
+  if (event.type === 'winforms.remoteAppLaunched') {
+    const base: RemoteWinFormsSessionView = {
+      sessionId: event.sessionId,
+      mode: 'rdp-remoteapp',
+      availableModes: ['rdp-remoteapp'],
+      targetLabel: `${event.rdpHost}:${event.rdpPort}`,
+      targetName: event.remoteAppAlias,
+      status: 'connecting',
+      width: 960,
+      height: 640,
+      dpi: 96,
+      dpiScale: 1,
+      virtualOriginX: 0,
+      virtualOriginY: 0,
+      frameCount: 0,
+      hostDesktopVisibleWarning: '',
+      pendingTiles: [],
+      tilesRevision: 0,
+      tileQueue: []
+    }
+    return applyRemoteWinFormsEvent(base, event)
+  }
+  return null
+}
+
 /** Reduces an incoming `SsisRemoteWinFormsEvent` into the active `RemoteWinFormsSessionView`. */
 export function applyRemoteWinFormsEvent(
   current: RemoteWinFormsSessionView,
@@ -170,6 +225,9 @@ export function applyRemoteWinFormsEvent(
     case 'winforms.sessionReady':
       return {
         ...current,
+        mode: event.mode,
+        targetLabel: event.targetLabel || current.targetLabel,
+        targetName: event.targetName || current.targetName,
         status: 'streaming',
         width: event.width,
         height: event.height,
@@ -219,6 +277,7 @@ export function applyRemoteWinFormsEvent(
     case 'winforms.remoteAppLaunched':
       return {
         ...current,
+        mode: 'rdp-remoteapp',
         status: 'remoteapp-waiting',
         rdpHost: event.rdpHost,
         rdpPort: event.rdpPort,
