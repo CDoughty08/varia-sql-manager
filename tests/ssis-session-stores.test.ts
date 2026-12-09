@@ -319,6 +319,14 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         dtsId: '{PKG-1}',
         refId: 'Package',
         protectionLevel: 'DontSaveSensitive',
+        packageProperties: {
+          objectName: 'Main',
+          dtsId: '{PKG-1}',
+          protectionLevel: 'DontSaveSensitive',
+          delayValidation: false,
+          disableEventHandlers: false,
+          propertyExpressions: []
+        },
         executables: [],
         precedenceConstraints: [],
         eventHandlers: [],
@@ -339,7 +347,8 @@ describe('PR 3 — Durable SSIS Session Stores', () => {
         relativePath: initialGraph.relativePath,
         dtsId: initialGraph.dtsId,
         refId: initialGraph.refId,
-        protectionLevel: initialGraph.protectionLevel
+        protectionLevel: initialGraph.protectionLevel,
+        packageProperties: initialGraph.packageProperties
       }
       session.authoritativeLayout = initialGraph.layout
       session.history = new ControlFlowHistory({

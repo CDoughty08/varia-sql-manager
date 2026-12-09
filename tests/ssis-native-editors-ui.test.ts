@@ -277,9 +277,9 @@ describe('P2-01 & P2-19: GenericPropertyGrid search, normalization, inline valid
       onCancel: vi.fn()
     }))
 
-    // Normalized boolean & enum selects
+    // Normalized boolean & enum selects (DTS:TransactionOption serializes 0/1/2 codes)
     expect(host.querySelector<HTMLSelectElement>('select[aria-label="FailPackageOnFailure"]')?.value).toBe('True')
-    expect(host.querySelector<HTMLSelectElement>('select[aria-label="TransactionOption"]')?.value).toBe('Required')
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="TransactionOption"]')?.value).toBe('2')
 
     // Search matches General values & Property Expressions
     const search = host.querySelector<HTMLInputElement>('input[aria-label="Filter properties"]')!

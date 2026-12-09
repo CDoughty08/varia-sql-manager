@@ -241,6 +241,14 @@ import type {
   SsisSavePackageLayoutResult
 } from './ssis-studio/graph.ts'
 import type {
+  SsisPackagePropertiesSnapshot,
+  SsisProjectPropertiesDto,
+  SsisSavePackagePropertiesInput,
+  SsisSavePackagePropertiesResult,
+  SsisSaveProjectPropertiesInput,
+  SsisSaveProjectPropertiesResult
+} from './ssis-studio/properties.ts'
+import type {
   ScriptLangState,
   SsisScriptBuildCancelInput,
   SsisScriptBuildTierAInput,
@@ -1823,6 +1831,10 @@ export interface SsisStudioApi {
   loadPackageGraph(packageId: string): Promise<ApiResult<SsisPackageGraphDto>>
   savePackageGraph(input: SsisSavePackageGraphInput): Promise<ApiResult<SsisSavePackageGraphResult>>
   savePackageLayout(input: SsisSavePackageLayoutInput): Promise<ApiResult<SsisSavePackageLayoutResult>>
+  getProjectProperties?(projectId: string): Promise<ApiResult<SsisProjectPropertiesDto>>
+  saveProjectProperties?(input: SsisSaveProjectPropertiesInput): Promise<ApiResult<SsisSaveProjectPropertiesResult>>
+  getPackageProperties?(packageId: string): Promise<ApiResult<SsisPackagePropertiesSnapshot>>
+  savePackageProperties?(input: SsisSavePackagePropertiesInput): Promise<ApiResult<SsisSavePackagePropertiesResult>>
   getWinFormsState?(): Promise<ApiResult<SsisWinFormsActiveSession | null>>
   openWinFormsEditor?(input: SsisOpenWinFormsInput): Promise<ApiResult<SsisWinFormsOpenResult>>
   bringWinFormsToFront?(): Promise<ApiResult<SsisWinFormsBringToFrontResult>>

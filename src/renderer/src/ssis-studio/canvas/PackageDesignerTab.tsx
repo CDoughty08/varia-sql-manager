@@ -81,6 +81,7 @@ import {
   resolveExtensionTaskIcon,
   type SsisExtensionTaskView
 } from '../../../../shared/ssis-studio/extensions'
+import type { PackageGraphMeta } from './package-designer-session-types'
 import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
 import CanvasSelectionOverflow, { buildSingleExecOverflowItems, type SelectionOverflowItem } from './CanvasSelectionOverflow'
 import EventHandlersView from './EventHandlersView'
@@ -324,7 +325,7 @@ export default function PackageDesignerTab({
   }, [notifications, packageId])
   const [saving, setSaving] = useState(() => durableSession?.saving ?? false)
   const [layoutSaving, setLayoutSaving] = useState(() => durableSession?.layoutSaving ?? false)
-  const [graphMeta, setGraphMeta] = useState<Pick<SsisPackageGraphDto, 'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel'> | null>(() => durableSession?.graphMeta ?? null)
+  const [graphMeta, setGraphMeta] = useState<PackageGraphMeta | null>(() => durableSession?.graphMeta ?? null)
 
   const historyRef = useRef<ControlFlowHistory | null>(durableSession?.history ?? null)
   const [model, setModel] = useState<PackageDesignerModel | null>(() => durableSession?.history?.current ?? null)
@@ -619,12 +620,13 @@ export default function PackageDesignerTab({
       eventHandlers: loaded.eventHandlers,
       layout: loaded.layout
     }
-    const nextMeta = {
+    const nextMeta: PackageGraphMeta = {
       packageName: loaded.packageName,
       relativePath: loaded.relativePath,
       dtsId: loaded.dtsId,
       refId: loaded.refId,
-      protectionLevel: loaded.protectionLevel
+      protectionLevel: loaded.protectionLevel,
+      packageProperties: loaded.packageProperties
     }
     const nextHistory = new ControlFlowHistory(nextModel)
     authoritativeLayoutRef.current = loaded.layout
@@ -720,12 +722,13 @@ export default function PackageDesignerTab({
         eventHandlers: loaded.eventHandlers,
         layout: loaded.layout
       }
-      const nextMeta = {
+      const nextMeta: PackageGraphMeta = {
         packageName: loaded.packageName,
         relativePath: loaded.relativePath,
         dtsId: loaded.dtsId,
         refId: loaded.refId,
-        protectionLevel: loaded.protectionLevel
+        protectionLevel: loaded.protectionLevel,
+        packageProperties: loaded.packageProperties
       }
       const nextHistory = new ControlFlowHistory(initial)
       authoritativeLayoutRef.current = loaded.layout
@@ -2930,6 +2933,7 @@ export default function PackageDesignerTab({
     dtsId: graphMeta.dtsId,
     refId: graphMeta.refId,
     protectionLevel: graphMeta.protectionLevel,
+    packageProperties: graphMeta.packageProperties,
     executables: model.executables,
     precedenceConstraints: model.precedenceConstraints,
     eventHandlers: model.eventHandlers,

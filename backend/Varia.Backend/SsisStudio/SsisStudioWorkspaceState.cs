@@ -188,6 +188,15 @@ internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCryp
         return false;
     }
 
+    public bool ClearProjectPassword(string sessionId, string projectKey)
+    {
+        if (!sessions.TryGetValue(sessionId, out var session)) return false;
+        lock (gate)
+        {
+            return session.ClearPassword(projectKey);
+        }
+    }
+
     public bool UnloadProject(string sessionId, string projectKey)
     {
         if (!sessions.TryGetValue(sessionId, out var session)) return false;
@@ -581,6 +590,14 @@ internal sealed class SsisStudioWorkspaceState(ISsisPasswordCrypto? passwordCryp
             }
             password = string.Empty;
             return false;
+        }
+
+        public bool ClearPassword(string projectKey)
+        {
+            if (!projectPasswords.Remove(projectKey, out var existing)) return false;
+            ZeroChars(existing);
+            searchSnapshot = null;
+            return true;
         }
 
         public void SetSecret(string projectKey, string slotKind, string ownerId, string secretName, string value)

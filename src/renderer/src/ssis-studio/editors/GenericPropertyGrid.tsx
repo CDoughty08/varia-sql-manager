@@ -12,6 +12,14 @@ import {
 } from '../../../../shared/ssis-studio/editor-codecs'
 import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
+import {
+  extraExecutableDisableEventHandlersSpec,
+  isReservedExecutableAttrKey,
+  normalizeBooleanAttr,
+  normalizeEnumAttr,
+  parseOptionSpec,
+  validateCustomAttributeKey
+} from '../../../../shared/ssis-studio/properties'
 import Icon from '../../Icon'
 
 export interface GenericExecutablePropertyGridProps {
@@ -43,52 +51,6 @@ export default function GenericPropertyGrid(props: GenericPropertyGridProps) {
   return <GenericExecutableGrid {...props} />
 }
 
-const reservedExecutableAttrLocals = new Set([
-  'refid',
-  'creationname',
-  'description',
-  'dtsid',
-  'executabletype',
-  'objectname',
-  'disabled',
-  'delayvalidation'
-])
-
-function isReservedExecutableAttrKey(key: string): boolean {
-  const trimmed = key.trim()
-  if (!trimmed) return true
-  if (trimmed.toLowerCase().startsWith('xmlns')) return true
-  const colonIdx = trimmed.indexOf(':')
-  const prefix = colonIdx >= 0 ? trimmed.slice(0, colonIdx) : ''
-  const local = colonIdx >= 0 ? trimmed.slice(colonIdx + 1) : trimmed
-  if (prefix && prefix !== 'DTS') return false
-  return reservedExecutableAttrLocals.has(local.toLowerCase())
-}
-
-const xmlNamePattern = /^(?:DTS:)?[A-Za-z_][A-Za-z0-9_.-]*$/
-
-function normalizeBooleanAttr(raw: string, fallback: string): string {
-  const norm = raw.trim().toLowerCase()
-  if (!norm) return fallback
-  if (norm === 'true' || norm === '-1' || norm === '1') return 'True'
-  if (norm === 'false' || norm === '0') return 'False'
-  return raw
-}
-
-function normalizeEnumAttr(raw: string, options: readonly string[]): { readonly value: string; readonly isCustom: boolean } {
-  const trimmed = raw.trim()
-  if (!trimmed) return { value: '', isCustom: false }
-  const lower = trimmed.toLowerCase()
-  for (const opt of options) {
-    const val = opt.split(' ')[0]!
-    const labelMatch = /\(([^)]+)\)/.exec(opt)?.[1]
-    if (val.toLowerCase() === lower || opt.toLowerCase() === lower || (labelMatch && labelMatch.toLowerCase() === lower)) {
-      return { value: val, isCustom: false }
-    }
-  }
-  return { value: trimmed, isCustom: true }
-}
-
 function GenericExecutableGrid({
   executable,
   projectId,
@@ -114,8 +76,12 @@ function GenericExecutableGrid({
 
   const q = search.trim().toLowerCase()
 
-  const standardKeys = useMemo(() => new Set(standardExecutableAttributes.map(a => a.key)), [])
-  const standardKeysLower = useMemo(() => new Set(standardExecutableAttributes.map(a => a.key.toLowerCase())), [])
+  const gridStandardAttributes = useMemo(
+    () => [...standardExecutableAttributes, extraExecutableDisableEventHandlersSpec],
+    []
+  )
+  const standardKeys = useMemo(() => new Set(gridStandardAttributes.map(a => a.key)), [gridStandardAttributes])
+  const standardKeysLower = useMemo(() => new Set(gridStandardAttributes.map(a => a.key.toLowerCase())), [gridStandardAttributes])
   const customAttrs = useMemo(
     () => Object.entries(attributes)
       .filter(([k]) => !standardKeys.has(k) && !standardKeysLower.has(k.toLowerCase()) && !isReservedExecutableAttrKey(k))
@@ -124,7 +90,7 @@ function GenericExecutableGrid({
   )
 
   const filteredStandard = useMemo(
-    () => standardExecutableAttributes.filter(a => {
+    () => gridStandardAttributes.filter(a => {
       if (!q) return true
       const cur = (attributes[a.key] ?? a.defaultValue).toLowerCase()
       return a.label.toLowerCase().includes(q)
@@ -133,7 +99,7 @@ function GenericExecutableGrid({
         || a.description.toLowerCase().includes(q)
         || cur.includes(q)
     }),
-    [attributes, q]
+    [attributes, gridStandardAttributes, q]
   )
   const filteredCustom = useMemo(
     () => customAttrs.filter(([k, v]) => !q || k.toLowerCase().includes(q) || v.toLowerCase().includes(q) || 'custom xml attributes'.includes(q)),
@@ -160,36 +126,9 @@ function GenericExecutableGrid({
 
   const addCustomAttribute = () => {
     const k = newAttrKey.trim()
-    if (!k) {
-      setAttrError('Attribute name is required.')
-      return
-    }
-    if (isReservedExecutableAttrKey(k)) {
-      setAttrError(`'${k}' is a reserved SSIS executable attribute and cannot be added here.`)
-      return
-    }
-    if (!xmlNamePattern.test(k)) {
-      setAttrError(`'${k}' is not a valid XML attribute name (use letters, digits, _, ., -, or optional DTS: prefix).`)
-      return
-    }
-    const lower = k.toLowerCase()
-    const normalizeDts = (name: string) => {
-      const n = name.trim().toLowerCase()
-      return n.startsWith('dts:') ? n.slice(4) : n
-    }
-    const canonicalLocal = normalizeDts(k)
-    const collidesStandard = standardExecutableAttributes.some(a =>
-      a.key.toLowerCase() === lower || normalizeDts(a.key) === canonicalLocal
-    )
-    if (collidesStandard) {
-      setAttrError(`'${k}' is already managed as a standard attribute above.`)
-      return
-    }
-    const existingDuplicate = Object.keys(attributes).find(existingKey =>
-      existingKey.toLowerCase() === lower || normalizeDts(existingKey) === canonicalLocal
-    )
-    if (existingDuplicate) {
-      setAttrError(`Attribute '${existingDuplicate}' already exists (attribute names cannot differ only by case or DTS: prefix).`)
+    const error = validateCustomAttributeKey(k, 'executable', attributes)
+    if (error) {
+      setAttrError(error)
       return
     }
     setAttrError('')
@@ -334,7 +273,6 @@ function GenericExecutableGrid({
                 >
                   <option value="False">False</option>
                   <option value="True">True</option>
-                  {boolVal !== 'False' && boolVal !== 'True' && <option value={boolVal}>{boolVal}</option>}
                 </select> : spec.type === 'enum' && spec.options && enumNorm ? <select
                   className="ui-field"
                   aria-label={spec.label}
@@ -346,8 +284,8 @@ function GenericExecutableGrid({
                 >
                   <option value="">(Default: {spec.defaultValue})</option>
                   {spec.options.map(opt => {
-                    const val = opt.split(' ')[0]!
-                    return <option key={opt} value={val}>{opt}</option>
+                    const parsed = parseOptionSpec(opt)
+                    return <option key={opt} value={parsed.value}>{parsed.label}</option>
                   })}
                   {enumNorm.isCustom && <option value={enumNorm.value}>{enumNorm.value}</option>}
                 </select> : <input
