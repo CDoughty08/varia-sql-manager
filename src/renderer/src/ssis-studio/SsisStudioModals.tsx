@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
+import type { SsisWinFormsActiveSession } from '../../../shared/ssis-studio/winforms'
+import { windows } from '../core/windows'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import BlueprintUpdateModal from './BlueprintUpdateModal'
@@ -19,6 +22,49 @@ import WinFormsOverlay from './WinFormsOverlay'
 
 export interface SsisStudioModalsProps {
   readonly liveConnections: ReturnType<ReturnType<typeof useWorkbench>['connections']['getSnapshot']>
+}
+
+/**
+ * Renders `WinFormsOverlay` outside the hidden/inert `[data-workspace="ssis"]` layer into the active invoking
+ * window's `document.body` (falling back to Main Window's `document.body` if that popout closes), so users always
+ * retain Bring to Front / Force Close recovery controls even when Main Window switches to SQL Workbench.
+ */
+export function WinFormsOverlayPortal({
+  session,
+  onBringToFront,
+  onForceClose
+}: {
+  readonly session: SsisWinFormsActiveSession
+  readonly onBringToFront: () => ReturnType<ReturnType<typeof useWorkbench>['ssisStudio']['bringWinFormsToFront']>
+  readonly onForceClose: () => ReturnType<ReturnType<typeof useWorkbench>['ssisStudio']['forceCloseWinFormsHost']>
+}) {
+  const resolveTargetWindow = (): Window | undefined => {
+    const active = windows.active?.()
+    if (active && !active.closed && active.document?.body) return active
+    return typeof window !== 'undefined' ? window : undefined
+  }
+  const [targetWindow, setTargetWindow] = useState<Window | undefined>(() => resolveTargetWindow())
+
+  useEffect(() => {
+    setTargetWindow(resolveTargetWindow())
+  }, [session.sessionId])
+
+  useEffect(() => {
+    if (!targetWindow || targetWindow === window) return
+    const fallback = () => { setTargetWindow(typeof window !== 'undefined' ? window : undefined) }
+    targetWindow.addEventListener('pagehide', fallback)
+    return () => { targetWindow.removeEventListener('pagehide', fallback) }
+  }, [targetWindow])
+
+  const targetBody = (targetWindow && !targetWindow.closed ? targetWindow.document?.body : undefined)
+    ?? (typeof document !== 'undefined' ? document.body : null)
+
+  const overlay = <WinFormsOverlay
+    session={session}
+    onBringToFront={onBringToFront}
+    onForceClose={onForceClose}
+  />
+  return targetBody ? createPortal(overlay, targetBody) : overlay
 }
 
 /**
@@ -234,7 +280,7 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
         current.resolve({ accepted: false, expression: current.request.initialExpression })
       }}
     />}
-    {winFormsSession && <WinFormsOverlay
+    {winFormsSession && <WinFormsOverlayPortal
       session={winFormsSession}
       onBringToFront={() => ssisStudio.bringWinFormsToFront()}
       onForceClose={() => ssisStudio.forceCloseWinFormsHost()}

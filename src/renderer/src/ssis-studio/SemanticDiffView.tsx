@@ -403,7 +403,7 @@ function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selec
           <span className="ssis-diff-node-sub">{item.sub}</span>
         </button>
       ))}
-    </div> : <div ref={hostRef} className="ssis-diff-canvas-host" />}
+    </div> : <div ref={hostRef} className="ssis-diff-canvas-host" tabIndex={0} />}
   </div>
 }
 

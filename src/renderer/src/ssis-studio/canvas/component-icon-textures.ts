@@ -38,6 +38,7 @@ export class ComponentIconTextureCache<T extends DisposableTexture = Texture> {
   private readonly createImage: () => IconImageLike
   private readonly createTexture: (image: IconImageLike) => T
   private disposed = false
+  private epoch = 0
 
   constructor(options: ComponentIconTextureCacheOptions<T> = {}) {
     this.maxEntries = Math.max(1, options.maxEntries ?? 128)
@@ -71,18 +72,19 @@ export class ComponentIconTextureCache<T extends DisposableTexture = Texture> {
     this.entries.set(dataUrl, { state: 'loading' })
 
     const img = this.createImage()
+    const loadEpoch = this.epoch
     img.decoding = 'async'
     img.onload = () => {
       img.onload = null
       img.onerror = null
-      if (this.disposed) return
+      if (this.disposed || loadEpoch !== this.epoch) return
       if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
         this.entries.set(dataUrl, { state: 'failed' })
         return
       }
       try {
         const texture = this.createTexture(img)
-        if (this.disposed) {
+        if (this.disposed || loadEpoch !== this.epoch) {
           texture.destroy(true)
           return
         }
@@ -103,7 +105,7 @@ export class ComponentIconTextureCache<T extends DisposableTexture = Texture> {
     img.onerror = () => {
       img.onload = null
       img.onerror = null
-      if (this.disposed) return
+      if (this.disposed || loadEpoch !== this.epoch) return
       if (this.entries.has(dataUrl)) {
         this.entries.set(dataUrl, { state: 'failed' })
       }
@@ -129,13 +131,19 @@ export class ComponentIconTextureCache<T extends DisposableTexture = Texture> {
     }
   }
 
-  dispose(): void {
-    this.disposed = true
+  /** Destroys GPU textures and invalidates in-flight image decodes across WebGL context release/rehydration without disposing the cache. */
+  reset(): void {
+    this.epoch++
     for (const entry of this.entries.values()) {
       if (entry.state === 'ready') {
         try { entry.texture.destroy(true) } catch { /* Already destroyed. */ }
       }
     }
     this.entries.clear()
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.reset()
   }
 }

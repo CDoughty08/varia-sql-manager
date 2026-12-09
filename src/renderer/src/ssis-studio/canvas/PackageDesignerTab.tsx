@@ -3094,6 +3094,7 @@ export default function PackageDesignerTab({
 
     <DataViewerPanel
       open={dataViewerOpen}
+      packageId={packageId}
       packageName={graphMeta.packageName || packageName}
       runId={execState?.runId}
       executionActive={execStatus === 'starting' || execStatus === 'paused' || execStatus === 'running'}

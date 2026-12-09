@@ -301,8 +301,9 @@ function SsisScriptPanel({ doc }: { readonly doc: SsisDocument }) {
 
 function SsisSemanticDiffPanel({ doc, api }: { readonly doc: SsisDocument; readonly api: IDockviewPanelProps['api'] }) {
   const shell = useContext(SsisShellActionsContext)!
-  const { ssisStudio, ssisDocuments } = useWorkbench()
+  const { ssisStudio, ssisDocuments, ssisEditorGroups } = useWorkbench()
   const workspace = useServiceSelector(ssisStudio, s => s.workspace)
+  const inPopout = useServiceSelector(ssisEditorGroups, snap => snap.groups.some(g => g.windowId !== null && g.documents.includes(doc.id)))
   const [panelVisible, setPanelVisible] = useState(() => api.isVisible)
 
   useEffect(() => {
@@ -315,7 +316,7 @@ function SsisSemanticDiffPanel({ doc, api }: { readonly doc: SsisDocument; reado
     diffId={doc.diffId ?? doc.id}
     sessionStore={ssisDocuments.semanticDiff}
     workspace={workspace}
-    visible={panelVisible && shell.active}
+    visible={panelVisible && (shell.active || inPopout)}
     initialTarget={doc.initialDiffTarget}
     onGetContext={input => ssisStudio.getDiffContext(input)}
     onListBranchFiles={input => ssisStudio.listBranchDiffFiles(input)}

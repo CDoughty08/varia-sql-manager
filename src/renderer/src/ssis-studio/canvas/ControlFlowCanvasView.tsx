@@ -232,7 +232,8 @@ export default function ControlFlowCanvasView({
     onDoubleClickConstraint,
     onViewportChanged,
     initialCamera,
-    onCameraLiveChanged
+    onCameraLiveChanged,
+    active
   })
   latestRef.current = {
     packageId,
@@ -257,7 +258,8 @@ export default function ControlFlowCanvasView({
     onDoubleClickConstraint,
     onViewportChanged,
     initialCamera,
-    onCameraLiveChanged
+    onCameraLiveChanged,
+    active
   }
 
   const flushViewportTimer = useCallback(() => {
@@ -407,6 +409,7 @@ export default function ControlFlowCanvasView({
         ...(restoredCamera ? { camera: restoredCamera } : {}),
         interactionMode: cur.interactionMode,
         platform,
+        initialActive: cur.active,
         onSelectNodes: ids => latestRef.current.onSelectNodes(ids),
         onSelectConstraint: id => latestRef.current.onSelectConstraint(id),
         onToggleContainerCollapse: id => latestRef.current.onToggleContainerCollapse(id),
@@ -493,11 +496,12 @@ export default function ControlFlowCanvasView({
     }
   }, [packageId, scopeKey, flushViewportTimer, notifyCameraListeners])
 
-  // M-02: Resync PixiJS surface cleanly when hidden Control Flow canvas becomes visible again,
-  // and flush any pending viewport commit immediately when hiding.
+  // M-02 & Path A WebGL budget: immediately release hidden sub-tab WebGL contexts to 2D snapshots on inactive,
+  // and rehydrate + resync cleanly when active again.
   useEffect(() => {
+    engineRef.current?.setActive?.(active)
     if (active) {
-      engineRef.current?.syncSurface()
+      engineRef.current?.syncSurface?.()
     } else {
       flushViewportTimer()
     }

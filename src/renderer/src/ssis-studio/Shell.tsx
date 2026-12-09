@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DockviewApi } from 'dockview-react'
 import type { SsisRecentView, SsisScriptNode } from '../../../shared/ssis-studio/contracts'
-import { defaultSsisLayout, emptySsisLayoutState, mergeHiddenSsisPopoutLayout, parseSsisLayout, ssisDockReference, ssisHidesHeader, ssisPaneIds, ssisPaneTitles, withoutSsisHeaderState, type SsisLayoutState, type SsisPaneId, type SsisPopoutPaneId, type SsisWorkspaceLayout } from '../../../shared/ssis-studio/layouts'
+import { defaultSsisLayout, emptySsisLayoutState, isSsisPopoutPane, mergeHiddenSsisPopoutLayout, parseSsisLayout, ssisDockReference, ssisHidesHeader, ssisPaneIds, ssisPaneTitles, withoutSsisHeaderState, type SsisLayoutState, type SsisPaneId, type SsisPopoutPaneId, type SsisWorkspaceLayout } from '../../../shared/ssis-studio/layouts'
 import type { SsisShellHost } from '../contributions/shell'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import DockShell, { type PanelPlacementDefaults, type ReturnLocation, type WorkspaceShellHandle } from '../dock/DockShell'
@@ -265,7 +265,7 @@ export default function SsisStudioShell({
     tabPaneWith: (pane, other) => outerShellRef.current?.tabWith(pane, other),
     movePaneToWindow: pane => outerShellRef.current?.moveToWindow(pane),
     movePaneToMainWindow: pane => outerShellRef.current?.moveToMainWindow(pane),
-    canPopOut: () => false
+    canPopOut: pane => isSsisPopoutPane(pane)
   }), [ssisDocuments, ssisStudio])
 
   useEffect(() => {
@@ -376,7 +376,7 @@ export default function SsisStudioShell({
       dockClassName="dock-workbench ssis-outer-dock"
       paneIds={ssisPaneIds}
       paneTitles={ssisPaneTitles}
-      canPopOut={(_id): _id is SsisPopoutPaneId => false}
+      canPopOut={isSsisPopoutPane}
       emptyActionLabel="Open Solution Explorer"
       emptyActionPane="solutionExplorer"
       layoutManagerTitle="SSIS Studio layouts"

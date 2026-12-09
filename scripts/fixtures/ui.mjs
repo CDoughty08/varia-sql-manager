@@ -162,7 +162,9 @@ export const part = {
   explorerSearchBar: '.object-search-pane .object-search-bar',
   explorerSearchFilters: '.object-search-pane .object-search-pane-filters',
   /** The pane's footer: the selection's listing and its freshness, then the connected servers. */
-  explorerFooter: '.explorer-footer',
+  explorerFooter: `${sqlScope} .explorer-footer`,
+  ssisExplorerHeader: `${ssisScope} .explorer-header`,
+  ssisExplorerFooter: `${ssisScope} .explorer-footer`,
   explorerFreshness: '.explorer-freshness',
   explorerFreshnessScope: '.explorer-freshness-scope',
   explorerServers: '.explorer-servers',
@@ -680,6 +682,8 @@ export const ssisDockingGuides = page => page.locator('.docking-guides[data-pane
 export const ssisDocumentTabs = page => page.locator(ssisScope).getByRole('tablist', { name: 'SSIS documents', exact: true })
 export const ssisDocumentTab = (page, name) => ssisDocumentTabs(page).getByRole('tab', { name })
 export const ssisEditorGroups = page => page.locator(`${ssisScope} .editor-groups .dv-groupview`)
+export const ssisExplorerHeader = page => page.locator(part.ssisExplorerHeader)
+export const ssisExplorerFooter = page => page.locator(part.ssisExplorerFooter)
 /** Moves a pane through its ⋯ menu: left, right, top, bottom, close, window, main, or tab:<pane>. */
 export const movePane = async (page, id, where) => {
   const button = paneMenuButton(page, id)

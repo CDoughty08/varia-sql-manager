@@ -455,7 +455,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     ssisStudio,
     monaco,
     ...(api.ssisStudio ? { scriptApi: api.ssisStudio } : {}),
-    getModelOptions: () => settingsDocumentOptions(() => settings.getSnapshot().values).modelOptions()
+    getModelOptions: () => settingsDocumentOptions(() => settings.getSnapshot().values).modelOptions(),
+    canPopOutDocument: () => true
   })
   const mainWorkspaceBinding = windows.setMainWorkspace(() => workspace.active)
   // Group by Schema follows its setting (the toolbar button and the palette flip it).
