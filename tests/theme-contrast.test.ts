@@ -66,7 +66,7 @@ describe('built-in theme contrast', () => {
       ...['notifications.foreground', 'descriptionForeground', 'button.secondaryForeground'].map(key => ({ ...toast(key), minimum: 4.5 })),
       { ...toast('button.secondaryHoverForeground', 'button.secondaryHoverBackground'), minimum: 4.5 },
       { ...toast('button.border'), minimum: 1.5 },
-      ...['focusBorder', 'notificationsErrorIcon.foreground', 'notificationsWarningIcon.foreground', 'notificationsInfoIcon.foreground'].map(key => ({ ...toast(key), minimum: 3 }))
+      ...['focusBorder', 'notificationsErrorIcon.foreground', 'notificationsWarningIcon.foreground', 'notificationsInfoIcon.foreground', 'notificationsSuccessIcon.foreground'].map(key => ({ ...toast(key), minimum: 3 }))
     ]
     for (const pair of expected) expect(contrastPairs).toContainEqual(pair)
   })

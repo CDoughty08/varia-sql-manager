@@ -257,6 +257,7 @@ export interface SsisStudioSnapshot {
     readonly seq: number
     readonly target: SsisSearchJumpTarget
     readonly match?: SsisSolutionSearchMatch
+    readonly openEditor?: boolean
   } | null
   readonly envMatrixByProject: Readonly<Record<string, SsisEnvMatrixLoadView>>
   readonly envPreviewColumnByProject: Readonly<Record<string, string>>

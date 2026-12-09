@@ -906,4 +906,27 @@ describe('SSIS Data Flow canvas, lineage engine & metadata refresh (PR 3B)', () 
     }, { packageId: pkgId, taskId: 'Package\\DFT', componentId: '1' })
     expect(refreshMetadata).toHaveBeenLastCalledWith(expect.objectContaining({ allowUserKey: true }))
   })
+
+  it('supports case-only Data Flow component renames, rejects sibling duplicates/invalid chars, and mounts zero-shift floating HUD & inline rename inside the canvas shell', () => {
+    const baseState: DataFlowModelState = {
+      components: makeSampleComponents(),
+      paths: makeSamplePaths(),
+      layout: { nodes: {}, annotations: [] }
+    }
+    // Case-only rename commits cleanly
+    const caseRenamed = renameDataFlowComponent(baseState, '1', 'ole db source')
+    expect(caseRenamed).not.toBe(baseState)
+    expect(caseRenamed.components.find(c => c.id === '1')?.name).toBe('ole db source')
+
+    // Duplicate sibling name (case-insensitive) and invalid SSIS path chars are rejected
+    expect(renameDataFlowComponent(baseState, '1', 'derived column')).toBe(baseState)
+    expect(renameDataFlowComponent(baseState, '1', 'Bad/Source')).toBe(baseState)
+
+    // Structural zero-shift verification: DataFlowView mounts no flow-level .ssis-selection-bar and renders CanvasInlineRename + floating HUD inside .ssis-canvas-shell.
+    const dfSource = readFileSync('src/renderer/src/ssis-studio/canvas/DataFlowView.tsx', 'utf8')
+    expect(dfSource).not.toContain('ssis-selection-bar')
+    expect(dfSource).toContain('ssis-canvas-hud-top')
+    expect(dfSource).toContain('<CanvasInlineRename')
+    expect(dfSource).toContain('fitTopInset: 48')
+  })
 })

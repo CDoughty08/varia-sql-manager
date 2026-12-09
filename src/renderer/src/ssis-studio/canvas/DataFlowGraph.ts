@@ -18,9 +18,9 @@ import {
   type SsisDataFlowRole
 } from '../../../../shared/ssis-studio/dataflow'
 import type { SsisExtensionComponentView } from '../../../../shared/ssis-studio/extensions'
-import type { SsisCanvasLayoutDto, SsisNodeGeometryDto } from '../../../../shared/ssis-studio/graph'
+import type { SsisCanvasLayoutDto, SsisLayoutSidecarDto, SsisNodeGeometryDto } from '../../../../shared/ssis-studio/graph'
 import type { Rect } from '../../plans/geometry'
-import { isValidSsisObjectName, placeCanvasAnnotations, type PlacedCanvasAnnotation, type Point } from './ControlFlowGraph'
+import { isValidSsisObjectName, placeCanvasAnnotations, rekeySidecarLayoutsOnRename, type PlacedCanvasAnnotation, type Point } from './ControlFlowGraph'
 
 export const DF_CARD_WIDTH = 246
 export const DF_CARD_HEADER_HEIGHT = 56
@@ -944,14 +944,122 @@ function buildOutputDetailsFromEndpoints(
   }))
 }
 
+export interface AddDataFlowComponentOptions {
+  readonly scriptRole?: SsisDataFlowRole
+  readonly nameOverride?: string
+}
+
+function newScriptComponentProjectName(): string {
+  const hex = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID().replaceAll('-', '').toLowerCase()
+    : 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'.replace(/x/g, () => Math.floor(Math.random() * 16).toString(16))
+  return `SC_${hex}`
+}
+
 export function addDataFlowComponentFromToolbox(
   state: DataFlowModelState,
   kind: SsisDataFlowComponentKind,
   position: Point,
-  taskRefId: string
+  taskRefId: string,
+  options?: AddDataFlowComponentOptions
 ): { readonly state: DataFlowModelState; readonly created: SsisDataFlowComponentDto } {
   const spec = dataFlowToolboxItemForKind(kind)
-  const { name, refId } = allocateUniqueComponentIdentity(state.components, spec.defaultName, taskRefId, 1)
+  const preferredBase = options?.nameOverride?.trim()
+  const baseName = preferredBase && isValidSsisObjectName(preferredBase) ? preferredBase : spec.defaultName
+  const { name, refId } = allocateUniqueComponentIdentity(state.components, baseName, taskRefId, 1)
+
+  if (kind === 'ScriptComponent') {
+    const role: SsisDataFlowRole = options?.scriptRole ?? 'Transform'
+    const inputRef = `${refId}.Inputs[Input 0]`
+    const outputRef = `${refId}.Outputs[Output 0]`
+    const errorOutRef = `${refId}.Outputs[Script Component Error Output]`
+
+    const inputs: SsisDataFlowComponentDto['inputs'] = role === 'Source'
+      ? []
+      : [{
+          id: inputRef,
+          refId: inputRef,
+          name: 'Input 0',
+          isErrorOut: false,
+          columnCount: 0
+        }]
+
+    const outputs: SsisDataFlowComponentDto['outputs'][number][] = role === 'Source'
+      ? [{
+          id: outputRef,
+          refId: outputRef,
+          name: 'Output 0',
+          isErrorOut: false,
+          columnCount: 0
+        }]
+      : role === 'Transform'
+        ? [
+            {
+              id: outputRef,
+              refId: outputRef,
+              name: 'Output 0',
+              isErrorOut: false,
+              synchronousInputId: inputRef,
+              columnCount: 0
+            },
+            {
+              id: errorOutRef,
+              refId: errorOutRef,
+              name: 'Script Component Error Output',
+              isErrorOut: true,
+              synchronousInputId: inputRef,
+              columnCount: 2
+            }
+          ]
+        : []
+
+    const inputDetails = buildInputDetailsFromEndpoints(inputs, role === 'Destination')
+    const outputDetails = buildOutputDetailsFromEndpoints(outputs)
+
+    const created: SsisDataFlowComponentDto = {
+      id: refId,
+      refId,
+      name,
+      componentClassId: 'Microsoft.ManagedComponentHost',
+      kind: 'ScriptComponent',
+      role,
+      displayLabel: spec.label,
+      inputs,
+      outputs,
+      inputDetails,
+      outputDetails,
+      columns: [],
+      properties: [
+        { name: 'UserComponentTypeName', value: 'Microsoft.ScriptComponentHost', dataType: 'System.String' },
+        { name: 'VSTAProjectName', value: newScriptComponentProjectName(), dataType: 'System.String' },
+        { name: 'ScriptLanguage', value: 'CSharp', dataType: 'System.String' }
+      ]
+    }
+
+    const nextLayout: SsisCanvasLayoutDto = {
+      ...state.layout,
+      nodes: {
+        ...state.layout.nodes,
+        [refId]: {
+          x: Math.round(position.x),
+          y: Math.round(position.y),
+          width: DF_CARD_WIDTH,
+          height: DF_CARD_HEADER_HEIGHT
+        }
+      }
+    }
+
+    return {
+      created,
+      state: {
+        ...state,
+        components: [...state.components, created],
+        paths: state.paths,
+        layout: nextLayout
+      }
+    }
+  }
+
   const isAsync = kind === 'Aggregate' || kind === 'MergeJoin' || kind === 'Sort' || kind === 'UnionAll'
   const inputs: SsisDataFlowComponentDto['inputs'] = spec.role === 'Source'
     ? []
@@ -1497,7 +1605,23 @@ export function renameDataFlowComponent(
     for (const [k, geom] of Object.entries(state.layout.nodes)) {
       nextNodes[cascadeOpt(k) ?? k] = geom
     }
-    nextLayout = { ...state.layout, nodes: nextNodes }
+    type CanvasWithScripts = SsisCanvasLayoutDto & {
+      readonly scripts?: Readonly<Record<string, Readonly<Record<string, unknown>>>>
+    }
+    const rawScripts = (state.layout as CanvasWithScripts).scripts
+    if (rawScripts && typeof rawScripts === 'object') {
+      const nextScripts: Record<string, Readonly<Record<string, unknown>>> = {}
+      for (const [k, entry] of Object.entries(rawScripts)) {
+        const nk = cascadePrefix(k)
+        const nextEntry = entry && typeof entry === 'object' && typeof entry.targetId === 'string'
+          ? { ...entry, targetId: cascadePrefix(entry.targetId) }
+          : entry
+        nextScripts[nk] = nextEntry
+      }
+      nextLayout = { ...state.layout, nodes: nextNodes, scripts: nextScripts } as SsisCanvasLayoutDto
+    } else {
+      nextLayout = { ...state.layout, nodes: nextNodes }
+    }
   }
 
   let nextTraces = state.tracesByLineageId
@@ -1519,6 +1643,15 @@ export function renameDataFlowComponent(
     layout: nextLayout,
     ...(nextTraces !== undefined ? { tracesByLineageId: nextTraces } : {})
   }
+}
+
+/** Rekeys matching `sidecar.scripts` & `dataFlows` layout entries when a Data Flow component is renamed. */
+export function rekeySidecarScriptsOnComponentRename(
+  layout: SsisLayoutSidecarDto,
+  oldRefId: string,
+  newRefId: string
+): SsisLayoutSidecarDto {
+  return rekeySidecarLayoutsOnRename(layout, oldRefId, newRefId)
 }
 
 /** Replaces a Data Flow component after editing in a PR 3C-1 native editor (integrates with Undo/Redo & dirty state). */

@@ -938,6 +938,17 @@ function newGuidBrace(): string {
   return `{${id}}`
 }
 
+function newScriptProjectName(prefix: 'ST' | 'SC'): string {
+  const hex = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID().replaceAll('-', '').toLowerCase()
+    : 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'.replace(/x/g, () => Math.floor(Math.random() * 16).toString(16))
+  return `${prefix}_${hex}`
+}
+
+function createInitialScriptTaskObjectDataXml(projectName: string): string {
+  return `<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><ScriptProject Name="${projectName}" VSTAMajorVersion="17" VSTAMinorVersion="0" Language="CSharp" EntryPoint="Main" /></DTS:ObjectData>`
+}
+
 function collectSiblingNames(list: readonly SsisExecutableDto[]): Set<string> {
   return new Set(list.map(item => item.objectName.toLowerCase()))
 }
@@ -956,6 +967,34 @@ export function findExecutableById(list: readonly SsisExecutableDto[], id: strin
     if (nested) return nested
   }
   return undefined
+}
+
+/** Returns lowercase objectNames of all siblings sharing the same parent container/package scope as `targetId` (excluding `targetId`). */
+export function findSiblingExecutableNames(list: readonly SsisExecutableDto[], targetId: string): ReadonlySet<string> {
+  if (list.some(exec => exec.id === targetId)) {
+    const names = new Set<string>()
+    for (const exec of list) {
+      if (exec.id !== targetId) names.add(exec.objectName.toLowerCase())
+    }
+    return names
+  }
+  for (const exec of list) {
+    if (exec.executables.length === 0) continue
+    const nested = findSiblingExecutableNames(exec.executables, targetId)
+    if (nested.size > 0 || findExecutableById(exec.executables, targetId)) return nested
+  }
+  return new Set()
+}
+
+/** Returns outer-to-inner ancestor container IDs enclosing `targetId` (empty when top-level or not found). */
+export function findAncestorContainerIds(list: readonly SsisExecutableDto[], targetId: string): readonly string[] {
+  for (const exec of list) {
+    if (exec.id === targetId) return []
+    if (exec.executables.length > 0 && findExecutableById(exec.executables, targetId)) {
+      return [exec.id, ...findAncestorContainerIds(exec.executables, targetId)]
+    }
+  }
+  return []
 }
 
 export function collectDescendantIds(exec: SsisExecutableDto, out = new Set<string>()): Set<string> {
@@ -996,7 +1035,10 @@ export function addExecutableFromToolbox(
       propertyExpressions: [],
       executables: [],
       precedenceConstraints: [],
-      eventHandlers: []
+      eventHandlers: [],
+      ...(spec.kind === 'ScriptTask'
+        ? { objectDataXml: createInitialScriptTaskObjectDataXml(newScriptProjectName('ST')) }
+        : {})
     }
     return created
   }
@@ -2037,8 +2079,40 @@ export function rekeySidecarLayoutsOnRename(
   }
   const nextEh = rekeyMap(layout.eventHandlers)
   const nextDf = rekeyMap(layout.dataFlows)
-  if (nextEh === layout.eventHandlers && nextDf === layout.dataFlows) return layout
-  return { ...layout, eventHandlers: nextEh, dataFlows: nextDf }
+
+  // Also rekey sidecar.scripts entries when present at runtime, preserving VSTAProjectName fallback keys & fields.
+  type SidecarWithScripts = SsisLayoutSidecarDto & {
+    readonly scripts?: Readonly<Record<string, Readonly<Record<string, unknown>>>>
+  }
+  const rawScripts = (layout as SidecarWithScripts).scripts
+  let nextScripts: Readonly<Record<string, Readonly<Record<string, unknown>>>> | undefined = rawScripts
+  if (rawScripts && typeof rawScripts === 'object') {
+    let scriptsChanged = false
+    const updatedScripts: Record<string, Readonly<Record<string, unknown>>> = {}
+    for (const [k, entry] of Object.entries(rawScripts)) {
+      const nk = renamePrefix(k)
+      let nextEntry = entry
+      if (entry && typeof entry === 'object' && typeof entry.targetId === 'string') {
+        const nextTargetId = renamePrefix(entry.targetId)
+        if (nextTargetId !== entry.targetId) {
+          nextEntry = { ...entry, targetId: nextTargetId }
+          scriptsChanged = true
+        }
+      }
+      if (nk !== k) scriptsChanged = true
+      updatedScripts[nk] = nextEntry
+    }
+    if (scriptsChanged) nextScripts = updatedScripts
+  }
+
+  if (nextEh === layout.eventHandlers && nextDf === layout.dataFlows && nextScripts === rawScripts) return layout
+  const nextLayout: SidecarWithScripts = {
+    ...layout,
+    eventHandlers: nextEh,
+    dataFlows: nextDf,
+    ...(rawScripts !== undefined ? { scripts: nextScripts } : {})
+  }
+  return nextLayout
 }
 
 /**

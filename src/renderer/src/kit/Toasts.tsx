@@ -1,4 +1,5 @@
-import { useId, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react'
+import { isElement, isNode } from '../core/focus'
 import type { NotificationService, NotificationSnapshot, Toast, ToastSeverity } from '../core/notifications'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
@@ -9,13 +10,18 @@ type Notifications = Pick<NotificationService, 'dismiss' | 'run' | 'hold'>
 
 /** The glyph and the word screen readers hear for each severity (the colour alone says nothing to them). */
 export const toastSeverities: Readonly<Record<ToastSeverity, { readonly icon: IconId; readonly label: string }>> = {
-  info: { icon: 'info', label: 'Information' }, warning: { icon: 'warning', label: 'Warning' }, error: { icon: 'error', label: 'Error' }
+  info: { icon: 'info', label: 'Information' },
+  success: { icon: 'pass', label: 'Success' },
+  warning: { icon: 'warning', label: 'Warning' },
+  error: { icon: 'error', label: 'Error' }
 }
 const mainClipboard: Clipboard = text => typeof window !== 'undefined' && window.varia ? window.varia.writeClipboardText(text) : Promise.resolve({ ok: false })
 
 function ToastView({ toast, notifications, writeClipboard, leave }: { toast: Toast; notifications: Notifications; writeClipboard: Clipboard; leave: (element: HTMLElement | null) => void }) {
   const [copied, setCopied] = useState<CopyRecord>()
   const box = useRef<HTMLDivElement>(null)
+  // Release any active hold on unmount (for instance when switching between inline main and popout portal).
+  useEffect(() => () => notifications.hold(toast.id, false), [notifications, toast.id])
   // Focus Notifications lands on the toast itself: its name says the severity, and its description reads the sentence.
   const messageId = useId()
   const severity = toastSeverities[toast.severity]
@@ -28,9 +34,15 @@ function ToastView({ toast, notifications, writeClipboard, leave }: { toast: Toa
     event.stopPropagation()
     dismiss()
   }
-  const blur = (event: FocusEvent<HTMLDivElement>) => { if (!event.currentTarget.contains(event.relatedTarget)) notifications.hold(toast.id, false) }
-  return <div ref={box} className="toast" data-severity={toast.severity} role="group" aria-label={severity.label} aria-describedby={messageId} tabIndex={-1} onKeyDown={keyDown}
-    onPointerEnter={() => notifications.hold(toast.id, true)} onPointerLeave={() => { if (!box.current?.contains(document.activeElement)) notifications.hold(toast.id, false) }}
+  const blur = (event: FocusEvent<HTMLDivElement>) => {
+    if (!isNode(event.relatedTarget) || !event.currentTarget.contains(event.relatedTarget)) notifications.hold(toast.id, false)
+  }
+  return <div ref={box} className="toast" data-severity={toast.severity} data-toast-key={toast.key} role="group" aria-label={severity.label} aria-describedby={messageId} tabIndex={-1} onKeyDown={keyDown}
+    onPointerEnter={() => notifications.hold(toast.id, true)}
+    onPointerLeave={() => {
+      const active = box.current?.ownerDocument.activeElement
+      if (!isNode(active) || !box.current?.contains(active)) notifications.hold(toast.id, false)
+    }}
     onFocus={() => notifications.hold(toast.id, true)} onBlur={blur}>
     <Icon name={severity.icon} className="toast-icon" />
     <div className="toast-body">
@@ -64,6 +76,8 @@ interface Props {
   readonly writeClipboard?: Clipboard
   /** Where focus goes when the last focused toast leaves and nothing outside the stack had focus before. */
   readonly focusFallback?: () => void
+  /** Raises the toast stack above the SSIS canvas minimap when one is visible in the bottom-right corner. */
+  readonly minimapVisible?: boolean
 }
 
 /**
@@ -71,20 +85,22 @@ interface Props {
  * read each new toast once (errors at once, the rest politely). It never takes focus by itself; Notifications: Focus
  * Notifications moves focus to the newest toast, and Escape there dismisses it.
  */
-export default function Toasts({ snapshot, notifications, writeClipboard = mainClipboard, focusFallback }: Props) {
+export default function Toasts({ snapshot, notifications, writeClipboard = mainClipboard, focusFallback, minimapVisible }: Props) {
   const cameFrom = useRef<HTMLElement | null>(null)
   const entered = (event: FocusEvent<HTMLElement>) => {
-    if (event.relatedTarget instanceof HTMLElement && !event.currentTarget.contains(event.relatedTarget)) cameFrom.current = event.relatedTarget
+    if (isElement(event.relatedTarget) && !event.currentTarget.contains(event.relatedTarget)) cameFrom.current = event.relatedTarget
   }
   const leave = (element: HTMLElement | null) => {
-    if (!element?.contains(document.activeElement)) return
+    const active = element?.ownerDocument.activeElement
+    if (!element || !isNode(active) || !element.contains(active)) return
     const sibling = (element.nextElementSibling ?? element.previousElementSibling) as HTMLElement | null
     if (sibling?.classList.contains('toast')) sibling.focus()
     else if (cameFrom.current?.isConnected) cameFrom.current.focus()
     else focusFallback?.()
   }
+  const showStack = !snapshot.tucked && snapshot.visible.length > 0
   return <div className="toast-layer">
-    {snapshot.visible.length > 0 && <section className="toast-stack" aria-label="Notifications" onFocus={entered}>
+    {showStack && <section className="toast-stack" aria-label="Notifications" data-minimap-inset={minimapVisible ? 'true' : undefined} onFocus={entered}>
       {snapshot.visible.map(toast => <ToastView key={toast.id} toast={toast} notifications={notifications} writeClipboard={writeClipboard} leave={leave} />)}
       {snapshot.queued > 0 && <p className="toast-more">{snapshot.queued === 1 ? '1 more notification' : `${snapshot.queued} more notifications`}</p>}
     </section>}

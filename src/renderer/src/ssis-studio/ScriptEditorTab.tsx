@@ -7,9 +7,13 @@ import {
   defaultTierBDisplayName,
   defaultTierBTargetFramework,
   formatDotNetTfmLabel,
+  ssisNuGetPackageIdSchema,
+  ssisNuGetPackageVersionSchema,
   type SsisProxyDeliveryMode,
   type SsisRuntimeDeploymentMode,
+  type SsisScriptNuGetPackageRef,
   type SsisScriptScanContractView,
+  type SsisScriptSharedLibraryRef,
   type SsisScriptTier,
   type SsisSharedScriptIndexEntry,
   type SsisSharedScriptUsage
@@ -19,7 +23,9 @@ import type {
   ScriptLangDiagnosticItem,
   SsisScriptEditorFile,
   SsisScriptEditorSession,
-  SsisScriptTierABuildOutcome
+  SsisScriptTierABuildOutcome,
+  SsisScriptVerifyNuGetResult,
+  SsisSolutionCSharpLibraryView
 } from '../../../shared/ssis-studio/script-lang'
 import { useWorkbench } from '../core/WorkbenchContext'
 import { observeResize } from '../core/windows'
@@ -31,6 +37,7 @@ import { typeScale } from '../../../shared/theme/metrics'
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
 import { settingsDocumentOptions } from '../services/documents'
+import PromoteSharedScriptModal from './PromoteSharedScriptModal'
 import ScriptBindingInspector from './ScriptBindingInspector'
 import {
   activeWorkspacesFromSnapshot,
@@ -78,7 +85,21 @@ export type ScriptEditorApi = Pick<
   | 'detachSharedScript'
 > & {
   readonly openScript?: SsisStudioApi['openScript']
+  readonly updateScriptManifestReferences?: SsisStudioApi['updateScriptManifestReferences']
+  readonly createScriptFile?: SsisStudioApi['createScriptFile']
+  readonly listSolutionCSharpLibraries?: SsisStudioApi['listSolutionCSharpLibraries']
+  readonly verifyNuGetPackage?: SsisStudioApi['verifyNuGetPackage']
+  readonly syncScriptWrappers?: SsisStudioApi['syncScriptWrappers']
+  readonly promoteScriptToShared?: SsisStudioApi['promoteScriptToShared']
   readonly confirmClose?: (name: string) => Promise<ApiResult<'save' | 'discard' | 'cancel'>>
+}
+
+export interface ScriptEditorSettingsTarget {
+  readonly projectId?: string
+  readonly packageId: string
+  readonly targetId: string
+  readonly kind: 'scriptTask' | 'scriptComponent'
+  readonly dataFlowTaskId?: string
 }
 
 export interface ScriptEditorTabProps {
@@ -94,6 +115,7 @@ export interface ScriptEditorTabProps {
   readonly sharedUsageSummary?: string
   readonly sharedUsages?: readonly SsisSharedScriptUsage[]
   readonly onOpenPackage?: (pkg: { readonly projectId: string; readonly packageName: string; readonly packageRelativePath: string }) => void
+  readonly onOpenScriptSettings?: (target: ScriptEditorSettingsTarget) => void
   readonly onDetached?: (newSourcePath: string) => void
   readonly sessionStore?: ScriptSessionStore
 }
@@ -126,6 +148,46 @@ function formatTargetSql(version: string): string {
   return version
 }
 
+const newCsFileRegex = /^[A-Za-z_][A-Za-z0-9_.-]{0,60}\.cs$/
+const reservedWindowsNames = new Set([
+  'con', 'prn', 'aux', 'nul',
+  'com1', 'com2', 'com3', 'com4', 'com5', 'com6', 'com7', 'com8', 'com9',
+  'lpt1', 'lpt2', 'lpt3', 'lpt4', 'lpt5', 'lpt6', 'lpt7', 'lpt8', 'lpt9'
+])
+const reservedLegacyWrapperNames = new Set(['bufferwrapper.cs', 'componentwrapper.cs'])
+
+function validateNewCSharpFileName(raw: string, existingFiles: readonly SsisScriptEditorFile[]): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return 'Enter a C# file name (for example, Helper.cs).'
+  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) {
+    return 'File name must be a single file inside the script folder.'
+  }
+  if (!newCsFileRegex.test(trimmed)) {
+    return 'File name must start with a letter or underscore, use letters/digits/._-, and end with .cs.'
+  }
+  const lower = trimmed.toLowerCase()
+  if (lower.endsWith('.g.cs')) {
+    return 'Files ending in .g.cs are reserved for auto-generated wrappers.'
+  }
+  if (reservedLegacyWrapperNames.has(lower)) {
+    return `${trimmed} is reserved for auto-generated SSIS script wrappers.`
+  }
+  const stem = lower.slice(0, lower.indexOf('.'))
+  if (reservedWindowsNames.has(stem)) {
+    return `"${trimmed}" uses a reserved Windows device name.`
+  }
+  if (existingFiles.some(f => !f.isSharedLibrary && f.relativePath.toLowerCase() === lower)) {
+    return `A file named "${trimmed}" already exists in this script.`
+  }
+  return null
+}
+
+function toManifestSharedLibs(session: SsisScriptEditorSession): SsisScriptSharedLibraryRef[] {
+  return session.sharedLibraries.map(lib => ({
+    path: lib.manifestPath ?? lib.rootRelativePath,
+    ...(lib.targetFramework ? { targetFramework: lib.targetFramework } : {})
+  }))
+}
 /**
  * Calm Pro inline Monaco C# editor for SSIS Script Tasks and Script Components.
  * Connects lazily to the isolated `Varia.Ssis.ScriptLangHost` Roslyn `AdhocWorkspace` for live diagnostics,
@@ -149,6 +211,7 @@ export default function ScriptEditorTab({
   sharedUsageSummary,
   sharedUsages,
   onOpenPackage,
+  onOpenScriptSettings,
   onDetached,
   sessionStore
 }: ScriptEditorTabProps) {
@@ -184,6 +247,29 @@ export default function ScriptEditorTab({
   const [contractLoading, setContractLoading] = useState(false)
   const [savingBindings, setSavingBindings] = useState(false)
   const [detaching, setDetaching] = useState(false)
+  const [syncingWrappers, setSyncingWrappers] = useState(false)
+  const [promoteModalOpen, setPromoteModalOpen] = useState(false)
+
+  // Left sidebar inline forms (+ File, + NuGet + Verify, + Lib)
+  const [addFileOpen, setAddFileOpen] = useState(false)
+  const [newFileName, setNewFileName] = useState('')
+  const [addFileError, setAddFileError] = useState('')
+  const [creatingFile, setCreatingFile] = useState(false)
+
+  const [addNugetOpen, setAddNugetOpen] = useState(false)
+  const [nugetId, setNugetId] = useState('')
+  const [nugetVersion, setNugetVersion] = useState('')
+  const [nugetError, setNugetError] = useState('')
+  const [verifyingNuget, setVerifyingNuget] = useState(false)
+  const [verifyResult, setVerifyResult] = useState<SsisScriptVerifyNuGetResult | null>(null)
+  const [updatingRefs, setUpdatingRefs] = useState(false)
+
+  const [addLibOpen, setAddLibOpen] = useState(false)
+  const [availableLibs, setAvailableLibs] = useState<readonly SsisSolutionCSharpLibraryView[]>([])
+  const [loadingLibs, setLoadingLibs] = useState(false)
+  const [selectedLibPath, setSelectedLibPath] = useState('')
+  const [libError, setLibError] = useState('')
+
   const [building, setBuilding] = useState(false)
   const [cursorPos, setCursorPos] = useState<{ line: number; column: number }>({ line: 1, column: 1 })
 
@@ -203,6 +289,20 @@ export default function ScriptEditorTab({
     const ownerSol = (initialSession.projectId ? solutionForProject(wsList, initialSession.projectId) : undefined) ?? snap.workspace
     return ownerSol?.projects ?? emptyProjectList
   }, [initialSession.projectId, workbench.ssisStudio])
+
+  const readOwnerSolutionName = useCallback(() => {
+    const snap = workbench.ssisStudio?.getSnapshot?.()
+    if (!snap) return ''
+    const wsList = activeWorkspacesFromSnapshot(snap)
+    const ownerSol = (initialSession.projectId ? solutionForProject(wsList, initialSession.projectId) : undefined) ?? snap.workspace
+    return ownerSol?.name ?? ''
+  }, [initialSession.projectId, workbench.ssisStudio])
+
+  const workspaceSolutionName = useSyncExternalStore(
+    workbench.ssisStudio?.subscribe ? cb => workbench.ssisStudio.subscribe(cb) : noopSubscribe,
+    readOwnerSolutionName,
+    readOwnerSolutionName
+  )
 
   const storeSharedScripts = useSyncExternalStore(
     workbench.ssisStudio?.subscribe ? cb => workbench.ssisStudio.subscribe(cb) : noopSubscribe,
@@ -512,6 +612,35 @@ export default function ScriptEditorTab({
   const tierBDisplayName = formatDotNetTfmLabel(tierBTargetFramework)
   const hasSdkRef = session.referenceNames.some(name => name.toLowerCase() === 'varia.ssis.scriptsdk.dll')
 
+  const adoptReloadedSession = useCallback((
+    nextSession: SsisScriptEditorSession,
+    options?: { readonly selectFileKey?: string; readonly preserveDirty?: boolean }
+  ) => {
+    const oldKey = recordKeyRef.current
+    const incomingSessionKey = scriptSessionKey(nextSession.projectId, nextSession.sourcePath)
+    let nextKey = oldKey
+    if (incomingSessionKey !== oldKey) {
+      if (workbench.ssisDocuments?.scripts === activeStore) {
+        const rekeyedDoc = workbench.ssisDocuments.rekeyScriptDocument(oldKey, nextSession)
+        nextKey = rekeyedDoc?.scriptKey ?? incomingSessionKey
+      } else {
+        nextKey = activeStore.rekeyDetachedSession(oldKey, nextSession).key
+      }
+      if (mountedRef.current) setActiveScriptKey(nextKey)
+    } else if (workbench.ssisDocuments?.scripts === activeStore) {
+      workbench.ssisDocuments.updateScriptSession(oldKey, nextSession)
+    } else {
+      activeStore.updateSessionInPlace(oldKey, nextSession, { api: resolvedApiRef.current })
+    }
+    if (options?.selectFileKey) {
+      activeStore.setActiveFileKey(nextKey, options.selectFileKey)
+    }
+    if (mountedRef.current) {
+      onSessionChange?.(nextSession)
+      workbench.ssisStudio?.setActiveScriptSession?.(nextSession)
+    }
+  }, [activeStore, onSessionChange, workbench.ssisDocuments, workbench.ssisStudio])
+
   const handleSetTier = useCallback(async (
     nextTier: SsisScriptTier,
     nextDelivery?: SsisProxyDeliveryMode,
@@ -794,6 +923,364 @@ export default function ScriptEditorTab({
     }
   }, [onOpenPackage, workbench.ssisStudio])
 
+  const handleOpenSettings = useCallback(() => {
+    if (!resolvedBindingTarget) return
+    const target: ScriptEditorSettingsTarget = {
+      ...(resolvedBindingTarget.projectId && resolvedBindingTarget.projectId !== resolvedBindingTarget.packageId
+        ? { projectId: resolvedBindingTarget.projectId }
+        : {}),
+      packageId: resolvedBindingTarget.packageId,
+      targetId: resolvedBindingTarget.targetId,
+      kind: session.kind
+    }
+    if (onOpenScriptSettings) {
+      onOpenScriptSettings(target)
+    } else {
+      workbench.ssisStudio?.openScriptTargetSettings?.(target)
+    }
+  }, [resolvedBindingTarget, session.kind, onOpenScriptSettings, workbench.ssisStudio])
+
+  const handleSyncWrappers = useCallback(async () => {
+    if (syncingWrappers || !resolvedBindingTarget || !resolvedApi?.syncScriptWrappers) return
+    setSyncingWrappers(true)
+    try {
+      const projParam = resolvedBindingTarget.projectId && resolvedBindingTarget.projectId !== resolvedBindingTarget.packageId
+        ? { projectId: resolvedBindingTarget.projectId }
+        : {}
+      const res = await resolvedApi.syncScriptWrappers({
+        ...projParam,
+        packageId: resolvedBindingTarget.packageId,
+        targetId: resolvedBindingTarget.targetId
+      })
+      if (!mountedRef.current) return
+      if (!res.ok) {
+        setStatusMessage(res.error)
+        return
+      }
+      if (resolvedApi.openScript) {
+        const oldSessionId = session.sessionId
+        const reopened = await resolvedApi.openScript({
+          ...(session.projectId ? { projectId: session.projectId } : {}),
+          sourcePath: session.sourcePath,
+          scriptName: session.scriptName,
+          ...(session.packageName ? { packageName: session.packageName } : {}),
+          packageId: resolvedBindingTarget.packageId,
+          targetId: resolvedBindingTarget.targetId,
+          kind: session.kind
+        })
+        if (!mountedRef.current) {
+          if (reopened.ok && reopened.value.sessionId !== oldSessionId) {
+            void resolvedApi.closeScriptSession?.({ sessionId: reopened.value.sessionId }).catch(() => {})
+          }
+          return
+        }
+        if (reopened.ok) {
+          adoptReloadedSession(reopened.value, { preserveDirty: true })
+          if (oldSessionId && oldSessionId !== reopened.value.sessionId) {
+            void resolvedApi.closeScriptSession?.({ sessionId: oldSessionId }).catch(() => {})
+          }
+        } else {
+          setStatusMessage(`Wrappers regenerated, but reopening script session failed: ${reopened.error}`)
+          return
+        }
+      }
+      const count = res.value.writtenFiles.length
+      setStatusMessage(count > 0
+        ? `Synced ${count} wrapper ${count === 1 ? 'file' : 'files'} (${res.value.writtenFiles.join(', ')}).`
+        : 'Wrappers are up to date.')
+    } finally {
+      if (mountedRef.current) setSyncingWrappers(false)
+    }
+  }, [syncingWrappers, resolvedBindingTarget, resolvedApi, session, adoptReloadedSession])
+
+  const handlePromoteConfirm = useCallback(async (payload: { readonly sharedName: string; readonly removeLocalFolder: boolean }) => {
+    if (!resolvedBindingTarget || !resolvedApi?.promoteScriptToShared) {
+      return { ok: false, error: 'Promote to Shared Script is unavailable in this session.' }
+    }
+    // Flush & save all dirty Monaco buffers BEFORE copying to shared-scripts/ so zero edits are lost.
+    const savedAll = await activeStore.saveAllDirty(recordKeyRef.current, resolvedApi)
+    if (!savedAll || !mountedRef.current) {
+      return { ok: false, error: 'Could not save unsaved script edits before promoting.' }
+    }
+    const projParam = resolvedBindingTarget.projectId && resolvedBindingTarget.projectId !== resolvedBindingTarget.packageId
+      ? { projectId: resolvedBindingTarget.projectId }
+      : {}
+    const oldSessionId = session.sessionId
+    const res = await resolvedApi.promoteScriptToShared({
+      ...projParam,
+      packageId: resolvedBindingTarget.packageId,
+      targetId: resolvedBindingTarget.targetId,
+      sharedName: payload.sharedName,
+      removeLocalFolder: payload.removeLocalFolder
+    })
+    if (!mountedRef.current) return { ok: false, error: 'Script editor closed.' }
+    if (!res.ok) {
+      return { ok: false, error: res.error, code: res.code }
+    }
+
+    let nextSession: SsisScriptEditorSession
+    if (resolvedApi.openScript) {
+      const reopened = await resolvedApi.openScript({
+        ...(session.projectId ? { projectId: session.projectId } : {}),
+        sourcePath: res.value.newSourcePath,
+        scriptName: payload.sharedName,
+        ...(session.packageName ? { packageName: session.packageName } : {}),
+        packageId: resolvedBindingTarget.packageId,
+        targetId: resolvedBindingTarget.targetId,
+        kind: session.kind
+      })
+      if (!mountedRef.current) {
+        if (reopened.ok && reopened.value.sessionId !== oldSessionId) {
+          void resolvedApi.closeScriptSession?.({ sessionId: reopened.value.sessionId }).catch(() => {})
+        }
+        return { ok: true }
+      }
+      if (!reopened.ok) {
+        setPromoteModalOpen(false)
+        setStatusMessage(`Promoted to ${res.value.newSourcePath}, but reopening the shared script session failed: ${reopened.error}`)
+        void workbench.ssisStudio?.refreshSharedScripts?.()
+        return { ok: true }
+      }
+      nextSession = { ...reopened.value, isLinked: true }
+      if (oldSessionId && oldSessionId !== nextSession.sessionId) {
+        void resolvedApi.closeScriptSession?.({ sessionId: oldSessionId }).catch(() => {})
+      }
+    } else {
+      nextSession = {
+        ...session,
+        sourcePath: res.value.newSourcePath,
+        scriptName: payload.sharedName,
+        isLinked: true
+      }
+    }
+    const nextPrimary = nextSession.files.find(f => !f.isSharedLibrary && !f.readOnly && f.language === 'csharp')
+      ?? nextSession.files[0]
+    adoptReloadedSession(nextSession, {
+      preserveDirty: false,
+      ...(nextPrimary ? { selectFileKey: scriptFileKey(nextPrimary.projectId, nextPrimary.relativePath) } : {})
+    })
+    setPromoteModalOpen(false)
+    void workbench.ssisStudio?.refreshSharedScripts?.()
+    setStatusMessage(`Promoted to shared script: ${res.value.newSourcePath}.`)
+    return { ok: true }
+  }, [resolvedBindingTarget, resolvedApi, activeStore, session, adoptReloadedSession, workbench.ssisStudio, setStatusMessage])
+
+  const handleCreateFile = useCallback(async () => {
+    if (creatingFile || !resolvedApi?.createScriptFile) return
+    const validationErr = validateNewCSharpFileName(newFileName, session.files)
+    if (validationErr) {
+      setAddFileError(validationErr)
+      return
+    }
+    const trimmed = newFileName.trim()
+    setCreatingFile(true)
+    setAddFileError('')
+    try {
+      const res = await resolvedApi.createScriptFile({
+        sessionId: session.sessionId,
+        fileName: trimmed
+      })
+      if (!mountedRef.current) return
+      if (!res.ok) {
+        setAddFileError(res.error)
+        return
+      }
+      adoptReloadedSession(res.value.session, {
+        preserveDirty: true,
+        selectFileKey: scriptFileKey('primary', res.value.createdRelativePath)
+      })
+      setAddFileOpen(false)
+      setNewFileName('')
+      setStatusMessage(`Created ${res.value.createdRelativePath}.`)
+    } finally {
+      if (mountedRef.current) setCreatingFile(false)
+    }
+  }, [creatingFile, resolvedApi, newFileName, session.files, session.sessionId, adoptReloadedSession])
+
+  const handleVerifyNuGet = useCallback(async () => {
+    if (!session.trusted || verifyingNuget || !resolvedApi?.verifyNuGetPackage) return
+    const id = nugetId.trim()
+    const version = nugetVersion.trim()
+    const idCheck = ssisNuGetPackageIdSchema.safeParse(id)
+    if (!idCheck.success) {
+      setNugetError('Enter a valid NuGet package ID (letters, digits, ., _, -).')
+      return
+    }
+    const verCheck = ssisNuGetPackageVersionSchema.safeParse(version)
+    if (!verCheck.success) {
+      setNugetError('Enter a valid NuGet package version (for example, 13.0.3).')
+      return
+    }
+    setNugetError('')
+    setVerifyResult(null)
+    setVerifyingNuget(true)
+    try {
+      const res = await resolvedApi.verifyNuGetPackage({
+        ...(session.projectId ? { projectId: session.projectId } : {}),
+        ...(session.packageId ? { ssisPackageId: session.packageId } : {}),
+        packageId: id,
+        version
+      })
+      if (!mountedRef.current) return
+      if (!res.ok) {
+        setNugetError(res.error)
+        return
+      }
+      setVerifyResult(res.value)
+    } finally {
+      if (mountedRef.current) setVerifyingNuget(false)
+    }
+  }, [session.trusted, session.projectId, session.packageId, verifyingNuget, resolvedApi, nugetId, nugetVersion])
+
+  const applyManifestRefsUpdate = useCallback(async (
+    patch: {
+      readonly packages?: readonly SsisScriptNuGetPackageRef[]
+      readonly sharedLibraries?: readonly SsisScriptSharedLibraryRef[]
+    },
+    successMessage: string
+  ): Promise<boolean> => {
+    if (updatingRefs || !resolvedApi?.updateScriptManifestReferences) return false
+    setUpdatingRefs(true)
+    try {
+      const res = await resolvedApi.updateScriptManifestReferences({
+        sessionId: session.sessionId,
+        ...(patch.packages !== undefined ? { packages: [...patch.packages] } : {}),
+        ...(patch.sharedLibraries !== undefined ? { sharedLibraries: [...patch.sharedLibraries] } : {})
+      })
+      if (!mountedRef.current) return false
+      if (!res.ok) {
+        setStatusMessage(res.error)
+        return false
+      }
+      if (res.value.reloadedSession) {
+        adoptReloadedSession(res.value.reloadedSession, { preserveDirty: true })
+      } else {
+        const updatedSession: SsisScriptEditorSession = {
+          ...sessionRef.current,
+          packages: res.value.packages
+        }
+        adoptReloadedSession(updatedSession, { preserveDirty: true })
+      }
+      setStatusMessage(successMessage)
+      return true
+    } finally {
+      if (mountedRef.current) setUpdatingRefs(false)
+    }
+  }, [updatingRefs, resolvedApi, session.sessionId, adoptReloadedSession, onSessionChange, workbench.ssisStudio])
+
+  const handleAddNuGet = useCallback(async () => {
+    const id = nugetId.trim()
+    const version = nugetVersion.trim()
+    const idCheck = ssisNuGetPackageIdSchema.safeParse(id)
+    if (!idCheck.success) {
+      setNugetError('Enter a valid NuGet package ID (letters, digits, ., _, -).')
+      return
+    }
+    const verCheck = ssisNuGetPackageVersionSchema.safeParse(version)
+    if (!verCheck.success) {
+      setNugetError('Enter a valid NuGet package version (for example, 13.0.3).')
+      return
+    }
+    const currentPackages = session.packages ?? []
+    if (currentPackages.some(p => p.id.toLowerCase() === id.toLowerCase())) {
+      setNugetError(`NuGet package "${id}" is already referenced.`)
+      return
+    }
+    setNugetError('')
+    const ok = await applyManifestRefsUpdate(
+      { packages: [...currentPackages, { id, version }] },
+      `Added NuGet reference ${id} ${version} (restores on ${session.tier === 'tierB' ? 'Build Proxy' : 'Build Script'}).`
+    )
+    if (ok && mountedRef.current) {
+      setAddNugetOpen(false)
+      setNugetId('')
+      setNugetVersion('')
+      setVerifyResult(null)
+    }
+  }, [nugetId, nugetVersion, session.packages, session.tier, applyManifestRefsUpdate])
+
+  const handleRemoveNuGet = useCallback(async (idToRemove: string) => {
+    const currentPackages = session.packages ?? []
+    const nextPackages = currentPackages.filter(p => p.id.toLowerCase() !== idToRemove.toLowerCase())
+    await applyManifestRefsUpdate(
+      { packages: nextPackages },
+      `Removed NuGet reference ${idToRemove}.`
+    )
+  }, [session.packages, applyManifestRefsUpdate])
+
+  const handleOpenAddLib = useCallback(async () => {
+    if (addLibOpen) {
+      setAddLibOpen(false)
+      return
+    }
+    setAddNugetOpen(false)
+    setAddFileOpen(false)
+    setAddLibOpen(true)
+    setLibError('')
+    if (!resolvedApi?.listSolutionCSharpLibraries) {
+      setAvailableLibs([])
+      return
+    }
+    setLoadingLibs(true)
+    try {
+      const res = await resolvedApi.listSolutionCSharpLibraries({
+        ...(session.projectId ? { projectId: session.projectId } : {}),
+        ...(session.packageId ? { packageId: session.packageId } : {})
+      })
+      if (!mountedRef.current) return
+      if (!res.ok) {
+        setLibError(res.error)
+        setAvailableLibs([])
+        return
+      }
+      const existingPaths = new Set(
+        session.sharedLibraries.map(l => (l.manifestPath ?? l.rootRelativePath).replace(/\\/g, '/').toLowerCase())
+      )
+      const filtered = res.value.libraries.filter(
+        lib => !existingPaths.has(lib.relativePath.replace(/\\/g, '/').toLowerCase())
+          && !existingPaths.has(lib.directoryRelativePath.replace(/\\/g, '/').toLowerCase())
+      )
+      setAvailableLibs(filtered)
+      setSelectedLibPath(filtered[0]?.relativePath ?? '')
+    } finally {
+      if (mountedRef.current) setLoadingLibs(false)
+    }
+  }, [addLibOpen, resolvedApi, session.projectId, session.packageId, session.sharedLibraries])
+
+  const handleAddSharedLib = useCallback(async () => {
+    if (!selectedLibPath) return
+    const chosen = availableLibs.find(l => l.relativePath === selectedLibPath)
+    if (!chosen) return
+    const currentLibs = toManifestSharedLibs(session)
+    const nextLibs: SsisScriptSharedLibraryRef[] = [
+      ...currentLibs,
+      {
+        path: chosen.relativePath,
+        ...(chosen.targetFramework ? { targetFramework: chosen.targetFramework } : {})
+      }
+    ]
+    const ok = await applyManifestRefsUpdate(
+      { sharedLibraries: nextLibs },
+      `Linked shared library ${chosen.name} (Roslyn F12 active).`
+    )
+    if (ok && mountedRef.current) {
+      setAddLibOpen(false)
+      setSelectedLibPath('')
+    }
+  }, [selectedLibPath, availableLibs, session, applyManifestRefsUpdate])
+
+  const handleRemoveSharedLib = useCallback(async (libProjectId: string, libName: string) => {
+    const remaining = session.sharedLibraries
+      .filter(l => l.projectId !== libProjectId)
+      .map(l => ({
+        path: l.manifestPath ?? l.rootRelativePath,
+        ...(l.targetFramework ? { targetFramework: l.targetFramework } : {})
+      }))
+    await applyManifestRefsUpdate(
+      { sharedLibraries: remaining },
+      `Unlinked shared library ${libName}.`
+    )
+  }, [session.sharedLibraries, applyManifestRefsUpdate])
   const flushPendingUpdateRef = useRef(flushPendingUpdate)
   flushPendingUpdateRef.current = flushPendingUpdate
   const handleGoToDefinitionRef = useRef(handleGoToDefinition)
@@ -1148,6 +1635,43 @@ export default function ScriptEditorTab({
       </div>
 
       <div className="ssis-script-actions">
+        {resolvedBindingTarget && <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          title={session.kind === 'scriptComponent'
+            ? 'Jump back to Script Component Settings in the Data Flow Designer'
+            : 'Jump back to Script Task Settings in the Control Flow Designer'}
+          onClick={handleOpenSettings}
+        >
+          <Icon name="settings-gear" />
+          <span>{session.kind === 'scriptComponent' ? 'Component Settings…' : 'Task Settings…'}</span>
+        </button>}
+
+        {!effectiveIsLinked && resolvedBindingTarget && resolvedApi?.promoteScriptToShared && <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          disabled={building || switchingTier || syncingWrappers}
+          title="Promote this package-local script into shared-scripts/ so multiple packages can reuse it"
+          onClick={() => setPromoteModalOpen(true)}
+        >
+          <Icon name="folder-library" />
+          <span>Promote…</span>
+        </button>}
+
+        {resolvedBindingTarget && resolvedApi?.syncScriptWrappers && <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          disabled={syncingWrappers || building || switchingTier}
+          title="Regenerate strongly-typed *.g.cs wrapper files from current package variables and pipeline columns"
+          onClick={() => { void handleSyncWrappers() }}
+        >
+          <Icon name="sync" spin={syncingWrappers} />
+          <span>{syncingWrappers ? 'Syncing…' : 'Sync Wrappers'}</span>
+        </button>}
+
         {effectiveIsLinked && <button
           type="button"
           className="ui-button"
@@ -1249,8 +1773,66 @@ export default function ScriptEditorTab({
         <div className="ssis-script-files-section">
           <div className="ssis-script-files-heading">
             <Icon name="folder-opened" />
-            <span>{session.scriptName}</span>
+            <span className="ssis-script-heading-label">{session.scriptName}</span>
+            {resolvedApi?.createScriptFile && <button
+              type="button"
+              className="ssis-script-head-btn"
+              aria-label="Add C# file"
+              title="Create a new .cs source file in this script folder"
+              onClick={() => {
+                setAddFileOpen(prev => !prev)
+                setAddNugetOpen(false)
+                setAddLibOpen(false)
+                setAddFileError('')
+              }}
+            >
+              <Icon name="add" />
+              <span>File</span>
+            </button>}
           </div>
+          {addFileOpen && <form
+            className="ssis-script-inline-card"
+            onSubmit={event => {
+              event.preventDefault()
+              void handleCreateFile()
+            }}
+          >
+            <input
+              type="text"
+              className="ui-field ssis-ed-mono"
+              aria-label="New C# file name"
+              placeholder="Helper.cs"
+              value={newFileName}
+              maxLength={64}
+              autoFocus
+              disabled={creatingFile}
+              onChange={event => {
+                setNewFileName(event.target.value)
+                if (addFileError) setAddFileError('')
+              }}
+              onKeyDown={event => {
+                if (event.key === 'Escape') {
+                  setAddFileOpen(false)
+                  setAddFileError('')
+                }
+              }}
+            />
+            {addFileError && <div className="ssis-script-inline-err" role="alert">{addFileError}</div>}
+            <div className="ssis-script-inline-actions">
+              <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                disabled={creatingFile}
+                onClick={() => { setAddFileOpen(false); setAddFileError('') }}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="ui-button primary" disabled={creatingFile || !newFileName.trim()}>
+                {creatingFile ? 'Creating…' : 'Create'}
+              </button>
+            </div>
+          </form>}
           {primaryFiles.map(file => {
             const key = scriptFileKey(file.projectId, file.relativePath)
             const selected = activeKey === key
@@ -1275,6 +1857,213 @@ export default function ScriptEditorTab({
               {counts && counts.errors === 0 && counts.warnings > 0 && <span className="ssis-script-file-count is-warn">{counts.warnings}</span>}
             </button>
           })}
+        </div>
+
+        <div className="ssis-script-files-section" aria-label="Script references">
+          <div className="ssis-script-files-heading">
+            <Icon name="references" />
+            <span className="ssis-script-heading-label">References</span>
+            {resolvedApi?.updateScriptManifestReferences && <div className="ssis-script-head-actions">
+              <button
+                type="button"
+                className="ssis-script-head-btn"
+                aria-label="Add NuGet package"
+                title="Add a NuGet package reference (restores at build time via dotnet restore)"
+                disabled={updatingRefs}
+                onClick={() => {
+                  setAddNugetOpen(prev => !prev)
+                  setAddLibOpen(false)
+                  setAddFileOpen(false)
+                  setNugetError('')
+                  setVerifyResult(null)
+                }}
+              >
+                + NuGet
+              </button>
+              <button
+                type="button"
+                className="ssis-script-head-btn"
+                aria-label="Link shared library"
+                title="Link a solution-local C# library (.csproj) with live Roslyn F12 support"
+                disabled={updatingRefs}
+                onClick={() => { void handleOpenAddLib() }}
+              >
+                + Lib
+              </button>
+            </div>}
+          </div>
+
+          {addNugetOpen && <form
+            className="ssis-script-inline-card"
+            onSubmit={event => {
+              event.preventDefault()
+              void handleAddNuGet()
+            }}
+          >
+            <input
+              type="text"
+              className="ui-field ssis-ed-mono"
+              aria-label="NuGet package ID"
+              placeholder="Package ID (e.g. CsvHelper)"
+              value={nugetId}
+              maxLength={128}
+              disabled={updatingRefs}
+              onChange={event => {
+                setNugetId(event.target.value)
+                setNugetError('')
+                setVerifyResult(null)
+              }}
+            />
+            <input
+              type="text"
+              className="ui-field ssis-ed-mono"
+              aria-label="NuGet package version"
+              placeholder="Version (e.g. 33.0.1)"
+              value={nugetVersion}
+              maxLength={64}
+              disabled={updatingRefs}
+              onChange={event => {
+                setNugetVersion(event.target.value)
+                setNugetError('')
+                setVerifyResult(null)
+              }}
+            />
+            {verifyResult && <div
+              className={`ssis-ref-verify-banner ${verifyResult.ok && verifyResult.exists
+                ? ((session.tier === 'tierA' && verifyResult.tierACompatible === false)
+                  || (session.tier === 'tierB' && verifyResult.tierBCompatible === false)
+                  || verifyResult.warning
+                  ? 'warn'
+                  : 'ok')
+                : 'err'}`}
+              role="status"
+            >
+              <Icon name={verifyResult.ok && verifyResult.exists ? 'check' : 'warning'} />
+              <span>
+                {verifyResult.ok && verifyResult.exists
+                  ? `Verified ${verifyResult.packageId} ${verifyResult.version}${verifyResult.targetFrameworks.length > 0 ? ` (${verifyResult.targetFrameworks.slice(0, 3).join(', ')})` : ''}${verifyResult.warning ? ` — ${verifyResult.warning}` : ''}`
+                  : (verifyResult.error ?? (verifyResult.latestStableVersion
+                    ? `Version not found. Latest stable: ${verifyResult.latestStableVersion}`
+                    : 'Package verification failed.'))}
+              </span>
+            </div>}
+            {nugetError && <div className="ssis-script-inline-err" role="alert">{nugetError}</div>}
+            <div className="ssis-script-inline-actions">
+              {resolvedApi?.verifyNuGetPackage && <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                disabled={!session.trusted || verifyingNuget || updatingRefs || !nugetId.trim() || !nugetVersion.trim()}
+                title={session.trusted
+                  ? 'Verify package version and TFM compatibility against NuGet.org'
+                  : 'Verify requires Trusted Mode. Offline Add works anytime.'}
+                onClick={() => { void handleVerifyNuGet() }}
+              >
+                {verifyingNuget ? 'Verifying…' : 'Verify'}
+              </button>}
+              <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                disabled={updatingRefs}
+                onClick={() => { setAddNugetOpen(false); setNugetError(''); setVerifyResult(null) }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="ui-button primary"
+                disabled={updatingRefs || !nugetId.trim() || !nugetVersion.trim()}
+              >
+                Add
+              </button>
+            </div>
+          </form>}
+
+          {addLibOpen && <div className="ssis-script-inline-card">
+            {loadingLibs ? <span className="ssis-ed-hint">Scanning solution C# libraries…</span>
+              : availableLibs.length === 0 ? <span className="ssis-ed-hint">No additional solution C# libraries (.csproj) found.</span>
+                : <select
+                  className="ui-field ssis-ed-mono"
+                  aria-label="Shared C# library"
+                  value={selectedLibPath}
+                  disabled={updatingRefs}
+                  onChange={event => setSelectedLibPath(event.target.value)}
+                >
+                  {availableLibs.map(lib => <option key={lib.relativePath} value={lib.relativePath}>
+                    {lib.relativePath}{lib.targetFramework ? ` (${lib.targetFramework})` : ''}
+                  </option>)}
+                </select>}
+            {libError && <div className="ssis-script-inline-err" role="alert">{libError}</div>}
+            <div className="ssis-script-inline-actions">
+              <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                disabled={updatingRefs}
+                onClick={() => { setAddLibOpen(false); setLibError('') }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="ui-button primary"
+                disabled={updatingRefs || loadingLibs || !selectedLibPath}
+                onClick={() => { void handleAddSharedLib() }}
+              >
+                Link
+              </button>
+            </div>
+          </div>}
+
+          {(session.packages ?? []).map(pkg => <div
+            key={`nuget:${pkg.id.toLowerCase()}`}
+            className="ssis-script-ref-row"
+            title={`${pkg.id} ${pkg.version} — NuGet (build-time dotnet restore)`}
+          >
+            <span className="ssis-script-file-ico is-nuget" aria-hidden="true"><Icon name="package" /></span>
+            <span className="ssis-script-file-name ssis-ed-mono">{pkg.id}</span>
+            <span className="ssis-script-file-tag is-nuget" title="Build-time dotnet restore">{pkg.version}</span>
+            {resolvedApi?.updateScriptManifestReferences && <button
+              type="button"
+              className="ssis-script-ref-rm"
+              aria-label={`Remove NuGet package ${pkg.id}`}
+              title={`Remove ${pkg.id}`}
+              disabled={updatingRefs}
+              onClick={() => { void handleRemoveNuGet(pkg.id) }}
+            >
+              <Icon name="close" />
+            </button>}
+          </div>)}
+
+          {session.sharedLibraries.map(lib => <div
+            key={`lib:${lib.projectId}`}
+            className="ssis-script-ref-row"
+            title={`${lib.manifestPath ?? lib.rootRelativePath} — Shared Library (Roslyn F12)`}
+          >
+            <span className="ssis-script-file-ico is-lib" aria-hidden="true"><Icon name="link" /></span>
+            <span className="ssis-script-file-name ssis-ed-mono">{lib.name}</span>
+            <span className="ssis-script-file-tag is-lib" title="Roslyn F12 Linked">Lib</span>
+            {resolvedApi?.updateScriptManifestReferences && <button
+              type="button"
+              className="ssis-script-ref-rm"
+              aria-label={`Remove shared library ${lib.name}`}
+              title={`Unlink ${lib.name}`}
+              disabled={updatingRefs}
+              onClick={() => { void handleRemoveSharedLib(lib.projectId, lib.name) }}
+            >
+              <Icon name="close" />
+            </button>}
+          </div>)}
+
+          <div
+            className="ssis-script-ref-row is-readonly"
+            title={`Allowlisted SSIS & BCL metadata references (${session.referenceCount})`}
+          >
+            <span className="ssis-script-file-ico" aria-hidden="true"><Icon name="shield" /></span>
+            <span className="ssis-script-file-name">SSIS &amp; BCL ({session.referenceCount})</span>
+            <span className="ssis-script-file-tag">ref</span>
+          </div>
         </div>
 
         {sharedGroups.length > 0 && <div className="ssis-script-files-section">
@@ -1500,5 +2289,17 @@ export default function ScriptEditorTab({
         />
       </div>
     </div>
+
+    {promoteModalOpen && <PromoteSharedScriptModal
+      scriptName={session.scriptName}
+      kind={session.kind}
+      packageName={session.packageName}
+      sourcePath={session.sourcePath}
+      solutionName={workspaceSolutionName || undefined}
+      defaultSharedName={session.scriptName.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64) || 'SharedScript'}
+      existingSharedNames={storeSharedScripts.map(s => s.name)}
+      onPromote={handlePromoteConfirm}
+      onClose={() => setPromoteModalOpen(false)}
+    />}
   </section>
 }

@@ -1,5 +1,5 @@
 // Reusable PixiJS canvas surface shared by Control Flow and Event Handlers tabs (PR 3A).
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ssisExecutableKinds, type SsisCanvasLayoutDto, type SsisExecutableDto, type SsisExecutableKind, type SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
 import { parseExtensionTaskDragPayload, type SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
 import {
@@ -17,12 +17,15 @@ import type { SsisCanvasTarget } from '../../menus/targets'
 import { useMenuTarget } from '../../menus/useMenuTarget'
 import type { Camera } from '../../plans/geometry'
 import {
+  CONTAINER_HEADER_HEIGHT,
   buildControlFlowScene,
   findContainerAtPoint,
+  findSiblingExecutableNames,
   type ControlFlowScene,
   type DragReparentTarget,
   type Point
 } from './ControlFlowGraph'
+import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
 import Minimap, { type MinimapCameraSource } from './Minimap'
 import type { SsisCanvasColors, SsisCanvasEngine } from './SsisCanvasEngine'
 import {
@@ -74,6 +77,10 @@ export interface ControlFlowCanvasViewProps {
   readonly canvasHandleRef?: React.MutableRefObject<ControlFlowCanvasHandle | null>
   readonly active?: boolean
   readonly emptyMessage?: string
+  readonly renamingNodeId?: string | null
+  readonly onCommitRename?: (nodeId: string, nextName: string) => void
+  readonly onCancelRename?: () => void
+  readonly topHud?: ReactNode
 }
 
 /** Lightweight zoom percentage leaf that re-renders ONLY when rounded zoom % changes (zero re-renders on pan, M-01). */
@@ -163,7 +170,11 @@ export default function ControlFlowCanvasView({
   onCameraLiveChanged,
   canvasHandleRef,
   active = true,
-  emptyMessage
+  emptyMessage,
+  renamingNodeId = null,
+  onCommitRename,
+  onCancelRename,
+  topHud
 }: ControlFlowCanvasViewProps) {
   const { platform, gestures } = useWorkbench()
   const palette = useSsisCanvasColors()
@@ -203,6 +214,7 @@ export default function ControlFlowCanvasView({
   const [failed, setFailed] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
   const [dropActive, setDropActive] = useState(false)
+  const [engineReadyTick, setEngineReadyTick] = useState(0)
 
   const scene: ControlFlowScene = useMemo(
     () => buildControlFlowScene(executables, precedenceConstraints, layout, scopeKey),
@@ -222,6 +234,7 @@ export default function ControlFlowCanvasView({
     heatMapMetrics,
     portabilityTiers,
     resolveTaskIcon,
+    renamingNodeId,
     interactionMode,
     onSelectNodes,
     onSelectConstraint,
@@ -248,6 +261,7 @@ export default function ControlFlowCanvasView({
     heatMapMetrics,
     portabilityTiers,
     resolveTaskIcon,
+    renamingNodeId,
     interactionMode,
     onSelectNodes,
     onSelectConstraint,
@@ -319,7 +333,8 @@ export default function ControlFlowCanvasView({
             nodeId: node.id,
             multiSelected: selNodes.size > 1,
             disabled: node.executable.disabled,
-            collapsed: node.collapsed
+            collapsed: node.collapsed,
+            isScript: node.executable.kind === 'ScriptTask'
           } satisfies SsisCanvasTarget
         }
       }
@@ -353,7 +368,8 @@ export default function ControlFlowCanvasView({
           nodeId: node.id,
           multiSelected: selNodes.size > 1,
           disabled: node.executable.disabled,
-          collapsed: node.collapsed
+          collapsed: node.collapsed,
+          isScript: node.executable.kind === 'ScriptTask'
         } satisfies SsisCanvasTarget
       }
     }
@@ -382,6 +398,66 @@ export default function ControlFlowCanvasView({
     } satisfies SsisCanvasTarget
   })
 
+  const setSurfaceRef = useCallback((el: HTMLDivElement | null) => {
+    hostRef.current = el
+    menuTargetRef(el)
+  }, [menuTargetRef])
+
+  const restoreCanvasFocus = useCallback(() => {
+    hostRef.current?.focus({ preventScroll: true })
+  }, [])
+
+  const renameTarget = useMemo<CanvasInlineRenameTarget | null>(() => {
+    if (!active || failed || !renamingNodeId) return null
+    const node = scene.nodeById.get(renamingNodeId)
+    if (!node) return null
+    const worldRect = node.isContainer
+      ? (() => {
+        const hdrH = node.collapsed ? node.height : CONTAINER_HEADER_HEIGHT
+        return {
+          x: node.x + 30,
+          y: node.y + Math.round((hdrH - 22) / 2),
+          width: Math.max(120, (node.collapseButtonRect?.x ?? (node.x + node.width - 10)) - (node.x + 36)),
+          height: 22
+        }
+      })()
+      : {
+        x: node.x + 42,
+        y: node.y + 11,
+        width: Math.max(120, node.width - 52),
+        height: 22
+      }
+    return {
+      id: node.id,
+      initialName: node.executable.objectName,
+      ariaLabel: 'Executable name',
+      worldRect,
+      existingSiblingNames: findSiblingExecutableNames(executables, node.id)
+    }
+  }, [active, failed, renamingNodeId, scene, executables])
+
+  // Clear stale rename target if the node disappears from the active scene (e.g., deleted or scope changed).
+  useEffect(() => {
+    if (active && renamingNodeId && !scene.nodeById.has(renamingNodeId)) {
+      onCancelRename?.()
+    }
+  }, [active, renamingNodeId, scene, onCancelRename])
+
+  // Safe-margin minimal auto-pan once per rename session before first paint (zero 1-frame flash).
+  const pannedRenameIdRef = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (!active || failed || !renamingNodeId) {
+      pannedRenameIdRef.current = null
+      return
+    }
+    if (pannedRenameIdRef.current === renamingNodeId) return
+    const eng = engineRef.current
+    if (!eng || !eng.isReady() || !renameTarget) return
+    pannedRenameIdRef.current = renamingNodeId
+    const nextCam = computeSafeRenamePan(renameTarget.worldRect, eng.getCamera(), eng.getViewportSize())
+    if (nextCam) eng.setCamera(nextCam, true)
+  }, [active, failed, renamingNodeId, renameTarget, engineReadyTick])
+
   // M-02: Mount PixiJS SsisCanvasEngine ONCE per canvas view (never destroy/recreate WebGL on scopeKey or sub-tab switch!).
   useEffect(() => {
     const element = hostRef.current
@@ -406,6 +482,8 @@ export default function ControlFlowCanvasView({
         heatMapMetrics: cur.heatMapMetrics,
         portabilityTiers: cur.portabilityTiers,
         resolveTaskIcon: cur.resolveTaskIcon,
+        renamingNodeId: cur.renamingNodeId,
+        fitTopInset: 48,
         ...(restoredCamera ? { camera: restoredCamera } : {}),
         interactionMode: cur.interactionMode,
         platform,
@@ -432,6 +510,7 @@ export default function ControlFlowCanvasView({
         onInitialized: () => {
           const eng = engineRef.current
           if (!eng) return
+          if (!disposed) setEngineReadyTick(t => t + 1)
           if (pendingZoomToFitRef.current) {
             pendingZoomToFitRef.current = false
             eng.zoomToFit(false)
@@ -509,7 +588,7 @@ export default function ControlFlowCanvasView({
 
   useEffect(() => {
     const eng = engineRef.current
-    eng?.update(scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, undefined, heatMapMetrics, portabilityTiers)
+    eng?.update(scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, undefined, heatMapMetrics, portabilityTiers, renamingNodeId)
     if (eng && eng.isReady()) {
       if (pendingZoomToFitRef.current) {
         pendingZoomToFitRef.current = false
@@ -530,7 +609,7 @@ export default function ControlFlowCanvasView({
         }
       }
     }
-  }, [scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, heatMapMetrics, portabilityTiers])
+  }, [scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, heatMapMetrics, portabilityTiers, renamingNodeId])
 
   useEffect(() => {
     engineRef.current?.colors(palette)
@@ -589,7 +668,6 @@ export default function ControlFlowCanvasView({
   const handleMinimapNavigate = useCallback((nextCam: Camera) => { engineRef.current?.setCamera(nextCam, true) }, [])
 
   return <div
-    ref={menuTargetRef}
     className={`ssis-canvas-shell${dropActive ? ' is-drop-active' : ''}`}
     data-ssis-canvas="true"
     onKeyDown={event => {
@@ -605,9 +683,6 @@ export default function ControlFlowCanvasView({
         latestRef.current.onSelectNodes(new Set())
         latestRef.current.onSelectConstraint(null)
       }
-    }}
-    onContextMenuCapture={event => {
-      lastPointerRef.current = { x: event.clientX, y: event.clientY }
     }}
     onDragOver={event => {
       if (
@@ -679,12 +754,27 @@ export default function ControlFlowCanvasView({
     }}
   >
     <div
-      ref={hostRef}
+      ref={setSurfaceRef}
       className="ssis-canvas-surface"
       tabIndex={0}
       role="application"
       aria-label="SSIS Control Flow Canvas"
+      onContextMenuCapture={event => {
+        lastPointerRef.current = { x: event.clientX, y: event.clientY }
+      }}
     />
+
+    {active && !failed && topHud && <div className="ssis-canvas-hud-top">
+      {topHud}
+    </div>}
+
+    {active && !failed && renameTarget && onCommitRename && onCancelRename && <CanvasInlineRename
+      target={renameTarget}
+      cameraSource={cameraSource}
+      onCommit={onCommitRename}
+      onCancel={onCancelRename}
+      restoreFocus={restoreCanvasFocus}
+    />}
 
     {failed && <div className="ssis-canvas-fallback" role="alert">
       <Icon name="warning" />
@@ -739,6 +829,7 @@ export default function ControlFlowCanvasView({
       cameraSource={cameraSource}
       selectedNodes={selectedNodes}
       colors={palette}
+      active={active}
       onNavigate={handleMinimapNavigate}
     />}
   </div>
