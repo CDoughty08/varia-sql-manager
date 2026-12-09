@@ -3296,9 +3296,9 @@ export default function PackageDesignerTab({
 
       <button
         type="button"
-        className={`ui-button${propertiesOpen ? ' is-pressed' : ''}`}
-        data-control-variant="secondary"
+        className={`ui-button icon-button${propertiesOpen ? ' is-active' : ''}`}
         aria-pressed={propertiesOpen}
+        aria-label="Toggle Properties"
         title="Toggle Properties pane (F4)"
         onClick={() => {
           if (propertiesOpen) ssisDocuments?.properties.requestClose()
@@ -3306,7 +3306,6 @@ export default function PackageDesignerTab({
         }}
       >
         <Icon name="list-tree" />
-        <span>Properties</span>
       </button>
 
       <button

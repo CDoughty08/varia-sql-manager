@@ -536,7 +536,7 @@ const watchdog = setTimeout(() => {
 try {
   const fixture = await scaffoldMultiProjectSolution(workspaceDir)
   const secondaryFixture = await scaffoldSecondarySolution(join(workspaceDir, 'secondary'))
-  const dtsxBeforeBuild = await readFile(fixture.dtsxPath, 'utf8')
+  let dtsxBeforeBuild = await readFile(fixture.dtsxPath, 'utf8')
 
   application = await electron.launch(launchOptions)
   page = await application.firstWindow()
@@ -738,6 +738,36 @@ try {
   expect(secretContained).toBe(true)
   await secretCancelBtn.click()
 
+  // Verify default right-dock Properties pane, Project.params Protection Level pill, and .dtproj edit/save/reload.
+  const propsPane = ssisPane(page, 'properties')
+  await expect(propsPane).toBeVisible()
+  const protectionPill = page.getByRole('button', { name: /Protection Level: DontSaveSensitive/ })
+  await expect(protectionPill).toBeVisible()
+  await protectionPill.click()
+  const projDescInput = propsPane.getByRole('textbox', { name: 'Description', exact: true })
+  await expect(projDescInput).toBeVisible({ timeout: 15_000 })
+  await expect(propsPane.getByRole('combobox', { name: 'TargetServerVersion', exact: true })).toHaveValue('SQLServer2022')
+  if (process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR) {
+    await page.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-project-dark.png') })
+  }
+  await projDescInput.fill('Updated SalesEtl project description')
+  await projDescInput.press('Enter')
+  const propsSaveBtn = propsPane.getByRole('button', { name: 'Save', exact: true })
+  await expect(propsSaveBtn).toBeVisible()
+  await propsSaveBtn.click()
+  await expect(propsSaveBtn).toBeHidden({ timeout: 15_000 })
+  expect(await readFile(join(workspaceDir, 'SalesEtl', 'SalesEtl.dtproj'), 'utf8')).toContain('Updated SalesEtl project description')
+
+  // Verify F4 and Alt+Enter reopen the right-dock Properties pane after closing it.
+  await propsPane.getByRole('button', { name: 'Close Properties', exact: true }).click()
+  await expect(propsPane).toBeHidden()
+  await page.keyboard.press('F4')
+  await expect(propsPane).toBeVisible()
+  await propsPane.getByRole('button', { name: 'Close Properties', exact: true }).click()
+  await expect(propsPane).toBeHidden()
+  await page.keyboard.press('Alt+Enter')
+  await expect(propsPane).toBeVisible()
+
   // Return to the Solution Overview tab in shared WorkbenchEditorArea TabShelves and open Scoped Package Variables.
   const overviewTab = ssisDocumentTab(page, /Overview/).first()
   await overviewTab.click()
@@ -809,7 +839,29 @@ try {
   await lineageInspector.getByRole('tab', { name: /Diagnostics/ }).click()
   await expect(lineageInspector.getByRole('tab', { name: /Diagnostics/ })).toHaveAttribute('aria-selected', 'true')
   await lineageInspector.getByRole('tab', { name: /Column Lineage/ }).click()
-  console.log('SSIS Studio smoke [5/12]: PixiJS Control Flow, Data Flow, Column Lineage & Schema Propagation surface verified.')
+  // Verify Data Flow right dock pairs Properties | Column Lineage as tabs that can switch cleanly and support split/popout.
+  const propsRightTab = ssisPaneTab(page, 'properties')
+  const lineageRightTab = ssisPaneTab(page, 'columnLineage')
+  await expect(propsRightTab).toBeVisible()
+  await expect(lineageRightTab).toBeVisible()
+  if (process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR) {
+    await page.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-dataflow-dark.png') })
+    await page.evaluate(() => window.varia.setThemePreference({ mode: 'light' }))
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('light', { timeout: 10_000 })
+    await page.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-dataflow-light.png') })
+    await page.evaluate(() => window.varia.setThemePreference({ mode: 'dark' }))
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.themeType)).toBe('dark', { timeout: 10_000 })
+  }
+  await propsRightTab.click()
+  await expect(propsPane).toBeVisible()
+  await expect(propsPane.getByRole('combobox', { name: 'Inspected SSIS object', exact: true }).locator('option:checked')).toContainText('Load Sales Data (Data Flow Task)')
+  await lineageRightTab.click()
+  await expect(lineageInspector).toBeVisible()
+  // Toggle Column Lineage off via the Data Flow toolbar button so only Properties remains in the right dock.
+  await dfToolbar.getByRole('button', { name: 'Toggle Column Lineage Panel', exact: true }).click()
+  await expect(lineageRightTab).toBeHidden()
+  await expect(propsPane).toBeVisible()
+  console.log('SSIS Studio smoke [5/12]: PixiJS Control Flow, Data Flow, shared Properties | Column Lineage right dock & Schema Propagation verified.')
 
   // 6. Solution Library (Linked Shared Scripts & Blueprints), Native Execute SQL Editor, Offline Linter Problems & Timeline/Heat Map controls.
   await designTabs.getByRole('tab', { name: 'Control Flow', exact: true }).click()
@@ -889,11 +941,60 @@ try {
   await expect(execSqlDialog.getByLabel('Command Timeout Seconds', { exact: true })).toBeVisible()
   await expect(execSqlDialog.getByRole('group', { name: 'Execution options' })).toBeVisible()
   await expect(execSqlDialog.locator('.monaco-editor').first()).toBeVisible()
+  // Verify SsisEditorModal keeps its Properties Grid toggle backed by the shared SsisPropertyGrid.
+  await execSqlDialog.getByRole('button', { name: 'Properties Grid', exact: true }).click()
+  const modalGridDialog = execSqlWin.getByRole('dialog', { name: /Properties/ })
+  await expect(modalGridDialog.getByRole('searchbox', { name: 'Search properties', exact: true })).toBeVisible()
+  await expect(modalGridDialog.getByRole('button', { name: 'Categorized', exact: true })).toBeVisible()
+  await expect(modalGridDialog.getByRole('button', { name: 'Alphabetical', exact: true })).toBeVisible()
+  await modalGridDialog.getByRole('button', { name: 'Native View', exact: true }).click()
   await clickToClose(execSqlDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(execSqlWin, /Execute SQL Task/)
+
+  // Verify Multi-Select batch edit (Ctrl+A selects all tasks) as a single undoable snapshot.
+  await cfCanvasHost.focus()
+  await page.keyboard.press('ControlOrMeta+a')
+  await expect(propsPane.getByRole('combobox', { name: 'Inspected SSIS object', exact: true }).locator('option:checked')).toContainText('Multi-select')
+  if (process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR) {
+    await page.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-multiselect-dark.png') })
+  }
+  const multiDelaySelect = propsPane.getByRole('combobox', { name: 'DelayValidation', exact: true })
+  await multiDelaySelect.selectOption('True')
+  await expect(multiDelaySelect).toHaveValue('True')
+  await cfToolbar.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect(multiDelaySelect).toHaveValue('False')
+
   // Undo both the inline rename and the temporary inserted task so LoadSales.dtsx stays logically clean.
   await cfToolbar.getByRole('button', { name: 'Undo', exact: true }).click()
   await cfToolbar.getByRole('button', { name: 'Undo', exact: true }).click()
+
+  // Verify Control Flow background click inspects active Package root, edits MaximumErrorCount, Undo/Redo, and Ctrl+S save.
+  await cfCanvasHost.focus()
+  await page.keyboard.press('Escape')
+  await expect(propsPane.getByRole('combobox', { name: 'Inspected SSIS object', exact: true }).locator('option:checked')).toContainText('LoadSales (Package)')
+  const maxErrInput = propsPane.getByRole('textbox', { name: 'MaximumErrorCount', exact: true })
+  await expect(maxErrInput).toBeVisible()
+  if (process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR) {
+    await page.screenshot({ path: join(process.env.VARIA_SSIS_PROPS_SCREENSHOT_DIR, 'ssis-properties-package-dark.png') })
+  }
+  await maxErrInput.fill('7')
+  await maxErrInput.press('Enter')
+  await expect(maxErrInput).toHaveValue('7')
+  await cfToolbar.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect(maxErrInput).toHaveValue('1')
+  await cfToolbar.getByRole('button', { name: 'Redo', exact: true }).click()
+  await expect(maxErrInput).toHaveValue('7')
+  await cfCanvasHost.focus()
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect(cfToolbar.getByText('.dtsx Clean', { exact: true })).toBeVisible({ timeout: 15_000 })
+  expect(await readFile(fixture.dtsxPath, 'utf8')).toContain('DTS:MaxErrorCount="7"')
+  // Restore default MaximumErrorCount=1 cleanly so downstream diff/execution assertions see canonical baseline.
+  await maxErrInput.fill('1')
+  await maxErrInput.press('Enter')
+  await cfCanvasHost.focus()
+  await page.keyboard.press('ControlOrMeta+s')
+  await expect(cfToolbar.getByText('.dtsx Clean', { exact: true })).toBeVisible({ timeout: 15_000 })
+  dtsxBeforeBuild = await readFile(fixture.dtsxPath, 'utf8')
 
   // Verify Offline Linter Problems tab & Execution Timeline (Gantt) / Heat Map controls in RunBar.
   const runBar = page.getByRole('toolbar', { name: 'Local SSIS execution controls' })
@@ -961,7 +1062,9 @@ try {
   await expect(timelineDock).toBeVisible()
   expect(Math.abs((await timelineDock.boundingBox()).height - timelineAfter.height)).toBeLessThanOrEqual(3)
 
-  // Drag Control Flow Toolbox & Portability Drawer vertical sashes.
+  // Drag Portability Drawer & Control Flow Toolbox vertical sashes (close Properties briefly so both inner rails have full room to expand on 1600px).
+  await cfToolbar.getByRole('button', { name: 'Toggle Properties', exact: true }).click()
+  await expect(propsPane).toBeHidden()
   const cfToolbox = page.getByRole('complementary', { name: 'SSIS Toolbox', exact: true })
   const cfToolboxSash = page.getByRole('separator', { name: 'Resize SSIS Toolbox', exact: true })
   const toolboxBefore = await cfToolbox.boundingBox()
@@ -974,6 +1077,8 @@ try {
   await expect.poll(async () => (await portabilityDrawer.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(portBefore.width + 36)
   await portabilityDrawer.getByRole('button', { name: 'Close Portability Report', exact: true }).click()
   await expect(portabilityDrawer).toBeHidden()
+  await page.keyboard.press('F4')
+  await expect(propsPane).toBeVisible()
 
   // Expand Connection Managers Tray, resize it, open Data Viewers so all 3 bottom docks are open, and verify PixiJS canvas stays >= 160 px.
   const pkgConnTray = page.getByRole('region', { name: 'Connection Managers Tray', exact: true })
@@ -1037,6 +1142,8 @@ try {
   // Persisted Timeline dock height carries across package tab switches.
   expect(Math.abs((await cpTimeline.boundingBox()).height - timelineAfter.height)).toBeLessThanOrEqual(4)
   console.log('SSIS Studio smoke [7/12]: Live Local (.NET Cross-Platform) execution via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Gantt) verified.')
+  await ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/).first().getByRole('button', { name: /^Close / }).click()
+  await expect(ssisDocumentTab(page, /CrossPlatformDemo\.dtsx/)).toHaveCount(0)
 
   // 8. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn live diagnostics & Tier B .NET 11 selector).
   const scriptsFolder = page.getByRole('treeitem', { name: /Externalized Scripts/ }).first()

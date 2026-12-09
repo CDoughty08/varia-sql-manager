@@ -190,7 +190,7 @@ describe('object action catalogue', () => {
         expect(reservedReason(rule.chords[0], platform), `${rule.chords[0]} on ${platform}`).toBeUndefined()
       }
       expect(findConflicts(defaultRules(platform), platform), platform).toEqual([])
-      expect(defaultRules(platform).some(rule => rule.chords[0] === 'alt+enter' && !rule.native), platform).toBe(false)
+      expect(defaultRules(platform).some(rule => rule.chords[0] === 'alt+enter' && !rule.native && rule.command !== 'ssisWindow.properties'), platform).toBe(false)
     }
   })
   it('places Rename and Delete in their own group of Object Explorer\'s menu, and a submenu of nothing hidden stays out', () => {
