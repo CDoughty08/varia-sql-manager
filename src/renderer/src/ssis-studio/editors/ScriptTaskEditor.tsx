@@ -1,0 +1,1061 @@
+// Calm Pro native Control Flow Script Task Editor (Wave 2).
+// Fixed-height 4-tab editor: Script & Source, Variables (dual searchable pickers),
+// References (NuGet + Verify + Shared C# Libraries), and Expressions (<DTS:PropertyExpression>).
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  parseScriptTaskConfigResult,
+  serializeScriptTaskConfig,
+  type ScriptTaskConfig
+} from '../../../../shared/ssis-studio/editor-codecs'
+import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
+import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
+import {
+  defaultTierATargetFramework,
+  defaultTierBDisplayName,
+  type SsisScriptInspectTargetView,
+  type SsisScriptNuGetPackageRef,
+  type SsisScriptSharedLibraryRef,
+  type SsisScriptTier,
+  type SsisSharedScriptIndexEntry
+} from '../../../../shared/ssis-studio/scripts'
+import Icon from '../../Icon'
+import ScriptReferencesEditor from './ScriptReferencesEditor'
+import type { SsisEditScriptRequest, SsisScriptVariableOption } from './SsisEditorModal'
+
+export interface ScriptTaskEditorProps {
+  readonly executable: SsisExecutableDto
+  readonly projectId?: string
+  readonly packageId: string
+  readonly trusted?: boolean
+  readonly availableVariables?: readonly SsisScriptVariableOption[]
+  readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
+  readonly initialTier?: SsisScriptTier
+  readonly onApply: (updated: SsisExecutableDto) => void
+  readonly onApplyAndEditScript?: (updated: SsisExecutableDto, opts: SsisEditScriptRequest) => Promise<void> | void
+  readonly onLinkSharedScript?: (sharedSourcePath: string) => Promise<void> | void
+  readonly onPromoteScript?: () => void
+  readonly onExtractProtectedScript?: () => Promise<boolean>
+  readonly onCancel: () => void
+  readonly onDirtyChange?: (dirty: boolean) => void
+  readonly onOpenWinForms?: () => void
+  readonly winFormsDisabledReason?: string
+}
+
+type ScriptTaskTab = 'script' | 'variables' | 'references' | 'expressions'
+
+const commonScriptTaskExprProps = [
+  'Disable',
+  'Description',
+  'DelayValidation',
+  'ReadOnlyVariables',
+  'ReadWriteVariables',
+  'EntryPoint'
+] as const
+
+function isWritableVariable(v: SsisScriptVariableOption): boolean {
+  if (v.readOnly) return false
+  const name = v.name.trim()
+  if (!name) return false
+  if (name.startsWith('$')) return false
+  if (/^System::/i.test(name)) return false
+  return true
+}
+
+function dedupeVarNames(values: readonly string[]): readonly string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of values) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(trimmed)
+  }
+  return out
+}
+
+export default function ScriptTaskEditor({
+  executable,
+  projectId,
+  packageId,
+  trusted = false,
+  availableVariables = [],
+  sharedScripts = [],
+  initialTier = 'tierA',
+  onApply,
+  onApplyAndEditScript,
+  onLinkSharedScript,
+  onPromoteScript,
+  onExtractProtectedScript,
+  onCancel,
+  onDirtyChange,
+  onOpenWinForms,
+  winFormsDisabledReason
+}: ScriptTaskEditorProps) {
+  const [tab, setTab] = useState<ScriptTaskTab>('script')
+  const [objectName, setObjectName] = useState(executable.objectName)
+  const [description, setDescription] = useState(executable.description ?? '')
+  const [disabled, setDisabled] = useState(executable.disabled)
+  const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
+  const [parseResult] = useState(() => parseScriptTaskConfigResult(executable.objectDataXml))
+  const [config, setConfig] = useState<ScriptTaskConfig>(() => parseResult.config)
+  const [propertyExpressions, setPropertyExpressions] = useState<readonly SsisPropertyExpressionDto[]>(executable.propertyExpressions)
+  const [newExprProp, setNewExprProp] = useState<string>('Disable')
+
+  // Live backend inspection state
+  const [inspected, setInspected] = useState<SsisScriptInspectTargetView | null>(null)
+  const [inspectLoading, setInspectLoading] = useState(false)
+  const [tier, setTier] = useState<SsisScriptTier>(initialTier)
+  const [packages, setPackages] = useState<readonly SsisScriptNuGetPackageRef[]>([])
+  const [sharedLibraries, setSharedLibraries] = useState<readonly SsisScriptSharedLibraryRef[]>([])
+  const [refsDirty, setRefsDirty] = useState(false)
+  const [sourceMode, setSourceMode] = useState<'local' | 'shared'>('local')
+  const [selectedSharedPath, setSelectedSharedPath] = useState('')
+  const [linkingBusy, setLinkingBusy] = useState(false)
+  const [extractBusy, setExtractBusy] = useState(false)
+  const [extractedNow, setExtractedNow] = useState(false)
+  const [actionBusy, setActionBusy] = useState(false)
+  const [actionError, setActionError] = useState('')
+  const [actionNotice, setActionNotice] = useState('')
+
+  // Variable picker search & manual-add states (non-dirty controls)
+  const [roFilter, setRoFilter] = useState('')
+  const [rwFilter, setRwFilter] = useState('')
+  const [roCustomInput, setRoCustomInput] = useState('')
+  const [rwCustomInput, setRwCustomInput] = useState('')
+
+  const configDirtyRef = useRef(false)
+  const refsDirtyRef = useRef(false)
+  const aliveRef = useRef(true)
+
+  const targetId = executable.refId || executable.dtsId || executable.id
+
+  const taskSharedScripts = useMemo(
+    () => sharedScripts.filter(s => s.kind === 'scriptTask'),
+    [sharedScripts]
+  )
+
+  const refreshInspection = useCallback(async () => {
+    const api = window.varia?.ssisStudio?.inspectScriptTarget
+    if (!api) return
+    setInspectLoading(true)
+    try {
+      const res = await api({
+        ...(projectId ? { projectId } : {}),
+        packageId,
+        targetId
+      })
+      if (!aliveRef.current) return
+      if (res.ok) {
+        const data = res.value
+        setInspected(data)
+        if (!refsDirtyRef.current) {
+          if (data.externalized) {
+            setTier(data.tier)
+          }
+          if (data.externalized || data.packages.length > 0 || data.sharedLibraries.length > 0) {
+            setPackages(data.packages)
+            setSharedLibraries(data.sharedLibraries)
+          }
+        }
+        setSourceMode(data.isLinked ? 'shared' : 'local')
+        if (data.isLinked && data.sourcePath) {
+          setSelectedSharedPath(data.sourcePath)
+        }
+        if ((executable.hasProtectedObjectData || !configDirtyRef.current) && data.initialized) {
+          setConfig(prev => ({
+            ...prev,
+            projectName: prev.projectName || data.vstaProjectName,
+            language: executable.hasProtectedObjectData ? (data.language || prev.language) : prev.language,
+            entryPoint: executable.hasProtectedObjectData ? (data.entryPoint || prev.entryPoint) : prev.entryPoint,
+            readOnlyVariables: executable.hasProtectedObjectData && prev.readOnlyVariables.length === 0
+              ? data.readOnlyVariables
+              : prev.readOnlyVariables,
+            readWriteVariables: executable.hasProtectedObjectData && prev.readWriteVariables.length === 0
+              ? data.readWriteVariables
+              : prev.readWriteVariables
+          }))
+        }
+      }
+    } catch {
+      // Unsaved brand-new tasks may not exist on disk yet; local DTO state stays authoritative.
+    } finally {
+      if (aliveRef.current) setInspectLoading(false)
+    }
+  }, [projectId, packageId, targetId, executable.hasProtectedObjectData])
+
+  useEffect(() => {
+    aliveRef.current = true
+    void refreshInspection()
+    return () => { aliveRef.current = false }
+  }, [refreshInspection])
+
+  useEffect(() => {
+    if (!selectedSharedPath && taskSharedScripts.length > 0) {
+      setSelectedSharedPath(taskSharedScripts[0]!.sourcePath)
+    }
+  }, [selectedSharedPath, taskSharedScripts])
+
+  const effectiveProtected = Boolean(executable.hasProtectedObjectData) && !extractedNow
+  const xmlReadOnly = !parseResult.ok || effectiveProtected
+  const isVisualBasic = config.language.trim().toLowerCase() === 'visualbasic'
+  const isLinked = Boolean(inspected?.isLinked)
+  const isExternalized = Boolean(inspected?.externalized)
+
+  const linkedEntry = useMemo(
+    () => taskSharedScripts.find(s => s.sourcePath.toLowerCase() === (inspected?.sourcePath || selectedSharedPath).toLowerCase()),
+    [taskSharedScripts, inspected?.sourcePath, selectedSharedPath]
+  )
+
+  const updateConfig = (updater: (prev: ScriptTaskConfig) => ScriptTaskConfig) => {
+    configDirtyRef.current = true
+    onDirtyChange?.(true)
+    setConfig(updater)
+  }
+
+  const exprFor = (propName: string): string =>
+    propertyExpressions.find(pe => pe.name.toLowerCase() === propName.toLowerCase())?.expression ?? ''
+
+  const setExprFor = (propName: string, expression: string) => {
+    const trimmed = expression.trim()
+    onDirtyChange?.(true)
+    setPropertyExpressions(prev => {
+      const rest = prev.filter(pe => pe.name.toLowerCase() !== propName.toLowerCase())
+      return trimmed ? [...rest, { name: propName, expression: trimmed }] : rest
+    })
+  }
+
+  const handleOpenFx = async (propName: string) => {
+    const res = await openExpressionEditor({
+      projectId: projectId ?? packageId,
+      packageId,
+      targetLabel: objectName.trim() || executable.objectName,
+      propertyName: propName,
+      initialExpression: exprFor(propName)
+    })
+    if (res.accepted) {
+      setExprFor(propName, res.expression)
+    }
+  }
+
+  // Merge package/project variables with any names already referenced on the task so nothing disappears.
+  const allReadOnlyOptions = useMemo(() => {
+    const byKey = new Map<string, SsisScriptVariableOption>()
+    for (const v of availableVariables) {
+      const key = v.name.trim().toLowerCase()
+      if (key && !byKey.has(key)) byKey.set(key, v)
+    }
+    for (const existing of config.readOnlyVariables) {
+      const key = existing.trim().toLowerCase()
+      if (key && !byKey.has(key)) byKey.set(key, { name: existing })
+    }
+    return [...byKey.values()]
+  }, [availableVariables, config.readOnlyVariables])
+
+  const allReadWriteOptions = useMemo(() => {
+    const byKey = new Map<string, SsisScriptVariableOption>()
+    for (const v of availableVariables) {
+      if (!isWritableVariable(v)) continue
+      const key = v.name.trim().toLowerCase()
+      if (key && !byKey.has(key)) byKey.set(key, v)
+    }
+    for (const existing of config.readWriteVariables) {
+      const key = existing.trim().toLowerCase()
+      if (key && !byKey.has(key)) byKey.set(key, { name: existing })
+    }
+    return [...byKey.values()]
+  }, [availableVariables, config.readWriteVariables])
+
+  const roSet = useMemo(() => new Set(config.readOnlyVariables.map(v => v.toLowerCase())), [config.readOnlyVariables])
+  const rwSet = useMemo(() => new Set(config.readWriteVariables.map(v => v.toLowerCase())), [config.readWriteVariables])
+
+  const filteredRoOptions = useMemo(() => {
+    const q = roFilter.trim().toLowerCase()
+    return q ? allReadOnlyOptions.filter(v => v.name.toLowerCase().includes(q)) : allReadOnlyOptions
+  }, [allReadOnlyOptions, roFilter])
+
+  const filteredRwOptions = useMemo(() => {
+    const q = rwFilter.trim().toLowerCase()
+    return q ? allReadWriteOptions.filter(v => v.name.toLowerCase().includes(q)) : allReadWriteOptions
+  }, [allReadWriteOptions, rwFilter])
+
+  const toggleReadOnlyVar = (name: string) => {
+    if (xmlReadOnly) return
+    const key = name.toLowerCase()
+    updateConfig(prev => {
+      const has = prev.readOnlyVariables.some(v => v.toLowerCase() === key)
+      if (has) {
+        return { ...prev, readOnlyVariables: prev.readOnlyVariables.filter(v => v.toLowerCase() !== key) }
+      }
+      return {
+        ...prev,
+        readOnlyVariables: dedupeVarNames([...prev.readOnlyVariables, name]),
+        readWriteVariables: prev.readWriteVariables.filter(v => v.toLowerCase() !== key)
+      }
+    })
+  }
+
+  const toggleReadWriteVar = (name: string) => {
+    if (xmlReadOnly) return
+    const key = name.toLowerCase()
+    updateConfig(prev => {
+      const has = prev.readWriteVariables.some(v => v.toLowerCase() === key)
+      if (has) {
+        return { ...prev, readWriteVariables: prev.readWriteVariables.filter(v => v.toLowerCase() !== key) }
+      }
+      return {
+        ...prev,
+        readWriteVariables: dedupeVarNames([...prev.readWriteVariables, name]),
+        readOnlyVariables: prev.readOnlyVariables.filter(v => v.toLowerCase() !== key)
+      }
+    })
+  }
+
+  const addCustomVariable = (mode: 'ro' | 'rw') => {
+    if (xmlReadOnly) return
+    const raw = (mode === 'ro' ? roCustomInput : rwCustomInput).trim()
+    if (!raw) return
+    if (mode === 'ro') {
+      if (!roSet.has(raw.toLowerCase())) toggleReadOnlyVar(raw)
+      setRoCustomInput('')
+    } else {
+      if (!rwSet.has(raw.toLowerCase())) toggleReadWriteVar(raw)
+      setRwCustomInput('')
+    }
+  }
+
+  const buildUpdatedExecutable = (): SsisExecutableDto => {
+    const serialized = effectiveProtected
+      ? undefined
+      : (!parseResult.ok ? parseResult.rawXml : serializeScriptTaskConfig(config, executable.objectDataXml))
+    return {
+      ...executable,
+      objectName: objectName.trim() || executable.objectName,
+      ...(description ? { description } : { description: undefined }),
+      disabled,
+      delayValidation,
+      propertyExpressions,
+      ...(extractedNow ? { hasProtectedObjectData: false } : {}),
+      ...(serialized !== undefined ? { objectDataXml: serialized } : {})
+    }
+  }
+
+  const persistExternalizedRefsIfNeeded = async () => {
+    if (!isExternalized || !inspected?.sourcePath || !refsDirty) return
+    const api = window.varia?.ssisStudio?.updateScriptManifestReferences
+    if (!api) return
+    const res = await api({
+      ...(projectId ? { projectId } : { packageId }),
+      sourcePath: inspected.sourcePath,
+      packages: [...packages],
+      sharedLibraries: [...sharedLibraries]
+    })
+    if (!res.ok) {
+      throw new Error(res.error || 'Could not save script reference changes.')
+    }
+    refsDirtyRef.current = false
+    setRefsDirty(false)
+  }
+
+  const handleApplyOnly = async () => {
+    if (actionBusy) return
+    setActionBusy(true)
+    setActionError('')
+    try {
+      await persistExternalizedRefsIfNeeded()
+      if (!aliveRef.current) return
+      onApply(buildUpdatedExecutable())
+    } catch (err) {
+      if (!aliveRef.current) return
+      setActionError(err instanceof Error ? err.message : 'Could not save Script Task changes.')
+    } finally {
+      if (aliveRef.current) setActionBusy(false)
+    }
+  }
+
+  const handleApplyAndEdit = async () => {
+    if (actionBusy || isVisualBasic || !onApplyAndEditScript) return
+    setActionBusy(true)
+    setActionError('')
+    try {
+      await persistExternalizedRefsIfNeeded()
+      const updated = buildUpdatedExecutable()
+      await onApplyAndEditScript(updated, {
+        tier,
+        initialPackages: packages,
+        initialSharedLibraries: sharedLibraries
+      })
+    } catch (err) {
+      if (!aliveRef.current) return
+      setActionError(err instanceof Error ? err.message : 'Could not open Script Editor.')
+    } finally {
+      if (aliveRef.current) setActionBusy(false)
+    }
+  }
+
+  const handleLinkShared = async () => {
+    if (!onLinkSharedScript || !selectedSharedPath || linkingBusy) return
+    setLinkingBusy(true)
+    setActionError('')
+    setActionNotice('')
+    try {
+      await onLinkSharedScript(selectedSharedPath)
+      if (!aliveRef.current) return
+      setActionNotice(`Linked to ${selectedSharedPath}.`)
+      await refreshInspection()
+    } catch (err) {
+      if (!aliveRef.current) return
+      setActionError(err instanceof Error ? err.message : 'Could not link shared script.')
+    } finally {
+      if (aliveRef.current) setLinkingBusy(false)
+    }
+  }
+
+  const handleExtractProtected = async () => {
+    if (!onExtractProtectedScript || extractBusy) return
+    setExtractBusy(true)
+    setActionError('')
+    setActionNotice('')
+    try {
+      const ok = await onExtractProtectedScript()
+      if (!aliveRef.current) return
+      if (ok) {
+        setExtractedNow(true)
+        setActionNotice('Extracted script to Clean Git folder. Editing is now enabled.')
+        await refreshInspection()
+      }
+    } catch (err) {
+      if (!aliveRef.current) return
+      setActionError(err instanceof Error ? err.message : 'Could not extract protected script.')
+    } finally {
+      if (aliveRef.current) setExtractBusy(false)
+    }
+  }
+
+  const totalVarCount = config.readOnlyVariables.length + config.readWriteVariables.length
+  const totalRefCount = packages.length + sharedLibraries.length
+  const displayFolder = inspected?.sourcePath || `scripts/<Package>/${objectName.trim() || executable.objectName}/`
+
+  return <div className="ssis-ed-shell">
+    <div className="ssis-ed-tabs" role="tablist" aria-label="Script Task sections">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === 'script'}
+        className={`ssis-ed-tab${tab === 'script' ? ' is-active' : ''}`}
+        onClick={() => setTab('script')}
+      >
+        <Icon name="ssis-script" />
+        <span>Script &amp; Source</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === 'variables'}
+        className={`ssis-ed-tab${tab === 'variables' ? ' is-active' : ''}`}
+        onClick={() => setTab('variables')}
+      >
+        <Icon name="symbol-variable" />
+        <span>Variables</span>
+        {totalVarCount > 0 && <span className="ssis-ed-badge">{totalVarCount}</span>}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === 'references'}
+        className={`ssis-ed-tab${tab === 'references' ? ' is-active' : ''}`}
+        onClick={() => setTab('references')}
+      >
+        <Icon name="package" />
+        <span>References</span>
+        {totalRefCount > 0 && <span className="ssis-ed-badge">{totalRefCount}</span>}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === 'expressions'}
+        className={`ssis-ed-tab${tab === 'expressions' ? ' is-active' : ''}`}
+        onClick={() => setTab('expressions')}
+      >
+        <Icon name="ssis-expression" />
+        <span>Expressions</span>
+        {propertyExpressions.length > 0 && <span className="ssis-ed-badge">{propertyExpressions.length}</span>}
+      </button>
+    </div>
+
+    <div className="ssis-ed-body">
+      {effectiveProtected && <div className="ssis-ed-banner warn" role="status">
+        <Icon name="lock" />
+        <span className="ssis-ed-grow">
+          This Script Task contains a large or protected inline payload. Extract to Clean Git to inspect and edit C# source in Monaco.
+        </span>
+        {onExtractProtectedScript && <button
+          type="button"
+          className="ui-button primary"
+          disabled={extractBusy}
+          onClick={() => { void handleExtractProtected() }}
+        >
+          <Icon name={extractBusy ? 'loading' : 'export'} />
+          <span>{extractBusy ? 'Extracting…' : 'Extract to Clean Git & Enable Editing'}</span>
+        </button>}
+      </div>}
+
+      {isVisualBasic && <div className="ssis-ed-banner info" role="status">
+        <Icon name="info" />
+        <span>
+          Visual Basic (.vb) scripts are preserved losslessly on save and deploy; inline Roslyn editing requires C#.
+          {onOpenWinForms ? ' Use Open Native WinForms… on Windows to edit VB.NET code.' : ''}
+        </span>
+      </div>}
+
+      {!parseResult.ok && <div className="ssis-ed-banner warn" role="alert">
+        <Icon name="warning" />
+        <span>Script Task XML could not be parsed ({parseResult.error}). Original &lt;DTS:ObjectData&gt; XML will be preserved untouched on save.</span>
+      </div>}
+
+      {actionError && <div className="ssis-ed-banner err" role="alert">
+        <Icon name="error" />
+        <span>{actionError}</span>
+      </div>}
+
+      {actionNotice && <div className="ssis-ed-banner info" role="status">
+        <Icon name="check" />
+        <span>{actionNotice}</span>
+      </div>}
+
+      {tab === 'script' && <div className="ssis-ed-stack">
+        <div className="ssis-script-ed-cta">
+          <div className="ssis-script-ed-cta-copy">
+            <div className="ssis-script-ed-cta-head">
+              <strong>
+                {isLinked
+                  ? 'Linked Shared C# Script'
+                  : isExternalized
+                    ? 'Externalized C# Script'
+                    : 'C# Script Task'}
+              </strong>
+              <span className="ssis-script-ed-path" title={displayFolder}>{displayFolder}</span>
+              {inspectLoading && <span className="ssis-pill neutral">Loading…</span>}
+            </div>
+            <span className="ssis-ed-hint">
+              {isExternalized
+                ? 'Source files, typed DtsVariables.g.cs wrappers, and varia.script.json manifest are synced with this package.'
+                : 'Auto-scaffolds starter C#, typed DtsVariables.g.cs wrappers, and varia.script.json on first open.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="ui-button primary"
+            disabled={isVisualBasic || actionBusy || !onApplyAndEditScript}
+            title={isVisualBasic
+              ? 'Inline Roslyn editing requires C# (Visual Basic scripts are read-only in Monaco)'
+              : 'Save task settings and open C# code in Monaco + Roslyn'}
+            onClick={() => { void handleApplyAndEdit() }}
+          >
+            <Icon name={actionBusy ? 'loading' : 'ssis-script'} />
+            <span>Edit Script…</span>
+          </button>
+        </div>
+
+        <div className="ssis-ed-field">
+          <span className="ssis-ed-label">Script Source Mode</span>
+          <div className="ssis-script-ed-mode-grid" role="radiogroup" aria-label="Script Source Mode">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={sourceMode === 'local'}
+              disabled={isLinked}
+              title={isLinked
+                ? 'This task is linked to a shared script. Use Detach to Local Copy from the Shared Script Binding Inspector to convert back to a local script.'
+                : undefined}
+              className={`ssis-script-ed-mode-card${sourceMode === 'local' ? ' is-active' : ''}`}
+              onClick={() => { if (!isLinked) setSourceMode('local') }}
+            >
+              <div className="ssis-script-ed-mode-card-head">
+                <span>Package-Local Script</span>
+                {!isLinked && <span className="ssis-pill ok">Active</span>}
+              </div>
+              <div className="ssis-script-ed-mode-card-desc">
+                Owned by this task. Edit independently in Monaco or promote to a shared script anytime.
+              </div>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={sourceMode === 'shared'}
+              className={`ssis-script-ed-mode-card${sourceMode === 'shared' ? ' is-active' : ''}`}
+              onClick={() => setSourceMode('shared')}
+            >
+              <div className="ssis-script-ed-mode-card-head">
+                <span>Link Shared Script</span>
+                <span className="ssis-pill info">{isLinked ? 'Linked' : 'Reusable'}</span>
+              </div>
+              <div className="ssis-script-ed-mode-card-desc">
+                Reference a script from the Solution Library and bind variables per package without duplicating code.
+              </div>
+            </button>
+          </div>
+        </div>
+
+        {sourceMode === 'shared' && <div className="ssis-script-ed-shared-panel">
+          <div className="ssis-ed-label-row">
+            <span className="ssis-ed-label">Solution Library Shared Script</span>
+            {linkedEntry && <span className="ssis-pill info">{linkedEntry.usageSummary}</span>}
+          </div>
+          <div className="ssis-ed-inline-add">
+            <select
+              className="ui-field ssis-ed-mono"
+              aria-label="Shared Script to link"
+              data-ssis-non-dirty="true"
+              disabled={linkingBusy || taskSharedScripts.length === 0}
+              value={selectedSharedPath}
+              onChange={event => setSelectedSharedPath(event.target.value)}
+            >
+              {taskSharedScripts.length === 0 ? (
+                <option value="">No shared Script Tasks found in shared-scripts/</option>
+              ) : taskSharedScripts.map(entry => (
+                <option key={entry.sourcePath} value={entry.sourcePath}>
+                  {entry.sourcePath} · {entry.tier === 'tierB' ? 'Tier B' : 'Tier A'} ({entry.usageSummary})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="ui-button"
+              data-control-variant="secondary"
+              disabled={!onLinkSharedScript || !selectedSharedPath || linkingBusy || isVisualBasic}
+              onClick={() => { void handleLinkShared() }}
+            >
+              <Icon name={linkingBusy ? 'loading' : 'link'} />
+              <span>{linkingBusy ? 'Linking…' : 'Link Shared Script'}</span>
+            </button>
+          </div>
+        </div>}
+
+        <div className="ssis-ed-grid-2">
+          <label className="ssis-ed-field">
+            <span className="ssis-ed-label">Task Name</span>
+            <input
+              type="text"
+              className="ui-field"
+              aria-label="Script Task Name"
+              maxLength={260}
+              value={objectName}
+              onChange={event => setObjectName(event.target.value)}
+            />
+          </label>
+          <label className="ssis-ed-field">
+            <span className="ssis-ed-label-row">
+              <span className="ssis-ed-label">Entry Point</span>
+              {config.projectName && <span className="ssis-ed-mono ssis-ed-muted">{config.projectName}</span>}
+            </span>
+            <input
+              type="text"
+              className="ui-field ssis-ed-mono"
+              aria-label="Entry Point"
+              disabled={xmlReadOnly}
+              maxLength={128}
+              value={config.entryPoint}
+              onChange={event => updateConfig(prev => ({ ...prev, entryPoint: event.target.value }))}
+            />
+          </label>
+          <label className="ssis-ed-field">
+            <span className="ssis-ed-label">Script Language</span>
+            <select
+              className="ui-field"
+              aria-label="Script Language"
+              disabled={xmlReadOnly || isVisualBasic}
+              value={isVisualBasic ? 'VisualBasic' : 'CSharp'}
+              onChange={event => updateConfig(prev => ({ ...prev, language: event.target.value }))}
+            >
+              <option value="CSharp">C# (Microsoft Visual C#)</option>
+              <option value="VisualBasic" disabled={!isVisualBasic}>Visual Basic (imported read-only)</option>
+            </select>
+          </label>
+          <div className="ssis-ed-field">
+            <span className="ssis-ed-label">Execution Tier</span>
+            <div
+              className="ssis-script-ed-tier-switch"
+              role="radiogroup"
+              aria-label="Script Task Execution Tier"
+              title={isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined}
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={tier === 'tierA'}
+                disabled={isVisualBasic || isExternalized}
+                title={isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined}
+                className={`ssis-script-ed-tier-btn${tier === 'tierA' ? ' is-active' : ''}`}
+                onClick={() => { setTier('tierA'); onDirtyChange?.(true) }}
+              >
+                Tier A · {defaultTierATargetFramework}
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={tier === 'tierB'}
+                disabled={isVisualBasic || isExternalized}
+                title={isExternalized ? 'Switch Execution Tier in the C# Script Editor (Edit Script…)' : undefined}
+                className={`ssis-script-ed-tier-btn${tier === 'tierB' ? ' is-active' : ''}`}
+                onClick={() => { setTier('tierB'); onDirtyChange?.(true) }}
+              >
+                Tier B · {defaultTierBDisplayName} Proxy
+              </button>
+            </div>
+            {isExternalized && !isVisualBasic && <span className="ssis-script-ed-lock-hint">
+              <Icon name="lock" />
+              <span>Switch Execution Tier in the C# Script Editor (Edit Script…)</span>
+            </span>}
+          </div>
+        </div>
+
+        <label className="ssis-ed-field">
+          <span className="ssis-ed-label">Description</span>
+          <input
+            type="text"
+            className="ui-field"
+            aria-label="Script Task Description"
+            maxLength={4096}
+            placeholder="Optional description"
+            value={description}
+            onChange={event => setDescription(event.target.value)}
+          />
+        </label>
+
+        <div className="ssis-ed-options-strip" role="group" aria-label="Task execution options">
+          <span className="ssis-ed-options-label">Options</span>
+          <label className="ssis-ed-check">
+            <input
+              type="checkbox"
+              checked={delayValidation}
+              onChange={event => setDelayValidation(event.target.checked)}
+            />
+            <span>DelayValidation</span>
+          </label>
+          <label className="ssis-ed-check">
+            <input
+              type="checkbox"
+              checked={disabled}
+              onChange={event => setDisabled(event.target.checked)}
+            />
+            <span>Disabled</span>
+          </label>
+        </div>
+      </div>}
+
+      {tab === 'variables' && <div className="ssis-ed-stack">
+        <div className="ssis-ed-banner info" role="note">
+          <Icon name="info" />
+          <span>
+            Selected variables sync to <code className="ssis-ed-mono">ReadOnlyVariables</code> / <code className="ssis-ed-mono">ReadWriteVariables</code> and regenerate <code className="ssis-ed-mono">DtsVariables.g.cs</code>.
+          </span>
+        </div>
+
+        <div className="ssis-script-ed-var-grid">
+          <div className="ssis-script-ed-var-box" aria-label="ReadOnlyVariables picker">
+            <div className="ssis-script-ed-var-head">
+              <strong>ReadOnlyVariables</strong>
+              <span className="ssis-pill accent">{config.readOnlyVariables.length} selected</span>
+            </div>
+            <div className="ssis-script-ed-var-search">
+              <input
+                type="search"
+                className="ui-field"
+                aria-label="Filter ReadOnlyVariables"
+                data-ssis-non-dirty="true"
+                placeholder="Filter package & project variables…"
+                value={roFilter}
+                onChange={event => setRoFilter(event.target.value)}
+              />
+            </div>
+            {config.readOnlyVariables.length > 0 && <div className="ssis-script-ed-var-chips">
+              {config.readOnlyVariables.map(name => <span key={name} className="ssis-script-ed-var-chip">
+                <span className="ssis-script-ed-trunc" title={name}>{name}</span>
+                {!xmlReadOnly && <button
+                  type="button"
+                  aria-label={`Remove ReadOnly variable ${name}`}
+                  onClick={() => toggleReadOnlyVar(name)}
+                >
+                  <Icon name="close" />
+                </button>}
+              </span>)}
+            </div>}
+            <div className="ssis-script-ed-var-list">
+              {filteredRoOptions.length === 0 ? (
+                <div className="ssis-ed-empty-cell">No matching variables.</div>
+              ) : filteredRoOptions.map(v => {
+                const checked = roSet.has(v.name.toLowerCase())
+                return <label key={v.name} className="ssis-script-ed-var-opt">
+                  <input
+                    type="checkbox"
+                    disabled={xmlReadOnly}
+                    checked={checked}
+                    onChange={() => toggleReadOnlyVar(v.name)}
+                  />
+                  <span className="ssis-ed-mono ssis-script-ed-trunc" title={v.name}>{v.name}</span>
+                  {v.dataType && <span className="ssis-script-ed-var-type">{v.dataType}</span>}
+                </label>
+              })}
+            </div>
+            <div className="ssis-script-ed-var-search">
+              <div className="ssis-ed-inline-add">
+                <input
+                  type="text"
+                  className="ui-field ssis-ed-mono"
+                  aria-label="Add custom ReadOnly variable"
+                  data-ssis-non-dirty="true"
+                  disabled={xmlReadOnly}
+                  placeholder="Add e.g. User::SourcePath"
+                  value={roCustomInput}
+                  onChange={event => setRoCustomInput(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      addCustomVariable('ro')
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="ui-button"
+                  data-control-variant="secondary"
+                  disabled={xmlReadOnly || !roCustomInput.trim()}
+                  onClick={() => addCustomVariable('ro')}
+                >
+                  Add
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="ssis-script-ed-var-box" aria-label="ReadWriteVariables picker">
+            <div className="ssis-script-ed-var-head">
+              <strong>ReadWriteVariables</strong>
+              <span className="ssis-pill warn">{config.readWriteVariables.length} selected</span>
+            </div>
+            <div className="ssis-script-ed-var-search">
+              <input
+                type="search"
+                className="ui-field"
+                aria-label="Filter ReadWriteVariables"
+                data-ssis-non-dirty="true"
+                placeholder="Filter writable User:: variables…"
+                value={rwFilter}
+                onChange={event => setRwFilter(event.target.value)}
+              />
+            </div>
+            {config.readWriteVariables.length > 0 && <div className="ssis-script-ed-var-chips">
+              {config.readWriteVariables.map(name => <span key={name} className="ssis-script-ed-var-chip is-rw">
+                <span className="ssis-script-ed-trunc" title={name}>{name}</span>
+                {!xmlReadOnly && <button
+                  type="button"
+                  aria-label={`Remove ReadWrite variable ${name}`}
+                  onClick={() => toggleReadWriteVar(name)}
+                >
+                  <Icon name="close" />
+                </button>}
+              </span>)}
+            </div>}
+            <div className="ssis-script-ed-var-list">
+              {filteredRwOptions.length === 0 ? (
+                <div className="ssis-ed-empty-cell">No matching writable variables.</div>
+              ) : filteredRwOptions.map(v => {
+                const checked = rwSet.has(v.name.toLowerCase())
+                return <label key={v.name} className="ssis-script-ed-var-opt">
+                  <input
+                    type="checkbox"
+                    disabled={xmlReadOnly}
+                    checked={checked}
+                    onChange={() => toggleReadWriteVar(v.name)}
+                  />
+                  <span className="ssis-ed-mono ssis-script-ed-trunc" title={v.name}>{v.name}</span>
+                  {v.dataType && <span className="ssis-script-ed-var-type">{v.dataType}</span>}
+                </label>
+              })}
+            </div>
+            <div className="ssis-script-ed-var-search">
+              <div className="ssis-ed-inline-add">
+                <input
+                  type="text"
+                  className="ui-field ssis-ed-mono"
+                  aria-label="Add custom ReadWrite variable"
+                  data-ssis-non-dirty="true"
+                  disabled={xmlReadOnly}
+                  placeholder="Add e.g. User::RowCount"
+                  value={rwCustomInput}
+                  onChange={event => setRwCustomInput(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      addCustomVariable('rw')
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="ui-button"
+                  data-control-variant="secondary"
+                  disabled={xmlReadOnly || !rwCustomInput.trim()}
+                  onClick={() => addCustomVariable('rw')}
+                >
+                  Add
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>}
+
+      {tab === 'references' && <div className="ssis-ed-stack">
+        {!isExternalized && <div className="ssis-ed-banner info" role="note">
+          <Icon name="info" />
+          <span>
+            This task is not yet externalized. References configured here are drafted and written to <code className="ssis-ed-mono">varia.script.json</code> automatically when you click <strong>Apply &amp; Edit Script…</strong>
+          </span>
+        </div>}
+        <ScriptReferencesEditor
+          projectId={projectId}
+          packageId={packageId}
+          trusted={trusted}
+          tier={tier}
+          isLinked={isLinked}
+          sharedUsageSummary={linkedEntry?.usageSummary}
+          packages={packages}
+          sharedLibraries={sharedLibraries}
+          readOnly={isVisualBasic}
+          onChangePackages={next => {
+            refsDirtyRef.current = true
+            setRefsDirty(true)
+            setPackages(next)
+            onDirtyChange?.(true)
+          }}
+          onChangeSharedLibraries={next => {
+            refsDirtyRef.current = true
+            setRefsDirty(true)
+            setSharedLibraries(next)
+            onDirtyChange?.(true)
+          }}
+        />
+      </div>}
+
+      {tab === 'expressions' && <div className="ssis-ed-stack">
+        <div className="ssis-ed-section-head">
+          <div>
+            <strong>Property Expressions (&lt;DTS:PropertyExpression&gt;)</strong>
+            <span className="ssis-ed-hint">Override Script Task attributes dynamically at runtime via SSIS expressions.</span>
+          </div>
+          <div className="ssis-ed-inline-add">
+            <select
+              className="ui-field"
+              aria-label="Property to add expression for"
+              data-ssis-non-dirty="true"
+              value={newExprProp}
+              onChange={event => setNewExprProp(event.target.value)}
+            >
+              {commonScriptTaskExprProps.map(prop => <option key={prop} value={prop}>{prop}</option>)}
+            </select>
+            <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { void handleOpenFx(newExprProp) }}>
+              <Icon name="ssis-expression" />
+              <span>Edit Expression…</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="ssis-ed-table-wrap">
+          <table className="ssis-ed-table ssis-script-ed-table-fixed">
+            <colgroup>
+              <col style={{ width: '30%' }} />
+              <col style={{ width: '58%' }} />
+              <col style={{ width: '12%' }} />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Property</th>
+                <th>SSIS Expression</th>
+                <th aria-label="Actions" />
+              </tr>
+            </thead>
+            <tbody>
+              {propertyExpressions.length === 0 ? <tr>
+                <td colSpan={3} className="ssis-ed-empty-cell">No property expressions defined on this Script Task.</td>
+              </tr> : propertyExpressions.map(pe => <tr key={pe.name}>
+                <td className="ssis-ed-mono ssis-script-ed-trunc" title={pe.name}>{pe.name}</td>
+                <td className="ssis-ed-mono ssis-script-ed-trunc" title={pe.expression}>{pe.expression}</td>
+                <td className="ssis-ed-actions-cell">
+                  <div className="ssis-ed-row-actions">
+                    <button
+                      type="button"
+                      className="ssis-ed-fx-btn has-expr"
+                      aria-label={`Edit ${pe.name} expression`}
+                      title={`Edit ${pe.name} expression`}
+                      onClick={() => { void handleOpenFx(pe.name) }}
+                    >
+                      <Icon name="ssis-expression" />
+                    </button>
+                    <button
+                      type="button"
+                      className="ui-button icon-button"
+                      aria-label={`Remove ${pe.name} expression`}
+                      onClick={() => setExprFor(pe.name, '')}
+                    >
+                      <Icon name="trash" />
+                    </button>
+                  </div>
+                </td>
+              </tr>)}
+            </tbody>
+          </table>
+        </div>
+      </div>}
+    </div>
+
+    <div className="ssis-ed-footer">
+      {onPromoteScript && !isLinked && <button
+        type="button"
+        className="ui-button"
+        data-control-variant="secondary"
+        disabled={isVisualBasic || !isExternalized || actionBusy}
+        title={!isExternalized
+          ? 'Externalize the script first via Apply & Edit Script… before promoting to shared-scripts/'
+          : 'Promote this package-local script into shared-scripts/'}
+        onClick={onPromoteScript}
+      >
+        <Icon name="link-external" />
+        <span>Promote to Shared…</span>
+      </button>}
+      {onOpenWinForms && <button
+        type="button"
+        className="ui-button"
+        data-control-variant="secondary"
+        disabled={!!winFormsDisabledReason}
+        title={winFormsDisabledReason ?? 'Open native Windows SSIS WinForms editor (IDtsTaskUI)'}
+        onClick={onOpenWinForms}
+      >
+        <Icon name="ssis-host" />
+        <span>Open Native WinForms…</span>
+      </button>}
+      <div className="ssis-ed-spacer" />
+      <button type="button" className="ui-button" data-control-variant="secondary" disabled={actionBusy} onClick={onCancel}>
+        Cancel
+      </button>
+      <button type="button" className="ui-button" data-control-variant="secondary" disabled={actionBusy} onClick={() => { void handleApplyOnly() }}>
+        <Icon name="check" />
+        <span>Apply</span>
+      </button>
+      <button
+        type="button"
+        className="ui-button primary"
+        disabled={isVisualBasic || actionBusy || !onApplyAndEditScript}
+        title={isVisualBasic
+          ? 'Inline Roslyn editing requires C#'
+          : 'Apply changes, ensure externalized C# project, and open Script Editor'}
+        onClick={() => { void handleApplyAndEdit() }}
+      >
+        <Icon name={actionBusy ? 'loading' : 'ssis-script'} />
+        <span>{actionBusy ? 'Opening…' : 'Apply & Edit Script…'}</span>
+      </button>
+    </div>
+  </div>
+}

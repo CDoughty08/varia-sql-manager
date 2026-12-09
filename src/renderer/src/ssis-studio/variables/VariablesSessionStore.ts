@@ -1,0 +1,492 @@
+import type {
+  SsisPackageVariablesSnapshot,
+  SsisPackageVariableView,
+  SsisScopeKind,
+  SsisVariableSaveItem
+} from '../../../../shared/ssis-studio/expressions'
+import type { Disposable } from '../../core/types'
+import type { SsisDirtyDocument } from '../../services/files'
+
+export interface EditableVariableRow {
+  readonly localKey: string
+  readonly dtsId?: string
+  readonly scopeId: string
+  readonly scopeName: string
+  readonly scopeKind: SsisScopeKind
+  readonly namespace: string
+  readonly name: string
+  readonly dataType: number
+  readonly ssisType: string
+  readonly value: string | null
+  readonly hasValue: boolean
+  readonly sensitive: boolean
+  readonly clearSecret: boolean
+  readonly readOnly: boolean
+  readonly raiseChangedEvent: boolean
+  readonly evaluateAsExpression: boolean
+  readonly expression: string
+  readonly evaluatedPreview: string | null
+  readonly evaluationError: string | null
+}
+
+export function toEditableVariableRow(v: SsisPackageVariableView, index: number): EditableVariableRow {
+  return {
+    localKey: v.id || `var-${index}-${v.scopeId}-${v.name}`,
+    dtsId: v.dtsId || undefined,
+    scopeId: v.scopeId,
+    scopeName: v.scopeName,
+    scopeKind: v.scopeKind,
+    namespace: v.namespace,
+    name: v.name,
+    dataType: v.dataType,
+    ssisType: v.ssisType,
+    value: v.sensitive ? null : (v.value ?? ''),
+    hasValue: v.hasValue,
+    sensitive: v.sensitive,
+    clearSecret: false,
+    readOnly: v.readOnly,
+    raiseChangedEvent: v.raiseChangedEvent,
+    evaluateAsExpression: v.evaluateAsExpression,
+    expression: v.expression,
+    evaluatedPreview: v.evaluatedPreview,
+    evaluationError: v.evaluationError
+  }
+}
+
+export interface VariablesTarget {
+  readonly projectId?: string
+  readonly packageId: string
+  readonly packageName: string
+}
+
+export interface VariablesStoreHost {
+  loadVariables(projectId: string | undefined, packageId: string): Promise<SsisPackageVariablesSnapshot>
+  saveVariables(input: {
+    readonly projectId?: string
+    readonly packageId: string
+    readonly variables: readonly SsisVariableSaveItem[]
+  }): Promise<SsisPackageVariablesSnapshot>
+  registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable
+  markDocumentClean(id: string): void
+  confirmDirtyDocument?(docId: string): Promise<boolean>
+}
+
+export interface VariablesPackageSession {
+  projectId?: string
+  readonly packageId: string
+  packageName: string
+  snapshot: SsisPackageVariablesSnapshot | null
+  rows: readonly EditableVariableRow[]
+  scopeFilter: string
+  showSystem: boolean
+  filter: string
+  loaded: boolean
+  loading: boolean
+  saving: boolean
+  dirty: boolean
+  dirtyRevision: number
+  error: string
+  counter: number
+  loadSeq: number
+  dirtyDisposer: Disposable | null
+  disposed: boolean
+}
+
+/**
+ * Durable SSIS Package Variables session store owned by `SsisDocumentService`.
+ * Tracks the outer `Variables` pane's bound `packageId` (following active `.dtsx` tabs when clean,
+ * guarding rebinding/close via `confirmDirtyDocument` when dirty) and preserves unsaved variable drafts
+ * and `registerDirtyDocument` save callbacks per `packageId` across pane hide/popout until explicitly
+ * saved, discarded, or pruned on package/project/solution close.
+ */
+export class VariablesSessionStore implements Disposable {
+  private readonly sessions = new Map<string, VariablesPackageSession>()
+  private readonly listeners = new Map<string, Set<() => void>>()
+  private readonly targetListeners = new Set<() => void>()
+  private bound: VariablesTarget | null = null
+  private bindSeq = 0
+  private disposed = false
+
+  constructor(private readonly host: VariablesStoreHost) {}
+
+  get boundTarget(): VariablesTarget | null {
+    return this.bound
+  }
+
+  subscribeTarget(listener: () => void): () => void {
+    this.targetListeners.add(listener)
+    return () => { this.targetListeners.delete(listener) }
+  }
+
+  private notifyTarget(): void {
+    for (const listener of [...this.targetListeners]) listener()
+  }
+
+  get(packageId: string): VariablesPackageSession | undefined {
+    return this.sessions.get(packageId)
+  }
+
+  has(packageId: string): boolean {
+    return this.sessions.has(packageId)
+  }
+
+  listPackageIds(): readonly string[] {
+    return [...this.sessions.keys()]
+  }
+
+  isDirty(packageId: string): boolean {
+    const session = this.sessions.get(packageId)
+    return Boolean(session && !session.disposed && session.dirty)
+  }
+
+  ensure(projectId: string | undefined, packageId: string, packageName: string): VariablesPackageSession {
+    const existing = this.sessions.get(packageId)
+    if (existing && !existing.disposed) {
+      if (projectId !== undefined) existing.projectId = projectId
+      if (packageName) existing.packageName = packageName
+      return existing
+    }
+    const created: VariablesPackageSession = {
+      ...(projectId !== undefined ? { projectId } : {}),
+      packageId,
+      packageName,
+      snapshot: null,
+      rows: [],
+      scopeFilter: 'all',
+      showSystem: false,
+      filter: '',
+      loaded: false,
+      loading: true,
+      saving: false,
+      dirty: false,
+      dirtyRevision: 0,
+      error: '',
+      counter: 1,
+      loadSeq: 0,
+      dirtyDisposer: null,
+      disposed: false
+    }
+    this.sessions.set(packageId, created)
+    return created
+  }
+
+  subscribe(packageId: string, listener: () => void): () => void {
+    let set = this.listeners.get(packageId)
+    if (!set) {
+      set = new Set()
+      this.listeners.set(packageId, set)
+    }
+    set.add(listener)
+    return () => {
+      set?.delete(listener)
+      if (set && set.size === 0) this.listeners.delete(packageId)
+    }
+  }
+
+  private notify(packageId: string): void {
+    const set = this.listeners.get(packageId)
+    if (!set) return
+    for (const listener of [...set]) listener()
+  }
+
+  private syncDirty(session: VariablesPackageSession): void {
+    const docId = `ssis-vars:${session.packageId}`
+    session.dirtyDisposer?.dispose()
+    session.dirtyDisposer = null
+    if (session.dirty && !session.disposed) {
+      session.dirtyDisposer = this.host.registerDirtyDocument({
+        id: docId,
+        name: `${session.packageName} — Variables`,
+        ...(session.projectId ? { projectId: session.projectId } : {}),
+        revision: session.dirtyRevision
+      }, () => this.save(session.packageId))
+    } else {
+      this.host.markDocumentClean(docId)
+    }
+  }
+
+  private markDirty(session: VariablesPackageSession): void {
+    session.dirty = true
+    session.dirtyRevision += 1
+    this.syncDirty(session)
+    this.notify(session.packageId)
+  }
+
+  /**
+   * Explicitly binds the outer `Variables` pane to `target`. When switching away from a dirty package,
+   * confirms via `confirmDirtyDocument` first; if user confirms Discard, discards the old package's draft.
+   */
+  async bindTarget(target: VariablesTarget | null, options?: { readonly skipConfirm?: boolean }): Promise<boolean> {
+    const seq = ++this.bindSeq
+    const prev = this.bound
+    if (prev?.packageId === target?.packageId && prev?.packageName === target?.packageName && prev?.projectId === target?.projectId) {
+      return true
+    }
+    if (!options?.skipConfirm && prev && prev.packageId !== target?.packageId && this.isDirty(prev.packageId)) {
+      if (this.host.confirmDirtyDocument) {
+        const ok = await this.host.confirmDirtyDocument(`ssis-vars:${prev.packageId}`)
+        if (!ok || this.disposed || seq !== this.bindSeq) return false
+        // If user chose Discard (rather than Save), drop the unsaved draft rows cleanly.
+        if (this.isDirty(prev.packageId)) {
+          this.discardPackage(prev.packageId)
+        }
+      }
+    }
+    if (this.disposed || seq !== this.bindSeq) return false
+    this.bound = target
+    this.notifyTarget()
+    return true
+  }
+
+  /**
+   * Automatically follows the newly active `.dtsx` tab ONLY when the currently bound package has no unsaved edits,
+   * so background tab switches never trigger surprise prompts or drop unsaved variable drafts.
+   */
+  followActivePackage(target: VariablesTarget | null): boolean {
+    if (!target) return false
+    if (this.bound && this.bound.packageId !== target.packageId && this.isDirty(this.bound.packageId)) {
+      return false
+    }
+    if (this.bound?.packageId === target.packageId && this.bound.packageName === target.packageName && this.bound.projectId === target.projectId) {
+      return true
+    }
+    this.bindSeq += 1
+    this.bound = target
+    this.notifyTarget()
+    return true
+  }
+
+  /** Guards closing the outer `Variables` pane via `confirmDirtyDocument`; discards draft if user chooses Discard. */
+  async confirmCloseBound(): Promise<boolean> {
+    const target = this.bound
+    if (!target || !this.isDirty(target.packageId)) return true
+    if (!this.host.confirmDirtyDocument) return true
+    const ok = await this.host.confirmDirtyDocument(`ssis-vars:${target.packageId}`)
+    if (!ok || this.disposed) return false
+    if (this.isDirty(target.packageId)) {
+      this.discardPackage(target.packageId)
+    }
+    return true
+  }
+
+  async load(
+    projectId: string | undefined,
+    packageId: string,
+    packageName: string,
+    options?: {
+      readonly force?: boolean
+      readonly loadVariables?: VariablesStoreHost['loadVariables']
+    }
+  ): Promise<void> {
+    const session = this.ensure(projectId, packageId, packageName)
+    if (session.loaded && !options?.force) return
+    const seq = ++session.loadSeq
+    session.loading = true
+    session.error = ''
+    this.notify(packageId)
+    try {
+      const loader = options?.loadVariables ?? this.host.loadVariables
+      const loaded = await loader(projectId, packageId)
+      if (this.disposed || session.disposed || seq !== session.loadSeq) return
+      session.snapshot = loaded
+      session.rows = loaded.variables.map(toEditableVariableRow)
+      session.loaded = true
+      session.dirty = false
+      session.dirtyRevision = 0
+      this.syncDirty(session)
+    } catch (err) {
+      if (this.disposed || session.disposed || seq !== session.loadSeq) return
+      session.error = err instanceof Error ? err.message : 'Could not load package variables.'
+    } finally {
+      if (!this.disposed && !session.disposed && seq === session.loadSeq) {
+        session.loading = false
+        this.notify(packageId)
+      }
+    }
+  }
+
+  async save(
+    packageId: string,
+    options?: { readonly saveVariables?: VariablesStoreHost['saveVariables'] }
+  ): Promise<boolean> {
+    const session = this.sessions.get(packageId)
+    if (!session || session.disposed) return true
+    session.saving = true
+    session.error = ''
+    this.notify(packageId)
+    try {
+      const items: SsisVariableSaveItem[] = session.rows.map(r => ({
+        ...(r.dtsId ? { dtsId: r.dtsId } : {}),
+        scopeId: r.scopeId,
+        namespace: r.namespace.trim() || 'User',
+        name: r.name.trim(),
+        dataType: r.dataType,
+        ...(r.sensitive ? {} : { value: r.value ?? '' }),
+        sensitive: r.sensitive,
+        clearSecret: r.clearSecret,
+        readOnly: r.readOnly,
+        raiseChangedEvent: r.raiseChangedEvent,
+        evaluateAsExpression: r.evaluateAsExpression && r.expression.trim().length > 0,
+        expression: r.expression
+      }))
+      const saver = options?.saveVariables ?? this.host.saveVariables
+      const saved = await saver({
+        ...(session.projectId ? { projectId: session.projectId } : {}),
+        packageId,
+        variables: items
+      })
+      if (this.disposed || session.disposed) return true
+      session.snapshot = saved
+      session.rows = saved.variables.map(toEditableVariableRow)
+      session.loaded = true
+      session.dirty = false
+      session.dirtyRevision = 0
+      this.syncDirty(session)
+      this.notify(packageId)
+      return true
+    } catch (err) {
+      if (!this.disposed && !session.disposed) {
+        session.error = err instanceof Error ? err.message : 'Could not save package variables.'
+        this.notify(packageId)
+      }
+      return false
+    } finally {
+      if (!this.disposed && !session.disposed) {
+        session.saving = false
+        this.notify(packageId)
+      }
+    }
+  }
+
+  updateRow(packageId: string, localKey: string, patch: Partial<EditableVariableRow>, markAsDirty = true): void {
+    const session = this.sessions.get(packageId)
+    if (!session || session.disposed) return
+    session.rows = session.rows.map(row => row.localKey === localKey ? { ...row, ...patch } : row)
+    if (markAsDirty) this.markDirty(session)
+    else this.notify(packageId)
+  }
+
+  addVariable(packageId: string): void {
+    const session = this.sessions.get(packageId)
+    if (!session || session.disposed) return
+    const scopes = session.snapshot?.scopes ?? []
+    const defaultScope = scopes.find(s => session.scopeFilter !== 'all' && !session.scopeFilter.startsWith('kind:') && s.id === session.scopeFilter)
+      ?? scopes[0]
+    if (!defaultScope) return
+    const idx = session.counter++
+    const used = new Set(session.rows.map(r => r.name.toLowerCase()))
+    let name = `Variable_${idx}`
+    while (used.has(name.toLowerCase())) name = `Variable_${session.counter++}`
+    session.rows = [...session.rows, {
+      localKey: `new-var-${Date.now()}-${idx}`,
+      scopeId: defaultScope.id,
+      scopeName: defaultScope.name,
+      scopeKind: defaultScope.kind,
+      namespace: 'User',
+      name,
+      dataType: 8,
+      ssisType: 'DT_WSTR(4000)',
+      value: '',
+      hasValue: false,
+      sensitive: false,
+      clearSecret: false,
+      readOnly: false,
+      raiseChangedEvent: false,
+      evaluateAsExpression: false,
+      expression: '',
+      evaluatedPreview: '',
+      evaluationError: null
+    }]
+    this.markDirty(session)
+  }
+
+  removeVariable(packageId: string, localKey: string): void {
+    const session = this.sessions.get(packageId)
+    if (!session || session.disposed) return
+    session.rows = session.rows.filter(r => r.localKey !== localKey)
+    this.markDirty(session)
+  }
+
+  setScopeFilter(packageId: string, scopeFilter: string): void {
+    const session = this.sessions.get(packageId)
+    if (!session || session.disposed || session.scopeFilter === scopeFilter) return
+    session.scopeFilter = scopeFilter
+    this.notify(packageId)
+  }
+
+  setShowSystem(packageId: string, showSystem: boolean): void {
+    const session = this.sessions.get(packageId)
+    if (!session || session.disposed || session.showSystem === showSystem) return
+    session.showSystem = showSystem
+    this.notify(packageId)
+  }
+
+  setFilter(packageId: string, filter: string): void {
+    const session = this.sessions.get(packageId)
+    if (!session || session.disposed || session.filter === filter) return
+    session.filter = filter
+    this.notify(packageId)
+  }
+
+  setError(packageId: string, error: string): void {
+    const session = this.sessions.get(packageId)
+    if (!session || session.disposed || session.error === error) return
+    session.error = error
+    this.notify(packageId)
+  }
+
+  /** Discards unsaved variable edits for `packageId` without clearing `boundTarget` (e.g. pane Discard or Reload+Discard). */
+  discardPackage(packageId: string): void {
+    const session = this.sessions.get(packageId)
+    if (!session) return
+    session.disposed = true
+    session.loadSeq += 1
+    session.dirtyDisposer?.dispose()
+    session.dirtyDisposer = null
+    this.host.markDocumentClean(`ssis-vars:${packageId}`)
+    this.sessions.delete(packageId)
+    this.listeners.delete(packageId)
+  }
+
+  /** Disposes `packageId` session and clears `boundTarget` if it pointed to this package. */
+  disposePackage(packageId: string): void {
+    this.discardPackage(packageId)
+    if (this.bound?.packageId === packageId) {
+      this.bindSeq += 1
+      this.bound = null
+      this.notifyTarget()
+    }
+  }
+
+  disposeForProject(projectId: string): void {
+    for (const [pkgId, session] of [...this.sessions.entries()]) {
+      if (session.projectId === projectId) {
+        this.disposePackage(pkgId)
+      }
+    }
+    if (this.bound?.projectId === projectId) {
+      this.bindSeq += 1
+      this.bound = null
+      this.notifyTarget()
+    }
+  }
+
+  disposeAll(): void {
+    this.bindSeq += 1
+    for (const pkgId of [...this.sessions.keys()]) {
+      this.discardPackage(pkgId)
+    }
+    if (this.bound !== null) {
+      this.bound = null
+      this.notifyTarget()
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.disposeAll()
+    this.listeners.clear()
+    this.targetListeners.clear()
+  }
+}

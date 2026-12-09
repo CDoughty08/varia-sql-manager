@@ -40,8 +40,16 @@ public sealed class AdoNetSourceOperator : IPipelineOperator
             if (commandTimeout >= 0) cmd.CommandTimeout = commandTimeout;
             cmd.CommandText = sql;
 
-            await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.Default, cancellationToken).ConfigureAwait(false);
-            return await DbSourceStreamer.StreamReaderAsync(reader, context, cancellationToken).ConfigureAwait(false);
+            using var cancelReg = cancellationToken.Register(() => { try { cmd.Cancel(); } catch { } });
+            try
+            {
+                await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.Default, cancellationToken).ConfigureAwait(false);
+                return await DbSourceStreamer.StreamReaderAsync(reader, context, cancellationToken).ConfigureAwait(false);
+            }
+            catch when (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
         }
         finally
         {

@@ -234,6 +234,7 @@ export interface SsisImportProjectInput {
   readonly extractScripts?: boolean
   readonly createSolution?: boolean
   readonly openAfterImport?: boolean
+  readonly mode?: 'add' | 'replace'
   readonly requestId?: string
 }
 
@@ -310,6 +311,7 @@ export const ssisImportProjectSchema = z.object({
   extractScripts: z.boolean().optional(),
   createSolution: z.boolean().optional(),
   openAfterImport: z.boolean().optional(),
+  mode: z.enum(['add', 'replace']).optional(),
   requestId: optionalRequestId
 }).strict().superRefine((val, ctx) => {
   if (val.source === 'ssisdb') {

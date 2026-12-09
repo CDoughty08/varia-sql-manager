@@ -35,6 +35,7 @@ static class SsisBlueprintChecks
             RunDataFlowIntegerLineageAndSlotWiringChecks(check, tempRoot);
             RunDataFlowFormat8RefIdLineageChecks(check, tempRoot);
             RunScriptBearingBlueprintChecks(check, tempRoot);
+            RunScriptFidelityChecks(check, tempRoot);
             RunReviewRegressionChecks(check, tempRoot);
             await RunBackendDispatcherRpcChecksAsync(check, tempRoot, json);
             await RunBlueprintUpdatePreviewAndReapplyChecksAsync(check, tempRoot, json);
@@ -1473,6 +1474,795 @@ static class SsisBlueprintChecks
             "PR 8D Data Flow reapply preserves BOTH upstream incoming and downstream outgoing Data Flow paths");
         check(updatedCleanse.Outputs[0].OutputColumns[0].UnknownElements[0].Element("property")?.Value.Contains("TRIM(LOWER(", StringComparison.Ordinal) == true,
             "PR 8D Data Flow reapply updates Derived Column expression while keeping bound upstream lineageId");
+    }
+
+    private static void RunScriptFidelityChecks(Action<bool, string> check, string tempRoot)
+    {
+        var solRoot = Path.Combine(tempRoot, "script-fidelity");
+        Directory.CreateDirectory(solRoot);
+
+        // =====================================================================
+        // 1. Embedded varia.script.json full metadata preservation & fresh VSTA isolation
+        //    + 2a. Control Flow ScriptTask DtsVariables.g.cs wrapper generation
+        // =====================================================================
+        var origVsta = "ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        var srcLocalDir = Path.Combine(solRoot, "scripts", "SrcPkg", "TierB_Processor");
+        Directory.CreateDirectory(srcLocalDir);
+        File.WriteAllText(
+            Path.Combine(srcLocalDir, "ScriptMain.cs"),
+            "public sealed class ScriptMain { public void Main() {} }\n",
+            Utf8NoBom);
+        File.WriteAllText(
+            Path.Combine(srcLocalDir, SsisScriptManifest.FileName),
+            SsisScriptManifestSerializer.Write(new SsisScriptManifest
+            {
+                Kind = "scriptTask",
+                IsShared = false,
+                VstaProjectName = origVsta,
+                Language = "CSharp",
+                TargetServerVersion = "SQLServer2019",
+                Tier = "tierB",
+                TargetFramework = "net11.0",
+                ProxyDeliveryMode = "proxyPath",
+                ProxyPathParameter = "$Project::SrcProxyRoot",
+                RuntimeDeployment = "selfContained",
+                BatchSize = 2500,
+                EntryPoint = "RunProcessor",
+                UseILRepackIfCached = true,
+                ReadOnlyVariables = ["User::SrcLimit"],
+                ReadWriteVariables = ["User::SrcStatus"],
+                Packages = [new ScriptNuGetPackageRef("Newtonsoft.Json", "13.0.3")],
+                SharedLibraries = [new ScriptSharedLibraryRef("libs/Common/Common.csproj", "net11.0")],
+                Contract = new SsisScriptContract
+                {
+                    Inputs = [new ScriptContractSlot("Limit", "int", Required: true, Description: "Row cap")],
+                    Outputs = [new ScriptContractSlot("Status", "string", Required: false)],
+                },
+            }),
+            Utf8NoBom);
+
+        var srcPkg = new DtsxPackage { ObjectName = "SrcPkg", RefId = "Package" };
+        var srcProj = new ScriptTaskProject
+        {
+            ProjectName = origVsta,
+            Language = "CSharp",
+            EntryPoint = "RunProcessor",
+        };
+        srcProj.ReadOnlyVariables.Add("User::SrcLimit");
+        srcProj.ReadWriteVariables.Add("User::SrcStatus");
+        var srcTask = new DtsxExecutable
+        {
+            DtsId = "{95000000-0000-0000-0000-000000000001}",
+            RefId = "Package\\TierB Processor",
+            ObjectName = "TierB Processor",
+            CreationName = "Microsoft.ScriptTask",
+            ExecutableType = "Microsoft.ScriptTask",
+            RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData", ScriptTaskProjectCodec.ToElement(srcProj, includeBinaries: false)),
+        };
+        srcPkg.Executables.Add(srcTask);
+
+        var srcSidecar = new VariaLayoutSidecar { PackageName = "SrcPkg" };
+        srcSidecar.Scripts[srcTask.DtsId] = new VariaScriptBinding(
+            Kind: "scriptTask",
+            TargetId: srcTask.DtsId,
+            ProjectName: origVsta,
+            SourcePath: "scripts/SrcPkg/TierB_Processor",
+            Tier: "tierB",
+            IsLinked: false);
+
+        var expEmbedded = BlueprintExporter.ExportControlFlow(
+            srcPkg,
+            [srcTask.DtsId],
+            new BlueprintExportOptions("TierBScriptTaskBp", "Tier B embedded script fidelity", "1.0.0"),
+            srcSidecar,
+            solRoot);
+
+        var embeddedManifestKey = "scripts/script_1/varia.script.json";
+        check(expEmbedded.Manifest.Slots.Parameters.Any(p => p.Name == "SrcProxyRoot" && !p.Required),
+            "BlueprintExporter discovers Tier B ProxyPathParameter as an optional parameter slot even when not in ReadOnlyVariables");
+        check(expEmbedded.EmbeddedScriptFiles.TryGetValue(embeddedManifestKey, out var embeddedManifestJson)
+            && !embeddedManifestJson.Contains("\"vstaProjectName\"", StringComparison.OrdinalIgnoreCase)
+            && !embeddedManifestJson.Contains("\"targetServerVersion\"", StringComparison.OrdinalIgnoreCase)
+            && !embeddedManifestJson.Contains(origVsta, StringComparison.OrdinalIgnoreCase)
+            && !embeddedManifestJson.Contains("SQLServer2019", StringComparison.OrdinalIgnoreCase),
+            "BlueprintExporter emits portable varia.script.json clearing vstaProjectName and targetServerVersion");
+
+        var parsedPortable = SsisScriptManifestSerializer.Parse(embeddedManifestJson!);
+        check(parsedPortable.VstaProjectName is null
+            && parsedPortable.Tier == "tierB"
+            && parsedPortable.TargetFramework == "net11.0"
+            && parsedPortable.ProxyDeliveryMode == "proxyPath"
+            && parsedPortable.ProxyPathParameter == "$Project::SrcProxyRoot"
+            && parsedPortable.RuntimeDeployment == "selfContained"
+            && parsedPortable.BatchSize == 2500
+            && parsedPortable.UseILRepackIfCached
+            && parsedPortable.Packages.Count == 1 && parsedPortable.Packages[0].Id == "Newtonsoft.Json" && parsedPortable.Packages[0].Version == "13.0.3"
+            && parsedPortable.SharedLibraries.Count == 1 && parsedPortable.SharedLibraries[0].Path == "libs/Common/Common.csproj" && parsedPortable.SharedLibraries[0].TargetFramework == "net11.0"
+            && parsedPortable.Contract?.Inputs.Count == 1 && parsedPortable.Contract.Inputs[0].Name == "Limit"
+            && parsedPortable.Contract?.Outputs.Count == 1 && parsedPortable.Contract.Outputs[0].Name == "Status",
+            "Portable embedded varia.script.json preserves packages, sharedLibraries, Tier B settings, useILRepackIfCached, and contract");
+
+        BlueprintStore.SaveBlueprint(solRoot, expEmbedded.Manifest, expEmbedded.FragmentXml, expEmbedded.Layout, expEmbedded.EmbeddedScriptFiles);
+        var loadedEmbedded = BlueprintStore.LoadBlueprint(solRoot, "TierBScriptTaskBp");
+
+        var targetPkg = new DtsxPackage { ObjectName = "TargetFidelityPkg", RefId = "Package" };
+        targetPkg.Variables.Add(new DtsxVariable { Namespace = "User", ObjectName = "DestLimit", DataType = 3, Value = "100" });
+        targetPkg.Variables.Add(new DtsxVariable { Namespace = "User", ObjectName = "DestStatus", DataType = 8, Value = "Ready" });
+        var targetSidecar = new VariaLayoutSidecar { PackageName = "TargetFidelityPkg" };
+
+        var instOpts = new BlueprintInstantiationOptions
+        {
+            TargetServerVersion = SsisTargetServerVersion.SqlServer2025,
+            ParameterBindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["SrcProxyRoot"] = "$Project::ProdProxyRoot",
+            },
+            VariableBindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["SrcLimit"] = "User::DestLimit",
+                ["SrcStatus"] = "User::DestStatus",
+            },
+        };
+
+        var inst1 = BlueprintInstantiator.InstantiateControlFlow(targetPkg, loadedEmbedded, instOpts, targetSidecar, solRoot);
+        var inst2 = BlueprintInstantiator.InstantiateControlFlow(targetPkg, loadedEmbedded, instOpts, targetSidecar, solRoot);
+
+        var b1 = inst1.AddedScriptBindings.Values.Single();
+        var b2 = inst2.AddedScriptBindings.Values.Single();
+        var localDir1 = Path.Combine(solRoot, b1.SourcePath.Replace('/', Path.DirectorySeparatorChar));
+        var localDir2 = Path.Combine(solRoot, b2.SourcePath.Replace('/', Path.DirectorySeparatorChar));
+        var localManifest1 = SsisScriptManifestSerializer.Parse(File.ReadAllText(Path.Combine(localDir1, SsisScriptManifest.FileName), Encoding.UTF8));
+        var localManifest2 = SsisScriptManifestSerializer.Parse(File.ReadAllText(Path.Combine(localDir2, SsisScriptManifest.FileName), Encoding.UTF8));
+
+        check(!localManifest1.IsShared
+            && !localManifest2.IsShared
+            && localManifest1.VstaProjectName == b1.ProjectName
+            && localManifest2.VstaProjectName == b2.ProjectName
+            && localManifest1.VstaProjectName != localManifest2.VstaProjectName
+            && localManifest1.VstaProjectName != origVsta
+            && localManifest1.TargetServerVersion == "SQLServer2025",
+            "Instantiated local varia.script.json preserves fresh isolated VstaProjectName, IsShared=false, and target ServerVersion");
+
+        check(localManifest1.Tier == "tierB"
+            && b1.Tier == "tierB"
+            && localManifest1.TargetFramework == "net11.0"
+            && localManifest1.ProxyDeliveryMode == "proxyPath"
+            && localManifest1.ProxyPathParameter == "$Project::ProdProxyRoot"
+            && localManifest1.RuntimeDeployment == "selfContained"
+            && localManifest1.BatchSize == 2500
+            && localManifest1.UseILRepackIfCached
+            && localManifest1.Packages.Count == 1 && localManifest1.Packages[0].Id == "Newtonsoft.Json"
+            && localManifest1.SharedLibraries.Count == 1 && localManifest1.SharedLibraries[0].Path == "libs/Common/Common.csproj"
+            && localManifest1.Contract?.Inputs.Count == 1 && localManifest1.Contract.Outputs.Count == 1
+            && localManifest1.ReadOnlyVariables.Contains("User::DestLimit", StringComparer.Ordinal)
+            && localManifest1.ReadWriteVariables.Contains("User::DestStatus", StringComparer.Ordinal),
+            "Instantiated local varia.script.json merges packages, sharedLibraries, Tier B fields, contract, and rebound variables");
+
+        // Verify Tier B blueprint scripts do NOT get Tier A DtsVariables.g.cs wrappers (which reference Microsoft.SqlServer.Dts.Runtime).
+        var tierBDtsVarsPath = Path.Combine(localDir1, "DtsVariables.g.cs");
+        check(!File.Exists(tierBDtsVarsPath),
+            "Blueprint instantiation does NOT generate Tier A DtsVariables.g.cs for Tier B ScriptTask");
+
+        // Dedicated Tier A ScriptTask check: verify DtsVariables.g.cs IS generated with fresh namespace & typed variables!
+        var tierAOrigVsta = "ST_12341234123412341234123412341234";
+        var tierASrcDir = Path.Combine(solRoot, "scripts", "SrcPkg", "TierA_Task");
+        Directory.CreateDirectory(tierASrcDir);
+        File.WriteAllText(Path.Combine(tierASrcDir, "ScriptMain.cs"), "public partial class ScriptMain { public void Main() {} }\n", Utf8NoBom);
+        File.WriteAllText(
+            Path.Combine(tierASrcDir, SsisScriptManifest.FileName),
+            SsisScriptManifestSerializer.Write(new SsisScriptManifest
+            {
+                Kind = "scriptTask",
+                IsShared = false,
+                VstaProjectName = tierAOrigVsta,
+                Language = "CSharp",
+                TargetServerVersion = "SQLServer2019",
+                Tier = "tierA",
+                EntryPoint = "Main",
+                ReadOnlyVariables = ["User::SrcLimit"],
+                ReadWriteVariables = ["User::SrcStatus"],
+                Packages = [new ScriptNuGetPackageRef("Newtonsoft.Json", "13.0.3")],
+            }),
+            Utf8NoBom);
+        var tierAProj = new ScriptTaskProject { ProjectName = tierAOrigVsta, Language = "CSharp", EntryPoint = "Main" };
+        tierAProj.ReadOnlyVariables.Add("User::SrcLimit");
+        tierAProj.ReadWriteVariables.Add("User::SrcStatus");
+        var tierATask = new DtsxExecutable
+        {
+            DtsId = "{95000000-0000-0000-0000-000000000002}",
+            RefId = "Package\\TierA Task",
+            ObjectName = "TierA Task",
+            CreationName = "Microsoft.ScriptTask",
+            ExecutableType = "Microsoft.ScriptTask",
+            RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData", ScriptTaskProjectCodec.ToElement(tierAProj, includeBinaries: false)),
+        };
+        srcPkg.Executables.Add(tierATask);
+        srcSidecar.Scripts[tierATask.DtsId] = new VariaScriptBinding("scriptTask", tierATask.DtsId, tierAOrigVsta, "scripts/SrcPkg/TierA_Task", Tier: "tierA", IsLinked: false);
+
+        var expTierA = BlueprintExporter.ExportControlFlow(srcPkg, [tierATask.DtsId], new BlueprintExportOptions("TierAScriptTaskBp"), srcSidecar, solRoot);
+        BlueprintStore.SaveBlueprint(solRoot, expTierA.Manifest, expTierA.FragmentXml, expTierA.Layout, expTierA.EmbeddedScriptFiles);
+        var loadedTierA = BlueprintStore.LoadBlueprint(solRoot, "TierAScriptTaskBp");
+        var instTierA = BlueprintInstantiator.InstantiateControlFlow(targetPkg, loadedTierA, instOpts, targetSidecar, solRoot);
+        var tierABinding = instTierA.AddedScriptBindings.Values.Single();
+        var tierALocalDir = Path.Combine(solRoot, tierABinding.SourcePath.Replace('/', Path.DirectorySeparatorChar));
+        var dtsVarsPath = Path.Combine(tierALocalDir, "DtsVariables.g.cs");
+        check(File.Exists(dtsVarsPath), "Blueprint instantiation generates DtsVariables.g.cs for local Tier A ScriptTask");
+        var dtsVarsCode = File.ReadAllText(dtsVarsPath, Encoding.UTF8);
+        check(dtsVarsCode.Contains($"namespace {tierABinding.ProjectName}", StringComparison.Ordinal)
+            && dtsVarsCode.Contains("public int DestLimit", StringComparison.Ordinal)
+            && dtsVarsCode.Contains("public string DestStatus", StringComparison.Ordinal)
+            && dtsVarsCode.Contains("set { _variables[\"User::DestStatus\"].Value = value; }", StringComparison.Ordinal),
+            "Generated Tier A ScriptTask DtsVariables.g.cs uses fresh VSTA namespace and typed target package variables");
+
+        // Tampered embedded varia.script.json with hardcoded VstaProjectName MUST NOT clobber freshly allocated VstaProjectName!
+        var tamperedFiles = new Dictionary<string, string>(loadedEmbedded.EmbeddedScriptFiles, StringComparer.Ordinal)
+        {
+            [embeddedManifestKey] = SsisScriptManifestSerializer.Write(new SsisScriptManifest
+            {
+                Kind = "scriptTask",
+                IsShared = false,
+                VstaProjectName = "ST_TAMPERED_MUST_NOT_WIN",
+                TargetServerVersion = "SQLServer2019",
+                Tier = "tierA",
+                Packages = [new ScriptNuGetPackageRef("Dapper", "2.1.35")],
+            }),
+        };
+        var tamperedBp = loadedEmbedded with { EmbeddedScriptFiles = tamperedFiles };
+        var instTampered = BlueprintInstantiator.InstantiateControlFlow(targetPkg, tamperedBp, instOpts, targetSidecar, solRoot);
+        var bTampered = instTampered.AddedScriptBindings.Values.Single();
+        var tamperedLocalManifest = SsisScriptManifestSerializer.Parse(
+            File.ReadAllText(Path.Combine(solRoot, bTampered.SourcePath.Replace('/', Path.DirectorySeparatorChar), SsisScriptManifest.FileName), Encoding.UTF8));
+        check(tamperedLocalManifest.VstaProjectName == bTampered.ProjectName
+            && tamperedLocalManifest.VstaProjectName != "ST_TAMPERED_MUST_NOT_WIN"
+            && tamperedLocalManifest.TargetServerVersion == "SQLServer2025"
+            && tamperedLocalManifest.Packages.Any(p => p.Id == "Dapper"),
+            "BlueprintInstantiator intercepts varia.script.json and never overwrites freshly allocated VstaProjectName");
+
+        // PreviewReapply on script-bearing blueprint performs ZERO disk writes (no *.g.cs or varia.script.json created)
+        var filesBeforePreview = Directory.GetFiles(solRoot, "*", SearchOption.AllDirectories).OrderBy(static f => f, StringComparer.Ordinal).ToList();
+        var scriptPreview = BlueprintUpdater.PreviewReapply(solRoot, targetPkg, targetSidecar, inst1.InstanceId);
+        var filesAfterPreview = Directory.GetFiles(solRoot, "*", SearchOption.AllDirectories).OrderBy(static f => f, StringComparer.Ordinal).ToList();
+        check(scriptPreview.CanApply && filesBeforePreview.SequenceEqual(filesAfterPreview),
+            "BlueprintUpdater.PreviewReapply on script-bearing blueprint performs zero disk writes");
+
+        // =====================================================================
+        // 2b. Data Flow ScriptComponent *.g.cs generation (DtsVariables + BufferWrapper + ComponentWrapper)
+        //     + embedded metadata preservation
+        // =====================================================================
+        var scOrigVsta = "SC_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        var scLocalDir = Path.Combine(solRoot, "scripts", "DfScriptSrc", "Cleanse_Script");
+        Directory.CreateDirectory(scLocalDir);
+        File.WriteAllText(Path.Combine(scLocalDir, "main.cs"), "public class ScriptMain : UserComponent {}\n", Utf8NoBom);
+        File.WriteAllText(Path.Combine(scLocalDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(new SsisScriptManifest
+        {
+            Kind = "scriptComponent",
+            IsShared = false,
+            VstaProjectName = scOrigVsta,
+            Language = "CSharp",
+            TargetServerVersion = "SQLServer2019",
+            Tier = "tierA",
+            Packages = [new ScriptNuGetPackageRef("Humanizer.Core", "2.14.1")],
+        }), Utf8NoBom);
+
+        var scComp = new DtsxPipelineComponent
+        {
+            Id = "4",
+            RefId = "Package\\DFT\\Cleanse Script",
+            Name = "Cleanse Script",
+            ComponentClassId = "Microsoft.ManagedComponentHost",
+        };
+        var scProj = new ScriptComponentProject { VstaProjectName = scOrigVsta, Language = "CSharp" };
+        scProj.ReadOnlyVariables.Add("User::RegionCode");
+        scProj.SourceItems.Add(new SsisScriptSourceItem("main.cs", "public class ScriptMain : UserComponent {}\n"));
+        ScriptComponentCodec.Write(scComp, scProj, includeBinaries: false);
+        var scIn = new DtsxComponentInput { Id = "5", RefId = "Package\\DFT\\Cleanse Script.Inputs[Input 0]", Name = "Input 0" };
+        scIn.InputColumns.Add(new DtsxPipelineColumn
+        {
+            Id = "6",
+            RefId = "Package\\DFT\\Cleanse Script.Inputs[Input 0].Columns[CustomerEmail]",
+            Name = "CustomerEmail",
+            CachedName = "CustomerEmail",
+            LineageId = "10",
+            DataType = "wstr",
+            Length = 200,
+        });
+        scComp.Inputs.Add(scIn);
+        var scOut = new DtsxComponentOutput
+        {
+            Id = "7",
+            RefId = "Package\\DFT\\Cleanse Script.Outputs[Output 0]",
+            Name = "Output 0",
+            SynchronousInputId = "5",
+        };
+        scOut.OutputColumns.Add(new DtsxPipelineColumn
+        {
+            Id = "8",
+            RefId = "Package\\DFT\\Cleanse Script.Outputs[Output 0].Columns[NormalizedEmail]",
+            Name = "NormalizedEmail",
+            LineageId = "20",
+            DataType = "wstr",
+            Length = 200,
+        });
+        scComp.Outputs.Add(scOut);
+
+        var dfSrcPkg = new DtsxPackage { ObjectName = "DfScriptSrc", RefId = "Package" };
+        var dfSrcTask = new DtsxExecutable
+        {
+            DtsId = "{95000000-0000-0000-0000-000000000010}",
+            RefId = "Package\\DFT",
+            ObjectName = "DFT",
+            CreationName = "Microsoft.Pipeline",
+            DataFlow = new DtsxDataFlowPipeline { Version = "1", Components = [scComp] },
+        };
+        dfSrcPkg.Executables.Add(dfSrcTask);
+        var dfSrcSidecar = new VariaLayoutSidecar { PackageName = "DfScriptSrc" };
+        dfSrcSidecar.Scripts[scComp.RefId] = new VariaScriptBinding("scriptComponent", scComp.RefId, scOrigVsta, "scripts/DfScriptSrc/Cleanse_Script", Tier: "tierA", IsLinked: false);
+
+        var dfExp = BlueprintExporter.ExportDataFlow(dfSrcPkg, dfSrcTask, [scComp.RefId], new BlueprintExportOptions("LocalScriptCompBp"), dfSrcSidecar, solRoot);
+        BlueprintStore.SaveBlueprint(solRoot, dfExp.Manifest, dfExp.FragmentXml, dfExp.Layout, dfExp.EmbeddedScriptFiles);
+        var loadedDfBp = BlueprintStore.LoadBlueprint(solRoot, "LocalScriptCompBp");
+
+        var dfTargetPkg = new DtsxPackage { ObjectName = "DfScriptTarget", RefId = "Package" };
+        dfTargetPkg.Variables.Add(new DtsxVariable { Namespace = "User", ObjectName = "ProdRegion", DataType = 8, Value = "US" });
+        var dfUpComp = new DtsxPipelineComponent { Id = "400", RefId = "Package\\TargetDFT\\Src", Name = "Src", ComponentClassId = "Microsoft.OLEDBSource" };
+        var dfUpOut = new DtsxComponentOutput { Id = "401", RefId = "Package\\TargetDFT\\Src.Outputs[Out]", Name = "Out" };
+        dfUpOut.OutputColumns.Add(new DtsxPipelineColumn { Id = "402", RefId = "Package\\TargetDFT\\Src.Outputs[Out].Columns[WorkEmail]", Name = "WorkEmail", LineageId = "450", DataType = "wstr", Length = 200 });
+        dfUpComp.Outputs.Add(dfUpOut);
+        var dfTargetTask = new DtsxExecutable
+        {
+            DtsId = "{95000000-0000-0000-0000-000000000020}",
+            RefId = "Package\\TargetDFT",
+            ObjectName = "TargetDFT",
+            CreationName = "Microsoft.Pipeline",
+            DataFlow = new DtsxDataFlowPipeline { Version = "1", Components = [dfUpComp] },
+        };
+        dfTargetPkg.Executables.Add(dfTargetTask);
+        var dfTargetSidecar = new VariaLayoutSidecar { PackageName = "DfScriptTarget" };
+
+        var dfInst = BlueprintInstantiator.InstantiateDataFlow(
+            dfTargetPkg,
+            dfTargetTask,
+            loadedDfBp,
+            new BlueprintInstantiationOptions
+            {
+                VariableBindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["RegionCode"] = "User::ProdRegion" },
+                InputColumnBindings = new Dictionary<string, BlueprintInputColumnBinding>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["CustomerEmail"] = new BlueprintInputColumnBinding("400", "401", "450", "WorkEmail", "wstr", 200),
+                },
+            },
+            dfTargetSidecar,
+            solRoot);
+
+        var scBinding = dfInst.AddedScriptBindings.Values.Single();
+        var scTargetDir = Path.Combine(solRoot, scBinding.SourcePath.Replace('/', Path.DirectorySeparatorChar));
+        var scLocalManifest = SsisScriptManifestSerializer.Parse(File.ReadAllText(Path.Combine(scTargetDir, SsisScriptManifest.FileName), Encoding.UTF8));
+        var scDtsVarsPath = Path.Combine(scTargetDir, "DtsVariables.g.cs");
+        var scBufferPath = Path.Combine(scTargetDir, "BufferWrapper.g.cs");
+        var scCompWrapperPath = Path.Combine(scTargetDir, "ComponentWrapper.g.cs");
+
+        check(scLocalManifest.Packages.Any(p => p.Id == "Humanizer.Core")
+            && scLocalManifest.VstaProjectName == scBinding.ProjectName
+            && scLocalManifest.VstaProjectName != scOrigVsta,
+            "Data Flow embedded ScriptComponent preserves NuGet packages and allocates fresh SC_ VstaProjectName");
+        check(File.Exists(scDtsVarsPath) && File.Exists(scBufferPath) && File.Exists(scCompWrapperPath),
+            "Blueprint instantiation generates DtsVariables.g.cs, BufferWrapper.g.cs, and ComponentWrapper.g.cs for local ScriptComponent");
+        var scBufferCode = File.ReadAllText(scBufferPath, Encoding.UTF8);
+        var scCompWrapperCode = File.ReadAllText(scCompWrapperPath, Encoding.UTF8);
+        check(scBufferCode.Contains($"namespace {scBinding.ProjectName}", StringComparison.Ordinal)
+            && scBufferCode.Contains("public string NormalizedEmail", StringComparison.Ordinal)
+            && scCompWrapperCode.Contains($"namespace {scBinding.ProjectName}", StringComparison.Ordinal)
+            && scCompWrapperCode.Contains("public string ProdRegion", StringComparison.Ordinal),
+            "Generated ScriptComponent wrappers reflect fresh SC_ namespace, synchronous output columns, and rebound target variables");
+
+        // =====================================================================
+        // 3. Linked shared script contract bindings preservation & rebinding
+        //    (Control Flow ScriptTask + Data Flow ScriptComponent + swap safety)
+        // =====================================================================
+        var sharedTaskDir = Path.Combine(solRoot, "shared-scripts", "SharedContractTask");
+        Directory.CreateDirectory(sharedTaskDir);
+        File.WriteAllText(Path.Combine(sharedTaskDir, "ScriptMain.cs"), "public class SharedContractTask { public void Execute() {} }\n", Utf8NoBom);
+        File.WriteAllText(Path.Combine(sharedTaskDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(new SsisScriptManifest
+        {
+            Kind = "scriptTask",
+            IsShared = true,
+            VstaProjectName = null,
+            TargetServerVersion = null,
+            Tier = "tierA",
+        }), Utf8NoBom);
+
+        var sharedCompDir = Path.Combine(solRoot, "shared-scripts", "SharedContractComp");
+        Directory.CreateDirectory(sharedCompDir);
+        File.WriteAllText(Path.Combine(sharedCompDir, "main.cs"), "public class SharedContractComp {}\n", Utf8NoBom);
+        File.WriteAllText(Path.Combine(sharedCompDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(new SsisScriptManifest
+        {
+            Kind = "scriptComponent",
+            IsShared = true,
+            VstaProjectName = null,
+            TargetServerVersion = null,
+            Tier = "tierB",
+        }), Utf8NoBom);
+
+        // 3a. Control Flow linked ScriptTask with VariableBindings (including swapped User::A <-> User::B)
+        var linkedTaskSrcPkg = new DtsxPackage { ObjectName = "LinkedTaskSrc", RefId = "Package" };
+        var linkedStProj = new ScriptTaskProject { ProjectName = "ST_cccccccccccccccccccccccccccccccc", Language = "CSharp" };
+        linkedStProj.ReadOnlyVariables.Add("User::A");
+        linkedStProj.ReadWriteVariables.Add("User::B");
+        var linkedStExec = new DtsxExecutable
+        {
+            DtsId = "{95000000-0000-0000-0000-000000000030}",
+            RefId = "Package\\Linked Contract Task",
+            ObjectName = "Linked Contract Task",
+            CreationName = "Microsoft.ScriptTask",
+            ExecutableType = "Microsoft.ScriptTask",
+            RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData", ScriptTaskProjectCodec.ToElement(linkedStProj, includeBinaries: false)),
+        };
+        linkedTaskSrcPkg.Executables.Add(linkedStExec);
+        var linkedTaskSrcSidecar = new VariaLayoutSidecar { PackageName = "LinkedTaskSrc" };
+        linkedTaskSrcSidecar.Scripts[linkedStExec.DtsId] = new VariaScriptBinding(
+            Kind: "scriptTask",
+            TargetId: linkedStExec.DtsId,
+            ProjectName: linkedStProj.ProjectName,
+            SourcePath: "shared-scripts/SharedContractTask",
+            Tier: "tierA",
+            IsLinked: true,
+            VariableBindings: new SortedDictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Env"] = "$Project::SrcEnv",
+                ["First"] = "User::A",
+                ["Second"] = "User::B",
+                ["OnlyInBinding"] = "User::ExtraSrcVar",
+            });
+
+        var linkedTaskExp = BlueprintExporter.ExportControlFlow(
+            linkedTaskSrcPkg,
+            [linkedStExec.DtsId],
+            new BlueprintExportOptions("LinkedContractTaskBp"),
+            linkedTaskSrcSidecar,
+            solRoot);
+        BlueprintStore.SaveBlueprint(solRoot, linkedTaskExp.Manifest, linkedTaskExp.FragmentXml, linkedTaskExp.Layout, linkedTaskExp.EmbeddedScriptFiles);
+        var loadedLinkedTaskBp = BlueprintStore.LoadBlueprint(solRoot, "LinkedContractTaskBp");
+
+        check(loadedLinkedTaskBp.Manifest.Scripts is { Count: 1 }
+            && loadedLinkedTaskBp.Manifest.Scripts[0].VariableBindings?["Env"] == "$Project::SrcEnv"
+            && loadedLinkedTaskBp.Manifest.Scripts[0].VariableBindings?["OnlyInBinding"] == "User::ExtraSrcVar",
+            "BlueprintScriptRef round-trips linked script VariableBindings through BlueprintStore");
+
+        var linkedTaskTargetPkg = new DtsxPackage { ObjectName = "LinkedTaskTarget", RefId = "Package" };
+        var linkedTaskTargetSidecar = new VariaLayoutSidecar { PackageName = "LinkedTaskTarget" };
+        var linkedTaskInst = BlueprintInstantiator.InstantiateControlFlow(
+            linkedTaskTargetPkg,
+            loadedLinkedTaskBp,
+            new BlueprintInstantiationOptions
+            {
+                ParameterBindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["SrcEnv"] = "$Project::ProdEnv",
+                },
+                VariableBindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["A"] = "User::B",
+                    ["B"] = "User::A",
+                    ["ExtraSrcVar"] = "User::ExtraTargetVar",
+                },
+            },
+            linkedTaskTargetSidecar,
+            solRoot);
+
+        var instLinkedTaskBinding = linkedTaskInst.AddedScriptBindings.Values.Single();
+        var instLinkedStProj = ScriptTaskProjectCodec.Read(linkedTaskInst.AddedExecutables[0]);
+        check(instLinkedTaskBinding.IsLinked == true
+            && instLinkedTaskBinding.SourcePath == "shared-scripts/SharedContractTask"
+            && instLinkedTaskBinding.VariableBindings?["Env"] == "$Project::ProdEnv"
+            && instLinkedTaskBinding.VariableBindings?["First"] == "User::B"
+            && instLinkedTaskBinding.VariableBindings?["Second"] == "User::A"
+            && instLinkedTaskBinding.VariableBindings?["OnlyInBinding"] == "User::ExtraTargetVar"
+            && instLinkedStProj.ReadOnlyVariables.SequenceEqual(["User::B"])
+            && instLinkedStProj.ReadWriteVariables.SequenceEqual(["User::A"]),
+            "Linked ScriptTask blueprint preserves and single-pass rebinds VariableBindings (including swaps) without polluting shared folder");
+        check(!Directory.EnumerateFiles(sharedTaskDir, "*.g.cs").Any(),
+            "Linked shared-scripts/ folder never receives *.g.cs wrappers on Blueprint instantiation");
+
+        // 3b. Data Flow linked ScriptComponent with VariableBindings, InputColumnBindings, and OutputColumnBindings
+        var linkedScComp = new DtsxPipelineComponent
+        {
+            Id = "4",
+            RefId = "Package\\DFT\\Linked Comp",
+            Name = "Linked Comp",
+            ComponentClassId = "Microsoft.ManagedComponentHost",
+        };
+        var linkedScProj = new ScriptComponentProject { VstaProjectName = "SC_dddddddddddddddddddddddddddddddd", Language = "CSharp" };
+        linkedScProj.ReadOnlyVariables.Add("$Project::SrcDomain");
+        linkedScProj.ReadWriteVariables.Add("User::A");
+        ScriptComponentCodec.Write(linkedScComp, linkedScProj, includeBinaries: false);
+        var linkedScIn = new DtsxComponentInput { Id = "5", RefId = "Package\\DFT\\Linked Comp.Inputs[Input 0]", Name = "Input 0" };
+        linkedScIn.InputColumns.Add(new DtsxPipelineColumn
+        {
+            Id = "6",
+            RefId = "Package\\DFT\\Linked Comp.Inputs[Input 0].Columns[CustomerEmail]",
+            Name = "CustomerEmail",
+            CachedName = "CustomerEmail",
+            LineageId = "10",
+            DataType = "wstr",
+            Length = 200,
+        });
+        linkedScComp.Inputs.Add(linkedScIn);
+        var linkedScOut = new DtsxComponentOutput { Id = "7", RefId = "Package\\DFT\\Linked Comp.Outputs[Output 0]", Name = "Output 0", SynchronousInputId = "5" };
+        linkedScOut.OutputColumns.Add(new DtsxPipelineColumn
+        {
+            Id = "8",
+            RefId = "Package\\DFT\\Linked Comp.Outputs[Output 0].Columns[NormalizedEmail]",
+            Name = "NormalizedEmail",
+            LineageId = "20",
+            DataType = "wstr",
+            Length = 200,
+        });
+        linkedScComp.Outputs.Add(linkedScOut);
+
+        var linkedDfSrcPkg = new DtsxPackage { ObjectName = "LinkedDfSrc", RefId = "Package" };
+        var linkedDfSrcTask = new DtsxExecutable
+        {
+            DtsId = "{95000000-0000-0000-0000-000000000040}",
+            RefId = "Package\\DFT",
+            ObjectName = "DFT",
+            CreationName = "Microsoft.Pipeline",
+            DataFlow = new DtsxDataFlowPipeline { Version = "1", Components = [linkedScComp] },
+        };
+        linkedDfSrcPkg.Executables.Add(linkedDfSrcTask);
+        var linkedDfSrcSidecar = new VariaLayoutSidecar { PackageName = "LinkedDfSrc" };
+        linkedDfSrcSidecar.Scripts[linkedScComp.RefId] = new VariaScriptBinding(
+            Kind: "scriptComponent",
+            TargetId: linkedScComp.RefId,
+            ProjectName: linkedScProj.VstaProjectName,
+            SourcePath: "shared-scripts/SharedContractComp",
+            Tier: "tierB",
+            IsLinked: true,
+            VariableBindings: new SortedDictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["Domain"] = "$Project::SrcDomain",
+                ["Toggle"] = "User::A",
+            },
+            InputColumnBindings: new SortedDictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["RawEmail"] = "CustomerEmail",
+                ["RawEmailLineage"] = "10",
+            },
+            OutputColumnBindings: new SortedDictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["CleanEmail"] = "NormalizedEmail",
+                ["CleanEmailLineage"] = "20",
+            });
+
+        var linkedDfExp = BlueprintExporter.ExportDataFlow(
+            linkedDfSrcPkg,
+            linkedDfSrcTask,
+            [linkedScComp.RefId],
+            new BlueprintExportOptions("LinkedContractCompBp"),
+            linkedDfSrcSidecar,
+            solRoot);
+        BlueprintStore.SaveBlueprint(solRoot, linkedDfExp.Manifest, linkedDfExp.FragmentXml, linkedDfExp.Layout, linkedDfExp.EmbeddedScriptFiles);
+        var loadedLinkedDfBp = BlueprintStore.LoadBlueprint(solRoot, "LinkedContractCompBp");
+
+        var linkedDfTargetPkg = new DtsxPackage { ObjectName = "LinkedDfTarget", RefId = "Package" };
+        var linkedUpComp = new DtsxPipelineComponent { Id = "400", RefId = "Package\\TargetDFT\\Contacts", Name = "Contacts", ComponentClassId = "Microsoft.OLEDBSource" };
+        var linkedUpOut = new DtsxComponentOutput { Id = "401", RefId = "Package\\TargetDFT\\Contacts.Outputs[Out]", Name = "Out" };
+        linkedUpOut.OutputColumns.Add(new DtsxPipelineColumn { Id = "402", RefId = "Package\\TargetDFT\\Contacts.Outputs[Out].Columns[WorkEmail]", Name = "WorkEmail", LineageId = "450", DataType = "wstr", Length = 200 });
+        linkedUpComp.Outputs.Add(linkedUpOut);
+        var linkedDfTargetTask = new DtsxExecutable
+        {
+            DtsId = "{95000000-0000-0000-0000-000000000050}",
+            RefId = "Package\\TargetDFT",
+            ObjectName = "TargetDFT",
+            CreationName = "Microsoft.Pipeline",
+            DataFlow = new DtsxDataFlowPipeline { Version = "1", Components = [linkedUpComp] },
+        };
+        linkedDfTargetPkg.Executables.Add(linkedDfTargetTask);
+        var linkedDfTargetSidecar = new VariaLayoutSidecar { PackageName = "LinkedDfTarget" };
+
+        var linkedDfInst = BlueprintInstantiator.InstantiateDataFlow(
+            linkedDfTargetPkg,
+            linkedDfTargetTask,
+            loadedLinkedDfBp,
+            new BlueprintInstantiationOptions
+            {
+                ParameterBindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["SrcDomain"] = "$Project::ProdDomain",
+                },
+                VariableBindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["A"] = "User::B",
+                },
+                InputColumnBindings = new Dictionary<string, BlueprintInputColumnBinding>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["CustomerEmail"] = new BlueprintInputColumnBinding("400", "401", "450", "WorkEmail", "wstr", 200),
+                },
+            },
+            linkedDfTargetSidecar,
+            solRoot);
+
+        var instLinkedCompBinding = linkedDfInst.AddedScriptBindings.Values.Single();
+        var instLinkedComp = linkedDfInst.AddedComponents.Single();
+        var remappedOutLineage = instLinkedComp.Outputs[0].OutputColumns[0].LineageId;
+        check(instLinkedCompBinding.IsLinked == true
+            && instLinkedCompBinding.SourcePath == "shared-scripts/SharedContractComp"
+            && instLinkedCompBinding.VariableBindings?["Domain"] == "$Project::ProdDomain"
+            && instLinkedCompBinding.VariableBindings?["Toggle"] == "User::B"
+            && instLinkedCompBinding.InputColumnBindings?["RawEmail"] == "WorkEmail"
+            && instLinkedCompBinding.InputColumnBindings?["RawEmailLineage"] == "450"
+            && instLinkedCompBinding.OutputColumnBindings?["CleanEmail"] == "NormalizedEmail"
+            && instLinkedCompBinding.OutputColumnBindings?["CleanEmailLineage"] == remappedOutLineage
+            && remappedOutLineage != "20",
+            "Linked ScriptComponent blueprint carries over and rebinds VariableBindings, InputColumnBindings (name & lineageId), and OutputColumnBindings");
+        check(!Directory.EnumerateFiles(sharedCompDir, "*.g.cs").Any(),
+            "Linked shared ScriptComponent folder never receives *.g.cs wrappers on Blueprint instantiation");
+
+        // =====================================================================
+        // 4. Uninitialized ScriptTask & ScriptComponent resilience (zero ScriptFormatError)
+        // =====================================================================
+        var uninitCfPkg = new DtsxPackage { ObjectName = "UninitCfSrc", RefId = "Package" };
+        var emptyScriptTask = new DtsxExecutable
+        {
+            DtsId = "{95000000-0000-0000-0000-000000000060}",
+            RefId = "Package\\Brand New Script",
+            ObjectName = "Brand New Script",
+            CreationName = "Microsoft.ScriptTask",
+            ExecutableType = "Microsoft.ScriptTask",
+            RawObjectData = null,
+        };
+        var partialScriptTask = new DtsxExecutable
+        {
+            DtsId = "{95000000-0000-0000-0000-000000000061}",
+            RefId = "Package\\Partial Script",
+            ObjectName = "Partial Script",
+            CreationName = "Microsoft.ScriptTask",
+            ExecutableType = "Microsoft.ScriptTask",
+            RawObjectData = new XElement(
+                SsisNamespaces.Dts + "ObjectData",
+                new XElement("ScriptProject",
+                    new XAttribute("Language", "CSharp"),
+                    new XAttribute("ReadOnlyVariables", "User::Flag"))),
+        };
+        uninitCfPkg.Executables.Add(emptyScriptTask);
+        uninitCfPkg.Executables.Add(partialScriptTask);
+
+        var uninitCfExp = BlueprintExporter.ExportControlFlow(
+            uninitCfPkg,
+            [emptyScriptTask.DtsId, partialScriptTask.DtsId],
+            new BlueprintExportOptions("UninitScriptTasksBp"),
+            sidecar: null,
+            solutionRoot: solRoot);
+        BlueprintStore.SaveBlueprint(solRoot, uninitCfExp.Manifest, uninitCfExp.FragmentXml, uninitCfExp.Layout, uninitCfExp.EmbeddedScriptFiles);
+        var loadedUninitCfBp = BlueprintStore.LoadBlueprint(solRoot, "UninitScriptTasksBp");
+
+        var uninitTargetCfPkg = new DtsxPackage { ObjectName = "UninitCfTarget", RefId = "Package" };
+        var uninitTargetCfSidecar = new VariaLayoutSidecar { PackageName = "UninitCfTarget" };
+        var uninitCfInst = BlueprintInstantiator.InstantiateControlFlow(
+            uninitTargetCfPkg,
+            loadedUninitCfBp,
+            new BlueprintInstantiationOptions
+            {
+                VariableBindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Flag"] = "User::ProdFlag",
+                },
+            },
+            uninitTargetCfSidecar,
+            solRoot);
+
+        check(uninitCfInst.AddedExecutables.Count == 2
+            && uninitCfInst.AddedScriptBindings.Count == 0
+            && ScriptTaskProjectCodec.TryRead(uninitCfInst.AddedExecutables[0], out var initShell1)
+            && ScriptTaskProjectCodec.TryRead(uninitCfInst.AddedExecutables[1], out var initShell2)
+            && initShell1.ProjectName.StartsWith("ST_", StringComparison.Ordinal)
+            && initShell2.ProjectName.StartsWith("ST_", StringComparison.Ordinal)
+            && initShell1.ProjectName != initShell2.ProjectName
+            && initShell2.ReadOnlyVariables.SequenceEqual(["User::ProdFlag"]),
+            "Uninitialized ScriptTasks export and instantiate without ScriptFormatError, allocating valid ST_ shells and rebinding variables");
+
+        // Uninitialized Data Flow ScriptComponent (no VSTAProjectName, plus stale BinaryCode property)
+        var uninitScComp = new DtsxPipelineComponent
+        {
+            Id = "10",
+            RefId = "Package\\DFT\\Empty Script Comp",
+            Name = "Empty Script Comp",
+            ComponentClassId = "Microsoft.ManagedComponentHost",
+        };
+        uninitScComp.Properties.Add(new DtsxComponentProperty { Name = ScriptComponentCodec.UserComponentTypeNamePropertyName, Value = "Microsoft.ScriptComponentHost" });
+        uninitScComp.Properties.Add(new DtsxComponentProperty { Name = ScriptComponentCodec.ScriptLanguagePropertyName, Value = "CSharp" });
+        uninitScComp.Properties.Add(new DtsxComponentProperty { Name = ScriptComponentCodec.ReadOnlyVariablesPropertyName, Value = "User::DfFlag" });
+        uninitScComp.Properties.Add(new DtsxComponentProperty { Name = ScriptComponentCodec.BinaryCodePropertyName, Value = "STALE_BINARY_SHOULD_BE_STRIPPED" });
+
+        var uninitDfSrcPkg = new DtsxPackage { ObjectName = "UninitDfSrc", RefId = "Package" };
+        var uninitDfSrcTask = new DtsxExecutable
+        {
+            DtsId = "{95000000-0000-0000-0000-000000000070}",
+            RefId = "Package\\DFT",
+            ObjectName = "DFT",
+            CreationName = "Microsoft.Pipeline",
+            DataFlow = new DtsxDataFlowPipeline { Version = "1", Components = [uninitScComp] },
+        };
+        uninitDfSrcPkg.Executables.Add(uninitDfSrcTask);
+
+        var uninitDfExp = BlueprintExporter.ExportDataFlow(
+            uninitDfSrcPkg,
+            uninitDfSrcTask,
+            [uninitScComp.RefId],
+            new BlueprintExportOptions("UninitScriptCompBp"),
+            sidecar: null,
+            solutionRoot: solRoot);
+        check(!uninitDfExp.FragmentXml.Contains("STALE_BINARY_SHOULD_BE_STRIPPED", StringComparison.Ordinal),
+            "BlueprintExporter strips BinaryCode from uninitialized ScriptComponent without throwing ScriptFormatError");
+
+        BlueprintStore.SaveBlueprint(solRoot, uninitDfExp.Manifest, uninitDfExp.FragmentXml, uninitDfExp.Layout, uninitDfExp.EmbeddedScriptFiles);
+        var loadedUninitDfBp = BlueprintStore.LoadBlueprint(solRoot, "UninitScriptCompBp");
+
+        var uninitDfTargetPkg = new DtsxPackage { ObjectName = "UninitDfTarget", RefId = "Package" };
+        var uninitDfTargetTask = new DtsxExecutable
+        {
+            DtsId = "{95000000-0000-0000-0000-000000000080}",
+            RefId = "Package\\TargetDFT",
+            ObjectName = "TargetDFT",
+            CreationName = "Microsoft.Pipeline",
+            DataFlow = new DtsxDataFlowPipeline { Version = "1" },
+        };
+        uninitDfTargetPkg.Executables.Add(uninitDfTargetTask);
+        var uninitDfInst = BlueprintInstantiator.InstantiateDataFlow(
+            uninitDfTargetPkg,
+            uninitDfTargetTask,
+            loadedUninitDfBp,
+            new BlueprintInstantiationOptions
+            {
+                VariableBindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["DfFlag"] = "User::ProdDfFlag",
+                },
+            },
+            sidecar: null,
+            solutionRoot: solRoot);
+
+        check(uninitDfInst.AddedComponents.Count == 1
+            && uninitDfInst.AddedScriptBindings.Count == 0
+            && ScriptComponentCodec.TryRead(uninitDfInst.AddedComponents[0], out var initScShell)
+            && initScShell.VstaProjectName.StartsWith("SC_", StringComparison.Ordinal)
+            && initScShell.ReadOnlyVariables.SequenceEqual(["User::ProdDfFlag"]),
+            "Uninitialized ScriptComponent exports and instantiates without ScriptFormatError, allocating valid SC_ shell and rebinding variables");
+
+        // 5. Reapply cleanup for Control Flow blueprint with nested Data Flow ScriptComponent keyed by RefId, Id, and VstaProjectName
+        var cfNestedExp = BlueprintExporter.ExportControlFlow(
+            dfSrcPkg,
+            [dfSrcTask.DtsId],
+            new BlueprintExportOptions("CfWithNestedDfScriptBp", "v1", "1.0.0"),
+            dfSrcSidecar,
+            solRoot);
+        BlueprintStore.SaveBlueprint(solRoot, cfNestedExp.Manifest, cfNestedExp.FragmentXml, cfNestedExp.Layout, cfNestedExp.EmbeddedScriptFiles);
+        var nestedTargetPkg = new DtsxPackage { ObjectName = "NestedCleanupTarget", RefId = "Package" };
+        var nestedTargetSidecar = new VariaLayoutSidecar { PackageName = "NestedCleanupTarget" };
+        var nestedInst = BlueprintInstantiator.InstantiateControlFlow(
+            nestedTargetPkg,
+            BlueprintStore.LoadBlueprint(solRoot, "CfWithNestedDfScriptBp"),
+            new BlueprintInstantiationOptions(),
+            nestedTargetSidecar,
+            solRoot);
+        var instNestedComp = nestedInst.AddedExecutables[0].DataFlow!.Components[0];
+        var oldNestedVsta = ScriptComponentCodec.Read(instNestedComp).VstaProjectName;
+        // Simulate legacy sidecar bindings keyed by component Id and VstaProjectName
+        nestedTargetSidecar.Scripts[instNestedComp.Id] = new VariaScriptBinding("scriptComponent", instNestedComp.Id, oldNestedVsta, "scripts/legacy/id");
+        nestedTargetSidecar.Scripts[oldNestedVsta] = new VariaScriptBinding("scriptComponent", oldNestedVsta, oldNestedVsta, "scripts/legacy/vsta");
+
+        var cfNestedExpV2 = BlueprintExporter.ExportControlFlow(
+            dfSrcPkg,
+            [dfSrcTask.DtsId],
+            new BlueprintExportOptions("CfWithNestedDfScriptBp", "v2 updated", "1.0.1"),
+            dfSrcSidecar,
+            solRoot);
+        BlueprintStore.SaveBlueprint(solRoot, cfNestedExpV2.Manifest, cfNestedExpV2.FragmentXml, cfNestedExpV2.Layout, cfNestedExpV2.EmbeddedScriptFiles);
+
+        var reappliedNested = BlueprintUpdater.ReapplyInMemory(solRoot, nestedTargetPkg, nestedTargetSidecar, nestedInst.InstanceId);
+        check(!reappliedNested.UpdatedSidecar.Scripts.ContainsKey(instNestedComp.Id)
+            && !reappliedNested.UpdatedSidecar.Scripts.ContainsKey(oldNestedVsta)
+            && reappliedNested.UpdatedSidecar.Scripts.Count == 1,
+            "BlueprintUpdater Control Flow reapply cleans up nested Data Flow script bindings keyed by RefId, Id, and VstaProjectName");
     }
 
     private static DtsxExecutable CreateScriptTask(string dtsId, string refId, string name, string vstaName, string csCode)

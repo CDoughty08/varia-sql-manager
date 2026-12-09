@@ -1,6 +1,6 @@
 {
   "name": "varia-sql-manager",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "private": true,
   "description": "An Electron and Monaco SQL Server management workbench backed by .NET.",
   "homepage": "https://github.com/CDoughty08/varia-sql-manager",

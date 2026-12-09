@@ -104,7 +104,8 @@ export const guideCatalog = {
       'cross-platform', 'macOS', 'Linux', 'portability', 'Portability Drawer', 'PORT000',
       'Varia.Ssis.Engine', 'Varia.Ssis.Runner', 'varia-ssis-run', 'VariaRemoteHostService',
       'Remote Execution Host', 'mTLS', 'SSH tunnel', 'Hybrid Split', 'Tier 1', 'Tier 2',
-      'Remote Extension', 'RemoteApp', 'WinForms', 'ManagedDTS', 'Plugin', 'plugins.lock.json', 'Tier A', 'Tier B'
+      'Remote Extension', 'RemoteApp', 'WinForms', 'ManagedDTS', 'Plugin', 'plugins.lock.json', 'Tier A', 'Tier B',
+      'Multi-Solution', 'Favorites', 'Tab Coloring', 'Split Editor', 'Pinned Tabs', 'Popout Windows', 'Hot Exit', 'Resizable Panels'
     ],
     sections: [
       { id: 'overview', title: 'End-to-end workflow and workspace switch' },
@@ -125,6 +126,7 @@ export const guideCatalog = {
       { id: 'ssisStudio.manageVault', context: 'workbench' },
       { id: 'ssisStudio.manageRemoteHosts', context: 'workbench' },
       { id: 'ssisStudio.closeSolution', context: 'workbench' },
+      { id: 'ssisCanvas.editScript', context: 'ssisStudio' },
       { id: 'ssisCanvas.saveAsBlueprint', context: 'ssisStudio' },
       { id: 'ssisCanvas.insertBlueprint', context: 'ssisStudio' },
       { id: 'ssisCanvas.detachScriptToLocalCopy', context: 'ssisStudio' },
@@ -141,6 +143,8 @@ export const guideCatalog = {
       'src/shared/ssis-studio/',
       'src/shared/settings/ssis-studio.ts',
       'src/main/ssis-studio/',
+      'src/main/ssis-recent.ts',
+      'src/main/session-store.ts',
       'src/main/ssis-runner/',
       'src/main/ssis-workspace-trust.ts',
       'src/main/ssis-project-vault.ts',

@@ -1,0 +1,206 @@
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { IDockviewPanelHeaderProps } from 'dockview-react'
+import { targetServerName, type ConnectionTarget } from '../../../shared/connection-targets'
+import { environmentPreset, environmentTag } from '../../../shared/environments'
+import { connectionPresets } from '../../../shared/theme/connection-colors'
+import { isElement } from '../core/focus'
+import { nextFrame } from '../core/frame'
+import { focusWhenDrawn } from '../core/modal'
+import { observeResize, windowOf } from '../core/windows'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { documentInfo, isQueryDocument, isTextDocument, type QueryTab } from '../documents'
+import EnvironmentTag from '../EnvironmentTag'
+import Icon from '../Icon'
+import { useMenuTarget } from '../menus/useMenuTarget'
+import { multiTargetTriggerSummary, resolveMultiTargets } from '../MultiTargetPopover'
+import { queryConnectionPresentation } from '../query-connection'
+import type { LiveConnection } from '../services/connections'
+import { liveQuerySession } from '../services/queries'
+import TabRenameBox from '../TabRenameBox'
+import { PaneWindowContext } from './WorkbenchEditorArea'
+
+const redPresetColor = connectionPresets.find(preset => preset.name === 'red')!.stored
+const purplePresetColor = connectionPresets.find(preset => preset.name === 'purple')!.stored
+const emptySwatches: readonly string[] = []
+const accentVariable = (accent: string | undefined): Record<string, string> => accent ? { '--tab-accent': accent } : {}
+
+const tabConnectionKey = (conn: LiveConnection) =>
+  `${conn.id}:${conn.generation}:${conn.targetId ?? ''}:${conn.lost ? 1 : 0}:${conn.lifecycle?.state ?? ''}:${conn.displayName ?? ''}:${conn.server}:${conn.color ?? ''}:${conn.environment ?? conn.options.environment ?? ''}:${conn.providerId ?? conn.options.provider ?? ''}`
+
+const tabTargetKey = (target: ConnectionTarget) => {
+  const lifecycle = target.lifecycle
+  const lc = lifecycle ? `${lifecycle.state}:${'handle' in lifecycle && lifecycle.handle ? `${lifecycle.handle.id}:${lifecycle.handle.generation}` : ''}` : ''
+  return `${target.id}:${lc}:${target.details.displayName ?? ''}:${targetServerName(target.options)}:${target.details.color ?? ''}:${target.details.environment ?? ''}`
+}
+
+/** A tab's tooltip: its file's path (or the name it would have, when renamed), its state, and where a reopened query was. */
+export function tabTooltip(tab: QueryTab): string {
+  const what = tab.file?.path ?? tab.baseName ?? tab.name
+  return `${what}${tab.file?.readOnly ? ' (read-only)' : ''}${tab.dirty ? ' (unsaved changes)' : ''}${tab.lastServer ? `\nLast connected to ${tab.lastServer}` : ''}`
+}
+
+/** SQL Workbench's document tab: kind, name, environment, multi-server swatches, SID, read-only, running and unsaved marks, Pin, Close, and inline rename. */
+export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
+  const workbench = useWorkbench(), id = api.id
+  const { windowId } = useContext(PaneWindowContext)
+  const tab = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(document => document.id === id))
+  const busy = useServiceSelector(workbench.documents, snapshot => snapshot.busy)
+  const query = useServiceSelector(workbench.queries, snapshot => snapshot[id]), running = !!query?.running
+  const renaming = useServiceSelector(workbench.tabRename, snapshot => snapshot.id === id)
+  const isMulti = !!tab?.multiMode
+  const isCross = tab?.multiMode === 'cross'
+  // Subscribe only to connections and remembered targets referenced by this tab so unrelated connection updates skip re-renders.
+  const connRev = useServiceSelector(workbench.connections, list => {
+    if (!tab) return ''
+    if (!isMulti) {
+      const conn = tab.connectionId ? list.find(value => value.id === tab.connectionId) : undefined
+      return conn ? tabConnectionKey(conn) : ''
+    }
+    const multiTargets = tab.multiTargets ?? []
+    const connIds = new Set(multiTargets.map(target => target.connectionId).filter((value): value is string => !!value))
+    const targetIds = new Set(multiTargets.map(target => target.targetId).filter((value): value is string => !!value))
+    return list
+      .filter(conn => connIds.has(conn.id) || (!!conn.targetId && targetIds.has(conn.targetId)))
+      .map(tabConnectionKey)
+      .join('|')
+  })
+  const targetRev = useServiceSelector(workbench.targets, list => {
+    if (!tab) return ''
+    if (!isMulti) {
+      const target = tab.targetId ? list.find(value => value.id === tab.targetId) : undefined
+      return target ? tabTargetKey(target) : ''
+    }
+    const targetIds = new Set((tab.multiTargets ?? []).map(target => target.targetId).filter((value): value is string => !!value))
+    return list.filter(target => targetIds.has(target.id)).map(tabTargetKey).join('|')
+  })
+  const { connection, presentation, multiSummary, multiResolved } = useMemo(() => {
+    const connections = workbench.connections.getSnapshot()
+    const rememberedTargets = workbench.targets.getSnapshot()
+    const conn = tab?.connectionId ? connections.find(value => value.id === tab.connectionId) : undefined
+    const pres = queryConnectionPresentation(tab ?? {}, conn, tab?.targetId ? rememberedTargets.find(target => target.id === tab.targetId) : undefined)
+    const summary = isMulti && tab ? multiTargetTriggerSummary(tab, connections, rememberedTargets) : undefined
+    const resolved = isMulti && tab ? resolveMultiTargets(tab, connections, rememberedTargets).filter(item => item.target.enabled) : []
+    return { connection: conn, presentation: pres, multiSummary: summary, multiResolved: resolved }
+  }, [tab, isMulti, connRev, targetRev, workbench.connections, workbench.targets])
+  const environment = presentation.environment
+  const prodTarget = isMulti ? multiResolved.find(item => environmentPreset(item.environment) === 'Production') : undefined
+  const multiAccentColor = isMulti ? (prodTarget ? (prodTarget.color ?? redPresetColor) : isCross ? purplePresetColor : multiResolved.find(item => item.color)?.color) : undefined
+  const accentColorInput = isMulti ? multiAccentColor : presentation.color
+  const swatchColorInputs = isMulti && multiSummary ? multiSummary.colors.slice(0, 4) : emptySwatches
+  const tabAccent = useServiceSelector(workbench.theme, () => workbench.theme.accent(accentColorInput))
+  const tabSwatchesKey = useServiceSelector(workbench.theme, () =>
+    swatchColorInputs.map(color => workbench.theme.accent(color) ?? '').filter(Boolean).join('|')
+  )
+  const tabSwatches = tabSwatchesKey ? tabSwatchesKey.split('|') : emptySwatches
+  const element = useRef<HTMLDivElement | null>(null)
+  const [selected, setSelected] = useState(api.isVisible)
+  useEffect(() => { setSelected(api.isVisible); const visibility = api.onDidVisibilityChange(event => setSelected(event.isVisible)); return () => visibility.dispose() }, [api])
+  const menuTarget = useMenuTarget<HTMLDivElement>(() => workbench.documents.get(id) ? { kind: 'documentTab', tabId: id, workspace: 'sql', ...windowId ? { popout: true } : {} } : null)
+  const ref = useCallback((node: HTMLDivElement | null) => { element.current = node; menuTarget(node) }, [menuTarget])
+  const spid = tab && isQueryDocument(tab) && !isMulti && !presentation.disconnected ? liveQuerySession(query, connection)?.spid : undefined
+  const session = spid === undefined ? 'No live SQL session' : `SQL session ID ${spid}`
+  const multiNames = multiResolved.map(item => item.name).join(', ')
+  const description = isMulti && multiSummary
+    ? [multiSummary.label, isCross && 'Cross-Engine read-only', tab?.pinned && 'Pinned', tab?.file?.readOnly && 'Read-only', running && 'Executing'].filter(Boolean).join('. ') || undefined
+    : [presentation.disconnected && presentation.server && presentation.label, environmentTag(environment)?.description, tab?.pinned && 'Pinned', tab?.file?.readOnly && 'Read-only', running && 'Executing', spid !== undefined && session].filter(Boolean).join('. ') || undefined
+  const tooltip = tab
+    ? isMulti && multiSummary
+      ? [tabTooltip(tab), multiSummary.label, multiNames, isCross && 'Cross-Engine SELECT (read-only)', running && 'Executing'].filter(Boolean).join('\n')
+      : [tabTooltip(tab), presentation.disconnected && presentation.server && presentation.label, environmentTag(environment)?.description, running && 'Executing'].filter(Boolean).join('\n')
+    : ''
+  useEffect(() => {
+    const update = () => {
+      const host = element.current?.closest<HTMLElement>('.dv-tab')
+      if (!host) return
+      host.dataset.documentTab = ''
+      host.title = tooltip
+      if (description) host.setAttribute('aria-description', description)
+      else host.removeAttribute('aria-description')
+    }
+    update()
+    const layout = containerApi.onDidLayoutChange(update)
+    return () => layout.dispose()
+  }, [containerApi, description, tooltip])
+  const name = tab?.name
+  const rememberedServer = tab && !isMulti && isQueryDocument(tab) && presentation.disconnected ? presentation.server : undefined
+  const sidText = tab && isQueryDocument(tab) ? (rememberedServer ? 'Disconnected' : String(spid ?? '')) : undefined
+  useLayoutEffect(() => {
+    const host = element.current, boxes = [...host?.querySelectorAll<HTMLElement>('.tab-sid') ?? []]
+    if (!host || !boxes.length) return
+    const owner = host.ownerDocument, view = windowOf(host)
+    const snap = () => {
+      for (const box of boxes) {
+        if (!box.getClientRects().length) continue
+        const text = owner.createRange(), style = view.getComputedStyle(box)
+        text.selectNodeContents(box)
+        const width = text.getBoundingClientRect().width
+        if (width > 0) box.style.width = `${Math.ceil(width + (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) - 0.01)}px`
+      }
+    }
+    snap()
+    let current = true
+    void owner.fonts?.ready.then(() => { if (current) snap() })
+    const shown = observeResize(host, snap)
+    return () => { current = false; shown.dispose() }
+  }, [name, sidText, rememberedServer, renaming])
+  useEffect(() => {
+    const node = element.current
+    if (!node) return
+    const own = (event: PointerEvent) => { if (isElement(event.target) && event.target.closest('.tab-close, .tab-pin, .tab-rename')) event.stopPropagation() }
+    node.addEventListener('pointerdown', own)
+    return () => node.removeEventListener('pointerdown', own)
+  }, [])
+  if (!tab) return null
+  const kind = documentInfo(tab), pin = `${tab.pinned ? 'Unpin' : 'Pin'} ${tab.name}`
+  const tabIcon = isMulti ? (isCross ? 'split-horizontal' : tab.provider === 'bigquery' ? 'bigquery' : 'server') : kind.icon
+  const tabIconLabel = isMulti ? (isCross ? 'Cross-Engine SELECT' : tab.provider === 'bigquery' ? 'Multi-Project BigQuery' : 'Multi-Server SQL') : kind.label
+  const sid = !isMulti && isQueryDocument(tab) && (spid !== undefined || !!rememberedServer) && <span className="tab-sid" title={session} aria-hidden="true">{rememberedServer ? 'Disconnected' : `SID ${spid}`}</span>
+  const metadata = isMulti ? true : !!(sid || environmentTag(environment))
+  return <div
+    className={selected ? 'query-tab active' : 'query-tab'}
+    ref={ref}
+    data-tab-id={id}
+    data-dirty={tab.dirty || undefined}
+    data-pinned={tab.pinned || undefined}
+    data-query={isQueryDocument(tab) || undefined}
+    data-multi-server={isMulti || undefined}
+    data-cross-engine={isCross || undefined}
+    data-tab-accent={tabAccent ? '' : undefined}
+    style={accentVariable(tabAccent)}
+    onDoubleClick={event => {
+      if (isElement(event.target) && event.target.closest('.tab-close, .tab-pin')) return
+      if (windowId && workbench.gestures.matches('popout.returnToMain', event)) { workbench.editorGroups.moveToMainWindow(id); return }
+      if (workbench.gestures.matches('documentTabs.rename', event)) workbench.tabRename.start(id)
+    }}>
+    <div className={renaming ? 'tab-select tab-renaming' : 'tab-select'}>
+      <Icon name={tabIcon} className="tab-icon" label={tabIconLabel} />
+      <div className="tab-content">
+        <div className="tab-title">{renaming ? <TabRenameBox tabId={id} name={tab.name} service={workbench.tabRename} /> : <>
+          <span className="tab-name">{tab.name}</span>{tab.file?.readOnly && <Icon name="lock" className="tab-readonly" label="Read-only" />}{running && <Icon name="loading" spin className="tab-running" label="Executing" />}
+        </>}</div>
+        {metadata && <div className="tab-metadata">
+          {isMulti && multiSummary ? <>
+            {tabSwatches.length > 0 && <span className="tab-swatch-stack" aria-hidden="true">
+              {tabSwatches.map((bg, index) => <span key={index} className="tab-swatch" style={{ background: bg }} />)}
+            </span>}
+            {multiSummary.prodCount > 0 && <EnvironmentTag environment="Production" place="tab" about={`${multiSummary.prodCount} Production`} />}
+            <span className="tab-multi-summary" aria-hidden="true">{isCross ? `${multiSummary.sqlCount} SQL + ${multiSummary.bqCount} BQ` : multiSummary.shortLabel}</span>
+          </> : <>
+            <EnvironmentTag environment={environment} place="tab" />{rememberedServer && <span className="tab-remembered-server" aria-hidden="true">{rememberedServer}</span>}{sid}
+          </>}
+        </div>}
+      </div>
+      {tab.dirty && <span className="dirty-dot" role="img" aria-label="Unsaved changes" />}
+    </div>
+    {isTextDocument(tab) && <button type="button" className="tab-pin" tabIndex={-1} aria-label={pin} title={pin} disabled={busy || workbench.documents.isFilling(id)}
+      onClick={() => {
+        if (!workbench.documents.setPinned(id, !tab.pinned)) return
+        const scopeRoot = element.current?.closest<HTMLElement>('.editor-groups-root') ?? element.current?.ownerDocument ?? document
+        focusWhenDrawn(nextFrame, () => scopeRoot.querySelector<HTMLElement>(`.editor-groups .dv-tab [data-tab-id="${CSS.escape(id)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus(), { preserveUserInput: true })
+      }}>
+      <Icon name={tab.pinned ? 'pinned' : 'pin'} />
+    </button>}
+    <button type="button" className="tab-close" tabIndex={-1} aria-label={`Close ${tab.name}`} title={running ? `Close ${tab.name} (its query is executing)` : `Close ${tab.name}`} disabled={busy}
+      onClick={() => void workbench.commands.execute('file.close', { tabId: id }, 'toolbar')}><Icon name="close" /></button>
+  </div>
+}

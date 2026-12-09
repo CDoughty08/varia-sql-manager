@@ -27,12 +27,13 @@ export async function completeFromIndex(read: CompletionRead, dialect: Completio
     case 'castType':
     case 'datePart':
     case 'systemVar':
-    case 'infoSchema': {
-      const custom = dialect.siteItems?.(site, word, insert)
+    case 'infoSchema':
+    case 'keywords': {
+      const custom = site.kind === 'keywords' ? undefined : dialect.siteItems?.(site, word, insert)
       if (custom) {
         for (const item of custom) add(item)
       } else if (site.kind !== 'systemVar' && site.kind !== 'infoSchema') {
-        for (const keyword of dialect.keywordsFor?.(site) ?? dialect.keywords) add(keywordItem(keyword))
+        for (const keyword of site.kind === 'keywords' ? site.keywords : dialect.keywordsFor?.(site) ?? dialect.keywords) add(keywordItem(keyword))
       }
       break
     }

@@ -240,7 +240,7 @@ public static partial class BlueprintExporter
         {
             if (ScriptComponentCodec.IsScriptComponent(comp))
             {
-                ScriptComponentCodec.StripBinaries(comp);
+                StripScriptComponentBinariesSafe(comp);
             }
         }
 
@@ -532,9 +532,11 @@ public static partial class BlueprintExporter
         {
             ScrubElementDeep(exec.RawObjectData);
         }
-        if (ScriptTaskProjectCodec.IsScriptTask(exec))
+        if (ScriptTaskProjectCodec.IsScriptTask(exec)
+            && ScriptTaskProjectCodec.TryRead(exec, out var stProj)
+            && stProj.BinaryItems.Count > 0)
         {
-            ScriptTaskProjectCodec.StripBinaries(exec);
+            ScriptTaskProjectCodec.Write(exec, stProj, includeBinaries: false);
         }
 
         if (exec.DataFlow is not null)
@@ -544,7 +546,7 @@ public static partial class BlueprintExporter
             {
                 if (ScriptComponentCodec.IsScriptComponent(comp))
                 {
-                    ScriptComponentCodec.StripBinaries(comp);
+                    StripScriptComponentBinariesSafe(comp);
                 }
             }
         }
@@ -704,31 +706,28 @@ public static partial class BlueprintExporter
         }
 
         // Script Task detection
-        if (ScriptTaskProjectCodec.IsScriptTask(exec))
+        if (ScriptTaskProjectCodec.IsScriptTask(exec)
+            && ScriptTaskProjectCodec.TryRead(exec, out var st))
         {
-            try
+            foreach (var v in st.ReadOnlyVariables.Concat(st.ReadWriteVariables))
             {
-                var st = ScriptTaskProjectCodec.Read(exec);
-                foreach (var v in st.ReadOnlyVariables.Concat(st.ReadWriteVariables))
-                {
-                    DiscoverParamAndVarRefs(v, localVars, slots, seenParamSlots, seenVarSlots);
-                }
-                RecordScriptRef(
-                    targetKey: !string.IsNullOrWhiteSpace(exec.RefId) ? exec.RefId : exec.ObjectName,
-                    kind: "scriptTask",
-                    vstaProjectName: st.ProjectName,
-                    dtsId: exec.DtsId,
-                    refId: exec.RefId,
-                    sidecar: sidecar,
-                    solutionRoot: solutionRoot,
-                    inlineSources: st.ProjectItems,
-                    scripts: scripts,
-                    embeddedScriptFiles: embeddedScriptFiles);
+                DiscoverParamAndVarRefs(v, localVars, slots, seenParamSlots, seenVarSlots);
             }
-            catch (SsisCoreException)
-            {
-                // Ignore malformed script metadata during slot scan.
-            }
+            RecordScriptRef(
+                targetKey: !string.IsNullOrWhiteSpace(exec.RefId) ? exec.RefId : exec.ObjectName,
+                kind: "scriptTask",
+                vstaProjectName: st.ProjectName,
+                dtsId: exec.DtsId,
+                refId: exec.RefId,
+                sidecar: sidecar,
+                solutionRoot: solutionRoot,
+                inlineSources: st.ProjectItems,
+                localVars: localVars,
+                slots: slots,
+                seenParamSlots: seenParamSlots,
+                seenVarSlots: seenVarSlots,
+                scripts: scripts,
+                embeddedScriptFiles: embeddedScriptFiles);
         }
 
         // Nested Data Flow pipeline inside Control Flow container/task
@@ -826,31 +825,44 @@ public static partial class BlueprintExporter
             }
         }
 
-        if (ScriptComponentCodec.IsScriptComponent(comp))
+        if (ScriptComponentCodec.IsScriptComponent(comp)
+            && ScriptComponentCodec.TryRead(comp, out var sc))
         {
-            try
+            foreach (var v in sc.ReadOnlyVariables.Concat(sc.ReadWriteVariables))
             {
-                var sc = ScriptComponentCodec.Read(comp);
-                foreach (var v in sc.ReadOnlyVariables.Concat(sc.ReadWriteVariables))
-                {
-                    DiscoverParamAndVarRefs(v, localVars, slots, seenParamSlots, seenVarSlots);
-                }
-                RecordScriptRef(
-                    targetKey: !string.IsNullOrWhiteSpace(comp.RefId) ? comp.RefId : comp.Name,
-                    kind: "scriptComponent",
-                    vstaProjectName: sc.VstaProjectName,
-                    dtsId: comp.Id,
-                    refId: comp.RefId,
-                    sidecar: sidecar,
-                    solutionRoot: solutionRoot,
-                    inlineSources: sc.SourceItems,
-                    scripts: scripts,
-                    embeddedScriptFiles: embeddedScriptFiles);
+                DiscoverParamAndVarRefs(v, localVars, slots, seenParamSlots, seenVarSlots);
             }
-            catch (SsisCoreException)
+            RecordScriptRef(
+                targetKey: !string.IsNullOrWhiteSpace(comp.RefId) ? comp.RefId : comp.Name,
+                kind: "scriptComponent",
+                vstaProjectName: sc.VstaProjectName,
+                dtsId: comp.Id,
+                refId: comp.RefId,
+                sidecar: sidecar,
+                solutionRoot: solutionRoot,
+                inlineSources: sc.SourceItems,
+                localVars: localVars,
+                slots: slots,
+                seenParamSlots: seenParamSlots,
+                seenVarSlots: seenVarSlots,
+                scripts: scripts,
+                embeddedScriptFiles: embeddedScriptFiles);
+        }
+    }
+
+    private static void StripScriptComponentBinariesSafe(DtsxPipelineComponent comp)
+    {
+        if (ScriptComponentCodec.TryRead(comp, out var scProj))
+        {
+            if (scProj.BinaryItems.Count > 0)
             {
-                // Ignore malformed script component during slot scan.
+                ScriptComponentCodec.Write(comp, scProj, includeBinaries: false);
             }
+        }
+        else
+        {
+            comp.Properties.RemoveAll(p =>
+                p.Name.Equals(ScriptComponentCodec.BinaryCodePropertyName, StringComparison.OrdinalIgnoreCase));
         }
     }
 
@@ -863,6 +875,10 @@ public static partial class BlueprintExporter
         VariaLayoutSidecar? sidecar,
         string? solutionRoot,
         IReadOnlyList<SsisScriptSourceItem> inlineSources,
+        HashSet<string> localVars,
+        BlueprintSlots slots,
+        HashSet<string> seenParamSlots,
+        HashSet<string> seenVarSlots,
         List<BlueprintScriptRef> scripts,
         Dictionary<string, string> embeddedScriptFiles)
     {
@@ -883,6 +899,18 @@ public static partial class BlueprintExporter
                 || (!string.IsNullOrWhiteSpace(dtsId) && b.TargetId.Equals(dtsId, StringComparison.OrdinalIgnoreCase)));
         }
 
+        var variableBindings = CloneBindingMap(binding?.VariableBindings);
+        var inputColumnBindings = CloneBindingMap(binding?.InputColumnBindings);
+        var outputColumnBindings = CloneBindingMap(binding?.OutputColumnBindings);
+
+        if (variableBindings is not null)
+        {
+            foreach (var val in variableBindings.Values)
+            {
+                DiscoverParamAndVarRefs(val, localVars, slots, seenParamSlots, seenVarSlots, paramRequired: false);
+            }
+        }
+
         if (binding is not null
             && (binding.IsLinked == true || VariaLayoutSerializer.IsSharedScriptPath(binding.SourcePath)))
         {
@@ -893,11 +921,14 @@ public static partial class BlueprintExporter
                 SharedSourcePath: normalizedShared,
                 EmbeddedFolder: null,
                 OriginalVstaProjectName: vstaProjectName,
-                Tier: binding.Tier));
+                Tier: binding.Tier,
+                VariableBindings: variableBindings,
+                InputColumnBindings: inputColumnBindings,
+                OutputColumnBindings: outputColumnBindings));
             return;
         }
 
-        // Embedded script: capture source files from external local folder (if present) or inline script items.
+        // Embedded script: capture source files + portable varia.script.json from external local folder (if present) or inline script items.
         var embeddedFolder = $"scripts/script_{scripts.Count + 1}";
         var tier = binding?.Tier ?? "tierA";
         var copiedAny = false;
@@ -908,12 +939,47 @@ public static partial class BlueprintExporter
             {
                 var (manifest, sources) = ExternalizedScriptStore.ReadExternalFolder(solutionRoot, binding.SourcePath);
                 tier = manifest.Tier;
+                if (!string.IsNullOrWhiteSpace(manifest.ProxyPathParameter))
+                {
+                    DiscoverParamAndVarRefs(manifest.ProxyPathParameter, localVars, slots, seenParamSlots, seenVarSlots, paramRequired: false);
+                }
                 foreach (var src in sources)
                 {
-                    if (src.RelativePath.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (src.RelativePath.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase)
+                        || ExternalizedScriptStore.IsLegacySsdtWrapperFile(src.RelativePath))
+                    {
+                        continue;
+                    }
                     embeddedScriptFiles[$"{embeddedFolder}/{src.RelativePath}"] = src.Content;
                     copiedAny = true;
                 }
+
+                // Serialize portable varia.script.json clearing package-specific VstaProjectName & TargetServerVersion
+                // while retaining NuGet packages, shared libraries, Tier B settings, and contract metadata.
+                var portableManifest = new SsisScriptManifest
+                {
+                    SchemaVersion = SsisScriptManifest.CurrentSchemaVersion,
+                    Kind = kind,
+                    IsShared = true,
+                    VstaProjectName = null,
+                    TargetServerVersion = null,
+                    Language = string.IsNullOrWhiteSpace(manifest.Language) ? "CSharp" : manifest.Language,
+                    Tier = manifest.Tier,
+                    TargetFramework = manifest.TargetFramework,
+                    ProxyDeliveryMode = manifest.ProxyDeliveryMode,
+                    ProxyPathParameter = manifest.ProxyPathParameter,
+                    RuntimeDeployment = manifest.RuntimeDeployment,
+                    BatchSize = manifest.BatchSize,
+                    EntryPoint = string.IsNullOrWhiteSpace(manifest.EntryPoint) ? "Main" : manifest.EntryPoint,
+                    ReadOnlyVariables = manifest.ReadOnlyVariables.ToList(),
+                    ReadWriteVariables = manifest.ReadWriteVariables.ToList(),
+                    Packages = manifest.Packages.ToList(),
+                    SharedLibraries = manifest.SharedLibraries.ToList(),
+                    Contract = manifest.Contract,
+                    UseILRepackIfCached = manifest.UseILRepackIfCached,
+                };
+                embeddedScriptFiles[$"{embeddedFolder}/{SsisScriptManifest.FileName}"] =
+                    SsisScriptManifestSerializer.Write(portableManifest);
             }
             catch (Exception ex) when (ex is SsisCoreException or IOException or UnauthorizedAccessException)
             {
@@ -926,7 +992,11 @@ public static partial class BlueprintExporter
             foreach (var src in inlineSources)
             {
                 var rel = SsisPathGuard.NormalizeRelativeSsisPath(src.RelativePath);
-                if (rel.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase)) continue;
+                if (rel.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase)
+                    || ExternalizedScriptStore.IsLegacySsdtWrapperFile(rel))
+                {
+                    continue;
+                }
                 embeddedScriptFiles[$"{embeddedFolder}/{rel}"] = src.Content;
             }
         }
@@ -937,7 +1007,28 @@ public static partial class BlueprintExporter
             SharedSourcePath: null,
             EmbeddedFolder: embeddedFolder,
             OriginalVstaProjectName: vstaProjectName,
-            Tier: tier));
+            Tier: tier,
+            VariableBindings: variableBindings,
+            InputColumnBindings: inputColumnBindings,
+            OutputColumnBindings: outputColumnBindings));
+    }
+
+    private static SortedDictionary<string, string>? CloneBindingMap(SortedDictionary<string, string>? source)
+    {
+        if (source is null || source.Count == 0)
+        {
+            return null;
+        }
+        var copy = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (slot, val) in source)
+        {
+            if (string.IsNullOrWhiteSpace(slot) || val is null)
+            {
+                continue;
+            }
+            copy[slot] = val;
+        }
+        return copy.Count > 0 ? copy : null;
     }
 
     private static void RegisterConnectionSlot(
@@ -999,7 +1090,8 @@ public static partial class BlueprintExporter
         HashSet<string> localVars,
         BlueprintSlots slots,
         HashSet<string> seenParamSlots,
-        HashSet<string> seenVarSlots)
+        HashSet<string> seenVarSlots,
+        bool paramRequired = true)
     {
         if (string.IsNullOrWhiteSpace(text)) return;
         foreach (Match m in ParamOrVarRefRegex().Matches(text))
@@ -1016,7 +1108,7 @@ public static partial class BlueprintExporter
                     slots.Parameters.Add(new BlueprintParameterSlot(
                         Name: name,
                         OriginalRef: fullRef,
-                        Required: true));
+                        Required: paramRequired));
                 }
             }
             else if (ns.Equals("User", StringComparison.OrdinalIgnoreCase) && !localVars.Contains(fullRef))

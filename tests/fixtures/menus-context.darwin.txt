@@ -37,12 +37,14 @@ documentTab.context, for a saved query's tab
   ---
   &Close  ⌘W  +++-
   Close All &But This  +++-
+  Close to the Ri&ght  ----
   C&lose All  +++-
   Reopen Closed &Query  ⇧⌘T  ----
   ---
   Copy Full &Path  ++++
   Reveal in Finder  ++++
   ---
+  Pin Tab  +++-
   Mov&e Left  ⌃⇧⇞  ++++
   Move &Right  ⌃⇧⇟  ----
   Re&name Tab…  F2  ++++
@@ -61,12 +63,14 @@ documentTab.context, for an unsaved query's tab
   ---
   &Close  ⌘W  +++-
   Close All &But This  +++-
+  Close to the Ri&ght  +++-
   C&lose All  +++-
   Reopen Closed &Query  ⇧⌘T  ----
   ---
   Copy Full &Path  ----
   Reveal in Finder  ----
   ---
+  Pin Tab  +++-
   Mov&e Left  ⌃⇧⇞  ++++
   Move &Right  ⌃⇧⇟  ++++
   Re&name Tab…  F2  ++++

@@ -59,7 +59,7 @@ public static class Wave6HostAuditChecks
         // 1. SubsetPackageMutator emits UTF-8 declaration (never utf-16) and loads cleanly via XmlDocument.Load(Stream).
         const string samplePkg =
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
-            "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"PkgUtf8\">" +
+            "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"PkgUtf8\" DTS:ProtectionLevel=\"0\">" +
             "  <DTS:Executables>" +
             "    <DTS:Executable DTS:DTSID=\"{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}\" DTS:ObjectName=\"TaskA\" DTS:CreationName=\"Microsoft.ExecuteSQLTask\" />" +
             "    <DTS:Executable DTS:DTSID=\"{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}\" DTS:ObjectName=\"TaskB\" DTS:CreationName=\"Microsoft.ExecuteSQLTask\" />" +

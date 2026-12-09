@@ -482,11 +482,17 @@ internal static class Program
             {
                 // P0-06 + P1-55 + H-45: Enforce encryption fail-closed and remote-host policy (from trusted Named Pipe payload
                 // because RDS-launched RemoteApp processes do not inherit Varia.SsisRemoteHost's environment variables!).
+                // Tier 2B RDS RemoteApp runs inside the authenticated Windows AD user's own RDS session and may explicitly
+                // opt into DPAPI UserKey forwarding when granted by the server-SID-verified Named Pipe payload.
                 var effectivePolicy = ResolvePipeRemotePolicy(jobMap);
+                var requestedAllowUserKey = jobMap.TryGetValue("allowUserKey", out var aukObj) && aukObj is true;
+                var allowRemoteAppUserKey = Handlers.MetadataRefreshHandler.ResolveAllowRemoteAppUserKey(
+                    isRemoteAppPipeSession: true,
+                    requestedAllowUserKey: requestedAllowUserKey);
                 Handlers.MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(
                     packageXml!,
                     packagePassword,
-                    allowLocalUserKey: false,
+                    allowLocalUserKey: allowRemoteAppUserKey,
                     operationLabel: "opening the remote WinForms editor");
                 RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(
                     packageXml!,
@@ -526,11 +532,13 @@ internal static class Program
             }
             catch (Exception ex)
             {
+                var secrets = string.IsNullOrEmpty(packagePassword) ? null : new[] { packagePassword! };
+                var dpapiMessage = Handlers.DtsLoadErrorFormatter.TryFormatDpapiFailure(ex, Array.Empty<string>(), secrets);
                 responseBytes = EncodePipeMap(new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
                     ["ok"] = false,
-                    ["code"] = "BACKEND_ERROR",
-                    ["message"] = $"RemoteApp WinForms editor failed ({ex.GetType().Name})."
+                    ["code"] = dpapiMessage is not null ? "SSIS_UNSUPPORTED_PROTECTION_LEVEL" : "BACKEND_ERROR",
+                    ["message"] = dpapiMessage ?? $"RemoteApp WinForms editor failed ({ex.GetType().Name})."
                 }, sensitive: false);
                 await WriteLengthPrefixedAsync(pipeStream, responseBytes, ct).ConfigureAwait(false);
                 return 1;

@@ -5,6 +5,13 @@ import { useCallback, useEffect, useState } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
+import type {
+  SsisScriptComponentRole,
+  SsisScriptNuGetPackageRef,
+  SsisScriptSharedLibraryRef,
+  SsisScriptTier,
+  SsisSharedScriptIndexEntry
+} from '../../../../shared/ssis-studio/scripts'
 import { focusToReturn, returnFocusTo } from '../../core/focus'
 import { useOptionalWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
@@ -24,6 +31,8 @@ import GenericPropertyGrid from './GenericPropertyGrid'
 import LookupEditor from './LookupEditor'
 import { ForEachLoopEditor, ForLoopEditor } from './LoopEditors'
 import OleDbEditor from './OleDbEditor'
+import ScriptComponentEditor from './ScriptComponentEditor'
+import ScriptTaskEditor from './ScriptTaskEditor'
 
 export type SsisEditorModalTarget =
   | {
@@ -47,6 +56,19 @@ export type SsisEditorModalTarget =
     readonly onApply: (updated: SsisDataFlowComponentDto) => void
   }
 
+export interface SsisScriptVariableOption {
+  readonly name: string
+  readonly dataType?: string
+  readonly readOnly?: boolean
+}
+
+export interface SsisEditScriptRequest {
+  readonly tier?: SsisScriptTier
+  readonly initialPackages?: readonly SsisScriptNuGetPackageRef[]
+  readonly initialSharedLibraries?: readonly SsisScriptSharedLibraryRef[]
+  readonly role?: SsisScriptComponentRole
+}
+
 export interface SsisEditorModalProps {
   readonly target: SsisEditorModalTarget
   readonly projectId?: string
@@ -56,6 +78,15 @@ export interface SsisEditorModalProps {
   readonly onOpenInSqlWorkbench?: (conn: SsisConnectionManagerView, initialSql?: string) => Promise<void>
   readonly onOpenWinForms?: () => void
   readonly winFormsDisabledReason?: string
+  readonly trusted?: boolean
+  readonly availableVariables?: readonly SsisScriptVariableOption[]
+  readonly sharedScripts?: readonly SsisSharedScriptIndexEntry[]
+  readonly hasConnectedPaths?: boolean
+  readonly initialScriptTier?: SsisScriptTier
+  readonly onEditScript?: (opts: SsisEditScriptRequest) => Promise<void> | void
+  readonly onLinkSharedScript?: (sharedSourcePath: string) => Promise<void> | void
+  readonly onPromoteScript?: () => void
+  readonly onExtractProtectedScript?: () => Promise<boolean>
 }
 
 export default function SsisEditorModal({
@@ -66,7 +97,16 @@ export default function SsisEditorModal({
   onClose,
   onOpenInSqlWorkbench,
   onOpenWinForms,
-  winFormsDisabledReason
+  winFormsDisabledReason,
+  trusted = false,
+  availableVariables,
+  sharedScripts,
+  hasConnectedPaths,
+  initialScriptTier,
+  onEditScript,
+  onLinkSharedScript,
+  onPromoteScript,
+  onExtractProtectedScript
 }: SsisEditorModalProps) {
   const workbench = useOptionalWorkbench()
   const platform = workbench?.platform ?? 'win32'
@@ -160,8 +200,9 @@ export default function SsisEditorModal({
 
   const canToggleGeneric = (target.kind === 'executable' || target.kind === 'component') && route.isNativeEditor
   const wideModal = target.kind === 'component'
-    ? (route.editor === 'derivedColumn' || route.editor === 'lookup' || route.editor === 'conditionalSplit' || route.editor === 'oleDbSource' || route.editor === 'oleDbDestination')
-    : route.editor === 'executeSql'
+    ? (route.editor === 'derivedColumn' || route.editor === 'lookup' || route.editor === 'conditionalSplit' || route.editor === 'scriptComponent' || route.editor === 'oleDbSource' || route.editor === 'oleDbDestination')
+    : (route.editor === 'executeSql' || route.editor === 'scriptTask')
+  const fixedHeightModal = !showPropertyGrid && (route.editor === 'scriptTask' || route.editor === 'scriptComponent')
 
   const headingTitle = showPropertyGrid ? `${route.subtitle} — Properties` : route.title
 
@@ -174,7 +215,7 @@ export default function SsisEditorModal({
   >
     <div
       ref={setDialogEl}
-      className={`connection-modal ssis-editor-modal${wideModal ? ' is-wide' : ''}`}
+      className={`connection-modal ssis-editor-modal${wideModal ? ' is-wide' : ''}${fixedHeightModal ? ' is-fixed-height' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-labelledby="ssis-editor-modal-title"
@@ -210,6 +251,9 @@ export default function SsisEditorModal({
         icon={route.icon}
         badges={<>
           <span className="ssis-pill neutral">{route.subtitle}</span>
+          {target.kind === 'component' && route.editor === 'scriptComponent' && !showPropertyGrid && (
+            <span className="ssis-pill info">{target.component.role}</span>
+          )}
           {route.isNativeEditor && !showPropertyGrid && <span className="ssis-pill accent">Native Editor</span>}
           {dirty && <span className="ssis-pill warn">Unsaved</span>}
         </>}
@@ -284,6 +328,29 @@ export default function SsisEditorModal({
         onOpenInSqlWorkbench={onOpenInSqlWorkbench}
         onOpenWinForms={onOpenWinForms ? requestOpenWinForms : undefined}
         winFormsDisabledReason={winFormsDisabledReason}
+      /> : route.editor === 'scriptTask' ? <ScriptTaskEditor
+        key={targetKey}
+        executable={target.executable}
+        projectId={projectId}
+        packageId={packageId}
+        trusted={trusted}
+        availableVariables={availableVariables}
+        sharedScripts={sharedScripts}
+        initialTier={initialScriptTier}
+        onDirtyChange={markDirty}
+        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApplyAndEditScript={onEditScript ? async (updated, opts) => {
+          target.onApply(updated)
+          setDirty(false)
+          await onEditScript(opts)
+          forceClose()
+        } : undefined}
+        onLinkSharedScript={onLinkSharedScript}
+        onPromoteScript={onPromoteScript}
+        onExtractProtectedScript={onExtractProtectedScript}
+        onCancel={requestClose}
+        onOpenWinForms={onOpenWinForms ? requestOpenWinForms : undefined}
+        winFormsDisabledReason={winFormsDisabledReason}
       /> : route.editor === 'forLoop' ? <ForLoopEditor
         key={targetKey}
         executable={target.executable}
@@ -334,6 +401,29 @@ export default function SsisEditorModal({
         packageId={packageId}
         onDirtyChange={markDirty}
         onApply={updated => { target.onApply(updated); forceClose() }}
+        onCancel={requestClose}
+      /> : route.editor === 'scriptComponent' ? <ScriptComponentEditor
+        key={targetKey}
+        component={target.component}
+        upstreamColumns={target.upstreamColumns}
+        connections={connections}
+        projectId={projectId}
+        packageId={packageId}
+        trusted={trusted}
+        availableVariables={availableVariables}
+        sharedScripts={sharedScripts}
+        hasConnectedPaths={hasConnectedPaths}
+        initialTier={initialScriptTier}
+        onDirtyChange={markDirty}
+        onApply={updated => { target.onApply(updated); forceClose() }}
+        onApplyAndEditScript={onEditScript ? async (updated, opts) => {
+          target.onApply(updated)
+          setDirty(false)
+          await onEditScript(opts)
+          forceClose()
+        } : undefined}
+        onLinkSharedScript={onLinkSharedScript}
+        onPromoteScript={onPromoteScript}
         onCancel={requestClose}
       /> : (route.editor === 'oleDbSource' || route.editor === 'oleDbDestination') ? <OleDbEditor
         key={targetKey}

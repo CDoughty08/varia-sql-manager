@@ -186,6 +186,7 @@ export interface RemoteWinFormsClientDeps {
 
 interface ActiveTier2Session {
   readonly sessionId: string
+  readonly packageId: string
   readonly mode: 'embedded-stream' | 'rdp-remoteapp'
   readonly provider?: ISsisExecutionProvider
   generation?: number
@@ -199,6 +200,103 @@ function targetBandFor(version: SsisTargetServerVersion | undefined): SsisHostTa
   if (version === 'SQLServer2019') return '15.0'
   if (version === 'SQLServer2025') return '17.0'
   return '16.0'
+}
+
+function isUserKeyProtectionLevel(protectionLevel: string | undefined): boolean {
+  if (!protectionLevel) return false
+  const normalized = protectionLevel.trim().toLowerCase()
+  return normalized === '1'
+    || normalized === '4'
+    || normalized === 'encryptsensitivewithuserkey'
+    || normalized === 'encryptallwithuserkey'
+}
+
+function isPasswordProtectionLevel(protectionLevel: string | undefined): boolean {
+  if (!protectionLevel) return false
+  const normalized = protectionLevel.trim().toLowerCase()
+  return normalized === '2'
+    || normalized === '3'
+    || normalized === 'encryptsensitivewithpassword'
+    || normalized === 'encryptallwithpassword'
+}
+
+function isUserKeyError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const code = 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: string }).code
+    : undefined
+  if (code === 'SSIS_UNSUPPORTED_PROTECTION_LEVEL') return true
+  if (code !== undefined) return false
+  const msg = error instanceof Error ? error.message : ''
+  return /\bUserKey\b|\bDPAPI\b/i.test(msg)
+}
+
+const NON_EMPTY_SALT_ATTR_RE = /\b(?:[A-Za-z_][\w.-]*:)?Salt\s*=\s*(?:"[^"]*\S[^"]*"|'[^']*\S[^']*')/i
+const NON_EMPTY_IV_ATTR_RE = /\b(?:[A-Za-z_][\w.-]*:)?IV\s*=\s*(?:"[^"]*\S[^"]*"|'[^']*\S[^']*')/i
+
+function hasSaltlessEncryptedData(packageXml: string): boolean {
+  const trimmed = packageXml.trimStart().replace(/^\uFEFF/, '')
+  if (!trimmed) return false
+  const encTagRegex = /<\s*(?:[A-Za-z_][\w.-]*:)?EncryptedData\b([^>]*)>/gi
+  let match: RegExpExecArray | null
+  while ((match = encTagRegex.exec(trimmed)) !== null) {
+    const attrs = match[1] ?? ''
+    if (!NON_EMPTY_SALT_ATTR_RE.test(attrs)) return true
+  }
+  return false
+}
+
+/**
+ * Fallback XML detector when `readPackageXml` omits `protectionLevel` (e.g. minimal unit test mocks).
+ * Detects explicit `ProtectionLevel=1/4`, root/nested saltless DPAPI `<EncryptedData>`, AND omitted default
+ * `ProtectionLevel` on `<DTS:Executable>` (matching `ReadPackageXmlHandler` and ManagedDTS).
+ */
+function looksLikeUserKeyXml(packageXml: string): boolean {
+  const trimmed = packageXml.trimStart().replace(/^\uFEFF/, '').replace(/^<\?xml[^>]*\?>\s*/i, '')
+  if (!trimmed) return false
+  if (hasSaltlessEncryptedData(trimmed)) return true
+  if (/\b(?:DTS:)?ProtectionLevel\s*=\s*["']\s*(?:1|4|EncryptSensitiveWithUserKey|EncryptAllWithUserKey)\s*["']/i.test(trimmed)) {
+    return true
+  }
+  if (/<(?:DTS:)?Property\b[^>]*\b(?:DTS:)?Name\s*=\s*["']ProtectionLevel["'][^>]*>\s*(?:1|4|EncryptSensitiveWithUserKey|EncryptAllWithUserKey)\s*<\/(?:DTS:)?Property>/i.test(trimmed)) {
+    return true
+  }
+  // Check whether root is <DTS:Executable> / <Executable> with omitted ProtectionLevel (defaults to UserKey=1 in SSIS).
+  const rootExecMatch = /^<\s*(?:[A-Za-z_][\w.-]*:)?Executable\b([^>]*)>/i.exec(trimmed)
+  if (rootExecMatch) {
+    const rootAttrs = rootExecMatch[1] ?? ''
+    const hasAttrProt = /\b(?:[A-Za-z_][\w.-]*:)?ProtectionLevel\s*=/i.test(rootAttrs)
+    const hasPropProt = /<(?:[A-Za-z_][\w.-]*:)?Property\b[^>]*\b(?:[A-Za-z_][\w.-]*:)?Name\s*=\s*["']ProtectionLevel["'][^>]*>/i.test(trimmed)
+    const encTagRegex = /<\s*(?:[A-Za-z_][\w.-]*:)?EncryptedData\b([^>]*)>/gi
+    let hasSaltedEncryptedData = false
+    let encMatch: RegExpExecArray | null
+    while ((encMatch = encTagRegex.exec(trimmed)) !== null) {
+      if (NON_EMPTY_SALT_ATTR_RE.test(encMatch[1] ?? '')) {
+        hasSaltedEncryptedData = true
+        break
+      }
+    }
+    const hasPwdPayload = hasSaltedEncryptedData
+      || (NON_EMPTY_SALT_ATTR_RE.test(trimmed) && NON_EMPTY_IV_ATTR_RE.test(trimmed))
+    if (!hasAttrProt && !hasPropProt && !hasPwdPayload) return true
+  }
+  return false
+}
+
+function isUserKeyPackageRead(readRes: { readonly protectionLevel?: string; readonly packageXml: string }): boolean {
+  if (isUserKeyProtectionLevel(readRes.protectionLevel)) return true
+  // Never let ProtectionLevel=2/3 mask a saltless DPAPI <EncryptedData> element!
+  if (hasSaltlessEncryptedData(readRes.packageXml)) return true
+  if (isPasswordProtectionLevel(readRes.protectionLevel)) return false
+  if (readRes.protectionLevel) return false
+  return looksLikeUserKeyXml(readRes.packageXml)
+}
+
+function createTier2AUserKeyRefusalError(canUseTier2B: boolean): Error {
+  const msg = canUseTier2B
+    ? 'UserKey (DPAPI) encrypted packages cannot be opened over Tier 2A embedded WinForms streaming. Use Tier 2B RDS RemoteApp (Windows AD user session) or local Windows SSIS instead.'
+    : 'UserKey (DPAPI) encrypted packages cannot be opened over Tier 2A embedded WinForms streaming. They require local Windows SSIS or a Windows Server host configured for Tier 2B RDS RemoteApp (Windows AD user session).'
+  return Object.assign(new Error(msg), { code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL' })
 }
 
 export function extractHostIdFromTargetId(targetId: string): string | null {
@@ -266,30 +364,110 @@ export class RemoteWinFormsClient {
 
     const caps = await this.deps.router.getProviderCapabilities(provider)
     const supportedModes = caps.remoteWinFormsModes ?? (provider.kind === 'localWindows' ? ['embedded-stream'] : [])
-    if ((provider.kind === 'remoteWindows' || provider.kind === 'hybridSplit') && !supportedModes.includes(input.mode)) {
-      const msg = input.mode === 'rdp-remoteapp'
-        ? 'This remote host does not advertise verified Windows Server RDS RemoteApp support.'
-        : 'Remote WinForms streaming requires User-Session mode or Windows Server RDS RemoteApp (Session 0 Windows Services cannot stream interactive desktops).'
-      return {
-        supported: false,
-        sessionId: input.sessionId ?? randomUUID(),
-        mode: input.mode,
-        targetId: provider.targetId,
-        targetLabel: provider.label,
-        changed: false,
-        cancelled: true,
-        dialogResult: 'Unsupported',
-        message: msg,
-        code: 'WINFORMS_DESKTOP_UNAVAILABLE'
+    const isRemoteProvider = provider.kind === 'remoteWindows' || provider.kind === 'hybridSplit'
+    const hasTier2A = supportedModes.includes('embedded-stream')
+    const hasTier2B = supportedModes.includes('rdp-remoteapp')
+    const requestedMode = input.mode
+
+    if (isRemoteProvider) {
+      if (requestedMode === 'auto' && !hasTier2A && !hasTier2B) {
+        return {
+          supported: false,
+          sessionId: input.sessionId ?? randomUUID(),
+          mode: 'embedded-stream',
+          targetId: provider.targetId,
+          targetLabel: provider.label,
+          changed: false,
+          cancelled: true,
+          dialogResult: 'Unsupported',
+          message: 'Remote WinForms editing requires User-Session mode or Windows Server RDS RemoteApp (Session 0 Windows Services cannot stream interactive desktops).',
+          code: 'WINFORMS_DESKTOP_UNAVAILABLE'
+        }
+      }
+      if (requestedMode !== 'auto' && !supportedModes.includes(requestedMode)) {
+        const msg = requestedMode === 'rdp-remoteapp'
+          ? 'This remote host does not advertise verified Windows Server RDS RemoteApp support.'
+          : 'Remote WinForms streaming requires User-Session mode or Windows Server RDS RemoteApp (Session 0 Windows Services cannot stream interactive desktops).'
+        return {
+          supported: false,
+          sessionId: input.sessionId ?? randomUUID(),
+          mode: requestedMode,
+          targetId: provider.targetId,
+          targetLabel: provider.label,
+          changed: false,
+          cancelled: true,
+          dialogResult: 'Unsupported',
+          message: msg,
+          code: 'WINFORMS_DESKTOP_UNAVAILABLE'
+        }
       }
     }
 
-    const readRes = await this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
-      ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
-      ...(target.projectKey ? { projectKey: target.projectKey } : {}),
-      rootPath: target.canonicalRoot,
-      packagePath: target.canonicalPath
-    })
+    const readXml = (allowUserKeyForRemoteApp: boolean) =>
+      this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
+        ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+        ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+        rootPath: target.canonicalRoot,
+        packagePath: target.canonicalPath,
+        ...(allowUserKeyForRemoteApp ? { allowUserKeyForRemoteApp: true } : {})
+      })
+
+    let effectiveMode: 'embedded-stream' | 'rdp-remoteapp'
+    let readRes: {
+      readonly packageName: string
+      readonly protectionLevel?: string
+      readonly cleanGitMode: boolean
+      readonly packageXml: string
+    }
+    let isUserKeyPackage = false
+
+    if (requestedMode === 'rdp-remoteapp' || (requestedMode === 'auto' && !hasTier2A && hasTier2B)) {
+      effectiveMode = 'rdp-remoteapp'
+      readRes = await readXml(isRemoteProvider)
+      isUserKeyPackage = isUserKeyPackageRead(readRes)
+    } else if (requestedMode === 'auto') {
+      // Probe non-UserKey read first so Tier 2A NEVER receives a UserKey package;
+      // if the package uses UserKey, route to Tier 2B when available or fail closed cleanly.
+      try {
+        const initialRead = await readXml(false)
+        if (isUserKeyPackageRead(initialRead)) {
+          if (isRemoteProvider && hasTier2B) {
+            effectiveMode = 'rdp-remoteapp'
+            readRes = await readXml(true)
+            isUserKeyPackage = true
+          } else {
+            throw createTier2AUserKeyRefusalError(false)
+          }
+        } else {
+          effectiveMode = 'embedded-stream'
+          readRes = initialRead
+          isUserKeyPackage = false
+        }
+      } catch (err) {
+        if (!isUserKeyError(err)) throw err
+        if (isRemoteProvider && hasTier2B) {
+          effectiveMode = 'rdp-remoteapp'
+          readRes = await readXml(true)
+          isUserKeyPackage = true
+        } else {
+          throw createTier2AUserKeyRefusalError(false)
+        }
+      }
+    } else {
+      // Explicit Tier 2A ('embedded-stream'): NEVER read with allowUserKeyForRemoteApp or forward UserKey packages!
+      effectiveMode = 'embedded-stream'
+      try {
+        readRes = await readXml(false)
+      } catch (err) {
+        if (isUserKeyError(err)) {
+          throw createTier2AUserKeyRefusalError(isRemoteProvider && hasTier2B)
+        }
+        throw err
+      }
+      if (isUserKeyPackageRead(readRes)) {
+        throw createTier2AUserKeyRefusalError(isRemoteProvider && hasTier2B)
+      }
+    }
 
     const targetBand = targetBandFor(target.targetServerVersion)
     const effectiveCleanGit = input.cleanGitMode ?? readRes.cleanGitMode
@@ -297,6 +475,7 @@ export class RemoteWinFormsClient {
     const targetName = input.targetKind === 'component'
       ? (input.componentName ?? input.taskName ?? 'Component')
       : (input.taskName ?? 'Task')
+    const allowUserKeyForRemoteAppSave = effectiveMode === 'rdp-remoteapp' && isRemoteProvider && isUserKeyPackage
 
     const applyUpdatedXml = async (updatedXml: string): Promise<number | undefined> => {
       const outBytes = Buffer.from(updatedXml, 'utf8')
@@ -312,7 +491,8 @@ export class RemoteWinFormsClient {
           ...(gzBytes
             ? { packageXmlGzipBase64: gzBytes.toString('base64') }
             : { packageXml: updatedXml }),
-          cleanGitMode: effectiveCleanGit
+          cleanGitMode: effectiveCleanGit,
+          ...(allowUserKeyForRemoteAppSave ? { allowUserKeyForRemoteApp: true } : {})
         })
         this.deps.session.updatePackageMetadata(target.packageId, {
           executableCount: persisted.executableCount
@@ -324,8 +504,8 @@ export class RemoteWinFormsClient {
       }
     }
 
-    if (input.mode === 'rdp-remoteapp') {
-      return this.openTier2BRemoteApp(input, provider, targetBand, targetName, readRes.packageXml, packagePassword, applyUpdatedXml)
+    if (effectiveMode === 'rdp-remoteapp') {
+      return this.openTier2BRemoteApp(input, provider, targetBand, targetName, readRes.packageXml, packagePassword, isUserKeyPackage, applyUpdatedXml)
     }
     return this.openTier2AEmbeddedStream(input, provider, targetBand, targetName, readRes.packageXml, packagePassword, applyUpdatedXml)
   }
@@ -347,6 +527,7 @@ export class RemoteWinFormsClient {
     const xmlBytes = Buffer.from(packageXml, 'utf8')
     const entry: ActiveTier2Session = {
       sessionId,
+      packageId: input.packageId,
       mode: 'embedded-stream',
       provider
     }
@@ -478,6 +659,7 @@ export class RemoteWinFormsClient {
     _targetName: string,
     packageXml: string,
     packagePassword: string | undefined,
+    allowUserKey: boolean,
     applyUpdatedXml: (updatedXml: string) => Promise<number | undefined>
   ): Promise<SsisRemoteWinFormsOpenResult> {
     const hostId = extractHostIdFromTargetId(provider.targetId)
@@ -513,6 +695,7 @@ export class RemoteWinFormsClient {
         targetBand,
         packageXmlBase64: xmlBytes.toString('base64'),
         ...(packagePassword ? { packagePassword } : {}),
+        ...(allowUserKey ? { allowUserKey: true } : {}),
         ...(input.taskId ? { taskId: input.taskId } : {}),
         ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
         ...(input.taskName ? { taskName: input.taskName } : {}),
@@ -558,6 +741,7 @@ export class RemoteWinFormsClient {
       const rdpProc = spawner(spec.command, spec.args)
       const activeEntry: ActiveTier2Session = {
         sessionId: allocated.sessionId,
+        packageId: input.packageId,
         mode: 'rdp-remoteapp',
         abortController,
         cleanupTemp: cleanupRdp,
@@ -711,6 +895,35 @@ export class RemoteWinFormsClient {
       return { cancelled: true }
     }
     return { cancelled: false }
+  }
+
+  /** Cleans up only active Tier 2 sessions belonging to the specified packages, leaving other open solutions untouched. */
+  async cleanupForPackages(packageIds: Iterable<string>): Promise<number> {
+    const targetIds = new Set(packageIds)
+    if (targetIds.size === 0) return 0
+    const matched = new Set<ActiveTier2Session>()
+    for (const [key, active] of [...this.activeSessions.entries()]) {
+      if (targetIds.has(active.packageId)) {
+        matched.add(active)
+        this.activeSessions.delete(key)
+      }
+    }
+    if (matched.size === 0) return 0
+    const cleanups: Promise<void>[] = []
+    for (const active of matched) {
+      try { active.abortController?.abort() } catch { /* ignore */ }
+      try { active.rdpProcess?.kill?.() } catch { /* ignore */ }
+      if (active.mode === 'embedded-stream' && active.provider?.cancel && active.generation !== undefined && active.requestId !== undefined) {
+        try { active.provider.cancel(active.generation, active.requestId, 4) } catch { /* ignore */ }
+      }
+      if (active.cleanupTemp) {
+        cleanups.push(active.cleanupTemp())
+      }
+    }
+    if (cleanups.length > 0) {
+      await Promise.allSettled(cleanups)
+    }
+    return matched.size
   }
 
   /** Unlinks every remaining `.rdp` temp directory, kills spawned RDP clients, and aborts active sessions on reset/`will-quit`. */

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type * as Monaco from 'monaco-editor/editor/editor.api.js'
 import type { ApiResult, SsisStudioApi } from '../../../shared/contracts'
 import type { SsisProjectSummary } from '../../../shared/ssis-studio/contracts'
@@ -7,9 +7,13 @@ import {
   defaultTierBDisplayName,
   defaultTierBTargetFramework,
   formatDotNetTfmLabel,
+  ssisNuGetPackageIdSchema,
+  ssisNuGetPackageVersionSchema,
   type SsisProxyDeliveryMode,
   type SsisRuntimeDeploymentMode,
+  type SsisScriptNuGetPackageRef,
   type SsisScriptScanContractView,
+  type SsisScriptSharedLibraryRef,
   type SsisScriptTier,
   type SsisSharedScriptIndexEntry,
   type SsisSharedScriptUsage
@@ -19,14 +23,50 @@ import type {
   ScriptLangDiagnosticItem,
   SsisScriptEditorFile,
   SsisScriptEditorSession,
-  SsisScriptTierABuildOutcome
+  SsisScriptTierABuildOutcome,
+  SsisScriptVerifyNuGetResult,
+  SsisSolutionCSharpLibraryView
 } from '../../../shared/ssis-studio/script-lang'
 import { useWorkbench } from '../core/WorkbenchContext'
+import { observeResize } from '../core/windows'
+import ResizableDock from '../kit/ResizableDock'
+import { SplitSash } from '../kit/ResizableSplit'
+import type { SplitSizeBounds } from '../kit/resizable-split'
+import { useFlexPanes } from './layout/useFlexPanes'
 import { typeScale } from '../../../shared/theme/metrics'
 import { editorFontFamily } from '../fonts'
 import Icon from '../Icon'
 import { settingsDocumentOptions } from '../services/documents'
+import PromoteSharedScriptModal from './PromoteSharedScriptModal'
 import ScriptBindingInspector from './ScriptBindingInspector'
+import {
+  activeWorkspacesFromSnapshot,
+  projectByIdInWorkspaces,
+  sharedScriptsForSolution,
+  solutionForProject
+} from './services/workspace-collection'
+import {
+  ScriptSessionStore,
+  scriptFileKey,
+  scriptModelUriPrefix,
+  scriptSessionKey
+} from './scripts/ScriptSessionStore'
+
+const SCRIPT_FILES_BOUNDS: SplitSizeBounds = {
+  defaultSize: 224,
+  minSize: 160,
+  maxSize: 420,
+  minOtherSize: 280,
+  maxShare: 0.35
+}
+
+const SCRIPT_INSPECTOR_BOUNDS: SplitSizeBounds = {
+  defaultSize: 304,
+  minSize: 240,
+  maxSize: 560,
+  minOtherSize: 280,
+  maxShare: 0.48
+}
 
 export type ScriptEditorApi = Pick<
   SsisStudioApi,
@@ -45,7 +85,21 @@ export type ScriptEditorApi = Pick<
   | 'detachSharedScript'
 > & {
   readonly openScript?: SsisStudioApi['openScript']
+  readonly updateScriptManifestReferences?: SsisStudioApi['updateScriptManifestReferences']
+  readonly createScriptFile?: SsisStudioApi['createScriptFile']
+  readonly listSolutionCSharpLibraries?: SsisStudioApi['listSolutionCSharpLibraries']
+  readonly verifyNuGetPackage?: SsisStudioApi['verifyNuGetPackage']
+  readonly syncScriptWrappers?: SsisStudioApi['syncScriptWrappers']
+  readonly promoteScriptToShared?: SsisStudioApi['promoteScriptToShared']
   readonly confirmClose?: (name: string) => Promise<ApiResult<'save' | 'discard' | 'cancel'>>
+}
+
+export interface ScriptEditorSettingsTarget {
+  readonly projectId?: string
+  readonly packageId: string
+  readonly targetId: string
+  readonly kind: 'scriptTask' | 'scriptComponent'
+  readonly dataFlowTaskId?: string
 }
 
 export interface ScriptEditorTabProps {
@@ -61,17 +115,12 @@ export interface ScriptEditorTabProps {
   readonly sharedUsageSummary?: string
   readonly sharedUsages?: readonly SsisSharedScriptUsage[]
   readonly onOpenPackage?: (pkg: { readonly projectId: string; readonly packageName: string; readonly packageRelativePath: string }) => void
+  readonly onOpenScriptSettings?: (target: ScriptEditorSettingsTarget) => void
   readonly onDetached?: (newSourcePath: string) => void
+  readonly sessionStore?: ScriptSessionStore
 }
 
-export function scriptFileKey(projectId: string, relativePath: string): string {
-  return `${projectId}::${relativePath}`
-}
-
-function modelUriString(sessionId: string, projectId: string, relativePath: string): string {
-  const safePath = relativePath.replace(/^\/+/, '')
-  return `inmemory://ssis-script/${encodeURIComponent(sessionId)}/${encodeURIComponent(projectId)}/${safePath}`
-}
+export { scriptFileKey }
 
 function mapCompletionKind(monaco: typeof Monaco, kind: string): Monaco.languages.CompletionItemKind {
   const k = monaco.languages.CompletionItemKind
@@ -92,12 +141,6 @@ function mapCompletionKind(monaco: typeof Monaco, kind: string): Monaco.language
   }
 }
 
-function mapMarkerSeverity(monaco: typeof Monaco, severity: ScriptLangDiagnosticItem['severity']): Monaco.MarkerSeverity {
-  if (severity === 'error') return monaco.MarkerSeverity.Error
-  if (severity === 'warning') return monaco.MarkerSeverity.Warning
-  return monaco.MarkerSeverity.Info
-}
-
 function formatTargetSql(version: string): string {
   if (version === 'SQLServer2019') return 'SQL 2019'
   if (version === 'SQLServer2022') return 'SQL 2022'
@@ -105,9 +148,46 @@ function formatTargetSql(version: string): string {
   return version
 }
 
-const diagnosticsOwner = 'varia-ssis-roslyn'
-const editDebounceMs = 180
+const newCsFileRegex = /^[A-Za-z_][A-Za-z0-9_.-]{0,60}\.cs$/
+const reservedWindowsNames = new Set([
+  'con', 'prn', 'aux', 'nul',
+  'com1', 'com2', 'com3', 'com4', 'com5', 'com6', 'com7', 'com8', 'com9',
+  'lpt1', 'lpt2', 'lpt3', 'lpt4', 'lpt5', 'lpt6', 'lpt7', 'lpt8', 'lpt9'
+])
+const reservedLegacyWrapperNames = new Set(['bufferwrapper.cs', 'componentwrapper.cs'])
 
+function validateNewCSharpFileName(raw: string, existingFiles: readonly SsisScriptEditorFile[]): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return 'Enter a C# file name (for example, Helper.cs).'
+  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) {
+    return 'File name must be a single file inside the script folder.'
+  }
+  if (!newCsFileRegex.test(trimmed)) {
+    return 'File name must start with a letter or underscore, use letters/digits/._-, and end with .cs.'
+  }
+  const lower = trimmed.toLowerCase()
+  if (lower.endsWith('.g.cs')) {
+    return 'Files ending in .g.cs are reserved for auto-generated wrappers.'
+  }
+  if (reservedLegacyWrapperNames.has(lower)) {
+    return `${trimmed} is reserved for auto-generated SSIS script wrappers.`
+  }
+  const stem = lower.slice(0, lower.indexOf('.'))
+  if (reservedWindowsNames.has(stem)) {
+    return `"${trimmed}" uses a reserved Windows device name.`
+  }
+  if (existingFiles.some(f => !f.isSharedLibrary && f.relativePath.toLowerCase() === lower)) {
+    return `A file named "${trimmed}" already exists in this script.`
+  }
+  return null
+}
+
+function toManifestSharedLibs(session: SsisScriptEditorSession): SsisScriptSharedLibraryRef[] {
+  return session.sharedLibraries.map(lib => ({
+    path: lib.manifestPath ?? lib.rootRelativePath,
+    ...(lib.targetFramework ? { targetFramework: lib.targetFramework } : {})
+  }))
+}
 /**
  * Calm Pro inline Monaco C# editor for SSIS Script Tasks and Script Components.
  * Connects lazily to the isolated `Varia.Ssis.ScriptLangHost` Roslyn `AdhocWorkspace` for live diagnostics,
@@ -131,34 +211,217 @@ export default function ScriptEditorTab({
   sharedUsageSummary,
   sharedUsages,
   onOpenPackage,
-  onDetached
+  onOpenScriptSettings,
+  onDetached,
+  sessionStore
 }: ScriptEditorTabProps) {
   const workbench = useWorkbench()
   const resolvedApi: ScriptEditorApi | undefined = api ?? (typeof window !== 'undefined' ? window.varia?.ssisStudio : undefined)
 
-  const [session, setSession] = useState<SsisScriptEditorSession>(initialSession)
+  const resolvedApiRef = useRef(resolvedApi)
+  resolvedApiRef.current = resolvedApi
+
+  const durableStore = sessionStore ?? workbench.ssisDocuments?.scripts
+  const localStoreRef = useRef<ScriptSessionStore | null>(null)
+  if (!durableStore && !localStoreRef.current) {
+    localStoreRef.current = new ScriptSessionStore({
+      monaco: workbench.monaco,
+      ...(resolvedApi ? { api: resolvedApi } : {}),
+      registerDirtyDocument: (doc, onSave) => workbench.ssisStudio?.registerDirtyDocument
+        ? workbench.ssisStudio.registerDirtyDocument(doc, onSave)
+        : { dispose: () => {} },
+      markDocumentClean: id => workbench.ssisStudio?.markDocumentClean?.(id),
+      ...(workbench.settings
+        ? { getModelOptions: () => settingsDocumentOptions(() => workbench.settings.getSnapshot().values).modelOptions() }
+        : {})
+    })
+  }
+  const activeStore = durableStore ?? localStoreRef.current!
+  const isDurable = Boolean(durableStore)
+
+  const [, setStoreTick] = useState(0)
+  const [activeScriptKey, setActiveScriptKey] = useState<string>(() =>
+    scriptSessionKey(initialSession.projectId, initialSession.sourcePath)
+  )
   const [switchingTier, setSwitchingTier] = useState(false)
-  const [contractScan, setContractScan] = useState<SsisScriptScanContractView | null>(initialContractScan)
   const [contractLoading, setContractLoading] = useState(false)
   const [savingBindings, setSavingBindings] = useState(false)
   const [detaching, setDetaching] = useState(false)
+  const [syncingWrappers, setSyncingWrappers] = useState(false)
+  const [promoteModalOpen, setPromoteModalOpen] = useState(false)
+
+  // Left sidebar inline forms (+ File, + NuGet + Verify, + Lib)
+  const [addFileOpen, setAddFileOpen] = useState(false)
+  const [newFileName, setNewFileName] = useState('')
+  const [addFileError, setAddFileError] = useState('')
+  const [creatingFile, setCreatingFile] = useState(false)
+
+  const [addNugetOpen, setAddNugetOpen] = useState(false)
+  const [nugetId, setNugetId] = useState('')
+  const [nugetVersion, setNugetVersion] = useState('')
+  const [nugetError, setNugetError] = useState('')
+  const [verifyingNuget, setVerifyingNuget] = useState(false)
+  const [verifyResult, setVerifyResult] = useState<SsisScriptVerifyNuGetResult | null>(null)
+  const [updatingRefs, setUpdatingRefs] = useState(false)
+
+  const [addLibOpen, setAddLibOpen] = useState(false)
+  const [availableLibs, setAvailableLibs] = useState<readonly SsisSolutionCSharpLibraryView[]>([])
+  const [loadingLibs, setLoadingLibs] = useState(false)
+  const [selectedLibPath, setSelectedLibPath] = useState('')
+  const [libError, setLibError] = useState('')
+
+  const [building, setBuilding] = useState(false)
+  const [cursorPos, setCursorPos] = useState<{ line: number; column: number }>({ line: 1, column: 1 })
+
+  const readOwnerSharedScripts = useCallback(() => {
+    const snap = workbench.ssisStudio?.getSnapshot?.()
+    if (!snap) return emptySharedList
+    const wsList = activeWorkspacesFromSnapshot(snap)
+    const ownerSol = initialSession.projectId ? solutionForProject(wsList, initialSession.projectId) : undefined
+    const solId = ownerSol?.solutionId ?? snap.workspace?.solutionId
+    return sharedScriptsForSolution(snap, solId)
+  }, [initialSession.projectId, workbench.ssisStudio])
+
+  const readOwnerProjects = useCallback(() => {
+    const snap = workbench.ssisStudio?.getSnapshot?.()
+    if (!snap) return emptyProjectList
+    const wsList = activeWorkspacesFromSnapshot(snap)
+    const ownerSol = (initialSession.projectId ? solutionForProject(wsList, initialSession.projectId) : undefined) ?? snap.workspace
+    return ownerSol?.projects ?? emptyProjectList
+  }, [initialSession.projectId, workbench.ssisStudio])
+
+  const readOwnerSolutionName = useCallback(() => {
+    const snap = workbench.ssisStudio?.getSnapshot?.()
+    if (!snap) return ''
+    const wsList = activeWorkspacesFromSnapshot(snap)
+    const ownerSol = (initialSession.projectId ? solutionForProject(wsList, initialSession.projectId) : undefined) ?? snap.workspace
+    return ownerSol?.name ?? ''
+  }, [initialSession.projectId, workbench.ssisStudio])
+
+  const workspaceSolutionName = useSyncExternalStore(
+    workbench.ssisStudio?.subscribe ? cb => workbench.ssisStudio.subscribe(cb) : noopSubscribe,
+    readOwnerSolutionName,
+    readOwnerSolutionName
+  )
 
   const storeSharedScripts = useSyncExternalStore(
     workbench.ssisStudio?.subscribe ? cb => workbench.ssisStudio.subscribe(cb) : noopSubscribe,
-    () => workbench.ssisStudio?.getSnapshot?.().sharedScripts ?? emptySharedList,
-    () => workbench.ssisStudio?.getSnapshot?.().sharedScripts ?? emptySharedList
+    readOwnerSharedScripts,
+    readOwnerSharedScripts
   )
 
   const workspaceProjects = useSyncExternalStore(
     workbench.ssisStudio?.subscribe ? cb => workbench.ssisStudio.subscribe(cb) : noopSubscribe,
-    () => workbench.ssisStudio?.getSnapshot?.().workspace?.projects ?? emptyProjectList,
-    () => workbench.ssisStudio?.getSnapshot?.().workspace?.projects ?? emptyProjectList
+    readOwnerProjects,
+    readOwnerProjects
   )
+
+  const incomingKey = scriptSessionKey(initialSession.projectId, initialSession.sourcePath)
+  const lastIncomingRef = useRef<SsisScriptEditorSession | null>(null)
+  if (lastIncomingRef.current !== initialSession) {
+    lastIncomingRef.current = initialSession
+    const matchedInitShared = storeSharedScripts.find(
+      entry => entry.sourcePath.replace(/\\/g, '/').toLowerCase() === initialSession.sourcePath.replace(/\\/g, '/').toLowerCase()
+    )
+    activeStore.ensureSession(initialSession, {
+      ...(resolvedApi ? { api: resolvedApi } : {}),
+      ...(initialDiagnostics.length > 0 ? { initialDiagnostics } : {}),
+      ...(initialBuildOutcome !== null ? { initialBuildOutcome } : {}),
+      ...(initialActiveFileKey ? { initialActiveFileKey } : {}),
+      ...(initialContractScan !== null ? { initialContractScan } : {}),
+      inspectorOpen: Boolean(initialSession.isLinked || initialContractScan || matchedInitShared),
+      silent: true
+    })
+  }
+
+  const effectiveKey = activeStore.has(activeScriptKey) ? activeScriptKey : incomingKey
+  const record = activeStore.get(effectiveKey) ?? activeStore.ensureSession(initialSession, {
+    ...(resolvedApi ? { api: resolvedApi } : {}),
+    ...(initialDiagnostics.length > 0 ? { initialDiagnostics } : {}),
+    ...(initialBuildOutcome !== null ? { initialBuildOutcome } : {}),
+    ...(initialActiveFileKey ? { initialActiveFileKey } : {}),
+    ...(initialContractScan !== null ? { initialContractScan } : {}),
+    silent: true
+  })
+  if (resolvedApi && record.api !== resolvedApi) {
+    record.api = resolvedApi
+  }
+
+  useEffect(() => {
+    setActiveScriptKey(incomingKey)
+  }, [incomingKey])
+
+  useEffect(() => {
+    return activeStore.subscribe(record.key, () => setStoreTick(t => t + 1))
+  }, [activeStore, record.key])
+
+  useEffect(() => () => {
+    if (!isDurable && localStoreRef.current) {
+      localStoreRef.current.disposeAll({ closeMainSession: false })
+    }
+  }, [isDurable])
+
+  const session = record.session
+  const contractScan = record.contractScan
+  const inspectorOpen = record.inspectorOpen
+  const activeKey = record.activeFileKey
+  const dirtyKeys: ReadonlySet<string> = record.dirtyKeys
+  const diagnostics = record.diagnostics
+  const diagnosticsTruncated = record.diagnosticsTruncated
+  const diagnosticsLoading = record.diagnosticsLoading
+  const buildOutcome = record.buildOutcome
+  const saving = record.savingCount > 0
+  const bottomTab = record.bottomTab
+  const statusMessage = record.statusMessage
+
+  const setActiveKey = useCallback((next: string) => {
+    activeStore.setActiveFileKey(record.key, next)
+  }, [activeStore, record.key])
+  const setInspectorOpen = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    const cur = activeStore.get(record.key)?.inspectorOpen ?? false
+    activeStore.setInspectorOpen(record.key, typeof next === 'function' ? next(cur) : next)
+  }, [activeStore, record.key])
+  const setBottomTab = useCallback((tab: 'problems' | 'build') => {
+    activeStore.setBottomTab(record.key, tab)
+  }, [activeStore, record.key])
+  const setStatusMessage = useCallback((msg: string) => {
+    activeStore.setStatusMessage(record.key, msg)
+  }, [activeStore, record.key])
+  const setBuildOutcome = useCallback((outcome: SsisScriptTierABuildOutcome | null) => {
+    activeStore.setBuildOutcome(record.key, outcome)
+  }, [activeStore, record.key])
+  const setContractScan = useCallback((next: SsisScriptScanContractView | null | ((prev: SsisScriptScanContractView | null) => SsisScriptScanContractView | null)) => {
+    const cur = activeStore.get(record.key)?.contractScan ?? null
+    activeStore.setContractScan(record.key, typeof next === 'function' ? next(cur) : next)
+  }, [activeStore, record.key])
 
   const matchedSharedEntry = useMemo(() => {
     const norm = session.sourcePath.replace(/\\/g, '/').toLowerCase()
     return storeSharedScripts.find(entry => entry.sourcePath.replace(/\\/g, '/').toLowerCase() === norm)
   }, [storeSharedScripts, session.sourcePath])
+
+  const splitRef = useRef<HTMLDivElement>(null)
+  const [splitWidth, setSplitWidth] = useState<number | undefined>(undefined)
+  useLayoutEffect(() => {
+    const el = splitRef.current
+    if (!el) return
+    const measure = () => {
+      const w = el.clientWidth
+      setSplitWidth(prev => {
+        const next = w > 0 ? w : undefined
+        return prev === next ? prev : next
+      })
+    }
+    measure()
+    const observer = observeResize(el, measure)
+    return () => observer.dispose()
+  }, [])
+
+  const scriptRailSpecs = useMemo(() => ([
+    { id: 'files' as const, storageKey: 'ssis.script.files', bounds: SCRIPT_FILES_BOUNDS, open: true },
+    { id: 'bindingInspector' as const, storageKey: 'ssis.script.bindingInspector', bounds: SCRIPT_INSPECTOR_BOUNDS, open: inspectorOpen }
+  ]), [inspectorOpen])
+  const scriptRails = useFlexPanes(splitWidth, 0, 280, scriptRailSpecs)
 
   const effectiveIsLinked = Boolean(session.isLinked || contractScan?.isShared || matchedSharedEntry)
   const effectiveUsageSummary = sharedUsageSummary ?? session.sharedUsageSummary ?? matchedSharedEntry?.usageSummary
@@ -181,17 +444,14 @@ export default function ScriptEditorTab({
     return { projectId: usage.projectId, packageId: pkg.id, targetId: usage.targetId }
   }, [session.projectId, session.packageId, session.targetId, session.packageName, effectiveUsages, workspaceProjects])
 
-  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => Boolean(
-    initialSession.isLinked || initialContractScan || matchedSharedEntry
-  ))
-
   const sessionRef = useRef(session)
   sessionRef.current = session
-  const resolvedApiRef = useRef(resolvedApi)
-  resolvedApiRef.current = resolvedApi
+  const recordKeyRef = useRef(record.key)
+  recordKeyRef.current = record.key
   const resolvedBindingTargetRef = useRef(resolvedBindingTarget)
   resolvedBindingTargetRef.current = resolvedBindingTarget
   const contractScanSeqRef = useRef(0)
+  const mountedRef = useRef(true)
 
   const refreshContractScan = useCallback(async () => {
     const scanFn = resolvedApiRef.current?.scanScriptContract
@@ -209,13 +469,13 @@ export default function ScriptEditorTab({
       })
       if (!mountedRef.current || seq !== contractScanSeqRef.current) return
       if (res.ok) {
-        setContractScan(res.value)
+        activeStore.setContractScan(recordKeyRef.current, res.value)
         if (res.value.isShared
           || res.value.contract.inputs.length > 0
           || res.value.contract.outputs.length > 0
           || res.value.contract.inputColumns.length > 0
           || res.value.contract.outputColumns.length > 0) {
-          setInspectorOpen(true)
+          activeStore.setInspectorOpen(recordKeyRef.current, true)
         }
       }
     } catch {
@@ -225,20 +485,17 @@ export default function ScriptEditorTab({
         setContractLoading(false)
       }
     }
-  }, [])
-
-  useEffect(() => {
-    setSession(initialSession)
-  }, [initialSession])
+  }, [activeStore])
 
   useEffect(() => {
     if (initialContractScan) {
-      setContractScan(initialContractScan)
+      activeStore.setContractScan(record.key, initialContractScan)
       return
     }
+    if (activeStore.get(record.key)?.contractScan) return
     void refreshContractScan()
     return () => { contractScanSeqRef.current += 1 }
-  }, [resolvedApi, session.projectId, session.sourcePath, resolvedBindingTarget?.projectId, resolvedBindingTarget?.packageId, resolvedBindingTarget?.targetId, initialContractScan, refreshContractScan])
+  }, [activeStore, record.key, resolvedApi, session.projectId, session.sourcePath, resolvedBindingTarget?.projectId, resolvedBindingTarget?.packageId, resolvedBindingTarget?.targetId, initialContractScan, refreshContractScan])
 
   const defaultFile = useMemo(() => {
     if (initialActiveFileKey) {
@@ -249,47 +506,13 @@ export default function ScriptEditorTab({
       ?? session.files[0]
   }, [session.files, initialActiveFileKey])
 
-  const [activeKey, setActiveKey] = useState<string>(() => defaultFile ? scriptFileKey(defaultFile.projectId, defaultFile.relativePath) : '')
-  const [dirtyKeys, setDirtyKeys] = useState<ReadonlySet<string>>(() => new Set())
-  const [diagnostics, setDiagnostics] = useState<readonly ScriptLangDiagnosticItem[]>(initialDiagnostics)
-  const [diagnosticsTruncated, setDiagnosticsTruncated] = useState(false)
-  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false)
-  const [buildOutcome, setBuildOutcome] = useState<SsisScriptTierABuildOutcome | null>(initialBuildOutcome)
-  const [building, setBuilding] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [bottomTab, setBottomTab] = useState<'problems' | 'build'>(initialBuildOutcome ? 'build' : 'problems')
-  const [statusMessage, setStatusMessage] = useState('')
-  const [cursorPos, setCursorPos] = useState<{ line: number; column: number }>({ line: 1, column: 1 })
-
   const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null)
-  const modelsRef = useRef<Map<string, Monaco.editor.ITextModel>>(new Map())
-  const contentListenersRef = useRef<Map<string, Monaco.IDisposable>>(new Map())
-  const fileByKeyRef = useRef<Map<string, SsisScriptEditorFile>>(new Map())
-  const savedTextRef = useRef<Map<string, string>>(new Map())
-  const syncedTextRef = useRef<Map<string, string>>(new Map())
-  const fileSyncSeqRef = useRef<Map<string, number>>(new Map())
-  const lastSyncedSeqRef = useRef<Map<string, number>>(new Map())
-  const dirtyRevisionsRef = useRef<Map<string, number>>(new Map())
-  const dirtyDisposersRef = useRef<Map<string, { dispose(): void }>>(new Map())
-  const debounceTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
-  const fileOpChainRef = useRef<Map<string, Promise<void>>>(new Map())
-  const savingCountRef = useRef(0)
-  const mountedRef = useRef(true)
-  const diagEpochRef = useRef(0)
+  const prevShownKeyRef = useRef<string>('')
   const activeKeyRef = useRef(activeKey)
   activeKeyRef.current = activeKey
-  const dirtyKeysRef = useRef(dirtyKeys)
-  dirtyKeysRef.current = dirtyKeys
 
-  const fileByKey = useMemo(() => {
-    const map = new Map<string, SsisScriptEditorFile>()
-    for (const file of session.files) map.set(scriptFileKey(file.projectId, file.relativePath), file)
-    return map
-  }, [session.files])
-  fileByKeyRef.current = fileByKey
-
-  const activeFile = fileByKey.get(activeKey) ?? defaultFile
+  const activeFile = record.fileByKey.get(activeKey) ?? defaultFile
 
   const primaryFiles = useMemo(() => session.files.filter(f => !f.isSharedLibrary), [session.files])
   const sharedGroups = useMemo(() => {
@@ -321,206 +544,46 @@ export default function ScriptEditorTab({
   const errorCount = useMemo(() => diagnostics.filter(d => d.severity === 'error').length, [diagnostics])
   const warningCount = useMemo(() => diagnostics.filter(d => d.severity === 'warning').length, [diagnostics])
 
-  const applyDiagnosticsMarkers = useCallback((items: readonly ScriptLangDiagnosticItem[]) => {
-    const monaco = workbench.monaco
-    const grouped = new Map<string, Monaco.editor.IMarkerData[]>()
-    for (const item of items) {
-      const key = scriptFileKey(item.projectId, item.relativePath)
-      const list = grouped.get(key) ?? []
-      list.push({
-        severity: mapMarkerSeverity(monaco, item.severity),
-        code: item.id,
-        message: item.message,
-        startLineNumber: Math.max(1, item.startLine),
-        startColumn: Math.max(1, item.startColumn),
-        endLineNumber: Math.max(1, item.endLine),
-        endColumn: Math.max(1, item.endColumn)
-      })
-      grouped.set(key, list)
-    }
-    for (const [key, model] of modelsRef.current.entries()) {
-      if (model.isDisposed()) continue
-      monaco.editor.setModelMarkers(model, diagnosticsOwner, grouped.get(key) ?? [])
-    }
-  }, [workbench.monaco])
+  const flushPendingUpdate = useCallback(async (fKey: string, triggerDiagnostics = false): Promise<void> => {
+    await activeStore.flushPendingUpdate(recordKeyRef.current, fKey, triggerDiagnostics, resolvedApiRef.current)
+  }, [activeStore])
 
-  const refreshDiagnostics = useCallback(async () => {
-    if (!resolvedApi?.scriptDiagnostics || !mountedRef.current) return
-    const epoch = ++diagEpochRef.current
-    setDiagnosticsLoading(true)
-    try {
-      const result = await resolvedApi.scriptDiagnostics({ sessionId: session.sessionId })
-      if (!mountedRef.current || epoch !== diagEpochRef.current) return
-      if (result.ok) {
-        setDiagnostics(result.value.items)
-        setDiagnosticsTruncated(result.value.truncated)
-        applyDiagnosticsMarkers(result.value.items)
-      }
-    } finally {
-      if (mountedRef.current && epoch === diagEpochRef.current) setDiagnosticsLoading(false)
+  const saveFileByKey = useCallback(async (fKey: string): Promise<boolean> => {
+    const ok = await activeStore.saveFile(recordKeyRef.current, fKey, resolvedApiRef.current)
+    if (ok && mountedRef.current) {
+      void refreshContractScan()
     }
-  }, [resolvedApi, session.sessionId, applyDiagnosticsMarkers])
-
-  const enqueueFileOp = useCallback(<T,>(key: string, fn: () => Promise<T>): Promise<T> => {
-    const prev = fileOpChainRef.current.get(key) ?? Promise.resolve()
-    const run = prev.catch(() => {}).then(fn)
-    const tail = run.then(() => undefined, () => undefined)
-    fileOpChainRef.current.set(key, tail)
-    void tail.finally(() => {
-      if (fileOpChainRef.current.get(key) === tail) {
-        fileOpChainRef.current.delete(key)
-      }
-    })
-    return run
-  }, [])
-
-  const flushPendingUpdate = useCallback(async (key: string, triggerDiagnostics = false): Promise<void> => {
-    const timer = debounceTimersRef.current.get(key)
-    if (timer !== undefined) {
-      clearTimeout(timer)
-      debounceTimersRef.current.delete(key)
-    }
-    await enqueueFileOp(key, async () => {
-      const file = fileByKeyRef.current.get(key)
-      const model = modelsRef.current.get(key)
-      const updateScriptDocument = resolvedApiRef.current?.updateScriptDocument
-      if (!file || file.readOnly || file.language !== 'csharp' || !model || model.isDisposed() || !updateScriptDocument) {
-        return
-      }
-      const currentText = model.getValue()
-      if (syncedTextRef.current.get(key) === currentText) return
-
-      const opSeq = (fileSyncSeqRef.current.get(key) ?? 0) + 1
-      fileSyncSeqRef.current.set(key, opSeq)
-      const updated = await updateScriptDocument({
-        sessionId: sessionRef.current.sessionId,
-        projectId: file.projectId,
-        relativePath: file.relativePath,
-        content: currentText
-      })
-      if (updated.ok) {
-        if ((lastSyncedSeqRef.current.get(key) ?? 0) < opSeq) {
-          lastSyncedSeqRef.current.set(key, opSeq)
-          syncedTextRef.current.set(key, currentText)
-        }
-        if (triggerDiagnostics && mountedRef.current) {
-          await refreshDiagnostics()
-        }
-      }
-    })
-  }, [enqueueFileOp, refreshDiagnostics])
-
-  const saveFileByKey = useCallback(async (key: string): Promise<boolean> => {
-    const timer = debounceTimersRef.current.get(key)
-    if (timer !== undefined) {
-      clearTimeout(timer)
-      debounceTimersRef.current.delete(key)
-    }
-    return enqueueFileOp(key, async () => {
-      const file = fileByKeyRef.current.get(key)
-      const model = modelsRef.current.get(key)
-      const saveScriptFile = resolvedApiRef.current?.saveScriptFile
-      if (!file || file.readOnly || !model || model.isDisposed() || !saveScriptFile) return true
-      savingCountRef.current += 1
-      if (mountedRef.current) setSaving(true)
-      try {
-        const content = model.getValue()
-        const opSeq = (fileSyncSeqRef.current.get(key) ?? 0) + 1
-        fileSyncSeqRef.current.set(key, opSeq)
-        const res = await saveScriptFile({
-          sessionId: sessionRef.current.sessionId,
-          projectId: file.projectId,
-          relativePath: file.relativePath,
-          content
-        })
-        if (!mountedRef.current) return res.ok
-        if (!res.ok) {
-          setStatusMessage(res.error)
-          return false
-        }
-        savedTextRef.current.set(key, content)
-        if ((lastSyncedSeqRef.current.get(key) ?? 0) < opSeq) {
-          lastSyncedSeqRef.current.set(key, opSeq)
-          syncedTextRef.current.set(key, content)
-        }
-        if (!model.isDisposed() && model.getValue() === content) {
-          setDirtyKeys(prev => {
-            if (!prev.has(key)) return prev
-            const next = new Set(prev)
-            next.delete(key)
-            return next
-          })
-          dirtyDisposersRef.current.get(key)?.dispose()
-          dirtyDisposersRef.current.delete(key)
-        }
-        setStatusMessage(`Saved ${file.relativePath}`)
-        void refreshDiagnostics()
-        void refreshContractScan()
-        return true
-      } finally {
-        savingCountRef.current = Math.max(0, savingCountRef.current - 1)
-        if (mountedRef.current && savingCountRef.current === 0) setSaving(false)
-      }
-    })
-  }, [enqueueFileOp, refreshDiagnostics, refreshContractScan])
-
-  const markFileDirtyState = useCallback((key: string, dirty: boolean) => {
-    const file = fileByKeyRef.current.get(key)
-    setDirtyKeys(prev => {
-      const has = prev.has(key)
-      if (has === dirty) return prev
-      const next = new Set(prev)
-      if (dirty) next.add(key)
-      else next.delete(key)
-      return next
-    })
-    if (dirty && file) {
-      const rev = (dirtyRevisionsRef.current.get(key) ?? 0) + 1
-      dirtyRevisionsRef.current.set(key, rev)
-      dirtyDisposersRef.current.get(key)?.dispose()
-      const docId = `ssis-script:${session.sessionId}:${key}`
-      const disposer = workbench.ssisStudio.registerDirtyDocument(
-        {
-          id: docId,
-          projectId: session.projectId,
-          name: `${session.scriptName}/${file.relativePath}`,
-          revision: rev
-        },
-        () => saveFileByKey(key)
-      )
-      dirtyDisposersRef.current.set(key, disposer)
-    } else {
-      dirtyDisposersRef.current.get(key)?.dispose()
-      dirtyDisposersRef.current.delete(key)
-    }
-  }, [session.projectId, session.scriptName, session.sessionId, workbench.ssisStudio, saveFileByKey])
+    return ok
+  }, [activeStore, refreshContractScan])
 
   const jumpToLocation = useCallback((projectId: string, relativePath: string, line: number, column: number) => {
-    const key = scriptFileKey(projectId, relativePath)
-    if (!fileByKeyRef.current.has(key)) return
-    setActiveKey(key)
+    const fKey = scriptFileKey(projectId, relativePath)
+    const rec = activeStore.get(recordKeyRef.current)
+    if (!rec || !rec.fileByKey.has(fKey)) return
+    activeStore.setActiveFileKey(rec.key, fKey)
     const editor = editorRef.current
-    const model = modelsRef.current.get(key)
-    if (editor && model && !model.isDisposed()) {
+    const model = rec.models.get(fKey)
+    if (editor && model && !model.isDisposed?.()) {
       if (editor.getModel() !== model) editor.setModel(model)
       const target = { lineNumber: Math.max(1, line), column: Math.max(1, column) }
       editor.setPosition(target)
       editor.revealPositionInCenter(target)
       editor.focus()
     }
-  }, [])
+  }, [activeStore])
 
   const handleGoToDefinition = useCallback(async () => {
     const editor = editorRef.current
-    const key = activeKeyRef.current
-    const file = fileByKeyRef.current.get(key)
-    if (!editor || !file || file.language !== 'csharp' || !resolvedApi?.scriptDefinition) return
+    const fKey = activeKeyRef.current
+    const rec = activeStore.get(recordKeyRef.current)
+    const file = rec?.fileByKey.get(fKey)
+    if (!editor || !rec || !file || file.language !== 'csharp' || !resolvedApiRef.current?.scriptDefinition) return
     const pos = editor.getPosition()
     if (!pos) return
-    await flushPendingUpdate(key)
+    await flushPendingUpdate(fKey)
     if (!mountedRef.current) return
-    const result = await resolvedApi.scriptDefinition({
-      sessionId: session.sessionId,
+    const result = await resolvedApiRef.current.scriptDefinition({
+      sessionId: rec.session.sessionId,
       projectId: file.projectId,
       relativePath: file.relativePath,
       line: pos.lineNumber,
@@ -537,7 +600,7 @@ export default function ScriptEditorTab({
     } else {
       setStatusMessage('No source definition found in script or shared libraries.')
     }
-  }, [resolvedApi, session.sessionId, jumpToLocation, flushPendingUpdate])
+  }, [activeStore, jumpToLocation, flushPendingUpdate, setStatusMessage])
 
   const handleSaveActive = useCallback(async () => {
     await saveFileByKey(activeKeyRef.current)
@@ -548,6 +611,35 @@ export default function ScriptEditorTab({
   const tierBTargetFramework = session.tier === 'tierB' && session.targetFramework ? session.targetFramework : defaultTierBTargetFramework
   const tierBDisplayName = formatDotNetTfmLabel(tierBTargetFramework)
   const hasSdkRef = session.referenceNames.some(name => name.toLowerCase() === 'varia.ssis.scriptsdk.dll')
+
+  const adoptReloadedSession = useCallback((
+    nextSession: SsisScriptEditorSession,
+    options?: { readonly selectFileKey?: string; readonly preserveDirty?: boolean }
+  ) => {
+    const oldKey = recordKeyRef.current
+    const incomingSessionKey = scriptSessionKey(nextSession.projectId, nextSession.sourcePath)
+    let nextKey = oldKey
+    if (incomingSessionKey !== oldKey) {
+      if (workbench.ssisDocuments?.scripts === activeStore) {
+        const rekeyedDoc = workbench.ssisDocuments.rekeyScriptDocument(oldKey, nextSession)
+        nextKey = rekeyedDoc?.scriptKey ?? incomingSessionKey
+      } else {
+        nextKey = activeStore.rekeyDetachedSession(oldKey, nextSession).key
+      }
+      if (mountedRef.current) setActiveScriptKey(nextKey)
+    } else if (workbench.ssisDocuments?.scripts === activeStore) {
+      workbench.ssisDocuments.updateScriptSession(oldKey, nextSession)
+    } else {
+      activeStore.updateSessionInPlace(oldKey, nextSession, { api: resolvedApiRef.current })
+    }
+    if (options?.selectFileKey) {
+      activeStore.setActiveFileKey(nextKey, options.selectFileKey)
+    }
+    if (mountedRef.current) {
+      onSessionChange?.(nextSession)
+      workbench.ssisStudio?.setActiveScriptSession?.(nextSession)
+    }
+  }, [activeStore, onSessionChange, workbench.ssisDocuments, workbench.ssisStudio])
 
   const handleSetTier = useCallback(async (
     nextTier: SsisScriptTier,
@@ -572,7 +664,8 @@ export default function ScriptEditorTab({
         runtimeDeployment: nextTier === 'tierB' ? resolvedRuntime : undefined,
         targetFramework: nextTier === 'tierB' ? defaultTierBTargetFramework : defaultTierATargetFramework
       }
-      setSession(localNext)
+      activeStore.updateSessionInPlace(recordKeyRef.current, localNext)
+      workbench.ssisDocuments?.updateScriptSession?.(recordKeyRef.current, localNext)
       onSessionChange?.(localNext)
       setStatusMessage(nextTier === 'tierB'
         ? `Switched to Tier B (${defaultTierBDisplayName} Proxy · ${resolvedDelivery === 'proxyPath' ? '$Project::ProxyPath' : 'Verified Cache'}${resolvedRuntime === 'selfContained' ? ' · Self-Contained win-x64' : ''}).`
@@ -580,35 +673,45 @@ export default function ScriptEditorTab({
       return
     }
 
+    const targetKey = recordKeyRef.current
     setSwitchingTier(true)
     try {
-      for (const key of [...dirtyKeysRef.current]) {
-        const ok = await saveFileByKey(key)
-        if (!ok) return
-      }
+      const ok = await activeStore.saveAllDirty(targetKey, resolvedApi)
+      if (!ok) return
       const res = await resolvedApi.setScriptTier({
         sessionId: session.sessionId,
         tier: nextTier,
         ...(nextTier === 'tierB' ? { proxyDeliveryMode: resolvedDelivery } : {}),
         ...(nextTier === 'tierB' && sendRuntime ? { runtimeDeployment: resolvedRuntime } : {})
       })
-      if (!mountedRef.current) return
+      const liveRec = activeStore.get(targetKey)
       if (!res.ok) {
-        setStatusMessage(res.error)
+        if (liveRec && !liveRec.disposed) activeStore.setStatusMessage(targetKey, res.error)
         return
       }
-      setSession(res.value)
-      onSessionChange?.(res.value)
-      workbench.ssisStudio?.setActiveScriptSession?.(res.value)
+      if (!liveRec || liveRec.disposed) {
+        // Tab was explicitly closed while setScriptTier was in flight: close the newly minted Main session immediately.
+        void resolvedApi.closeScriptSession?.({ sessionId: res.value.sessionId }).catch(() => {})
+        return
+      }
+      if (workbench.ssisDocuments?.scripts === activeStore) {
+        workbench.ssisDocuments.updateScriptSession(targetKey, res.value)
+      } else {
+        activeStore.updateSessionInPlace(targetKey, res.value, { api: resolvedApi })
+      }
+      if (mountedRef.current) {
+        onSessionChange?.(res.value)
+        workbench.ssisStudio?.setActiveScriptSession?.(res.value)
+      }
       const activeTierBLabel = formatDotNetTfmLabel(res.value.targetFramework ?? defaultTierBTargetFramework)
       const activeRuntime = res.value.runtimeDeployment ?? resolvedRuntime
-      setStatusMessage(nextTier === 'tierB'
+      activeStore.setStatusMessage(targetKey, nextTier === 'tierB'
         ? `Tier B (${activeTierBLabel} Proxy) active · ${resolvedDelivery === 'proxyPath' ? '$Project::ProxyPath' : 'SHA-256 Verified Cache'}${activeRuntime === 'selfContained' ? ' · Self-Contained (win-x64)' : ''}`
         : 'Tier A (net472) active.')
     } finally {
       if (mountedRef.current) setSwitchingTier(false)
     }
-  }, [switchingTier, session, deliveryMode, runtimeDeployment, resolvedApi, saveFileByKey, onSessionChange, workbench.ssisStudio])
+  }, [switchingTier, session, deliveryMode, runtimeDeployment, resolvedApi, activeStore, onSessionChange, setStatusMessage, workbench.ssisDocuments, workbench.ssisStudio])
 
   const handleBuildScript = useCallback(async () => {
     const isTierB = session.tier === 'tierB'
@@ -625,10 +728,8 @@ export default function ScriptEditorTab({
     setBottomTab('build')
     try {
       // Save all dirty files before invoking Main's ScriptBuildRunner.
-      for (const key of [...dirtyKeysRef.current]) {
-        const ok = await saveFileByKey(key)
-        if (!ok) return
-      }
+      const ok = await activeStore.saveAllDirty(recordKeyRef.current, resolvedApi)
+      if (!ok) return
       const res = isTierB
         ? await buildTierB!({
             sessionId: session.sessionId,
@@ -651,7 +752,7 @@ export default function ScriptEditorTab({
     } finally {
       if (mountedRef.current) setBuilding(false)
     }
-  }, [resolvedApi, session.tier, session.trusted, session.sessionId, session.scriptName, session.runtimeDeployment, deliveryMode, runtimeDeployment, tierBDisplayName, saveFileByKey])
+  }, [resolvedApi, session.tier, session.trusted, session.sessionId, session.scriptName, session.runtimeDeployment, deliveryMode, runtimeDeployment, tierBDisplayName, activeStore, setBottomTab, setBuildOutcome, setStatusMessage])
 
   const canEditBindings = Boolean(resolvedBindingTarget && resolvedApi?.updateScriptBindings)
   const canDetach = Boolean(effectiveIsLinked && ((resolvedBindingTarget && resolvedApi?.detachSharedScript) || onDetached))
@@ -693,7 +794,7 @@ export default function ScriptEditorTab({
     } finally {
       if (mountedRef.current) setSavingBindings(false)
     }
-  }, [resolvedBindingTarget, session.sourcePath, effectiveIsLinked, resolvedApi, workbench.ssisStudio])
+  }, [resolvedBindingTarget, session.sourcePath, effectiveIsLinked, resolvedApi, setContractScan, setStatusMessage, workbench.ssisStudio])
 
   const handleDetachToLocal = useCallback(async () => {
     if (!effectiveIsLinked || detaching) return
@@ -706,39 +807,45 @@ export default function ScriptEditorTab({
     }
     setDetaching(true)
     try {
-      if (dirtyKeysRef.current.size > 0) {
-        const dirtyList = [...dirtyKeysRef.current]
+      const rec = activeStore.get(recordKeyRef.current)
+      if (rec && rec.dirtyKeys.size > 0) {
+        const dirtyList = [...rec.dirtyKeys]
         const confirmCloseFn = resolvedApi.confirmClose ?? (typeof window !== 'undefined' ? window.varia?.confirmClose : undefined)
         if (confirmCloseFn) {
-          for (const key of dirtyList) {
-            const file = fileByKeyRef.current.get(key)
-            const label = file ? `${session.scriptName}/${file.relativePath}` : key
+          for (const fKey of dirtyList) {
+            const file = rec.fileByKey.get(fKey)
+            const label = file ? `${session.scriptName}/${file.relativePath}` : fKey
             const decision = await confirmCloseFn(label)
             if (!mountedRef.current || !decision.ok || decision.value === 'cancel') {
               return
             }
             if (decision.value === 'save') {
-              const ok = await saveFileByKey(key)
+              const ok = await saveFileByKey(fKey)
               if (!ok || !mountedRef.current) return
             }
           }
         } else {
-          for (const key of dirtyList) {
-            const ok = await saveFileByKey(key)
+          for (const fKey of dirtyList) {
+            const ok = await saveFileByKey(fKey)
             if (!ok || !mountedRef.current) return
           }
         }
       }
 
+      const oldKey = recordKeyRef.current
       const oldSessionId = session.sessionId
       const res = await resolvedApi.detachSharedScript({
         projectId: resolvedBindingTarget.projectId,
         packageId: resolvedBindingTarget.packageId,
         targetId: resolvedBindingTarget.targetId
       })
-      if (!mountedRef.current) return
+      const liveAfterDetach = activeStore.get(oldKey)
       if (!res.ok) {
-        setStatusMessage(res.error)
+        if (liveAfterDetach && !liveAfterDetach.disposed) activeStore.setStatusMessage(oldKey, res.error)
+        return
+      }
+      if (!liveAfterDetach || liveAfterDetach.disposed) {
+        void workbench.ssisStudio?.refreshSharedScripts?.()
         return
       }
 
@@ -756,14 +863,15 @@ export default function ScriptEditorTab({
           targetId: resolvedBindingTarget.targetId,
           kind: session.kind
         })
-        if (!mountedRef.current) {
+        const liveAfterReopen = activeStore.get(oldKey)
+        if (!liveAfterReopen || liveAfterReopen.disposed) {
           if (reopened.ok) {
             void resolvedApi.closeScriptSession?.({ sessionId: reopened.value.sessionId }).catch(() => {})
           }
           return
         }
         if (!reopened.ok) {
-          setStatusMessage(`Detached to ${res.value.newSourcePath}, but reopening the local script session failed: ${reopened.error}`)
+          activeStore.setStatusMessage(oldKey, `Detached to ${res.value.newSourcePath}, but reopening the local script session failed: ${reopened.error}`)
           return
         }
         nextSession = {
@@ -781,32 +889,33 @@ export default function ScriptEditorTab({
         }
       }
 
-      const nextPrimary = nextSession.files.find(f => !f.isSharedLibrary && !f.readOnly && f.language === 'csharp')
-        ?? nextSession.files[0]
-      for (const disposer of dirtyDisposersRef.current.values()) disposer.dispose()
-      dirtyDisposersRef.current.clear()
-      setDirtyKeys(new Set())
-      setSession(nextSession)
-      if (nextPrimary) {
-        setActiveKey(scriptFileKey(nextPrimary.projectId, nextPrimary.relativePath))
+      let nextKey: string
+      if (workbench.ssisDocuments?.scripts === activeStore) {
+        const rekeyedDoc = workbench.ssisDocuments.rekeyScriptDocument(oldKey, nextSession)
+        nextKey = rekeyedDoc?.scriptKey ?? scriptSessionKey(nextSession.projectId, nextSession.sourcePath)
+      } else {
+        nextKey = activeStore.rekeyDetachedSession(oldKey, nextSession).key
       }
-      workbench.ssisStudio?.setActiveScriptSession?.(nextSession)
-      onSessionChange?.(nextSession)
-      onDetached?.(res.value.newSourcePath)
+      if (mountedRef.current) {
+        setActiveScriptKey(nextKey)
+        workbench.ssisStudio?.setActiveScriptSession?.(nextSession)
+        onSessionChange?.(nextSession)
+        onDetached?.(res.value.newSourcePath)
+      }
       void workbench.ssisStudio?.refreshSharedScripts?.()
-      setStatusMessage(`Detached to local copy: ${res.value.newSourcePath} (${res.value.newVstaProjectName}).`)
+      activeStore.setStatusMessage(nextKey, `Detached to local copy: ${res.value.newSourcePath} (${res.value.newVstaProjectName}).`)
     } finally {
       if (mountedRef.current) setDetaching(false)
     }
-  }, [effectiveIsLinked, detaching, resolvedBindingTarget, session, resolvedApi, saveFileByKey, onSessionChange, onDetached, workbench.ssisStudio])
+  }, [effectiveIsLinked, detaching, resolvedBindingTarget, session, resolvedApi, activeStore, saveFileByKey, onSessionChange, onDetached, setStatusMessage, workbench.ssisDocuments, workbench.ssisStudio])
 
   const handleJumpUsagePackage = useCallback((pkg: { readonly projectId: string; readonly packageName: string; readonly packageRelativePath: string }) => {
     if (onOpenPackage) {
       onOpenPackage(pkg)
       return
     }
-    const ws = workbench.ssisStudio?.getSnapshot?.().workspace
-    const proj = ws?.projects.find(p => p.id === pkg.projectId)
+    const snap = workbench.ssisStudio?.getSnapshot?.()
+    const proj = snap ? projectByIdInWorkspaces(activeWorkspacesFromSnapshot(snap), pkg.projectId) : undefined
     const found = proj?.packages.find(p => p.name.toLowerCase() === pkg.packageName.toLowerCase()
       || p.relativePath.replace(/\\/g, '/').toLowerCase() === pkg.packageRelativePath.replace(/\\/g, '/').toLowerCase())
     if (found) {
@@ -814,54 +923,380 @@ export default function ScriptEditorTab({
     }
   }, [onOpenPackage, workbench.ssisStudio])
 
-  const markFileDirtyStateRef = useRef(markFileDirtyState)
-  markFileDirtyStateRef.current = markFileDirtyState
+  const handleOpenSettings = useCallback(() => {
+    if (!resolvedBindingTarget) return
+    const target: ScriptEditorSettingsTarget = {
+      ...(resolvedBindingTarget.projectId && resolvedBindingTarget.projectId !== resolvedBindingTarget.packageId
+        ? { projectId: resolvedBindingTarget.projectId }
+        : {}),
+      packageId: resolvedBindingTarget.packageId,
+      targetId: resolvedBindingTarget.targetId,
+      kind: session.kind
+    }
+    if (onOpenScriptSettings) {
+      onOpenScriptSettings(target)
+    } else {
+      workbench.ssisStudio?.openScriptTargetSettings?.(target)
+    }
+  }, [resolvedBindingTarget, session.kind, onOpenScriptSettings, workbench.ssisStudio])
+
+  const handleSyncWrappers = useCallback(async () => {
+    if (syncingWrappers || !resolvedBindingTarget || !resolvedApi?.syncScriptWrappers) return
+    setSyncingWrappers(true)
+    try {
+      const projParam = resolvedBindingTarget.projectId && resolvedBindingTarget.projectId !== resolvedBindingTarget.packageId
+        ? { projectId: resolvedBindingTarget.projectId }
+        : {}
+      const res = await resolvedApi.syncScriptWrappers({
+        ...projParam,
+        packageId: resolvedBindingTarget.packageId,
+        targetId: resolvedBindingTarget.targetId
+      })
+      if (!mountedRef.current) return
+      if (!res.ok) {
+        setStatusMessage(res.error)
+        return
+      }
+      if (resolvedApi.openScript) {
+        const oldSessionId = session.sessionId
+        const reopened = await resolvedApi.openScript({
+          ...(session.projectId ? { projectId: session.projectId } : {}),
+          sourcePath: session.sourcePath,
+          scriptName: session.scriptName,
+          ...(session.packageName ? { packageName: session.packageName } : {}),
+          packageId: resolvedBindingTarget.packageId,
+          targetId: resolvedBindingTarget.targetId,
+          kind: session.kind
+        })
+        if (!mountedRef.current) {
+          if (reopened.ok && reopened.value.sessionId !== oldSessionId) {
+            void resolvedApi.closeScriptSession?.({ sessionId: reopened.value.sessionId }).catch(() => {})
+          }
+          return
+        }
+        if (reopened.ok) {
+          adoptReloadedSession(reopened.value, { preserveDirty: true })
+          if (oldSessionId && oldSessionId !== reopened.value.sessionId) {
+            void resolvedApi.closeScriptSession?.({ sessionId: oldSessionId }).catch(() => {})
+          }
+        } else {
+          setStatusMessage(`Wrappers regenerated, but reopening script session failed: ${reopened.error}`)
+          return
+        }
+      }
+      const count = res.value.writtenFiles.length
+      setStatusMessage(count > 0
+        ? `Synced ${count} wrapper ${count === 1 ? 'file' : 'files'} (${res.value.writtenFiles.join(', ')}).`
+        : 'Wrappers are up to date.')
+    } finally {
+      if (mountedRef.current) setSyncingWrappers(false)
+    }
+  }, [syncingWrappers, resolvedBindingTarget, resolvedApi, session, adoptReloadedSession])
+
+  const handlePromoteConfirm = useCallback(async (payload: { readonly sharedName: string; readonly removeLocalFolder: boolean }) => {
+    if (!resolvedBindingTarget || !resolvedApi?.promoteScriptToShared) {
+      return { ok: false, error: 'Promote to Shared Script is unavailable in this session.' }
+    }
+    // Flush & save all dirty Monaco buffers BEFORE copying to shared-scripts/ so zero edits are lost.
+    const savedAll = await activeStore.saveAllDirty(recordKeyRef.current, resolvedApi)
+    if (!savedAll || !mountedRef.current) {
+      return { ok: false, error: 'Could not save unsaved script edits before promoting.' }
+    }
+    const projParam = resolvedBindingTarget.projectId && resolvedBindingTarget.projectId !== resolvedBindingTarget.packageId
+      ? { projectId: resolvedBindingTarget.projectId }
+      : {}
+    const oldSessionId = session.sessionId
+    const res = await resolvedApi.promoteScriptToShared({
+      ...projParam,
+      packageId: resolvedBindingTarget.packageId,
+      targetId: resolvedBindingTarget.targetId,
+      sharedName: payload.sharedName,
+      removeLocalFolder: payload.removeLocalFolder
+    })
+    if (!mountedRef.current) return { ok: false, error: 'Script editor closed.' }
+    if (!res.ok) {
+      return { ok: false, error: res.error, code: res.code }
+    }
+
+    let nextSession: SsisScriptEditorSession
+    if (resolvedApi.openScript) {
+      const reopened = await resolvedApi.openScript({
+        ...(session.projectId ? { projectId: session.projectId } : {}),
+        sourcePath: res.value.newSourcePath,
+        scriptName: payload.sharedName,
+        ...(session.packageName ? { packageName: session.packageName } : {}),
+        packageId: resolvedBindingTarget.packageId,
+        targetId: resolvedBindingTarget.targetId,
+        kind: session.kind
+      })
+      if (!mountedRef.current) {
+        if (reopened.ok && reopened.value.sessionId !== oldSessionId) {
+          void resolvedApi.closeScriptSession?.({ sessionId: reopened.value.sessionId }).catch(() => {})
+        }
+        return { ok: true }
+      }
+      if (!reopened.ok) {
+        setPromoteModalOpen(false)
+        setStatusMessage(`Promoted to ${res.value.newSourcePath}, but reopening the shared script session failed: ${reopened.error}`)
+        void workbench.ssisStudio?.refreshSharedScripts?.()
+        return { ok: true }
+      }
+      nextSession = { ...reopened.value, isLinked: true }
+      if (oldSessionId && oldSessionId !== nextSession.sessionId) {
+        void resolvedApi.closeScriptSession?.({ sessionId: oldSessionId }).catch(() => {})
+      }
+    } else {
+      nextSession = {
+        ...session,
+        sourcePath: res.value.newSourcePath,
+        scriptName: payload.sharedName,
+        isLinked: true
+      }
+    }
+    const nextPrimary = nextSession.files.find(f => !f.isSharedLibrary && !f.readOnly && f.language === 'csharp')
+      ?? nextSession.files[0]
+    adoptReloadedSession(nextSession, {
+      preserveDirty: false,
+      ...(nextPrimary ? { selectFileKey: scriptFileKey(nextPrimary.projectId, nextPrimary.relativePath) } : {})
+    })
+    setPromoteModalOpen(false)
+    void workbench.ssisStudio?.refreshSharedScripts?.()
+    setStatusMessage(`Promoted to shared script: ${res.value.newSourcePath}.`)
+    return { ok: true }
+  }, [resolvedBindingTarget, resolvedApi, activeStore, session, adoptReloadedSession, workbench.ssisStudio, setStatusMessage])
+
+  const handleCreateFile = useCallback(async () => {
+    if (creatingFile || !resolvedApi?.createScriptFile) return
+    const validationErr = validateNewCSharpFileName(newFileName, session.files)
+    if (validationErr) {
+      setAddFileError(validationErr)
+      return
+    }
+    const trimmed = newFileName.trim()
+    setCreatingFile(true)
+    setAddFileError('')
+    try {
+      const res = await resolvedApi.createScriptFile({
+        sessionId: session.sessionId,
+        fileName: trimmed
+      })
+      if (!mountedRef.current) return
+      if (!res.ok) {
+        setAddFileError(res.error)
+        return
+      }
+      adoptReloadedSession(res.value.session, {
+        preserveDirty: true,
+        selectFileKey: scriptFileKey('primary', res.value.createdRelativePath)
+      })
+      setAddFileOpen(false)
+      setNewFileName('')
+      setStatusMessage(`Created ${res.value.createdRelativePath}.`)
+    } finally {
+      if (mountedRef.current) setCreatingFile(false)
+    }
+  }, [creatingFile, resolvedApi, newFileName, session.files, session.sessionId, adoptReloadedSession])
+
+  const handleVerifyNuGet = useCallback(async () => {
+    if (!session.trusted || verifyingNuget || !resolvedApi?.verifyNuGetPackage) return
+    const id = nugetId.trim()
+    const version = nugetVersion.trim()
+    const idCheck = ssisNuGetPackageIdSchema.safeParse(id)
+    if (!idCheck.success) {
+      setNugetError('Enter a valid NuGet package ID (letters, digits, ., _, -).')
+      return
+    }
+    const verCheck = ssisNuGetPackageVersionSchema.safeParse(version)
+    if (!verCheck.success) {
+      setNugetError('Enter a valid NuGet package version (for example, 13.0.3).')
+      return
+    }
+    setNugetError('')
+    setVerifyResult(null)
+    setVerifyingNuget(true)
+    try {
+      const res = await resolvedApi.verifyNuGetPackage({
+        ...(session.projectId ? { projectId: session.projectId } : {}),
+        ...(session.packageId ? { ssisPackageId: session.packageId } : {}),
+        packageId: id,
+        version
+      })
+      if (!mountedRef.current) return
+      if (!res.ok) {
+        setNugetError(res.error)
+        return
+      }
+      setVerifyResult(res.value)
+    } finally {
+      if (mountedRef.current) setVerifyingNuget(false)
+    }
+  }, [session.trusted, session.projectId, session.packageId, verifyingNuget, resolvedApi, nugetId, nugetVersion])
+
+  const applyManifestRefsUpdate = useCallback(async (
+    patch: {
+      readonly packages?: readonly SsisScriptNuGetPackageRef[]
+      readonly sharedLibraries?: readonly SsisScriptSharedLibraryRef[]
+    },
+    successMessage: string
+  ): Promise<boolean> => {
+    if (updatingRefs || !resolvedApi?.updateScriptManifestReferences) return false
+    setUpdatingRefs(true)
+    try {
+      const res = await resolvedApi.updateScriptManifestReferences({
+        sessionId: session.sessionId,
+        ...(patch.packages !== undefined ? { packages: [...patch.packages] } : {}),
+        ...(patch.sharedLibraries !== undefined ? { sharedLibraries: [...patch.sharedLibraries] } : {})
+      })
+      if (!mountedRef.current) return false
+      if (!res.ok) {
+        setStatusMessage(res.error)
+        return false
+      }
+      if (res.value.reloadedSession) {
+        adoptReloadedSession(res.value.reloadedSession, { preserveDirty: true })
+      } else {
+        const updatedSession: SsisScriptEditorSession = {
+          ...sessionRef.current,
+          packages: res.value.packages
+        }
+        adoptReloadedSession(updatedSession, { preserveDirty: true })
+      }
+      setStatusMessage(successMessage)
+      return true
+    } finally {
+      if (mountedRef.current) setUpdatingRefs(false)
+    }
+  }, [updatingRefs, resolvedApi, session.sessionId, adoptReloadedSession, onSessionChange, workbench.ssisStudio])
+
+  const handleAddNuGet = useCallback(async () => {
+    const id = nugetId.trim()
+    const version = nugetVersion.trim()
+    const idCheck = ssisNuGetPackageIdSchema.safeParse(id)
+    if (!idCheck.success) {
+      setNugetError('Enter a valid NuGet package ID (letters, digits, ., _, -).')
+      return
+    }
+    const verCheck = ssisNuGetPackageVersionSchema.safeParse(version)
+    if (!verCheck.success) {
+      setNugetError('Enter a valid NuGet package version (for example, 13.0.3).')
+      return
+    }
+    const currentPackages = session.packages ?? []
+    if (currentPackages.some(p => p.id.toLowerCase() === id.toLowerCase())) {
+      setNugetError(`NuGet package "${id}" is already referenced.`)
+      return
+    }
+    setNugetError('')
+    const ok = await applyManifestRefsUpdate(
+      { packages: [...currentPackages, { id, version }] },
+      `Added NuGet reference ${id} ${version} (restores on ${session.tier === 'tierB' ? 'Build Proxy' : 'Build Script'}).`
+    )
+    if (ok && mountedRef.current) {
+      setAddNugetOpen(false)
+      setNugetId('')
+      setNugetVersion('')
+      setVerifyResult(null)
+    }
+  }, [nugetId, nugetVersion, session.packages, session.tier, applyManifestRefsUpdate])
+
+  const handleRemoveNuGet = useCallback(async (idToRemove: string) => {
+    const currentPackages = session.packages ?? []
+    const nextPackages = currentPackages.filter(p => p.id.toLowerCase() !== idToRemove.toLowerCase())
+    await applyManifestRefsUpdate(
+      { packages: nextPackages },
+      `Removed NuGet reference ${idToRemove}.`
+    )
+  }, [session.packages, applyManifestRefsUpdate])
+
+  const handleOpenAddLib = useCallback(async () => {
+    if (addLibOpen) {
+      setAddLibOpen(false)
+      return
+    }
+    setAddNugetOpen(false)
+    setAddFileOpen(false)
+    setAddLibOpen(true)
+    setLibError('')
+    if (!resolvedApi?.listSolutionCSharpLibraries) {
+      setAvailableLibs([])
+      return
+    }
+    setLoadingLibs(true)
+    try {
+      const res = await resolvedApi.listSolutionCSharpLibraries({
+        ...(session.projectId ? { projectId: session.projectId } : {}),
+        ...(session.packageId ? { packageId: session.packageId } : {})
+      })
+      if (!mountedRef.current) return
+      if (!res.ok) {
+        setLibError(res.error)
+        setAvailableLibs([])
+        return
+      }
+      const existingPaths = new Set(
+        session.sharedLibraries.map(l => (l.manifestPath ?? l.rootRelativePath).replace(/\\/g, '/').toLowerCase())
+      )
+      const filtered = res.value.libraries.filter(
+        lib => !existingPaths.has(lib.relativePath.replace(/\\/g, '/').toLowerCase())
+          && !existingPaths.has(lib.directoryRelativePath.replace(/\\/g, '/').toLowerCase())
+      )
+      setAvailableLibs(filtered)
+      setSelectedLibPath(filtered[0]?.relativePath ?? '')
+    } finally {
+      if (mountedRef.current) setLoadingLibs(false)
+    }
+  }, [addLibOpen, resolvedApi, session.projectId, session.packageId, session.sharedLibraries])
+
+  const handleAddSharedLib = useCallback(async () => {
+    if (!selectedLibPath) return
+    const chosen = availableLibs.find(l => l.relativePath === selectedLibPath)
+    if (!chosen) return
+    const currentLibs = toManifestSharedLibs(session)
+    const nextLibs: SsisScriptSharedLibraryRef[] = [
+      ...currentLibs,
+      {
+        path: chosen.relativePath,
+        ...(chosen.targetFramework ? { targetFramework: chosen.targetFramework } : {})
+      }
+    ]
+    const ok = await applyManifestRefsUpdate(
+      { sharedLibraries: nextLibs },
+      `Linked shared library ${chosen.name} (Roslyn F12 active).`
+    )
+    if (ok && mountedRef.current) {
+      setAddLibOpen(false)
+      setSelectedLibPath('')
+    }
+  }, [selectedLibPath, availableLibs, session, applyManifestRefsUpdate])
+
+  const handleRemoveSharedLib = useCallback(async (libProjectId: string, libName: string) => {
+    const remaining = session.sharedLibraries
+      .filter(l => l.projectId !== libProjectId)
+      .map(l => ({
+        path: l.manifestPath ?? l.rootRelativePath,
+        ...(l.targetFramework ? { targetFramework: l.targetFramework } : {})
+      }))
+    await applyManifestRefsUpdate(
+      { sharedLibraries: remaining },
+      `Unlinked shared library ${libName}.`
+    )
+  }, [session.sharedLibraries, applyManifestRefsUpdate])
   const flushPendingUpdateRef = useRef(flushPendingUpdate)
   flushPendingUpdateRef.current = flushPendingUpdate
   const handleGoToDefinitionRef = useRef(handleGoToDefinition)
   handleGoToDefinitionRef.current = handleGoToDefinition
   const handleSaveActiveRef = useRef(handleSaveActive)
   handleSaveActiveRef.current = handleSaveActive
-  const refreshDiagnosticsRef = useRef(refreshDiagnostics)
-  refreshDiagnosticsRef.current = refreshDiagnostics
-  const applyDiagnosticsMarkersRef = useRef(applyDiagnosticsMarkers)
-  applyDiagnosticsMarkersRef.current = applyDiagnosticsMarkers
 
-  const attachContentListener = useCallback((key: string, file: SsisScriptEditorFile, model: Monaco.editor.ITextModel) => {
-    contentListenersRef.current.get(key)?.dispose()
-    contentListenersRef.current.delete(key)
-    if (!file.readOnly) {
-      const disposable = model.onDidChangeContent(() => {
-        const text = model.getValue()
-        const isDirty = text !== (savedTextRef.current.get(key) ?? '')
-        markFileDirtyStateRef.current(key, isDirty)
-        if (file.language !== 'csharp') return
-        const existingTimer = debounceTimersRef.current.get(key)
-        if (existingTimer !== undefined) clearTimeout(existingTimer)
-        if (!isDirty && syncedTextRef.current.get(key) === text) return
-        debounceTimersRef.current.set(key, setTimeout(() => {
-          debounceTimersRef.current.delete(key)
-          void flushPendingUpdateRef.current(key, true)
-        }, editDebounceMs))
-      })
-      contentListenersRef.current.set(key, disposable)
-    }
-  }, [])
-
-  const applyModelSettings = useCallback((model: Monaco.editor.ITextModel) => {
-    const settingsService = workbench.settings
-    if (!settingsService || model.isDisposed?.() || typeof model.updateOptions !== 'function') return
-    model.updateOptions(settingsDocumentOptions(() => settingsService.getSnapshot().values).modelOptions())
-  }, [workbench.settings])
-
-  // Mount Monaco C# editor, create per-file models, wire Roslyn providers & F12 Go-to-Definition.
+  // Mount Monaco C# editor attached to durable ScriptSessionStore models (never disposes models on unmount).
   useEffect(() => {
     const container = containerRef.current
     if (!container) return
     const monaco = workbench.monaco
     const editorOptionsService = workbench.editorOptions
     const settingsService = workbench.settings
-    const curSession = sessionRef.current
+    const rec = activeStore.get(record.key)
+    if (!rec) return
 
     const ownerDoc = container.ownerDocument
     const ownerWin = ownerDoc.defaultView
@@ -870,37 +1305,14 @@ export default function ScriptEditorTab({
     ownerDoc.body.appendChild(overflow)
 
     mountedRef.current = true
-    const initialModels = new Map<string, Monaco.editor.ITextModel>()
-    const initialSaved = new Map<string, string>()
-    const initialSynced = new Map<string, string>()
-    contentListenersRef.current.clear()
-    fileSyncSeqRef.current.clear()
-    lastSyncedSeqRef.current.clear()
+    const unsubSettings = !isDurable
+      ? settingsService?.subscribe?.(() => activeStore.applyModelSettingsAll())
+      : undefined
 
-    for (const file of curSession.files) {
-      const key = scriptFileKey(file.projectId, file.relativePath)
-      const uri = monaco.Uri.parse(modelUriString(curSession.sessionId, file.projectId, file.relativePath))
-      const existing = monaco.editor.getModel(uri)
-      const model = existing ?? monaco.editor.createModel(file.content, file.language, uri)
-      if (existing && existing.getValue() !== file.content) existing.setValue(file.content)
-      applyModelSettings(model)
-      initialModels.set(key, model)
-      initialSaved.set(key, file.content)
-      initialSynced.set(key, file.content)
-      attachContentListener(key, file, model)
-    }
-
-    const unsubSettings = settingsService?.subscribe?.(() => {
-      for (const model of modelsRef.current.values()) applyModelSettings(model)
-    })
-
-    modelsRef.current = initialModels
-    savedTextRef.current = initialSaved
-    syncedTextRef.current = initialSynced
-
-    const startFile = fileByKeyRef.current.get(activeKeyRef.current) ?? curSession.files[0]
+    const startFile = rec.fileByKey.get(activeKeyRef.current) ?? rec.session.files[0]
     const startKey = startFile ? scriptFileKey(startFile.projectId, startFile.relativePath) : ''
-    const startModel = initialModels.get(startKey) ?? null
+    const startModel = rec.models.get(startKey) ?? null
+    prevShownKeyRef.current = startKey
 
     const baseEditorOptions = editorOptionsService?.monacoOptions
       ? editorOptionsService.monacoOptions()
@@ -913,21 +1325,28 @@ export default function ScriptEditorTab({
       overflowWidgetsDomNode: overflow,
       fixedOverflowWidgets: true,
       fontFamily: editorFontFamily,
-      automaticLayout: true,
+      automaticLayout: false,
       scrollBeyondLastLine: false,
       contextmenu: true,
       selectionClipboard: false,
       glyphMargin: true,
       readOnly: startFile?.readOnly ?? false,
       readOnlyMessage: { value: 'Auto-generated wrapper file is read-only. Edit ScriptMain.cs or shared libraries instead.' },
-      ariaLabel: `C# script editor: ${curSession.scriptName}`
+      ariaLabel: `C# script editor: ${rec.session.scriptName}`
     })
     editorRef.current = instance
+    const editorRegistration = activeStore.registerEditor(instance)
+    const resizeObserver = observeResize(container, () => { instance.layout?.() })
+
+    const savedViewState = startKey ? activeStore.getViewState(rec.key, startKey) : null
+    if (savedViewState) {
+      instance.restoreViewState?.(savedViewState)
+    }
 
     const optionsBinding = editorOptionsService?.bindEditor?.(instance)
     const unsubEditorOptions = !optionsBinding && editorOptionsService?.subscribe
       ? editorOptionsService.subscribe(() => {
-          const active = fileByKeyRef.current.get(activeKeyRef.current)
+          const active = activeStore.get(recordKeyRef.current)?.fileByKey.get(activeKeyRef.current)
           instance.updateOptions({
             ...editorOptionsService.monacoOptions(),
             fontFamily: editorFontFamily,
@@ -956,7 +1375,7 @@ export default function ScriptEditorTab({
     })
 
     const f12Action = instance.addAction({
-      id: `varia.ssis.script.gotoDefinition.${curSession.sessionId}`,
+      id: `varia.ssis.script.gotoDefinition.${rec.key}`,
       label: 'Go to Definition (Roslyn)',
       keybindings: [monaco.KeyCode.F12],
       contextMenuGroupId: 'navigation',
@@ -965,7 +1384,7 @@ export default function ScriptEditorTab({
     })
 
     const saveAction = instance.addAction({
-      id: `varia.ssis.script.save.${curSession.sessionId}`,
+      id: `varia.ssis.script.save.${rec.key}`,
       label: 'Save Script File',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
       contextMenuGroupId: '1_modification',
@@ -973,32 +1392,33 @@ export default function ScriptEditorTab({
       run: () => { void handleSaveActiveRef.current() }
     })
 
-    const sessionUriPrefix = `inmemory://ssis-script/${encodeURIComponent(curSession.sessionId)}/`
+    const sessionUriPrefix = scriptModelUriPrefix(rec.key)
 
     const completionProvider = monaco.languages.registerCompletionItemProvider('csharp', {
       triggerCharacters: ['.'],
       provideCompletionItems: async (model, position, context, token) => {
         const scriptComplete = resolvedApiRef.current?.scriptComplete
-        if (token?.isCancellationRequested || !model.uri.toString().startsWith(sessionUriPrefix) || !scriptComplete) {
+        const liveRec = activeStore.get(recordKeyRef.current)
+        if (token?.isCancellationRequested || !liveRec || !model.uri.toString().startsWith(sessionUriPrefix) || !scriptComplete) {
           return { suggestions: [] }
         }
-        const entry = [...modelsRef.current.entries()].find(([, m]) => m === model)
+        const entry = [...liveRec.models.entries()].find(([, m]) => m === model)
         if (!entry) return { suggestions: [] }
-        const [key] = entry
-        const file = fileByKeyRef.current.get(key)
+        const [fKey] = entry
+        const file = liveRec.fileByKey.get(fKey)
         if (!file) return { suggestions: [] }
         const startVersion = typeof model.getVersionId === 'function' ? model.getVersionId() : undefined
-        await flushPendingUpdateRef.current(key)
+        await flushPendingUpdateRef.current(fKey)
         if (
           !mountedRef.current
-          || model.isDisposed()
+          || model.isDisposed?.()
           || token?.isCancellationRequested
           || (startVersion !== undefined && typeof model.getVersionId === 'function' && model.getVersionId() !== startVersion)
         ) {
           return { suggestions: [] }
         }
         const res = await scriptComplete({
-          sessionId: sessionRef.current.sessionId,
+          sessionId: liveRec.session.sessionId,
           projectId: file.projectId,
           relativePath: file.relativePath,
           line: position.lineNumber,
@@ -1008,7 +1428,7 @@ export default function ScriptEditorTab({
         if (
           !res.ok
           || !mountedRef.current
-          || model.isDisposed()
+          || model.isDisposed?.()
           || token?.isCancellationRequested
           || (startVersion !== undefined && typeof model.getVersionId === 'function' && model.getVersionId() !== startVersion)
         ) {
@@ -1037,26 +1457,27 @@ export default function ScriptEditorTab({
     const hoverProvider = monaco.languages.registerHoverProvider('csharp', {
       provideHover: async (model, position, token) => {
         const scriptHover = resolvedApiRef.current?.scriptHover
-        if (token?.isCancellationRequested || !model.uri.toString().startsWith(sessionUriPrefix) || !scriptHover) {
+        const liveRec = activeStore.get(recordKeyRef.current)
+        if (token?.isCancellationRequested || !liveRec || !model.uri.toString().startsWith(sessionUriPrefix) || !scriptHover) {
           return null
         }
-        const entry = [...modelsRef.current.entries()].find(([, m]) => m === model)
+        const entry = [...liveRec.models.entries()].find(([, m]) => m === model)
         if (!entry) return null
-        const [key] = entry
-        const file = fileByKeyRef.current.get(key)
+        const [fKey] = entry
+        const file = liveRec.fileByKey.get(fKey)
         if (!file) return null
         const startVersion = typeof model.getVersionId === 'function' ? model.getVersionId() : undefined
-        await flushPendingUpdateRef.current(key)
+        await flushPendingUpdateRef.current(fKey)
         if (
           !mountedRef.current
-          || model.isDisposed()
+          || model.isDisposed?.()
           || token?.isCancellationRequested
           || (startVersion !== undefined && typeof model.getVersionId === 'function' && model.getVersionId() !== startVersion)
         ) {
           return null
         }
         const res = await scriptHover({
-          sessionId: sessionRef.current.sessionId,
+          sessionId: liveRec.session.sessionId,
           projectId: file.projectId,
           relativePath: file.relativePath,
           line: position.lineNumber,
@@ -1067,7 +1488,7 @@ export default function ScriptEditorTab({
           || !res.value.found
           || !res.value.signature
           || !mountedRef.current
-          || model.isDisposed()
+          || model.isDisposed?.()
           || token?.isCancellationRequested
           || (startVersion !== undefined && typeof model.getVersionId === 'function' && model.getVersionId() !== startVersion)
         ) {
@@ -1091,17 +1512,18 @@ export default function ScriptEditorTab({
       }
     })
 
-    if (initialDiagnostics.length > 0) {
-      applyDiagnosticsMarkersRef.current(initialDiagnostics)
-    } else {
-      void refreshDiagnosticsRef.current()
+    if (rec.diagnostics.length > 0) {
+      activeStore.applyDiagnosticsMarkers(rec.key, rec.diagnostics)
+    } else if (!rec.diagnosticsLoaded) {
+      void activeStore.refreshDiagnostics(rec.key, resolvedApiRef.current)
     }
 
     return () => {
       mountedRef.current = false
-      for (const timer of debounceTimersRef.current.values()) clearTimeout(timer)
-      debounceTimersRef.current.clear()
-      fileOpChainRef.current.clear()
+      // Save view state and detach model WITHOUT disposing ITextModels or dirty registrations.
+      activeStore.saveViewState(rec.key, activeKeyRef.current, instance.saveViewState?.() ?? null)
+      editorRegistration.dispose()
+      resizeObserver.dispose()
       unsubSettings?.()
       optionsBinding?.dispose()
       unsubEditorOptions?.()
@@ -1111,102 +1533,31 @@ export default function ScriptEditorTab({
       f12Action.dispose()
       saveAction.dispose()
       cursorListener.dispose()
-      for (const listener of contentListenersRef.current.values()) listener.dispose()
-      contentListenersRef.current.clear()
-      for (const disposer of dirtyDisposersRef.current.values()) disposer.dispose()
-      dirtyDisposersRef.current.clear()
+      instance.setModel(null)
       instance.dispose()
       editorRef.current = null
-      for (const model of modelsRef.current.values()) {
-        if (!model.isDisposed()) {
-          monaco.editor.setModelMarkers(model, diagnosticsOwner, [])
-          model.dispose()
-        }
-      }
-      modelsRef.current.clear()
       overflow.remove()
     }
-  }, [session.sessionId, workbench.monaco, workbench.editorOptions, workbench.settings, attachContentListener, applyModelSettings])
+  }, [activeStore, isDurable, record.key, workbench.monaco, workbench.editorOptions, workbench.settings])
 
-  // Reconcile Monaco models when session.files changes within the same sessionId.
-  useEffect(() => {
-    const editor = editorRef.current
-    if (!editor) return
-    const monaco = workbench.monaco
-    const nextKeys = new Set<string>()
-    for (const file of session.files) {
-      nextKeys.add(scriptFileKey(file.projectId, file.relativePath))
-    }
-
-    for (const [key, model] of [...modelsRef.current.entries()]) {
-      if (nextKeys.has(key)) continue
-      const timer = debounceTimersRef.current.get(key)
-      if (timer !== undefined) {
-        clearTimeout(timer)
-        debounceTimersRef.current.delete(key)
-      }
-      contentListenersRef.current.get(key)?.dispose()
-      contentListenersRef.current.delete(key)
-      dirtyDisposersRef.current.get(key)?.dispose()
-      dirtyDisposersRef.current.delete(key)
-      setDirtyKeys(prev => {
-        if (!prev.has(key)) return prev
-        const next = new Set(prev)
-        next.delete(key)
-        return next
-      })
-      if (editor.getModel() === model) editor.setModel(null)
-      if (!model.isDisposed()) {
-        monaco.editor.setModelMarkers(model, diagnosticsOwner, [])
-        model.dispose()
-      }
-      modelsRef.current.delete(key)
-      savedTextRef.current.delete(key)
-      syncedTextRef.current.delete(key)
-      fileSyncSeqRef.current.delete(key)
-      lastSyncedSeqRef.current.delete(key)
-      dirtyRevisionsRef.current.delete(key)
-    }
-
-    for (const file of session.files) {
-      const key = scriptFileKey(file.projectId, file.relativePath)
-      let model = modelsRef.current.get(key)
-      if (!model || model.isDisposed()) {
-        const uri = monaco.Uri.parse(modelUriString(session.sessionId, file.projectId, file.relativePath))
-        const existing = monaco.editor.getModel(uri)
-        model = existing ?? monaco.editor.createModel(file.content, file.language, uri)
-        if (existing && existing.getValue() !== file.content) existing.setValue(file.content)
-        applyModelSettings(model)
-        modelsRef.current.set(key, model)
-        savedTextRef.current.set(key, file.content)
-        syncedTextRef.current.set(key, file.content)
-        attachContentListener(key, file, model)
-      } else {
-        if (!dirtyKeysRef.current.has(key) && model.getValue() !== file.content) {
-          savedTextRef.current.set(key, file.content)
-          syncedTextRef.current.set(key, file.content)
-          model.setValue(file.content)
-        }
-        attachContentListener(key, file, model)
-      }
-    }
-
-    if (!nextKeys.has(activeKeyRef.current) && defaultFile) {
-      setActiveKey(scriptFileKey(defaultFile.projectId, defaultFile.relativePath))
-    }
-  }, [session.sessionId, session.files, workbench.monaco, attachContentListener, applyModelSettings, defaultFile])
-
-  // Sync active file model & read-only mode when user switches files in the left tree.
+  // Sync active file model, view state & read-only mode when user switches files in the left tree.
   useEffect(() => {
     const editor = editorRef.current
     if (!editor || !activeFile) return
-    const key = scriptFileKey(activeFile.projectId, activeFile.relativePath)
-    const model = modelsRef.current.get(key)
-    if (model && !model.isDisposed() && editor.getModel() !== model) {
-      editor.setModel(model)
+    const fKey = scriptFileKey(activeFile.projectId, activeFile.relativePath)
+    const prevKey = prevShownKeyRef.current
+    if (prevKey && prevKey !== fKey) {
+      activeStore.saveViewState(record.key, prevKey, editor.saveViewState?.() ?? null)
     }
+    const model = record.models.get(fKey)
+    if (model && !model.isDisposed?.() && editor.getModel() !== model) {
+      editor.setModel(model)
+      const vs = activeStore.getViewState(record.key, fKey)
+      if (vs) editor.restoreViewState?.(vs)
+    }
+    prevShownKeyRef.current = fKey
     editor.updateOptions({ readOnly: activeFile.readOnly })
-  }, [activeFile])
+  }, [activeFile, activeStore, record.key, record.models])
 
   const activeIsDirty = activeFile ? dirtyKeys.has(scriptFileKey(activeFile.projectId, activeFile.relativePath)) : false
 
@@ -1284,6 +1635,43 @@ export default function ScriptEditorTab({
       </div>
 
       <div className="ssis-script-actions">
+        {resolvedBindingTarget && <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          title={session.kind === 'scriptComponent'
+            ? 'Jump back to Script Component Settings in the Data Flow Designer'
+            : 'Jump back to Script Task Settings in the Control Flow Designer'}
+          onClick={handleOpenSettings}
+        >
+          <Icon name="settings-gear" />
+          <span>{session.kind === 'scriptComponent' ? 'Component Settings…' : 'Task Settings…'}</span>
+        </button>}
+
+        {!effectiveIsLinked && resolvedBindingTarget && resolvedApi?.promoteScriptToShared && <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          disabled={building || switchingTier || syncingWrappers}
+          title="Promote this package-local script into shared-scripts/ so multiple packages can reuse it"
+          onClick={() => setPromoteModalOpen(true)}
+        >
+          <Icon name="folder-library" />
+          <span>Promote…</span>
+        </button>}
+
+        {resolvedBindingTarget && resolvedApi?.syncScriptWrappers && <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          disabled={syncingWrappers || building || switchingTier}
+          title="Regenerate strongly-typed *.g.cs wrapper files from current package variables and pipeline columns"
+          onClick={() => { void handleSyncWrappers() }}
+        >
+          <Icon name="sync" spin={syncingWrappers} />
+          <span>{syncingWrappers ? 'Syncing…' : 'Sync Wrappers'}</span>
+        </button>}
+
         {effectiveIsLinked && <button
           type="button"
           className="ui-button"
@@ -1380,13 +1768,71 @@ export default function ScriptEditorTab({
       </div>
     </header>
 
-    <div className={`ssis-script-split${inspectorOpen ? ' has-inspector' : ''}`}>
-      <aside className="ssis-script-files" aria-label="Script project files">
+    <div ref={splitRef} className={`ssis-script-split${inspectorOpen ? ' has-inspector' : ''}`}>
+      <aside className="ssis-script-files" aria-label="Script project files" style={{ width: `${scriptRails.files.size}px` }}>
         <div className="ssis-script-files-section">
           <div className="ssis-script-files-heading">
             <Icon name="folder-opened" />
-            <span>{session.scriptName}</span>
+            <span className="ssis-script-heading-label">{session.scriptName}</span>
+            {resolvedApi?.createScriptFile && <button
+              type="button"
+              className="ssis-script-head-btn"
+              aria-label="Add C# file"
+              title="Create a new .cs source file in this script folder"
+              onClick={() => {
+                setAddFileOpen(prev => !prev)
+                setAddNugetOpen(false)
+                setAddLibOpen(false)
+                setAddFileError('')
+              }}
+            >
+              <Icon name="add" />
+              <span>File</span>
+            </button>}
           </div>
+          {addFileOpen && <form
+            className="ssis-script-inline-card"
+            onSubmit={event => {
+              event.preventDefault()
+              void handleCreateFile()
+            }}
+          >
+            <input
+              type="text"
+              className="ui-field ssis-ed-mono"
+              aria-label="New C# file name"
+              placeholder="Helper.cs"
+              value={newFileName}
+              maxLength={64}
+              autoFocus
+              disabled={creatingFile}
+              onChange={event => {
+                setNewFileName(event.target.value)
+                if (addFileError) setAddFileError('')
+              }}
+              onKeyDown={event => {
+                if (event.key === 'Escape') {
+                  setAddFileOpen(false)
+                  setAddFileError('')
+                }
+              }}
+            />
+            {addFileError && <div className="ssis-script-inline-err" role="alert">{addFileError}</div>}
+            <div className="ssis-script-inline-actions">
+              <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                disabled={creatingFile}
+                onClick={() => { setAddFileOpen(false); setAddFileError('') }}
+              >
+                Cancel
+              </button>
+              <button type="submit" className="ui-button primary" disabled={creatingFile || !newFileName.trim()}>
+                {creatingFile ? 'Creating…' : 'Create'}
+              </button>
+            </div>
+          </form>}
           {primaryFiles.map(file => {
             const key = scriptFileKey(file.projectId, file.relativePath)
             const selected = activeKey === key
@@ -1411,6 +1857,213 @@ export default function ScriptEditorTab({
               {counts && counts.errors === 0 && counts.warnings > 0 && <span className="ssis-script-file-count is-warn">{counts.warnings}</span>}
             </button>
           })}
+        </div>
+
+        <div className="ssis-script-files-section" aria-label="Script references">
+          <div className="ssis-script-files-heading">
+            <Icon name="references" />
+            <span className="ssis-script-heading-label">References</span>
+            {resolvedApi?.updateScriptManifestReferences && <div className="ssis-script-head-actions">
+              <button
+                type="button"
+                className="ssis-script-head-btn"
+                aria-label="Add NuGet package"
+                title="Add a NuGet package reference (restores at build time via dotnet restore)"
+                disabled={updatingRefs}
+                onClick={() => {
+                  setAddNugetOpen(prev => !prev)
+                  setAddLibOpen(false)
+                  setAddFileOpen(false)
+                  setNugetError('')
+                  setVerifyResult(null)
+                }}
+              >
+                + NuGet
+              </button>
+              <button
+                type="button"
+                className="ssis-script-head-btn"
+                aria-label="Link shared library"
+                title="Link a solution-local C# library (.csproj) with live Roslyn F12 support"
+                disabled={updatingRefs}
+                onClick={() => { void handleOpenAddLib() }}
+              >
+                + Lib
+              </button>
+            </div>}
+          </div>
+
+          {addNugetOpen && <form
+            className="ssis-script-inline-card"
+            onSubmit={event => {
+              event.preventDefault()
+              void handleAddNuGet()
+            }}
+          >
+            <input
+              type="text"
+              className="ui-field ssis-ed-mono"
+              aria-label="NuGet package ID"
+              placeholder="Package ID (e.g. CsvHelper)"
+              value={nugetId}
+              maxLength={128}
+              disabled={updatingRefs}
+              onChange={event => {
+                setNugetId(event.target.value)
+                setNugetError('')
+                setVerifyResult(null)
+              }}
+            />
+            <input
+              type="text"
+              className="ui-field ssis-ed-mono"
+              aria-label="NuGet package version"
+              placeholder="Version (e.g. 33.0.1)"
+              value={nugetVersion}
+              maxLength={64}
+              disabled={updatingRefs}
+              onChange={event => {
+                setNugetVersion(event.target.value)
+                setNugetError('')
+                setVerifyResult(null)
+              }}
+            />
+            {verifyResult && <div
+              className={`ssis-ref-verify-banner ${verifyResult.ok && verifyResult.exists
+                ? ((session.tier === 'tierA' && verifyResult.tierACompatible === false)
+                  || (session.tier === 'tierB' && verifyResult.tierBCompatible === false)
+                  || verifyResult.warning
+                  ? 'warn'
+                  : 'ok')
+                : 'err'}`}
+              role="status"
+            >
+              <Icon name={verifyResult.ok && verifyResult.exists ? 'check' : 'warning'} />
+              <span>
+                {verifyResult.ok && verifyResult.exists
+                  ? `Verified ${verifyResult.packageId} ${verifyResult.version}${verifyResult.targetFrameworks.length > 0 ? ` (${verifyResult.targetFrameworks.slice(0, 3).join(', ')})` : ''}${verifyResult.warning ? ` — ${verifyResult.warning}` : ''}`
+                  : (verifyResult.error ?? (verifyResult.latestStableVersion
+                    ? `Version not found. Latest stable: ${verifyResult.latestStableVersion}`
+                    : 'Package verification failed.'))}
+              </span>
+            </div>}
+            {nugetError && <div className="ssis-script-inline-err" role="alert">{nugetError}</div>}
+            <div className="ssis-script-inline-actions">
+              {resolvedApi?.verifyNuGetPackage && <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                disabled={!session.trusted || verifyingNuget || updatingRefs || !nugetId.trim() || !nugetVersion.trim()}
+                title={session.trusted
+                  ? 'Verify package version and TFM compatibility against NuGet.org'
+                  : 'Verify requires Trusted Mode. Offline Add works anytime.'}
+                onClick={() => { void handleVerifyNuGet() }}
+              >
+                {verifyingNuget ? 'Verifying…' : 'Verify'}
+              </button>}
+              <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                disabled={updatingRefs}
+                onClick={() => { setAddNugetOpen(false); setNugetError(''); setVerifyResult(null) }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="ui-button primary"
+                disabled={updatingRefs || !nugetId.trim() || !nugetVersion.trim()}
+              >
+                Add
+              </button>
+            </div>
+          </form>}
+
+          {addLibOpen && <div className="ssis-script-inline-card">
+            {loadingLibs ? <span className="ssis-ed-hint">Scanning solution C# libraries…</span>
+              : availableLibs.length === 0 ? <span className="ssis-ed-hint">No additional solution C# libraries (.csproj) found.</span>
+                : <select
+                  className="ui-field ssis-ed-mono"
+                  aria-label="Shared C# library"
+                  value={selectedLibPath}
+                  disabled={updatingRefs}
+                  onChange={event => setSelectedLibPath(event.target.value)}
+                >
+                  {availableLibs.map(lib => <option key={lib.relativePath} value={lib.relativePath}>
+                    {lib.relativePath}{lib.targetFramework ? ` (${lib.targetFramework})` : ''}
+                  </option>)}
+                </select>}
+            {libError && <div className="ssis-script-inline-err" role="alert">{libError}</div>}
+            <div className="ssis-script-inline-actions">
+              <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                disabled={updatingRefs}
+                onClick={() => { setAddLibOpen(false); setLibError('') }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="ui-button primary"
+                disabled={updatingRefs || loadingLibs || !selectedLibPath}
+                onClick={() => { void handleAddSharedLib() }}
+              >
+                Link
+              </button>
+            </div>
+          </div>}
+
+          {(session.packages ?? []).map(pkg => <div
+            key={`nuget:${pkg.id.toLowerCase()}`}
+            className="ssis-script-ref-row"
+            title={`${pkg.id} ${pkg.version} — NuGet (build-time dotnet restore)`}
+          >
+            <span className="ssis-script-file-ico is-nuget" aria-hidden="true"><Icon name="package" /></span>
+            <span className="ssis-script-file-name ssis-ed-mono">{pkg.id}</span>
+            <span className="ssis-script-file-tag is-nuget" title="Build-time dotnet restore">{pkg.version}</span>
+            {resolvedApi?.updateScriptManifestReferences && <button
+              type="button"
+              className="ssis-script-ref-rm"
+              aria-label={`Remove NuGet package ${pkg.id}`}
+              title={`Remove ${pkg.id}`}
+              disabled={updatingRefs}
+              onClick={() => { void handleRemoveNuGet(pkg.id) }}
+            >
+              <Icon name="close" />
+            </button>}
+          </div>)}
+
+          {session.sharedLibraries.map(lib => <div
+            key={`lib:${lib.projectId}`}
+            className="ssis-script-ref-row"
+            title={`${lib.manifestPath ?? lib.rootRelativePath} — Shared Library (Roslyn F12)`}
+          >
+            <span className="ssis-script-file-ico is-lib" aria-hidden="true"><Icon name="link" /></span>
+            <span className="ssis-script-file-name ssis-ed-mono">{lib.name}</span>
+            <span className="ssis-script-file-tag is-lib" title="Roslyn F12 Linked">Lib</span>
+            {resolvedApi?.updateScriptManifestReferences && <button
+              type="button"
+              className="ssis-script-ref-rm"
+              aria-label={`Remove shared library ${lib.name}`}
+              title={`Unlink ${lib.name}`}
+              disabled={updatingRefs}
+              onClick={() => { void handleRemoveSharedLib(lib.projectId, lib.name) }}
+            >
+              <Icon name="close" />
+            </button>}
+          </div>)}
+
+          <div
+            className="ssis-script-ref-row is-readonly"
+            title={`Allowlisted SSIS & BCL metadata references (${session.referenceCount})`}
+          >
+            <span className="ssis-script-file-ico" aria-hidden="true"><Icon name="shield" /></span>
+            <span className="ssis-script-file-name">SSIS &amp; BCL ({session.referenceCount})</span>
+            <span className="ssis-script-file-tag">ref</span>
+          </div>
         </div>
 
         {sharedGroups.length > 0 && <div className="ssis-script-files-section">
@@ -1456,6 +2109,18 @@ export default function ScriptEditorTab({
         </div>
       </aside>
 
+      <SplitSash
+        side="left"
+        label="Resize Script project files"
+        value={scriptRails.files.size}
+        bounds={SCRIPT_FILES_BOUNDS}
+        effectiveMin={scriptRails.files.effectiveMin}
+        effectiveMax={scriptRails.files.effectiveMax}
+        onDragPreview={scriptRails.files.onDragPreview}
+        onCommit={scriptRails.files.onSizeChange}
+        onReset={scriptRails.files.onSizeReset}
+      />
+
       <div className="ssis-script-editor-col">
         <div className="ssis-script-crumb">
           <span className="ssis-script-crumb-path">{activeFile?.displayPath ?? session.sourcePath}</span>
@@ -1477,7 +2142,19 @@ export default function ScriptEditorTab({
 
         <div className="ssis-script-monaco" ref={containerRef} />
 
-        <div className="ssis-script-bottom">
+        <ResizableDock
+          as="section"
+          side="bottom"
+          className="ssis-script-bottom"
+          aria-label="Script diagnostics and build output"
+          label="Resize Script diagnostics and build output"
+          storageKey="ssis.script.bottom"
+          defaultSize={168}
+          minSize={100}
+          maxSize={520}
+          minOtherSize={160}
+          maxShare={0.6}
+        >
           <div className="ssis-script-bottom-bar" role="tablist" aria-label="Script diagnostics and build output">
             <button
               type="button"
@@ -1572,10 +2249,26 @@ export default function ScriptEditorTab({
               </pre>}
             </div>}
           </div>}
-        </div>
+        </ResizableDock>
       </div>
 
-      <div className="ssis-script-inspector-slot" hidden={!inspectorOpen}>
+      {inspectorOpen && <SplitSash
+        side="right"
+        label="Resize Script Binding Inspector"
+        value={scriptRails.bindingInspector.size}
+        bounds={SCRIPT_INSPECTOR_BOUNDS}
+        effectiveMin={scriptRails.bindingInspector.effectiveMin}
+        effectiveMax={scriptRails.bindingInspector.effectiveMax}
+        onDragPreview={scriptRails.bindingInspector.onDragPreview}
+        onCommit={scriptRails.bindingInspector.onSizeChange}
+        onReset={scriptRails.bindingInspector.onSizeReset}
+      />}
+
+      <div
+        className="ssis-script-inspector-slot"
+        hidden={!inspectorOpen}
+        style={inspectorOpen ? { width: `${scriptRails.bindingInspector.size}px` } : undefined}
+      >
         <ScriptBindingInspector
           scriptName={session.scriptName}
           sourcePath={session.sourcePath}
@@ -1596,5 +2289,17 @@ export default function ScriptEditorTab({
         />
       </div>
     </div>
+
+    {promoteModalOpen && <PromoteSharedScriptModal
+      scriptName={session.scriptName}
+      kind={session.kind}
+      packageName={session.packageName}
+      sourcePath={session.sourcePath}
+      solutionName={workspaceSolutionName || undefined}
+      defaultSharedName={session.scriptName.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64) || 'SharedScript'}
+      existingSharedNames={storeSharedScripts.map(s => s.name)}
+      onPromote={handlePromoteConfirm}
+      onClose={() => setPromoteModalOpen(false)}
+    />}
   </section>
 }

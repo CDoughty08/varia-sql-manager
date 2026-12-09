@@ -16,10 +16,34 @@ import type { SsisScriptEditorSession } from '../src/shared/ssis-studio/script-l
 import {
   applyDerivedColumnConfig,
   applyLookupConfig,
+  extractScriptComponentConfig,
   parseForEachLoopConfig,
   parseLookupConfig,
+  parseScriptTaskConfigResult,
   serializeForEachLoopConfig
 } from '../src/shared/ssis-studio/editor-codecs'
+import type { SsisLayoutSidecarDto } from '../src/shared/ssis-studio/graph'
+import type {
+  SsisScriptInspectTargetView,
+  SsisSharedScriptIndexEntry
+} from '../src/shared/ssis-studio/scripts'
+import {
+  addExecutableFromToolbox,
+  rekeySidecarLayoutsOnRename
+} from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+import {
+  addDataFlowComponentFromToolbox,
+  rekeySidecarScriptsOnComponentRename,
+  renameDataFlowComponent,
+  type DataFlowModelState
+} from '../src/renderer/src/ssis-studio/canvas/DataFlowGraph'
+import {
+  resolveDataFlowEditorRoute,
+  resolveExecutableEditorRoute
+} from '../src/renderer/src/ssis-studio/editors/editor-router'
+import ScriptReferencesEditor from '../src/renderer/src/ssis-studio/editors/ScriptReferencesEditor'
+import SelectScriptComponentTypeModal from '../src/renderer/src/ssis-studio/editors/SelectScriptComponentTypeModal'
+import PromoteSharedScriptModal from '../src/renderer/src/ssis-studio/PromoteSharedScriptModal'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { SsisRemoteHostSection } from '../src/renderer/src/settings/SsisRemoteHostSection'
 import BlueprintInstantiateModal from '../src/renderer/src/ssis-studio/BlueprintInstantiateModal'
@@ -2069,5 +2093,779 @@ describe('Wave 2 Modals, Drawers & Views (C-05, C-06, H-07, H-23..H-29, M-06, M-
     expect(pmMount.host.textContent).not.toContain('Confirm Remove')
     act(() => { pmDialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
     expect(onClosePlugins).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Script Task & Script Component Wave 2 UX Editors, Graphs & Modals', () => {
+  afterEach(() => {
+    delete (window as unknown as { varia?: unknown }).varia
+  })
+
+  it('initializes ScriptTask ObjectDataXml with ST_<32-hex> and rekeys sidecar.scripts on rename while preserving VSTA fallback', () => {
+    const emptyScope = {
+      executables: [],
+      precedenceConstraints: [],
+      layout: { nodes: {}, annotations: [] }
+    }
+    const added = addExecutableFromToolbox(emptyScope, 'ScriptTask', { x: 100, y: 80 }, null, 'Package')
+    expect(added.created.kind).toBe('ScriptTask')
+    expect(added.created.objectDataXml).toBeDefined()
+
+    const parsed = parseScriptTaskConfigResult(added.created.objectDataXml)
+    expect(parsed.ok).toBe(true)
+    expect(parsed.config.projectName).toMatch(/^ST_[0-9a-f]{32}$/)
+    expect(parsed.config.language).toBe('CSharp')
+    expect(parsed.config.entryPoint).toBe('Main')
+    expect(parsed.config.vstaMajorVersion).toBe(17)
+    expect(parsed.config.vstaMinorVersion).toBe(0)
+
+    const sidecar = {
+      schemaVersion: 1,
+      packageName: 'Pkg',
+      seededFromDesignTime: false,
+      controlFlow: { nodes: {}, annotations: [] },
+      dataFlows: {},
+      eventHandlers: {},
+      scripts: {
+        'Package\\Script Task': {
+          targetId: 'Package\\Script Task',
+          vstaProjectName: parsed.config.projectName,
+          sourcePath: 'scripts/Pkg/Script Task'
+        },
+        'ST_fallbackkey00000000000000000000': {
+          targetId: 'Package\\Script Task',
+          vstaProjectName: 'ST_fallbackkey00000000000000000000',
+          sourcePath: 'scripts/Pkg/Fallback'
+        }
+      }
+    } as SsisLayoutSidecarDto & { readonly scripts: Record<string, Record<string, string>> }
+
+    const rekeyed = rekeySidecarLayoutsOnRename(sidecar, 'Package\\Script Task', 'Package\\Normalize Payload') as typeof sidecar
+    expect(rekeyed.scripts['Package\\Normalize Payload']?.targetId).toBe('Package\\Normalize Payload')
+    expect(rekeyed.scripts['Package\\Normalize Payload']?.vstaProjectName).toBe(parsed.config.projectName)
+    expect(rekeyed.scripts['Package\\Script Task']).toBeUndefined()
+    // VSTAProjectName-keyed fallback stays keyed by VSTAProjectName while updating targetId
+    expect(rekeyed.scripts['ST_fallbackkey00000000000000000000']?.targetId).toBe('Package\\Normalize Payload')
+  })
+
+  it('creates Data Flow ScriptComponent for Source, Transform, and Destination roles with SC_<32-hex> and rekeys sidecar.scripts on rename', () => {
+    const baseDf: DataFlowModelState = {
+      components: [],
+      paths: [],
+      layout: { nodes: {}, annotations: [] }
+    }
+
+    // Source: 0 inputs, 1 async Output 0
+    const src = addDataFlowComponentFromToolbox(baseDf, 'ScriptComponent', { x: 40, y: 40 }, 'Package\\DFT', {
+      scriptRole: 'Source',
+      nameOverride: 'API Reader'
+    })
+    expect(src.created.name).toBe('API Reader')
+    expect(src.created.role).toBe('Source')
+    expect(src.created.componentClassId).toBe('Microsoft.ManagedComponentHost')
+    expect(src.created.inputs).toHaveLength(0)
+    expect(src.created.outputs).toHaveLength(1)
+    expect(src.created.outputs[0]?.name).toBe('Output 0')
+    expect(src.created.outputs[0]?.synchronousInputId).toBeUndefined()
+    expect(src.created.properties?.find(p => p.name === 'UserComponentTypeName')?.value).toBe('Microsoft.ScriptComponentHost')
+    expect(src.created.properties?.find(p => p.name === 'VSTAProjectName')?.value).toMatch(/^SC_[0-9a-f]{32}$/)
+    expect(src.created.properties?.find(p => p.name === 'ScriptLanguage')?.value).toBe('CSharp')
+
+    // Transform (default): Input 0 + sync Output 0 + Error Output
+    const tx = addDataFlowComponentFromToolbox(src.state, 'ScriptComponent', { x: 300, y: 40 }, 'Package\\DFT')
+    expect(tx.created.role).toBe('Transform')
+    expect(tx.created.inputs).toHaveLength(1)
+    expect(tx.created.inputs[0]?.name).toBe('Input 0')
+    expect(tx.created.outputs.filter(o => !o.isErrorOut)).toHaveLength(1)
+    expect(tx.created.outputs.find(o => !o.isErrorOut)?.synchronousInputId).toBe(tx.created.inputs[0]?.refId)
+    expect(tx.created.outputs.some(o => o.isErrorOut)).toBe(true)
+
+    // Destination: Input 0, 0 data outputs
+    const dst = addDataFlowComponentFromToolbox(tx.state, 'ScriptComponent', { x: 560, y: 40 }, 'Package\\DFT', {
+      scriptRole: 'Destination',
+      nameOverride: 'Webhook Sink'
+    })
+    expect(dst.created.role).toBe('Destination')
+    expect(dst.created.inputs).toHaveLength(1)
+    expect(dst.created.outputs.filter(o => !o.isErrorOut)).toHaveLength(0)
+
+    // Component rename + sidecar rekey helper
+    const renamedDf = renameDataFlowComponent(dst.state, tx.created.id, 'Parse JSON')
+    const renamedComp = renamedDf.components.find(c => c.id === tx.created.id)!
+    expect(renamedComp.refId).toBe('Package\\DFT\\Parse JSON')
+
+    const sidecar = {
+      schemaVersion: 1,
+      packageName: 'Pkg',
+      seededFromDesignTime: false,
+      controlFlow: { nodes: {}, annotations: [] },
+      dataFlows: { 'Package\\DFT': { nodes: { [tx.created.refId]: { x: 300, y: 40, width: 246, height: 56 } }, annotations: [] } },
+      eventHandlers: {},
+      scripts: {
+        [tx.created.refId]: {
+          targetId: tx.created.refId,
+          vstaProjectName: tx.created.properties?.find(p => p.name === 'VSTAProjectName')?.value ?? ''
+        }
+      }
+    } as SsisLayoutSidecarDto & { readonly scripts: Record<string, Record<string, string>> }
+
+    const rekeyed = rekeySidecarScriptsOnComponentRename(sidecar, tx.created.refId, renamedComp.refId) as typeof sidecar
+    expect(rekeyed.scripts[renamedComp.refId]?.targetId).toBe(renamedComp.refId)
+    expect(rekeyed.scripts[tx.created.refId]).toBeUndefined()
+  })
+
+  it('routes ScriptTask and ScriptComponent to dedicated native editors in editor-router', () => {
+    const taskRoute = resolveExecutableEditorRoute({
+      kind: 'ScriptTask',
+      hasDataFlow: false,
+      creationName: 'Microsoft.ScriptTask',
+      objectName: 'Normalize Payload'
+    })
+    expect(taskRoute.editor).toBe('scriptTask')
+    expect(taskRoute.isNativeEditor).toBe(true)
+    expect(taskRoute.icon).toBe('ssis-script')
+
+    const compRoute = resolveDataFlowEditorRoute({
+      kind: 'ScriptComponent',
+      role: 'Transform',
+      displayLabel: 'Script Component',
+      name: 'Parse JSON'
+    })
+    expect(compRoute.editor).toBe('scriptComponent')
+    expect(compRoute.isNativeEditor).toBe(true)
+    expect(compRoute.icon).toBe('ssis-script')
+  })
+
+  it('ScriptReferencesEditor enforces Restricted Mode Verify disable while allowing offline Add, Verify in Trusted Mode, and Shared Lib linking', async () => {
+    const verifyNuGetPackage = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        ok: true,
+        packageId: 'CsvHelper',
+        version: '33.0.1',
+        exists: true,
+        targetFrameworks: ['net472', 'netstandard2.0', 'net8.0'],
+        tierACompatible: true,
+        tierBCompatible: true
+      }
+    }))
+    const listSolutionCSharpLibraries = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        libraries: [{
+          name: 'Common.Etl',
+          relativePath: 'src/Common.Etl/Common.Etl.csproj',
+          directoryRelativePath: 'src/Common.Etl',
+          targetFramework: 'netstandard2.0'
+        }],
+        truncated: false
+      }
+    }))
+    ;(window as unknown as { varia: unknown }).varia = {
+      ssisStudio: { verifyNuGetPackage, listSolutionCSharpLibraries }
+    }
+
+    // 1. Restricted Mode: Verify disabled, Add still works offline!
+    const onChangePackages = vi.fn()
+    const onChangeSharedLibraries = vi.fn()
+    const restricted = mount(createElement(ScriptReferencesEditor, {
+      projectId: 'proj-1',
+      packageId: 'pkg-1',
+      trusted: false,
+      tier: 'tierA',
+      isLinked: true,
+      sharedUsageSummary: '3 packages',
+      packages: [],
+      sharedLibraries: [],
+      onChangePackages,
+      onChangeSharedLibraries
+    }))
+    await act(async () => { await Promise.resolve() })
+    expect(restricted.host.textContent).toContain('shared-scripts/')
+    expect(restricted.host.textContent).toContain('3 packages')
+
+    const idInput = restricted.host.querySelector<HTMLInputElement>('input[aria-label="NuGet Package ID"]')!
+    const verInput = restricted.host.querySelector<HTMLInputElement>('input[aria-label="NuGet Package Version"]')!
+    act(() => {
+      setFieldValue(idInput, 'Newtonsoft.Json')
+      setFieldValue(verInput, '13.0.3')
+    })
+    const verifyBtn = [...restricted.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Verify'))!
+    const addBtn = [...restricted.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Add')!
+    expect(verifyBtn.disabled).toBe(true)
+    expect(addBtn.disabled).toBe(false)
+    act(() => { addBtn.click() })
+    expect(onChangePackages).toHaveBeenCalledWith([{ id: 'Newtonsoft.Json', version: '13.0.3' }])
+
+    // 2. Trusted Mode: Verify invokes preload API and Link Library adds discovered .csproj
+    const trustedMount = mount(createElement(ScriptReferencesEditor, {
+      projectId: 'proj-1',
+      packageId: 'pkg-1',
+      trusted: true,
+      tier: 'tierA',
+      packages: [],
+      sharedLibraries: [],
+      onChangePackages,
+      onChangeSharedLibraries
+    }))
+    await act(async () => { await Promise.resolve() })
+    const tIdInput = trustedMount.host.querySelector<HTMLInputElement>('input[aria-label="NuGet Package ID"]')!
+    const tVerInput = trustedMount.host.querySelector<HTMLInputElement>('input[aria-label="NuGet Package Version"]')!
+    act(() => {
+      setFieldValue(tIdInput, 'CsvHelper')
+      setFieldValue(tVerInput, '33.0.1')
+    })
+    const tVerifyBtn = [...trustedMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Verify'))!
+    expect(tVerifyBtn.disabled).toBe(false)
+    await act(async () => {
+      tVerifyBtn.click()
+      await Promise.resolve()
+    })
+    expect(verifyNuGetPackage).toHaveBeenCalledWith({ projectId: 'proj-1', packageId: 'CsvHelper', version: '33.0.1' })
+    expect(trustedMount.host.textContent).toContain('Verified CsvHelper 33.0.1')
+
+    const linkLibBtn = [...trustedMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Link Library'))!
+    act(() => { linkLibBtn.click() })
+    expect(onChangeSharedLibraries).toHaveBeenCalledWith([{
+      path: 'src/Common.Etl/Common.Etl.csproj',
+      targetFramework: 'netstandard2.0'
+    }])
+  })
+
+  it('hosts ScriptTaskEditor in fixed-height SsisEditorModal: variables, Apply & Edit Script transactional error handling, VB.NET banner, and protected extract CTA', async () => {
+    const inspectResult: SsisScriptInspectTargetView = {
+      kind: 'scriptTask',
+      targetId: 'Package\\Normalize Payload',
+      displayName: 'Normalize Payload',
+      vstaProjectName: 'ST_11112222333344445555666677778888',
+      language: 'CSharp',
+      entryPoint: 'Main',
+      sourcePath: 'scripts/LoadOrders/Normalize Payload',
+      externalized: false,
+      hasBinary: false,
+      isLinked: false,
+      tier: 'tierA',
+      readOnlyVariables: ['User::SourcePath'],
+      readWriteVariables: [],
+      packages: [],
+      sharedLibraries: [],
+      initialized: true
+    }
+    ;(window as unknown as { varia: unknown }).varia = {
+      ssisStudio: {
+        inspectScriptTarget: vi.fn(async () => ({ ok: true as const, value: inspectResult })),
+        listSolutionCSharpLibraries: vi.fn(async () => ({ ok: true as const, value: { libraries: [], truncated: false } }))
+      }
+    }
+
+    const scriptExec: SsisExecutableDto = {
+      id: '{AAAA-1111}',
+      refId: 'Package\\Normalize Payload',
+      dtsId: '{AAAA-1111}',
+      objectName: 'Normalize Payload',
+      creationName: 'Microsoft.ScriptTask',
+      executableType: 'Microsoft.ScriptTask',
+      kind: 'ScriptTask',
+      isContainer: false,
+      disabled: false,
+      delayValidation: false,
+      hasDataFlow: false,
+      dataFlowComponentCount: 0,
+      propertyExpressions: [],
+      executables: [],
+      precedenceConstraints: [],
+      eventHandlers: [],
+      objectDataXml: '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><ScriptProject Name="ST_11112222333344445555666677778888" VSTAMajorVersion="17" VSTAMinorVersion="0" Language="CSharp" EntryPoint="Main" ReadOnlyVariables="User::SourcePath" /></DTS:ObjectData>'
+    }
+
+    const onApply = vi.fn()
+    const onClose = vi.fn()
+    const onEditScript = vi.fn()
+      .mockRejectedValueOnce(new Error('Project is locked (encrypted password required).'))
+      .mockResolvedValueOnce(undefined)
+
+    const { host } = mount(createElement(SsisEditorModal, {
+      target: { kind: 'executable', executable: scriptExec, onApply },
+      projectId: 'proj-1',
+      packageId: 'pkg-1',
+      connections: [],
+      trusted: true,
+      availableVariables: [
+        { name: 'User::SourcePath', dataType: 'String' },
+        { name: 'User::RowCount', dataType: 'Int32' },
+        { name: '$Project::ApiUrl', dataType: 'String', readOnly: true }
+      ],
+      sharedScripts: [] as readonly SsisSharedScriptIndexEntry[],
+      onEditScript,
+      onClose
+    }))
+    await act(async () => { await Promise.resolve() })
+
+    const modal = host.querySelector<HTMLElement>('.ssis-editor-modal')!
+    expect(modal.classList.contains('is-wide')).toBe(true)
+    expect(modal.classList.contains('is-fixed-height')).toBe(true)
+
+    // Switch to Variables tab and check User::RowCount as ReadWrite
+    const varsTab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(t => t.textContent?.includes('Variables'))!
+    act(() => { varsTab.click() })
+    const rwPicker = host.querySelector<HTMLElement>('[aria-label="ReadWriteVariables picker"]')!
+    const rwCheckboxes = [...rwPicker.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+    const rowCountBox = rwCheckboxes.find(cb => cb.parentElement?.textContent?.includes('User::RowCount'))!
+    act(() => { rowCountBox.click() })
+
+    // First click on Apply & Edit Script rejects -> modal stays open with inline error, but edits were committed synchronously!
+    const applyAndEditBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Apply & Edit Script'))!
+    await act(async () => {
+      applyAndEditBtn.click()
+      await Promise.resolve()
+    })
+    expect(onApply).toHaveBeenCalledTimes(1)
+    const appliedExec = onApply.mock.calls[0]![0] as SsisExecutableDto
+    expect(parseScriptTaskConfigResult(appliedExec.objectDataXml).config.readWriteVariables).toEqual(['User::RowCount'])
+    expect(onClose).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('Project is locked')
+
+    // Second click resolves -> closes modal cleanly
+    await act(async () => {
+      applyAndEditBtn.click()
+      await Promise.resolve()
+    })
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    // VB.NET ScriptTask shows read-only banner and disables Edit Script, while keeping Native WinForms enabled
+    const vbExec: SsisExecutableDto = {
+      ...scriptExec,
+      id: '{BBBB-2222}',
+      objectDataXml: '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><ScriptProject Name="ST_2222" Language="VisualBasic" EntryPoint="Main" /></DTS:ObjectData>'
+    }
+    const vbMount = mount(createElement(SsisEditorModal, {
+      target: { kind: 'executable', executable: vbExec, onApply: vi.fn() },
+      packageId: 'pkg-1',
+      connections: [],
+      onEditScript: vi.fn(),
+      onOpenWinForms: vi.fn(),
+      onClose: vi.fn()
+    }))
+    await act(async () => { await Promise.resolve() })
+    expect(vbMount.host.textContent).toContain('Visual Basic (.vb)')
+    const vbEditBtn = [...vbMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Apply & Edit Script'))!
+    const vbWinFormsBtn = [...vbMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Open Native WinForms'))!
+    expect(vbEditBtn.disabled).toBe(true)
+    expect(vbWinFormsBtn.disabled).toBe(false)
+
+    // Protected ObjectData shows Extract CTA
+    const onExtractProtectedScript = vi.fn(async () => true)
+    const protExec: SsisExecutableDto = {
+      ...scriptExec,
+      id: '{CCCC-3333}',
+      objectDataXml: undefined,
+      hasProtectedObjectData: true
+    }
+    const protMount = mount(createElement(SsisEditorModal, {
+      target: { kind: 'executable', executable: protExec, onApply: vi.fn() },
+      packageId: 'pkg-1',
+      connections: [],
+      onExtractProtectedScript,
+      onClose: vi.fn()
+    }))
+    await act(async () => { await Promise.resolve() })
+    const extractBtn = [...protMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Extract to Clean Git'))!
+    await act(async () => {
+      extractBtn.click()
+      await Promise.resolve()
+    })
+    expect(onExtractProtectedScript).toHaveBeenCalledTimes(1)
+  })
+
+  it('SelectScriptComponentTypeModal selects role, name, tier and distinguishes Insert vs Create & Configure', () => {
+    const onConfirm = vi.fn()
+    const onCancel = vi.fn()
+    const { host } = mount(createElement(SelectScriptComponentTypeModal, {
+      defaultName: 'Script Component',
+      onConfirm,
+      onCancel
+    }))
+
+    // Default role is Transform
+    const radioCards = [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Script Component Role"] [role="radio"]')]
+    expect(radioCards[1]?.getAttribute('aria-checked')).toBe('true')
+
+    // Switch to Source, rename, and pick Tier B
+    act(() => { radioCards[0]!.click() })
+    const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="Script Component Name"]')!
+    act(() => { setFieldValue(nameInput, 'REST API Source') })
+    const tierRadios = [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Execution Tier"] [role="radio"]')]
+    act(() => { tierRadios[1]!.click() })
+
+    const insertBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Insert on Canvas')!
+    act(() => { insertBtn.click() })
+    expect(onConfirm).toHaveBeenCalledWith({
+      role: 'Source',
+      name: 'REST API Source',
+      tier: 'tierB',
+      openEditor: false
+    })
+
+    const createCfgBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Create & Configure'))!
+    act(() => { createCfgBtn.click() })
+    expect(onConfirm).toHaveBeenLastCalledWith({
+      role: 'Source',
+      name: 'REST API Source',
+      tier: 'tierB',
+      openEditor: true
+    })
+  })
+
+  it('hosts ScriptComponentEditor in SsisEditorModal: locks role when paths connected, edits input/output columns & connections, hides Input Columns for Source', async () => {
+    ;(window as unknown as { varia: unknown }).varia = {
+      ssisStudio: {
+        inspectScriptTarget: vi.fn(async () => ({
+          ok: true as const,
+          value: {
+            kind: 'scriptComponent' as const,
+            targetId: 'Package\\DFT\\Parse JSON',
+            displayName: 'Parse JSON',
+            vstaProjectName: 'SC_aaaabbbbccccddddeeeeffff00001111',
+            language: 'CSharp',
+            entryPoint: 'Main',
+            sourcePath: '',
+            externalized: false,
+            hasBinary: false,
+            isLinked: false,
+            tier: 'tierA' as const,
+            readOnlyVariables: [],
+            readWriteVariables: [],
+            packages: [],
+            sharedLibraries: [],
+            initialized: true,
+            role: 'Transform' as const
+          }
+        })),
+        listSolutionCSharpLibraries: vi.fn(async () => ({ ok: true as const, value: { libraries: [], truncated: false } }))
+      }
+    }
+
+    const comp: SsisDataFlowComponentDto = {
+      id: 'Package\\DFT\\Parse JSON',
+      refId: 'Package\\DFT\\Parse JSON',
+      name: 'Parse JSON',
+      componentClassId: 'Microsoft.ManagedComponentHost',
+      kind: 'ScriptComponent',
+      role: 'Transform',
+      displayLabel: 'Script Component',
+      inputs: [{ id: 'Package\\DFT\\Parse JSON.Inputs[Input 0]', refId: 'Package\\DFT\\Parse JSON.Inputs[Input 0]', name: 'Input 0', isErrorOut: false, columnCount: 0 }],
+      outputs: [{ id: 'Package\\DFT\\Parse JSON.Outputs[Output 0]', refId: 'Package\\DFT\\Parse JSON.Outputs[Output 0]', name: 'Output 0', isErrorOut: false, synchronousInputId: 'Package\\DFT\\Parse JSON.Inputs[Input 0]', columnCount: 0 }],
+      inputDetails: [{
+        id: 'Package\\DFT\\Parse JSON.Inputs[Input 0]',
+        refId: 'Package\\DFT\\Parse JSON.Inputs[Input 0]',
+        name: 'Input 0',
+        inputColumns: [],
+        externalMetadataColumns: []
+      }],
+      outputDetails: [{
+        id: 'Package\\DFT\\Parse JSON.Outputs[Output 0]',
+        refId: 'Package\\DFT\\Parse JSON.Outputs[Output 0]',
+        name: 'Output 0',
+        isErrorOut: false,
+        synchronousInputId: 'Package\\DFT\\Parse JSON.Inputs[Input 0]',
+        outputColumns: [],
+        externalMetadataColumns: []
+      }],
+      columns: [],
+      properties: [
+        { name: 'UserComponentTypeName', value: 'Microsoft.ScriptComponentHost', dataType: 'System.String' },
+        { name: 'VSTAProjectName', value: 'SC_aaaabbbbccccddddeeeeffff00001111', dataType: 'System.String' },
+        { name: 'ScriptLanguage', value: 'CSharp', dataType: 'System.String' }
+      ],
+      connections: []
+    }
+
+    const onApply = vi.fn()
+    const lockedMount = mount(createElement(SsisEditorModal, {
+      target: {
+        kind: 'component',
+        component: comp,
+        upstreamColumns: [{
+          lineageId: 'Src.RawJson',
+          name: 'RawJson',
+          dataType: 'wstr',
+          length: 4000,
+          formattedType: 'wstr(4000)',
+          componentId: 'Src',
+          componentName: 'Src',
+          originComponentId: 'Src',
+          originComponentName: 'Src',
+          isErrorColumn: false,
+          isRenamed: false,
+          hasBrokenLineage: false
+        }],
+        onApply
+      },
+      packageId: 'pkg-1',
+      connections: [{
+        id: 'conn-1',
+        dtsId: '{CONN-1}',
+        name: 'SalesDW',
+        scope: 'project',
+        kind: 'oledb',
+        isSqlServerTarget: true
+      } as SsisConnectionManagerView],
+      hasConnectedPaths: true,
+      onClose: vi.fn()
+    }))
+    await act(async () => { await Promise.resolve() })
+
+    // Role select is locked because hasConnectedPaths === true
+    const roleSelect = lockedMount.host.querySelector<HTMLSelectElement>('select[aria-label="Pipeline Role"]')!
+    expect(roleSelect.disabled).toBe(true)
+    expect(roleSelect.title).toContain('connected')
+
+    // Input Columns tab: include RawJson and switch to ReadWrite
+    const inTab = [...lockedMount.host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(t => t.textContent?.includes('Input Columns'))!
+    act(() => { inTab.click() })
+    const useCb = lockedMount.host.querySelector<HTMLInputElement>('input[aria-label="Include upstream column RawJson"]')!
+    act(() => { useCb.click() })
+    expect(lockedMount.host.textContent).toContain('Row.RawJson')
+    const usageSel = lockedMount.host.querySelector<HTMLSelectElement>('select[aria-label="Usage type for RawJson"]')!
+    act(() => { setFieldValue(usageSel, 'readWrite') })
+
+    // Inputs & Outputs tab: add output column
+    const ioTab = [...lockedMount.host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(t => t.textContent?.includes('Inputs & Outputs'))!
+    act(() => { ioTab.click() })
+    const addOutColBtn = [...lockedMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Add Output Column'))!
+    act(() => { addOutColBtn.click() })
+
+    // Connections tab: add connection
+    const connTab = [...lockedMount.host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(t => t.textContent?.includes('Connections'))!
+    act(() => { connTab.click() })
+    const addConnBtn = [...lockedMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Add Connection'))!
+    act(() => { addConnBtn.click() })
+
+    // Apply produces valid updated DTO
+    const applyBtn = [...lockedMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Apply')!
+    await act(async () => {
+      applyBtn.click()
+      await Promise.resolve()
+    })
+    expect(onApply).toHaveBeenCalledTimes(1)
+    const updatedComp = onApply.mock.calls[0]![0] as SsisDataFlowComponentDto
+    const parsedBack = extractScriptComponentConfig(updatedComp)
+    expect(parsedBack.inputColumns).toHaveLength(1)
+    expect(parsedBack.inputColumns[0]?.usageType).toBe('readWrite')
+    expect(parsedBack.outputs[0]?.columns).toHaveLength(1)
+    expect(parsedBack.connections).toHaveLength(1)
+
+    // Unlocked component can switch to Source, hiding Input Columns tab
+    const unlockedMount = mount(createElement(SsisEditorModal, {
+      target: { kind: 'component', component: comp, upstreamColumns: [], onApply: vi.fn() },
+      packageId: 'pkg-1',
+      connections: [],
+      hasConnectedPaths: false,
+      onClose: vi.fn()
+    }))
+    await act(async () => { await Promise.resolve() })
+    const unlockedRole = unlockedMount.host.querySelector<HTMLSelectElement>('select[aria-label="Pipeline Role"]')!
+    expect(unlockedRole.disabled).toBe(false)
+    act(() => { setFieldValue(unlockedRole, 'Source') })
+    const tabLabels = [...unlockedMount.host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].map(t => t.textContent ?? '')
+    expect(tabLabels.some(l => l.includes('Input Columns'))).toBe(false)
+  })
+
+  it('PromoteSharedScriptModal validates shared name, previews shared-scripts/<Name>, defaults removeLocalFolder to true, and surfaces ALREADY_EXISTS', async () => {
+    const onPromote = vi.fn()
+      .mockResolvedValueOnce({ ok: false, code: 'ALREADY_EXISTS', error: 'ALREADY_EXISTS' })
+      .mockResolvedValueOnce({ ok: true })
+    const onClose = vi.fn()
+
+    const { host } = mount(createElement(PromoteSharedScriptModal, {
+      scriptName: 'Normalize Payload',
+      kind: 'scriptTask',
+      packageName: 'LoadOrders.dtsx',
+      sourcePath: 'scripts/LoadOrders/Normalize Payload',
+      solutionName: 'SalesEtl.sln',
+      onPromote,
+      onClose
+    }))
+
+    const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="Shared Script Name"]')!
+    const pathPreview = host.querySelector<HTMLInputElement>('input[aria-label="Shared Script Destination Path"]')!
+    const removeCheck = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(nameInput.value).toBe('Normalize_Payload')
+    expect(pathPreview.value).toBe('shared-scripts/Normalize_Payload')
+    expect(removeCheck.checked).toBe(true)
+
+    // Invalid name blocks submit
+    act(() => { setFieldValue(nameInput, 'bad name/with slash') })
+    const submitBtn = host.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    expect(submitBtn.disabled).toBe(true)
+
+    // Valid name that hits server ALREADY_EXISTS stays open with clear message
+    act(() => { setFieldValue(nameInput, 'AuditLogHelper') })
+    expect(pathPreview.value).toBe('shared-scripts/AuditLogHelper')
+    expect(submitBtn.disabled).toBe(false)
+    await act(async () => {
+      submitBtn.click()
+      await Promise.resolve()
+    })
+    expect(onPromote).toHaveBeenCalledWith({ sharedName: 'AuditLogHelper', removeLocalFolder: true })
+    expect(onClose).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('already exists in shared-scripts/')
+
+    // Choosing a fresh name succeeds and closes modal
+    act(() => { setFieldValue(nameInput, 'NormalizePayloadV2') })
+    await act(async () => {
+      submitBtn.click()
+      await Promise.resolve()
+    })
+    expect(onPromote).toHaveBeenLastCalledWith({ sharedName: 'NormalizePayloadV2', removeLocalFolder: true })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('Round 1 review regressions: preserves initialTier when unexternalized, locks tier when externalized, disables local card when linked, deduplicates output column names, and renders compact modals in-page', async () => {
+    // 1. Unexternalized ScriptComponent with initialScriptTier='tierB' keeps Tier B after inspectScriptTarget returns tierA & externalized=false
+    ;(window as unknown as { varia: unknown }).varia = {
+      ssisStudio: {
+        inspectScriptTarget: vi.fn(async () => ({
+          ok: true as const,
+          value: {
+            kind: 'scriptComponent' as const,
+            targetId: 'Package\\DFT\\TierBComp',
+            displayName: 'TierBComp',
+            vstaProjectName: 'SC_1234567890abcdef1234567890abcdef',
+            language: 'CSharp',
+            entryPoint: 'Main',
+            sourcePath: '',
+            externalized: false,
+            hasBinary: false,
+            isLinked: false,
+            tier: 'tierA' as const,
+            readOnlyVariables: [],
+            readWriteVariables: [],
+            packages: [],
+            sharedLibraries: [],
+            initialized: true,
+            role: 'Transform' as const
+          }
+        })),
+        listSolutionCSharpLibraries: vi.fn(async () => ({ ok: true as const, value: { libraries: [], truncated: false } }))
+      }
+    }
+
+    const comp: SsisDataFlowComponentDto = {
+      id: 'Package\\DFT\\TierBComp',
+      refId: 'Package\\DFT\\TierBComp',
+      name: 'TierBComp',
+      componentClassId: 'Microsoft.ManagedComponentHost',
+      kind: 'ScriptComponent',
+      role: 'Transform',
+      displayLabel: 'Script Component',
+      inputs: [{ id: 'in-0', refId: 'in-0', name: 'Input 0', isErrorOut: false, columnCount: 0 }],
+      outputs: [{ id: 'out-0', refId: 'out-0', name: 'Output 0', isErrorOut: false, synchronousInputId: 'in-0', columnCount: 0 }],
+      inputDetails: [{ id: 'in-0', refId: 'in-0', name: 'Input 0', inputColumns: [], externalMetadataColumns: [] }],
+      outputDetails: [{ id: 'out-0', refId: 'out-0', name: 'Output 0', isErrorOut: false, synchronousInputId: 'in-0', outputColumns: [], externalMetadataColumns: [] }],
+      columns: [],
+      properties: [{ name: 'UserComponentTypeName', value: 'Microsoft.ScriptComponentHost', dataType: 'System.String' }],
+      connections: []
+    }
+
+    const tierBMount = mount(createElement(SsisEditorModal, {
+      target: { kind: 'component', component: comp, upstreamColumns: [], onApply: vi.fn() },
+      packageId: 'pkg-1',
+      connections: [],
+      initialScriptTier: 'tierB',
+      onClose: vi.fn()
+    }))
+    await act(async () => { await Promise.resolve() })
+    const tierRadios = [...tierBMount.host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Script Component Execution Tier"] [role="radio"]')]
+    expect(tierRadios[1]?.getAttribute('aria-checked')).toBe('true')
+    expect(tierRadios[0]?.disabled).toBe(false)
+
+    // Output column deduplication after deleting OutputColumn1
+    const ioTab = [...tierBMount.host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(t => t.textContent?.includes('Inputs & Outputs'))!
+    act(() => { ioTab.click() })
+    const addOutBtn = [...tierBMount.host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Add Output Column'))!
+    act(() => { addOutBtn.click() })
+    act(() => { addOutBtn.click() })
+    const removeFirstBtn = tierBMount.host.querySelector<HTMLButtonElement>('button[aria-label="Remove output column OutputColumn1"]')!
+    act(() => { removeFirstBtn.click() })
+    act(() => { addOutBtn.click() })
+    const outColNames = [...tierBMount.host.querySelectorAll<HTMLInputElement>('input[aria-label="Output column name"]')].map(i => i.value)
+    expect(outColNames).toEqual(['OutputColumn2', 'OutputColumn3'])
+
+    // 2. Externalized & linked ScriptTask disables tier switch and Package-Local Script card
+    ;(window as unknown as { varia: unknown }).varia = {
+      ssisStudio: {
+        inspectScriptTarget: vi.fn(async () => ({
+          ok: true as const,
+          value: {
+            kind: 'scriptTask' as const,
+            targetId: 'Package\\LinkedTask',
+            displayName: 'LinkedTask',
+            vstaProjectName: 'ST_fedcba0987654321fedcba0987654321',
+            language: 'CSharp',
+            entryPoint: 'Main',
+            sourcePath: 'shared-scripts/AuditLogHelper',
+            externalized: true,
+            hasBinary: false,
+            isLinked: true,
+            tier: 'tierB' as const,
+            readOnlyVariables: [],
+            readWriteVariables: [],
+            packages: [],
+            sharedLibraries: [],
+            initialized: true
+          }
+        })),
+        listSolutionCSharpLibraries: vi.fn(async () => ({ ok: true as const, value: { libraries: [], truncated: false } }))
+      }
+    }
+    const linkedTask: SsisExecutableDto = {
+      id: '{DDDD-4444}',
+      refId: 'Package\\LinkedTask',
+      dtsId: '{DDDD-4444}',
+      objectName: 'LinkedTask',
+      creationName: 'Microsoft.ScriptTask',
+      executableType: 'Microsoft.ScriptTask',
+      kind: 'ScriptTask',
+      isContainer: false,
+      disabled: false,
+      delayValidation: false,
+      hasDataFlow: false,
+      dataFlowComponentCount: 0,
+      propertyExpressions: [],
+      executables: [],
+      precedenceConstraints: [],
+      eventHandlers: [],
+      objectDataXml: '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><ScriptProject Name="ST_fedcba0987654321fedcba0987654321" Language="CSharp" EntryPoint="Main" /></DTS:ObjectData>'
+    }
+    const linkedMount = mount(createElement(SsisEditorModal, {
+      target: { kind: 'executable', executable: linkedTask, onApply: vi.fn() },
+      packageId: 'pkg-1',
+      connections: [],
+      onClose: vi.fn()
+    }))
+    await act(async () => { await Promise.resolve() })
+    const taskTierRadios = [...linkedMount.host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Script Task Execution Tier"] [role="radio"]')]
+    expect(taskTierRadios[1]?.getAttribute('aria-checked')).toBe('true')
+    expect(taskTierRadios[0]?.disabled).toBe(true)
+    expect(taskTierRadios[1]?.disabled).toBe(true)
+    const modeRadios = [...linkedMount.host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"][aria-label="Script Source Mode"] [role="radio"]')]
+    expect(modeRadios[0]?.disabled).toBe(true)
+    expect(modeRadios[1]?.getAttribute('aria-checked')).toBe('true')
+
+    // 3. Compact modals render as centered in-page overlays (.modal-backdrop.ssis-editor-backdrop)
+    const selectMount = mount(createElement(SelectScriptComponentTypeModal, {
+      onConfirm: vi.fn(),
+      onCancel: vi.fn()
+    }))
+    expect(selectMount.host.querySelector('.modal-backdrop.ssis-editor-backdrop > .ssis-editor-modal.is-compact')).not.toBeNull()
+
+    const promoteMount = mount(createElement(PromoteSharedScriptModal, {
+      scriptName: 'NormalizePayload',
+      kind: 'scriptTask',
+      onPromote: vi.fn(async () => ({ ok: true })),
+      onClose: vi.fn()
+    }))
+    expect(promoteMount.host.querySelector('.modal-backdrop.ssis-editor-backdrop > .ssis-editor-modal.is-compact')).not.toBeNull()
   })
 })

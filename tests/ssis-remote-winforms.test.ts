@@ -28,6 +28,7 @@ import type { SsisRemoteWinFormsEvent } from '../src/shared/ssis-studio/remote-w
 import RemoteExtensionEditorModal from '../src/renderer/src/ssis-studio/RemoteExtensionEditorModal'
 import RemoteWinFormsModal, {
   applyRemoteWinFormsEvent,
+  bootstrapRemoteWinFormsSessionFromEvent,
   decodeBase64TileBytes,
   drainTileBatchesToCanvas,
   drawTileToCanvas,
@@ -1034,5 +1035,567 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
     expect(rdpFileContents).toContain('full address:s:rds-pwd.corp.local:3389')
     expect(rdpFileContents).not.toContain(secretPwd)
     await client.cleanupAll()
+  })
+
+  it('routes UserKey packages on macOS/non-Windows to Tier 2B RDS RemoteApp, preserves DPAPI on save, and never leaks allowUserKey into .rdp', async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), 'varia-rwf-uk2b-'))
+    tempDirs.push(tempRoot)
+
+    const userKeyXml = '<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ProtectionLevel="1"><DTS:Property DTS:Name="Secret"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>DPAPI_ORIG</CipherValue></CipherData></EncryptedData></DTS:Property></DTS:Executable>'
+    const updatedUserKeyXml = userKeyXml.replace('DPAPI_ORIG', 'DPAPI_RDS_SAVED')
+
+    const router = new SsisExecutionRouter()
+    const openWinFormsSpy = vi.fn()
+    const dualHostProvider: ISsisExecutionProvider = {
+      targetId: 'remote:rds-dual-host',
+      kind: 'remoteWindows',
+      label: 'Remote: RDS-DUAL-01',
+      shortLabel: 'RDS-DUAL-01',
+      supported: true,
+      getCapabilities: async () => ({
+        targetId: 'remote:rds-dual-host',
+        kind: 'remoteWindows',
+        os: 'win32',
+        arch: 'x64',
+        supports32BitRuntime: false,
+        supportsWindowsAuth: true,
+        supportsMsdtc: false,
+        supportsUnixOdbc: false,
+        remoteWinFormsModes: ['embedded-stream', 'rdp-remoteapp']
+      }),
+      openWinForms: openWinFormsSpy as never,
+      runExecution: vi.fn() as never,
+      resumeExecution: vi.fn() as never,
+      stopExecution: vi.fn() as never,
+      validatePackage: vi.fn() as never
+    }
+    router.register(dualHostProvider)
+
+    const readCalls: Record<string, unknown>[] = []
+    const applyCalls: Record<string, unknown>[] = []
+    const createRemoteAppSession = vi.fn(async () => ({
+      sessionId: 'OpaqueUserKeySession_01234567',
+      expiresAtUtc: new Date(Date.now() + 60_000).toISOString(),
+      rdpHost: 'rds-dual.corp.local',
+      rdpPort: 3389,
+      remoteAppAlias: 'VariaSsisHost',
+      pipeName: 'Varia.SsisRemoteHost.RemoteWinForms'
+    }))
+
+    let rdpContents = ''
+    const fakeProc = new EventEmitter() as RdpProcessLike & EventEmitter
+    const client = new RemoteWinFormsClient({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-uk',
+          projectId: 'proj-uk',
+          canonicalRoot: '/Users/dev/etl',
+          canonicalPath: '/Users/dev/etl/UserKey.dtsx',
+          relativePath: 'UserKey.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }),
+        invokeBackend: vi.fn(async (method: string, params: Record<string, unknown>) => {
+          if (method === 'ssisStudio.readPackageXml') {
+            readCalls.push(params)
+            if (!params.allowUserKeyForRemoteApp) {
+              throw Object.assign(new Error('UserKey (DPAPI) encrypted packages require local Windows SSIS or Tier 2B RDS RemoteApp.'), {
+                code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL'
+              })
+            }
+            return {
+              packageName: 'UserKey',
+              protectionLevel: 'EncryptSensitiveWithUserKey',
+              cleanGitMode: true,
+              packageXml: userKeyXml
+            }
+          }
+          if (method === 'ssisStudio.applyPackageXml') {
+            applyCalls.push(params)
+            return { saved: true, executableCount: 2, protectionLevel: 'EncryptSensitiveWithUserKey' }
+          }
+          throw new Error(`Unexpected method: ${method}`)
+        }) as never,
+        updatePackageMetadata: vi.fn()
+      },
+      trust: { isTrusted: async () => true },
+      router,
+      registry: {
+        getProfileView: () => undefined,
+        createRemoteAppSession,
+        awaitRemoteAppSession: async () => ({
+          changed: true,
+          cancelled: false,
+          dialogResult: 'OK',
+          updatedXml: updatedUserKeyXml
+        })
+      },
+      platform: 'darwin',
+      tempRootDir: tempRoot,
+      rdpGraceUnlinkMs: 5000,
+      spawnRdpClient: (_cmd, args) => {
+        const rdpPath = args[args.length - 1]!
+        rdpContents = readFileSync(rdpPath, 'utf8')
+        queueMicrotask(() => fakeProc.emit('exit', 0))
+        return fakeProc
+      }
+    })
+
+    // 'auto' mode on dual-mode host probes non-UserKey read first, detects UserKey, routes to Tier 2B (NEVER Tier 2A)!
+    const res = await client.open({
+      packageId: 'pkg-uk',
+      targetKind: 'task',
+      taskName: 'CustomTask',
+      targetId: 'remote:rds-dual-host',
+      mode: 'auto'
+    })
+
+    expect(res.supported).toBe(true)
+    expect(res.mode).toBe('rdp-remoteapp')
+    expect(res.changed).toBe(true)
+    expect(openWinFormsSpy).not.toHaveBeenCalled()
+    expect(readCalls).toHaveLength(2)
+    expect(readCalls[0]?.allowUserKeyForRemoteApp).toBeUndefined()
+    expect(readCalls[1]?.allowUserKeyForRemoteApp).toBe(true)
+    expect(createRemoteAppSession).toHaveBeenCalledWith(
+      'rds-dual-host',
+      expect.objectContaining({ allowUserKey: true })
+    )
+    expect(applyCalls).toHaveLength(1)
+    expect(applyCalls[0]?.allowUserKeyForRemoteApp).toBe(true)
+    expect(applyCalls[0]?.packageXml).toContain('DPAPI_RDS_SAVED')
+    expect(rdpContents).not.toContain('allowUserKey')
+    expect(rdpContents).not.toContain('DPAPI_ORIG')
+    await client.cleanupAll()
+  })
+
+  it('refuses Tier 2A fallback for UserKey packages (explicit embedded-stream and auto on Tier-2A-only host) and propagates DPAPI errors', async () => {
+    const router = new SsisExecutionRouter()
+    const openWinFormsSpy = vi.fn()
+    const tier2AOnlyProvider: ISsisExecutionProvider = {
+      targetId: 'remote:win-2a-only',
+      kind: 'remoteWindows',
+      label: 'Remote: WIN-2A-ONLY',
+      shortLabel: 'WIN-2A-ONLY',
+      supported: true,
+      getCapabilities: async () => ({
+        targetId: 'remote:win-2a-only',
+        kind: 'remoteWindows',
+        os: 'win32',
+        arch: 'x64',
+        supports32BitRuntime: false,
+        supportsWindowsAuth: true,
+        supportsMsdtc: false,
+        supportsUnixOdbc: false,
+        remoteWinFormsModes: ['embedded-stream']
+      }),
+      openWinForms: openWinFormsSpy as never,
+      runExecution: vi.fn() as never,
+      resumeExecution: vi.fn() as never,
+      stopExecution: vi.fn() as never,
+      validatePackage: vi.fn() as never
+    }
+    router.register(tier2AOnlyProvider)
+
+    const readCalls: Record<string, unknown>[] = []
+    const client = new RemoteWinFormsClient({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-uk',
+          canonicalRoot: '/Users/dev/etl',
+          canonicalPath: '/Users/dev/etl/OmittedDefault.dtsx',
+          relativePath: 'OmittedDefault.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }),
+        invokeBackend: vi.fn(async (method: string, params: Record<string, unknown>) => {
+          if (method === 'ssisStudio.readPackageXml') {
+            readCalls.push(params)
+            throw Object.assign(new Error('UserKey (DPAPI) encrypted packages cannot be edited.'), {
+              code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL'
+            })
+          }
+          throw new Error(`Unexpected method: ${method}`)
+        }) as never,
+        updatePackageMetadata: vi.fn()
+      },
+      trust: { isTrusted: async () => true },
+      router,
+      registry: {
+        getProfileView: () => undefined,
+        createRemoteAppSession: vi.fn(),
+        awaitRemoteAppSession: vi.fn()
+      },
+      platform: 'darwin'
+    })
+
+    // 1. 'auto' on Tier-2A-only host MUST refuse UserKey fail-closed and NEVER call Tier 2A!
+    await expect(client.open({
+      packageId: 'pkg-uk',
+      targetKind: 'task',
+      taskName: 'CustomTask',
+      targetId: 'remote:win-2a-only',
+      mode: 'auto'
+    })).rejects.toMatchObject({
+      code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL',
+      message: expect.stringMatching(/Tier 2B RDS RemoteApp/i)
+    })
+
+    // 2. Explicit 'embedded-stream' MUST ALSO refuse UserKey fail-closed and NEVER pass allowUserKeyForRemoteApp!
+    await expect(client.open({
+      packageId: 'pkg-uk',
+      targetKind: 'task',
+      taskName: 'CustomTask',
+      targetId: 'remote:win-2a-only',
+      mode: 'embedded-stream'
+    })).rejects.toMatchObject({
+      code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL',
+      message: expect.stringMatching(/Tier 2A embedded WinForms streaming/i)
+    })
+
+    expect(openWinFormsSpy).not.toHaveBeenCalled()
+    expect(readCalls.every(c => c.allowUserKeyForRemoteApp === undefined)).toBe(true)
+
+    // 3. DPAPI decryption mismatch from RDS RemoteApp await propagates cleanly to client & emits sessionClosed error.
+    const tempRoot = await mkdtemp(join(tmpdir(), 'varia-rwf-dpapi-err-'))
+    tempDirs.push(tempRoot)
+    const rdsErrProvider: ISsisExecutionProvider = {
+      ...tier2AOnlyProvider,
+      targetId: 'remote:rds-dpapi-err',
+      getCapabilities: async () => ({
+        targetId: 'remote:rds-dpapi-err',
+        kind: 'remoteWindows',
+        os: 'win32',
+        arch: 'x64',
+        supports32BitRuntime: false,
+        supportsWindowsAuth: true,
+        supportsMsdtc: false,
+        supportsUnixOdbc: false,
+        remoteWinFormsModes: ['rdp-remoteapp']
+      })
+    }
+    router.register(rdsErrProvider)
+
+    const closedEvents: SsisRemoteWinFormsEvent[] = []
+    const dpapiErrClient = new RemoteWinFormsClient({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-uk',
+          canonicalRoot: '/Users/dev/etl',
+          canonicalPath: '/Users/dev/etl/UserKeyAll.dtsx',
+          relativePath: 'UserKeyAll.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }),
+        invokeBackend: vi.fn(async () => ({
+          packageName: 'UserKeyAll',
+          protectionLevel: 'EncryptAllWithUserKey',
+          cleanGitMode: false,
+          packageXml: '<EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>DPAPI_OTHER_USER</CipherValue></CipherData></EncryptedData>'
+        })) as never,
+        updatePackageMetadata: vi.fn()
+      },
+      trust: { isTrusted: async () => true },
+      router,
+      registry: {
+        getProfileView: () => undefined,
+        createRemoteAppSession: vi.fn(async () => ({
+          sessionId: 'OpaqueDpapiErrSession_0123456',
+          expiresAtUtc: new Date(Date.now() + 60_000).toISOString(),
+          rdpHost: 'rds-err.corp.local',
+          rdpPort: 3389,
+          remoteAppAlias: 'VariaSsisHost',
+          pipeName: 'Varia.SsisRemoteHost.RemoteWinForms'
+        })),
+        awaitRemoteAppSession: async () => {
+          throw Object.assign(
+            new Error('SSIS could not decrypt this UserKey (DPAPI) protected package on this Windows account (HRESULT 0x8009000B).'),
+            { code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL' }
+          )
+        }
+      },
+      onEvent: ev => closedEvents.push(ev),
+      platform: 'darwin',
+      tempRootDir: tempRoot,
+      rdpGraceUnlinkMs: 5000,
+      spawnRdpClient: () => {
+        const p = new EventEmitter() as RdpProcessLike & EventEmitter
+        queueMicrotask(() => p.emit('exit', 0))
+        return p
+      }
+    })
+
+    await expect(dpapiErrClient.open({
+      packageId: 'pkg-uk',
+      targetKind: 'task',
+      taskName: 'CustomTask',
+      targetId: 'remote:rds-dpapi-err',
+      mode: 'rdp-remoteapp'
+    })).rejects.toMatchObject({
+      code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL',
+      message: expect.stringContaining('0x8009000B')
+    })
+    expect(closedEvents.some(e => e.type === 'winforms.sessionClosed' && e.error?.includes('0x8009000B'))).toBe(true)
+    await dpapiErrClient.cleanupAll()
+  })
+
+  it('Round 2: enforces least-privilege save opt-in on non-UserKey Tier 2B, detects omitted-default ProtectionLevel, and bootstraps renderer modal from events', async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), 'varia-rwf-r2-'))
+    tempDirs.push(tempRoot)
+
+    const router = new SsisExecutionRouter()
+    const openWinFormsSpy = vi.fn()
+    const dualProvider: ISsisExecutionProvider = {
+      targetId: 'remote:rds-r2-host',
+      kind: 'remoteWindows',
+      label: 'Remote: RDS-R2-HOST',
+      shortLabel: 'RDS-R2-HOST',
+      supported: true,
+      getCapabilities: async () => ({
+        targetId: 'remote:rds-r2-host',
+        kind: 'remoteWindows',
+        os: 'win32',
+        arch: 'x64',
+        supports32BitRuntime: false,
+        supportsWindowsAuth: true,
+        supportsMsdtc: false,
+        supportsUnixOdbc: false,
+        remoteWinFormsModes: ['embedded-stream', 'rdp-remoteapp']
+      }),
+      openWinForms: openWinFormsSpy as never,
+      runExecution: vi.fn() as never,
+      resumeExecution: vi.fn() as never,
+      stopExecution: vi.fn() as never,
+      validatePackage: vi.fn() as never
+    }
+    router.register(dualProvider)
+
+    // 1. Non-UserKey (ProtectionLevel="0") package opened over Tier 2B MUST NOT pass allowUserKey or allowUserKeyForRemoteApp!
+    const plainXml = '<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ProtectionLevel="0" />'
+    const updatedPlainXml = '<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ProtectionLevel="0"><!-- ok --></DTS:Executable>'
+    const plainApplyCalls: Record<string, unknown>[] = []
+    const createSessionPlain = vi.fn(async () => ({
+      sessionId: 'OpaquePlainSession_012345678',
+      expiresAtUtc: new Date(Date.now() + 60_000).toISOString(),
+      rdpHost: 'rds-r2.corp.local',
+      rdpPort: 3389,
+      remoteAppAlias: 'VariaSsisHost',
+      pipeName: 'Varia.SsisRemoteHost.RemoteWinForms'
+    }))
+
+    const plainClient = new RemoteWinFormsClient({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-plain',
+          canonicalRoot: '/Users/dev/etl',
+          canonicalPath: '/Users/dev/etl/Plain.dtsx',
+          relativePath: 'Plain.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }),
+        invokeBackend: vi.fn(async (method: string, params: Record<string, unknown>) => {
+          if (method === 'ssisStudio.readPackageXml') {
+            return { packageName: 'Plain', protectionLevel: 'DontSaveSensitive', cleanGitMode: true, packageXml: plainXml }
+          }
+          if (method === 'ssisStudio.applyPackageXml') {
+            plainApplyCalls.push(params)
+            return { saved: true, executableCount: 1, protectionLevel: 'DontSaveSensitive' }
+          }
+          throw new Error(`Unexpected method: ${method}`)
+        }) as never,
+        updatePackageMetadata: vi.fn()
+      },
+      trust: { isTrusted: async () => true },
+      router,
+      registry: {
+        getProfileView: () => undefined,
+        createRemoteAppSession: createSessionPlain,
+        awaitRemoteAppSession: async () => ({ changed: true, cancelled: false, dialogResult: 'OK', updatedXml: updatedPlainXml })
+      },
+      platform: 'darwin',
+      tempRootDir: tempRoot,
+      rdpGraceUnlinkMs: 5000,
+      spawnRdpClient: () => {
+        const p = new EventEmitter() as RdpProcessLike & EventEmitter
+        queueMicrotask(() => p.emit('exit', 0))
+        return p
+      }
+    })
+
+    const plainRes = await plainClient.open({
+      packageId: 'pkg-plain',
+      targetKind: 'task',
+      taskName: 'CustomTask',
+      targetId: 'remote:rds-r2-host',
+      mode: 'rdp-remoteapp'
+    })
+    expect(plainRes.supported).toBe(true)
+    expect(createSessionPlain).toHaveBeenCalledWith('rds-r2-host', expect.not.objectContaining({ allowUserKey: true }))
+    expect(plainApplyCalls).toHaveLength(1)
+    expect(plainApplyCalls[0]?.allowUserKeyForRemoteApp).toBeUndefined()
+    await plainClient.cleanupAll()
+
+    // 2. Omitted-default <DTS:Executable> (when protectionLevel is omitted from readPackageXml response)
+    //    MUST be treated as UserKey: refused on Tier 2A, routed to Tier 2B with allowUserKey=true & allowUserKeyForRemoteApp=true!
+    const omittedXml = '<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ObjectName="OmittedDefault" />'
+    const omittedApplyCalls: Record<string, unknown>[] = []
+    const createSessionOmitted = vi.fn(async () => ({
+      sessionId: 'OpaqueOmittedSession_1234567',
+      expiresAtUtc: new Date(Date.now() + 60_000).toISOString(),
+      rdpHost: 'rds-r2.corp.local',
+      rdpPort: 3389,
+      remoteAppAlias: 'VariaSsisHost',
+      pipeName: 'Varia.SsisRemoteHost.RemoteWinForms'
+    }))
+
+    const omittedClient = new RemoteWinFormsClient({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-omit',
+          canonicalRoot: '/Users/dev/etl',
+          canonicalPath: '/Users/dev/etl/Omitted.dtsx',
+          relativePath: 'Omitted.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }),
+        invokeBackend: vi.fn(async (method: string, params: Record<string, unknown>) => {
+          if (method === 'ssisStudio.readPackageXml') {
+            return { packageName: 'Omitted', cleanGitMode: true, packageXml: omittedXml }
+          }
+          if (method === 'ssisStudio.applyPackageXml') {
+            omittedApplyCalls.push(params)
+            return { saved: true, executableCount: 1, protectionLevel: 'EncryptSensitiveWithUserKey' }
+          }
+          throw new Error(`Unexpected method: ${method}`)
+        }) as never,
+        updatePackageMetadata: vi.fn()
+      },
+      trust: { isTrusted: async () => true },
+      router,
+      registry: {
+        getProfileView: () => undefined,
+        createRemoteAppSession: createSessionOmitted,
+        awaitRemoteAppSession: async () => ({ changed: true, cancelled: false, dialogResult: 'OK', updatedXml: omittedXml })
+      },
+      platform: 'darwin',
+      tempRootDir: tempRoot,
+      rdpGraceUnlinkMs: 5000,
+      spawnRdpClient: () => {
+        const p = new EventEmitter() as RdpProcessLike & EventEmitter
+        queueMicrotask(() => p.emit('exit', 0))
+        return p
+      }
+    })
+
+    await expect(omittedClient.open({
+      packageId: 'pkg-omit',
+      targetKind: 'task',
+      taskName: 'CustomTask',
+      targetId: 'remote:rds-r2-host',
+      mode: 'embedded-stream'
+    })).rejects.toMatchObject({ code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL' })
+
+    const omittedAutoRes = await omittedClient.open({
+      packageId: 'pkg-omit',
+      targetKind: 'task',
+      taskName: 'CustomTask',
+      targetId: 'remote:rds-r2-host',
+      mode: 'auto'
+    })
+    expect(omittedAutoRes.supported).toBe(true)
+    expect(omittedAutoRes.mode).toBe('rdp-remoteapp')
+    expect(openWinFormsSpy).not.toHaveBeenCalled()
+    expect(createSessionOmitted).toHaveBeenCalledWith('rds-r2-host', expect.objectContaining({ allowUserKey: true }))
+    expect(omittedApplyCalls[0]?.allowUserKeyForRemoteApp).toBe(true)
+    await omittedClient.cleanupAll()
+
+    // 2b. Empty/whitespace Salt="" on <EncryptedData> MUST be treated as saltless DPAPI (matching C# string.IsNullOrWhiteSpace):
+    const emptySaltXml = '<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ProtectionLevel="2"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#" Salt="   "><CipherData><CipherValue>DPAPI_EMPTY_SALT</CipherValue></CipherData></EncryptedData></DTS:Executable>'
+    const emptySaltClient = new RemoteWinFormsClient({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-empty-salt',
+          canonicalRoot: '/Users/dev/etl',
+          canonicalPath: '/Users/dev/etl/EmptySalt.dtsx',
+          relativePath: 'EmptySalt.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }),
+        invokeBackend: vi.fn(async () => ({
+          packageName: 'EmptySalt',
+          protectionLevel: 'EncryptSensitiveWithPassword',
+          cleanGitMode: true,
+          packageXml: emptySaltXml
+        })) as never,
+        updatePackageMetadata: vi.fn()
+      },
+      trust: { isTrusted: async () => true },
+      router,
+      registry: {
+        getProfileView: () => undefined,
+        createRemoteAppSession: vi.fn(),
+        awaitRemoteAppSession: vi.fn()
+      },
+      platform: 'darwin'
+    })
+    await expect(emptySaltClient.open({
+      packageId: 'pkg-empty-salt',
+      targetKind: 'task',
+      taskName: 'CustomTask',
+      targetId: 'remote:rds-r2-host',
+      mode: 'embedded-stream'
+    })).rejects.toMatchObject({ code: 'SSIS_UNSUPPORTED_PROTECTION_LEVEL' })
+    await emptySaltClient.cleanupAll()
+
+    // 3. Renderer modal event bootstrap from null (when SsisWinFormsService routes into Tier 2A or Tier 2B):
+    const readyEv: SsisRemoteWinFormsEvent = {
+      type: 'winforms.sessionReady',
+      sessionId: 'sess-boot-2a',
+      mode: 'embedded-stream',
+      targetLabel: 'Remote: WIN-2A',
+      targetName: 'Execute SQL Task',
+      width: 1024,
+      height: 768,
+      dpi: 96,
+      dpiScale: 1,
+      virtualOriginX: 0,
+      virtualOriginY: 0,
+      hostDesktopVisibleWarning: 'Visible on host desktop.'
+    }
+    const boot2A = bootstrapRemoteWinFormsSessionFromEvent(readyEv)
+    expect(boot2A).not.toBeNull()
+    expect(boot2A?.mode).toBe('embedded-stream')
+    expect(boot2A?.status).toBe('streaming')
+    expect(boot2A?.targetLabel).toBe('Remote: WIN-2A')
+    expect(boot2A?.width).toBe(1024)
+
+    // applyRemoteWinFormsEvent on existing session updates mode when winforms.sessionReady resolves mode!
+    const existingAuto: RemoteWinFormsSessionView = {
+      ...boot2A!,
+      mode: 'rdp-remoteapp',
+      status: 'connecting'
+    }
+    const transitioned = applyRemoteWinFormsEvent(existingAuto, readyEv)
+    expect(transitioned?.mode).toBe('embedded-stream')
+    expect(transitioned?.status).toBe('streaming')
+
+    const launchedEv: SsisRemoteWinFormsEvent = {
+      type: 'winforms.remoteAppLaunched',
+      sessionId: 'sess-boot-2b',
+      rdpHost: 'rds-2b.corp.local',
+      rdpPort: 3389,
+      remoteAppAlias: 'VariaSsisHost',
+      expiresAtUtc: new Date(Date.now() + 60_000).toISOString(),
+      clientCommand: 'Windows App'
+    }
+    const boot2B = bootstrapRemoteWinFormsSessionFromEvent(launchedEv)
+    expect(boot2B).not.toBeNull()
+    expect(boot2B?.mode).toBe('rdp-remoteapp')
+    expect(boot2B?.status).toBe('remoteapp-waiting')
+    expect(boot2B?.rdpHost).toBe('rds-2b.corp.local')
+    expect(boot2B?.rdpClientCommand).toBe('Windows App')
+
+    // Non-bootstrap events (e.g., frame/closed) return null when no session is mounted.
+    expect(bootstrapRemoteWinFormsSessionFromEvent({
+      type: 'winforms.sessionClosed',
+      sessionId: 'sess-missing',
+      changed: false,
+      cancelled: true,
+      dialogResult: 'Cancel'
+    })).toBeNull()
   })
 })

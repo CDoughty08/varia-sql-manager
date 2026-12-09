@@ -38,10 +38,10 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
   private willExecute = new Emitter<CommandEvent>()
   private didExecute = new Emitter<CommandEvent>()
   private handlersChanged = new Emitter<void>()
-  private readonly state: () => ContextKeys
+  private readonly state: (workspace?: WorkspaceId) => ContextKeys
   private readonly modalOpen: () => boolean
   private readonly workspace?: () => WorkspaceId
-  constructor(options: { state?: () => ContextKeys; modalOpen?: () => boolean; workspace?: () => WorkspaceId } = {}) {
+  constructor(options: { state?: (workspace?: WorkspaceId) => ContextKeys; modalOpen?: () => boolean; workspace?: () => WorkspaceId } = {}) {
     super({ error: '' })
     this.state = options.state ?? (() => unknownState)
     this.modalOpen = options.modalOpen ?? (() => false)
@@ -100,9 +100,9 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
   }
   /** The keys a command's precondition reads: the workbench's, with those its menu target stands in (`CommandArgs.state`). */
   private stateFor(args: CommandArgs | undefined): ContextKeys {
-    const base = this.state()
-    const merged = args?.state ? { ...base, ...args.state } : base
     const effectiveWorkspace = args?.state?.activeWorkspace ?? this.workspace?.()
+    const base = this.state(effectiveWorkspace)
+    const merged = args?.state ? { ...base, ...args.state } : base
     return effectiveWorkspace && effectiveWorkspace !== merged.activeWorkspace
       ? { ...merged, activeWorkspace: effectiveWorkspace }
       : merged

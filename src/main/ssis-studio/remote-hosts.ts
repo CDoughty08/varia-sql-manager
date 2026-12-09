@@ -1067,6 +1067,7 @@ export class RemoteHostRegistry {
       readonly targetBand: string
       readonly packageXmlBase64: string
       readonly packagePassword?: string
+      readonly allowUserKey?: boolean
       readonly taskId?: string
       readonly taskRefId?: string
       readonly taskName?: string
