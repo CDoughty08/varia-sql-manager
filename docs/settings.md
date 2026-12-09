@@ -2,7 +2,7 @@
 
 <!-- Generated from src/shared/settings/. Regenerate with: npx vitest run tests/settings-catalog.test.ts -u -->
 
-Tools › Options. Every setting is declared once in `src/shared/settings/` (pages in `pages.ts`, one file per area,
+Settings are edited in Tools › Options. Every setting is declared once in `src/shared/settings/` (pages in `pages.ts`, one file per area,
 aggregated by `catalog.ts`); defaults, bounds and the zod schemas main and the renderer validate with are built from
 those declarations.
 
@@ -181,7 +181,7 @@ The query window's status bar: where it is, and what it shows. A property grid: 
 | `textEditor.statusBar.showLogin` | Include login name | Boolean | True | All | At once | Include login information on the status bar: the login and session id, `login (SPID)`, of the query's last execution. |
 | `textEditor.statusBar.showRowCount` | Include row count | Boolean | True | All | At once | Include count of returned rows on the query window status bar. Without that bar the results head shows the rows. Greyed while `textEditor.statusBar.queryWindow` is False. |
 | `textEditor.statusBar.showServer` | Include server name | Boolean | True | All | At once | Include server name on the status bar, with the server's major and minor version. |
-| `textEditor.statusBar.queryWindow` | Show query window status bar | Boolean | False | All | At once | Shows the classic status bar in the query window, below or above the query (Status bar location), with the query's state, server, login, database, time and rows. Without it the window's status bar shows the active query's server, login and database, and the results head how its last execution went, its time and its rows. This option will be removed in a later release. |
+| `textEditor.statusBar.queryWindow` | Show query window status bar | Boolean | False | All | At once | Shows a status bar in the query window, below or above the query (Status bar location), with the query's state, server, login, database, time and rows. Without it the window's status bar shows the active query's server, login and database, and the results head how its last execution went, its time and its rows. This option will be removed in a later release. |
 | `textEditor.statusBar.location` | Status bar location | One of `bottom` (Bottom), `top` (Top) | Bottom | All | At once | Select the location of the status bar for the editor: below the query text, or above it. Greyed while `textEditor.statusBar.queryWindow` is False. |
 
 ### Text Editor › Transact-SQL › General

@@ -75,7 +75,7 @@ export function renderSettingsDocs(): string {
 
 <!-- Generated from src/shared/settings/. Regenerate with: npx vitest run tests/settings-catalog.test.ts -u -->
 
-Tools › Options. Every setting is declared once in \`src/shared/settings/\` (pages in \`pages.ts\`, one file per area,
+Settings are edited in Tools › Options. Every setting is declared once in \`src/shared/settings/\` (pages in \`pages.ts\`, one file per area,
 aggregated by \`catalog.ts\`); defaults, bounds and the zod schemas main and the renderer validate with are built from
 those declarations.
 

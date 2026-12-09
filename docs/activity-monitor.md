@@ -100,8 +100,8 @@ A chosen value the facets no longer list stays in its funnel, ticked, with a cou
 | Stop Job | `activity.stopJob` | — | — |
 | Close Activity Monitor | `activity.close` | Shift+Escape | ⇧⎋ |
 
-On Windows and Linux, Ctrl+Alt+letter is AltGr, which types characters on many layouts (Polish ą among them), so Activity
-Monitor has no key there; macOS has ⌥⌘A.
+On Windows and Linux, Ctrl+Alt+A would be AltGr+A, which types characters on many layouts (Polish ą among them), so
+Activity Monitor has no key there; macOS has ⌥⌘A.
 
 ## Sampling
 
@@ -275,14 +275,14 @@ Probe `activity.sessions`; key `sessionId` (with `loginTime` for rates); at most
 | Physical I/O (MB) | `physicalIoMb` | decimal | MB | Yes | Pages read and written since login, in MB (cumulative). |
 | Logical Reads/s | `logicalReadsRate` | decimal | /s | Yes | Logical reads per second over the interval, counted as CPU (ms/s) is. |
 | Memory Use (KB) | `memoryKb` | bigint | KB | Yes | memory_usage pages, in KB. |
-| Open Transactions | `openTransactions` | int | count | Yes | The session's open transactions, so an idle session holding a transaction counts. |
+| Open Transactions | `openTransactions` | int | count | Yes | The session's open transactions, so an idle session holding a transaction shows it. |
 | Elapsed (s) | `elapsedSeconds` | decimal | s | Yes | How long the current request has run. |
 | Host Name | `hostName` | text | — | Yes | host_name. |
 | Net Address | `netAddress` | text | — |  | client_net_address. |
 | Login Time | `loginTime` | datetime | — |  | login_time; with the session id it identifies the session. |
 | Last Request Start Time | `lastRequestStart` | datetime | — |  | last_request_start_time. |
 | Request ID | `requestId` | text | — |  | The lowest request id, with "+n" for more MARS requests. |
-| DOP | `dop` | int | count |  | The request's degree of parallelism, on the request's one row. |
+| DOP | `dop` | int | count |  | The request's degree of parallelism; a parallel request stays one row. |
 | Workload Group | `workloadGroup` | text | — |  | The Resource Governor workload group. |
 | Original Login | `originalLogin` | text | — |  | original_login_name. |
 | Interface | `interface` | text | — |  | client_interface_name. |

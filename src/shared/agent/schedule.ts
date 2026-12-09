@@ -289,7 +289,7 @@ export const scheduleText = {
   nameTooLong: `A name holds at most ${agentLimits.nameChars} characters.`,
   noDays: 'Choose at least one day of the week.',
   interval: (unit: string, most: number) => `Every how many ${unit}: a whole number from 1 to ${most}.`,
-  beyondUsual: (unit: string, most: number) => `More than ${most} ${unit} is unusual here; SQL Server Agent accepts it and runs it as set.`,
+  beyondUsual: (unit: string, most: number) => `More than ${most} ${unit} is outside the usual range; SQL Server Agent accepts it and runs it as set.`,
   endBeforeStartHidden: (end: string) => `This schedule's end date (${end}, set outside Varia) is before its start date; SQL Server Agent refuses that. Choose an earlier start date.`,
   seconds: 'Every n seconds: at least 10 (SQL Server Agent\'s smallest interval).',
   monthDay: 'A day of the month from 1 to 31.',
