@@ -99,7 +99,7 @@ function ExplorerMenuButton() {
   })
   const ref = useCallback((element: HTMLButtonElement | null) => { button.current = element; register(element) }, [register])
   const menuFor = useServiceSnapshot(menus.menuFor)
-  return <button type="button" ref={ref} className="icon-button pane-menu" aria-label="Object Explorer panel menu"
+  return <button type="button" ref={ref} className="icon-button pane-menu" data-pane-workspace="sql" aria-label="Object Explorer panel menu"
     aria-haspopup="menu" aria-expanded={!!menuFor && menuFor === button.current} title="More Object Explorer actions and panel menu"
     onClick={event => { menus.openForElement(event.currentTarget, { keyboard: event.detail === 0 }) }}><Icon name="ellipsis" /></button>
 }

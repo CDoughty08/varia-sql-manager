@@ -1082,7 +1082,7 @@ describe('window focus checks', () => {
 
   it('wires registerMonacoWindow and watchExternalChanges into workbench attachWindow before reducedMotion', () => {
     const workbench = readFileSync('src/renderer/src/core/workbench.ts', 'utf8')
-    expect(workbench).toMatch(/attachWindow: target => \{\s+const attached = \[[^\]]*registerMonacoWindow\(target\)[^\]]*watchExternalChanges\(target, files, \(\) => settings\.get\('environment\.documents\.detectExternalChanges'\)\)[^\]]*reducedMotion\.watch\(target\)\]/)
+    expect(workbench).toMatch(/attachWindow: \(?target[^)]*\)? => \{\s+const attached = \[[^\]]*registerMonacoWindow\(target\)[^\]]*watchExternalChanges\(target, files, \(\) => settings\.get\('environment\.documents\.detectExternalChanges'\)\)[^\]]*reducedMotion\.watch\(target\)\]/)
   })
 })
 

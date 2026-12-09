@@ -22,6 +22,7 @@ export interface ColumnLineagePanelProps {
   readonly propagationPlan?: SsisSchemaPropagationPlanDto | null
   readonly onOpenPropagationDrawer?: () => void
   readonly onDismissPropagationBanner?: () => void
+  readonly width?: number
 }
 
 function hopBadgeLabel(hopKind: SsisLineageHopDto['hopKind']): string {
@@ -59,7 +60,8 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
   onFocusComponent,
   propagationPlan,
   onOpenPropagationDrawer,
-  onDismissPropagationBanner
+  onDismissPropagationBanner,
+  width
 }: ColumnLineagePanelProps) {
   const [filter, setFilter] = useState('')
   const [panelTab, setPanelTab] = useState<'lineage' | 'diagnostics'>('lineage')
@@ -124,7 +126,11 @@ const ColumnLineagePanel = memo(function ColumnLineagePanel({
   const errorCount = diagnostics.filter(d => d.severity === 'error').length
   const warnCount = diagnostics.filter(d => d.severity === 'warning').length
 
-  return <aside className="ssis-lineage-panel" aria-label="Column Lineage Inspector">
+  return <aside
+    className="ssis-lineage-panel"
+    aria-label="Column Lineage Inspector"
+    style={width !== undefined ? { width: `${width}px` } : undefined}
+  >
     <div className="ssis-lineage-header">
       <div className="ssis-lineage-tabs" role="tablist" aria-label="Data Flow inspector tabs">
         <button
