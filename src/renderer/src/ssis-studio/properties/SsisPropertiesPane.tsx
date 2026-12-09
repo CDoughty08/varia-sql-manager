@@ -40,6 +40,7 @@ import {
 import SsisProjectPasswordModal from './SsisProjectPasswordModal'
 import SsisPropertiesObjectPicker from './SsisPropertiesObjectPicker'
 import SsisPropertyGrid from './SsisPropertyGrid'
+import './ssis-properties.css'
 
 function isPasswordProtection(level: SsisProtectionLevel): boolean {
   return level === 'EncryptSensitiveWithPassword' || level === 'EncryptAllWithPassword'

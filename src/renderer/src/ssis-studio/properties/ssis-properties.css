@@ -638,3 +638,154 @@
   line-height: var(--varia-line-xs);
   color: var(--varia-descriptionForeground);
 }
+
+
+/* Outer docked Properties pane chrome (40px header, 36px object picker, flex grid body, fixed 28px footer) */
+.ssis-properties-pane {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--varia-sideBar-background);
+  color: var(--varia-sideBar-foreground);
+  outline: none;
+}
+
+.ssis-props-header {
+  flex: none;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  padding: 0 var(--varia-space-2);
+  border-bottom: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBarSectionHeader-background);
+}
+
+.ssis-props-header-title {
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  min-width: 0;
+  font-size: var(--varia-size-sm);
+  color: var(--varia-sideBarTitle-foreground);
+}
+
+.ssis-props-picker {
+  flex: none;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  padding: 0 var(--varia-space-2);
+  border-bottom: 1px solid var(--varia-sideBarSectionHeader-border);
+  background: var(--varia-sideBar-background);
+}
+
+.ssis-props-picker-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--varia-icon-foreground);
+}
+
+.ssis-props-picker-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--varia-control);
+  font-size: var(--varia-size-sm);
+}
+
+.ssis-props-picker-action {
+  flex: none;
+  height: var(--varia-control);
+  padding: 0 var(--varia-space-2);
+  font-size: var(--varia-size-xs);
+}
+
+.ssis-props-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ssis-properties-empty,
+.ssis-column-lineage-empty {
+  flex: 1 1 auto;
+}
+
+.ssis-props-footer {
+  flex: none;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--varia-space-2);
+  padding: 0 var(--varia-space-2);
+  border-top: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBarSectionHeader-background);
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+
+.ssis-props-footer-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ssis-props-footer-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+}
+
+.ssis-props-footer-btn {
+  height: 20px;
+  padding: 0 var(--varia-space-2);
+  font-size: var(--varia-size-xs);
+}
+
+/* Outer docked Column Lineage pane wrapper (fills right Dockview group cleanly) */
+.ssis-column-lineage-pane {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--varia-sideBar-background);
+  overflow: hidden;
+}
+
+.ssis-column-lineage-pane > .ssis-lineage-panel {
+  width: 100%;
+  height: 100%;
+  border-left: none;
+}
+
+/* Clickable Protection Level pill in Project.params toolbar */
+.ssis-protection-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.ssis-protection-pill-btn:hover {
+  filter: brightness(1.08);
+}
+
+.ssis-protection-pill-btn:focus-visible {
+  outline: 1px solid var(--varia-focusBorder);
+  outline-offset: 1px;
+}

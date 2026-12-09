@@ -3,6 +3,7 @@
 import { useServiceSelector, useWorkbench } from '../../core/WorkbenchContext'
 import EmptyState from '../../kit/EmptyState'
 import ColumnLineagePanel from '../canvas/ColumnLineagePanel'
+import './ssis-properties.css'
 
 export default function SsisColumnLineagePane() {
   const { ssisDocuments } = useWorkbench()

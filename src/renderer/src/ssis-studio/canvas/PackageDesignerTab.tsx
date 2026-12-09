@@ -4,7 +4,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   toolboxItemForKind,
   type SsisCanvasLayoutDto,
-  type SsisConstraintValue,
   type SsisEventHandlerDto,
   type SsisExecutableDto,
   type SsisExecutableKind,
@@ -2852,7 +2851,8 @@ export default function PackageDesignerTab({
       editExecutable: id => propSourceStateRef.current.openExecutableEditor(id, { forceModal: true }),
       editConstraint: id => propSourceStateRef.current.openConstraintEditor(id)
     })
-    return ssisDocuments.properties.registerLiveSource(source)
+    const disp = ssisDocuments.properties.registerLiveSource(source)
+    return () => disp.dispose()
   }, [ssisDocuments, packageId, projectId, durableSession, durableStore, scheduleLayoutSave])
 
   const resolveCanvasPropertyTarget = useCallback((nodeId?: string, constraintId?: string): SsisPropertyTarget | null => {
