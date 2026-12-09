@@ -76,7 +76,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   private readonly openingScriptKeys = new Map<string, Promise<SsisDocument | undefined>>()
   private openEpoch = 0
   private diffCounter = 1
-  private prevSolutionKey = ''
+  private prevSolutionIds = new Set<string>()
   private disposed = false
 
   constructor(private readonly deps: SsisDocumentServiceDeps) {
@@ -90,11 +90,16 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     this.semanticDiff = stores.semanticDiff
     this.variables = stores.variables
 
-    const initialWs = ssisStudio.getSnapshot().workspace
-    this.prevSolutionKey = initialWs.kind === 'none' ? '' : `${initialWs.kind}:${initialWs.solutionId ?? ''}`
+    const initSnap = ssisStudio.getSnapshot()
+    const initWorkspaces = initSnap.workspaces?.length ? initSnap.workspaces : (initSnap.workspace.kind !== 'none' ? [initSnap.workspace] : [])
+    this.prevSolutionIds = new Set(initWorkspaces.map(w => w.solutionId ?? `${w.kind}:${w.name}`).filter(Boolean))
     this.unsubscribers.push(ssisStudio.subscribe(() => this.syncFromStudio()))
     if (ssisStudio.onDidDeactivate) {
       const disp = ssisStudio.onDidDeactivate(() => this.disposeAllSessions())
+      this.unsubscribers.push(() => disp.dispose())
+    }
+    if (ssisStudio.onSolutionClosed) {
+      const disp = ssisStudio.onSolutionClosed(() => { this.syncFromStudio() })
       this.unsubscribers.push(() => disp.dispose())
     }
   }
@@ -129,6 +134,12 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     if (!doc) return
     if (snap.activeId !== id) {
       this.publish({ ...snap, activeId: id })
+    }
+    const ownerSolId = doc.solutionId
+      ?? (doc.projectId ? this.deps.ssisStudio.solutionForProject?.(doc.projectId)?.solutionId : undefined)
+      ?? (doc.packageId ? this.deps.ssisStudio.solutionForPackage?.(doc.packageId)?.solutionId : undefined)
+    if (ownerSolId) {
+      this.deps.ssisStudio.setActiveSolution?.(ownerSolId)
     }
     if (doc.kind === 'package' && doc.packageId) {
       this.variables.followActivePackage({
@@ -277,7 +288,9 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
           ...(input.targetId ? { targetId: input.targetId } : {}),
           ...(input.kind ? { kind: input.kind } : {})
         })
-        const validProject = collectWorkspaceValidIds(this.deps.ssisStudio.getSnapshot().workspace).loadedProjectIds.has(input.projectId)
+        const studioSnap = this.deps.ssisStudio.getSnapshot()
+        const openWorkspaces = studioSnap.workspaces?.length ? studioSnap.workspaces : (studioSnap.workspace.kind !== 'none' ? [studioSnap.workspace] : [])
+        const validProject = collectWorkspaceValidIds(openWorkspaces).loadedProjectIds.has(input.projectId)
         if (this.disposed || epoch !== this.openEpoch || !validProject) {
           if (res.ok) {
             void this.deps.scriptApi?.closeScriptSession?.({ sessionId: res.value.sessionId }).catch(() => {})
@@ -531,22 +544,29 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   private syncFromStudio(): void {
     if (this.disposed) return
     const studioSnap = this.deps.ssisStudio.getSnapshot()
-    const ws = studioSnap.workspace
-    const nextSolutionKey = ws.kind === 'none' ? '' : `${ws.kind}:${ws.solutionId ?? ''}`
-    const workspaceCleared = ws.kind === 'none'
-    const solutionChanged = !workspaceCleared && this.prevSolutionKey !== '' && this.prevSolutionKey !== nextSolutionKey
-    this.prevSolutionKey = nextSolutionKey
-    if (solutionChanged || workspaceCleared) {
+    const workspaces = studioSnap.workspaces?.length
+      ? studioSnap.workspaces
+      : (studioSnap.workspace.kind !== 'none' ? [studioSnap.workspace] : [])
+    const workspaceCleared = workspaces.length === 0
+    const nextSolutionIds = new Set(workspaces.map(w => w.solutionId ?? `${w.kind}:${w.name}`).filter(Boolean))
+    // Complete replacement occurs only when ALL previous solutions disappeared while a brand-new set replaced them (e.g. legacy mode:'replace').
+    const solutionReplaced = !workspaceCleared
+      && this.prevSolutionIds.size > 0
+      && [...this.prevSolutionIds].every(id => !nextSolutionIds.has(id))
+    this.prevSolutionIds = nextSolutionIds
+    if (solutionReplaced || workspaceCleared) {
       this.openEpoch += 1
       this.openingScriptKeys.clear()
     }
 
-    const { loadedProjectIds, validPackageIds } = collectWorkspaceValidIds(ws)
+    const { solutionIds, loadedProjectIds, validPackageIds } = collectWorkspaceValidIds(workspaces)
 
-    // Propagate updated workspace/project trust into live ScriptSessionStore records.
-    for (const p of ws.projects) {
-      if (p.state === 'loaded') {
-        this.scripts.updateTrustForProject(p.id, p.trusted)
+    // Propagate updated workspace/project trust across ALL open solutions into live ScriptSessionStore records.
+    for (const ws of workspaces) {
+      for (const p of ws.projects) {
+        if (p.state === 'loaded') {
+          this.scripts.updateTrustForProject(p.id, p.trusted)
+        }
       }
     }
 
@@ -559,19 +579,26 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
         semanticDiff: this.semanticDiff,
         variables: this.variables
       },
-      { solutionChanged, workspaceCleared, loadedProjectIds, validPackageIds }
+      { solutionChanged: solutionReplaced, workspaceCleared, loadedProjectIds, validPackageIds }
     )
 
     const snap = this.getSnapshot()
     const nextSnap = reconcileSsisDocumentsForWorkspace(snap, {
-      solutionChanged,
+      solutionChanged: solutionReplaced,
       workspaceCleared,
+      solutionIds,
       loadedProjectIds,
       validPackageIds,
       hasDiff: diffId => this.semanticDiff.has(diffId),
       isDocDirty: doc => this.dirtyDocIdsFor(doc).length > 0
     })
     if (nextSnap) {
+      const keptIds = new Set(nextSnap.documents.map(doc => doc.id))
+      for (const removed of snap.documents) {
+        if (!keptIds.has(removed.id) && removed.kind === 'semanticDiff' && removed.diffId) {
+          this.semanticDiff.disposeDiff(removed.diffId)
+        }
+      }
       this.publish({ ...nextSnap, busy: this.openingScriptKeys.size > 0 })
     } else if (snap.busy !== (this.openingScriptKeys.size > 0)) {
       this.publish({ ...snap, busy: this.openingScriptKeys.size > 0 })

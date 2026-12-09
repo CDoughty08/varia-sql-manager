@@ -25,6 +25,14 @@ import {
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import SsisComponentIcon from '../SsisComponentIcon'
+import {
+  activeWorkspacesFromSnapshot,
+  blueprintsForSolution,
+  projectByIdInWorkspaces,
+  sharedScriptsForSolution,
+  solutionForPackage,
+  solutionForProject
+} from '../services/workspace-collection'
 import type { SsisCanvasTarget } from '../../menus/targets'
 import { useMenuTarget } from '../../menus/useMenuTarget'
 import type { Camera } from '../../plans/geometry'
@@ -166,12 +174,18 @@ export default function DataFlowView({
     () => (durableStore ? durableStore.ensure(packageGraph.packageId, packageGraph.packageName, packageGraph.projectId) : null),
     [durableStore, packageGraph.packageId, packageGraph.packageName, packageGraph.projectId]
   )
+  const ownerSolution = useServiceSelector(ssisStudio, s => {
+    const wsList = activeWorkspacesFromSnapshot(s)
+    return (packageGraph.projectId ? solutionForProject(wsList, packageGraph.projectId) : undefined)
+      ?? solutionForPackage(wsList, packageGraph.packageId)
+      ?? s.workspace
+  })
   const ownerProject = useServiceSelector(ssisStudio, s => (
-    packageGraph.projectId ? s.workspace.projects.find(p => p.id === packageGraph.projectId) : undefined
+    packageGraph.projectId ? projectByIdInWorkspaces(activeWorkspacesFromSnapshot(s), packageGraph.projectId) : undefined
   ))
-  const workspaceTrustedGlobal = useServiceSelector(ssisStudio, s => s.workspace.trusted)
-  const hostSupported = useServiceSelector(ssisStudio, s => s.workspace.hostState.supported)
-  const solutionId = useServiceSelector(ssisStudio, s => s.workspace.solutionId)
+  const workspaceTrustedGlobal = ownerSolution.trusted
+  const hostSupported = ownerSolution.hostState.supported
+  const solutionId = ownerSolution.solutionId
   const pathRowCounts = useServiceSelector(ssisStudio, s => s.executionsByPackage[packageGraph.packageId]?.pathRowCounts)
   const attachedViewersSlice = useServiceSelector(ssisStudio, s => s.attachedViewersByPackage[packageGraph.packageId])
   const perfSnapshot = useServiceSelector(ssisStudio, s => s.perfByPackage[packageGraph.packageId] ?? null)
@@ -183,8 +197,8 @@ export default function DataFlowView({
   const extensionsTargetKey = useServiceSelector(ssisStudio, s => s.extensionsTargetKey)
   const extensionsLoading = useServiceSelector(ssisStudio, s => s.extensionsLoading)
   const extensionsError = useServiceSelector(ssisStudio, s => s.extensionsError)
-  const sharedScripts = useServiceSelector(ssisStudio, s => s.sharedScripts)
-  const blueprints = useServiceSelector(ssisStudio, s => s.blueprints)
+  const sharedScripts = useServiceSelector(ssisStudio, s => sharedScriptsForSolution(s, solutionId))
+  const blueprints = useServiceSelector(ssisStudio, s => blueprintsForSolution(s, solutionId))
   const connectionsByProject = useServiceSelector(ssisStudio, s => s.connectionsByProject)
   const studioBusy = useServiceSelector(ssisStudio, s => s.busy)
 

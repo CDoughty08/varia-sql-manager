@@ -5,6 +5,9 @@ import { TreeIndent } from './SolutionTreeRows'
 
 export function SharedScriptsSection({
   entries,
+  rootId,
+  baseDepth = 0,
+  folderKey = 'folder:shared-scripts',
   expanded,
   selectedNodeKey,
   tabIndexFor,
@@ -13,6 +16,9 @@ export function SharedScriptsSection({
   onOpenSharedEntry
 }: {
   readonly entries: readonly SsisSharedScriptIndexEntry[]
+  readonly rootId?: string
+  readonly baseDepth?: number
+  readonly folderKey?: string
   readonly expanded: boolean
   readonly selectedNodeKey: string | null
   readonly tabIndexFor: (key: string) => number
@@ -20,13 +26,13 @@ export function SharedScriptsSection({
   readonly onToggleNode: (key: string) => void
   readonly onOpenSharedEntry: (entry: SsisSharedScriptIndexEntry) => void
 }) {
-  const folderKey = 'folder:shared-scripts'
   return <div className="ssis-tree-group ssis-shared-scripts-group" role="group">
     <div
       className={`ssis-tree-row ssis-shared-scripts-header${selectedNodeKey === folderKey ? ' is-selected' : ''}`}
       role="treeitem"
       tabIndex={tabIndexFor(folderKey)}
       data-ssis-node-key={folderKey}
+      {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
       aria-expanded={expanded}
       aria-selected={selectedNodeKey === folderKey}
       data-ssis-node-kind="folder"
@@ -34,6 +40,7 @@ export function SharedScriptsSection({
       title="Linked Shared Scripts (shared-scripts/)"
       onClick={() => { onSelectNode(folderKey); onToggleNode(folderKey) }}
     >
+      <TreeIndent depth={baseDepth} />
       <span className="ssis-tree-tw" aria-hidden="true">
         <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
       </span>
@@ -44,13 +51,14 @@ export function SharedScriptsSection({
       <span className="ssis-tree-meta">{entries.length}</span>
     </div>
     {expanded && entries.map(entry => {
-      const key = `shared-script:${entry.sourcePath}`
+      const key = rootId ? `shared-script:${rootId}:${entry.sourcePath}` : `shared-script:${entry.sourcePath}`
       return <div
         key={key}
         className={`ssis-tree-row ssis-shared-script-row${selectedNodeKey === key ? ' is-selected' : ''}`}
         role="treeitem"
         tabIndex={tabIndexFor(key)}
         data-ssis-node-key={key}
+        {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
         aria-selected={selectedNodeKey === key}
         data-ssis-node-kind="script"
         data-ssis-relative-path={entry.sourcePath}
@@ -58,7 +66,7 @@ export function SharedScriptsSection({
         onClick={() => onSelectNode(key)}
         onDoubleClick={() => onOpenSharedEntry(entry)}
       >
-        <TreeIndent depth={1} />
+        <TreeIndent depth={baseDepth + 1} />
         <span className="ssis-tree-tw" aria-hidden="true" />
         <span className="ssis-tree-ico is-shared-script" aria-hidden="true"><Icon name="references" /></span>
         <span className="ssis-tree-lbl">{entry.name}</span>
@@ -83,6 +91,9 @@ export function SharedScriptsSection({
 
 export function BlueprintsSection({
   blueprints,
+  rootId,
+  baseDepth = 0,
+  folderKey = 'folder:blueprints',
   expanded,
   selectedNodeKey,
   tabIndexFor,
@@ -93,6 +104,9 @@ export function BlueprintsSection({
   onCheckBlueprintUpdates
 }: {
   readonly blueprints: readonly SsisBlueprintSummaryView[]
+  readonly rootId?: string
+  readonly baseDepth?: number
+  readonly folderKey?: string
   readonly expanded: boolean
   readonly selectedNodeKey: string | null
   readonly tabIndexFor: (key: string) => number
@@ -102,13 +116,13 @@ export function BlueprintsSection({
   readonly onDeleteBlueprint: (name: string) => void
   readonly onCheckBlueprintUpdates: (filter?: { readonly packageId?: string; readonly blueprintName?: string }) => void
 }) {
-  const folderKey = 'folder:blueprints'
   return <div className="ssis-tree-group ssis-blueprints-group" role="group" aria-label="Blueprints">
     <div
       className={`ssis-tree-row ssis-blueprints-header${selectedNodeKey === folderKey ? ' is-selected' : ''}`}
       role="treeitem"
       tabIndex={tabIndexFor(folderKey)}
       data-ssis-node-key={folderKey}
+      {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
       aria-expanded={expanded}
       aria-selected={selectedNodeKey === folderKey}
       data-ssis-node-kind="folder"
@@ -116,6 +130,7 @@ export function BlueprintsSection({
       title="Cross-Project Control Flow & Data Flow Blueprints (blueprints/)"
       onClick={() => { onSelectNode(folderKey); onToggleNode(folderKey) }}
     >
+      <TreeIndent depth={baseDepth} />
       <span className="ssis-tree-tw" aria-hidden="true">
         <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
       </span>
@@ -137,7 +152,7 @@ export function BlueprintsSection({
       </span>
     </div>
     {expanded && blueprints.map(bp => {
-      const key = `blueprint:${bp.name}`
+      const key = rootId ? `blueprint:${rootId}:${bp.name}` : `blueprint:${bp.name}`
       const slotTotal = bp.slots.connections.length
         + bp.slots.parameters.length
         + bp.slots.variables.length
@@ -148,6 +163,7 @@ export function BlueprintsSection({
         role="treeitem"
         tabIndex={tabIndexFor(key)}
         data-ssis-node-key={key}
+        {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
         aria-selected={selectedNodeKey === key}
         data-ssis-node-kind="blueprint"
         data-ssis-blueprint-name={bp.name}
@@ -155,7 +171,7 @@ export function BlueprintsSection({
         onClick={() => onSelectNode(key)}
         onDoubleClick={() => onInsertBlueprint(bp)}
       >
-        <TreeIndent depth={1} />
+        <TreeIndent depth={baseDepth + 1} />
         <span className="ssis-tree-tw" aria-hidden="true" />
         <span className="ssis-tree-ico is-blueprint-item" aria-hidden="true">
           <Icon name={bp.kind === 'controlFlow' ? 'ssis-controlflow' : 'ssis-dataflow'} />

@@ -1,0 +1,491 @@
+import type {
+  SsisBlueprintCheckUpdatesInput,
+  SsisBlueprintCheckUpdatesResult,
+  SsisBlueprintDeleteInput,
+  SsisBlueprintDeleteResult,
+  SsisBlueprintGetResult,
+  SsisBlueprintInstantiateInput,
+  SsisBlueprintInstantiateResult,
+  SsisBlueprintPreviewReapplyInput,
+  SsisBlueprintPreviewReapplyResult,
+  SsisBlueprintReapplyInput,
+  SsisBlueprintReapplyResult,
+  SsisBlueprintSaveInput,
+  SsisBlueprintSaveResult,
+  SsisBlueprintSummaryView,
+  SsisInsertSharedScriptInput,
+  SsisInsertSharedScriptResult
+} from '../../../../shared/ssis-studio/blueprints'
+import type {
+  SsisBuildIspacInput,
+  SsisBuildIspacView,
+  SsisDeployProjectInput,
+  SsisDeployProjectView,
+  SsisDiffDeployInput,
+  SsisDiffDeployView,
+  SsisImportProjectInput,
+  SsisImportProjectView,
+  SsisListCatalogInput,
+  SsisPickedIspacFile
+} from '../../../../shared/ssis-studio/deploy'
+import type {
+  SsisScriptDetachInput,
+  SsisScriptDetachView,
+  SsisScriptScanContractInput,
+  SsisScriptScanContractView,
+  SsisScriptUpdateBindingsInput,
+  SsisScriptUpdateBindingsView,
+  SsisSharedScriptIndexEntry
+} from '../../../../shared/ssis-studio/scripts'
+import type {
+  SsisFindReferencesInput,
+  SsisSearchCategory,
+  SsisSearchJumpTarget,
+  SsisSolutionSearchInput,
+  SsisSolutionSearchMatch,
+  SsisSolutionSearchResult,
+  SsisSymbolKind
+} from '../../../../shared/ssis-studio/search'
+import { unwrap, type SsisServiceHost } from './types'
+import { activeWorkspacesFromSnapshot, allProjectsOf, solutionKeyOf } from './workspace-collection'
+
+/**
+ * Coordinates multi-solution Search & Find References, per-solution Shared Scripts & Blueprints,
+ * and Build/Deploy/Import workflows.
+ */
+export class SsisSearchAndLibrariesController {
+  private searchSeq = 0
+  private activeSearchRequestId: string | null = null
+  private navigationSeq = 0
+
+  constructor(private readonly host: SsisServiceHost) {}
+
+  cancelActiveSearch(): void {
+    if (this.activeSearchRequestId) {
+      void this.host.cancelRequest(this.activeSearchRequestId)
+      this.activeSearchRequestId = null
+    }
+  }
+
+  openDeployModal(projectId?: string, solutionId?: string): void {
+    this.host.workspace?.switchTo('ssis')
+    const snap = this.host.getSnapshot()
+    const targetWs = solutionId ? this.host.solutionById(solutionId) : snap.workspace
+    const projects = targetWs && targetWs.kind !== 'none'
+      ? targetWs.projects
+      : allProjectsOf(activeWorkspacesFromSnapshot(snap))
+    const resolved = projectId
+      ?? projects.find(p => p.state === 'loaded' && p.startup)?.id
+      ?? projects.find(p => p.state === 'loaded')?.id
+      ?? allProjectsOf(activeWorkspacesFromSnapshot(snap)).find(p => p.state === 'loaded')?.id
+      ?? null
+    this.host.patch({ deployModalOpen: true, deployModalProjectId: resolved, error: '' })
+  }
+
+  closeDeployModal(): void {
+    this.host.patch({ deployModalOpen: false, deployModalProjectId: null })
+  }
+
+  openImportModal(): void {
+    this.host.workspace?.switchTo('ssis')
+    this.host.patch({ importModalOpen: true, error: '' })
+  }
+
+  closeImportModal(): void {
+    this.host.setStagedLaunchIspac(null)
+    this.host.patch({ importModalOpen: false })
+  }
+
+  async buildIspac(input: SsisBuildIspacInput): Promise<SsisBuildIspacView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.buildIspac) throw new Error('SSIS .ispac builder is unavailable in this session.')
+    return unwrap(await ssis.buildIspac(input))
+  }
+
+  async listCatalog(input: SsisListCatalogInput): Promise<SsisDiffDeployView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.listCatalog) throw new Error('SSISDB catalog browser is unavailable in this session.')
+    return unwrap(await ssis.listCatalog(input))
+  }
+
+  async diffDeploy(input: SsisDiffDeployInput): Promise<SsisDiffDeployView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.diffDeploy) throw new Error('Pre-Deploy Diff is unavailable in this session.')
+    return unwrap(await ssis.diffDeploy(input))
+  }
+
+  async deployProject(input: SsisDeployProjectInput): Promise<SsisDeployProjectView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.deployProject) throw new Error('SSISDB deployment is unavailable in this session.')
+    return unwrap(await ssis.deployProject(input))
+  }
+
+  async pickIspacFile(): Promise<SsisPickedIspacFile | null> {
+    const staged = this.host.takeStagedLaunchIspac()
+    if (staged) return staged
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.pickIspacFile) throw new Error('Local .ispac picker is unavailable in this session.')
+    return unwrap(await ssis.pickIspacFile())
+  }
+
+  async importProject(input: SsisImportProjectInput): Promise<SsisImportProjectView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.importProject) throw new Error('SSIS project importer is unavailable in this session.')
+    const mode = input.mode ?? 'add'
+    const replacesWorkspace = input.openAfterImport !== false && mode === 'replace' && this.host.getSnapshot().workspace.kind !== 'none'
+    if (replacesWorkspace && !await this.host.confirmActiveExecutions()) {
+      throw new Error('Import cancelled: stop running SSIS packages first.')
+    }
+    if (replacesWorkspace && !await this.host.confirmDirty(undefined, { commitDiscard: false })) {
+      throw new Error('Import cancelled: save or discard unsaved SSIS Studio changes first.')
+    }
+    const res = unwrap(await ssis.importProject({ ...input, mode }))
+    if (res.workspace) {
+      if (replacesWorkspace) {
+        this.host.dirtyMap.clear()
+        this.host.syncDirtyList()
+      }
+      this.host.applyWorkspace(res.workspace)
+      void this.host.refreshSideLists()
+    }
+    return res
+  }
+
+  openSearchDock(initial?: {
+    readonly mode?: 'search' | 'references'
+    readonly query?: string
+    readonly symbolKind?: SsisSymbolKind
+    readonly categories?: readonly SsisSearchCategory[]
+    readonly solutionId?: string | null
+    readonly projectId?: string | null
+    readonly autoRun?: boolean
+  }): void {
+    this.host.workspace?.switchTo('ssis')
+    const cur = this.host.getSnapshot()
+    const nextMode = initial?.mode ?? cur.searchMode
+    const nextQuery = initial?.query !== undefined ? initial.query : cur.searchQuery
+    this.host.patch({
+      searchDockOpen: true,
+      activePanelId: 'ssis-search-dock',
+      searchMode: nextMode,
+      searchQuery: nextQuery,
+      ...(initial?.symbolKind !== undefined ? { searchSymbolKind: initial.symbolKind } : {}),
+      ...(initial?.categories !== undefined ? { searchCategories: initial.categories } : {}),
+      ...(initial?.solutionId !== undefined ? { searchSolutionId: initial.solutionId } : {}),
+      ...(initial?.projectId !== undefined ? { searchProjectId: initial.projectId } : {}),
+      searchFocusToken: cur.searchFocusToken + 1,
+      searchError: ''
+    })
+    if (initial?.autoRun && nextQuery.trim().length > 0) {
+      void this.runSolutionSearch()
+    }
+  }
+
+  closeSearchDock(): void {
+    this.cancelActiveSearch()
+    const cur = this.host.getSnapshot()
+    const activePanelId = cur.activePanelId === 'ssis-search-dock'
+      ? (cur.activePackageId ? `ssis-pkg-${cur.activePackageId}` : null)
+      : cur.activePanelId
+    this.host.patch({ searchDockOpen: false, searchLoading: false, activePanelId })
+  }
+
+  setSearchOptions(patch: {
+    readonly mode?: 'search' | 'references'
+    readonly query?: string
+    readonly categories?: readonly SsisSearchCategory[]
+    readonly solutionId?: string | null
+    readonly projectId?: string | null
+    readonly caseSensitive?: boolean
+    readonly wholeWord?: boolean
+    readonly useRegex?: boolean
+    readonly symbolKind?: SsisSymbolKind
+  }): void {
+    this.host.patch({
+      ...(patch.mode !== undefined ? { searchMode: patch.mode } : {}),
+      ...(patch.query !== undefined ? { searchQuery: patch.query } : {}),
+      ...(patch.categories !== undefined ? { searchCategories: patch.categories } : {}),
+      ...(patch.solutionId !== undefined ? { searchSolutionId: patch.solutionId } : {}),
+      ...(patch.projectId !== undefined ? { searchProjectId: patch.projectId } : {}),
+      ...(patch.caseSensitive !== undefined ? { searchCaseSensitive: patch.caseSensitive } : {}),
+      ...(patch.wholeWord !== undefined ? { searchWholeWord: patch.wholeWord } : {}),
+      ...(patch.useRegex !== undefined ? { searchUseRegex: patch.useRegex } : {}),
+      ...(patch.symbolKind !== undefined ? { searchSymbolKind: patch.symbolKind } : {})
+    })
+  }
+
+  clearSearchResults(): void {
+    this.host.patch({ searchResult: null, searchExecutedQuery: '', searchError: '' })
+  }
+
+  async searchSolution(input: SsisSolutionSearchInput): Promise<SsisSolutionSearchResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.searchSolution) throw new Error('SSIS Studio solution search IPC is unavailable.')
+    return unwrap(await ssis.searchSolution(input))
+  }
+
+  async findAllReferences(input: SsisFindReferencesInput): Promise<SsisSolutionSearchResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.findAllReferences) throw new Error('SSIS Studio Find All References IPC is unavailable.')
+    return unwrap(await ssis.findAllReferences(input))
+  }
+
+  async runSolutionSearch(options?: { readonly forceRefresh?: boolean; readonly query?: string }): Promise<void> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.searchSolution || !ssis?.findAllReferences || this.host.isDisposed()) return
+
+    const cur = this.host.getSnapshot()
+    const queryText = (options?.query !== undefined ? options.query : cur.searchQuery).trim()
+    if (options?.query !== undefined && options.query !== cur.searchQuery) {
+      this.host.patch({ searchQuery: options.query })
+    }
+    if (!queryText) {
+      this.host.patch({ searchResult: null, searchExecutedQuery: '', searchExecutedMode: cur.searchMode, searchError: '', searchLoading: false })
+      return
+    }
+
+    this.cancelActiveSearch()
+    const seq = ++this.searchSeq
+    const requestId = `ssis-search-${seq}-${Date.now()}`
+    this.activeSearchRequestId = requestId
+    this.host.patch({ searchLoading: true, searchError: '' })
+
+    try {
+      const snap = this.host.getSnapshot()
+      const executedMode = snap.searchMode
+      const result = executedMode === 'references'
+        ? await this.findAllReferences({
+          symbolName: queryText,
+          symbolKind: snap.searchSymbolKind,
+          ...(snap.searchSolutionId ? { solutionId: snap.searchSolutionId } : {}),
+          ...(snap.searchProjectId ? { projectId: snap.searchProjectId } : {}),
+          ...(options?.forceRefresh ? { forceRefresh: true } : {}),
+          requestId
+        })
+        : await this.searchSolution({
+          pattern: queryText,
+          ...(snap.searchCategories.length > 0 ? { categories: snap.searchCategories } : {}),
+          ...(snap.searchSolutionId ? { solutionId: snap.searchSolutionId } : {}),
+          ...(snap.searchProjectId ? { projectId: snap.searchProjectId } : {}),
+          caseSensitive: snap.searchCaseSensitive,
+          wholeWord: snap.searchWholeWord,
+          useRegex: snap.searchUseRegex,
+          ...(options?.forceRefresh ? { forceRefresh: true } : {}),
+          requestId
+        })
+      if (this.host.isDisposed() || seq !== this.searchSeq) return
+      this.host.patch({
+        searchResult: result,
+        searchExecutedQuery: queryText,
+        searchExecutedMode: executedMode,
+        searchLoading: false,
+        searchError: ''
+      })
+    } catch (error) {
+      if (this.host.isDisposed() || seq !== this.searchSeq) return
+      this.host.patch({ searchLoading: false, searchError: error instanceof Error ? error.message : 'SSIS solution search failed.' })
+    } finally {
+      if (this.activeSearchRequestId === requestId) this.activeSearchRequestId = null
+    }
+  }
+
+  async runFindAllReferences(symbolName: string, symbolKind: SsisSymbolKind = 'auto'): Promise<void> {
+    this.openSearchDock({ mode: 'references', query: symbolName, symbolKind, autoRun: true })
+  }
+
+  navigateToSearchTarget(target: SsisSearchJumpTarget, match?: SsisSolutionSearchMatch): void {
+    this.host.workspace?.switchTo('ssis')
+    this.host.patch({
+      pendingNavigationTarget: {
+        seq: ++this.navigationSeq,
+        target,
+        ...(match ? { match } : {})
+      }
+    })
+  }
+
+  async refreshSharedScripts(solutionId?: string): Promise<readonly SsisSharedScriptIndexEntry[]> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.listSharedScripts || this.host.isDisposed()) return []
+    const snap = this.host.getSnapshot()
+    const workspaces = activeWorkspacesFromSnapshot(snap)
+    const targetIds = solutionId
+      ? [solutionId]
+      : workspaces.map(solutionKeyOf).filter(Boolean)
+    if (targetIds.length === 0) return []
+
+    const results = await Promise.all(targetIds.map(async sid => ({
+      sid,
+      res: await ssis.listSharedScripts!({ solutionId: sid }).catch(() => null)
+    })))
+    if (this.host.isDisposed()) return this.host.getSnapshot().sharedScripts
+
+    const latest = this.host.getSnapshot()
+    const nextMap: Record<string, readonly SsisSharedScriptIndexEntry[]> = { ...latest.sharedScriptsBySolution }
+    let anyOk = false
+    for (const { sid, res } of results) {
+      if (res && res.ok) {
+        nextMap[sid] = res.value.sharedScripts
+        anyOk = true
+      }
+    }
+    if (!anyOk) return latest.sharedScripts
+    const activeKey = latest.activeSolutionId ?? targetIds[0]!
+    const activeScripts = nextMap[activeKey] ?? []
+    this.host.patch({ sharedScriptsBySolution: nextMap, sharedScripts: activeScripts })
+    return solutionId ? (nextMap[solutionId] ?? []) : activeScripts
+  }
+
+  async scanScriptContract(input: SsisScriptScanContractInput): Promise<SsisScriptScanContractView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.scanScriptContract) throw new Error('Script contract scanner is unavailable in this session.')
+    return unwrap(await ssis.scanScriptContract(input))
+  }
+
+  async updateScriptBindings(input: SsisScriptUpdateBindingsInput): Promise<SsisScriptUpdateBindingsView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.updateScriptBindings) throw new Error('Script binding editor is unavailable in this session.')
+    const updated = unwrap(await ssis.updateScriptBindings(input))
+    const owner = this.host.solutionForProject(input.projectId)
+    void this.refreshSharedScripts(owner?.solutionId)
+    return updated
+  }
+
+  async detachSharedScript(input: SsisScriptDetachInput): Promise<SsisScriptDetachView> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.detachSharedScript) throw new Error('Detach to Local Copy is unavailable in this session.')
+    const detached = unwrap(await ssis.detachSharedScript(input))
+    const owner = this.host.solutionForProject(input.projectId)
+    void this.refreshSharedScripts(owner?.solutionId)
+    return detached
+  }
+
+  async refreshBlueprints(solutionId?: string): Promise<readonly SsisBlueprintSummaryView[]> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.listBlueprints || this.host.isDisposed()) return []
+    const snap = this.host.getSnapshot()
+    const workspaces = activeWorkspacesFromSnapshot(snap)
+    const targetIds = solutionId
+      ? [solutionId]
+      : workspaces.map(solutionKeyOf).filter(Boolean)
+    if (targetIds.length === 0) return []
+
+    const results = await Promise.all(targetIds.map(async sid => ({
+      sid,
+      res: await ssis.listBlueprints!({ solutionId: sid }).catch(() => null)
+    })))
+    if (this.host.isDisposed()) return this.host.getSnapshot().blueprints
+
+    const latest = this.host.getSnapshot()
+    const nextMap: Record<string, readonly SsisBlueprintSummaryView[]> = { ...latest.blueprintsBySolution }
+    let anyOk = false
+    for (const { sid, res } of results) {
+      if (res && res.ok) {
+        nextMap[sid] = res.value.blueprints
+        anyOk = true
+      }
+    }
+    if (!anyOk) return latest.blueprints
+    const activeKey = latest.activeSolutionId ?? targetIds[0]!
+    const activeBps = nextMap[activeKey] ?? []
+    this.host.patch({ blueprintsBySolution: nextMap, blueprints: activeBps })
+    return solutionId ? (nextMap[solutionId] ?? []) : activeBps
+  }
+
+  async getBlueprint(name: string, solutionId?: string): Promise<SsisBlueprintGetResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.getBlueprint) throw new Error('Blueprint viewer is unavailable in this session.')
+    return unwrap(await ssis.getBlueprint(name, solutionId ? { solutionId } : undefined))
+  }
+
+  async saveBlueprint(input: SsisBlueprintSaveInput): Promise<SsisBlueprintSaveResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.saveBlueprint) throw new Error('Save as Blueprint is unavailable in this session.')
+    const saved = unwrap(await ssis.saveBlueprint(input))
+    const owner = input.packageId ? this.host.solutionForPackage(input.packageId) : undefined
+    void this.refreshBlueprints(owner?.solutionId)
+    return saved
+  }
+
+  async instantiateBlueprint(input: SsisBlueprintInstantiateInput): Promise<SsisBlueprintInstantiateResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.instantiateBlueprint) throw new Error('Blueprint instantiation is unavailable in this session.')
+    const result = unwrap(await ssis.instantiateBlueprint(input))
+    const owner = this.host.solutionForPackage(input.packageId)
+    void this.refreshSharedScripts(owner?.solutionId)
+    return result
+  }
+
+  async deleteBlueprint(input: SsisBlueprintDeleteInput): Promise<SsisBlueprintDeleteResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.deleteBlueprint) throw new Error('Delete Blueprint is unavailable in this session.')
+    const result = unwrap(await ssis.deleteBlueprint(input))
+    void this.refreshBlueprints(input.solutionId)
+    return result
+  }
+
+  async insertSharedScript(input: SsisInsertSharedScriptInput): Promise<SsisInsertSharedScriptResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.insertSharedScript) throw new Error('Insert Shared Script is unavailable in this session.')
+    const result = unwrap(await ssis.insertSharedScript(input))
+    const owner = this.host.solutionForPackage(input.packageId)
+    void this.refreshSharedScripts(owner?.solutionId)
+    return result
+  }
+
+  openBlueprintUpdateModal(filter?: SsisBlueprintCheckUpdatesInput): void {
+    this.host.workspace?.switchTo('ssis')
+    this.host.patch({
+      blueprintUpdateModalOpen: true,
+      blueprintUpdateFilter: filter && (filter.packageId || filter.blueprintName || filter.solutionId) ? filter : null
+    })
+  }
+
+  closeBlueprintUpdateModal(): void {
+    if (!this.host.getSnapshot().blueprintUpdateModalOpen) return
+    this.host.patch({ blueprintUpdateModalOpen: false, blueprintUpdateFilter: null })
+  }
+
+  async checkBlueprintUpdates(input?: SsisBlueprintCheckUpdatesInput): Promise<SsisBlueprintCheckUpdatesResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.checkBlueprintUpdates) throw new Error('Check for Blueprint Updates is unavailable in this session.')
+    return unwrap(await ssis.checkBlueprintUpdates(input))
+  }
+
+  async previewBlueprintReapply(input: SsisBlueprintPreviewReapplyInput): Promise<SsisBlueprintPreviewReapplyResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.previewBlueprintReapply) throw new Error('Blueprint update preview is unavailable in this session.')
+    return unwrap(await ssis.previewBlueprintReapply(input))
+  }
+
+  hasDirtyPackageEdits(packageId: string): boolean {
+    if (this.host.dirtyMap.has(`pkg:${packageId}`) || this.host.dirtyMap.has(`ssis-vars:${packageId}`)) return true
+    const dfPrefix = `df:${packageId}:`
+    for (const key of this.host.dirtyMap.keys()) {
+      if (key.startsWith(dfPrefix)) return true
+    }
+    return false
+  }
+
+  async reapplyBlueprint(input: SsisBlueprintReapplyInput): Promise<SsisBlueprintReapplyResult> {
+    if (this.hasDirtyPackageEdits(input.packageId)) {
+      throw new Error('Save or discard unsaved changes in this package before re-applying a blueprint.')
+    }
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.reapplyBlueprint) throw new Error('Blueprint re-apply is unavailable in this session.')
+    const result = unwrap(await ssis.reapplyBlueprint(input))
+    if (result.applied && !this.host.isDisposed()) {
+      const cur = this.host.getSnapshot()
+      this.host.patch({
+        packageReloadSeqByPackage: {
+          ...cur.packageReloadSeqByPackage,
+          [input.packageId]: (cur.packageReloadSeqByPackage[input.packageId] ?? 0) + 1
+        }
+      })
+    }
+    const owner = this.host.solutionForPackage(input.packageId)
+    void this.refreshBlueprints(owner?.solutionId)
+    void this.refreshSharedScripts(owner?.solutionId)
+    return result
+  }
+}

@@ -207,8 +207,9 @@ export type SsisExplorerFolderKind = 'packages' | 'connections' | 'scripts' | 'l
 
 export interface SsisExplorerTarget {
   readonly kind: 'ssisExplorer'
-  readonly nodeKind: 'solution' | 'project' | 'folder' | 'package' | 'param' | 'connection' | 'script' | 'sidecar' | 'blueprint'
+  readonly nodeKind: 'solution' | 'project' | 'folder' | 'package' | 'param' | 'connection' | 'script' | 'sidecar' | 'blueprint' | 'favorite'
   readonly rootId: string
+  readonly recentId?: string
   readonly folderKind?: SsisExplorerFolderKind
   readonly folderKey?: string
   readonly folderExpanded?: boolean
@@ -221,6 +222,7 @@ export interface SsisExplorerTarget {
   readonly projectState?: 'loaded' | 'unloaded' | 'locked' | 'error'
   readonly isStartup?: boolean
   readonly trusted?: boolean
+  readonly favorite?: boolean
 }
 
 export const menuForTarget: Readonly<Record<MenuTarget['kind'], ContextMenuId>> = {
@@ -289,6 +291,7 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     ssisProjectState: target?.kind === 'ssisExplorer' ? target.projectState ?? '' : '',
     ssisProjectStartup: target?.kind === 'ssisExplorer' && !!target.isStartup,
     ssisProjectTrusted: target?.kind === 'ssisExplorer' && !!target.trusted,
+    ssisSolutionFavorite: target?.kind === 'ssisExplorer' && !!target.favorite,
     ssisCanvasTargetKind: target?.kind === 'ssisCanvas' ? target.targetKind : '',
     ssisCanvasMultiSelected: target?.kind === 'ssisCanvas' && !!target.multiSelected,
     ssisCanvasNodeDisabled: target?.kind === 'ssisCanvas' && !!target.disabled,

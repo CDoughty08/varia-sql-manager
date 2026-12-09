@@ -70,6 +70,10 @@ export interface SsisDocumentServiceDeps {
     | 'closePackage'
     | 'closeSemanticDiff'
     | 'onDidDeactivate'
+    | 'onSolutionClosed'
+    | 'setActiveSolution'
+    | 'solutionForProject'
+    | 'solutionForPackage'
   >>
   readonly monaco: typeof Monaco
   readonly scriptApi?: ScriptStoreApi & Pick<Partial<SsisStudioApi>, 'openScript'>
@@ -94,27 +98,45 @@ export function afterCloseDocument(documents: readonly SsisDocument[], closingId
   return documents[idx + 1]?.id ?? documents[idx - 1]?.id ?? ''
 }
 
-export function collectWorkspaceValidIds(ws: SsisWorkspaceSnapshot): {
+function isWorkspaceList(
+  value: SsisWorkspaceSnapshot | readonly SsisWorkspaceSnapshot[]
+): value is readonly SsisWorkspaceSnapshot[] {
+  return Array.isArray(value)
+}
+
+export function collectWorkspaceValidIds(
+  wsOrList: SsisWorkspaceSnapshot | readonly SsisWorkspaceSnapshot[]
+): {
+  readonly solutionIds: ReadonlySet<string>
   readonly loadedProjectIds: ReadonlySet<string>
   readonly validPackageIds: ReadonlySet<string>
 } {
+  const list: readonly SsisWorkspaceSnapshot[] = isWorkspaceList(wsOrList)
+    ? wsOrList
+    : (wsOrList.workspaces && wsOrList.workspaces.length > 0 ? wsOrList.workspaces : (wsOrList.kind === 'none' ? [] : [wsOrList]))
+  const solutionIds = new Set<string>()
   const loadedProjectIds = new Set<string>()
-  if (ws.kind === 'standalone') {
-    const standId = ws.standalonePackage?.id ?? ws.solutionId
-    if (standId) loadedProjectIds.add(standId)
-  } else {
-    for (const p of ws.projects) {
-      if (p.state === 'loaded') loadedProjectIds.add(p.id)
-    }
-  }
   const validPackageIds = new Set<string>()
-  if (ws.standalonePackage) validPackageIds.add(ws.standalonePackage.id)
-  for (const p of ws.projects) {
-    if (p.state === 'loaded') {
-      for (const pkg of p.packages) validPackageIds.add(pkg.id)
+  for (const ws of list) {
+    if (ws.kind === 'none') continue
+    if (ws.solutionId) solutionIds.add(ws.solutionId)
+    if (ws.kind === 'standalone') {
+      const standId = ws.standalonePackage?.id ?? ws.solutionId
+      if (standId) loadedProjectIds.add(standId)
+      if (ws.solutionId) loadedProjectIds.add(ws.solutionId)
+    } else {
+      for (const p of ws.projects) {
+        if (p.state === 'loaded') loadedProjectIds.add(p.id)
+      }
+    }
+    if (ws.standalonePackage) validPackageIds.add(ws.standalonePackage.id)
+    for (const p of ws.projects) {
+      if (p.state === 'loaded') {
+        for (const pkg of p.packages) validPackageIds.add(pkg.id)
+      }
     }
   }
-  return { loadedProjectIds, validPackageIds }
+  return { solutionIds, loadedProjectIds, validPackageIds }
 }
 
 export function dirtyDocIdsForDocument(
@@ -150,6 +172,7 @@ export function isSsisDocumentValidForWorkspace(
   options: {
     readonly solutionChanged: boolean
     readonly workspaceCleared: boolean
+    readonly solutionIds?: ReadonlySet<string>
     readonly loadedProjectIds: ReadonlySet<string>
     readonly validPackageIds: ReadonlySet<string>
     readonly hasDiff: (diffId: string) => boolean
@@ -159,12 +182,24 @@ export function isSsisDocumentValidForWorkspace(
   if (options.workspaceCleared) {
     return doc.kind === 'semanticDiff' && doc.diffId !== undefined && options.hasDiff(doc.diffId)
   }
+  if (doc.kind === 'overview') {
+    if (doc.solutionId && options.solutionIds && options.solutionIds.size > 0) {
+      return options.solutionIds.has(doc.solutionId)
+    }
+    return true
+  }
   if (doc.kind === 'package' && doc.packageId) return options.validPackageIds.has(doc.packageId)
   if (doc.kind === 'script' && doc.projectId) return options.loadedProjectIds.has(doc.projectId)
   if ((doc.kind === 'projectParams' || doc.kind === 'envMatrix' || doc.kind === 'connections') && doc.projectId) {
     return options.loadedProjectIds.has(doc.projectId)
   }
-  if (doc.kind === 'semanticDiff' && doc.projectId) return options.loadedProjectIds.has(doc.projectId)
+  if (doc.kind === 'semanticDiff') {
+    if (doc.projectId) return options.loadedProjectIds.has(doc.projectId)
+    if (doc.solutionId && options.solutionIds && options.solutionIds.size > 0) {
+      return options.solutionIds.has(doc.solutionId)
+    }
+    return true
+  }
   return true
 }
 
@@ -173,6 +208,7 @@ export function reconcileSsisDocumentsForWorkspace(
   options: {
     readonly solutionChanged: boolean
     readonly workspaceCleared: boolean
+    readonly solutionIds?: ReadonlySet<string>
     readonly loadedProjectIds: ReadonlySet<string>
     readonly validPackageIds: ReadonlySet<string>
     readonly hasDiff: (diffId: string) => boolean

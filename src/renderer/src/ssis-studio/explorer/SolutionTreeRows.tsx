@@ -52,7 +52,9 @@ export function TreeIndent({ depth }: { readonly depth: number }) {
 function ProjectFolderRow({
   folderKey,
   folderKind,
+  rootId,
   projectId,
+  baseDepth = 0,
   label,
   count,
   expanded,
@@ -63,7 +65,9 @@ function ProjectFolderRow({
 }: {
   readonly folderKey: string
   readonly folderKind: 'connections' | 'packages' | 'scripts' | 'layouts'
+  readonly rootId?: string
   readonly projectId: string
+  readonly baseDepth?: number
   readonly label: string
   readonly count: number
   readonly expanded: boolean
@@ -77,6 +81,7 @@ function ProjectFolderRow({
     role="treeitem"
     tabIndex={tabIndexFor(folderKey)}
     data-ssis-node-key={folderKey}
+    {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
     aria-expanded={expanded}
     aria-selected={selectedNodeKey === folderKey}
     data-ssis-node-kind="folder"
@@ -84,7 +89,7 @@ function ProjectFolderRow({
     data-ssis-project-id={projectId}
     onClick={() => { onSelectNode(folderKey); onToggleNode(folderKey) }}
   >
-    <TreeIndent depth={1} />
+    <TreeIndent depth={baseDepth + 1} />
     <span className="ssis-tree-tw" aria-hidden="true">
       <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
     </span>
@@ -98,12 +103,16 @@ function ProjectFolderRow({
 
 export function StandalonePackageRow({
   pkg,
+  rootId,
+  baseDepth = 0,
   selectedNodeKey,
   tabIndexFor,
   onSelectNode,
   onOpenPackage
 }: {
   readonly pkg: SsisPackageNode
+  readonly rootId?: string
+  readonly baseDepth?: number
   readonly selectedNodeKey: string | null
   readonly tabIndexFor: (key: string) => number
   readonly onSelectNode: (key: string) => void
@@ -115,6 +124,7 @@ export function StandalonePackageRow({
     role="treeitem"
     tabIndex={tabIndexFor(key)}
     data-ssis-node-key={key}
+    {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
     aria-selected={selectedNodeKey === key}
     data-ssis-node-kind="package"
     data-ssis-package-id={pkg.id}
@@ -122,6 +132,7 @@ export function StandalonePackageRow({
     onClick={() => onSelectNode(key)}
     onDoubleClick={() => onOpenPackage?.({ id: pkg.id, name: pkg.name })}
   >
+    <TreeIndent depth={baseDepth} />
     <span className="ssis-tree-tw" aria-hidden="true" />
     <span className="ssis-tree-ico" aria-hidden="true"><Icon name="ssis-package" /></span>
     <span className="ssis-tree-lbl">{pkg.name}</span>
@@ -131,6 +142,8 @@ export function StandalonePackageRow({
 
 export function ProjectTreeGroup({
   entry,
+  rootId,
+  baseDepth = 0,
   query,
   expanded,
   selectedNodeKey,
@@ -146,6 +159,8 @@ export function ProjectTreeGroup({
   onOpenScript
 }: {
   readonly entry: FilteredProjectEntry
+  readonly rootId?: string
+  readonly baseDepth?: number
   readonly query: string
   readonly expanded: Readonly<Record<string, boolean>>
   readonly selectedNodeKey: string | null
@@ -156,7 +171,7 @@ export function ProjectTreeGroup({
   readonly onLoadProject: (projectId: string) => void
   readonly onUnloadProject: (projectId: string) => void
   readonly onUnlockProject: (projectId: string) => void
-  readonly onTrustWorkspace: (projectId?: string) => void
+  readonly onTrustWorkspace: (target?: string | { readonly projectId?: string; readonly solutionId?: string }) => void
   readonly onOpenPackage?: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
   readonly onOpenScript?: (projectId: string, script: SsisScriptNode) => void
 }) {
@@ -182,6 +197,7 @@ export function ProjectTreeGroup({
       role="treeitem"
       tabIndex={tabIndexFor(projKey)}
       data-ssis-node-key={projKey}
+      {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
       aria-expanded={isLoaded ? isExpanded : undefined}
       aria-selected={selectedNodeKey === projKey}
       data-ssis-node-kind="project"
@@ -193,6 +209,7 @@ export function ProjectTreeGroup({
         if (isLoaded) onToggleNode(projKey)
       }}
     >
+      <TreeIndent depth={baseDepth} />
       <span className="ssis-tree-tw" aria-hidden="true">
         {isLoaded ? <Icon name={isExpanded ? 'chevron-down' : 'chevron-right'} /> : null}
       </span>
@@ -252,13 +269,14 @@ export function ProjectTreeGroup({
         role="treeitem"
         tabIndex={tabIndexFor(`params:${project.id}`)}
         data-ssis-node-key={`params:${project.id}`}
+        {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
         aria-selected={selectedNodeKey === `params:${project.id}`}
         data-ssis-node-kind="param"
         data-ssis-project-id={project.id}
         data-ssis-relative-path={projectParamsRelativePath(project.relativePath)}
         onClick={() => onSelectNode(`params:${project.id}`)}
       >
-        <TreeIndent depth={1} />
+        <TreeIndent depth={baseDepth + 1} />
         <span className="ssis-tree-tw" aria-hidden="true" />
         <span className="ssis-tree-ico" aria-hidden="true"><Icon name="ssis-parameters" /></span>
         <span className="ssis-tree-lbl">Project.params</span>
@@ -272,7 +290,9 @@ export function ProjectTreeGroup({
         <ProjectFolderRow
           folderKey={connFolderKey}
           folderKind="connections"
+          rootId={rootId}
           projectId={project.id}
+          baseDepth={baseDepth}
           label="Connection Managers"
           count={filteredConns.length}
           expanded={connExpanded}
@@ -289,6 +309,7 @@ export function ProjectTreeGroup({
             role="treeitem"
             tabIndex={tabIndexFor(key)}
             data-ssis-node-key={key}
+            {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
             aria-selected={selectedNodeKey === key}
             data-ssis-node-kind="connection"
             data-ssis-project-id={project.id}
@@ -296,7 +317,7 @@ export function ProjectTreeGroup({
             title={`${conn.name} (${conn.creationName})`}
             onClick={() => onSelectNode(key)}
           >
-            <TreeIndent depth={2} />
+            <TreeIndent depth={baseDepth + 2} />
             <span className="ssis-tree-tw" aria-hidden="true" />
             <span className="ssis-tree-ico" aria-hidden="true"><Icon name="plug" /></span>
             <span className="ssis-tree-lbl">{conn.name}</span>
@@ -309,7 +330,9 @@ export function ProjectTreeGroup({
         <ProjectFolderRow
           folderKey={pkgFolderKey}
           folderKind="packages"
+          rootId={rootId}
           projectId={project.id}
+          baseDepth={baseDepth}
           label="SSIS Packages"
           count={filteredPackages.length}
           expanded={pkgExpanded}
@@ -326,6 +349,7 @@ export function ProjectTreeGroup({
             role="treeitem"
             tabIndex={tabIndexFor(key)}
             data-ssis-node-key={key}
+            {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
             aria-selected={selectedNodeKey === key}
             data-ssis-node-kind="package"
             data-ssis-project-id={project.id}
@@ -336,7 +360,7 @@ export function ProjectTreeGroup({
             onClick={() => onSelectNode(key)}
             onDoubleClick={() => onOpenPackage?.({ id: pkg.id, name: pkg.name, projectId: project.id })}
           >
-            <TreeIndent depth={2} />
+            <TreeIndent depth={baseDepth + 2} />
             <span className="ssis-tree-tw" aria-hidden="true" />
             <span className="ssis-tree-ico" aria-hidden="true"><Icon name="ssis-package" /></span>
             <span className="ssis-tree-lbl">{pkg.name}</span>
@@ -350,7 +374,9 @@ export function ProjectTreeGroup({
         <ProjectFolderRow
           folderKey={scriptFolderKey}
           folderKind="scripts"
+          rootId={rootId}
           projectId={project.id}
+          baseDepth={baseDepth}
           label="Externalized Scripts"
           count={filteredScripts.length}
           expanded={scriptExpanded}
@@ -368,6 +394,7 @@ export function ProjectTreeGroup({
             role="treeitem"
             tabIndex={tabIndexFor(key)}
             data-ssis-node-key={key}
+            {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
             aria-selected={selectedNodeKey === key}
             data-ssis-node-kind="script"
             data-ssis-project-id={project.id}
@@ -376,7 +403,7 @@ export function ProjectTreeGroup({
             onClick={() => onSelectNode(key)}
             onDoubleClick={() => onOpenScript?.(project.id, script)}
           >
-            <TreeIndent depth={2} />
+            <TreeIndent depth={baseDepth + 2} />
             <span className="ssis-tree-tw" aria-hidden="true" />
             <span className="ssis-tree-ico" aria-hidden="true"><Icon name={linked ? 'link' : 'ssis-script'} /></span>
             <span className="ssis-tree-lbl">{script.name}</span>
@@ -396,7 +423,9 @@ export function ProjectTreeGroup({
         <ProjectFolderRow
           folderKey={layoutFolderKey}
           folderKind="layouts"
+          rootId={rootId}
           projectId={project.id}
+          baseDepth={baseDepth}
           label=".varia/"
           count={filteredLayouts.length}
           expanded={layoutExpanded}
@@ -413,6 +442,7 @@ export function ProjectTreeGroup({
             role="treeitem"
             tabIndex={tabIndexFor(key)}
             data-ssis-node-key={key}
+            {...(rootId ? { 'data-ssis-root-id': rootId } : {})}
             aria-selected={selectedNodeKey === key}
             data-ssis-node-kind="sidecar"
             data-ssis-project-id={project.id}
@@ -420,7 +450,7 @@ export function ProjectTreeGroup({
             title={layout.relativePath}
             onClick={() => onSelectNode(key)}
           >
-            <TreeIndent depth={2} />
+            <TreeIndent depth={baseDepth + 2} />
             <span className="ssis-tree-tw" aria-hidden="true" />
             <span className="ssis-tree-ico" aria-hidden="true"><Icon name="json" /></span>
             <span className="ssis-tree-lbl">{layout.name}</span>

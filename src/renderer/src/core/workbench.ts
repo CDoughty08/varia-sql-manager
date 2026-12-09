@@ -1273,7 +1273,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   }
   const contributions = [
     workspaceContribution({ commands, workspace }),
-    ssisStudioContribution({ commands, ssisStudio }),
+    ssisStudioContribution({ commands, ssisStudio, ssisDocuments, quickInput }),
     queryContribution(workbench, api),
     filesContribution(workbench, api),
     editorContribution(workbench),

@@ -1,0 +1,745 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { SsisRecentView, SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
+import type { SsisExecutionEvent } from '../src/shared/ssis-studio/execution'
+import { resolveBuiltin } from '../src/shared/theme/resolve'
+import { connectionAccent } from '../src/shared/theme/connection-colors'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import SolutionExplorerPane, { type SolutionExplorerProps } from '../src/renderer/src/ssis-studio/explorer/SolutionExplorerPane'
+import {
+  blueprintsForSolution,
+  sharedScriptsForSolution
+} from '../src/renderer/src/ssis-studio/services/workspace-collection'
+import SolutionAppearanceDialog from '../src/renderer/src/ssis-studio/SolutionAppearanceDialog'
+import { createSsisTabAdapter } from '../src/renderer/src/ssis-studio/SsisDocumentPanels'
+import { SsisDocumentService } from '../src/renderer/src/ssis-studio/SsisDocumentService'
+import { SsisStudioService, type SsisSolutionClosedEvent } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import StartPage from '../src/renderer/src/ssis-studio/StartPage'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const cleanups: (() => void)[] = []
+
+afterEach(() => {
+  for (const fn of cleanups.splice(0).reverse()) fn()
+  document.body.innerHTML = ''
+  vi.restoreAllMocks()
+})
+
+function makeSolution(id: string, opts: {
+  readonly name: string
+  readonly projectId: string
+  readonly projectName: string
+  readonly packageId: string
+  readonly packageName?: string
+  readonly alias?: string
+  readonly color?: string
+  readonly favorite?: boolean
+  readonly trusted?: boolean
+}): SsisWorkspaceSnapshot {
+  const pkgName = opts.packageName ?? 'Load.dtsx'
+  return {
+    kind: 'solution',
+    solutionId: id,
+    name: opts.name,
+    format: 'sln',
+    displayLocation: `C:\\Work\\${opts.name}`,
+    trusted: opts.trusted ?? true,
+    vaultAvailable: true,
+    ...(opts.alias ? { alias: opts.alias } : {}),
+    ...(opts.color ? { color: opts.color } : {}),
+    ...(opts.favorite !== undefined ? { favorite: opts.favorite } : {}),
+    hostState: { supported: true, status: 'standby', installedBands: ['16.0'] },
+    projects: [
+      {
+        id: opts.projectId,
+        projectKey: opts.projectId,
+        name: opts.projectName,
+        relativePath: `${opts.projectName}\\${opts.projectName}.dtproj`,
+        isExternal: false,
+        trusted: opts.trusted ?? true,
+        state: 'loaded',
+        vaultUnlocked: false,
+        startup: true,
+        deploymentModel: 'Project',
+        targetServerVersion: 'SQLServer2022',
+        protectionLevel: 'DontSaveSensitive',
+        requiresPassword: false,
+        hasProjectParams: true,
+        projectParamCount: 2,
+        sensitiveParamCount: 0,
+        packages: [
+          {
+            id: opts.packageId,
+            name: pkgName,
+            relativePath: `${opts.projectName}\\${pkgName}`,
+            protectionLevel: 'DontSaveSensitive',
+            executableCount: 3,
+            entryPoint: true,
+            hasLayoutSidecar: false
+          }
+        ],
+        connectionManagers: [
+          { id: `conn-${id}`, name: `DWH_${id}`, relativePath: `${opts.projectName}\\DWH.conmgr`, creationName: 'OLEDB', hasSensitive: false }
+        ],
+        externalScripts: [],
+        variaLayouts: []
+      }
+    ]
+  }
+}
+
+function makeMultiSnapshot(
+  workspaces: readonly SsisWorkspaceSnapshot[],
+  activeSolutionId?: string,
+  extra?: { readonly alreadyOpen?: boolean }
+): SsisWorkspaceSnapshot {
+  const primary = (activeSolutionId ? workspaces.find(w => w.solutionId === activeSolutionId) : undefined) ?? workspaces[0]!
+  return {
+    ...primary,
+    workspaces,
+    activeSolutionId: primary.solutionId,
+    ...(extra?.alreadyOpen ? { alreadyOpen: true } : {})
+  }
+}
+
+function makeMockWorkbench(themeMode: 'dark' | 'light' = 'dark'): Workbench {
+  const active = resolveBuiltin(themeMode)
+  const themeSnap = { active }
+  const emptyListeners = () => () => {}
+  const emptyObj = {}
+  const studioSnap = { sharedScripts: [], sharedScriptsBySolution: {}, blueprints: [], blueprintsBySolution: {}, folderToggleRequest: null }
+  return {
+    theme: {
+      subscribe: emptyListeners,
+      getSnapshot: () => themeSnap,
+      accent: (color: string | undefined) => connectionAccent(color, active)
+    },
+    menuTargets: { register: vi.fn(() => ({ dispose: vi.fn() })) },
+    menus: {
+      openForElement: vi.fn(),
+      menuFor: { getSnapshot: () => null, subscribe: emptyListeners }
+    },
+    panes: { getSnapshot: () => emptyObj, subscribe: emptyListeners, location: () => 'grid' },
+    ssisPanes: { getSnapshot: () => emptyObj, subscribe: emptyListeners, location: () => 'grid' },
+    ssisStudio: { subscribe: emptyListeners, getSnapshot: () => studioSnap }
+  } as unknown as Workbench
+}
+
+describe('PR 7 — Multi-Solution Renderer, Explorer, Tab Coloring & Favorites', () => {
+  it('opens 2 solutions additively, updates per-solution metadata, and scopes closeSolution teardown strictly to the closed solution', async () => {
+    const solA = makeSolution('sln-a', {
+      name: 'Finance.sln', projectId: 'proj-a', projectName: 'FinanceETL', packageId: 'pkg-a',
+      alias: 'Finance Prod', color: '#e11d48', favorite: true
+    })
+    const solB = makeSolution('sln-b', {
+      name: 'Staging.sln', projectId: 'proj-b', projectName: 'StagingETL', packageId: 'pkg-b',
+      alias: 'Staging Dev', color: '#2563eb', favorite: false
+    })
+    let wsListener: ((ws: SsisWorkspaceSnapshot) => void) | undefined
+    let execListener: ((event: SsisExecutionEvent) => void) | undefined
+    const stopExecution = vi.fn(async () => ({ ok: true as const, value: undefined }))
+    const openSolutionDialog = vi.fn(async () => ({ ok: true as const, value: makeMultiSnapshot([solA, solB], 'sln-b') }))
+    const updateSolutionMeta = vi.fn(async (input: { solutionId?: string; alias?: string | null; color?: string | null; favorite?: boolean }) => ({
+      ok: true as const,
+      value: {
+        workspace: makeMultiSnapshot([
+          { ...solA, alias: input.alias ?? solA.alias, color: input.color ?? solA.color, favorite: input.favorite ?? solA.favorite },
+          solB
+        ], 'sln-b'),
+        recent: []
+      }
+    }))
+    const closeSolution = vi.fn(async (input?: { solutionId?: string }) => ({
+      ok: true as const,
+      value: input?.solutionId === 'sln-a' ? makeMultiSnapshot([solB], 'sln-b') : { ...solA, kind: 'none' as const, projects: [], workspaces: [] }
+    }))
+    const confirmAction = vi.fn(async () => ({ ok: true as const, value: 'stop' as const }))
+    const confirmClose = vi.fn(async () => ({ ok: true as const, value: 'discard' as const }))
+
+    const service = new SsisStudioService({
+      platform: 'win32',
+      confirmAction,
+      confirmClose,
+      ssisStudio: {
+        getWorkspace: async () => ({ ok: true, value: makeMultiSnapshot([solA], 'sln-a') }),
+        listRecent: async () => ({ ok: true, value: [] }),
+        listVault: async () => ({ ok: true, value: { available: true, entries: [] } }),
+        onWorkspaceChanged: (cb: (ws: SsisWorkspaceSnapshot) => void) => { wsListener = cb; return () => { wsListener = undefined } },
+        onRecentChanged: () => () => {},
+        onExecutionEvent: (cb: (e: SsisExecutionEvent) => void) => { execListener = cb; return () => { execListener = undefined } },
+        openSolutionDialog,
+        updateSolutionMeta,
+        closeSolution,
+        stopExecution
+      } as never
+    })
+    cleanups.push(() => service.dispose())
+
+    await vi.waitFor(() => expect(service.getSnapshot().workspaces).toHaveLength(1))
+    expect(service.getSnapshot().activeSolutionId).toBe('sln-a')
+
+    // Open second solution additively (default mode: 'add').
+    await service.openSolution()
+    expect(openSolutionDialog).toHaveBeenCalledWith({ mode: 'add' })
+    expect(service.getSnapshot().workspaces.map(w => w.solutionId)).toEqual(['sln-a', 'sln-b'])
+    expect(service.getSnapshot().activeSolutionId).toBe('sln-b')
+
+    // Focus Solution A without disturbing Solution B.
+    service.setActiveSolution('sln-a')
+    expect(service.getSnapshot().activeSolutionId).toBe('sln-a')
+    expect(service.getSnapshot().workspace.solutionId).toBe('sln-a')
+
+    // Start runs and register dirty docs in BOTH Solution A and Solution B.
+    const dirtyA = service.registerDirtyDocument({ id: 'pkg:pkg-a', name: 'Load.dtsx', projectId: 'proj-a', revision: 1 }, async () => true)
+    const dirtyB = service.registerDirtyDocument({ id: 'pkg:pkg-b', name: 'Load.dtsx', projectId: 'proj-b', revision: 1 }, async () => true)
+    cleanups.push(() => { dirtyA.dispose(); dirtyB.dispose() })
+    execListener?.({ type: 'started', runId: 'run-a', packageId: 'pkg-a', packageName: 'Load.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1001, skippedExecutableIds: [] })
+    execListener?.({ type: 'started', runId: 'run-b', packageId: 'pkg-b', packageName: 'Load.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1002, skippedExecutableIds: [] })
+    expect(service.getSnapshot().executionsByPackage['pkg-a']?.status).toBe('running')
+    expect(service.getSnapshot().executionsByPackage['pkg-b']?.status).toBe('running')
+
+    // Update Solution A color & alias.
+    await service.updateSolutionMeta({ solutionId: 'sln-a', alias: 'Finance Core', color: '#10b981', favorite: true })
+    expect(updateSolutionMeta).toHaveBeenCalledWith({ solutionId: 'sln-a', alias: 'Finance Core', color: '#10b981', favorite: true })
+    expect(service.getSnapshot().workspaces.find(w => w.solutionId === 'sln-a')?.alias).toBe('Finance Core')
+    expect(service.getSnapshot().workspaces.find(w => w.solutionId === 'sln-b')?.alias).toBe('Staging Dev')
+
+    // Already-open focus event switches activeSolutionId without duplicating.
+    wsListener?.(makeMultiSnapshot(service.getSnapshot().workspaces, 'sln-b', { alreadyOpen: true }))
+    expect(service.getSnapshot().workspaces).toHaveLength(2)
+    expect(service.getSnapshot().activeSolutionId).toBe('sln-b')
+
+    // Track scoped solutionClosed event when closing Solution A.
+    const closedEvents: SsisSolutionClosedEvent[] = []
+    const closedSub = service.onSolutionClosed(ev => closedEvents.push(ev))
+    cleanups.push(() => closedSub.dispose())
+
+    await service.closeSolution({ solutionId: 'sln-a' })
+    expect(closeSolution).toHaveBeenCalledWith({ solutionId: 'sln-a' })
+    expect(stopExecution).toHaveBeenCalledWith({ runId: 'run-a' })
+    expect(stopExecution).not.toHaveBeenCalledWith({ runId: 'run-b' })
+    expect(closedEvents).toHaveLength(1)
+    expect(closedEvents[0]).toMatchObject({ solutionId: 'sln-a', projectIds: ['proj-a'], packageIds: ['pkg-a'] })
+
+    // Solution B's workspace, execution, and dirty doc remain completely intact!
+    const after = service.getSnapshot()
+    expect(after.workspaces.map(w => w.solutionId)).toEqual(['sln-b'])
+    expect(after.activeSolutionId).toBe('sln-b')
+    expect(after.executionsByPackage['pkg-a']).toBeUndefined()
+    expect(after.executionsByPackage['pkg-b']?.status).toBe('running')
+    expect(after.dirtyDocuments.map(d => d.id)).toEqual(['pkg:pkg-b'])
+  })
+
+  it('propagates distinct root colors & aliases to document tabs and keeps Solution B tabs alive when Solution A closes', () => {
+    const solA = makeSolution('sln-a', {
+      name: 'Finance.sln', projectId: 'proj-a', projectName: 'FinanceETL', packageId: 'pkg-a', packageName: 'Daily.dtsx',
+      alias: 'Finance Prod', color: '#e11d48'
+    })
+    const solB = makeSolution('sln-b', {
+      name: 'Staging.sln', projectId: 'proj-b', projectName: 'StagingETL', packageId: 'pkg-b', packageName: 'Daily.dtsx',
+      alias: 'Staging Dev', color: '#2563eb'
+    })
+
+    let currentWorkspaces: readonly SsisWorkspaceSnapshot[] = [solA, solB]
+    let currentActiveId: string | null = 'sln-a'
+    const listeners = new Set<() => void>()
+    const closedListeners = new Set<(ev: SsisSolutionClosedEvent) => void>()
+    const setActiveSolution = vi.fn((id: string) => { currentActiveId = id })
+
+    const mockStudio = {
+      getSnapshot: () => ({
+        workspace: currentWorkspaces.find(w => w.solutionId === currentActiveId) ?? currentWorkspaces[0]!,
+        workspaces: currentWorkspaces,
+        activeSolutionId: currentActiveId,
+        dirtyDocuments: []
+      }),
+      subscribe: (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb) } },
+      onSolutionClosed: (cb: (ev: SsisSolutionClosedEvent) => void) => { closedListeners.add(cb); return { dispose: () => { closedListeners.delete(cb) } } },
+      setActiveSolution,
+      confirmDirtyDocument: async () => true,
+      registerDirtyDocument: () => ({ dispose: () => {} }),
+      markDocumentClean: () => {}
+    }
+
+    const docs = new SsisDocumentService({ monaco: {} as never, ssisStudio: mockStudio as never })
+    cleanups.push(() => docs.dispose())
+
+    const docA = docs.openPackage({ id: 'pkg-a', name: 'Daily.dtsx', projectId: 'proj-a', solutionId: 'sln-a' })
+    const docB = docs.openPackage({ id: 'pkg-b', name: 'Daily.dtsx', projectId: 'proj-b', solutionId: 'sln-b' })
+    const ovA = docs.openOverview('sln-a', 'Overview — Finance Prod')
+    const ovB = docs.openOverview('sln-b', 'Overview — Staging Dev')
+
+    const adapter = createSsisTabAdapter({
+      ssisDocuments: docs,
+      ssisEditorGroups: {} as never,
+      ssisStudio: mockStudio as never,
+      commands: { execute: vi.fn() } as never
+    } as unknown as Workbench)
+
+    const items = adapter.store.getSnapshot().documents
+    const itemA = items.find(i => i.id === docA.id)!
+    const itemB = items.find(i => i.id === docB.id)!
+    expect(itemA.accentColor).toBe('#e11d48')
+    expect(itemB.accentColor).toBe('#2563eb')
+    expect(itemA.subtitle).toBe('Finance Prod · FinanceETL')
+    expect(itemB.subtitle).toBe('Staging Dev · StagingETL')
+    expect(items.find(i => i.id === ovA.id)?.accentColor).toBe('#e11d48')
+    expect(items.find(i => i.id === ovB.id)?.accentColor).toBe('#2563eb')
+
+    // Activating docB syncs active solution to sln-b.
+    docs.activate(docB.id)
+    expect(setActiveSolution).toHaveBeenCalledWith('sln-b')
+
+    // Updating Solution B's color triggers adapter store notification and updates accentColor.
+    const notified = vi.fn()
+    const unsub = adapter.store.subscribe(notified)
+    cleanups.push(unsub)
+    currentWorkspaces = [solA, { ...solB, color: '#10b981', alias: 'Staging QA' }]
+    for (const cb of listeners) cb()
+    expect(notified).toHaveBeenCalledTimes(1)
+    expect(adapter.get(docB.id)?.accentColor).toBe('#10b981')
+    expect(adapter.get(docB.id)?.subtitle).toBe('Staging QA · StagingETL')
+
+    // Closing Solution A closes ONLY Solution A's tabs; Solution B's tabs stay open!
+    currentWorkspaces = [currentWorkspaces[1]!]
+    currentActiveId = 'sln-b'
+    for (const cb of listeners) cb()
+    for (const cb of closedListeners) cb({ solutionId: 'sln-a', projectIds: ['proj-a'], packageIds: ['pkg-a'], remainingSolutions: 1 })
+
+    const remainingIds = docs.getSnapshot().documents.map(d => d.id)
+    expect(remainingIds).not.toContain(docA.id)
+    expect(remainingIds).not.toContain(ovA.id)
+    expect(remainingIds).toContain(docB.id)
+    expect(remainingIds).toContain(ovB.id)
+  })
+
+  it('prevents cross-solution blueprint/shared-script fallback leaks, disposes closed solution semanticDiff sessions, and scopes blueprint actions by solutionId', () => {
+    const solA = makeSolution('sln-a', {
+      name: 'Finance.sln', projectId: 'proj-a', projectName: 'FinanceETL', packageId: 'pkg-a',
+      alias: 'Finance Prod', color: '#e11d48'
+    })
+    const solB = makeSolution('sln-b', {
+      name: 'Staging.sln', projectId: 'proj-b', projectName: 'StagingETL', packageId: 'pkg-b',
+      alias: 'Staging Dev', color: '#2563eb'
+    })
+
+    // 1. Finding #1: sharedScriptsForSolution & blueprintsForSolution MUST NOT leak Solution A into Solution B.
+    const sharedA = [{
+      name: 'AuditHelper.cs', sourcePath: 'shared-scripts/AuditHelper.cs', kind: 'scriptTask' as const, tier: 'tierA' as const,
+      manifestIsShared: true, packageCount: 1, projectCount: 1, usageSummary: '1 pkg', usages: [],
+      contract: { readOnlyVariables: [], readWriteVariables: [], projectParameters: [], packageParameters: [], connections: [], inputColumns: [], outputColumns: [], inputs: [], outputs: [] }
+    }]
+    const bpA = [{
+      name: 'AuditStage', version: '1.0', kind: 'controlFlow' as const, description: 'Audit',
+      relativePath: 'blueprints/AuditStage', nodeCount: 2, edgeCount: 1, scripts: [],
+      slots: { connections: [], parameters: [], variables: [], inputColumns: [] }
+    }]
+    const bpB = [{
+      name: 'StagingStage', version: '1.0', kind: 'controlFlow' as const, description: 'Staging',
+      relativePath: 'blueprints/StagingStage', nodeCount: 1, edgeCount: 0, scripts: [],
+      slots: { connections: [], parameters: [], variables: [], inputColumns: [] }
+    }]
+    const multiSnap = {
+      workspace: solA,
+      workspaces: [solA, solB],
+      activeSolutionId: 'sln-a',
+      sharedScripts: sharedA,
+      sharedScriptsBySolution: { 'sln-a': sharedA },
+      blueprints: bpA,
+      blueprintsBySolution: { 'sln-a': bpA }
+    }
+    expect(sharedScriptsForSolution(multiSnap, 'sln-a')).toBe(sharedA)
+    expect(sharedScriptsForSolution(multiSnap, 'sln-b')).toEqual([])
+    expect(blueprintsForSolution(multiSnap, 'sln-a')).toBe(bpA)
+    expect(blueprintsForSolution(multiSnap, 'sln-b')).toEqual([])
+
+    // 2. Finding #2: Solution-scoped SemanticDiffSessionStore entries dispose when their owning solution closes.
+    let currentWorkspaces: readonly SsisWorkspaceSnapshot[] = [solA, solB]
+    const listeners = new Set<() => void>()
+    const closedListeners = new Set<(ev: SsisSolutionClosedEvent) => void>()
+    const mockStudio = {
+      getSnapshot: () => ({
+        workspace: currentWorkspaces[0]!,
+        workspaces: currentWorkspaces,
+        activeSolutionId: currentWorkspaces[0]!.solutionId ?? null,
+        dirtyDocuments: []
+      }),
+      subscribe: (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb) } },
+      onSolutionClosed: (cb: (ev: SsisSolutionClosedEvent) => void) => { closedListeners.add(cb); return { dispose: () => { closedListeners.delete(cb) } } },
+      setActiveSolution: vi.fn(),
+      confirmDirtyDocument: async () => true,
+      registerDirtyDocument: () => ({ dispose: () => {} }),
+      markDocumentClean: () => {}
+    }
+    const docs = new SsisDocumentService({ monaco: {} as never, ssisStudio: mockStudio as never })
+    cleanups.push(() => docs.dispose())
+    const diffA = docs.openSemanticDiff({ solutionId: 'sln-a' })
+    const diffB = docs.openSemanticDiff({ solutionId: 'sln-b' })
+    expect(docs.semanticDiff.has(diffA.diffId!)).toBe(true)
+    expect(docs.semanticDiff.has(diffB.diffId!)).toBe(true)
+
+    currentWorkspaces = [solB]
+    for (const cb of listeners) cb()
+    for (const cb of closedListeners) cb({ solutionId: 'sln-a', projectIds: ['proj-a'], packageIds: ['pkg-a'], remainingSolutions: 1 })
+    expect(docs.semanticDiff.has(diffA.diffId!)).toBe(false)
+    expect(docs.semanticDiff.has(diffB.diffId!)).toBe(true)
+
+    // 3. Finding #5c: Even with a single open solution, setting an alias propagates to tab subtitle.
+    const pkgB = docs.openPackage({ id: 'pkg-b', name: 'Load.dtsx', projectId: 'proj-b', solutionId: 'sln-b' })
+    const adapter = createSsisTabAdapter({
+      ssisDocuments: docs,
+      ssisEditorGroups: {} as never,
+      ssisStudio: mockStudio as never,
+      commands: { execute: vi.fn() } as never
+    } as unknown as Workbench)
+    expect(adapter.get(pkgB.id)?.subtitle).toBe('Staging Dev · StagingETL')
+
+    // 4. Finding #3: SolutionTree blueprint Delete & Check Updates pass owning solutionId even when sibling is active.
+    const onDeleteBlueprint = vi.fn()
+    const onCheckBlueprintUpdates = vi.fn()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: makeMockWorkbench('dark'),
+        children: createElement(SolutionExplorerPane, {
+          platform: 'win32',
+          workspace: solA,
+          workspaces: [solA, solB],
+          activeSolutionId: 'sln-a',
+          blueprintsBySolution: { 'sln-a': bpA, 'sln-b': bpB },
+          recent: [],
+          vault: { available: true, entries: [] },
+          filter: '',
+          selectedNodeKey: null,
+          busy: false,
+          error: '',
+          onFilterChange: vi.fn(),
+          onSelectNode: vi.fn(),
+          onOpenSolution: vi.fn(),
+          onNewProject: vi.fn(),
+          onImportSsisdb: vi.fn(),
+          onOpenRecent: vi.fn(),
+          onCloseSolution: vi.fn(),
+          onLoadProject: vi.fn(),
+          onUnloadProject: vi.fn(),
+          onUnlockProject: vi.fn(),
+          onTrustWorkspace: vi.fn(),
+          onManageVault: vi.fn(),
+          onDismissError: vi.fn(),
+          onDeleteBlueprint,
+          onCheckBlueprintUpdates
+        })
+      }))
+    })
+
+    act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Delete blueprint StagingStage"]')!.click() })
+    expect(onDeleteBlueprint).toHaveBeenCalledWith('StagingStage', 'sln-b')
+
+    act(() => { host.querySelector<HTMLButtonElement>('button[aria-label="Check updates for StagingStage"]')!.click() })
+    expect(onCheckBlueprintUpdates).toHaveBeenCalledWith({ blueprintName: 'StagingStage', solutionId: 'sln-b' })
+  })
+
+  it('matches SolutionFavoritesBand entries strictly by normalized path so same-named closed favorites never collide with open solutions', () => {
+    const prodOpen: SsisWorkspaceSnapshot = {
+      ...makeSolution('sln-prod', {
+        name: 'Sales.sln', projectId: 'proj-p', projectName: 'SalesETL', packageId: 'pkg-p',
+        alias: 'Sales Prod', color: '#e11d48', favorite: true
+      }),
+      displayLocation: 'C:\\Prod\\Sales.sln'
+    }
+    const recent: SsisRecentView[] = [
+      { id: 'rec-prod', kind: 'sln', name: 'Sales.sln', displayPath: 'C:/Prod/Sales.sln', openedAt: '2026-12-08T10:00:00Z', pinned: true, favorite: true, alias: 'Sales Prod', color: '#e11d48' },
+      { id: 'rec-staging', kind: 'sln', name: 'Sales.sln', displayPath: 'C:\\Staging\\Sales.sln', openedAt: '2026-12-07T10:00:00Z', pinned: true, favorite: true, alias: 'Sales Staging', color: '#2563eb' }
+    ]
+    const onSetActiveSolution = vi.fn()
+    const onOpenRecent = vi.fn()
+    const onToggleFavorite = vi.fn()
+    const onEditAppearance = vi.fn()
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: makeMockWorkbench('dark'),
+        children: createElement(SolutionExplorerPane, {
+          platform: 'win32',
+          workspace: prodOpen,
+          workspaces: [prodOpen],
+          activeSolutionId: 'sln-prod',
+          recent,
+          vault: { available: true, entries: [] },
+          filter: '',
+          selectedNodeKey: null,
+          busy: false,
+          error: '',
+          onFilterChange: vi.fn(),
+          onSelectNode: vi.fn(),
+          onOpenSolution: vi.fn(),
+          onNewProject: vi.fn(),
+          onImportSsisdb: vi.fn(),
+          onOpenRecent,
+          onCloseSolution: vi.fn(),
+          onSetActiveSolution,
+          onEditAppearance,
+          onToggleFavorite,
+          onLoadProject: vi.fn(),
+          onUnloadProject: vi.fn(),
+          onUnlockProject: vi.fn(),
+          onTrustWorkspace: vi.fn(),
+          onManageVault: vi.fn(),
+          onDismissError: vi.fn()
+        })
+      }))
+    })
+
+    const favRows = [...host.querySelectorAll<HTMLElement>('[data-ssis-favorites-band] [data-ssis-node-kind="favorite"]')]
+    expect(favRows).toHaveLength(2)
+    // Normalized slash difference still matches Prod as open.
+    expect(favRows[0]!.classList.contains('is-open')).toBe(true)
+    expect(favRows[0]!.getAttribute('data-ssis-root-id')).toBe('sln-prod')
+    // Closed Staging favorite with identical filename MUST NOT match Prod!
+    expect(favRows[1]!.classList.contains('is-open')).toBe(false)
+    expect(favRows[1]!.getAttribute('data-ssis-root-id')).toBeNull()
+    expect(favRows[1]!.textContent).toContain('Sales Staging')
+
+    // Clicking or unstarring closed Staging favorite must NOT target sln-prod.
+    act(() => { favRows[1]!.querySelector<HTMLButtonElement>('.ssis-favorite-main')!.click() })
+    expect(onSetActiveSolution).not.toHaveBeenCalled()
+    expect(onOpenRecent).toHaveBeenCalledWith('rec-staging')
+
+    act(() => { favRows[1]!.querySelector<HTMLButtonElement>('button[aria-label="Remove Sales Staging from Favorites"]')!.click() })
+    expect(onToggleFavorite).toHaveBeenCalledWith({ recentId: 'rec-staging', favorite: false })
+  })
+
+  it('renders multi-root SolutionExplorerPane with distinct colors, aliases, and collapsible Favorites pinned band', () => {
+    const solA = makeSolution('sln-a', {
+      name: 'Finance.sln', projectId: 'proj-a', projectName: 'FinanceETL', packageId: 'pkg-a',
+      alias: 'Finance Prod', color: '#e11d48', favorite: true
+    })
+    const solB = makeSolution('sln-b', {
+      name: 'Staging.sln', projectId: 'proj-b', projectName: 'StagingETL', packageId: 'pkg-b',
+      alias: 'Staging Dev', color: '#2563eb', favorite: false
+    })
+    const recent: SsisRecentView[] = [
+      { id: 'rec-a', kind: 'sln', name: 'Finance.sln', displayPath: 'C:\\Work\\Finance.sln', openedAt: '2026-12-08T10:00:00Z', pinned: true, favorite: true, alias: 'Finance Prod', color: '#e11d48' },
+      { id: 'rec-c', kind: 'sln', name: 'Archive.sln', displayPath: 'C:\\Work\\Archive.sln', openedAt: '2026-12-07T10:00:00Z', pinned: true, favorite: true, alias: 'Archive Ops', color: '#10b981' }
+    ]
+
+    const onOpenRecent = vi.fn()
+    const onSetActiveSolution = vi.fn()
+    const onToggleFavorite = vi.fn()
+    const onEditAppearance = vi.fn()
+    const onCloseSolution = vi.fn()
+
+    const props: SolutionExplorerProps = {
+      platform: 'win32',
+      workspace: solA,
+      workspaces: [solA, solB],
+      activeSolutionId: 'sln-a',
+      recent,
+      vault: { available: true, entries: [] },
+      filter: '',
+      selectedNodeKey: null,
+      busy: false,
+      error: '',
+      onFilterChange: vi.fn(),
+      onSelectNode: vi.fn(),
+      onOpenSolution: vi.fn(),
+      onNewProject: vi.fn(),
+      onImportSsisdb: vi.fn(),
+      onOpenRecent,
+      onCloseSolution,
+      onSetActiveSolution,
+      onEditAppearance,
+      onToggleFavorite,
+      onLoadProject: vi.fn(),
+      onUnloadProject: vi.fn(),
+      onUnlockProject: vi.fn(),
+      onTrustWorkspace: vi.fn(),
+      onManageVault: vi.fn(),
+      onDismissError: vi.fn(),
+      onOpenPackage: vi.fn(),
+      onOpenScript: vi.fn(),
+      onDeploy: vi.fn(),
+      onCompareGitDiff: vi.fn()
+    }
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: makeMockWorkbench('dark'),
+        children: createElement(SolutionExplorerPane, props)
+      }))
+    })
+
+    // Favorites pinned band renders both favorited entries with aliases and open indicator on Finance Prod.
+    const favBand = host.querySelector<HTMLElement>('[data-ssis-favorites-band]')!
+    expect(favBand).not.toBeNull()
+    const favRows = [...favBand.querySelectorAll<HTMLElement>('[data-ssis-node-kind="favorite"]')]
+    expect(favRows).toHaveLength(2)
+    expect(favRows[0]!.textContent).toContain('Finance Prod')
+    expect(favRows[0]!.classList.contains('is-open')).toBe(true)
+    expect(favRows[1]!.textContent).toContain('Archive Ops')
+    expect(favRows[1]!.classList.contains('is-open')).toBe(false)
+
+    // Clicking a favorite invokes onOpenRecent (and focuses if already open).
+    act(() => { favRows[0]!.querySelector<HTMLButtonElement>('.ssis-favorite-main')!.click() })
+    expect(onSetActiveSolution).toHaveBeenCalledWith('sln-a')
+    expect(onOpenRecent).toHaveBeenCalledWith('rec-a')
+
+    // Unstarring a favorite invokes onToggleFavorite with favorite: false.
+    act(() => { favRows[1]!.querySelector<HTMLButtonElement>('button[aria-label="Remove Archive Ops from Favorites"]')!.click() })
+    expect(onToggleFavorite).toHaveBeenCalledWith({ recentId: 'rec-c', favorite: false })
+
+    // Multi-root tree renders BOTH solution roots simultaneously with distinct accents & aliases.
+    const roots = [...host.querySelectorAll<HTMLElement>('[role="tree"] [data-ssis-node-kind="solution"]')]
+    expect(roots).toHaveLength(2)
+    expect(roots[0]!.getAttribute('data-ssis-root-id')).toBe('sln-a')
+    expect(roots[0]!.textContent).toContain('Finance Prod')
+    expect(roots[0]!.style.getPropertyValue('--ssis-sol-accent')).toBeTruthy()
+    expect(roots[1]!.getAttribute('data-ssis-root-id')).toBe('sln-b')
+    expect(roots[1]!.textContent).toContain('Staging Dev')
+    expect(roots[1]!.style.getPropertyValue('--ssis-sol-accent')).not.toBe(roots[0]!.style.getPropertyValue('--ssis-sol-accent'))
+
+    // Both solutions' packages are visible in the tree simultaneously.
+    expect(host.querySelector('[data-ssis-package-id="pkg-a"]')).not.toBeNull()
+    expect(host.querySelector('[data-ssis-package-id="pkg-b"]')).not.toBeNull()
+
+    // Footer shows multi-solution count.
+    expect(host.querySelector('.explorer-footer')?.textContent).toContain('2 solutions')
+
+    // Closing Solution A via root close button passes 'sln-a'.
+    act(() => { roots[0]!.querySelector<HTMLButtonElement>('button[aria-label="Close Finance Prod"]')!.click() })
+    expect(onCloseSolution).toHaveBeenCalledWith('sln-a')
+  })
+
+  it('validates and saves alias, preset color, and favorite toggle in SolutionAppearanceDialog', async () => {
+    const onSave = vi.fn()
+    const onClose = vi.fn()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: makeMockWorkbench('light'),
+        children: createElement(SolutionAppearanceDialog, {
+          target: {
+            solutionId: 'sln-a',
+            name: 'Finance.sln',
+            displayLocation: 'C:\\Work\\Finance.sln',
+            alias: '',
+            color: undefined,
+            favorite: false
+          },
+          onSave,
+          onClose
+        })
+      }))
+    })
+
+    const aliasInput = host.querySelector<HTMLInputElement>('#ssis-solution-alias')!
+    const favCheckbox = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    const presetButtons = [...host.querySelectorAll<HTMLButtonElement>('.connect-swatch-btn')]
+    expect(presetButtons.length).toBeGreaterThan(2)
+
+    // Pick a preset color, type an alias, check Save to Favorites, and submit.
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    act(() => {
+      setter.call(aliasInput, 'Finance Prod')
+      aliasInput.dispatchEvent(new Event('input', { bubbles: true }))
+      presetButtons[1]!.click()
+      favCheckbox.click()
+    })
+    expect(host.querySelector('.ssis-appearance-preview-name')?.textContent).toBe('Finance Prod')
+
+    await act(async () => {
+      host.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(onSave.mock.calls[0]![0]).toMatchObject({ alias: 'Finance Prod', favorite: true })
+    expect(onSave.mock.calls[0]![0].color).toMatch(/^#[0-9a-f]{6}$/)
+  })
+
+  it('renders Favorites cards and color-accented Recent rows in StartPage and protects favorited entries from removal', () => {
+    const onOpenRecent = vi.fn()
+    const onToggleFavorite = vi.fn()
+    const onRemoveRecent = vi.fn()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: makeMockWorkbench('dark'),
+        children: createElement(StartPage, {
+          platform: 'win32',
+          openSolutionCount: 1,
+          recentEntries: [
+            { id: 'r1', name: 'Finance.sln', path: 'C:\\Work\\Finance.sln', kind: 'sln', favorite: true, pinned: true, alias: 'Finance Prod', color: '#e11d48' },
+            { id: 'r2', name: 'Staging.sln', path: 'C:\\Work\\Staging.sln', kind: 'sln', favorite: false, pinned: false, alias: 'Staging Dev', color: '#2563eb' }
+          ],
+          onOpenRecent,
+          onToggleFavorite,
+          onRemoveRecent
+        })
+      }))
+    })
+
+    // Shows "Open Another Solution" when a solution is already open.
+    expect(host.textContent).toContain('Open Another Solution')
+    // Favorite card renders for r1 only.
+    const favCards = host.querySelectorAll('[data-ssis-start-favorite]')
+    expect(favCards).toHaveLength(1)
+    expect(favCards[0]!.textContent).toContain('Finance Prod')
+    // Favorited entry has NO remove button; non-favorited entry DOES have a remove button.
+    expect(host.querySelector('button[aria-label="Remove Finance Prod from Recent"]')).toBeNull()
+    expect(host.querySelector('button[aria-label="Remove Staging Dev from Recent"]')).not.toBeNull()
+  })
+
+  it('keeps newly decomposed SsisStudioService modules and explorer components cohesive (<= 600 LOC)', () => {
+    const modules = [
+      'src/renderer/src/ssis-studio/services/types.ts',
+      'src/renderer/src/ssis-studio/services/workspace-collection.ts',
+      'src/renderer/src/ssis-studio/services/workspace-reconcile.ts',
+      'src/renderer/src/ssis-studio/services/perf-tracker.ts',
+      'src/renderer/src/ssis-studio/services/exec-batcher.ts',
+      'src/renderer/src/ssis-studio/services/execution-reducer.ts',
+      'src/renderer/src/ssis-studio/services/execution-controller.ts',
+      'src/renderer/src/ssis-studio/services/workspace-lifecycle.ts',
+      'src/renderer/src/ssis-studio/services/connections-and-packages.ts',
+      'src/renderer/src/ssis-studio/services/search-and-libraries.ts',
+      'src/renderer/src/ssis-studio/services/diagnostics-and-diff.ts',
+      'src/renderer/src/ssis-studio/services/remote-and-plugins.ts',
+      'src/renderer/src/ssis-studio/services/dirty-and-panels.ts',
+      'src/renderer/src/ssis-studio/SolutionAppearanceDialog.tsx',
+      'src/renderer/src/ssis-studio/explorer/SolutionFavoritesBand.tsx',
+      'src/renderer/src/ssis-studio/explorer/SolutionRootHeader.tsx',
+      'src/renderer/src/ssis-studio/explorer/SolutionExplorerPane.tsx',
+      'src/renderer/src/ssis-studio/explorer/SolutionTree.tsx',
+      'src/renderer/src/ssis-studio/explorer/solution-tree-model.ts'
+    ]
+    for (const file of modules) {
+      const lines = readFileSync(file, 'utf8').split(/\r?\n/).length
+      expect(lines, file).toBeLessThanOrEqual(600)
+    }
+  })
+})

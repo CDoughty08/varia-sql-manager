@@ -21,6 +21,14 @@ import Icon from '../../Icon'
 import type { Camera } from '../../plans/geometry'
 import { isBigQueryConnection, isLiveConnection } from '../../services/connection-availability'
 import {
+  activeWorkspacesFromSnapshot,
+  blueprintsForSolution,
+  projectByIdInWorkspaces,
+  sharedScriptsForSolution,
+  solutionForPackage,
+  solutionForProject
+} from '../services/workspace-collection'
+import {
   CONTAINER_HEADER_HEIGHT,
   ControlFlowHistory,
   addExecutableFromToolbox,
@@ -202,10 +210,18 @@ export default function PackageDesignerTab({
   const durableStore = sessionStore ?? ssisDocuments?.packages
   const durableSession = durableStore ? durableStore.ensure(packageId, packageName, projectId, initialSubTab) : null
   const packageReloadSeq = useServiceSelector(ssisStudio, s => s.packageReloadSeqByPackage[packageId] ?? 0)
-  const ownerProject = useServiceSelector(ssisStudio, s => (projectId ? s.workspace.projects.find(p => p.id === projectId) : undefined))
-  const workspaceTrusted = useServiceSelector(ssisStudio, s => s.workspace.trusted)
-  const hostSupported = useServiceSelector(ssisStudio, s => s.workspace.hostState.supported)
-  const solutionId = useServiceSelector(ssisStudio, s => s.workspace.solutionId)
+  const ownerSolution = useServiceSelector(ssisStudio, s => {
+    const wsList = activeWorkspacesFromSnapshot(s)
+    return (projectId ? solutionForProject(wsList, projectId) : undefined)
+      ?? solutionForPackage(wsList, packageId)
+      ?? s.workspace
+  })
+  const ownerProject = useServiceSelector(ssisStudio, s => (
+    projectId ? projectByIdInWorkspaces(activeWorkspacesFromSnapshot(s), projectId) : undefined
+  ))
+  const workspaceTrusted = ownerSolution.trusted
+  const hostSupported = ownerSolution.hostState.supported
+  const solutionId = ownerSolution.solutionId
   const extensions = useServiceSelector(ssisStudio, s => s.extensions)
   const extensionsTargetKey = useServiceSelector(ssisStudio, s => s.extensionsTargetKey)
   const extensionsLoading = useServiceSelector(ssisStudio, s => s.extensionsLoading)
@@ -219,14 +235,14 @@ export default function PackageDesignerTab({
   const perfSnapshot = useServiceSelector(ssisStudio, s => s.perfByPackage[packageId] ?? null)
   const heatMapEnabled = useServiceSelector(ssisStudio, s => s.heatMapEnabledByPackage[packageId] === true)
   const portabilityEntry = useServiceSelector(ssisStudio, s => s.portabilityByPackage[packageId])
-  const sharedScripts = useServiceSelector(ssisStudio, s => s.sharedScripts)
-  const blueprints = useServiceSelector(ssisStudio, s => s.blueprints)
+  const sharedScripts = useServiceSelector(ssisStudio, s => sharedScriptsForSolution(s, solutionId))
+  const blueprints = useServiceSelector(ssisStudio, s => blueprintsForSolution(s, solutionId))
   const connectionsByProject = useServiceSelector(ssisStudio, s => s.connectionsByProject)
   const connectionsLoading = useServiceSelector(ssisStudio, s => s.connectionsLoading)
   const testResults = useServiceSelector(ssisStudio, s => s.testResults)
   const testingConnectionIds = useServiceSelector(ssisStudio, s => s.testingConnectionIds)
-  const workspaceKind = useServiceSelector(ssisStudio, s => s.workspace.kind)
-  const standalonePackageId = useServiceSelector(ssisStudio, s => s.workspace.standalonePackage?.id)
+  const workspaceKind = ownerSolution.kind
+  const standalonePackageId = ownerSolution.standalonePackage?.id
   const studioBusy = useServiceSelector(ssisStudio, s => s.busy)
   const allConnections = useServiceSnapshot(connections)
   const sqlServerConnections = useMemo(

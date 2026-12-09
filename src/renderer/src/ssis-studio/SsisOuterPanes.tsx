@@ -1,9 +1,10 @@
-import { useCallback, useContext } from 'react'
+import { useCallback, useContext, useMemo } from 'react'
 import type { SsisRecentView } from '../../../shared/ssis-studio/contracts'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
 import PaneMenuButton from '../PaneMenuButton'
+import { activeWorkspacesFromSnapshot, allProjectsOf, solutionById } from './services/workspace-collection'
 import SolutionExplorer from './SolutionExplorer'
 import { SsisShellActionsContext } from './SsisDocumentPanels'
 import SsisSearchDock from './SsisSearchDock'
@@ -19,6 +20,10 @@ export function SsisExplorerPane({ recent }: { readonly recent: readonly SsisRec
   const shell = useContext(SsisShellActionsContext)!
   const { platform, ssisStudio } = useWorkbench()
   const workspace = useServiceSelector(ssisStudio, s => s.workspace)
+  const workspaces = useServiceSelector(ssisStudio, activeWorkspacesFromSnapshot)
+  const activeSolutionId = useServiceSelector(ssisStudio, s => s.activeSolutionId)
+  const sharedScriptsBySolution = useServiceSelector(ssisStudio, s => s.sharedScriptsBySolution)
+  const blueprintsBySolution = useServiceSelector(ssisStudio, s => s.blueprintsBySolution)
   const vault = useServiceSelector(ssisStudio, s => s.vault)
   const filter = useServiceSelector(ssisStudio, s => s.filter)
   const selectedNodeKey = useServiceSelector(ssisStudio, s => s.selectedNodeKey)
@@ -32,6 +37,10 @@ export function SsisExplorerPane({ recent }: { readonly recent: readonly SsisRec
   return <SolutionExplorer
     platform={platform}
     workspace={workspace}
+    workspaces={workspaces}
+    activeSolutionId={activeSolutionId}
+    sharedScriptsBySolution={sharedScriptsBySolution}
+    blueprintsBySolution={blueprintsBySolution}
     recent={recent}
     vault={vault}
     filter={filter}
@@ -46,6 +55,10 @@ export function SsisExplorerPane({ recent }: { readonly recent: readonly SsisRec
     onImportSsisdb={shell.importSsisdb}
     onOpenRecent={shell.openRecent}
     onCloseSolution={shell.closeSolution}
+    onSetActiveSolution={shell.setActiveSolution}
+    onOpenOverview={shell.openOverview}
+    onEditAppearance={shell.editSolutionAppearance}
+    onToggleFavorite={shell.toggleSolutionFavorite}
     onLoadProject={shell.loadProject}
     onUnloadProject={shell.unloadProject}
     onUnlockProject={shell.openUnlockModal}
@@ -113,8 +126,13 @@ export function SsisSearchPane({ onRequestClose }: { readonly onRequestClose: ()
   const searchMode = useServiceSelector(ssisStudio, s => s.searchMode)
   const searchQuery = useServiceSelector(ssisStudio, s => s.searchQuery)
   const searchCategories = useServiceSelector(ssisStudio, s => s.searchCategories)
+  const searchSolutionId = useServiceSelector(ssisStudio, s => s.searchSolutionId)
   const searchProjectId = useServiceSelector(ssisStudio, s => s.searchProjectId)
-  const projects = useServiceSelector(ssisStudio, s => s.workspace.projects)
+  const workspaces = useServiceSelector(ssisStudio, activeWorkspacesFromSnapshot)
+  const projects = useMemo(() => {
+    if (searchSolutionId) return solutionById(workspaces, searchSolutionId)?.projects ?? []
+    return allProjectsOf(workspaces)
+  }, [workspaces, searchSolutionId])
   const searchCaseSensitive = useServiceSelector(ssisStudio, s => s.searchCaseSensitive)
   const searchWholeWord = useServiceSelector(ssisStudio, s => s.searchWholeWord)
   const searchUseRegex = useServiceSelector(ssisStudio, s => s.searchUseRegex)
@@ -129,6 +147,8 @@ export function SsisSearchPane({ onRequestClose }: { readonly onRequestClose: ()
     mode={searchMode}
     query={searchQuery}
     categories={searchCategories}
+    solutionId={searchSolutionId}
+    workspaces={workspaces}
     projectId={searchProjectId}
     projects={projects}
     caseSensitive={searchCaseSensitive}

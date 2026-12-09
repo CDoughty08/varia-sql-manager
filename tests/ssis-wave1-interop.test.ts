@@ -662,10 +662,9 @@ describe('H-01 & H-04 & H-08: SsisStudioService teardown, Roslyn reset, modal wo
     expect(service.getSnapshot().executionsByPackage['pkg-1']?.status).toBe('running')
     expect(service.getSnapshot().dirtyDocuments.map(d => d.id)).toEqual(['pkg:pkg-1'])
 
-    // User accepts stop on launch + discards dirty doc, but openLaunchFile fails -> existing run AND dirtyDocuments stay intact.
-    confirmAction.mockResolvedValueOnce({ ok: true as const, value: 'stop' as never })
+    // Multi-solution launch opens additively (mode: 'add'); failed launch leaves existing run AND dirtyDocuments intact.
     await service.openLaunchFiles([{ token: 'bad-tok', kind: 'solution', name: 'Bad.sln' }])
-    expect(openLaunchFile).toHaveBeenCalledWith('bad-tok')
+    expect(openLaunchFile).toHaveBeenCalledWith('bad-tok', { mode: 'add' })
     expect(stopExecution).not.toHaveBeenCalled()
     expect(service.getSnapshot().executionsByPackage['pkg-1']?.status).toBe('running')
     expect(service.getSnapshot().dirtyDocuments.map(d => d.id)).toEqual(['pkg:pkg-1'])
@@ -720,8 +719,14 @@ describe('H-01 & H-04 & H-08: SsisStudioService teardown, Roslyn reset, modal wo
     service.closeImportModal()
     expect(service.getSnapshot().dirtyDocuments.map(d => d.id)).toEqual(['pkg:pkg-1'])
 
-    // Committing importProject prompts active-runs + dirty docs exactly once.
+    // Additive import (default mode: 'add') keeps existing runs and dirty documents intact without prompting.
     await service.importProject({ sourceKind: 'ispac', ispacFileId: 'ispac-tok-2', targetFolderId: 'f1', openAfterImport: true } as never)
+    expect(confirmAction).not.toHaveBeenCalled()
+    expect(confirmClose).not.toHaveBeenCalled()
+    expect(service.getSnapshot().dirtyDocuments.map(d => d.id)).toEqual(['pkg:pkg-1'])
+
+    // Explicit replace mode prompts active-runs + dirty docs exactly once and clears dirty state on replace.
+    await service.importProject({ sourceKind: 'ispac', ispacFileId: 'ispac-tok-2', targetFolderId: 'f1', openAfterImport: true, mode: 'replace' } as never)
     expect(confirmAction).toHaveBeenCalledTimes(1)
     expect(confirmClose).toHaveBeenCalledTimes(1)
     expect(service.getSnapshot().dirtyDocuments).toEqual([])
@@ -753,19 +758,14 @@ describe('H-01 & H-04 & H-08: SsisStudioService teardown, Roslyn reset, modal wo
     const dirtyReg = service.registerDirtyDocument({ id: 'pkg:pkg-1', name: 'Load.dtsx', projectId: 'proj-1', revision: 1 }, async () => true)
     cleanups.push(() => dirtyReg.dispose())
 
-    // Cancelled by dirtyCloseGuard: must NOT switch workspace, must NOT call openLaunchFile, and MUST discard token.
+    // Multi-solution launch opens additively (mode: 'add'): switches to SSIS and keeps existing dirty docs intact without prompting.
     await service.openLaunchFiles([{ token: 'tok-1', kind: 'solution', name: 'Next.sln' }])
-    expect(confirmClose).toHaveBeenCalledWith('Load.dtsx')
-    expect(openLaunchFile).not.toHaveBeenCalled()
-    expect(switched).toEqual([])
-    expect(discardLaunchFiles).toHaveBeenCalledWith(['tok-1'])
-
-    // Accepted discard: switches workspace after confirmation and opens via opaque token.
-    confirmClose.mockResolvedValueOnce({ ok: true, value: 'discard' })
-    await service.openLaunchFiles([{ token: 'tok-2', kind: 'solution', name: 'Next.sln' }])
+    expect(confirmClose).not.toHaveBeenCalled()
+    expect(discardLaunchFiles).not.toHaveBeenCalled()
     expect(switched).toEqual(['ssis'])
-    expect(openLaunchFile).toHaveBeenCalledWith('tok-2')
+    expect(openLaunchFile).toHaveBeenCalledWith('tok-1', { mode: 'add' })
     expect(service.getSnapshot().workspace.name).toBe('Next.sln')
+    expect(service.getSnapshot().dirtyDocuments.map(d => d.id)).toEqual(['pkg:pkg-1'])
 
     // Dropped .ispac stages fileId so pickIspacFile() consumes it without opening an OS dialog, and closeImportModal() clears it.
     await service.openLaunchFiles([{ token: 'ispac-tok-1', kind: 'ispac', name: 'ETL.ispac', byteLength: 4096 }])

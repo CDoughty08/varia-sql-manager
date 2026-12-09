@@ -1915,7 +1915,7 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.',
     menus: [
       { menu: 'file', group: '1_ssis', order: 2, mnemonic: 'j' },
-      { menu: 'ssisExplorer.context', group: '0_solution', order: 1, title: 'Add New SSIS Project…', mnemonic: 'a', when: "ssisNodeKind == 'solution'" }
+      { menu: 'ssisExplorer.context', group: '0_solution', order: 3, title: 'Add New SSIS Project…', mnemonic: 'a', when: "ssisNodeKind == 'solution'" }
     ]
   },
   'ssisStudio.openStandalone': {
@@ -1924,6 +1924,51 @@ export const commandCatalog = {
     keywords: ['ssis', 'dtsx', 'package', 'standalone', 'open'],
     precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.',
     menus: [{ menu: 'file', group: '1_ssis', order: 3, mnemonic: 'k' }]
+  },
+  'ssisStudio.openOverview': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Open Solution Overview', category: 'Integration Services', icon: 'ssis-solution',
+    keywords: ['ssis', 'overview', 'solution', 'summary', 'home'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '0_solution', order: 1, title: 'Open Overview', mnemonic: 'o', when: "ssisNodeKind == 'solution'" }]
+  },
+  'ssisStudio.openFavoriteItem': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Open Favorite SSIS Solution', category: 'Integration Services', icon: 'ssis-solution', palette: false,
+    precondition: 'ssisStudioEnabled',
+    menus: [{ menu: 'ssisExplorer.context', group: '0_solution', order: 2, title: 'Open Solution', mnemonic: 'o', when: "ssisNodeKind == 'favorite'" }]
+  },
+  'ssisStudio.setSolutionAppearance': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Set Solution Color and Alias…', category: 'Integration Services', icon: 'symbol-color',
+    keywords: ['ssis', 'solution', 'color', 'alias', 'label', 'appearance', 'tab', 'accent', 'theme'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '0_solution', order: 4, title: 'Set Color and Alias…', mnemonic: 'l', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'favorite'" }]
+  },
+  'ssisStudio.addSolutionFavorite': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Add Solution to Favorites', category: 'Integration Services', icon: 'star-empty', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '0_solution', order: 5, title: 'Add to Favorites', mnemonic: 'f', when: "ssisNodeKind == 'solution' && !ssisSolutionFavorite" }]
+  },
+  'ssisStudio.removeSolutionFavorite': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Remove Solution from Favorites', category: 'Integration Services', icon: 'star-full', palette: false,
+    precondition: 'ssisStudioEnabled',
+    menus: [{ menu: 'ssisExplorer.context', group: '0_solution', order: 6, title: 'Remove from Favorites', mnemonic: 'f', when: "(ssisNodeKind == 'solution' || ssisNodeKind == 'favorite') && ssisSolutionFavorite" }]
+  },
+  'ssisStudio.openFavoriteSolution': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Open Favorite Solution…', category: 'Integration Services', icon: 'star-full',
+    keywords: ['ssis', 'favorite', 'solution', 'open', 'quick', 'pinned', 'star'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.'
+  },
+  'ssisStudio.buildDeploy': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Build and Deploy to SSISDB…', category: 'Integration Services', icon: 'ssis-deploy',
+    keywords: ['ssis', 'build', 'deploy', 'ispac', 'ssisdb', 'catalog'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '3_deploy', order: 1, title: 'Build and Deploy…', mnemonic: 'd', when: "ssisNodeKind == 'solution' || (ssisNodeKind == 'project' && ssisProjectState == 'loaded')" }]
   },
   'ssisStudio.closeSolution': {
     providerContext: 'own', providers: both, workspaces: bothWorkspaces,

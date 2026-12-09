@@ -28,6 +28,12 @@ import Icon from '../Icon'
 import { settingsDocumentOptions } from '../services/documents'
 import ScriptBindingInspector from './ScriptBindingInspector'
 import {
+  activeWorkspacesFromSnapshot,
+  projectByIdInWorkspaces,
+  sharedScriptsForSolution,
+  solutionForProject
+} from './services/workspace-collection'
+import {
   ScriptSessionStore,
   scriptFileKey,
   scriptModelUriPrefix,
@@ -160,16 +166,33 @@ export default function ScriptEditorTab({
   const [building, setBuilding] = useState(false)
   const [cursorPos, setCursorPos] = useState<{ line: number; column: number }>({ line: 1, column: 1 })
 
+  const readOwnerSharedScripts = useCallback(() => {
+    const snap = workbench.ssisStudio?.getSnapshot?.()
+    if (!snap) return emptySharedList
+    const wsList = activeWorkspacesFromSnapshot(snap)
+    const ownerSol = initialSession.projectId ? solutionForProject(wsList, initialSession.projectId) : undefined
+    const solId = ownerSol?.solutionId ?? snap.workspace?.solutionId
+    return sharedScriptsForSolution(snap, solId)
+  }, [initialSession.projectId, workbench.ssisStudio])
+
+  const readOwnerProjects = useCallback(() => {
+    const snap = workbench.ssisStudio?.getSnapshot?.()
+    if (!snap) return emptyProjectList
+    const wsList = activeWorkspacesFromSnapshot(snap)
+    const ownerSol = (initialSession.projectId ? solutionForProject(wsList, initialSession.projectId) : undefined) ?? snap.workspace
+    return ownerSol?.projects ?? emptyProjectList
+  }, [initialSession.projectId, workbench.ssisStudio])
+
   const storeSharedScripts = useSyncExternalStore(
     workbench.ssisStudio?.subscribe ? cb => workbench.ssisStudio.subscribe(cb) : noopSubscribe,
-    () => workbench.ssisStudio?.getSnapshot?.().sharedScripts ?? emptySharedList,
-    () => workbench.ssisStudio?.getSnapshot?.().sharedScripts ?? emptySharedList
+    readOwnerSharedScripts,
+    readOwnerSharedScripts
   )
 
   const workspaceProjects = useSyncExternalStore(
     workbench.ssisStudio?.subscribe ? cb => workbench.ssisStudio.subscribe(cb) : noopSubscribe,
-    () => workbench.ssisStudio?.getSnapshot?.().workspace?.projects ?? emptyProjectList,
-    () => workbench.ssisStudio?.getSnapshot?.().workspace?.projects ?? emptyProjectList
+    readOwnerProjects,
+    readOwnerProjects
   )
 
   const incomingKey = scriptSessionKey(initialSession.projectId, initialSession.sourcePath)
@@ -718,8 +741,8 @@ export default function ScriptEditorTab({
       onOpenPackage(pkg)
       return
     }
-    const ws = workbench.ssisStudio?.getSnapshot?.().workspace
-    const proj = ws?.projects.find(p => p.id === pkg.projectId)
+    const snap = workbench.ssisStudio?.getSnapshot?.()
+    const proj = snap ? projectByIdInWorkspaces(activeWorkspacesFromSnapshot(snap), pkg.projectId) : undefined
     const found = proj?.packages.find(p => p.name.toLowerCase() === pkg.packageName.toLowerCase()
       || p.relativePath.replace(/\\/g, '/').toLowerCase() === pkg.packageRelativePath.replace(/\\/g, '/').toLowerCase())
     if (found) {

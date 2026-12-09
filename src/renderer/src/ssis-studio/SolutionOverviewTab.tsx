@@ -1,27 +1,32 @@
 import { useMemo, useState } from 'react'
-import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { useConnectionAccent, useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import ConnectionManagersTray from './ConnectionManagersTray'
+import { activeWorkspacesFromSnapshot, solutionById, solutionDisplayName } from './services/workspace-collection'
+import type { SsisSolutionAppearanceTarget } from './services/types'
 import { sortSsisByName } from './sort'
 import TrustBanner from './TrustBanner'
 
 export interface SolutionOverviewTabProps {
+  readonly solutionId?: string
   readonly statusNotice: string
   readonly onDismissNotice: () => void
-  readonly onCloseSolution: () => void
+  readonly onCloseSolution: (solutionId?: string) => void
   readonly onLoadProject: (projectId: string) => void
   readonly onUnloadProject: (projectId: string) => void
   readonly onOpenUnlockModal: (projectId: string) => void
   readonly onSetStartupProject: (projectId: string) => void
-  readonly onTrustWorkspace: (projectId?: string) => void
+  readonly onTrustWorkspace: (target?: string | { readonly projectId?: string; readonly solutionId?: string }) => void
   readonly onManageVault: () => void
   readonly onOpenProjectParams: (projectId: string) => void
   readonly onOpenEnvMatrix: (projectId: string) => void
-  readonly onOpenConnections: (projectId?: string) => void
+  readonly onOpenConnections: (projectId?: string, solutionId?: string) => void
   readonly onOpenPackageVariables: (projectId: string | undefined, packageId: string, packageName: string) => void
   readonly onOpenPackage: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
-  readonly onOpenDeployModal: (projectId?: string) => void
-  readonly onOpenSemanticDiff: (target?: { readonly projectId?: string; readonly packageId?: string; readonly relativePath?: string }) => void
+  readonly onOpenDeployModal: (projectId?: string, solutionId?: string) => void
+  readonly onOpenSemanticDiff: (target?: { readonly projectId?: string; readonly packageId?: string; readonly relativePath?: string; readonly solutionId?: string }) => void
+  readonly onEditAppearance?: (target: SsisSolutionAppearanceTarget) => void
+  readonly onToggleFavorite?: (input: { readonly solutionId?: string; readonly recentId?: string; readonly favorite: boolean }) => void
 }
 
 function formatTargetVersion(version: string): string {
@@ -36,6 +41,7 @@ function formatTargetVersion(version: string): string {
  * pairing solution summary & project cards with a collapsible `ConnectionManagersTray`.
  */
 export default function SolutionOverviewTab({
+  solutionId,
   statusNotice,
   onDismissNotice,
   onCloseSolution,
@@ -51,10 +57,15 @@ export default function SolutionOverviewTab({
   onOpenPackageVariables,
   onOpenPackage,
   onOpenDeployModal,
-  onOpenSemanticDiff
+  onOpenSemanticDiff,
+  onEditAppearance,
+  onToggleFavorite
 }: SolutionOverviewTabProps) {
   const { platform, ssisStudio } = useWorkbench()
-  const workspace = useServiceSelector(ssisStudio, s => s.workspace)
+  const workspace = useServiceSelector(ssisStudio, s => {
+    const activeList = activeWorkspacesFromSnapshot(s)
+    return (solutionId ? solutionById(activeList, solutionId) : undefined) ?? s.workspace
+  })
   const busy = useServiceSelector(ssisStudio, s => s.busy)
   const connectionsByProject = useServiceSelector(ssisStudio, s => s.connectionsByProject)
   const connectionsLoading = useServiceSelector(ssisStudio, s => s.connectionsLoading)
@@ -62,6 +73,9 @@ export default function SolutionOverviewTab({
   const testingConnectionIds = useServiceSelector(ssisStudio, s => s.testingConnectionIds)
   const extensions = useServiceSelector(ssisStudio, s => s.extensions)
   const [trayCollapsed, setTrayCollapsed] = useState(false)
+  const accent = useConnectionAccent(workspace.color)
+  const displayName = solutionDisplayName(workspace)
+  const solId = workspace.solutionId
 
   const lockedCount = workspace.projects.filter(p => p.state === 'locked').length
   const loadedCount = workspace.projects.filter(p => p.state === 'loaded').length
@@ -84,14 +98,18 @@ export default function SolutionOverviewTab({
     <div className="ssis-center-main">
       <main className="ssis-start-page ssis-workspace-overview" aria-label="SSIS Solution Overview">
         <div className="ssis-start-inner">
-          <header className="ssis-overview-header">
+          <header className="ssis-overview-header" style={accent ? { borderLeft: `3px solid ${accent}`, paddingLeft: '12px' } : undefined}>
             <div className="ssis-start-hero">
               <div className="ssis-start-hero-icon" aria-hidden="true">
                 <Icon name={workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'} />
               </div>
               <div className="ssis-start-hero-copy">
                 <div className="ssis-overview-title-row">
-                  <h1>{workspace.name}</h1>
+                  {accent && <span className="ssis-sol-color-dot lg" style={{ background: accent }} aria-hidden="true" />}
+                  <h1>{displayName}</h1>
+                  {workspace.alias && workspace.alias.trim() && workspace.alias.trim() !== workspace.name && (
+                    <span className="ssis-pill neutral" title={`Original file: ${workspace.name}`}>{workspace.name}</span>
+                  )}
                   <span className={`ssis-pill ${workspace.trusted ? 'ok' : 'warn'}`}>
                     <Icon name={workspace.trusted ? 'workspace-trusted' : 'warning'} />
                     <span>{workspace.trusted ? 'Trusted Workspace' : 'Restricted Mode'}</span>
@@ -102,19 +120,48 @@ export default function SolutionOverviewTab({
               </div>
             </div>
             <div className="ssis-overview-actions">
-              {workspace.kind === 'solution' && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => ssisStudio.openNewProjectModal('addToSolution')}>
+              {solId && onToggleFavorite && <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                disabled={busy}
+                aria-pressed={Boolean(workspace.favorite)}
+                title={workspace.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+                onClick={() => onToggleFavorite({ solutionId: solId, favorite: !workspace.favorite })}
+              >
+                <Icon name={workspace.favorite ? 'star-full' : 'star-empty'} />
+                <span>{workspace.favorite ? 'Favorited' : 'Favorite'}</span>
+              </button>}
+              {solId && onEditAppearance && <button
+                type="button"
+                className="ui-button"
+                data-control-variant="secondary"
+                disabled={busy}
+                onClick={() => onEditAppearance({
+                  solutionId: solId,
+                  name: workspace.name,
+                  displayLocation: workspace.displayLocation,
+                  alias: workspace.alias,
+                  color: workspace.color,
+                  favorite: workspace.favorite
+                })}
+              >
+                <Icon name="symbol-color" />
+                <span>Color &amp; Alias…</span>
+              </button>}
+              {workspace.kind === 'solution' && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => ssisStudio.openNewProjectModal('addToSolution', solId)}>
                 <Icon name="add" />
                 <span>Add Project…</span>
               </button>}
-              {loadedCount > 0 && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => ssisStudio.openSearchDock({ mode: 'search' })}>
+              {loadedCount > 0 && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => ssisStudio.openSearchDock({ mode: 'search', solutionId: solId })}>
                 <Icon name="search" />
                 <span>Find in Solution</span>
               </button>}
-              <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onOpenSemanticDiff()}>
+              <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onOpenSemanticDiff(solId ? { solutionId: solId } : undefined)}>
                 <Icon name="git-compare" />
                 <span>Git Diff…</span>
               </button>
-              {loadedCount > 0 && <button type="button" className="ui-button primary" disabled={busy} onClick={() => onOpenDeployModal()}>
+              {loadedCount > 0 && <button type="button" className="ui-button primary" disabled={busy} onClick={() => onOpenDeployModal(undefined, solId)}>
                 <Icon name="ssis-deploy" />
                 <span>Build &amp; Deploy…</span>
               </button>}
@@ -126,11 +173,11 @@ export default function SolutionOverviewTab({
                 <Icon name="remote" />
                 <span>Remote Execution Hosts…</span>
               </button>
-              <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => ssisStudio.openPluginsModal()}>
+              <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => ssisStudio.openPluginsModal(solId)}>
                 <Icon name="package" />
                 <span>Plugins…</span>
               </button>
-              <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onCloseSolution}>
+              <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onCloseSolution(solId)}>
                 <Icon name="close" />
                 <span>Close Solution</span>
               </button>
@@ -138,9 +185,9 @@ export default function SolutionOverviewTab({
           </header>
 
           {!workspace.trusted && <TrustBanner
-            folderLabel={workspace.name}
+            folderLabel={displayName}
             busy={busy}
-            onTrust={() => onTrustWorkspace()}
+            onTrust={() => onTrustWorkspace(solId ? { solutionId: solId } : undefined)}
           />}
 
           {statusNotice && <div className="ssis-start-notice" role="status">

@@ -41,7 +41,8 @@ import {
 // 8. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn diagnostics & Tier B .NET 11 selector).
 // 9. Solution-Wide Search (Ctrl+Shift+F) & Find All References with zero sensitive value leakage.
 // 10. Semantic SSIS Diff tab (offline local-file diff, zero Git/network, canvas overlay legend & semantic changes).
-// 11. Pure-.NET .ispac build inside DeployModal OS DialogWindow without dirtying source .dtsx, plus ImportSsisdbModal OS DialogWindow.
+// 11. Pure-.NET .ispac build inside DeployModal OS DialogWindow without dirtying source .dtsx, plus ImportSsisdbModal OS DialogWindow,
+//     and multi-solution add/open, distinct root colors & aliases, Favorites pinned band, tab accent propagation, and scoped close.
 // 12. Hot-Exit SSIS workspace reopen: close while solution is open, relaunch on same profile, verify non-blank restore.
 
 await mkdir('artifacts', { recursive: true })
@@ -437,6 +438,79 @@ namespace Varia.SharedScripts.SharedAuditHelper
   }
 }
 
+async function scaffoldSecondarySolution(rootDir) {
+  const opsDir = join(rootDir, 'OpsEtl')
+  await mkdir(opsDir, { recursive: true })
+  const sln = [
+    'Microsoft Visual Studio Solution File, Format Version 12.00',
+    '# Visual Studio Version 17',
+    'Project("{C9674DCB-5085-4A16-B785-4C70DD1589BD}") = "OpsEtl", "OpsEtl\\OpsEtl.dtproj", "{D2222222-2222-4222-8222-222222222222}"',
+    'EndProject',
+    'Global',
+    '\tGlobalSection(SolutionConfigurationPlatforms) = preSolution',
+    '\t\tDevelopment|Default = Development|Default',
+    '\tEndGlobalSection',
+    'EndGlobal',
+    ''
+  ].join('\n')
+  await writeFile(join(rootDir, 'NorthwindOps.sln'), sln, 'utf8')
+
+  const dtproj = `<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <DeploymentModel>Project</DeploymentModel>
+  <ProductVersion>17.0.1000.7</ProductVersion>
+  <SchemaVersion>9.0.1.0</SchemaVersion>
+  <ProjectGuid>{D2222222-2222-4222-8222-222222222222}</ProjectGuid>
+  <Configurations>
+    <Configuration>
+      <Name>Development</Name>
+      <Options>
+        <TargetServerVersion>SQLServer2022</TargetServerVersion>
+        <ProtectionLevel>DontSaveSensitive</ProtectionLevel>
+      </Options>
+    </Configuration>
+  </Configurations>
+  <DeploymentModelSpecificContent>
+    <Manifest>
+      <SSIS:Project SSIS:ProtectionLevel="DontSaveSensitive" xmlns:SSIS="www.microsoft.com/SqlServer/SSIS">
+        <SSIS:Properties>
+          <SSIS:Property SSIS:Name="ID">{D2222222-2222-4222-8222-222222222222}</SSIS:Property>
+          <SSIS:Property SSIS:Name="Name">OpsEtl</SSIS:Property>
+          <SSIS:Property SSIS:Name="TargetServerVersion">160</SSIS:Property>
+          <SSIS:Property SSIS:Name="FormatVersion">1</SSIS:Property>
+        </SSIS:Properties>
+        <SSIS:Packages>
+          <SSIS:Package SSIS:Name="RefreshOps.dtsx" SSIS:EntryPoint="1" />
+        </SSIS:Packages>
+        <SSIS:ConnectionManagers />
+      </SSIS:Project>
+    </Manifest>
+  </DeploymentModelSpecificContent>
+</Project>
+`
+  await writeFile(join(opsDir, 'OpsEtl.dtproj'), dtproj, 'utf8')
+
+  const dtsx = `<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationName="Microsoft.Package"
+  DTS:DTSID="{E2222222-2222-4222-8222-222222222222}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:ObjectName="RefreshOps">
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\\Prepare Ops"
+      DTS:CreationName="Microsoft.ExecuteSQLTask"
+      DTS:DTSID="{E2222222-2222-4222-8222-222222222223}"
+      DTS:ExecutableType="Microsoft.ExecuteSQLTask"
+      DTS:ObjectName="Prepare Ops" />
+  </DTS:Executables>
+</DTS:Executable>
+`
+  await writeFile(join(opsDir, 'RefreshOps.dtsx'), dtsx, 'utf8')
+  return { slnPath: join(rootDir, 'NorthwindOps.sln'), dtsxPath: join(opsDir, 'RefreshOps.dtsx') }
+}
+
 const env = {
   ...process.env,
   VARIA_SMOKE_TEST: '1',
@@ -458,6 +532,7 @@ const watchdog = setTimeout(() => {
 
 try {
   const fixture = await scaffoldMultiProjectSolution(workspaceDir)
+  const secondaryFixture = await scaffoldSecondarySolution(join(workspaceDir, 'secondary'))
   const dtsxBeforeBuild = await readFile(fixture.dtsxPath, 'utf8')
 
   application = await electron.launch(launchOptions)
@@ -1138,7 +1213,81 @@ try {
   await clickToClose(deployDialog.getByRole('button', { name: 'Close', exact: true }))
   await dialogClosed(deployWin, /Build & Deploy SalesEtl\.ispac/)
 
+  // 11b. PR 7 — Multi-Solution Open, Distinct Root Colors & Aliases, Favorites Band & Scoped Close.
+  await application.evaluate(({ dialog }, nextSlnPath) => {
+    globalThis.__ssisOpenQueue = [nextSlnPath]
+    dialog.showOpenDialog = async () => {
+      const next = globalThis.__ssisOpenQueue.shift()
+      return next ? { canceled: false, filePaths: [next] } : { canceled: true, filePaths: [] }
+    }
+  }, secondaryFixture.slnPath)
+  const explorerPane = ssisPane(page, 'solutionExplorer')
+  await explorerPane.getByRole('button', { name: 'Open Another Solution or Project', exact: true }).click()
+  const solutionRoots = explorerPane.locator('[role="tree"] [data-ssis-node-kind="solution"]')
+  await expect(solutionRoots).toHaveCount(2, { timeout: 20_000 })
+
+  // Open RefreshOps.dtsx from NorthwindOps while LoadSales.dtsx from ContosoEtl remains open.
+  const refreshOpsRow = explorerPane.locator('[role="treeitem"]', { hasText: 'RefreshOps.dtsx' }).first()
+  await expect(refreshOpsRow).toBeVisible({ timeout: 10_000 })
+  await refreshOpsRow.dblclick()
+  const refreshOpsTab = ssisDocumentTab(page, /RefreshOps\.dtsx/).first()
+  const loadSalesMultiTab = ssisDocumentTab(page, /LoadSales\.dtsx/).first()
+  await expect(refreshOpsTab).toBeVisible({ timeout: 15_000 })
+  await expect(loadSalesMultiTab).toBeVisible({ timeout: 15_000 })
+
+  // Assign distinct color, alias & favorite to ContosoEtl via Solution Explorer context menu.
+  await solutionRoots.filter({ hasText: 'ContosoEtl' }).first().click({ button: 'right' })
+  const contosoMenu = openMenus(page).first()
+  await expect(contosoMenu).toBeVisible()
+  await contosoMenu.getByRole('menuitem', { name: 'Set Color and Alias…', exact: true }).click()
+  const appearanceDialog = page.locator('[data-ssis-appearance-dialog]')
+  await expect(appearanceDialog).toBeVisible({ timeout: 10_000 })
+  await appearanceDialog.locator('#ssis-solution-alias').fill('Finance Prod')
+  await appearanceDialog.getByRole('button', { name: 'Red solution color', exact: true }).click()
+  await appearanceDialog.getByRole('checkbox', { name: 'Save to Favorites' }).check()
+  await appearanceDialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(appearanceDialog).toBeHidden({ timeout: 10_000 })
+
+  // Assign distinct color, alias & favorite to NorthwindOps via Solution Explorer context menu.
+  await solutionRoots.filter({ hasText: 'NorthwindOps' }).first().click({ button: 'right' })
+  const northwindMenu = openMenus(page).first()
+  await expect(northwindMenu).toBeVisible()
+  await northwindMenu.getByRole('menuitem', { name: 'Set Color and Alias…', exact: true }).click()
+  await expect(appearanceDialog).toBeVisible({ timeout: 10_000 })
+  await appearanceDialog.locator('#ssis-solution-alias').fill('Ops Staging')
+  await appearanceDialog.getByRole('button', { name: 'Blue solution color', exact: true }).click()
+  await appearanceDialog.getByRole('checkbox', { name: 'Save to Favorites' }).check()
+  await appearanceDialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(appearanceDialog).toBeHidden({ timeout: 10_000 })
+
+  // Verify Favorites pinned band shows both aliased solutions and both tabs carry distinct --tab-accent values.
+  const favBand = explorerPane.locator('[data-ssis-favorites-band]')
+  await expect(favBand).toBeVisible({ timeout: 10_000 })
+  await expect(favBand).toContainText('Finance Prod')
+  await expect(favBand).toContainText('Ops Staging')
+  const loadSalesAccentEl = loadSalesMultiTab.locator('[data-tab-accent]').first()
+  const refreshOpsAccentEl = refreshOpsTab.locator('[data-tab-accent]').first()
+  await expect(loadSalesAccentEl).toBeVisible({ timeout: 10_000 })
+  await expect(refreshOpsAccentEl).toBeVisible({ timeout: 10_000 })
+  const accentA = await loadSalesAccentEl.evaluate(el => getComputedStyle(el).getPropertyValue('--tab-accent').trim())
+  const accentB = await refreshOpsAccentEl.evaluate(el => getComputedStyle(el).getPropertyValue('--tab-accent').trim())
+  expect(accentA).toBeTruthy()
+  expect(accentB).toBeTruthy()
+  expect(accentA).not.toBe(accentB)
+
+  // Close Ops Staging (NorthwindOps) and verify ContosoEtl's LoadSales.dtsx tab stays alive!
+  await solutionRoots.filter({ hasText: 'Ops Staging' }).first().click({ button: 'right' })
+  const closeOpsMenu = openMenus(page).first()
+  await expect(closeOpsMenu).toBeVisible()
+  await closeOpsMenu.getByRole('menuitem', { name: 'Close Solution', exact: true }).click()
+  await expect(solutionRoots).toHaveCount(1, { timeout: 15_000 })
+  await expect(refreshOpsTab).toHaveCount(0, { timeout: 10_000 })
+  await expect(loadSalesMultiTab).toBeVisible()
+  console.log('SSIS Studio smoke [11b/12]: Multi-solution add, root colors & aliases, Favorites band, tab accents, and scoped close verified.')
+
   // Also verify ImportSsisdbModal opens cleanly in its own maximizable OS DialogWindow.
+  await overviewTab.click()
+  await expect(overview).toBeVisible()
   await overview.getByRole('button', { name: 'Close Solution', exact: true }).click()
   await expect(startPage).toBeVisible()
   await startPage.getByRole('button', { name: /Import from SSISDB/ }).click()
@@ -1150,10 +1299,10 @@ try {
   await dialogClosed(importWin, /Import SSIS Project/)
   console.log('SSIS Studio smoke [11/12]: Pure-.NET .ispac build, untouched .dtsx, and Deploy/Import OS DialogWindows verified.')
 
-  // 12. Hot-Exit SSIS reopen: reopen ContosoEtl.sln, quit cleanly, relaunch on same profile, and verify non-blank restore.
-  await startPage.getByRole('button', { name: /ContosoEtl/ }).first().click()
+  // 12. Hot-Exit SSIS reopen: reopen Finance Prod (ContosoEtl.sln), quit cleanly, relaunch on same profile, and verify non-blank restore with persisted alias.
+  await startPage.getByRole('button', { name: /Finance Prod/ }).first().click()
   await expect(overview).toBeVisible({ timeout: 20_000 })
-  await expect(overview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
+  await expect(overview.getByRole('heading', { level: 1 })).toHaveText('Finance Prod')
 
   const exited = new Promise(done => application.process().once('exit', done))
   await application.evaluate(({ app }) => { setImmediate(() => app.quit()) })
@@ -1171,7 +1320,7 @@ try {
   await expect(page.getByRole('tablist', { name: 'Workspace Switcher' }).getByRole('tab', { name: 'SSIS Studio' })).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 })
   const reopenedOverview = page.getByRole('main', { name: 'SSIS Solution Overview' })
   await expect(reopenedOverview).toBeVisible({ timeout: 20_000 })
-  await expect(reopenedOverview.getByRole('heading', { level: 1 })).toHaveText('ContosoEtl')
+  await expect(reopenedOverview.getByRole('heading', { level: 1 })).toHaveText('Finance Prod')
   const reopenElapsedMs = Date.now() - reopenStartMs
   console.log(`SSIS Studio smoke [12/12]: Hot-Exit SSIS reopen restored ContosoEtl non-blockingly in ${reopenElapsedMs}ms.`)
 

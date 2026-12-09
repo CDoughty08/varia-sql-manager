@@ -28,9 +28,11 @@ import { buildDataFlowScene } from './canvas/DataFlowGraph'
 import type { SsisCanvasColors, SsisCanvasEngine, SsisCanvasOptions } from './canvas/SsisCanvasEngine'
 import MonacoDiffField from './MonacoDiffField'
 import { SemanticDiffSessionStore } from './diff/SemanticDiffSessionStore'
+import { solutionDisplayName } from './services/workspace-collection'
 import { sortSsisByName } from './sort'
 
 export interface SemanticDiffInitialTarget {
+  readonly solutionId?: string
   readonly projectId?: string
   readonly packageId?: string
   readonly relativePath?: string
@@ -39,16 +41,17 @@ export interface SemanticDiffInitialTarget {
 
 export interface SemanticDiffViewProps {
   readonly workspace: SsisWorkspaceSnapshot
+  readonly workspaces?: readonly SsisWorkspaceSnapshot[]
   readonly initialTarget?: SemanticDiffInitialTarget
   readonly initialContext?: SsisGitDiffContextResult
   readonly initialResult?: SsisSemanticDiffResultDto
   readonly initialPrResolution?: SsisPrDiffResolution
-  readonly onGetContext?: (input?: { readonly projectId?: string; readonly baseRef?: string }) => Promise<SsisGitDiffContextResult>
-  readonly onListBranchFiles?: (input: { readonly projectId?: string; readonly baseRef: string; readonly headRef: string; readonly useMergeBase?: boolean }) => Promise<SsisBranchDiffListResult>
-  readonly onLoadPr?: (input: { readonly projectId?: string; readonly prInput: string; readonly baseRefOverride?: string }) => Promise<SsisPrDiffResolution>
+  readonly onGetContext?: (input?: { readonly solutionId?: string; readonly projectId?: string; readonly baseRef?: string }) => Promise<SsisGitDiffContextResult>
+  readonly onListBranchFiles?: (input: { readonly solutionId?: string; readonly projectId?: string; readonly baseRef: string; readonly headRef: string; readonly useMergeBase?: boolean }) => Promise<SsisBranchDiffListResult>
+  readonly onLoadPr?: (input: { readonly solutionId?: string; readonly projectId?: string; readonly prInput: string; readonly baseRefOverride?: string }) => Promise<SsisPrDiffResolution>
   readonly onPickLocalFile?: () => Promise<SsisDiffPickedFile | null>
   readonly onCompare?: (input: SsisDiffCompareInput) => Promise<SsisSemanticDiffResultDto>
-  readonly onTrustWorkspace?: (projectId?: string) => void
+  readonly onTrustWorkspace?: (target?: string | { readonly projectId?: string; readonly solutionId?: string }) => void
   readonly onUnlockProject?: (projectId: string) => void
   readonly visible?: boolean
   readonly onClose?: () => void
@@ -561,6 +564,7 @@ function PropertyDiffValueCell({ prop, side }: { readonly prop: SsisSemanticDiff
 
 export default function SemanticDiffView({
   workspace,
+  workspaces,
   initialTarget,
   initialContext,
   initialResult,
@@ -577,6 +581,15 @@ export default function SemanticDiffView({
   diffId,
   sessionStore
 }: SemanticDiffViewProps) {
+  const [selectedSolutionId, setSelectedSolutionId] = useState<string | undefined>(() => initialTarget?.solutionId ?? workspace.solutionId)
+  const activeWorkspace = useMemo(() => {
+    if (selectedSolutionId && workspaces?.length) {
+      const found = workspaces.find(w => w.solutionId === selectedSolutionId)
+      if (found) return found
+    }
+    return workspace
+  }, [selectedSolutionId, workspace, workspaces])
+  const activeSolutionId = activeWorkspace.solutionId
   const workbench = useOptionalWorkbench()
   const durableStore = sessionStore ?? (diffId ? workbench?.ssisDocuments?.semanticDiff : undefined)
   const effectiveDiffId = diffId ?? 'default'
@@ -755,43 +768,46 @@ export default function SemanticDiffView({
     setManualMonacoPropPath(null)
   }, [mode, selectedFile, diffResult, selectedItemId, changeFilter, canvasSurface])
 
-  const activeProjectId = initialTarget?.projectId
-    ?? workspace.projects.find(p => p.startup && p.state === 'loaded')?.id
-    ?? workspace.projects.find(p => p.state === 'loaded')?.id
-    ?? workspace.projects[0]?.id
+  const activeProjectId = (initialTarget?.projectId && activeWorkspace.projects.some(p => p.id === initialTarget.projectId) ? initialTarget.projectId : undefined)
+    ?? activeWorkspace.projects.find(p => p.startup && p.state === 'loaded')?.id
+    ?? activeWorkspace.projects.find(p => p.state === 'loaded')?.id
+    ?? activeWorkspace.projects[0]?.id
 
   const workspacePackages = useMemo(() => {
     const out: Array<{ readonly key: string; readonly projectId: string; readonly packageId: string; readonly label: string }> = []
-    if (workspace.kind === 'standalone' && workspace.standalonePackage) {
+    if (activeWorkspace.kind === 'standalone' && activeWorkspace.standalonePackage) {
       out.push({
-        key: `standalone:${workspace.standalonePackage.id}`,
-        projectId: workspace.standalonePackage.id,
-        packageId: workspace.standalonePackage.id,
-        label: workspace.standalonePackage.name
+        key: `standalone:${activeWorkspace.standalonePackage.id}`,
+        projectId: activeWorkspace.standalonePackage.id,
+        packageId: activeWorkspace.standalonePackage.id,
+        label: activeWorkspace.standalonePackage.name
       })
     }
-    for (const proj of sortSsisByName(workspace.projects)) {
+    for (const proj of sortSsisByName(activeWorkspace.projects)) {
       for (const pkg of sortSsisByName(proj.packages)) {
         out.push({
           key: `${proj.id}:${pkg.id}`,
           projectId: proj.id,
           packageId: pkg.id,
-          label: workspace.projects.length > 1 ? `${proj.name} / ${pkg.name}` : pkg.name
+          label: activeWorkspace.projects.length > 1 ? `${proj.name} / ${pkg.name}` : pkg.name
         })
       }
     }
     return out
-  }, [workspace])
+  }, [activeWorkspace])
 
-  const loadContext = useCallback(async (baseRef?: string, opts?: { readonly reconcileCurrentDiff?: boolean }) => {
+  const loadContext = useCallback(async (baseRef?: string, opts?: { readonly reconcileCurrentDiff?: boolean; readonly solutionIdOverride?: string; readonly projectIdOverride?: string }) => {
     if (!onGetContext) return
     const seq = ++contextSeqRef.current
     const targetDiffId = effectiveDiffId
+    const targetSolutionId = opts?.solutionIdOverride ?? activeSolutionId
+    const targetProjectId = opts?.projectIdOverride ?? activeProjectId
     setContextLoading(true)
     setError('')
     try {
       const ctx = await onGetContext({
-        ...(activeProjectId ? { projectId: activeProjectId } : {}),
+        ...(targetSolutionId ? { solutionId: targetSolutionId } : {}),
+        ...(targetProjectId ? { projectId: targetProjectId } : {}),
         ...(baseRef ? { baseRef } : {})
       })
       const liveSess = durableStore?.get(targetDiffId)
@@ -854,7 +870,7 @@ export default function SemanticDiffView({
     } finally {
       if (mountedRef.current && contextSeqRef.current === seq) setContextLoading(false)
     }
-  }, [activeProjectId, durableStore, effectiveDiffId, onGetContext])
+  }, [activeProjectId, activeSolutionId, durableStore, effectiveDiffId, onGetContext])
 
   useEffect(() => {
     if (!initialContextAttemptedRef.current && onGetContext) {
@@ -916,6 +932,7 @@ export default function SemanticDiffView({
 
       const res = await onCompare({
         mode: activeMode,
+        ...(activeSolutionId ? { solutionId: activeSolutionId } : {}),
         ...(file.projectId ?? activeProjectId ? { projectId: file.projectId ?? activeProjectId } : {}),
         ...(file.packageId ? { packageId: file.packageId } : {}),
         relativePath: file.relativePath,
@@ -956,7 +973,7 @@ export default function SemanticDiffView({
     } finally {
       if (mountedRef.current && compareSeqRef.current === seq) setDiffLoading(false)
     }
-  }, [activeProjectId, branchResult, durableStore, effectiveDiffId, mode, onCompare, prResolution, useMergeBase, workingBaseRef])
+  }, [activeProjectId, activeSolutionId, branchResult, durableStore, effectiveDiffId, mode, onCompare, prResolution, useMergeBase, workingBaseRef])
   runCompareForFileRef.current = runCompareForFile
 
   // Auto-compare initial target package in workingTree mode if opened from Solution Explorer
@@ -1028,6 +1045,7 @@ export default function SemanticDiffView({
     setError('')
     try {
       const res = await onListBranchFiles({
+        ...(activeSolutionId ? { solutionId: activeSolutionId } : {}),
         ...(activeProjectId ? { projectId: activeProjectId } : {}),
         baseRef: branchBaseRef,
         headRef: branchHeadRef,
@@ -1067,6 +1085,7 @@ export default function SemanticDiffView({
     setError('')
     try {
       const res = await onLoadPr({
+        ...(activeSolutionId ? { solutionId: activeSolutionId } : {}),
         ...(activeProjectId ? { projectId: activeProjectId } : {}),
         prInput: prInput.trim(),
         ...(prBaseOverride.trim() ? { baseRefOverride: prBaseOverride.trim() } : {})
@@ -1298,6 +1317,28 @@ export default function SemanticDiffView({
       </div>
 
       <div className="ssis-diff-controls-row">
+        {workspaces && workspaces.length > 1 && <label className="ssis-diff-field">
+          <span>Solution</span>
+          <select
+            aria-label="Diff solution"
+            value={activeSolutionId ?? ''}
+            onChange={event => {
+              const nextId = event.target.value || undefined
+              setSelectedSolutionId(nextId)
+              const nextWs = workspaces.find(w => w.solutionId === nextId)
+              const nextProjId = nextWs?.projects.find(p => p.startup && p.state === 'loaded')?.id
+                ?? nextWs?.projects.find(p => p.state === 'loaded')?.id
+                ?? nextWs?.projects[0]?.id
+              setSelectedFile(null)
+              setDiffResult(null)
+              setBranchResult(null)
+              setPrResolution(null)
+              void loadContext(workingBaseRef, { solutionIdOverride: nextId, projectIdOverride: nextProjId })
+            }}
+          >
+            {workspaces.map(ws => ws.solutionId && <option key={ws.solutionId} value={ws.solutionId}>{solutionDisplayName(ws)}</option>)}
+          </select>
+        </label>}
         {mode === 'workingTree' && <>
           <label className="ssis-diff-field">
             <span>Compare against</span>

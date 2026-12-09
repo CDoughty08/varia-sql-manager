@@ -16,6 +16,15 @@ import PluginManagerModal from './PluginManagerModal'
 import RemoteExtensionEditorModal from './RemoteExtensionEditorModal'
 import RemoteHostsModal from './RemoteHostsModal'
 import RemoteWinFormsModal from './RemoteWinFormsModal'
+import SolutionAppearanceDialog from './SolutionAppearanceDialog'
+import {
+  activeWorkspacesFromSnapshot,
+  allProjectsOf,
+  projectByIdInWorkspaces,
+  solutionById,
+  solutionDisplayName,
+  solutionForProject
+} from './services/workspace-collection'
 import UnlockModal from './UnlockModal'
 import VaultModal from './VaultModal'
 import WinFormsOverlay from './WinFormsOverlay'
@@ -74,6 +83,7 @@ export function WinFormsOverlayPortal({
  */
 export default function SsisStudioModals({ liveConnections }: SsisStudioModalsProps) {
   const { ssisStudio, workspace: workbenchWorkspace, operations, longRuns } = useWorkbench()
+  const workspaces = useServiceSelector(ssisStudio, activeWorkspacesFromSnapshot)
   const workspace = useServiceSelector(ssisStudio, s => s.workspace)
   const busy = useServiceSelector(ssisStudio, s => s.busy)
   const unlockModalProjectId = useServiceSelector(ssisStudio, s => s.unlockModalProjectId)
@@ -81,6 +91,9 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
   const vault = useServiceSelector(ssisStudio, s => s.vault)
   const newProjectModalOpen = useServiceSelector(ssisStudio, s => s.newProjectModalOpen)
   const newProjectMode = useServiceSelector(ssisStudio, s => s.newProjectMode)
+  const newProjectSolutionId = useServiceSelector(ssisStudio, s => s.newProjectSolutionId)
+  const solutionAppearanceModal = useServiceSelector(ssisStudio, s => s.solutionAppearanceModal)
+  const pluginsSolutionId = useServiceSelector(ssisStudio, s => s.pluginsSolutionId)
   const packageNameModal = useServiceSelector(ssisStudio, s => s.packageNameModal)
   const deleteConfirmModal = useServiceSelector(ssisStudio, s => s.deleteConfirmModal)
   const error = useServiceSelector(ssisStudio, s => s.error)
@@ -122,20 +135,41 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
     }
   }, [])
 
+  const allProjects = allProjectsOf(workspaces)
   const unlockProject = unlockModalProjectId
-    ? workspace.projects.find(project => project.id === unlockModalProjectId)
+    ? projectByIdInWorkspaces(workspaces, unlockModalProjectId)
     : undefined
+  const unlockOwner = unlockProject ? (solutionForProject(workspaces, unlockProject.id) ?? workspace) : workspace
   const otherLockedCount = unlockProject
-    ? workspace.projects.filter(project => project.id !== unlockProject.id && project.state === 'locked').length
+    ? unlockOwner.projects.filter(project => project.id !== unlockProject.id && project.state === 'locked').length
     : 0
+  const newProjectTargetSolution = (newProjectSolutionId ? solutionById(workspaces, newProjectSolutionId) : undefined)
+    ?? (workspace.kind === 'solution' ? workspace : workspaces.find(w => w.kind === 'solution'))
 
   return <>
+    {solutionAppearanceModal && <SolutionAppearanceDialog
+      key={`${solutionAppearanceModal.solutionId ?? ''}:${solutionAppearanceModal.recentId ?? ''}`}
+      target={solutionAppearanceModal}
+      busy={busy}
+      onSave={async input => {
+        const res = await ssisStudio.updateSolutionMeta({
+          ...(solutionAppearanceModal.solutionId ? { solutionId: solutionAppearanceModal.solutionId } : {}),
+          ...(solutionAppearanceModal.recentId ? { recentId: solutionAppearanceModal.recentId } : {}),
+          ...input
+        })
+        if (!res) {
+          throw new Error(ssisStudio.getSnapshot().error || 'Could not save solution appearance.')
+        }
+        ssisStudio.closeSolutionAppearanceModal()
+      }}
+      onClose={() => ssisStudio.closeSolutionAppearanceModal()}
+    />}
     {unlockProject && <UnlockModal
       key={unlockProject.id}
       project={unlockProject}
       otherLockedCount={otherLockedCount}
-      vaultAvailable={workspace.vaultAvailable}
-      vaultReason={workspace.vaultReason}
+      vaultAvailable={unlockOwner.vaultAvailable}
+      vaultReason={unlockOwner.vaultReason}
       onUnlock={async (password, rememberInVault, tryOtherLocked) => {
         await ssisStudio.unlockProject({
           projectId: unlockProject.id,
@@ -156,17 +190,23 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
     />}
     {newProjectModalOpen && <NewProjectModal
       initialMode={newProjectMode}
-      canAddToSolution={workspace.kind === 'solution'}
-      openSolutionName={workspace.kind === 'solution' ? workspace.name : undefined}
+      canAddToSolution={newProjectTargetSolution?.kind === 'solution'}
+      openSolutionName={newProjectTargetSolution?.kind === 'solution' ? solutionDisplayName(newProjectTargetSolution) : undefined}
       vaultAvailable={workspace.vaultAvailable}
       onPickFolder={() => ssisStudio.pickProjectFolder()}
-      onCreate={async input => { await ssisStudio.createProject(input) }}
+      onCreate={async input => {
+        await ssisStudio.createProject({
+          ...input,
+          ...(input.mode === 'newSolution' ? { openMode: 'add' } : {}),
+          ...(input.mode === 'addToSolution' && newProjectTargetSolution?.solutionId ? { solutionId: newProjectTargetSolution.solutionId } : {})
+        })
+      }}
       onClose={() => ssisStudio.closeNewProjectModal()}
     />}
     {packageNameModal && <PackageNameModal
       open
       mode={packageNameModal.mode}
-      projectName={workspace.projects.find(p => p.id === packageNameModal.projectId)?.name ?? 'Project'}
+      projectName={projectByIdInWorkspaces(workspaces, packageNameModal.projectId)?.name ?? 'Project'}
       initialName={packageNameModal.initialName}
       busy={busy}
       error={error}
@@ -226,25 +266,28 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
     </div>}
     {connectionEditor && (() => {
       const editor = connectionEditor
-      const isStandalone = workspace.kind === 'standalone'
-      const editorProject = workspace.projects.find(p => p.id === editor.projectId) ?? {
+      const ownerSol = solutionForProject(workspaces, editor.projectId)
+        ?? workspaces.find(w => w.standalonePackage?.id === editor.projectId || w.solutionId === editor.projectId)
+        ?? workspace
+      const isStandalone = ownerSol.kind === 'standalone'
+      const editorProject = projectByIdInWorkspaces(workspaces, editor.projectId) ?? {
         id: editor.projectId,
-        name: workspace.name,
+        name: ownerSol.name,
         projectKey: editor.projectId,
-        relativePath: workspace.standalonePackage?.relativePath ?? '',
+        relativePath: ownerSol.standalonePackage?.relativePath ?? '',
         isExternal: false,
-        trusted: workspace.trusted,
+        trusted: ownerSol.trusted,
         state: 'loaded' as const,
         vaultUnlocked: false,
         startup: true,
         deploymentModel: 'Package' as const,
         targetServerVersion: 'SQLServer2022' as const,
-        protectionLevel: workspace.standalonePackage?.protectionLevel ?? 'DontSaveSensitive',
+        protectionLevel: ownerSol.standalonePackage?.protectionLevel ?? 'DontSaveSensitive',
         requiresPassword: false,
         hasProjectParams: false,
         projectParamCount: 0,
         sensitiveParamCount: 0,
-        packages: workspace.standalonePackage ? [workspace.standalonePackage] : [],
+        packages: ownerSol.standalonePackage ? [ownerSol.standalonePackage] : [],
         connectionManagers: [],
         externalScripts: [],
         variaLayouts: []
@@ -255,10 +298,10 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
         mode={editor.mode}
         project={editorProject}
         isStandalone={isStandalone}
-        standalonePackage={workspace.standalonePackage}
+        standalonePackage={ownerSol.standalonePackage}
         initialScope={editor.initialScope}
         initialConnection={editor.connection}
-        trusted={isStandalone ? workspace.trusted : editorProject.trusted}
+        trusted={isStandalone ? ownerSol.trusted : editorProject.trusted}
         onSave={(input, pendingPassword) => ssisStudio.saveConnection(input, pendingPassword).then(() => {})}
         onTest={(input, pendingPassword) => ssisStudio.testConnection(input, pendingPassword)}
         onDiscardDraftSecret={(projectId, ownerId) => { void ssisStudio.discardDraftConnectionSecret(projectId, ownerId) }}
@@ -286,7 +329,7 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
       onForceClose={() => ssisStudio.forceCloseWinFormsHost()}
     />}
     {deployModalOpen && <DeployModal
-      projects={workspace.projects}
+      projects={allProjects}
       initialProjectId={deployModalProjectId ?? undefined}
       connections={liveConnections}
       onTrustWorkspace={projectId => ssisStudio.trustWorkspace(projectId)}
@@ -345,7 +388,7 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
       onRemove={input => ssisStudio.removePlugin(input)}
       onProbeTools={input => ssisStudio.probePluginTools(input)}
       onTrustWorkspace={() => {
-        void ssisStudio.trustWorkspace().then(() => ssisStudio.refreshPlugins())
+        void ssisStudio.trustWorkspace(pluginsSolutionId ? { solutionId: pluginsSolutionId } : undefined).then(() => ssisStudio.refreshPlugins())
       }}
       onClose={() => ssisStudio.closePluginsModal()}
     />}

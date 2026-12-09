@@ -5,7 +5,7 @@ import type { IconId } from '../../../shared/icons'
 import type { SsisScriptNode, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
 import { windows } from '../core/windows'
 import type { Workbench } from '../core/workbench'
-import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import type { ExternalStore, TabDocumentAdapter, TabDocumentItem, TabDocumentSnapshot } from '../editor-groups/tab-document-host'
 import Icon from '../Icon'
 import PaneMenuButton from '../PaneMenuButton'
@@ -15,6 +15,15 @@ import PackageDesignerTab from './canvas/PackageDesignerTab'
 import ProjectParamsTab from './ProjectParamsTab'
 import ScriptEditorTab from './ScriptEditorTab'
 import SemanticDiffView from './SemanticDiffView'
+import {
+  activeWorkspacesFromSnapshot,
+  projectByIdInWorkspaces,
+  solutionById,
+  solutionDisplayName,
+  solutionForPackage,
+  solutionForProject
+} from './services/workspace-collection'
+import type { SsisSolutionAppearanceTarget } from './services/types'
 import SolutionOverviewTab from './SolutionOverviewTab'
 import type { SsisDocument } from './SsisDocumentService'
 import StartPage, { type SsisStartRecentEntry } from './StartPage'
@@ -26,61 +35,147 @@ export interface SsisShellActions {
   readonly statusNotice: string
   readonly dismissNotice: () => void
   readonly openSolution: () => void
-  readonly newProject: () => void
+  readonly newProject: (solutionId?: string) => void
   readonly importSsisdb: () => void
   readonly openStandalone: () => void
   readonly openRecent: (id: string) => void
   readonly pinRecent: (id: string, pinned: boolean) => void
   readonly removeRecent: (id: string) => void
-  readonly closeSolution: () => void
+  readonly editSolutionAppearance?: (target: SsisSolutionAppearanceTarget) => void
+  readonly toggleSolutionFavorite?: (input: { readonly solutionId?: string; readonly recentId?: string; readonly favorite: boolean }) => void
+  readonly setActiveSolution?: (solutionId: string) => void
+  readonly closeSolution: (solutionId?: string) => void
   readonly loadProject: (projectId: string) => void
   readonly unloadProject: (projectId: string) => void
   readonly openUnlockModal: (projectId: string) => void
   readonly setStartupProject: (projectId: string) => void
-  readonly trustWorkspace: (projectId?: string) => void
+  readonly trustWorkspace: (target?: string | { readonly projectId?: string; readonly solutionId?: string }) => void
   readonly manageVault: () => void
-  readonly openOverview: () => void
-  readonly openConnections: (projectId?: string) => void
+  readonly openOverview: (solutionId?: string) => void
+  readonly openConnections: (projectId?: string, solutionId?: string) => void
   readonly openProjectParams: (projectId: string) => void
   readonly openEnvMatrix: (projectId: string) => void
   readonly openPackageVariables: (projectId: string | undefined, packageId: string, packageName: string) => void
   readonly openPackage: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
   readonly openScript: (projectId: string, script: SsisScriptNode) => void
-  readonly openDeployModal: (projectId?: string) => void
-  readonly openSemanticDiff: (target?: { readonly projectId?: string; readonly packageId?: string; readonly relativePath?: string }) => void
+  readonly openDeployModal: (projectId?: string, solutionId?: string) => void
+  readonly openSemanticDiff: (target?: { readonly projectId?: string; readonly packageId?: string; readonly relativePath?: string; readonly solutionId?: string }) => void
 }
 
 export const SsisShellActionsContext = createContext<SsisShellActions | null>(null)
 
+function resolveDocSolution(
+  doc: SsisDocument,
+  workspaces: readonly SsisWorkspaceSnapshot[],
+  fallback: SsisWorkspaceSnapshot
+): SsisWorkspaceSnapshot {
+  if (doc.solutionId) {
+    const byId = solutionById(workspaces, doc.solutionId)
+    if (byId) return byId
+  }
+  if (doc.projectId) {
+    const byProj = solutionForProject(workspaces, doc.projectId)
+    if (byProj) return byProj
+  }
+  if (doc.packageId) {
+    const byPkg = solutionForPackage(workspaces, doc.packageId)
+    if (byPkg) return byPkg
+  }
+  return fallback
+}
+
 function documentMeta(
   doc: SsisDocument,
-  workspace: SsisWorkspaceSnapshot,
+  workspaces: readonly SsisWorkspaceSnapshot[],
+  fallbackWorkspace: SsisWorkspaceSnapshot,
   workbench: Workbench
-): { readonly icon: IconId; readonly iconLabel: string; readonly subtitle?: string; readonly tooltip: string } {
-  const project = doc.projectId ? workspace.projects.find(p => p.id === doc.projectId) : undefined
+): {
+  readonly icon: IconId
+  readonly iconLabel: string
+  readonly accentColor?: string
+  readonly subtitle?: string
+  readonly tooltip: string
+} {
+  const owner = resolveDocSolution(doc, workspaces, fallbackWorkspace)
+  const project = doc.projectId ? projectByIdInWorkspaces(workspaces, doc.projectId) ?? owner.projects.find(p => p.id === doc.projectId) : undefined
+  const multi = workspaces.length > 1
+  const showSolLabel = multi || Boolean(owner.alias?.trim())
+  const solLabel = solutionDisplayName(owner)
+  const accentColor = owner.color
+  const withSol = (sub: string | undefined): string | undefined => {
+    if (!showSolLabel || !solLabel) return sub
+    if (!sub || sub === solLabel) return solLabel
+    return `${solLabel} · ${sub}`
+  }
+  const withSolTip = (tip: string): string => (showSolLabel && solLabel && !tip.includes(solLabel) ? `${solLabel} — ${tip}` : tip)
+
   switch (doc.kind) {
     case 'package': {
-      const sub = project?.name ?? (workspace.kind === 'standalone' ? 'Standalone' : undefined)
-      return { icon: 'ssis-controlflow', iconLabel: 'SSIS Package', ...(sub ? { subtitle: sub } : {}), tooltip: sub ? `${sub} / ${doc.name}` : doc.name }
+      const sub = withSol(project?.name ?? (owner.kind === 'standalone' ? 'Standalone' : undefined))
+      const baseTip = project?.name ? `${project.name} / ${doc.name}` : doc.name
+      return {
+        icon: 'ssis-controlflow',
+        iconLabel: 'SSIS Package',
+        ...(accentColor ? { accentColor } : {}),
+        ...(sub ? { subtitle: sub } : {}),
+        tooltip: withSolTip(baseTip)
+      }
     }
     case 'script': {
       const rec = doc.scriptKey ? workbench.ssisDocuments.scripts.get(doc.scriptKey) : undefined
-      const sub = rec?.session.packageName || project?.name
+      const sub = withSol(rec?.session.packageName || project?.name)
       const sourcePath = rec?.session.sourcePath
-      return { icon: 'file-code', iconLabel: 'C# Script', ...(sub ? { subtitle: sub } : {}), tooltip: sourcePath ? `${doc.name} (${sourcePath})` : doc.name }
+      const baseTip = sourcePath ? `${doc.name} (${sourcePath})` : doc.name
+      return {
+        icon: 'file-code',
+        iconLabel: 'C# Script',
+        ...(accentColor ? { accentColor } : {}),
+        ...(sub ? { subtitle: sub } : {}),
+        tooltip: withSolTip(baseTip)
+      }
     }
     case 'projectParams':
-      return { icon: 'ssis-parameters', iconLabel: 'Project Parameters', subtitle: project?.name ?? 'Project.params', tooltip: doc.name }
+      return {
+        icon: 'ssis-parameters',
+        iconLabel: 'Project Parameters',
+        ...(accentColor ? { accentColor } : {}),
+        subtitle: withSol(project?.name ?? 'Project.params'),
+        tooltip: withSolTip(doc.name)
+      }
     case 'envMatrix':
-      return { icon: 'ssis-environment', iconLabel: 'SSISDB Environment Matrix', subtitle: project?.name ?? 'SSISDB Environments', tooltip: doc.name }
+      return {
+        icon: 'ssis-environment',
+        iconLabel: 'SSISDB Environment Matrix',
+        ...(accentColor ? { accentColor } : {}),
+        subtitle: withSol(project?.name ?? 'SSISDB Environments'),
+        tooltip: withSolTip(doc.name)
+      }
     case 'connections':
-      return { icon: 'plug', iconLabel: 'Connection Managers', subtitle: project?.name ?? (workspace.kind === 'standalone' ? 'Standalone' : 'Connections'), tooltip: doc.name }
+      return {
+        icon: 'plug',
+        iconLabel: 'Connection Managers',
+        ...(accentColor ? { accentColor } : {}),
+        subtitle: withSol(project?.name ?? (owner.kind === 'standalone' ? 'Standalone' : 'Connections')),
+        tooltip: withSolTip(doc.name)
+      }
     case 'overview': {
-      const icon: IconId = workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'
-      return { icon, iconLabel: 'Solution Overview', subtitle: workspace.name || 'SSIS Studio', tooltip: workspace.name ? `${workspace.name} — Solution Overview` : 'Solution Overview' }
+      const icon: IconId = owner.kind === 'standalone' ? 'file-code' : owner.kind === 'project' ? 'ssis-package' : 'ssis-solution'
+      return {
+        icon,
+        iconLabel: 'Solution Overview',
+        ...(accentColor ? { accentColor } : {}),
+        subtitle: solLabel || 'SSIS Studio',
+        tooltip: solLabel ? `${solLabel} — Solution Overview` : 'Solution Overview'
+      }
     }
     case 'semanticDiff':
-      return { icon: 'git-compare', iconLabel: 'Semantic Git Diff', subtitle: project?.name ?? 'Offline Diff', tooltip: doc.name }
+      return {
+        icon: 'git-compare',
+        iconLabel: 'Semantic Git Diff',
+        ...(accentColor ? { accentColor } : {}),
+        subtitle: withSol(project?.name ?? 'Offline Diff'),
+        tooltip: withSolTip(doc.name)
+      }
   }
 }
 
@@ -88,7 +183,10 @@ function SsisProjectParamsPanel({ doc }: { readonly doc: SsisDocument }) {
   const shell = useContext(SsisShellActionsContext)!
   const { ssisStudio, ssisDocuments } = useWorkbench()
   const projectId = doc.projectId ?? ''
-  const projectName = useServiceSelector(ssisStudio, s => s.workspace.projects.find(p => p.id === projectId)?.name ?? doc.name.replace(/^Project\.params — /, ''))
+  const projectName = useServiceSelector(
+    ssisStudio,
+    s => projectByIdInWorkspaces(activeWorkspacesFromSnapshot(s), projectId)?.name ?? doc.name.replace(/^Project\.params — /, '')
+  )
   const livePreviewFromPin = useServiceSelector(ssisStudio, s => s.envPreviewByProject[projectId])
   const liveMatrix = useServiceSelector(ssisStudio, s => s.envMatrixByProject[projectId])
   const previewColumnId = useServiceSelector(ssisStudio, s => s.envPreviewColumnByProject[projectId])
@@ -142,8 +240,15 @@ function SsisEnvMatrixPanel({ doc }: { readonly doc: SsisDocument }) {
   const { connections, documents, longRuns, ssisStudio, ssisDocuments, workspace: workbenchWorkspace } = useWorkbench()
   const liveConnections = useServiceSnapshot(connections)
   const projectId = doc.projectId ?? ''
-  const projectName = useServiceSelector(ssisStudio, s => s.workspace.projects.find(p => p.id === projectId)?.name ?? doc.name.replace(/^Env Matrix — /, ''))
-  const projectTrusted = useServiceSelector(ssisStudio, s => s.workspace.projects.find(p => p.id === projectId)?.trusted ?? s.workspace.trusted)
+  const projectName = useServiceSelector(
+    ssisStudio,
+    s => projectByIdInWorkspaces(activeWorkspacesFromSnapshot(s), projectId)?.name ?? doc.name.replace(/^Env Matrix — /, '')
+  )
+  const projectTrusted = useServiceSelector(ssisStudio, s => {
+    const wsList = activeWorkspacesFromSnapshot(s)
+    const owner = solutionForProject(wsList, projectId) ?? s.workspace
+    return projectByIdInWorkspaces(wsList, projectId)?.trusted ?? owner.trusted
+  })
   const cachedMatrix = useServiceSelector(ssisStudio, s => s.envMatrixByProject[projectId])
   const activePreviewColumnKey = useServiceSelector(ssisStudio, s => s.envPreviewColumnByProject[projectId])
 
@@ -188,7 +293,9 @@ function SsisEnvMatrixPanel({ doc }: { readonly doc: SsisDocument }) {
 function SsisConnectionManagersPanel({ doc }: { readonly doc: SsisDocument }) {
   const shell = useContext(SsisShellActionsContext)!
   const { platform, ssisStudio } = useWorkbench()
-  const workspace = useServiceSelector(ssisStudio, s => s.workspace)
+  const workspaces = useServiceSelector(ssisStudio, activeWorkspacesFromSnapshot)
+  const fallbackWorkspace = useServiceSelector(ssisStudio, s => s.workspace)
+  const workspace = resolveDocSolution(doc, workspaces, fallbackWorkspace)
   const connectionsByProject = useServiceSelector(ssisStudio, s => s.connectionsByProject)
   const connectionsLoading = useServiceSelector(ssisStudio, s => s.connectionsLoading)
   const testResults = useServiceSelector(ssisStudio, s => s.testResults)
@@ -302,7 +409,9 @@ function SsisScriptPanel({ doc }: { readonly doc: SsisDocument }) {
 function SsisSemanticDiffPanel({ doc, api }: { readonly doc: SsisDocument; readonly api: IDockviewPanelProps['api'] }) {
   const shell = useContext(SsisShellActionsContext)!
   const { ssisStudio, ssisDocuments, ssisEditorGroups } = useWorkbench()
-  const workspace = useServiceSelector(ssisStudio, s => s.workspace)
+  const workspaces = useServiceSelector(ssisStudio, activeWorkspacesFromSnapshot)
+  const fallbackWorkspace = useServiceSelector(ssisStudio, s => s.workspace)
+  const workspace = resolveDocSolution(doc, workspaces, fallbackWorkspace)
   const inPopout = useServiceSelector(ssisEditorGroups, snap => snap.groups.some(g => g.windowId !== null && g.documents.includes(doc.id)))
   const [panelVisible, setPanelVisible] = useState(() => api.isVisible)
 
@@ -316,6 +425,7 @@ function SsisSemanticDiffPanel({ doc, api }: { readonly doc: SsisDocument; reado
     diffId={doc.diffId ?? doc.id}
     sessionStore={ssisDocuments.semanticDiff}
     workspace={workspace}
+    workspaces={workspaces}
     visible={panelVisible && (shell.active || inPopout)}
     initialTarget={doc.initialDiffTarget}
     onGetContext={input => ssisStudio.getDiffContext(input)}
@@ -348,6 +458,7 @@ function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api:
     {doc.kind === 'envMatrix' && <SsisEnvMatrixPanel doc={doc} />}
     {doc.kind === 'connections' && <SsisConnectionManagersPanel doc={doc} />}
     {doc.kind === 'overview' && <SolutionOverviewTab
+      solutionId={doc.solutionId}
       statusNotice={shell.statusNotice}
       onDismissNotice={shell.dismissNotice}
       onCloseSolution={shell.closeSolution}
@@ -364,6 +475,8 @@ function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api:
       onOpenPackage={shell.openPackage}
       onOpenDeployModal={shell.openDeployModal}
       onOpenSemanticDiff={shell.openSemanticDiff}
+      onEditAppearance={shell.editSolutionAppearance}
+      onToggleFavorite={shell.toggleSolutionFavorite}
     />}
     {doc.kind === 'semanticDiff' && <SsisSemanticDiffPanel doc={doc} api={api} />}
   </div>
@@ -372,33 +485,38 @@ function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api:
 function SsisWatermark({ group, windowId, restored }: { readonly group?: IWatermarkPanelProps['group']; readonly windowId?: string; readonly restored: boolean }) {
   const shell = useContext(SsisShellActionsContext)!
   const { platform, ssisStudio } = useWorkbench()
+  const workspaces = useServiceSelector(ssisStudio, activeWorkspacesFromSnapshot)
   const workspace = useServiceSelector(ssisStudio, s => s.workspace)
   const restoringWorkspaceName = useServiceSelector(ssisStudio, s => s.restoringWorkspaceName)
+  const accent = useConnectionAccent(workspace.color)
   if (!restored) return null
-  const solutionOpen = workspace.kind !== 'none'
-  const loadedCount = workspace.projects.filter(p => p.state === 'loaded').length
+  const solutionOpen = workspaces.length > 0
+  const loadedCount = workspaces.reduce((sum, ws) => sum + ws.projects.filter(p => p.state === 'loaded').length, 0)
+  const label = solutionDisplayName(workspace)
   return <div className="editor-empty ssis-editor-empty">
     {!windowId && !group && <div className="editor-group-actions"><PaneMenuButton pane="editor" workspace="ssis" /></div>}
     {solutionOpen && <section className="ssis-watermark-solution-bar" aria-label="Open solution quick actions">
       <div className="ssis-watermark-solution-info">
+        {accent && <span className="ssis-sol-color-dot" style={{ background: accent }} aria-hidden="true" />}
         <Icon name={workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'} />
-        <strong>{workspace.name}</strong>
+        <strong>{label}</strong>
+        {workspaces.length > 1 && <span className="ssis-pill neutral">{workspaces.length} solutions</span>}
         <span className="ssis-watermark-solution-hint">No tabs open</span>
       </div>
       <div className="ssis-watermark-solution-actions">
-        <button type="button" className="ui-button primary" onClick={shell.openOverview}>
+        <button type="button" className="ui-button primary" onClick={() => shell.openOverview(workspace.solutionId)}>
           <Icon name="ssis-solution" />
           <span>Solution Overview</span>
         </button>
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => shell.openConnections()}>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => shell.openConnections(undefined, workspace.solutionId)}>
           <Icon name="plug" />
           <span>Connection Managers</span>
         </button>
-        {loadedCount > 0 && <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => ssisStudio.openSearchDock({ mode: 'search' })}>
+        {loadedCount > 0 && <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => ssisStudio.openSearchDock({ mode: 'search', solutionId: workspace.solutionId })}>
           <Icon name="search" />
           <span>Find in Solution</span>
         </button>}
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => shell.openSemanticDiff()}>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => shell.openSemanticDiff(workspace.solutionId ? { solutionId: workspace.solutionId } : undefined)}>
           <Icon name="git-compare" />
           <span>Git Diff…</span>
         </button>
@@ -408,13 +526,16 @@ function SsisWatermark({ group, windowId, restored }: { readonly group?: IWaterm
       platform={platform}
       recentEntries={shell.recentStartEntries}
       liveConnectionCount={shell.liveConnectionCount}
+      openSolutionCount={workspaces.length}
       onOpenSolution={shell.openSolution}
-      onNewProject={shell.newProject}
+      onNewProject={() => shell.newProject()}
       onImportSsisdb={shell.importSsisdb}
       onOpenStandalone={shell.openStandalone}
       onOpenRecent={shell.openRecent}
       onPinRecent={shell.pinRecent}
       onRemoveRecent={shell.removeRecent}
+      onEditAppearance={shell.editSolutionAppearance}
+      onToggleFavorite={shell.toggleSolutionFavorite}
       onManageVault={shell.manageVault}
       statusNotice={shell.statusNotice}
       onDismissNotice={shell.dismissNotice}
@@ -426,8 +547,13 @@ function SsisWatermark({ group, windowId, restored }: { readonly group?: IWaterm
 /** Builds the `TabDocumentAdapter` plugging `SsisDocumentService` + `ssisEditorGroups` into shared `WorkbenchEditorArea`. */
 export function createSsisTabAdapter(workbench: Workbench): TabDocumentAdapter {
   const { ssisDocuments, ssisEditorGroups, ssisStudio } = workbench
-  const toItem = (doc: SsisDocument, workspace: SsisWorkspaceSnapshot): TabDocumentItem => {
-    const meta = documentMeta(doc, workspace, workbench)
+  const toItem = (
+    doc: SsisDocument,
+    workspaces: readonly SsisWorkspaceSnapshot[],
+    fallbackWorkspace: SsisWorkspaceSnapshot
+  ): TabDocumentItem => {
+    const meta = documentMeta(doc, workspaces, fallbackWorkspace, workbench)
+    const overflowKey = `${meta.accentColor ?? ''}|${meta.subtitle ?? ''}|${meta.tooltip}`
     return {
       id: doc.id,
       name: doc.name,
@@ -435,8 +561,10 @@ export function createSsisTabAdapter(workbench: Workbench): TabDocumentAdapter {
       pinned: doc.pinned,
       icon: meta.icon,
       iconLabel: meta.iconLabel,
+      ...(meta.accentColor ? { accentColor: meta.accentColor } : {}),
       ...(meta.subtitle ? { subtitle: meta.subtitle } : {}),
       tooltip: meta.tooltip,
+      overflowKey,
       canPin: true,
       canRename: false,
       canPopOut: ssisDocuments.canPopOut(doc.id)
@@ -444,16 +572,21 @@ export function createSsisTabAdapter(workbench: Workbench): TabDocumentAdapter {
   }
   let cachedDocs: ReturnType<typeof ssisDocuments.getSnapshot> | undefined
   let cachedWorkspace: SsisWorkspaceSnapshot | undefined
+  let cachedWorkspaces: readonly SsisWorkspaceSnapshot[] | undefined
   let cachedSnapshot: TabDocumentSnapshot | undefined
   const store: ExternalStore<TabDocumentSnapshot> = {
     getSnapshot: () => {
       const rawDocs = ssisDocuments.getSnapshot()
-      const ws = ssisStudio.getSnapshot().workspace
-      if (rawDocs === cachedDocs && ws === cachedWorkspace && cachedSnapshot) return cachedSnapshot
+      const studioSnap = ssisStudio.getSnapshot()
+      const ws = studioSnap.workspace
+      const wsList = studioSnap.workspaces
+      if (rawDocs === cachedDocs && ws === cachedWorkspace && wsList === cachedWorkspaces && cachedSnapshot) return cachedSnapshot
       cachedDocs = rawDocs
       cachedWorkspace = ws
+      cachedWorkspaces = wsList
+      const activeList = activeWorkspacesFromSnapshot(studioSnap)
       cachedSnapshot = {
-        documents: rawDocs.documents.map(doc => toItem(doc, ws)),
+        documents: rawDocs.documents.map(doc => toItem(doc, activeList, ws)),
         activeId: rawDocs.activeId,
         busy: rawDocs.busy
       }
@@ -462,10 +595,12 @@ export function createSsisTabAdapter(workbench: Workbench): TabDocumentAdapter {
     subscribe: listener => {
       const stopDocs = ssisDocuments.subscribe(listener)
       let lastWs = ssisStudio.getSnapshot().workspace
+      let lastWsList = ssisStudio.getSnapshot().workspaces
       const stopStudio = ssisStudio.subscribe(() => {
-        const nextWs = ssisStudio.getSnapshot().workspace
-        if (nextWs !== lastWs) {
-          lastWs = nextWs
+        const snap = ssisStudio.getSnapshot()
+        if (snap.workspace !== lastWs || snap.workspaces !== lastWsList) {
+          lastWs = snap.workspace
+          lastWsList = snap.workspaces
           listener()
         }
       })
@@ -480,7 +615,9 @@ export function createSsisTabAdapter(workbench: Workbench): TabDocumentAdapter {
     store,
     get: id => {
       const doc = ssisDocuments.get(id)
-      return doc ? toItem(doc, ssisStudio.getSnapshot().workspace) : undefined
+      if (!doc) return undefined
+      const snap = ssisStudio.getSnapshot()
+      return toItem(doc, activeWorkspacesFromSnapshot(snap), snap.workspace)
     },
     activate: id => { ssisDocuments.activate(id) },
     reorder: ids => { ssisDocuments.reorder(ids) },
