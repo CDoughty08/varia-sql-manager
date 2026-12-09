@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Xml.Linq;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
+using Varia.Ssis.Core.Scripts;
 
 namespace Varia.Backend.SsisStudio;
 
@@ -226,7 +227,7 @@ internal static class SsisProjectInspector
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            ScanExternalScripts(canonicalProjectDir, scripts, cancellationToken);
+            ScanExternalScripts(canonicalRoot, canonicalProjectDir, project.Packages, scripts, cancellationToken);
             ScanVariaLayouts(canonicalProjectDir, layouts, cancellationToken);
 
             // Build an O(1) lookup set of discovered .varia.json sidecars so the package loop avoids redundant
@@ -479,28 +480,214 @@ internal static class SsisProjectInspector
         return File.Exists(resolved);
     }
 
-    private static void ScanExternalScripts(string canonicalProjectDir, List<SsisStudioScriptInfoDto> target, CancellationToken cancellationToken)
+    private static void ScanExternalScripts(
+        string canonicalSolutionRoot,
+        string canonicalProjectDir,
+        IReadOnlyList<SsisProjectPackageEntry> projectPackages,
+        List<SsisStudioScriptInfoDto> target,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!SsisPathGuard.TryResolveContainedFromCanonicalRoot(canonicalProjectDir, "scripts", out var scriptsDir, out _, canonicalizeRegularSegments: false)
-            || !Directory.Exists(scriptsDir))
-            return;
 
-        var enumerated = Directory.EnumerateFiles(scriptsDir, "*.cs", SearchOption.AllDirectories)
-            .OrderBy(static f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase)
-            .ThenBy(static f => f, StringComparer.OrdinalIgnoreCase);
-        foreach (var file in enumerated)
+        var seenRelPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenCanonicalDirs = new HashSet<string>(
+            OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        // 1. Scan project-local scripts/ directory (unfiltered: all scripts inside projectDir/scripts belong to this project).
+        ScanExternalScriptsRoot(
+            baseRoot: canonicalProjectDir,
+            allowedPackageNames: null,
+            seenCanonicalDirs,
+            seenRelPaths,
+            target,
+            cancellationToken);
+
+        // 2. When the project sits inside a multi-project solution root, also scan solutionRoot/scripts/<PackageName>/
+        //    filtered strictly to packages belonging to this project.
+        var rootComparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (!string.Equals(canonicalSolutionRoot, canonicalProjectDir, rootComparison))
+        {
+            var packageFilter = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pkg in projectPackages)
+            {
+                var stem = Path.GetFileNameWithoutExtension(pkg.Name);
+                if (!string.IsNullOrWhiteSpace(stem))
+                {
+                    packageFilter.Add(stem);
+                    var defaultPath = ExternalizedScriptStore.GetDefaultSourcePath(stem, "Script");
+                    var segs = defaultPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                    if (segs.Length >= 2) packageFilter.Add(segs[1]);
+                }
+                var relStem = Path.GetFileNameWithoutExtension(pkg.RelativePath);
+                if (!string.IsNullOrWhiteSpace(relStem))
+                {
+                    packageFilter.Add(relStem);
+                }
+            }
+
+            if (packageFilter.Count > 0)
+            {
+                ScanExternalScriptsRoot(
+                    baseRoot: canonicalSolutionRoot,
+                    allowedPackageNames: packageFilter,
+                    seenCanonicalDirs,
+                    seenRelPaths,
+                    target,
+                    cancellationToken);
+            }
+        }
+
+        target.Sort(static (a, b) =>
+        {
+            var cmp = StringComparer.OrdinalIgnoreCase.Compare(a.PackageName, b.PackageName);
+            if (cmp != 0) return cmp;
+            cmp = StringComparer.OrdinalIgnoreCase.Compare(a.TaskName, b.TaskName);
+            if (cmp != 0) return cmp;
+            return StringComparer.OrdinalIgnoreCase.Compare(a.RelativePath, b.RelativePath);
+        });
+    }
+
+    private const int MaxVisitedScriptDirectories = 2048;
+
+    private static void ScanExternalScriptsRoot(
+        string baseRoot,
+        HashSet<string>? allowedPackageNames,
+        HashSet<string> seenCanonicalDirs,
+        HashSet<string> seenRelPaths,
+        List<SsisStudioScriptInfoDto> target,
+        CancellationToken cancellationToken)
+    {
+        if (target.Count >= SsisStudioLimits.MaxScriptsPerProject)
+        {
+            return;
+        }
+        if (!SsisPathGuard.TryResolveContainedFromCanonicalRoot(baseRoot, "scripts", out var scriptsDir, out _, canonicalizeRegularSegments: false)
+            || !Directory.Exists(scriptsDir))
+        {
+            return;
+        }
+
+        var dirComparer = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        var visitedDirs = new HashSet<string>(dirComparer);
+        var pending = new Queue<(string Dir, int Depth)>();
+        visitedDirs.Add(scriptsDir);
+        pending.Enqueue((scriptsDir, 0));
+
+        while (pending.Count > 0 && target.Count < SsisStudioLimits.MaxScriptsPerProject)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (target.Count >= SsisStudioLimits.MaxScriptsPerProject) break;
-            var relCandidate = Path.GetRelativePath(canonicalProjectDir, file).Replace('\\', '/');
-            if (!SsisPathGuard.TryResolveContainedFromCanonicalRoot(canonicalProjectDir, relCandidate, out var safeFile, out _, canonicalizeRegularSegments: false))
+            var (currentDir, depth) = pending.Dequeue();
+            if (depth > ExternalizedScriptStore.MaxDirectoryDepth)
+            {
                 continue;
-            var rel = Path.GetRelativePath(canonicalProjectDir, safeFile).Replace('\\', '/');
-            var parts = rel.Split('/', StringSplitOptions.RemoveEmptyEntries);
-            var packageName = parts.Length >= 2 ? parts[1] : string.Empty;
-            var taskName = parts.Length >= 3 ? parts[2] : Path.GetFileNameWithoutExtension(safeFile);
-            target.Add(new SsisStudioScriptInfoDto(Path.GetFileName(safeFile), rel, packageName, taskName));
+            }
+
+            var relCurrent = Path.GetRelativePath(baseRoot, currentDir).Replace('\\', '/');
+            var parts = relCurrent.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            // Skip reserved shared folder under scripts/_shared when scanning package-local scripts.
+            if (parts.Length >= 2 && parts[1].Equals("_shared", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            // Enforce package-name filter on solution-root scan (scripts/<PackageName>/...).
+            if (allowedPackageNames is not null && parts.Length >= 2 && !allowedPackageNames.Contains(parts[1]))
+            {
+                continue;
+            }
+
+            // Primary discovery: folder containing varia.script.json is a single logical script node (never listing *.g.cs).
+            if (depth > 0)
+            {
+                var manifestCandidate = Path.Combine(currentDir, SsisScriptManifest.FileName);
+                if (File.Exists(manifestCandidate)
+                    && SsisPathGuard.TryResolveContainedFromCanonicalRoot(baseRoot, relCurrent, out var safeDir, out _, canonicalizeRegularSegments: false))
+                {
+                    if (seenCanonicalDirs.Add(safeDir))
+                    {
+                        var normalizedRel = Path.GetRelativePath(baseRoot, safeDir).Replace('\\', '/');
+                        if (seenRelPaths.Add(normalizedRel))
+                        {
+                            var segs = normalizedRel.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                            var packageName = segs.Length >= 2 ? segs[1] : string.Empty;
+                            var taskName = segs.Length >= 3 ? segs[2] : Path.GetFileName(safeDir);
+                            target.Add(new SsisStudioScriptInfoDto(taskName, normalizedRel, packageName, taskName));
+                        }
+                    }
+                    // Do not recurse into a script folder's nested helper subdirectories as separate scripts.
+                    continue;
+                }
+            }
+
+            IEnumerable<string> subdirs;
+            try
+            {
+                subdirs = Directory.EnumerateDirectories(currentDir);
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (var sub in subdirs.OrderBy(static d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase).ThenBy(static d => d, StringComparer.OrdinalIgnoreCase))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (visitedDirs.Count >= MaxVisitedScriptDirectories) break;
+                var name = Path.GetFileName(sub);
+                if (SkippedScanDirectories.Contains(name)) continue;
+                var relSub = Path.GetRelativePath(baseRoot, sub).Replace('\\', '/');
+                if (!SsisPathGuard.TryResolveContainedFromCanonicalRoot(baseRoot, relSub, out var safeSub, out _, canonicalizeRegularSegments: false))
+                {
+                    continue;
+                }
+                if (visitedDirs.Add(safeSub))
+                {
+                    pending.Enqueue((safeSub, depth + 1));
+                }
+            }
+
+            // Backwards-compatible fallback for bare scripts/ folders without varia.script.json:
+            // list user .cs files while strictly excluding auto-generated *.g.cs wrappers.
+            if (depth > 0 && target.Count < SsisStudioLimits.MaxScriptsPerProject)
+            {
+                IEnumerable<string> files;
+                try
+                {
+                    files = Directory.EnumerateFiles(currentDir, "*.cs", SearchOption.TopDirectoryOnly);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                foreach (var file in files.OrderBy(static f => Path.GetFileName(f), StringComparer.OrdinalIgnoreCase).ThenBy(static f => f, StringComparer.OrdinalIgnoreCase))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (target.Count >= SsisStudioLimits.MaxScriptsPerProject) break;
+                    var fileName = Path.GetFileName(file);
+                    if (fileName.EndsWith(".g.cs", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    var relCandidate = Path.GetRelativePath(baseRoot, file).Replace('\\', '/');
+                    if (!SsisPathGuard.TryResolveContainedFromCanonicalRoot(baseRoot, relCandidate, out var safeFile, out _, canonicalizeRegularSegments: false))
+                    {
+                        continue;
+                    }
+                    var rel = Path.GetRelativePath(baseRoot, safeFile).Replace('\\', '/');
+                    if (!seenRelPaths.Add(rel))
+                    {
+                        continue;
+                    }
+                    var fileParts = rel.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                    var packageName = fileParts.Length >= 2 ? fileParts[1] : string.Empty;
+                    var taskName = fileParts.Length >= 3 ? fileParts[2] : Path.GetFileNameWithoutExtension(safeFile);
+                    target.Add(new SsisStudioScriptInfoDto(fileName, rel, packageName, taskName));
+                }
+            }
         }
     }
 

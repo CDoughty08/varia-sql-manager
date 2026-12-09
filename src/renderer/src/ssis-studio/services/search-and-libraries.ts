@@ -305,6 +305,29 @@ export class SsisSearchAndLibrariesController {
     })
   }
 
+  openScriptTargetSettings(opts: {
+    readonly projectId?: string
+    readonly packageId: string
+    readonly targetId: string
+    readonly kind: 'scriptTask' | 'scriptComponent'
+    readonly dataFlowTaskId?: string
+  }): void {
+    this.host.workspace?.switchTo('ssis')
+    this.host.patch({
+      pendingNavigationTarget: {
+        seq: ++this.navigationSeq,
+        target: {
+          surface: opts.kind === 'scriptComponent' ? 'dataFlow' : 'controlFlow',
+          ...(opts.projectId ? { projectId: opts.projectId } : {}),
+          packageId: opts.packageId,
+          nodeId: opts.targetId,
+          ...(opts.dataFlowTaskId ? { parentTaskId: opts.dataFlowTaskId } : {})
+        },
+        openEditor: true
+      }
+    })
+  }
+
   async refreshSharedScripts(solutionId?: string): Promise<readonly SsisSharedScriptIndexEntry[]> {
     const ssis = this.host.api.ssisStudio
     if (!ssis?.listSharedScripts || this.host.isDisposed()) return []

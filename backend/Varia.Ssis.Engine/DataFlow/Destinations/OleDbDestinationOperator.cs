@@ -17,7 +17,8 @@ public sealed record ResolvedBulkCopyConfig(
     int BatchSize,
     int BulkCopyTimeout,
     IReadOnlyList<(string SourceColumn, string DestinationColumn, int InputOrdinal)> ColumnMappings,
-    PipelineErrorDisposition ErrorDisposition);
+    PipelineErrorDisposition ErrorDisposition,
+    IReadOnlyList<(string ColumnName, SortOrder Order)>? ColumnOrderHints = null);
 
 /// <summary>
 /// Zero-copy <see cref="IDataReader"/> adapter over a columnar <see cref="PipelineBatch"/> so
@@ -29,7 +30,7 @@ internal sealed class PipelineBatchDataReader : IDataReader
     private readonly PipelineBatch _batch;
     private readonly IReadOnlyList<(string SourceColumn, string DestinationColumn, int InputOrdinal)> _mappings;
     private int _rowIndex = -1;
-    private bool _closed;
+    private volatile bool _closed;
 
     public PipelineBatchDataReader(
         PipelineBatch batch,
@@ -152,57 +153,130 @@ internal sealed class PipelineBatchDataReader : IDataReader
 /// </summary>
 internal sealed class StreamingPipelineDataReader : DbDataReader
 {
+    private static readonly Task<bool> TrueTask = Task.FromResult(true);
+    private static readonly Task<bool> FalseTask = Task.FromResult(false);
+
     private readonly ChannelReader<PipelineBatch> _channelReader;
     private readonly PipelineSchema _schema;
     private readonly IReadOnlyList<(string SourceColumn, string DestinationColumn, int InputOrdinal)> _mappings;
+    private readonly int[] _inputOrdinals;
+    private readonly CancellationToken _cancellationToken;
     private PipelineBatch? _currentBatch;
+    private PipelineColumnBuffer[]? _currentCols;
+    private int _currentRowCount;
     private int _rowIndex = -1;
     private long _totalRowsRead;
-    private bool _closed;
+    private volatile bool _closed;
 
     public StreamingPipelineDataReader(
         ChannelReader<PipelineBatch> channelReader,
         PipelineSchema schema,
-        IReadOnlyList<(string SourceColumn, string DestinationColumn, int InputOrdinal)> mappings)
+        IReadOnlyList<(string SourceColumn, string DestinationColumn, int InputOrdinal)> mappings,
+        CancellationToken cancellationToken = default)
     {
         _channelReader = channelReader;
         _schema = schema;
         _mappings = mappings;
+        _cancellationToken = cancellationToken;
+        _inputOrdinals = new int[mappings.Count];
+        for (var i = 0; i < mappings.Count; i++)
+        {
+            _inputOrdinals[i] = mappings[i].InputOrdinal;
+        }
     }
 
     public long TotalRowsRead => _totalRowsRead;
-    public override int FieldCount => _mappings.Count;
+    public override int FieldCount => _inputOrdinals.Length;
     public override int Depth => 0;
     public override bool IsClosed => _closed;
     public override int RecordsAffected => -1;
     public override bool HasRows => true;
 
-    public override bool Read() => ReadAsync(CancellationToken.None).GetAwaiter().GetResult();
-
-    public override async Task<bool> ReadAsync(CancellationToken cancellationToken)
+    public override bool Read()
     {
+        _cancellationToken.ThrowIfCancellationRequested();
         if (_closed) return false;
+        if (++_rowIndex < _currentRowCount)
+        {
+            _totalRowsRead++;
+            return true;
+        }
+        return AdvanceToNextBatchSync();
+    }
+
+    private bool AdvanceToNextBatchSync()
+    {
+        _currentBatch = null;
+        _currentCols = null;
+        _currentRowCount = 0;
+        _rowIndex = -1;
+
         while (true)
         {
-            if (_currentBatch is not null && ++_rowIndex < _currentBatch.RowCount)
+            _cancellationToken.ThrowIfCancellationRequested();
+            while (_channelReader.TryRead(out var next))
             {
-                _totalRowsRead++;
-                return true;
+                _cancellationToken.ThrowIfCancellationRequested();
+                if (next.RowCount > 0)
+                {
+                    _currentBatch = next;
+                    _currentCols = next.Columns;
+                    _currentRowCount = next.RowCount;
+                    _rowIndex = 0;
+                    _totalRowsRead++;
+                    return true;
+                }
             }
 
-            _currentBatch = null;
-            _rowIndex = -1;
+            var waitTask = _channelReader.WaitToReadAsync(_cancellationToken);
+            var hasMore = waitTask.IsCompletedSuccessfully
+                ? waitTask.Result
+                : waitTask.AsTask().GetAwaiter().GetResult();
+            if (!hasMore) return false;
+        }
+    }
 
-            if (!await _channelReader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+    public override Task<bool> ReadAsync(CancellationToken cancellationToken)
+    {
+        if (_cancellationToken.IsCancellationRequested) return Task.FromCanceled<bool>(_cancellationToken);
+        if (cancellationToken.IsCancellationRequested) return Task.FromCanceled<bool>(cancellationToken);
+        if (_closed) return FalseTask;
+        if (++_rowIndex < _currentRowCount)
+        {
+            _totalRowsRead++;
+            return TrueTask;
+        }
+        return AdvanceToNextBatchAsync(cancellationToken);
+    }
+
+    private async Task<bool> AdvanceToNextBatchAsync(CancellationToken cancellationToken)
+    {
+        _currentBatch = null;
+        _currentCols = null;
+        _currentRowCount = 0;
+        _rowIndex = -1;
+
+        using var linked = _cancellationToken.CanBeCanceled && cancellationToken.CanBeCanceled && _cancellationToken != cancellationToken
+            ? CancellationTokenSource.CreateLinkedTokenSource(_cancellationToken, cancellationToken)
+            : null;
+        var effectiveCt = linked?.Token ?? (cancellationToken.CanBeCanceled ? cancellationToken : _cancellationToken);
+
+        while (true)
+        {
+            effectiveCt.ThrowIfCancellationRequested();
+            if (!await _channelReader.WaitToReadAsync(effectiveCt).ConfigureAwait(false))
             {
                 return false;
             }
 
             while (_channelReader.TryRead(out var next))
             {
+                effectiveCt.ThrowIfCancellationRequested();
                 if (next.RowCount > 0)
                 {
                     _currentBatch = next;
+                    _currentCols = next.Columns;
+                    _currentRowCount = next.RowCount;
                     _rowIndex = 0;
                     _totalRowsRead++;
                     return true;
@@ -246,18 +320,20 @@ internal sealed class StreamingPipelineDataReader : DbDataReader
 
     public override bool IsDBNull(int ordinal)
     {
-        var ord = _mappings[ordinal].InputOrdinal;
-        return _currentBatch is null || ord < 0 || ord >= _currentBatch.Columns.Length || _currentBatch.Columns[ord].IsNull(_rowIndex);
+        var cols = _currentCols;
+        var ord = _inputOrdinals[ordinal];
+        return cols is null || (uint)ord >= (uint)cols.Length || cols[ord].IsNull(_rowIndex);
     }
 
     public override object GetValue(int ordinal)
     {
-        var ord = _mappings[ordinal].InputOrdinal;
-        if (_currentBatch is null || ord < 0 || ord >= _currentBatch.Columns.Length || _currentBatch.Columns[ord].IsNull(_rowIndex))
+        var cols = _currentCols;
+        var ord = _inputOrdinals[ordinal];
+        if (cols is null || (uint)ord >= (uint)cols.Length)
         {
             return DBNull.Value;
         }
-        return _currentBatch.Columns[ord].GetValueAsObject(_rowIndex) ?? DBNull.Value;
+        return cols[ord].GetValueAsObject(_rowIndex) ?? DBNull.Value;
     }
 
     public override object this[int ordinal] => GetValue(ordinal);
@@ -289,10 +365,15 @@ internal sealed class StreamingPipelineDataReader : DbDataReader
 
     public override long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length)
     {
-        var bytes = GetValue(ordinal) as byte[];
-        if (bytes is null) return 0;
+        var raw = GetValue(ordinal);
+        if (raw is null || raw == DBNull.Value) return 0;
+        if (raw is not byte[] bytes)
+        {
+            throw new InvalidCastException($"Cannot read column ordinal {ordinal} ({raw.GetType().Name}) as byte[].");
+        }
         if (buffer is null) return bytes.Length;
-        var avail = Math.Max(0, Math.Min(length, bytes.Length - (int)dataOffset));
+        if (dataOffset < 0 || dataOffset >= bytes.Length || length <= 0) return 0;
+        var avail = (int)Math.Min(length, bytes.Length - dataOffset);
         Buffer.BlockCopy(bytes, (int)dataOffset, buffer, bufferOffset, avail);
         return avail;
     }
@@ -301,7 +382,8 @@ internal sealed class StreamingPipelineDataReader : DbDataReader
     {
         var str = GetString(ordinal);
         if (buffer is null) return str.Length;
-        var avail = Math.Max(0, Math.Min(length, str.Length - (int)dataOffset));
+        if (dataOffset < 0 || dataOffset >= str.Length || length <= 0) return 0;
+        var avail = (int)Math.Min(length, str.Length - dataOffset);
         str.CopyTo((int)dataOffset, buffer, bufferOffset, avail);
         return avail;
     }
@@ -362,27 +444,8 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
         }
 
         var fastLoadOptsRaw = context.GetProperty("FastLoadOptions") ?? string.Empty;
-        foreach (var token in fastLoadOptsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            switch (token.ToUpperInvariant())
-            {
-                case "TABLOCK":
-                    options |= SqlBulkCopyOptions.TableLock;
-                    break;
-                case "CHECK_CONSTRAINTS":
-                    options |= SqlBulkCopyOptions.CheckConstraints;
-                    break;
-                case "FIRE_TRIGGERS":
-                    options |= SqlBulkCopyOptions.FireTriggers;
-                    break;
-                case "KEEP_IDENTITY":
-                    options |= SqlBulkCopyOptions.KeepIdentity;
-                    break;
-                case "KEEP_NULLS":
-                    options |= SqlBulkCopyOptions.KeepNulls;
-                    break;
-            }
-        }
+        var (parsedOpts, orderHints) = ParseFastLoadOptions(fastLoadOptsRaw);
+        options |= parsedOpts;
 
         var commitSize = context.GetIntProperty("FastLoadMaxInsertCommitSize", 0);
         // P1-54: In SSIS, FastLoadMaxInsertCommitSize == 0 or Int32.MaxValue means commit the entire
@@ -394,6 +457,7 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
         var errDisp = PipelineTypeConverter.ParseDisposition(primaryInputDef?.ErrorRowDisposition);
 
         var mappings = BuildExplicitColumnMappings(primaryInputDef, inputSchema);
+        var resolvedOrderHints = ResolveOrderHintsCasing(orderHints, mappings);
         var quotedTable = SqlIdentifierQuoter.QuoteMultipartTable(tableName, useDoubleQuotes: false);
 
         return new ResolvedBulkCopyConfig(
@@ -403,7 +467,297 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
             BatchSize: batchSize,
             BulkCopyTimeout: timeout,
             ColumnMappings: mappings,
-            ErrorDisposition: errDisp);
+            ErrorDisposition: errDisp,
+            ColumnOrderHints: resolvedOrderHints);
+    }
+
+    /// <summary>
+    /// Parses SSIS OLE DB Destination <c>FastLoadOptions</c> (e.g. <c>TABLOCK,CHECK_CONSTRAINTS,ORDER([Id] ASC, CreatedAt DESC)</c>)
+    /// into <see cref="SqlBulkCopyOptions"/> and <see cref="SqlBulkCopy.ColumnOrderHints"/> without splitting commas inside <c>ORDER(...)</c>.
+    /// </summary>
+    internal static (SqlBulkCopyOptions Options, List<(string ColumnName, SortOrder Order)> OrderHints) ParseFastLoadOptions(string raw)
+    {
+        var options = SqlBulkCopyOptions.Default;
+        var hints = new List<(string ColumnName, SortOrder Order)>();
+        if (string.IsNullOrWhiteSpace(raw)) return (options, hints);
+
+        var seenCols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var parsedOrderClause = false;
+        foreach (var token in SplitTopLevelCommaTokens(raw))
+        {
+            var trimmed = token.Trim();
+            if (trimmed.Length == 0) continue;
+
+            if (trimmed.Equals("TABLOCK", StringComparison.OrdinalIgnoreCase))
+            {
+                options |= SqlBulkCopyOptions.TableLock;
+            }
+            else if (trimmed.Equals("CHECK_CONSTRAINTS", StringComparison.OrdinalIgnoreCase))
+            {
+                options |= SqlBulkCopyOptions.CheckConstraints;
+            }
+            else if (trimmed.Equals("FIRE_TRIGGERS", StringComparison.OrdinalIgnoreCase))
+            {
+                options |= SqlBulkCopyOptions.FireTriggers;
+            }
+            else if (trimmed.Equals("KEEP_IDENTITY", StringComparison.OrdinalIgnoreCase))
+            {
+                options |= SqlBulkCopyOptions.KeepIdentity;
+            }
+            else if (trimmed.Equals("KEEP_NULLS", StringComparison.OrdinalIgnoreCase))
+            {
+                options |= SqlBulkCopyOptions.KeepNulls;
+            }
+            else if (!parsedOrderClause && TryExtractOrderClause(trimmed, out var inner))
+            {
+                parsedOrderClause = true;
+                foreach (var entry in SplitTopLevelCommaTokens(inner))
+                {
+                    // Preserve only the longest contiguous valid prefix of ORDER(...) columns.
+                    if (!TryParseOrderHintEntry(entry, out var colName, out var sortOrder))
+                    {
+                        break;
+                    }
+                    if (seenCols.Add(colName))
+                    {
+                        hints.Add((colName, sortOrder));
+                    }
+                }
+            }
+        }
+
+        return (options, hints);
+    }
+
+    private static IReadOnlyList<(string ColumnName, SortOrder Order)> ResolveOrderHintsCasing(
+        List<(string ColumnName, SortOrder Order)> hints,
+        List<(string SourceColumn, string DestinationColumn, int InputOrdinal)> mappings)
+    {
+        if (hints.Count == 0) return [];
+        var destByLower = new Dictionary<string, string>(mappings.Count, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < mappings.Count; i++)
+        {
+            var rawDest = mappings[i].DestinationColumn;
+            var normalized = UnbracketColumnName(rawDest);
+            destByLower.TryAdd(rawDest, rawDest);
+            destByLower.TryAdd(normalized, rawDest);
+        }
+
+        // Only emit the longest contiguous mapped prefix of ColumnOrderHints: skipping a leading/interior unmapped
+        // column (e.g., an excluded IDENTITY column) would claim the stream is sorted by trailing columns alone.
+        var resolved = new List<(string ColumnName, SortOrder Order)>(hints.Count);
+        for (var i = 0; i < hints.Count; i++)
+        {
+            var (col, ord) = hints[i];
+            if (col.Length == 0 || col.Length > 128 || HasControlChar(col)) break;
+            if (!destByLower.TryGetValue(col, out var mapped)) break;
+            resolved.Add((UnbracketColumnName(mapped), ord));
+        }
+        return resolved;
+    }
+
+    private static bool HasControlChar(string s)
+    {
+        for (var i = 0; i < s.Length; i++)
+        {
+            if (char.IsControl(s[i])) return true;
+        }
+        return false;
+    }
+
+    private static string UnbracketColumnName(string name)
+    {
+        var s = name.Trim();
+        if (s.Length >= 2 && s[0] == '[' && s[^1] == ']')
+        {
+            return s[1..^1].Replace("]]", "]", StringComparison.Ordinal);
+        }
+        if (s.Length >= 2 && s[0] == '"' && s[^1] == '"')
+        {
+            return s[1..^1].Replace("\"\"", "\"", StringComparison.Ordinal);
+        }
+        return s;
+    }
+
+    private static List<string> SplitTopLevelCommaTokens(string text)
+    {
+        var result = new List<string>();
+        var depth = 0;
+        var inBrackets = false;
+        var inQuotes = false;
+        var start = 0;
+
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (inBrackets)
+            {
+                if (ch == ']')
+                {
+                    if (i + 1 < text.Length && text[i + 1] == ']') { i++; continue; }
+                    inBrackets = false;
+                }
+                continue;
+            }
+            if (inQuotes)
+            {
+                if (ch == '"')
+                {
+                    if (i + 1 < text.Length && text[i + 1] == '"') { i++; continue; }
+                    inQuotes = false;
+                }
+                continue;
+            }
+
+            switch (ch)
+            {
+                case '[': inBrackets = true; break;
+                case '"': inQuotes = true; break;
+                case '(': depth++; break;
+                case ')': if (depth > 0) depth--; break;
+                case ',' when depth == 0:
+                    result.Add(text[start..i]);
+                    start = i + 1;
+                    break;
+            }
+        }
+
+        // If an earlier token had an unclosed bracket/quote/paren, fall back to splitting the trailing remainder on commas
+        // so valid flags like TABLOCK or CHECK_CONSTRAINTS after a malformed token are never silently dropped.
+        if (inBrackets || inQuotes || depth > 0)
+        {
+            var tail = text[start..];
+            foreach (var part in tail.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                result.Add(part);
+            }
+            return result;
+        }
+
+        if (start <= text.Length)
+        {
+            result.Add(text[start..]);
+        }
+        return result;
+    }
+
+    private static bool TryExtractOrderClause(string token, out string inner)
+    {
+        inner = string.Empty;
+        if (!token.StartsWith("ORDER", StringComparison.OrdinalIgnoreCase)) return false;
+        var pos = 5;
+        while (pos < token.Length && char.IsWhiteSpace(token[pos])) pos++;
+        if (pos >= token.Length || token[pos] != '(') return false;
+
+        // Walk to matching closing ')' respecting bracketed/quoted identifiers; reject trailing junk or unmatched parens.
+        var depth = 0;
+        var inBrackets = false;
+        var inQuotes = false;
+        var closePos = -1;
+        for (var i = pos; i < token.Length; i++)
+        {
+            var ch = token[i];
+            if (inBrackets)
+            {
+                if (ch == ']')
+                {
+                    if (i + 1 < token.Length && token[i + 1] == ']') { i++; continue; }
+                    inBrackets = false;
+                }
+                continue;
+            }
+            if (inQuotes)
+            {
+                if (ch == '"')
+                {
+                    if (i + 1 < token.Length && token[i + 1] == '"') { i++; continue; }
+                    inQuotes = false;
+                }
+                continue;
+            }
+            if (ch == '[') inBrackets = true;
+            else if (ch == '"') inQuotes = true;
+            else if (ch == '(') depth++;
+            else if (ch == ')')
+            {
+                depth--;
+                if (depth == 0) { closePos = i; break; }
+            }
+        }
+
+        if (closePos < 0 || closePos != token.Length - 1) return false;
+        inner = token[(pos + 1)..closePos];
+        return true;
+    }
+
+    private static bool TryParseOrderHintEntry(string rawEntry, out string columnName, out SortOrder sortOrder)
+    {
+        columnName = string.Empty;
+        sortOrder = SortOrder.Ascending;
+
+        var s = rawEntry.AsSpan().Trim();
+        if (s.IsEmpty) return false;
+
+        int pos;
+        if (s[0] == '[')
+        {
+            var sb = new System.Text.StringBuilder(s.Length);
+            pos = 1;
+            var closed = false;
+            while (pos < s.Length)
+            {
+                if (s[pos] == ']')
+                {
+                    if (pos + 1 < s.Length && s[pos + 1] == ']') { sb.Append(']'); pos += 2; continue; }
+                    pos++;
+                    closed = true;
+                    break;
+                }
+                sb.Append(s[pos++]);
+            }
+            if (!closed || sb.Length == 0) return false;
+            columnName = sb.ToString();
+        }
+        else if (s[0] == '"')
+        {
+            var sb = new System.Text.StringBuilder(s.Length);
+            pos = 1;
+            var closed = false;
+            while (pos < s.Length)
+            {
+                if (s[pos] == '"')
+                {
+                    if (pos + 1 < s.Length && s[pos + 1] == '"') { sb.Append('"'); pos += 2; continue; }
+                    pos++;
+                    closed = true;
+                    break;
+                }
+                sb.Append(s[pos++]);
+            }
+            if (!closed || sb.Length == 0) return false;
+            columnName = sb.ToString();
+        }
+        else
+        {
+            pos = 0;
+            while (pos < s.Length && !char.IsWhiteSpace(s[pos])) pos++;
+            if (pos == 0) return false;
+            columnName = s[..pos].ToString();
+        }
+
+        var rest = s[pos..].Trim();
+        if (rest.IsEmpty || rest.Equals("ASC", StringComparison.OrdinalIgnoreCase))
+        {
+            sortOrder = SortOrder.Ascending;
+            return true;
+        }
+        if (rest.Equals("DESC", StringComparison.OrdinalIgnoreCase))
+        {
+            sortOrder = SortOrder.Descending;
+            return true;
+        }
+
+        return false;
     }
 
     internal static List<(string SourceColumn, string DestinationColumn, int InputOrdinal)> BuildExplicitColumnMappings(
@@ -486,7 +840,8 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
                     config.BatchSize,
                     config.BulkCopyTimeout,
                     namedMappings,
-                    batch);
+                    batch,
+                    config.ColumnOrderHints);
                 totalOverrideRows += await bulkOverride(req, cancellationToken).ConfigureAwait(false);
             }
             return totalOverrideRows;
@@ -502,10 +857,10 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
 
             if (useBulkCopy && conn is SqlConnection sqlConn)
             {
-                // P1-54: Stream ALL pipeline batches through ONE SqlBulkCopy stream so
-                // FastLoadMaxInsertCommitSize atomicity is respected across batch boundaries,
-                // and honor BulkCopyTimeout == 0 (infinite) matching SSIS CommandTimeout == 0.
-                await using var streamingReader = new StreamingPipelineDataReader(input.Reader, input.Schema, config.ColumnMappings);
+                // P1-54 + P3: Stream ALL pipeline batches through ONE SqlBulkCopy.WriteToServerAsync
+                // with EnableStreaming=true and cached completed-task in-batch reads (preserving thread-safe
+                // TDS ATTENTION cancellation and atomicity).
+                await using var streamingReader = new StreamingPipelineDataReader(input.Reader, input.Schema, config.ColumnMappings, cancellationToken);
                 var bulkTimeout = config.BulkCopyTimeout >= 0 ? config.BulkCopyTimeout : 30;
                 if (config.BatchSize <= 0)
                 {
@@ -516,13 +871,21 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
                         DestinationTableName = config.DestinationTableName,
                         BatchSize = 0,
                         BulkCopyTimeout = bulkTimeout,
+                        EnableStreaming = true,
                     };
                     for (var i = 0; i < config.ColumnMappings.Count; i++)
                     {
                         bulkCopy.ColumnMappings.Add(i, config.ColumnMappings[i].DestinationColumn);
                     }
+                    if (config.ColumnOrderHints is { Count: > 0 })
+                    {
+                        foreach (var (colName, sortOrder) in config.ColumnOrderHints)
+                        {
+                            bulkCopy.ColumnOrderHints.Add(colName, sortOrder);
+                        }
+                    }
 
-                    await bulkCopy.WriteToServerAsync(streamingReader, cancellationToken).ConfigureAwait(false);
+                    await WriteBulkCopyAsync(bulkCopy, streamingReader, cancellationToken).ConfigureAwait(false);
                     await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
                 }
                 else
@@ -533,13 +896,21 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
                         DestinationTableName = config.DestinationTableName,
                         BatchSize = config.BatchSize,
                         BulkCopyTimeout = bulkTimeout,
+                        EnableStreaming = true,
                     };
                     for (var i = 0; i < config.ColumnMappings.Count; i++)
                     {
                         bulkCopy.ColumnMappings.Add(i, config.ColumnMappings[i].DestinationColumn);
                     }
+                    if (config.ColumnOrderHints is { Count: > 0 })
+                    {
+                        foreach (var (colName, sortOrder) in config.ColumnOrderHints)
+                        {
+                            bulkCopy.ColumnOrderHints.Add(colName, sortOrder);
+                        }
+                    }
 
-                    await bulkCopy.WriteToServerAsync(streamingReader, cancellationToken).ConfigureAwait(false);
+                    await WriteBulkCopyAsync(bulkCopy, streamingReader, cancellationToken).ConfigureAwait(false);
                 }
                 totalRows = streamingReader.TotalRowsRead;
             }
@@ -583,6 +954,28 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
                 await conn.DisposeAsync().ConfigureAwait(false);
             }
         }
+    }
+
+    /// <summary>
+    /// Executes <see cref="SqlBulkCopy.WriteToServerAsync(DbDataReader, CancellationToken)"/> with thread-safe
+    /// TDS ATTENTION cancellation and zero cross-thread <see cref="SqlConnection"/> races; in-batch rows stay
+    /// synchronous via <see cref="StreamingPipelineDataReader"/>'s cached completed <see cref="Task{TResult}"/>.
+    /// </summary>
+    internal static async Task WriteBulkCopyAsync(
+        SqlBulkCopy bulkCopy,
+        StreamingPipelineDataReader streamingReader,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            await bulkCopy.WriteToServerAsync(streamingReader, cancellationToken).ConfigureAwait(false);
+        }
+        catch when (cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(cancellationToken);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     internal static async Task<(long Inserted, PipelineBatch? ErrorBatch)> InsertBatchParameterizedAsync(

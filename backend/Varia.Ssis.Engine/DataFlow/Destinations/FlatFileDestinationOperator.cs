@@ -293,6 +293,22 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
 
     private static void AppendFormattedCell(StringBuilder sb, PipelineColumnBuffer col, int row, string? escapeQualifierToken)
     {
+        var needsNonQuoteEscape = !string.IsNullOrEmpty(escapeQualifierToken)
+            && escapeQualifierToken != "\""
+            && escapeQualifierToken != "'";
+
+        void AppendSpan(ReadOnlySpan<char> formatted)
+        {
+            if (needsNonQuoteEscape && formatted.Contains(escapeQualifierToken.AsSpan(), StringComparison.Ordinal))
+            {
+                AppendEscaped(sb, formatted.ToString(), escapeQualifierToken!);
+            }
+            else
+            {
+                sb.Append(formatted);
+            }
+        }
+
         Span<char> scratch = stackalloc char[64];
         switch (col.Column.DataType.Kind)
         {
@@ -314,38 +330,54 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
                 return;
             }
             case Core.Expressions.SsisDataTypeKind.Bool:
-                sb.Append(col.GetBool(row) ? "True" : "False");
+                AppendSpan((col.GetBool(row) ? "True" : "False").AsSpan());
                 return;
             case Core.Expressions.SsisDataTypeKind.I1:
-                if (col.GetSByte(row).TryFormat(scratch, out var n1, default, CultureInfo.InvariantCulture)) sb.Append(scratch[..n1]);
+                if (col.GetSByte(row).TryFormat(scratch, out var n1, default, CultureInfo.InvariantCulture)) AppendSpan(scratch[..n1]);
                 return;
             case Core.Expressions.SsisDataTypeKind.I2:
-                if (col.GetInt16(row).TryFormat(scratch, out var n2, default, CultureInfo.InvariantCulture)) sb.Append(scratch[..n2]);
+                if (col.GetInt16(row).TryFormat(scratch, out var n2, default, CultureInfo.InvariantCulture)) AppendSpan(scratch[..n2]);
                 return;
             case Core.Expressions.SsisDataTypeKind.I4:
-                if (col.GetInt32(row).TryFormat(scratch, out var n4, default, CultureInfo.InvariantCulture)) sb.Append(scratch[..n4]);
+                if (col.GetInt32(row).TryFormat(scratch, out var n4, default, CultureInfo.InvariantCulture)) AppendSpan(scratch[..n4]);
                 return;
             case Core.Expressions.SsisDataTypeKind.I8:
-                if (col.GetInt64(row).TryFormat(scratch, out var n8, default, CultureInfo.InvariantCulture)) sb.Append(scratch[..n8]);
+                if (col.GetInt64(row).TryFormat(scratch, out var n8, default, CultureInfo.InvariantCulture)) AppendSpan(scratch[..n8]);
                 return;
             case Core.Expressions.SsisDataTypeKind.UI1:
-                if (col.GetByte(row).TryFormat(scratch, out var nu1, default, CultureInfo.InvariantCulture)) sb.Append(scratch[..nu1]);
+                if (col.GetByte(row).TryFormat(scratch, out var nu1, default, CultureInfo.InvariantCulture)) AppendSpan(scratch[..nu1]);
                 return;
             case Core.Expressions.SsisDataTypeKind.UI2:
-                if (col.GetUInt16(row).TryFormat(scratch, out var nu2, default, CultureInfo.InvariantCulture)) sb.Append(scratch[..nu2]);
+                if (col.GetUInt16(row).TryFormat(scratch, out var nu2, default, CultureInfo.InvariantCulture)) AppendSpan(scratch[..nu2]);
                 return;
             case Core.Expressions.SsisDataTypeKind.UI4:
-                if (col.GetUInt32(row).TryFormat(scratch, out var nu4, default, CultureInfo.InvariantCulture)) sb.Append(scratch[..nu4]);
+                if (col.GetUInt32(row).TryFormat(scratch, out var nu4, default, CultureInfo.InvariantCulture)) AppendSpan(scratch[..nu4]);
                 return;
             case Core.Expressions.SsisDataTypeKind.UI8:
-                if (col.GetUInt64(row).TryFormat(scratch, out var nu8, default, CultureInfo.InvariantCulture)) sb.Append(scratch[..nu8]);
+                if (col.GetUInt64(row).TryFormat(scratch, out var nu8, default, CultureInfo.InvariantCulture)) AppendSpan(scratch[..nu8]);
                 return;
             case Core.Expressions.SsisDataTypeKind.R4:
-                if (col.GetSingle(row).TryFormat(scratch, out var nr4, default, CultureInfo.InvariantCulture)) sb.Append(scratch[..nr4]);
+                if (col.GetSingle(row).TryFormat(scratch, out var nr4, default, CultureInfo.InvariantCulture)) AppendSpan(scratch[..nr4]);
                 return;
             case Core.Expressions.SsisDataTypeKind.R8:
-                if (col.GetDouble(row).TryFormat(scratch, out var nr8, default, CultureInfo.InvariantCulture)) sb.Append(scratch[..nr8]);
+                if (col.GetDouble(row).TryFormat(scratch, out var nr8, default, CultureInfo.InvariantCulture)) AppendSpan(scratch[..nr8]);
                 return;
+            case Core.Expressions.SsisDataTypeKind.Numeric:
+            case Core.Expressions.SsisDataTypeKind.Decimal:
+            case Core.Expressions.SsisDataTypeKind.Cy:
+            {
+                var sd = col.GetSqlDecimal(row);
+                if (sd.IsNull) return;
+                if (sd.Precision <= 28)
+                {
+                    if (sd.Value.TryFormat(scratch, out var ndec, default, CultureInfo.InvariantCulture)) AppendSpan(scratch[..ndec]);
+                }
+                else
+                {
+                    AppendSpan(sd.ToString().AsSpan());
+                }
+                return;
+            }
             case Core.Expressions.SsisDataTypeKind.Date:
             case Core.Expressions.SsisDataTypeKind.DbDate:
             case Core.Expressions.SsisDataTypeKind.DbTimestamp:
@@ -354,20 +386,20 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
             {
                 var dt = col.GetDateTime(row);
                 var fmt = dt.Ticks % TimeSpan.TicksPerSecond == 0 ? "yyyy-MM-dd HH:mm:ss" : "yyyy-MM-dd HH:mm:ss.fffffff";
-                if (dt.TryFormat(scratch, out var ndt, fmt, CultureInfo.InvariantCulture)) sb.Append(scratch[..ndt]);
+                if (dt.TryFormat(scratch, out var ndt, fmt, CultureInfo.InvariantCulture)) AppendSpan(scratch[..ndt]);
                 return;
             }
             case Core.Expressions.SsisDataTypeKind.DbTimestampOffset:
             {
                 var dto = col.GetDateTimeOffset(row);
-                if (dto.TryFormat(scratch, out var ndto, "yyyy-MM-dd HH:mm:ss.fffffff zzz", CultureInfo.InvariantCulture)) sb.Append(scratch[..ndto]);
+                if (dto.TryFormat(scratch, out var ndto, "yyyy-MM-dd HH:mm:ss.fffffff zzz", CultureInfo.InvariantCulture)) AppendSpan(scratch[..ndto]);
                 return;
             }
             case Core.Expressions.SsisDataTypeKind.DbTime:
             case Core.Expressions.SsisDataTypeKind.DbTime2:
             {
                 var ts = col.GetTimeSpan(row);
-                if (ts.TryFormat(scratch, out var nts, "c", CultureInfo.InvariantCulture)) sb.Append(scratch[..nts]);
+                if (ts.TryFormat(scratch, out var nts, "c", CultureInfo.InvariantCulture)) AppendSpan(scratch[..nts]);
                 return;
             }
             case Core.Expressions.SsisDataTypeKind.Guid:
@@ -376,7 +408,7 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
                 if (g.TryFormat(scratch, out var ng, "B"))
                 {
                     for (var j = 0; j < ng; j++) scratch[j] = char.ToUpperInvariant(scratch[j]);
-                    sb.Append(scratch[..ng]);
+                    AppendSpan(scratch[..ng]);
                 }
                 return;
             }
@@ -384,7 +416,7 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
             case Core.Expressions.SsisDataTypeKind.Image:
             {
                 var ba = col.GetBytes(row);
-                if (ba is { Length: > 0 }) sb.Append(Convert.ToHexString(ba));
+                if (ba is { Length: > 0 }) AppendSpan(Convert.ToHexString(ba).AsSpan());
                 return;
             }
             default:

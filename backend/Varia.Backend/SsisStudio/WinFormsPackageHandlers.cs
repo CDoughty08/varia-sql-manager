@@ -86,13 +86,14 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
         var isDeclaredUserKey = hasDeclaredProt && WinFormsProtectionInspector.IsUserKey(declaredProt);
         var isUserKey = isRootDpapi || isDeclaredUserKey || isDefaultOmittedUserKey || IspacBuilder.HasDpapiEncryptedPayload(doc);
 
+        var allowUserKey = args.AllowUserKeyForLocalHost || args.AllowUserKeyForRemoteApp;
         if (isUserKey)
         {
-            if (!args.AllowUserKeyForLocalHost)
+            if (!allowUserKey)
             {
                 throw new SsisCoreException(
                     SsisCryptoErrorCodes.UnsupportedProtectionLevel,
-                    "UserKey (DPAPI) encrypted packages cannot be edited through the WinForms bridge without risking encryption downgrade.");
+                    "UserKey (DPAPI) encrypted packages require local Windows SSIS or Tier 2B RDS RemoteApp (Windows AD user session) and cannot be edited through other remote hosts without risking encryption downgrade.");
             }
 
             if (xml.Length > MaxXmlChars)
@@ -134,11 +135,11 @@ internal sealed class ReadPackageXmlHandler(SsisStudioWorkspaceState state) : IS
         var parsed = DtsxSerializer.Parse(xml);
         if (parsed.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
         {
-            if (!args.AllowUserKeyForLocalHost)
+            if (!allowUserKey)
             {
                 throw new SsisCoreException(
                     SsisCryptoErrorCodes.UnsupportedProtectionLevel,
-                    "UserKey (DPAPI) encrypted packages cannot be edited through the WinForms bridge.");
+                    "UserKey (DPAPI) encrypted packages require local Windows SSIS or Tier 2B RDS RemoteApp (Windows AD user session) and cannot be edited through other remote hosts.");
             }
         }
 
@@ -205,16 +206,17 @@ internal sealed class ApplyPackageXmlHandler(SsisStudioWorkspaceState state) : I
         var existingIsDeclaredUserKey = hasExistingProt && WinFormsProtectionInspector.IsUserKey(existingProt);
         var existingIsUserKey = existingIsRootDpapi || existingIsDeclaredUserKey || existingIsDefaultOmittedUserKey || IspacBuilder.HasDpapiEncryptedPayload(existingDoc);
 
+        var allowUserKey = args.AllowUserKeyForLocalHost || args.AllowUserKeyForRemoteApp;
         if (existingIsUserKey)
         {
-            if (!args.AllowUserKeyForLocalHost)
+            if (!allowUserKey)
             {
                 throw new SsisCoreException(
                     SsisCryptoErrorCodes.UnsupportedProtectionLevel,
                     "UserKey (DPAPI) encrypted packages cannot be overwritten in plaintext.");
             }
 
-            // Decode modified XML returned by local Windows ManagedDTS WinForms host, preserving DPAPI payloads intact.
+            // Decode modified XML returned by local Windows or Tier 2B RDS RemoteApp ManagedDTS WinForms host, preserving DPAPI payloads intact.
             var incomingUserKeyXml = hasPlain
                 ? args.PackageXml!
                 : DecodeBoundedGzipBase64(args.PackageXmlGzipBase64!);

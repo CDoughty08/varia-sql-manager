@@ -686,10 +686,12 @@ describe('editor popout windows', () => {
   })
 
   it('passes the configured window icon to panel popouts, editor popouts, and dialog windows', () => {
-    const popouts = new PopoutWindows<PopoutWindow>({ platform: 'linux', workAreas: () => [primary], zoomLevel: () => 0, setZoomLevel: vi.fn(), changed: vi.fn(), icon: '/opt/varia/resources/icons/256x256.png' })
-    expect(allowed(popouts.open(request(), base)).icon).toBe('/opt/varia/resources/icons/256x256.png')
-    expect(allowed(popouts.open(editorReq(), base)).icon).toBe('/opt/varia/resources/icons/256x256.png')
-    expect(allowed(popouts.open(request({ frameName: `varia-dialog-options-${crypto.randomUUID()}`, features: 'left=100,top=80,width=900,height=680' }), base)).icon).toBe('/opt/varia/resources/icons/256x256.png')
+    for (const [platform, icon] of [['linux', '/opt/varia/resources/icons/256x256.png'], ['win32', 'C:\\Program Files\\Varia SQL Manager\\resources\\icons\\256x256.png']] as const) {
+      const popouts = new PopoutWindows<PopoutWindow>({ platform, workAreas: () => [primary], zoomLevel: () => 0, setZoomLevel: vi.fn(), changed: vi.fn(), icon })
+      expect(allowed(popouts.open(request(), base)).icon, platform).toBe(icon)
+      expect(allowed(popouts.open(editorReq(), base)).icon, platform).toBe(icon)
+      expect(allowed(popouts.open(request({ frameName: `varia-dialog-options-${crypto.randomUUID()}`, features: 'left=100,top=80,width=900,height=680' }), base)).icon, platform).toBe(icon)
+    }
   })
 
   it('resolves native dialog parent to the active editor/panel popout, never a dialog window, and guards popout close while attached', () => {

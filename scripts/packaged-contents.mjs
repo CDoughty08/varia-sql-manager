@@ -192,11 +192,11 @@ export function appIconProblems(root) {
 /** Problems with the packaged OS icon resources inside an unpacked app's `resources` (or macOS `Resources`) directory. */
 export function packagedIconProblems(resourcesDir, platform = process.platform) {
   const problems = []
-  if (platform === 'linux') {
-    const linuxIcon = join(resourcesDir, 'icons', '256x256.png')
-    if (!existsSync(linuxIcon)) problems.push('missing resources/icons/256x256.png')
+  if (platform === 'linux' || platform === 'win32') {
+    const windowIcon = join(resourcesDir, 'icons', '256x256.png')
+    if (!existsSync(windowIcon)) problems.push('missing resources/icons/256x256.png')
     else {
-      const dims = pngDimensions(readFileSync(linuxIcon))
+      const dims = pngDimensions(readFileSync(windowIcon))
       if (!dims || dims.width !== 256 || dims.height !== 256) problems.push('resources/icons/256x256.png is not a valid 256x256 PNG')
     }
   } else if (platform === 'darwin') {
@@ -205,13 +205,6 @@ export function packagedIconProblems(resourcesDir, platform = process.platform) 
     else {
       const chunks = icnsPngChunks(readFileSync(macIcon))
       if (!chunks || requiredIcnsChunks.some(chunk => !chunks.has(chunk))) problems.push('Resources/icon.icns is not a valid ICNS bundle icon')
-    }
-  } else if (platform === 'win32') {
-    const winIcon = join(resourcesDir, 'icons', 'icon.ico')
-    if (!existsSync(winIcon)) problems.push('missing resources/icons/icon.ico')
-    else {
-      const sizes = icoFrameSizes(readFileSync(winIcon))
-      if (!sizes || requiredIcoSizes.some(size => !sizes.includes(size))) problems.push('resources/icons/icon.ico is not a valid Windows ICO icon')
     }
   }
   return problems

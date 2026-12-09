@@ -44,6 +44,7 @@ import {
   buildControlFlowScene,
   createEventHandler,
   deleteGraphSelection,
+  findAncestorContainerIds,
   findExecutableById,
   listEventHandlerTargets,
   mergeBlueprintIntoControlFlowScope,
@@ -81,6 +82,7 @@ import {
   type SsisExtensionTaskView
 } from '../../../../shared/ssis-studio/extensions'
 import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
+import CanvasSelectionOverflow, { buildSingleExecOverflowItems, type SelectionOverflowItem } from './CanvasSelectionOverflow'
 import EventHandlersView from './EventHandlersView'
 import Toolbox from './Toolbox'
 import SsisComponentIcon from '../SsisComponentIcon'
@@ -98,10 +100,15 @@ import {
   getSsisDataFlowView,
   registerSsisCanvasController
 } from './canvas-registry'
-import SsisEditorModal, { type SsisEditorModalTarget } from '../editors/SsisEditorModal'
+import SsisEditorModal, {
+  type SsisEditScriptRequest,
+  type SsisEditorModalTarget,
+  type SsisScriptVariableOption
+} from '../editors/SsisEditorModal'
 import { resolveExecutableEditorRoute } from '../editors/editor-router'
 import SaveBlueprintModal from '../SaveBlueprintModal'
 import BlueprintInstantiateModal from '../BlueprintInstantiateModal'
+import PromoteSharedScriptModal from '../PromoteSharedScriptModal'
 import ScriptBindingInspector from '../ScriptBindingInspector'
 import type { PackageDesignerSessionStore, PackageSubTab } from './PackageDesignerSessionStore'
 
@@ -112,6 +119,7 @@ export interface SsisPackageNavigationRequest {
   readonly subTab: PackageSubTab
   readonly dataFlowTaskId?: string
   readonly nodeId?: string
+  readonly openEditor?: boolean
 }
 
 export interface PackageDesignerTabProps {
@@ -120,6 +128,7 @@ export interface PackageDesignerTabProps {
   readonly projectId?: string
   readonly initialSubTab?: PackageSubTab
   readonly navigationRequest?: SsisPackageNavigationRequest
+  readonly active?: boolean
   readonly sessionStore?: PackageDesignerSessionStore
 }
 
@@ -249,9 +258,10 @@ export default function PackageDesignerTab({
   projectId,
   initialSubTab = 'controlFlow',
   navigationRequest,
+  active = true,
   sessionStore
 }: PackageDesignerTabProps) {
-  const { platform, ssisStudio, ssisDocuments, connections } = useWorkbench()
+  const { platform, ssisStudio, ssisDocuments, connections, notifications } = useWorkbench()
   const durableStore = sessionStore ?? ssisDocuments?.packages
   const durableSession = durableStore ? durableStore.ensure(packageId, packageName, projectId, initialSubTab) : null
   const packageReloadSeq = useServiceSelector(ssisStudio, s => s.packageReloadSeqByPackage[packageId] ?? 0)
@@ -298,8 +308,18 @@ export default function PackageDesignerTab({
   )
   const [loading, setLoading] = useState(() => !(durableSession?.loaded && durableSession.history))
   const [loadError, setLoadError] = useState('')
-  const [saveError, setSaveError] = useState(() => durableSession?.saveError ?? '')
-  const [winFormsNotice, setWinFormsNotice] = useState('')
+  const setSaveError = useCallback((message: string) => {
+    if (message) notifications?.notify({ key: `ssis:save:${packageId}`, severity: 'error', message })
+    else notifications?.dismissByKey(`ssis:save:${packageId}`, { silent: true })
+  }, [notifications, packageId])
+  const setWinFormsNotice = useCallback((message: string) => {
+    if (message) notifications?.notify({ key: `ssis:notice:${packageId}`, severity: 'info', message })
+    else notifications?.dismissByKey(`ssis:notice:${packageId}`, { silent: true })
+  }, [notifications, packageId])
+  const setExecNotice = useCallback((message: string) => {
+    if (message) notifications?.notify({ key: `ssis:exec:${packageId}`, severity: 'info', message })
+    else notifications?.dismissByKey(`ssis:exec:${packageId}`, { silent: true })
+  }, [notifications, packageId])
   const [saving, setSaving] = useState(() => durableSession?.saving ?? false)
   const [layoutSaving, setLayoutSaving] = useState(() => durableSession?.layoutSaving ?? false)
   const [graphMeta, setGraphMeta] = useState<Pick<SsisPackageGraphDto, 'packageName' | 'relativePath' | 'dtsId' | 'refId' | 'protectionLevel'> | null>(() => durableSession?.graphMeta ?? null)
@@ -330,8 +350,10 @@ export default function PackageDesignerTab({
   const [activeDockTab, setActiveDockTab] = useState<ExecutionDockTab>('output')
   const [perfImportOpen, setPerfImportOpen] = useState(false)
   const [portabilityOpen, setPortabilityOpen] = useState(false)
-  const [dfFocusTarget, setDfFocusTarget] = useState<{ readonly componentId: string; readonly seq: number } | null>(null)
-  const [execNotice, setExecNotice] = useState('')
+  const [dfFocusTarget, setDfFocusTarget] = useState<{ readonly componentId: string; readonly seq: number; readonly openEditor?: boolean } | null>(null)
+  const [availableScriptVariables, setAvailableScriptVariables] = useState<readonly SsisScriptVariableOption[]>([])
+  const [promoteScriptExec, setPromoteScriptExec] = useState<SsisExecutableDto | null>(null)
+  const workspaceSolutionName = useServiceSelector(ssisStudio, s => s.workspace.name)
   const [execActionBusy, setExecActionBusy] = useState(false)
   const [startingExecution, setStartingExecution] = useState(false)
   const [startingAtMs, setStartingAtMs] = useState<number | null>(null)
@@ -395,23 +417,68 @@ export default function PackageDesignerTab({
   }, [durableStore, packageId])
 
   const lastNavSeqRef = useRef(0)
+  const pendingOpenEditorNodeRef = useRef<string | null>(null)
   useEffect(() => {
     if (!model || !navigationRequest || navigationRequest.seq === lastNavSeqRef.current) return
     lastNavSeqRef.current = navigationRequest.seq
     setSubTab(navigationRequest.subTab)
-    if (navigationRequest.subTab === 'dataFlow' && navigationRequest.dataFlowTaskId) {
-      setActiveDataFlowId(navigationRequest.dataFlowTaskId)
+    if (navigationRequest.subTab === 'dataFlow') {
+      const dfTasks = collectDataFlowTasks(model.executables, model.eventHandlers)
+      const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').toLowerCase()
+      const resolvedDfId = navigationRequest.dataFlowTaskId
+        ?? (navigationRequest.nodeId
+          ? dfTasks.find(t => {
+              const ref = norm(t.refId || '')
+              const target = norm(navigationRequest.nodeId!)
+              return (ref && (target === ref || target.startsWith(`${ref}\\`))) || norm(t.id) === target
+            })?.id
+          : undefined)
+        ?? dfTasks[0]?.id
+      if (resolvedDfId) setActiveDataFlowId(resolvedDfId)
+      if (navigationRequest.nodeId) {
+        setDfFocusTarget(prev => ({
+          componentId: navigationRequest.nodeId!,
+          seq: (prev?.seq ?? 0) + 1,
+          ...(navigationRequest.openEditor ? { openEditor: true } : {})
+        }))
+      }
     } else if (navigationRequest.subTab === 'controlFlow' && navigationRequest.nodeId) {
-      setSelectedNodes(new Set([navigationRequest.nodeId]))
+      const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').toLowerCase()
+      const wanted = norm(navigationRequest.nodeId)
+      const findExec = (list: readonly SsisExecutableDto[]): SsisExecutableDto | undefined => {
+        for (const e of list) {
+          if (norm(e.id) === wanted || norm(e.dtsId) === wanted || norm(e.refId) === wanted || norm(e.objectName) === wanted) {
+            return e
+          }
+          const nested = findExec(e.executables)
+          if (nested) return nested
+        }
+        return undefined
+      }
+      const matched = findExec(model.executables)
+      const targetNodeId = matched?.id ?? navigationRequest.nodeId
+      setSelectedNodes(new Set([targetNodeId]))
+      setSelectedConstraints(new Set())
+      if (navigationRequest.openEditor) {
+        pendingOpenEditorNodeRef.current = targetNodeId
+      }
+      requestAnimationFrame(() => {
+        cfCanvasHandleRef.current?.panToNode(targetNodeId)
+      })
     } else if (navigationRequest.subTab === 'eventHandlers') {
       if (navigationRequest.nodeId) setEhTargetId(navigationRequest.nodeId)
       setEhEventName('OnError')
     }
   }, [model, navigationRequest])
 
-  // Inline rename input state
+  // Inline on-canvas rename state
   const [renamingNodeId, setRenamingNodeId] = useState<string | null>(null)
-  const [renameDraft, setRenameDraft] = useState('')
+  useEffect(() => {
+    setRenamingNodeId(null)
+  }, [subTab, ehTargetId, ehEventName, activeDataFlowId, packageReloadSeq])
+  useEffect(() => {
+    if (!active) setRenamingNodeId(null)
+  }, [active])
   // Local draft for constraint expression input so typing does not push an Undo entry per keystroke
   const [exprDraft, setExprDraft] = useState('')
   // Active PR 3C-1 Calm Pro native editor / GenericPropertyGrid modal target
@@ -1053,6 +1120,7 @@ export default function PackageDesignerTab({
     hist.replaceLayoutInPlace(mergedLayout)
     if (durableStore) durableStore.syncControlFlowDirty(packageId)
     const syncedPrev: PackageDesignerModel = { ...prev, layout: mergedLayout }
+    setRenamingNodeId(null)
     setModel(syncedPrev)
     pruneSelectionAgainst(syncedPrev)
     setRevisionTick(t => t + 1)
@@ -1083,6 +1151,7 @@ export default function PackageDesignerTab({
     hist.replaceLayoutInPlace(mergedLayout)
     if (durableStore) durableStore.syncControlFlowDirty(packageId)
     const syncedNext: PackageDesignerModel = { ...next, layout: mergedLayout }
+    setRenamingNodeId(null)
     setModel(syncedNext)
     pruneSelectionAgainst(syncedNext)
     setRevisionTick(t => t + 1)
@@ -1255,6 +1324,7 @@ export default function PackageDesignerTab({
       }
     }
     if (nodesToDelete.size === 0 && constraintsToDelete.size === 0) return
+    setRenamingNodeId(null)
     commitScopeMutation('logical', scope => deleteGraphSelection(scope, nodesToDelete, constraintsToDelete))
     setSelectedNodes(prev => {
       const next = new Set(prev)
@@ -1350,6 +1420,179 @@ export default function PackageDesignerTab({
       }
     })
   }, [selectedNodes, activeScope, commitScopeMutation])
+
+  // Open pending ScriptTask / executable editor triggered from ScriptEditorTab's "Task Settings…" navigation.
+  useEffect(() => {
+    const targetId = pendingOpenEditorNodeRef.current
+    if (!targetId || subTab !== 'controlFlow' || !activeScope) return
+    const exec = findExecutableById(activeScope.state.executables, targetId)
+    if (!exec) return
+    pendingOpenEditorNodeRef.current = null
+    openExecutableEditor(exec.id, { forceModal: true })
+  }, [subTab, activeScope, openExecutableEditor])
+
+  // Load package variables & project parameters whenever a ScriptTask editor modal opens.
+  const editingScriptTaskId = editorTarget?.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
+    ? editorTarget.executable.id
+    : null
+  useEffect(() => {
+    if (!editingScriptTaskId) return
+    let cancelled = false
+    void ssisStudio.getPackageVariables(projectId, packageId).catch(() => null).then(pkgVars => {
+      if (cancelled || !mountedRef.current || !pkgVars) return
+      const options: SsisScriptVariableOption[] = []
+      const seen = new Set<string>()
+      const pushOpt = (opt: SsisScriptVariableOption) => {
+        const key = opt.name.toLowerCase()
+        if (seen.has(key)) return
+        seen.add(key)
+        options.push(opt)
+      }
+      for (const v of pkgVars.variables) {
+        const ns = v.namespace || 'User'
+        pushOpt({
+          name: `${ns}::${v.name}`,
+          dataType: v.dataTypeName,
+          readOnly: v.readOnly || ns.toLowerCase() === 'system'
+        })
+      }
+      for (const sv of pkgVars.systemVariables) {
+        pushOpt({
+          name: `System::${sv.name}`,
+          dataType: sv.dataTypeName,
+          readOnly: true
+        })
+      }
+      for (const p of pkgVars.packageParameters) {
+        pushOpt({
+          name: `$Package::${p.name}`,
+          dataType: p.dataTypeName,
+          readOnly: true
+        })
+      }
+      for (const p of pkgVars.projectParameters) {
+        pushOpt({
+          name: `$Project::${p.name}`,
+          dataType: p.dataTypeName,
+          readOnly: true
+        })
+      }
+      setAvailableScriptVariables(options)
+    })
+    return () => { cancelled = true }
+  }, [editingScriptTaskId, projectId, packageId, ssisStudio])
+
+  // Transactional Edit Script flow: save dirty .dtsx first (abort on error), ensure externalized, reconcile, open Monaco C# editor.
+  const handleEditScriptTask = useCallback(async (
+    targetNodeId?: string,
+    opts?: SsisEditScriptRequest,
+    options?: { readonly throwOnError?: boolean }
+  ) => {
+    const scopeNow = activeScope
+    const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
+    if (!id || !scopeNow || !graphMeta) return
+    const exec = findExecutableById(scopeNow.state.executables, id)
+    if (!exec || exec.kind !== 'ScriptTask') return
+    setSaveError('')
+    try {
+      const saved = await ensureAllPackageChangesSaved()
+      if (!saved) {
+        const msg = 'Could not save package changes before opening Script Editor. Fix the save error and try again.'
+        if (options?.throwOnError) throw new Error(msg)
+        return
+      }
+      if (!mountedRef.current) return
+      const liveExec = findExecutableById(historyRef.current?.current.executables ?? scopeNow.state.executables, exec.id) ?? exec
+      const targetId = liveExec.dtsId || liveExec.refId || liveExec.id
+      const ext = await ssisStudio.ensureScriptExternalized({
+        ...(projectId ? { projectId } : {}),
+        packageId,
+        targetId,
+        ...(opts?.tier ? { tier: opts.tier } : {}),
+        ...(opts?.initialPackages ? { initialPackages: [...opts.initialPackages] } : {}),
+        ...(opts?.initialSharedLibraries ? { initialSharedLibraries: [...opts.initialSharedLibraries] } : {}),
+        cleanGitMode: !(historyRef.current?.current.layout.seededFromDesignTime ?? false)
+      })
+      if (!mountedRef.current) return
+      if (ext.created || ext.extracted || ext.strippedSourceBinary) {
+        await reloadPackageGraph().catch(() => {})
+        if (!mountedRef.current) return
+      }
+      await ssisStudio.openScript({
+        ...(projectId ? { projectId } : {}),
+        packageId,
+        sourcePath: ext.sourcePath,
+        scriptName: liveExec.objectName,
+        packageName: graphMeta.packageName,
+        targetId,
+        kind: 'scriptTask'
+      }, { forceReopen: true })
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Could not open Script Editor for this Script Task.'
+      if (mountedRef.current) setSaveError(msg)
+      if (options?.throwOnError) throw (error instanceof Error ? error : new Error(msg))
+    }
+  }, [activeScope, selectedNodes, graphMeta, ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
+
+  const handleLinkSharedScriptTask = useCallback(async (exec: SsisExecutableDto, sharedSourcePath: string) => {
+    setSaveError('')
+    const saved = await ensureAllPackageChangesSaved()
+    if (!saved) {
+      throw new Error('Could not save package changes before linking shared script.')
+    }
+    const targetId = exec.dtsId || exec.refId || exec.id
+    await ssisStudio.linkSharedScript({
+      ...(projectId ? { projectId } : {}),
+      packageId,
+      targetId,
+      sharedSourcePath,
+      cleanGitMode: !(historyRef.current?.current.layout.seededFromDesignTime ?? false)
+    })
+    if (!mountedRef.current) return
+    await reloadPackageGraph().catch(() => {})
+    if (mountedRef.current) {
+      setWinFormsNotice(`Linked "${exec.objectName}" to shared script ${sharedSourcePath}.`)
+    }
+  }, [ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
+
+  const handleExtractProtectedScriptTask = useCallback(async (exec: SsisExecutableDto): Promise<boolean> => {
+    setSaveError('')
+    const saved = await ensureAllPackageChangesSaved()
+    if (!saved || !mountedRef.current) return false
+    const targetId = exec.dtsId || exec.refId || exec.id
+    await ssisStudio.ensureScriptExternalized({
+      ...(projectId ? { projectId } : {}),
+      packageId,
+      targetId,
+      stripSourceBinaries: true,
+      cleanGitMode: true
+    })
+    if (!mountedRef.current) return false
+    await reloadPackageGraph()
+    if (!mountedRef.current) return false
+    const refreshedExec = findExecutableById(historyRef.current?.current.executables ?? [], exec.id)
+      ?? (exec.dtsId ? findExecutableById(historyRef.current?.current.executables ?? [], exec.dtsId) : undefined)
+    if (refreshedExec) {
+      setEditorTarget(prev => (prev && prev.kind === 'executable' ? { ...prev, executable: refreshedExec } : prev))
+    }
+    setWinFormsNotice(`Extracted "${exec.objectName}" to Clean-Git source files.`)
+    return true
+  }, [ensureAllPackageChangesSaved, ssisStudio, projectId, packageId, reloadPackageGraph])
+
+  const handleOpenPromoteScriptTask = useCallback((targetNodeId?: string) => {
+    if (!activeScope) return
+    const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
+    if (!id) return
+    const exec = findExecutableById(activeScope.state.executables, id)
+    if (!exec || exec.kind !== 'ScriptTask') return
+    setPromoteScriptExec(exec)
+  }, [activeScope, selectedNodes])
+
+  const handleOpenLinkSharedForTask = useCallback((targetNodeId?: string) => {
+    const id = targetNodeId ?? (selectedNodes.size === 1 ? [...selectedNodes][0] : undefined)
+    if (!id) return
+    openExecutableEditor(id, { forceModal: true })
+  }, [selectedNodes, openExecutableEditor])
 
   const openConstraintEditor = useCallback((constraintId?: string) => {
     const id = constraintId ?? (selectedConstraints.size === 1 ? [...selectedConstraints][0] : undefined)
@@ -1477,23 +1720,33 @@ export default function PackageDesignerTab({
     if (!id || !activeScope) return
     const exec = findExecutableById(activeScope.state.executables, id)
     if (!exec) return
+    const ancestors = findAncestorContainerIds(activeScope.state.executables, exec.id)
+    if (ancestors.length > 0) {
+      commitScopeMutation('layout', (scope, scopeKey) => {
+        let nextLayout = scope.layout
+        for (const ancestorId of ancestors) {
+          nextLayout = setContainerCollapsedLayoutOnly(scope.executables, scope.precedenceConstraints, nextLayout, ancestorId, false, scopeKey)
+        }
+        return nextLayout === scope.layout ? scope : { ...scope, layout: nextLayout }
+      })
+    }
+    setSelectedNodes(new Set([exec.id]))
+    setSelectedConstraints(new Set())
     setRenamingNodeId(exec.id)
-    setRenameDraft(exec.objectName)
-  }, [selectedNodes, activeScope])
+  }, [selectedNodes, activeScope, commitScopeMutation])
 
-  const commitRename = useCallback(() => {
-    if (!renamingNodeId) return
-    const trimmed = renameDraft.trim()
+  const commitRename = useCallback((nodeId: string, nextName: string) => {
+    const trimmed = nextName.trim()
     if (trimmed) {
       let oldRefId = ''
       let newRefId = ''
       commitScopeMutation(
         'logical',
         scope => {
-          const before = findExecutableById(scope.executables, renamingNodeId)
-          const next = renameExecutable(scope, renamingNodeId, trimmed)
+          const before = findExecutableById(scope.executables, nodeId)
+          const next = renameExecutable(scope, nodeId, trimmed)
           if (next !== scope && before) {
-            const after = findExecutableById(next.executables, renamingNodeId)
+            const after = findExecutableById(next.executables, nodeId)
             oldRefId = before.refId
             newRefId = after?.refId ?? ''
           }
@@ -1503,7 +1756,11 @@ export default function PackageDesignerTab({
       )
     }
     setRenamingNodeId(null)
-  }, [renamingNodeId, renameDraft, commitScopeMutation])
+  }, [commitScopeMutation])
+
+  const cancelRename = useCallback(() => {
+    setRenamingNodeId(null)
+  }, [])
 
   const projectTrusted = ownerProject ? ownerProject.trusted : workspaceTrusted
   const winFormsSupported = platform === 'win32' && hostSupported
@@ -2382,6 +2639,9 @@ export default function PackageDesignerTab({
     handleSetConstraintLogicalAnd,
     openExecutableEditor,
     openConstraintEditor,
+    handleEditScriptTask,
+    handleOpenLinkSharedForTask,
+    handleOpenPromoteScriptTask,
     handleOpenWinFormsEditor,
     handleOpenSaveBlueprint,
     handleOpenInsertBlueprintByName,
@@ -2411,6 +2671,9 @@ export default function PackageDesignerTab({
     handleSetConstraintLogicalAnd,
     openExecutableEditor,
     openConstraintEditor,
+    handleEditScriptTask,
+    handleOpenLinkSharedForTask,
+    handleOpenPromoteScriptTask,
     handleOpenWinFormsEditor,
     handleOpenSaveBlueprint,
     handleOpenInsertBlueprintByName,
@@ -2425,6 +2688,7 @@ export default function PackageDesignerTab({
   useEffect(() => {
     const returnedFromDataFlow = prevSubTabRef.current === 'dataFlow' && subTab !== 'dataFlow'
     prevSubTabRef.current = subTab
+    if (!active) return
     if (subTab === 'dataFlow') return
     const isEventHandlers = subTab === 'eventHandlers'
     return registerSsisCanvasController({
@@ -2472,6 +2736,15 @@ export default function PackageDesignerTab({
         if (targetNodeId) setEhTargetId(targetNodeId)
         setEhEventName('OnError')
       },
+      editScript: targetNodeId => {
+        void controllerActionsRef.current.handleEditScriptTask(targetNodeId)
+      },
+      linkSharedScript: targetNodeId => {
+        controllerActionsRef.current.handleOpenLinkSharedForTask(targetNodeId)
+      },
+      promoteScriptToShared: targetNodeId => {
+        controllerActionsRef.current.handleOpenPromoteScriptTask(targetNodeId)
+      },
       editSelected: (targetNodeId, targetConstraintId) => {
         const cur = controllerActionsRef.current
         if (targetConstraintId) cur.openConstraintEditor(targetConstraintId)
@@ -2490,7 +2763,7 @@ export default function PackageDesignerTab({
       detachScriptToLocalCopy: targetNodeId => controllerActionsRef.current.handleDetachScriptNode(targetNodeId),
       isEventHandlerScope: () => subTabRef.current === 'eventHandlers'
     }, returnedFromDataFlow ? { activate: true } : undefined)
-  }, [subTab, packageId])
+  }, [active, subTab, packageId])
 
   const selectedSingleExec = useMemo(() => {
     if (!activeScope || selectedNodes.size !== 1) return undefined
@@ -2602,7 +2875,9 @@ export default function PackageDesignerTab({
     { id: 'outputDock' as const, storageKey: 'ssis.pkg.outputDock', bounds: OUTPUT_DOCK_BOUNDS, open: outputOpen },
     { id: 'connTray' as const, storageKey: 'ssis.connTray', bounds: CONN_TRAY_BOUNDS, open: true, collapsed: connTrayCollapsed, collapsedSize: 30 }
   ]), [dataViewerOpen, outputOpen, connTrayCollapsed])
-  const bottomDocks = useFlexPanes(designerMetrics.height, designerMetrics.headersHeight, 160, bottomDockSpecs)
+  // Each open, non-collapsed bottom ResizableDock mounts a horizontal .varia-sash (5 px height, -2 px vertical margin = 1 px layout height).
+  const bottomDockSashOverhead = (dataViewerOpen ? 1 : 0) + (outputOpen ? 1 : 0) + (connTrayCollapsed ? 0 : 1)
+  const bottomDocks = useFlexPanes(designerMetrics.height, designerMetrics.headersHeight + bottomDockSashOverhead, 160, bottomDockSpecs)
 
   const bodyRailSpecs = useMemo(() => ([
     { id: 'cfToolbox' as const, storageKey: 'ssis.cf.toolbox', bounds: CF_TOOLBOX_BOUNDS, open: subTab !== 'dataFlow' && showToolbox },
@@ -2639,6 +2914,190 @@ export default function PackageDesignerTab({
     eventHandlers: model.eventHandlers,
     layout: authoritativeLayoutRef.current ?? model.layout
   }
+
+  const singleExecOverflowItems: readonly SelectionOverflowItem[] = selectedSingleExec
+    ? buildSingleExecOverflowItems({
+      isContainer: selectedSingleExec.isContainer,
+      isControlFlow: subTab === 'controlFlow',
+      projectTrusted,
+      studioBusy,
+      winFormsSupported,
+      winFormsSessionActive: !!winFormsSession,
+      ...(winFormsDisabledReason ? { winFormsDisabledReason } : {}),
+      onEditExtensionProperties: () => { void handleOpenRemoteExtensionEditor(selectedSingleExec) },
+      onOpenWinForms: () => { void handleOpenWinFormsEditor(selectedSingleExec.id) },
+      onSaveAsBlueprint: () => handleOpenSaveBlueprint(selectedSingleExec.id),
+      onDelete: () => handleDeleteSelection(selectedSingleExec.id)
+    })
+    : []
+
+  const multiExecOverflowItems: readonly SelectionOverflowItem[] = (selectedNodes.size > 1 && subTab === 'controlFlow') ? [{
+    id: 'save-blueprint',
+    label: 'Save as Blueprint…',
+    icon: 'layers' as const,
+    onSelect: () => handleOpenSaveBlueprint()
+  }] : []
+
+  const floatingSelectionHud = (selectedSingleExec || selectedSingleConstraint || selectedNodes.size > 1) ? <div
+    className="ssis-selection-hud"
+    role="region"
+    aria-label="Selected item properties"
+  >
+    {selectedSingleExec && <>
+      <span className="ssis-sel-icon" aria-hidden="true">
+        <SsisComponentIcon
+          iconDataUrl={resolveTaskIcon(selectedSingleExec)}
+          fallback={toolboxItemForKind(selectedSingleExec.kind).icon}
+          size={16}
+        />
+      </span>
+      <strong className="ssis-sel-title" title={selectedSingleExec.objectName}>{selectedSingleExec.objectName}</strong>
+      <span className="ssis-sel-kind" title={toolboxItemForKind(selectedSingleExec.kind).label}>{toolboxItemForKind(selectedSingleExec.kind).label}</span>
+      {selectedSingleExec.kind === 'ScriptTask' ? <>
+        <button type="button" className="ui-button primary" onClick={() => { void handleEditScriptTask(selectedSingleExec.id) }}>
+          <Icon name="ssis-script" />
+          <span>Edit Script…</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openExecutableEditor(selectedSingleExec.id, { forceModal: true })}>
+          <Icon name="settings-gear" />
+          <span>Configure…</span>
+        </button>
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleOpenPromoteScriptTask(selectedSingleExec.id)}>
+          <Icon name="folder-library" />
+          <span>Promote…</span>
+        </button>
+      </> : <button type="button" className="ui-button primary" onClick={() => openExecutableEditor(selectedSingleExec.id, { forceModal: true })}>
+        <Icon name="settings-gear" />
+        <span>Edit</span>
+      </button>}
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleExec.id)}>
+        <Icon name="edit" />
+        <span>Rename</span>
+      </button>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleToggleDisable(selectedSingleExec.id)}>
+        <Icon name={selectedSingleExec.disabled ? 'play' : 'circle-slash'} />
+        <span>{selectedSingleExec.disabled ? 'Enable' : 'Disable'}</span>
+      </button>
+      {selectedSingleExec.isContainer && <button
+        type="button"
+        className="ui-button"
+        data-control-variant="secondary"
+        onClick={() => handleToggleContainerCollapse(selectedSingleExec.id)}
+      >
+        <Icon name="collapse-all" />
+        <span>Toggle Collapse</span>
+      </button>}
+      {selectedSingleExec.hasDataFlow && <button
+        type="button"
+        className="ui-button"
+        data-control-variant="secondary"
+        onClick={() => { setActiveDataFlowId(selectedSingleExec.id); setSubTab('dataFlow') }}
+      >
+        <Icon name="ssis-dataflow" />
+        <span>Open Data Flow</span>
+      </button>}
+      <CanvasSelectionOverflow selectionKey={`${subTab}:${selectedSingleExec.id}`} items={singleExecOverflowItems} />
+    </>}
+
+    {selectedNodes.size > 1 && <>
+      <strong className="ssis-sel-title">{selectedNodes.size} items selected</strong>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleToggleDisable()}>
+        <Icon name="circle-slash" />
+        <span>Toggle Disabled</span>
+      </button>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection()}>
+        <Icon name="trash" />
+        <span>Delete All</span>
+      </button>
+      {multiExecOverflowItems.length > 0 && <CanvasSelectionOverflow
+        selectionKey={`${subTab}:multi:${[...selectedNodes].sort().join(',')}`}
+        items={multiExecOverflowItems}
+      />}
+    </>}
+
+    {selectedSingleConstraint && <>
+      <span className={`ssis-pill ${selectedSingleConstraint.value === 'Failure' ? 'warn' : selectedSingleConstraint.value === 'Completion' ? 'info' : 'ok'}`}>
+        Precedence Constraint
+      </span>
+      <button type="button" className="ui-button primary" onClick={() => openConstraintEditor(selectedSingleConstraint.id)}>
+        <Icon name="settings-gear" />
+        <span>Edit</span>
+      </button>
+      <label className="ssis-sel-field">
+        <span>Value</span>
+        <select
+          aria-label="Constraint outcome value"
+          value={selectedSingleConstraint.value}
+          onChange={event => handleUpdateConstraint(selectedSingleConstraint.id, { value: event.target.value as SsisConstraintValue })}
+        >
+          {ssisConstraintValues.map(v => <option key={v} value={v}>{v}</option>)}
+        </select>
+      </label>
+      <label className="ssis-sel-field">
+        <span>Eval</span>
+        <select
+          aria-label="Constraint evaluation operation"
+          value={selectedSingleConstraint.evalOp}
+          onChange={event => handleUpdateConstraint(selectedSingleConstraint.id, { evalOp: event.target.value as SsisConstraintEvalOp })}
+        >
+          {ssisConstraintEvalOps.map(op => <option key={op} value={op}>{op}</option>)}
+        </select>
+      </label>
+      <label className="ssis-sel-field">
+        <span>Logic</span>
+        <select
+          aria-label="Multiple constraints logic"
+          value={selectedSingleConstraint.logicalAnd ? 'AND' : 'OR'}
+          onChange={event => handleUpdateConstraint(selectedSingleConstraint.id, { logicalAnd: event.target.value === 'AND' })}
+        >
+          <option value="AND">Logical AND</option>
+          <option value="OR">Logical OR</option>
+        </select>
+      </label>
+      {selectedSingleConstraint.evalOp !== 'Constraint' && <div className="ssis-sel-expr">
+        <input
+          type="text"
+          aria-label="Constraint expression"
+          placeholder="@[User::RowCount] > 0"
+          value={exprDraft}
+          onChange={event => setExprDraft(event.target.value)}
+          onBlur={commitConstraintExprDraft}
+          onKeyDown={event => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              commitConstraintExprDraft()
+            } else if (event.key === 'Escape') {
+              event.stopPropagation()
+              setExprDraft(selectedSingleConstraint.expression ?? '')
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          title="Open Expression Editor"
+          onClick={() => {
+            void openExpressionEditor({
+              projectId: projectId ?? packageId,
+              packageId,
+              targetLabel: selectedSingleConstraint.objectName || 'Precedence Constraint',
+              propertyName: 'Expression',
+              initialExpression: exprDraft
+            }).then(res => {
+              if (res.accepted) {
+                setExprDraft(res.expression)
+                handleUpdateConstraint(selectedSingleConstraint.id, { expression: res.expression })
+              }
+            })
+          }}
+        >
+          <Icon name="ssis-expression" />
+          <span>fx</span>
+        </button>
+      </div>}
+    </>}
+  </div> : null
 
   void revisionTick
 
@@ -2814,224 +3273,20 @@ export default function PackageDesignerTab({
       onRefreshTargets={handleRefreshExecutionTargets}
       onManageRemoteHosts={() => ssisStudio.openRemoteHostsModal()}
       onTogglePortability={() => setPortabilityOpen(v => !v)}
+      debuggerBanner={execState?.status === 'paused' && execState.ssisHostPid !== undefined ? <AttachDebuggerBanner
+        runId={execState.runId}
+        ssisHostPid={execState.ssisHostPid}
+        scriptProxyPid={execState.scriptProxyPid}
+        targetBand={execState.targetBand}
+        message={execState.pauseMessage}
+        busy={execActionBusy}
+        onResume={runId => { void handleResumeExecution(runId) }}
+        onStop={runId => { void handleStopExecution(runId) }}
+      /> : undefined}
     />
 
-    {execState?.status === 'paused' && execState.ssisHostPid !== undefined && <AttachDebuggerBanner
-      runId={execState.runId}
-      ssisHostPid={execState.ssisHostPid}
-      scriptProxyPid={execState.scriptProxyPid}
-      targetBand={execState.targetBand}
-      message={execState.pauseMessage}
-      busy={execActionBusy}
-      onResume={runId => { void handleResumeExecution(runId) }}
-      onStop={runId => { void handleStopExecution(runId) }}
-    />}
-
-    {execNotice && <div className="ssis-start-notice" role="status">
-      <Icon name="info" />
-      <span>{execNotice}</span>
-      <button type="button" className="ui-button icon-button ssis-notice-dismiss" aria-label="Dismiss execution notice" onClick={() => setExecNotice('')}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
-    {saveError && <div className="ssis-designer-error" role="alert">
-      <Icon name="warning" />
-      <span>{saveError}</span>
-      <button type="button" className="ui-button icon-button" aria-label="Dismiss error" onClick={() => setSaveError('')}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
-    {winFormsNotice && <div className="ssis-start-notice" role="status">
-      <Icon name="info" />
-      <span>{winFormsNotice}</span>
-      <button type="button" className="ui-button icon-button ssis-notice-dismiss" aria-label="Dismiss WinForms notice" onClick={() => setWinFormsNotice('')}>
-        <Icon name="close" />
-      </button>
-    </div>}
-
-    {/* Quick Calm Pro Selection Inspector Strip (rename, disable, precedence constraint Value/EvalOp/fx/AND-OR) */}
-    {subTab !== 'dataFlow' && (selectedSingleExec || selectedSingleConstraint || selectedNodes.size > 1) && <div className="ssis-selection-bar" role="region" aria-label="Selected item properties">
-      {selectedSingleExec && <>
-        <span className="ssis-sel-icon" aria-hidden="true">
-          <SsisComponentIcon
-            iconDataUrl={resolveTaskIcon(selectedSingleExec)}
-            fallback={toolboxItemForKind(selectedSingleExec.kind).icon}
-            size={16}
-          />
-        </span>
-        {renamingNodeId === selectedSingleExec.id ? <form
-          className="ssis-inline-rename"
-          onSubmit={event => { event.preventDefault(); commitRename() }}
-        >
-          <input
-            type="text"
-            aria-label="Executable name"
-            value={renameDraft}
-            autoFocus
-            maxLength={260}
-            onChange={event => setRenameDraft(event.target.value)}
-            onBlur={commitRename}
-            onKeyDown={event => { if (event.key === 'Escape') setRenamingNodeId(null) }}
-          />
-        </form> : <>
-          <strong className="ssis-sel-title">{selectedSingleExec.objectName}</strong>
-          <span className="ssis-sel-kind">{toolboxItemForKind(selectedSingleExec.kind).label}</span>
-          <button type="button" className="ui-button primary" onClick={() => openExecutableEditor(selectedSingleExec.id, { forceModal: true })}>
-            <Icon name="settings-gear" />
-            <span>Edit</span>
-          </button>
-          <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleExec.id)}>
-            <Icon name="edit" />
-            <span>Rename</span>
-          </button>
-        </>}
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleToggleDisable(selectedSingleExec.id)}>
-          <Icon name={selectedSingleExec.disabled ? 'play' : 'circle-slash'} />
-          <span>{selectedSingleExec.disabled ? 'Enable' : 'Disable'}</span>
-        </button>
-        {selectedSingleExec.isContainer && <button
-          type="button"
-          className="ui-button"
-          data-control-variant="secondary"
-          onClick={() => handleToggleContainerCollapse(selectedSingleExec.id)}
-        >
-          <Icon name="collapse-all" />
-          <span>Toggle Collapse</span>
-        </button>}
-        {selectedSingleExec.hasDataFlow && <button
-          type="button"
-          className="ui-button"
-          data-control-variant="secondary"
-          onClick={() => { setActiveDataFlowId(selectedSingleExec.id); setSubTab('dataFlow') }}
-        >
-          <Icon name="ssis-dataflow" />
-          <span>Open Data Flow</span>
-        </button>}
-        {!selectedSingleExec.isContainer && <button
-          type="button"
-          className="ui-button"
-          data-control-variant="secondary"
-          disabled={!projectTrusted || studioBusy}
-          title={projectTrusted ? 'Inspect and edit custom extension properties with Monaco (Tier 1 headless reflection)' : 'Trust this workspace folder before inspecting extensions'}
-          onClick={() => {
-            void handleOpenRemoteExtensionEditor(selectedSingleExec)
-          }}
-        >
-          <Icon name="code" />
-          <span>Edit Extension Properties…</span>
-        </button>}
-        {!selectedSingleExec.isContainer && <button
-          type="button"
-          className="ui-button"
-          data-control-variant="secondary"
-          disabled={!winFormsSupported || !projectTrusted || !!winFormsSession}
-          title={winFormsDisabledReason ?? 'Open the native Windows SSIS WinForms editor (IDtsTaskUI) in Varia.SsisHost'}
-          onClick={() => { void handleOpenWinFormsEditor(selectedSingleExec.id) }}
-        >
-          <Icon name="ssis-host" />
-          <span>Open Native SSIS Editor (WinForms)…</span>
-        </button>}
-      </>}
-
-      {selectedNodes.size > 1 && <>
-        <strong className="ssis-sel-title">{selectedNodes.size} items selected</strong>
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleToggleDisable()}>
-          <Icon name="circle-slash" />
-          <span>Toggle Disabled</span>
-        </button>
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection()}>
-          <Icon name="trash" />
-          <span>Delete All</span>
-        </button>
-      </>}
-
-      {selectedSingleConstraint && <>
-        <span className={`ssis-pill ${selectedSingleConstraint.value === 'Failure' ? 'warn' : selectedSingleConstraint.value === 'Completion' ? 'info' : 'ok'}`}>
-          Precedence Constraint
-        </span>
-        <button type="button" className="ui-button primary" onClick={() => openConstraintEditor(selectedSingleConstraint.id)}>
-          <Icon name="settings-gear" />
-          <span>Edit</span>
-        </button>
-        <label className="ssis-sel-field">
-          <span>Value</span>
-          <select
-            aria-label="Constraint outcome value"
-            value={selectedSingleConstraint.value}
-            onChange={event => handleUpdateConstraint(selectedSingleConstraint.id, { value: event.target.value as SsisConstraintValue })}
-          >
-            {ssisConstraintValues.map(v => <option key={v} value={v}>{v}</option>)}
-          </select>
-        </label>
-        <label className="ssis-sel-field">
-          <span>Eval</span>
-          <select
-            aria-label="Constraint evaluation operation"
-            value={selectedSingleConstraint.evalOp}
-            onChange={event => handleUpdateConstraint(selectedSingleConstraint.id, { evalOp: event.target.value as SsisConstraintEvalOp })}
-          >
-            {ssisConstraintEvalOps.map(op => <option key={op} value={op}>{op}</option>)}
-          </select>
-        </label>
-        <label className="ssis-sel-field">
-          <span>Logic</span>
-          <select
-            aria-label="Multiple constraints logic"
-            value={selectedSingleConstraint.logicalAnd ? 'AND' : 'OR'}
-            onChange={event => handleUpdateConstraint(selectedSingleConstraint.id, { logicalAnd: event.target.value === 'AND' })}
-          >
-            <option value="AND">Logical AND</option>
-            <option value="OR">Logical OR</option>
-          </select>
-        </label>
-        {selectedSingleConstraint.evalOp !== 'Constraint' && <div className="ssis-sel-expr">
-          <input
-            type="text"
-            aria-label="Constraint expression"
-            placeholder="@[User::RowCount] > 0"
-            value={exprDraft}
-            onChange={event => setExprDraft(event.target.value)}
-            onBlur={commitConstraintExprDraft}
-            onKeyDown={event => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                commitConstraintExprDraft()
-              } else if (event.key === 'Escape') {
-                setExprDraft(selectedSingleConstraint.expression ?? '')
-              }
-            }}
-          />
-          <button
-            type="button"
-            className="ui-button"
-            data-control-variant="secondary"
-            title="Open Expression Editor"
-            onClick={() => {
-              void openExpressionEditor({
-                projectId: projectId ?? packageId,
-                packageId,
-                targetLabel: selectedSingleConstraint.objectName || 'Precedence Constraint',
-                propertyName: 'Expression',
-                initialExpression: exprDraft
-              }).then(res => {
-                if (res.accepted) {
-                  setExprDraft(res.expression)
-                  handleUpdateConstraint(selectedSingleConstraint.id, { expression: res.expression })
-                }
-              })
-            }}
-          >
-            <Icon name="ssis-expression" />
-            <span>fx</span>
-          </button>
-        </div>}
-      </>}
-    </div>}
     </div>
-
-    {/* Main Body: Toolbox + Active Sub-Tab Surface */}
+    {/* Main Body: Toolbox + Active Sub-Tab Surface (floating selection HUD renders inside canvas shell with 0px layout shift) */}
     <div ref={designerBodyRef} className="ssis-designer-body">
       {subTab !== 'dataFlow' && showToolbox && <>
         <Toolbox
@@ -3082,7 +3337,7 @@ export default function PackageDesignerTab({
             portabilityTiers={portabilityEntry?.report?.nodeTiers}
             interactionMode={interactionMode}
             showMinimap={showMinimap}
-            active={subTab === 'controlFlow'}
+            active={active && subTab === 'controlFlow'}
             onInteractionModeChange={setInteractionMode}
             onSelectNodes={ids => { setSelectedNodes(ids); if (ids.size > 0) setSelectedConstraints(new Set()) }}
             onSelectConstraint={id => { setSelectedConstraints(id ? new Set([id]) : new Set()); if (id) setSelectedNodes(new Set()) }}
@@ -3104,6 +3359,10 @@ export default function PackageDesignerTab({
             initialCamera={durableSession?.cameras.get(graphMeta.refId || 'Package')}
             onCameraLiveChanged={handleCameraLiveChanged}
             canvasHandleRef={cfCanvasHandleRef}
+            renamingNodeId={subTab === 'controlFlow' ? renamingNodeId : null}
+            onCommitRename={commitRename}
+            onCancelRename={cancelRename}
+            topHud={subTab === 'controlFlow' ? floatingSelectionHud : null}
             emptyMessage="Drag tasks or containers from the SSIS Toolbox onto the canvas, or double-click any item to insert."
           />
         </div>
@@ -3126,7 +3385,7 @@ export default function PackageDesignerTab({
             selectedConstraints={selectedConstraints}
             interactionMode={interactionMode}
             showMinimap={showMinimap}
-            active={subTab === 'eventHandlers'}
+            active={active && subTab === 'eventHandlers'}
             onSelectTargetId={id => { setEhTargetId(id); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}
             onSelectEventName={name => { setEhEventName(name); setSelectedNodes(new Set()); setSelectedConstraints(new Set()) }}
             onCreateHandler={handleCreateEventHandler}
@@ -3150,6 +3409,10 @@ export default function PackageDesignerTab({
             getInitialCamera={scopeKey => durableSession?.cameras.get(scopeKey)}
             onCameraLiveChanged={handleCameraLiveChanged}
             canvasHandleRef={ehCanvasHandleRef}
+            renamingNodeId={subTab === 'eventHandlers' ? renamingNodeId : null}
+            onCommitRename={commitRename}
+            onCancelRename={cancelRename}
+            topHud={subTab === 'eventHandlers' ? floatingSelectionHud : null}
           />
         </div>}
 
@@ -3164,7 +3427,7 @@ export default function PackageDesignerTab({
             dataFlowTasks,
             activeTaskId: activeDataFlowId,
             onSelectTask: setActiveDataFlowId,
-            active: subTab === 'dataFlow',
+            active: active && subTab === 'dataFlow',
             packageDirty: isLogicalDirty,
             onEnsurePackageSaved: saveLogicalPackage,
             getAuthoritativeSidecar,
@@ -3173,6 +3436,7 @@ export default function PackageDesignerTab({
             portabilityTiers: portabilityEntry?.report?.nodeTiers,
             focusComponentId: dfFocusTarget?.componentId ?? null,
             focusComponentSeq: dfFocusTarget?.seq ?? 0,
+            focusOpenEditor: dfFocusTarget?.openEditor ?? false,
             onDirtyStateChange: setDataFlowDirty,
             flushDirtySessionsRef: flushDataFlowDirtyRef,
             externalReloadSeq: winFormsReloadSeq,
@@ -3428,7 +3692,30 @@ export default function PackageDesignerTab({
       projectId={projectId}
       packageId={packageId}
       connections={availableConnections}
+      trusted={projectTrusted}
+      availableVariables={availableScriptVariables}
+      sharedScripts={sharedScripts}
       onClose={() => setEditorTarget(null)}
+      onEditScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
+        ? async opts => {
+            await handleEditScriptTask(editorTarget.executable.id, opts, { throwOnError: true })
+          }
+        : undefined}
+      onLinkSharedScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
+        ? async sharedSourcePath => {
+            await handleLinkSharedScriptTask(editorTarget.executable, sharedSourcePath)
+          }
+        : undefined}
+      onPromoteScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
+        ? () => {
+            const targetExec = editorTarget.executable
+            setEditorTarget(null)
+            setPromoteScriptExec(targetExec)
+          }
+        : undefined}
+      onExtractProtectedScript={editorTarget.kind === 'executable' && editorTarget.executable.kind === 'ScriptTask'
+        ? () => handleExtractProtectedScriptTask(editorTarget.executable)
+        : undefined}
       onOpenInSqlWorkbench={async (conn, initialSql?: string) => {
         const plan = await ssisStudio.openInSqlWorkbench({
           projectId: conn.projectId,
@@ -3447,6 +3734,52 @@ export default function PackageDesignerTab({
       winFormsDisabledReason={winFormsDisabledReason}
     />}
 
+    {promoteScriptExec && <PromoteSharedScriptModal
+      scriptName={promoteScriptExec.objectName}
+      kind="scriptTask"
+      packageName={graphMeta.packageName}
+      solutionName={workspaceSolutionName || undefined}
+      defaultSharedName={promoteScriptExec.objectName.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64) || 'SharedScript'}
+      existingSharedNames={sharedScripts.map(s => s.name)}
+      onPromote={async payload => {
+        const saved = await ensureAllPackageChangesSaved()
+        if (!saved) {
+          return { ok: false, error: 'Could not save package changes before promoting to a shared script.' }
+        }
+        const targetId = promoteScriptExec.dtsId || promoteScriptExec.refId || promoteScriptExec.id
+        const cleanGitMode = !(historyRef.current?.current.layout.seededFromDesignTime ?? false)
+        try {
+          await ssisStudio.ensureScriptExternalized({
+            ...(projectId ? { projectId } : {}),
+            packageId,
+            targetId,
+            cleanGitMode
+          })
+          const res = await ssisStudio.promoteScriptToShared({
+            ...(projectId ? { projectId } : {}),
+            packageId,
+            targetId,
+            sharedName: payload.sharedName,
+            removeLocalFolder: payload.removeLocalFolder,
+            cleanGitMode
+          })
+          if (mountedRef.current) {
+            await reloadPackageGraph().catch(() => {})
+            setPromoteScriptExec(null)
+            setWinFormsNotice(`Promoted "${promoteScriptExec.objectName}" to shared script ${res.newSourcePath}.`)
+          }
+          return { ok: true }
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Could not promote script to shared library.'
+          return {
+            ok: false,
+            error: message,
+            ...(/already exists/i.test(message) ? { code: 'ALREADY_EXISTS' } : {})
+          }
+        }
+      }}
+      onClose={() => setPromoteScriptExec(null)}
+    />}
     {subTab === 'controlFlow' && saveBlueprintOpen && model && <SaveBlueprintModal
       kind="controlFlow"
       selectedLabels={saveBlueprintIds.map(id => findExecutableById(model.executables, id)?.objectName ?? id)}

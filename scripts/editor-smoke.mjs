@@ -2,7 +2,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, pane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, caretStatus, closeDocumentButton, connectDialogWindow, documentTab, documentTabFullyShown, documentTabs, editorGroupForDocument, editorGroupSash, editorGroups, editorGroupTabs, editorTextbox, emptyQueryStripPoint, environmentPill, inputModeStatus, menubar, newQueryInGroupButton, pane, part, partiallyVisibleDocumentTab, pinDocumentButton, planCanvas, planViewer, queryBarButton, queryScope, queryServer, quickInput, quickInputActive, selectOpenDocument, submitConnect, tabNameBox, tabShelf, tabShelfRows, tabStackFeedback, tabStackScrollTop, toolbarButton, unsavedMark, warningBanner, expectEditorShown } from './fixtures/ui.mjs'
 
 // SSMS's editing commands in the real query editor, over the fake backend (no SQL Server): Comment and Uncomment
 // Selection, Make Uppercase and Lowercase, Increase and Decrease Line Indent from Edit › Advanced, Go To Line, Bookmarks
@@ -845,7 +845,9 @@ try {
   await page.mouse.move(capGuide.x + capGuide.width / 2, capGuide.y + capGuide.height / 2, { steps: 3 })
   await expect(page.locator(part.activeDockingGuideCell)).toHaveAttribute('data-guide-position', 'right')
   await releaseTab()
-  await expect(page.getByText('The query editor shows at most 16 editor groups per window.', { exact: true })).toBeVisible()
+  await expect(warningBanner(page)).toHaveText('The query editor shows at most 16 editor groups per window.')
+  await warningBanner(page).getByRole('button', { name: 'Dismiss notification', exact: true }).click()
+  await expect(warningBanner(page)).toHaveCount(0)
   await expect(editorGroups(page)).toHaveCount(16)
   expect(failures).toEqual([])
   for (const tab of extra) {

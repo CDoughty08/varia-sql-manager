@@ -458,10 +458,13 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
       onCopyPid
     }))
 
-    expect(host.querySelector('[data-testid="ssis-host-pid"]')?.textContent).toBe('18492')
-    expect(host.querySelector('[data-testid="ssis-script-proxy-pid"]')?.textContent).toBe('21044')
+    expect(host.querySelector('.ssis-attach-chip')?.textContent).toContain('Paused · PID 18492')
+    const popover = document.body.querySelector('.ssis-attach-banner')!
+    expect(popover).not.toBeNull()
+    expect(popover.querySelector('[data-testid="ssis-host-pid"]')?.textContent).toBe('18492')
+    expect(popover.querySelector('[data-testid="ssis-script-proxy-pid"]')?.textContent).toBe('21044')
 
-    const buttons = Array.from(host.querySelectorAll('button'))
+    const buttons = Array.from(popover.querySelectorAll('button'))
     const copyHostBtn = buttons.find(b => b.textContent?.includes('Copy Host PID'))!
     const copyProxyBtn = buttons.find(b => b.textContent?.includes('Copy Proxy PID'))!
     const resumeBtn = buttons.find(b => b.textContent?.includes('Resume'))!
@@ -469,11 +472,11 @@ describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () =
 
     await act(async () => { copyHostBtn.click() })
     expect(onCopyPid).toHaveBeenCalledWith(18492, 'host')
-    expect(host.textContent).toContain('Copied Host PID')
+    expect(popover.textContent).toContain('Copied Host PID')
 
     await act(async () => { copyProxyBtn.click() })
     expect(onCopyPid).toHaveBeenCalledWith(21044, 'proxy')
-    expect(host.textContent).toContain('Copied Proxy PID')
+    expect(popover.textContent).toContain('Copied Proxy PID')
 
     await act(async () => { resumeBtn.click() })
     expect(onResume).toHaveBeenCalledWith('run-42')

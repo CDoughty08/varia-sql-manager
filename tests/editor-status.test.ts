@@ -1,13 +1,25 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 import { asInputMode, InputModeService } from '../src/renderer/src/core/input-mode'
 import { computeContextKeys } from '../src/renderer/src/core/contextkeys'
+import { SnapshotStore } from '../src/renderer/src/core/store'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import EditorStatus from '../src/renderer/src/EditorStatus'
 import { displayColumn, EditorStatusService } from '../src/renderer/src/services/editor-status'
+import type { EditorGroupSnapshot } from '../src/renderer/src/services/editor-groups'
 import { querySizeWarning, saveLimitWarningRatio } from '../src/renderer/src/editor/size-warning'
 import { documentMaxChars, maxScriptCharacters } from '../src/shared/files/session'
 import { fakeInputMode } from './fixtures/workbench'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const domCleanups: (() => void)[] = []
+afterEach(() => { domCleanups.splice(0).reverse().forEach(clean => clean()); vi.restoreAllMocks() })
 
 describe('display columns', () => {
   it('expands tabs to the next tab stop and counts a surrogate pair once, as Visual Studio\'s Col does', () => {
@@ -237,5 +249,63 @@ describe('query editor size warnings', () => {
     expect(service.getSnapshot()?.selection?.length).toBe(500)
     binding.dispose()
     service.dispose()
+  })
+
+  it('mounts QuerySizeWarning inside its own editor-status-group, handles !caret queries, and deduplicates popped-out tabs reactively', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const docLen = 1_250_000
+    const editorStatus = new EditorStatusService(cb => cb())
+    class MutableStore<T> extends SnapshotStore<T> { set(next: T) { this.publish(next) } }
+    const editorGroups = new MutableStore<EditorGroupSnapshot>({
+      groups: [{ id: 'main:1', documents: ['tab-1'], active: 'tab-1', activeInWindow: true }],
+      activeGroup: 'main:1'
+    })
+    const noopStore = <T,>(value: T) => new SnapshotStore(value)
+    const docSnapshot = { documents: [{ id: 'tab-1', name: 'SQLQuery1.sql', dirty: true, savedVersionId: 1, database: 'master' }], activeId: 'tab-1', busy: false }
+    const workbench = {
+      editorStatus,
+      editorGroups,
+      inputMode: noopStore({ mode: 'insert' as const, available: true }),
+      documents: {
+        getSnapshot: () => docSnapshot,
+        subscribe: () => () => {},
+        getModel: (id: string) => id === 'tab-1' ? { getValueLength: () => docLen } : undefined,
+        getSecondaryModel: () => undefined,
+        onDidChangeContent: () => ({ dispose: () => {} })
+      },
+      settings: noopStore({ values: { 'environment.documents.saveWithSpecificEncoding': false, 'environment.documents.saveEncoding': 'utf8' } }),
+      commands: { isEnabled: () => true, execute: vi.fn(), subscribe: () => () => {}, onDidChangeHandlers: () => ({ dispose: () => {} }) },
+      context: { subscribe: () => () => {}, subscribeKeys: () => () => {} },
+      keybindings: { label: () => undefined, lookup: () => undefined, getRevision: () => 0, subscribe: () => () => {} },
+      sqlLanguage: { ...noopStore({}), availability: () => undefined },
+      sqlDiagnostics: { ...noopStore({}), status: () => undefined },
+      bigQueryCost: { ...noopStore({}), status: () => undefined },
+      indexCompletion: { ...noopStore({}), availability: () => undefined }
+    } as unknown as Workbench
+
+    const root = createRoot(host)
+    domCleanups.push(() => {
+      act(() => { root.unmount() })
+      editorStatus.dispose()
+      host.remove()
+    })
+
+    // Even with !caret (editorStatus snapshot is null), EditorStatus still mounts QuerySizeWarning for an active SQL query.
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(EditorStatus) })) })
+    expect(host.querySelector('.editor-status-size-group .editor-status-size-warning')).not.toBeNull()
+    expect(host.querySelector('.editor-status-file .editor-status-size-warning')).toBeNull()
+    expect(document.body.querySelector('.query-size-warning')).not.toBeNull()
+    expect(host.querySelector('[role="status"][aria-live="polite"]')?.textContent).toContain('execute limit')
+
+    // Moving tab-1 into a popout window reactively suppresses auto-open and duplicate announcement in Main EditorStatus.
+    await act(async () => {
+      editorGroups.set({
+        groups: [{ id: 'pop-1:1', documents: ['tab-1'], active: 'tab-1', windowId: 'pop-1', activeInWindow: true }],
+        activeGroup: 'pop-1:1'
+      })
+    })
+    expect(document.body.querySelector('.query-size-warning')).toBeNull()
+    expect(host.querySelector('[role="status"][aria-live="polite"]')).toBeNull()
   })
 })

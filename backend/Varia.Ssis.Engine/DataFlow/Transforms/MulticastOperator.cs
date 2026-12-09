@@ -1,8 +1,8 @@
 namespace Varia.Ssis.Engine.DataFlow.Transforms;
 
 /// <summary>
-/// SSIS Multicast transform: clones and broadcasts every incoming columnar <see cref="PipelineBatch"/>
-/// to all connected downstream outputs.
+/// SSIS Multicast transform: broadcasts every incoming columnar <see cref="PipelineBatch"/>
+/// to all connected downstream outputs via zero-copy shared batch views.
 /// </summary>
 public sealed class MulticastOperator : IPipelineOperator
 {
@@ -25,11 +25,11 @@ public sealed class MulticastOperator : IPipelineOperator
             }
             else if (outputs.Count > 1)
             {
+                // Broadcast zero-copy shared views so each branch has an independent EndOfRowset flag and shared-buffer marker.
                 var tasks = new Task[outputs.Count];
                 for (var i = 0; i < outputs.Count; i++)
                 {
-                    var clone = i == 0 ? batch : batch.CloneShallow();
-                    tasks[i] = outputs[i].WriteBatchAsync(clone, cancellationToken).AsTask();
+                    tasks[i] = outputs[i].WriteBatchAsync(batch.ShareView(), cancellationToken).AsTask();
                 }
                 await Task.WhenAll(tasks).ConfigureAwait(false);
             }

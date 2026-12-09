@@ -838,17 +838,51 @@ try {
   const cfToolbar = page.getByRole('toolbar', { name: /LoadSales.*designer toolbar/ })
   await cfToolbar.getByRole('button', { name: 'Undo', exact: true }).click()
 
+  const cfBoxBeforeSelect = await cfCanvasHost.boundingBox()
+  expect(cfBoxBeforeSelect).not.toBeNull()
   await toolbox.locator('[data-ssis-toolbox-kind="ExecuteSql"]').dblclick()
   const selectionBar = page.getByRole('region', { name: 'Selected item properties' })
   await expect(selectionBar).toBeVisible()
-  await selectionBar.getByRole('button', { name: 'Edit', exact: true }).click()
+  // Floating Selection HUD must cause 0px vertical displacement of the Control Flow canvas.
+  const cfBoxAfterSelect = await cfCanvasHost.boundingBox()
+  expect(cfBoxAfterSelect).not.toBeNull()
+  expect(Math.abs(cfBoxAfterSelect.y - cfBoxBeforeSelect.y)).toBeLessThanOrEqual(1)
+  expect(Math.abs(cfBoxAfterSelect.height - cfBoxBeforeSelect.height)).toBeLessThanOrEqual(1)
+
+  // Verify F2 inline on-canvas rename with live validation and Enter focus restoration.
+  await cfCanvasHost.focus()
+  await page.keyboard.press('F2')
+  const renameInput = page.getByRole('textbox', { name: 'Executable name' })
+  await expect(renameInput).toBeVisible()
+  const renameBox = await renameInput.boundingBox()
+  expect(renameBox).not.toBeNull()
+  // Inline rename input must sit inside the canvas surface (never in a top toolbar above the canvas).
+  expect(renameBox.y).toBeGreaterThanOrEqual(cfBoxAfterSelect.y)
+  expect(renameBox.y + renameBox.height).toBeLessThanOrEqual(cfBoxAfterSelect.y + cfBoxAfterSelect.height)
+  await renameInput.fill('Bad/Name')
+  await expect(page.getByRole('alert').filter({ hasText: /SSIS path characters/ })).toBeVisible()
+  await page.keyboard.press('Enter')
+  await expect(renameInput).toBeVisible()
+  await renameInput.fill('Renamed Smoke SQL')
+  await page.keyboard.press('Enter')
+  await expect(renameInput).toBeHidden()
+  await expect(selectionBar).toContainText('Renamed Smoke SQL')
+  await expect(cfCanvasHost).toBeFocused()
+
+  // Deselect via Escape, verify 0px shift, then double-click directly on the unselected node to open its editor cleanly.
+  await page.keyboard.press('Escape')
+  await expect(selectionBar).toBeHidden()
+  const cfBoxAfterDeselect = await cfCanvasHost.boundingBox()
+  expect(cfBoxAfterDeselect).not.toBeNull()
+  expect(Math.abs(cfBoxAfterDeselect.y - cfBoxAfterSelect.y)).toBeLessThanOrEqual(1)
+  await page.mouse.dblclick(renameBox.x + renameBox.width / 2, renameBox.y + renameBox.height / 2)
 
   const execSqlWin = await dialogWindow(application, /Execute SQL Task/)
   const execSqlDialog = execSqlWin.getByRole('dialog', { name: /Execute SQL Task/ })
   await expect(execSqlDialog).toBeVisible()
   // Verify resizable/maximizable OS window titlebar controls, aligned form controls, and Monaco T-SQL field.
   await expect(execSqlWin.getByRole('button', { name: 'Maximize window', exact: true })).toBeVisible()
-  await expect(execSqlDialog.getByLabel('Execute SQL Task Name', { exact: true })).toBeVisible()
+  await expect(execSqlDialog.getByLabel('Execute SQL Task Name', { exact: true })).toHaveValue('Renamed Smoke SQL')
   await expect(execSqlDialog.getByLabel('Connection Manager', { exact: true })).toBeVisible()
   await expect(execSqlDialog.getByLabel('SQL Source Type', { exact: true })).toBeVisible()
   await expect(execSqlDialog.getByLabel('ResultSet Mode', { exact: true })).toBeVisible()
@@ -857,7 +891,8 @@ try {
   await expect(execSqlDialog.locator('.monaco-editor').first()).toBeVisible()
   await clickToClose(execSqlDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(execSqlWin, /Execute SQL Task/)
-  // Undo the temporary inserted task so LoadSales.dtsx stays logically clean.
+  // Undo both the inline rename and the temporary inserted task so LoadSales.dtsx stays logically clean.
+  await cfToolbar.getByRole('button', { name: 'Undo', exact: true }).click()
   await cfToolbar.getByRole('button', { name: 'Undo', exact: true }).click()
 
   // Verify Offline Linter Problems tab & Execution Timeline (Gantt) / Heat Map controls in RunBar.
@@ -1006,12 +1041,13 @@ try {
   // 8. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn live diagnostics & Tier B .NET 11 selector).
   const scriptsFolder = page.getByRole('treeitem', { name: /Externalized Scripts/ }).first()
   await scriptsFolder.click()
-  const scriptRow = page.getByRole('treeitem', { name: /ScriptMain\.cs/ }).first()
+  const scriptRow = page.getByRole('treeitem', { name: /EnrichRates/ }).first()
   await expect(scriptRow).toBeVisible()
   await scriptRow.dblclick()
 
   const scriptSection = page.getByRole('region', { name: /C# Script Editor:/ })
   await expect(scriptSection).toBeVisible()
+  await expect(scriptSection.getByRole('button', { name: /ScriptMain\.cs/ })).toBeVisible()
   await expect(scriptSection.locator('.monaco-editor').first()).toBeVisible()
   // Wait for real Varia.Ssis.ScriptLangHost Roslyn diagnostics to settle with 0 errors.
   await expect(scriptSection.getByRole('status')).toHaveText('Roslyn: 0 errors', { timeout: 30000 })
@@ -1209,7 +1245,7 @@ try {
   if ((await popoutScriptsFolder.getAttribute('aria-expanded')) !== 'true') {
     await popoutScriptsFolder.click()
   }
-  const popoutScriptRow = page.getByRole('treeitem', { name: /ScriptMain\.cs/ }).first()
+  const popoutScriptRow = page.getByRole('treeitem', { name: /EnrichRates/ }).first()
   await expect(popoutScriptRow).toBeVisible({ timeout: 10_000 })
   await popoutScriptRow.dblclick()
   await expect(page.getByRole('region', { name: /C# Script Editor:/ })).toBeVisible({ timeout: 15_000 })

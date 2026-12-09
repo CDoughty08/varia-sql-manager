@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
 using Varia.Ssis.Core.Diff;
+using Varia.Ssis.Core.Scripts;
 
 namespace Varia.Ssis.Core.Blueprints;
 
@@ -619,8 +620,13 @@ public static class BlueprintUpdater
         // Remove old members, old internal constraints, old layout nodes, and old script bindings.
         foreach (var m in oldMembers) scopeExecs.Remove(m);
         foreach (var pc in constraintsToRemove) scopeConstraints.Remove(pc);
-        foreach (var refId in oldAllRefIds) workingSidecar.ControlFlow.Nodes.Remove(refId);
+        foreach (var refId in oldAllRefIds)
+        {
+            workingSidecar.ControlFlow.Nodes.Remove(refId);
+            workingSidecar.Scripts.Remove(refId);
+        }
         foreach (var dtsId in oldAllDtsIds) workingSidecar.Scripts.Remove(dtsId);
+        foreach (var m in oldMembers) RemoveScriptBindingsRecursive(m, workingSidecar);
         workingSidecar.BlueprintInstances?.Remove(instanceId);
 
         var instOptions = BuildInstantiationOptions(
@@ -821,6 +827,16 @@ public static class BlueprintUpdater
             {
                 dfLayout?.Nodes.Remove(comp.RefId);
                 workingSidecar.Scripts.Remove(comp.RefId);
+            }
+            if (!string.IsNullOrWhiteSpace(comp.Id))
+            {
+                workingSidecar.Scripts.Remove(comp.Id);
+            }
+            if (ScriptComponentCodec.IsScriptComponent(comp)
+                && ScriptComponentCodec.TryRead(comp, out var scProj)
+                && !string.IsNullOrWhiteSpace(scProj.VstaProjectName))
+            {
+                workingSidecar.Scripts.Remove(scProj.VstaProjectName);
             }
         }
         foreach (var path in pathsToRemove) pipeline.Paths.Remove(path);
@@ -1289,6 +1305,47 @@ public static class BlueprintUpdater
     private static bool MatchesComponentId(DtsxPipelineComponent comp, HashSet<string> ids) =>
         (!string.IsNullOrWhiteSpace(comp.RefId) && ids.Contains(comp.RefId))
         || (!string.IsNullOrWhiteSpace(comp.Id) && ids.Contains(comp.Id));
+
+    private static void RemoveScriptBindingsRecursive(DtsxExecutable exec, VariaLayoutSidecar sidecar)
+    {
+        if (ScriptTaskProjectCodec.IsScriptTask(exec)
+            && ScriptTaskProjectCodec.TryRead(exec, out var stProj)
+            && !string.IsNullOrWhiteSpace(stProj.ProjectName))
+        {
+            sidecar.Scripts.Remove(stProj.ProjectName);
+        }
+        if (exec.DataFlow is not null)
+        {
+            foreach (var comp in exec.DataFlow.Components)
+            {
+                if (!string.IsNullOrWhiteSpace(comp.RefId))
+                {
+                    sidecar.Scripts.Remove(comp.RefId);
+                }
+                if (!string.IsNullOrWhiteSpace(comp.Id))
+                {
+                    sidecar.Scripts.Remove(comp.Id);
+                }
+                if (ScriptComponentCodec.IsScriptComponent(comp)
+                    && ScriptComponentCodec.TryRead(comp, out var scProj)
+                    && !string.IsNullOrWhiteSpace(scProj.VstaProjectName))
+                {
+                    sidecar.Scripts.Remove(scProj.VstaProjectName);
+                }
+            }
+        }
+        foreach (var child in exec.Executables)
+        {
+            RemoveScriptBindingsRecursive(child, sidecar);
+        }
+        foreach (var eh in exec.EventHandlers)
+        {
+            foreach (var ehChild in eh.Executables)
+            {
+                RemoveScriptBindingsRecursive(ehChild, sidecar);
+            }
+        }
+    }
 
     private static void CollectExecutableIdsRecursive(
         DtsxExecutable exec,

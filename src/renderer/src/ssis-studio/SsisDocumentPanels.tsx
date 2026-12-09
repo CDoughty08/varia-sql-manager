@@ -391,7 +391,7 @@ function SsisConnectionManagersPanel({ doc }: { readonly doc: SsisDocument }) {
 
 function SsisScriptPanel({ doc }: { readonly doc: SsisDocument }) {
   const shell = useContext(SsisShellActionsContext)!
-  const { ssisDocuments } = useWorkbench()
+  const { ssisStudio, ssisDocuments } = useWorkbench()
   const scriptKey = doc.scriptKey ?? ''
   const record = useServiceSelector(ssisDocuments, () => (scriptKey ? ssisDocuments.scripts.get(scriptKey) : undefined))
   if (!record) return null
@@ -402,6 +402,7 @@ function SsisScriptPanel({ doc }: { readonly doc: SsisDocument }) {
     initialDiagnostics={record.diagnostics}
     initialBuildOutcome={record.buildOutcome}
     onTrustWorkspace={() => shell.trustWorkspace(record.session.projectId)}
+    onOpenScriptSettings={target => { ssisStudio.openScriptTargetSettings(target) }}
     onClose={() => { void ssisDocuments.close(doc.id) }}
   />
 }
@@ -441,8 +442,15 @@ function SsisSemanticDiffPanel({ doc, api }: { readonly doc: SsisDocument; reado
 
 function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api: IDockviewPanelProps['api'] }) {
   const shell = useContext(SsisShellActionsContext)!
-  const { ssisDocuments } = useWorkbench()
+  const { ssisDocuments, ssisEditorGroups } = useWorkbench()
   const doc = useServiceSelector(ssisDocuments, s => s.documents.find(item => item.id === id))
+  const inPopout = useServiceSelector(ssisEditorGroups, snap => snap.groups.some(g => g.windowId !== null && g.documents.includes(id)))
+  const [panelVisible, setPanelVisible] = useState(() => api.isVisible)
+  useEffect(() => {
+    setPanelVisible(api.isVisible)
+    const disp = api.onDidVisibilityChange(event => setPanelVisible(event.isVisible))
+    return () => disp.dispose()
+  }, [api])
   if (!doc) return null
   return <div className="document-view ssis-doc-panel" data-ssis-doc-panel={doc.id} tabIndex={-1}>
     {doc.kind === 'package' && doc.packageId && <PackageDesignerTab
@@ -451,6 +459,7 @@ function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api:
       projectId={doc.projectId}
       initialSubTab={doc.initialSubTab}
       navigationRequest={doc.navigationRequest}
+      active={panelVisible && (shell.active || inPopout)}
       sessionStore={ssisDocuments.packages}
     />}
     {doc.kind === 'script' && <SsisScriptPanel doc={doc} />}
@@ -459,8 +468,6 @@ function SsisDocumentPanelView({ id, api }: { readonly id: string; readonly api:
     {doc.kind === 'connections' && <SsisConnectionManagersPanel doc={doc} />}
     {doc.kind === 'overview' && <SolutionOverviewTab
       solutionId={doc.solutionId}
-      statusNotice={shell.statusNotice}
-      onDismissNotice={shell.dismissNotice}
       onCloseSolution={shell.closeSolution}
       onLoadProject={shell.loadProject}
       onUnloadProject={shell.unloadProject}
@@ -537,8 +544,6 @@ function SsisWatermark({ group, windowId, restored }: { readonly group?: IWaterm
       onEditAppearance={shell.editSolutionAppearance}
       onToggleFavorite={shell.toggleSolutionFavorite}
       onManageVault={shell.manageVault}
-      statusNotice={shell.statusNotice}
-      onDismissNotice={shell.dismissNotice}
       restoringWorkspaceName={restoringWorkspaceName}
     />
   </div>

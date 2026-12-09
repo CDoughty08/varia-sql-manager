@@ -32,7 +32,6 @@ import DatabaseProperties from '../properties/DatabaseProperties'
 import TableProperties from '../properties/TableProperties'
 import { withKey } from '../query-context'
 import QueryBar from '../QueryBar'
-import QuerySizeWarning from '../QuerySizeWarning'
 import ReleaseNotes from '../release-notes/ReleaseNotes'
 import RestoreDatabase from '../restore/RestoreDatabase'
 import ObjectSearch from '../search/ObjectSearch'
@@ -98,7 +97,6 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     if (sql && multiMode === 'cross') {
       return <div className="document-view">
         {visible && <QueryBar tabId={api.id} status={status} onActivate={activatePanel} />}
-        {visible && <QuerySizeWarning tabId={api.id} status={status} />}
         <CrossEngineEditor tabId={api.id} visible={visible} primarySlotRef={slot} onActivate={activatePanel} />
       </div>
     }
@@ -109,7 +107,6 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
     </div>
     if (sql) return <div className="document-view">
       {visible && <QueryBar tabId={api.id} status={status} onActivate={activatePanel} />}
-      {visible && <QuerySizeWarning tabId={api.id} status={status} />}
       {editor}
     </div>
     return editor

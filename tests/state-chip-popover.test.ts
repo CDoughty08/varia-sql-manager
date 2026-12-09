@@ -1,0 +1,374 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, createElement, useEffect, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import StateChipPopover from '../src/renderer/src/kit/StateChipPopover'
+import {
+  getStatePopoverStackOffset,
+  registerStatePopover,
+  updateStatePopoverHeight
+} from '../src/renderer/src/kit/state-popover-coordinator'
+import NotificationBell from '../src/renderer/src/kit/NotificationBell'
+import Toasts from '../src/renderer/src/kit/Toasts'
+import { NotificationService } from '../src/renderer/src/core/notifications'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { minimapVisibilityStore, registerVisibleMinimap } from '../src/renderer/src/ssis-studio/canvas/minimap-visibility'
+import { manualTimers, workbenchFixture } from './fixtures/workbench'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const cleanups: (() => void)[] = []
+afterEach(() => {
+  cleanups.splice(0).reverse().forEach(fn => fn())
+  document.body.replaceChildren()
+  vi.restoreAllMocks()
+})
+
+function mountIn(doc: Document, element: ReturnType<typeof createElement>) {
+  const host = doc.createElement('div')
+  doc.body.append(host)
+  const root = createRoot(host)
+  const dispose = () => {
+    act(() => { root.unmount() })
+    host.remove()
+  }
+  cleanups.push(dispose)
+  act(() => { root.render(element) })
+  return { host, root, dispose }
+}
+
+describe('state-popover-coordinator', () => {
+  it('isolates transient mutual exclusion per ownerDocument and stacks pinned popovers on the same edge', () => {
+    const docA = document.implementation.createHTMLDocument('window-a')
+    const docB = document.implementation.createHTMLDocument('window-b')
+
+    const closeA1 = vi.fn()
+    const closeA2 = vi.fn()
+    const closeB1 = vi.fn()
+    const unA1 = registerStatePopover(docA, { id: 'a1', pinned: false, placement: 'above', edge: 'end', close: closeA1, notify: vi.fn() })
+    const unB1 = registerStatePopover(docB, { id: 'b1', pinned: false, placement: 'above', edge: 'end', close: closeB1, notify: vi.fn() })
+    // Opening in docB must NOT close transient popover in docA.
+    expect(closeA1).not.toHaveBeenCalled()
+
+    // Opening a second transient popover in docA closes the first transient popover in docA, but leaves docB open.
+    const unA2 = registerStatePopover(docA, { id: 'a2', pinned: false, placement: 'above', edge: 'end', close: closeA2, notify: vi.fn() })
+    expect(closeA1).toHaveBeenCalledTimes(1)
+    expect(closeB1).not.toHaveBeenCalled()
+    unA1(); unA2(); unB1()
+
+    // Pinned popovers on the same edge compute vertical stack offsets and notify peers on height updates and unmount.
+    const notifyP1 = vi.fn()
+    const notifyP2 = vi.fn()
+    const unP1 = registerStatePopover(docA, { id: 'p1', pinned: true, placement: 'above', edge: 'start', close: vi.fn(), notify: notifyP1 })
+    const unP2 = registerStatePopover(docA, { id: 'p2', pinned: true, placement: 'above', edge: 'start', close: vi.fn(), notify: notifyP2 })
+    updateStatePopoverHeight(docA, 'p1', 80)
+    expect(getStatePopoverStackOffset(docA, 'p1')).toBe(0)
+    expect(getStatePopoverStackOffset(docA, 'p2')).toBe(88)
+    expect(notifyP2).toHaveBeenCalled()
+
+    unP1()
+    expect(getStatePopoverStackOffset(docA, 'p2')).toBe(0)
+    unP2()
+  })
+})
+
+describe('StateChipPopover', () => {
+  it('portals directly into a secondary ownerDocument without flashing into main document.body and positions/handles clicks in that document', () => {
+    const popoutDoc = document.implementation.createHTMLDocument('popout')
+    let openState = true
+    function Harness() {
+      const [open, setOpen] = useState(true)
+      openState = open
+      return createElement(StateChipPopover, {
+        open,
+        onOpenChange: setOpen,
+        tone: 'warning',
+        placement: 'above',
+        align: 'end',
+        dismissOnOutsideClick: true,
+        dismissOnModal: true,
+        triggerClassName: 'popout-chip',
+        triggerContent: 'Limit warning',
+        popoverClassName: 'popout-popover',
+        children: createElement('button', { type: 'button', className: 'inside-btn' }, 'Inside action')
+      })
+    }
+
+    const { host } = mountIn(popoutDoc, createElement(Harness))
+    // Zero flash or leftover popover in main document.body; live popover sits in popoutDoc.body with positioning applied.
+    expect(document.body.querySelector('.popout-popover')).toBeNull()
+    const popover = popoutDoc.body.querySelector<HTMLElement>('.popout-popover')
+    expect(popover).not.toBeNull()
+    expect(popover!.style.left).toMatch(/^\d+px$/)
+    expect(popover!.style.bottom).toMatch(/^\d+px$/)
+    // Fragment return: trigger is a direct child of host (no wrapper element).
+    expect(host.firstElementChild?.classList.contains('popout-chip')).toBe(true)
+
+    // Clicking inside the portaled popover keeps it open.
+    const insideBtn = popover!.querySelector<HTMLButtonElement>('.inside-btn')!
+    act(() => { insideBtn.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
+    expect(openState).toBe(true)
+
+    // Clicking outside in popoutDoc closes the transient popover.
+    act(() => { popoutDoc.body.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
+    expect(openState).toBe(false)
+    expect(popoutDoc.body.querySelector('.popout-popover')).toBeNull()
+  })
+
+  it('respects pinned vs transient outside-click, partial-mock menus.controller, modalOpen, and focus-safe Escape', () => {
+    const menuListeners = new Set<() => void>()
+    const menuState = { levels: [] as unknown[], menubar: { open: null as string | null } }
+    const partialWorkbench = {
+      menus: {
+        controller: {
+          get view() { return menuState },
+          subscribe: (fn: () => void) => { menuListeners.add(fn); return () => menuListeners.delete(fn) }
+        }
+      }
+    } as unknown as Workbench
+
+    let transientOpen = true
+    let pinnedOpen = true
+    function Harness() {
+      const [tOpen, setTOpen] = useState(true)
+      const [pOpen, setPOpen] = useState(true)
+      transientOpen = tOpen
+      pinnedOpen = pOpen
+      return createElement('div', null,
+        createElement(StateChipPopover, {
+          open: tOpen,
+          onOpenChange: setTOpen,
+          tone: 'info',
+          dismissOnOutsideClick: true,
+          dismissOnModal: true,
+          triggerClassName: 'transient-trigger',
+          triggerContent: 'Transient',
+          popoverClassName: 'transient-pop',
+          children: createElement('button', { type: 'button', className: 'transient-inner' }, 'Inner')
+        }),
+        createElement(StateChipPopover, {
+          open: pOpen,
+          onOpenChange: setPOpen,
+          tone: 'error',
+          dismissOnOutsideClick: false,
+          dismissOnModal: false,
+          triggerClassName: 'pinned-trigger',
+          triggerContent: 'Pinned',
+          popoverClassName: 'pinned-pop',
+          children: createElement('button', { type: 'button', className: 'pinned-inner' }, 'Keep')
+        })
+      )
+    }
+
+    const { host } = mountIn(document, createElement(WorkbenchProvider, { workbench: partialWorkbench, children: createElement(Harness) }))
+    expect(document.body.querySelector('.transient-pop')).not.toBeNull()
+    expect(document.body.querySelector('.pinned-pop')).not.toBeNull()
+
+    // Partial mock menus.controller opening closes transient popover without throwing, while pinned stays open.
+    act(() => {
+      menuState.levels = [{ id: 'ctx' }]
+      menuListeners.forEach(fn => fn())
+    })
+    expect(transientOpen).toBe(false)
+    expect(pinnedOpen).toBe(true)
+
+    // Re-open transient popover, focus its inner button, and press Escape -> restores focus to trigger.
+    menuState.levels = []
+    const trigger = host.querySelector<HTMLButtonElement>('.transient-trigger')!
+    act(() => { trigger.click() })
+    expect(transientOpen).toBe(true)
+    const inner = document.body.querySelector<HTMLButtonElement>('.transient-inner')!
+    act(() => { inner.focus() })
+    act(() => { inner.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(transientOpen).toBe(false)
+    expect(document.activeElement).toBe(trigger)
+
+    // Outside click never closes pinned popover, and opening a modal keeps pinned open while closing transient.
+    act(() => { trigger.click() })
+    expect(transientOpen).toBe(true)
+    const modal = document.createElement('div')
+    modal.setAttribute('aria-modal', 'true')
+    document.body.append(modal)
+    act(() => {
+      // Simulate outside pointerdown
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    })
+    expect(transientOpen).toBe(false)
+    expect(pinnedOpen).toBe(true)
+    modal.remove()
+  })
+})
+
+describe('NotificationBell, Toasts unmount hold, notifications.focus, and minimapVisibilityStore', () => {
+  it('renders null when empty, shows count and highest tone, and toggles tucked state', () => {
+    const { notifications } = { notifications: new NotificationService({ timers: manualTimers().timers }) }
+    const workbench = { notifications } as unknown as Workbench
+    const { host } = mountIn(document, createElement(WorkbenchProvider, { workbench, children: createElement(NotificationBell) }))
+    expect(host.childElementCount).toBe(0)
+
+    act(() => {
+      notifications.notify({ severity: 'info', message: 'Info.' })
+      notifications.notify({ severity: 'warning', message: 'Warn.' })
+    })
+    const bell = host.querySelector<HTMLButtonElement>('.notification-bell')!
+    expect(bell).not.toBeNull()
+    expect(bell.getAttribute('data-tone')).toBe('warning')
+    expect(bell.getAttribute('aria-pressed')).toBe('true')
+    expect(bell.textContent).toBe('2')
+
+    act(() => { bell.click() })
+    expect(notifications.getSnapshot().tucked).toBe(true)
+    expect(bell.getAttribute('aria-pressed')).toBe('false')
+
+    act(() => { notifications.notify({ severity: 'error', message: 'Err.' }) })
+    expect(notifications.getSnapshot().tucked).toBe(false)
+    expect(bell.getAttribute('data-tone')).toBe('error')
+    expect(bell.textContent).toBe('3')
+    notifications.dispose()
+  })
+
+  it('releases active hold on ToastView unmount and untucks via notifications.focus', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const timers = manualTimers()
+    const notifications = new NotificationService({ timers: timers.timers })
+    cleanups.push(() => notifications.dispose())
+
+    const id = notifications.notify({ severity: 'info', message: 'Hold release check.' })
+    const holdSpy = vi.spyOn(notifications, 'hold')
+    const { root } = mountIn(document, createElement(Toasts, { snapshot: notifications.getSnapshot(), notifications }))
+    const toastEl = document.body.querySelector<HTMLElement>('.toast')!
+    act(() => { toastEl.focus() })
+    expect(holdSpy).toHaveBeenCalledWith(id, true)
+    act(() => { root.unmount() })
+    expect(holdSpy).toHaveBeenCalledWith(id, false)
+
+    // notifications.focus untucks a tucked stack and focuses the newest toast on rAF.
+    const raf = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(cb => { cb(0); return 1 })
+    fixture.notifications.notify({ severity: 'info', message: 'Untuck focus me.' })
+    fixture.notifications.setTucked(true)
+    function LiveToasts() {
+      const [snap, setSnap] = useState(() => fixture.notifications.getSnapshot())
+      useEffect(() => fixture.notifications.subscribe(() => setSnap(fixture.notifications.getSnapshot())), [])
+      return createElement(Toasts, { snapshot: snap, notifications: fixture.notifications })
+    }
+    mountIn(document, createElement(LiveToasts))
+    expect(document.body.querySelector('.toast-stack')).toBeNull()
+    await act(async () => { await fixture.commands.execute('notifications.focus', undefined, 'palette') })
+    expect(fixture.notifications.getSnapshot().tucked).toBe(false)
+    expect(document.body.querySelector('.toast-stack .toast')).not.toBeNull()
+    raf.mockRestore()
+  })
+
+  it('ref-counts minimapVisibilityStore with idempotent cleanup', () => {
+    expect(minimapVisibilityStore.getSnapshot()).toBe(0)
+    const releaseA = registerVisibleMinimap()
+    const releaseB = registerVisibleMinimap()
+    expect(minimapVisibilityStore.getSnapshot()).toBe(2)
+    releaseA()
+    releaseA() // Idempotent double-release must not decrement twice.
+    expect(minimapVisibilityStore.getSnapshot()).toBe(1)
+    releaseB()
+    expect(minimapVisibilityStore.getSnapshot()).toBe(0)
+  })
+
+  it('keeps DataFlow Review & Propagate toast action alive across propagationPlan null -> plan and drops on clear, !active, task switch, or unmount', () => {
+    const notifications = new NotificationService({ timers: manualTimers().timers })
+    cleanups.push(() => notifications.dispose())
+    const key = 'ssis:df-refresh:pkg-1'
+
+    let setPlan!: (plan: { readonly totalCount: number } | null) => void
+    let setActive!: (active: boolean) => void
+    let setTaskId!: (taskId: string) => void
+
+    function DataFlowRefreshLifecycle() {
+      const [active, setA] = useState(true)
+      const [taskId, setT] = useState('df-1')
+      const [propagationPlan, setP] = useState<{ readonly totalCount: number } | null>(null)
+      setPlan = setP
+      setActive = setA
+      setTaskId = setT
+
+      // Mirrors the exact two-effect split in DataFlowView.tsx.
+      useEffect(() => {
+        if (!active || !propagationPlan || propagationPlan.totalCount === 0) {
+          notifications.dropActions(key)
+        }
+      }, [active, propagationPlan])
+
+      useEffect(() => () => {
+        notifications.dropActions(key)
+      }, [taskId])
+
+      return null
+    }
+
+    const { root } = mountIn(document, createElement(DataFlowRefreshLifecycle))
+
+    // Verify DataFlowView.tsx splits condition-only dropActions from lifecycle cleanup (never coupling propagationPlan into cleanup deps).
+    const dfSrc = readFileSync(join('src', 'renderer', 'src', 'ssis-studio', 'canvas', 'DataFlowView.tsx'), 'utf8')
+    expect(dfSrc).toMatch(/useEffect\(\(\) => \{\s*if \(!active \|\| !propagationPlan \|\| propagationPlan\.totalCount === 0\) \{\s*notifications\?\.dropActions\(`ssis:df-refresh:\$\{packageGraph\.packageId\}`\)\s*\}\s*\}, \[active, notifications, packageGraph\.packageId, propagationPlan\]\)/)
+    expect(dfSrc).toMatch(/useEffect\(\(\) => \{\s*const key = `ssis:df-refresh:\$\{packageGraph\.packageId\}`\s*return \(\) => \{\s*notifications\?\.dropActions\(key\)\s*\}\s*\}, \[notifications, packageGraph\.packageId, resolvedTaskId\]\)/)
+
+    // Simulate metadata refresh: setPropagationPlan(detectedPlan) + notifications.notify(...) in the same batch.
+    act(() => {
+      setPlan({ totalCount: 3 })
+      notifications.notify({
+        key,
+        severity: 'success',
+        message: 'Refreshed metadata — 3 downstream schema changes detected.',
+        actions: [{ label: 'Review & Propagate (3)', run: vi.fn() }]
+      })
+    })
+    expect(notifications.getSnapshot().visible[0]?.actions?.map(a => a.label)).toEqual(['Review & Propagate (3)'])
+
+    // Clearing propagationPlan drops the action button.
+    act(() => { setPlan(null) })
+    expect(notifications.getSnapshot().visible[0]?.actions).toEqual([])
+
+    // Re-publish with action, then deactivate -> drops action.
+    act(() => {
+      setPlan({ totalCount: 2 })
+      notifications.notify({
+        key,
+        severity: 'success',
+        message: 'Refreshed again.',
+        actions: [{ label: 'Review & Propagate (2)', run: vi.fn() }]
+      })
+    })
+    expect(notifications.getSnapshot().visible[0]?.actions).toHaveLength(1)
+    act(() => { setActive(false) })
+    expect(notifications.getSnapshot().visible[0]?.actions).toEqual([])
+
+    // Re-activate & publish, then switch Data Flow task -> drops action.
+    act(() => {
+      setActive(true)
+      setPlan({ totalCount: 1 })
+      notifications.notify({
+        key,
+        severity: 'success',
+        message: 'Task 1 refreshed.',
+        actions: [{ label: 'Review & Propagate (1)', run: vi.fn() }]
+      })
+    })
+    expect(notifications.getSnapshot().visible[0]?.actions).toHaveLength(1)
+    act(() => { setTaskId('df-2') })
+    expect(notifications.getSnapshot().visible[0]?.actions).toEqual([])
+
+    // Re-publish, then unmount -> drops action.
+    act(() => {
+      notifications.notify({
+        key,
+        severity: 'success',
+        message: 'Before unmount.',
+        actions: [{ label: 'Review & Propagate (1)', run: vi.fn() }]
+      })
+    })
+    expect(notifications.getSnapshot().visible[0]?.actions).toHaveLength(1)
+    act(() => { root.unmount() })
+    expect(notifications.getSnapshot().visible[0]?.actions).toEqual([])
+  })
+})

@@ -1,0 +1,274 @@
+import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { isNode } from '../core/focus'
+import { modalOpen } from '../core/modal'
+import { observeResize, watchModals, windows } from '../core/windows'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
+import {
+  getStatePopoverStackOffset,
+  registerStatePopover,
+  updateStatePopoverHeight,
+  type StatePopoverEdge,
+  type StatePopoverPlacement
+} from './state-popover-coordinator'
+
+export type StateChipTone = 'info' | 'success' | 'warning' | 'error'
+
+export interface StateChipPopoverProps {
+  readonly open: boolean
+  readonly onOpenChange: (open: boolean) => void
+  readonly tone: StateChipTone
+  /** Anchors the floating popover above (status bar) or below (toolbar/RunBar) the chip trigger. */
+  readonly placement?: StatePopoverPlacement
+  /** Horizontal alignment relative to the chip trigger. */
+  readonly align?: StatePopoverEdge
+  /** When false (pinned states), stays open on outside pointer presses and unfocused Escape. */
+  readonly dismissOnOutsideClick?: boolean
+  /** When false (pinned states), stays open while a modal dialog opens. */
+  readonly dismissOnModal?: boolean
+  /** Pass `null` to render inline (tests); omit to portal into `triggerRef.current?.ownerDocument.body ?? document.body`. */
+  readonly portalTarget?: HTMLElement | null
+  readonly triggerClassName?: string
+  readonly triggerTitle?: string
+  readonly triggerAriaLabel?: string
+  readonly triggerDataAttributes?: Readonly<Record<string, string | undefined>>
+  readonly triggerContent: ReactNode
+  readonly popoverClassName?: string
+  readonly popoverRole?: 'dialog' | 'alert' | 'status' | 'region'
+  readonly popoverAriaLabel?: string
+  readonly popoverAriaLive?: 'polite' | 'assertive' | 'off'
+  readonly popoverDataAttributes?: Readonly<Record<string, string | undefined>>
+  readonly children: ReactNode
+}
+
+const VIEWPORT_MARGIN = 8
+const TRIGGER_GAP = 6
+
+/**
+ * Reusable Tier 2 zero-shift feedback primitive: renders an interactive status/toolbar chip directly in a Fragment
+ * (zero wrapper node, preserving `>` and `+` status-bar selectors) paired with a viewport-clamped floating popover
+ * portaled into the trigger's own `ownerDocument`.
+ */
+export default function StateChipPopover({
+  open,
+  onOpenChange,
+  tone,
+  placement = 'above',
+  align = 'start',
+  dismissOnOutsideClick = true,
+  dismissOnModal = true,
+  portalTarget,
+  triggerClassName,
+  triggerTitle,
+  triggerAriaLabel,
+  triggerDataAttributes,
+  triggerContent,
+  popoverClassName,
+  popoverRole = 'dialog',
+  popoverAriaLabel,
+  popoverAriaLive,
+  popoverDataAttributes,
+  children
+}: StateChipPopoverProps) {
+  const workbench = useOptionalWorkbench()
+  const menus = workbench?.menus
+  const popoverId = useId()
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement>(null)
+  const [ownerBody, setOwnerBody] = useState<HTMLElement | null>(null)
+  const setTriggerNode = useCallback((node: HTMLButtonElement | null) => {
+    triggerRef.current = node
+    const body = node?.ownerDocument?.body ?? null
+    setOwnerBody(prev => (prev === body ? prev : body))
+  }, [])
+  const onOpenChangeRef = useRef(onOpenChange)
+  onOpenChangeRef.current = onOpenChange
+
+  const close = useCallback((restoreFocus: boolean) => {
+    const popover = popoverRef.current
+    const active = popover?.ownerDocument.activeElement
+    const wasInside = !!popover && isNode(active) && popover.contains(active)
+    onOpenChangeRef.current(false)
+    if (restoreFocus && wasInside) triggerRef.current?.focus({ preventScroll: true })
+  }, [])
+
+  const positionPopover = useCallback(() => {
+    const trigger = triggerRef.current
+    const popover = popoverRef.current
+    if (!trigger || !popover) return
+    const doc = trigger.ownerDocument
+    const view = doc.defaultView ?? window
+    const vw = view.innerWidth || 1024
+    const vh = view.innerHeight || 700
+    const tr = trigger.getBoundingClientRect()
+    const pr = popover.getBoundingClientRect()
+    const popW = pr.width || popover.offsetWidth || 260
+    const popH = pr.height || popover.offsetHeight || 64
+    updateStatePopoverHeight(doc, popoverId, popH)
+    const stackOffset = getStatePopoverStackOffset(doc, popoverId)
+
+    const rawLeft = align === 'end' ? tr.right - popW : tr.left
+    const maxLeft = Math.max(VIEWPORT_MARGIN, vw - popW - VIEWPORT_MARGIN)
+    const left = Math.round(Math.min(Math.max(VIEWPORT_MARGIN, rawLeft), maxLeft))
+    popover.style.left = `${left}px`
+
+    if (placement === 'above') {
+      const rawBottom = tr.top > 0 ? (vh - tr.top + TRIGGER_GAP + stackOffset) : (32 + stackOffset)
+      const maxBottom = Math.max(VIEWPORT_MARGIN, vh - popH - VIEWPORT_MARGIN)
+      const bottom = Math.round(Math.min(Math.max(VIEWPORT_MARGIN, rawBottom), maxBottom))
+      popover.style.top = ''
+      popover.style.bottom = `${bottom}px`
+    } else {
+      const rawTop = tr.bottom > 0 ? (tr.bottom + TRIGGER_GAP + stackOffset) : (48 + stackOffset)
+      const maxTop = Math.max(VIEWPORT_MARGIN, vh - popH - VIEWPORT_MARGIN)
+      const top = Math.round(Math.min(Math.max(VIEWPORT_MARGIN, rawTop), maxTop))
+      popover.style.bottom = ''
+      popover.style.top = `${top}px`
+    }
+  }, [align, placement, popoverId])
+
+  const target = portalTarget === null ? null : (portalTarget ?? ownerBody)
+  const canRenderPopover = open && (portalTarget === null || target !== null)
+
+  useLayoutEffect(() => {
+    if (!canRenderPopover) return
+    const trigger = triggerRef.current
+    const popover = popoverRef.current
+    const doc = trigger?.ownerDocument ?? popover?.ownerDocument ?? (typeof document !== 'undefined' ? document : undefined)
+    if (!doc) return
+
+    const pinned = !dismissOnOutsideClick
+    const unregister = registerStatePopover(doc, {
+      id: popoverId,
+      pinned,
+      placement,
+      edge: align,
+      close: () => onOpenChangeRef.current(false),
+      notify: () => positionPopover()
+    })
+
+    positionPopover()
+
+    const view = doc.defaultView ?? window
+    const onResize = () => positionPopover()
+    view.addEventListener('resize', onResize)
+    view.addEventListener('scroll', onResize, true)
+    const observed: Element[] = []
+    if (trigger) observed.push(trigger)
+    if (popover) observed.push(popover)
+    const resizeObs = observed.length > 0 ? observeResize(observed, onResize) : undefined
+
+    const disposers: (() => void)[] = []
+    if (dismissOnOutsideClick) {
+      const onPointerDown = (event: PointerEvent) => {
+        const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+        const eventTarget = isNode(event.target) ? event.target : null
+        const inTrigger = !!trigger && (path.includes(trigger) || (!!eventTarget && trigger.contains(eventTarget)))
+        const inPopover = !!popover && (path.includes(popover) || (!!eventTarget && popover.contains(eventTarget)))
+        if (inTrigger || inPopover) return
+        close(false)
+      }
+      doc.addEventListener('pointerdown', onPointerDown, true)
+      disposers.push(() => doc.removeEventListener('pointerdown', onPointerDown, true))
+
+      type CloseWatcherLike = {
+        addEventListener(type: 'close', listener: () => void): void
+        removeEventListener(type: 'close', listener: () => void): void
+        destroy(): void
+      }
+      const ViewCloseWatcher = (view as unknown as { CloseWatcher?: new () => CloseWatcherLike }).CloseWatcher
+      if (typeof ViewCloseWatcher === 'function') {
+        try {
+          const watcher = new ViewCloseWatcher()
+          const onClose = () => close(true)
+          watcher.addEventListener('close', onClose)
+          disposers.push(() => {
+            watcher.removeEventListener('close', onClose)
+            watcher.destroy()
+          })
+        } catch {
+          // CloseWatcher may be unavailable or disabled in headless/test environments.
+        }
+      }
+
+      const stopMenus = menus?.controller?.subscribe?.(() => {
+        const menuView = menus.controller.view
+        if (menus.ownsKeyboard?.() || (menuView && (menuView.levels.length > 0 || menuView.menubar.open !== null))) close(false)
+      })
+      if (stopMenus) disposers.push(stopMenus)
+
+      const adoption = windows.onDidAdopt(() => close(false))
+      disposers.push(() => adoption.dispose())
+    }
+
+    if (dismissOnModal) {
+      if (modalOpen()) {
+        close(false)
+      } else {
+        const modalWatcher = watchModals(doc, () => close(false))
+        disposers.push(() => modalWatcher.dispose())
+        if (typeof document !== 'undefined' && doc !== document) {
+          const mainModalWatcher = watchModals(document, () => close(false))
+          disposers.push(() => mainModalWatcher.dispose())
+        }
+      }
+    }
+
+    return () => {
+      unregister()
+      view.removeEventListener('resize', onResize)
+      view.removeEventListener('scroll', onResize, true)
+      resizeObs?.dispose()
+      for (const dispose of disposers) dispose()
+    }
+  }, [canRenderPopover, target, popoverId, placement, align, dismissOnOutsideClick, dismissOnModal, menus, positionPopover, close])
+
+  const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== 'Escape' || !open) return
+    event.preventDefault()
+    event.stopPropagation()
+    onOpenChange(false)
+  }
+
+  const handlePopoverKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopPropagation()
+    close(true)
+  }
+
+  const popoverNode = canRenderPopover ? <div
+    ref={popoverRef}
+    id={popoverId}
+    className={popoverClassName ? `state-chip-popover ${popoverClassName}` : 'state-chip-popover'}
+    data-tone={tone}
+    data-placement={placement}
+    role={popoverRole}
+    aria-label={popoverAriaLabel}
+    aria-live={popoverAriaLive}
+    tabIndex={-1}
+    onKeyDown={handlePopoverKeyDown}
+    {...popoverDataAttributes}
+  >
+    {children}
+  </div> : null
+
+  return <>
+    <button
+      ref={setTriggerNode}
+      type="button"
+      className={triggerClassName ? `state-chip-trigger ${triggerClassName}` : 'state-chip-trigger'}
+      data-tone={tone}
+      title={triggerTitle}
+      aria-label={triggerAriaLabel}
+      aria-expanded={open}
+      aria-controls={open ? popoverId : undefined}
+      onClick={() => onOpenChange(!open)}
+      onKeyDown={handleTriggerKeyDown}
+      {...triggerDataAttributes}
+    >
+      {triggerContent}
+    </button>
+    {popoverNode && (target ? createPortal(popoverNode, target) : popoverNode)}
+  </>
+}

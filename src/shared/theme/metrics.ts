@@ -43,6 +43,7 @@ export const radii = {
  * (`box-shadow: var(--varia-shadow-menu) var(--varia-widget-shadow)`). Surfaces and cards never cast one.
  */
 export const shadows = {
+  glow: { y: 0, blur: 10, use: 'Mild outer halo paired with a crisp 1 px semantic border on floating toasts, alert popovers, and canvas HUDs.' },
   menu: { y: 4, blur: 12, use: 'Menus, tooltips, drop-down lists, docking guides.' },
   popover: { y: 8, blur: 24, use: 'The command palette, pickers, Peek cards.' },
   dialog: { y: 16, blur: 48, use: 'Modal dialogs.' }
@@ -94,7 +95,7 @@ export const glyphUse: Readonly<Record<GlyphSizeName, readonly string[]>> = {
   sm: [
     '.tab-close .codicon', '.tab-pin .codicon', '.tab-select .tab-readonly', '.tab-select .tab-running', '.connect-header-actions .codicon', '.query-status-state .codicon', '.output-status .codicon', '.query-bar-action .codicon', '.memory-indicator .codicon', '.discard-status-button .codicon', '.memory-nerd-toggle > .codicon', '.memory-group-aside > .codicon', '.update-status .codicon', '.oe-active > .codicon',
     '.editor-status .codicon', '.intellisense-popover .codicon', '.index-status .codicon', '.status-pill > .codicon', '.status-pill > .icon', '.chip > .codicon', '.chip > .icon', '.live-pill > .codicon', '.stale-badge > .codicon', '.shortcuts-source > .codicon', '.agent-job-status .codicon, .agent-stopped-status .codicon', '.agent-job-status .icon',
-    '.tile-caption > .codicon', '.inspector-tab-nav > .codicon, .inspector-tab-more > .codicon', '.fact-grid-copy > .codicon', '.ssis-crumb-separator > .codicon', '.ssis-watched-status .codicon, .ssis-watched-status .icon', '.agent-job-steps-fill .agent-step-flow .codicon', '.oe-multi-bar-clear .codicon', '.oe-server-check .codicon', '.results-search-clear .codicon', '.workspace-switch-btn > .icon', '.ssis-start-card-foot > .codicon', '.ssis-pill > .codicon'
+    '.tile-caption > .codicon', '.inspector-tab-nav > .codicon, .inspector-tab-more > .codicon', '.fact-grid-copy > .codicon', '.ssis-crumb-separator > .codicon', '.ssis-watched-status .codicon, .ssis-watched-status .icon', '.agent-job-steps-fill .agent-step-flow .codicon', '.oe-multi-bar-clear .codicon', '.oe-server-check .codicon', '.results-search-clear .codicon', '.workspace-switch-btn > .icon', '.ssis-start-card-foot > .codicon', '.ssis-pill > .codicon', '.notification-bell .codicon', '.state-chip-trigger .codicon'
   ],
   md: ['.icon'],
   lg: ['.about-brand > .icon', '.ssis-start-hero-icon > .icon']

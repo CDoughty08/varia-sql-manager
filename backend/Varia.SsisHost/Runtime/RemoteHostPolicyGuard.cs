@@ -70,12 +70,16 @@ internal sealed class RemoteHostPolicyOptions
     public bool EnforceFilePaths => RemoteHostPolicyActive && (AllowedRoots.Count > 0 || !AllowUnrestrictedFilePaths);
     public IReadOnlyList<string> BlockedTargetHosts { get; }
 
-    public static RemoteHostPolicyOptions FromEnvironment()
+    public static bool IsRemotePolicyEnvActive()
     {
         var activeRaw = Environment.GetEnvironmentVariable("VARIA_SSIS_REMOTE_HOST_POLICY");
-        var active = string.Equals(activeRaw, "1", StringComparison.Ordinal)
+        return string.Equals(activeRaw, "1", StringComparison.Ordinal)
             || string.Equals(activeRaw, "true", StringComparison.OrdinalIgnoreCase);
-        if (!active) return Disabled;
+    }
+
+    public static RemoteHostPolicyOptions FromEnvironment()
+    {
+        if (!IsRemotePolicyEnvActive()) return Disabled;
 
         var rootsRaw = Environment.GetEnvironmentVariable("VARIA_SSIS_ALLOWED_ROOTS") ?? string.Empty;
         var roots = new List<string>();

@@ -213,9 +213,11 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
   async openScript(
     input: SsisScriptOpenInput & { readonly solutionId?: string; readonly activate?: boolean }
   ): Promise<SsisDocument | undefined> {
+    const ownerId = input.projectId ?? input.packageId
+    if (!ownerId) return undefined
     const normalizedPath = normalizeScriptSourcePath(input.sourcePath)
-    const key = scriptSessionKey(input.projectId, normalizedPath)
-    const docId = ssisScriptDocId(input.projectId, normalizedPath)
+    const key = scriptSessionKey(ownerId, normalizedPath)
+    const docId = ssisScriptDocId(ownerId, normalizedPath)
     const existingDoc = this.get(docId)
     if (existingDoc && this.scripts.has(key)) {
       if (input.activate !== false) this.activate(docId)
@@ -236,7 +238,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     run = (async (): Promise<SsisDocument | undefined> => {
       try {
         const res = await openFn({
-          projectId: input.projectId,
+          ...(input.projectId ? { projectId: input.projectId } : {}),
           sourcePath: input.sourcePath,
           ...(input.scriptName ? { scriptName: input.scriptName } : {}),
           ...(input.packageName ? { packageName: input.packageName } : {}),
@@ -246,7 +248,10 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
         })
         const studioSnap = this.deps.ssisStudio.getSnapshot()
         const openWorkspaces = studioSnap.workspaces?.length ? studioSnap.workspaces : (studioSnap.workspace.kind !== 'none' ? [studioSnap.workspace] : [])
-        const validProject = collectWorkspaceValidIds(openWorkspaces).loadedProjectIds.has(input.projectId)
+        const validIds = collectWorkspaceValidIds(openWorkspaces)
+        const validProject = input.projectId
+          ? validIds.loadedProjectIds.has(input.projectId) || validIds.validPackageIds.has(input.projectId)
+          : Boolean(input.packageId && validIds.validPackageIds.has(input.packageId))
         if (this.disposed || epoch !== this.openEpoch || !validProject) {
           if (res.ok) {
             void this.deps.scriptApi?.closeScriptSession?.({ sessionId: res.value.sessionId }).catch(() => {})
