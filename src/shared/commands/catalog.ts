@@ -1216,7 +1216,7 @@ export const commandCatalog = {
   },
   // SSMS's Details and Kill Process on a session's row (Sessions, Blocking, Active Expensive Queries): the row Query Output's
   // menu was opened on, else the focused grid's active row, else the active row of the session pane last focused. SSMS
-  // binds no key to either (Alt+Enter, a Properties key, stays reserved on Windows and Linux); Kill Process always asks first.
+  // binds no key to either (Alt+Enter stays reserved for the editor on Windows and Linux; SSIS Studio binds it only outside editor and text focus); Kill Process always asks first.
   'activity.sessionDetails': {
     title: 'Session Details…', category: 'Activity Monitor', icon: 'info', keywords: ['details', 'session', 'process', 'spid', 'inputbuffer', 'statement', 'locks'], methods: ['activity.details'],
     precondition: 'activeDocumentIsActivityMonitor', unavailableHint: 'Select a session in Sessions, Blocking or Active Expensive Queries first.',
@@ -1799,6 +1799,8 @@ export const commandCatalog = {
   'pane.tabWithSsisEditor': { title: 'Tab with SSIS Editor', category: 'View', palette: false, providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 2, mnemonic: 'e', when: "pane != 'editor'" }] },
   'pane.tabWithVariables': { title: 'Tab with Variables', category: 'View', palette: false, providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 3, mnemonic: 'v', when: "pane != 'variables'" }] },
   'pane.tabWithSearch': { title: 'Tab with Find in Solution', category: 'View', palette: false, providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 4, mnemonic: 'f', when: "pane != 'search'" }] },
+  'pane.tabWithProperties': { title: 'Tab with Properties', category: 'View', palette: false, providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 5, mnemonic: 'p', when: "pane != 'properties'" }] },
+  'pane.tabWithColumnLineage': { title: 'Tab with Column Lineage', category: 'View', palette: false, providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace, menus: [{ menu: 'dockTab.context', group: '0_tab', order: 6, mnemonic: 'g', when: "pane != 'columnLineage'" }] },
   // A panel in an OS window of its own, as VS Code's Move Editor into New Window (docs/popout-windows.md). The query
   // editor stays in the main window. Dragging a panel's tab out of the window does the same; dragging the popout's tab
   // onto the main window, or closing the popout, docks it back.
@@ -1822,6 +1824,15 @@ export const commandCatalog = {
   'ssisWindow.search': {
     title: 'Show Find in Solution', category: 'View', icon: 'search', keywords: ['ssis', 'search', 'find', 'references'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
     menus: [{ menu: 'window', group: '1_panes', order: 3, title: 'Find in Solution', mnemonic: 'f' }]
+  },
+  'ssisWindow.properties': {
+    title: 'Show Properties', category: 'View', icon: 'settings-gear', keywords: ['ssis', 'properties', 'inspector', 'attributes', 'expressions'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    keybindings: [{ key: 'f4' }, { key: 'alt+enter', when: '!editorFocus && !textInputFocus' }],
+    menus: [{ menu: 'window', group: '1_panes', order: 4, title: 'Properties', mnemonic: 'e' }]
+  },
+  'ssisWindow.columnLineage': {
+    title: 'Show Column Lineage', category: 'View', icon: 'type-hierarchy', keywords: ['ssis', 'column', 'lineage', 'dataflow', 'trace', 'diagnostics'], providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    menus: [{ menu: 'window', group: '1_panes', order: 5, title: 'Column Lineage', mnemonic: 'c' }]
   },
   // The header's search box: open queries, commands, and the servers' objects (Search Objects' search). SSMS 22's search box
   // (the Visual Studio shell's) is Ctrl+Q; Linux and macOS keep that key for quitting.
@@ -2154,6 +2165,12 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisExplorer.context', group: '1_params', order: 1, title: 'Open Project.params', mnemonic: 'o', when: "ssisNodeKind == 'param'" }]
   },
+  'ssisStudio.openProperties': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Properties', category: 'Integration Services', icon: 'settings-gear', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisExplorer.context', group: 'z_properties', order: 1, title: 'Properties', mnemonic: 'p', when: "ssisNodeKind == 'project' || ssisNodeKind == 'package' || ssisNodeKind == 'connection'" }]
+  },
   // SSIS Studio Control Flow, Data Flow & Event Handlers Canvas commands (docs/ssis-studio-plan.md, PR 3A).
   'ssisCanvas.undo': {
     providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
@@ -2378,6 +2395,12 @@ export const commandCatalog = {
     title: 'Open Native SSIS Editor (WinForms)…', category: 'Integration Services', icon: 'ssis-host', palette: false,
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 3, title: 'Open Native SSIS Editor (WinForms)…', mnemonic: 'w', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow" }]
+  },
+  'ssisCanvas.openProperties': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Properties', category: 'Integration Services', icon: 'settings-gear', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: 'z_properties', order: 1, title: 'Properties', mnemonic: 't', when: "ssisCanvasTargetKind == 'canvas' || ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || ssisCanvasTargetKind == 'constraint'" }]
   },
   // SSIS Studio Solution-Wide Impact Analysis & Find All References (docs/ssis-studio-phase6-7-plan.md, PR 7C).
   // Zero Ctrl+Q collision: Ctrl+Q stays bound to workbench.search on Windows (which plugs in SSIS search when in SSIS Studio)
