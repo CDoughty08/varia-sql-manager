@@ -65,7 +65,7 @@ public sealed class AdoNetDestinationOperator : IPipelineOperator
 
             if (useBulk && !useRowLevelErrorHandling && conn is SqlConnection sqlConn)
             {
-                await using var streamingReader = new StreamingPipelineDataReader(input.Reader, input.Schema, mappings);
+                await using var streamingReader = new StreamingPipelineDataReader(input.Reader, input.Schema, mappings, cancellationToken);
                 var bulkTimeout = timeout >= 0 ? timeout : 30;
                 if (batchSize <= 0)
                 {
@@ -75,12 +75,13 @@ public sealed class AdoNetDestinationOperator : IPipelineOperator
                         DestinationTableName = quotedTable,
                         BatchSize = 0,
                         BulkCopyTimeout = bulkTimeout,
+                        EnableStreaming = true,
                     };
                     for (var i = 0; i < mappings.Count; i++)
                     {
                         bulkCopy.ColumnMappings.Add(i, mappings[i].DestinationColumn);
                     }
-                    await bulkCopy.WriteToServerAsync(streamingReader, cancellationToken).ConfigureAwait(false);
+                    await OleDbDestinationOperator.WriteBulkCopyAsync(bulkCopy, streamingReader, cancellationToken).ConfigureAwait(false);
                     await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
                 }
                 else
@@ -90,12 +91,13 @@ public sealed class AdoNetDestinationOperator : IPipelineOperator
                         DestinationTableName = quotedTable,
                         BatchSize = batchSize,
                         BulkCopyTimeout = bulkTimeout,
+                        EnableStreaming = true,
                     };
                     for (var i = 0; i < mappings.Count; i++)
                     {
                         bulkCopy.ColumnMappings.Add(i, mappings[i].DestinationColumn);
                     }
-                    await bulkCopy.WriteToServerAsync(streamingReader, cancellationToken).ConfigureAwait(false);
+                    await OleDbDestinationOperator.WriteBulkCopyAsync(bulkCopy, streamingReader, cancellationToken).ConfigureAwait(false);
                 }
                 total = streamingReader.TotalRowsRead;
             }

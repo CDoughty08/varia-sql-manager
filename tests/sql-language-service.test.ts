@@ -13,6 +13,7 @@ import { BackendStateService } from '../src/renderer/src/services/backend'
 import { documentFixture, deferred, TestModel } from './fixtures/documents'
 import { PeekEditor, peekModelContext } from '../src/renderer/src/explorer/peek-editor'
 import type { QueryEditorInstance } from '../src/renderer/src/editor/create-editor'
+import { keepsTypedWord, unclosed, valueEndBefore, type SuggestFocus } from '../src/renderer/src/languages/suggest-enter'
 // @ts-expect-error Monaco ships its internals without declarations; the suggest widget scores with this function.
 import { fuzzyScore } from 'monaco-editor/base/common/filters.js'
 
@@ -360,6 +361,378 @@ describe('SQL language editor integration', () => {
     expect(result.incomplete).toBe(true)
     expect(result.suggestions.find(item => labelText(item.label) === '[OrderDetails]')).toMatchObject({ filterText: 'orderdetails', sortText: '01:[OrderDetails]' })
     expect(monacoOrder(result.suggestions, 'orderdetails')[0]).toBe('[OrderDetails]')
+  })
+
+  it('marks for Enter where a new name may go, decided against the word as it grows, and the typed name', async () => {
+    const f = await fixture(), tab = f.documents.create('enter.sql', 'SELECT * FROM dbo.Orders o', 'master')
+    const at = { lineNumber: 1, column: 27 } as Monaco.Position, range = { start: { line: 0, character: 25 }, end: { line: 0, character: 26 } }
+    const keyword = (label: string) => ({ label, kind: 14, textEdit: { range, newText: label } })
+    const byLabel = (list: Monaco.languages.CompletionList, label: string) => list.suggestions.find(item => labelText(item.label) === label)!
+    const focus = (word: string, state: Partial<SuggestFocus> = {}): SuggestFocus => ({ word, manual: false, moved: false, ...state })
+    // A table's alias: Enter keeps a single letter on any suggestion until the user moves through the list or opened it with
+    // Ctrl+Space; a longer word that starts a keyword which can follow there, or a reserved keyword, is accepted.
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, nameFollowers: ['ON', 'ORDER', 'WHERE'], items: [keyword('ON'), keyword('ORDER BY')] } })
+    const alias = await f.complete(tab.id, at)
+    expect(keepsTypedWord(byLabel(alias, 'ON'), focus('o'))).toBe(true)
+    expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), focus('o'))).toBe(true)
+    expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), focus('o', { moved: true }))).toBe(false)
+    expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), focus('o', { manual: true }))).toBe(false)
+    expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), focus('or'))).toBe(false)
+    expect(keepsTypedWord(byLabel(alias, 'ON'), focus('od'))).toBe(true)
+    // Inside an unclosed bracket a new line would split the name, so Enter accepts; a bracket starts a name, so no keyword
+    // is listed there to replace it.
+    expect(keepsTypedWord(byLabel(alias, 'ON'), focus('[or'))).toBe(false)
+    // With nothing typed Enter keeps a new line, except just after a dot or once the user moves through the list.
+    expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), focus(''))).toBe(true)
+    expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), focus('', { afterDot: true }))).toBe(false)
+    expect(keepsTypedWord(byLabel(alias, 'ORDER BY'), focus('', { moved: true }))).toBe(false)
+    // The site stays while the word grows, so a complete answer is re-ranked here with its site, not asked for again.
+    f.model(tab.id).applyEdits([{ range: { startLineNumber: 1, startColumn: 27, endLineNumber: 1, endColumn: 27 }, text: 'd' }])
+    const grown = await f.completion.provideCompletionItems(f.model(tab.id), { lineNumber: 1, column: 28 } as Monaco.Position, { triggerKind: 2 }, token()) as Monaco.languages.CompletionList
+    expect(f.api.languageComplete).toHaveBeenCalledTimes(1)
+    expect(keepsTypedWord(byLabel(grown, 'ON'), focus('od'))).toBe(true)
+    // Where a statement may also start, its keywords are whole there too: `FROM dbo.T⏎se` accepts SELECT, `⏎en` END.
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, statementMayStart: true, continuesQuery: true, nameFollowers: ['ON', 'WHERE'], items: [keyword('END'), keyword('SELECT'), keyword('WHERE')] } })
+    const mayStart = await f.complete(tab.id, at)
+    expect(keepsTypedWord(byLabel(mayStart, 'END'), focus('en'))).toBe(false)
+    expect(keepsTypedWord(byLabel(mayStart, 'SELECT'), focus('se'))).toBe(false)
+    expect(keepsTypedWord(byLabel(mayStart, 'SELECT'), focus('s'))).toBe(true)
+    const bracketed = f.documents.create('bracket.sql', 'SELECT * FROM dbo.Orders [o]', 'master')
+    const bracketRange = { start: { line: 0, character: 25 }, end: { line: 0, character: 28 } }
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, nameFollowers: ['ON', 'ORDER'], items: [
+      { label: 'ORDER BY', kind: 14, textEdit: { range: bracketRange, newText: 'ORDER BY' } },
+      { label: '[Orders]', kind: 7, filterText: 'Orders', textEdit: { range: bracketRange, newText: '[Orders]' } }
+    ] } })
+    const inBracket = await f.complete(bracketed.id, { lineNumber: 1, column: 28 } as Monaco.Position)
+    expect(inBracket.suggestions.map(item => labelText(item.label))).toEqual(['[Orders]'])
+    // A column typed in full keeps its spelling wherever it is in the list; a longer name, a snippet or a qualified name is
+    // accepted, and so is a suggestion no SQL list made.
+    const columns = f.documents.create('columns.sql', 'SELECT total', 'master')
+    const columnRange = { start: { line: 0, character: 7 }, end: { line: 0, character: 12 } }
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items: [
+      { label: '[TotalDue]', kind: 5, filterText: 'TotalDue', textEdit: { range: columnRange, newText: '[TotalDue]' } },
+      { label: '[Total]', kind: 5, filterText: 'Total', textEdit: { range: columnRange, newText: '[Total]' } },
+      { label: 'TOTAL', kind: 3, insertText: 'TOTAL($1)', insertTextFormat: 2, textEdit: { range: columnRange, newText: 'TOTAL($1)' } },
+      { label: 'total', kind: 7, filterText: 'total', textEdit: { range: columnRange, newText: 'dbo.total' } }
+    ] } })
+    const typed = await f.complete(columns.id, { lineNumber: 1, column: 13 } as Monaco.Position)
+    expect(keepsTypedWord(byLabel(typed, '[Total]'), focus('total', { moved: true }))).toBe(true)
+    expect(keepsTypedWord(byLabel(typed, '[Total]'), focus('total', { manual: true }))).toBe(false)
+    expect(keepsTypedWord(byLabel(typed, '[TotalDue]'), focus('total'))).toBe(false)
+    expect(keepsTypedWord(byLabel(typed, 'TOTAL'), focus('total'))).toBe(false)
+    expect(keepsTypedWord(byLabel(typed, 'total'), focus('total'))).toBe(false)
+    expect(keepsTypedWord({ ...byLabel(typed, '[Total]') }, focus('total'))).toBe(false)
+    // A name that needs its brackets is accepted with them: USER is reserved, and a name may not start with a digit.
+    const quoted = f.documents.create('quoted.sql', 'SELECT user', 'master')
+    const quotedRange = { start: { line: 0, character: 7 }, end: { line: 0, character: 11 } }
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items: [
+      { label: '[User]', kind: 5, filterText: 'User', textEdit: { range: quotedRange, newText: '[User]' } },
+      { label: '[2020Sales]', kind: 5, filterText: '2020Sales', textEdit: { range: quotedRange, newText: '[2020Sales]' } },
+      { label: 'USER', kind: 14, textEdit: { range: quotedRange, newText: 'USER' } }
+    ] } })
+    const reservedList = await f.complete(quoted.id, { lineNumber: 1, column: 12 } as Monaco.Position)
+    expect(keepsTypedWord(byLabel(reservedList, '[User]'), focus('user'))).toBe(false)
+    expect(keepsTypedWord(byLabel(reservedList, '[User]'), focus('[user]'))).toBe(true)
+    expect(keepsTypedWord(byLabel(reservedList, '[User]'), focus('[user'))).toBe(false)
+    expect(keepsTypedWord(byLabel(reservedList, '[2020Sales]'), focus('2020sales'))).toBe(false)
+    // A keyword typed in lower case keeps its spelling: accepting would only change its case.
+    expect(keepsTypedWord(byLabel(reservedList, 'USER'), focus('user'))).toBe(true)
+    // Only a closed bracket, quote or backtick ends a quoted word; a doubled or escaped closer does not.
+    expect(['[a', '[a]]', '"a""', '`a', '`a\\`'].filter(word => !unclosed(word))).toEqual([])
+    expect(['[a]', '[a]]]', '"a"', '`a`', '`a\\\\`', 'a'].filter(unclosed)).toEqual([])
+  })
+
+  it('keeps a typed word on Enter when the focused suggestion is only a guess at another word', async () => {
+    const f = await fixture(), tab = f.documents.create('guess.sql', 'SELECT x', 'master')
+    const range = { start: { line: 0, character: 7 }, end: { line: 0, character: 8 } }
+    const entry = (label: string, kind: number, newText = label) => ({ label, kind, textEdit: { range, newText } })
+    const byLabel = (list: Monaco.languages.CompletionList, label: string) => list.suggestions.find(item => labelText(item.label) === label)!
+    const focus = (word: string, state: Partial<SuggestFocus> = {}): SuggestFocus => ({ word, manual: false, moved: false, ...state })
+    const items = [entry('OBJECT_NAME', 3), entry('TRUNCATE', 14), entry('TRY_CAST', 3), entry('ORDER BY', 14), entry('GROUP BY', 14), entry('GROUPING', 3),
+      entry('DATEADD', 3), entry('DATETIME2FROMPARTS', 3), entry('DB_NAME', 3), entry('JSON_MODIFY', 3), entry('COUNT', 3),
+      entry('LEFT', 3, 'LEFT($0)'), entry('LEFT JOIN', 14), entry('WHEN', 14), entry('WHERE', 14), entry('[Total]', 5, '[Total]'), entry('@@PROCID', 3), entry('WITH (NOLOCK)', 14)]
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items } })
+    const list = await f.complete(tab.id, { lineNumber: 1, column: 9 } as Monaco.Position)
+    // Monaco's fuzzy match is a guess at another word (`SET NOCOUNT ON`, `BEGIN TRAN`, `SELECT name`, `LEFT JOIN`, an undeclared
+    // `@p`), and a whole keyword or type keeps its spelling (`END TRY`, `GROUP`, `DATE`, `DATETIME2`, `LEFT`).
+    for (const [word, label] of [['ON', 'OBJECT_NAME'], ['TRAN', 'TRUNCATE'], ['name', 'DB_NAME'], ['JOIN', 'JSON_MODIFY'], ['@p', '@@PROCID'],
+      ['TRY', 'TRY_CAST'], ['GROUP', 'ORDER BY'], ['GROUP', 'GROUPING'], ['DATE', 'DATEADD'], ['DATETIME2', 'DATETIME2FROMPARTS'], ['left', 'LEFT']] as const) {
+      expect(keepsTypedWord(byLabel(list, label), focus(word)), `${word} on ${label}`).toBe(true)
+      expect(keepsTypedWord(byLabel(list, label), focus(word, { moved: true })), `${word} on ${label}, moved`).toBe(false)
+      expect(keepsTypedWord(byLabel(list, label), focus(word, { manual: true })), `${word} on ${label}, Ctrl+Space`).toBe(false)
+    }
+    // A prefix is accepted, and so is a keyword continued by more words.
+    for (const [word, label] of [['GROUP', 'GROUP BY'], ['left', 'LEFT JOIN'], ['cou', 'COUNT'], ['tot', '[Total]'], ['dat', 'DATEADD']] as const) {
+      expect(keepsTypedWord(byLabel(list, label), focus(word)), `${word} on ${label}`).toBe(false)
+    }
+    // Where a select item's alias may go, a word that starts a keyword which can follow accepts only that keyword.
+    const site = f.documents.create('site.sql', 'SELECT a, b wh', 'master')
+    const siteRange = { start: { line: 0, character: 12 }, end: { line: 0, character: 14 } }
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, nameFollowers: ['FROM', 'WHERE', 'GROUP', 'UNION', 'WITH'], items: items.map(item => ({ ...item, textEdit: { range: siteRange, newText: item.textEdit.newText } })) } })
+    const sited = await f.complete(site.id, { lineNumber: 1, column: 15 } as Monaco.Position)
+    expect(keepsTypedWord(byLabel(sited, 'WHERE'), focus('wh'))).toBe(false)
+    expect(keepsTypedWord(byLabel(sited, 'WHEN'), focus('wh'))).toBe(true)
+    expect(keepsTypedWord(byLabel(sited, 'GROUP BY'), focus('gro'))).toBe(false)
+    expect(keepsTypedWord(byLabel(sited, 'GROUPING'), focus('gro'))).toBe(true)
+    // A follower typed in full still keeps against a hint (`FROM dbo.T WITH` never becomes `WITH (NOLOCK)`).
+    expect(keepsTypedWord(byLabel(sited, 'WITH (NOLOCK)'), focus('WITH'))).toBe(true)
+    expect(keepsTypedWord(byLabel(sited, 'GROUP BY'), focus('GROUP'))).toBe(false)
+    // Those keywords are ranked first, so Enter's first item is the one it accepts; so is a keyword whose first word is typed.
+    expect(monacoOrder(sited.suggestions, 'wh')[0]).toBe('WHERE')
+    const group = f.documents.create('group.sql', 'SELECT a FROM t GROUP', 'master')
+    const groupRange = { start: { line: 0, character: 16 }, end: { line: 0, character: 21 } }
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items: [
+      { label: 'GROUPING', kind: 3, sortText: '0', textEdit: { range: groupRange, newText: 'GROUPING' } },
+      { label: 'GROUP BY', kind: 14, sortText: '9', textEdit: { range: groupRange, newText: 'GROUP BY' } }
+    ] } })
+    const grouped = await f.complete(group.id, { lineNumber: 1, column: 22 } as Monaco.Position)
+    expect(monacoOrder(grouped.suggestions, 'GROUP')[0]).toBe('GROUP BY')
+    // A keyword continued by a hint rather than more keywords keeps a whole keyword typed (`WITH` never becomes `WITH (NOLOCK)`).
+    expect(keepsTypedWord(byLabel(list, 'WITH (NOLOCK)'), focus('WITH'))).toBe(true)
+  })
+
+  it('ranks a clause keyword above functions after a finished operand, but not where an expression starts', async () => {
+    const f = await fixture()
+    let documents = 0
+    const rank = async (text: string, word: string, [fn, keyword] = ['NULLIF', 'NULL'], flags: Record<string, boolean> = {}) => {
+      const tab = f.documents.create(`rank-${documents++}.sql`, text, 'master')
+      const lines = text.split('\n'), line = lines.length - 1, end = lines[line]!.length
+      const range = { start: { line, character: end - word.length }, end: { line, character: end } }
+      f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items: [
+        { label: fn, kind: 3, sortText: `6001:${fn}`, textEdit: { range, newText: fn } },
+        { label: keyword, kind: 14, sortText: `9001:${keyword}`, textEdit: { range, newText: keyword } }
+      ], ...flags } })
+      return monacoOrder((await f.complete(tab.id, { lineNumber: line + 1, column: end + 1 } as Monaco.Position)).suggestions, word)[0]
+    }
+    expect(await rank('SELECT * FROM t WHERE x IS nul', 'nul')).toBe('NULL')
+    expect(await rank('SELECT * FROM t WHERE x IS NOT nul', 'nul')).toBe('NULL')
+    expect(await rank('SELECT nul', 'nul')).toBe('NULLIF')
+    expect(await rank('SELECT * FROM t WHERE nul', 'nul')).toBe('NULLIF')
+    // After IS only NULL and NOT move; an expression starts after TOP's argument and a bare NOT.
+    expect(await rank('SELECT TOP 10 nul', 'nul')).toBe('NULLIF')
+    expect(await rank('SELECT TOP (10) nul', 'nul')).toBe('NULLIF')
+    expect(await rank('SELECT * FROM t WHERE NOT nul', 'nul')).toBe('NULLIF')
+    // The text before the word reaches back over a line break.
+    expect(await rank('SELECT * FROM t WHERE x IS\n    nul', 'nul')).toBe('NULL')
+    // Where the language service says a statement may start, its keywords go first; elsewhere they keep their place.
+    const serverProperty = ['SERVERPROPERTY', 'SELECT'] as [string, string]
+    expect(await rank('SELECT * FROM t WHERE x = 1\nse', 'se', serverProperty, { statementMayStart: true })).toBe('SELECT')
+    expect(await rank('SET NOCOUNT ON\nse', 'se', serverProperty, { statementMayStart: true })).toBe('SELECT')
+    expect(await rank('SELECT * FROM t WHERE x =\nse', 'se', serverProperty)).toBe('SERVERPROPERTY')
+    // After a finished value a keyword that can come next moves ahead of other keywords too (`wh` for WHERE, not WHEN), and a
+    // column named like a type (`o.date`, `date`) is a finished value.
+    expect(await rank('UPDATE t SET a = 1 wh', 'wh', ['WHEN', 'WHERE'])).toBe('WHERE')
+    expect(await rank('SELECT a FROM t ORDER BY o.date de', 'de', ['DENSE_RANK', 'DESC'], { sortsFollow: true })).toBe('DESC')
+    expect(await rank('SELECT a FROM t ORDER BY date de', 'de', ['DENSE_RANK', 'DESC'], { sortsFollow: true })).toBe('DESC')
+    // ASC and DESC move only where the backend says one can follow.
+    expect(await rank('SELECT a FROM t WHERE (x = 1 de', 'de', ['DENSE_RANK', 'DESC'])).toBe('DENSE_RANK')
+    // After `CREATE OR` an expression's keyword-named word is no operand, and after BETWEEN it is.
+    expect(await rank('CREATE OR REPLACE ta', 'ta', ['TAN', 'TABLESAMPLE'])).toBe('TAN')
+    expect(await rank('SELECT a FROM t WHERE x BETWEEN year an', 'an', ['ANY_VALUE', 'AND'])).toBe('AND')
+  })
+
+  it('ranks a CASE\'s words inside it, WHEN in a MERGE, and a query\'s clauses over statement keywords while it goes on', async () => {
+    const f = await fixture()
+    let documents = 0
+    const keywords = ['ENCRYPTED WITH', 'CROSS JOIN', 'CREATE', 'GROUP BY', 'GRANT', 'WHEN', 'WHERE', 'WHILE', 'THEN', 'THROW', 'DESC', 'DECLARE', 'DELETE', 'COMMIT', 'COLLATE', 'END', 'ELSE', 'EXEC', 'EXCEPT', 'IN', 'INSERT', 'INTO', 'OPTION', 'OPEN']
+    type Flags = { statementMayStart?: boolean; continuesQuery?: boolean; caseOpen?: boolean; mergeOpen?: boolean; sortsFollow?: boolean; lineKeywords?: string[]; nameFollowers?: string[] }
+    const top = async (text: string, word: string, flags: Flags = {}) => {
+      const tab = f.documents.create(`blocks-${documents++}.sql`, text, 'master')
+      const lines = text.split('\n'), line = lines.length - 1, end = lines[line]!.length
+      const range = { start: { line, character: end - word.length }, end: { line, character: end } }
+      // The backend's order puts each list's least wanted keyword first, so only the ranking can lift the right one.
+      const items = [...keywords].reverse().map((label, index) => ({ label, kind: 14, sortText: `9${String(index).padStart(3, '0')}:${label}`, textEdit: { range, newText: label } }))
+      f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items, ...flags } })
+      return monacoOrder((await f.complete(tab.id, { lineNumber: line + 1, column: end + 1 } as Monaco.Position)).suggestions, word)[0]
+    }
+    // The backend reads what is open; inside a CASE its words go first after a value, and WHEN right after CASE.
+    const inCase = { caseOpen: true }, lineInCase = { statementMayStart: true, continuesQuery: true, caseOpen: true }
+    expect(await top('SELECT CASE WHEN a = 1 THEN 1 wh', 'wh', inCase)).toBe('WHEN')
+    expect(await top('SELECT CASE WHEN a = 1 THEN 1 whe', 'whe', inCase)).toBe('WHEN')
+    expect(await top('SELECT CASE wh', 'wh', inCase)).toBe('WHEN')
+    expect(await top('SELECT CASE WHEN a = 1\nth', 'th', lineInCase)).toBe('THEN')
+    expect(await top("SELECT CASE WHEN x = 1 THEN 'a'\nwh", 'wh', lineInCase)).toBe('WHEN')
+    expect(await top('SELECT CASE WHEN a = 1 THEN b el', 'el', inCase)).toBe('ELSE')
+    expect(await top('SELECT CASE WHEN a = 1 THEN b ELSE c en', 'en', inCase)).toBe('END')
+    // Where an operand starts, a CASE's words keep their place: `CASE WHEN TH` may be a column.
+    expect(await top('SELECT CASE WHEN wh', 'wh', inCase)).not.toBe('WHEN')
+    expect(await top('SELECT CASE WHEN a > th', 'th', inCase)).not.toBe('THEN')
+    // Outside a CASE its words never move: after one closes, or with none open, WHERE is the clause.
+    expect(await top('SELECT CASE WHEN a = 1 THEN 1 END wh', 'wh')).toBe('WHERE')
+    expect(await top('SELECT a FROM t JOIN u ON t.id = u.id wh', 'wh')).toBe('WHERE')
+    expect(await top('MERGE dbo.T AS t USING dbo.S AS s ON t.id = s.id wh', 'wh', { mergeOpen: true })).toBe('WHEN')
+    expect(await top('MERGE dbo.T AS t USING dbo.S AS s ON t.id = s.id\nwh', 'wh', { statementMayStart: true, continuesQuery: true, mergeOpen: true })).toBe('WHEN')
+    expect(await top('MERGE dbo.T AS t USING dbo.S AS s ON t.id = s.id WHEN MATCHED AND t.a = 1 th', 'th', { mergeOpen: true })).toBe('THEN')
+    // At a line start a query's clause goes before a statement keyword, and its other followers after them; after IF a
+    // statement's keyword goes first.
+    const goesOn = { statementMayStart: true, continuesQuery: true }
+    expect(await top('SELECT a FROM t JOIN u ON t.id = u.id\nwh', 'wh', goesOn)).toBe('WHERE')
+    expect(await top('IF @x = 1\nwh', 'wh', { statementMayStart: true })).toBe('WHILE')
+    expect(await top("SELECT 'a;' + x\nwh", 'wh', goesOn)).toBe('WHERE')
+    expect(await top('BEGIN TRAN\nUPDATE dbo.T SET a = 1 WHERE b = 2\nco', 'co', goesOn)).toBe('COMMIT')
+    expect(await top('SELECT a FROM t WHERE b = 2\nth', 'th', goesOn)).toBe('THROW')
+    expect(await top('SELECT a FROM t WHERE b = 2\nex', 'ex', goesOn)).toBe('EXEC')
+    // What the statement may still take there goes before the statement keywords: a cursor FETCH's INTO before INSERT. Monaco
+    // scores an exact match above any prefix, so `in` stays IN.
+    expect(await top('FETCH NEXT FROM cur\nins', 'ins', { statementMayStart: true, lineKeywords: ['INTO'] })).toBe('INSERT')
+    expect(await top('FETCH NEXT FROM cur\nint', 'int', { statementMayStart: true, lineKeywords: ['INTO'] })).toBe('INTO')
+    // A line keyword goes ahead of a statement keyword the backend sorts first, even when the statement's head is no query.
+    expect(await top('CREATE TABLE #t (a int)\nSELECT a FROM t WHERE b = 1\nop', 'op', { statementMayStart: true, lineKeywords: ['OPTION'] })).toBe('OPTION')
+    expect(await top('SELECT a FROM t WHERE b = 1\nop', 'op', { statementMayStart: true })).toBe('OPEN')
+    expect(await top('BEGIN\nALTER TABLE dbo.T ADD c int NULL\nen', 'en', { statementMayStart: true })).toBe('END')
+    // At a table source a statement may start too: its clauses go before the statement keywords, its other followers after them.
+    const atSource = { statementMayStart: true, continuesQuery: true, nameFollowers: ['AS', 'CROSS', 'GROUP', 'WHERE', 'EXCEPT', 'WITH'] }
+    for (const [typed, expected] of [['wh', 'WHERE'], ['cr', 'CROSS JOIN'], ['gr', 'GROUP BY'], ['ex', 'EXEC']] as const) {
+      expect(await top('SELECT a FROM dbo.T\n' + typed, typed, atSource), typed).toBe(expected)
+    }
+    // A FROM that is no query's (`CREATE LOGIN [d\\u] FROM WINDOWS`) goes on with no clause: the statement keywords go first.
+    for (const [typed, expected] of [['wh', 'WHILE'], ['cr', 'CREATE'], ['gr', 'GRANT']] as const)
+      expect(await top('CREATE LOGIN [d\\u] FROM WINDOWS\n' + typed, typed, { ...atSource, continuesQuery: false }), typed).toBe(expected)
+    expect(await top('SELECT a FROM t ORDER BY a OFFSET 5 ROWS\nde', 'de', { statementMayStart: true, continuesQuery: true, lineKeywords: ['DESC'] })).toBe('DESC')
+    expect(await top('SELECT a FROM t ORDER BY a OFFSET 5 ROWS\nde', 'de', { statementMayStart: true, continuesQuery: true })).not.toBe('DESC')
+    // ASC and DESC come after a value only where the backend says one can follow (an ORDER BY, a key's columns).
+    expect(await top('SELECT a FROM t ORDER BY a de', 'de', { sortsFollow: true })).toBe('DESC')
+    expect(await top('CREATE INDEX ix ON dbo.T (a de', 'de', { sortsFollow: true })).toBe('DESC')
+    expect(await top('SELECT a FROM t WHERE x IN (1, 2 de', 'de')).not.toBe('DESC')
+    expect(await top('WITH c AS (SELECT 1 a) de', 'de')).toBe('DELETE')
+  })
+
+  it('keeps the word rather than accept a function or name after a finished value', async () => {
+    const f = await fixture(), tab = f.documents.create('after-value.sql', 'SELECT a FROM t WHERE x = 1 un', 'master')
+    const byLabel = (list: Monaco.languages.CompletionList, label: string) => list.suggestions.find(item => labelText(item.label) === label)!
+    const focus = (word: string, state: Partial<SuggestFocus> = {}): SuggestFocus => ({ word, manual: false, moved: false, ...state })
+    const range = { start: { line: 0, character: 28 }, end: { line: 0, character: 30 } }
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items: [
+      { label: 'UNICODE', kind: 3, sortText: '6001:UNICODE', textEdit: { range, newText: 'UNICODE' } },
+      { label: 'unit_price', kind: 5, sortText: '1001:unit_price', textEdit: { range, newText: '[unit_price]' } },
+      { label: 'UNION', kind: 14, sortText: '9001:UNION', textEdit: { range, newText: 'UNION' } }
+    ] } })
+    const list = await f.complete(tab.id, { lineNumber: 1, column: 31 } as Monaco.Position)
+    expect(list.suggestions.filter(s => !keepsTypedWord(s, focus('un'))).map(s => labelText(s.label))).toEqual(['UNION'])
+    // Arrowing to a function still accepts it.
+    expect(keepsTypedWord(byLabel(list, 'UNICODE'), focus('un', { moved: true }))).toBe(false)
+  })
+
+  it('accepts a listed keyword a whole word starts where only a few keywords can go', async () => {
+    const f = await fixture(), tab = f.documents.create('keywords-only.sql', 'CREATE TRIGGER tr ON dbo.T FOR in', 'master')
+    const range = { start: { line: 0, character: 31 }, end: { line: 0, character: 33 } }
+    const items = ['INSERT', 'UPDATE', 'DELETE'].map((label, index) => ({ label, kind: 14, sortText: `900${index}:${label}`, textEdit: { range, newText: label } }))
+    const focus = (word: string): SuggestFocus => ({ word, manual: false, moved: false })
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items, keywordsOnly: true } })
+    const only = await f.complete(tab.id, { lineNumber: 1, column: 34 } as Monaco.Position)
+    expect(only.suggestions.filter(s => !keepsTypedWord(s, focus('in'))).map(s => labelText(s.label))).toEqual(['INSERT'])
+    // Elsewhere IN is a whole keyword, which a longer one never replaces.
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items } })
+    const anywhere = await f.complete(tab.id, { lineNumber: 1, column: 34 } as Monaco.Position)
+    expect(anywhere.suggestions.filter(s => !keepsTypedWord(s, focus('in'))).map(s => labelText(s.label))).toEqual([])
+  })
+
+  it('reads the text before a word in one pass, however long a token in it', () => {
+    const names = { complete: new Set(['WHERE']), types: new Set<string>(), reserved: new Set(['WHERE']) }
+    for (const token of ['0x' + 'ab'.repeat(100_000), 'A'.repeat(200_000), '9'.repeat(200_000)]) {
+      const started = performance.now()
+      expect(valueEndBefore(`DECLARE @b VARBINARY(MAX) = ${token}\nSELECT a FROM t WHERE x = 1 `, names)).toBe('value')
+      expect(performance.now() - started).toBeLessThan(1000)
+    }
+  })
+
+  it('reads where a finished value ends before a word', () => {
+    const reserved = new Set(['SELECT', 'WHERE', 'AND', 'OR', 'TOP', 'INTERVAL', 'IS', 'NOT', 'NULL', 'BY', 'KEY', 'DISTINCT', 'AS', 'CREATE', 'BETWEEN', 'DEFAULT'])
+    const names = { complete: new Set([...reserved, 'DATE', 'YEAR', 'VALUE', 'STRUCT', 'NOCOUNT', 'REPLACE']), types: new Set(['DATE']), reserved }
+    for (const before of ['WHERE x ', 'WHERE x = 1 ', "WHERE x = 'a' ", 'WHERE f(x) ', 'SELECT [a] ', 'SELECT * ', 'SELECT a, * ', 'SELECT t.* ', 'WHERE x = NULL ',
+      'WHERE x = 1\n', 'WHERE x = 1 -- note\n', 'WHERE x = 1 /* note */ ', 'ORDER BY DATE ', 'ORDER BY o.key ', 'WHERE x = CURRENT_TIMESTAMP ', 'SELECT DISTINCT * ', 'WHERE a1 ',
+      'ORDER BY year ', 'GROUP BY a, year ', 'WHERE x = value ', 'EXTRACT(YEAR ', 'SELECT AS VALUE * ', 'SELECT AS STRUCT * ', 'WHERE x = $1.50 ', 'WHERE x BETWEEN year ', 'WHERE a = 1 OR value ', 'UPDATE t SET a = DEFAULT ', 'VALUES (1, DEFAULT '])
+      expect(valueEndBefore(before, names), before).toBe('value')
+    for (const before of ['WHERE x IS ', 'WHERE x IS NOT '])
+      expect(valueEndBefore(before, names), before).toBe('is')
+    for (const before of ['SELECT ', 'WHERE x = ', 'SELECT TOP 10 ', 'SELECT TOP (10) ', 'WHERE NOT ', 'SELECT a * ', 'x + INTERVAL 1 ', 'ORDER BY ', 'WHERE x', '', 'ORDER BY KEY ', 'WHERE x = /* a */ ',
+      'SELECT value * ', 'SELECT s.value * ', 'SET NOCOUNT ', 'CREATE OR REPLACE ', 'INSERT INTO t DEFAULT '])
+      expect(valueEndBefore(before, names), before).toBeUndefined()
+  })
+
+  it('keeps only the keywords that can open a name-only place, and only types where a type goes', async () => {
+    const f = await fixture(), tab = f.documents.create('openers.sql', 'MERGE x', 'master')
+    const range = { start: { line: 0, character: 6 }, end: { line: 0, character: 7 } }
+    const byLabel = (list: Monaco.languages.CompletionList, label: string) => list.suggestions.find(item => labelText(item.label) === label)!
+    const focus = (word: string): SuggestFocus => ({ word, manual: false, moved: false })
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, namesOnly: true, items: [
+      { label: '[IntoStage]', kind: 7, filterText: 'IntoStage', textEdit: { range, newText: '[IntoStage]' } },
+      { label: '[Orders]', kind: 7, filterText: 'Orders', textEdit: { range, newText: '[Orders]' } }
+    ] } })
+    const objects = await f.complete(tab.id, { lineNumber: 1, column: 8 } as Monaco.Position)
+    expect(keepsTypedWord(byLabel(objects, '[IntoStage]'), focus('INTO'))).toBe(true)
+    expect(keepsTypedWord(byLabel(objects, '[Orders]'), focus('order'))).toBe(false)
+    const types = f.documents.create('types.sql', 'DECLARE @x i', 'master')
+    const typeRange = { start: { line: 0, character: 11 }, end: { line: 0, character: 12 } }
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, typesOnly: true, items: [
+      { label: 'INT', kind: 25, textEdit: { range: typeRange, newText: 'INT' } },
+      { label: 'DATETIME2', kind: 25, textEdit: { range: typeRange, newText: 'DATETIME2' } }
+    ] } })
+    const typeList = await f.complete(types.id, { lineNumber: 1, column: 13 } as Monaco.Position)
+    expect(keepsTypedWord(byLabel(typeList, 'INT'), focus('in'))).toBe(false)
+    expect(keepsTypedWord(byLabel(typeList, 'DATETIME2'), focus('DATE'))).toBe(true)
+    // Elsewhere a word that is only a type's name does not stop the keyword it starts: `dec` accepts DECLARE.
+    const start = f.documents.create('start.sql', 'dec', 'master')
+    const startRange = { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items: [
+      { label: 'DECLARE', kind: 14, textEdit: { range: startRange, newText: 'DECLARE' } },
+      { label: 'DECIMAL_FN', kind: 3, textEdit: { range: startRange, newText: 'DECIMAL_FN' } }
+    ] } })
+    const statement = await f.complete(start.id, { lineNumber: 1, column: 4 } as Monaco.Position)
+    expect(keepsTypedWord(byLabel(statement, 'DECLARE'), focus('dec'))).toBe(false)
+    expect(keepsTypedWord(byLabel(statement, 'DECIMAL_FN'), focus('dec'))).toBe(true)
+  })
+
+  it('keeps no keyword-shaped prefix of a name where only a name can go or after a dot', async () => {
+    const f = await fixture(), tab = f.documents.create('names-only.sql', 'SELECT * FROM or', 'master')
+    const range = { start: { line: 0, character: 14 }, end: { line: 0, character: 16 } }
+    const byLabel = (list: Monaco.languages.CompletionList, label: string) => list.suggestions.find(item => labelText(item.label) === label)!
+    const focus = (word: string, state: Partial<SuggestFocus> = {}): SuggestFocus => ({ word, manual: false, moved: false, ...state })
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, namesOnly: true, items: [
+      { label: '[Orders]', kind: 7, filterText: 'Orders', textEdit: { range, newText: '[Orders]' } }
+    ] } })
+    const tables = await f.complete(tab.id, { lineNumber: 1, column: 17 } as Monaco.Position)
+    expect(keepsTypedWord(byLabel(tables, '[Orders]'), focus('or'))).toBe(false)
+    expect(keepsTypedWord(byLabel(tables, '[Orders]'), focus('order'))).toBe(false)
+    // A single letter is still taken for a name (`UPDATE o` goes on to `FROM dbo.Orders o`), except after a dot.
+    expect(keepsTypedWord(byLabel(tables, '[Orders]'), focus('o'))).toBe(true)
+    expect(keepsTypedWord(byLabel(tables, '[Orders]'), focus('o', { qualified: true }))).toBe(false)
+    // The site stays with a reused answer.
+    f.model(tab.id).applyEdits([{ range: { startLineNumber: 1, startColumn: 17, endLineNumber: 1, endColumn: 17 }, text: 'd' }])
+    const grown = await f.completion.provideCompletionItems(f.model(tab.id), { lineNumber: 1, column: 18 } as Monaco.Position, { triggerKind: 2 }, token()) as Monaco.languages.CompletionList
+    expect(keepsTypedWord(byLabel(grown, '[Orders]'), focus('ord'))).toBe(false)
+    expect(keepsTypedWord(byLabel(grown, '[Orders]'), focus('order'))).toBe(false)
+    // Without that site the same word reads as the keyword, unless it follows a dot.
+    const plain = f.documents.create('plain.sql', 'SELECT or', 'master')
+    const plainRange = { start: { line: 0, character: 7 }, end: { line: 0, character: 9 } }
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items: [
+      { label: '[OrderId]', kind: 5, filterText: 'OrderId', textEdit: { range: plainRange, newText: '[OrderId]' } }
+    ] } })
+    const columns = await f.complete(plain.id, { lineNumber: 1, column: 10 } as Monaco.Position)
+    expect(keepsTypedWord(byLabel(columns, '[OrderId]'), focus('order'))).toBe(true)
+    expect(keepsTypedWord(byLabel(columns, '[OrderId]'), focus('order', { qualified: true }))).toBe(false)
+    expect(keepsTypedWord(byLabel(columns, '[OrderId]'), focus('o'))).toBe(true)
+    expect(keepsTypedWord(byLabel(columns, '[OrderId]'), focus('o', { qualified: true }))).toBe(false)
+  })
+
+  it('lists no keyword or built-in function inside an open bracket', async () => {
+    const f = await fixture(), tab = f.documents.create('bracket-fn.sql', 'SELECT [x]', 'master')
+    const range = { start: { line: 0, character: 7 }, end: { line: 0, character: 9 } }
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items: [
+      { label: 'XACT_STATE', kind: 3, detail: 'Function · smallint', textEdit: { range, newText: 'XACT_STATE' } },
+      { label: '[dbo].[xfn]', kind: 3, textEdit: { range, newText: '[dbo].[xfn]' } },
+      { label: '[xcol]', kind: 5, textEdit: { range, newText: '[xcol]' } }
+    ] } })
+    const list = await f.complete(tab.id, { lineNumber: 1, column: 10 } as Monaco.Position)
+    expect(list.suggestions.map(item => labelText(item.label))).toEqual(['[dbo].[xfn]', '[xcol]'])
+    // A user function is still listed inside a double quote, where it is inserted bracketed.
+    const quotedTab = f.documents.create('quote-fn.sql', 'SELECT "x"', 'master')
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: false, items: [
+      { label: 'XACT_STATE', kind: 3, textEdit: { range, newText: 'XACT_STATE' } },
+      { label: '[dbo].[xfn]', kind: 3, textEdit: { range, newText: '[dbo].[xfn]' } }
+    ] } })
+    const inQuotes = await f.complete(quotedTab.id, { lineNumber: 1, column: 10 } as Monaco.Position)
+    expect(inQuotes.suggestions.map(item => labelText(item.label))).toEqual(['[dbo].[xfn]'])
   })
 
   it('re-ranks a complete answer as the word grows, without asking the backend again', async () => {

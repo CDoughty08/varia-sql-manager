@@ -1,10 +1,9 @@
 using Varia.Ssis.Core.Expressions;
 using Varia.Ssis.Runner;
 
-SsisCodePages.EnsureRegistered();
-
 if (args.Length >= 1 && string.Equals(args[0], "--rpc", StringComparison.Ordinal))
 {
+    SsisCodePages.EnsureRegistered();
     // Stdout carries Protocol v2 frames only: redirect Console.Out to stderr and detach Console.In before opening raw stdio.
     var input = Console.OpenStandardInput();
     var output = Console.OpenStandardOutput();

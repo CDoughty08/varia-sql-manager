@@ -32,7 +32,7 @@ describe('backend restore', () => {
     expect(packageDownloads(runnerProject).filter(name => runtimePack.test(name))).toEqual([])
     expect(packageDownloads(remoteHostProject).filter(name => runtimePack.test(name))).toEqual([])
   }, 120_000)
-  it('still downloads the target runtime and ReadyToRun compiler for Varia.Backend, and runtime (no Crossgen2) for IL-only ScriptLangHost and Ssis.Runner', () => {
+  it('still downloads the target runtime and ReadyToRun compiler for Varia.Backend and Varia.Ssis.Runner, and runtime (no Crossgen2) for IL-only ScriptLangHost', () => {
     const backendDownloads = packageDownloads(backendProject, '-p:RuntimeIdentifier=linux-x64', '-p:SelfContained=true')
     expect(backendDownloads).toContain('Microsoft.NETCore.App.Runtime.linux-x64')
     expect(backendDownloads.some(name => name.startsWith('Microsoft.NETCore.App.Crossgen2.'))).toBe(true)
@@ -43,7 +43,7 @@ describe('backend restore', () => {
 
     const runnerDownloads = packageDownloads(runnerProject, '-p:RuntimeIdentifier=linux-x64', '-p:SelfContained=true')
     expect(runnerDownloads).toContain('Microsoft.NETCore.App.Runtime.linux-x64')
-    expect(runnerDownloads.some(name => name.startsWith('Microsoft.NETCore.App.Crossgen2.'))).toBe(false)
+    expect(runnerDownloads.some(name => name.startsWith('Microsoft.NETCore.App.Crossgen2.'))).toBe(true)
   }, 120_000)
   it('keeps all co-located lock files\' RID sections in step with their projects, so locked RID-specific publishes stay valid', () => {
     const backendRids = /<RuntimeIdentifiers>([^<]+)<\/RuntimeIdentifiers>/.exec(readFileSync(backendProject, 'utf8'))?.[1].split(';')

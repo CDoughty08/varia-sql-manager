@@ -1,7 +1,7 @@
 import type { SsisExecutionEvent } from '../../../../shared/ssis-studio/execution'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../../../shared/ssis-studio/contracts'
 import type { SsisWinFormsActiveSession } from '../../../../shared/ssis-studio/winforms'
-import { applyRemoteWinFormsEvent } from '../RemoteWinFormsModal'
+import { applyRemoteWinFormsEvent, bootstrapRemoteWinFormsSessionFromEvent } from '../RemoteWinFormsModal'
 import type { SsisExecutionEventReducer } from './execution-reducer'
 import type { SsisStudioConfirmApi, SsisStudioSnapshot } from './types'
 
@@ -124,7 +124,12 @@ export function subscribeSsisStudioApiEvents(
     unsubs.push(ssis.onRemoteWinFormsEvent(event => {
       if (handlers.isDisposed()) return
       const cur = handlers.getSnapshot().remoteWinFormsSession
-      if (cur) handlers.patch({ remoteWinFormsSession: applyRemoteWinFormsEvent(cur, event) })
+      if (!cur) {
+        const bootstrapped = bootstrapRemoteWinFormsSessionFromEvent(event)
+        if (bootstrapped) handlers.patch({ remoteWinFormsSession: bootstrapped })
+        return
+      }
+      handlers.patch({ remoteWinFormsSession: applyRemoteWinFormsEvent(cur, event) })
     }))
   }
   return unsubs

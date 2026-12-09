@@ -35,10 +35,10 @@ win:
     - from: artifacts/ssis-host
       to: ssis-host
       filter: ['Varia.SsisHost.exe', 'Varia.SsisHost.exe.config']
-    # Runtime window/taskbar icon for main, popout and dialog BrowserWindows (src/main/window-icon.ts).
-    - from: build
+    # High-res 256x256 PNG runtime window/taskbar icon for main, popout and dialog BrowserWindows (src/main/window-icon.ts).
+    - from: build/icons
       to: icons
-      filter: ['icon.ico']
+      filter: ['256x256.png']
 nsis:
   oneClick: false
   perMachine: false

@@ -42,13 +42,29 @@ public sealed class CopyColumnOperator : IPipelineOperator
             cancellationToken.ThrowIfCancellationRequested();
             if (inBatch.RowCount == 0 && !inBatch.EndOfRowset) continue;
 
-            var outBatch = new PipelineBatch(outSchema, Math.Max(1, inBatch.RowCount));
-            for (var r = 0; r < inBatch.RowCount; r++)
+            var rowCount = inBatch.RowCount;
+            var outCols = new PipelineColumnBuffer[outSchema.Count];
+            for (var c = 0; c < outSchema.Count; c++)
             {
-                outBatch.AppendRowCopy(inBatch, r, colMap);
-                totalRows++;
+                var srcOrd = colMap[c];
+                if (srcOrd >= 0 && srcOrd < inBatch.Columns.Length && inBatch.Columns[srcOrd].Column.DataType.Equals(outSchema[c].DataType))
+                {
+                    outCols[c] = inBatch.Columns[srcOrd].ShareAs(outSchema[c]);
+                }
+                else
+                {
+                    var buf = new PipelineColumnBuffer(outSchema[c], Math.Max(1, rowCount));
+                    if (srcOrd >= 0 && srcOrd < inBatch.Columns.Length && rowCount > 0)
+                    {
+                        buf.CopyRangeFrom(0, inBatch.Columns[srcOrd], 0, rowCount);
+                    }
+                    outCols[c] = buf;
+                }
             }
+            var outBatch = new PipelineBatch(outSchema, outCols, Math.Max(1, rowCount), rowCount, 0);
+            outBatch.RecomputeEstimatedBytes();
             outBatch.EndOfRowset = inBatch.EndOfRowset;
+            totalRows += rowCount;
             await primaryOut.WriteBatchAsync(outBatch, cancellationToken).ConfigureAwait(false);
         }
 

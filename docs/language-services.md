@@ -15,8 +15,113 @@ separate installation, path setting, or first-launch download.
 - **Completion.** **Ctrl+Space**, or a provider trigger character such as `.` (and `` ` `` in GoogleSQL). Suggestions use the query tab's
   connection and database; switching tabs does not change another editor's pending request. Suggestions show the identifier
   name with right-aligned kind/type metadata, with document-word suggestions (`wordBasedSuggestions`) disabled so comments and
-  unrelated words never pollute SQL lists. Accept suggestions with **Tab** or click; **Enter** inserts a newline so short
-  table aliases (such as `t`) are never hijacked by clause keywords.
+  unrelated words never pollute SQL lists. Accept suggestions with **Tab**, **Enter** or click. In a list that opened as
+  you typed, Enter starts a new line instead when accepting would not just finish the word you are typing:
+  - the highlighted suggestion is the typed word but for case or brackets (a typed `total` stays `total` rather than
+    becoming `[Total]`, and a typed `select` stays `select`; a function's parentheses, a qualified name and quotes the name needs, such as `[User]` for a
+    typed `user`, are still inserted; BigQuery matches dataset and table names case-sensitively, so there only the same
+    case counts);
+  - the highlighted suggestion does not start with the typed word: a fuzzy match is a guess at another word, so
+    `SET NOCOUNT ON` never becomes `OBJECT_NAME`, nor `BEGIN TRAN` `TRUNCATE` or `SELECT name` `DB_NAME`;
+  - the typed word is already a whole keyword or type and the suggestion is not that keyword continued by more keywords,
+    so `END TRY` never becomes `TRY_CAST`, a column's `DATE` `DATEADD`, nor `WITH` `WITH (NOLOCK)`, while `GROUP` still
+    accepts `GROUP BY`. Where only an object's or member's name can go (after a dot; after `FROM`, `JOIN`, `UPDATE`,
+    `DELETE`, `INTO`, `MERGE`, `EXEC` and the like; a database after `USE`; an insert's column list), such a word is the
+    start of a name, so `t.order` accepts `OrderId`, except a keyword that can come first there (`MERGE INTO`,
+    `DELETE FROM`, `UPDATE TOP`, `FROM OPENJSON`; in BigQuery also `CREATE TABLE IF` and `FROM UNNEST`). Where only a
+    data type goes (`DECLARE`, `CAST`, `CONVERT`, a routine's parameter, a column's type in a table definition,
+    `ALTER TABLE ... ADD` or `ALTER COLUMN`, `OPENJSON ... WITH`, a function's `RETURNS`; in BigQuery also `ADD COLUMN`,
+    `SET DATA TYPE`, `ARRAY<...>` and `STRUCT<...>` fields), only a type's name is whole, so `DECLARE @x in` accepts `INT`;
+    elsewhere a word that is only a type's name does not stop a keyword it starts, so `dec` accepts `DECLARE`;
+  - the typed word is a single letter, except after a dot: it is most likely a name or alias (`SELECT a, b, c` never
+    becomes `COUNT`, nor `UPDATE o` a table whose name starts with `o`);
+  - nothing is typed yet, except just after a dot (a closing backtick never accepts the list's first item);
+  - the typed word may be a new name and you have not moved through the list, so `FROM dbo.Orders o` never becomes
+    `ORDER BY`. New names go after a table or a `MERGE`/`USING` source, after `AS`, after a select item, after `DECLARE`,
+    as a CTE's name and as a table definition's column, including one added by `ALTER TABLE ... ADD` (in BigQuery, after a
+    table, after a select item, as a table definition's column or one after `ADD COLUMN`, as a routine's parameter,
+    after `RENAME ... TO` and as an option's name in `OPTIONS(`). A single
+    letter is always taken for a name; a longer word that starts a keyword which can follow there, or a reserved
+    keyword, is not, and Enter then accepts only such a keyword (`wh` accepts `WHERE` but not `WHEN`; after a table,
+    `gro` accepts `GROUP BY`). A word in closed brackets or backticks is always a name;
+  - the typed word follows a finished value (a name, a literal, a closing parenthesis, `NULL`), where only a keyword can
+    come next, and the suggestion is a function or a name: `WHERE x = 1 un` never becomes `UNICODE`, nor
+    `OFFSET 5 ro` `ROW_NUMBER`. After `IS` only `NULL`, `NOT`, `TRUE`, `FALSE`, `UNKNOWN` and `DISTINCT` are accepted.
+
+  The keywords Enter would accept are ranked first among equally good matches: at a new-name site the ones that can follow
+  (`fr` highlights `FROM`, not `FROM_BASE32()`), anywhere a keyword whose first word is typed (`GROUP` highlights
+  `GROUP BY`, not `GROUPING`), and after a finished operand, once two letters are typed, a keyword that can come next
+  (`IS nul` highlights `NULL`, not `NULLIF`; `ORDER BY a de` highlights `DESC`; `SET a = 1 wh` highlights `WHERE`, not
+  `WHEN`; `ASC` and `DESC` only in an `ORDER BY` at the word's parenthesis level or in a key's or index's column list).
+  Inside a `CASE` open at the word's level its own words go first after a value (`CASE WHEN a = 1 THEN 1 wh` highlights
+  `WHEN`), and `WHEN` right after `CASE`; where an operand starts they keep their place, so `CASE WHEN EN` can still be a
+  column. At a `MERGE`'s top level `WHEN` goes first. What is open is read from the editor's own tokens, so strings,
+  comments and subqueries do not confuse it. A word that is a keyword but not reserved counts as a finished value where an
+  expression starts (`ORDER BY year de` highlights `DESC`). In SQL Server editors a word that starts its line after a
+  finished statement (a value, `DESC`, `COMMIT`, `BEGIN TRAN`, `SET NOCOUNT ON`, `RETURN`, `DEFAULT VALUES`,
+  `ON DELETE CASCADE`, a label, but not `TOP 10` or `OFFSET (@p - 1) * @s`) may begin the next one, as T-SQL's semicolon is optional,
+  so statement keywords are listed and ranked there (`WHERE x = 1` then `se` on a new line highlights `SELECT`, not
+  `SERVERPROPERTY`); while a query or DML statement may go on, its clauses rank ahead of them (`gr` highlights `GROUP BY`,
+  not `GRANT`) and its other keywords after them (`co` highlights `COMMIT`, not `COLLATE`; `ex` highlights `EXEC`, not
+  `EXCEPT`), and outside one they rank first
+  (`IF @x = 1` then `be` highlights `BEGIN`). Statement keywords are also listed after a module's `AS`
+  (`CREATE PROCEDURE dbo.p AS`, a trigger's, `WITH EXECUTE AS OWNER AS`), but not inside a view's or an inline function's
+  query, which no statement can follow. A statement that ends in a keyword (`TO public`,
+  `REPEATABLE READ`, `CHECK_POLICY = OFF`, `REVERT`) lets the next line start one too, and so does a finished table source or column definition (`FROM dbo.T⏎in` still ranks
+  `INNER JOIN` first). BigQuery needs a semicolon between statements, so there a new line continues the
+  statement. Where an expression starts (`SELECT co`), functions keep their place.
+
+  Some places take only a few keywords, and only those are listed: a column's options after its type in a table
+  definition (`NULL`, `NOT NULL`, `DEFAULT`, `IDENTITY`, `PRIMARY KEY` and the like in SQL Server, so `a INT nu` accepts
+  `NULL`, never `NULLIF`; `NOT NULL`, `DEFAULT`, `OPTIONS`, `COLLATE`, `PRIMARY KEY` and `REFERENCES` in BigQuery),
+  `NULL`, `NOT NULL`, `COLLATE` and `SPARSE` after `ALTER COLUMN`'s type, `DEFAULT` after a BigQuery `DECLARE`'s type,
+  a MERGE's actions after `WHEN [NOT] MATCHED ... THEN`, a DML trigger's events after `FOR`, `AFTER` or `INSTEAD OF`,
+  `ROWS` and `ROW` after `OFFSET`'s or `FETCH`'s count (an expression too), then `FETCH`, `NEXT` and `ONLY`, a cursor
+  `FETCH`'s direction, a session option and its values (`SET NOCOUNT of` accepts `OFF`), an isolation level, a database
+  option after `ALTER DATABASE db SET` and `ON` or `OFF` after one, a scoped configuration's options and values, a login's or a user's options after `WITH` or a comma, a `SET` list's next switch, statistics' options after `WITH`,
+  an event notification's scope after its `ON`, a permission after `GRANT`, `DENY` or `REVOKE` (`CREATE TABLE` and `VIEW DATABASE STATE` too), a
+  securable's class after its `ON` and `TO` after its object, `ALL` after `ENABLE TRIGGER`, a query hint in
+  `OPTION (`, `SELECT` after a cursor's `FOR`, a window frame's words after `ROWS` or `RANGE` (`BETWEEN`,
+  `UNBOUNDED PRECEDING`, `CURRENT ROW`), a foreign
+  key's `DELETE` and `UPDATE` after its `ON` and its actions after them (`CASCADE`, `NO ACTION`, `SET NULL`,
+  `SET DEFAULT`, and `NULL` or `DEFAULT` after `SET`), `SELECT` after `UNION`, `EXCEPT` or `INTERSECT`, `INTO` after a cursor's `FETCH ... FROM c`, an
+  INSERT's sources (`VALUES`, `SELECT`, `DEFAULT VALUES`, `EXEC`) after its target, hint, column list or `OUTPUT` clause
+  (only `VALUES` and `DEFAULT VALUES` in a MERGE), and in BigQuery
+  `REFERENCES` after a foreign key's columns and `ENFORCED` or `NOT ENFORCED` after a primary key or a referenced table's columns. After `FETCH ... FROM c` or
+  `OFFSET 5 ROWS` a new line lists those words with the statement keywords and ranks them first (`int` accepts `INTO`;
+  `in` stays `IN`, which an exact match always wins), `ROWS` and `RANGE` rank first after a window's `ORDER BY` item, and `OPTION` and `FOR` on a new line after a finished
+  query clause, `OPTION` alone after an UPDATE's, DELETE's or MERGE's (`⏎op` highlights `OPTION`, not `OPEN`; one letter
+  still ranks `FROM` and `ORDER BY` first, and none of these are listed inside an open `CASE`). An index's, a trigger's or
+  statistics' `ON` lists tables, not functions, a database trigger's or event notification's events follow its `ON DATABASE`, and `WHERE` ranks
+  first on the line after an index's columns. Where only a name can go but no catalogue
+  lists one (a cursor after `OPEN`, `CLOSE`, `DEALLOCATE`, `DECLARE` or `FETCH ... FROM`, a label after `GOTO`, a
+  transaction's name, a principal after `TO`, `AUTHORIZATION` or `ADD MEMBER`, the schema, database, role, user, login, view,
+  procedure, function, trigger, index, queue or statistics a `CREATE`, `ALTER` or `DROP` names, `BACKUP DATABASE`, `DROP COLUMN`, a
+  `GRANT`'s column list, and each later name of such a list, `DROP TABLE`'s and `ENABLE TRIGGER`'s too; in BigQuery a schema, a dropped or altered column and a `LEAVE`, `CONTINUE`, `ITERATE` or `BREAK` label), nothing is
+  listed, so Enter starts a new line. At such a place a word is a listed keyword's start even when
+  it spells another keyword (`FOR in` accepts `INSERT`). `TABLE` is listed with the types after `DECLARE @t`, a function's
+  `RETURNS @t` and an inline function's `RETURNS`. The set operators are listed only after a finished value in a SELECT at the word's own level, and `SELECT` after
+  `IN (` or `EXISTS (` ahead of the functions it shares a start with.
+  Each keystroke is judged at once, even while the list still shows the previous answer.
+
+  Names compare without regard to case in SQL Server editors, as under the default collations; under a case-sensitive
+  collation a typed `orders` still keeps its spelling over a listed `Orders`.
+
+  A word that starts a longer name is still ambiguous: a typed `id` accepts a highlighted `IDENT_CURRENT` when no `id`
+  column is listed, and in BigQuery a function's name typed in full (`count`) accepts it with its parentheses. Press Esc
+  first, or Tab or the arrow keys to choose deliberately. These rules belong to the SQL and BigQuery editors; Monaco
+  editors for other languages (an SSIS Script Task's C#, JSON and XML fields) follow Monaco's own Smart, which accepts
+  unless the suggestion is exactly the typed word.
+
+  Inside an unclosed bracket, double quote or backtick (`[Tot` before an auto-closed `]`), Enter always accepts, so the
+  name is completed and the caret steps past the closing quote instead of a new line splitting it; only names are listed
+  there, never keywords or built-in functions.
+
+  Enter accepts a suggestion you arrow to, and any suggestion in a list opened with **Ctrl+Space**; Tab always accepts.
+  The renderer decides this against the word as it is when the suggestion is highlighted, from the place the language
+  service reported (where a new name may go, and the keywords that can follow there), so it needs no extra request per
+  keystroke. **Accept IntelliSense suggestion on Enter** (Tools › Options › Text Editor › Monaco Advanced) is Smart by
+  default; On makes Enter always accept, Off leaves it for new lines.
 - **Exact matches first.** A name that matches the typed word exactly, ignoring case and quoting (brackets or backticks),
   is listed and selected first, above names that merely start with it, fuzzy matches and system objects. Monaco's own
   scoring would otherwise prefer a prefix in the typed case (`orders` would rank `orders_archive` or a lower-case
