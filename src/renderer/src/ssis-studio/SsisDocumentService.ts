@@ -151,12 +151,13 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     if (next) this.publish({ ...snap, documents: next })
   }
 
-  setPinned(id: string, pinned: boolean): void {
+  setPinned(id: string, pinned: boolean): boolean {
     const snap = this.getSnapshot()
     const idx = snap.documents.findIndex(d => d.id === id)
-    if (idx < 0 || snap.documents[idx]!.pinned === pinned) return
+    if (idx < 0 || snap.documents[idx]!.pinned === pinned) return false
     const updated = snap.documents.map(d => d.id === id ? { ...d, pinned } : d)
     this.publish({ ...snap, documents: updated })
+    return true
   }
 
   private upsertDocument(doc: SsisDocument, activateDoc = true): SsisDocument {
@@ -190,6 +191,7 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     readonly solutionId?: string
     readonly initialSubTab?: PackageSubTab
     readonly navigationRequest?: SsisPackageNavigationRequest
+    readonly activate?: boolean
   }): SsisDocument {
     this.packages.ensure(input.id, input.name, input.projectId, input.initialSubTab)
     const doc = this.upsertDocument({
@@ -203,12 +205,14 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       dirty: false,
       ...(input.initialSubTab ? { initialSubTab: input.initialSubTab } : {}),
       ...(input.navigationRequest ? { navigationRequest: input.navigationRequest } : {})
-    })
-    this.variables.followActivePackage({
-      ...(input.projectId ? { projectId: input.projectId } : {}),
-      packageId: input.id,
-      packageName: input.name
-    })
+    }, input.activate ?? true)
+    if (input.activate !== false) {
+      this.variables.followActivePackage({
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+        packageId: input.id,
+        packageName: input.name
+      })
+    }
     return doc
   }
 
@@ -479,6 +483,11 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
     }
     disposeSsisStoreEntryForDocument(latest, this)
     this.publish({ ...snap, documents: nextDocs, activeId: nextActive })
+    if (latest.kind === 'package' && latest.packageId) {
+      this.deps.ssisStudio.closePackage?.(latest.packageId)
+    } else if (latest.kind === 'semanticDiff' && !nextDocs.some(d => d.kind === 'semanticDiff')) {
+      this.deps.ssisStudio.closeSemanticDiff?.()
+    }
 
     if (nextActive) {
       const activeDoc = nextDocs.find(d => d.id === nextActive)
@@ -498,6 +507,10 @@ export class SsisDocumentService extends SnapshotStore<SsisDocumentSnapshot> imp
       if (!await this.close(id, options)) return false
     }
     return true
+  }
+
+  closeIds(ids: readonly string[], options?: { readonly force?: boolean }): Promise<boolean> {
+    return this.closeMany(ids, options)
   }
 
   closeOthers(keepId: string): Promise<boolean> {

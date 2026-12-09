@@ -1,0 +1,333 @@
+import { useMemo, useState } from 'react'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import Icon from '../Icon'
+import ConnectionManagersTray from './ConnectionManagersTray'
+import { sortSsisByName } from './sort'
+import TrustBanner from './TrustBanner'
+
+export interface SolutionOverviewTabProps {
+  readonly statusNotice: string
+  readonly onDismissNotice: () => void
+  readonly onCloseSolution: () => void
+  readonly onLoadProject: (projectId: string) => void
+  readonly onUnloadProject: (projectId: string) => void
+  readonly onOpenUnlockModal: (projectId: string) => void
+  readonly onSetStartupProject: (projectId: string) => void
+  readonly onTrustWorkspace: (projectId?: string) => void
+  readonly onManageVault: () => void
+  readonly onOpenProjectParams: (projectId: string) => void
+  readonly onOpenEnvMatrix: (projectId: string) => void
+  readonly onOpenConnections: (projectId?: string) => void
+  readonly onOpenPackageVariables: (projectId: string | undefined, packageId: string, packageName: string) => void
+  readonly onOpenPackage: (pkg: { readonly id: string; readonly name: string; readonly projectId?: string }) => void
+  readonly onOpenDeployModal: (projectId?: string) => void
+  readonly onOpenSemanticDiff: (target?: { readonly projectId?: string; readonly packageId?: string; readonly relativePath?: string }) => void
+}
+
+function formatTargetVersion(version: string): string {
+  if (version === 'SQLServer2019') return 'SQL 2019'
+  if (version === 'SQLServer2022') return 'SQL 2022'
+  if (version === 'SQLServer2025') return 'SQL 2025'
+  return version
+}
+
+/**
+ * Normal closeable Solution Overview document tab inside `WorkbenchEditorArea`,
+ * pairing solution summary & project cards with a collapsible `ConnectionManagersTray`.
+ */
+export default function SolutionOverviewTab({
+  statusNotice,
+  onDismissNotice,
+  onCloseSolution,
+  onLoadProject,
+  onUnloadProject,
+  onOpenUnlockModal,
+  onSetStartupProject,
+  onTrustWorkspace,
+  onManageVault,
+  onOpenProjectParams,
+  onOpenEnvMatrix,
+  onOpenConnections,
+  onOpenPackageVariables,
+  onOpenPackage,
+  onOpenDeployModal,
+  onOpenSemanticDiff
+}: SolutionOverviewTabProps) {
+  const { platform, ssisStudio } = useWorkbench()
+  const workspace = useServiceSelector(ssisStudio, s => s.workspace)
+  const busy = useServiceSelector(ssisStudio, s => s.busy)
+  const connectionsByProject = useServiceSelector(ssisStudio, s => s.connectionsByProject)
+  const connectionsLoading = useServiceSelector(ssisStudio, s => s.connectionsLoading)
+  const testResults = useServiceSelector(ssisStudio, s => s.testResults)
+  const testingConnectionIds = useServiceSelector(ssisStudio, s => s.testingConnectionIds)
+  const extensions = useServiceSelector(ssisStudio, s => s.extensions)
+  const [trayCollapsed, setTrayCollapsed] = useState(false)
+
+  const lockedCount = workspace.projects.filter(p => p.state === 'locked').length
+  const loadedCount = workspace.projects.filter(p => p.state === 'loaded').length
+  const vaultedCount = workspace.projects.filter(p => p.vaultUnlocked).length
+
+  const activeProjId = ssisStudio.activeProjectId()
+  const activeProject = workspace.projects.find(p => p.id === activeProjId)
+    ?? workspace.projects.find(p => p.state === 'loaded')
+    ?? workspace.projects[0]
+  const isStandalone = workspace.kind === 'standalone'
+  const showActiveProjectLabel = !isStandalone && workspace.projects.length > 1 ? activeProject?.name : undefined
+  const connectionProjectId = isStandalone
+    ? (workspace.standalonePackage?.id ?? workspace.solutionId ?? '')
+    : (activeProject?.id ?? '')
+  const connections = connectionProjectId ? (connectionsByProject[connectionProjectId] ?? []) : []
+  const testingSet = useMemo(() => new Set(testingConnectionIds), [testingConnectionIds])
+  const projectTrusted = isStandalone ? workspace.trusted : (activeProject?.trusted ?? workspace.trusted)
+
+  return <div className="ssis-center-stack">
+    <div className="ssis-center-main">
+      <main className="ssis-start-page ssis-workspace-overview" aria-label="SSIS Solution Overview">
+        <div className="ssis-start-inner">
+          <header className="ssis-overview-header">
+            <div className="ssis-start-hero">
+              <div className="ssis-start-hero-icon" aria-hidden="true">
+                <Icon name={workspace.kind === 'standalone' ? 'file-code' : workspace.kind === 'project' ? 'ssis-package' : 'ssis-solution'} />
+              </div>
+              <div className="ssis-start-hero-copy">
+                <div className="ssis-overview-title-row">
+                  <h1>{workspace.name}</h1>
+                  <span className={`ssis-pill ${workspace.trusted ? 'ok' : 'warn'}`}>
+                    <Icon name={workspace.trusted ? 'workspace-trusted' : 'warning'} />
+                    <span>{workspace.trusted ? 'Trusted Workspace' : 'Restricted Mode'}</span>
+                  </span>
+                  {workspace.format && <span className="ssis-pill neutral">.{workspace.format}</span>}
+                </div>
+                <p className="ssis-overview-location">{workspace.displayLocation}</p>
+              </div>
+            </div>
+            <div className="ssis-overview-actions">
+              {workspace.kind === 'solution' && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => ssisStudio.openNewProjectModal('addToSolution')}>
+                <Icon name="add" />
+                <span>Add Project…</span>
+              </button>}
+              {loadedCount > 0 && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => ssisStudio.openSearchDock({ mode: 'search' })}>
+                <Icon name="search" />
+                <span>Find in Solution</span>
+              </button>}
+              <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onOpenSemanticDiff()}>
+                <Icon name="git-compare" />
+                <span>Git Diff…</span>
+              </button>
+              {loadedCount > 0 && <button type="button" className="ui-button primary" disabled={busy} onClick={() => onOpenDeployModal()}>
+                <Icon name="ssis-deploy" />
+                <span>Build &amp; Deploy…</span>
+              </button>}
+              <button type="button" className="ui-button" data-control-variant="secondary" onClick={onManageVault}>
+                <Icon name="key" />
+                <span>Saved Passwords</span>
+              </button>
+              <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => ssisStudio.openRemoteHostsModal()}>
+                <Icon name="remote" />
+                <span>Remote Execution Hosts…</span>
+              </button>
+              <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => ssisStudio.openPluginsModal()}>
+                <Icon name="package" />
+                <span>Plugins…</span>
+              </button>
+              <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onCloseSolution}>
+                <Icon name="close" />
+                <span>Close Solution</span>
+              </button>
+            </div>
+          </header>
+
+          {!workspace.trusted && <TrustBanner
+            folderLabel={workspace.name}
+            busy={busy}
+            onTrust={() => onTrustWorkspace()}
+          />}
+
+          {statusNotice && <div className="ssis-start-notice" role="status">
+            <Icon name="info" />
+            <span>{statusNotice}</span>
+            <button type="button" className="ui-button icon-button ssis-notice-dismiss" aria-label="Dismiss notice" onClick={onDismissNotice}>
+              <Icon name="close" />
+            </button>
+          </div>}
+
+          <section className="ssis-overview-metrics" aria-label="Solution summary">
+            <div className="ssis-metric-card">
+              <span className="ssis-metric-label">Projects</span>
+              <strong className="ssis-metric-value">{workspace.projects.length}</strong>
+              <span className="ssis-metric-sub">{loadedCount} loaded · {lockedCount} locked</span>
+            </div>
+            <div className="ssis-metric-card">
+              <span className="ssis-metric-label">Vault Auto-Unlock</span>
+              <strong className="ssis-metric-value">{vaultedCount}</strong>
+              <span className="ssis-metric-sub">{workspace.vaultAvailable ? 'OS credential store active' : 'Session memory only'}</span>
+            </div>
+            <div className="ssis-metric-card">
+              <span className="ssis-metric-label">Workspace Trust</span>
+              <strong className="ssis-metric-value">{workspace.trusted ? 'Trusted' : 'Restricted'}</strong>
+              <span className="ssis-metric-sub">{workspace.trusted ? 'Build, scripts & runs allowed' : 'Metadata-only inspection'}</span>
+            </div>
+            <div className="ssis-metric-card">
+              <span className="ssis-metric-label">Runtime Host</span>
+              <strong className="ssis-metric-value">{platform === 'win32' ? workspace.hostState.status : 'Core'}</strong>
+              <span className="ssis-metric-sub">{platform === 'win32' ? 'Varia.SsisHost (net48 x64)' : 'Varia.Ssis.Core (net11)'}</span>
+            </div>
+          </section>
+
+          {workspace.kind === 'standalone' && workspace.standalonePackage ? <section className="ssis-start-section" aria-label="Standalone package">
+            <div className="ssis-section-header">
+              <h2>Standalone Package</h2>
+            </div>
+            <div className="ssis-project-cards">
+              <article className="ssis-project-card">
+                <div className="ssis-project-card-top">
+                  <Icon name="ssis-package" />
+                  <strong>{workspace.standalonePackage.name}</strong>
+                  <span className="ssis-pill info">{workspace.standalonePackage.protectionLevel}</span>
+                </div>
+                <p className="ssis-project-card-meta">
+                  {workspace.standalonePackage.executableCount} control flow executables · {workspace.standalonePackage.hasLayoutSidecar ? 'Has .varia.json sidecar' : 'Canonical XML layout'}
+                </p>
+                <div className="ssis-project-card-actions">
+                  <button type="button" className="ui-button primary" onClick={() => onOpenPackage({ id: workspace.standalonePackage!.id, name: workspace.standalonePackage!.name })}>
+                    <Icon name="ssis-controlflow" />
+                    <span>Open Control Flow Designer</span>
+                  </button>
+                  <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => onOpenPackageVariables(undefined, workspace.standalonePackage!.id, workspace.standalonePackage!.name)}>
+                    <Icon name="ssis-expression" />
+                    <span>Variables</span>
+                  </button>
+                  <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => onOpenConnections(connectionProjectId || undefined)}>
+                    <Icon name="plug" />
+                    <span>Connection Managers</span>
+                  </button>
+                </div>
+              </article>
+            </div>
+          </section> : <section className="ssis-start-section" aria-label="Projects in solution">
+            <div className="ssis-section-header">
+              <h2>Solution Projects</h2>
+            </div>
+            <div className="ssis-project-cards">
+              {sortSsisByName(workspace.projects).map(project => <article key={project.id} className={`ssis-project-card state-${project.state}`}>
+                <div className="ssis-project-card-top">
+                  <span className={`ssis-tree-ico state-${project.state}`} aria-hidden="true">
+                    <Icon name={project.state === 'locked' ? 'lock' : project.state === 'unloaded' ? 'circle-slash' : project.state === 'error' ? 'warning' : 'ssis-package'} />
+                  </span>
+                  <strong>{project.name}</strong>
+                  {project.startup && <span className="ssis-pill accent">Startup</span>}
+                  {project.vaultUnlocked && project.state === 'loaded' && <span className="ssis-pill ok"><Icon name="key" />Vault</span>}
+                  {project.state === 'locked' && <span className="ssis-pill warn"><Icon name="lock" />Locked</span>}
+                  {project.state === 'unloaded' && <span className="ssis-pill neutral">Unloaded</span>}
+                  {project.state === 'loaded' && !project.vaultUnlocked && <span className="ssis-pill info">Loaded</span>}
+                  <span className="ssis-pill neutral">{formatTargetVersion(project.targetServerVersion)}</span>
+                </div>
+                <p className="ssis-project-card-meta">
+                  {project.deploymentModel} model · {project.protectionLevel}
+                  {project.state === 'loaded'
+                    ? ` · ${project.packages.length} ${project.packages.length === 1 ? 'package' : 'packages'} · ${project.connectionManagers.length} ${project.connectionManagers.length === 1 ? 'connection' : 'connections'} · ${project.projectParamCount} ${project.projectParamCount === 1 ? 'param' : 'params'}`
+                    : ''}
+                </p>
+                {project.error && <p className="ssis-project-card-error">{project.error}</p>}
+                <div className="ssis-project-card-actions">
+                  {project.state === 'locked' && <button type="button" className="ui-button primary" disabled={busy} onClick={() => onOpenUnlockModal(project.id)}>
+                    <Icon name="unlock" />
+                    <span>Unlock Project…</span>
+                  </button>}
+                  {project.state === 'unloaded' && <button type="button" className="ui-button primary" disabled={busy} onClick={() => onLoadProject(project.id)}>
+                    <Icon name="refresh" />
+                    <span>Load Project</span>
+                  </button>}
+                  {(project.state === 'loaded' || project.state === 'locked') && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onUnloadProject(project.id)}>
+                    <Icon name="circle-slash" />
+                    <span>Unload</span>
+                  </button>}
+                  {project.state === 'loaded' && project.packages.length > 0 && <button type="button" className="ui-button primary" disabled={busy} onClick={() => {
+                    const sortedPkgs = sortSsisByName(project.packages)
+                    const entry = sortedPkgs.find(p => p.entryPoint) ?? sortedPkgs[0]!
+                    onOpenPackage({ id: entry.id, name: entry.name, projectId: project.id })
+                  }}>
+                    <Icon name="ssis-controlflow" />
+                    <span>Open {(project.packages.find(p => p.entryPoint) ?? project.packages[0]!).name}</span>
+                  </button>}
+                  {project.state === 'loaded' && project.hasProjectParams && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onOpenProjectParams(project.id)}>
+                    <Icon name="ssis-parameters" />
+                    <span>Project.params</span>
+                  </button>}
+                  {project.state === 'loaded' && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onOpenEnvMatrix(project.id)}>
+                    <Icon name="ssis-environment" />
+                    <span>Env Matrix</span>
+                  </button>}
+                  {project.state === 'loaded' && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onOpenConnections(project.id)}>
+                    <Icon name="plug" />
+                    <span>Connections</span>
+                  </button>}
+                  {project.state === 'loaded' && project.packages.length > 0 && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => {
+                    const entry = project.packages.find(p => p.entryPoint) ?? project.packages[0]!
+                    onOpenPackageVariables(project.id, entry.id, entry.name)
+                  }}>
+                    <Icon name="ssis-expression" />
+                    <span>Variables</span>
+                  </button>}
+                  {project.state === 'loaded' && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onOpenDeployModal(project.id)}>
+                    <Icon name="ssis-deploy" />
+                    <span>Build &amp; Deploy…</span>
+                  </button>}
+                  {project.state === 'loaded' && !project.startup && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onSetStartupProject(project.id)}>
+                    <Icon name="star-full" />
+                    <span>Set as Startup</span>
+                  </button>}
+                  {project.isExternal && !project.trusted && <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => onTrustWorkspace(project.id)}>
+                    <Icon name="workspace-trusted" />
+                    <span>Trust External Folder</span>
+                  </button>}
+                </div>
+              </article>)}
+            </div>
+          </section>}
+        </div>
+      </main>
+    </div>
+
+    <ConnectionManagersTray
+      projectName={showActiveProjectLabel}
+      connections={connections}
+      extensions={extensions}
+      testResults={testResults}
+      testingIds={testingSet}
+      trusted={projectTrusted}
+      loading={connectionsLoading}
+      collapsed={trayCollapsed}
+      onToggleCollapse={() => setTrayCollapsed(prev => !prev)}
+      onOpenStudioTab={() => onOpenConnections(connectionProjectId || undefined)}
+      onNewConnection={() => {
+        if (connectionProjectId) {
+          ssisStudio.openConnectionEditor({
+            mode: 'create',
+            projectId: connectionProjectId,
+            initialScope: isStandalone ? 'package' : 'project'
+          })
+        }
+      }}
+      onEditConnection={conn => ssisStudio.openConnectionEditor({ mode: 'edit', projectId: conn.projectId, connection: conn })}
+      onTestConnection={conn => {
+        void ssisStudio.testConnection({
+          projectId: conn.projectId,
+          scope: conn.scope,
+          ...(conn.packageId ? { packageId: conn.packageId } : {}),
+          connectionManagerId: conn.id
+        }).catch(() => {})
+      }}
+      onTestAll={() => { void ssisStudio.testAllConnections(connectionProjectId || undefined) }}
+      onOpenExpression={(conn, prop, expr) => { void ssisStudio.editConnectionExpression(conn, prop, expr) }}
+      onOpenInSqlWorkbench={conn => {
+        void ssisStudio.openInSqlWorkbench({
+          projectId: conn.projectId,
+          scope: conn.scope,
+          ...(conn.packageId ? { packageId: conn.packageId } : {}),
+          connectionManagerId: conn.id
+        })
+      }}
+    />
+  </div>
+}

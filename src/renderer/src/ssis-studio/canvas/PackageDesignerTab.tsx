@@ -72,6 +72,7 @@ import EventHandlersView from './EventHandlersView'
 import Toolbox from './Toolbox'
 import SsisComponentIcon from '../SsisComponentIcon'
 import AttachDebuggerBanner from '../AttachDebuggerBanner'
+import ConnectionManagersTray from '../ConnectionManagersTray'
 import DataViewerPanel from '../DataViewerPanel'
 import RunBar, { ExecutionOutputDock, type ExecutionDockTab } from '../RunBar'
 import PortabilityDrawer from '../PortabilityDrawer'
@@ -221,6 +222,11 @@ export default function PackageDesignerTab({
   const sharedScripts = useServiceSelector(ssisStudio, s => s.sharedScripts)
   const blueprints = useServiceSelector(ssisStudio, s => s.blueprints)
   const connectionsByProject = useServiceSelector(ssisStudio, s => s.connectionsByProject)
+  const connectionsLoading = useServiceSelector(ssisStudio, s => s.connectionsLoading)
+  const testResults = useServiceSelector(ssisStudio, s => s.testResults)
+  const testingConnectionIds = useServiceSelector(ssisStudio, s => s.testingConnectionIds)
+  const workspaceKind = useServiceSelector(ssisStudio, s => s.workspace.kind)
+  const standalonePackageId = useServiceSelector(ssisStudio, s => s.workspace.standalonePackage?.id)
   const studioBusy = useServiceSelector(ssisStudio, s => s.busy)
   const allConnections = useServiceSnapshot(connections)
   const sqlServerConnections = useMemo(
@@ -259,6 +265,7 @@ export default function PackageDesignerTab({
   const [pauseAtStart, setPauseAtStart] = useState(false)
   const [outputOpen, setOutputOpen] = useState(false)
   const [dataViewerOpen, setDataViewerOpen] = useState(false)
+  const [connTrayCollapsed, setConnTrayCollapsed] = useState(true)
   const [activeDockTab, setActiveDockTab] = useState<ExecutionDockTab>('output')
   const [perfImportOpen, setPerfImportOpen] = useState(false)
   const [portabilityOpen, setPortabilityOpen] = useState(false)
@@ -2479,6 +2486,11 @@ export default function PackageDesignerTab({
     return list.filter(c => c.scope === 'project' || !c.packageId || c.packageId === packageId)
   }, [connectionsByProject, solutionId, projectId, packageId])
 
+  const connProjectId = workspaceKind === 'standalone'
+    ? (standalonePackageId ?? solutionId ?? packageId)
+    : (projectId ?? '')
+  const testingConnSet = useMemo(() => new Set(testingConnectionIds), [testingConnectionIds])
+
   const customDataFlowView = getSsisDataFlowView()
 
   if (loading) {
@@ -3136,6 +3148,54 @@ export default function PackageDesignerTab({
       onJumpToDiagnostic={handleJumpToDiagnostic}
       onClear={() => ssisStudio.clearExecutionOutput(packageId)}
       onClose={() => setOutputOpen(false)}
+    />
+
+    <ConnectionManagersTray
+      projectName={ownerProject?.name}
+      connections={availableConnections}
+      extensions={extensions}
+      testResults={testResults}
+      testingIds={testingConnSet}
+      trusted={projectTrusted}
+      loading={connectionsLoading}
+      collapsed={connTrayCollapsed}
+      onToggleCollapse={() => setConnTrayCollapsed(prev => !prev)}
+      onOpenStudioTab={() => {
+        if (ssisDocuments && connProjectId) {
+          ssisDocuments.openConnections(connProjectId, ownerProject?.name ?? packageName, solutionId)
+          void ssisStudio.refreshConnections(connProjectId)
+        } else {
+          ssisStudio.openConnectionsTab()
+        }
+      }}
+      onNewConnection={() => {
+        if (connProjectId) {
+          ssisStudio.openConnectionEditor({
+            mode: 'create',
+            projectId: connProjectId,
+            initialScope: workspaceKind === 'standalone' ? 'package' : 'project'
+          })
+        }
+      }}
+      onEditConnection={conn => ssisStudio.openConnectionEditor({ mode: 'edit', projectId: conn.projectId, connection: conn })}
+      onTestConnection={conn => {
+        void ssisStudio.testConnection({
+          projectId: conn.projectId,
+          scope: conn.scope,
+          ...(conn.packageId ? { packageId: conn.packageId } : {}),
+          connectionManagerId: conn.id
+        }).catch(() => {})
+      }}
+      onTestAll={() => { void ssisStudio.testAllConnections(connProjectId || undefined) }}
+      onOpenExpression={(conn, prop, expr) => { void ssisStudio.editConnectionExpression(conn, prop, expr) }}
+      onOpenInSqlWorkbench={conn => {
+        void ssisStudio.openInSqlWorkbench({
+          projectId: conn.projectId,
+          scope: conn.scope,
+          ...(conn.packageId ? { packageId: conn.packageId } : {}),
+          connectionManagerId: conn.id
+        })
+      }}
     />
 
     {perfImportOpen && <SsisPerfImportModal

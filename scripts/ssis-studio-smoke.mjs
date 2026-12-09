@@ -14,6 +14,9 @@ import {
   menubar,
   menuItemNames,
   openMenus,
+  ssisDocumentTab,
+  ssisDocumentTabs,
+  ssisEditorGroups,
   ssisPane,
   ssisPaneMenuButton,
   ssisPaneTab
@@ -654,9 +657,9 @@ try {
   expect(secretContained).toBe(true)
   await secretCancelBtn.click()
 
-  // Return to the Solution Overview panel (Dockview tab titled "Start Page") and open Scoped Package Variables.
-  const startPageDockTab = page.locator('.dv-tab', { hasText: 'Start Page' }).first()
-  await startPageDockTab.click()
+  // Return to the Solution Overview tab in shared WorkbenchEditorArea TabShelves and open Scoped Package Variables.
+  const overviewTab = ssisDocumentTab(page, /Overview/).first()
+  await overviewTab.click()
   await expect(overview).toBeVisible()
   await salesCard.getByRole('button', { name: 'Variables', exact: true }).click()
   const varsGrid = page.getByRole('table', { name: 'Scoped package variables grid' })
@@ -689,10 +692,16 @@ try {
   await expect(cmDialog.getByLabel('Initial Catalog / Database', { exact: true })).toHaveValue('RetailDW')
   await clickToClose(cmDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(cmWin, /Edit Connection Manager/)
-  console.log('SSIS Studio smoke [4/12]: Connection Managers Studio & OS DialogWindow verified.')
+  // Verify collapsible ConnectionManagersTray (30 px collapsed bar hides tray body, expands cleanly).
+  await connTray.getByRole('button', { name: 'Collapse Connection Managers Tray', exact: true }).click()
+  await expect(connTray.getByRole('button', { name: 'WarehouseSql', exact: true })).toBeHidden()
+  await expect.poll(async () => Math.round((await connTray.boundingBox())?.height ?? 0)).toBeLessThanOrEqual(34)
+  await connTray.getByRole('button', { name: 'Expand Connection Managers Tray', exact: true }).click()
+  await expect(connTray.getByRole('button', { name: 'WarehouseSql', exact: true })).toBeVisible()
+  console.log('SSIS Studio smoke [4/12]: Connection Managers Studio, collapsible tray & OS DialogWindow verified.')
 
   // 5. PixiJS Control Flow Canvas, Data Flow Canvas, and Interactive Column Lineage Highlight.
-  await startPageDockTab.click()
+  await overviewTab.click()
   await salesCard.getByRole('button', { name: 'Open LoadSales.dtsx', exact: true }).click()
   const cfCanvasHost = page.getByRole('application', { name: 'SSIS Control Flow Canvas' })
   await expect(cfCanvasHost).toBeVisible()
@@ -934,7 +943,7 @@ try {
   console.log('SSIS Studio smoke [9b/12]: Outer DockShell panes, SSIS PaneMenuButton, Window menu & Reset Default Layout verified.')
 
   // 10. Semantic SSIS Diff tab (offline local-file diff, zero Git/network).
-  await startPageDockTab.click()
+  await overviewTab.click()
   await expect(overview).toBeVisible()
   await overview.getByRole('button', { name: /Git Diff/ }).click()
   const diffView = page.getByLabel('Semantic SSIS Git Diff')
@@ -954,14 +963,15 @@ try {
   await expect(diffView.getByRole('region', { name: 'Semantic changes and property inspector' })).toContainText('Prepare Staging')
   await expect(diffView.getByTestId('ssis-semantic-diff-close')).toBeVisible()
 
-  // Switch to another SSIS tab AND switch to SQL Workbench via Ctrl+Shift+W proving zero diff bleed-through.
-  await startPageDockTab.click()
+  // Switch to another SSIS tab AND switch to SQL Workbench via Ctrl+Shift+W proving zero diff bleed-through & durable diff restore.
+  await overviewTab.click()
   await expect(overview).toBeVisible()
-  await expect.poll(async () => diffView.evaluate(el => getComputedStyle(el).visibility)).toBe('hidden')
+  await expect(page.locator('[data-testid="ssis-semantic-diff-view"]')).toHaveCount(0)
 
-  const diffTab = page.locator('.dv-tab', { hasText: 'Semantic Git Diff' }).first()
+  const diffTab = ssisDocumentTab(page, /Semantic Git Diff/).first()
   await diffTab.click()
   await expect(diffView).toBeVisible()
+  await expect(diffView.getByRole('region', { name: 'Semantic changes and property inspector' })).toContainText('Prepare Staging')
   await page.keyboard.press('ControlOrMeta+Shift+w')
   await expect(page.locator('[data-workspace="sql"]')).toHaveAttribute('data-active', 'true')
   await expect(editorSurface(page).first()).toBeVisible()
@@ -974,8 +984,47 @@ try {
   await expect(page.locator('[data-testid="ssis-semantic-diff-view"]')).toHaveCount(0, { timeout: 10_000 })
   console.log('SSIS Studio smoke [10/12]: Semantic SSIS Diff, zero bleed-through on tab/workspace switch & Close button (#13) verified.')
 
+  // 10b. Unified WorkbenchEditorArea TabShelves: pin, split side-by-side, join, close all down to 0 tabs -> clean StartPage watermark (zero stuck last tab).
+  await overviewTab.click()
+  await expect(overview).toBeVisible()
+  await overviewTab.click({ button: 'right' })
+  const docTabMenu = page.getByRole('menu', { name: 'Document tab', exact: true })
+  await expect(docTabMenu).toBeVisible()
+  await expect(docTabMenu.getByRole('menuitem', { name: 'Pin Tab', exact: true })).toBeVisible()
+  await expect(docTabMenu.getByRole('menuitem', { name: 'Close to the Right', exact: true })).toBeVisible()
+  await expect(docTabMenu.getByRole('menuitem', { name: 'Rename Tab…', exact: true })).toHaveCount(0)
+  await docTabMenu.getByRole('menuitem', { name: 'Pin Tab', exact: true }).click()
+  await expect(ssisDocumentTab(page, /Overview/).first().getByRole('button', { name: /Unpin Overview/ })).toBeVisible()
+
+  const loadSalesTab = ssisDocumentTab(page, /LoadSales\.dtsx/).first()
+  await loadSalesTab.click({ button: 'right' })
+  const splitMenu = page.getByRole('menu', { name: 'Document tab', exact: true })
+  await expect(splitMenu).toBeVisible()
+  await splitMenu.getByRole('menuitem', { name: 'Split Right', exact: true }).click()
+  await expect(ssisEditorGroups(page)).toHaveCount(2, { timeout: 10_000 })
+
+  // Unpin Overview and close every SSIS tab down to 0; assert the final remaining tab still shows its tab bar and Close button.
+  await ssisDocumentTab(page, /Overview/).first().getByRole('button', { name: /Unpin Overview/ }).click()
+  for (let safety = 0; safety < 16; safety++) {
+    const tabs = ssisDocumentTabs(page).getByRole('tab')
+    const count = await tabs.count()
+    if (count === 0) break
+    if (count === 1) {
+      await expect(ssisDocumentTabs(page).first()).toBeVisible()
+      await expect(tabs.first().getByRole('button', { name: /^Close / })).toBeVisible()
+    }
+    await tabs.first().getByRole('button', { name: /^Close / }).click()
+    await expect(tabs).toHaveCount(count - 1, { timeout: 10_000 })
+  }
+  await expect(ssisDocumentTabs(page).getByRole('tab')).toHaveCount(0)
+  const solutionWatermark = page.getByRole('region', { name: 'Open solution quick actions', exact: true })
+  await expect(solutionWatermark).toBeVisible({ timeout: 10_000 })
+  await solutionWatermark.getByRole('button', { name: 'Solution Overview', exact: true }).click()
+  await expect(overview).toBeVisible({ timeout: 10_000 })
+  console.log('SSIS Studio smoke [10b/12]: Unified TabShelves pin/split/context menu & zero-stuck-tab close-all watermark verified.')
+
   // 11. Pure-.NET .ispac Build Output Verification (without dirtying source .dtsx) & Deploy/Import OS DialogWindows.
-  await startPageDockTab.click()
+  await overviewTab.click()
   await expect(overview).toBeVisible()
   await salesCard.getByRole('button', { name: /Build & Deploy/ }).click()
   const deployWin = await dialogWindow(application, /Build & Deploy SalesEtl\.ispac/)

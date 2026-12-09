@@ -677,6 +677,9 @@ export const ssisClosePaneButton = (page, id) => page.locator('[data-pane-tab][d
 export const ssisPaneMenuButton = (page, id) => page.getByRole('button', { name: ssisPaneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="ssis"]'))
 export const ssisDockEmpty = page => page.locator(`${ssisScope} .dock-empty`)
 export const ssisDockingGuides = page => page.locator('.docking-guides[data-pane-workspace="ssis"]:not([hidden])')
+export const ssisDocumentTabs = page => page.locator(ssisScope).getByRole('tablist', { name: 'SSIS documents', exact: true })
+export const ssisDocumentTab = (page, name) => ssisDocumentTabs(page).getByRole('tab', { name })
+export const ssisEditorGroups = page => page.locator(`${ssisScope} .editor-groups .dv-groupview`)
 /** Moves a pane through its ⋯ menu: left, right, top, bottom, close, window, main, or tab:<pane>. */
 export const movePane = async (page, id, where) => {
   const button = paneMenuButton(page, id)

@@ -225,6 +225,7 @@ import type { WorkspaceService } from '../services/workspace'
 export interface SsisStudioContextState {
   readonly solutionOpen: boolean
   readonly trusted: boolean
+  readonly hasDirty: boolean
 }
 
 export interface SsisConnectionEditorState {
@@ -329,6 +330,7 @@ export interface SsisStudioSnapshot {
   readonly openVariablesRequest: { readonly seq: number; readonly projectId?: string; readonly packageId: string; readonly packageName: string } | null
   readonly dirtyDocuments: readonly SsisDirtyDocument[]
   readonly activeTab: 'overview' | 'connections'
+  readonly connectionsTabSeq: number
   readonly connectionsByProject: Readonly<Record<string, readonly SsisConnectionManagerView[]>>
   readonly connectionsLoading: boolean
   readonly testResults: Readonly<Record<string, SsisTestConnectionResult>>
@@ -654,6 +656,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       openVariablesRequest: null,
       dirtyDocuments: [],
       activeTab: 'overview',
+      connectionsTabSeq: 0,
       connectionsByProject: {},
       connectionsLoading: false,
       testResults: {},
@@ -709,7 +712,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       semanticDiffSeq: 0,
       semanticDiffTarget: null
     })
-    this.contextStore = new SsisContextStore({ solutionOpen: false, trusted: false })
+    this.contextStore = new SsisContextStore({ solutionOpen: false, trusted: false, hasDirty: false })
     this.context = this.contextStore
     // Ensure synchronous snapshot reads immediately observe any coalesced execution events without dropping frame batching for subscribers.
     const rawGetSnapshot = this.getSnapshot
@@ -1148,10 +1151,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     })
     const solutionOpen = workspace.kind !== 'none'
     const trusted = workspace.trusted
-    const prevContext = this.contextStore.getSnapshot()
-    if (prevContext.solutionOpen !== solutionOpen || prevContext.trusted !== trusted) {
-      this.contextStore.set({ solutionOpen, trusted })
-    }
+    this.syncContextStore(solutionOpen, trusted, this.dirtyMap.size > 0)
     if (workspaceCleared) {
       this.lastRefreshSignature = null
       return
@@ -1265,6 +1265,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     }
     const closingScript = snap.activeScriptSession
     this.dirtyMap.clear()
+    this.syncContextStore(undefined, undefined, false)
     this.patch({
       dirtyDocuments: [],
       activePanelId: null,
@@ -1349,8 +1350,19 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     return true
   }
 
+  private syncContextStore(solutionOpen?: boolean, trusted?: boolean, hasDirty?: boolean): void {
+    const prev = this.contextStore.getSnapshot()
+    const nextSolutionOpen = solutionOpen ?? prev.solutionOpen
+    const nextTrusted = trusted ?? prev.trusted
+    const nextHasDirty = hasDirty ?? prev.hasDirty
+    if (prev.solutionOpen !== nextSolutionOpen || prev.trusted !== nextTrusted || prev.hasDirty !== nextHasDirty) {
+      this.contextStore.set({ solutionOpen: nextSolutionOpen, trusted: nextTrusted, hasDirty: nextHasDirty })
+    }
+  }
+
   private syncDirtyList(): void {
     this.patch({ dirtyDocuments: [...this.dirtyMap.values()].map(entry => entry.doc) })
+    this.syncContextStore(undefined, undefined, this.dirtyMap.size > 0)
   }
 
   private packageIdsForProject(projectId: string): Set<string> {
@@ -1772,7 +1784,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   openConnectionsTab(): void {
     this.workspace?.switchTo('ssis')
-    this.patch({ activeTab: 'connections', error: '' })
+    this.patch({ activeTab: 'connections', connectionsTabSeq: this.getSnapshot().connectionsTabSeq + 1, error: '' })
     void this.refreshConnections()
   }
 

@@ -6233,8 +6233,14 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 
 .ssis-studio-shell { position: relative; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
 .ssis-outer-dock { flex: 1; min-height: 0; min-width: 0; }
-.ssis-editor-slot { flex: 1; height: 100%; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; }
-.ssis-editor-pane-menu { position: absolute; top: 4px; right: 6px; z-index: 6; }
+.ssis-doc-panel { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ssis-editor-empty { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; overflow: hidden; }
+.ssis-editor-empty > .editor-group-actions { position: absolute; top: 4px; right: 6px; z-index: 6; }
+.ssis-editor-empty > .ssis-start-page { flex: 1; min-height: 0; }
+.ssis-watermark-solution-bar { flex: none; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-4); padding-right: 40px; border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-sideBar-background); }
+.ssis-watermark-solution-info { display: inline-flex; align-items: center; gap: var(--varia-space-2); min-width: 0; font-size: var(--varia-size-sm); color: var(--varia-settings-headerForeground); }
+.ssis-watermark-solution-hint { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
+.ssis-watermark-solution-actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-2); }
 .ssis-dock { flex: 1; min-height: 0; min-width: 0; }
 .ssis-dock .dv-render-overlay[style*="visibility: hidden"] { opacity: 0 !important; z-index: -1 !important; pointer-events: none !important; clip-path: inset(100%) !important; }
 .ssis-dock .dv-render-overlay[style*="visibility: hidden"] * { visibility: hidden !important; pointer-events: none !important; }
@@ -6475,11 +6481,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-status-spacer { flex: 1; }
 
 /* PR 3A: PixiJS Control Flow & Event Handlers Designer */
-.ssis-pkg-tab { display: inline-flex; align-items: center; gap: var(--varia-space-1); height: 100%; padding: 0 var(--varia-space-2); font-size: var(--varia-size-sm); }
-.ssis-pkg-tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssis-tab-dirty-dot { width: 6px; height: 6px; border-radius: var(--varia-radius-pill); background: var(--varia-focusBorder); flex: none; }
-.ssis-pkg-tab-close { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: inherit; cursor: pointer; }
-.ssis-pkg-tab-close:hover { background: var(--varia-button-secondaryHoverBackground); }
 .ssis-package-designer { display: flex; flex-direction: column; height: 100%; min-width: 0; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); }
 .ssis-designer-state { display: flex; align-items: center; justify-content: center; gap: var(--varia-space-2); height: 100%; padding: var(--varia-space-5); color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 .ssis-designer-state.is-error { color: var(--varia-errorForeground); }
@@ -6862,11 +6864,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 /* PR 2C: SSIS Studio Connection Managers Studio, Bottom Tray & Editor (Calm Pro tokens) */
 .ssis-center-stack { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--varia-editor-background); color: var(--varia-foreground); }
 .ssis-center-main { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.ssis-doc-tabstrip { height: 34px; flex: none; display: flex; align-items: stretch; gap: 1px; background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); padding: 0 var(--varia-space-2); }
-.ssis-doc-tab { display: inline-flex; align-items: center; gap: var(--varia-space-2); padding: 0 var(--varia-space-3); border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); font-weight: 500; cursor: pointer; }
-.ssis-doc-tab:hover { color: var(--varia-foreground); background: var(--varia-list-hoverBackground); }
-.ssis-doc-tab.is-active { color: var(--varia-foreground); border-bottom-color: var(--varia-focusBorder); background: var(--varia-editor-background); font-weight: 600; }
-.ssis-doc-tab-title { white-space: nowrap; }
 
 .ssis-cm-tab { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--varia-editor-background); }
 .ssis-cm-toolbar { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
@@ -6920,7 +6917,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 
 /* Bottom Connection Managers Tray */
 .ssis-conn-tray { height: 158px; flex: none; display: flex; flex-direction: column; background: var(--varia-sideBar-background); border-top: 1px solid var(--varia-panel-border); }
+.ssis-conn-tray.is-collapsed { height: 30px; }
+.ssis-conn-tray.is-collapsed .ssis-conn-tray-bar { border-bottom: 0; }
+.ssis-conn-tray.is-collapsed .ssis-conn-tray-body { display: none; }
 .ssis-conn-tray-bar { height: 30px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-sideBarSectionHeader-border); background: var(--varia-sideBar-background); }
+.ssis-conn-tray-toggle { width: 20px; height: 20px; padding: 0; }
 .ssis-conn-tray-title { display: inline-flex; align-items: center; gap: var(--varia-space-2); font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .ssis-conn-tray-actions { display: inline-flex; align-items: center; gap: var(--varia-space-1); }
 .ssis-tray-btn { height: 21px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); }
@@ -10173,7 +10174,6 @@ button.ssis-dv-tab.is-active:hover:not(:disabled) {
   color: var(--varia-foreground);
   transition: none;
 }
-button.ssis-doc-tab.is-active:hover:not(:disabled),
 button.ssis-script-bottom-tab.is-active:hover:not(:disabled),
 button.ssis-lineage-tab.is-active:hover:not(:disabled),
 button.ssis-ed-tab.is-active:hover:not(:disabled),

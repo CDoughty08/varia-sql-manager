@@ -122,6 +122,17 @@ export class ScriptSessionStore implements Disposable {
     return false
   }
 
+  focusEditorIn(container: Element): boolean {
+    for (const editor of this.activeEditors) {
+      const node = editor.getContainerDomNode?.()
+      if (node && container.contains(node)) {
+        editor.focus?.()
+        return true
+      }
+    }
+    return false
+  }
+
   private resolveApi(record: DurableScriptSession, override?: ScriptStoreApi): ScriptStoreApi | undefined {
     return override ?? record.api ?? this.host.api
   }

@@ -67,6 +67,8 @@ export interface SsisDocumentServiceDeps {
     | 'analyzePortability'
     | 'detachActiveDataViewers'
     | 'scrubDataViewers'
+    | 'closePackage'
+    | 'closeSemanticDiff'
     | 'onDidDeactivate'
   >>
   readonly monaco: typeof Monaco

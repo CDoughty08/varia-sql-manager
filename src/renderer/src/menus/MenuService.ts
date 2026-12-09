@@ -21,7 +21,7 @@ import { MenuController, type CloseReason, type MenuKey } from './MenuController
 import { MenubarAccess } from './menubar'
 import { NativeMenuPresenter } from './native'
 import { resolveMenu, type DynamicMenuItem, type ResolvedCommandItem, type ResolvedMenuItem } from './resolve'
-import { argsFor, contextMenuLabels, menuForTarget, targetKeys, type MenuTarget, type MenuTargetService, type TargetHit } from './targets'
+import { argsFor, contextMenuLabel, menuForTarget, targetKeys, type MenuTarget, type MenuTargetService, type TargetHit } from './targets'
 import { mainDocument, windows } from '../core/windows'
 
 /**
@@ -414,7 +414,7 @@ export class MenuService implements Disposable {
     const target = targets.refresh(hit.target), menu = menuForTarget[target.kind]
     const items = this.resolve(menu, target, hit.element.ownerDocument)
     if (!hasItems(items)) return false
-    const at = anchor ?? this.keyboardAnchor(hit, widget), open = () => this.openContext(menu, items, at, keyboard, hit.mark, hit.element.ownerDocument)
+    const at = anchor ?? this.keyboardAnchor(hit, widget), open = () => this.openContext(menu, items, at, keyboard, hit.mark, hit.element.ownerDocument, target)
     if (!this.native) {
       const positions = scrollPositions(hit.element)
       if (!open()) return false
@@ -424,9 +424,9 @@ export class MenuService implements Disposable {
     this.showNative(this.native, menu, items, at, hit.mark, open)
     return true
   }
-  private openContext(menu: ContextMenuId, items: readonly ResolvedMenuItem[], anchor: Anchor, keyboard: boolean, mark: Element | undefined, surface?: Document): boolean {
+  private openContext(menu: ContextMenuId, items: readonly ResolvedMenuItem[], anchor: Anchor, keyboard: boolean, mark: Element | undefined, surface?: Document, target?: MenuTarget): boolean {
     this.surface = surface
-    this.controller.openContext(items, anchor, { keyboard, label: contextMenuLabels[menu] })
+    this.controller.openContext(items, anchor, { keyboard, label: contextMenuLabel(menu, target) })
     if (this.controller.view.source !== 'context') return false
     if (mark) { mark.setAttribute('data-menu-target', ''); this.marked = mark }
     this.menuFor.set(mark)
