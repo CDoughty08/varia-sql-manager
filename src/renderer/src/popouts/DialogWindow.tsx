@@ -66,9 +66,9 @@ export function dialogWindowSize(kind: DialogWindowKind, screen: Size, stored: s
   return { width: fitSize(width, limits.minWidth, maxWidth), height: fitSize(height, limits.minHeight, maxHeight) }
 }
 
-/** Centred over the main window, in the page's CSS pixels (main scales them by the zoom). */
-export function centredBounds(main: { screenX: number; screenY: number; outerWidth: number; outerHeight: number }, size: Size): Size & { x: number; y: number } {
-  return { x: Math.round(main.screenX + (main.outerWidth - size.width) / 2), y: Math.round(main.screenY + Math.max(0, (main.outerHeight - size.height) / 2)), ...size }
+/** Centred over the anchor window (active popout or main window), in the page's CSS pixels (main scales them by the zoom). */
+export function centredBounds(anchor: { screenX: number; screenY: number; outerWidth: number; outerHeight: number }, size: Size): Size & { x: number; y: number } {
+  return { x: Math.round(anchor.screenX + (anchor.outerWidth - size.width) / 2), y: Math.round(anchor.screenY + Math.max(0, (anchor.outerHeight - size.height) / 2)), ...size }
 }
 
 /**
@@ -123,15 +123,24 @@ function openWindowWithBounds(kind: DialogWindowKind, bounds: Size & { x: number
   }
 }
 
-function openHost(kind: DialogWindowKind, attach: (target: Window) => { dispose(): void }, title?: string): Host | undefined {
-  const screen = { width: window.screen.availWidth, height: window.screen.availHeight }
-  const first = dialogWindowBounds(kind, window, screen)
+function openHost(
+  kind: DialogWindowKind,
+  attach: (target: Window) => { dispose(): void },
+  title?: string,
+  anchor?: Window
+): Host | undefined {
+  const hostAnchor = anchor && !anchor.closed ? anchor : (windows.active?.() ?? window)
+  const screen = {
+    width: hostAnchor.screen?.availWidth || window.screen.availWidth,
+    height: hostAnchor.screen?.availHeight || window.screen.availHeight
+  }
+  const first = dialogWindowBounds(kind, hostAnchor, screen)
   let opened = openWindowWithBounds(kind, first)
-  if (!opened && first.positioned) opened = openWindowWithBounds(kind, centredBounds(window, { width: first.width, height: first.height }))
+  if (!opened && first.positioned) opened = openWindowWithBounds(kind, centredBounds(hostAnchor, { width: first.width, height: first.height }))
   if (!opened) {
     const fallbackSize = dialogWindowSize(kind, screen, null)
     if (fallbackSize.width !== first.width || fallbackSize.height !== first.height) {
-      opened = openWindowWithBounds(kind, centredBounds(window, fallbackSize))
+      opened = openWindowWithBounds(kind, centredBounds(hostAnchor, fallbackSize))
     }
   }
   if (!opened) return undefined
@@ -141,8 +150,8 @@ function openHost(kind: DialogWindowKind, attach: (target: Window) => { dispose(
     prepared = preparePopoutDocument(child, document, title ?? dialogWindowKinds[kind].title)
     prepared.root.className = 'dialog-window-root'
     child.document.body.className = 'popout-body dialog-window-body'
-    // `workbench.attachWindow(child)` registers the child window with Monaco's multi-window registry (`registerMonacoWindow`),
-    // keybindings, menus, focus tracking, and reduced-motion observers, and disposes them all on close.
+    // `workbench.attachWindow(child, workspace)` registers the child window with Monaco's multi-window registry
+    // (`registerMonacoWindow`), keybindings, menus, focus tracking, and reduced-motion observers, and disposes them all on close.
     attached = attach(child)
   } catch {
     prepared?.dispose(); attached?.dispose(); if (!child.closed) child.close()
@@ -222,9 +231,12 @@ export default function DialogWindow({
   }, [kind, workbench])
 
   function open(): (() => void) | undefined {
-    // The window the user opened the dialog from: a popout or parent dialog gets its own focus back.
-    const opener = windows.active()
-    const opened = workbench?.dialogWindows ? openHost(kind, target => workbench.attachWindow(target), titleRef.current) : undefined
+    // The window the user opened the dialog from: anchor bounds & workspace scope to it so Monitor 2 popouts stay on Monitor 2.
+    const opener = windows.active?.() ?? window
+    const openerWorkspace = windows.workspaceOf?.(opener) ?? 'sql'
+    const opened = workbench?.dialogWindows
+      ? openHost(kind, target => workbench.attachWindow(target, openerWorkspace), titleRef.current, opener)
+      : undefined
     maximizeSeqRef.current++
     togglingMaximizeRef.current = false
     maximizedRef.current = false

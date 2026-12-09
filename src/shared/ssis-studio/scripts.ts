@@ -570,6 +570,7 @@ export interface SsisStudioScriptMainMethods {
 
 export const ssisScriptBuildRequestSchema = z.object({
   buildId: z.uuid(),
+  projectId: z.string().min(1).max(128).optional(),
   workspaceRoot: z.string().min(1).max(ssisStudioLimits.maxPathChars),
   stagingDir: z.string().min(1).max(ssisStudioLimits.maxPathChars),
   projectFilePath: z.string().min(1).max(ssisStudioLimits.maxPathChars),
@@ -584,6 +585,7 @@ export type SsisScriptBuildRequest = z.infer<typeof ssisScriptBuildRequestSchema
 
 export const ssisScriptTierBBuildRequestSchema = z.object({
   buildId: z.uuid(),
+  projectId: z.string().min(1).max(128).optional(),
   workspaceRoot: z.string().min(1).max(ssisStudioLimits.maxPathChars),
   stagingDir: z.string().min(1).max(ssisStudioLimits.maxPathChars),
   workerProjectFilePath: z.string().min(1).max(ssisStudioLimits.maxPathChars),

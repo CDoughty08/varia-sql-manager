@@ -8,6 +8,7 @@ import { recentFilesMenuModel } from '../../../shared/files/recent'
 import type { MenuStyle } from '../../../shared/menu-style'
 import { themeMenuModel, type ThemeMenuItem } from '../../../shared/theme/menu'
 import type { ThemeState } from '../../../shared/theme/types'
+import type { WorkspaceId } from '../../../shared/workspace'
 import type { CommandService } from '../core/commands'
 import { onUnexpectedError } from '../core/errors'
 import type { FocusAdapter } from '../core/focus'
@@ -20,7 +21,7 @@ import { MenuController, type CloseReason, type MenuKey } from './MenuController
 import { MenubarAccess } from './menubar'
 import { NativeMenuPresenter } from './native'
 import { resolveMenu, type DynamicMenuItem, type ResolvedCommandItem, type ResolvedMenuItem } from './resolve'
-import { argsFor, contextMenuLabels, menuForTarget, targetKeys, type MenuTarget, type MenuTargetService, type TargetHit } from './targets'
+import { argsFor, contextMenuLabel, menuForTarget, targetKeys, type MenuTarget, type MenuTargetService, type TargetHit } from './targets'
 import { mainDocument, windows } from '../core/windows'
 
 /**
@@ -57,7 +58,9 @@ export interface MenuServiceOptions {
   readonly platform: Platform
   readonly commands: Pick<CommandService, 'isEnabled' | 'isToggled' | 'execute' | 'onWillExecute' | 'reportError'> & Partial<Pick<CommandService, 'titleFor'>>
   /** Static and state keys, for menu conditions and enablement. */
-  readonly context: { getState(): ContextKeys }
+  readonly context: { getState(workspace?: WorkspaceId): ContextKeys }
+  /** Main window's workspace, so the menubar never flips when an opposite-workspace popout has focus. */
+  readonly mainWorkspace?: () => WorkspaceId
   readonly keybindings: { lookup(id: CommandId): KeybindingLabel | undefined }
   readonly theme: { readonly state: Pick<ThemeState, 'preference' | 'themes'> }
   /** File › Recent Files' list, as main last sent it. */
@@ -176,9 +179,15 @@ export class MenuService implements Disposable {
     ]
   }
 
+  private mainWorkspace(): WorkspaceId | undefined {
+    if (this.options.mainWorkspace) return this.options.mainWorkspace()
+    return windows.hasMainWorkspace() ? windows.workspaceOf(windows.main) : undefined
+  }
+
   /** Visible menubar menus for the main window's active workspace: SSIS Studio hides the SQL-only Query menu. */
   visibleMenubarIds(): readonly MenubarId[] {
-    return this.options.context.getState().activeWorkspace === 'ssis'
+    const mainWs = this.mainWorkspace()
+    return this.options.context.getState(mainWs).activeWorkspace === 'ssis'
       ? menubarIds.filter(id => id !== 'query')
       : menubarIds
   }
@@ -186,21 +195,39 @@ export class MenuService implements Disposable {
   /** A menu as it shows now; a context menu's items for `target`, whose commands run with it as their arguments. */
   resolve(menu: MenuId, target?: MenuTarget, surface?: Document): readonly ResolvedMenuItem[] {
     const { platform, commands, keybindings, theme } = this.options
-    const baseState = this.options.context.getState()
     const isMenubar = (menubarIds as readonly MenuId[]).includes(menu)
-    const isPopout = !isMenubar && (
+    const mainWs = this.mainWorkspace()
+    const isPopoutSurface = !isMenubar && (
       (surface !== undefined && surface !== mainDocument())
       || (surface === undefined && this.inPopout())
       || (target?.kind === 'dockTab' && !!target.popout)
+      || (target?.kind === 'documentTab' && !!target.popout)
       || (target?.kind === 'explorerTools' && !!target.popout)
     )
-    const state = isPopout && baseState.activeWorkspace !== 'sql' ? { ...baseState, activeWorkspace: 'sql' as const } : baseState
+    const targetWorkspace: WorkspaceId | undefined = (target?.kind === 'dockTab' || target?.kind === 'documentTab') && target.workspace
+      ? target.workspace
+      : target?.kind === 'explorerTools'
+        ? 'sql'
+        : undefined
+    const effectiveWorkspace: WorkspaceId | undefined = isMenubar
+      ? mainWs
+      : targetWorkspace
+        ?? (surface !== undefined && surface !== mainDocument()
+          ? (surface.defaultView ? windows.workspaceOf(surface.defaultView) : 'sql')
+          : surface === undefined && this.inPopout()
+            ? windows.workspaceOf(windows.active())
+            : isPopoutSurface ? 'sql' : undefined)
+    const rawState = this.options.context.getState(effectiveWorkspace)
+    const resolvedWorkspace = effectiveWorkspace ?? rawState.activeWorkspace
+    const state = resolvedWorkspace !== rawState.activeWorkspace ? { ...rawState, activeWorkspace: resolvedWorkspace } : rawState
     const baseArgs = target ? argsFor(target) : undefined
-    const args = isPopout && baseState.activeWorkspace !== 'sql'
-      ? { ...baseArgs, state: { ...baseArgs?.state, activeWorkspace: 'sql' as const } }
-      : isMenubar && (this.inPopout() || baseState.activeWorkspace !== 'sql')
-        ? { ...baseArgs, state: { ...baseArgs?.state, activeWorkspace: baseState.activeWorkspace } }
-        : baseArgs
+    const activeWindowWs = this.options.context.getState().activeWorkspace
+    const stampWorkspace = isMenubar
+      ? (this.inPopout() || resolvedWorkspace !== 'sql')
+      : (isPopoutSurface || resolvedWorkspace !== activeWindowWs || ((target?.kind === 'dockTab' || target?.kind === 'documentTab') && target.workspace !== undefined && target.workspace !== 'sql'))
+    const args = stampWorkspace
+      ? { ...baseArgs, state: { ...baseArgs?.state, activeWorkspace: resolvedWorkspace } }
+      : baseArgs
     return resolveMenu(menu, {
       platform, state, commands, keybindings, dynamic: { ...this.options.dynamic, theme: () => themeMenuItems(theme.state), recentFiles: () => recentFileMenuItems(this.options.recentFiles?.getSnapshot() ?? [], platform) }, settings: this.options.settings?.(),
       ...(target ? { target: targetKeys(target) } : {}),
@@ -387,7 +414,7 @@ export class MenuService implements Disposable {
     const target = targets.refresh(hit.target), menu = menuForTarget[target.kind]
     const items = this.resolve(menu, target, hit.element.ownerDocument)
     if (!hasItems(items)) return false
-    const at = anchor ?? this.keyboardAnchor(hit, widget), open = () => this.openContext(menu, items, at, keyboard, hit.mark, hit.element.ownerDocument)
+    const at = anchor ?? this.keyboardAnchor(hit, widget), open = () => this.openContext(menu, items, at, keyboard, hit.mark, hit.element.ownerDocument, target)
     if (!this.native) {
       const positions = scrollPositions(hit.element)
       if (!open()) return false
@@ -397,9 +424,9 @@ export class MenuService implements Disposable {
     this.showNative(this.native, menu, items, at, hit.mark, open)
     return true
   }
-  private openContext(menu: ContextMenuId, items: readonly ResolvedMenuItem[], anchor: Anchor, keyboard: boolean, mark: Element | undefined, surface?: Document): boolean {
+  private openContext(menu: ContextMenuId, items: readonly ResolvedMenuItem[], anchor: Anchor, keyboard: boolean, mark: Element | undefined, surface?: Document, target?: MenuTarget): boolean {
     this.surface = surface
-    this.controller.openContext(items, anchor, { keyboard, label: contextMenuLabels[menu] })
+    this.controller.openContext(items, anchor, { keyboard, label: contextMenuLabel(menu, target) })
     if (this.controller.view.source !== 'context') return false
     if (mark) { mark.setAttribute('data-menu-target', ''); this.marked = mark }
     this.menuFor.set(mark)

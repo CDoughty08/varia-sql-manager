@@ -186,6 +186,7 @@ export interface RemoteWinFormsClientDeps {
 
 interface ActiveTier2Session {
   readonly sessionId: string
+  readonly packageId: string
   readonly mode: 'embedded-stream' | 'rdp-remoteapp'
   readonly provider?: ISsisExecutionProvider
   generation?: number
@@ -347,6 +348,7 @@ export class RemoteWinFormsClient {
     const xmlBytes = Buffer.from(packageXml, 'utf8')
     const entry: ActiveTier2Session = {
       sessionId,
+      packageId: input.packageId,
       mode: 'embedded-stream',
       provider
     }
@@ -558,6 +560,7 @@ export class RemoteWinFormsClient {
       const rdpProc = spawner(spec.command, spec.args)
       const activeEntry: ActiveTier2Session = {
         sessionId: allocated.sessionId,
+        packageId: input.packageId,
         mode: 'rdp-remoteapp',
         abortController,
         cleanupTemp: cleanupRdp,
@@ -711,6 +714,35 @@ export class RemoteWinFormsClient {
       return { cancelled: true }
     }
     return { cancelled: false }
+  }
+
+  /** Cleans up only active Tier 2 sessions belonging to the specified packages, leaving other open solutions untouched. */
+  async cleanupForPackages(packageIds: Iterable<string>): Promise<number> {
+    const targetIds = new Set(packageIds)
+    if (targetIds.size === 0) return 0
+    const matched = new Set<ActiveTier2Session>()
+    for (const [key, active] of [...this.activeSessions.entries()]) {
+      if (targetIds.has(active.packageId)) {
+        matched.add(active)
+        this.activeSessions.delete(key)
+      }
+    }
+    if (matched.size === 0) return 0
+    const cleanups: Promise<void>[] = []
+    for (const active of matched) {
+      try { active.abortController?.abort() } catch { /* ignore */ }
+      try { active.rdpProcess?.kill?.() } catch { /* ignore */ }
+      if (active.mode === 'embedded-stream' && active.provider?.cancel && active.generation !== undefined && active.requestId !== undefined) {
+        try { active.provider.cancel(active.generation, active.requestId, 4) } catch { /* ignore */ }
+      }
+      if (active.cleanupTemp) {
+        cleanups.push(active.cleanupTemp())
+      }
+    }
+    if (cleanups.length > 0) {
+      await Promise.allSettled(cleanups)
+    }
+    return matched.size
   }
 
   /** Unlinks every remaining `.rdp` temp directory, kills spawned RDP clients, and aborts active sessions on reset/`will-quit`. */

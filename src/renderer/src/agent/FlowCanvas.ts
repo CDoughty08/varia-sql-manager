@@ -3,13 +3,14 @@
 // (src/shared/icons.ts). It draws on demand with no ticker, culls nothing (a job has at most a few dozen steps) and draws nothing while
 // hidden. It only draws and reports pointer gestures: the selection, the menu, the editor and every edit belong to JobDocumentService.
 // The accessible tree of steps is the DOM's.
-import { CanvasTextMetrics, Container, Graphics, GraphicsPath, TextStyle, TexturePool } from 'pixi.js'
+import { CanvasTextMetrics, Container, Graphics, GraphicsPath, Text, TextStyle } from 'pixi.js'
 import { flowEdgeKey, type FlowLayout, type FlowPoint, type FlowWhich, type StepsFlow } from '../../../shared/agent/flow'
 import type { Platform } from '../../../shared/commands/keybindings'
 import { svgIcons, iconStroke, type SvgIconId } from '../../../shared/icons'
 import { radii, reducedMotionClass, typeScale } from '../../../shared/theme/metrics'
 import {
   PixiCanvasHost,
+  clearPixiTexturePoolIfIdle,
   computeTextResolution,
   createCrispLabelPool,
   placeCrispLabel,
@@ -19,6 +20,7 @@ import {
 import { uiFontFamily } from '../fonts'
 import { pressButton } from '../grid/selection'
 import { fit, zoomAt, type Camera } from '../plans/geometry'
+import type { LabelPool } from '../plans/labels'
 
 export interface FlowCanvasColors {
   readonly background: string; readonly card: string; readonly text: string; readonly muted: string; readonly border: string
@@ -93,23 +95,23 @@ const pulsePeriod = 1600
 /** The Flow view's Pixi canvas: one per Flow view, created after an asynchronous import as the plan viewer's is. */
 export class FlowCanvas {
   private readonly host: PixiCanvasHost
-  private readonly world = new Container()
+  private world?: Container
   /** In screen space, under the world: the dots move with the graph but stay one size at every zoom. */
-  private readonly grid = new Graphics()
-  private readonly back = new Graphics()
-  private readonly edges = new Graphics()
-  private readonly cards = new Graphics()
+  private grid?: Graphics
+  private back?: Graphics
+  private edges?: Graphics
+  private cards?: Graphics
   /** Live run's pulse around the current step, under the cards: redrawn alone each animation frame while a step runs. */
-  private readonly pulse = new Graphics()
-  private readonly labels = new Container()
-  private readonly front = new Graphics()
+  private pulse?: Graphics
+  private labels?: Container
+  private front?: Graphics
   private readonly styles = {
     title: new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.sm.size, fontWeight: '600' }),
     body: new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.xs.size }),
     small: new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.xs.size - 1 }),
     badge: new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.xs.size - 1, fontWeight: '600' })
   }
-  private readonly pool = createCrispLabelPool(this.labels, this.styles.body)
+  private pool?: LabelPool<Text>
   private readonly fitted = new Map<string, string>()
   private camera: Camera = { x: 0, y: 0, scale: 1 }
   private placed = false
@@ -135,8 +137,30 @@ export class FlowCanvas {
     this.host = new PixiCanvasHost({
       root: options.root,
       onReady: app => {
+        this.world = new Container()
+        this.grid = new Graphics()
+        this.back = new Graphics()
+        this.edges = new Graphics()
+        this.cards = new Graphics()
+        this.pulse = new Graphics()
+        this.labels = new Container()
+        this.front = new Graphics()
+        this.pool = createCrispLabelPool(this.labels, this.styles.body)
         this.world.addChild(this.back, this.edges, this.pulse, this.cards, this.labels, this.front)
         app.stage.addChild(this.grid, this.world)
+      },
+      onRelease: () => {
+        this.stopPulse()
+        this.pool?.dispose()
+        this.pool = undefined
+        this.world = undefined
+        this.grid = undefined
+        this.back = undefined
+        this.edges = undefined
+        this.cards = undefined
+        this.pulse = undefined
+        this.labels = undefined
+        this.front = undefined
       },
       onResize: width => {
         // The first size places the graph at 100 %, centred, from the top (Fit when it is wider than the view).
@@ -151,6 +175,7 @@ export class FlowCanvas {
       onFailed: () => this.options.failed(),
       onCancelFrame: () => this.stopPulse()
     })
+    this.syncTelemetryFromModel(options.model)
   }
   private get app() { return this.host.app }
   private get width(): number { return this.host.width }
@@ -158,6 +183,10 @@ export class FlowCanvas {
   private get height(): number { return this.host.height }
   private resize(): void { this.host.resize() }
   private invalidate(): void { this.host.invalidate() }
+  setLiveTelemetry(active: boolean): void { this.host.setLiveTelemetry(active) }
+  private syncTelemetryFromModel(model: FlowCanvasModel): void {
+    this.host.setLiveTelemetry(model.nodes.some(node => node.current))
+  }
   private home(): Camera {
     const { x, width } = this.bounds()
     // Narrowed to the width only (a long job scrolls), from the top as at 100 %, so the Start step stays where the eye starts.
@@ -173,6 +202,7 @@ export class FlowCanvas {
   /** A ring that grows out from the current step and fades, once every `pulsePeriod` ms; the static ring under it stays as the steady mark. */
   private pulseTick = (time: number) => {
     this.pulseFrame = 0
+    if (!this.host.ready || !this.app || !this.pulse) return
     this.pulse.clear()
     const box = this.pulseBox
     if (!box || !this.pulsing) { this.app.render(); return }
@@ -209,13 +239,25 @@ export class FlowCanvas {
     // A connect drag names its step by index: once the steps change under it (Delete, Alt+Up) that index may be another step, or none.
     if (this.connecting && model.flow !== this.options.model.flow) this.cancelConnect()
     Object.assign(this.options, { model, selected, focused, editable })
+    this.syncTelemetryFromModel(model)
     if (grew && this.placed && this.camera.scale === 1) this.rehome()
     this.invalidate()
   }
   colors(colors: FlowCanvasColors): void { this.options.colors = colors; this.invalidate() }
-  fit(): void { this.moveCamera(fit(this.bounds(), this.width, this.height)) }
+  fit(): void { this.moveCamera(fit(this.bounds(), this.width, this.height)); this.host.requestRehydrate() }
   /** Back to where the graph first showed (100 %, centred, or Fit when wider than the view), once the view has its new size: the docked editor opening or closing. */
-  recenter(): void { this.host.owner.requestAnimationFrame(() => { if (!this.host.disposed && this.host.ready) { this.resize(); this.rehome() } }) }
+  recenter(): void {
+    this.host.owner.requestAnimationFrame(() => {
+      if (this.host.disposed) return
+      if (this.host.ready) {
+        this.resize()
+        this.rehome()
+      } else {
+        this.rehome()
+        this.host.requestRehydrate()
+      }
+    })
+  }
   /** For a new width: x and the scale as placed first, the scroll kept, and the selected step (the one being edited) still in view. */
   private rehome(): void {
     // A hidden view (its tab in the background) has no width to place by: home() would zoom right out.
@@ -223,7 +265,7 @@ export class FlowCanvas {
     this.moveCamera({ ...this.home(), y: this.camera.y })
     if (this.options.selected >= 0) this.reveal(this.options.selected)
   }
-  zoom(factor: number): void { this.zoomAbout(this.width / 2, this.height / 2, factor) }
+  zoom(factor: number): void { this.zoomAbout(this.width / 2, this.height / 2, factor); this.host.requestRehydrate() }
   /** Scrolls a step into view on both axes (the keyboard's selection, and its menu's anchor); a step wider than the view shows its left. */
   reveal(index: number): void {
     const node = this.options.model.layout.nodes[index]
@@ -397,6 +439,7 @@ export class FlowCanvas {
   }
   /** Only the dots the view shows, one fill; zoomed out, every other dot is left out so the grid never turns into a texture. */
   private drawGrid(color: string): void {
+    if (!this.grid) return
     this.grid.clear()
     let pitch = gridPitch * this.camera.scale
     while (pitch < gridPitch / 2) pitch *= 2
@@ -406,24 +449,30 @@ export class FlowCanvas {
     this.grid.fill(color)
   }
   private draw(): void {
+    const app = this.app
+    if (!this.host.ready || !app || !this.world || !this.pool || !this.back || !this.edges || !this.cards || !this.front || !this.pulse) return
     const { colors, model, selected, focused } = this.options
     const { layout, flow, nodes } = model
-    const resolution = computeTextResolution(this.app.renderer.resolution, this.camera.scale)
-    snapWorldPosition(this.world, this.camera, this.app.renderer.resolution)
+    const resolution = computeTextResolution(app.renderer.resolution, this.camera.scale)
+    snapWorldPosition(this.world, this.camera, app.renderer.resolution)
     this.back.clear(); this.edges.clear(); this.cards.clear(); this.front.clear(); this.pulse.clear()
     this.drawGrid(colors.dots)
     const current = nodes.findIndex(node => node.current)
     this.pulseBox = current >= 0 ? layout.nodes[current] : undefined
     this.pool.begin()
+    const pool = this.pool
     // A sprite is reused frame to frame, so its alpha is set every time: a faded step's or pill's text fades with its box.
     const label = (key: string, text: string, x: number, y: number, style: TextStyle, _fill: string, anchorX = 0, alpha = 1) => {
-      placeCrispLabel(this.pool.get(key), text, x, y, style, resolution, anchorX, (t, s) => this.measure(t, s), alpha)
+      placeCrispLabel(pool.get(key), text, x, y, style, resolution, anchorX, (t, s) => this.measure(t, s), alpha)
     }
     const styled = (base: TextStyle, fill: string) => this.styled(base, fill)
+    const cards = this.cards
+    const edges = this.edges
+    const front = this.front
     const pill = (key: string, text: string, cx: number, top: number, stroke: string, fill: string, color: string, alpha = 1, center = true) => {
       const style = styled(this.styles.small, color)
       const width = this.measure(text, style) + 14, left = center ? cx - width / 2 : cx
-      this.cards.roundRect(left, top, width, 18, 9).fill({ color: fill, alpha }).stroke({ color: stroke, width: 1, alpha })
+      cards.roundRect(left, top, width, 18, 9).fill({ color: fill, alpha }).stroke({ color: stroke, width: 1, alpha })
       label(key, text, left + 7, top + 3, style, color, 0, alpha)
       return width
     }
@@ -436,15 +485,15 @@ export class FlowCanvas {
       const dim = !hot && !model.lit?.has(key) && ((model.fadeRest && !accent) || nodes[item.edge.from]?.never)
       const color = accent ? colors.accent : item.edge.which === 'success' ? colors.success : colors.error
       const width = hot || accent ? 2.25 : 1.25
-      this.polyline(this.edges, item.points, false)
-      this.edges.stroke({ color: colors.background, width: width + 4 })
-      this.polyline(this.edges, item.points, item.edge.which === 'fail')
-      this.edges.stroke({ color, width, alpha: dim ? 0.3 : 1, cap: 'butt' })
-      this.arrow(this.edges, item.points, color, dim ? 0.3 : 1)
+      this.polyline(edges, item.points, false)
+      edges.stroke({ color: colors.background, width: width + 4 })
+      this.polyline(edges, item.points, item.edge.which === 'fail')
+      edges.stroke({ color, width, alpha: dim ? 0.3 : 1, cap: 'butt' })
+      this.arrow(edges, item.points, color, dim ? 0.3 : 1)
       if (item.edge.marked) {
         const text = this.markText(item.edge), style = styled(this.styles.small, colors.muted)
         const width2 = this.markWidth(item.edge), [mx, my] = item.points[0]!
-        this.cards.roundRect(mx - 10 - width2, my + 5, width2, 16, 3).fill(colors.card).stroke({ color: colors.border, width: 1, alpha: dim ? 0.4 : 1 })
+        cards.roundRect(mx - 10 - width2, my + 5, width2, 16, 3).fill(colors.card).stroke({ color: colors.border, width: 1, alpha: dim ? 0.4 : 1 })
         label(`mark:${key}`, text, mx - 5 - width2, my + 7, style, colors.muted, 0, dim ? 0.4 : 1)
       }
     }
@@ -452,15 +501,15 @@ export class FlowCanvas {
     if (layout.start) {
       const [fx, fy] = layout.start.from, [tx, ty] = layout.start.to
       const points: FlowPoint[] = [[fx + 4, fy], [tx, ty]]
-      this.polyline(this.edges, points, false)
-      this.edges.stroke({ color: colors.background, width: 5 })
-      this.polyline(this.edges, points, false)
-      this.edges.stroke({ color: colors.accent, width: 1.25 })
-      this.arrow(this.edges, points, colors.accent)
+      this.polyline(edges, points, false)
+      edges.stroke({ color: colors.background, width: 5 })
+      this.polyline(edges, points, false)
+      edges.stroke({ color: colors.accent, width: 1.25 })
+      this.arrow(edges, points, colors.accent)
       const style = styled(this.styles.body, colors.accent)
       const width = this.measure('Start', style) + 24
-      this.cards.roundRect(fx - width, fy - 10, width, 20, 10).fill(colors.selection).stroke({ color: colors.accent, width: 1 })
-      this.cards.moveTo(fx - width + 8, fy - 4).lineTo(fx - width + 14, fy).lineTo(fx - width + 8, fy + 4).closePath().fill(colors.accent)
+      cards.roundRect(fx - width, fy - 10, width, 20, 10).fill(colors.selection).stroke({ color: colors.accent, width: 1 })
+      cards.moveTo(fx - width + 8, fy - 4).lineTo(fx - width + 14, fy).lineTo(fx - width + 8, fy + 4).closePath().fill(colors.accent)
       label('start', 'Start', fx - width + 17, fy - 7, style, colors.accent)
     }
     // Quit pills and the End node.
@@ -480,14 +529,14 @@ export class FlowCanvas {
     // Chips beside lanes (the loop tag, "changed") and the overlay's sequence badges.
     // A lane's chips sit past the lanes on its side, one after another; a straight edge's or a Quit's beside its port, clear of the pill.
     for (const { chip, x, y, width, style, color } of this.chipBoxes()) {
-      this.cards.roundRect(x, y, width, 16, 3).fill(colors.card).stroke({ color: chip.tone === 'accent' ? colors.accent : colors.border, width: 1 })
+      cards.roundRect(x, y, width, 16, 3).fill(colors.card).stroke({ color: chip.tone === 'accent' ? colors.accent : colors.border, width: 1 })
       label(`chip:${chip.edge}:${chip.text}`, chip.text, x + 6, y + 2, style, color)
     }
     for (const [key, text] of model.sequence) {
       const item = layout.edges.find(edge => flowEdgeKey(edge.edge.from, edge.edge.which) === key)
       if (!item) continue
       const style = styled(this.styles.badge, colors.background), width = Math.max(16, this.measure(text, style) + 8)
-      this.cards.roundRect(item.mid[0] - width / 2, item.mid[1] - 8, width, 16, 8).fill(colors.text)
+      cards.roundRect(item.mid[0] - width / 2, item.mid[1] - 8, width, 16, 8).fill(colors.text)
       label(`seq:${key}`, text, item.mid[0], item.mid[1] - 6, style, colors.background, 0.5)
     }
     // Nodes.
@@ -496,16 +545,16 @@ export class FlowCanvas {
       const isSelected = at === selected, isHover = at === this.hover || at === this.connecting?.over
       const alpha = node.fade ? 0.5 : 1
       const stroke = isSelected || node.current || isHover ? colors.accent : colors.border
-      if (node.current) this.cards.roundRect(box.x - 3, box.y - 3, box.width + 6, box.height + 6, radii.lg.px + 3).stroke({ color: colors.accent, width: 3, alpha: 0.35 })
-      if (isSelected && focused) this.cards.roundRect(box.x - 4, box.y - 4, box.width + 8, box.height + 8, radii.lg.px + 4).stroke({ color: colors.accent, width: 1, alpha: 0.6 })
-      this.cards.roundRect(box.x, box.y, box.width, box.height, radii.lg.px).fill({ color: node.never ? colors.background : isSelected ? colors.selection : colors.card, alpha })
-      if (node.never) this.polylineRect(this.cards, box.x, box.y, box.width, box.height, stroke)
-      else this.cards.roundRect(box.x, box.y, box.width, box.height, radii.lg.px).stroke({ color: stroke, width: isSelected ? 2 : 1, alpha })
-      if (node.bar !== undefined) this.cards.rect(box.x, box.y + box.height - 3, box.width * Math.max(0, Math.min(1, node.bar)), 3).fill(colors.accent)
+      if (node.current) cards.roundRect(box.x - 3, box.y - 3, box.width + 6, box.height + 6, radii.lg.px + 3).stroke({ color: colors.accent, width: 3, alpha: 0.35 })
+      if (isSelected && focused) cards.roundRect(box.x - 4, box.y - 4, box.width + 8, box.height + 8, radii.lg.px + 4).stroke({ color: colors.accent, width: 1, alpha: 0.6 })
+      cards.roundRect(box.x, box.y, box.width, box.height, radii.lg.px).fill({ color: node.never ? colors.background : isSelected ? colors.selection : colors.card, alpha })
+      if (node.never) this.polylineRect(cards, box.x, box.y, box.width, box.height, stroke)
+      else cards.roundRect(box.x, box.y, box.width, box.height, radii.lg.px).stroke({ color: stroke, width: isSelected ? 2 : 1, alpha })
+      if (node.bar !== undefined) cards.rect(box.x, box.y + box.height - 3, box.width * Math.max(0, Math.min(1, node.bar)), 3).fill(colors.accent)
       // Number, name, tags, type and icon; then the key field and the overlay's words.
       const textAlpha = node.fade ? 0.55 : 1
       const muted = colors.muted, strong = node.never ? colors.muted : colors.text
-      this.cards.circle(box.x + 17, box.y + 14, 9).fill(colors.background).stroke({ color: colors.border, width: 1, alpha })
+      cards.circle(box.x + 17, box.y + 14, 9).fill(colors.background).stroke({ color: colors.border, width: 1, alpha })
       label(`no:${at}`, String(at + 1), box.x + 17, box.y + 7, styled(this.styles.small, muted), muted, 0.5, textAlpha)
       const typeStyle = styled(this.styles.small, muted)
       const typeWidth = this.measure(node.type, typeStyle)
@@ -513,12 +562,12 @@ export class FlowCanvas {
       label(`type:${at}`, node.type, typeX, box.y + 7, typeStyle, muted, 0, textAlpha)
       const path = iconPaths.get(node.icon)
       // One matrix, since a scale after a translate in Pixi's context scales the translation too.
-      if (path) this.cards.context.save().setTransform(0.75, 0, 0, 0.75, typeX - 15, box.y + 5).path(path).stroke({ color: muted, width: iconStroke / 0.75, alpha: textAlpha }).restore()
+      if (path) cards.context.save().setTransform(0.75, 0, 0, 0.75, typeX - 15, box.y + 5).path(path).stroke({ color: muted, width: iconStroke / 0.75, alpha: textAlpha }).restore()
       let tagRight = typeX - 24
       const tag = (key: string, text: string, color: string) => {
         const style = styled(this.styles.small, color), width = this.measure(text, style) + 10
         tagRight -= width
-        this.cards.roundRect(tagRight, box.y + 6, width, 15, 3).fill({ color: colors.background }).stroke({ color, width: 1, alpha: 0.7 })
+        cards.roundRect(tagRight, box.y + 6, width, 15, 3).fill({ color: colors.background }).stroke({ color, width: 1, alpha: 0.7 })
         label(key, text, tagRight + 5, box.y + 7, style, color, 0, textAlpha)
         tagRight -= 6
       }
@@ -541,21 +590,21 @@ export class FlowCanvas {
       const [ok, bad] = layout.ports[at]!
       for (const [[px, py], which] of [[ok, 'success'], [bad, 'fail']] as const) {
         const color = which === 'success' ? colors.success : colors.error
-        this.cards.circle(px, py, portRadius).fill(colors.background).stroke({ color, width: 1, alpha })
-        if (which === 'success') this.cards.moveTo(px - 3, py).lineTo(px - 1, py + 2).lineTo(px + 3, py - 2).stroke({ color, width: 1.5, alpha })
-        else this.cards.moveTo(px - 2.5, py - 2.5).lineTo(px + 2.5, py + 2.5).moveTo(px + 2.5, py - 2.5).lineTo(px - 2.5, py + 2.5).stroke({ color, width: 1.5, alpha })
+        cards.circle(px, py, portRadius).fill(colors.background).stroke({ color, width: 1, alpha })
+        if (which === 'success') cards.moveTo(px - 3, py).lineTo(px - 1, py + 2).lineTo(px + 3, py - 2).stroke({ color, width: 1.5, alpha })
+        else cards.moveTo(px - 2.5, py - 2.5).lineTo(px + 2.5, py + 2.5).moveTo(px + 2.5, py - 2.5).lineTo(px - 2.5, py + 2.5).stroke({ color, width: 1.5, alpha })
       }
     })
     // A connect drag: a line from the port to the pointer, the step under it outlined.
     if (this.connecting) {
       const [px, py] = layout.ports[this.connecting.from]![this.connecting.which === 'success' ? 0 : 1]
-      this.polyline(this.front, [[px, py + portRadius], [this.connecting.x, this.connecting.y]], true)
-      this.front.stroke({ color: colors.accent, width: 1.5 })
+      this.polyline(front, [[px, py + portRadius], [this.connecting.x, this.connecting.y]], true)
+      front.stroke({ color: colors.accent, width: 1.5 })
     }
-    if (this.pool.end()) TexturePool.clear(true)
-    this.app.render()
+    if (pool.end()) clearPixiTexturePoolIfIdle()
+    app.render()
     if (this.pulsing) this.startPulse(); else this.stopPulse()
-    prunePixiTextCache(this.app)
+    prunePixiTextCache(app)
     void flow
   }
   private readonly toned = new Map<string, TextStyle>()
@@ -598,11 +647,12 @@ export class FlowCanvas {
     graphics.stroke({ color, width: 1 })
   }
   dispose(): void {
+    this.stopPulse()
     const root = this.options.root
     root.removeEventListener('wheel', this.wheel); root.removeEventListener('pointerdown', this.down); root.removeEventListener('pointermove', this.move)
     root.removeEventListener('pointerup', this.up); root.removeEventListener('pointercancel', this.cancel); root.removeEventListener('lostpointercapture', this.cancel)
     root.removeEventListener('pointerleave', this.leave); root.removeEventListener('dblclick', this.doubleClick)
-    this.pool.dispose(); this.fitted.clear()
+    this.pool?.dispose(); this.fitted.clear()
     this.host.dispose()
     for (const style of [...Object.values(this.styles), ...this.toned.values()]) style.destroy()
     this.toned.clear()

@@ -231,11 +231,13 @@ const revspecSchema = z.string().trim().min(1).max(ssisDiffLimits.maxRevspecChar
 const relPathSchema = z.string().trim().min(1).max(ssisDiffLimits.maxRelPathChars)
 
 export const ssisDiffContextInputSchema = z.object({
+  solutionId: z.string().trim().min(1).max(128).optional(),
   projectId: z.string().trim().min(1).max(128).optional(),
   baseRef: revspecSchema.optional()
 }).strict()
 
 export const ssisDiffListBranchFilesSchema = z.object({
+  solutionId: z.string().trim().min(1).max(128).optional(),
   projectId: z.string().trim().min(1).max(128).optional(),
   baseRef: revspecSchema,
   headRef: revspecSchema,
@@ -243,6 +245,7 @@ export const ssisDiffListBranchFilesSchema = z.object({
 }).strict()
 
 export const ssisDiffLoadPrSchema = z.object({
+  solutionId: z.string().trim().min(1).max(128).optional(),
   projectId: z.string().trim().min(1).max(128).optional(),
   prInput: z.string().trim().min(1).max(ssisDiffLimits.maxPrInputChars),
   baseRefOverride: revspecSchema.optional()
@@ -250,6 +253,7 @@ export const ssisDiffLoadPrSchema = z.object({
 
 export const ssisDiffCompareInputSchema = z.object({
   mode: z.enum(ssisDiffModes),
+  solutionId: z.string().trim().min(1).max(128).optional(),
   projectId: z.string().trim().min(1).max(128).optional(),
   packageId: z.string().trim().min(1).max(128).optional(),
   relativePath: relPathSchema.optional(),
