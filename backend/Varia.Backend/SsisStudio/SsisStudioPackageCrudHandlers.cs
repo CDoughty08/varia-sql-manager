@@ -252,22 +252,22 @@ internal static class SsisPackageCrudHelpers
         if (string.Equals(sourcePath, destPath, StringComparison.OrdinalIgnoreCase))
         {
             var tempPath = $"{sourcePath}.{Guid.NewGuid():N}.tmp";
-            File.Move(sourcePath, tempPath);
+            SsisAtomicFile.MoveWithRetry(sourcePath, tempPath);
             try
             {
-                File.Move(tempPath, destPath);
+                SsisAtomicFile.MoveWithRetry(tempPath, destPath);
             }
             catch
             {
                 if (File.Exists(tempPath) && !File.Exists(sourcePath))
                 {
-                    try { File.Move(tempPath, sourcePath); } catch { }
+                    try { SsisAtomicFile.MoveWithRetry(tempPath, sourcePath); } catch { }
                 }
                 throw;
             }
             return;
         }
-        File.Move(sourcePath, destPath);
+        SsisAtomicFile.MoveWithRetry(sourcePath, destPath);
     }
 }
 
