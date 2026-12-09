@@ -73,6 +73,20 @@ internal sealed class SsisAssemblyResolver
         "Microsoft.SqlServer.FtpTask"
     };
 
+    /// <summary>
+    /// Core SSIS runtime assemblies whose managed wrappers bind directly to native 64-bit SQL Server COM classes
+    /// (<c>DTS.dll</c> / <c>DTSPipeline.dll</c>). These MUST only resolve from the GAC or an installed SQL Server
+    /// x64 band root — never from Visual Studio or SSMS IDE directories, which ship design-time copies even when
+    /// the native SQL Server Integration Services COM runtime is not installed.
+    /// </summary>
+    private static readonly HashSet<string> CoreRuntimeOnlyAssemblies = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Microsoft.SqlServer.ManagedDTS",
+        "Microsoft.SqlServer.DTSRuntimeWrap",
+        "Microsoft.SqlServer.DTSPipelineWrap",
+        "Microsoft.SqlServer.PipelineHost"
+    };
+
     private static readonly (string SubPath, int MaxSubdirDepth)[] DtsProbeSubfolders =
     {
         (@"DTS\PipelineComponents", 1),
@@ -297,6 +311,11 @@ internal sealed class SsisAssemblyResolver
             var pktReq = PublicKeyRequirement.FromAssemblyName(parsed);
             var suppressRedirects = s_suppressCoreRedirects > 0;
             var isCoreAssembly = CoreSsisRedirectAssemblies.Contains(simpleName);
+            var isRuntimeOnlyAssembly = CoreRuntimeOnlyAssemblies.Contains(simpleName);
+
+            // Never intercept WindowsManagedDtsLocator.ProbeBands() / LoadBand() while they probe GAC and SQL Server SDK directly.
+            if (suppressRedirects && string.Equals(simpleName, WindowsManagedDtsLocator.ManagedDtsSimpleName, StringComparison.OrdinalIgnoreCase))
+                return null;
 
             // 1. Core Microsoft SSIS band redirect (matches DTExec.exe.config 10.0-17.0 -> active band).
             if (!suppressRedirects
@@ -318,12 +337,15 @@ internal sealed class SsisAssemblyResolver
                 return loaded;
 
             // 3. Probe requesting assembly's directory (when contained under trusted roots), then band DTS/SDK dirs, then x64 SSMS/VS IDE dirs.
-            var candidateDirs = new List<string>(probeDirs.Count + ideProbeDirs.Count + 1);
-            var reqDir = TryGetTrustedRequestingDirectory(requestingAssembly, canonicalRoot, ideRoots);
+            // Core runtime COM wrappers (ManagedDTS, DTSRuntimeWrap, DTSPipelineWrap, PipelineHost) must NEVER resolve from IDE roots.
+            IReadOnlyList<string> effectiveIdeRoots = isRuntimeOnlyAssembly ? Array.Empty<string>() : ideRoots;
+            var candidateDirs = new List<string>(probeDirs.Count + (isRuntimeOnlyAssembly ? 0 : ideProbeDirs.Count) + 1);
+            var reqDir = TryGetTrustedRequestingDirectory(requestingAssembly, canonicalRoot, effectiveIdeRoots);
             if (reqDir is not null)
                 candidateDirs.Add(reqDir);
             candidateDirs.AddRange(probeDirs);
-            candidateDirs.AddRange(ideProbeDirs);
+            if (!isRuntimeOnlyAssembly)
+                candidateDirs.AddRange(ideProbeDirs);
 
             string? bestPath = null;
             Version? bestVersion = null;
@@ -342,7 +364,7 @@ internal sealed class SsisAssemblyResolver
 
                 var realPath = TryCanonicalize(dllPath);
                 if (realPath is null) continue;
-                if (!IsWithinTrustedRoots(realPath, canonicalRoot, ideRoots)) continue;
+                if (!IsWithinTrustedRoots(realPath, canonicalRoot, effectiveIdeRoots)) continue;
                 if (!isValidX64Image(realPath)) continue;
 
                 var candidateName = readAssemblyName(realPath);

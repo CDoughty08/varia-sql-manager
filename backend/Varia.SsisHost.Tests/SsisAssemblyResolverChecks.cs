@@ -255,6 +255,47 @@ internal static class SsisAssemblyResolverChecks
             check(rCrossBand16 is null && ideLoaded.Count == 0,
                 "SsisAssemblyResolver refuses to load 17.100.0.0 SSIS assembly from unversioned IDE folder for a 16.0 request");
 
+            // Regression: Core COM runtime assemblies (ManagedDTS, DTSRuntimeWrap, DTSPipelineWrap, PipelineHost)
+            // MUST NEVER resolve from Visual Studio / SSMS IDE directories (even on a matching band) so machines
+            // with VS/SSMS installed without SQL Server Integration Services never falsely report SSIS as installed
+            // and crash with REGDB_E_CLASSNOTREG. Also verify BeginSuppressCoreRedirects bypasses ManagedDTS even in SDK.
+            var fakeIdeManagedDts = Path.Combine(idePubDir, "Microsoft.SqlServer.ManagedDTS.dll");
+            var fakeIdeRuntimeWrap = Path.Combine(idePubDir, "Microsoft.SqlServer.DTSRuntimeWrap.dll");
+            var fakeIdePipelineWrap = Path.Combine(idePubDir, "Microsoft.SqlServer.DTSPipelineWrap.dll");
+            var fakeIdePipelineHost = Path.Combine(idePubDir, "Microsoft.SqlServer.PipelineHost.dll");
+            var fakeSdkManagedDts = Path.Combine(bandRoot, "SDK", "Assemblies", "Microsoft.SqlServer.ManagedDTS.dll");
+            File.WriteAllBytes(fakeIdeManagedDts, Array.Empty<byte>());
+            File.WriteAllBytes(fakeIdeRuntimeWrap, Array.Empty<byte>());
+            File.WriteAllBytes(fakeIdePipelineWrap, Array.Empty<byte>());
+            File.WriteAllBytes(fakeIdePipelineHost, Array.Empty<byte>());
+            File.WriteAllBytes(fakeSdkManagedDts, Array.Empty<byte>());
+            metadata[fakeIdeManagedDts] = MakeName("Microsoft.SqlServer.ManagedDTS", new Version(16, 0, 0, 0), ProcessorArchitecture.MSIL, msPkt);
+            metadata[fakeIdeRuntimeWrap] = MakeName("Microsoft.SqlServer.DTSRuntimeWrap", new Version(16, 0, 0, 0), ProcessorArchitecture.Amd64, msPkt);
+            metadata[fakeIdePipelineWrap] = MakeName("Microsoft.SqlServer.DTSPipelineWrap", new Version(16, 0, 0, 0), ProcessorArchitecture.Amd64, msPkt);
+            metadata[fakeIdePipelineHost] = MakeName("Microsoft.SqlServer.PipelineHost", new Version(16, 0, 0, 0), ProcessorArchitecture.MSIL, msPkt);
+            metadata[fakeSdkManagedDts] = MakeName("Microsoft.SqlServer.ManagedDTS", new Version(17, 0, 0, 0), ProcessorArchitecture.MSIL, msPkt);
+
+            ideLoaded.Clear();
+            ideResolver.ActivateBand("16.0", registerAppDomainHook: false);
+            var rIdeManagedDts = ideResolver.Resolve("Microsoft.SqlServer.ManagedDTS, Version=16.0.0.0, Culture=neutral, PublicKeyToken=89845dcd8080cc91");
+            var rIdeRuntimeWrap = ideResolver.Resolve("Microsoft.SqlServer.DTSRuntimeWrap, Version=16.0.0.0, Culture=neutral, PublicKeyToken=89845dcd8080cc91");
+            var rIdePipelineWrap = ideResolver.Resolve("Microsoft.SqlServer.DTSPipelineWrap, Version=16.0.0.0, Culture=neutral, PublicKeyToken=89845dcd8080cc91");
+            var rIdePipelineHost = ideResolver.Resolve("Microsoft.SqlServer.PipelineHost, Version=16.0.0.0, Culture=neutral, PublicKeyToken=89845dcd8080cc91");
+            check(
+                rIdeManagedDts is null && rIdeRuntimeWrap is null && rIdePipelineWrap is null && rIdePipelineHost is null && ideLoaded.Count == 0,
+                "SsisAssemblyResolver never resolves core COM runtime assemblies (ManagedDTS/RuntimeWrap/PipelineWrap/PipelineHost) from IDE directories");
+
+            ideLoaded.Clear();
+            ideResolver.ActivateBand("17.0", registerAppDomainHook: false);
+            Assembly? rSuppressedManagedDts;
+            using (ideResolver.BeginSuppressCoreRedirects())
+            {
+                rSuppressedManagedDts = ideResolver.Resolve("Microsoft.SqlServer.ManagedDTS, Version=17.0.0.0, Culture=neutral, PublicKeyToken=89845dcd8080cc91");
+            }
+            check(
+                rSuppressedManagedDts is null && ideLoaded.Count == 0,
+                "SsisAssemblyResolver.BeginSuppressCoreRedirects bypasses ManagedDTS resolution completely during ProbeBands/LoadBand");
+
             // L4: Same-major preference (17.100.0.0 over 22.200.0.0 for non-SSIS-PKT 17.0.0.0) & allowPeVerifiedNone gating & locale dir skipping.
             var fakeThirdParty17 = Path.Combine(ideUiDir, "ThirdParty.Helper.dll");
             var fakeThirdParty22 = Path.Combine(ideRoot, "ThirdParty.Helper.dll");
