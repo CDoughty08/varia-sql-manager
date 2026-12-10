@@ -23,7 +23,7 @@ describe('Help › Clear Entra ID Token Cache in main', () => {
 describe('Help › Clear Entra ID Token Cache in the workbench', () => {
   function harness(answer: Awaited<ReturnType<VariaApi['clearEntraTokenCache']>>) {
     const commands = new CommandService()
-    const api = { clearEntraTokenCache: vi.fn(async () => answer), openProductLink: vi.fn<VariaApi['openProductLink']>() }
+    const api = { clearEntraTokenCache: vi.fn(async () => answer), openProductLink: vi.fn<VariaApi['openProductLink']>(), openProductDocument: vi.fn<VariaApi['openProductDocument']>() }
     const contribution = helpContribution({ commands, events: new EventBus(), help: { open: vi.fn() } }, api)
     return { commands, api, contribution }
   }

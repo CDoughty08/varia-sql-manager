@@ -7,13 +7,15 @@ import type { Workbench } from '../core/workbench'
 /** About, diagnostics copy, and fixed project/support links, plus the confirmed Entra token-cache action. */
 export function helpContribution(
   { commands, events, help, notifications }: Pick<Workbench, 'commands' | 'events'> & { help: Pick<Workbench['help'], 'open'>; notifications?: Pick<Workbench['notifications'], 'notify'> },
-  api: Pick<VariaApi, 'clearEntraTokenCache' | 'openProductLink'> & Partial<Pick<VariaApi, 'getDiagnostics' | 'writeClipboardText'>>
+  api: Pick<VariaApi, 'clearEntraTokenCache' | 'openProductLink' | 'openProductDocument'> & Partial<Pick<VariaApi, 'getDiagnostics' | 'writeClipboardText'>>
 ): Disposable {
   const registrations = [
     commands.register('help.gettingStarted', { run: () => help.open() }),
     commands.register('help.openGuide', { run: args => help.open(args?.guideId ?? '') }),
     commands.register('help.about', { run: () => { events.emit({ type: 'help.aboutRequested' }) } }),
     commands.register('help.openProject', { run: async () => { const result = await api.openProductLink('project'); if (!result.ok) throw new Error(result.error) } }),
+    commands.register('help.viewLicense', { run: async () => { const result = await api.openProductDocument('license'); if (!result.ok) throw new Error(result.error) } }),
+    commands.register('help.viewThirdPartyNotices', { run: async () => { const result = await api.openProductDocument('notices'); if (!result.ok) throw new Error(result.error) } }),
     commands.register('help.reportIssue', { run: async () => { const result = await api.openProductLink('issues'); if (!result.ok) throw new Error(result.error) } }),
     commands.register('help.clearEntraTokenCache', {
       run: async () => {

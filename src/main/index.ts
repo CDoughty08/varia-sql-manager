@@ -115,7 +115,7 @@ import { createUpdateRequestGuard, UpdateFailure, Updater } from './updater'
 import { applyUpdate, installTargetFor, relaunchEnv, removeReplaced, testUpdateTarget, type InstallTarget } from './update-install'
 import { applyStaged, helperStaging } from './update-staging'
 import { assetUrl, releasesPageUrl, updateErrors, updateFeedUrl, updateLimits, updateManifestName, type InstallKind } from '../shared/updates'
-import { productAppId, productLinkUrl, productName } from '../shared/product'
+import { productAppId, productDocumentFile, productLinkUrl, productName } from '../shared/product'
 import { onWayland, placeWindow, WindowStateStore, WindowStateTracker, type WindowPlacement } from './window-state'
 import { windowIconPath } from './window-icon'
 import { BigQueryCredentials, BigQueryKeyFiles, federationSource, readCredentialFile } from './bigquery-credentials'
@@ -1803,6 +1803,11 @@ app.whenReady().then(async () => {
   })
   handle('varia:updates-releases-page', () => shell.openExternal(releasesPageUrl))
   handle('varia:product-link', value => shell.openExternal(productLinkUrl(value)))
+  // The license and third-party notices open in the system's text viewer, from the resources folder of a package.
+  handle('varia:product-document', async value => {
+    const failure = await shell.openPath(join(app.isPackaged ? process.resourcesPath : app.getAppPath(), productDocumentFile(value, app.isPackaged)))
+    if (failure) throw new Error('The document could not be opened.')
+  })
   handle('varia:diagnostics-get', () => diagnostics.snapshot({ appVersion: app.getVersion(), backend: backend.diagnostics() }))
   // Invalid payloads are dropped: the menu keeps its last valid state, and every command re-checks enablement when it runs.
   ipcMain.on('varia:menu-state', (event, state: unknown) => { if (trusted(event)) menuBridge.applyState(state) })

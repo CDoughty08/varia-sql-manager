@@ -43,7 +43,7 @@ import type { SettingsLoad, SettingsPatch, SettingsState } from './settings/sche
 import type { RunningJobRequest, SessionAnswer, SessionCloseOptions, SessionCloseResult, SessionEnd, SessionPromptRequest } from './sessions.ts'
 import type { RecentFile } from './files/recent'
 import type { UpdateState } from './updates'
-import type { ProductLink } from './product'
+import type { ProductDocument, ProductLink } from './product'
 import type { RecoveredDocument, RecoveryEntry, RecoveryWrite } from './files/recovery'
 import type { ReloadPins, RestoredSession, SessionWrite } from './files/session'
 import type { LiveEnd, LiveSubscribeParams, LiveUpdateParams, LiveUpdateResult } from './live/schema'
@@ -1773,6 +1773,8 @@ export interface VariaApi {
   openReleasesPage(): Promise<ApiResult<void>>
   /** Opens a fixed project/support destination; main validates the name and supplies the URL. */
   openProductLink(target: ProductLink): Promise<ApiResult<void>>
+  /** Opens Varia's license or its third-party notices in the system's viewer; main validates the name and supplies the file. */
+  openProductDocument(target: ProductDocument): Promise<ApiResult<void>>
   /** Help › Copy Diagnostics: returns main's bounded in-memory fixed-format diagnostics snapshot (zero disk writes). */
   getDiagnostics(): Promise<ApiResult<MainDiagnosticsSnapshot>>
   onUpdateState(callback: (state: UpdateState) => void): () => void

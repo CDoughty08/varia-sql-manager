@@ -114,6 +114,7 @@ After changing a catalogue, regenerate its outputs with the matching command and
 | `src/shared/theme/metrics.ts` | `npx vitest run tests/theme-metrics.test.ts -u` |
 | `src/shared/icons.ts` | `npx vitest run tests/icons.test.ts -u` |
 | `src/shared/agent/catalog.ts` | `npx vitest run tests/agent-catalog.test.ts -u` |
+| npm packages the app bundles, `backend/package-licenses.json` | `node scripts/third-party-notices.mjs` (after restoring both solutions) |
 | Published `release-notes/*.json` records | `node scripts/release-notes.mjs --changelog` |
 
 ## User-facing documentation
@@ -156,7 +157,8 @@ Samples are fictional and never execute SQL or connect automatically.
   commits (never squash or rebase); imperative commit subjects.
 - CI (`.github/workflows/ci.yml`) runs on every PR, with a source-only lane for documentation-only PRs; its layout is
   pinned by `tests/ci-workflow.test.ts` and `tests/release-workflow.test.ts` and described in docs/ci.md.
-- No license has been chosen; do not add one.
+- The project is MIT (`LICENSE`). A new or upgraded dependency must keep `tests/license.test.ts` and
+  `tests/backend-licenses.test.ts` passing: permissive licenses only, with `THIRD-PARTY-NOTICES.txt` regenerated.
 
 ## Product direction (agreed with the owner)
 

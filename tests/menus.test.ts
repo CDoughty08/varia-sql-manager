@@ -374,6 +374,8 @@ describe('menu state', () => {
       'help.openGuide',
       'help.openProject',
       'help.reportIssue',
+      // About's License and Third-Party Notices buttons, and the palette.
+      'help.viewLicense', 'help.viewThirdPartyNotices',
       // The table designer's menu and toolbar strip; its menubar menu is a follow-up.
       'tableDesigner.setPrimaryKey', 'tableDesigner.removePrimaryKey', 'tableDesigner.insertColumn', 'tableDesigner.deleteColumn', 'tableDesigner.generateChangeScript', 'tableDesigner.properties', 'tableDesigner.stop',
       // The SSIS Catalog's Properties on its tree nodes, and the properties documents' Refresh (their header and F5).

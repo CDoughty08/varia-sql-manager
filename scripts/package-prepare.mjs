@@ -9,6 +9,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync 
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import { stageRuntimeNotices } from './license-files.mjs'
 
 export const stagingBackendDir = 'artifacts/staging-backend'
 export const stagingLangHostDir = 'artifacts/staging-langhost'
@@ -348,6 +349,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         outputDir: releaseBackendDir,
         rid: values.rid
       })
+      // The self-contained publish carries the .NET runtime without its license files (THIRD-PARTY-NOTICES.txt, section 2).
+      stageRuntimeNotices({ depsPath: join(stagingBackendDir, 'Varia.Backend.deps.json'), outputDir: releaseBackendDir })
       const mergeSeconds = ((performance.now() - mergeStarted) / 1000).toFixed(1)
       console.log(
         `\nPackage prepare passed in ${((performance.now() - started) / 1000).toFixed(1)} s: `

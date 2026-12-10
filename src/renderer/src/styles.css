@@ -496,6 +496,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .about-brand { display: grid; place-items: center; flex-shrink: 0; width: calc(var(--varia-space-6) + var(--varia-space-4)); height: calc(var(--varia-space-6) + var(--varia-space-4)); border-radius: var(--varia-radius-lg); background: var(--varia-badge-background); color: var(--varia-focusBorder); }
 .about-brand > .icon { font-size: var(--varia-glyph-lg); }
 .about-version { display: flex; align-items: center; flex-wrap: wrap; gap: var(--varia-space-3); margin: 0; }
+.about-license { margin: 0; font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); }
 .about-version > span { font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); }
 .about-update { border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-sm); padding: var(--varia-space-3); }
 .about-update-heading { display: flex; align-items: flex-start; gap: var(--varia-space-2); }
