@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
 import type { SsisWinFormsActiveSession } from '../../../shared/ssis-studio/winforms'
@@ -394,6 +394,7 @@ export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
   const [returnFocus] = useState(focusToReturn)
   const cancelRef = useRef<HTMLButtonElement | null>(null)
   const dialogRef = useRef<HTMLDivElement | null>(null)
+  const noteId = useId()
   useEffect(() => () => returnFocusTo(returnFocus), [returnFocus])
   // Cancel is disabled while SSIS is busy: hold focus on the dialog itself until it can move to Cancel.
   useEffect(() => {
@@ -414,6 +415,7 @@ export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
       role="dialog"
       aria-modal="true"
       aria-labelledby="ssis-del-confirm-title"
+      aria-describedby={noteId}
       tabIndex={-1}
       data-ssis-delete-confirm-modal=""
     >
@@ -427,7 +429,7 @@ export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
         </button>
       </div>
       <div className="connection-scroll ssis-modal-body">
-        <p className="field-note">
+        <p id={noteId} className="field-note">
           {kind === 'package'
             ? <>Delete <strong>{name}</strong> from disk and remove it from the project? This permanently removes the <code>.dtsx</code> file and any <code>.varia</code> layout sidecar.</>
             : <>Delete connection manager <strong>{name}</strong> from the project?</>}

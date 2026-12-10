@@ -46,6 +46,14 @@ export default function PackageNameModal({
   // Focus goes back where it was when the dialog closes, as in the other SSIS dialogs.
   const [returnFocus] = useState(focusToReturn)
   useEffect(() => () => returnFocusTo(returnFocus), [returnFocus])
+  // Submitting disables the focused field, so focus leaves it (the dialog itself takes it, through tabIndex -1); give it
+  // back to the field when busy clears, after a failed submit.
+  const formRef = useRef<HTMLFormElement | null>(null)
+  useEffect(() => {
+    if (busy) return
+    const form = formRef.current, active = form?.ownerDocument.activeElement
+    if (form && (active === form || active === form.ownerDocument.body)) inputRef.current?.focus()
+  }, [busy])
 
   useEffect(() => {
     if (!open) return
@@ -88,10 +96,13 @@ export default function PackageNameModal({
     onKeyDown={event => { trapFocus(event); if (event.key === 'Escape' && !busy) onClose() }}
   >
     <form
+      ref={formRef}
       className="connection-modal ssis-modal"
       role="dialog"
       aria-modal="true"
       aria-labelledby="ssis-pkg-modal-title"
+      aria-describedby={`${fieldId}-note`}
+      tabIndex={-1}
       data-ssis-package-name-modal=""
       onSubmit={handleSubmit}
     >
@@ -107,7 +118,7 @@ export default function PackageNameModal({
         </button>
       </div>
       <div className="connection-scroll ssis-modal-body">
-        <p className="field-note">
+        <p id={`${fieldId}-note`} className="field-note">
           {mode === 'create'
             ? <>Create a new <code>.dtsx</code> package in <strong>{projectName}</strong>.</>
             : <>Rename package in <strong>{projectName}</strong> and update <code>.dtproj</code>.</>}

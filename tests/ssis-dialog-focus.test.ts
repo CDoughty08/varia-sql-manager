@@ -37,6 +37,9 @@ describe('SSIS delete confirmation focus', () => {
   it('starts on Cancel, closes on Escape and returns focus when it closes', async () => {
     const { opener, onCancel, key, unmount } = await open(false)
     expect(document.activeElement?.textContent?.trim()).toBe('Cancel')
+    // Focus starts on Cancel, so the dialog must point at its warning for a screen reader to read it.
+    const dialog = document.querySelector('[role="dialog"]')!
+    expect(document.getElementById(dialog.getAttribute('aria-describedby') ?? '')?.textContent).toContain('permanently removes')
     await key({ key: 'Escape' })
     expect(onCancel).toHaveBeenCalledOnce()
     await unmount()
@@ -60,5 +63,34 @@ describe('SSIS delete confirmation focus', () => {
     await render(false)
     expect(document.activeElement?.textContent?.trim()).toBe('Cancel')
     await unmount()
+  })
+})
+
+// Submitting disables the focused name field, so focus left the dialog and stayed on the page after a failed submit.
+describe('SSIS package name dialog focus', () => {
+  it('returns focus to the name field when a submit fails, and describes itself', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { act, createElement } = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    const { default: PackageNameModal } = await import('../src/renderer/src/ssis-studio/PackageNameModal')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    const render = (busy: boolean, error = '') => act(async () => { root.render(createElement(PackageNameModal, { open: true, mode: 'create', projectName: 'OpsEtl', initialName: 'LoadCustomers', busy, error, onSubmit: vi.fn(), onClose: vi.fn() })) })
+    await render(false)
+    await act(async () => { vi.runAllTimers() })
+    const input = document.querySelector('input')!
+    expect(document.activeElement).toBe(input)
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(document.getElementById(dialog.getAttribute('aria-describedby') ?? '')?.textContent).toContain('OpsEtl')
+    await render(true)
+    // Chromium blurs the disabled field and the modal guard focuses the dialog.
+    dialog.focus()
+    await render(false, 'A package with that name exists.')
+    expect(document.activeElement).toBe(input)
+    await act(async () => { root.unmount() })
+    vi.useRealTimers()
+    document.body.replaceChildren()
   })
 })

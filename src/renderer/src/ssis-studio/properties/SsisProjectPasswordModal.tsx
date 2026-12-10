@@ -40,6 +40,14 @@ export default function SsisProjectPasswordModal({
   const inputRef = useRef<HTMLInputElement>(null)
   const fieldId = useId()
   const returnFocusRef = useRef<HTMLElement | null>(null)
+  // Submitting disables the focused field, so focus leaves it (the dialog itself takes it, through tabIndex -1); give it
+  // back to the field when busy clears, after a failed submit.
+  const formRef = useRef<HTMLFormElement | null>(null)
+  useEffect(() => {
+    if (busy) return
+    const form = formRef.current, active = form?.ownerDocument.activeElement
+    if (form && (active === form || active === form.ownerDocument.body)) inputRef.current?.focus()
+  }, [busy])
 
   useEffect(() => {
     if (!open) {
@@ -117,10 +125,13 @@ export default function SsisProjectPasswordModal({
     onKeyDown={handleKeyDown}
   >
     <form
+      ref={formRef}
       className="connection-modal ssis-modal"
       role="dialog"
       aria-modal="true"
       aria-labelledby="ssis-proj-pwd-title"
+      aria-describedby={`${fieldId}-note`}
+      tabIndex={-1}
       onSubmit={handleSubmit}
     >
       <div className="connection-heading">
@@ -133,7 +144,7 @@ export default function SsisProjectPasswordModal({
         </button>
       </div>
       <div className="connection-scroll ssis-modal-body">
-        <p className="field-note">
+        <p id={`${fieldId}-note`} className="field-note">
           Changing <strong>{projectName}</strong> to <code>{nextProtectionLevel}</code> will re-encrypt and update the project,
           {' '}{packageCount} {packageCount === 1 ? 'package' : 'packages'}, and {connectionCount} {connectionCount === 1 ? 'connection manager' : 'connection managers'} atomically.
         </p>
