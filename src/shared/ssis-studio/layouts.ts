@@ -13,11 +13,11 @@ import {
   type GenericWorkspaceLayout
 } from '../dock-layout-schema'
 
-export const ssisPaneIds = ['solutionExplorer', 'editor', 'variables', 'search'] as const
+export const ssisPaneIds = ['solutionExplorer', 'editor', 'variables', 'search', 'properties', 'columnLineage'] as const
 export type SsisPaneId = typeof ssisPaneIds[number]
 export const isSsisPaneId = (id: string): id is SsisPaneId => (ssisPaneIds as readonly string[]).includes(id)
 
-export const ssisPopoutPaneIds = ['solutionExplorer', 'variables', 'search'] as const
+export const ssisPopoutPaneIds = ['solutionExplorer', 'variables', 'search', 'properties', 'columnLineage'] as const
 export type SsisPopoutPaneId = typeof ssisPopoutPaneIds[number]
 export const isSsisPopoutPane = (id: string): id is SsisPopoutPaneId => (ssisPopoutPaneIds as readonly string[]).includes(id)
 
@@ -25,8 +25,17 @@ export const ssisPaneTitles: Record<SsisPaneId, string> = {
   solutionExplorer: 'Solution Explorer',
   editor: 'SSIS Editor',
   variables: 'Variables',
-  search: 'Find in Solution'
+  search: 'Find in Solution',
+  properties: 'Properties',
+  columnLineage: 'Column Lineage'
 }
+
+/** Right-dock tool panes: Properties and Column Lineage tab together and can be dragged apart, split or popped out. */
+export const ssisRightDockPanes: readonly SsisPaneId[] = ['properties', 'columnLineage']
+export const ssisRightDockWidth = 332
+export const ssisRightDockMinWidth = 260
+/** Below this width the default layout leaves Properties closed so the editor keeps at least 320 px. */
+export const ssisRightDockMinViewport = 860
 
 export type SsisPopoutLayout = GenericPopoutLayout<SsisPopoutPaneId>
 export type SsisWorkspaceLayout = GenericWorkspaceLayout<SsisPopoutPaneId>
@@ -61,14 +70,17 @@ export const ssisLayoutFile = (layout: SsisWorkspaceLayout) => stateParser.forma
 export const parseSsisLayoutFile = (value: unknown): SsisWorkspaceLayout => stateParser.parseFile(value)
 
 /**
- * Default SSIS Studio outer layout: Solution Explorer on the left (278 px), SSIS Editor on the right.
- * Variables and Find in Solution open on demand below the editor (240 px).
+ * Default SSIS Studio outer layout: Solution Explorer on the left (278 px), SSIS Editor in the centre and, when the
+ * window is at least 860 px wide, Properties docked on the right (332 px). Variables and Find in Solution open on demand
+ * below the editor (240 px); Column Lineage opens as a tab beside Properties. Saved layouts are left as they are.
  */
 export function defaultSsisLayout(width: number, height: number): SsisWorkspaceLayout {
   const effectiveWidth = positiveLayoutSize(width) ?? 800
   const effectiveHeight = positiveLayoutSize(height) ?? 600
   const explorerWidth = Math.min(278, Math.max(200, effectiveWidth - 320))
-  const editorWidth = Math.max(320, effectiveWidth - explorerWidth)
+  const withProperties = effectiveWidth >= ssisRightDockMinViewport
+  const propertiesWidth = withProperties ? ssisRightDockWidth : 0
+  const editorWidth = Math.max(320, effectiveWidth - explorerWidth - propertiesWidth)
   return parseSsisLayout({
     grid: {
       width: effectiveWidth,
@@ -79,7 +91,8 @@ export function defaultSsisLayout(width: number, height: number): SsisWorkspaceL
         size: effectiveHeight,
         data: [
           { type: 'leaf', size: explorerWidth, data: { id: '2', views: ['solutionExplorer'], activeView: 'solutionExplorer' } },
-          { type: 'leaf', size: editorWidth, data: { id: '1', views: ['editor'], activeView: 'editor' } }
+          { type: 'leaf', size: editorWidth, data: { id: '1', views: ['editor'], activeView: 'editor' } },
+          ...(withProperties ? [{ type: 'leaf', size: propertiesWidth, data: { id: '3', views: ['properties'], activeView: 'properties' } }] : [])
         ]
       }
     },
@@ -99,7 +112,17 @@ export function defaultSsisLayout(width: number, height: number): SsisWorkspaceL
         renderer: 'always',
         minimumWidth: 200,
         minimumHeight: 100
-      }
+      },
+      ...(withProperties ? {
+        properties: {
+          id: 'properties',
+          contentComponent: 'workbench',
+          title: ssisPaneTitles.properties,
+          renderer: 'always',
+          minimumWidth: ssisRightDockMinWidth,
+          minimumHeight: 100
+        }
+      } : {})
     },
     activeGroup: '1'
   })
@@ -112,8 +135,9 @@ export function ssisHidesHeader(group: { readonly location: string; readonly pan
 
 export function ssisDockReference<T extends { readonly id: string; readonly location: string }>(id: SsisPaneId, panels: readonly T[]): T | undefined {
   const docked = panels.filter(panel => panel.id !== id && panel.location === 'grid')
+  const peer: SsisPaneId | undefined = id === 'properties' ? 'columnLineage' : id === 'columnLineage' ? 'properties' : undefined
   const preferred = id === 'editor' ? 'solutionExplorer' : 'editor'
-  return docked.find(panel => panel.id === preferred) ?? docked[0]
+  return (peer ? docked.find(panel => panel.id === peer) : undefined) ?? docked.find(panel => panel.id === preferred) ?? docked[0]
 }
 
 export function withoutSsisHeaderState(layout: SsisWorkspaceLayout): SsisWorkspaceLayout {

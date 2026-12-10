@@ -168,7 +168,15 @@ export function useSsisDocumentSync({
     lastHandledActivationSeqRef.current = nodeActivationSeq
     const openWorkspaces = workspacesRef.current
     const allProjects = allProjectsOf(openWorkspaces)
-    if (key.startsWith('params:')) {
+    if (key.startsWith('project:')) {
+      const rest = key.slice('project:'.length)
+      const sep = rest.indexOf(':')
+      const projectId = sep >= 0 ? rest.slice(0, sep) : rest
+      const proj = allProjects.find(p => p.id === projectId)
+      if (proj && (proj.state === 'loaded' || proj.state === 'locked')) {
+        ssisDocuments.properties.select({ kind: 'project', projectId: proj.id, projectName: proj.name })
+      }
+    } else if (key.startsWith('params:')) {
       openProjectParams(key.slice('params:'.length))
     } else if (key.startsWith('folder:') && key.endsWith(':connections')) {
       const rest = key.slice('folder:'.length, -':connections'.length)
@@ -176,7 +184,20 @@ export function useSsisDocumentSync({
     } else if (key.startsWith('conn:')) {
       const rest = key.slice('conn:'.length)
       const sep = rest.indexOf(':')
-      openConnections(sep > 0 ? rest.slice(0, sep) : undefined)
+      const projectId = sep > 0 ? rest.slice(0, sep) : undefined
+      const connId = sep > 0 ? rest.slice(sep + 1) : ''
+      openConnections(projectId)
+      if (projectId && connId) {
+        const summary = allProjects.find(p => p.id === projectId)?.connectionManagers.find(c => c.id === connId)
+        const cached = ssisStudio.getSnapshot().connectionsByProject[projectId]?.find(c => c.id === connId)
+        ssisDocuments.properties.select({
+          kind: 'connection',
+          projectId,
+          connectionId: connId,
+          connectionName: cached?.name ?? summary?.name ?? connId,
+          ...(cached?.packageId ? { packageId: cached.packageId } : {})
+        })
+      }
     } else if (key.startsWith('pkg:')) {
       const rest = key.slice('pkg:'.length)
       const sep = rest.indexOf(':')
@@ -185,11 +206,15 @@ export function useSsisDocumentSync({
         const pkgId = rest.slice(sep + 1)
         const pkg = allProjects.find(p => p.id === projectId)?.packages.find(p => p.id === pkgId)
         const ownerSol = solutionForProject(openWorkspaces, projectId)
-        if (pkg) ssisStudio.openPackage({ id: pkg.id, name: pkg.name, projectId, ...(ownerSol?.solutionId ? { solutionId: ownerSol.solutionId } : {}) })
+        if (pkg) {
+          ssisStudio.openPackage({ id: pkg.id, name: pkg.name, projectId, ...(ownerSol?.solutionId ? { solutionId: ownerSol.solutionId } : {}) })
+          ssisDocuments.properties.select({ kind: 'package', packageId: pkg.id, projectId, packageName: pkg.name })
+        }
       } else {
         const ownerSol = solutionForPackage(openWorkspaces, rest)
         if (ownerSol?.standalonePackage?.id === rest) {
           ssisStudio.openPackage({ id: rest, name: ownerSol.standalonePackage.name, ...(ownerSol.solutionId ? { solutionId: ownerSol.solutionId } : {}) })
+          ssisDocuments.properties.select({ kind: 'package', packageId: rest, packageName: ownerSol.standalonePackage.name })
         }
       }
     } else if (key.startsWith('script:')) {
@@ -208,7 +233,7 @@ export function useSsisDocumentSync({
         }
       }
     }
-  }, [openConnections, openProjectParams, openScriptTab, ssisStudio, selectedNodeKey, nodeActivationSeq])
+  }, [openConnections, openProjectParams, openScriptTab, ssisDocuments, ssisStudio, selectedNodeKey, nodeActivationSeq])
 
   useEffect(() => {
     const outer = outerShellRef.current

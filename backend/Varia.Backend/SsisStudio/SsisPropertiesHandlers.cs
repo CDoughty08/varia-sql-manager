@@ -275,6 +275,15 @@ internal static class SsisProjectPropertiesMapper
         "Name",
         "ProtectionLevel",
         "Description",
+        "TargetServerVersion",
+    };
+
+    public static string TargetServerVersionCode(SsisTargetServerVersion version) => version switch
+    {
+        SsisTargetServerVersion.SqlServer2019 => "150",
+        SsisTargetServerVersion.SqlServer2022 => "160",
+        SsisTargetServerVersion.SqlServer2025 => "170",
+        _ => "160",
     };
 
     private static readonly HashSet<string> KnownManifestPropertyKeys = new(StringComparer.OrdinalIgnoreCase)
@@ -559,6 +568,12 @@ internal sealed class SaveProjectPropertiesHandler(SsisStudioWorkspaceState stat
                 foreach (var config in project.Configurations)
                 {
                     config.TargetServerVersion = parsedTargetVersion.Value;
+                }
+                var existingTsvKey = project.Properties.Keys
+                    .FirstOrDefault(k => k.Equals("TargetServerVersion", StringComparison.OrdinalIgnoreCase));
+                if (existingTsvKey is not null)
+                {
+                    project.Properties[existingTsvKey] = SsisProjectPropertiesMapper.TargetServerVersionCode(parsedTargetVersion.Value);
                 }
             }
 

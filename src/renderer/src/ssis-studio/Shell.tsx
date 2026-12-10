@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DockviewApi } from 'dockview-react'
 import type { SsisRecentView, SsisScriptNode } from '../../../shared/ssis-studio/contracts'
-import { defaultSsisLayout, emptySsisLayoutState, isSsisPopoutPane, mergeHiddenSsisPopoutLayout, parseSsisLayout, ssisDockReference, ssisHidesHeader, ssisPaneIds, ssisPaneTitles, withoutSsisHeaderState, type SsisLayoutState, type SsisPaneId, type SsisPopoutPaneId, type SsisWorkspaceLayout } from '../../../shared/ssis-studio/layouts'
+import { defaultSsisLayout, emptySsisLayoutState, isSsisPopoutPane, mergeHiddenSsisPopoutLayout, parseSsisLayout, ssisDockReference, ssisHidesHeader, ssisPaneIds, ssisPaneTitles, ssisRightDockMinWidth, ssisRightDockWidth, withoutSsisHeaderState, type SsisLayoutState, type SsisPaneId, type SsisPopoutPaneId, type SsisWorkspaceLayout } from '../../../shared/ssis-studio/layouts'
 import type { SsisShellHost } from '../contributions/shell'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import DockShell, { type PanelPlacementDefaults, type ReturnLocation, type WorkspaceShellHandle } from '../dock/DockShell'
 import WorkbenchEditorArea from '../editor-groups/WorkbenchEditorArea'
 import { countLiveSqlConnections } from '../services/connection-availability'
 import './canvas/DataFlowView'
+import SsisColumnLineagePane from './properties/SsisColumnLineagePane'
+import SsisPropertiesPane from './properties/SsisPropertiesPane'
 import { createSsisTabAdapter, SsisShellActionsContext, type SsisShellActions } from './SsisDocumentPanels'
 import { SsisExplorerPane, SsisSearchPane, SsisVariablesPane, type SsisVariablesTarget } from './SsisOuterPanes'
 import SsisStudioModals from './SsisStudioModals'
@@ -55,6 +57,10 @@ export default function SsisStudioShell({
   const notice = useServiceSelector(ssisStudio, s => s.notice)
   const variablesLocation = useServiceSelector(ssisPanes, () => ssisPanes.location('variables'))
   const searchLocation = useServiceSelector(ssisPanes, () => ssisPanes.location('search'))
+  const propertiesRevealSeq = useServiceSelector(ssisDocuments.properties, s => s.revealSeq)
+  const propertiesCloseSeq = useServiceSelector(ssisDocuments.properties, s => s.closeSeq)
+  const lineageRevealSeq = useServiceSelector(ssisDocuments.columnLineage, s => s.revealSeq)
+  const lineageCloseSeq = useServiceSelector(ssisDocuments.columnLineage, s => s.closeSeq)
 
   const [localNotice, setLocalNotice] = useState('')
   const [variablesTarget, setVariablesTarget] = useState<SsisVariablesTarget | null>(null)
@@ -354,7 +360,9 @@ export default function SsisStudioShell({
   const outerPanelDefaults = useCallback((id: SsisPaneId, api: DockviewApi, previous?: ReturnLocation<SsisPaneId>): PanelPlacementDefaults => {
     const preferred = previous?.reference && api.getPanel(previous.reference)
     const isBottomTool = id === 'variables' || id === 'search'
-    const peerId: SsisPaneId | undefined = id === 'variables' ? 'search' : id === 'search' ? 'variables' : undefined
+    const isRightTool = id === 'properties' || id === 'columnLineage'
+    const peerId: SsisPaneId | undefined = id === 'variables' ? 'search' : id === 'search' ? 'variables'
+      : id === 'properties' ? 'columnLineage' : id === 'columnLineage' ? 'properties' : undefined
     const toolPeer = !preferred && peerId ? api.getPanel(peerId) : undefined
     const toolPeerDocked = toolPeer?.api.location.type === 'grid' ? toolPeer : undefined
     const reference = preferred || toolPeerDocked || api.getPanel('editor') || api.panels.find(item => item.api.location.type === 'grid')
@@ -365,9 +373,9 @@ export default function SsisStudioShell({
     const index = !reference || direction !== 'within' ? undefined
       : previous?.index !== undefined ? Math.min(previous.index, reference.group.panels.length) : undefined
     return {
-      minimumWidth: id === 'editor' ? 320 : 200,
+      minimumWidth: id === 'editor' ? 320 : isRightTool ? ssisRightDockMinWidth : 200,
       minimumHeight: id === 'editor' ? 180 : isBottomTool ? 160 : 100,
-      initialWidth: previous?.width ?? (id === 'solutionExplorer' ? 278 : undefined),
+      initialWidth: previous?.width ?? (id === 'solutionExplorer' ? 278 : isRightTool ? ssisRightDockWidth : undefined),
       initialHeight: previous?.height ?? (isBottomTool ? 240 : undefined),
       position: reference ? { referencePanel: reference.id, direction, ...(index !== undefined ? { index } : {}) } : undefined
     }
@@ -375,13 +383,43 @@ export default function SsisStudioShell({
 
   const closeVariablesPane = useCallback(() => { outerShellRef.current?.close('variables') }, [])
   const closeSearchPane = useCallback(() => { outerShellRef.current?.close('search') }, [])
+  const closePropertiesPane = useCallback(() => { outerShellRef.current?.close('properties') }, [])
+
+  // Explicit Properties requests (F4, Alt+Enter, the Properties menu item) and Data Flow's Lineage toggle reveal their panes.
+  const lastPropertiesRevealRef = useRef(propertiesRevealSeq)
+  useEffect(() => {
+    if (propertiesRevealSeq === lastPropertiesRevealRef.current) return
+    lastPropertiesRevealRef.current = propertiesRevealSeq
+    const focus = ssisDocuments.properties.getSnapshot().revealFocus
+    outerShellRef.current?.reveal('properties', focus ? { focus: true } : { raise: true })
+  }, [propertiesRevealSeq, ssisDocuments])
+  const lastPropertiesCloseRef = useRef(propertiesCloseSeq)
+  useEffect(() => {
+    if (propertiesCloseSeq === lastPropertiesCloseRef.current) return
+    lastPropertiesCloseRef.current = propertiesCloseSeq
+    outerShellRef.current?.close('properties')
+  }, [propertiesCloseSeq])
+  const lastLineageRevealRef = useRef(lineageRevealSeq)
+  useEffect(() => {
+    if (lineageRevealSeq === lastLineageRevealRef.current) return
+    lastLineageRevealRef.current = lineageRevealSeq
+    outerShellRef.current?.reveal('columnLineage', { raise: true })
+  }, [lineageRevealSeq])
+  const lastLineageCloseRef = useRef(lineageCloseSeq)
+  useEffect(() => {
+    if (lineageCloseSeq === lastLineageCloseRef.current) return
+    lastLineageCloseRef.current = lineageCloseSeq
+    outerShellRef.current?.close('columnLineage')
+  }, [lineageCloseSeq])
 
   const outerPanes = useMemo<Record<SsisPaneId, React.ReactNode>>(() => ({
     solutionExplorer: <SsisExplorerPane recent={recentViews} />,
     editor: <WorkbenchEditorArea adapter={tabAdapter} />,
     variables: <SsisVariablesPane mounted={variablesLocation !== 'closed'} openEpoch={variablesEpoch} target={variablesTarget} onRequestClose={closeVariablesPane} />,
-    search: <SsisSearchPane onRequestClose={closeSearchPane} />
-  }), [recentViews, tabAdapter, variablesLocation, variablesEpoch, variablesTarget, closeVariablesPane, closeSearchPane])
+    search: <SsisSearchPane onRequestClose={closeSearchPane} />,
+    properties: <SsisPropertiesPane onRequestClose={closePropertiesPane} />,
+    columnLineage: <SsisColumnLineagePane />
+  }), [recentViews, tabAdapter, variablesLocation, variablesEpoch, variablesTarget, closeVariablesPane, closeSearchPane, closePropertiesPane])
 
   const loadSsisLayouts = useCallback(() => (
     window.varia?.loadSsisLayouts ? window.varia.loadSsisLayouts() : Promise.resolve({ ok: true as const, value: { state: emptySsisLayoutState() } })

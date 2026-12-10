@@ -1,0 +1,791 @@
+/* Shared SSIS Studio Property Grid (Varia Calm Pro, Compact density). */
+.ssis-props-root {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--varia-sideBar-background);
+  color: var(--varia-foreground);
+  font-family: var(--varia-font-ui);
+  font-size: var(--varia-size-sm);
+  line-height: var(--varia-line-sm);
+}
+
+.ssis-props-root.is-modal {
+  background: var(--varia-panel-background);
+  border-top: 1px solid var(--varia-panel-border);
+}
+
+/* 34px toolbar row: sort segmented toggle + search + filter chips */
+.ssis-props-toolbar {
+  flex: none;
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--varia-space-1);
+  padding: var(--varia-space-1) var(--varia-space-2);
+  background: var(--varia-toolbar-background);
+  border-bottom: 1px solid var(--varia-panel-border);
+}
+
+.ssis-props-sort-group {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px;
+  background: var(--varia-input-background);
+  border: 1px solid var(--varia-input-border);
+  border-radius: var(--varia-radius-sm);
+}
+
+.ssis-props-sort-btn {
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--varia-radius-sm);
+  background: transparent;
+  color: var(--varia-descriptionForeground);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.ssis-props-sort-btn:hover {
+  color: var(--varia-foreground);
+  background: var(--varia-toolbar-hoverBackground);
+  transition: background var(--varia-motion-fast) var(--varia-motion-easing), color var(--varia-motion-fast) var(--varia-motion-easing);
+}
+
+.ssis-props-sort-btn.is-active {
+  background: var(--varia-list-activeSelectionBackground);
+  color: var(--varia-list-activeSelectionForeground);
+}
+
+.ssis-props-search {
+  flex: 1 1 100px;
+  min-width: 84px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  padding: 0 var(--varia-space-1);
+  background: var(--varia-input-background);
+  border: 1px solid var(--varia-input-border);
+  border-radius: var(--varia-radius-sm);
+  color: var(--varia-descriptionForeground);
+}
+
+.ssis-props-search:focus-within {
+  border-color: var(--varia-focusBorder);
+}
+
+.ssis-props-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--varia-input-foreground);
+  font-family: var(--varia-font-ui);
+  font-size: var(--varia-size-xs);
+  outline: none;
+  padding: 0;
+}
+
+.ssis-props-search-input::placeholder {
+  color: var(--varia-input-placeholderForeground);
+}
+
+.ssis-props-chips {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+}
+
+.ssis-props-chip {
+  height: 22px;
+  padding: 0 var(--varia-space-2);
+  border-radius: var(--varia-radius-pill);
+  border: 1px solid var(--varia-panel-border);
+  background: var(--varia-tile-background);
+  color: var(--varia-descriptionForeground);
+  font-family: var(--varia-font-ui);
+  font-size: var(--varia-size-xs);
+  line-height: var(--varia-line-xs);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  cursor: pointer;
+}
+
+.ssis-props-chip:hover {
+  color: var(--varia-button-secondaryHoverForeground);
+  border-color: var(--varia-button-border);
+  background: var(--varia-button-secondaryHoverBackground);
+  transition: background var(--varia-motion-fast) var(--varia-motion-easing), color var(--varia-motion-fast) var(--varia-motion-easing);
+}
+
+.ssis-props-chip.is-active {
+  background: var(--varia-list-activeSelectionBackground);
+  color: var(--varia-list-activeSelectionForeground);
+  border-color: var(--varia-focusBorder);
+  font-weight: 600;
+}
+
+.ssis-props-chip-fx {
+  font-family: var(--varia-font-mono);
+  font-style: italic;
+  font-weight: 700;
+}
+
+.ssis-props-chip-count {
+  font-size: var(--varia-size-xs);
+  color: var(--varia-badge-foreground);
+  opacity: 0.85;
+}
+
+/* Scrolling 2-column grid */
+.ssis-props-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.ssis-props-empty {
+  padding: var(--varia-space-3);
+  color: var(--varia-descriptionForeground);
+  font-size: var(--varia-size-sm);
+  text-align: center;
+}
+
+.ssis-props-category {
+  border-bottom: 1px solid var(--varia-panel-border);
+}
+
+.ssis-props-cat-hdr {
+  width: 100%;
+  height: var(--varia-control);
+  padding: 0 var(--varia-space-2);
+  border: none;
+  border-bottom: 1px solid var(--varia-sideBarSectionHeader-border);
+  background: var(--varia-tile-background);
+  color: var(--varia-sideBarTitle-foreground);
+  font-family: var(--varia-font-ui);
+  font-size: var(--varia-size-xs);
+  line-height: var(--varia-line-xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ssis-props-cat-hdr:hover {
+  color: var(--varia-settings-headerForeground);
+  background: var(--varia-list-hoverBackground);
+  transition: background var(--varia-motion-fast) var(--varia-motion-easing);
+}
+
+.ssis-props-cat-chevron {
+  flex: none;
+  color: var(--varia-objectExplorer-chevronForeground);
+  display: inline-flex;
+  align-items: center;
+}
+
+.ssis-props-cat-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ssis-props-cat-count {
+  flex: none;
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  color: var(--varia-descriptionForeground);
+}
+
+/* Property row (26-28px compact density) */
+.ssis-props-row {
+  border-bottom: 1px solid var(--varia-sideBarSectionHeader-border);
+  background: var(--varia-sideBar-background);
+}
+
+.ssis-props-root.is-modal .ssis-props-row {
+  background: var(--varia-panel-background);
+}
+
+.ssis-props-row:nth-child(even) {
+  background: var(--varia-editor-lineHighlightBackground);
+}
+
+.ssis-props-row:hover {
+  background: var(--varia-list-hoverBackground);
+  transition: background var(--varia-motion-fast) var(--varia-motion-easing);
+}
+
+.ssis-props-row.is-focused {
+  background: var(--varia-list-inactiveSelectionBackground);
+}
+
+.ssis-props-row-main {
+  display: grid;
+  grid-template-columns: minmax(120px, 44%) minmax(0, 56%);
+  align-items: center;
+  min-height: var(--varia-control);
+}
+
+.ssis-props-key {
+  min-width: 0;
+  height: 100%;
+  padding: var(--varia-space-0) var(--varia-space-1) var(--varia-space-0) var(--varia-space-2);
+  border-right: 1px solid var(--varia-sideBarSectionHeader-border);
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  color: var(--varia-foreground);
+  font-size: var(--varia-size-sm);
+}
+
+.ssis-props-mod-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--varia-focusBorder);
+  flex: none;
+}
+
+.ssis-props-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ssis-props-row.is-modified .ssis-props-label {
+  font-weight: 600;
+  color: var(--varia-settings-headerForeground);
+}
+
+.ssis-props-row.is-custom .ssis-props-label {
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+}
+
+.ssis-props-badge {
+  flex: none;
+  padding: 0 var(--varia-space-1);
+  border-radius: var(--varia-radius-sm);
+  background: var(--varia-badge-background);
+  color: var(--varia-badge-foreground);
+  font-size: var(--varia-size-xs);
+  line-height: var(--varia-line-xs);
+}
+
+.ssis-props-warn-icon {
+  flex: none;
+  color: var(--varia-warningForeground);
+  display: inline-flex;
+  align-items: center;
+}
+
+.ssis-props-fx-btn {
+  flex: none;
+  height: 18px;
+  min-width: 22px;
+  padding: 0 var(--varia-space-1);
+  border: 1px solid transparent;
+  border-radius: var(--varia-radius-sm);
+  background: transparent;
+  color: var(--varia-descriptionForeground);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  line-height: 1;
+  font-weight: 700;
+  font-style: italic;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.ssis-props-row:hover .ssis-props-fx-btn,
+.ssis-props-row:focus-within .ssis-props-fx-btn,
+.ssis-props-row.is-focused .ssis-props-fx-btn,
+.ssis-props-fx-btn:focus-visible {
+  opacity: 0.9;
+}
+
+.ssis-props-fx-btn:hover:not(:disabled) {
+  opacity: 1;
+  color: var(--varia-settings-headerForeground);
+  background: var(--varia-toolbar-hoverBackground);
+  border-color: var(--varia-button-border);
+  transition: background var(--varia-motion-fast) var(--varia-motion-easing);
+}
+
+.ssis-props-fx-btn.has-expr {
+  opacity: 1;
+  background: var(--varia-list-activeSelectionBackground);
+  color: var(--varia-list-highlightForeground);
+  border-color: var(--varia-focusBorder);
+}
+
+.ssis-props-fx-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Value cell */
+.ssis-props-val {
+  min-width: 0;
+  padding: var(--varia-space-0) var(--varia-space-1);
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+}
+
+.ssis-props-input,
+.ssis-props-select {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 22px;
+  padding: 0 var(--varia-space-1);
+  border: 1px solid transparent;
+  border-radius: var(--varia-radius-sm);
+  background: transparent;
+  color: var(--varia-input-foreground);
+  font-family: var(--varia-font-ui);
+  font-size: var(--varia-size-sm);
+  line-height: var(--varia-line-sm);
+  box-sizing: border-box;
+}
+
+.ssis-props-mono {
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+}
+
+.ssis-props-input::placeholder {
+  color: var(--varia-input-placeholderForeground);
+  font-style: italic;
+}
+
+.ssis-props-input:hover:not(:disabled):not([readonly]),
+.ssis-props-select:hover:not(:disabled) {
+  background: var(--varia-input-background);
+  border-color: var(--varia-input-border);
+}
+
+.ssis-props-input:focus:not([readonly]),
+.ssis-props-select:focus {
+  background: var(--varia-input-background);
+  border-color: var(--varia-focusBorder);
+  outline: none;
+}
+
+.ssis-props-input[readonly],
+.ssis-props-input:disabled,
+.ssis-props-select:disabled {
+  color: var(--varia-disabledForeground);
+  cursor: default;
+}
+
+.ssis-props-input[aria-invalid="true"] {
+  background: var(--varia-inputValidation-errorBackground);
+  color: var(--varia-inputValidation-errorForeground);
+  border-color: var(--varia-errorForeground);
+}
+
+.ssis-props-readonly {
+  flex: 1;
+  min-width: 0;
+  padding: 0 var(--varia-space-1);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.ssis-props-action-btn {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--varia-radius-sm);
+  background: transparent;
+  color: var(--varia-descriptionForeground);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.ssis-props-row:hover .ssis-props-action-btn,
+.ssis-props-row:focus-within .ssis-props-action-btn,
+.ssis-props-row.is-focused .ssis-props-action-btn,
+.ssis-props-action-btn:focus-visible {
+  opacity: 1;
+}
+
+.ssis-props-action-btn:hover:not(:disabled) {
+  background: var(--varia-toolbar-hoverBackground);
+  color: var(--varia-foreground);
+  transition: background var(--varia-motion-fast) var(--varia-motion-easing);
+}
+
+/* Bound expression monospace strip under row */
+.ssis-props-fx-strip {
+  width: 100%;
+  padding: var(--varia-space-0) var(--varia-space-2) var(--varia-space-1) var(--varia-space-3);
+  border: none;
+  border-top: 1px dashed var(--varia-focusBorder);
+  background: var(--varia-list-inactiveSelectionBackground);
+  color: var(--varia-list-highlightForeground);
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ssis-props-fx-strip:hover:not(:disabled) {
+  background: var(--varia-list-activeSelectionBackground);
+  transition: background var(--varia-motion-fast) var(--varia-motion-easing);
+}
+
+.ssis-props-fx-strip:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.ssis-props-fx-strip-code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  line-height: var(--varia-line-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Inline add custom attribute/property form */
+.ssis-props-add-form {
+  padding: var(--varia-space-1) var(--varia-space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--varia-space-0);
+  background: var(--varia-sideBar-background);
+}
+
+.ssis-props-root.is-modal .ssis-props-add-form {
+  background: var(--varia-panel-background);
+}
+
+.ssis-props-add-row {
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+}
+
+.ssis-props-add-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 var(--varia-space-1);
+  border: 1px solid var(--varia-input-border);
+  border-radius: var(--varia-radius-sm);
+  background: var(--varia-input-background);
+  color: var(--varia-input-foreground);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  box-sizing: border-box;
+}
+
+.ssis-props-add-input:focus {
+  border-color: var(--varia-focusBorder);
+  outline: none;
+}
+
+.ssis-props-add-btn {
+  flex: none;
+  height: 24px;
+  padding: 0 var(--varia-space-2);
+  font-size: var(--varia-size-xs);
+}
+
+/* Fixed-height error line so adding/clearing errors causes zero layout shift */
+.ssis-props-add-error {
+  height: 18px;
+  min-height: 18px;
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  font-size: var(--varia-size-xs);
+  line-height: var(--varia-line-xs);
+  color: var(--varia-errorForeground);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Collapsible fixed-height Property Description box */
+.ssis-props-desc {
+  flex: none;
+  border-top: 1px solid var(--varia-panel-border);
+  background: var(--varia-toolbar-background);
+}
+
+.ssis-props-desc-header {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  padding: 0 var(--varia-space-2);
+}
+
+.ssis-props-desc-toggle {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 22px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--varia-settings-headerForeground);
+  font-family: var(--varia-font-ui);
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  cursor: pointer;
+}
+
+.ssis-props-desc-toggle-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ssis-props-desc-xml {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 var(--varia-space-1);
+  border-radius: var(--varia-radius-sm);
+  background: var(--varia-badge-background);
+  color: var(--varia-badge-foreground);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+}
+
+.ssis-props-desc-default {
+  margin-left: auto;
+  flex: none;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+
+.ssis-props-desc-body {
+  height: 64px;
+  overflow-y: auto;
+  padding: var(--varia-space-0) var(--varia-space-2) var(--varia-space-1);
+  border-top: 1px solid var(--varia-sideBarSectionHeader-border);
+}
+
+.ssis-props-desc-text {
+  margin: 0;
+  font-size: var(--varia-size-xs);
+  line-height: var(--varia-line-xs);
+  color: var(--varia-descriptionForeground);
+}
+
+.ssis-props-desc-warn {
+  margin: var(--varia-space-1) 0 0;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--varia-space-1);
+  font-size: var(--varia-size-xs);
+  line-height: var(--varia-line-xs);
+  color: var(--varia-warningForeground);
+}
+
+.ssis-props-desc-empty {
+  margin: 0;
+  font-size: var(--varia-size-xs);
+  line-height: var(--varia-line-xs);
+  color: var(--varia-descriptionForeground);
+}
+
+
+/* Outer docked Properties pane chrome (40px header, 36px object picker, flex grid body, fixed 28px footer) */
+.ssis-properties-pane {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--varia-sideBar-background);
+  color: var(--varia-sideBar-foreground);
+  outline: none;
+}
+
+.ssis-props-header {
+  flex: none;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  padding: 0 var(--varia-space-2);
+  border-bottom: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBarSectionHeader-background);
+}
+
+.ssis-props-header-title {
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  min-width: 0;
+  font-size: var(--varia-size-sm);
+  color: var(--varia-sideBarTitle-foreground);
+}
+
+.ssis-props-picker {
+  flex: none;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  padding: 0 var(--varia-space-2);
+  border-bottom: 1px solid var(--varia-sideBarSectionHeader-border);
+  background: var(--varia-sideBar-background);
+}
+
+.ssis-props-picker-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--varia-icon-foreground);
+}
+
+.ssis-props-picker-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--varia-control);
+  font-size: var(--varia-size-sm);
+}
+
+.ssis-props-picker-action {
+  flex: none;
+  height: var(--varia-control);
+  padding: 0 var(--varia-space-2);
+  font-size: var(--varia-size-xs);
+}
+
+.ssis-props-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ssis-properties-empty,
+.ssis-column-lineage-empty {
+  flex: 1 1 auto;
+}
+
+.ssis-props-footer {
+  flex: none;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--varia-space-2);
+  padding: 0 var(--varia-space-2);
+  border-top: 1px solid var(--varia-panel-border);
+  background: var(--varia-sideBarSectionHeader-background);
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+}
+
+.ssis-props-footer-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ssis-props-footer-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+}
+
+.ssis-props-footer-btn {
+  height: 20px;
+  padding: 0 var(--varia-space-2);
+  font-size: var(--varia-size-xs);
+}
+
+/* Outer docked Column Lineage pane wrapper (fills right Dockview group cleanly) */
+.ssis-column-lineage-pane {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--varia-sideBar-background);
+  overflow: hidden;
+}
+
+.ssis-column-lineage-pane > .ssis-lineage-panel {
+  width: 100%;
+  height: 100%;
+  border-left: none;
+}
+
+/* Clickable Protection Level pill in Project.params toolbar */
+.ssis-protection-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.ssis-protection-pill-btn:hover {
+  filter: brightness(1.08);
+}
+
+.ssis-protection-pill-btn:focus-visible {
+  outline: 1px solid var(--varia-focusBorder);
+  outline-offset: 1px;
+}

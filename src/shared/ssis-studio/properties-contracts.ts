@@ -181,7 +181,8 @@ const prototypeUnsafeKeys = new Set(['__proto__', 'constructor', 'prototype'])
 export const managedProjectPropertyKeys: ReadonlySet<string> = new Set([
   'name',
   'protectionlevel',
-  'description'
+  'description',
+  'targetserverversion'
 ])
 
 export const manifestProjectPropertyKeys: ReadonlySet<string> = new Set([
@@ -241,6 +242,7 @@ export const reservedPackageRootAttrLocals: ReadonlySet<string> = new Set([
 /** Unmodelled standard SSDT attributes preserved read-only so Reset never deletes them. */
 export const readonlyUnmodelledAttrLocals: ReadonlySet<string> = new Set([
   'lastmodifiedproductversion',
+  'packageformatversion',
   'taskcontact',
   'threadhint',
   'localeid',
@@ -598,6 +600,8 @@ export interface SsisPropertyDescriptor {
   readonly min?: number
   readonly max?: number
   readonly supportsExpression?: boolean
+  /** True for value properties (such as a precedence constraint's Expression) that open the Expression Editor directly without a `<DTS:PropertyExpression>` override. */
+  readonly expressionEditor?: boolean
   readonly expressionName?: string
   readonly expression?: string
   readonly isMixed?: boolean

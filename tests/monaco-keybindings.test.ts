@@ -68,7 +68,8 @@ const monacoShadowAllowlist: Readonly<Record<string, string>> = {
   'shift+down': "Nudge selected SSIS canvas nodes down 32px (ssisOnlyWorkspace, ssisCanvasSurfaceFocus && !textInputFocus): Monaco keeps Shift+Down in every editor",
   'shift+left': "Nudge selected SSIS canvas nodes left 32px (ssisOnlyWorkspace, ssisCanvasSurfaceFocus && !textInputFocus): Monaco keeps Shift+Left in every editor",
   'shift+right': "Nudge selected SSIS canvas nodes right 32px (ssisOnlyWorkspace, ssisCanvasSurfaceFocus && !textInputFocus): Monaco keeps Shift+Right in every editor",
-  'f7': "Edit Script on SSIS Studio canvas only (ssisOnlyWorkspace, ssisCanvasFocus && !textInputFocus): Monaco keeps F7 (Next Diff) in every editor"
+  'f7': "Edit Script on SSIS Studio canvas only (ssisOnlyWorkspace, ssisCanvasFocus && !textInputFocus): Monaco keeps F7 (Next Diff) in every editor",
+  'alt+enter': "Show SSIS Properties on ssisOnlyWorkspace only (!editorFocus && !textInputFocus): Monaco's Find widget keeps Alt+Enter (select all matches) in every editor"
 }
 
 const keyNames: Readonly<Record<string, string>> = {

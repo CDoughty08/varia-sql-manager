@@ -1,6 +1,7 @@
 // Calm Pro Local Execution Bar & collapsible Build & Execution Output / Problems Dock (PR 5B + PR 7G).
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import type {
   SsisExecutionStatus,
   SsisNodeExecutionStatus
@@ -461,7 +462,7 @@ export default function RunBar({
         {portabilityBadge.compactCount && <span className="ssis-port-badge-compact-count">{portabilityBadge.compactCount}</span>}
       </button>}
 
-      {targetMenuOpen && menuPos && <div
+      {targetMenuOpen && menuPos && createPortal(<div
         ref={targetMenuRef}
         tabIndex={-1}
         className="ssis-port-target-menu"
@@ -584,7 +585,7 @@ export default function RunBar({
             <span>Manage Remote Execution Hosts…</span>
           </button>
         </div>}
-      </div>}
+      </div>, targetBtnRef.current?.ownerDocument?.body ?? document.body)}
     </div>}
 
     <span className="ssis-bar-sep" aria-hidden="true" />

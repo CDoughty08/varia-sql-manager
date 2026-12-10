@@ -1322,6 +1322,7 @@ export function buildConstraintPropertyDescriptors(pc: SsisPrecedenceConstraintD
       type: 'string',
       value: pc.expression ?? '',
       defaultValue: '',
+      expressionEditor: true,
       description: 'Boolean SSIS expression evaluated when EvaluationOperation uses Expression.'
     },
     {

@@ -44,24 +44,35 @@ function makeSsisStore(path: string, extra?: { smokeProfile?: string | null; pat
 }
 
 describe('SSIS Studio layout schema and file isolation', () => {
-  it('builds a valid default layout with Solution Explorer left (278 px) and SSIS Editor right across viewports', () => {
+  it('builds a valid default layout with Solution Explorer left (278 px), SSIS Editor centre and Properties right (332 px) when wide enough', () => {
     const standard = defaultSsisLayout(1440, 900)
-    expect(Object.keys(standard.panels).sort()).toEqual(['editor', 'solutionExplorer'])
+    expect(Object.keys(standard.panels).sort()).toEqual(['editor', 'properties', 'solutionExplorer'])
     expect(standard.panels.solutionExplorer?.title).toBe(ssisPaneTitles.solutionExplorer)
     expect(standard.panels.editor?.title).toBe(ssisPaneTitles.editor)
+    expect(standard.panels.properties?.title).toBe('Properties')
+    expect(standard.panels.properties?.minimumWidth).toBe(260)
     const rootChildren = (standard.grid.root as { data: { size?: number; data: { views: string[] } }[] }).data
     expect(rootChildren[0].data.views).toEqual(['solutionExplorer'])
     expect(rootChildren[0].size).toBe(278)
     expect(rootChildren[1].data.views).toEqual(['editor'])
+    expect(rootChildren[1].size).toBe(1440 - 278 - 332)
+    expect(rootChildren[2].data.views).toEqual(['properties'])
+    expect(rootChildren[2].size).toBe(332)
     expect(standard.activeGroup).toBe('1')
 
-    for (const [w, h] of [[0, 0], [500, 320], [1920, 1080]] as const) {
+    for (const [w, h] of [[0, 0], [500, 320], [859, 600]] as const) {
       const built = defaultSsisLayout(w, h)
       expect(Object.keys(built.panels).sort()).toEqual(['editor', 'solutionExplorer'])
     }
+    for (const [w, h] of [[860, 600], [1920, 1080]] as const) {
+      const built = defaultSsisLayout(w, h)
+      expect(Object.keys(built.panels).sort()).toEqual(['editor', 'properties', 'solutionExplorer'])
+      const children = (built.grid.root as { data: { size?: number }[] }).data
+      expect(children[1].size).toBeGreaterThanOrEqual(320)
+    }
   })
 
-  it('validates all four SSIS panes and rejects SQL panes or duplicate references', () => {
+  it('validates all six SSIS panes and rejects SQL panes or duplicate references', () => {
     const full = parseSsisLayout({
       grid: {
         width: 1200,
@@ -74,21 +85,24 @@ describe('SSIS Studio layout schema and file isolation', () => {
             { type: 'leaf', size: 278, data: { id: 'g1', views: ['solutionExplorer'], activeView: 'solutionExplorer' } },
             {
               type: 'branch',
-              size: 922,
+              size: 590,
               data: [
                 { type: 'leaf', size: 560, data: { id: 'g2', views: ['editor'], activeView: 'editor' } },
                 { type: 'leaf', size: 240, data: { id: 'g3', views: ['variables', 'search'], activeView: 'variables' } }
               ]
-            }
+            },
+            { type: 'leaf', size: 332, data: { id: 'g4', views: ['properties', 'columnLineage'], activeView: 'properties' } }
           ]
         }
       },
       panels: Object.fromEntries(ssisPaneIds.map(id => [id, { id, contentComponent: 'workbench', renderer: 'always' }])),
       activeGroup: 'g2'
     })
-    expect(Object.keys(full.panels).sort()).toEqual(['editor', 'search', 'solutionExplorer', 'variables'])
+    expect(Object.keys(full.panels).sort()).toEqual(['columnLineage', 'editor', 'properties', 'search', 'solutionExplorer', 'variables'])
     expect(full.panels.variables?.title).toBe('Variables')
     expect(full.panels.search?.title).toBe('Find in Solution')
+    expect(full.panels.properties?.title).toBe('Properties')
+    expect(full.panels.columnLineage?.title).toBe('Column Lineage')
 
     // SQL pane id rejected in SSIS layout.
     expect(() => parseSsisLayout({
@@ -99,6 +113,8 @@ describe('SSIS Studio layout schema and file isolation', () => {
     expect(isSsisPopoutPane('solutionExplorer')).toBe(true)
     expect(isSsisPopoutPane('variables')).toBe(true)
     expect(isSsisPopoutPane('search')).toBe(true)
+    expect(isSsisPopoutPane('properties')).toBe(true)
+    expect(isSsisPopoutPane('columnLineage')).toBe(true)
     expect(isSsisPopoutPane('editor')).toBe(false)
   })
 

@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (625)
+## Commands (631)
 
 ### File
 
@@ -171,6 +171,8 @@ keys it uses are listed below.
 | Tab with SSIS Editor (not in the palette) | `pane.tabWithSsisEditor` | — | — | — | Always | Panel tab context menu › Tab with SSIS Editor |
 | Tab with Variables (not in the palette) | `pane.tabWithVariables` | — | — | — | Always | Panel tab context menu › Tab with Variables |
 | Tab with Find in Solution (not in the palette) | `pane.tabWithSearch` | — | — | — | Always | Panel tab context menu › Tab with Find in Solution |
+| Tab with Properties (not in the palette) | `pane.tabWithProperties` | — | — | — | Always | Panel tab context menu › Tab with Properties |
+| Tab with Column Lineage (not in the palette) | `pane.tabWithColumnLineage` | — | — | — | Always | Panel tab context menu › Tab with Column Lineage |
 | Move into New Window (not in the palette) | `pane.moveToNewWindow` | — | — | — | Always | Panel tab context menu › Move into New Window; Object Explorer header › More actions › Move into New Window |
 | Move Back into Main Window (not in the palette) | `pane.moveToMainWindow` | — | — | — | Always | Panel tab context menu › Move Back into Main Window; Object Explorer header › More actions › Move Back into Main Window |
 | Close (not in the palette) | `pane.close` | — | — | — | Always | Panel tab context menu › Close; Object Explorer header › More actions › Close |
@@ -178,6 +180,8 @@ keys it uses are listed below.
 | Show Solution Explorer | `ssisWindow.solutionExplorer` | — | — | — | Always | Window › Solution Explorer |
 | Show Variables | `ssisWindow.variables` | — | — | — | Always | Window › Variables |
 | Show Find in Solution | `ssisWindow.search` | — | — | — | Always | Window › Find in Solution |
+| Show Properties | `ssisWindow.properties` | F4, Alt+Enter (`!editorFocus && !textInputFocus`) | F4, Alt+Enter (`!editorFocus && !textInputFocus`) | F4, ⌥↩ (`!editorFocus && !textInputFocus`) | Always | Window › Properties |
+| Show Column Lineage | `ssisWindow.columnLineage` | — | — | — | Always | Window › Column Lineage |
 | Search… | `workbench.search` | Ctrl+Q | — | — | Always | View › Search… |
 
 ### Query
@@ -534,6 +538,7 @@ keys it uses are listed below.
 | Open Connection in SQL Workbench (not in the palette) | `ssisStudio.openConnectionInSqlWorkbench` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open in SQL Workbench |
 | Delete Connection Manager (not in the palette) | `ssisStudio.deleteConnectionManager` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Delete |
 | Open Project.params (not in the palette) | `ssisStudio.openProjectParams` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Open Project.params |
+| Properties (not in the palette) | `ssisStudio.openProperties` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Properties |
 | Undo Canvas Change | `ssisCanvas.undo` | Ctrl+Z (`ssisCanvasFocus && !textInputFocus`) | Ctrl+Z (`ssisCanvasFocus && !textInputFocus`) | ⌘Z (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Redo Canvas Change | `ssisCanvas.redo` | Ctrl+Y (`ssisCanvasFocus && !textInputFocus`), Ctrl+Shift+Z (`ssisCanvasFocus && !textInputFocus`) | Ctrl+Y (`ssisCanvasFocus && !textInputFocus`), Ctrl+Shift+Z (`ssisCanvasFocus && !textInputFocus`) | ⇧⌘Z (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Save SSIS Package | `ssisCanvas.save` | Ctrl+S (`ssisCanvasFocus`) | Ctrl+S (`ssisCanvasFocus`) | ⌘S (`ssisCanvasFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
@@ -568,6 +573,7 @@ keys it uses are listed below.
 | Edit Script… | `ssisCanvas.editScript` | F7 (`ssisCanvasFocus && !textInputFocus`) | F7 (`ssisCanvasFocus && !textInputFocus`) | F7 (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Edit Script… |
 | Edit SSIS Item… (not in the palette) | `ssisCanvas.edit` | Enter (`ssisCanvasSurfaceFocus && !textInputFocus`) | Enter (`ssisCanvasSurfaceFocus && !textInputFocus`) | ↩ (`ssisCanvasSurfaceFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Edit… |
 | Open Native SSIS Editor (WinForms)… (not in the palette) | `ssisCanvas.openWinFormsEditor` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Open Native SSIS Editor (WinForms)… |
+| Properties (not in the palette) | `ssisCanvas.openProperties` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Properties |
 | Find in SSIS Solution… | `ssis.findInSolution` | Ctrl+Shift+F | Ctrl+Shift+F | ⇧⌘F | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Find All SSIS References | `ssis.findAllReferences` | Shift+F12 | Shift+F12 | ⇧F12 | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Find All References; SSIS Solution Explorer context menu › Find All References |
 | Save Selection as SSIS Blueprint… | `ssisCanvas.saveAsBlueprint` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Save as Blueprint… |
@@ -930,6 +936,8 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `1_panes` | **F**ind in Solution | `ssisWindow.search` | Always |
 | `1_panes` | Res**u**lts | `window.results` | Always |
 | `1_panes` | **M**essages | `window.messages` | Always |
+| `1_panes` | Prop**e**rties | `ssisWindow.properties` | Always |
+| `1_panes` | **C**olumn Lineage | `ssisWindow.columnLineage` | Always |
 | `1_panes` | E**x**ecution Plan | `window.plan` | Always |
 | `1_panes` | S**h**ow Results Pane | `view.toggleResultsPane` | Always |
 | `1_panes` | Panel **T**abs | `window.togglePanelTabs` | Always |
@@ -1358,6 +1366,8 @@ Right-click a panel's tab (Object Explorer, Query editor, or Query output), or p
 | `0_tab` | Tab with **F**ind in Solution | `pane.tabWithSearch` | `pane != 'search'` |
 | `0_tab` | Tab with **M**essages | `pane.tabWithMessages` | `pane != 'messages'` |
 | `0_tab` | Tab with E**x**ecution Plan | `pane.tabWithPlan` | `pane != 'plan'` |
+| `0_tab` | Tab with **P**roperties | `pane.tabWithProperties` | `pane != 'properties'` |
+| `0_tab` | Tab with Column Linea**g**e | `pane.tabWithColumnLineage` | `pane != 'columnLineage'` |
 | `1_dock` | Move into New **W**indow | `pane.moveToNewWindow` | `pane != 'editor' && !panePopout` |
 | `1_dock` | Move B**a**ck into Main Window | `pane.moveToMainWindow` | `panePopout` |
 | `2_close` | **C**lose | `pane.close` | Always |
@@ -1392,7 +1402,7 @@ Right-click the Integration Services Operations grid (a right-click outside the 
 
 #### SSIS Solution Explorer context menu (`ssisExplorer.context`)
 
-Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or press Shift+F10 or the context-menu key in the tree. Items act on that node: Load Project, Unload Project, Unlock Project, Set as Startup Project, Trust Folder, Revoke Folder Trust, Add New SSIS Project, Manage Saved Passwords, and Close Solution.
+Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or press Shift+F10 or the context-menu key in the tree. Items act on that node: Load Project, Unload Project, Unlock Project, Set as Startup Project, Trust Folder, Revoke Folder Trust, Add New SSIS Project, Manage Saved Passwords, Close Solution, and Properties (on projects, packages, and connection managers).
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
@@ -1434,10 +1444,11 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `8_tree` | **E**xpand | `ssisStudio.expandFolder` | `ssisNodeKind == 'folder' && !ssisFolderExpanded` |
 | `9_close` | **C**lose Solution | `ssisStudio.closeSolution` | `ssisNodeKind == 'solution'` |
 | `9_delete` | **D**elete | `ssisStudio.deleteConnectionManager` | `ssisNodeKind == 'connection'` |
+| `z_properties` | **P**roperties | `ssisStudio.openProperties` | `ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'connection'` |
 
 #### SSIS Control Flow canvas context menu (`ssisCanvas.context`)
 
-Right-click a task, container, precedence constraint, or empty background on an SSIS Studio Control Flow or Event Handlers canvas, or press Shift+F10 or the context-menu key while the canvas has focus. Items act on the clicked or selected canvas item: Rename, Enable/Disable, Expand/Collapse Container, Open Event Handlers, constraint outcome and Logical AND/OR, Auto-Layout, Zoom to Fit, and Delete.
+Right-click a task, container, component, precedence constraint, path, or empty background on an SSIS Studio Control Flow, Data Flow, or Event Handlers canvas, or press Shift+F10 or the context-menu key while the canvas has focus. Items act on the clicked or selected canvas item: Edit, Edit Script, Rename, Enable/Disable, Expand/Collapse Container, Open Event Handlers, constraint outcome and Logical AND/OR, Attach Data Viewer, Auto-Layout, Zoom to Fit, Delete, and Properties.
 
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
@@ -1466,6 +1477,7 @@ Right-click a task, container, precedence constraint, or empty background on an 
 | `4_blueprints` | Lin**k** Shared Script… | `ssisCanvas.linkSharedScript` | `ssisCanvasTargetKind == 'task' && ssisCanvasTargetIsScript && !ssisCanvasMultiSelected` |
 | `4_blueprints` | Pro**m**ote to Shared Script… | `ssisCanvas.promoteScriptToShared` | `ssisCanvasTargetKind == 'task' && ssisCanvasTargetIsScript && !ssisCanvasMultiSelected` |
 | `9_delete` | **D**elete | `ssisCanvas.delete` | `ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| ssisCanvasTargetKind == 'constraint'` |
+| `z_properties` | Proper**t**ies | `ssisCanvas.openProperties` | `ssisCanvasTargetKind == 'canvas' \|\| ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| ssisCanvasTargetKind == 'constraint'` |
 
 #### BigQuery Job History context menu (`bigquery.jobs.context`)
 
@@ -1902,7 +1914,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `outputLiveFilterable` | boolean | target | The live view's grid the menu is for filters some columns by value at its source (its headers have funnels). |
 | `outputLiveRows` | `'session'`, `'ssisReference'`, `''` | target | What the rows of the live view's grid the menu is for are: 'session' for an Activity Monitor pane of sessions (Details and Kill Process act on its active row), 'ssisReference' for Project Properties' References (Add Reference and Remove Reference), else ''. |
 | `outputLiveSortable` | boolean | target | The live view's grid the menu is for sorts (its table is a snapshot, not a log that keeps arrival order). |
-| `pane` | `'explorer'`, `'editor'`, `'results'`, `'messages'`, `'plan'`, `'statistics'`, `'solutionExplorer'`, `'variables'`, `'search'`, `''` | target | The panel the menu is for (from its tab or its ⋯ button): Object Explorer, the query editor, Results, Messages, Execution plan, Client Statistics, or an SSIS Studio outer pane (Solution Explorer, Variables, Find in Solution). |
+| `pane` | `'explorer'`, `'editor'`, `'results'`, `'messages'`, `'plan'`, `'statistics'`, `'solutionExplorer'`, `'variables'`, `'search'`, `'properties'`, `'columnLineage'`, `''` | target | The panel the menu is for (from its tab or its ⋯ button): Object Explorer, the query editor, Results, Messages, Execution plan, Client Statistics, or an SSIS Studio outer pane (Solution Explorer, Variables, Find in Solution, Properties, Column Lineage). |
 | `panePopout` | boolean | target | The panel the menu is for is in a window of its own (Move into New Window). |
 | `explorerToolsLost` | boolean | target | The selected Object Explorer server in the ⋯ menu is disconnected or lost. |
 | `explorerToolsPopout` | boolean | target | Object Explorer is in a window of its own when its ⋯ menu opens. |

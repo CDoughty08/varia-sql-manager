@@ -13,6 +13,7 @@ import {
   type SsisExecutableKind,
   type SsisLayoutSidecarDto,
   type SsisNodeGeometryDto,
+  type SsisPackagePropertiesDto,
   type SsisPrecedenceConstraintDto
 } from '../../../../shared/ssis-studio/graph.ts'
 import type { SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions.ts'
@@ -2271,6 +2272,72 @@ export interface PackageDesignerModel {
   readonly precedenceConstraints: readonly SsisPrecedenceConstraintDto[]
   readonly eventHandlers: readonly SsisEventHandlerDto[]
   readonly layout: SsisLayoutSidecarDto
+  /** Root `.dtsx` properties tracked inside history so edits are undoable (Ctrl+Z/Ctrl+Y) and saved with Ctrl+S. */
+  readonly packageProperties?: SsisPackagePropertiesDto
+}
+
+/** Finds an event handler anywhere in the package (root or nested inside any executable). */
+export function findEventHandlerInModel(
+  model: PackageDesignerModel,
+  eventHandlerId: string,
+  packageName: string
+): { readonly handler: SsisEventHandlerDto; readonly parentLabel: string } | undefined {
+  const rootMatch = model.eventHandlers.find(eh => eh.id === eventHandlerId)
+  if (rootMatch) return { handler: rootMatch, parentLabel: packageName }
+  const walk = (list: readonly SsisExecutableDto[]): { readonly handler: SsisEventHandlerDto; readonly parentLabel: string } | undefined => {
+    for (const exec of list) {
+      const hit = exec.eventHandlers.find(eh => eh.id === eventHandlerId)
+      if (hit) return { handler: hit, parentLabel: exec.objectName }
+      const nested = walk(exec.executables)
+      if (nested) return nested
+    }
+    return undefined
+  }
+  return walk(model.executables)
+}
+
+/** Replaces an event handler's metadata/properties anywhere in the package while preserving its inner graph. */
+export function replaceEventHandlerInModel(
+  model: PackageDesignerModel,
+  updated: SsisEventHandlerDto
+): PackageDesignerModel {
+  let changed = false
+  const replaceList = (list: readonly SsisEventHandlerDto[]): readonly SsisEventHandlerDto[] =>
+    list.map(eh => {
+      if (eh.id !== updated.id) return eh
+      changed = true
+      return {
+        ...updated,
+        executables: eh.executables,
+        precedenceConstraints: eh.precedenceConstraints
+      }
+    })
+  const nextRoot = replaceList(model.eventHandlers)
+  const walk = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] =>
+    list.map(exec => {
+      const nextEhs = exec.eventHandlers.length > 0 ? replaceList(exec.eventHandlers) : exec.eventHandlers
+      const nextKids = exec.executables.length > 0 ? walk(exec.executables) : exec.executables
+      if (nextEhs !== exec.eventHandlers || nextKids !== exec.executables) {
+        return { ...exec, eventHandlers: nextEhs, executables: nextKids }
+      }
+      return exec
+    })
+  const nextExecs = changed ? model.executables : walk(model.executables)
+  if (!changed) return model
+  return { ...model, executables: nextExecs, eventHandlers: nextRoot }
+}
+
+/** Batch-replaces multiple executables in a scope (single undo step for multi-select property edits). */
+export function replaceExecutablesInScope(
+  state: GraphScopeState,
+  updatesById: ReadonlyMap<string, SsisExecutableDto>
+): GraphScopeState {
+  if (updatesById.size === 0) return state
+  let nextState = state
+  for (const updated of updatesById.values()) {
+    nextState = replaceExecutableInScope(nextState, updated)
+  }
+  return nextState
 }
 
 interface HistoryEntry {

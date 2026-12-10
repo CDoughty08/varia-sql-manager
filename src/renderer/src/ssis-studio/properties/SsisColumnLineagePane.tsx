@@ -1,0 +1,36 @@
+// Outer `Column Lineage` dock pane: renders the active Data Flow's lineage and diagnostics (published through
+// `ssisDocuments.columnLineage`) in SSIS Studio's right dock, tabbed with Properties by default.
+import { useServiceSelector, useWorkbench } from '../../core/WorkbenchContext'
+import EmptyState from '../../kit/EmptyState'
+import ColumnLineagePanel from '../canvas/ColumnLineagePanel'
+import './ssis-properties.css'
+
+export default function SsisColumnLineagePane() {
+  const { ssisDocuments } = useWorkbench()
+  const binding = useServiceSelector(ssisDocuments.columnLineage, s => s.binding)
+  if (!binding) {
+    return <section className="ssis-column-lineage-pane" aria-label="Column Lineage">
+      <EmptyState
+        className="ssis-column-lineage-empty"
+        icon="type-hierarchy"
+        title="No Data Flow active."
+        detail="Open a Data Flow Task to trace columns and review diagnostics."
+      />
+    </section>
+  }
+  return <section className="ssis-column-lineage-pane" aria-label="Column Lineage" data-ssis-package-id={binding.packageId}>
+    <ColumnLineagePanel
+      taskKey={binding.taskKey ?? binding.ownerKey}
+      components={binding.components}
+      tracesByLineageId={binding.tracesByLineageId}
+      diagnostics={binding.diagnostics}
+      activeLineageId={binding.activeLineageId}
+      selectedComponentId={binding.selectedComponentId}
+      onSelectLineage={binding.onSelectLineage}
+      onFocusComponent={binding.onFocusComponent}
+      propagationPlan={binding.propagationPlan ?? null}
+      {...(binding.onOpenPropagationDrawer ? { onOpenPropagationDrawer: binding.onOpenPropagationDrawer } : {})}
+      {...(binding.onDismissPropagationBanner ? { onDismissPropagationBanner: binding.onDismissPropagationBanner } : {})}
+    />
+  </section>
+}

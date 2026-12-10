@@ -43,6 +43,14 @@ import type {
   SsisSavePackageLayoutInput,
   SsisSavePackageLayoutResult
 } from '../../../../shared/ssis-studio/graph'
+import type {
+  SsisPackagePropertiesSnapshot,
+  SsisProjectPropertiesDto,
+  SsisSavePackagePropertiesInput,
+  SsisSavePackagePropertiesResult,
+  SsisSaveProjectPropertiesInput,
+  SsisSaveProjectPropertiesResult
+} from '../../../../shared/ssis-studio/properties'
 import { unwrap, type SsisConnectionEditorState, type SsisServiceHost } from './types'
 import { activeWorkspacesFromSnapshot } from './workspace-collection'
 
@@ -508,5 +516,69 @@ export class SsisConnectionsAndPackagesController {
     const ssis = this.host.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
     return unwrap(await ssis.evaluateExpression(input))
+  }
+
+  async getProjectProperties(projectId: string): Promise<SsisProjectPropertiesDto> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.getProjectProperties) throw new Error('SSIS Studio IPC is unavailable.')
+    return unwrap(await ssis.getProjectProperties(projectId))
+  }
+
+  async saveProjectProperties(input: SsisSaveProjectPropertiesInput): Promise<SsisSaveProjectPropertiesResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.saveProjectProperties) throw new Error('SSIS Studio IPC is unavailable.')
+    const willCascade = Boolean(input.cascadeProtectionLevel || input.protectionLevel !== undefined || (input.password && input.password.length > 0))
+    if (willCascade) {
+      const pkgIds = new Set(this.host.projectById(input.projectId)?.packages.map(p => p.id) ?? [])
+      const dirtyMemberDocs = [...this.host.dirtyMap.values()].map(e => e.doc).filter(doc =>
+        doc.id === `ssis-params:${input.projectId}`
+        || doc.id.startsWith(`ssis-props:conn:${input.projectId}:`)
+        || [...pkgIds].some(id => doc.id === `pkg:${id}` || doc.id === `ssis-vars:${id}` || doc.id === `ssis-props:package:${id}` || doc.id.startsWith(`df:${id}:`))
+      )
+      if (dirtyMemberDocs.length > 0) {
+        const ok = await this.host.confirmDirtyDocs(dirtyMemberDocs, { commitDiscard: true })
+        if (!ok || this.host.isDisposed()) throw new Error('Save or discard unsaved member packages before cascading ProtectionLevel.')
+      }
+    }
+    const saved = unwrap(await ssis.saveProjectProperties(input))
+    if (!this.host.isDisposed() && (saved.cascadedPackages > 0 || saved.cascadedConnections > 0)) {
+      void this.refreshConnections(input.projectId)
+      if (saved.cascadedPackages > 0) this.bumpPackageReloads(input.projectId)
+    }
+    return saved
+  }
+
+  async getPackageProperties(packageId: string): Promise<SsisPackagePropertiesSnapshot> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.getPackageProperties) throw new Error('SSIS Studio IPC is unavailable.')
+    return unwrap(await ssis.getPackageProperties(packageId))
+  }
+
+  /**
+   * Writes a closed package's root properties straight to its `.dtsx`. A package open in a designer is never written
+   * behind the designer's back: its properties are edited through the live model and saved with the package (Ctrl+S).
+   */
+  async savePackageProperties(input: SsisSavePackagePropertiesInput): Promise<SsisSavePackagePropertiesResult> {
+    const ssis = this.host.api.ssisStudio
+    if (!ssis?.savePackageProperties) throw new Error('SSIS Studio IPC is unavailable.')
+    const snap = this.host.getSnapshot()
+    const open = snap.openPackages.find(p => p.id === input.packageId)
+    if (open || this.host.dirtyMap.has(`pkg:${input.packageId}`)) {
+      throw new Error(`${open?.name ?? 'This package'} is open in a designer. Edit its properties there and save the package with Ctrl+S.`)
+    }
+    return unwrap(await ssis.savePackageProperties(input))
+  }
+
+  /** Asks open designers of a project's packages to reload after a cascade rewrote their files. */
+  private bumpPackageReloads(projectId: string): void {
+    const snap = this.host.getSnapshot()
+    const project = this.host.projectById(projectId)
+    if (!project) return
+    const ids = new Set(project.packages.map(p => p.id))
+    const open = snap.openPackages.filter(p => ids.has(p.id))
+    if (open.length === 0) return
+    const next = { ...snap.packageReloadSeqByPackage }
+    for (const pkg of open) next[pkg.id] = (next[pkg.id] ?? 0) + 1
+    this.host.patch({ packageReloadSeqByPackage: next })
   }
 }
