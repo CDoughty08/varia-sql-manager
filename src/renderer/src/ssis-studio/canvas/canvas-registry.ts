@@ -48,6 +48,11 @@ export interface SsisCanvasCommandHandler {
   detachScriptToLocalCopy?(targetNodeId?: string): void
   attachDataViewer?(targetPathId?: string): void
   isEventHandlerScope?(): boolean
+  /**
+   * Opens the docked Properties pane on a canvas target: the node or constraint (Data Flow: component or path) when
+   * given, else the current selection, else the canvas background's owner (Package, Event Handler or Data Flow Task).
+   */
+  openProperties?(targetNodeId?: string, targetConstraintId?: string): void
 }
 
 export interface DataViewerFindScope {

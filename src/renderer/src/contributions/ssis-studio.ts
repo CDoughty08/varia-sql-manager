@@ -437,6 +437,57 @@ export function ssisStudioContribution({
         if (id) ssisStudio.selectNode(`params:${id}`)
       }
     }),
+    commands.register('ssisStudio.openProperties', {
+      run: args => {
+        const target = ssisExplorerOf(args)
+        if (!target) return
+        if (target.nodeKind === 'project' && target.projectId) {
+          const project = ssisStudio.projectById(target.projectId)
+          if (!project) return
+          ssisDocuments?.properties.open({
+            kind: 'project',
+            projectId: project.id,
+            projectName: project.name
+          })
+          return
+        }
+        if (target.nodeKind === 'package' && target.packageId) {
+          const pkgId = target.packageId
+          const ownerSol = ssisStudio.solutionForPackage(pkgId)
+          if (ownerSol?.standalonePackage?.id === pkgId) {
+            ssisDocuments?.properties.open({
+              kind: 'package',
+              packageId: pkgId,
+              packageName: ownerSol.standalonePackage.name
+            })
+            return
+          }
+          const project = target.projectId
+            ? ssisStudio.projectById(target.projectId)
+            : ownerSol?.projects.find(p => p.packages.some(pkg => pkg.id === pkgId))
+          const pkg = project?.packages.find(p => p.id === pkgId)
+          if (pkg && project) {
+            ssisDocuments?.properties.open({
+              kind: 'package',
+              packageId: pkg.id,
+              projectId: project.id,
+              packageName: pkg.name
+            })
+          }
+          return
+        }
+        if (target.nodeKind === 'connection' && target.projectId && target.connectionId) {
+          const project = ssisStudio.projectById(target.projectId)
+          const conn = project?.connectionManagers.find(c => c.id === target.connectionId)
+          ssisDocuments?.properties.open({
+            kind: 'connection',
+            projectId: target.projectId,
+            connectionId: target.connectionId,
+            connectionName: conn?.name ?? target.connectionId
+          })
+        }
+      }
+    }),
     // SSIS Studio Control Flow & Event Handlers Canvas commands (PR 3A)
     commands.register('ssisCanvas.undo', {
       run: args => { getSsisCanvasController(ssisCanvasOf(args)?.packageId)?.undo() }
@@ -615,6 +666,12 @@ export function ssisStudioContribution({
       run: args => {
         const target = ssisCanvasOf(args)
         getSsisCanvasController(target?.packageId)?.openWinFormsEditor?.(target?.nodeId)
+      }
+    }),
+    commands.register('ssisCanvas.openProperties', {
+      run: args => {
+        const target = ssisCanvasOf(args)
+        getSsisCanvasController(target?.packageId)?.openProperties?.(target?.nodeId, target?.constraintId)
       }
     }),
     // SSIS Studio Solution-Wide Impact Analysis & Find All References (PR 7C)

@@ -253,7 +253,8 @@ describe('SSIS Studio Solution Explorer context menus and strict schemas', () =>
       'ssisStudio.deletePackage',
       'ssisStudio.setEntryPointPackage',
       'ssisStudio.checkBlueprintUpdates',
-      'ssisStudio.compareGitDiff'
+      'ssisStudio.compareGitDiff',
+      'ssisStudio.openProperties'
     ])
 
     const connIds = buildContextIds({
@@ -268,7 +269,8 @@ describe('SSIS Studio Solution Explorer context menus and strict schemas', () =>
       'ssisStudio.testConnectionManager',
       'ssisStudio.openConnectionInSqlWorkbench',
       'ssis.findAllReferences',
-      'ssisStudio.deleteConnectionManager'
+      'ssisStudio.deleteConnectionManager',
+      'ssisStudio.openProperties'
     ])
 
     const paramIds = buildContextIds({

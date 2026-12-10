@@ -82,7 +82,9 @@ function mountSsisDockShell(options?: {
           solutionExplorer: createElement('div', { 'data-testid': 'se' }, 'Solution Explorer'),
           editor: createElement('div', { className: 'ssis-inner-dock', 'data-testid': 'ed' }, 'SSIS Editor'),
           variables: createElement('div', { 'data-testid': 'vars' }, 'Variables'),
-          search: createElement('div', { 'data-testid': 'search' }, 'Search')
+          search: createElement('div', { 'data-testid': 'search' }, 'Search'),
+          properties: createElement('div', { 'data-testid': 'props' }, 'Properties'),
+          columnLineage: createElement('div', { 'data-testid': 'lineage' }, 'Column Lineage')
         },
         emptyState: emptySsisLayoutState,
         defaultLayout: defaultSsisLayout,

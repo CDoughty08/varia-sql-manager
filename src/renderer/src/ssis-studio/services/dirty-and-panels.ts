@@ -37,6 +37,8 @@ import { unwrap, type SsisOpenPackageRef, type SsisServiceHost } from './types'
 export class SsisDirtyAndPanelsController {
   private openingScriptKey: string | null = null
   private panelCloseHandler: ((panelId: string) => Promise<boolean> | boolean) | null = null
+  private activePropertiesTargetProvider: (() => { readonly dirtyDocId?: string; readonly livePackageId?: string } | null) | null = null
+  private readonly discardListeners = new Set<(docId: string) => void>()
 
   readonly dirtyCloseGuard: SsisDirtyCloseGuard = {
     dirtyDocuments: () => this.host.getSnapshot().dirtyDocuments,
@@ -66,6 +68,22 @@ export class SsisDirtyAndPanelsController {
 
   clearPanelCloseHandler(): void {
     this.panelCloseHandler = null
+  }
+
+  registerActivePropertiesTargetProvider(
+    provider: () => { readonly dirtyDocId?: string; readonly livePackageId?: string } | null
+  ): Disposable {
+    this.activePropertiesTargetProvider = provider
+    return { dispose: () => { if (this.activePropertiesTargetProvider === provider) this.activePropertiesTargetProvider = null } }
+  }
+
+  onDidDiscardDirtyDocument(listener: (docId: string) => void): Disposable {
+    this.discardListeners.add(listener)
+    return { dispose: () => { this.discardListeners.delete(listener) } }
+  }
+
+  private emitDiscarded(docId: string): void {
+    for (const listener of [...this.discardListeners]) listener(docId)
   }
 
   registerDirtyDocument(doc: SsisDirtyDocument, onSave: () => Promise<boolean>): Disposable {
@@ -105,6 +123,7 @@ export class SsisDirtyAndPanelsController {
         return false
       }
       this.markDocumentClean(doc.id)
+      this.emitDiscarded(doc.id)
     }
     return true
   }
@@ -129,7 +148,12 @@ export class SsisDirtyAndPanelsController {
         discardedIds.push(doc.id)
       }
     }
-    if (commitDiscard) for (const id of discardedIds) this.markDocumentClean(id)
+    if (commitDiscard) {
+      for (const id of discardedIds) {
+        this.markDocumentClean(id)
+        this.emitDiscarded(id)
+      }
+    }
     return true
   }
 
@@ -145,7 +169,12 @@ export class SsisDirtyAndPanelsController {
           if (scope instanceof Set && doc.projectId && scope.has(doc.projectId)) return true
           if (options?.packageIds) {
             for (const pkgId of options.packageIds) {
-              if (doc.id === `pkg:${pkgId}` || doc.id === `ssis-vars:${pkgId}` || doc.id.startsWith(`df:${pkgId}:`)) return true
+              if (
+                doc.id === `pkg:${pkgId}`
+                || doc.id === `ssis-vars:${pkgId}`
+                || doc.id === `ssis-props:package:${pkgId}`
+                || doc.id.startsWith(`df:${pkgId}:`)
+              ) return true
             }
           }
           return false
@@ -191,6 +220,23 @@ export class SsisDirtyAndPanelsController {
           if (matched.length > 0) return matched.map(doc => doc.id)
         }
         return varDocs.map(doc => doc.id)
+      }
+      if (panelId === 'ssis-properties-dock') {
+        const target = this.activePropertiesTargetProvider?.()
+        if (target?.livePackageId) {
+          const pkgId = target.livePackageId
+          return snap.dirtyDocuments.filter(doc => doc.id === `pkg:${pkgId}` || doc.id.startsWith(`df:${pkgId}:`)).map(doc => doc.id)
+        }
+        if (target?.dirtyDocId) {
+          return snap.dirtyDocuments.some(doc => doc.id === target.dirtyDocId) ? [target.dirtyDocId] : []
+        }
+        const propDocs = snap.dirtyDocuments.filter(doc => doc.id.startsWith('ssis-props:'))
+        if (propDocs.length > 0) return propDocs.map(doc => doc.id)
+        if (snap.activePackageId) {
+          const pkgId = snap.activePackageId
+          return snap.dirtyDocuments.filter(doc => doc.id === `pkg:${pkgId}` || doc.id.startsWith(`df:${pkgId}:`)).map(doc => doc.id)
+        }
+        return []
       }
     }
     if (snap.activeScriptSession) {
@@ -262,6 +308,17 @@ export class SsisDirtyAndPanelsController {
   }
 
   openPackage(pkg: SsisOpenPackageRef): void {
+    const closedPropsDocId = `ssis-props:package:${pkg.id}`
+    if (this.host.dirtyMap.has(closedPropsDocId)) {
+      void this.confirmDirtyDocument(closedPropsDocId).then(ok => {
+        if (ok && !this.host.isDisposed()) this.openPackageNow(pkg)
+      })
+      return
+    }
+    this.openPackageNow(pkg)
+  }
+
+  private openPackageNow(pkg: SsisOpenPackageRef): void {
     this.host.workspace?.switchTo('ssis')
     const cur = this.host.getSnapshot()
     const resolvedSolId = pkg.solutionId ?? (pkg.projectId ? this.host.solutionForProject(pkg.projectId)?.solutionId : this.host.solutionForPackage(pkg.id)?.solutionId)

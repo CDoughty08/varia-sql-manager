@@ -7,6 +7,8 @@ import type { SsisPackageNavigationRequest } from './canvas/PackageDesignerTab'
 import { SemanticDiffSessionStore } from './diff/SemanticDiffSessionStore'
 import { EnvMatrixSessionStore } from './env-matrix/EnvMatrixSessionStore'
 import { ProjectParamsSessionStore } from './params/ProjectParamsSessionStore'
+import { ColumnLineageStore } from './properties/column-lineage-store'
+import { SsisPropertiesStore } from './properties/properties-store'
 import { ScriptSessionStore, scriptSessionKey, type ScriptStoreApi } from './scripts/ScriptSessionStore'
 import type { SemanticDiffInitialTarget } from './SemanticDiffView'
 import type { SsisStudioService } from './SsisStudioService'
@@ -71,6 +73,11 @@ export interface SsisDocumentServiceDeps {
     | 'closeSemanticDiff'
     | 'onDidDeactivate'
     | 'onSolutionClosed'
+    | 'onDidDiscardDirtyDocument'
+    | 'registerActivePropertiesTargetProvider'
+    | 'saveProjectProperties'
+    | 'savePackageProperties'
+    | 'saveConnection'
     | 'setActiveSolution'
     | 'solutionForProject'
     | 'solutionForPackage'
@@ -79,6 +86,7 @@ export interface SsisDocumentServiceDeps {
   readonly scriptApi?: ScriptStoreApi & Pick<Partial<SsisStudioApi>, 'openScript'>
   readonly getModelOptions?: () => Monaco.editor.ITextModelUpdateOptions
   readonly canPopOutDocument?: (doc: SsisDocument) => boolean
+  readonly notify?: (input: { readonly key: string; readonly severity: 'info' | 'warning' | 'error'; readonly message: string }) => void
 }
 
 export const maxConcurrentScriptDocuments = scriptLangLimits.maxSessions
@@ -382,6 +390,16 @@ export function createSsisSessionStores(deps: SsisDocumentServiceDeps) {
       registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
       markDocumentClean: id => ssisStudio.markDocumentClean(id),
       confirmDirtyDocument: docId => ssisStudio.confirmDirtyDocument(docId)
-    })
+    }),
+    properties: new SsisPropertiesStore({
+      ...(ssisStudio.saveProjectProperties ? { saveProjectProperties: input => ssisStudio.saveProjectProperties!(input) } : {}),
+      ...(ssisStudio.savePackageProperties ? { savePackageProperties: input => ssisStudio.savePackageProperties!(input) } : {}),
+      ...(ssisStudio.saveConnection ? { saveConnection: (input, pendingPwd) => ssisStudio.saveConnection!(input, pendingPwd) } : {}),
+      registerDirtyDocument: (doc, onSave) => ssisStudio.registerDirtyDocument(doc, onSave),
+      markDocumentClean: id => ssisStudio.markDocumentClean(id),
+      confirmDirtyDocument: docId => ssisStudio.confirmDirtyDocument(docId),
+      ...(deps.notify ? { notify: deps.notify } : {})
+    }),
+    columnLineage: new ColumnLineageStore()
   }
 }

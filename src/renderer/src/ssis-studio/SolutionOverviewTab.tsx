@@ -57,7 +57,7 @@ export default function SolutionOverviewTab({
   onEditAppearance,
   onToggleFavorite
 }: SolutionOverviewTabProps) {
-  const { platform, ssisStudio } = useWorkbench()
+  const { platform, ssisStudio, ssisDocuments } = useWorkbench()
   const workspace = useServiceSelector(ssisStudio, s => {
     const activeList = activeWorkspacesFromSnapshot(s)
     return (solutionId ? solutionById(activeList, solutionId) : undefined) ?? s.workspace
@@ -344,6 +344,20 @@ export default function SolutionOverviewTab({
           })
         }
       }}
+      onSelectConnection={conn => ssisDocuments.properties.select({
+        kind: 'connection',
+        projectId: conn.projectId,
+        connectionId: conn.id,
+        connectionName: conn.name,
+        ...(conn.packageId ? { packageId: conn.packageId } : {})
+      })}
+      onInspectConnection={conn => ssisDocuments.properties.open({
+        kind: 'connection',
+        projectId: conn.projectId,
+        connectionId: conn.id,
+        connectionName: conn.name,
+        ...(conn.packageId ? { packageId: conn.packageId } : {})
+      })}
       onEditConnection={conn => ssisStudio.openConnectionEditor({ mode: 'edit', projectId: conn.projectId, connection: conn })}
       onTestConnection={conn => {
         void ssisStudio.testConnection({

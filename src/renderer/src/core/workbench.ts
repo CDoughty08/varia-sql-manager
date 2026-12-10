@@ -451,13 +451,15 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const connectionTargets = new ConnectionTargetService()
   let connectionRestored!: () => void
   const connectionReady = new Promise<void>(resolve => { connectionRestored = resolve })
+  const notifications = new NotificationService()
   const events = new EventBus(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), ssisPanes = new SsisPaneService(), workspace = new WorkspaceService({ settings }), ssisStudio = new SsisStudioService(api, workspace, events)
   const ssisDocuments = new SsisDocumentService({
     ssisStudio,
     monaco,
     ...(api.ssisStudio ? { scriptApi: api.ssisStudio } : {}),
     getModelOptions: () => settingsDocumentOptions(() => settings.getSnapshot().values).modelOptions(),
-    canPopOutDocument: () => true
+    canPopOutDocument: () => true,
+    notify: input => { notifications.notify(input) }
   })
   const mainWorkspaceBinding = windows.setMainWorkspace(() => workspace.active)
   // Group by Schema follows its setting (the toolbar button and the palette flip it).
@@ -472,7 +474,6 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const loadBigQueryStarred = (connectionId: string, principal: string) => {
     void bigQueryStarred.load(connectionId, principal).then(() => { if (!disposed) onBigQueryStarredLoaded?.() }, onUnexpectedError)
   }
-  const notifications = new NotificationService()
   const explorer = new ExplorerService({
     api, connections, events, schedule: nextFrame, groupBySchema, targets: connectionTargets, windowsClient: platform === 'win32', bigQueryStarred,
     onMultiSelectNotice: message => { notifications.notify({ severity: 'info', key: 'explorer.multiSelect.engineLock', message }) }

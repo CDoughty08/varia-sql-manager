@@ -1,0 +1,29 @@
+// Props contract for the shared `<SsisPropertyGrid />` used by the docked Properties pane and by SsisEditorModal's
+// `Properties Grid` toggle (GenericPropertyGrid). The grid is controlled: it renders `descriptors` from the shared
+// engine (src/shared/ssis-studio/properties.ts) and reports edits; the host applies them (live history or a draft).
+import type { SsisPropertyDescriptor } from '../../../../shared/ssis-studio/properties'
+
+export interface SsisPropertyGridProps {
+  readonly descriptors: readonly SsisPropertyDescriptor[]
+  /** Identity of the inspected object; transient UI (focused row, inline add form) resets when it changes. */
+  readonly targetKey: string
+  readonly ariaLabel?: string
+  /** Disables every editor (locked project, Restricted Mode for a write the trust matrix forbids, saving). */
+  readonly readOnly?: boolean
+  /**
+   * Commits a value. `undefined` resets to the default (hover Reset). Text and number editors commit on Enter/blur
+   * (Escape reverts); booleans and enums commit on change. Secret rows send the typed value once and never echo it.
+   */
+  readonly onChange: (descriptorId: string, nextValue: string | undefined) => void
+  /** Opens Varia's Expression Editor for an expression-capable row (the inline `fx` trigger). */
+  readonly onEditExpression?: (descriptor: SsisPropertyDescriptor) => void
+  /** Adds a custom XML attribute / custom project property; returns an error message, or null on success. */
+  readonly onAddCustom?: (key: string, value: string) => string | null
+  readonly onRemoveCustom?: (descriptor: SsisPropertyDescriptor) => void
+  /** Label of the custom section's add action (`Add Attribute`, `Add Property`). Omit to hide the add form. */
+  readonly addCustomLabel?: string
+  /** `pane` (docked, fills height, description box at the bottom) or `modal` (inside SsisEditorModal). */
+  readonly variant?: 'pane' | 'modal'
+  /** Called with the descriptor whose row has focus (drives the description box). */
+  readonly onFocusDescriptor?: (descriptor: SsisPropertyDescriptor | null) => void
+}

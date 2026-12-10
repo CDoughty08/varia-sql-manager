@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ssisProtectionLevels, type SsisProtectionLevel } from '../../../shared/ssis-studio/contracts'
+import type { SsisProtectionLevel } from '../../../shared/ssis-studio/contracts'
 import {
   ssisProjectParamTypes,
   type SsisProjectParamSaveItem,
@@ -35,6 +35,7 @@ export interface ProjectParamsTabProps {
   readonly ssisdbOverrides?: Readonly<Record<string, string>>
   readonly ssisdbOverrideStatuses?: Readonly<Record<string, { readonly status: string; readonly detail: string }>>
   readonly onOpenEnvMatrix?: () => void
+  readonly onOpenProjectProperties?: () => void
 }
 
 function protectionBadge(level: SsisProtectionLevel): { readonly label: string; readonly tone: 'ok' | 'warn' | 'info' | 'neutral' } {
@@ -60,7 +61,8 @@ export default function ProjectParamsTab({
   ssisdbEnvName,
   ssisdbOverrides,
   ssisdbOverrideStatuses,
-  onOpenEnvMatrix
+  onOpenEnvMatrix,
+  onOpenProjectProperties
 }: ProjectParamsTabProps) {
   const workbench = useOptionalWorkbench()
   const loadParamsRef = useRef(loadParams)
@@ -264,20 +266,19 @@ export default function ProjectParamsTab({
 
       <span className="ssis-toolbar-sep" aria-hidden="true" />
 
-      <label className="ssis-toolbar-field">
-        <span>Protection Level</span>
-        <select
-          className="ui-field ssis-compact-select"
-          aria-label="Project Protection Level"
-          value={protectionLevel}
-          disabled={loading || saving || !!snapshot?.locked}
-          onChange={event => {
-            activeStore.setProtectionLevel(projectId, event.target.value as SsisProtectionLevel)
-          }}
-        >
-          {ssisProtectionLevels.map(level => <option key={level} value={level}>{level}</option>)}
-        </select>
-      </label>
+      <button
+        type="button"
+        className={`ssis-pill ${protBadge.tone} ssis-protection-pill-btn`}
+        aria-label={`Protection Level: ${protectionLevel}. Open Project Properties`}
+        title={`Protection Level: ${protectionLevel} — edit in Project Properties`}
+        onClick={() => {
+          if (onOpenProjectProperties) onOpenProjectProperties()
+          else workbench?.ssisDocuments?.properties.open({ kind: 'project', projectId, projectName }, { focus: true })
+        }}
+      >
+        <span>{protectionLevel}</span>
+        <Icon name="link-external" />
+      </button>
       <span className={`ssis-pill ${protBadge.tone}`}>{protBadge.label}</span>
 
       <div className="ssis-toolbar-grow" />

@@ -1,14 +1,9 @@
 // Package Designer Tab: hosts Control Flow, Data Flow (PR 3B slot), and Event Handlers sub-tabs,
 // Clean-Git .varia.json vs .dtsx separation, Undo/Redo, Toolbox, Minimap, and quick Calm Pro selection bar (PR 3A).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
 import {
-  ssisConstraintEvalOps,
-  ssisConstraintValues,
   toolboxItemForKind,
   type SsisCanvasLayoutDto,
-  type SsisConstraintEvalOp,
-  type SsisConstraintValue,
   type SsisEventHandlerDto,
   type SsisExecutableDto,
   type SsisExecutableKind,
@@ -16,6 +11,7 @@ import {
   type SsisPackageGraphDto,
   type SsisPrecedenceConstraintDto
 } from '../../../../shared/ssis-studio/graph'
+import type { SsisPropertyTarget } from '../../../../shared/ssis-studio/properties'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import { observeResize } from '../../core/windows'
 import { SplitSash } from '../../kit/ResizableSplit'
@@ -111,6 +107,13 @@ import SaveBlueprintModal from '../SaveBlueprintModal'
 import BlueprintInstantiateModal from '../BlueprintInstantiateModal'
 import PromoteSharedScriptModal from '../PromoteSharedScriptModal'
 import ScriptBindingInspector from '../ScriptBindingInspector'
+import {
+  createPackageLivePropertySource,
+  findConstraintAnywhere,
+  findExecutableAnywhere,
+  shouldPublishPackagePropertySelection,
+  type PackageCanvasSelectionSnapshot
+} from '../properties/package-live-source'
 import type { PackageDesignerSessionStore, PackageSubTab } from './PackageDesignerSessionStore'
 
 export type { PackageSubTab }
@@ -262,7 +265,8 @@ export default function PackageDesignerTab({
   active = true,
   sessionStore
 }: PackageDesignerTabProps) {
-  const { platform, ssisStudio, ssisDocuments, connections, commands, notifications } = useWorkbench()
+  const { platform, ssisStudio, ssisDocuments, ssisPanes, connections, commands, notifications } = useWorkbench()
+  const propertiesOpen = useServiceSelector(ssisPanes, () => ssisPanes.location('properties') !== 'closed')
   const durableStore = sessionStore ?? ssisDocuments?.packages
   const durableSession = durableStore ? durableStore.ensure(packageId, packageName, projectId, initialSubTab) : null
   const packageReloadSeq = useServiceSelector(ssisStudio, s => s.packageReloadSeqByPackage[packageId] ?? 0)
@@ -482,8 +486,6 @@ export default function PackageDesignerTab({
   useEffect(() => {
     if (!active) setRenamingNodeId(null)
   }, [active])
-  // Local draft for constraint expression input so typing does not push an Undo entry per keystroke
-  const [exprDraft, setExprDraft] = useState('')
   // Active PR 3C-1 Calm Pro native editor / GenericPropertyGrid modal target
   const [editorTarget, setEditorTarget] = useState<SsisEditorModalTarget | null>(null)
   // PR 6B: Blueprint Save & Instantiate modals + Linked Shared Script Binding Inspector drawer
@@ -618,7 +620,8 @@ export default function PackageDesignerTab({
       executables: loaded.executables,
       precedenceConstraints: loaded.precedenceConstraints,
       eventHandlers: loaded.eventHandlers,
-      layout: loaded.layout
+      layout: loaded.layout,
+      packageProperties: loaded.packageProperties
     }
     const nextMeta: PackageGraphMeta = {
       packageName: loaded.packageName,
@@ -720,7 +723,8 @@ export default function PackageDesignerTab({
         executables: loaded.executables,
         precedenceConstraints: loaded.precedenceConstraints,
         eventHandlers: loaded.eventHandlers,
-        layout: loaded.layout
+        layout: loaded.layout,
+        packageProperties: loaded.packageProperties
       }
       const nextMeta: PackageGraphMeta = {
         packageName: loaded.packageName,
@@ -838,8 +842,10 @@ export default function PackageDesignerTab({
         setSaveError('')
       }
       try {
-        await ssisStudio.savePackageGraph({
+        const effectivePackageProps = cur.packageProperties ?? graphMeta?.packageProperties
+        const savedResult = await ssisStudio.savePackageGraph({
           packageId,
+          ...(effectivePackageProps ? { packageProperties: effectivePackageProps } : {}),
           executables: cur.executables,
           precedenceConstraints: cur.precedenceConstraints,
           eventHandlers: cur.eventHandlers,
@@ -847,6 +853,14 @@ export default function PackageDesignerTab({
           cleanGitMode: !mergedLayout.seededFromDesignTime
         })
         if (!mountedRef.current) return true
+        if (effectivePackageProps) {
+          const nextProtection = savedResult.protectionLevel ?? effectivePackageProps.protectionLevel
+          setGraphMeta(prev => (prev ? {
+            ...prev,
+            protectionLevel: nextProtection,
+            packageProperties: { ...effectivePackageProps, protectionLevel: nextProtection }
+          } : prev))
+        }
         liveHist.markLogicalSaved(savedLogicalRev)
         if (!liveHist.isLogicalDirty) {
           ssisStudio.markDocumentClean(`pkg:${packageId}`)
@@ -2661,7 +2675,8 @@ export default function PackageDesignerTab({
     selectedNodes,
     selectedConstraints,
     activeScope,
-    getActiveCanvasHandle
+    getActiveCanvasHandle,
+    openPropertiesForTarget: undefined as ((nodeId?: string, constraintId?: string) => void) | undefined
   })
   controllerActionsRef.current = {
     handleUndo,
@@ -2693,7 +2708,8 @@ export default function PackageDesignerTab({
     selectedNodes,
     selectedConstraints,
     activeScope,
-    getActiveCanvasHandle
+    getActiveCanvasHandle,
+    openPropertiesForTarget: undefined
   }
 
   useEffect(() => {
@@ -2772,7 +2788,8 @@ export default function PackageDesignerTab({
       }),
       canDetachScript: targetNodeId => controllerActionsRef.current.handleCanDetachScript(targetNodeId),
       detachScriptToLocalCopy: targetNodeId => controllerActionsRef.current.handleDetachScriptNode(targetNodeId),
-      isEventHandlerScope: () => subTabRef.current === 'eventHandlers'
+      isEventHandlerScope: () => subTabRef.current === 'eventHandlers',
+      openProperties: (nodeId, constraintId) => controllerActionsRef.current.openPropertiesForTarget?.(nodeId, constraintId)
     }, returnedFromDataFlow ? { activate: true } : undefined)
   }, [active, subTab, packageId])
 
@@ -2788,16 +2805,166 @@ export default function PackageDesignerTab({
     return findConstraintById(activeScope.state.executables, activeScope.state.precedenceConstraints, id)
   }, [activeScope, selectedConstraints])
 
-  useEffect(() => {
-    setExprDraft(selectedSingleConstraint?.expression ?? '')
-  }, [selectedSingleConstraint?.id, selectedSingleConstraint?.expression])
+  // Unified Properties Pane live source + selection publishing (Control Flow & Event Handlers)
+  const propSourceListenersRef = useRef(new Set<() => void>())
+  const propSourceStateRef = useRef({
+    model,
+    graphMeta,
+    revisionTick,
+    projectProtectionLevel: ownerProject?.protectionLevel,
+    openExecutableEditor,
+    openConstraintEditor,
+    ensureAllPackageChangesSaved
+  })
+  propSourceStateRef.current = {
+    model,
+    graphMeta,
+    revisionTick,
+    projectProtectionLevel: ownerProject?.protectionLevel,
+    openExecutableEditor,
+    openConstraintEditor,
+    ensureAllPackageChangesSaved
+  }
 
-  const commitConstraintExprDraft = useCallback(() => {
-    if (!selectedSingleConstraint) return
-    if (exprDraft !== (selectedSingleConstraint.expression ?? '')) {
-      handleUpdateConstraint(selectedSingleConstraint.id, { expression: exprDraft })
+  useEffect(() => {
+    for (const listener of [...propSourceListenersRef.current]) listener()
+  }, [model, graphMeta, revisionTick, ownerProject?.protectionLevel])
+
+  useEffect(() => {
+    if (!ssisDocuments) return
+    const source = createPackageLivePropertySource({
+      packageId,
+      ...(projectId ? { projectId } : {}),
+      getModel: () => historyRef.current?.current ?? propSourceStateRef.current.model,
+      getGraphMeta: () => propSourceStateRef.current.graphMeta,
+      getAuthoritativeDataFlows: () => authoritativeLayoutRef.current?.dataFlows ?? historyRef.current?.current.layout.dataFlows ?? {},
+      getProjectProtectionLevel: () => propSourceStateRef.current.projectProtectionLevel,
+      getRevision: () => propSourceStateRef.current.revisionTick,
+      subscribe: listener => {
+        propSourceListenersRef.current.add(listener)
+        return () => { propSourceListenersRef.current.delete(listener) }
+      },
+      commitModel: (nextModel, rekeyedDataFlows) => {
+        const hist = historyRef.current
+        if (!hist) return
+        authoritativeLayoutRef.current = nextModel.layout
+        if (durableSession) durableSession.authoritativeLayout = nextModel.layout
+        hist.pushLogical(nextModel)
+        if (durableStore) {
+          durableStore.syncControlFlowDirty(packageId)
+          durableStore.notify(packageId)
+        }
+        if (rekeyedDataFlows) {
+          scheduleLayoutSave(nextModel.layout, { replaceDataFlows: true })
+        }
+        setModel(nextModel)
+        setRevisionTick(t => t + 1)
+      },
+      isDirty: () => Boolean(historyRef.current?.isLogicalDirty) || (durableStore ? durableStore.isAnyDataFlowDirty(packageId) : false),
+      save: () => propSourceStateRef.current.ensureAllPackageChangesSaved(),
+      editExecutable: id => propSourceStateRef.current.openExecutableEditor(id, { forceModal: true }),
+      editConstraint: id => propSourceStateRef.current.openConstraintEditor(id)
+    })
+    const disp = ssisDocuments.properties.registerLiveSource(source)
+    return () => disp.dispose()
+  }, [ssisDocuments, packageId, projectId, durableSession, durableStore, scheduleLayoutSave])
+
+  const resolveCanvasPropertyTarget = useCallback((nodeId?: string, constraintId?: string): SsisPropertyTarget | null => {
+    if (!model || !graphMeta) return null
+    if (constraintId) {
+      const pc = findConstraintAnywhere(model, constraintId)?.constraint
+      return {
+        kind: 'constraint',
+        packageId,
+        ...(projectId ? { projectId } : {}),
+        constraintId,
+        constraintName: pc?.objectName || 'Precedence Constraint'
+      }
     }
-  }, [selectedSingleConstraint, exprDraft, handleUpdateConstraint])
+    if (nodeId) {
+      if (selectedNodes.size > 1 && selectedNodes.has(nodeId)) {
+        return { kind: 'multiExecutable', packageId, ...(projectId ? { projectId } : {}), executableIds: [...selectedNodes] }
+      }
+      const exec = findExecutableAnywhere(model, nodeId)?.executable
+      return {
+        kind: 'executable',
+        packageId,
+        ...(projectId ? { projectId } : {}),
+        executableId: nodeId,
+        executableName: exec?.objectName ?? nodeId
+      }
+    }
+    if (selectedNodes.size > 1) {
+      return { kind: 'multiExecutable', packageId, ...(projectId ? { projectId } : {}), executableIds: [...selectedNodes] }
+    }
+    if (selectedSingleExec) {
+      return {
+        kind: 'executable',
+        packageId,
+        ...(projectId ? { projectId } : {}),
+        executableId: selectedSingleExec.id,
+        executableName: selectedSingleExec.objectName
+      }
+    }
+    if (selectedSingleConstraint) {
+      return {
+        kind: 'constraint',
+        packageId,
+        ...(projectId ? { projectId } : {}),
+        constraintId: selectedSingleConstraint.id,
+        constraintName: selectedSingleConstraint.objectName || 'Precedence Constraint'
+      }
+    }
+    if (subTab === 'eventHandlers' && activeScope?.handlerId) {
+      return {
+        kind: 'eventHandler',
+        packageId,
+        ...(projectId ? { projectId } : {}),
+        eventHandlerId: activeScope.handlerId,
+        eventName: ehEventName
+      }
+    }
+    return {
+      kind: 'package',
+      packageId,
+      ...(projectId ? { projectId } : {}),
+      packageName: graphMeta.packageName
+    }
+  }, [model, graphMeta, packageId, projectId, selectedNodes, selectedSingleExec, selectedSingleConstraint, subTab, activeScope?.handlerId, ehEventName])
+
+  const openPropertiesForTarget = useCallback((nodeId?: string, constraintId?: string) => {
+    const target = resolveCanvasPropertyTarget(nodeId, constraintId)
+    ssisDocuments?.properties.open(target, { focus: true })
+  }, [resolveCanvasPropertyTarget, ssisDocuments])
+
+  controllerActionsRef.current.openPropertiesForTarget = openPropertiesForTarget
+
+  const prevPropSelectionRef = useRef<PackageCanvasSelectionSnapshot>({
+    active: false,
+    subTab: '',
+    nodes: selectedNodes,
+    constraints: selectedConstraints,
+    handlerId: null
+  })
+
+  useEffect(() => {
+    const curHandlerId = subTab === 'eventHandlers' ? (activeScope?.handlerId ?? null) : null
+    const prev = prevPropSelectionRef.current
+    const nextSnap: PackageCanvasSelectionSnapshot = {
+      active: active && subTab !== 'dataFlow',
+      subTab,
+      nodes: selectedNodes,
+      constraints: selectedConstraints,
+      handlerId: curHandlerId
+    }
+    prevPropSelectionRef.current = nextSnap
+    if (!nextSnap.active || !ssisDocuments || !model || !graphMeta) return
+    const target = resolveCanvasPropertyTarget()
+    if (!target) return
+    if (shouldPublishPackagePropertySelection(prev, nextSnap, ssisDocuments.properties.target, target)) {
+      ssisDocuments.properties.select(target, 'selection')
+    }
+  }, [active, subTab, selectedNodes, selectedConstraints, activeScope?.handlerId, ssisDocuments, model, graphMeta, resolveCanvasPropertyTarget])
 
   const dataFlowTasks = useMemo(
     () => (model ? collectDataFlowTasks(model.executables, model.eventHandlers) : []),
@@ -2932,8 +3099,8 @@ export default function PackageDesignerTab({
     relativePath: graphMeta.relativePath,
     dtsId: graphMeta.dtsId,
     refId: graphMeta.refId,
-    protectionLevel: graphMeta.protectionLevel,
-    packageProperties: graphMeta.packageProperties,
+    protectionLevel: model.packageProperties?.protectionLevel ?? graphMeta.protectionLevel,
+    packageProperties: model.packageProperties ?? graphMeta.packageProperties,
     executables: model.executables,
     precedenceConstraints: model.precedenceConstraints,
     eventHandlers: model.eventHandlers,
@@ -2995,6 +3162,10 @@ export default function PackageDesignerTab({
         <Icon name="settings-gear" />
         <span>Edit</span>
       </button>}
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openPropertiesForTarget(selectedSingleExec.id)}>
+        <Icon name="list-tree" />
+        <span>Properties</span>
+      </button>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleExec.id)}>
         <Icon name="edit" />
         <span>Rename</span>
@@ -3026,6 +3197,10 @@ export default function PackageDesignerTab({
 
     {selectedNodes.size > 1 && <>
       <strong className="ssis-sel-title">{selectedNodes.size} items selected</strong>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openPropertiesForTarget()}>
+        <Icon name="list-tree" />
+        <span>Properties</span>
+      </button>
       <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleToggleDisable()}>
         <Icon name="circle-slash" />
         <span>Toggle Disabled</span>
@@ -3042,85 +3217,29 @@ export default function PackageDesignerTab({
 
     {selectedSingleConstraint && <>
       <span className={`ssis-pill ${selectedSingleConstraint.value === 'Failure' ? 'warn' : selectedSingleConstraint.value === 'Completion' ? 'info' : 'ok'}`}>
-        Precedence Constraint
+        {selectedSingleConstraint.value}
       </span>
       <button type="button" className="ui-button primary" onClick={() => openConstraintEditor(selectedSingleConstraint.id)}>
         <Icon name="settings-gear" />
-        <span>Edit</span>
+        <span>Edit…</span>
       </button>
-      <label className="ssis-sel-field">
-        <span>Value</span>
-        <select
-          aria-label="Constraint outcome value"
-          value={selectedSingleConstraint.value}
-          onChange={event => handleUpdateConstraint(selectedSingleConstraint.id, { value: event.target.value as SsisConstraintValue })}
-        >
-          {ssisConstraintValues.map(v => <option key={v} value={v}>{v}</option>)}
-        </select>
-      </label>
-      <label className="ssis-sel-field">
-        <span>Eval</span>
-        <select
-          aria-label="Constraint evaluation operation"
-          value={selectedSingleConstraint.evalOp}
-          onChange={event => handleUpdateConstraint(selectedSingleConstraint.id, { evalOp: event.target.value as SsisConstraintEvalOp })}
-        >
-          {ssisConstraintEvalOps.map(op => <option key={op} value={op}>{op}</option>)}
-        </select>
-      </label>
-      <label className="ssis-sel-field">
-        <span>Logic</span>
-        <select
-          aria-label="Multiple constraints logic"
-          value={selectedSingleConstraint.logicalAnd ? 'AND' : 'OR'}
-          onChange={event => handleUpdateConstraint(selectedSingleConstraint.id, { logicalAnd: event.target.value === 'AND' })}
-        >
-          <option value="AND">Logical AND</option>
-          <option value="OR">Logical OR</option>
-        </select>
-      </label>
-      {selectedSingleConstraint.evalOp !== 'Constraint' && <div className="ssis-sel-expr">
-        <input
-          type="text"
-          aria-label="Constraint expression"
-          placeholder="@[User::RowCount] > 0"
-          value={exprDraft}
-          onChange={event => setExprDraft(event.target.value)}
-          onBlur={commitConstraintExprDraft}
-          onKeyDown={event => {
-            if (event.key === 'Enter') {
-              event.preventDefault()
-              commitConstraintExprDraft()
-            } else if (event.key === 'Escape') {
-              event.stopPropagation()
-              setExprDraft(selectedSingleConstraint.expression ?? '')
-            }
-          }}
-        />
-        <button
-          type="button"
-          className="ui-button"
-          data-control-variant="secondary"
-          title="Open Expression Editor"
-          onClick={() => {
-            void openExpressionEditor({
-              projectId: projectId ?? packageId,
-              packageId,
-              targetLabel: selectedSingleConstraint.objectName || 'Precedence Constraint',
-              propertyName: 'Expression',
-              initialExpression: exprDraft
-            }).then(res => {
-              if (res.accepted) {
-                setExprDraft(res.expression)
-                handleUpdateConstraint(selectedSingleConstraint.id, { expression: res.expression })
-              }
-            })
-          }}
-        >
-          <Icon name="ssis-expression" />
-          <span>fx</span>
-        </button>
-      </div>}
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openPropertiesForTarget(undefined, selectedSingleConstraint.id)}>
+        <Icon name="list-tree" />
+        <span>Properties</span>
+      </button>
+      <button
+        type="button"
+        className="ui-button"
+        data-control-variant="secondary"
+        onClick={() => handleUpdateConstraint(selectedSingleConstraint.id, { disabled: !selectedSingleConstraint.disabled })}
+      >
+        <Icon name={selectedSingleConstraint.disabled ? 'play' : 'circle-slash'} />
+        <span>{selectedSingleConstraint.disabled ? 'Enable' : 'Disable'}</span>
+      </button>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => handleDeleteSelection(undefined, selectedSingleConstraint.id)}>
+        <Icon name="trash" />
+        <span>Delete</span>
+      </button>
     </>}
   </div> : null
 
@@ -3222,6 +3341,20 @@ export default function PackageDesignerTab({
       </>}
 
       <div className="ssis-bar-spacer" />
+
+      <button
+        type="button"
+        className={`ui-button icon-button${propertiesOpen ? ' is-active' : ''}`}
+        aria-pressed={propertiesOpen}
+        aria-label="Toggle Properties"
+        title="Toggle Properties pane (F4)"
+        onClick={() => {
+          if (propertiesOpen) ssisDocuments?.properties.requestClose()
+          else openPropertiesForTarget()
+        }}
+      >
+        <Icon name="list-tree" />
+      </button>
 
       <button
         type="button"
@@ -3678,6 +3811,20 @@ export default function PackageDesignerTab({
           })
         }
       }}
+      onSelectConnection={conn => ssisDocuments?.properties.select({
+        kind: 'connection',
+        projectId: conn.projectId,
+        connectionId: conn.id,
+        connectionName: conn.name,
+        ...(conn.packageId ? { packageId: conn.packageId } : {})
+      })}
+      onInspectConnection={conn => ssisDocuments?.properties.open({
+        kind: 'connection',
+        projectId: conn.projectId,
+        connectionId: conn.id,
+        connectionName: conn.name,
+        ...(conn.packageId ? { packageId: conn.packageId } : {})
+      })}
       onEditConnection={conn => ssisStudio.openConnectionEditor({ mode: 'edit', projectId: conn.projectId, connection: conn })}
       onTestConnection={conn => {
         void ssisStudio.testConnection({

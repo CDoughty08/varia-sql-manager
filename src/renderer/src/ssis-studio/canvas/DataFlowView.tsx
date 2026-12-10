@@ -48,7 +48,16 @@ import {
   registerSsisDataFlowView,
   type SsisDataFlowSlotProps
 } from './canvas-registry'
-import ColumnLineagePanel from './ColumnLineagePanel'
+import {
+  liveSourceKeyForDataFlow,
+  samePropertyTarget
+} from '../properties/properties-store'
+import {
+  createDataFlowLivePropertySource,
+  resolveDataFlowOpenPropertiesTarget,
+  resolveDataFlowPropertySelection,
+  type DataFlowLivePropertySourceHandle
+} from './dataflow-properties'
 import CanvasInlineRename, { computeSafeRenamePan, type CanvasInlineRenameTarget } from './CanvasInlineRename'
 import CanvasSelectionOverflow, { type SelectionOverflowItem } from './CanvasSelectionOverflow'
 import { CanvasZoomPercentButton, useSsisCanvasColors } from './ControlFlowCanvasView'
@@ -123,14 +132,6 @@ const DF_TOOLBOX_BOUNDS: SplitSizeBounds = {
   maxShare: 0.4
 }
 
-const DF_LINEAGE_BOUNDS: SplitSizeBounds = {
-  defaultSize: 320,
-  minSize: 240,
-  maxSize: 560,
-  minOtherSize: 280,
-  maxShare: 0.5
-}
-
 const emptyLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
 const dfComponentKindSet = new Set<string>(ssisDataFlowComponentKinds)
 
@@ -199,7 +200,7 @@ export default function DataFlowView({
   onStopExecution,
   sessionStore
 }: SsisDataFlowSlotProps) {
-  const { platform, gestures, ssisStudio, ssisDocuments, connections, commands, notifications } = useWorkbench()
+  const { platform, gestures, ssisStudio, ssisDocuments, ssisPanes, connections, commands, notifications } = useWorkbench()
   const durableStore = sessionStore ?? ssisDocuments?.packages
   const durableSession = useMemo(
     () => (durableStore ? durableStore.ensure(packageGraph.packageId, packageGraph.packageName, packageGraph.projectId) : null),
@@ -289,14 +290,56 @@ export default function DataFlowView({
   const [interactionMode, setInteractionMode] = useState<'select' | 'pan'>('select')
   const [showToolbox, setShowToolbox] = useState(() => durableSession?.dfShowToolbox ?? true)
   const [showMinimap, setShowMinimap] = useState(() => durableSession?.dfShowMinimap ?? true)
-  const [showLineagePanel, setShowLineagePanel] = useState(() => durableSession?.dfShowLineagePanel ?? true)
+  const lineagePaneLocation = useServiceSelector(ssisPanes, () => ssisPanes.location('columnLineage'))
+  const isLineageOpen = lineagePaneLocation !== 'closed'
+  const showLineagePrefRef = useRef<boolean>(durableSession?.dfShowLineagePanel ?? true)
+  const lastDurableSessionRef = useRef(durableSession)
+  if (lastDurableSessionRef.current !== durableSession) {
+    lastDurableSessionRef.current = durableSession
+    showLineagePrefRef.current = durableSession?.dfShowLineagePanel ?? true
+  }
 
   useEffect(() => {
     if (!durableSession) return
     durableSession.dfShowToolbox = showToolbox
     durableSession.dfShowMinimap = showMinimap
-    durableSession.dfShowLineagePanel = showLineagePanel
-  }, [durableSession, showToolbox, showMinimap, showLineagePanel])
+  }, [durableSession, showToolbox, showMinimap])
+
+  const revealLineagePane = useCallback(() => {
+    showLineagePrefRef.current = true
+    if (durableSession) durableSession.dfShowLineagePanel = true
+    ssisDocuments.columnLineage.requestReveal()
+  }, [durableSession, ssisDocuments])
+
+  const closeLineagePane = useCallback(() => {
+    showLineagePrefRef.current = false
+    if (durableSession) durableSession.dfShowLineagePanel = false
+    ssisDocuments.columnLineage.requestClose()
+  }, [durableSession, ssisDocuments])
+
+  const prevLineageLocationRef = useRef(lineagePaneLocation)
+  useEffect(() => {
+    const prev = prevLineageLocationRef.current
+    prevLineageLocationRef.current = lineagePaneLocation
+    if (!active) return
+    if (prev !== 'closed' && lineagePaneLocation === 'closed') {
+      showLineagePrefRef.current = false
+      if (durableSession) durableSession.dfShowLineagePanel = false
+    } else if (prev === 'closed' && lineagePaneLocation !== 'closed') {
+      showLineagePrefRef.current = true
+      if (durableSession) durableSession.dfShowLineagePanel = true
+    }
+  }, [active, lineagePaneLocation, durableSession])
+
+  const hasActiveLineageTask = active && Boolean(resolvedTaskId)
+  const prevLineageActiveRef = useRef(false)
+  useEffect(() => {
+    const wasActive = prevLineageActiveRef.current
+    prevLineageActiveRef.current = hasActiveLineageTask
+    if (hasActiveLineageTask && !wasActive && showLineagePrefRef.current) {
+      ssisDocuments.columnLineage.requestReveal()
+    }
+  }, [hasActiveLineageTask, ssisDocuments])
 
   // Inline on-canvas rename state
   const [renamingCompId, setRenamingCompId] = useState<string | null>(null)
@@ -1721,12 +1764,12 @@ export default function DataFlowView({
     if (lineageId === '__overflow__') {
       setSelectedComponents(new Set([componentId]))
       setSelectedPaths(new Set())
-      setShowLineagePanel(true)
+      revealLineagePane()
       return
     }
     setActiveLineageId(prev => (prev === lineageId ? null : lineageId))
-    setShowLineagePanel(true)
-  }, [])
+    revealLineagePane()
+  }, [revealLineagePane])
 
   const scene: DataFlowScene = useMemo(() => {
     if (!model) {
@@ -1858,7 +1901,7 @@ export default function DataFlowView({
         propagationPrevColsRef.current = previousOutputColumns
         setPropagationPlan(detectedPlan)
         if (detectedPlan && detectedPlan.totalCount > 0) {
-          setShowLineagePanel(true)
+          revealLineagePane()
         }
         setRefreshNotice({
           kind: 'ok',
@@ -1891,7 +1934,8 @@ export default function DataFlowView({
     refreshFlatFilePath,
     packageGraph.packageId,
     ssisStudio,
-    commitMutation
+    commitMutation,
+    revealLineagePane
   ])
 
   const handleApplySchemaPropagation = useCallback(async (selectedChangeIds: readonly string[]) => {
@@ -2230,13 +2274,39 @@ export default function DataFlowView({
     return options
   }, [model])
 
-  const saveAllDataFlowAndPackage = useCallback(async () => {
+  const saveAllDataFlowAndPackage = useCallback(async (): Promise<boolean> => {
     if (packageDirty && onEnsurePackageSaved) {
       const ok = await onEnsurePackageSaved()
-      if (!ok) return
+      if (!ok) return false
     }
-    await saveLogicalDataFlow()
+    return await saveLogicalDataFlow()
   }, [packageDirty, onEnsurePackageSaved, saveLogicalDataFlow])
+
+  const handleOpenProperties = useCallback((targetNodeId?: string, targetConstraintId?: string) => {
+    const liveModel = resolvedTaskId && currentSessionTaskIdRef.current === resolvedTaskId
+      ? (historyRef.current?.current ?? model)
+      : null
+    const target = resolveDataFlowOpenPropertiesTarget({
+      packageId: packageGraph.packageId,
+      ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
+      taskId: resolvedTaskId,
+      taskName: taskMeta?.taskName ?? activeTask?.objectName ?? 'Data Flow Task',
+      model: liveModel,
+      selectedComponents,
+      selectedPaths
+    }, targetNodeId, targetConstraintId)
+    ssisDocuments.properties.open(target)
+  }, [
+    packageGraph.packageId,
+    packageGraph.projectId,
+    resolvedTaskId,
+    taskMeta?.taskName,
+    activeTask?.objectName,
+    model,
+    selectedComponents,
+    selectedPaths,
+    ssisDocuments
+  ])
 
   // P1-05 + H-09: Register Data Flow controller ONCE per [active, controllerKey] via stable ref so background slice updates never hijack activeController!
   const controllerActionsRef = useRef({
@@ -2258,7 +2328,8 @@ export default function DataFlowView({
     handleOpenInsertBlueprintByName,
     handleCanDetachScript,
     handleDetachScriptComp,
-    handleAttachDataViewer
+    handleAttachDataViewer,
+    handleOpenProperties
   })
   controllerActionsRef.current = {
     handleUndo,
@@ -2279,7 +2350,8 @@ export default function DataFlowView({
     handleOpenInsertBlueprintByName,
     handleCanDetachScript,
     handleDetachScriptComp,
-    handleAttachDataViewer
+    handleAttachDataViewer,
+    handleOpenProperties
   }
 
   useEffect(() => {
@@ -2313,7 +2385,8 @@ export default function DataFlowView({
       insertBlueprint: bpName => controllerActionsRef.current.handleOpenInsertBlueprintByName(bpName),
       canDetachScript: nodeId => controllerActionsRef.current.handleCanDetachScript(nodeId),
       detachScriptToLocalCopy: nodeId => controllerActionsRef.current.handleDetachScriptComp(nodeId),
-      attachDataViewer: pathId => controllerActionsRef.current.handleAttachDataViewer(pathId)
+      attachDataViewer: pathId => controllerActionsRef.current.handleAttachDataViewer(pathId),
+      openProperties: (nodeId, constraintId) => controllerActionsRef.current.handleOpenProperties(nodeId, constraintId)
     }, { activate: true })
   }, [active, controllerKey])
 
@@ -2702,6 +2775,185 @@ export default function DataFlowView({
     return model.paths.find(p => p.id === id)
   }, [model, selectedPaths])
 
+  const resolvedTaskName = taskMeta?.taskName ?? activeTask?.objectName ?? 'Data Flow Task'
+  const isCurrentTaskLoaded = Boolean(resolvedTaskId && model && taskMeta?.taskId === resolvedTaskId)
+
+  // Publish active Data Flow's column lineage state to the outer right-dock `Column Lineage` pane.
+  const lineageCallbacksRef = useRef({
+    onSelectLineage: handleSelectLineage,
+    onFocusComponent: handleFocusComponent,
+    onOpenPropagationDrawer: handleOpenPropagationDrawer,
+    onDismissPropagationBanner: handleDismissPropagationBanner
+  })
+  lineageCallbacksRef.current = {
+    onSelectLineage: handleSelectLineage,
+    onFocusComponent: handleFocusComponent,
+    onOpenPropagationDrawer: handleOpenPropagationDrawer,
+    onDismissPropagationBanner: handleDismissPropagationBanner
+  }
+  const stableLineageCallbacks = useMemo(() => ({
+    onSelectLineage: (id: string | null) => lineageCallbacksRef.current.onSelectLineage(id),
+    onFocusComponent: (compId: string) => lineageCallbacksRef.current.onFocusComponent(compId),
+    onOpenPropagationDrawer: () => lineageCallbacksRef.current.onOpenPropagationDrawer(),
+    onDismissPropagationBanner: () => lineageCallbacksRef.current.onDismissPropagationBanner()
+  }), [])
+
+  useEffect(() => {
+    if (!active || !resolvedTaskId) return
+    const ownerKey = liveSourceKeyForDataFlow(packageGraph.packageId, resolvedTaskId)
+    return () => {
+      ssisDocuments.columnLineage.clear(ownerKey)
+    }
+  }, [active, packageGraph.packageId, resolvedTaskId, ssisDocuments])
+
+  useEffect(() => {
+    if (!active || !resolvedTaskId) return
+    const ownerKey = liveSourceKeyForDataFlow(packageGraph.packageId, resolvedTaskId)
+    ssisDocuments.columnLineage.bind({
+      ownerKey,
+      packageId: packageGraph.packageId,
+      taskId: resolvedTaskId,
+      taskName: resolvedTaskName,
+      taskKey: resolvedTaskId,
+      components: isCurrentTaskLoaded && model ? model.components : [],
+      tracesByLineageId: isCurrentTaskLoaded ? tracesByLineageId : {},
+      diagnostics: isCurrentTaskLoaded ? diagnostics : [],
+      activeLineageId: isCurrentTaskLoaded ? activeLineageId : null,
+      selectedComponentId: isCurrentTaskLoaded ? (selectedSingleComp?.id ?? null) : null,
+      propagationPlan: isCurrentTaskLoaded ? propagationPlan : null,
+      ...stableLineageCallbacks
+    })
+  }, [
+    active,
+    packageGraph.packageId,
+    resolvedTaskId,
+    resolvedTaskName,
+    isCurrentTaskLoaded,
+    model,
+    tracesByLineageId,
+    diagnostics,
+    activeLineageId,
+    selectedSingleComp?.id,
+    propagationPlan,
+    stableLineageCallbacks,
+    ssisDocuments
+  ])
+
+  // Register live property source for this Data Flow task while mounted with a loaded model.
+  const livePropsHostRef = useRef({
+    attachedViewerPathIds,
+    commitMutation,
+    handleAttachDataViewer,
+    saveAllDataFlowAndPackage,
+    openComponentEditor
+  })
+  livePropsHostRef.current = {
+    attachedViewerPathIds,
+    commitMutation,
+    handleAttachDataViewer,
+    saveAllDataFlowAndPackage,
+    openComponentEditor
+  }
+  const livePropSourceHandleRef = useRef<DataFlowLivePropertySourceHandle | null>(null)
+
+  useEffect(() => {
+    if (!resolvedTaskId || !isCurrentTaskLoaded) {
+      livePropSourceHandleRef.current = null
+      return
+    }
+    const targetTaskId = resolvedTaskId
+    const handle = createDataFlowLivePropertySource({
+      packageId: packageGraph.packageId,
+      packageName: packageGraph.packageName,
+      ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
+      taskId: targetTaskId,
+      getModel: () => (currentSessionTaskIdRef.current === targetTaskId ? (historyRef.current?.current ?? null) : null),
+      getAttachedViewerPathIds: () => livePropsHostRef.current.attachedViewerPathIds,
+      isDirty: () => (currentSessionTaskIdRef.current === targetTaskId ? (historyRef.current?.isLogicalDirty ?? false) : false),
+      commitLogical: transform => {
+        if (currentSessionTaskIdRef.current !== targetTaskId) return
+        livePropsHostRef.current.commitMutation('logical', transform)
+      },
+      toggleLiveDataViewer: pathId => {
+        if (currentSessionTaskIdRef.current !== targetTaskId) return
+        livePropsHostRef.current.handleAttachDataViewer(pathId)
+      },
+      save: () => livePropsHostRef.current.saveAllDataFlowAndPackage(),
+      openComponentEditor: componentId => {
+        if (currentSessionTaskIdRef.current !== targetTaskId) return
+        livePropsHostRef.current.openComponentEditor(componentId)
+      }
+    })
+    livePropSourceHandleRef.current = handle
+    const disp = ssisDocuments.properties.registerLiveSource(handle.source)
+    return () => {
+      if (livePropSourceHandleRef.current === handle) livePropSourceHandleRef.current = null
+      disp.dispose()
+    }
+  }, [packageGraph.packageId, packageGraph.packageName, packageGraph.projectId, resolvedTaskId, isCurrentTaskLoaded, ssisDocuments])
+
+  useEffect(() => {
+    livePropSourceHandleRef.current?.notify()
+  }, [model, revisionTick, attachedViewerPathIds])
+
+  // Publish selection changes to the unified Properties pane (single component, single path, or parent Data Flow Task; multi-select leaves target unchanged).
+  const selectedPropertyLabel = selectedSingleComp
+    ? selectedSingleComp.name
+    : selectedSinglePath
+      ? (selectedSinglePath.name || selectedSinglePath.id)
+      : resolvedTaskName
+
+  const prevSelectionTriggerRef = useRef<{
+    readonly active: boolean
+    readonly taskId: string | null
+    readonly comps: ReadonlySet<string>
+    readonly paths: ReadonlySet<string>
+  }>({
+    active: false,
+    taskId: null,
+    comps: selectedComponents,
+    paths: selectedPaths
+  })
+
+  useEffect(() => {
+    const prev = prevSelectionTriggerRef.current
+    prevSelectionTriggerRef.current = {
+      active,
+      taskId: resolvedTaskId,
+      comps: selectedComponents,
+      paths: selectedPaths
+    }
+    if (!active || !resolvedTaskId) return
+    const liveModel = currentSessionTaskIdRef.current === resolvedTaskId ? (historyRef.current?.current ?? model) : null
+    const nextTarget = resolveDataFlowPropertySelection({
+      packageId: packageGraph.packageId,
+      ...(packageGraph.projectId ? { projectId: packageGraph.projectId } : {}),
+      taskId: resolvedTaskId,
+      taskName: resolvedTaskName,
+      model: liveModel,
+      selectedComponents,
+      selectedPaths
+    })
+    if (!nextTarget) return
+    const selectionChanged = !prev.active
+      || prev.taskId !== resolvedTaskId
+      || prev.comps !== selectedComponents
+      || prev.paths !== selectedPaths
+    if (selectionChanged || samePropertyTarget(ssisDocuments.properties.target, nextTarget)) {
+      ssisDocuments.properties.select(nextTarget)
+    }
+  }, [
+    active,
+    packageGraph.packageId,
+    packageGraph.projectId,
+    resolvedTaskId,
+    resolvedTaskName,
+    selectedComponents,
+    selectedPaths,
+    selectedPropertyLabel,
+    ssisDocuments
+  ])
+
   const availableConnections = useMemo(() => {
     const key = packageGraph.projectId ?? packageGraph.packageId
     const list = connectionsByProject[key]
@@ -2728,9 +2980,8 @@ export default function DataFlowView({
   }, [hasDataFlowTasks])
 
   const dfRailSpecs = useMemo(() => ([
-    { id: 'dfToolbox' as const, storageKey: 'ssis.df.toolbox', bounds: DF_TOOLBOX_BOUNDS, open: showToolbox },
-    { id: 'lineage' as const, storageKey: 'ssis.df.lineage', bounds: DF_LINEAGE_BOUNDS, open: showLineagePanel }
-  ]), [showToolbox, showLineagePanel])
+    { id: 'dfToolbox' as const, storageKey: 'ssis.df.toolbox', bounds: DF_TOOLBOX_BOUNDS, open: showToolbox }
+  ]), [showToolbox])
   const dfRails = useFlexPanes(dfBodyWidth, 0, 280, dfRailSpecs)
 
   const canUndo = historyRef.current?.canUndo ?? false
@@ -2836,11 +3087,14 @@ export default function DataFlowView({
       </button>
       <button
         type="button"
-        className={`ui-button icon-button${showLineagePanel ? ' is-active' : ''}`}
+        className={`ui-button icon-button${isLineageOpen ? ' is-active' : ''}`}
         title="Toggle Column Lineage Panel"
         aria-label="Toggle Column Lineage Panel"
-        aria-pressed={showLineagePanel}
-        onClick={() => setShowLineagePanel(v => !v)}
+        aria-pressed={isLineageOpen}
+        onClick={() => {
+          if (isLineageOpen) closeLineagePane()
+          else revealLineagePane()
+        }}
       >
         <Icon name="type-hierarchy" />
       </button>
@@ -2997,7 +3251,7 @@ export default function DataFlowView({
       </div>
     </section>}
 
-    {/* Main Data Flow Surface: Toolbox | PixiJS Canvas + HUDs + Minimap | Column Lineage Panel */}
+    {/* Main Data Flow Surface: Toolbox | PixiJS Canvas + HUDs + Minimap (Column Lineage lives in the outer right dock) */}
     <div ref={dfBodyRef} className="ssis-df-body">
       {showToolbox && <>
         <DataFlowToolbox
@@ -3156,6 +3410,16 @@ export default function DataFlowView({
                   <Icon name="settings-gear" />
                   <span>Edit</span>
                 </button>}
+                <button
+                  type="button"
+                  className="ui-button"
+                  data-control-variant="secondary"
+                  title="Inspect component properties (F4)"
+                  onClick={() => handleOpenProperties(selectedSingleComp.id)}
+                >
+                  <Icon name="list-flat" />
+                  <span>Properties</span>
+                </button>
                 <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => startRename(selectedSingleComp.id)}>
                   <Icon name="edit" />
                   <span>Rename</span>
@@ -3214,6 +3478,16 @@ export default function DataFlowView({
                 </span>
                 <strong className="ssis-sel-title" title={selectedSinglePath.name}>{selectedSinglePath.name}</strong>
                 <span className="ssis-sel-kind">{selectedSinglePath.carriedLineageIds.length} columns carried</span>
+                <button
+                  type="button"
+                  className="ui-button"
+                  data-control-variant="secondary"
+                  title="Inspect path properties (F4)"
+                  onClick={() => handleOpenProperties(undefined, selectedSinglePath.id)}
+                >
+                  <Icon name="list-flat" />
+                  <span>Properties</span>
+                </button>
                 {(() => {
                   const isAttached = attachedViewerPathIds.has(selectedSinglePath.id)
                     || (!!selectedSinglePath.refId && attachedViewerPathIds.has(selectedSinglePath.refId))
@@ -3359,35 +3633,6 @@ export default function DataFlowView({
           onFocusComponent={handleFocusComponent}
         />}
       </div>
-
-      {showLineagePanel && <>
-        <SplitSash
-          side="right"
-          label="Resize Column Lineage Inspector"
-          value={dfRails.lineage.size}
-          bounds={DF_LINEAGE_BOUNDS}
-          effectiveMin={dfRails.lineage.effectiveMin}
-          effectiveMax={dfRails.lineage.effectiveMax}
-          onDragPreview={dfRails.lineage.onDragPreview}
-          onCommit={dfRails.lineage.onSizeChange}
-          onReset={dfRails.lineage.onSizeReset}
-        />
-        <ColumnLineagePanel
-          key={resolvedTaskId ?? 'none'}
-          width={dfRails.lineage.size}
-          taskKey={resolvedTaskId ?? 'none'}
-          components={model?.components ?? []}
-          tracesByLineageId={tracesByLineageId}
-          diagnostics={diagnostics}
-          activeLineageId={activeLineageId}
-          selectedComponentId={selectedSingleComp?.id ?? null}
-          onSelectLineage={handleSelectLineage}
-          onFocusComponent={handleFocusComponent}
-          propagationPlan={propagationPlan}
-          onOpenPropagationDrawer={handleOpenPropagationDrawer}
-          onDismissPropagationBanner={handleDismissPropagationBanner}
-        />
-      </>}
 
       {bindingDrawer && <CanvasBindingDrawer
         title={bindingDrawer.scriptName}

@@ -343,8 +343,10 @@ export class PackageDesignerSessionStore implements Disposable {
       session.saveError = ''
       this.notify(packageId)
       try {
-        await this.host.savePackageGraph({
+        const effectivePackageProps = cur.packageProperties ?? session.graphMeta?.packageProperties
+        const savedResult = await this.host.savePackageGraph({
           packageId,
+          ...(effectivePackageProps ? { packageProperties: effectivePackageProps } : {}),
           executables: cur.executables,
           precedenceConstraints: cur.precedenceConstraints,
           eventHandlers: cur.eventHandlers,
@@ -352,6 +354,14 @@ export class PackageDesignerSessionStore implements Disposable {
           cleanGitMode: !mergedLayout.seededFromDesignTime
         })
         if (this.disposed || session.disposed) return true
+        if (session.graphMeta && effectivePackageProps) {
+          const nextProtection = savedResult.protectionLevel ?? effectivePackageProps.protectionLevel
+          session.graphMeta = {
+            ...session.graphMeta,
+            protectionLevel: nextProtection,
+            packageProperties: { ...effectivePackageProps, protectionLevel: nextProtection }
+          }
+        }
         liveHist.markLogicalSaved(savedLogicalRev)
         liveHist.markLayoutSaved(savedLayoutRev)
         this.syncControlFlowDirty(packageId)

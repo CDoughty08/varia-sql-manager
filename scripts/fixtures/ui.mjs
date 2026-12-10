@@ -675,7 +675,7 @@ export const closePaneButton = (page, id) => page.locator('[data-pane-tab][data-
 /** The ⋯ button in a panel's own header, which opens the panel's menu. */
 export const paneMenuButton = (page, id) => page.getByRole('button', { name: paneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="sql"]'))
 /** SSIS Studio outer DockShell panes, scoped to `[data-pane-workspace="ssis"]`. */
-const ssisPaneTitles = { solutionExplorer: 'Solution Explorer', editor: 'SSIS Editor', variables: 'Variables', search: 'Find in Solution' }
+const ssisPaneTitles = { solutionExplorer: 'Solution Explorer', editor: 'SSIS Editor', variables: 'Variables', search: 'Find in Solution', properties: 'Properties', columnLineage: 'Column Lineage' }
 export const ssisPane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="ssis"]`)
 export const ssisPaneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="ssis"]`)
 export const ssisClosePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="ssis"]').getByRole('button', { name: 'Close ' + ssisPaneTitles[id], exact: true })

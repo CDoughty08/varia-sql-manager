@@ -12,6 +12,7 @@ import type { SsisDiffCompareInput, SsisDiffContextInput, SsisDiffListBranchFile
 import type { SsisEnvApplySyncInput, SsisEnvGenerateSyncScriptInput, SsisEnvMatrixLoadInput } from '../../../shared/ssis-studio/env-matrix'
 import type { SsisActiveExecutionSnapshot, SsisDataViewerAttachSpec, SsisDataViewerControlInput, SsisDataViewerExportInput, SsisExecutionEvent, SsisStartExecutionInput } from '../../../shared/ssis-studio/execution'
 import type { SsisEvaluateExpressionInput, SsisSavePackageVariablesInput, SsisSaveProjectParamsInput } from '../../../shared/ssis-studio/expressions'
+import type { SsisSavePackagePropertiesInput, SsisSaveProjectPropertiesInput } from '../../../shared/ssis-studio/properties'
 import type { SsisListExtensionsInput } from '../../../shared/ssis-studio/extensions'
 import type { SsisSavePackageGraphInput, SsisSavePackageLayoutInput } from '../../../shared/ssis-studio/graph'
 import type { SsisPerfListRunsInput, SsisPerfLoadRunInput, SsisPerfSnapshot } from '../../../shared/ssis-studio/perf'
@@ -391,6 +392,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   confirmDirtyDocument(docId: string): Promise<boolean> { return this.dirtyPanelsCtrl.confirmDirtyDocument(docId) }
   setActivePanel(panelId: string | null): void { this.dirtyPanelsCtrl.setActivePanel(panelId) }
   registerPanelCloseHandler(handler: (panelId: string) => Promise<boolean> | boolean): Disposable { return this.dirtyPanelsCtrl.registerPanelCloseHandler(handler) }
+  registerActivePropertiesTargetProvider(provider: () => { readonly dirtyDocId?: string; readonly livePackageId?: string } | null): Disposable { return this.dirtyPanelsCtrl.registerActivePropertiesTargetProvider(provider) }
+  onDidDiscardDirtyDocument(listener: (docId: string) => void): Disposable { return this.dirtyPanelsCtrl.onDidDiscardDirtyDocument(listener) }
   canSaveActive(): boolean { return this.dirtyPanelsCtrl.canSaveActive() }
   saveActive(): Promise<boolean> { return this.dirtyPanelsCtrl.saveActive() }
   hasDirtyDocuments(): boolean { return this.dirtyPanelsCtrl.hasDirtyDocuments() }
@@ -476,6 +479,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   getPackageVariables(projectId: string | undefined, packageId: string) { return this.connPkgCtrl.getPackageVariables(projectId, packageId) }
   savePackageVariables(input: SsisSavePackageVariablesInput) { return this.connPkgCtrl.savePackageVariables(input) }
   evaluateExpression(input: SsisEvaluateExpressionInput) { return this.connPkgCtrl.evaluateExpression(input) }
+  getProjectProperties(projectId: string) { return this.connPkgCtrl.getProjectProperties(projectId) }
+  saveProjectProperties(input: SsisSaveProjectPropertiesInput) { return this.connPkgCtrl.saveProjectProperties(input) }
+  getPackageProperties(packageId: string) { return this.connPkgCtrl.getPackageProperties(packageId) }
+  savePackageProperties(input: SsisSavePackagePropertiesInput) { return this.connPkgCtrl.savePackageProperties(input) }
 
   // Delegations: Execution, Data Viewers, Perf & Portability
   useLongRuns(longRuns: Pick<LongRunService, 'begin'>): Disposable { return this.executionCtrl.useLongRuns(longRuns) }

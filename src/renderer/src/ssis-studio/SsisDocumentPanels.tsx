@@ -232,6 +232,7 @@ function SsisProjectParamsPanel({ doc }: { readonly doc: SsisDocument }) {
     ssisdbOverrides={livePreview?.overrides}
     ssisdbOverrideStatuses={livePreview?.statuses}
     onOpenEnvMatrix={handleOpenEnvMatrix}
+    onOpenProjectProperties={() => ssisDocuments.properties.open({ kind: 'project', projectId, projectName }, { focus: true })}
   />
 }
 
