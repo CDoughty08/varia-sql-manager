@@ -6487,8 +6487,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-modal-body { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: var(--varia-space-3); padding: var(--varia-space-3) var(--varia-space-4); overflow-y: auto; }
 .ssis-modal-body code { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
 .ssis-field-hint { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
-.ssis-modal-error { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
-.ssis-field-error { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-errorForeground); }
+.ssis-modal-error { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); overflow-wrap: anywhere; }
+.ssis-modal-body .field-note { overflow-wrap: anywhere; }
+.ssis-field-error { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-errorForeground); overflow-wrap: anywhere; }
 .ssis-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); align-items: end; }
 @media (max-width: 600px) { .ssis-form-grid { grid-template-columns: 1fr; } }
 .ssis-form-span { grid-column: 1 / -1; }

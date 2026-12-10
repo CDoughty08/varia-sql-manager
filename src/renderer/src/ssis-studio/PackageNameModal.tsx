@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { focusToReturn, returnFocusTo } from '../core/focus'
 import Icon from '../Icon'
+import { trapFocus } from '../trap-focus'
 
 export interface PackageNameModalProps {
   readonly open: boolean
@@ -41,6 +43,9 @@ export default function PackageNameModal({
   const [validationError, setValidationError] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const fieldId = useId()
+  // Focus goes back where it was when the dialog closes, as in the other SSIS dialogs.
+  const [returnFocus] = useState(focusToReturn)
+  useEffect(() => () => returnFocusTo(returnFocus), [returnFocus])
 
   useEffect(() => {
     if (!open) return
@@ -80,7 +85,7 @@ export default function PackageNameModal({
     className="modal-backdrop"
     role="presentation"
     onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose() }}
-    onKeyDown={event => { if (event.key === 'Escape' && !busy) onClose() }}
+    onKeyDown={event => { trapFocus(event); if (event.key === 'Escape' && !busy) onClose() }}
   >
     <form
       className="connection-modal ssis-modal"

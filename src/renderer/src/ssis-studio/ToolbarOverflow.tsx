@@ -92,6 +92,8 @@ export default function ToolbarOverflow() {
   // What to focus once the folded set commits: the trigger when a focused button folds, or the last button to unfold
   // when the trigger holding focus goes away because everything fits again.
   const refocus = useRef<'trigger' | readonly HTMLElement[] | undefined>(undefined)
+  // The folded button last chosen from the menu, which keeps focus if it unfolds.
+  const chosen = useRef<HTMLElement | undefined>(undefined)
   // The toolbar is found from the slot: a parent's ref is attached only after this layout effect runs.
   const slot = useRef<HTMLSpanElement | null>(null)
   const bar = () => slot.current?.parentElement?.closest<HTMLElement>('[role="toolbar"], [data-overflow-toolbar]') ?? null
@@ -112,7 +114,11 @@ export default function ToolbarOverflow() {
       // A new folded set closes the menu; keep the keyboard on More actions rather than the page.
       else if (menuFocused && !sameSet) refocus.current = 'trigger'
       previous = elements
-      const items = elements.map(overflowMenuItem), signature = signatureOf(items)
+      const items = elements.map((item, index) => {
+        const entry = overflowMenuItem(item, index)
+        return { ...entry, onSelect: () => { chosen.current = item; entry.onSelect() } }
+      })
+      const signature = signatureOf(items)
       setFolded(last => {
         const same = last.elements.length === elements.length && last.elements.every((item, index) => item === elements[index])
         if (same && last.signature === signature) return last
@@ -167,7 +173,9 @@ export default function ToolbarOverflow() {
     const controls = target.map(item => item.querySelector<HTMLElement>('input') ?? item)
     const toolbar = slot.current?.parentElement?.closest<HTMLElement>('[role="toolbar"], [data-overflow-toolbar]')
     const fallback = toolbar ? [...toolbar.querySelectorAll<HTMLElement>('button, input, select')] : []
-    ;(controls.findLast(focusable) ?? fallback.findLast(focusable))?.focus({ preventScroll: true })
+    const picked = chosen.current && target.includes(chosen.current) ? [chosen.current.querySelector<HTMLElement>('input') ?? chosen.current] : []
+    chosen.current = undefined
+    ;(picked.find(focusable) ?? controls.findLast(focusable) ?? fallback.findLast(focusable))?.focus({ preventScroll: true })
   }, [folded])
   return <span ref={slot} className="ssis-toolbar-overflow" data-overflow-trigger="">
     <CanvasSelectionOverflow selectionKey={`overflow:${folded.generation}`} items={folded.items} />

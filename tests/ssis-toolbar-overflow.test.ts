@@ -158,6 +158,20 @@ describe('SSIS toolbar overflow menu', () => {
     await unmount()
   })
 
+  // With two buttons unfolding, focus went to the last of them rather than the one chosen.
+  it('returns focus to the chosen button when several unfold', async () => {
+    const { createElement } = await import('react')
+    barWidth = 140
+    const { act, more, unmount } = await mount((on, flip) => [
+      createElement('button', { key: 'p', type: 'button', 'data-overflow-item': '', 'aria-label': 'Toggle Properties', 'aria-pressed': on, onClick: () => { barWidth = 400; flip() } }, 'Properties'),
+      createElement('button', { key: 'd', type: 'button', 'data-overflow-item': '', 'aria-label': 'Data Viewers' }, 'Data Viewers')])
+    await act(async () => { more().click() })
+    await act(async () => { document.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"]')!.click() })
+    expect(more()).toBeNull()
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Toggle Properties')
+    await unmount()
+  })
+
   // A refit that folds a different set closes the open menu; focus was inside it, outside the slot, and fell to the page.
   it('keeps keyboard focus on More actions when a refit closes the open menu', async () => {
     const { createElement } = await import('react')

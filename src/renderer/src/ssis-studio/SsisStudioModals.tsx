@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
 import type { SsisWinFormsActiveSession } from '../../../shared/ssis-studio/winforms'
+import { focusToReturn, returnFocusTo } from '../core/focus'
 import { windows } from '../core/windows'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
@@ -28,6 +29,7 @@ import {
 import UnlockModal from './UnlockModal'
 import VaultModal from './VaultModal'
 import WinFormsOverlay from './WinFormsOverlay'
+import { trapFocus } from '../trap-focus'
 
 export interface SsisStudioModalsProps {
   readonly liveConnections: ReturnType<ReturnType<typeof useWorkbench>['connections']['getSnapshot']>
@@ -223,48 +225,13 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
       }}
       onClose={() => { ssisStudio.clearError(); ssisStudio.closePackageNameModal() }}
     />}
-    {deleteConfirmModal && <div
-      className="modal-backdrop"
-      role="presentation"
-      onMouseDown={event => { if (event.target === event.currentTarget && !busy) ssisStudio.closeDeleteConfirmModal() }}
-      onKeyDown={event => { if (event.key === 'Escape' && !busy) ssisStudio.closeDeleteConfirmModal() }}
-    >
-      <div
-        className="connection-modal ssis-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="ssis-del-confirm-title"
-        data-ssis-delete-confirm-modal=""
-      >
-        <div className="connection-heading">
-          <div className="ssis-modal-heading-group">
-            <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="trash" /></span>
-            <h2 id="ssis-del-confirm-title">
-              {deleteConfirmModal.kind === 'package' ? 'Delete SSIS Package' : 'Delete Connection Manager'}
-            </h2>
-          </div>
-          <button type="button" className="ui-button icon-button" aria-label="Close dialog" disabled={busy} onClick={() => ssisStudio.closeDeleteConfirmModal()}>
-            <Icon name="close" />
-          </button>
-        </div>
-        <div className="connection-scroll ssis-modal-body">
-          <p className="field-note">
-            {deleteConfirmModal.kind === 'package'
-              ? <>Delete <strong>{deleteConfirmModal.name}</strong> from disk and remove it from the project? This permanently removes the <code>.dtsx</code> file and any <code>.varia</code> layout sidecar.</>
-              : <>Delete connection manager <strong>{deleteConfirmModal.name}</strong> from the project?</>}
-          </p>
-        </div>
-        <div className="connection-footer dialog-footer">
-          <span />
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => ssisStudio.closeDeleteConfirmModal()}>
-            Cancel
-          </button>
-          <button type="button" className="ui-button ssis-cm-danger-btn" disabled={busy} onClick={() => { void ssisStudio.confirmDeleteModal() }}>
-            Delete
-          </button>
-        </div>
-      </div>
-    </div>}
+    {deleteConfirmModal && <DeleteConfirmModal
+      kind={deleteConfirmModal.kind}
+      name={deleteConfirmModal.name}
+      busy={busy}
+      onCancel={() => ssisStudio.closeDeleteConfirmModal()}
+      onConfirm={() => { void ssisStudio.confirmDeleteModal() }}
+    />}
     {connectionEditor && (() => {
       const editor = connectionEditor
       const ownerSol = solutionForProject(workspaces, editor.projectId)
@@ -411,4 +378,63 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
       onClose={() => ssisStudio.closeRemoteWinFormsModal()}
     />}
   </>
+}
+
+/**
+ * Confirms deleting a package or connection manager. Focus starts on Cancel (the safe choice), stays in the dialog and
+ * returns where it was when the dialog closes, as in the other SSIS dialogs.
+ */
+export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
+  readonly kind: 'package' | 'connection'
+  readonly name: string
+  readonly busy: boolean
+  readonly onCancel: () => void
+  readonly onConfirm: () => void
+}) {
+  const [returnFocus] = useState(focusToReturn)
+  const cancelRef = useRef<HTMLButtonElement | null>(null)
+  useEffect(() => {
+    cancelRef.current?.focus()
+    return () => returnFocusTo(returnFocus)
+  }, [returnFocus])
+  return <div
+    className="modal-backdrop"
+    role="presentation"
+    onMouseDown={event => { if (event.target === event.currentTarget && !busy) onCancel() }}
+    onKeyDown={event => { trapFocus(event); if (event.key === 'Escape' && !busy) onCancel() }}
+  >
+    <div
+      className="connection-modal ssis-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ssis-del-confirm-title"
+      data-ssis-delete-confirm-modal=""
+    >
+      <div className="connection-heading">
+        <div className="ssis-modal-heading-group">
+          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="trash" /></span>
+          <h2 id="ssis-del-confirm-title">{kind === 'package' ? 'Delete SSIS Package' : 'Delete Connection Manager'}</h2>
+        </div>
+        <button type="button" className="ui-button icon-button" aria-label="Close dialog" disabled={busy} onClick={onCancel}>
+          <Icon name="close" />
+        </button>
+      </div>
+      <div className="connection-scroll ssis-modal-body">
+        <p className="field-note">
+          {kind === 'package'
+            ? <>Delete <strong>{name}</strong> from disk and remove it from the project? This permanently removes the <code>.dtsx</code> file and any <code>.varia</code> layout sidecar.</>
+            : <>Delete connection manager <strong>{name}</strong> from the project?</>}
+        </p>
+      </div>
+      <div className="connection-footer dialog-footer">
+        <span />
+        <button ref={cancelRef} type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="button" className="ui-button ssis-cm-danger-btn" disabled={busy} onClick={onConfirm}>
+          Delete
+        </button>
+      </div>
+    </div>
+  </div>
 }
