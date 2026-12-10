@@ -57,6 +57,7 @@ export function revealAncestors(id: string, parents: ReadonlyMap<string, string 
  */
 export function planCanvasColors(colors: Readonly<Record<string, string>>): CanvasColors {
   const background = colors['panel.background']!, input = colors['input.background']!
-  const card = contrast(hexColor(input), hexColor(background)) < 1.03 ? colors['list.hoverBackground']! : input
+  // A custom theme may make the panel translucent; editor.background is always opaque, so it is the surface beneath.
+  const card = contrast(hexColor(input), hexColor(background), hexColor(colors['editor.background']!)) < 1.03 ? colors['list.hoverBackground']! : input
   return { background, card, text: colors.foreground!, muted: colors.descriptionForeground!, border: colors['panel.border']!, accent: colors.focusBorder!, warning: colors.warningForeground! }
 }

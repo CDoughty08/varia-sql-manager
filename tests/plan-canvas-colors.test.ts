@@ -19,4 +19,10 @@ describe('plan canvas colours', () => {
     const theme = resolveBuiltin('dark').colors
     expect(planCanvasColors(theme).card).toBe(theme['input.background'])
   })
+
+  // contrast() throws on a translucent background without an opaque surface, which crashed the plan viewer.
+  it('accepts a custom theme with a translucent panel', () => {
+    const theme = { ...resolveBuiltin('dark').colors, 'panel.background': '#16181dcc' }
+    expect(() => planCanvasColors(theme)).not.toThrow()
+  })
 })

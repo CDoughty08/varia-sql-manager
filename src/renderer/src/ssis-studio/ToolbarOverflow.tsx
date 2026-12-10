@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { Disposable } from '../core/types'
 import { isIconId } from '../../../shared/icons'
-import { observeResize } from '../core/windows'
+import { observeResize, windows } from '../core/windows'
 import CanvasSelectionOverflow, { type SelectionOverflowItem } from './canvas/CanvasSelectionOverflow'
 
 /** Marks a toolbar button that may fold into the toolbar's More actions menu when the toolbar is too narrow. */
@@ -55,7 +55,8 @@ export function overflowMenuItem(element: HTMLElement, index: number): Selection
   const badges = element.hasAttribute('aria-label') ? [...element.querySelectorAll<HTMLElement>('.ssis-sub-tab-count')].map(badge => badge.title || badge.textContent?.trim() || '').filter(Boolean) : []
   const label = badges.length ? `${text} (${badges.join(', ')})` : text
   return {
-    id: `${index}:${label}`,
+    // By position, not label: a count in the label changes while the menu is open, and a new key would drop focus.
+    id: String(index),
     label,
     icon: icon && isIconId(icon) ? icon : undefined,
     disabled: box ? box.disabled : element instanceof HTMLButtonElement ? element.disabled : element.getAttribute('aria-disabled') === 'true',
@@ -69,7 +70,7 @@ interface Folded { readonly elements: readonly HTMLElement[]; readonly items: re
 const signatureOf = (items: readonly SelectionOverflowItem[]) => JSON.stringify(items.map(({ onSelect: _, ...rest }) => rest))
 // What a toolbar's render can change that moves its width or a folded item's menu entry. Not data-overflowed or style,
 // which the fit itself writes.
-const watchedAttributes = ['aria-pressed', 'aria-label', 'aria-disabled', 'disabled', 'title', 'class', 'data-icon', 'checked', 'hidden']
+const watchedAttributes = ['aria-pressed', 'aria-label', 'aria-disabled', 'disabled', 'title', 'class', 'data-icon', 'hidden']
 
 /**
  * The More actions button for the toolbar it is in (its closest role="toolbar" or data-overflow-toolbar ancestor), whose
@@ -79,24 +80,29 @@ const watchedAttributes = ['aria-pressed', 'aria-label', 'aria-disabled', 'disab
  */
 export default function ToolbarOverflow() {
   const [folded, setFolded] = useState<Folded>({ elements: [], items: [], signature: '[]', generation: 0 })
-  const refocus = useRef(false)
+  // What to focus once the folded set commits: the trigger when a focused button folds, or the last button to unfold
+  // when the trigger holding focus goes away because everything fits again.
+  const refocus = useRef<'trigger' | HTMLElement | undefined>(undefined)
   // The toolbar is found from the slot: a parent's ref is attached only after this layout effect runs.
   const slot = useRef<HTMLSpanElement | null>(null)
   const bar = () => slot.current?.parentElement?.closest<HTMLElement>('[role="toolbar"], [data-overflow-toolbar]') ?? null
   useLayoutEffect(() => {
     const element = bar()
     if (!element) return
-    let resize: Disposable | undefined, observed: readonly Element[] = []
+    let resize: Disposable | undefined, observed: readonly Element[] = [], previous: readonly HTMLElement[] = []
     const fit = () => {
       const active = element.ownerDocument.activeElement
+      const triggerFocused = !!active && !!slot.current?.contains(active)
       const elements = fitToolbar(element)
-      if (active && elements.some(item => item.contains(active))) refocus.current = true
+      if (active && elements.some(item => item.contains(active))) refocus.current = 'trigger'
+      else if (triggerFocused && elements.length === 0 && previous.length) refocus.current = previous.at(-1)
+      previous = elements
       const items = elements.map(overflowMenuItem), signature = signatureOf(items)
-      setFolded(previous => {
-        const same = previous.elements.length === elements.length && previous.elements.every((item, index) => item === elements[index])
-        if (same && previous.signature === signature) return previous
+      setFolded(last => {
+        const same = last.elements.length === elements.length && last.elements.every((item, index) => item === elements[index])
+        if (same && last.signature === signature) return last
         // A change of which buttons fold closes an open menu; a change of state only refreshes its entries.
-        return { elements, items, signature, generation: same ? previous.generation : previous.generation + 1 }
+        return { elements, items, signature, generation: same ? last.generation : last.generation + 1 }
       })
       const marked = [element, ...element.querySelectorAll('[data-overflow-item]')]
       if (marked.length !== observed.length || marked.some((item, index) => item !== observed[index])) {
@@ -105,18 +111,42 @@ export default function ToolbarOverflow() {
         resize = observeResize(marked, fit)
       }
     }
-    const view = element.ownerDocument.defaultView
-    const mutations = view && typeof view.MutationObserver === 'function' ? new view.MutationObserver(() => { fit(); mutations?.takeRecords() }) : undefined
-    mutations?.observe(element, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: watchedAttributes })
+    // Text that changes without changing its width (the run timer ticking) needs no refit; widths seen last are kept.
+    const widths = new WeakMap<Element, number>()
+    const changed = (records: readonly MutationRecord[]) => records.some(record => {
+      if (record.type !== 'characterData') return true
+      const owner = record.target.parentElement
+      if (!owner || owner.closest('[data-overflow-item]')) return true
+      const width = owner.getBoundingClientRect().width, seen = widths.get(owner)
+      widths.set(owner, width)
+      return seen === undefined || seen !== width
+    })
+    let mutations: MutationObserver | undefined
+    // An observer belongs to its window: bind it again when the toolbar moves between windows (popouts).
+    const bind = () => {
+      mutations?.disconnect()
+      const view = element.ownerDocument.defaultView
+      if (!view || typeof view.MutationObserver !== 'function') { mutations = undefined; return }
+      const observer: MutationObserver = new view.MutationObserver(records => { if (changed(records)) { fit(); observer.takeRecords() } })
+      observer.observe(element, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: watchedAttributes })
+      mutations = observer
+    }
+    bind()
+    const adoption = windows.onDidAdopt(() => { bind(); fit(); mutations?.takeRecords() })
+    // A checkbox's checked state is a property, not an attribute, so no mutation reports it.
+    const onChange = () => { fit(); mutations?.takeRecords() }
+    element.addEventListener('change', onChange, true)
     fit()
     // The fit's own probe and attribute writes are not content changes.
     mutations?.takeRecords()
-    return () => { mutations?.disconnect(); resize?.dispose() }
+    return () => { mutations?.disconnect(); resize?.dispose(); adoption.dispose(); element.removeEventListener('change', onChange, true) }
   }, [])
   useLayoutEffect(() => {
-    if (!refocus.current) return
-    refocus.current = false
-    slot.current?.querySelector<HTMLElement>(':scope > button')?.focus({ preventScroll: true })
+    const target = refocus.current
+    if (!target) return
+    refocus.current = undefined
+    const element = target === 'trigger' ? slot.current?.querySelector<HTMLElement>(':scope > button') : target.querySelector<HTMLElement>('input') ?? target
+    element?.focus({ preventScroll: true })
   }, [folded])
   return <span ref={slot} className="ssis-toolbar-overflow" data-overflow-trigger="">
     <CanvasSelectionOverflow selectionKey={`overflow:${folded.generation}`} items={folded.items} />
