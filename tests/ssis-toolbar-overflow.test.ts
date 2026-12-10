@@ -64,16 +64,20 @@ describe('SSIS toolbar overflow', () => {
 describe('SSIS toolbar overflow menu', () => {
   const proto = HTMLElement.prototype
   const saved = { client: Object.getOwnPropertyDescriptor(proto, 'clientWidth'), scroll: Object.getOwnPropertyDescriptor(proto, 'scrollWidth') }
-  // A toolbar wide enough for its first button and More actions only, so the marked control folds. Set on the prototype:
-  // the fit runs before a parent's ref callback could size the toolbar.
+  // Buttons are 100 wide, More actions (or the probe standing in for it) 30. The toolbar is wide enough for its first
+  // button and More actions only, so a marked control folds. Set on the prototype: the fit runs before a parent's ref
+  // callback could size the toolbar.
+  let barWidth = 150
   beforeEach(() => {
+    barWidth = 150
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     const isBar = (element: HTMLElement) => element.getAttribute('role') === 'toolbar'
-    Object.defineProperty(proto, 'clientWidth', { configurable: true, get(this: HTMLElement) { return isBar(this) ? 140 : 0 } })
+    Object.defineProperty(proto, 'clientWidth', { configurable: true, get(this: HTMLElement) { return isBar(this) ? barWidth : 0 } })
     Object.defineProperty(proto, 'scrollWidth', { configurable: true, get(this: HTMLElement) {
       if (!isBar(this)) return 0
-      const shown = [...this.querySelectorAll<HTMLElement>(':scope > button, :scope > label, [style*="width"]')].filter(child => !child.closest('[data-overflowed]') && child.style.display !== 'none')
-      return Math.max(140, shown.length * 100)
+      const small = (child: HTMLElement) => child.matches('.ssis-toolbar-overflow > *')
+      const shown = [...this.querySelectorAll<HTMLElement>(':scope > button, :scope > label, .ssis-toolbar-overflow > *')].filter(child => !child.closest('[data-overflowed]') && child.style.display !== 'none')
+      return Math.max(barWidth, shown.reduce((sum, child) => sum + (small(child) ? 30 : 100), 0))
     } })
   })
   afterEach(() => {
@@ -82,13 +86,13 @@ describe('SSIS toolbar overflow menu', () => {
     document.body.replaceChildren()
   })
 
-  async function mount(toggle: (on: boolean, flip: () => void) => unknown) {
+  async function mount(toggle: (on: boolean, flip: () => void) => unknown, after?: unknown) {
     const { act, createElement, useState } = await import('react')
     const { createRoot } = await import('react-dom/client')
     const { default: ToolbarOverflow } = await import('../src/renderer/src/ssis-studio/ToolbarOverflow')
     function Bar() {
       const [on, setOn] = useState(false)
-      return createElement('div', { role: 'toolbar' }, createElement('button', { type: 'button' }, 'Run'), toggle(on, () => setOn(value => !value)) as never, createElement(ToolbarOverflow))
+      return createElement('div', { role: 'toolbar' }, createElement('button', { type: 'button' }, 'Run'), toggle(on, () => setOn(value => !value)) as never, createElement(ToolbarOverflow), (after ?? null) as never)
     }
     const host = document.createElement('div')
     document.body.append(host)
@@ -96,7 +100,7 @@ describe('SSIS toolbar overflow menu', () => {
     await act(async () => { root.render(createElement(Bar)) })
     const more = () => host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!
     const entry = () => document.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"]')!
-    return { act, more, entry, unmount: () => act(async () => { root.unmount() }) }
+    return { act, host, more, entry, unmount: () => act(async () => { root.unmount() }) }
   }
 
   // The menu read folded buttons during render, before the toolbar's new state reached them, so a toggle chosen from it
@@ -138,6 +142,44 @@ describe('SSIS toolbar overflow menu', () => {
     expect(document.querySelector('[data-overflowed]')).toBeNull()
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Create Handler')
     await unmount()
+  })
+
+  // The fallback list (every control in the toolbar) came after the unfolded buttons, so focus went to the toolbar's last
+  // control (Close) instead of the button just chosen.
+  it('returns focus to the button that unfolded, not the toolbar\'s last control', async () => {
+    const { createElement } = await import('react')
+    const { act, more, unmount } = await mount((on, flip) => createElement('button', { type: 'button', 'data-overflow-item': '', 'aria-label': 'Toggle Properties', 'aria-pressed': on, onClick: () => { barWidth = 400; flip() } }, 'Properties'),
+      createElement('button', { type: 'button', 'aria-label': 'Close' }, 'Close'))
+    expect(more()).not.toBeNull()
+    await act(async () => { more().click() })
+    await act(async () => { document.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"]')!.click() })
+    expect(more()).toBeNull()
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Toggle Properties')
+    await unmount()
+  })
+
+  // A refit that folds a different set closes the open menu; focus was inside it, outside the slot, and fell to the page.
+  it('keeps keyboard focus on More actions when a refit closes the open menu', async () => {
+    const { createElement } = await import('react')
+    barWidth = 140
+    const { act, host, more, unmount } = await mount(() => [
+      createElement('button', { key: 'a', type: 'button', 'data-overflow-item': '', 'aria-label': 'A' }, 'A'),
+      createElement('button', { key: 'b', type: 'button', 'data-overflow-item': '', 'aria-label': 'B' }, 'B')])
+    await act(async () => { more().click() })
+    expect(document.activeElement?.getAttribute('role')).toBe('menuitem')
+    barWidth = 240
+    await act(async () => { host.querySelector('button')!.title = 'wider' })
+    expect(document.querySelector('[role="menu"]')).toBeNull()
+    expect(document.activeElement).toBe(more())
+    await unmount()
+  })
+})
+
+describe('SSIS toolbar overflow item labels', () => {
+  // A badge follows the text with no space between, which read "Data Viewers2".
+  it('separates a count badge from text without an aria-label', () => {
+    const bar = toolbar(100, '<button data-overflow-item><span>Data Viewers</span><span class="ssis-sub-tab-count">2</span></button>')
+    expect(overflowMenuItem(bar.querySelector('button')!, 0).label).toBe('Data Viewers (2)')
   })
 })
 

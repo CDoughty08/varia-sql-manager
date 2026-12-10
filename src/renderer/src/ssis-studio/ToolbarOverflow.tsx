@@ -26,7 +26,7 @@ export function fitToolbar(bar: HTMLElement): HTMLElement[] {
   // Every folded element, marked or not: React may reuse a folded button's node for an unmarked one, which would keep
   // the attribute and stay hidden.
   for (const item of bar.querySelectorAll('[data-overflowed]')) if (item.closest('[role="toolbar"], [data-overflow-toolbar]') === bar) item.removeAttribute(overflowedAttribute)
-  const slot = bar.querySelector<HTMLElement>('[data-overflow-trigger]') ?? bar
+  const slot = [...bar.querySelectorAll<HTMLElement>('[data-overflow-trigger]')].find(item => item.closest('[role="toolbar"], [data-overflow-toolbar]') === bar) ?? bar
   const trigger = slot === bar ? null : slot.querySelector<HTMLElement>(':scope > button')
   if (trigger) trigger.style.display = 'none'
   const fits = !overflows(bar)
@@ -52,9 +52,16 @@ export function overflowMenuItem(element: HTMLElement, index: number): Selection
   // A toggle is a button with aria-pressed or a label around a checkbox (clicking the label toggles it).
   const box = element.querySelector<HTMLInputElement>('input[type="checkbox"]')
   const pressed = box ? String(box.checked) : element.getAttribute('aria-pressed')
-  const text = element.getAttribute('aria-label') || box?.getAttribute('aria-label') || element.textContent?.replace(/\s+/g, ' ').trim() || 'Action'
-  // Count badges (Problems, Output) say what an aria-label leaves out; their titles read best ("2 errors").
-  const badges = element.hasAttribute('aria-label') ? [...element.querySelectorAll<HTMLElement>('.ssis-sub-tab-count')].map(badge => badge.title || badge.textContent?.trim() || '').filter(Boolean) : []
+  const badgeElements = [...element.querySelectorAll<HTMLElement>('.ssis-sub-tab-count')]
+  // The visible text without its count badges, which follow it with no space between ("Data Viewers2").
+  const visible = () => {
+    const copy = element.cloneNode(true) as HTMLElement
+    for (const badge of copy.querySelectorAll('.ssis-sub-tab-count')) badge.remove()
+    return copy.textContent?.replace(/\s+/g, ' ').trim()
+  }
+  const text = element.getAttribute('aria-label') || box?.getAttribute('aria-label') || visible() || 'Action'
+  // Count badges (Problems, Output, Data Viewers) read best by their titles ("2 errors").
+  const badges = badgeElements.map(badge => badge.title || badge.textContent?.trim() || '').filter(Boolean)
   const label = badges.length ? `${text} (${badges.join(', ')})` : text
   return {
     // By position, not label: a count in the label changes while the menu is open, and a new key would drop focus.
@@ -94,10 +101,16 @@ export default function ToolbarOverflow() {
     let resize: Disposable | undefined, observed: readonly Element[] = [], previous: readonly HTMLElement[] = []
     const fit = () => {
       const active = element.ownerDocument.activeElement
-      const triggerFocused = !!active && !!slot.current?.contains(active)
+      const trigger = slot.current?.querySelector<HTMLElement>(':scope > button')
+      // Focus in the open menu (a portal, outside the slot) belongs to the trigger too.
+      const menuFocused = !!active && trigger?.getAttribute('aria-expanded') === 'true' && !!active.closest('[role="menu"]')
+      const triggerFocused = !!active && (!!slot.current?.contains(active) || menuFocused)
       const elements = fitToolbar(element)
+      const sameSet = elements.length === previous.length && elements.every((item, index) => item === previous[index])
       if (active && elements.some(item => item.contains(active))) refocus.current = 'trigger'
       else if (triggerFocused && elements.length === 0 && previous.length) refocus.current = previous
+      // A new folded set closes the menu; keep the keyboard on More actions rather than the page.
+      else if (menuFocused && !sameSet) refocus.current = 'trigger'
       previous = elements
       const items = elements.map(overflowMenuItem), signature = signatureOf(items)
       setFolded(last => {
@@ -106,7 +119,7 @@ export default function ToolbarOverflow() {
         // A change of which buttons fold closes an open menu; a change of state only refreshes its entries.
         return { elements, items, signature, generation: same ? last.generation : last.generation + 1 }
       })
-      const marked = [element, ...element.querySelectorAll('[data-overflow-item]')]
+      const marked = [element, ...[...element.querySelectorAll('[data-overflow-item]')].filter(item => item.closest('[role="toolbar"], [data-overflow-toolbar]') === element)]
       if (marked.length !== observed.length || marked.some((item, index) => item !== observed[index])) {
         observed = marked
         resize?.dispose()
@@ -154,7 +167,7 @@ export default function ToolbarOverflow() {
     const controls = target.map(item => item.querySelector<HTMLElement>('input') ?? item)
     const toolbar = slot.current?.parentElement?.closest<HTMLElement>('[role="toolbar"], [data-overflow-toolbar]')
     const fallback = toolbar ? [...toolbar.querySelectorAll<HTMLElement>('button, input, select')] : []
-    ;[...controls, ...fallback].findLast(focusable)?.focus({ preventScroll: true })
+    ;(controls.findLast(focusable) ?? fallback.findLast(focusable))?.focus({ preventScroll: true })
   }, [folded])
   return <span ref={slot} className="ssis-toolbar-overflow" data-overflow-trigger="">
     <CanvasSelectionOverflow selectionKey={`overflow:${folded.generation}`} items={folded.items} />

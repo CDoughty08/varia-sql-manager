@@ -103,7 +103,7 @@ describe('UI alignment', () => {
   })
 })
 
-// Four SSIS dialogs used class names no stylesheet defines, so they drew unstyled.
+// Three SSIS dialogs used class names no stylesheet defines, so they drew unstyled.
 describe('SSIS dialog classes', () => {
   const files = ['PackageNameModal.tsx', 'SsisStudioModals.tsx', 'properties/SsisProjectPasswordModal.tsx']
   it.each(files)('%s uses only defined classes', file => {
