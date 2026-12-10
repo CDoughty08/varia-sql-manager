@@ -96,7 +96,7 @@ describe('UI alignment', () => {
     expect(rule('.activity-tile .tile-caption-text')).toContain('min-height: calc(2 * var(--varia-line-xs));')
     expect(rule('.activity-tile .tile-caption')).toContain('align-items: flex-start;')
     // A long path in an SSIS dialog's error or intro must wrap, not scroll the dialog sideways.
-    for (const selector of ['.ssis-modal-error', '.ssis-field-error', '.ssis-modal-body .field-note']) expect(rule(selector)).toContain('overflow-wrap: anywhere;')
+    for (const selector of ['.connect-error', '.ssis-modal-body .field-note']) expect(rule(selector)).toContain('overflow-wrap: anywhere;')
     expect(rule('.ssis-start-card-title')).toContain('min-height: calc(2 * var(--varia-line-md));')
   })
 

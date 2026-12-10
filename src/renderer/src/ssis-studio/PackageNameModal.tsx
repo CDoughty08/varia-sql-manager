@@ -140,10 +140,7 @@ export default function PackageNameModal({
           />
           {normalizedPreview && <span className="ssis-field-hint">File: <code>{normalizedPreview}</code></span>}
         </div>
-        {displayError && <div className="ssis-modal-error" role="alert">
-          <Icon name="warning" />
-          <span>{displayError}</span>
-        </div>}
+        {displayError && <p className="connect-error" role="alert">{displayError}</p>}
       </div>
       <div className="connection-footer dialog-footer">
         <span />

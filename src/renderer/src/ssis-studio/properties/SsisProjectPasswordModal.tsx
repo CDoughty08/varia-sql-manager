@@ -192,7 +192,7 @@ export default function SsisProjectPasswordModal({
               : 'OS-encrypted Vault unavailable on this system (session memory only)'}
           </span>
         </label>
-        {displayError && <p className="ssis-field-error" role="alert">{displayError}</p>}
+        {displayError && <p className="connect-error" role="alert">{displayError}</p>}
       </div>
       <div className="connection-footer dialog-footer">
         <span />
