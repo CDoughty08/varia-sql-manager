@@ -1,6 +1,6 @@
 // Event Handlers sub-tab: executable target picker, event type picker (OnError, etc.),
 // and full reuse of SsisCanvasEngine + ControlFlowGraph + Minimap + Toolbox (PR 3A).
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ssisStandardEventTypes,
   type SsisCanvasLayoutDto,
@@ -128,14 +128,13 @@ export default function EventHandlersView({
     return emptyCanvasLayout
   }, [eventHandlerLayouts, handlerScopeKey, activeHandler])
   // M-02: Once an Event Handler canvas has mounted, keep its PixiJS WebGL context alive across handler dropdown switches.
-  const barRef = useRef<HTMLDivElement | null>(null)
   const [canvasEverMounted, setCanvasEverMounted] = useState(!!activeHandler)
   useEffect(() => {
     if (activeHandler && !canvasEverMounted) setCanvasEverMounted(true)
   }, [activeHandler, canvasEverMounted])
 
   return <div className="ssis-eh-view">
-    <div ref={barRef} className="ssis-eh-bar" role="toolbar" aria-label="Event handler scope">
+    <div className="ssis-eh-bar" role="toolbar" aria-label="Event handler scope">
       <label className="ssis-eh-field">
         <span>Executable</span>
         <select
@@ -186,7 +185,7 @@ export default function EventHandlersView({
         <Icon name="add" />
         <span>Create {selectedEventName} Handler</span>
       </button>}
-      <ToolbarOverflow bar={barRef} />
+      <ToolbarOverflow />
     </div>
 
     {(activeHandler || canvasEverMounted) && <div

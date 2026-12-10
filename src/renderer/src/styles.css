@@ -4003,8 +4003,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    room to spare in wider fonts (Linux's DejaVu Sans) in the narrowest row of eight. SSMS's name wraps (to three lines at
    most) rather than being cut; the secondary figures keep to one line, whole in the tile's tooltip and name, so the tiles
    stay short. */
-/* Every caption reserves two lines, so a caption that wraps leaves its tile's value in line with its neighbours'. */
-.activity-tile .tile-caption-text { display: -webkit-box; overflow: hidden; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-height: calc(2 * var(--varia-line-xs)); }
+/* Every caption also reserves two lines, so a caption that wraps to two leaves its tile's value in line with its
+   neighbours'; the tone icon keeps to the first line. */
+.activity-tile .tile-caption-text { display: -webkit-box; overflow: hidden; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 3; min-height: calc(2 * var(--varia-line-xs)); }
+.activity-tile .tile-caption { align-items: flex-start; }
+.activity-tile .tile-caption > [data-icon] { display: inline-flex; align-items: center; height: var(--varia-line-xs); }
 .activity-tile .tile-caption-text::before { content: ''; float: right; width: calc(var(--varia-control) + var(--varia-space-1) - var(--varia-space-3)); height: var(--varia-line-xs); }
 .activity-tile .tile-context { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-tile-toggle { position: absolute; top: var(--varia-space-1); right: var(--varia-space-1); display: inline-flex; align-items: center; justify-content: center; width: var(--varia-control); height: var(--varia-control); padding: 0; color: var(--varia-descriptionForeground); }
@@ -6420,8 +6423,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-start-card-icon.tone-success { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
 .ssis-start-card-icon.tone-info { background: var(--varia-memoryPanel-rawBackground); color: var(--varia-memoryPanel-rawForeground); }
 .ssis-start-card-icon.tone-purple { background: var(--varia-memoryPanel-packedBackground); color: var(--varia-memoryPanel-packedForeground); }
-/* Two lines reserved, so a wrapping title leaves every card's description on the same line. */
-.ssis-start-card-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-height: calc(2 * var(--varia-line-md)); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-settings-headerForeground); }
+/* Two lines reserved, so a title that wraps to two leaves every card's description on the same line. */
+.ssis-start-card-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; min-height: calc(2 * var(--varia-line-md)); font-size: var(--varia-size-md); line-height: var(--varia-line-md); font-weight: 600; color: var(--varia-settings-headerForeground); }
 .ssis-start-card-desc { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .ssis-start-card-foot { margin-top: auto; padding-top: var(--varia-space-1); display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); font-weight: 500; color: var(--varia-statusPill-runningForeground); }
 .ssis-start-card-foot > .codicon { font-size: var(--varia-glyph-sm); }
@@ -6677,9 +6680,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-eh-bar { flex: none; height: 38px; display: flex; align-items: center; gap: var(--varia-space-3); padding: 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-editorGroup-border); background: var(--varia-sideBar-background); }
 /* Labels stay on one line and the selects give up width first, so the row's buttons stay whole. */
 .ssis-eh-field { display: inline-flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: 6px; white-space: nowrap; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); font-weight: 500; }
-.ssis-eh-field > select { flex: 1 1 auto; width: 0; max-width: 280px; }
 .ssis-eh-bar > .ui-button { flex: none; }
-.ssis-eh-field > select { height: 24px; min-width: 100px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
+/* With Delete Handler folded, More actions takes its place at the end of the row. */
+.ssis-eh-bar > .ssis-toolbar-overflow > button { margin-left: auto; }
+.ssis-eh-field > select { flex: 1 1 auto; max-width: 280px; height: 24px; min-width: 100px; padding: 0 var(--varia-space-2); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-input-border); background: var(--varia-input-background); color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
 .ssis-eh-delete { margin-left: auto; }
 .ssis-eh-empty { flex: 1; min-height: 0; display: grid; place-items: center; padding: var(--varia-space-5); background: var(--varia-editor-background); }
 .ssis-eh-empty-card { max-width: 440px; padding: var(--varia-space-5); border-radius: var(--varia-radius-lg); background: var(--varia-sideBar-background); border: 1px solid var(--varia-tile-border); display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--varia-space-3); }
@@ -10976,6 +10980,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
   white-space: nowrap;
 }
 .ssis-port-target-state {
+  white-space: nowrap;
   flex: none;
   padding: 1px 6px;
   border-radius: var(--varia-radius-sm);
@@ -11001,6 +11006,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
   padding-left: 20px;
 }
 .ssis-port-target-option-meta > span {
+  white-space: nowrap;
   padding: 1px 5px;
   border-radius: var(--varia-radius-sm);
   border: 1px solid var(--varia-panel-border);

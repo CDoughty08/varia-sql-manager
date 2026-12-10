@@ -94,6 +94,7 @@ describe('UI alignment', () => {
   // A title that wrapped pushed its tile's value, or its card's description, below its neighbours'.
   it('reserves two lines for tile captions and start card titles', () => {
     expect(rule('.activity-tile .tile-caption-text')).toContain('min-height: calc(2 * var(--varia-line-xs));')
+    expect(rule('.activity-tile .tile-caption')).toContain('align-items: flex-start;')
     expect(rule('.ssis-start-card-title')).toContain('min-height: calc(2 * var(--varia-line-md));')
   })
 
@@ -107,7 +108,10 @@ describe('SSIS dialog classes', () => {
   const files = ['PackageNameModal.tsx', 'SsisStudioModals.tsx', 'properties/SsisProjectPasswordModal.tsx']
   it.each(files)('%s uses only defined classes', file => {
     const source = readFileSync(new URL(`../src/renderer/src/ssis-studio/${file}`, import.meta.url), 'utf8')
-    const classes = new Set([...source.matchAll(/className="([^"]+)"/g)].flatMap(match => match[1].split(/\s+/)))
+    // Literal class names, and the literal parts of template-literal ones (`${...}` parts are dropped).
+    const literal = [...source.matchAll(/className="([^"]+)"/g)].map(match => match[1])
+    const template = [...source.matchAll(/className=\{`([^`]*)`\}/g)].map(match => match[1].replace(/\$\{[^}]*\}/g, ' '))
+    const classes = new Set([...literal, ...template].flatMap(text => text.split(/\s+/)).filter(Boolean))
     const missing = [...classes].filter(name => !new RegExp(`\\.${name.replace(/[-]/g, '\\-')}(?![\\w-])`).test(css))
     expect(missing).toEqual([])
   })

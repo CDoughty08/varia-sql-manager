@@ -227,6 +227,9 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
           disabled={item.disabled}
           title={item.title}
           onClick={() => {
+            // Focus returns to the trigger before the menu unmounts, so the keyboard keeps its place; an action that
+            // opens something moves focus on from there.
+            triggerRef.current?.focus({ preventScroll: true })
             setOpen(false)
             item.onSelect()
           }}

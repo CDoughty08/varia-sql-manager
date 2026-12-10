@@ -331,7 +331,6 @@ export default function EnvMatrixTab({
 
   const durableStore = sessionStore ?? workbench?.ssisDocuments?.envMatrix
   const localStoreRef = useRef<EnvMatrixSessionStore | null>(null)
-  const toolbarRef = useRef<HTMLDivElement | null>(null)
   if (!durableStore && !localStoreRef.current) {
     localStoreRef.current = new EnvMatrixSessionStore()
   }
@@ -1327,7 +1326,7 @@ export default function EnvMatrixTab({
   const summary = mergedMatrix?.summary
 
   return <section className="ssis-env-matrix-tab" aria-label={`Environment Matrix — ${projectName}`}>
-    <div ref={toolbarRef} className="ssis-studio-toolbar" role="toolbar" aria-label="Environment Matrix toolbar">
+    <div className="ssis-studio-toolbar" role="toolbar" aria-label="Environment Matrix toolbar">
       <button
         type="button"
         className="ui-button primary"
@@ -1400,7 +1399,7 @@ export default function EnvMatrixTab({
         <Icon name={applying ? 'loading' : 'sync'} spin={applying} />
         <span>Apply Sync{queuedList.length > 0 ? ` (${queuedList.length})` : ''}…</span>
       </button>
-      <ToolbarOverflow bar={toolbarRef} />
+      <ToolbarOverflow />
     </div>
 
     {pickerOpen && sqlConnections.length > 0 && <div className="ssis-env-picker-bar" role="region" aria-label="Add Server and Environment column">

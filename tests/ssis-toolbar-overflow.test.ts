@@ -60,3 +60,47 @@ describe('SSIS toolbar overflow', () => {
     expect(overflowMenuItem(bar.querySelector('label')!, 0)).toMatchObject({ label: 'Package Params', checked: true, disabled: true, icon: undefined })
   })
 })
+
+describe('SSIS toolbar overflow menu', () => {
+  // The menu read folded buttons during render, before the toolbar's new state reached them, so a toggle chosen from it
+  // still showed its old state when the menu opened again.
+  it('shows a folded toggle in the state it was just set to', async () => {
+    const { act, createElement, useState } = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    const { default: ToolbarOverflow } = await import('../src/renderer/src/ssis-studio/ToolbarOverflow')
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    // Wide enough for the first button and More actions only, so Timeline folds. Set on the prototype: the fit runs
+    // before a parent's ref callback could size the toolbar.
+    const proto = HTMLElement.prototype
+    const saved = { client: Object.getOwnPropertyDescriptor(proto, 'clientWidth'), scroll: Object.getOwnPropertyDescriptor(proto, 'scrollWidth') }
+    const isBar = (element: HTMLElement) => element.getAttribute('role') === 'toolbar'
+    Object.defineProperty(proto, 'clientWidth', { configurable: true, get(this: HTMLElement) { return isBar(this) ? 140 : 0 } })
+    Object.defineProperty(proto, 'scrollWidth', { configurable: true, get(this: HTMLElement) {
+      if (!isBar(this)) return 0
+      const shown = [...this.querySelectorAll<HTMLElement>('button, [style*="width"]')].filter(child => !child.closest('[data-overflowed]') && child.style.display !== 'none')
+      return Math.max(140, shown.length * 100)
+    } })
+    function Bar() {
+      const [on, setOn] = useState(false)
+      return createElement('div', { role: 'toolbar' },
+        createElement('button', { type: 'button' }, 'Run'),
+        createElement('button', { type: 'button', 'data-overflow-item': '', 'aria-label': 'Timeline', 'aria-pressed': on, onClick: () => setOn(value => !value) }, 'Timeline'),
+        createElement(ToolbarOverflow))
+    }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(createElement(Bar)) })
+    const more = () => host.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!
+    const entry = () => document.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"]')!
+    await act(async () => { more().click() })
+    expect(entry().getAttribute('aria-checked')).toBe('false')
+    await act(async () => { entry().click() })
+    await act(async () => { more().click() })
+    expect(entry().getAttribute('aria-checked')).toBe('true')
+    await act(async () => { root.unmount() })
+    host.remove()
+    if (saved.client) Object.defineProperty(proto, 'clientWidth', saved.client); else delete (proto as { clientWidth?: number }).clientWidth
+    if (saved.scroll) Object.defineProperty(proto, 'scrollWidth', saved.scroll); else delete (proto as { scrollWidth?: number }).scrollWidth
+  })
+})

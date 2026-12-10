@@ -69,7 +69,6 @@ export default function VariablesDock({
   const workbench = useOptionalWorkbench()
   const evalSeqByRowRef = useRef<Map<string, number>>(new Map())
   const activePackageRef = useRef(packageId)
-  const barRef = useRef<HTMLDivElement | null>(null)
   activePackageRef.current = packageId
   const loadVariablesRef = useRef(loadVariables)
   loadVariablesRef.current = loadVariables
@@ -335,7 +334,7 @@ export default function VariablesDock({
   }, [filter, showSystem, snapshot])
 
   return <section className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`}>
-    <div ref={barRef} className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
+    <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
       <div className="ssis-dock-title-group">
         <Icon name="ssis-expression" />
         <strong className="ssis-dock-title">Package Variables</strong>
@@ -401,7 +400,7 @@ export default function VariablesDock({
       <button type="button" {...overflowItem} className="ui-button icon-button" title="Reload variables" aria-label="Reload package variables" disabled={loading || saving} onClick={() => { void handleReloadClick() }}>
         <Icon name="refresh" />
       </button>
-      <ToolbarOverflow bar={barRef} />
+      <ToolbarOverflow />
       {onClose && <button type="button" className="ui-button icon-button" title="Close Variables dock" aria-label="Close Variables" disabled={saving} onClick={onClose}>
         <Icon name="close" />
       </button>}

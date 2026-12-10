@@ -676,6 +676,19 @@ export const closePaneButton = (page, id) => page.locator('[data-pane-tab][data-
 export const paneMenuButton = (page, id) => page.getByRole('button', { name: paneTitles[id] + ' panel menu', exact: true }).and(page.locator('[data-pane-workspace="sql"]'))
 /** SSIS Studio outer DockShell panes, scoped to `[data-pane-workspace="ssis"]`. */
 const ssisPaneTitles = { solutionExplorer: 'Solution Explorer', editor: 'SSIS Editor', variables: 'Variables', search: 'Find in Solution', properties: 'Properties', columnLineage: 'Column Lineage' }
+/**
+ * An SSIS toolbar button that may be folded into its toolbar's More actions menu when the toolbar is narrow
+ * (src/renderer/src/ssis-studio/ToolbarOverflow.tsx); found whether shown or folded, for state checks such as toBeEnabled.
+ */
+export const toolbarAction = (toolbar, name) => toolbar.getByRole('button', { name, exact: typeof name === 'string', includeHidden: true }).first()
+/** Clicks an SSIS toolbar button where it is, or through More actions when it is folded. */
+export async function clickToolbarAction(toolbar, name) {
+  const button = toolbarAction(toolbar, name)
+  if (await button.isVisible()) return button.click()
+  await toolbar.getByRole('button', { name: 'More actions', exact: true }).click()
+  const label = typeof name === 'string' ? new RegExp('^' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?: \\(|$)') : name
+  await toolbar.page().getByRole('menu', { name: 'More actions', exact: true }).locator('[role="menuitem"], [role="menuitemcheckbox"]').filter({ hasText: label }).first().click()
+}
 export const ssisPane = (page, id) => page.locator(`[data-pane="${id}"][data-pane-workspace="ssis"]`)
 export const ssisPaneTab = (page, id) => page.locator(`[data-pane-tab="${id}"][data-pane-workspace="ssis"]`)
 export const ssisClosePaneButton = (page, id) => page.locator('[data-pane-tab][data-pane-workspace="ssis"]').getByRole('button', { name: 'Close ' + ssisPaneTitles[id], exact: true })

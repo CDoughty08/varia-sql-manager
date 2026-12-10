@@ -193,7 +193,6 @@ export default function RunBar({
   const [liveNow, setLiveNow] = useState(() => Date.now())
   const [targetMenuOpen, setTargetMenuOpen] = useState(false)
   const [menuPos, setMenuPos] = useState<{ readonly top: number; readonly left: number } | null>(null)
-  const barRef = useRef<HTMLDivElement | null>(null)
   const targetBtnRef = useRef<HTMLButtonElement | null>(null)
   const targetMenuRef = useRef<HTMLDivElement | null>(null)
 
@@ -348,7 +347,7 @@ export default function RunBar({
 
   const showPortabilitySplitPill = !!(onTogglePortability || onSelectTarget)
 
-  return <div ref={barRef} className="ssis-run-bar" role="toolbar" aria-label="Local SSIS execution controls">
+  return <div className="ssis-run-bar" role="toolbar" aria-label="Local SSIS execution controls">
     <button
       type="button"
       className="ui-button primary ssis-run-btn"
@@ -690,7 +689,7 @@ export default function RunBar({
       {errorCount > 0 && <span className="ssis-sub-tab-count is-err" title={`${errorCount} ${errorCount === 1 ? 'error' : 'errors'}`}>{errorCount}</span>}
       {warningCount > 0 && <span className="ssis-sub-tab-count is-warn" title={`${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}`}>{warningCount}</span>}
     </button>
-    <ToolbarOverflow bar={barRef} />
+    <ToolbarOverflow />
   </div>
 }
 

@@ -3006,7 +3006,6 @@ export default function PackageDesignerTab({
 
   const designerRootRef = useRef<HTMLDivElement>(null)
   const headersWrapRef = useRef<HTMLDivElement>(null)
-  const designerBarRef = useRef<HTMLDivElement | null>(null)
   const designerBodyRef = useRef<HTMLDivElement>(null)
   const [designerMetrics, setDesignerMetrics] = useState<{
     readonly height: number | undefined
@@ -3260,7 +3259,7 @@ export default function PackageDesignerTab({
   >
     <div ref={headersWrapRef} className="ssis-designer-headers">
     {/* 36px Calm Pro Package Sub-Tab & Action Toolbar */}
-    <div ref={designerBarRef} className="ssis-designer-bar" role="toolbar" aria-label={`${graphMeta.packageName} designer toolbar`}>
+    <div className="ssis-designer-bar" role="toolbar" aria-label={`${graphMeta.packageName} designer toolbar`}>
       <div className="ssis-sub-tabs" role="tablist" aria-label="Package design surfaces">
         <button
           type="button"
@@ -3396,7 +3395,7 @@ export default function PackageDesignerTab({
         <Icon name="save" />
         <span>{saving ? 'Saving…' : 'Save'}</span>
       </button>
-      <ToolbarOverflow bar={designerBarRef} />
+      <ToolbarOverflow />
     </div>
 
     {/* PR 5B + PR 7G Calm Pro Local Execution Bar (Run Package, Run Selected (N), Validate Package, Pause at Start, Stop, Problems, Output dock) */}

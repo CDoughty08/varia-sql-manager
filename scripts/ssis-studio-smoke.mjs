@@ -7,6 +7,7 @@ import {
   activeGroupEditorText,
   backendReady,
   clickToClose,
+  clickToolbarAction,
   dialogClosed,
   dialogWindow,
   dockQueryPopoutBack,
@@ -25,7 +26,8 @@ import {
   ssisExplorerHeader,
   ssisPane,
   ssisPaneMenuButton,
-  ssisPaneTab
+  ssisPaneTab,
+  toolbarAction
 } from './fixtures/ui.mjs'
 
 // Full end-to-end SSIS Studio Electron smoke suite against the real .NET 11 Varia.Backend,
@@ -889,8 +891,8 @@ try {
   await expect(bpDialog).toBeHidden()
   // Verify Ctrl+Z / Ctrl+Y keyboard undo & redo directly on Control Flow canvas.
   const designerToolbar = page.getByRole('toolbar', { name: /LoadSales.*designer toolbar/ })
-  const undoBtn = designerToolbar.getByRole('button', { name: /Undo/ }).first()
-  const redoBtn = designerToolbar.getByRole('button', { name: /Redo/ }).first()
+  const undoBtn = toolbarAction(designerToolbar, /Undo/)
+  const redoBtn = toolbarAction(designerToolbar, /Redo/)
   await expect(undoBtn).toBeEnabled()
   await cfCanvasHost.focus()
   await page.keyboard.press('ControlOrMeta+z')
@@ -898,7 +900,7 @@ try {
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+y')
   await expect(undoBtn).toBeEnabled({ timeout: 10_000 })
   const cfToolbar = page.getByRole('toolbar', { name: /LoadSales.*designer toolbar/ })
-  await cfToolbar.getByRole('button', { name: 'Undo', exact: true }).click()
+  await clickToolbarAction(cfToolbar, 'Undo')
 
   const cfBoxBeforeSelect = await cfCanvasHost.boundingBox()
   expect(cfBoxBeforeSelect).not.toBeNull()
@@ -975,12 +977,12 @@ try {
   const multiDelaySelect = propsPane.getByRole('combobox', { name: 'DelayValidation', exact: true })
   await multiDelaySelect.selectOption('True')
   await expect(multiDelaySelect).toHaveValue('True')
-  await cfToolbar.getByRole('button', { name: 'Undo', exact: true }).click()
+  await clickToolbarAction(cfToolbar, 'Undo')
   await expect(multiDelaySelect).toHaveValue('False')
 
   // Undo both the inline rename and the temporary inserted task so LoadSales.dtsx stays logically clean.
-  await cfToolbar.getByRole('button', { name: 'Undo', exact: true }).click()
-  await cfToolbar.getByRole('button', { name: 'Undo', exact: true }).click()
+  await clickToolbarAction(cfToolbar, 'Undo')
+  await clickToolbarAction(cfToolbar, 'Undo')
 
   // Verify Control Flow background click inspects active Package root, edits MaximumErrorCount, Undo/Redo, and Ctrl+S save.
   await cfCanvasHost.focus()
@@ -996,9 +998,9 @@ try {
   await maxErrInput.fill('7')
   await maxErrInput.press('Enter')
   await expect(maxErrInput).toHaveValue('7')
-  await cfToolbar.getByRole('button', { name: 'Undo', exact: true }).click()
+  await clickToolbarAction(cfToolbar, 'Undo')
   await expect(maxErrInput).toHaveValue('1')
-  await cfToolbar.getByRole('button', { name: 'Redo', exact: true }).click()
+  await clickToolbarAction(cfToolbar, 'Redo')
   await expect(maxErrInput).toHaveValue('7')
   await cfCanvasHost.focus()
   await page.keyboard.press('ControlOrMeta+s')
@@ -1014,13 +1016,19 @@ try {
 
   // Verify Offline Linter Problems tab & Execution Timeline (Gantt) / Heat Map controls in RunBar.
   const runBar = page.getByRole('toolbar', { name: 'Local SSIS execution controls' })
-  await expect(runBar.getByRole('button', { name: /Heat Map/ })).toBeVisible()
-  await expect(runBar.getByRole('button', { name: 'Import SSISDB Run', exact: true })).toBeVisible()
-  await runBar.getByRole('button', { name: 'Problems', exact: true }).click()
+  await expect(toolbarAction(runBar, /Heat Map/)).toBeAttached()
+  await expect(toolbarAction(runBar, 'Import SSISDB Run')).toBeAttached()
+  await clickToolbarAction(runBar, 'Problems')
   const problemsPanel = page.getByRole('region', { name: /Problems for LoadSales/ })
   await expect(problemsPanel).toBeVisible()
   await expect(problemsPanel.getByRole('list', { name: 'Package diagnostics' })).toContainText(/SSIS00[1-9]|SSIS01[0-2]/, { timeout: 15_000 })
-  await runBar.getByRole('button', { name: 'Timeline', exact: true }).click()
+  await clickToolbarAction(runBar, 'Timeline')
+  // Beside the Properties dock the run bar folds its secondary buttons; a folded toggle's menu entry shows its new state.
+  if (!(await toolbarAction(runBar, 'Timeline').isVisible())) {
+    await runBar.getByRole('button', { name: 'More actions', exact: true }).click()
+    await expect(page.getByRole('menuitemcheckbox', { name: /^Timeline/ })).toHaveAttribute('aria-checked', 'true')
+    await page.keyboard.press('Escape')
+  }
   const timelineDock = page.getByRole('region', { name: 'Execution Timeline' }).first()
   await expect(timelineDock).toBeVisible()
   await expect(timelineDock.getByRole('button', { name: 'Import SSISDB Run', exact: true })).toBeVisible()
@@ -1079,7 +1087,7 @@ try {
   expect(Math.abs((await timelineDock.boundingBox()).height - timelineAfter.height)).toBeLessThanOrEqual(3)
 
   // Drag Portability Drawer & Control Flow Toolbox vertical sashes (close Properties briefly so both inner rails have full room to expand on 1600px).
-  await cfToolbar.getByRole('button', { name: 'Toggle Properties', exact: true }).click()
+  await clickToolbarAction(cfToolbar, 'Toggle Properties')
   await expect(propsPane).toBeHidden()
   const cfToolbox = page.getByRole('complementary', { name: 'SSIS Toolbox', exact: true })
   const cfToolboxSash = page.getByRole('separator', { name: 'Resize SSIS Toolbox', exact: true })
@@ -1107,7 +1115,7 @@ try {
   const persistedTraySize = await page.evaluate(() => localStorage.getItem('varia.split.ssis.connTray'))
   expect(Number(persistedTraySize)).toBeGreaterThanOrEqual(Math.round(trayBefore.height + 24))
 
-  await cfToolbar.getByRole('button', { name: /Data Viewers/ }).click()
+  await clickToolbarAction(cfToolbar, /Data Viewers/)
   const dvPanel = page.getByRole('region', { name: 'Live Data Viewers', exact: true })
   await expect(dvPanel).toBeVisible()
   const cfCanvas = page.getByRole('application', { name: 'SSIS Control Flow Canvas', exact: true })
@@ -1398,8 +1406,8 @@ try {
   await expect(popoutToolbox).toBeVisible({ timeout: 10_000 })
   await popoutToolbox.locator('[data-ssis-toolbox-kind="ExecuteSql"]').dblclick()
   const popoutDesignerToolbar = dtsxPopout.getByRole('toolbar', { name: /LoadSales.*designer toolbar/ })
-  const popoutUndoBtn = popoutDesignerToolbar.getByRole('button', { name: /Undo/ }).first()
-  const popoutRedoBtn = popoutDesignerToolbar.getByRole('button', { name: /Redo/ }).first()
+  const popoutUndoBtn = toolbarAction(popoutDesignerToolbar, /Undo/)
+  const popoutRedoBtn = toolbarAction(popoutDesignerToolbar, /Redo/)
   await expect(popoutUndoBtn).toBeEnabled({ timeout: 10_000 })
   await popoutCfCanvas.focus()
   await dtsxPopout.keyboard.press('ControlOrMeta+z')
