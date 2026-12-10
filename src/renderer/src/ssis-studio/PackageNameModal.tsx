@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import Icon from '../Icon'
 
 export interface PackageNameModalProps {
@@ -40,6 +40,7 @@ export default function PackageNameModal({
   const [value, setValue] = useState(initialName)
   const [validationError, setValidationError] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
+  const fieldId = useId()
 
   useEffect(() => {
     if (!open) return
@@ -106,9 +107,10 @@ export default function PackageNameModal({
             ? <>Create a new <code>.dtsx</code> package in <strong>{projectName}</strong>.</>
             : <>Rename package in <strong>{projectName}</strong> and update <code>.dtproj</code>.</>}
         </p>
-        <label className="ssis-field">
-          <span className="ssis-field-label">Package name</span>
+        <div className="ssis-form-field">
+          <label htmlFor={`${fieldId}-name`}>Package name</label>
           <input
+            id={`${fieldId}-name`}
             ref={inputRef}
             type="text"
             className="ui-field"
@@ -122,7 +124,7 @@ export default function PackageNameModal({
             }}
           />
           {normalizedPreview && <span className="ssis-field-hint">File: <code>{normalizedPreview}</code></span>}
-        </label>
+        </div>
         {displayError && <div className="ssis-modal-error" role="alert">
           <Icon name="warning" />
           <span>{displayError}</span>

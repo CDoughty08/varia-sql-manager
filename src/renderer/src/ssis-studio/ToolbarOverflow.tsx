@@ -23,7 +23,9 @@ function overflows(bar: HTMLElement): boolean {
  */
 export function fitToolbar(bar: HTMLElement): HTMLElement[] {
   const items = [...bar.querySelectorAll<HTMLElement>('[data-overflow-item]')].filter(item => item.closest('[role="toolbar"], [data-overflow-toolbar]') === bar)
-  for (const item of items) item.removeAttribute(overflowedAttribute)
+  // Every folded element, marked or not: React may reuse a folded button's node for an unmarked one, which would keep
+  // the attribute and stay hidden.
+  for (const item of bar.querySelectorAll('[data-overflowed]')) if (item.closest('[role="toolbar"], [data-overflow-toolbar]') === bar) item.removeAttribute(overflowedAttribute)
   const slot = bar.querySelector<HTMLElement>('[data-overflow-trigger]') ?? bar
   const trigger = slot === bar ? null : slot.querySelector<HTMLElement>(':scope > button')
   if (trigger) trigger.style.display = 'none'
@@ -82,7 +84,7 @@ export default function ToolbarOverflow() {
   const [folded, setFolded] = useState<Folded>({ elements: [], items: [], signature: '[]', generation: 0 })
   // What to focus once the folded set commits: the trigger when a focused button folds, or the last button to unfold
   // when the trigger holding focus goes away because everything fits again.
-  const refocus = useRef<'trigger' | HTMLElement | undefined>(undefined)
+  const refocus = useRef<'trigger' | readonly HTMLElement[] | undefined>(undefined)
   // The toolbar is found from the slot: a parent's ref is attached only after this layout effect runs.
   const slot = useRef<HTMLSpanElement | null>(null)
   const bar = () => slot.current?.parentElement?.closest<HTMLElement>('[role="toolbar"], [data-overflow-toolbar]') ?? null
@@ -95,7 +97,7 @@ export default function ToolbarOverflow() {
       const triggerFocused = !!active && !!slot.current?.contains(active)
       const elements = fitToolbar(element)
       if (active && elements.some(item => item.contains(active))) refocus.current = 'trigger'
-      else if (triggerFocused && elements.length === 0 && previous.length) refocus.current = previous.at(-1)
+      else if (triggerFocused && elements.length === 0 && previous.length) refocus.current = previous
       previous = elements
       const items = elements.map(overflowMenuItem), signature = signatureOf(items)
       setFolded(last => {
@@ -145,8 +147,14 @@ export default function ToolbarOverflow() {
     const target = refocus.current
     if (!target) return
     refocus.current = undefined
-    const element = target === 'trigger' ? slot.current?.querySelector<HTMLElement>(':scope > button') : target.querySelector<HTMLElement>('input') ?? target
-    element?.focus({ preventScroll: true })
+    if (target === 'trigger') { slot.current?.querySelector<HTMLElement>(':scope > button')?.focus({ preventScroll: true }); return }
+    // The action just chosen may have removed or disabled the buttons that unfolded: take the last one that can still be
+    // focused, else the toolbar's last enabled control.
+    const focusable = (element: HTMLElement) => element.isConnected && !element.closest('[data-overflowed], [hidden]') && !element.matches(':disabled')
+    const controls = target.map(item => item.querySelector<HTMLElement>('input') ?? item)
+    const toolbar = slot.current?.parentElement?.closest<HTMLElement>('[role="toolbar"], [data-overflow-toolbar]')
+    const fallback = toolbar ? [...toolbar.querySelectorAll<HTMLElement>('button, input, select')] : []
+    ;[...controls, ...fallback].findLast(focusable)?.focus({ preventScroll: true })
   }, [folded])
   return <span ref={slot} className="ssis-toolbar-overflow" data-overflow-trigger="">
     <CanvasSelectionOverflow selectionKey={`overflow:${folded.generation}`} items={folded.items} />

@@ -124,6 +124,21 @@ describe('SSIS toolbar overflow menu', () => {
     expect(entry().getAttribute('aria-checked')).toBe('true')
     await unmount()
   })
+  // Choosing a folded Delete Handler removes it, the row fits again and More actions goes away while it holds focus;
+  // focus went to the removed button, so it fell to the page.
+  it('keeps focus in the toolbar when the chosen item removes itself', async () => {
+    const { createElement } = await import('react')
+    const { act, more, unmount } = await mount((on, flip) => on
+      ? createElement('button', { type: 'button', 'aria-label': 'Create Handler' }, 'Create')
+      : createElement('button', { type: 'button', 'data-overflow-item': '', 'aria-label': 'Delete Handler', onClick: flip }, 'Delete'))
+    await act(async () => { more().click() })
+    await act(async () => { document.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click() })
+    expect(more()).toBeNull()
+    // React reuses the folded button's node for Create; it must not stay folded.
+    expect(document.querySelector('[data-overflowed]')).toBeNull()
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Create Handler')
+    await unmount()
+  })
 })
 
 describe('SSIS toolbar overflow item ids', () => {

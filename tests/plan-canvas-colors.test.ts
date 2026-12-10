@@ -25,4 +25,11 @@ describe('plan canvas colours', () => {
     const theme = { ...resolveBuiltin('dark').colors, 'panel.background': '#16181dcc' }
     expect(() => planCanvasColors(theme)).not.toThrow()
   })
+
+  // Pixi multiplies a colour's own alpha into the fill, so a translucent card would show the dimmed card beneath.
+  it('draws cards opaque when the theme fill is translucent', () => {
+    const dark = resolveBuiltin('dark').colors
+    const theme = { ...dark, 'input.background': dark['panel.background']!, 'list.hoverBackground': '#ffffff1a' }
+    expect(planCanvasColors(theme).card).toMatch(/^#[0-9a-f]{6}$/i)
+  })
 })

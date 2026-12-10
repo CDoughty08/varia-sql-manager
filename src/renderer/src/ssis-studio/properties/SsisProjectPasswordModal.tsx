@@ -1,5 +1,5 @@
 // Write-only password prompt when upgrading an unencrypted SSIS project's ProtectionLevel to a password-encrypted mode.
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ssisStudioLimits, type SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
 import { focusToReturn, returnFocusTo } from '../../core/focus'
@@ -38,6 +38,7 @@ export default function SsisProjectPasswordModal({
   const [rememberInVault, setRememberInVault] = useState(false)
   const [localError, setLocalError] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
+  const fieldId = useId()
   const returnFocusRef = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
@@ -136,9 +137,10 @@ export default function SsisProjectPasswordModal({
           Changing <strong>{projectName}</strong> to <code>{nextProtectionLevel}</code> will re-encrypt and update the project,
           {' '}{packageCount} {packageCount === 1 ? 'package' : 'packages'}, and {connectionCount} {connectionCount === 1 ? 'connection manager' : 'connection managers'} atomically.
         </p>
-        <label className="ssis-field">
-          <span className="ssis-field-label">Encryption password</span>
+        <div className="ssis-form-field">
+          <label htmlFor={`${fieldId}-password`}>Encryption password</label>
           <input
+            id={`${fieldId}-password`}
             ref={inputRef}
             type="password"
             className="ui-field"
@@ -151,10 +153,11 @@ export default function SsisProjectPasswordModal({
               if (localError) setLocalError('')
             }}
           />
-        </label>
-        <label className="ssis-field">
-          <span className="ssis-field-label">Confirm password</span>
+        </div>
+        <div className="ssis-form-field">
+          <label htmlFor={`${fieldId}-confirm`}>Confirm password</label>
           <input
+            id={`${fieldId}-confirm`}
             type="password"
             className="ui-field"
             autoComplete="new-password"
@@ -166,7 +169,7 @@ export default function SsisProjectPasswordModal({
               if (localError) setLocalError('')
             }}
           />
-        </label>
+        </div>
         <label className="ssis-checkbox-row">
           <input
             type="checkbox"

@@ -4001,8 +4001,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Only the caption's first line gives way to the chart button (a float as wide as the button reaches into the caption,
    one line high), so a word that cannot break ("Requests/sec") has the caption's whole width on the lines below, with
    room to spare in wider fonts (Linux's DejaVu Sans) in the narrowest row of eight. SSMS's name wraps (to three lines at
-   most) rather than being cut; the secondary figures keep to one line, whole in the tile's tooltip and name, so the tiles
-   stay short. */
+   most) rather than being cut; the secondary figures keep to one line, whole in the tile's tooltip and name. */
 /* Every caption also reserves two lines, so a caption that wraps to two leaves its tile's value in line with its
    neighbours'; the tone icon keeps to the first line. */
 .activity-tile .tile-caption-text { display: -webkit-box; overflow: hidden; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 3; min-height: calc(2 * var(--varia-line-xs)); }
@@ -6487,8 +6486,6 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-modal-heading-icon { display: grid; place-items: center; color: var(--varia-focusBorder); flex: none; }
 .ssis-modal-body { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: var(--varia-space-3); padding: var(--varia-space-3) var(--varia-space-4); overflow-y: auto; }
 .ssis-modal-body code { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
-.ssis-field { display: flex; flex-direction: column; gap: var(--varia-space-1); }
-.ssis-field-label { font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); font-weight: 600; }
 .ssis-field-hint { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); }
 .ssis-modal-error { display: flex; align-items: flex-start; gap: var(--varia-space-2); padding: var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); }
 .ssis-field-error { margin: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-errorForeground); }
