@@ -12,6 +12,7 @@ import {
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import PaneMenuButton from '../PaneMenuButton'
+import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import {
   VariablesSessionStore,
   type EditableVariableRow
@@ -68,6 +69,7 @@ export default function VariablesDock({
   const workbench = useOptionalWorkbench()
   const evalSeqByRowRef = useRef<Map<string, number>>(new Map())
   const activePackageRef = useRef(packageId)
+  const barRef = useRef<HTMLDivElement | null>(null)
   activePackageRef.current = packageId
   const loadVariablesRef = useRef(loadVariables)
   loadVariablesRef.current = loadVariables
@@ -333,7 +335,7 @@ export default function VariablesDock({
   }, [filter, showSystem, snapshot])
 
   return <section className="ssis-variables-dock" aria-label={`Package Variables — ${packageName}`}>
-    <div className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
+    <div ref={barRef} className="ssis-dock-bar" role="toolbar" aria-label="Package Variables toolbar">
       <div className="ssis-dock-title-group">
         <Icon name="ssis-expression" />
         <strong className="ssis-dock-title">Package Variables</strong>
@@ -370,7 +372,7 @@ export default function VariablesDock({
         />
       </div>
 
-      <label className="ssis-sys-toggle">
+      <label {...overflowItem} className="ssis-sys-toggle">
         <input
           type="checkbox"
           aria-label="Show System variables"
@@ -382,7 +384,7 @@ export default function VariablesDock({
 
       <div className="ssis-toolbar-grow" />
 
-      <button type="button" className="ui-button" data-control-variant="secondary" disabled={loading || saving || scopes.length === 0} onClick={addVariable}>
+      <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" disabled={loading || saving || scopes.length === 0} onClick={addVariable}>
         <Icon name="add" />
         <span>Add Variable</span>
       </button>
@@ -396,9 +398,10 @@ export default function VariablesDock({
         <Icon name="save" />
         <span>{saving ? 'Saving…' : dirty ? 'Save' : 'Saved'}</span>
       </button>
-      <button type="button" className="ui-button icon-button" title="Reload variables" aria-label="Reload package variables" disabled={loading || saving} onClick={() => { void handleReloadClick() }}>
+      <button type="button" {...overflowItem} className="ui-button icon-button" title="Reload variables" aria-label="Reload package variables" disabled={loading || saving} onClick={() => { void handleReloadClick() }}>
         <Icon name="refresh" />
       </button>
+      <ToolbarOverflow bar={barRef} />
       {onClose && <button type="button" className="ui-button icon-button" title="Close Variables dock" aria-label="Close Variables" disabled={saving} onClick={onClose}>
         <Icon name="close" />
       </button>}

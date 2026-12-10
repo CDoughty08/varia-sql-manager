@@ -8,9 +8,12 @@ import Icon from '../../Icon'
 export interface SelectionOverflowItem {
   readonly id: string
   readonly label: string
-  readonly icon: IconId
+  /** Omitted, the item keeps an empty icon slot so its label lines up with the others. */
+  readonly icon?: IconId
   readonly disabled?: boolean
   readonly title?: string
+  /** Set for a toggle: the item shows as a checkable menu item in this state. */
+  readonly checked?: boolean
   readonly onSelect: () => void
 }
 
@@ -118,7 +121,7 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
 
   useEffect(() => {
     if (!open) return
-    const first = menuRef.current?.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')
+    const first = menuRef.current?.querySelector<HTMLButtonElement>('button:is([role="menuitem"], [role="menuitemcheckbox"]):not(:disabled)')
     ;(first ?? menuRef.current)?.focus({ preventScroll: true })
   }, [open])
 
@@ -201,7 +204,7 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
             return
           }
           if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
-          const buttons = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') ?? [])]
+          const buttons = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('button:is([role="menuitem"], [role="menuitemcheckbox"]):not(:disabled)') ?? [])]
           if (buttons.length === 0) return
           event.preventDefault()
           event.stopPropagation()
@@ -218,7 +221,8 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
         {items.map(item => <button
           key={item.id}
           type="button"
-          role="menuitem"
+          role={item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+          aria-checked={item.checked}
           className="ssis-selection-overflow-item"
           disabled={item.disabled}
           title={item.title}
@@ -227,8 +231,9 @@ export default function CanvasSelectionOverflow({ selectionKey, items }: CanvasS
             item.onSelect()
           }}
         >
-          <Icon name={item.icon} />
+          {item.icon ? <Icon name={item.icon} /> : <span className="ssis-selection-overflow-icon-slot" aria-hidden="true" />}
           <span>{item.label}</span>
+          {item.checked && <Icon name="check" className="ssis-selection-overflow-check" />}
         </button>)}
       </div>,
       portalHost

@@ -81,16 +81,17 @@ export default function PackageNameModal({
     onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose() }}
     onKeyDown={event => { if (event.key === 'Escape' && !busy) onClose() }}
   >
-    <div
-      className="modal-card ssis-modal"
+    <form
+      className="connection-modal ssis-modal"
       role="dialog"
       aria-modal="true"
       aria-labelledby="ssis-pkg-modal-title"
       data-ssis-package-name-modal=""
+      onSubmit={handleSubmit}
     >
-      <div className="modal-header">
-        <div className="modal-title-row">
-          <Icon name="ssis-package" />
+      <div className="connection-heading">
+        <div className="ssis-modal-heading-group">
+          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="ssis-package" /></span>
           <h2 id="ssis-pkg-modal-title">
             {mode === 'create' ? 'New SSIS Package' : 'Rename SSIS Package'}
           </h2>
@@ -99,8 +100,8 @@ export default function PackageNameModal({
           <Icon name="close" />
         </button>
       </div>
-      <form className="ssis-modal-body" onSubmit={handleSubmit}>
-        <p className="ssis-modal-intro">
+      <div className="connection-scroll ssis-modal-body">
+        <p className="field-note">
           {mode === 'create'
             ? <>Create a new <code>.dtsx</code> package in <strong>{projectName}</strong>.</>
             : <>Rename package in <strong>{projectName}</strong> and update <code>.dtproj</code>.</>}
@@ -110,7 +111,7 @@ export default function PackageNameModal({
           <input
             ref={inputRef}
             type="text"
-            className="ui-input"
+            className="ui-field"
             value={value}
             maxLength={128}
             placeholder="LoadCustomers"
@@ -126,15 +127,16 @@ export default function PackageNameModal({
           <Icon name="warning" />
           <span>{displayError}</span>
         </div>}
-        <div className="modal-footer">
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="ui-button primary" disabled={busy}>
-            {mode === 'create' ? 'Create Package' : 'Rename Package'}
-          </button>
-        </div>
-      </form>
-    </div>
+      </div>
+      <div className="connection-footer dialog-footer">
+        <span />
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onClose}>
+          Cancel
+        </button>
+        <button type="submit" className="ui-button primary" disabled={busy}>
+          {mode === 'create' ? 'Create Package' : 'Rename Package'}
+        </button>
+      </div>
+    </form>
   </div>
 }

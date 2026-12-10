@@ -230,15 +230,15 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
       onKeyDown={event => { if (event.key === 'Escape' && !busy) ssisStudio.closeDeleteConfirmModal() }}
     >
       <div
-        className="modal-card ssis-modal"
+        className="connection-modal ssis-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="ssis-del-confirm-title"
         data-ssis-delete-confirm-modal=""
       >
-        <div className="modal-header">
-          <div className="modal-title-row">
-            <Icon name="trash" />
+        <div className="connection-heading">
+          <div className="ssis-modal-heading-group">
+            <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="trash" /></span>
             <h2 id="ssis-del-confirm-title">
               {deleteConfirmModal.kind === 'package' ? 'Delete SSIS Package' : 'Delete Connection Manager'}
             </h2>
@@ -247,20 +247,21 @@ export default function SsisStudioModals({ liveConnections }: SsisStudioModalsPr
             <Icon name="close" />
           </button>
         </div>
-        <div className="ssis-modal-body">
-          <p className="ssis-modal-intro">
+        <div className="connection-scroll ssis-modal-body">
+          <p className="field-note">
             {deleteConfirmModal.kind === 'package'
               ? <>Delete <strong>{deleteConfirmModal.name}</strong> from disk and remove it from the project? This permanently removes the <code>.dtsx</code> file and any <code>.varia</code> layout sidecar.</>
               : <>Delete connection manager <strong>{deleteConfirmModal.name}</strong> from the project?</>}
           </p>
-          <div className="modal-footer">
-            <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => ssisStudio.closeDeleteConfirmModal()}>
-              Cancel
-            </button>
-            <button type="button" className="ui-button ssis-cm-danger-btn" disabled={busy} onClick={() => { void ssisStudio.confirmDeleteModal() }}>
-              Delete
-            </button>
-          </div>
+        </div>
+        <div className="connection-footer dialog-footer">
+          <span />
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => ssisStudio.closeDeleteConfirmModal()}>
+            Cancel
+          </button>
+          <button type="button" className="ui-button ssis-cm-danger-btn" disabled={busy} onClick={() => { void ssisStudio.confirmDeleteModal() }}>
+            Delete
+          </button>
         </div>
       </div>
     </div>}

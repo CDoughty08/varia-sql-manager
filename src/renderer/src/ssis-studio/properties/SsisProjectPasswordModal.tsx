@@ -115,23 +115,24 @@ export default function SsisProjectPasswordModal({
     onMouseDown={event => { if (event.target === event.currentTarget && !busy) handleClose() }}
     onKeyDown={handleKeyDown}
   >
-    <div
-      className="modal-card ssis-modal"
+    <form
+      className="connection-modal ssis-modal"
       role="dialog"
       aria-modal="true"
       aria-labelledby="ssis-proj-pwd-title"
+      onSubmit={handleSubmit}
     >
-      <div className="modal-header">
-        <div className="modal-title-row">
-          <Icon name="lock" />
+      <div className="connection-heading">
+        <div className="ssis-modal-heading-group">
+          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="lock" /></span>
           <h2 id="ssis-proj-pwd-title">Set Project Encryption Password</h2>
         </div>
         <button type="button" className="ui-button icon-button" aria-label="Close dialog" disabled={busy} onClick={handleClose}>
           <Icon name="close" />
         </button>
       </div>
-      <form className="ssis-modal-body" onSubmit={handleSubmit}>
-        <p className="ssis-modal-intro">
+      <div className="connection-scroll ssis-modal-body">
+        <p className="field-note">
           Changing <strong>{projectName}</strong> to <code>{nextProtectionLevel}</code> will re-encrypt and update the project,
           {' '}{packageCount} {packageCount === 1 ? 'package' : 'packages'}, and {connectionCount} {connectionCount === 1 ? 'connection manager' : 'connection managers'} atomically.
         </p>
@@ -140,7 +141,7 @@ export default function SsisProjectPasswordModal({
           <input
             ref={inputRef}
             type="password"
-            className="ui-input"
+            className="ui-field"
             autoComplete="new-password"
             maxLength={ssisStudioLimits.maxPasswordChars}
             value={password}
@@ -155,7 +156,7 @@ export default function SsisProjectPasswordModal({
           <span className="ssis-field-label">Confirm password</span>
           <input
             type="password"
-            className="ui-input"
+            className="ui-field"
             autoComplete="new-password"
             maxLength={ssisStudioLimits.maxPasswordChars}
             value={confirm}
@@ -180,16 +181,17 @@ export default function SsisProjectPasswordModal({
           </span>
         </label>
         {displayError && <p className="ssis-field-error" role="alert">{displayError}</p>}
-        <div className="modal-actions">
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={handleClose}>
-            Cancel
-          </button>
-          <button type="submit" className="ui-button primary" disabled={busy}>
-            <Icon name="lock" />
-            <span>{busy ? 'Encrypting…' : 'Encrypt & Save'}</span>
-          </button>
-        </div>
-      </form>
-    </div>
+      </div>
+      <div className="connection-footer dialog-footer">
+        <span />
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={handleClose}>
+          Cancel
+        </button>
+        <button type="submit" className="ui-button primary" disabled={busy}>
+          <Icon name="lock" />
+          <span>{busy ? 'Encrypting…' : 'Encrypt & Save'}</span>
+        </button>
+      </div>
+    </form>
   </div>, portalHost)
 }

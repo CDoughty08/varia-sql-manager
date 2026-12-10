@@ -1,6 +1,6 @@
 // Event Handlers sub-tab: executable target picker, event type picker (OnError, etc.),
 // and full reuse of SsisCanvasEngine + ControlFlowGraph + Minimap + Toolbox (PR 3A).
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ssisStandardEventTypes,
   type SsisCanvasLayoutDto,
@@ -10,6 +10,7 @@ import {
 } from '../../../../shared/ssis-studio/graph'
 import type { SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
 import Icon from '../../Icon'
+import ToolbarOverflow, { overflowItem } from '../ToolbarOverflow'
 import type { Camera } from '../../plans/geometry'
 import { listEventHandlerTargets, type DragReparentTarget, type Point } from './ControlFlowGraph'
 import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
@@ -127,13 +128,14 @@ export default function EventHandlersView({
     return emptyCanvasLayout
   }, [eventHandlerLayouts, handlerScopeKey, activeHandler])
   // M-02: Once an Event Handler canvas has mounted, keep its PixiJS WebGL context alive across handler dropdown switches.
+  const barRef = useRef<HTMLDivElement | null>(null)
   const [canvasEverMounted, setCanvasEverMounted] = useState(!!activeHandler)
   useEffect(() => {
     if (activeHandler && !canvasEverMounted) setCanvasEverMounted(true)
   }, [activeHandler, canvasEverMounted])
 
   return <div className="ssis-eh-view">
-    <div className="ssis-eh-bar" role="toolbar" aria-label="Event handler scope">
+    <div ref={barRef} className="ssis-eh-bar" role="toolbar" aria-label="Event handler scope">
       <label className="ssis-eh-field">
         <span>Executable</span>
         <select
@@ -167,6 +169,7 @@ export default function EventHandlersView({
         </span>
         <button
           type="button"
+          {...overflowItem}
           className="ui-button ssis-eh-delete"
           data-control-variant="secondary"
           title={`Delete ${selectedEventName} event handler`}
@@ -183,6 +186,7 @@ export default function EventHandlersView({
         <Icon name="add" />
         <span>Create {selectedEventName} Handler</span>
       </button>}
+      <ToolbarOverflow bar={barRef} />
     </div>
 
     {(activeHandler || canvasEverMounted) && <div
