@@ -87,6 +87,7 @@ import AttachDebuggerBanner from '../AttachDebuggerBanner'
 import ConnectionManagersTray from '../ConnectionManagersTray'
 import DataViewerPanel from '../DataViewerPanel'
 import RunBar, { ExecutionOutputDock, type ExecutionDockTab } from '../RunBar'
+import ToolbarOverflow, { overflowItem } from '../ToolbarOverflow'
 import PortabilityDrawer from '../PortabilityDrawer'
 import type { ExecutionOutputKnownNode } from '../ExecutionOutputLog'
 import SsisPerfImportModal from '../SsisPerfImportModal'
@@ -3297,14 +3298,15 @@ export default function PackageDesignerTab({
       <span className="ssis-bar-sep" aria-hidden="true" />
 
       {subTab !== 'dataFlow' && <>
-        <button type="button" className="ui-button icon-button" title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!canUndo} onClick={handleUndo}>
+        <button type="button" {...overflowItem} className="ui-button icon-button" title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!canUndo} onClick={handleUndo}>
           <Icon name="discard" />
         </button>
-        <button type="button" className="ui-button icon-button" title="Redo (Ctrl+Y)" aria-label="Redo" disabled={!canRedo} onClick={handleRedo}>
+        <button type="button" {...overflowItem} className="ui-button icon-button" title="Redo (Ctrl+Y)" aria-label="Redo" disabled={!canRedo} onClick={handleRedo}>
           <Icon name="redo" />
         </button>
         <button
           type="button"
+          {...overflowItem}
           className="ui-button icon-button"
           title="Delete Selected (Del)"
           aria-label="Delete Selected"
@@ -3314,12 +3316,13 @@ export default function PackageDesignerTab({
           <Icon name="trash" />
         </button>
         <span className="ssis-bar-sep" aria-hidden="true" />
-        <button type="button" className="ui-button" data-control-variant="secondary" title="Auto-Layout (writes only to .varia.json)" onClick={handleAutoLayout}>
+        <button type="button" {...overflowItem} className="ui-button" data-control-variant="secondary" title="Auto-Layout (writes only to .varia.json)" onClick={handleAutoLayout}>
           <Icon name="layout" />
           <span>Auto-Layout</span>
         </button>
         <button
           type="button"
+          {...overflowItem}
           className={`ui-button icon-button${showToolbox ? ' is-active' : ''}`}
           title="Toggle SSIS Toolbox"
           aria-label="Toggle SSIS Toolbox"
@@ -3330,6 +3333,7 @@ export default function PackageDesignerTab({
         </button>
         <button
           type="button"
+          {...overflowItem}
           className={`ui-button icon-button${showMinimap ? ' is-active' : ''}`}
           title="Toggle Minimap"
           aria-label="Toggle Minimap"
@@ -3344,6 +3348,7 @@ export default function PackageDesignerTab({
 
       <button
         type="button"
+        {...overflowItem}
         className={`ui-button icon-button${propertiesOpen ? ' is-active' : ''}`}
         aria-pressed={propertiesOpen}
         aria-label="Toggle Properties"
@@ -3358,6 +3363,7 @@ export default function PackageDesignerTab({
 
       <button
         type="button"
+        {...overflowItem}
         className={`ui-button${dataViewerOpen ? ' is-pressed' : ''}`}
         data-control-variant="secondary"
         aria-pressed={dataViewerOpen}
@@ -3389,6 +3395,7 @@ export default function PackageDesignerTab({
         <Icon name="save" />
         <span>{saving ? 'Saving…' : 'Save'}</span>
       </button>
+      <ToolbarOverflow />
     </div>
 
     {/* PR 5B + PR 7G Calm Pro Local Execution Bar (Run Package, Run Selected (N), Validate Package, Pause at Start, Stop, Problems, Output dock) */}

@@ -2,6 +2,8 @@ import type { PlanNode } from '../../../shared/plans'
 import type { SvgIconId } from '../../../shared/icons'
 import { estimatedTotalRows, formatPlanMetric } from './diagnostics'
 import type { SourceStatement } from './sources'
+import type { CanvasColors } from './PlanCanvas'
+import { contrast, hexColor, composite, opaqueHex } from '../../../shared/theme/color'
 
 export function operatorIcon(operator: string, logical = ''): SvgIconId {
   if (/aggregate/i.test(operator + ' ' + logical)) return 'plan-aggregate'
@@ -46,4 +48,19 @@ export function revealAncestors(id: string, parents: ReadonlyMap<string, string 
   let parent = parents.get(id)
   while (parent && !visited.has(parent)) { visited.add(parent); next.delete(parent); parent = parents.get(parent) }
   return next
+}
+
+/**
+ * The plan canvas's colours from the theme. Operator cards take the input colours, unless the input fill is next to
+ * indistinguishable from the canvas (Light: both white), when they take the hover fill so they stay visible, mostly at
+ * low zoom, where cards are drawn without outlines.
+ */
+export function planCanvasColors(colors: Readonly<Record<string, string>>): CanvasColors {
+  const background = colors['panel.background']!, input = colors['input.background']!
+  // A custom theme may make the panel or the fills translucent; editor.background is always opaque, so it is the surface
+  // beneath. The card is flattened onto it because the canvas draws matched cards over dimmed ones and must hide them.
+  const surface = composite(hexColor(background), hexColor(colors['editor.background']!))
+  const fill = contrast(hexColor(input), surface) < 1.03 ? colors['list.hoverBackground']! : input
+  const card = opaqueHex(composite(hexColor(fill), surface))
+  return { background, card, text: colors.foreground!, muted: colors.descriptionForeground!, border: colors['panel.border']!, accent: colors.focusBorder!, warning: colors.warningForeground! }
 }

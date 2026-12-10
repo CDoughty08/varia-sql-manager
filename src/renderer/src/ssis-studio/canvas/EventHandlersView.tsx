@@ -10,6 +10,7 @@ import {
 } from '../../../../shared/ssis-studio/graph'
 import type { SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
 import Icon from '../../Icon'
+import ToolbarOverflow, { overflowItem } from '../ToolbarOverflow'
 import type { Camera } from '../../plans/geometry'
 import { listEventHandlerTargets, type DragReparentTarget, type Point } from './ControlFlowGraph'
 import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
@@ -167,6 +168,7 @@ export default function EventHandlersView({
         </span>
         <button
           type="button"
+          {...overflowItem}
           className="ui-button ssis-eh-delete"
           data-control-variant="secondary"
           title={`Delete ${selectedEventName} event handler`}
@@ -183,6 +185,7 @@ export default function EventHandlersView({
         <Icon name="add" />
         <span>Create {selectedEventName} Handler</span>
       </button>}
+      <ToolbarOverflow />
     </div>
 
     {(activeHandler || canvasEverMounted) && <div

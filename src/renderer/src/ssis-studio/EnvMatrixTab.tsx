@@ -17,6 +17,7 @@ import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
+import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import { trapFocus } from '../trap-focus'
 import TrustBanner from './TrustBanner'
 import { EnvMatrixSessionStore } from './env-matrix/EnvMatrixSessionStore'
@@ -1342,7 +1343,7 @@ export default function EnvMatrixTab({
 
       <span className="ssis-toolbar-sep" aria-hidden="true" />
 
-      <label className="ssis-sys-toggle">
+      <label {...overflowItem} className="ssis-sys-toggle">
         <input
           type="checkbox"
           checked={includePackageParams}
@@ -1358,6 +1359,7 @@ export default function EnvMatrixTab({
 
       <button
         type="button"
+        {...overflowItem}
         className="ui-button icon-button"
         title="Refresh all server columns"
         aria-label="Refresh SSISDB Environment Matrix"
@@ -1367,10 +1369,10 @@ export default function EnvMatrixTab({
         <Icon name={loading ? 'loading' : 'refresh'} spin={loading} />
       </button>
 
-      {mergedMatrix && <button type="button" className="ui-button ssis-mini-btn" data-control-variant="secondary" onClick={selectAllSyncableIssues}>
+      {mergedMatrix && <button type="button" {...overflowItem} className="ui-button ssis-mini-btn" data-control-variant="secondary" onClick={selectAllSyncableIssues}>
         Select Syncable
       </button>}
-      {queuedList.length > 0 && <button type="button" className="ui-button ssis-mini-btn" data-control-variant="secondary" onClick={() => { activeStore.get(projectId)?.draftOverrides.clear(); setQueuedMap({}) }}>
+      {queuedList.length > 0 && <button type="button" {...overflowItem} className="ui-button ssis-mini-btn" data-control-variant="secondary" onClick={() => { activeStore.get(projectId)?.draftOverrides.clear(); setQueuedMap({}) }}>
         Clear ({queuedList.length})
       </button>}
 
@@ -1378,6 +1380,7 @@ export default function EnvMatrixTab({
 
       <button
         type="button"
+        {...overflowItem}
         className="ui-button"
         data-control-variant="secondary"
         disabled={scripting || totalQueuedOperations === 0}
@@ -1396,6 +1399,7 @@ export default function EnvMatrixTab({
         <Icon name={applying ? 'loading' : 'sync'} spin={applying} />
         <span>Apply Sync{queuedList.length > 0 ? ` (${queuedList.length})` : ''}…</span>
       </button>
+      <ToolbarOverflow />
     </div>
 
     {pickerOpen && sqlConnections.length > 0 && <div className="ssis-env-picker-bar" role="region" aria-label="Add Server and Environment column">

@@ -1,0 +1,121 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import { dialogWindowKinds } from '../src/shared/popouts'
+import { densities, windowControls } from '../src/shared/theme/metrics'
+
+const css = readFileSync(new URL('../src/renderer/src/styles.css', import.meta.url), 'utf8')
+/** The declarations of the one top-level rule whose selector is exactly `selector`. */
+function rule(selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const matches = [...css.matchAll(new RegExp(`^${escaped} \\{([^}]*)\\}`, 'gm'))]
+  expect(matches, selector).toHaveLength(1)
+  return matches[0][1]
+}
+
+describe('UI alignment', () => {
+  // The global button rule rounds corners; a window button's hover fill must reach its edges as the OS's do.
+  it('fills the whole dialog window button on hover', () => {
+    for (const selector of ['.dialog-window-close', '.dialog-window-control']) expect(rule(selector)).toMatch(/border-radius: 0;/)
+  })
+
+  // An overlay as tall as the header covers the title bar's bottom border under the native window buttons.
+  it('keeps the title bar border under the window-controls overlay', () => {
+    for (const density of Object.keys(densities) as (keyof typeof densities)[]) expect(windowControls(density).overlayHeight).toBe(densities[density].header - 1)
+    expect(rule('.title-bar[data-overlay="true"]')).toContain('height: calc(env(titlebar-area-height, calc(var(--varia-header) - 1px)) + 1px);')
+  })
+
+  // Without a line height the label's box is 15 px and lands on a half pixel, a pixel and a half below the status dot.
+  it('centres the SSIS run status label on its dot', () => {
+    expect(rule('.ssis-run-status-chip')).toContain('line-height: var(--varia-line-xs);')
+  })
+
+  // The same half-pixel drop moved every SSIS pill's and tree tag's text below centre.
+  it('centres SSIS pill and tree tag labels', () => {
+    for (const selector of ['.ssis-pill', '.ssis-tree-tag']) expect(rule(selector)).toContain('line-height: var(--varia-line-xs);')
+  })
+
+  // A placeholder or value wider than its field ended mid-letter (SSIS search boxes, the Shortcuts search, New Database paths).
+  it('ends overflowing input text with an ellipsis', () => {
+    expect(rule('input')).toContain('text-overflow: ellipsis;')
+  })
+
+  // Rules that stretch a row's spans (its message) also stretched the icon span, pushing the message away from it.
+  it('keeps icons at their own size in rows that stretch spans', () => {
+    expect(rule('.codicon[data-icon]')).toContain('flex: none;')
+  })
+
+  // The file group sets gap: 0 for its dot separators, so the group separator touched "CRLF".
+  it('spaces the status bar file group from its separator', () => {
+    expect(rule('.editor-status-group.editor-status-file::before')).toContain('margin-right: var(--varia-space-2);')
+  })
+
+  // Three lines of description at its line height need 88 px; 72 px clipped the third.
+  it('fits three description lines in Options', () => {
+    expect(rule('.options-description')).toContain('height: 88px;')
+  })
+
+  it('centres SSIS portability pill text', () => {
+    for (const selector of ['.ssis-port-target-chip', '.ssis-port-tier-pill', '.ssis-port-hybrid-pill', '.ssis-port-card-hdr']) expect(rule(selector), selector).toContain('line-height: var(--varia-line-xs);')
+  })
+
+  // display: flex took the cell out of the table row, offsetting its text and its selection fill.
+  it('keeps the Shortcuts source column a table cell', () => {
+    expect(css).not.toMatch(/^\.shortcuts-source-cell \{/m)
+    expect(rule('.shortcuts-source')).toContain('vertical-align: middle;')
+  })
+
+  it('ends a clipped plan statement with an ellipsis', () => {
+    expect(rule('.plan-tools select')).toContain('text-overflow: ellipsis;')
+  })
+
+  // A filled 5 px bar read as a heavy slab beside the 1 px dock sashes.
+  it('draws stacked-results and designer splitters as a line at rest', () => {
+    for (const selector of ['.rs-splitter', '.table-designer-splitter']) expect(rule(selector), selector).toContain('background: var(--splitter-line);')
+    expect(rule('.rs-splitter, .table-designer-splitter')).toContain('center / 100% 1px no-repeat')
+  })
+
+  // At 460 px the About window cut off Copy Version Details and the Version details line.
+  it('makes the About window tall enough for its content', () => {
+    expect(dialogWindowKinds.about.height).toBeGreaterThanOrEqual(530)
+  })
+
+  // Buttons default to nowrap, so the target's description widened the menu and drew a horizontal scrollbar.
+  it('wraps Execution Target descriptions inside the menu', () => {
+    expect(rule('.ssis-port-target-option')).toContain('white-space: normal;')
+    expect(rule('.ssis-port-target-menu')).toContain('overflow-x: hidden;')
+  })
+
+  it('lays property-grid Options pages out like the form pages', () => {
+    expect(rule('.options-dialog .options-list')).toContain('padding: 0 20px 18px;')
+    expect(rule('.options-dialog .options-list .options-category')).toContain('border-bottom: 1px solid var(--varia-dialog-separatorBackground);')
+    expect(rule('.options-dialog .options-list .options-row')).toContain('min(268px, 44%)')
+  })
+
+  // A title that wrapped pushed its tile's value, or its card's description, below its neighbours'.
+  it('reserves two lines for tile captions and start card titles', () => {
+    expect(rule('.activity-tile .tile-caption-text')).toContain('min-height: calc(2 * var(--varia-line-xs));')
+    expect(rule('.activity-tile .tile-caption')).toContain('align-items: flex-start;')
+    // A long path in an SSIS dialog's error or intro must wrap, not scroll the dialog sideways.
+    for (const selector of ['.connect-error', '.ssis-modal-body .field-note']) expect(rule(selector)).toContain('overflow-wrap: anywhere;')
+    expect(rule('.ssis-start-card-title')).toContain('min-height: calc(2 * var(--varia-line-md));')
+  })
+
+  it('hides toolbar buttons folded into a More actions menu', () => {
+    expect(rule('[data-overflowed]')).toContain('display: none !important;')
+  })
+})
+
+// Three SSIS dialogs used class names no stylesheet defines, so they drew unstyled.
+describe('SSIS dialog classes', () => {
+  const files = ['PackageNameModal.tsx', 'SsisStudioModals.tsx', 'properties/SsisProjectPasswordModal.tsx']
+  it.each(files)('%s uses only defined classes', file => {
+    const source = readFileSync(new URL(`../src/renderer/src/ssis-studio/${file}`, import.meta.url), 'utf8')
+    // Literal class names, and the literal parts of template-literal ones (`${...}` parts are dropped).
+    const literal = [...source.matchAll(/className="([^"]+)"/g)].map(match => match[1])
+    const template = [...source.matchAll(/className=\{`([^`]*)`\}/g)].map(match => match[1].replace(/\$\{[^}]*\}/g, ' '))
+    const classes = new Set([...literal, ...template].flatMap(text => text.split(/\s+/)).filter(Boolean))
+    const missing = [...classes].filter(name => !new RegExp(`\\.${name.replace(/[-]/g, '\\-')}(?![\\w-])`).test(css))
+    expect(missing).toEqual([])
+  })
+})
+

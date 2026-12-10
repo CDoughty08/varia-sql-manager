@@ -21,6 +21,7 @@ import ResizableDock from '../kit/ResizableDock'
 import type { DockLayoutControl } from './layout/useFlexPanes'
 import Icon from '../Icon'
 import ProblemsPanel from './ProblemsPanel'
+import ToolbarOverflow, { overflowItem } from './ToolbarOverflow'
 import ExecutionTimelineDock from './ExecutionTimelineDock'
 import ExecutionOutputLog, {
   formatLogTime,
@@ -372,6 +373,7 @@ export default function RunBar({
 
     {onValidatePackage && <button
       type="button"
+      {...overflowItem}
       className="ui-button ssis-run-btn ssis-validate-btn ssis-run-compactable-md"
       data-control-variant="secondary"
       disabled={validateBlocked}
@@ -385,6 +387,7 @@ export default function RunBar({
 
     <button
       type="button"
+      {...overflowItem}
       className={`ui-button ssis-run-btn ssis-run-compactable-md${pauseAtStart ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={pauseAtStart}
@@ -610,6 +613,7 @@ export default function RunBar({
 
     {onToggleHeatMap && <button
       type="button"
+      {...overflowItem}
       className={`ui-button ssis-run-btn ssis-heatmap-pill ssis-run-compactable-md${heatMapEnabled ? (hasPerfMetrics ? ' is-pressed is-heat-active' : ' is-pressed') : ''}`}
       data-control-variant="secondary"
       aria-pressed={heatMapEnabled}
@@ -628,6 +632,7 @@ export default function RunBar({
 
     {onOpenImportSsisDb && <button
       type="button"
+      {...overflowItem}
       className="ui-button ssis-run-btn ssis-run-compactable"
       data-control-variant="secondary"
       aria-label="Import SSISDB Run"
@@ -640,6 +645,7 @@ export default function RunBar({
 
     {onToggleTimeline && <button
       type="button"
+      {...overflowItem}
       className={`ui-button ssis-run-btn ssis-run-compactable-md${timelineOpen ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={timelineOpen}
@@ -653,6 +659,7 @@ export default function RunBar({
 
     {onToggleProblems && <button
       type="button"
+      {...overflowItem}
       className={`ui-button ssis-run-btn ssis-run-compactable${problemsOpen ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={problemsOpen}
@@ -669,6 +676,7 @@ export default function RunBar({
 
     <button
       type="button"
+      {...overflowItem}
       className={`ui-button ssis-run-btn ssis-run-compactable${execOutputOpen ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={execOutputOpen}
@@ -681,6 +689,7 @@ export default function RunBar({
       {errorCount > 0 && <span className="ssis-sub-tab-count is-err" title={`${errorCount} ${errorCount === 1 ? 'error' : 'errors'}`}>{errorCount}</span>}
       {warningCount > 0 && <span className="ssis-sub-tab-count is-warn" title={`${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}`}>{warningCount}</span>}
     </button>
+    <ToolbarOverflow />
   </div>
 }
 

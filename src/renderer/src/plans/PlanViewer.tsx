@@ -10,7 +10,7 @@ import { PlanHoverCard } from './PlanHoverCard'
 import { allOperatorCosts, batchStatementCostShares, discrepancyLabel, formatCostPercent, formatPlanMetric, rankOperators, rankingValue, type OperatorCostInfo, type OperatorRanking } from './diagnostics'
 import type { QueryPlanState } from './QueryPlansService'
 import { completedPlanView, planTopology, queryPlanStatements } from './live-model'
-import { revealAncestors, rowFlow, visibleOperators, operatorIcon } from './presentation'
+import { revealAncestors, rowFlow, visibleOperators, operatorIcon, planCanvasColors } from './presentation'
 import { PlanPaneSizer } from './PlanPaneSizer'
 import Icon from '../Icon'
 import type { PlanXmlTarget } from './navigation'
@@ -427,8 +427,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     }
   }, [outline, filterActive, showSql])
   const matchedIds = useMemo(() => filterActive ? new Set(matches.map(match => match.node.id)) : undefined, [filterActive, matches])
-  const palette: CanvasColors = useMemo(() => ({ background: colors['panel.background'], card: colors['input.background'], text: colors.foreground,
-    muted: colors.descriptionForeground, border: colors['panel.border'], accent: colors.focusBorder, warning: colors.warningForeground }), [colors])
+  const palette: CanvasColors = useMemo(() => planCanvasColors(colors), [colors])
   const paletteRef = useRef(palette)
   paletteRef.current = palette
   const liveRunning = Boolean(live?.running)

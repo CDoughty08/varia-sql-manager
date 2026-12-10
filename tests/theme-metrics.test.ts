@@ -73,7 +73,7 @@ describe('metric tokens', () => {
     expect([motion.fast.ms, motion.base.ms]).toEqual([80, 120])
     expect(defaultDensity).toBe('compact')
     // The native controls are centred in the header of each density.
-    expect([windowControls(), windowControls('comfortable')]).toEqual([{ overlayHeight: 40, trafficLights: { x: 12, y: 12 } }, { overlayHeight: 44, trafficLights: { x: 12, y: 14 } }])
+    expect([windowControls(), windowControls('comfortable')]).toEqual([{ overlayHeight: 39, trafficLights: { x: 12, y: 12 } }, { overlayHeight: 43, trafficLights: { x: 12, y: 14 } }])
     for (const [name, value] of Object.entries(densities.compact)) expect(densities.comfortable[name as keyof typeof densities.compact], name).toBeGreaterThanOrEqual(value)
   })
   it('sizes all text from the type scale, so nothing is under 11 px, and icons from the glyph sizes', () => {

@@ -1,5 +1,5 @@
 // Write-only password prompt when upgrading an unencrypted SSIS project's ProtectionLevel to a password-encrypted mode.
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ssisStudioLimits, type SsisProtectionLevel } from '../../../../shared/ssis-studio/contracts'
 import { focusToReturn, returnFocusTo } from '../../core/focus'
@@ -38,7 +38,16 @@ export default function SsisProjectPasswordModal({
   const [rememberInVault, setRememberInVault] = useState(false)
   const [localError, setLocalError] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
+  const fieldId = useId()
   const returnFocusRef = useRef<HTMLElement | null>(null)
+  // Submitting disables the focused field, so focus leaves it (the dialog itself takes it, through tabIndex -1); give it
+  // back to the field when busy clears, after a failed submit.
+  const formRef = useRef<HTMLFormElement | null>(null)
+  useEffect(() => {
+    if (busy) return
+    const form = formRef.current, active = form?.ownerDocument.activeElement
+    if (form && (active === form || active === form.ownerDocument.body)) inputRef.current?.focus()
+  }, [busy])
 
   useEffect(() => {
     if (!open) {
@@ -115,32 +124,36 @@ export default function SsisProjectPasswordModal({
     onMouseDown={event => { if (event.target === event.currentTarget && !busy) handleClose() }}
     onKeyDown={handleKeyDown}
   >
-    <div
-      className="modal-card ssis-modal"
+    <form
+      ref={formRef}
+      className="connection-modal ssis-modal"
       role="dialog"
       aria-modal="true"
       aria-labelledby="ssis-proj-pwd-title"
+      aria-describedby={`${fieldId}-note`}
+      tabIndex={-1}
+      onSubmit={handleSubmit}
     >
-      <div className="modal-header">
-        <div className="modal-title-row">
-          <Icon name="lock" />
+      <div className="connection-heading">
+        <div className="ssis-modal-heading-group">
+          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="lock" /></span>
           <h2 id="ssis-proj-pwd-title">Set Project Encryption Password</h2>
         </div>
         <button type="button" className="ui-button icon-button" aria-label="Close dialog" disabled={busy} onClick={handleClose}>
           <Icon name="close" />
         </button>
       </div>
-      <form className="ssis-modal-body" onSubmit={handleSubmit}>
-        <p className="ssis-modal-intro">
+      <div className="connection-scroll ssis-modal-body">
+        <p id={`${fieldId}-note`} className="field-note">
           Changing <strong>{projectName}</strong> to <code>{nextProtectionLevel}</code> will re-encrypt and update the project,
           {' '}{packageCount} {packageCount === 1 ? 'package' : 'packages'}, and {connectionCount} {connectionCount === 1 ? 'connection manager' : 'connection managers'} atomically.
         </p>
-        <label className="ssis-field">
-          <span className="ssis-field-label">Encryption password</span>
+        <div className="ssis-form-field">
+          <label htmlFor={`${fieldId}-password`}>Encryption password</label>
           <input
+            id={`${fieldId}-password`}
             ref={inputRef}
             type="password"
-            className="ui-input"
             autoComplete="new-password"
             maxLength={ssisStudioLimits.maxPasswordChars}
             value={password}
@@ -150,12 +163,12 @@ export default function SsisProjectPasswordModal({
               if (localError) setLocalError('')
             }}
           />
-        </label>
-        <label className="ssis-field">
-          <span className="ssis-field-label">Confirm password</span>
+        </div>
+        <div className="ssis-form-field">
+          <label htmlFor={`${fieldId}-confirm`}>Confirm password</label>
           <input
+            id={`${fieldId}-confirm`}
             type="password"
-            className="ui-input"
             autoComplete="new-password"
             maxLength={ssisStudioLimits.maxPasswordChars}
             value={confirm}
@@ -165,7 +178,7 @@ export default function SsisProjectPasswordModal({
               if (localError) setLocalError('')
             }}
           />
-        </label>
+        </div>
         <label className="ssis-checkbox-row">
           <input
             type="checkbox"
@@ -179,17 +192,18 @@ export default function SsisProjectPasswordModal({
               : 'OS-encrypted Vault unavailable on this system (session memory only)'}
           </span>
         </label>
-        {displayError && <p className="ssis-field-error" role="alert">{displayError}</p>}
-        <div className="modal-actions">
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={handleClose}>
-            Cancel
-          </button>
-          <button type="submit" className="ui-button primary" disabled={busy}>
-            <Icon name="lock" />
-            <span>{busy ? 'Encrypting…' : 'Encrypt & Save'}</span>
-          </button>
-        </div>
-      </form>
-    </div>
+        {displayError && <p className="connect-error" role="alert">{displayError}</p>}
+      </div>
+      <div className="connection-footer dialog-footer">
+        <span />
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={handleClose}>
+          Cancel
+        </button>
+        <button type="submit" className="ui-button primary" disabled={busy}>
+          <Icon name="lock" />
+          <span>{busy ? 'Encrypting…' : 'Encrypt & Save'}</span>
+        </button>
+      </div>
+    </form>
   </div>, portalHost)
 }

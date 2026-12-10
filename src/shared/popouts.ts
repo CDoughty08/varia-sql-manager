@@ -40,7 +40,7 @@ export const anyPopoutWindowName = (name: string): boolean => popoutWindowName.t
  */
 export const dialogWindowKinds = {
   options: { title: 'Options', width: 960, height: 700, minWidth: 640, minHeight: 440, resizable: true, maximizable: false },
-  about: { title: 'About Varia SQL Manager', width: 520, height: 460, minWidth: 420, minHeight: 320, resizable: false, maximizable: false },
+  about: { title: 'About Varia SQL Manager', width: 520, height: 530, minWidth: 420, minHeight: 320, resizable: false, maximizable: false },
   connect: { title: 'Connect', width: 900, height: 730, minWidth: 640, minHeight: 480, resizable: true, maximizable: false },
   ssisEditor: { title: 'SSIS Editor', width: 1060, height: 760, minWidth: 720, minHeight: 520, resizable: true, maximizable: true },
   ssisExpression: { title: 'SSIS Expression Editor', width: 960, height: 700, minWidth: 680, minHeight: 500, resizable: true, maximizable: true },

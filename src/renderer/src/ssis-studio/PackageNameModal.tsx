@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { focusToReturn, returnFocusTo } from '../core/focus'
 import Icon from '../Icon'
+import { trapFocus } from '../trap-focus'
 
 export interface PackageNameModalProps {
   readonly open: boolean
@@ -40,6 +42,18 @@ export default function PackageNameModal({
   const [value, setValue] = useState(initialName)
   const [validationError, setValidationError] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
+  const fieldId = useId()
+  // Focus goes back where it was when the dialog closes, as in the other SSIS dialogs.
+  const [returnFocus] = useState(focusToReturn)
+  useEffect(() => () => returnFocusTo(returnFocus), [returnFocus])
+  // Submitting disables the focused field, so focus leaves it (the dialog itself takes it, through tabIndex -1); give it
+  // back to the field when busy clears, after a failed submit.
+  const formRef = useRef<HTMLFormElement | null>(null)
+  useEffect(() => {
+    if (busy) return
+    const form = formRef.current, active = form?.ownerDocument.activeElement
+    if (form && (active === form || active === form.ownerDocument.body)) inputRef.current?.focus()
+  }, [busy])
 
   useEffect(() => {
     if (!open) return
@@ -79,18 +93,22 @@ export default function PackageNameModal({
     className="modal-backdrop"
     role="presentation"
     onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose() }}
-    onKeyDown={event => { if (event.key === 'Escape' && !busy) onClose() }}
+    onKeyDown={event => { trapFocus(event); if (event.key === 'Escape' && !busy) onClose() }}
   >
-    <div
-      className="modal-card ssis-modal"
+    <form
+      ref={formRef}
+      className="connection-modal ssis-modal"
       role="dialog"
       aria-modal="true"
       aria-labelledby="ssis-pkg-modal-title"
+      aria-describedby={`${fieldId}-note`}
+      tabIndex={-1}
       data-ssis-package-name-modal=""
+      onSubmit={handleSubmit}
     >
-      <div className="modal-header">
-        <div className="modal-title-row">
-          <Icon name="ssis-package" />
+      <div className="connection-heading">
+        <div className="ssis-modal-heading-group">
+          <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name="ssis-package" /></span>
           <h2 id="ssis-pkg-modal-title">
             {mode === 'create' ? 'New SSIS Package' : 'Rename SSIS Package'}
           </h2>
@@ -99,18 +117,18 @@ export default function PackageNameModal({
           <Icon name="close" />
         </button>
       </div>
-      <form className="ssis-modal-body" onSubmit={handleSubmit}>
-        <p className="ssis-modal-intro">
+      <div className="connection-scroll ssis-modal-body">
+        <p id={`${fieldId}-note`} className="field-note">
           {mode === 'create'
             ? <>Create a new <code>.dtsx</code> package in <strong>{projectName}</strong>.</>
             : <>Rename package in <strong>{projectName}</strong> and update <code>.dtproj</code>.</>}
         </p>
-        <label className="ssis-field">
-          <span className="ssis-field-label">Package name</span>
+        <div className="ssis-form-field">
+          <label htmlFor={`${fieldId}-name`}>Package name</label>
           <input
+            id={`${fieldId}-name`}
             ref={inputRef}
             type="text"
-            className="ui-input"
             value={value}
             maxLength={128}
             placeholder="LoadCustomers"
@@ -121,20 +139,18 @@ export default function PackageNameModal({
             }}
           />
           {normalizedPreview && <span className="ssis-field-hint">File: <code>{normalizedPreview}</code></span>}
-        </label>
-        {displayError && <div className="ssis-modal-error" role="alert">
-          <Icon name="warning" />
-          <span>{displayError}</span>
-        </div>}
-        <div className="modal-footer">
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="ui-button primary" disabled={busy}>
-            {mode === 'create' ? 'Create Package' : 'Rename Package'}
-          </button>
         </div>
-      </form>
-    </div>
+        {displayError && <p className="connect-error" role="alert">{displayError}</p>}
+      </div>
+      <div className="connection-footer dialog-footer">
+        <span />
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={onClose}>
+          Cancel
+        </button>
+        <button type="submit" className="ui-button primary" disabled={busy}>
+          {mode === 'create' ? 'Create Package' : 'Rename Package'}
+        </button>
+      </div>
+    </form>
   </div>
 }
