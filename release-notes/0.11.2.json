@@ -1,0 +1,119 @@
+{
+  "schema": 1,
+  "version": "0.11.2",
+  "releasedOn": "2026-12-09",
+  "summary": "Varia is now MIT licensed. SSIS Studio gains a docked Properties pane, inline rename, native Script Task and Script Component editors, multiple solutions with colored tabs and Favorites, resizable panels and toolbars that fold into a More actions menu; Enter accepts IntelliSense suggestions; notices become toasts; and fixes for WinForms editors, custom x64 extensions, large nested packages and UI alignment.",
+  "changes": [
+    {
+      "category": "added",
+      "area": "SSIS Studio",
+      "title": "Properties pane and docked Column Lineage",
+      "text": "A docked Properties pane (F4 or Alt+Enter, Window › Properties, or Properties on context menus) shows whatever is selected in Solution Explorer or on the Control Flow, Data Flow and Event Handlers canvases: projects, packages, tasks, containers, precedence constraints, event handlers, Data Flow components and paths, and connection managers. It has an object picker, Pin, Categorized and A–Z views, search, All, Modified and fx filters, Reset, inline expressions and a description box. Editing several selected objects is one undo step; open packages update live with Undo, Redo and Ctrl+S, and closed .dtsx, .dtproj and .conmgr files get explicit Save and Revert. Column Lineage docks beside it on Data Flow, and both can be moved or popped out."
+    },
+    {
+      "category": "added",
+      "area": "SSIS Studio",
+      "title": "Inline rename and a floating selection bar",
+      "text": "F2 renames tasks, containers, event handler executables and Data Flow components directly on the canvas, with live checks for duplicate names. Selection actions float at the top of the canvas, so selecting a node no longer moves the canvas, and double-clicking an unselected node opens its editor."
+    },
+    {
+      "category": "added",
+      "area": "SSIS Studio",
+      "title": "Script Task and Script Component editors",
+      "text": "Script Tasks get a native editor for script and source, read-only and read-write variables, NuGet and shared library references, and property expressions. Data Flow Script Components ask for their role (source, transformation or destination) when first dropped and edit input columns, inputs and outputs, connections and references. Edit Script… (F7), Link Shared Script… and Promote to Shared Script… are on the selection bar and context menu, in project and standalone packages."
+    },
+    {
+      "category": "added",
+      "area": "SSIS Studio",
+      "title": "C# Script Editor files, packages and libraries",
+      "text": "The C# Script Editor sidebar adds files, NuGet packages (added offline, verified in Trusted Mode) and shared libraries, and offers Task or Component Settings…, Sync Wrappers and Promote…, keeping unsaved edits when the language service reloads. Blueprints keep a script's packages, libraries and settings when exported and instantiated."
+    },
+    {
+      "category": "added",
+      "area": "SSIS Studio",
+      "title": "Workbench tabs, several solutions and Favorites",
+      "text": "SSIS Studio uses the same tabs and layout as SQL Workbench: pinned tabs, split editor groups, popout windows, and Reset, Save and Load Layout. Up to 12 solutions, projects or standalone packages can be open at once, each with its own color and alias in Solution Explorer, and a Favorites band keeps items close at hand. Hot exit restores them all, with split and pinned tabs."
+    },
+    {
+      "category": "added",
+      "area": "SSIS Studio",
+      "title": "Resizable panels",
+      "text": "SSIS Studio's docks, trays, drawers and side rails (Output, Problems and Timeline, Live Data Viewers, Connection Managers, the toolboxes, Column Lineage, the Script Editor panes, Semantic Diff and more), and SQL Server Agent's Job Steps Flow side panel, can be resized by dragging or with the keyboard. Double-click resets one, and sizes are kept across tabs and restarts."
+    },
+    {
+      "category": "added",
+      "area": "SSIS Studio",
+      "title": "Toolbars fold into More actions",
+      "text": "When the package designer toolbar, run bar, Variables, Environment Matrix or Event Handlers toolbar is too narrow, its secondary buttons fold into a More actions menu instead of running off the edge. Folded toggles show their state, and counts such as Problems show in the menu."
+    },
+    {
+      "category": "added",
+      "area": "SSIS Studio",
+      "title": "Faster cross-platform SSIS runtime",
+      "text": "The built-in .NET SSIS runtime and the varia-ssis-run command line start faster and run Data Flows faster, with quicker Derived Column, Conditional Split, Lookup, Aggregate, Sort and Flat File paths, memory-aware spill limits, and ordered bulk loads for clustered and partitioned tables."
+    },
+    {
+      "category": "added",
+      "area": "SSIS Studio",
+      "title": "User-key protected packages in RDS RemoteApp",
+      "text": "Packages protected with EncryptSensitiveWithUserKey or EncryptAllWithUserKey can open native WinForms editors through a verified Windows Server RDS RemoteApp host, which runs in your own Windows session. Automatic remote editing prefers that host when it is available, saves keep the package's protection, and a key mismatch gives a clear error."
+    },
+    {
+      "category": "added",
+      "area": "Query editor",
+      "title": "Enter accepts IntelliSense suggestions",
+      "text": "Enter accepts the highlighted suggestion in SQL and BigQuery editors, as Tab does. In a list that opened as you type, Enter still starts a new line when accepting would replace a word you typed in full, a suggestion does not start with your word, or you are typing a new name such as an alias; a list opened with Ctrl+Space always accepts. Lists also follow the statement more closely, such as only a column's options after its type, a MERGE's actions after THEN, and nothing where only a name goes. Tools › Options › Text Editor › Monaco Advanced › Accept IntelliSense suggestion on Enter can make Enter always accept or never accept."
+    },
+    {
+      "category": "added",
+      "area": "Query editor",
+      "title": "Keyword lists for more statements",
+      "text": "IntelliSense lists a statement's own words where it listed functions or nothing: object kinds after CREATE, collations after COLLATE, ALTER DATABASE SET options, KILL, DBCC commands and options, ALTER AUTHORIZATION, ALTER LOGIN, CREATE USER FOR LOGIN, WITH GRANT OPTION, cursor FOR UPDATE and server permissions. In BigQuery, DROP, ALTER TABLE ADD, ALTER VIEW ALTER COLUMN and a window's ORDER BY list their words."
+    },
+    {
+      "category": "changed",
+      "title": "MIT License",
+      "text": "Varia SQL Manager is licensed under the MIT License. Every package includes the license and third-party notices, which Help › About Varia and the command palette (View License, View Third-Party Notices) open. The Windows installer shows a license page before you choose how to install; silent installs are unchanged."
+    },
+    {
+      "category": "changed",
+      "title": "Notices no longer move what you are working on",
+      "text": "File, layout, theme, backend restart, query size and SSIS notices appear as floating toasts instead of banners that push the editor, grid or canvas down, and lasting conditions such as Restricted Mode show as status chips with a popover. A notification bell in the status bar keeps recent notices."
+    },
+    {
+      "category": "changed",
+      "title": "Settings and messages describe features on their own terms",
+      "text": "Options no longer marks rows with a Varia pill or Not in SSMS notes, and settings, dialogs, gestures, SQL Server Agent, SSIS and Getting Started text no longer compare behavior with SSMS."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Alignment and fit across the interface",
+      "text": "Dialog window buttons fill their whole area on hover, the title bar's bottom border runs under the window buttons, and SSIS status chips, pills, tree tags and portability badges center their text. The New/Rename Package, Delete Package/Connection Manager and project encryption password dialogs match the other SSIS dialogs. Text fields and the plan's Statement list end clipped text with an ellipsis, the Options description shows three lines, property-grid Options pages match the others, and About shows Copy Version Details. The Execution Target menu wraps instead of scrolling sideways, splitters between stacked results and in Table Designer draw as a thin line until hovered, and plan operators stand out from the canvas in the Light theme. Activity Monitor tiles and SSIS Start page cards line up, and the Shortcuts Source column is centered in its row."
+    },
+    {
+      "category": "fixed",
+      "area": "Workbench",
+      "title": "Sharp window icons on Windows",
+      "text": "Main, popout and dialog windows on Windows use a high-resolution icon in the taskbar and title bar instead of a blurry small one."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Native WinForms editors with SSMS or Visual Studio",
+      "text": "Native WinForms task editors such as Execute SQL now load from an installed 64-bit SSMS 21 or later or Visual Studio 2022 or later, instead of failing with Could not load native WinForms editor UI type, and load errors explain what is missing. On Windows 11, editor windows open over Varia rather than off screen, and Bring Dialog to Front works."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Packages with custom 64-bit extensions",
+      "text": "Packages that use third-party 64-bit tasks, components, connection managers or enumerators run and validate instead of failing with Could not load assembly. The leftover 32-bit runtime options are removed; SSIS Studio runs SSIS as 64-bit only."
+    },
+    {
+      "category": "fixed",
+      "area": "SSIS Studio",
+      "title": "Large, deeply nested packages",
+      "text": "Packages with deeply nested containers, long layout keys or long XML attributes open and save on Windows, macOS and Linux instead of failing with a SQL connection message. SSIS errors now say what failed, Help › Copy Diagnostics records them without secrets, and package and Data Flow load errors offer Retry and Copy Diagnostics."
+    }
+  ]
+}
