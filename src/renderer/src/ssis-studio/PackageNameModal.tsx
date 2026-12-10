@@ -118,7 +118,6 @@ export default function PackageNameModal({
             id={`${fieldId}-name`}
             ref={inputRef}
             type="text"
-            className="ui-field"
             value={value}
             maxLength={128}
             placeholder="LoadCustomers"

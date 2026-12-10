@@ -393,10 +393,15 @@ export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
 }) {
   const [returnFocus] = useState(focusToReturn)
   const cancelRef = useRef<HTMLButtonElement | null>(null)
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => () => returnFocusTo(returnFocus), [returnFocus])
+  // Cancel is disabled while SSIS is busy: hold focus on the dialog itself until it can move to Cancel.
   useEffect(() => {
-    cancelRef.current?.focus()
-    return () => returnFocusTo(returnFocus)
-  }, [returnFocus])
+    const dialog = dialogRef.current
+    const active = dialog?.ownerDocument.activeElement
+    if (busy) { if (!dialog?.contains(active ?? null)) dialog?.focus(); return }
+    if (!active || active === dialog || !dialog?.contains(active)) cancelRef.current?.focus()
+  }, [busy])
   return <div
     className="modal-backdrop"
     role="presentation"
@@ -404,10 +409,12 @@ export function DeleteConfirmModal({ kind, name, busy, onCancel, onConfirm }: {
     onKeyDown={event => { trapFocus(event); if (event.key === 'Escape' && !busy) onCancel() }}
   >
     <div
+      ref={dialogRef}
       className="connection-modal ssis-modal"
       role="dialog"
       aria-modal="true"
       aria-labelledby="ssis-del-confirm-title"
+      tabIndex={-1}
       data-ssis-delete-confirm-modal=""
     >
       <div className="connection-heading">

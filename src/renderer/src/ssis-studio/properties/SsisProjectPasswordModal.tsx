@@ -143,7 +143,6 @@ export default function SsisProjectPasswordModal({
             id={`${fieldId}-password`}
             ref={inputRef}
             type="password"
-            className="ui-field"
             autoComplete="new-password"
             maxLength={ssisStudioLimits.maxPasswordChars}
             value={password}
@@ -159,7 +158,6 @@ export default function SsisProjectPasswordModal({
           <input
             id={`${fieldId}-confirm`}
             type="password"
-            className="ui-field"
             autoComplete="new-password"
             maxLength={ssisStudioLimits.maxPasswordChars}
             value={confirm}
