@@ -293,11 +293,14 @@ function CrossEngineEditorBody({
     // `visible` and `onActivate` are synchronized below without recreating the Monaco instance.
   }, [crossView, tabId, workbench, documents, monaco])
 
-  // Lay out mounted Monaco instances synchronously on Split <-> File or horizontal <-> vertical stack changes.
+  // Lay out mounted Monaco instances synchronously on Split <-> File or horizontal <-> vertical stack changes, and when a
+  // guard or parse strip comes or goes: on a tab just shown it takes its height from a slot after the editors were
+  // measured (docs/architecture.md, "A shown tab's editor finds its slot at its final size").
+  const strips = `${guard.sqlViolations.length > 0}|${guard.bqViolations.length > 0}|${!!guard.parseError}`
   useLayoutEffect(() => {
     documents.editorOf(tabId, 'primary')?.layout?.()
     secondaryEditorRef.current?.instance.layout?.()
-  }, [crossView, stacked, tabId, documents])
+  }, [crossView, stacked, strips, tabId, documents])
 
   useEffect(() => {
     secondaryEditorRef.current?.setVisible(visible)

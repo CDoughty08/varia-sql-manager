@@ -19,6 +19,9 @@ The generated files come from `src/shared/theme/`; do not edit them by hand (see
 **View ▸ Theme** holds every theme command. On Windows and Linux, open it from the title-bar **View** menu (**Alt+V**); on
 macOS, from the menu bar. The command palette (**F1**) has them too, as **Preferences: Color Theme…**, **Preferences: Create
 Custom Theme…**, **Preferences: Open Themes Folder**, and **Preferences: Reload Themes**.
+**Tools ▸ Options ▸ Environment ▸ General** has **Create Custom Theme…** and **Open Themes Folder** as buttons too. There,
+Create Custom Theme starts from the saved theme, not a Mode or palette still unapplied in Options: apply first to start from
+that one.
 
 | Item | Effect |
 | --- | --- |

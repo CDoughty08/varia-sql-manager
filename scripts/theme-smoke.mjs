@@ -1,7 +1,7 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeMenuItem, backendReady, dockShell, documentTabs, editorFindWidget, editorText as editorTextOf, editorViewLines, openMenus, paneTab, part, searchBox, statusBar, themeNotice, toolbar, queryBarButton, queryDatabase, queryServer, toolbarButton, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+import { activeMenuItem, backendReady, dialogClosed, dialogWindow, dockShell, documentTabs, editorFindWidget, editorText as editorTextOf, editorViewLines, openMenus, paneTab, part, searchBox, statusBar, themeNotice, toolbar, queryBarButton, queryDatabase, queryServer, toolbarButton, expectEditorShown, editorTextbox, pressToClose } from './fixtures/ui.mjs'
 import { glyphConditions, glyphSizes, glyphUse } from '../src/shared/theme/metrics.ts'
 
 await mkdir('artifacts', { recursive: true })
@@ -407,6 +407,24 @@ try {
   await expect(themeNotice(page)).toHaveCount(0)
   console.log('Theme checks: Create Custom Theme writes a starter and the schema, then selects the starter.')
 
+  // The same two actions from Tools › Options. Its window is itself the open modal dialog, so its buttons must pass the
+  // modal rule.
+  await application.evaluate(({ shell }) => { shell.openPath = async path => { globalThis.openedThemes = path; return '' } })
+  await menu('preferences.options')
+  const options = await dialogWindow(application, 'Options')
+  options.setDefaultTimeout(15000)
+  if (options !== page) options.on('pageerror', error => failures.push(error.message))
+  const optionsDialog = options.getByRole('dialog', { name: 'Options', exact: true })
+  await optionsDialog.getByRole('button', { name: 'Create Custom Theme…', exact: true }).click()
+  await expect.poll(() => application.evaluate(() => globalThis.shownTheme)).toBe(join(themesFolder, 'custom-theme-2.json'))
+  await expect.poll(async () => (await appearance())?.darkTheme).toBe('custom-theme-2')
+  await optionsDialog.getByRole('button', { name: 'Open Themes Folder', exact: true }).click()
+  await expect.poll(() => application.evaluate(() => globalThis.openedThemes)).toBe(themesFolder)
+  await expect(optionsDialog.getByRole('alert')).toHaveCount(0)
+  await pressToClose(options, 'Escape')
+  await dialogClosed(options, 'Options')
+  console.log('Theme checks: Options runs Create Custom Theme and Open Themes Folder from its own window.')
+
   await menu('theme.mode.system')
   await expect.poll(async () => (await native()).source).toBe('system')
   const system = await native()
@@ -414,7 +432,7 @@ try {
   expect((await themeState()).active.type).toBe(system.dark ? 'dark' : 'light')
   await expect.poll(async () => (await appearance())?.mode).toBe('system')
   expect(failures).toEqual([])
-  console.log('Theme checks passed: fresh-profile Dark, live Light switch with native chrome, custom and injected themes, fallback after restart, Create Custom Theme, and Follow System.')
+  console.log('Theme checks passed: fresh-profile Dark, live Light switch with native chrome, custom and injected themes, fallback after restart, Create Custom Theme, the Options theme buttons, and Follow System.')
 } catch (error) {
   await page?.screenshot({ path: resolve('artifacts', 'theme-failure.png') }).catch(() => {})
   console.log(await diagnostics().catch(reason => 'Diagnostics failed: ' + reason))

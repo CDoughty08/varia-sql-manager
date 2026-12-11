@@ -151,6 +151,16 @@ export function pendingSettingsCount(stored: SettingsValues, draft: OptionsDraft
 }
 export const themePreferenceChanged = (a: ThemePreference, b: ThemePreference): boolean =>
   a.mode !== b.mode || a.darkTheme !== b.darkTheme || a.lightTheme !== b.lightTheme
+/**
+ * The theme draft once the stored preference changes from `base` to `stored` while Options is open (Create Custom Theme
+ * selects its starter; View ▸ Theme in the main window changes it too): a field the user has not changed here follows the
+ * store, so OK does not put the old theme back; a field the user changed keeps the user's choice.
+ */
+export function followTheme(draft: ThemePreference, base: ThemePreference, stored: ThemePreference): ThemePreference {
+  const follow = <K extends 'mode' | 'darkTheme' | 'lightTheme'>(key: K): ThemePreference[K] => draft[key] === base[key] ? stored[key] : draft[key]
+  const next = { ...draft, mode: follow('mode'), darkTheme: follow('darkTheme'), lightTheme: follow('lightTheme') }
+  return themePreferenceChanged(next, draft) ? next : draft
+}
 export function themePatchFrom(stored: ThemePreference, draft: ThemePreference): ThemePreferencePatch | undefined {
   const patch: ThemePreferencePatch = {
     ...draft.mode !== stored.mode ? { mode: draft.mode } : {},

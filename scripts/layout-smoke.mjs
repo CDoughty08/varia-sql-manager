@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
   backendReady, closePaneButton, dockEmpty, editorText, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, layoutError, movePane, outputPaneIds, pane as paneOf, paneMenuButton, paneTab,
-  part, primaryAction, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+  part, primaryAction, expectEditorShown, editorTextbox, editorScrollableAncestors } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'layout-profile-'))
@@ -128,12 +128,16 @@ try {
   await expect(pane('results')).toBeVisible()
   const legacyOutput = await pane('results').boundingBox(), legacyEditor = await pane('editor').boundingBox()
   expect(legacyOutput.y).toBeGreaterThan(legacyEditor.y + legacyEditor.height - 2)
+  // Messages and Execution plan have never been shown here, so Dockview has not placed them yet: panels waiting to be
+  // placed must give the dock no room to scroll, or the browser can slide the whole workbench up when it reveals the caret.
+  await expect.poll(() => editorScrollableAncestors(page)).toEqual([])
   await windowPane('messages')
   await expect(pane('messages')).toBeVisible()
   await expect(pane('results')).toBeHidden()
   expect(await pane('messages').boundingBox()).toEqual(legacyOutput)
   await menu('layout.reset')
   await expect.poll(async () => (await preferences()).version).toBe(3)
+  await expect.poll(() => editorScrollableAncestors(page)).toEqual([])
   expect((await preferences()).saved.map(layout => [layout.name, Object.keys(layout.layout.panels).sort()])).toEqual([['Legacy', ['editor', 'explorer', 'messages', 'plan', 'results']]])
   console.log('Layout checks: a version 1 layout and its saved layouts read Query output as Results, Messages and Execution plan.')
   await expect(page.getByRole('menuitem', { name: 'Window', exact: true })).toBeVisible()
@@ -275,6 +279,7 @@ try {
   // Relative to the workspace rather than a pixel height: Windows shrinks the window to fit small displays (1024x768 on CI).
   await expect.poll(async () => (await page.locator(part.workbench).boundingBox()).height - (await pane('explorer').boundingBox()).height).toBeLessThan(40)
   await expect(layoutError(page)).toHaveCount(0)
+  await expect.poll(() => editorScrollableAncestors(page)).toEqual([])
   console.log('Layout checks: tab grouping, named load, and Monaco undo preservation passed.')
   await movePane(page, 'explorer', 'right')
   await movePane(page, 'results', 'left')

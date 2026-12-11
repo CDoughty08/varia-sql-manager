@@ -55,7 +55,7 @@ A node without a page id is a category: selecting it shows its first page. Drag 
 
 ### Environment › General
 
-Includes Color theme mode cards (Dark, Light, Follow System) and the active palette selector, with live preview (stored in `appearance.json`).
+Includes Color theme mode cards (Dark, Light, Follow System) and the active palette selector, with live preview (stored in `appearance.json`), and the **Create Custom Theme…** and **Open Themes Folder** buttons (docs/themes/README.md).
 
 | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- |

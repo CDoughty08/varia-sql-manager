@@ -1192,6 +1192,23 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   - **Allowed in-flow exceptions:** Scrollable non-canvas overview and property pages (`SsisWorkspaceOverview` `TrustBanner`,
     `SolutionExplorer` compact `TrustBanner`, `DocumentFrame.banner` on read-only/property pages, and
     `ObjectInspectorFrame` property sheets) where no fixed-height interactive canvas, editor, or grid is displaced.
+- **A dock shell and the editor's slot clip; they never scroll.** The dock shells (`.workbench`,
+  `.ssis-studio-shell`) and the editor's slot (`.editor-container`) use `overflow: clip`, not `hidden`: a box that only
+  hides its overflow is still scrolled by the browser when it reveals the caret or a focused element, and nothing scrolls
+  it back, so the dock slides up out of the window, or the editor up under its query bar. A dock shell has such overflow
+  while a pane that has never been shown waits to be placed: `DockShell`'s panes use Dockview's `always` renderer, whose
+  overlay gets its position only once the pane is shown and sits below the dock until then.
+  `tests/layout-stability-lint.test.ts` pins the three rules, and `scripts/layout-smoke.mjs` checks that no box around
+  the query editor is scrolled or can be (`editorScrollableAncestors`).
+- **A shown tab's editor finds its slot at its final size.** A group's editor moves into the shown tab's slot
+  (docs/editor-groups.md, Editors) and `SqlEditorHost.mount` measures it there. For a query tab or a plan's XML view, a
+  panel's visibility event mounts before React has rendered the panel's chrome back, so a hidden query tab keeps its
+  bar's space (an empty `.query-bar`, `tests/layout-stability-lint.test.ts`), never `visible && <QueryBar>`. Chrome whose
+  height cannot be reserved gets another measure once it is there: `mount` measures every time it runs (a plan's tools
+  row), and `CrossEngineEditor` lays out when a guard or parse strip comes or goes. Monaco's own size observer does not
+  cover this: it stays silent when the slot ends the frame at the size it last reported. `scripts/editor-smoke.mjs`
+  (query tabs) and `scripts/estimated-plans-smoke.mjs` (plan XML) check the editor against its slot after a tab switch
+  (`editorSlotMismatches`).
 
 ## Generated documents
 

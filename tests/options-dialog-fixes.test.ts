@@ -2,6 +2,8 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CommandService } from '../src/renderer/src/core/commands'
+import { modalOpen } from '../src/renderer/src/core/modal'
 import { createFakeShortcutsService } from '../src/renderer/src/core/ShortcutsService.fake'
 import { ShortcutsProvider } from '../src/renderer/src/core/ShortcutsContext'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -13,6 +15,7 @@ import { SettingsService } from '../src/renderer/src/settings/SettingsService'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 import type { SettingsPatch } from '../src/shared/settings/schema'
 import { defaultThemePreference } from '../src/shared/theme/format'
+import type { ThemePreference, ThemeSummary } from '../src/shared/theme/types'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { deferred } from './fixtures/documents'
 
@@ -35,7 +38,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     localStorage.clear()
   })
 
-  async function mountOptions(page: string, options: { shortcuts?: ReturnType<typeof createFakeShortcutsService> } = {}) {
+  async function mountOptions(page: string, options: { shortcuts?: ReturnType<typeof createFakeShortcutsService>; commands?: CommandService; themes?: ThemeSummary[] } = {}) {
     let values = { ...defaultSettings }
     let revision = 1
     const updateSettings = vi.fn(async (patch: SettingsPatch) => {
@@ -49,13 +52,16 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     } as never)
     await settings.load()
     settings.openDialog(page)
-    const themeState = {
+    let themeState = {
       revision: 0,
-      preference: { ...defaultThemePreference, mode: 'dark' as const },
+      preference: { ...defaultThemePreference, mode: 'dark' } as ThemePreference,
       active: resolveBuiltin('dark'),
-      fallback: false, themes: [], problems: [], problemsOmitted: 0, noticeId: 0
+      fallback: false, themes: options.themes ?? [], problems: [], problemsOmitted: 0, noticeId: 0
     }
-    const theme = { subscribe: () => () => {}, getSnapshot: () => themeState, preview: vi.fn(), endPreview: vi.fn() }
+    const themeListeners = new Set<() => void>()
+    const theme = { subscribe: (listener: () => void) => { themeListeners.add(listener); return () => { themeListeners.delete(listener) } }, getSnapshot: () => themeState, preview: vi.fn(), endPreview: vi.fn(), receive: vi.fn() }
+    /** The stored preference changing behind the dialog, as the main process's theme state does. */
+    const storeTheme = (patch: Partial<ThemePreference>) => { themeState = { ...themeState, revision: themeState.revision + 1, preference: { ...themeState.preference, ...patch } }; for (const listener of [...themeListeners]) listener() }
     const shortcuts = options.shortcuts ?? createFakeShortcutsService()
     const workbench = {
       settings,
@@ -63,7 +69,8 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
       dialogWindows: false,
       keybindings: { capture: () => () => {}, getRevision: () => 0, subscribe: () => () => {}, lookup: () => undefined },
       documents: { focusActive: vi.fn() },
-      theme
+      theme,
+      ...options.commands ? { commands: options.commands } : {}
     } as unknown as Workbench
 
     await act(async () => {
@@ -75,7 +82,7 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
         })
       }))
     })
-    return { settings, updateSettings, shortcuts }
+    return { settings, updateSettings, shortcuts, storeTheme }
   }
 
   function setInputValue(input: HTMLInputElement, value: string) {
@@ -166,6 +173,102 @@ describe('OptionsDialog & PropertyGrid fixes (H25, M18, M24, P13b)', () => {
     expect(gestureSelect.value).toBe(altOption.value)
     expect(applyButton.disabled).toBe(false)
     expect(host.textContent).toContain('1 shortcut pending')
+  })
+
+  it('runs the theme buttons from Options, which is itself the open modal, and shows a failure in the dialog', async () => {
+    // The real modal rule: Options is an aria-modal dialog, so a user-sourced command that is not allowInModal is refused.
+    const commands = new CommandService({ modalOpen })
+    const create = vi.fn(async () => {}), openFolder = vi.fn(async () => {})
+    commands.register('preferences.createTheme', { run: create })
+    const opening = commands.register('preferences.openThemesFolder', { run: openFolder })
+    const themes: ThemeSummary[] = [{ id: 'varia-dark', name: 'Varia Dark', source: 'builtin', types: ['dark'], usable: true, errors: 0, warnings: 0 }]
+    await mountOptions('environment.general', { commands, themes })
+    expect(modalOpen()).toBe(true)
+    const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === name)!
+
+    await act(async () => { button('Create Custom Theme…').click() })
+    expect(create).toHaveBeenCalledOnce()
+    await act(async () => { button('Open Themes Folder').click() })
+    expect(openFolder).toHaveBeenCalledOnce()
+    expect(host.querySelector('.options-error')).toBeNull()
+
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    create.mockRejectedValueOnce(new Error('The custom theme could not be created because the themes folder is not writable (EACCES).'))
+    await act(async () => { button('Create Custom Theme…').click() })
+    expect(host.querySelector('.options-error')?.textContent).toBe('Could not run “Preferences: Create Custom Theme…”: The custom theme could not be created because the themes folder is not writable (EACCES).')
+    // The dialog shows it, so the main window's copy is taken back.
+    expect(commands.getSnapshot().error).toBe('')
+    // The next try clears the old failure.
+    await act(async () => { button('Create Custom Theme…').click() })
+    expect(host.querySelector('.options-error')).toBeNull()
+
+    // A command that does not run and reports nothing shows the dialog's own sentence, never some other command's failure
+    // that is still in the main window, which stays there.
+    commands.reportError('Could not run “File: Open…”: The file could not be read.')
+    opening.dispose()
+    commands.register('preferences.openThemesFolder', { run: openFolder, when: () => false })
+    await act(async () => { button('Open Themes Folder').click() })
+    expect(host.querySelector('.options-error')?.textContent).toBe('This action is not available right now.')
+    expect(commands.getSnapshot().error).toBe('Could not run “File: Open…”: The file could not be read.')
+    expect(openFolder).toHaveBeenCalledOnce()
+
+    // A failure that arrives after Options has closed keeps its toast in the main window: nowhere else shows it.
+    commands.clearError()
+    const late = deferred<void>()
+    create.mockImplementationOnce(async () => { await late.promise; throw new Error('The themes folder is not writable.') })
+    await act(async () => { button('Create Custom Theme…').click() })
+    act(() => root.unmount())
+    root = createRoot(host)
+    await act(async () => { late.resolve() })
+    expect(commands.getSnapshot().error).toBe('Could not run “Preferences: Create Custom Theme…”: The themes folder is not writable.')
+    commands.dispose()
+  })
+
+  it('previews what the theme draft selects after it follows a stored change', async () => {
+    const summary = (id: string, type: 'dark' | 'light'): ThemeSummary => ({ id, name: id, source: 'builtin', types: [type], usable: true, errors: 0, warnings: 0 })
+    const { storeTheme } = await mountOptions('environment.general', { themes: [summary('varia-dark', 'dark'), summary('varia-light', 'light'), summary('custom-light', 'light')] })
+    const previewTheme = vi.fn(async (target: { id: string } | null) => ({ ok: true as const, value: target ? resolveBuiltin('light') : undefined }))
+    const before = Object.getOwnPropertyDescriptor(window, 'varia')
+    Object.defineProperty(window, 'varia', { configurable: true, value: { previewTheme } })
+    try {
+      const light = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(item => item.querySelector('strong')?.textContent === 'Light')!
+      await act(async () => { light.click() })
+      expect(previewTheme).toHaveBeenLastCalledWith({ id: 'varia-light', type: 'light' })
+      // The light theme the draft selects changes in the store (the main window's View menu): the preview follows it.
+      await act(async () => { storeTheme({ lightTheme: 'custom-light' }) })
+      expect(previewTheme).toHaveBeenLastCalledWith({ id: 'custom-light', type: 'light' })
+      // The store catches up with the draft: nothing is left to preview.
+      await act(async () => { storeTheme({ mode: 'light' }) })
+      expect(previewTheme).toHaveBeenLastCalledWith(null)
+      const calls = previewTheme.mock.calls.length
+      await act(async () => { storeTheme({ darkTheme: 'varia-dark' }) })
+      expect(previewTheme).toHaveBeenCalledTimes(calls)
+    } finally {
+      if (before) Object.defineProperty(window, 'varia', before); else delete (window as { varia?: unknown }).varia
+    }
+  })
+
+  it('keeps the theme Create Custom Theme selected when Apply follows an unapplied Mode change', async () => {
+    const dark: ThemeSummary = { id: 'varia-dark', name: 'Varia Dark', source: 'builtin', types: ['dark'], usable: true, errors: 0, warnings: 0 }
+    const light: ThemeSummary = { id: 'varia-light', name: 'Varia Light', source: 'builtin', types: ['light'], usable: true, errors: 0, warnings: 0 }
+    const { storeTheme } = await mountOptions('environment.general', { themes: [dark, light] })
+    const setThemePreference = vi.fn(async (patch: Partial<ThemePreference>) => ({ ok: true as const, value: { preference: { ...defaultThemePreference, darkTheme: 'custom-theme', ...patch } } }))
+    const before = Object.getOwnPropertyDescriptor(window, 'varia')
+    Object.defineProperty(window, 'varia', { configurable: true, value: { setThemePreference } })
+    try {
+      const card = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(item => item.querySelector('strong')?.textContent === name)!
+      await act(async () => { card('Light').click() })
+      expect(card('Light').getAttribute('aria-checked')).toBe('true')
+      // Create Custom Theme, run from here or the main window, selects its starter in the store.
+      await act(async () => { storeTheme({ darkTheme: 'custom-theme' }) })
+      expect(card('Light').getAttribute('aria-checked')).toBe('true')
+      const apply = [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === 'Apply')!
+      await act(async () => { apply.click() })
+      // Only the Mode the user changed is saved: the old dark theme is not written back over the new one.
+      expect(setThemePreference).toHaveBeenCalledExactlyOnceWith({ mode: 'light' })
+    } finally {
+      if (before) Object.defineProperty(window, 'varia', before); else delete (window as { varia?: unknown }).varia
+    }
   })
 
   it('reserves the Reset slot to prevent input width jump and keeps Reset/Revert buttons keyboard focusable in DOM order (M18, M24)', async () => {

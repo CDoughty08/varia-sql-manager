@@ -182,7 +182,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .ui-field:focus-visible, .ui-button:focus-visible { outline-color: Highlight; }
   .ui-field:disabled, .ui-button:disabled { color: GrayText; opacity: 1; }
 }
-.workbench { flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+/* A dock shell clips, never scrolls (clip, not hidden): docs/architecture.md, "A dock shell and the editor's slot clip". */
+.workbench { flex: 1; min-height: 0; min-width: 0; overflow: clip; }
 /* Dockview puts its theme class on the shell; two classes outrank its theme rules. */
 .varia-dock.dockview-theme-dark, .varia-dock.dockview-theme-light {
   --dv-group-view-background-color: var(--varia-dock-background);
@@ -1283,7 +1284,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .bigquery-session-chip-count { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .bigquery-session-segments > button[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
 }
-.editor-container { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+/* The editor's slot clips like a dock shell (.workbench): a scrolled slot puts the editor's first lines under the query bar. */
+.editor-container { flex: 1; min-width: 0; min-height: 0; overflow: clip; }
 .editor-loading { padding: 30px; color: var(--varia-emptyState-foreground); }
 .output-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--varia-panel-background); }
 .output-panel[data-output-panel="results"] { container: results-panel / inline-size; }
@@ -6297,7 +6299,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .workspace-layer[data-active="false"] { visibility: hidden; pointer-events: none; opacity: 0; z-index: -1; clip-path: inset(100%); }
 .workspace-layer[data-active="false"] * { visibility: hidden !important; }
 
-.ssis-studio-shell { position: relative; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ssis-studio-shell { position: relative; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: clip; }
 .ssis-outer-dock { flex: 1; min-height: 0; min-width: 0; }
 .ssis-doc-panel { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
 .ssis-editor-empty { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; overflow: hidden; }

@@ -43,6 +43,30 @@ describe('layout stability lint (zero-shift feedback invariant)', () => {
     expect(editorAreaSrc).not.toContain('<QuerySizeWarning')
   })
 
+  it('keeps the query bar\'s space while a tab is hidden in EditorArea.tsx', () => {
+    // A shown tab's editor is mounted and measured before React renders the bar back: a bar that comes and goes with
+    // `visible` makes that first measure a bar's height too tall, right only once the editor is measured again.
+    const editorAreaSrc = read('src', 'renderer', 'src', 'editor-groups', 'EditorArea.tsx')
+    expect(editorAreaSrc).not.toMatch(/visible && (?:<QueryBar|bar\b)/)
+    expect(editorAreaSrc).toMatch(/const bar = visible \? <QueryBar[^\n]*: <div className="query-bar" aria-hidden="true" \/>/)
+    // Both the single-engine and the cross-engine branch render it, and the space is the bar's own fixed height.
+    expect(editorAreaSrc.match(/\{bar\}/g)).toHaveLength(2)
+    const css = read('src', 'renderer', 'src', 'styles.css')
+    expect(css).toMatch(/^\.query-bar \{[^}]*\bheight: var\(--varia-bar\);[^}]*\bflex-shrink: 0;/m)
+  })
+
+  it('clips the dock shells and the editor\'s slot, which never scroll, in styles.css', () => {
+    // overflow: hidden would still let the browser scroll the box to reveal the caret or a focused element.
+    const css = read('src', 'renderer', 'src', 'styles.css')
+    for (const selector of ['.workbench', '.ssis-studio-shell', '.editor-container']) {
+      const rule = css.match(new RegExp(`^\\${selector} \\{([^}]*)\\}`, 'm'))
+      expect(rule?.[1], `${selector} rule`).toMatch(/\boverflow: clip;/)
+    }
+    // The two dock shells take those classes.
+    expect(read('src', 'renderer', 'src', 'DockWorkspace.tsx')).toContain('rootClass="workbench dock-shell"')
+    expect(read('src', 'renderer', 'src', 'ssis-studio', 'Shell.tsx')).toContain('rootClass="ssis-studio-shell dock-shell"')
+  })
+
   it('keeps zero thick left-edge accent stripes on floating feedback chrome in styles.css', () => {
     const css = read('src', 'renderer', 'src', 'styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
     for (const selector of ['.toast', '.state-chip-popover', '.ssis-selection-hud', '.ssis-inline-rename-error']) {

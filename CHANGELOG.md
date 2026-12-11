@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Fixes
+
+#### Workbench
+
+- **Workspace stays in place:** The whole workspace could slide up inside the window when a control or the caret was brought into view, cutting off its top with nothing to scroll it back. The workspace can no longer be moved this way.
+- **Options theme buttons work:** **Create Custom Theme…** and **Open Themes Folder** in Tools › Options did nothing. They now run, and a failure shows in the Options window. OK or Apply after Create Custom Theme keeps the new theme selected when a Mode change is still unapplied.
+
+#### Query editor
+
+- **Editor keeps its size after a tab switch:** After switching query tabs, or closing the active tab, the editor could be taller than its space by the height of the query toolbar, hiding its last lines and the end of its scrollbar, and an edit could then slide it up under the toolbar until the editor was resized. The editor now takes the right size as soon as a tab is shown and can no longer slide under its toolbar. Switching between two execution plan tabs that both show XML source had the same fault and is fixed too.
+
 ## [0.11.2] - 2026-12-09
 
 Varia is now MIT licensed\. SSIS Studio gains a docked Properties pane, inline rename, native Script Task and Script Component editors, multiple solutions with colored tabs and Favorites, resizable panels and toolbars that fold into a More actions menu; Enter accepts IntelliSense suggestions; notices become toasts; and fixes for WinForms editors, custom x64 extensions, large nested packages and UI alignment\.

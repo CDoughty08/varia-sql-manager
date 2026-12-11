@@ -6,7 +6,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkCanvasUx } from './fixtures/plan-canvas-ux.mjs'
-import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, outputView, pane, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
+import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, editorSlotMismatches, outputView, pane, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -263,6 +263,23 @@ try {
       await expect(viewer.getByRole('treeitem', { selected: true })).toContainText('Index Seek')
       await checkCanvasUx({ application, page, expect })
     }
+    // Two plan documents showing XML share their group's editor. The tools row above it is rendered back after the editor
+    // moves in, so the editor is measured again once the row is there and ends the size of its slot.
+    const planViews = page.getByRole('group', { name: 'Execution plan document views' })
+    for (const file of ['diagnostics.sqlplan', 'multiple.sqlplan']) {
+      // The live part above leaves the first plan open.
+      if (await documentTabs(page).getByRole('tab').filter({ hasText: file }).count()) await selectOpenDocument(page, new RegExp(file.replace('.', '\\.')))
+      else {
+        await application.evaluate(({ dialog }, filePath) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] }) }, resolve('tests/fixtures/plans', file))
+        await page.keyboard.press(`${mod}+o`)
+      }
+      await expect(documentTabs(page).getByRole('tab', { selected: true })).toContainText(file)
+      await planViews.getByRole('button', { name: 'XML source', exact: true }).click()
+      await expect(page.getByRole('code')).toContainText('ShowPlanXML')
+    }
+    await selectOpenDocument(page, /diagnostics\.sqlplan/)
+    await expect(planViews.getByRole('button', { name: 'XML source', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(() => editorSlotMismatches(page)).toEqual([])
     await close()
     console.log(`Estimated plan Electron checks passed (${live ? 'SQL Server' : 'fake backend'}).`)
   }
