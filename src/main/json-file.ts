@@ -1,5 +1,5 @@
 import { constants, type BigIntStats } from 'node:fs'
-import { mkdir, open, rename, rm, stat } from 'node:fs/promises'
+import { copyFile, mkdir, open, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
@@ -101,6 +101,11 @@ export async function readJsonFile(path: string, limit: number): Promise<JsonRea
 /** Preserves an unreadable preferences file beside the original before defaults replace it. */
 export async function quarantine(path: string): Promise<void> {
   await rename(path, path + '.invalid-' + randomUUID() + '.json')
+}
+
+/** Keep the original in place until atomic replacement. Moving it first could allow an old upgrade to replay. */
+export async function copyForQuarantine(path: string): Promise<void> {
+  await copyFile(path, path + '.invalid-' + randomUUID() + '.json', constants.COPYFILE_EXCL)
 }
 
 export interface AtomicWriteOptions {

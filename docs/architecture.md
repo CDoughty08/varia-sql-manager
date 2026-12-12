@@ -132,9 +132,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   Finished steps, and the records already copied, are recorded in `profile-migration.json`, so a store's own file neither
   hides 0.9.0's nor brings back what the user discarded (so what 0.9.0 changes after a downgrade is not carried forward
   on the next upgrade); a failed or partial step retries at the next start, and saved
-  passwords wait for the connections, whose library their store reconciles against. A marker that exists but cannot be
-  used counts every step done (a newer version's is left alone; a corrupt one is quarantined and replaced). An unreadable
-  0.9.0 file is quarantined. Logs carry only the step and an error code. A 0.9.0 workspace seal still verifies over the old `sqlServer` spelling (`connection-workspace-seal.ts`). Principals and targets carry `provider` (0.9.0's `sqlServer` reads as `sqlserver`); session
+  passwords wait for the connections, whose library their store reconciles against. Reserve room in the marker
+  before copying session or recovery records. If an existing marker cannot be read or validated, skip all four
+  steps and keep it in place. A newer or oversized marker stays untouched. After the SQL v4 layout is durable,
+  a corrupt marker can be backed up and replaced atomically with the old steps complete. Append `editorOutput`
+  only when those four steps are complete. An unreadable 0.9.0 file is quarantined. Logs carry only the step and an error code. A 0.9.0 workspace seal still verifies over the old `sqlServer` spelling (`connection-workspace-seal.ts`). Principals and targets carry `provider` (0.9.0's `sqlServer` reads as `sqlserver`); session
   files are version 4 and AutoRecover records version 3, each with `provider`, BigQuery's 1,024-character datasets and multi-target metadata (`docs/multi-server-query.md`).
 - **Targets.** `src/shared/connection-targets.ts`: target ID, saved-profile hint and backend handle are distinct. Persist
   only the strict nonsecret target/workspace shapes, never lifecycle, handles, operation epochs or main-only comparison
