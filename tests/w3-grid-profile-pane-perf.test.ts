@@ -481,6 +481,68 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     expect(host.querySelector('.stale-badge')).not.toBeNull()
   })
 
+  it.each(['tabs', 'stacked'] as const)('pauses %s Results when its owner hides and resumes without a resize', async layout => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    f.connect(connectionInfo('c1'))
+    const tab = f.documents.create('q.sql', 'SELECT 1', 'master', 'c1')
+    await f.settings.update({ 'queryResults.grid.layout': layout })
+    f.panes.set({ ...f.panes.getSnapshot(), results: true })
+    let showing = true
+    const selector = f.panes.bindSelector(() => {}, () => showing)
+    cleanups.push(() => selector.dispose())
+    const set = descriptor(1)
+    f.results.begin(tab.id, 'q1')
+    f.resultClient.emit('q1', { type: 'resultSet.opened', descriptor: set })
+    await f.results.finish(tab.id, 'q1', { summary: summaryOf([set]) })
+    const plans = {}, retained = { entries: [] }
+    const wb = { ...f, retainedPlans: { subscribe: () => () => {}, getSnapshot: () => retained },
+      queryPlans: { subscribe: () => () => {}, getSnapshot: () => plans } }
+    const host = document.body.appendChild(document.createElement('div'))
+    if (layout === 'stacked') {
+      const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        return this.classList.contains('rs-stack') ? 400 : 0
+      })
+      cleanups.push(() => height.mockRestore())
+    }
+    const root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: wb as unknown as Workbench,
+        children: createElement(OutputPane, { pane: 'results', tabId: tab.id, query: true, connected: true }) }))
+    })
+    const grid = host.querySelector<HTMLElement>('[data-result-grid]')!
+    expect(grid).toBeTruthy()
+    act(() => { grid.focus() })
+    const entry = f.results.getSnapshot()[tab.id].sets[0]
+    expect(f.results.viewState(tab.id).profiled).toEqual({ entry: entry.key, ordinal: 1 })
+    const change = (onScreen: boolean) => act(() => { showing = onScreen; f.panes.resultsVisibilityChanged() })
+    change(false)
+    act(() => { f.results.selectAll(tab.id, entry.key) })
+    const summary = f.resultClient.handle(1)!.selectionStats
+    expect(summary).not.toHaveBeenCalled()
+    change(true)
+    expect(summary).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('[data-result-grid]')).toBe(grid)
+    act(() => { f.panes.set({ ...f.panes.getSnapshot(), results: false, messages: true }) })
+    change(false)
+    change(true)
+    expect(summary).toHaveBeenCalledTimes(1)
+    act(() => { f.panes.set({ ...f.panes.getSnapshot(), results: true, messages: false }) })
+    expect(summary).toHaveBeenCalledTimes(2)
+    await act(async () => { f.results.begin(tab.id, 'q2') })
+    expect(f.results.viewState(tab.id).profiled?.ordinal).toBe(1)
+    const next = descriptor(2, { index: 0 })
+    await act(async () => {
+      f.resultClient.emit('q2', { type: 'resultSet.opened', descriptor: next })
+      await f.results.finish(tab.id, 'q2', { summary: summaryOf([next]) })
+    })
+    const replacement = f.results.getSnapshot()[tab.id].sets[0]
+    expect(f.results.viewState(tab.id).profiled?.entry).toBe(replacement.key)
+    act(() => { f.results.removeEntry(tab.id, replacement.key) })
+    expect(f.results.viewState(tab.id).profiled).toBeUndefined()
+  })
+
   it('M30 OutputPane: 1 s elapsed ticker runs inside RunSummaryView without re-rendering OutputPane root while running', async () => {
     vi.useFakeTimers()
     const f = workbenchFixture()

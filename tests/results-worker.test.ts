@@ -102,6 +102,33 @@ describe('results worker core', () => {
     })
   })
 
+  it.each(['window', 'prefetch'])('cancels a shared speculative read only when its final %s consumer leaves', last => {
+    const { core, window, reads, sent, serve, answer } = fixture()
+    core.handle({ type: 'prefetch', id: 90, key, wires, first: 0, count: 128 })
+    const id = window(64, 64)
+    expect(reads()).toHaveLength(1)
+    core.handle({ type: 'cancel', id: last === 'window' ? 90 : id })
+    expect(sent.some(request => request.t === 'cancel')).toBe(false)
+    core.handle({ type: 'cancel', id: last === 'window' ? id : 90 })
+    expect(sent.filter(request => request.t === 'cancel')).toEqual([{ t: 'cancel', rid: 1 }])
+    serve(1)
+    expect(core.cachedPages).toBe(0)
+    expect(answer(90)).toBeUndefined()
+    expect(answer(id)).toBeUndefined()
+  })
+
+  it('prefetch completion retires the request without pinning speculative pages', () => {
+    const { core, answer, serve } = fixture({ cachePages: 1 })
+    core.handle({ type: 'prefetch', id: 90, key, wires, first: 0, count: 192 })
+    core.receive({ t: 'page', rid: 1, seq: 1, body: page(0, 64) })
+    core.receive({ t: 'page', rid: 1, seq: 2, body: page(64, 64) })
+    expect(core.cachedPages).toBe(1)
+    expect(answer(90)).toBeUndefined()
+    serve(1)
+    expect(answer(90)).toEqual({ type: 'prefetched', id: 90 })
+    expect(core.cachedPages).toBe(1)
+  })
+
   it('shares reads between windows and cancels a read only when nobody waits for it', () => {
     const { window, reads, sent, core, serve, answer } = fixture()
     const first = window(0, 64)
@@ -556,7 +583,7 @@ describe('results worker core', () => {
 
   it.each(['close', 'viewClose', 'replace'])('keeps late pages of released results and views out of the cache (%s)', action => {
     const { core, sent, window, serve, answer } = fixture()
-    core.handle({ type: 'prefetch', key, wires, first: 0, count: 64 })
+    core.handle({ type: 'prefetch', id: 70, key, wires, first: 0, count: 64 })
     const pending = window(0, 64, { key: { ...key, view: 3 } })
     if (action === 'close') core.handle({ type: 'close', id: 80, generation: 1, resultIds: [5] })
     else if (action === 'viewClose') core.handle({ type: 'viewClose', id: 80, key, viewIds: [3] })
@@ -975,7 +1002,7 @@ describe('results worker core: live relay', () => {
     const { core, sent, of } = live()
     core.handle({ type: 'window', id: 20, key, wires, first: 0, count: 64, colStart: 0, colEnd: 3, maxCellChars: 100, textBudget: 100_000 })
     core.handle({ type: 'cell', id: 21, key, wires, row: 128, col: 0 })
-    core.handle({ type: 'prefetch', key, wires, first: 256, count: 64 })
+    core.handle({ type: 'prefetch', id: 24, key, wires, first: 256, count: 64 })
     core.handle({ type: 'close', id: 22, generation: 1, resultIds: [99] })
     expect(core.pendingReads).toBe(3)
     const nextSent: PortRequest[] = []
@@ -985,6 +1012,7 @@ describe('results worker core: live relay', () => {
     expect(of(20)).toEqual([{ type: 'error', id: 20, ...closed }])
     expect(of(21)).toEqual([{ type: 'error', id: 21, ...closed }])
     expect(of(22)).toEqual([{ type: 'error', id: 22, ...closed }])
+    expect(of(24)).toEqual([{ type: 'error', id: 24, ...closed }])
     // No cancels are sent to the new port for rids from the replaced port, and new requests on the new port work cleanly.
     expect(nextSent).toEqual([])
     expect(sent.filter(request => request.t === 'cancel')).toEqual([])

@@ -6,6 +6,7 @@ import { isFastScroll, isFrontier, planTiles, prefetchTiles, tableTiles, tileCol
 
 /** Tile reads of one grid: counters for test mode's `__variaGrid.stats()`. */
 export interface TileCounters { hits: number; misses: number }
+type TileSource = Pick<ResultHandle, 'getWindow' | 'peekWindow' | 'prefetch'> & Partial<Pick<ResultHandle, 'getSnapshot'>>
 interface Inflight { readonly controller: AbortController; missed: number }
 const errorMessage = (error: unknown): string => error instanceof Error && error.message ? error.message : 'The rows could not be read.'
 const isAbort = (error: unknown): boolean => error instanceof Error && error.name === 'AbortError'
@@ -41,7 +42,8 @@ export class GridData {
   readonly counters: TileCounters = { hits: 0, misses: 0 }
   /** This grid as a reader of a windowed BigQuery result (results.read `viewer`): its read-ahead follows this grid alone. */
   readonly viewer = nextViewer()
-  private readonly handle: Pick<ResultHandle, 'getWindow' | 'peekWindow' | 'prefetch'>
+  private readonly handle: TileSource
+  private revision: number | undefined
   private readonly columns: number
   /** The tiles' size (tiles.ts); 128 rows × 32 columns unless the grid asks for another. */
   private readonly shape: TileShape
@@ -82,11 +84,13 @@ export class GridData {
   /** When the pending timer fires: an earlier wake replaces it (a stalled tile's long wait must not hold back others). */
   private timerDue = 0
   private idleFrames = 0
-  private prefetched = ''
+  private prefetched?: { first: number; end: number; controller: AbortController }
+  private suspended = false
   private disposed = false
 
-  constructor(o: { handle: Pick<ResultHandle, 'getWindow' | 'peekWindow' | 'prefetch'>; columns: number; tone?: number; suffix?: number; previous?: number; shape?: TileShape; also?: number; clientInflight: () => number; changed: () => void; timers?: Timers; now?: () => number }) {
+  constructor(o: { handle: TileSource; columns: number; tone?: number; suffix?: number; previous?: number; shape?: TileShape; also?: number; clientInflight: () => number; changed: () => void; timers?: Timers; now?: () => number }) {
     this.handle = o.handle
+    this.revision = o.handle.getSnapshot?.().revision
     this.columns = o.columns
     this.tone = o.tone ?? -1
     this.suffix = Math.min(o.suffix ?? this.tone, this.tone)
@@ -122,11 +126,15 @@ export class GridData {
       this.joined.delete(key)
       return undefined
     }
-    if (windows.length === 1) return windows[0]
+    if (windows.length === 1) {
+      // The other parts left the cache. The previous join must not keep their text alive.
+      this.joined.delete(key)
+      return windows[0]
+    }
     const last = this.joined.get(key)
     if (last && last.windows.length === windows.length && last.windows.every((window, index) => window === windows[index])) return last.window
     const window = join(first, windows)
-    this.joined.set(key, { windows, window })
+    if (!this.suspended) this.joined.set(key, { windows, window })
     return window
   }
   /** The tile holding a row's tone, or undefined when the result has no tone column. */
@@ -154,7 +162,25 @@ export class GridData {
    */
   ensure(range: VisibleRange, rows: number, rowDelta: number, visibleRows: number, active?: { readonly row: number; readonly column: number }): boolean {
     if (this.disposed) return false
+    // A BigQuery residence change can happen entirely while hidden. Tile errors and part offsets belonged
+    // to the previous revision, just like the windows ResultClient dropped.
+    const revision = this.handle.getSnapshot?.().revision
+    if (revision !== this.revision) {
+      this.suspend()
+      this.revision = revision
+      this.parts.clear()
+      this.shortened.clear()
+      this.errors.clear()
+      this.expiredRead = false
+      this.retried.clear()
+      this.refetches = []
+    }
+    this.suspended = false
     this.rows = rows
+    if (this.prefetched && (range.lastRow < this.prefetched.first || range.firstRow >= this.prefetched.end)) {
+      this.prefetched.controller.abort()
+      this.prefetched = undefined
+    }
     const plan = this.plan(range, rows)
     if (active && active.row >= 0 && active.row < rows && active.column >= 0 && active.column < this.columns) {
       // The active row's suffix too: a pinned active row out of view draws its tone and names its gutter.
@@ -261,14 +287,25 @@ export class GridData {
     return this.handle.getWindow(tileRowOf(key) * this.shape.rows, this.shape.rows, { colStart, colEnd: this.colEnd(colStart), maxCellChars: g.maxCellChars, textBudget: g.textBudget, display: false, signal })
   }
 
-  dispose(): void {
-    this.disposed = true
+  /** A hidden grid needs no reads, joined rows or scheduled work. Keep the part offsets so the next visible
+   *  frame can assemble a tile from whatever remains in the shared cache. */
+  suspend(): void {
+    this.suspended = true
     for (const tile of this.inflight.values()) tile.controller.abort()
     this.inflight.clear()
-    this.parts.clear()
+    this.prefetched?.controller.abort()
+    this.prefetched = undefined
     this.joined.clear()
+    this.stalls.clear()
+    this.idleFrames = this.fastFrames = this.settleUntil = 0
     if (this.timer !== undefined) this.timers.clearTimeout(this.timer)
     this.timer = undefined
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.suspend()
+    this.parts.clear()
   }
 
   /** A tile's end: its columns, the shown ones, and the tone column when it is in the tile. */
@@ -289,7 +326,12 @@ export class GridData {
       this.timers.clearTimeout(this.timer)
     }
     this.timerDue = due
-    this.timer = this.timers.setTimeout(() => { this.timer = undefined; if (!this.disposed) this.changed() }, ms)
+    const timer = this.timers.setTimeout(() => {
+      if (this.timer !== timer) return
+      this.timer = undefined
+      this.changed()
+    }, ms)
+    this.timer = timer
   }
 
   /** Reads a tile from `from` (its first row, or where its rows end) to its end. */
@@ -306,7 +348,8 @@ export class GridData {
     this.handle.getWindow(from, end - from, {
       colStart, colEnd: this.colEnd(colStart), maxCellChars: g.maxCellChars, textBudget: g.textBudget, display: false, signal: controller.signal, viewer: this.viewer
     }).then(window => {
-      if (this.inflight.get(key) === tile) this.inflight.delete(key)
+      if (this.inflight.get(key) !== tile) return
+      this.inflight.delete(key)
       this.retried.delete(key)
       // Fewer rows than were there: the worker could not hold them all (a still arriving tile ends at the rows available).
       if (window.count > 0 && window.first + window.count < Math.min(end, this.rows)) this.shortened.add(key)
@@ -318,10 +361,11 @@ export class GridData {
         if (count > g.stallRetries) { this.stalls.delete(key); this.errors.set(key, stalledText) }
         else this.stalls.set(key, { count, due: this.now() + g.busyRetryMs * 2 ** (count - 1), rows: this.rows })
       }
-      if (!this.disposed) this.changed()
+      this.changed()
     }, error => {
-      if (this.inflight.get(key) === tile) this.inflight.delete(key)
-      if (this.disposed || isAbort(error)) return
+      if (this.inflight.get(key) !== tile) return
+      this.inflight.delete(key)
+      if (isAbort(error)) return
       if (portBusy(error)) { this.wake(g.busyRetryMs); return }
       if (workerStopped(error) && !this.retried.has(key)) this.retried.add(key)
       else {
@@ -341,10 +385,14 @@ export class GridData {
     }
     const height = range.lastRow - range.firstRow + 1
     const first = Math.max(0, range.firstRow - g.prefetchViewports * height), last = Math.min(rows, range.lastRow + 1 + g.prefetchViewports * height)
-    const at = `${first}:${last}`
-    if (at === this.prefetched || last <= first) return
-    this.prefetched = at
-    this.handle.prefetch(first, last - first)
+    if (last <= first) return
+    // Small scrolls should not keep cancelling a slow read for almost the same rows. Refill the two-view
+    // band when it no longer covers one full view on either side, allowing for the ends of the result.
+    if (this.prefetched && this.prefetched.first <= Math.max(0, range.firstRow - height)
+      && this.prefetched.end >= Math.min(rows, range.lastRow + 1 + height)) return
+    this.prefetched?.controller.abort()
+    this.prefetched = { first, end: last, controller: new AbortController() }
+    this.handle.prefetch(first, last - first, this.prefetched.controller.signal)
   }
 }
 

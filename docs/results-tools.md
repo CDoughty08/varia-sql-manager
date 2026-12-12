@@ -95,6 +95,10 @@ to column commands in Tools > Options > Environment > Shortcuts.
   by its column's collation; Enter and Shift+Enter (F3 and Shift+F3 in a grid, ⌘G and ⇧⌘G on macOS) step through them in each grid's order.
   Its scope toggle switches between **Cells** (default, cell values only), **Columns** (column names only, fading non-matching columns),
   and **Both** (column names and cell values together, stepping through each grid's matching headers then cells and fading columns that have neither a matching name nor a cell match; hover the match count for the column/cell breakdown). A clear **×** button beside the input clears the query and returns focus to the box (as Escape does).
+- When you switch from Results to Messages in the same group, hide Results or minimize its window,
+  the grid pauses drawing, row sizing, selection summaries, column profiling and cell previews. Queries,
+  searches, copies and saves continue. When you return, the grid shows the latest rows and your selection.
+  A separate Results window can stay visible while the main window is minimized.
 - **Profile** (results toolbar, or **Column Profile** on the grid menu) opens a panel with each column's NULLs, distinct
   values (exact up to 16,384, then estimated; equal under the column's collation), lowest and highest values, lengths in
   characters and bytes, and a histogram, computed in the backend over the rows the grid shows. A re-sort of a loaded
@@ -103,7 +107,8 @@ to column commands in Tools > Options > Environment > Shortcuts.
   Result 3"), and a Pivot's names the Pivot, never the number Varia gave it. A comparison's cards show each column's
   changes instead of its values: a bar and "N changed · N differ only by collation · N added · N removed · N same", with
   ⚷ on key columns; **Show value statistics** shows the usual figures and histogram, of the new side's values (the old
-  side's for removed rows), as its caption says.
+  side's for removed rows), as its caption says. Each comparison remembers this choice while you view other
+  results. Rebuilding the comparison starts with change counts again.
   The panel follows the grid's selection: the cards of the selected columns are tinted, the active cell's column's card
   is shaded and scrolled into view, and a click, Enter or Space on a card selects its column in the grid. The cards are
   one Tab stop (the active column's card), with the arrows, Home and End between them. **Selected Columns Only** (the
@@ -131,6 +136,8 @@ to column commands in Tools > Options > Environment > Shortcuts.
   (`queryResults.grid.cellPreviewPosition`) and resizes via its inner-edge sash (`queryResults.grid.cellPreviewWidth`, 220
   to 900 px; double-click resets to 380 px). When both Column Profile and Cell Preview are open on the same side, they sit
   side by side with **Column Profile closest to the grid**.
+  Pin keeps the same value through sorts, filters and hiding the panel with Results. Closing Cell Preview or
+  replacing or losing its source result clears the pin.
 - **Row size** draws a bar behind each row number for the row's size (the sum of DATALENGTH over its columns), flagging
   only genuine large outliers (over half the largest row and either at least 4 KiB or 2.5× the mean) in the warning
   colour so uniform rows stay calm; hover a row number for the exact bytes.

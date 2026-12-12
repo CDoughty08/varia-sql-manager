@@ -12,7 +12,9 @@ interface Read { first: number; count: number; o: WindowOptions; resolve(rows?: 
 function fixture(columns = 40, inflight = { value: 0 }, extra: { shape?: TileShape; also?: number; tone?: number; suffix?: number; previous?: number } = {}) {
   const cache = new Map<string, RowWindow>(), reads: Read[] = []
   const keyOf = (first: number, count: number, o: WindowShape) => `${first}:${count}:${o.colStart}:${o.colEnd}:${o.maxCellChars}:${o.display}`
+  const snapshot = { revision: 0, rowsRead: 128, rowsStored: 128, rowsAvailable: 128, bytesStored: 0, truncatedCells: 0, state: 'complete' as const, incomplete: false }
   const handle = {
+    getSnapshot: () => snapshot,
     getWindow: (first: number, count: number, o: WindowOptions = {}) => new Promise<RowWindow>((resolve, reject) => {
       const read: Read = {
         first, count, o, aborted: () => !!o.signal?.aborted, reject,
@@ -252,6 +254,9 @@ describe('grid data', () => {
     // A part that left the cache ends the tile's rows there; with the tile's first part gone, it is read from its start.
     cache.delete('60:68:0:8:512:false')
     expect(data.peek(key)!.count).toBe(60)
+    cache.delete('5:123:0:8:512:false')
+    expect(data.peek(key)!.count).toBe(5)
+    expect(data['joined'].size).toBe(0)
     cache.delete('0:128:0:8:512:false')
     expect(data.peek(key)).toBeUndefined()
     data.ensure(range(0, 127, 0, 7), 128, 0, 30)
@@ -338,7 +343,7 @@ describe('grid data', () => {
     await settle()
     data.ensure(range(1030, 1145, 0, 7), 10_000, 0, 30)
     data.ensure(range(1030, 1145, 0, 7), 10_000, 0, 30)
-    expect(handle.prefetch.mock.calls).toEqual([[798, 580]])
+    expect(handle.prefetch).toHaveBeenCalledWith(798, 580, expect.any(AbortSignal))
     data.ensure(range(1030, 1145, 0, 7), 10_000, 0, 30)
     data.ensure(range(1030, 1145, 0, 7), 10_000, 0, 30)
     expect(handle.prefetch).toHaveBeenCalledOnce()
@@ -422,6 +427,121 @@ describe('grid data', () => {
     expect(viewer(b.reads[0])).toBe(b.data.viewer)
     expect(a.data.viewer).not.toBe(b.data.viewer)
     for (const id of [a.data.viewer, b.data.viewer]) expect(id >= 1 && id <= 0x7ffffffe).toBe(true)
+  })
+
+  it('suspends multipart tiles, outstanding reads and retry wakes, then resumes from the shared cache', async () => {
+    const { data, reads, settle, changed, timers, advance } = fixture(8)
+    const frame = () => data.ensure(range(0, 200, 0, 7), 256, 0, 30)
+    frame()
+    reads[0].resolve(60)
+    reads[1].reject(new ResultError('TOO_MANY_REQUESTS', 'busy'))
+    await settle()
+    frame()
+    reads[2].resolve()
+    await settle()
+    expect(data.peek(tileKey(0, 0))?.count).toBe(128)
+    expect([data['joined'].size, data.reading, timers.pending.size]).toEqual([1, 1, 1])
+    changed.mockClear()
+    data.suspend()
+    expect([data['joined'].size, data.reading, timers.pending.size]).toEqual([0, 0, 0])
+    expect(reads[3].aborted()).toBe(true)
+    advance(5000)
+    await settle()
+    expect(changed).not.toHaveBeenCalled()
+    frame()
+    expect(data.peek(tileKey(0, 0))?.count).toBe(128)
+    expect(reads.slice(4).map(item => item.first)).toEqual([128])
+  })
+
+  it('ignores success and failure callbacks from a previous frame after suspend and immediate resume', async () => {
+    const { data, reads, settle, changed } = fixture(8)
+    const frame = () => data.ensure(range(0, 200, 0, 7), 256, 0, 30)
+    frame()
+    reads[0].resolve(0)
+    reads[1].reject(new ResultError('REMOTE_EXPIRED', 'Expired'))
+    data.suspend()
+    frame()
+    await settle()
+    expect(changed).not.toHaveBeenCalled()
+    expect(data.error).toBeUndefined()
+    expect(data.reading).toBe(2)
+    expect(data['stalls'].size).toBe(0)
+  })
+
+  it('resumes after a residence change without carrying over a failed tile from the old revision', async () => {
+    const { data, reads, settle, handle } = fixture(8)
+    const frame = () => data.ensure(range(0, 60, 0, 7), 128, 0, 30)
+    frame()
+    reads[0].reject(new ResultError('REMOTE_EXPIRED', 'Expired'))
+    await settle()
+    data.suspend()
+    frame()
+    expect(data.expired).toBe(true)
+    expect(reads).toHaveLength(1)
+    data.suspend()
+    handle.getSnapshot().revision++
+    frame()
+    expect(data.expired).toBe(false)
+    expect(reads).toHaveLength(2)
+  })
+
+  it('keeps a pending read-ahead during small scrolls until the viewport reaches the next band', async () => {
+    const { data, reads, settle, handle } = fixture(8)
+    const frame = (offset: number) => data.ensure(range(1030 + offset, 1145 + offset, 0, 7), 10_000, 1, 30)
+    frame(0)
+    reads[0].resolve()
+    await settle()
+    frame(0)
+    frame(0)
+    for (const read of reads.slice(1)) read.resolve()
+    await settle()
+    const signal = handle.prefetch.mock.calls[0][2]
+    for (let offset = 1; offset <= 5; offset++) { frame(offset); frame(offset) }
+    expect(handle.prefetch).toHaveBeenCalledTimes(1)
+    expect(signal.aborted).toBe(false)
+    frame(117)
+    for (const read of reads) read.resolve()
+    await settle()
+    frame(117)
+    frame(117)
+    expect(handle.prefetch).toHaveBeenCalledTimes(2)
+    expect(signal.aborted).toBe(true)
+  })
+
+  it('withdraws obsolete speculation on a jump even when the next frame is still missing rows', async () => {
+    const { data, reads, settle, handle } = fixture(8)
+    const frame = () => data.ensure(range(1030, 1145, 0, 7), 10_000, 0, 30)
+    frame()
+    reads[0].resolve()
+    await settle()
+    frame()
+    frame()
+    const signal = handle.prefetch.mock.calls[0][2]
+    expect(signal.aborted).toBe(false)
+    data.ensure(range(5000, 5010), 10_000, 3970, 30)
+    expect(signal.aborted).toBe(true)
+  })
+
+  it('retires speculative reads on hide and dispose, rearming after two idle frames at the same position', async () => {
+    const { data, reads, settle, handle } = fixture(8)
+    const frame = () => data.ensure(range(1030, 1145, 0, 7), 10_000, 0, 30)
+    frame()
+    reads[0].resolve()
+    await settle()
+    frame()
+    frame()
+    expect(reads).toHaveLength(3)
+    const first = handle.prefetch.mock.calls[0][2]
+    data.suspend()
+    expect(first.aborted).toBe(true)
+    expect(reads.slice(1).map(read => read.aborted())).toEqual([true, true])
+    frame()
+    expect(handle.prefetch).toHaveBeenCalledOnce()
+    frame()
+    const second = handle.prefetch.mock.calls[1][2]
+    expect(second.aborted).toBe(false)
+    data.dispose()
+    expect(second.aborted).toBe(true)
   })
 
   it('aborts its reads and timers when disposed', () => {

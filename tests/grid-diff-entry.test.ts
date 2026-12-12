@@ -293,6 +293,13 @@ describe('a comparison\'s grid', () => {
       const given = fresh.view.toneWhenRead(390, abort.signal)
       abort.abort()
       expect(await given).toBeUndefined()
+      // A tab switch can hide the grid without changing its size. Neither an existing nor a new waiter may hang.
+      fresh.view.landDiff(390, { column: 1, whole: false }, () => ({ column: 1, whole: false }), false)
+      const hidden = fresh.view.toneWhenRead(390, new AbortController().signal)
+      fresh.view.setVisible(false)
+      expect(await hidden).toBeUndefined()
+      expect(await fresh.view.toneWhenRead(390, new AbortController().signal)).toBeUndefined()
+      fresh.view.setVisible(true)
       // A grid stopped after repeated render failures paints no more until Retry: nothing to wait for.
       fresh.view.landDiff(390, { column: 1, whole: false }, () => ({ column: 1, whole: false }), false)
       const internals = fresh.view as unknown as { stopped: boolean }

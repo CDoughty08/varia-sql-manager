@@ -163,6 +163,8 @@ export interface GridViewOptions {
   readonly root: HTMLElement
   readonly scroller: HTMLElement
   readonly handle: GridSource
+  /** A query grid can keep its size under another output view. Other grids default to visible. */
+  readonly visible?: boolean
   readonly client: { readonly windowsInFlight: number }
   readonly descriptor: ResultDescriptor
   readonly state: GridViewState
@@ -366,6 +368,8 @@ export class GridView {
   private containerY = Number.NaN
   private baseRow = 0
   private written: number | undefined
+  /** A match chosen before layout returns. Keep the cell until a frame can measure its viewport. */
+  private pendingMatch?: { row: number; column: number }
   private pendingTop: number | undefined
   private pendingLeft: number | undefined
   /** Whether a scroll event came since the last frame, and the scroller's offsets that frame left (offsetsDropped). */
@@ -386,6 +390,7 @@ export class GridView {
   private cancelFrame: (() => void) | undefined
   private cancelRevealFrame: (() => void) | undefined
   private failures = 0
+  private visible: boolean
   private stopped = false
   private disposed = false
   private wheelAttached = false
@@ -406,7 +411,7 @@ export class GridView {
   private readonly retries = new Set<ReturnType<typeof setTimeout>>()
   private resultCount: number
   private measuring: AbortController | undefined
-  private measureAfter = 0
+  private measureRetry: ReturnType<typeof setTimeout> | undefined
   /** The click count of the last press (a double-click's second press opens no second value tab). */
   private clicks = 0
   private status: GridStatus = {}
@@ -416,6 +421,7 @@ export class GridView {
 
   constructor(o: GridViewOptions) {
     this.o = o
+    this.visible = o.visible ?? true
     GridView.alive.set(o.entry, (GridView.alive.get(o.entry) ?? 0) + 1)
     this.root = o.root
     this.scroller = o.scroller
@@ -506,9 +512,6 @@ export class GridView {
     this.cleanup.push(() => this.stopHandle(), registerGridAnchor(this.root, () => this.menuAnchor()), registerGridTarget(this.root, element => this.targetOf(element)))
     if (this.rotated) this.cleanup.push(() => { delete this.root.dataset.orientation })
     if (o.stats) this.cleanup.push(o.stats.add({ counters: () => this.data.counters, nodes: () => this.root.getElementsByTagName('*').length + 1, setScrollCap: px => { this.capOverride = px; this.updateCap() } }))
-    this.viewportWidth = this.scroller.clientWidth
-    this.outerWidth = this.scroller.offsetWidth
-    this.viewportHeight = this.scroller.clientHeight
     // The first frame is drawn now, not a frame later: the rows of a tile already cached show at once, and the others are
     // requested a frame sooner.
     this.runFrame()
@@ -565,6 +568,21 @@ export class GridView {
     if (this.rotated) this.reveal(column, -1)
     else this.reveal(Math.min(Math.max(0, this.rows() - 1), this.viewport?.firstRow ?? row), column)
   }
+  /** A hidden output keeps its grid, scroll position, selection and explicit jobs. Its next frame reads the latest
+   *  snapshot even when showing the output again did not resize it. */
+  setVisible(visible: boolean): void {
+    if (this.disposed || this.visible === visible) return
+    this.visible = visible
+    if (visible) {
+      this.panesChanged()
+      return
+    }
+    this.endDrag()
+    this.endResize(false)
+    this.cancelPaint()
+    this.suspendReads()
+  }
+
   /** The selection changed elsewhere (a command): paint it. */
   repaint(): void { this.schedule() }
   /** The active cell's box, which keyboard-opened menus open below. */
@@ -630,15 +648,18 @@ export class GridView {
    *  the rows they number (`marks.handle`). */
   setMarks(marks: GridMarks | undefined): void {
     if (marks === this.searchMarks) return
+    if (!marks || marks.current?.row !== this.searchMarks?.current?.row || marks.current?.column !== this.searchMarks?.current?.column
+      || marks.currentColumn !== this.searchMarks?.currentColumn || marks.handle !== this.searchMarks?.handle) this.pendingMatch = undefined
     this.searchMarks = marks
     this.schedule()
   }
-  /** Scrolls the active match into view: its cell, or in columns mode its column at the rows in view. False when the marks
-   *  number rows this grid does not show (a sort it has not swapped to yet). `select` (F3 in a grid): the match also becomes
+  /** Scrolls the active match into view: its cell, or in columns mode its column at the rows in view. False while hidden
+   *  or when the marks number rows this grid does not show (a sort it has not swapped to yet). `select` (F3 in a grid): the match also becomes
    *  the active cell and this grid takes the focus, so the cell is announced and Copy copies it; only while the focus is
    *  still in one of the run's grids, so a reveal that waited (for the match's rows, a sort's swap or a search again) never
    *  takes it from the editor or the search box. */
   revealMark(select = false): boolean {
+    if (!this.visible) return false
     const marks = this.searchMarks
     select &&= this.focusInRun()
     if (marks?.current && marks.handle === this.handle) {
@@ -647,7 +668,7 @@ export class GridView {
       const at = this.rotated ? { row: marks.current.column, column: marks.current.row } : marks.current
       // A hidden column (a diff's or live table's tone) is never the active cell.
       if (select && marks.current.column < this.columns) this.selectCell(at.row, at.column)
-      this.reveal(at.row, at.column)
+      this.revealMatch(at.row, at.column)
       this.outerReveal = { row: at.row, column: at.column, frames: 10 }
       return true
     }
@@ -655,14 +676,14 @@ export class GridView {
       // A matched column is a drawn row: it scrolls into view vertically, at the drawn columns in view.
       const columns = this.drawnColumns()
       if (select && columns > 0) this.selectCell(marks.currentColumn, Math.min(columns - 1, this.firstColumnInView()))
-      this.reveal(marks.currentColumn, -1)
+      this.revealMatch(marks.currentColumn, -1)
       return true
     }
     if (marks?.currentColumn !== undefined && marks.currentColumn < this.columns) {
       const rows = this.rows()
       const row = Math.min(Math.max(0, rows - 1), this.viewport?.firstRow ?? this.selection()?.active.row ?? 0)
       if (select && rows > 0) this.selectCell(row, marks.currentColumn)
-      this.reveal(row, marks.currentColumn)
+      this.revealMatch(row, marks.currentColumn)
       return true
     }
     return false
@@ -743,7 +764,7 @@ export class GridView {
     const unit = settle && tone !== undefined ? settle(tone) : first
     const selection = this.unitSelection(row, unit)
     this.select(selection)
-    if (focus) this.root.focus({ preventScroll: true })
+    if (focus && this.visible) this.root.focus({ preventScroll: true })
     this.revealUnit(row, unit)
     this.landing = settle && tone === undefined ? { row, selection, settle } : undefined
   }
@@ -754,8 +775,9 @@ export class GridView {
    * row, the tile's read failed, the pane hid, the grid stopped or went, or the move was given up (its result replaced).
    */
   toneWhenRead(row: number, signal: AbortSignal): Promise<string | null | undefined> {
+    if (!this.visible || this.disposed) return Promise.resolve(undefined)
     const tone = this.diffTone(row)
-    if (tone !== undefined || this.disposed || !this.diff || signal.aborted) return Promise.resolve(tone)
+    if (tone !== undefined || !this.diff || signal.aborted) return Promise.resolve(tone)
     if (this.stopped || this.landing?.row !== row || this.scroller.clientWidth <= 0 || this.scroller.clientHeight <= 0) return Promise.resolve(undefined)
     return new Promise(resolve => {
       const waiter = { row, resolve: (value: string | null | undefined) => { signal.removeEventListener('abort', abort); resolve(value) } }
@@ -833,11 +855,10 @@ export class GridView {
     const state = this.o.state
     this.fitting?.abort()
     this.fitting = undefined
-    this.measuring?.abort()
-    this.measuring = undefined
+    this.cancelMeasure()
     this.measureShort = 0
-    this.measureAfter = 0
     this.stopHandle()
+    this.pendingMatch = undefined
     this.data.dispose()
     this.handle = handle
     this.descriptor = descriptor
@@ -859,10 +880,11 @@ export class GridView {
     // Transposed, the rows run across: a new order or other rows start at the first of them again, and the widths given to
     // positions that now hold other rows go. Which column was being read (the vertical offset) stays.
     else if (o.top !== undefined) { this.pendingLeft = 0; this.uniform!.clearOverrides() }
-    // The orientation not shown keeps its own place in the state, which a new order or other rows put back at the start too.
+    // Persist the reset for both orientations now. A hidden grid can unmount before its next frame.
     if (o.top !== undefined) {
-      if (this.rotated) { state.virtualTop = Math.max(0, o.top); state.topRow = topRowOf(state.virtualTop) }
-      else if (state.transposed) { state.transposed.scrollLeft = 0; state.transposed.overrides.clear() }
+      state.virtualTop = Math.max(0, o.top)
+      state.topRow = topRowOf(state.virtualTop)
+      if (state.transposed) { state.transposed.scrollLeft = 0; state.transposed.overrides.clear() }
     }
     if (this.hovered) { this.hovered.removeAttribute('title'); this.hovered = undefined }
     this.schedule()
@@ -872,8 +894,9 @@ export class GridView {
    * cache, so the swap paints whole rows at once rather than a frame of empty cells. Failures are left to the swap's reads.
    */
   prepare(handle: GridSource, firstRow: number, signal?: AbortSignal): Promise<void> {
+    if (!this.visible || this.disposed || signal?.aborted) return Promise.resolve()
     const range = this.lastRange && this.sourceRange(this.lastRange), rows = handle.getSnapshot().rowsAvailable
-    if (!range || rows <= 0 || this.disposed) return Promise.resolve()
+    if (!range || rows <= 0 || this.viewportWidth <= 0 || this.viewportHeight <= 0) return Promise.resolve()
     const first = Math.max(0, Math.min(firstRow, rows - 1)), last = Math.min(rows - 1, first + Math.max(0, range.lastRow - range.firstRow))
     const data = this.dataFor(handle)
     return Promise.allSettled(data.plan({ ...range, firstRow: first, lastRow: last }, rows).map(key => data.fetch(key, signal))).then(() => data.dispose())
@@ -896,25 +919,43 @@ export class GridView {
     this.moved = true
     this.schedule()
   }
+  private cancelMeasure(): void {
+    this.measuring?.abort()
+    this.measuring = undefined
+    if (this.measureRetry !== undefined) {
+      clearTimeout(this.measureRetry)
+      this.retries.delete(this.measureRetry)
+      this.measureRetry = undefined
+    }
+  }
+  private suspendReads(): void {
+    this.cancelMeasure()
+    this.data.suspend()
+    this.sizes?.suspend()
+    for (const waiter of this.toneWaiters.splice(0)) waiter.resolve(undefined)
+  }
+  private cancelPaint(): void {
+    this.cancelFrame?.()
+    this.cancelFrame = undefined
+    this.cancelRevealFrame?.()
+    this.cancelRevealFrame = undefined
+    this.outerReveal = undefined
+    if (this.ariaTimer !== undefined) { clearTimeout(this.ariaTimer); this.ariaTimer = undefined }
+    if (this.orderTimer !== undefined) { clearTimeout(this.orderTimer); this.orderTimer = undefined }
+  }
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.cancelPaint()
+    this.cancelMeasure()
     for (const waiter of this.toneWaiters.splice(0)) waiter.resolve(undefined)
     const alive = (GridView.alive.get(this.o.entry) ?? 1) - 1
     if (alive > 0) GridView.alive.set(this.o.entry, alive); else GridView.alive.delete(this.o.entry)
     this.fitting?.abort()
     this.fitting = undefined
-    this.measuring?.abort()
-    this.measuring = undefined
     this.resizing = undefined
-    this.cancelFrame?.()
-    this.cancelFrame = undefined
-    this.cancelRevealFrame?.()
-    this.cancelRevealFrame = undefined
     this.data.dispose()
     this.sizes?.dispose()
-    if (this.ariaTimer !== undefined) clearTimeout(this.ariaTimer)
-    if (this.orderTimer !== undefined) { clearTimeout(this.orderTimer); this.orderTimer = undefined }
     for (const timer of this.retries) clearTimeout(timer)
     this.retries.clear()
     for (const dispose of this.cleanup.splice(0)) { try { dispose() } catch (error) { this.o.onError(error) } }
@@ -932,10 +973,11 @@ export class GridView {
     return rowHeaderWidth(rows, this.charWidth)
   }
   /** Runs `callback` once the results port has had time to make room, unless the grid is disposed first. */
-  private later(callback: () => void): void {
+  private later(callback: () => void): ReturnType<typeof setTimeout> | undefined {
     if (this.disposed) return
-    const timer = setTimeout(() => { this.retries.delete(timer); if (!this.disposed) callback() }, g.busyRetryMs)
+    const timer = setTimeout(() => { if (this.retries.delete(timer) && !this.disposed) callback() }, g.busyRetryMs)
     this.retries.add(timer)
+    return timer
   }
   /** The rows and columns drawn: the result's own, or turned, with at most `limits.transpose.maxRows` rows as columns. */
   private drawnRows(rows = this.rows()): number { return this.rotated ? this.columns : rows }
@@ -999,12 +1041,24 @@ export class GridView {
     return { top, bottom: top + height, height }
   }
 
+  private revealMatch(row: number, column: number): void {
+    if (!this.o.outerScroll && (this.moved || !this.viewportWidth || !this.viewportHeight)) {
+      this.pendingMatch = { row, column }
+      this.schedule()
+    } else this.reveal(row, column)
+  }
+
+  private offsetsFor(row: number, column: number, rowHeader: number) {
+    return ensureVisible({
+      virtualTop: this.pendingTop ?? this.offsets.virtualTop, scrollLeft: this.pendingLeft ?? this.offsets.scrollLeft, viewportWidth: this.viewportWidth,
+      viewportHeight: this.viewportHeight, rowHeader, layout: this.layout, rows: this.drawnRows()
+    }, row, column)
+  }
+
   /** Scrolls a cell into view on the next frame ('nearest', never smooth). */
   private reveal(row: number, column: number): void {
-    const target = ensureVisible({
-      virtualTop: this.pendingTop ?? this.offsets.virtualTop, scrollLeft: this.pendingLeft ?? this.offsets.scrollLeft, viewportWidth: this.viewportWidth,
-      viewportHeight: this.viewportHeight, rowHeader: this.rowHeader, layout: this.layout, rows: this.drawnRows()
-    }, row, column)
+    this.pendingMatch = undefined
+    const target = this.offsetsFor(row, column, this.rowHeader)
     if (this.o.outerScroll && !this.rotated) {
       if (!this.outerScroller || !this.outerScroller.isConnected) this.bindOuterScroller()
       const outer = this.outerClientBox()
@@ -1050,7 +1104,7 @@ export class GridView {
    *  next frame so it reads clean post-paint layout instead of forcing a synchronous reflow right after render()'s writes. */
   private revealOuter(): void {
     const target = this.outerReveal
-    if (!target) return
+    if (!target || this.pendingMatch) return
     for (const slot of this.rowSlots) {
       if (!slot.shown || slot.row !== target.row) continue
       const cell = slot.cells.find(cell => cell.shown && cell.column === target.column)
@@ -1089,7 +1143,7 @@ export class GridView {
   }
 
   private schedule(): void {
-    if (this.cancelFrame || this.disposed || this.stopped) return
+    if (!this.visible || this.cancelFrame || this.disposed || this.stopped) return
     this.cancelFrame = nextFrame(() => {
       this.cancelFrame = undefined
       this.runFrame()
@@ -1097,7 +1151,7 @@ export class GridView {
   }
 
   private runFrame(): void {
-    if (this.disposed || this.stopped) return
+    if (!this.visible || this.disposed || this.stopped) return
     const started = performance.now()
     try {
       this.render()
@@ -1160,7 +1214,7 @@ export class GridView {
       target.addEventListener(type, guarded, options)
       this.cleanup.push(() => target.removeEventListener(type, guarded, options))
     }
-    on(this.scroller, 'scroll', () => { this.scrolled = true; this.schedule() }, { passive: true })
+    on(this.scroller, 'scroll', () => { if (this.visible) { this.scrolled = true; this.schedule() } }, { passive: true })
     // A press on a scroll bar focuses the scroller, which has no name and no active cell: the grid keeps the focus.
     on(this.scroller, 'focus', () => this.root.focus({ preventScroll: true }))
     on(this.root, 'pointerdown', event => this.pointerDown(event))
@@ -1177,6 +1231,7 @@ export class GridView {
     on(this.root, 'copy', event => { event.preventDefault(); this.o.onCopy() })
     // Observed from the window the grid is in, which changes when its panel pops out or docks back.
     const resize = observeResize(this.scroller, () => {
+      if (this.disposed || !this.visible) return
       try {
         this.viewportWidth = this.scroller.clientWidth
         this.outerWidth = this.scroller.offsetWidth
@@ -1746,7 +1801,7 @@ export class GridView {
   private measureColumns(rows: number): void {
     const state = this.o.state
     if (this.rotated) { this.measureShared(rows); return }
-    if (state.sized || this.measuring || rows <= 0 || this.columns === 0 || performance.now() < this.measureAfter) return
+    if (state.sized || this.measuring || this.measureRetry !== undefined || rows <= 0 || this.columns === 0) return
     const abort = new AbortController()
     this.measuring = abort
     this.handle.measure(0, Math.min(g.measureInitialRows, rows), 0, this.measuredEnd(), abort.signal).then(({ rows: measured, widths }) => {
@@ -1775,8 +1830,7 @@ export class GridView {
   /** Measures again shortly: the results port was full, or a windowed result's rows were not read yet (the measure
    *  answered none), and sizing from headers alone would stay for good. */
   private measureShortly(): void {
-    this.measureAfter = performance.now() + g.busyRetryMs
-    this.later(() => this.schedule())
+    this.measureRetry = this.later(() => { this.measureRetry = undefined; this.schedule() })
   }
 
   /** A one-row comparison's previous-value column of a pair that has changes, else -1. */
@@ -1794,7 +1848,7 @@ export class GridView {
   /** Transposed: the first frame after rows arrive sets the shared width from the widest value of their first 128 rows. */
   private measureShared(rows: number): void {
     const kept = this.o.state.transposed!
-    if (kept.sized || this.measuring || rows <= 0 || this.columns === 0 || performance.now() < this.measureAfter) return
+    if (kept.sized || this.measuring || this.measureRetry !== undefined || rows <= 0 || this.columns === 0) return
     const abort = new AbortController()
     this.measuring = abort
     this.handle.measure(0, Math.min(g.measureInitialRows, rows), 0, this.columns, abort.signal).then(({ rows: measured, widths }) => {
@@ -1858,11 +1912,8 @@ export class GridView {
     this.outerWidth = this.scroller.offsetWidth
     this.viewportHeight = this.scroller.clientHeight
     const width = this.viewportWidth, height = this.viewportHeight
-    // A hidden pane (Ctrl+R) or a background tab has no size: nothing to paint until it is shown, and no tile to wait for.
-    if (width <= 0 || height <= 0) {
-      for (const waiter of this.toneWaiters.splice(0)) waiter.resolve(undefined)
-      return
-    }
+    // A scroller can also lose its size without the host changing views.
+    if (width <= 0 || height <= 0) { this.suspendReads(); return }
     // The overview strip sits between the header and the horizontal scroll bar, left of the vertical one (read here, with
     // the other offsets; written after the paint).
     const bars = this.overview ? { right: Math.max(0, this.outerWidth - width), bottom: Math.max(0, this.scroller.offsetHeight - height) } : undefined
@@ -1902,6 +1953,12 @@ export class GridView {
     this.resizeStep()
     // A name column sized in a wider pane still leaves a drawn column in view in this one; the saved width is kept.
     const rowHeader = this.rowHeaderFor(rows, width)
+    if (this.pendingMatch) {
+      const target = this.offsetsFor(this.pendingMatch.row, this.pendingMatch.column, rowHeader)
+      this.pendingMatch = undefined
+      this.pendingTop = target.virtualTop
+      this.pendingLeft = target.scrollLeft
+    }
     // Apply drag auto-scroll before scroll mapping so drag scrolling takes effect on THIS frame (zero 1-frame lag, zero mid-frame reflow).
     const dragScroll = this.dragScrollDelta(rowHeader, width, height, outerBox, scrollerRect)
     const model = scrollModel(drawnRows, height, this.cap)
@@ -1984,6 +2041,8 @@ export class GridView {
     if (this.rotated) this.keepActiveDrawn()
 
     this.dragSelect()
+    // A selection or first-cell listener can hide the grid before this frame issues its reads.
+    if (!this.visible || this.disposed) return
     if (dragScroll.dy !== 0 || dragScroll.dx !== 0 || dragScroll.outerDy !== 0) this.schedule()
     let viewport = { top: virtualTop, left, width, height }
     let bodyRows = Math.ceil(Math.max(0, height - g.headerHeight) / g.rowHeight)

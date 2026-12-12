@@ -1,5 +1,6 @@
 import { outputPaneIds, paneIds, type OutputPaneId, type PaneId } from '../../../shared/layouts'
 import { ssisPaneIds, type SsisPaneId } from '../../../shared/ssis-studio/layouts'
+import { Emitter } from '../core/events'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 
@@ -72,6 +73,13 @@ export class PaneService extends GenericPaneService<PaneId> {
     const current = this.displayedPlans.get(tabId)
     return current?.kind === kind && current.id === id && this.onScreen('plan')
   }
+  // Minimize and restore change which selected panels are on screen without changing the dock layout.
+  private readonly ownerChanges = new Emitter<void>()
+  subscribeResultsVisibility = (listener: () => void): (() => void) => {
+    const stop = this.subscribe(listener), owner = this.ownerChanges.subscribe(listener)
+    return () => { stop(); owner.dispose() }
+  }
+  resultsVisibilityChanged(): void { this.ownerChanges.emit() }
   private selector?: (id: OutputPaneId) => void
   private windowVisible?: (id: OutputPaneId) => boolean
   /** A selected panel may be in a minimized window. Resolve the owner on demand after any dock changes. */
@@ -89,7 +97,7 @@ export class PaneService extends GenericPaneService<PaneId> {
   select(id: OutputPaneId): void { this.selector?.(id) }
   /** Whether any output panel is showing. */
   outputShowing(): boolean { const visible = this.getSnapshot(); return outputPaneIds.some(id => visible[id]) }
-  override dispose(): void { super.dispose(); this.peers.dispose(); this.displayedPlans.clear() }
+  override dispose(): void { super.dispose(); this.peers.dispose(); this.ownerChanges.dispose(); this.displayedPlans.clear() }
 }
 
 export class SsisPaneService extends GenericPaneService<SsisPaneId> {

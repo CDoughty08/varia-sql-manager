@@ -493,7 +493,9 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const liveViews = fakeLiveViews()
   const activity = new ActivityMonitorService({ api, documents, connections, live: liveViews, targetIdOf, owner: id => documentOwner(id, documents, panes), settings: () => settings.getSnapshot().values,
     openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') } })
-  const live = { ...fakeLive(), page: { hidden: () => false, subscribe: () => () => {} } }
+  const workspace = new WorkspaceService({ settings })
+  const page = { hidden: () => false, workspaceHidden: workspace.sqlHidden.hidden, subscribe: workspace.sqlHidden.subscribe }
+  const live = { ...fakeLive(), page, pageHidden: page.hidden, workspaceHidden: page.workspaceHidden }
   const ssisPlaces = new SsisPlacesService({ api })
   const operations = new SsisOperationsService({ api, documents, panes, live, places: ssisPlaces, connections, settings, targetIdOf })
   const jobHistory = new JobHistoryService({ api, documents, panes, live, connections, settings, queries, targetIdOf })
@@ -529,7 +531,6 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const inputMode = new InputModeService(fakeInputMode())
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
   const safetyPrompts = new SafetyPromptService()
-  const workspace = new WorkspaceService({ settings })
   const ssisStudio = new SsisStudioService(api, workspace)
   const ssisDocuments = new SsisDocumentService({ ssisStudio, monaco: monaco as never })
   const ssisEditorGroups = new EditorGroupService(ssisDocuments)
