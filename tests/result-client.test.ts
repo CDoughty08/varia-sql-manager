@@ -835,6 +835,234 @@ describe('ResultClient', () => {
     expect([0, 4, 8].map(first => handle.peekWindow(first, 4) !== undefined)).toEqual([false, false, true])
   })
 
+  it('bounds admission before attachment and withdraws queued windows on hide without using a slot', async () => {
+    const { client, worker, handOver, serve } = fixture()
+    const handle = client.open(descriptor())
+    const first = new AbortController(), hidden = new AbortController()
+    const occupied = Array.from({ length: 16 }, (_, i) => handle.getWindow(0, 1, { viewer: i + 1, signal: i === 0 ? first.signal : undefined }))
+    const pending = Promise.allSettled(occupied)
+    const obsolete = handle.getWindow(1, 1, { viewer: 17, signal: hidden.signal })
+    const next = handle.getWindow(2, 1, { viewer: 18 })
+    expect(client.windowsInFlight).toBe(16)
+    hidden.abort()
+    await expect(obsolete).rejects.toMatchObject({ name: 'AbortError' })
+    first.abort()
+    await settle()
+    expect(client.windowsInFlight).toBe(16)
+    handOver()
+    await settle()
+    const posted = worker().received.filter(r => r.type === 'window')
+    expect(posted.map(r => r.viewer)).toEqual(Array.from({ length: 16 }, (_, i) => i === 15 ? 18 : i + 2))
+    serve()
+    expect((await pending).filter(item => item.status === 'rejected')).toHaveLength(1)
+    expect((await next).first).toBe(2)
+    expect(client.windowsInFlight).toBe(0)
+    client.dispose()
+  })
+
+  it('holds prefetch slots through the worker response, shares them with ring tiles and promotes visible work', async () => {
+    const { client, worker, handOver, serve } = fixture()
+    const handle = client.open(descriptor())
+    handOver()
+    const reads = Array.from({ length: 5 }, () => new AbortController())
+    for (const controller of reads) handle.prefetch(0, 4, controller.signal)
+    const grid = {}, tile = new AbortController()
+    const ring = handle.getWindow(0, 4, { grid, viewer: 9, speculative: true, signal: tile.signal })
+    const visible = handle.getWindow(0, 4, { grid, viewer: 8 })
+    await settle()
+    const posts = () => worker().received.filter(r => r.type === 'window' || r.type === 'prefetch')
+    expect(posts().map(r => r.type)).toEqual(['prefetch', 'prefetch', 'prefetch', 'prefetch', 'window'])
+    expect(client.windowsInFlight).toBe(1)
+    handle.promoteWindow!(grid, tile.signal)
+    await settle()
+    expect(posts().at(-1)).toMatchObject({ type: 'window', viewer: 9 })
+    expect(posts().at(-1)).not.toHaveProperty('grid')
+    expect(posts().at(-1)).not.toHaveProperty('speculative')
+    expect(client.windowsInFlight).toBe(2)
+    expect(worker().fromWorker.filter(r => r.t === 'read')).toHaveLength(1)
+    reads[0].abort()
+    await settle()
+    expect(posts().filter(r => r.type === 'prefetch')).toHaveLength(5)
+    expect(worker().fromWorker.filter(r => r.t === 'cancel')).toHaveLength(0)
+    serve()
+    await Promise.all([ring, visible])
+    await settle()
+    expect((await client.stats()).inflight).toBe(0)
+    client.dispose()
+  })
+
+  it('limits automatic details separately and captures profile and selection inputs before waiting', async () => {
+    const { client, worker, handOver, serve } = fixture()
+    handOver()
+    const handle = client.open(descriptor())
+    const blockers = new AbortController()
+    const parts: { rows: [number, number][]; columns: [number, number][] }[] = [{ rows: [[0, 5]], columns: [[0, 0]] }]
+    const options = { rotated: true, maxScanCells: 60 }
+    const columns = [0]
+    const pending = Promise.allSettled([
+      handle.rowBytes(0, 10, blockers.signal), handle.measure(0, 10, 0, 1, blockers.signal),
+      handle.profile([], blockers.signal), handle.profile([0], blockers.signal),
+      handle.profile(columns), handle.selectionStats(parts, options)
+    ])
+    columns[0] = 10
+    parts[0].rows[0][1] = 99
+    options.rotated = false
+    options.maxScanCells = 1
+    const visible = handle.getWindow(0, 1)
+    await settle()
+    expect(worker().received.map(r => r.type)).toEqual(['attach', 'rowBytes', 'measure', 'profile', 'profile', 'window'])
+    blockers.abort()
+    await settle()
+    // Measure frees its slot immediately. A posted row size and both profiles still occupy three slots.
+    expect(worker().received.filter(r => r.type === 'selectionStats')).toHaveLength(0)
+    const first = worker().fromWorker.find(r => r.t === 'rowBytes')!
+    worker().toWorker({ t: 'end', rid: first.rid, ok: true, result: { firstRow: 0, bytes: [], estimated: [], rowsAvailable: 10 } })
+    await settle()
+    expect(worker().received.slice(-2)).toMatchObject([
+      { type: 'profile', columns: [0] },
+      { type: 'selectionStats', parts: [{ rows: [[0, 5]], columns: [[0, 0]] }], rotated: true, maxScanCells: 60 }
+    ])
+    serve()
+    expect((await visible).count).toBe(1)
+    client.dispose()
+    await pending
+  })
+
+  it.each(['close', 'dispose', 'revision', 'failure', 'shutdown'])('rejects obsolete queued and unattached reads on %s', async reason => {
+    const { client, worker, handOver } = fixture()
+    const handle = client.open(descriptor({ revision: 0 }))
+    const results = Promise.allSettled([
+      ...Array.from({ length: 17 }, () => handle.getWindow(0, 1)),
+      ...Array.from({ length: 5 }, () => handle.rowBytes(0, 1))
+    ])
+    handle.prefetch(0, 10)
+    if (reason === 'close') await handle.close()
+    else if (reason === 'dispose') handle.dispose()
+    else if (reason === 'revision') client.applySummary({ resultSets: [descriptor({ revision: 1, residence: 'remote' })] })
+    else if (reason === 'failure') worker().crash()
+    else client.dispose()
+    await settle()
+    expect(client.windowsInFlight).toBe(0)
+    if (reason !== 'shutdown') handOver()
+    const outcomes = await results
+    if (reason === 'revision') {
+      expect(outcomes.slice(0, 17).every(item => item.status === 'fulfilled' && 'count' in item.value && item.value.count === 0)).toBe(true)
+      expect(outcomes.slice(17).every(item => item.status === 'rejected' && item.reason.name === 'AbortError')).toBe(true)
+    } else {
+      const code = reason === 'close' ? 'RESULT_RELEASED' : reason === 'failure' ? 'RESULT_DECODER_FAILED' : 'PORT_CLOSED'
+      expect(outcomes.every(item => item.status === 'rejected' && (reason === 'dispose' ? item.reason.name === 'AbortError' : item.reason.code === code))).toBe(true)
+    }
+    expect(worker().received.some(r => r.type === 'window' || r.type === 'prefetch' || r.type === 'rowBytes')).toBe(false)
+    client.dispose()
+  })
+
+  it('admits new-generation detail reads immediately even when the old backend never answers', async () => {
+    const { client, worker, handOver } = fixture()
+    handOver()
+    worker().toWorker({ t: 'backend', generation: 1, status: 'ready' })
+    await settle()
+    const old = client.open(descriptor())
+    const reads = Promise.allSettled([old.profile([]), old.rowBytes(0, 1), old.profile([0]), old.rowBytes(1, 1), old.profile([])])
+    await settle()
+    expect(worker().received.filter(r => r.type === 'profile' || r.type === 'rowBytes')).toHaveLength(4)
+    worker().toWorker({ t: 'backend', generation: 2, status: 'ready' })
+    await settle()
+    const current = client.open(descriptor({ generation: 2 }))
+    const pending = Promise.allSettled([current.profile([])])
+    await settle()
+    expect(worker().received.at(-1)).toMatchObject({ type: 'profile', key: { generation: 2 } })
+    expect((await reads).every(item => item.status === 'rejected' && item.reason.code === 'RESULT_UNAVAILABLE')).toBe(true)
+    expect((await client.stats()).inflight).toBe(1)
+    client.dispose()
+    await pending
+  })
+
+  it('drops a queued view on close without cancelling its base or other grids', async () => {
+    const { client, worker, handOver, serve } = fixture()
+    handOver()
+    const handle = client.open(descriptor())
+    const sorting = handle.sort([{ column: 0, descending: true, mode: 'value' }])
+    await settle()
+    const request = worker().fromWorker.find(item => item.t === 'view')!
+    worker().toWorker({ t: 'end', rid: request.rid, ok: true, result: { viewId: 2, rows: 10, baseRows: 10, complete: true, approximate: false } })
+    const view = await sorting
+    const grid = {}
+    const base = Array.from({ length: 4 }, () => handle.getWindow(0, 4, { grid }))
+    const stale = view.getWindow(0, 4, { grid })
+    const closing = view.close()
+    await expect(stale).rejects.toMatchObject({ code: 'RESULT_RELEASED' })
+    await settle()
+    expect(client.windowsInFlight).toBe(4)
+    expect(worker().received.filter(r => r.type === 'window' && r.key.view)).toEqual([])
+    const close = worker().fromWorker.find(item => item.t === 'viewClose')!
+    worker().toWorker({ t: 'end', rid: close.rid, ok: true, result: { closed: 1 } })
+    serve()
+    await closing
+    expect((await Promise.all(base)).every(window => window.count === 4)).toBe(true)
+    client.dispose()
+  })
+
+  it('keeps aborting callers responsive without overcommitting posted details awaiting an answer', async () => {
+    const { client, worker, handOver } = fixture()
+    handOver()
+    const handle = client.open(descriptor())
+    const controller = new AbortController(), signal = controller.signal
+    const stale = Promise.allSettled([
+      handle.profile([], signal), handle.profile([0], signal), handle.rowBytes(0, 10, signal),
+      handle.selectionStats([{ rows: [[0, 4]], columns: [[0, 0]] }], { signal })
+    ])
+    await settle()
+    controller.abort()
+    expect((await stale).every(r => r.status === 'rejected' && r.reason.name === 'AbortError')).toBe(true)
+    const pending = Promise.allSettled([handle.measure(0, 10, 0, 1), handle.profile([0])])
+    await settle()
+    expect(worker().received.filter(r => r.type === 'measure')).toHaveLength(0)
+    expect(worker().fromWorker.filter(r => r.t === 'cancel')).toHaveLength(3)
+    const profile = worker().fromWorker.find(r => r.t === 'profile')!
+    worker().toWorker({ t: 'end', rid: profile.rid, ok: false, code: 'CANCELLED', message: 'Cancelled' })
+    await settle()
+    expect(worker().received.at(-1)).toMatchObject({ type: 'measure' })
+    expect(worker().received.filter(r => r.type === 'profile')).toHaveLength(2)
+    const selection = worker().fromWorker.find(r => r.t === 'selectionStats')!
+    worker().toWorker({ t: 'end', rid: selection.rid, ok: false, code: 'CANCELLED', message: 'Cancelled' })
+    await settle()
+    expect(worker().received.filter(r => r.type === 'profile')).toHaveLength(3)
+    client.dispose()
+    await pending
+  })
+
+  it('counts page prefetch with its own grid even before the worker attaches', async () => {
+    const { client, worker, handOver, serve } = fixture()
+    const handle = client.open(descriptor())
+    const grid = {}, signal = new AbortController()
+    handle.prefetch(0, 4, signal.signal, grid)
+    const reads = Array.from({ length: 4 }, () => handle.getWindow(0, 4, { grid }))
+    expect(client.windowsInFlight).toBe(3)
+    const focused = handle.getWindow(0, 4, { grid: {} })
+    expect(client.windowsInFlight).toBe(4)
+    handOver()
+    await settle()
+    expect(worker().received.filter(r => r.type === 'window')).toHaveLength(4)
+    signal.abort()
+    await settle()
+    expect(client.windowsInFlight).toBe(5)
+    serve()
+    await Promise.all([...reads, focused])
+    client.dispose()
+  })
+
+  it('does not publish a delivered window after the client closes', async () => {
+    const { client, handOver, serve } = fixture()
+    handOver()
+    const handle = client.open(descriptor())
+    const pending = handle.getWindow(0, 1)
+    await settle()
+    serve()
+    queueMicrotask(() => client.dispose())
+    await expect(pending).rejects.toMatchObject({ code: 'PORT_CLOSED' })
+    expect(handle.peekWindow(0, 1)).toBeUndefined()
+  })
+
   it('returns all 16 aborted window slots before attachment and never posts the abandoned requests', async () => {
     const { client, worker, handOver } = fixture()
     const handle = client.open(descriptor())

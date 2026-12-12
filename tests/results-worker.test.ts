@@ -40,6 +40,36 @@ function fixture(limits: Partial<WorkerLimits> = {}) {
 }
 
 describe('results worker core', () => {
+  it('preserves a detail request sent before the first matching backend announcement', () => {
+    const posted: WorkerResponse[] = []
+    const core = new ResultsWorkerCore({ post: response => { posted.push(response) } })
+    core.attach({ postMessage: () => {} })
+    core.handle({ type: 'rowBytes', id: 1, key, firstRow: 0, count: 1 })
+    core.receive({ t: 'backend', generation: 1, status: 'ready' })
+    core.receive({ t: 'end', rid: 1, ok: true, result: { firstRow: 0, bytes: [5], rowsAvailable: 1, estimated: [] } })
+    expect(posted.at(-1)).toMatchObject({ type: 'rowBytes', id: 1, bytes: [5] })
+  })
+
+  it('ends row size, profile and selection requests on generation turnover and ignores late replies', () => {
+    const { core, posted, sent, answer } = fixture()
+    core.handle({ type: 'rowBytes', id: 1, key, firstRow: 0, count: 1 })
+    core.handle({ type: 'profile', id: 2, key, columns: [0] })
+    core.handle({ type: 'selectionStats', id: 3, key, columns: [{ dataType: 'int' }], rowsAvailable: 1, parts: [{ rows: [[0, 0]], columns: [[0, 0]] }] })
+    expect(sent.map(message => message.t)).toEqual(['rowBytes', 'profile', 'selectionStats'])
+    core.receive({ t: 'backend', generation: 1, status: 'restarting' })
+    expect(answer(1)).toBeUndefined()
+    core.receive({ t: 'backend', generation: 2, status: 'starting' })
+    for (const id of [1, 2, 3]) expect(answer(id)).toMatchObject({ type: 'error', code: 'RESULT_UNAVAILABLE' })
+    const count = posted.length
+    core.receive({ t: 'progress', rid: 2, phase: 'profile' })
+    for (const rid of [1, 2, 3]) core.receive({ t: 'end', rid, ok: false, code: 'TIMEOUT', message: 'Too late' })
+    expect(posted).toHaveLength(count)
+    core.handle({ type: 'rowBytes', id: 4, key: { ...key, generation: 2 }, firstRow: 0, count: 1 })
+    core.receive({ t: 'backend', generation: 2, status: 'ready' })
+    core.receive({ t: 'end', rid: 4, ok: true, result: { firstRow: 0, bytes: [4], rowsAvailable: 1, estimated: [] } })
+    expect(answer(4)).toMatchObject({ type: 'rowBytes', bytes: [4] })
+  })
+
   it('reads the missing rows once, grants credit after caching each page, and answers with display text and flags', () => {
     const { window, reads, serve, answer, sent, core } = fixture()
     const id = window(0, 100)

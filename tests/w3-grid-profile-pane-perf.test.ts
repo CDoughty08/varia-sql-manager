@@ -64,7 +64,6 @@ function makeGridHandle(rows: number, columns: number, onMeasure?: (signal?: Abo
 
 function baseGridOptions(o: Partial<GridViewOptions> & Pick<GridViewOptions, 'root' | 'scroller' | 'handle' | 'descriptor' | 'state'>): GridViewOptions {
   return {
-    client: { windowsInFlight: 0 },
     entry: 'e1',
     resultNumber: 1,
     resultCount: 1,

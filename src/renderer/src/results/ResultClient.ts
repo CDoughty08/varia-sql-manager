@@ -10,6 +10,7 @@ import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable } from '../core/types'
 import { requestFrame } from '../core/windows'
 import { gridLimits as g } from '../grid/constants'
+import { ReadQueue } from './read-queue'
 import type { ResultKey, ValueFormat, WorkerRequest, WorkerResponse } from './worker-protocol'
 
 /** A failed result request; `code` is a protocol error code (docs/ipc.md). */
@@ -72,7 +73,12 @@ export interface ResultSnapshot {
 /** What a window holds: columns [colStart, colEnd), cells cut at `maxCellChars`, and with `display` grid text. */
 export interface WindowShape { colStart?: number; colEnd?: number; maxCellChars?: number; display?: boolean }
 /** `viewer` names the grid reading (a windowed BigQuery result's read-ahead follows each grid's scrolling). */
-export interface WindowOptions extends WindowShape { textBudget?: number; signal?: AbortSignal; viewer?: number }
+export interface WindowOptions extends WindowShape {
+  textBudget?: number; signal?: AbortSignal; viewer?: number
+  /** Local scheduling only. Never pass the grid identity to the worker. */
+  readonly grid?: object
+  readonly speculative?: boolean
+}
 export interface ResultHandle extends Disposable {
   readonly key: ResultKey
   readonly columns: readonly ResultColumn[]
@@ -81,10 +87,14 @@ export interface ResultHandle extends Disposable {
   subscribe(listener: () => void): () => void
   /** Up to 4,096 rows of display text; `count` shrinks to the rows available. */
   getWindow(first: number, count: number, o?: WindowOptions): Promise<RowWindow>
+  /** Whether this request still waits for admission. */
+  windowQueued?(grid: object, signal: AbortSignal): boolean
+  /** Move a waiting ring tile into the visible queue without requesting its rows again. */
+  promoteWindow?(grid: object, signal: AbortSignal): void
   /** A window fetched recently with the same arguments, from the client's window cache, without asking the worker. */
   peekWindow(first: number, count: number, o?: WindowShape): RowWindow | undefined
   /** Warm worker pages without pinning them. Aborting withdraws only this caller's interest. */
-  prefetch(first: number, count: number, signal?: AbortSignal): void
+  prefetch(first: number, count: number, signal?: AbortSignal, grid?: object): void
   /** The widest display text of each column in [colStart, colEnd) over the rows, in monospace columns (≤ 512). */
   measure(first: number, count: number, colStart: number, colEnd: number, signal?: AbortSignal): Promise<{ rows: number; widths: Uint16Array }>
   /** The full stored value of one cell; with `format`, the worker pretty-prints it (`formatted`) when it can. */
@@ -207,6 +217,8 @@ interface ResultState {
   snapshot: ResultSnapshot
   readonly listeners: Set<() => void>
   handle: ResultHandle | undefined
+  reads: number
+  cancelReads?: Set<(error: Error) => void>
   scheduled: boolean
   /** Its summary was applied: progress ticks that arrive later (sent before it, or before a switch it carried) are stale. A
    *  newer revision (a load) starts counting again. */
@@ -318,6 +330,8 @@ export class ResultClient implements Disposable {
   private nextId = 1
   private generation = 0
   private status: BackendStatus = 'starting'
+  private readonly windowReads = new ReadQueue(g.fetchesPerClient, g.speculativeReads)
+  private readonly detailReads = new ReadQueue(g.detailReads)
   private windowRequests = 0
   private disposed = false
 
@@ -379,22 +393,20 @@ export class ResultClient implements Disposable {
         state.listeners.add(listener)
         return () => { listeners.delete(listener); state.listeners.delete(listener) }
       },
-      getWindow: (first, count, o = {}) => this.fetchWindow(state, first, count, shape(o), o),
+      getWindow: (first, count, o = {}) => this.fetchWindow(state, handle, first, count, shape(o), o),
+      windowQueued: (grid, signal) => this.windowReads.queued(grid, signal),
+      promoteWindow: (grid, signal) => this.windowReads.promote(grid, signal),
       peekWindow: (first, count, o = {}) => {
         const s = shape(o)
         return this.windows.get(WindowCache.key(state.id, Math.max(0, Math.floor(first)), Math.floor(count), s.colStart, s.colEnd, s.maxCellChars, s.display))
       },
-      prefetch: (first, count, signal) => {
-        const revision = state.snapshot.revision
-        void this.request(id => {
-          this.usable(state)
-          if (state.handle !== handle || state.snapshot.revision !== revision) throw abortError()
-          return { type: 'prefetch', id, key: state.key, wires: state.wires, first, count: Math.min(count, state.snapshot.rowsAvailable - first) }
-        }, signal).catch(() => { /* Speculation only. The grid asks for visible rows independently. */ })
+      prefetch: (first, count, signal, grid) => {
+        void this.read(state, handle, 'prefetch', id => ({
+          type: 'prefetch', id, key: state.key, wires: state.wires, first, count: Math.min(count, state.snapshot.rowsAvailable - first)
+        }), { signal, grid }).catch(() => { /* Speculation only. The grid asks for visible rows independently. */ })
       },
       measure: async (first, count, colStart, colEnd, signal) => {
-        this.usable(state)
-        const response = await this.request(id => ({ type: 'measure', id, key: state.key, wires: state.wires, first, count: Math.min(count, state.snapshot.rowsAvailable - first), colStart, colEnd }), signal)
+        const response = await this.read(state, handle, 'detail', id => ({ type: 'measure', id, key: state.key, wires: state.wires, first, count: Math.min(count, state.snapshot.rowsAvailable - first), colStart, colEnd }), { signal })
         if (response.type !== 'measure') throw new ResultError('RESULT_DECODER_FAILED', workerStopped)
         return { rows: response.rows, widths: response.widths }
       },
@@ -409,7 +421,7 @@ export class ResultClient implements Disposable {
         // Main counts a request its schema refuses toward closing the port, so a bad range never leaves the page.
         if (!Number.isSafeInteger(first) || first < 0 || !Number.isInteger(count)) throw new ResultError('INVALID_PARAMS', 'The row range is invalid.')
         if (count < 1) return { first, bytes: [], rowsAvailable: state.snapshot.rowsAvailable, estimated: [] }
-        const response = await this.request(id => ({ type: 'rowBytes', id, key: state.key, firstRow: first, count: Math.min(count, wire.rowSizes.maxRows) }), signal)
+        const response = await this.read(state, handle, 'detail', id => ({ type: 'rowBytes', id, key: state.key, firstRow: first, count: Math.min(count, wire.rowSizes.maxRows) }), { signal })
         if (response.type !== 'rowBytes') throw new ResultError('RESULT_DECODER_FAILED', workerStopped)
         return { first: response.firstRow, bytes: response.bytes, rowsAvailable: response.rowsAvailable, estimated: response.estimated }
       },
@@ -417,7 +429,8 @@ export class ResultClient implements Disposable {
         this.usable(state)
         if (columns.length > wire.profile.maxColumns || new Set(columns).size !== columns.length || columns.some(column => !Number.isInteger(column) || column < 0 || column >= state.columns.length))
           throw new ResultError('INVALID_PARAMS', 'Each profiled column must be a distinct column of the result.')
-        const response = await this.request(id => ({ type: 'profile', id, key: state.key, columns: [...columns] }), signal, undefined, onProgress)
+        const requested = [...columns]
+        const response = await this.read(state, handle, 'detail', id => ({ type: 'profile', id, key: state.key, columns: requested }), { signal }, onProgress)
         if (response.type !== 'profile') throw new ResultError('RESULT_DECODER_FAILED', workerStopped)
         return response.result
       },
@@ -549,26 +562,31 @@ export class ResultClient implements Disposable {
           if (!validRanges(part.rows, Number.MAX_SAFE_INTEGER) || !validRanges(part.columns, maxCol))
             throw new ResultError('INVALID_PARAMS', 'Selection parts must hold valid ascending, disjoint ranges.')
         }
-        const columns = state.columns.map(column => ({
-          dataType: column.dataType,
-          ...(column.collation === undefined ? {} : { collation: column.collation }),
-          ...(column.sortKind === undefined ? {} : { sortKind: column.sortKind }),
-          ...(column.role === undefined ? {} : { role: column.role })
+        const { signal, rotated, maxScanCells } = o
+        const selection: CopyPart[] = parts.map(part => ({
+          rows: part.rows.map(([first, last]) => [first, last]), columns: part.columns.map(([first, last]) => [first, last])
         }))
-        const response = await this.request(id => ({
-          type: 'selectionStats', id, key: state.key, columns, rowsAvailable: state.snapshot.rowsAvailable, parts,
-          ...(o.rotated ? { rotated: true } : {}),
-          ...(o.maxScanCells === undefined ? {} : { maxScanCells: o.maxScanCells })
-        }), o.signal)
+        const response = await this.read(state, handle, 'detail', id => ({
+          type: 'selectionStats', id, key: state.key, rowsAvailable: state.snapshot.rowsAvailable, parts: selection,
+          columns: state.columns.map(column => ({
+            dataType: column.dataType,
+            ...(column.collation === undefined ? {} : { collation: column.collation }),
+            ...(column.sortKind === undefined ? {} : { sortKind: column.sortKind }),
+            ...(column.role === undefined ? {} : { role: column.role })
+          })),
+          ...(rotated ? { rotated: true } : {}),
+          ...(maxScanCells === undefined ? {} : { maxScanCells })
+        }), { signal })
         if (response.type !== 'selectionStats') throw new ResultError('RESULT_DECODER_FAILED', workerStopped)
         return response.result
       },
       dispose: () => {
         for (const listener of listeners) state.listeners.delete(listener)
         listeners.clear()
-        // A released or lost result's windows went when it was forgotten.
+        if (state.handle !== handle) return
+        state.handle = undefined
+        if (state.reads) this.rejectReads(abortError(), state)
         if (this.tracked(state)) this.windows.dropResult(state.id)
-        if (state.handle === handle) state.handle = undefined
       }
     }
     const full = (extra ? Object.assign(handle, extra(handle)) : handle) as T
@@ -681,7 +699,7 @@ export class ResultClient implements Disposable {
     if (replaces !== undefined) this.endView(this.views.get(`${base.id}#${replaces}`), 'released')
     const key: ResultKey = { ...base.key, view: response.viewId }
     const state: ResultState = {
-      key, id: `${base.id}#${response.viewId}`, columns: base.columns, wires: base.wires, listeners: new Set(), handle: undefined, scheduled: false, base: base.id,
+      key, id: `${base.id}#${response.viewId}`, columns: base.columns, wires: base.wires, listeners: new Set(), handle: undefined, reads: 0, scheduled: false, base: base.id,
       snapshot: { ...base.snapshot, rowsRead: response.rows, rowsStored: response.rows, rowsAvailable: response.rows, state: 'complete' }
     }
     // Released or lost while it sorted: the backend dropped the view with its result.
@@ -969,35 +987,44 @@ export class ResultClient implements Disposable {
     for (const state of [...this.lives.values()]) this.liveEnded(state, result)
   }
 
+  private rejectReads(error: Error, state?: ResultState): void {
+    this.windowReads.reject(error, state)
+    this.detailReads.reject(error, state)
+    if (state?.cancelReads) for (const cancel of state.cancelReads) cancel(error)
+  }
+
   private rejectAll(error: Error): void {
+    this.rejectReads(error)
     const pending = [...this.pending.values()]
     this.pending.clear()
     for (const request of pending) request.reject(error)
   }
 
-  private waitForPort(signal: AbortSignal): Promise<void> {
+  private waitForPort(signal?: AbortSignal, state?: ResultState): Promise<void> {
     const waiting = this.awaitingPort
     return new Promise((resolve, reject) => {
       const abort = () => finish(abortError())
       const finish = (error?: Error) => {
         waiting.delete(finish)
-        signal.removeEventListener('abort', abort)
+        state?.cancelReads?.delete(finish)
+        signal?.removeEventListener('abort', abort)
         if (error) reject(error)
         else resolve()
       }
       waiting.add(finish)
-      signal.addEventListener('abort', abort, { once: true })
+      if (state) (state.cancelReads ??= new Set()).add(finish)
+      signal?.addEventListener('abort', abort, { once: true })
     })
   }
 
   /** Sends a worker request. Aborting it rejects at once; with `late`, an answer that still comes (sent before the cancel
    *  reached the worker) goes to `late`, and the worker's answer to the cancel ends the wait. */
-  private async request(build: (id: number) => WorkerRequest, signal?: AbortSignal, late?: (message: WorkerResponse) => void, progress?: OperationProgressListener): Promise<WorkerResponse> {
+  private async request(build: (id: number) => WorkerRequest, signal?: AbortSignal, late?: (message: WorkerResponse) => void, progress?: OperationProgressListener, read?: { state: ResultState; abandon(error: Error): void }): Promise<WorkerResponse> {
     if (this.disposed) throw new ResultError('PORT_CLOSED', closedSentence)
     if (this.failure) throw new ResultError('RESULT_DECODER_FAILED', this.failure)
     if (signal?.aborted) throw abortError()
     const worker = this.worker
-    if (signal && this.expecting) await this.waitForPort(signal)
+    if (this.expecting && (signal || read)) await this.waitForPort(signal, read?.state)
     else await this.attached
     if (signal?.aborted) throw abortError()
     if (this.disposed) throw new ResultError('PORT_CLOSED', closedSentence)
@@ -1005,23 +1032,41 @@ export class ResultClient implements Disposable {
     const id = this.nextId++
     const request = build(id)
     return new Promise<WorkerResponse>((resolve, reject) => {
-      const onAbort = () => {
-        if (!this.pending.has(id)) return
-        if (late) this.pending.set(id, { resolve: late, reject: () => {} })
-        else this.pending.delete(id)
-        this.worker.postMessage({ type: 'cancel', id })
-        reject(abortError())
+      const detach = () => {
+        signal?.removeEventListener('abort', onAbort)
+        read?.state.cancelReads?.delete(cancel)
       }
+      const cancel = (error: Error) => {
+        if (!this.pending.has(id)) return
+        detach()
+        // A posted backend detail operation always returns a terminal reply, even after cancellation. Let
+        // its caller go now but keep its slot until then. A row-size operation cannot be stopped in main.
+        if (read && (request.type === 'rowBytes' || request.type === 'profile' || request.type === 'selectionStats')) {
+          read.abandon(error)
+          const retired = () => reject(error)
+          this.pending.set(id, { resolve: retired, reject: retired })
+        } else {
+          if (late) this.pending.set(id, { resolve: late, reject: () => {} })
+          else this.pending.delete(id)
+          reject(error)
+        }
+        if (request.type !== 'rowBytes') {
+          try { worker.postMessage({ type: 'cancel', id }) }
+          catch { /* A reply or a worker failure still settles a posted detail. */ }
+        }
+      }
+      const onAbort = () => cancel(abortError())
       signal?.addEventListener('abort', onAbort, { once: true })
+      if (read) (read.state.cancelReads ??= new Set()).add(cancel)
       this.pending.set(id, {
-        resolve: message => { signal?.removeEventListener('abort', onAbort); resolve(message) },
-        reject: error => { signal?.removeEventListener('abort', onAbort); reject(error) },
+        resolve: message => { detach(); resolve(message) },
+        reject: error => { detach(); reject(error) },
         ...progress ? { progress } : {}
       })
       try { worker.postMessage(request) }
       catch (error) {
         this.pending.delete(id)
-        signal?.removeEventListener('abort', onAbort)
+        detach()
         reject(error)
       }
     })
@@ -1147,7 +1192,7 @@ export class ResultClient implements Disposable {
     const existing = this.results.get(keyOf(key))
     if (existing) return existing
     const state: ResultState = {
-      key, id: keyOf(key), columns: descriptor.columns, wires: descriptor.columns.map(column => column.wire), listeners: new Set(), handle: undefined, scheduled: false,
+      key, id: keyOf(key), columns: descriptor.columns, wires: descriptor.columns.map(column => column.wire), listeners: new Set(), handle: undefined, reads: 0, scheduled: false,
       snapshot: { rowsRead: 0, rowsStored: 0, rowsAvailable: 0, bytesStored: 0, truncatedCells: 0, state: 'open', incomplete: false }
     }
     this.update(state, descriptor, false)
@@ -1208,7 +1253,13 @@ export class ResultClient implements Disposable {
   }
 
   private publish(state: ResultState, snapshot: ResultSnapshot): void {
+    const previous = state.snapshot
     state.snapshot = snapshot
+    if (state.reads) {
+      if (previous.state !== snapshot.state && snapshot.state === 'lost') this.rejectReads(new ResultError('RESULT_UNAVAILABLE', unavailable), state)
+      else if (previous.state !== snapshot.state && snapshot.state === 'released') this.rejectReads(new ResultError('RESULT_RELEASED', released), state)
+      else if (previous.revision !== snapshot.revision) this.rejectReads(abortError(), state)
+    }
     if (state.scheduled || state.listeners.size === 0) return
     state.scheduled = true
     this.schedule(() => {
@@ -1224,29 +1275,57 @@ export class ResultClient implements Disposable {
     if (state.snapshot.state === 'released') throw new ResultError('RESULT_RELEASED', released)
   }
 
-  private async fetchWindow(state: ResultState, first: number, count: number, shape: { colStart: number; colEnd: number; maxCellChars: number; display: boolean }, o: WindowOptions): Promise<RowWindow> {
+  /** Recheck at dispatch as a read can wait for both a free slot and an attached worker. Keep the slot until
+   *  settlement, including a prefetch whose caller doesn't need a reply. */
+  private async read(state: ResultState, handle: ResultHandle, kind: 'window' | 'prefetch' | 'detail', build: (id: number) => WorkerRequest, { signal, grid, speculative }: WindowOptions, progress?: OperationProgressListener): Promise<WorkerResponse> {
+    const revision = state.snapshot.revision
+    const check = () => {
+      if (this.disposed) throw new ResultError('PORT_CLOSED', closedSentence)
+      this.usable(state)
+      if (state.handle !== handle || state.snapshot.revision !== revision || signal?.aborted) throw abortError()
+    }
+    check()
+    const queue = kind === 'detail' ? this.detailReads : this.windowReads
+    state.reads++
+    try {
+      const response = await new Promise<WorkerResponse>((resolve, reject) => {
+        queue.run({ source: state, grid, speculative: kind === 'prefetch' || speculative, signal }, async () => {
+          if (kind === 'window') this.windowRequests++
+          try {
+            return await this.request(id => { check(); return build(id) }, signal, undefined, progress, { state, abandon: reject })
+          } finally { if (kind === 'window') this.windowRequests-- }
+        }).then(resolve, reject)
+      })
+      check()
+      return response
+    } finally { state.reads-- }
+  }
+
+  private async fetchWindow(state: ResultState, handle: ResultHandle, first: number, count: number, shape: { colStart: number; colEnd: number; maxCellChars: number; display: boolean }, o: WindowOptions): Promise<RowWindow> {
     this.usable(state)
     const { colStart, colEnd, maxCellChars, display } = shape
     const start = Math.max(0, Math.floor(first))
     const width = Math.max(1, colEnd - colStart)
     const rows = Math.max(0, Math.min(Math.floor(count), wire.worker.windowRows, Math.floor(wire.worker.windowCells / width), state.snapshot.rowsAvailable - start))
-    if (rows === 0) return { first: start, count: 0, colStart, colEnd, text: [], flags: new Uint8Array(0) }
-    this.windowRequests++
-    // A window answered from the rows of an earlier revision (read before resultSet.residence) is neither kept nor shown.
+    const empty = (): RowWindow => ({ first: start, count: 0, colStart, colEnd, text: [], flags: new Uint8Array(0) })
+    if (rows === 0) return empty()
+    // A revision change drops both a waiting window and a reply already on its way from the worker.
     const revision = state.snapshot.revision
+    const { signal, grid, speculative, viewer, textBudget } = o
     let response: WorkerResponse
     try {
-      response = await this.request(id => {
-        this.usable(state)
-        return {
-          type: 'window', id, key: state.key, wires: state.wires, first: start, count: rows, colStart, colEnd, maxCellChars,
-          textBudget: Math.min(o.textBudget ?? 1_000_000, wire.worker.windowCharacters), ...display ? { display: true } : {}, ...o.viewer === undefined ? {} : { viewer: o.viewer }
-        }
-      }, o.signal)
-    } finally { this.windowRequests-- }
-    if (o.signal?.aborted) throw abortError()
+      response = await this.read(state, handle, 'window', id => ({
+        type: 'window', id, key: state.key, wires: state.wires, first: start, count: rows, colStart, colEnd, maxCellChars,
+        textBudget: Math.min(textBudget ?? 1_000_000, wire.worker.windowCharacters), ...display ? { display: true } : {}, ...viewer === undefined ? {} : { viewer }
+      }), { signal, grid, speculative })
+    } catch (error) {
+      if (!signal?.aborted && state.snapshot.revision !== revision && error instanceof Error && error.name === 'AbortError') return empty()
+      throw error
+    }
+    if (this.disposed) throw new ResultError('PORT_CLOSED', closedSentence)
+    if (signal?.aborted || state.handle !== handle) throw abortError()
     if (response.type !== 'window') throw new ResultError('RESULT_DECODER_FAILED', workerStopped)
-    if (state.snapshot.revision !== revision) return { first: start, count: 0, colStart, colEnd, text: [], flags: new Uint8Array(0) }
+    if (state.snapshot.revision !== revision) return empty()
     const window: RowWindow = { first: response.first, count: response.count, colStart: response.colStart, colEnd: response.colEnd, text: response.text, flags: response.flags }
     // A result released or lost meanwhile keeps nothing.
     if (this.tracked(state)) this.windows.set(WindowCache.key(state.id, start, Math.floor(count), colStart, colEnd, maxCellChars, display), state.id, window)

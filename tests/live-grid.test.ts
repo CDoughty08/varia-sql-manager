@@ -94,7 +94,7 @@ describe('tone column', () => {
     const reads: { first: number; o: WindowOptions }[] = []
     const handle = { getWindow: (first: number, _count: number, o: WindowOptions = {}) => { reads.push({ first, o }); return new Promise<RowWindow>(() => {}) }, peekWindow: () => undefined, prefetch: () => {} }
     // 40 shown columns and the tone at 40: columns 0-9 in view need tile column 0 for cells and tile column 1 for the tone.
-    const data = new GridData({ handle, columns: 40, tone: 40, clientInflight: () => 0, changed: () => {}, timers: manualTimers().timers, now: () => 0 })
+    const data = new GridData({ handle, columns: 40, tone: 40, changed: () => {}, timers: manualTimers().timers, now: () => 0 })
     data.ensure({ firstRow: 0, lastRow: 30, firstColumn: 0, lastColumn: 9 }, 1000, 0, 30)
     expect(reads.map(read => [read.first, read.o.colStart, read.o.colEnd])).toEqual([[0, 0, 32], [0, 32, 41]])
     // Row 300's tone is in row tile 2, tile column 1.
@@ -102,7 +102,7 @@ describe('tone column', () => {
     expect([tileRowOf(tone), tileColumnOf(tone)]).toEqual([2, 1])
     // Without a tone, tiles end at the shown columns.
     const plain: number[] = []
-    new GridData({ handle: { ...handle, getWindow: (_first: number, _count: number, o: WindowOptions = {}) => { plain.push(o.colEnd!); return new Promise<RowWindow>(() => {}) } }, columns: 40, clientInflight: () => 0, changed: () => {}, timers: manualTimers().timers, now: () => 0 })
+    new GridData({ handle: { ...handle, getWindow: (_first: number, _count: number, o: WindowOptions = {}) => { plain.push(o.colEnd!); return new Promise<RowWindow>(() => {}) } }, columns: 40, changed: () => {}, timers: manualTimers().timers, now: () => 0 })
       .ensure({ firstRow: 0, lastRow: 30, firstColumn: 30, lastColumn: 39 }, 1000, 0, 30)
     expect(plain.sort()).toEqual([32, 40])
   })

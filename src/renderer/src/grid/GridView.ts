@@ -156,7 +156,7 @@ export interface GridViewport { readonly firstRow: number; readonly lastRow: num
  * held in the renderer (LocalSource, grid/local-source.ts). The row-size bar needs `rowBytes` and `profile` as well, so a
  * source without them has none.
  */
-export type GridSource = Pick<ResultHandle, 'getSnapshot' | 'subscribe' | 'getWindow' | 'peekWindow' | 'prefetch' | 'measure'> & Partial<Pick<ResultHandle, 'rowBytes' | 'profile'>>
+export type GridSource = Pick<ResultHandle, 'getSnapshot' | 'subscribe' | 'getWindow' | 'peekWindow' | 'prefetch' | 'promoteWindow' | 'measure'> & Partial<Pick<ResultHandle, 'rowBytes' | 'profile'>>
 
 export interface GridViewOptions {
   /** The grid's root (`role="grid"`) and its scroller, both rendered by the React shell; the view owns the scroller's children. */
@@ -165,7 +165,6 @@ export interface GridViewOptions {
   readonly handle: GridSource
   /** A query grid can keep its size under another output view. Other grids default to visible. */
   readonly visible?: boolean
-  readonly client: { readonly windowsInFlight: number }
   readonly descriptor: ResultDescriptor
   readonly state: GridViewState
   /** What the grid's selection belongs to: a result's entry key (a live grid has one of its own). A selection made for
@@ -278,6 +277,8 @@ export class GridView {
   /** The sticky row-number column (hidden from screen readers, which read each row's own header) and its rows. */
   private readonly marks: HTMLDivElement
   private readonly marksRows: HTMLDivElement
+  /** Preparing and swapping a result keeps the same place in the client's read queue. */
+  private readonly readOwner = {}
   private data: GridData
   private handle: GridSource
   private descriptor: ResultDescriptor
@@ -989,7 +990,7 @@ export class GridView {
   private dataFor(handle: GridSource): GridData {
     // A comparison's suffix read with each row tile starts at its marker; one row per entry, the previous values of the
     // columns in view are read beside them.
-    return new GridData({ handle, columns: this.columns, tone: this.tone, suffix: this.diff ? this.diff.mark : this.columns, ...this.diff && this.diff.old >= 0 ? { previous: this.diff.old } : {}, shape: this.tiles, also: this.headerColumn, clientInflight: () => this.o.client.windowsInFlight, changed: () => this.schedule() })
+    return new GridData({ handle, columns: this.columns, tone: this.tone, suffix: this.diff ? this.diff.mark : this.columns, ...this.diff && this.diff.old >= 0 ? { previous: this.diff.old } : {}, shape: this.tiles, also: this.headerColumn, grid: this.readOwner, changed: () => this.schedule() })
   }
   private linksOf(descriptor: ResultDescriptor): Uint8Array {
     return Uint8Array.from(descriptor.columns, column => this.o.onOpenValue && (column.role === 'xml' || column.role === 'json' || column.role === 'plan' || column.role === 'link') ? 1 : 0)
@@ -1797,30 +1798,44 @@ export class GridView {
     return changed
   }
 
-  /** The first frame after rows arrive sizes the columns the user has not sized from their first 128 rows. */
-  private measureColumns(rows: number): void {
-    const state = this.o.state
-    if (this.rotated) { this.measureShared(rows); return }
-    if (state.sized || this.measuring || this.measureRetry !== undefined || rows <= 0 || this.columns === 0) return
+  /** The first frame after rows arrive sizes columns the user has not sized, or one shared width when transposed. */
+  private measureColumns(rows: number, revision: number | undefined): void {
+    const state = this.o.state, kept = this.rotated ? state.transposed! : state
+    if (kept.sized || this.measuring || this.measureRetry !== undefined || rows <= 0 || this.columns === 0) return
     const abort = new AbortController()
     this.measuring = abort
-    this.handle.measure(0, Math.min(g.measureInitialRows, rows), 0, this.measuredEnd(), abort.signal).then(({ rows: measured, widths }) => {
-      if (this.measuring === abort) this.measuring = undefined
-      if (abort.signal.aborted || this.disposed || state.sized) return
+    const current = () => {
+      if (this.measuring !== abort) return false
+      this.measuring = undefined
+      if (abort.signal.aborted || this.disposed || kept.sized) return false
+      // A BigQuery residence change can cancel a queued measurement or overtake its answer. Either way,
+      // the new revision still needs sizing even if its frame already ran while this request was pending.
+      if (this.handle.getSnapshot().revision === revision) return true
+      this.measureShort = 0
+      this.schedule()
+      return false
+    }
+    this.handle.measure(0, Math.min(g.measureInitialRows, rows), 0, this.rotated ? this.columns : this.measuredEnd(), abort.signal).then(({ rows: measured, widths }) => {
+      if (!current()) return
       if (measured <= 0 && this.measureShort++ < g.measureRetries) { this.measureShortly(); return }
-      for (let column = 0; column < this.columns; column++) {
-        if (state.userSized?.has(column)) continue
-        this.layout.setWidth(column, initialWidth(this.headerTextWidth(column), withPrevious(widths[column] ?? 0, widths[this.previousOf(column)] ?? 0), this.charWidth))
+      if (this.uniform) {
+        let chars = 0
+        for (let index = 0; index < widths.length; index++) chars = Math.max(chars, widths[index])
+        this.uniform.setShared(this.sharedWidth(chars))
+      } else {
+        for (let column = 0; column < this.columns; column++) {
+          if (state.userSized?.has(column)) continue
+          this.layout.setWidth(column, initialWidth(this.headerTextWidth(column), withPrevious(widths[column] ?? 0, widths[this.previousOf(column)] ?? 0), this.charWidth))
+        }
       }
-      state.sized = true
+      kept.sized = true
       this.schedule()
     }, error => {
-      if (this.measuring === abort) this.measuring = undefined
-      if (abort.signal.aborted || this.disposed) return
+      if (!current()) return
       // A full results port has room again shortly.
       if (portBusy(error)) { this.measureShortly(); return }
       // The type hints stay; a released or lost result is shown as such by its shell.
-      state.sized = true
+      kept.sized = true
       if ((error as Error)?.name !== 'AbortError') this.schedule()
     })
   }
@@ -1845,29 +1860,6 @@ export class GridView {
     return end
   }
 
-  /** Transposed: the first frame after rows arrive sets the shared width from the widest value of their first 128 rows. */
-  private measureShared(rows: number): void {
-    const kept = this.o.state.transposed!
-    if (kept.sized || this.measuring || this.measureRetry !== undefined || rows <= 0 || this.columns === 0) return
-    const abort = new AbortController()
-    this.measuring = abort
-    this.handle.measure(0, Math.min(g.measureInitialRows, rows), 0, this.columns, abort.signal).then(({ rows: measured, widths }) => {
-      if (this.measuring === abort) this.measuring = undefined
-      if (abort.signal.aborted || this.disposed || kept.sized) return
-      if (measured <= 0 && this.measureShort++ < g.measureRetries) { this.measureShortly(); return }
-      let chars = 0
-      for (let index = 0; index < widths.length; index++) chars = Math.max(chars, widths[index])
-      this.uniform!.setShared(this.sharedWidth(chars))
-      kept.sized = true
-      this.schedule()
-    }, error => {
-      if (this.measuring === abort) this.measuring = undefined
-      if (abort.signal.aborted || this.disposed) return
-      if (portBusy(error)) { this.measureShortly(); return }
-      kept.sized = true
-      if ((error as Error)?.name !== 'AbortError') this.schedule()
-    })
-  }
   /** The shared width for values of `chars` characters: a header's ("Row 4,095") at least, and no wider than 240 px, since
    *  a drawn column holds a value of every column and the widest would size them all. */
   private sharedWidth(chars: number): number { return Math.min(g.transposedMaxWidth, initialWidth(this.headerWidth('Row ' + formatCount(wire.transpose.maxRows)), chars, this.charWidth)) }
@@ -1948,7 +1940,7 @@ export class GridView {
     const userScrolledUp = wasScrolled && !!previous && scrollTop < this.lastTop - 0.5
     this.scrolled = false
     this.moved = false
-    this.measureColumns(rows)
+    this.measureColumns(rows, snapshot.revision)
     // Resize step updates column widths/nameWidth purely in JS memory before rowHeader & drag deltas are computed.
     this.resizeStep()
     // A name column sized in a wider pane still leaves a drawn column in view in this one; the saved width is kept.
