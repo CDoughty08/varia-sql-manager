@@ -20,7 +20,7 @@ export interface JobRecordStoreOptions {
 }
 
 /**
- * `WorkbenchSession/jobs.json` (docs/bigquery.md, Re-attaching to jobs): the BigQuery jobs main heard of through
+ * `WorkbenchProfile-v2/WorkbenchSession/jobs.json` (docs/bigquery.md, Re-attaching to jobs): the BigQuery jobs main heard of through
  * `query.job` events, under their tab's job key, so a restore, a backend restart or a crash of the whole app can re-attach
  * to them. Written atomically on every change whatever the hot exit setting; an unreadable file is quarantined, never
  * overwritten. 64 records per key and 1,024 in all, past which the oldest finished records go first (a running job's

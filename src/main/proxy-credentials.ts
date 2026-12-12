@@ -5,7 +5,7 @@ import { quarantine, readJsonFile, writeJsonAtomic } from './json-file'
 import type { SecretCipher } from './secret-cipher'
 import { rm } from 'node:fs/promises'
 
-/** In the user-data folder, beside settings.json. */
+/** In the user-data folder, shared across workbench versions. */
 export const proxyCredentialsFile = 'proxy-credentials.json'
 const fileLimit = 16 * 1024
 const maxCipherBytes = 8192

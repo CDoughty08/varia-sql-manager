@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { migrateProfile, migrationMarker, migrationSteps, profileFiles, readMigrationMarker, recordEditorOutput } from '../src/main/profile-migration'
 import { ConnectionStore } from '../src/main/connection-store'
+import { prepareWorkbenchProfile, workbenchProfile } from '../src/main/workbench-profile'
 import { SessionStore } from '../src/main/session-store'
 import { RecoveryStore, recoveryRecordSchema } from '../src/main/recovery-store'
 import { writeBytesAtomic } from '../src/main/json-file'
@@ -55,6 +56,36 @@ async function fillAutoRecover(into: string): Promise<void> {
 }
 
 describe('0.9.0 profile migration', () => {
+  it('finishes a partial 0.9 migration only inside the new workbench profile and never replays completed steps', async () => {
+    const before = await seed09()
+    const abandoned = join(directory, `${profileFiles.session.current}.migrating-${randomUUID()}`)
+    await mkdir(abandoned)
+    await writeFile(join(abandoned, 'session.json'), '{}')
+    const oldMarker = JSON.stringify({ version: 1, done: ['connections'] })
+    await writeFile(join(directory, migrationMarker), oldMarker)
+    const oldLibrary = JSON.stringify(library)
+    await writeFile(join(directory, profileFiles.connections.current), oldLibrary)
+    await prepareWorkbenchProfile(directory)
+    const active = workbenchProfile(directory)
+    const start = () => migrateProfile(active, { legacyDirectory: directory })
+    expect(await start()).toEqual({ connections: 'skipped', savedPasswords: 'migrated', session: 'migrated', autoRecover: 'migrated' })
+    await expect(stat(abandoned)).rejects.toMatchObject({ code: 'ENOENT' })
+    const current = async (name: string) => JSON.parse(await readFile(join(active, name), 'utf8'))
+    expect(await current(profileFiles.savedPasswords.current)).toEqual(passwords)
+    expect((await current(join(profileFiles.session.current, 'session.json'))).documents).toEqual(session.documents)
+    expect((await current(join(profileFiles.autoRecover.current, recordId + '.json'))).text).toBe(recovery.text)
+    expect((await current(migrationMarker)).done).toEqual(migrationSteps)
+    expect(await readFile(join(directory, migrationMarker), 'utf8')).toBe(oldMarker)
+    expect(await readFile(join(directory, profileFiles.connections.current), 'utf8')).toBe(oldLibrary)
+    for (const [name, text] of Object.entries(before)) expect(await readFile(join(directory, name), 'utf8'), name).toBe(text)
+    // Neither a stale marker nor the original library can restore a password the user has removed.
+    await rm(join(active, profileFiles.savedPasswords.current))
+    await prepareWorkbenchProfile(directory)
+    expect((await start()).savedPasswords).toBe('skipped')
+    await expect(readFile(join(active, profileFiles.savedPasswords.current))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readFile(join(directory, profileFiles.savedPasswords.current))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('copies every 0.9.0 file to its 0.10.0 name and leaves the 0.9.0 files untouched', async () => {
     const before = await seed09()
     expect(await migrateProfile(directory)).toEqual({ connections: 'migrated', savedPasswords: 'migrated', session: 'migrated', autoRecover: 'migrated' })

@@ -1,7 +1,8 @@
 // Integrated coverage through the real main request, credential, target, query and disconnect owners. Called by the
 // existing connections suite; the direct entry point is useful when diagnosing this phase alone.
 import { electron, expect } from './smoke.mjs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { workbenchProfile } from './workbench-profile.mjs'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { expandExplorerPath, explorerRow, explorerTree } from './explorer-tree.mjs'
@@ -72,7 +73,25 @@ export async function connectionLifecycle() {
     await app.evaluate((_electron, choices) => { globalThis.variaLifecycle.answers = choices; globalThis.variaLifecycle.prompts = [] }, choices)
   }
   try {
+    // A saved 0.11.2 entry and its completed migration. Only 0.12 understands the new Read-Only option.
+    const previousLibrary = join(profile, 'mssql-connections.json'), previousMarker = join(profile, 'profile-migration.json')
+    const marker = JSON.stringify({ version: 1, done: ['connections', 'savedPasswords', 'session', 'autoRecover'] })
+    const options = { server: 'upgrade-server', database: 'master', authentication: 'windows', trustServerCertificate: false, encrypt: 'mandatory', displayName: 'Upgrade example' }
+    const entry = { id: crypto.randomUUID(), options, favorite: false, registered: false, saved: true, autoReconnect: 'inherit' }
+    const original = JSON.stringify({ version: 1, profiles: [entry] })
+    await mkdir(profile, { recursive: true })
+    await writeFile(previousLibrary, original)
+    await writeFile(previousMarker, marker)
     await launch()
+    const profiles = async () => {
+      const result = await page.evaluate(() => window.varia.loadConnectionLibrary())
+      expect(result.ok).toBe(true)
+      return result.value.library.profiles
+    }
+    expect(await profiles()).toEqual([entry])
+    const updated = { ...entry, options: { ...options, readOnly: true } }
+    expect(await page.evaluate(input => window.varia.saveConnectionProfile(input), updated)).toMatchObject({ ok: true })
+
     // Profile policy is saved independently of transport identity, and a prior draft never bleeds into another profile.
     let { window: policyWin, dialog: policyDialog } = await open()
     await policyDialog.getByLabel('Authentication', { exact: true }).selectOption('sql')
@@ -244,12 +263,25 @@ export async function connectionLifecycle() {
     const executions = (await calls()).filter(call => call.method === 'query.execute').length
     await writeFile(join(control, 'reject-passwords'), '')
     await app.close(); app = undefined
-    const saved = await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8')
+    const saved = await readFile(workbenchProfile(profile, 'WorkbenchSession', 'session.json'), 'utf8')
     expect(saved).not.toContain(secret)
     expect(saved).not.toContain('correct-horse-marker')
     expect(JSON.parse(saved).workspace.targets.filter(target => target.inExplorer).map(target => target.details.displayName)).toEqual(order)
+    // Simulate a downgrade editing the original entry and creating another. Neither change should return to 0.12.
+    expect(await readFile(previousLibrary, 'utf8')).toBe(original)
+    expect(await readFile(previousMarker, 'utf8')).toBe(marker)
+    const root = await readdir(profile)
+    expect(root).not.toContain('mssql-saved-passwords.json')
+    expect(root).not.toContain('WorkbenchSession')
+    const added = { ...entry, id: crypto.randomUUID(), options: { ...options, server: 'downgrade-server' } }
+    const downgraded = JSON.stringify({ version: 1, profiles: [{ ...entry, options: { ...options, displayName: 'Edited in 0.11' } }, added] })
+    await writeFile(previousLibrary, downgraded)
     const beforeStartup = (await calls()).length
     await launch()
+    const restored = await profiles()
+    expect(restored.find(item => item.id === entry.id)).toEqual(updated)
+    expect(restored.some(item => item.options.server === added.options.server)).toBe(false)
+    expect(await readFile(previousLibrary, 'utf8')).toBe(downgraded)
     await expect(roots()).toHaveCount(3)
     await expect.poll(names).toEqual(order)
     await expect(await explorerRow(page, 'Lifecycle reader', 'Databases')).toHaveAttribute('aria-expanded', 'true')
@@ -266,7 +298,7 @@ export async function connectionLifecycle() {
     expect(failures).toEqual([])
     await page.screenshot({ path: resolve('artifacts', 'connections-startup-recovery.png') })
     passed = true
-    console.log('Integrated connection lifecycle passed: exact reuse, changed credentials, detail choices, dirty-close cancellation, retained results, reconnect, selective close, mixed startup outcomes, Object Explorer order and expansion kept across the restart, and no automatic user SQL.')
+    console.log('Integrated connection lifecycle passed: 0.11 upgrade and downgrade isolation, exact reuse, changed credentials, detail choices, dirty-close cancellation, retained results, reconnect, selective close, mixed startup outcomes, Object Explorer order and expansion kept across the restart, and no automatic user SQL.')
   } catch (error) {
     await page?.screenshot({ path: resolve('artifacts', 'connection-lifecycle-failure.png') }).catch(() => {})
     console.error(`Connection lifecycle artifacts retained in ${folder}`)

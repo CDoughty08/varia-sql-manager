@@ -1,4 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
+import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { variaScriptSdkDisplayName } from '../src/shared/backend-tfm.ts'
@@ -1595,7 +1596,7 @@ try {
   await exited
   application = null
 
-  const sessionJsonRaw = await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8')
+  const sessionJsonRaw = await readFile(workbenchProfile(profile, 'WorkbenchSession', 'session.json'), 'utf8')
   expect(sessionJsonRaw).not.toContain('<DTS:Executable')
   const sessionJson = JSON.parse(sessionJsonRaw)
   expect(sessionJson.version).toBe(5)
@@ -1680,7 +1681,7 @@ try {
   application = null
 
   // Fail-closed check: only ContosoEtl.sln (owning pinned tabs) was kept; unpinned NorthwindOps.sln was NOT written.
-  const pinnedOnlySession = JSON.parse(await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
+  const pinnedOnlySession = JSON.parse(await readFile(workbenchProfile(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
   expect(pinnedOnlySession.version).toBe(5)
   expect(pinnedOnlySession.ssisWorkspaces).toHaveLength(1)
   expect(pinnedOnlySession.ssisDocuments.every(d => d.pinned === true)).toBe(true)

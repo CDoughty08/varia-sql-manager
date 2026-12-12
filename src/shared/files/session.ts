@@ -45,7 +45,7 @@ export type KeptDocumentKind = DocumentKind | KeptCustomKind
 
 /**
  * Hot exit (Tools › Options › Environment › Documents › Restore open queries on startup), as VS Code has it: a normal
- * close keeps the open text tabs in `<userData>/WorkbenchSession/session.json`, readable only by the user, instead of asking to
+ * close keeps the open text tabs in `<userData>/WorkbenchProfile-v2/WorkbenchSession/session.json`, readable only by the user, instead of asking to
  * save them, and the next start reopens them. Only text and nonsecret connection targets: never results or live handles.
  */
 /** Maximum character length of a script accepted by `query.execute` / `query.executeMulti`. */

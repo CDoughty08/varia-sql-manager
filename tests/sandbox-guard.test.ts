@@ -172,7 +172,7 @@ describe('Chromium sandbox guard', () => {
     expect(main).toContain("contents.on('will-navigate', event => event.preventDefault())")
     expect(main).toContain("contents.on('will-frame-navigate', event => event.preventDefault())")
     expect(main).toContain("contents.on('will-redirect', event => event.preventDefault())")
-    expect(main).toContain('new BigQueryConnectionStore(join(app.getPath(\'userData\'), profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })')
+    expect(main).toContain('new BigQueryConnectionStore(join(profileDirectory, profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })')
     expect(main).toMatch(/const bigQueryCredentials = new BigQueryCredentials\(bigQueryKeyFiles, \{[\s\S]{0,400}pathsRefused,/)
   })
 
@@ -275,8 +275,9 @@ describe('Chromium sandbox guard', () => {
     // The three stores that keep file paths in the profile all follow the smoke profile.
     expect(main).toContain('const pathsRefused = profilePathsRefused(smokeProfile)')
     expect(main).toContain("const recent = new RecentFilesStore(join(app.getPath('userData'), 'recent-files.json'), { ...systemRecent ? { system: systemRecent } : {}, pathsRefused })")
-    expect(main).toContain("const recovery = new RecoveryStore(join(app.getPath('userData'), profileFiles.autoRecover.current), { pathsRefused })")
-    expect(main).toContain("const openSession = new SessionStore(join(app.getPath('userData'), profileFiles.session.current), { pathsRefused })")
+    expect(main).toContain("const profileDirectory = workbenchProfile(app.getPath('userData'))")
+    expect(main).toContain('const recovery = new RecoveryStore(join(profileDirectory, profileFiles.autoRecover.current), { pathsRefused })')
+    expect(main).toContain('const openSession = new SessionStore(join(profileDirectory, profileFiles.session.current), { pathsRefused })')
     for (const store of ['RecentFilesStore', 'RecoveryStore', 'SessionStore']) expect(main.match(new RegExp(`new ${store}\\(`, 'g')), store).toHaveLength(1)
     // Every read or registration of a path in main: launch files, Recent Files and the Open dialog (openPath), a restored
     // session (reopenDocument via generation-captured restoreFiles, twice), and a recovered query. A new one needs its source checked against this rule.

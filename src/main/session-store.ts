@@ -368,7 +368,7 @@ export function encodeReloadSession(session: SessionInput, recoveryIds: readonly
 }
 
 /**
- * `<userData>/WorkbenchSession/` (0.9.0's `Session/`, migrated at startup by profile-migration.ts): hot exit's copy of the open tabs, written once as a normal close goes ahead instead of asking to
+ * `<userData>/WorkbenchProfile-v2/WorkbenchSession/` (0.9.0's `Session/`, migrated at startup by profile-migration.ts): hot exit's copy of the open tabs, written once as a normal close goes ahead instead of asking to
  * save them. The folder is 0700 and the file 0600 on POSIX, written atomically; it holds text, names, paths, server and
  * database names and nonsecret connection targets, never results, live handles or secrets, and nothing here logs its content.
  *

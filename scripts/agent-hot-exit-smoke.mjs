@@ -3,8 +3,9 @@
 // profile reopens it with the edit and the unsaved mark, and once its server reconnects the job is read again with the edit on top, ready
 // to save. Native message boxes are stubbed in main and recorded; the profile lives under artifacts/.
 import { closeMs, electron, expect, within } from './fixtures/smoke.mjs'
+import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { chooseExplorerMenuItem } from './fixtures/explorer-tree.mjs'
 import { connectDialogWindow, documentFrame, documentTab, documentVerb, gridPart, liveGrid, statusBar, submitConnect, toolbarButton, unsavedMark } from './fixtures/ui.mjs'
 
@@ -59,7 +60,7 @@ try {
   step = 'quit'
   // A quit keeps the edited job instead of asking to save it: a prompt would be answered Cancel, and the app would not exit.
   await quit()
-  const kept = JSON.parse(await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
+  const kept = JSON.parse(await readFile(workbenchProfile(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
   const entry = kept.documents.find(document => document.kind === 'agentJob')
   expect(entry).toMatchObject({ name: 'Job Properties - Nightly', dirty: true, attachWanted: true })
   expect(JSON.parse(entry.text)).toMatchObject({ kind: 'agentJob', target: { kind: 'agentJob', name: 'Nightly' }, draft: { description: 'Kept across a restart.' } })

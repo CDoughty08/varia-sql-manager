@@ -4,6 +4,7 @@
 // disk, the editor groups as they were, and no Recover dialog; a renderer crash after a restore reopens it, and a Windows
 // session end keeps the tabs. Native message boxes are stubbed in main and recorded; files live under artifacts/.
 import { closeMs, electron, expect, within } from './fixtures/smoke.mjs'
+import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { crashRenderer } from './fixtures/dialog-lifecycle.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
@@ -211,7 +212,7 @@ try {
   await expect.poll(() => tabShelfRows(editorGroups(page).nth(1))).toBe('2')
   await selectOpenDocument(page, 'Month end')
   await quit('keeping the original tabs')
-  const kept = JSON.parse(await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
+  const kept = JSON.parse(await readFile(workbenchProfile(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
   expect(kept.documents.map(document => [document.name, document.baseName, document.dirty, document.text])).toEqual([
     ['Totals', 'SQLQuery3.sql', true, 'SELECT 3 AS totals'], ['Welcome', 'SQLQuery1.sql', false, expect.stringContaining('@@SERVERNAME')],
     ['Orders report', 'orders.sql', false, undefined], ['Month end', 'SQLQuery2.sql', true, 'SELECT 2 AS month_end']
@@ -258,7 +259,7 @@ try {
   await page.keyboard.press('Control+Alt+ArrowRight')
   await expect(editorGroups(page)).toHaveCount(4)
   await quit('keeping the multi-split groups')
-  const splitGroups = JSON.parse(await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8')).groups
+  const splitGroups = JSON.parse(await readFile(workbenchProfile(profile, 'WorkbenchSession', 'session.json'), 'utf8')).groups
   expect(splitGroups.floating).toBeUndefined()
   const leafCounts = node => node.type === 'leaf' ? [node.views.length] : node.children.flatMap(leafCounts)
   expect(leafCounts(splitGroups.root).sort()).toEqual([1, 1, 1, 2])
@@ -267,7 +268,7 @@ try {
   await expect(page.getByText('The editor groups could not be restored', { exact: false })).toHaveCount(0)
   expect((await tabNames()).sort()).toEqual(['Month end', 'Orders report', 'SQLQuery4.sql', 'Totals', 'Welcome'])
   await quit('preparing legacy floating groups migration check')
-  const legacyPath = join(profile, 'WorkbenchSession', 'session.json')
+  const legacyPath = workbenchProfile(profile, 'WorkbenchSession', 'session.json')
   const legacySession = JSON.parse(await readFile(legacyPath, 'utf8'))
   legacySession.groups = {
     root: { type: 'branch', children: [] },
@@ -330,7 +331,7 @@ try {
   ).toBe(true)
   const movedPos = await queryPopout.evaluate(() => ({ x: window.screenX, y: window.screenY }))
   await quit('keeping OS query popout split tree')
-  const popoutSession = JSON.parse(await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
+  const popoutSession = JSON.parse(await readFile(workbenchProfile(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
   expect(popoutSession.groups.windows).toHaveLength(1)
   expect(popoutSession.groups.windows[0].root.children).toHaveLength(2)
   expect(Math.abs(popoutSession.groups.windows[0].bounds.x - movedPos.x)).toBeLessThanOrEqual(4)
@@ -364,7 +365,7 @@ try {
 
   // Off-screen monitor-unplug fallback: a persisted OS query window outside all displays docks its tabs into Main Window.
   await quit('preparing off-screen OS query popout fallback')
-  const offScreenPath = join(profile, 'WorkbenchSession', 'session.json')
+  const offScreenPath = workbenchProfile(profile, 'WorkbenchSession', 'session.json')
   const offScreenSession = JSON.parse(await readFile(offScreenPath, 'utf8'))
   offScreenSession.groups.windows[0].bounds = { x: -30000, y: -30000, width: 760, height: 560 }
   await writeFile(offScreenPath, JSON.stringify(offScreenSession))
@@ -383,7 +384,7 @@ try {
   await expect(page.getByText('All open queries are in separate windows')).toBeVisible()
   expect((await popoutTabNames(allPoppedOut)).sort()).toEqual(['Month end', 'Orders report', 'SQLQuery4.sql', 'Totals', 'Welcome'])
   await quit('keeping all-popped-out layout')
-  const allPoppedJson = JSON.parse(await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
+  const allPoppedJson = JSON.parse(await readFile(workbenchProfile(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
   expect(allPoppedJson.groups.root.children).toEqual([])
   expect(allPoppedJson.groups.windows).toHaveLength(1)
   await launch([], undefined, false)
@@ -531,7 +532,7 @@ try {
   // Close the unpinned test query without saving it. The close stub chooses Don't Save for a query prompt below.
   await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
   await quit('keeping the pinned tabs')
-  const pinnedRecord = JSON.parse(await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
+  const pinnedRecord = JSON.parse(await readFile(workbenchProfile(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
   expect(pinnedRecord.documents.map(tab => tab.name)).toEqual(['Totals', 'Orders report', 'large-pin.xml'])
   expect(pinnedRecord.documents[1]).toMatchObject({
     path: orders, dirty: true, text: 'SELECT 4 AS pinned_orders', fileSha256: expect.stringMatching(/^[0-9a-f]{64}$/)
@@ -573,7 +574,7 @@ try {
   await menubar(page).getByRole('menuitem', { name: 'View', exact: true }).click()
   await page.getByRole('menu', { name: 'View', exact: true }).getByRole('menuitem', { name: 'Reload Window', exact: true }).click()
   await within(quitDuringReload, closeMs, () => { throw new Error('The workbench did not quit during the pinned reload.') })
-  const afterReloadQuit = JSON.parse(await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
+  const afterReloadQuit = JSON.parse(await readFile(workbenchProfile(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
   expect(afterReloadQuit.documents).toEqual(pinnedRecord.documents)
   console.log('Hot exit checks: quitting during a pinned reload keeps the pins for the next start.')
 
@@ -641,7 +642,7 @@ try {
     return held
   })).toBe(true)
   await within(ended, closeMs, () => { throw new Error('The workbench did not quit at Windows session end.') })
-  const atSessionEnd = JSON.parse(await readFile(join(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
+  const atSessionEnd = JSON.parse(await readFile(workbenchProfile(profile, 'WorkbenchSession', 'session.json'), 'utf8'))
   expect(atSessionEnd.documents.map(tab => tab.name)).toEqual(['Totals', 'Orders report', 'large-pin.xml'])
   expect(atSessionEnd.documents[0].text).toContain('before_renderer_crash')
   expect(atSessionEnd.workspace).toEqual(pinnedRecord.workspace)

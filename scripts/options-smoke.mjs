@@ -1,4 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
+import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
@@ -20,7 +21,7 @@ let options
 const failures = []
 const watchdog = setTimeout(() => { console.error('Options suite exceeded its time limit.'); application?.process()?.kill(); process.exitCode = 1 }, 420000)
 
-const settingsFile = () => join(profile, 'settings.json')
+const settingsFile = () => workbenchProfile(profile, 'settings.json')
 const stored = () => readFile(settingsFile(), 'utf8').then(JSON.parse, () => null)
 async function launch(fresh = false, extra = {}) {
   if (fresh || !profile) profile = await mkdtemp(resolve('artifacts', 'options-profile-'))
@@ -683,7 +684,7 @@ try {
   await launch()
   const banner = warningBanner().filter({ hasText: 'Tab size' })
   await expect(banner).toHaveText('Some settings had values this version does not support (Tab size) and were reset to their defaults; the original file was kept.')
-  expect((await readdir(profile)).filter(name => /^settings\.json\.invalid-[0-9a-f-]{36}\.json$/.test(name))).toHaveLength(1)
+  expect((await readdir(workbenchProfile(profile))).filter(name => /^settings\.json\.invalid-[0-9a-f-]{36}\.json$/.test(name))).toHaveLength(1)
   expect(await stored()).toEqual({ version: 1, values: { 'queryExecution.executionTimeout': 30 } })
   await openOptions()
   await node('Query Execution').click()
@@ -714,6 +715,7 @@ try {
   await closed()
   expect(await stored()).toEqual({ version: 1, values: { 'objectExplorer.scripting.scriptUseDatabase': false } })
   expect(await readFile(join(profile, 'scripting-options.json'), 'utf8')).toBe(legacy)
+  expect(await readFile(workbenchProfile(profile, 'scripting-options.json'), 'utf8')).toBe(legacy)
   console.log('Options checks: scripting-options.json is imported into settings.json once and left as it was.')
 
   // 8. The saved Search Objects index on a system with no key store (docs/object-search.md, Saved index): Options says

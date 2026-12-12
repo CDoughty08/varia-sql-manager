@@ -405,7 +405,7 @@ index](#reloading-a-sql-server-index)).
   Saved on disk line says so (Where it shows, below).
 - **Encryption.** Every block and every unit's header is AES-256-GCM under keys derived from a 32-byte key that Varia makes on first use and keeps only in the operating
   system's key store form: the key's ciphertext (DPAPI on Windows, the Keychain on macOS, the Secret Service or KWallet
-  on Linux) in `search-index-key.json` beside the saved passwords. Only the main process reads it and hands it to the
+  on Linux) in `search-index-key.json` in the user data folder. Only the main process reads it and hands it to the
   backend in memory; the window never sees the key or the folder. Each unit's every save takes a new random salt, and a
   block's position (its unit, generation, section and number) is bound into its seal, so no block can be moved or cut
   short unnoticed. If the key store is reset so the ciphertext no longer opens, or the file no longer parses, that file

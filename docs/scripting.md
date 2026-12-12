@@ -131,7 +131,7 @@ SSMS's Script As produces; where the docs page states another default, it is sho
 carries all of them.
 
 They are settings like any other (`objectExplorer.scripting.<key>`; see [settings.md](settings.md)): main stores the
-ones that differ from their defaults in `settings.json` in the user data folder. Earlier versions kept them in
+ones that differ from their defaults in `WorkbenchProfile-v2/settings.json` in the user data folder. Earlier versions kept them in
 `scripting-options.json`, which is imported once when `settings.json` does not exist yet and then left as it was; an
 invalid one is renamed to `scripting-options.json.invalid-<uuid>.json`, and the defaults are used with a warning.
 

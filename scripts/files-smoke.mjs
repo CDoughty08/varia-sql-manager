@@ -4,6 +4,7 @@
 // made outside, drops, and AutoRecover across a renderer crash, a reload and a killed app. Native dialogs are stubbed in main, as
 // electron-smoke does; files live under artifacts/.
 import { electron, expect } from './fixtures/smoke.mjs'
+import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { crashRenderer } from './fixtures/dialog-lifecycle.mjs'
 import { access, chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
@@ -493,7 +494,7 @@ try {
   // 15. AutoRecover: a copy of a query with unsaved changes (saved now, not in five minutes) survives a renderer crash,
   // whose prompt says so, and the reloaded workbench offers it; Recover Selected opens it with its text, unsaved. Saved
   // again and then killed, the app offers it at the next start, and Discard Selected deletes every copy.
-  const recoveryFolder = join(profile, 'WorkbenchAutoRecover')
+  const recoveryFolder = workbenchProfile(profile, 'WorkbenchAutoRecover')
   const recoverDialog = () => page.getByRole('dialog', { name: 'Recover Unsaved Queries', exact: true })
   /** Runs script in the page through main: Playwright's page for a crashed renderer cannot be used after its reload. */
   const js = source => application.evaluate(({ BrowserWindow }, code) => BrowserWindow.getAllWindows()[0].webContents.executeJavaScript(code).catch(error => 'error: ' + error.message), source)

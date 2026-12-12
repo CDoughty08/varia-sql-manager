@@ -6,6 +6,16 @@ Explorer's recovery rows offer **Retry** after a failed load, **Continue loading
 
 When you narrow Object Explorer, the panel menu stays beside the title and the toolbar moves to its own row.
 
+## Switching between Varia versions
+
+On first launch, 0.12 copies your saved connections, encrypted SQL passwords, settings, open queries, BigQuery job
+records and AutoRecover files into `WorkbenchProfile-v2` in your user data folder. Older versions still use their
+own files. This keeps Read-Only defaults from making an older version reject your connections or session.
+
+If you go back to 0.11.2, it shows the connections and open queries it last saved. Later changes stay in the
+version that made them. Save query text to a file to carry it between versions. To forget a remembered SQL
+password in both versions, remove it in each one. Treat both copies as private when backing up the folder.
+
 ## Disconnect, reconnect and remove
 
 - Disconnect keeps the server at its position, collapsed and marked Disconnected; its metadata (pending loads included)

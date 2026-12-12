@@ -1,4 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
+import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -1033,7 +1034,7 @@ try {
   await closeMenus()
   await textbox().focus()
   await advanced('w')
-  await expect.poll(async () => JSON.parse(await readFile(join(profile, 'settings.json'), 'utf8')).values).toMatchObject({ 'textEditor.sql.viewWhiteSpace': true, 'textEditor.sql.wordWrap': true })
+  await expect.poll(async () => JSON.parse(await readFile(workbenchProfile(profile, 'settings.json'), 'utf8')).values).toMatchObject({ 'textEditor.sql.viewWhiteSpace': true, 'textEditor.sql.wordWrap': true })
   // An open menu shows the state it opened with, so it opens once the editor wraps. The file alone is too early: main
   // writes it before the page hears of the change, and Chromium runs the menu's key presses before that message.
   await expect.poll(viewLines).toBeGreaterThan(1)

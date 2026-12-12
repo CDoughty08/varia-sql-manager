@@ -1,4 +1,5 @@
 import { electron, expect } from './fixtures/smoke.mjs'
+import { workbenchProfile } from './fixtures/workbench-profile.mjs'
 import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -16,7 +17,7 @@ const env = { ...process.env, VARIA_SMOKE_TEST: '1', VARIA_TEST_USER_DATA: profi
 delete env.ELECTRON_RUN_AS_NODE
 // Playwright adds --no-sandbox on Linux unless chromiumSandbox is set; only root (cloud sessions) needs it, as Chromium will not start sandboxed there.
 const launchOptions = { args: ['.'], env, chromiumSandbox: process.getuid?.() !== 0 }
-const settingsFile = join(profile, 'settings.json'), legacyFile = join(profile, 'scripting-options.json')
+const settingsFile = workbenchProfile(profile, 'settings.json'), legacyFile = workbenchProfile(profile, 'scripting-options.json')
 const mac = process.platform === 'darwin'
 let application
 let page
@@ -451,7 +452,7 @@ try {
   await launch()
   const banner = warningBanner().filter({ hasText: 'Scripting options' })
   await expect(banner).toHaveText('Scripting options were invalid (unsupported values) and were reset; the original file was kept.')
-  const files = (await readdir(profile)).filter(name => name.startsWith('scripting-options.json'))
+  const files = (await readdir(workbenchProfile(profile))).filter(name => name.startsWith('scripting-options.json'))
   expect(files).toHaveLength(1)
   expect(files[0]).toMatch(/^scripting-options\.json\.invalid-[0-9a-f-]{36}\.json$/)
   await openOptions()

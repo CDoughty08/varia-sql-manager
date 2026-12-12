@@ -91,7 +91,7 @@ ${settingPages.filter(page => page.layout).map(pageSection).join('\n\n')}
 
 ## Storage
 
-- \`<userData>/settings.json\` holds \`{ "version": 1, "values": { ... } }\`: only the values that differ from their
+- \`<userData>/WorkbenchProfile-v2/settings.json\` holds \`{ "version": 1, "values": { ... } }\`: only the values that differ from their
   defaults, sorted by key. Keys this version does not know (a newer version's) are kept verbatim, up to
   ${settingsLimits.unknownKeys}, when they hold a boolean, a finite number or a string of at most ${settingsLimits.unknownStringChars} characters.
 - Only main reads and writes it (\`SettingsStore\`). Every change is a patch of changed keys (\`null\` resets one), validated

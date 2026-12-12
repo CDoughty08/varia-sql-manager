@@ -1,19 +1,22 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
-import { join, resolve, sep } from 'node:path'
+import { basename, join, resolve, sep } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as jsonFile from '../src/main/json-file'
 import { LayoutStore } from '../src/main/layout-store'
 import { migrateProfile, migrationMarker, migrationSteps, profileFiles, recordEditorOutput } from '../src/main/profile-migration'
 import { SqlLayoutStore, sqlLayoutName } from '../src/main/sql-layout-store'
+import { workbenchProfile } from '../src/main/workbench-profile'
 import { defaultWorkspaceLayout, maxLayoutStateBytes } from '../src/shared/layouts'
 import { defaultSqlLayout, emptySqlLayoutState, sqlLayoutFile } from '../src/shared/sql-layouts-v4'
 
 const { copyForQuarantine, writeBytesAtomic, writeJsonAtomic } = jsonFile
-let directory: string
+let directory: string, profile: string
 beforeEach(async () => {
   await mkdir('artifacts', { recursive: true })
   directory = await mkdtemp(join(resolve('artifacts'), 'sql-layout-'))
+  profile = workbenchProfile(directory)
+  await mkdir(profile)
 })
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -22,11 +25,13 @@ afterEach(async () => {
 })
 
 const legacy = 'workspace-layouts.json', ssis = 'ssis-layouts.json', exported = 'export.json'
-const path = (name: string) => join(directory, name)
+const folder = (name: string) => name === migrationMarker ? profile : directory
+const path = (name: string) => join(folder(name), name)
+const migrate = () => migrateProfile(profile, { legacyDirectory: directory })
 const text = (name: string) => readFile(path(name), 'utf8')
 const read = async (name: string) => JSON.parse(await text(name))
 const put = (name: string, value: unknown) => writeFile(path(name), typeof value === 'string' ? value : JSON.stringify(value))
-const backups = async (name: string) => Promise.all((await readdir(directory)).filter(file => file.startsWith(name + '.invalid-')).map(text))
+const backups = async (name: string) => Promise.all((await readdir(folder(name))).filter(file => file.startsWith(name + '.invalid-')).map(file => readFile(join(folder(name), file), 'utf8')))
 const store = (options?: ConstructorParameters<typeof SqlLayoutStore>[2], migrated: Promise<unknown> = Promise.resolve()) =>
   new SqlLayoutStore(directory, migrated, options)
 const old = { version: 3, current: defaultWorkspaceLayout(1200, 800), saved: [{ id: randomUUID(), name: 'Broken', layout: null }] }
@@ -48,7 +53,7 @@ async function blocked(sql: SqlLayoutStore) {
 
 describe('SQL layout recovery', () => {
   it('starts a fresh profile without an upgrade notice', async () => {
-    const loaded = await store({}, migrateProfile(directory)).load()
+    const loaded = await store({}, migrate()).load()
     expect(loaded).toEqual({ state: empty })
     expect(await read(sqlLayoutName)).toEqual(empty)
     expect(await read(migrationMarker)).toEqual({ version: 1, done: completed.done })
@@ -59,7 +64,7 @@ describe('SQL layout recovery', () => {
     await put(migrationMarker, incomplete)
     await store().load()
     expect(await read(migrationMarker)).toEqual(incomplete)
-    await store({}, migrateProfile(directory)).load()
+    await store({}, migrate()).load()
     await store().load()
     expect(await read(migrationMarker)).toEqual(completed)
   })
@@ -83,7 +88,30 @@ describe('SQL layout recovery', () => {
     expect(await text(legacy)).toBe(edited)
     expect(await text(ssis)).toBe('unrelated workspace')
     if (marker === 'eligible') expect(await read(migrationMarker)).toEqual(completed)
-    if (marker === 'missing') expect(await readdir(directory)).not.toContain(migrationMarker)
+    if (marker === 'missing') expect(await readdir(profile)).not.toContain(migrationMarker)
+  })
+
+  it('ignores the former marker even when the new one is missing or a downgrade changes the old profile', async () => {
+    const former = join(directory, migrationMarker)
+    await writeFile(former, '{')
+    await put(legacy, old)
+    expect((await store().load()).state).toEqual(state(1200))
+    expect(await readFile(former, 'utf8')).toBe('{')
+    expect(await readdir(profile)).not.toContain(migrationMarker)
+
+    await put(migrationMarker, previous)
+    await store().load()
+    expect(await read(migrationMarker)).toEqual(completed)
+    expect(await readFile(former, 'utf8')).toBe('{')
+
+    const downgraded = JSON.stringify(previous, null, 2) + '\r\n'
+    await writeFile(former, downgraded)
+    await new LayoutStore(path(legacy)).save({ ...old, current: defaultWorkspaceLayout(900, 700), saved: [] })
+    await rm(path(sqlLayoutName))
+    expect(await store().load()).toEqual({ state: empty })
+    expect(await read(sqlLayoutName)).toEqual(empty)
+    expect(await read(migrationMarker)).toEqual(completed)
+    expect(await readFile(former, 'utf8')).toBe(downgraded)
   })
 
   it.each(['corrupt', 'unreadable', 'later', 'eligible'])('prefers valid v4 with a %s marker, even when legacy cannot be read', async marker => {
@@ -114,7 +142,7 @@ describe('SQL layout recovery', () => {
     const bytes = JSON.stringify({ ...later, version: 2, data: 'x'.repeat(256 * 1024) })
     await put(migrationMarker, bytes)
     await put(legacy, old)
-    const sql = store({}, migrateProfile(directory))
+    const sql = store({}, migrate())
     await expect(sql.load()).rejects.toThrow(/restart/i)
     await blocked(sql)
     expect(await text(migrationMarker)).toBe(bytes)
@@ -192,7 +220,8 @@ describe('SQL layout write ordering and interruptions', () => {
     await expect(sql.import(path(exported))).rejects.toThrow()
     await expect(sql.export(path(legacy), current.current)).rejects.toThrow()
     expect(await text(sqlLayoutName)).toBe('{')
-    expect((await readdir(directory)).sort()).toEqual([exported, sqlLayoutName])
+    expect((await readdir(directory)).sort()).toEqual([basename(profile), exported, sqlLayoutName].sort())
+    expect(await readdir(profile)).toEqual([])
   })
 
   it.each([legacy, sqlLayoutName, migrationMarker])('rejects mutations before, during and after a failed read of %s', async name => {
@@ -279,7 +308,7 @@ describe('SQL layout write ordering and interruptions', () => {
       record: (file, marker) => recordEditorOutput(file, marker,
         async (...args) => { step(seen.includes('repair') ? 'append' : 'repair'); await writeBytesAtomic(...args) },
         async file => { step('backup'); await copyForQuarantine(file) })
-    }, migrateProfile(directory))
+    }, migrate())
     if (stop === 'backup') {
       await expect(sql.load()).rejects.toThrow(/restart/i)
       await blocked(sql)
@@ -289,10 +318,10 @@ describe('SQL layout write ordering and interruptions', () => {
     else expect(await text(migrationMarker)).toBe('{')
     if (stop !== 'layout') expect(await read(sqlLayoutName)).toEqual(empty)
     expect(await backups(migrationMarker)).toEqual(stop === 'repair' || stop === 'append' ? ['{'] : [])
-    expect((await store({}, migrateProfile(directory)).load()).state).toEqual(empty)
+    expect((await store({}, migrate()).load()).state).toEqual(empty)
     expect(await read(migrationMarker)).toEqual({ version: 1, done: [...migrationSteps, 'editorOutput'] })
     expect(await backups(migrationMarker)).toContain('{')
-    expect(await readdir(directory)).not.toContain(profileFiles.session.current)
+    expect(await readdir(profile)).not.toContain(profileFiles.session.current)
     expect(await read(sessionName)).toEqual(session)
     expect(await read(legacy)).toEqual(old)
   })

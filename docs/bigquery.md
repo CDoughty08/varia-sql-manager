@@ -46,7 +46,7 @@ a Connect, Test Connection, Browse or the Default dataset list (which loads when
 
 ## Saved connections
 
-BigQuery entries live in `bigquery-connections.json` beside SQL Server's library: favourites, saved entries and the 30
+BigQuery entries live in `WorkbenchProfile-v2/bigquery-connections.json` beside SQL Server's library: favourites, saved entries and the 30
 most recent connects, each keyed by its settings, with environment labels, the cost-prompt choice (`costPrompt: false`) and the connection's own threshold (`costThreshold`,
 whole GiB; [Cost](#cost)) per entry, written atomically and quarantined if unreadable. An entry with a key file keeps the file's path for main only; after a restart main reads the
 saved connections when a reference is first needed (a reconnect at startup included) and maps it back to its file. An
@@ -363,7 +363,7 @@ Stopping or restarting the backend never cancels a BigQuery job; only Stop and a
 Stop pressed while a restart waits for idle sessions to end reaches the backend being ended, if that backend holds the run. The backend and main:
 
 - **Job keys and records.** A BigQuery request may carry its tab's `jobKey` (a uuid). Main records each request's
-  top-level job from its `query.job` event in `WorkbenchSession/jobs.json`: job id, project, location, state, whether it
+  top-level job from its `query.job` event in `WorkbenchProfile-v2/WorkbenchSession/jobs.json`: job id, project, location, state, whether it
   is left running (an auxiliary flag is reserved and always false), and the session's transaction state as it started. No SQL text and no secrets. The file
   has a strict schema, holds 64 records per key and 1,024 in all (the oldest finished go first; running jobs' records go
   only past 1,024 of them, newest first), is written atomically on every change and quarantined when unreadable, and

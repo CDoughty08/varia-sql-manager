@@ -9,6 +9,7 @@ import { copyForQuarantine, quarantine, readJsonFile, writeJsonAtomic } from './
 import { LayoutStore } from './layout-store'
 import { MarkerPreservationError, migrationMarker, readMigrationMarker, recordEditorOutput } from './profile-migration'
 import { profilePathsRefused } from './sandbox-guard'
+import { workbenchProfile } from './workbench-profile'
 
 export const sqlLayoutName = 'workspace-layouts-v4.json'
 const previousLayoutName = 'workspace-layouts.json'
@@ -112,7 +113,7 @@ export class SqlLayoutStore {
 
   private async initialize(): Promise<SqlLayoutLoad> {
     const read = await readJsonFile(this.path, diskBytes)
-    const markerPath = join(this.directory, migrationMarker)
+    const markerPath = join(workbenchProfile(this.directory), migrationMarker)
     const marker = await readMigrationMarker(markerPath)
     const preserve = this.options.preserve ?? copyForQuarantine
     let state = emptySqlLayoutState(), pending: Pending | undefined, warning: string | undefined
