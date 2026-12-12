@@ -192,8 +192,12 @@ Behaviour:
   ones that consumed work without producing rows, are not shown as active.
 - Live samples do not carry per-thread diagnostics, spill or grant details; those appear from the captured Actual XML.
 - Closing results, replacing the run or closing the tab releases live data; finishing stops the subscription and keeps
-  the last sample. Permission, version, budget and backend-loss problems appear as view states while execution keeps
-  its own outcome.
+  the last sample within the [retention limits](#limits). Permission, version, budget and backend-loss problems
+  appear as view states while execution keeps its own outcome.
+- When a ninth query has live statistics, Varia releases one snapshot. It chooses a finished query before a
+  running one, then a hidden plan before a visible one. Within each group, the oldest first sample goes first.
+  Releasing a running snapshot ends its sampling. The query continues and any captured actual plans remain available.
+  The viewer explains the release and shows the actual plan when available.
 
 References: [live XML API and permissions](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-query-statistics-xml-transact-sql),
 [profiling infrastructure](https://learn.microsoft.com/en-us/sql/relational-databases/performance/query-profiling-infrastructure).
@@ -206,9 +210,14 @@ Use **Query › Display Estimated Execution Plan**, the query bar's **Plan ▾**
 
 Results appear in the Execution plan pane labelled **Estimated**, with the same canvas, outline, search, properties,
 zoom and fit; runtime rows and timings are unavailable. **Open plan document** opens a `.sqlplan` document with the
-normal save and recovery behaviour. Estimation keeps the last data grids, does not change **Include Actual Execution
-Plan**, and is replaced by the next ordinary execution. The selected output view is kept when you return to the tab or
-press **Ctrl+R**.
+normal save and recovery behaviour. If the [XML limit](#limits) is reached, the viewer identifies any released
+estimate. To compile the current SQL again, choose **Display Estimated Execution Plan** for an isolated estimate
+or **Display Estimated Plan in Query Session** for a session estimate. Release leaves the query’s results and
+Plan History intact.
+
+Estimation keeps the last data grids and leaves **Include Actual Execution Plan** unchanged. The next ordinary
+execution replaces the estimate. Varia remembers the selected output view when you return to the tab or press
+**Ctrl+R**.
 
 ### Isolated and query-session modes
 
@@ -394,12 +403,12 @@ belongs to the query tab. Execute normally, then open **Client Statistics** besi
 | Area | Limit |
 | --- | --- |
 | Live sample | 1,048,576 XML characters, 2,000 operators, 192 KiB serialized payload; at most one sample a second |
-| Live retention | 512 statements, 10,000 operators and 4 MiB parsed live data per run; 8 live snapshots per window (older inactive ones released; their actual plans stay in the result store) |
+| Live retention | 512 statements, 10,000 operators and 4 MiB parsed live data per run; 8 snapshots across the workbench, including popouts. See [Live plans](#live-plans) for release order |
 | Actual-mode canvas | 512 statements, 10,000 operators; captured actual data takes priority over partial snapshots, which stay visible in Live mode |
 | Plan document | 8,388,608 XML characters, 512 statements, 10,000 operators |
 | Actual capture | 5 s setup (including a 1 s recovery slice: 17 candidates selected, 16 checked), 5 s read, 5 s cleanup |
 | Estimate request | 30 s acquisition budget, 35 s IPC deadline, 2 in flight, 64 XML documents, 2,097,152 total XML characters; 2 s SHOWPLAN cleanup |
-| Retained estimates (renderer) | 16,777,216 characters across tabs; older tabs say when an estimate was released and can request it again |
+| Retained estimates (renderer) | 16,777,216 XML characters across tabs. Varia keeps the incoming estimate and releases hidden estimates first, oldest completion first within each group. Empty results use no XML space |
 | Plan history | 32 entries and 64 MiB accounted payload (pins count; oldest unpinned evicted first; when pins fill it, new entries are rejected with a notice); 64 documents per execution; 2 acquisitions per window, 5 s deadline each |
 | Comparison | 2 frozen inputs (up to 32 MiB UTF-16 XML); 35 s preparation deadline; up to 20,000 operator entries; 50 pairing entries per page; text cells show 4,096 characters (equality uses the full value) |
 | Diagnostics | 64 items per structured list, 128 thread entries per operator, 16,384 structured entries per document, 1 Mi-character diagnostic text allowance |

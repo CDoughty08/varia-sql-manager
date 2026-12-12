@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { maxQueryPlanDocuments } from '../../../shared/plans'
 import { limits } from '../../../shared/ipc/wire/protocol'
 import { entryTitle, type ResultSetEntry } from '../results/ResultsService'
@@ -25,7 +25,14 @@ export const planSourceLabel = (entry: Pick<ResultSetEntry, 'capturedPlan' | 'nu
   entry.capturedPlan ? `Plan ${entry.number}${batchLabel ? ` · ${batchLabel}` : ''}` : `${entryTitle(entry)}, plan ${row + 1}`
 
 export default function ResultPlans({ queryId, tabId, plans, order, live, visible, openQueryTab }: { queryId: string; tabId: string; plans: readonly ResultSetEntry[]; order?: readonly number[]; live?: QueryPlanState; visible: boolean; openQueryTab?(sql: string, target: PlanMissingIndexTarget): void }) {
-  const { commands, documents, planPreparation, queries, connections } = useWorkbench()
+  const { commands, documents, planPreparation, queries, connections, panes } = useWorkbench()
+  const displayed = live?.queryId === queryId ? live : undefined
+  const liveId = visible && !displayed?.released ? displayed?.queryId : undefined
+  useLayoutEffect(() => {
+    if (!liveId) return
+    const view = panes.showPlan(tabId, 'live', liveId)
+    return () => view.dispose()
+  }, [panes, tabId, liveId])
   // A new run can be waiting for safety checks while the prior plan is still visible. Only the displayed
   // run may supply the script target. The tab's current server and database may already belong to another run.
   const provenance = useOptionalSelector(queries, snapshot => {
@@ -64,7 +71,7 @@ export default function ResultPlans({ queryId, tabId, plans, order, live, visibl
     }
     return sources
   }, [key, order])
-  return <PlanViewer key={queryId} sources={sources} identity={'query:' + queryId} scope={tabId} visible={visible} live={live}
+  return <PlanViewer key={queryId} sources={sources} identity={'query:' + queryId} scope={tabId} visible={visible} live={displayed}
     connectionId={connectionId} database={database}
     openQueryTab={openQueryTab ?? (documents?.newQuery ? (sql, target) => {
       const targetConn = resolvePlanSqlConnectionId(target.connectionId, connections) ?? null
