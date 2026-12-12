@@ -911,8 +911,10 @@ warnings and bounded properties. Limits: 512 statements, 10,000 operators, 64 pr
 characters of SQL/property text, a 12 MiB answer; labels, objects and warnings have their own caps. Shortened text
 carries a notice; malformed, oversized or overdeep documents fail with bounded, input-independent errors.
 
+Viewers and comparisons share two slots from the source read through the reply to `plans.parse`. The renderer
+accepts up to 64 distinct preparations including queued sources. Main independently limits compression to two.
 The renderer keeps parsed models and layouts in bounded caches that survive hiding and showing a viewer
-(`preparationLimits` in `src/renderer/src/plans/preparation.ts`: 64 parses, 20,000 operators, 16 Mi characters; 32
+(`preparationLimits` in `src/renderer/src/plans/preparation.ts`: 64 cached models, 20,000 operators, 16 Mi characters; 32
 layouts, 20,000 operators, 4 Mi units; [details](execution-plans.md#implementation-notes)); a viewer combines up to 64 documents, 16,777,216
 input characters, 512 statements and 10,000 operators. Plans are read on demand through their result handles (invalidated by release and generation
 changes); a truncated plan is never drawn as complete. `.sqlplan` files have their own 16 MiB / 8,388,608-character

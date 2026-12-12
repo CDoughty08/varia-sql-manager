@@ -69,6 +69,12 @@ describe('execution plans', () => {
     expect(() => validateRequest('plans.parse', { xml: 'x'.repeat(planLimits.characters + 1) })).toThrow('Invalid request')
     await expect(preparePlan('')).rejects.toThrow('limited')
   })
+  it('rejects a third simultaneous compression in main and accepts new work after settlement', async () => {
+    const submitted = await Promise.allSettled(['a', 'b', 'c'].map(preparePlan))
+    expect(submitted.map(result => result.status)).toEqual(['fulfilled', 'fulfilled', 'rejected'])
+    if (submitted[2].status === 'rejected') expect(submitted[2].reason.message).toContain('already being prepared')
+    await expect(preparePlan('next')).resolves.toMatchObject({ encoding: 'gzip' })
+  })
   it('normalizes omitted null fields without inventing runtime measurements', () => {
     const minimal = { id: 'n', nodeId: '0', physicalOp: 'Future operator', logicalOp: '', object: '', warnings: [], properties: [] }
     const value = validateResult('plans.parse', { version: '', build: '', notices: [], statements: [{ id: 's', text: '', type: '', warnings: [], nodes: [minimal] }] }) as { statements: PlanStatement[] }

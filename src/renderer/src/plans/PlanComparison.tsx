@@ -5,7 +5,7 @@ import type { ComparisonIndex } from './comparison.worker'
 import ComparisonDetails from './ComparisonDetails'
 import PlanViewer, { type PlanViewerHandle } from './PlanViewer'
 import type { Camera } from './geometry'
-import { loadPlanSources, type SourceStatement } from './sources'
+import type { SourceStatement } from './sources'
 import './comparison.css'
 
 type Prepared = { statements: SourceStatement[]; notices: string[] }
@@ -16,8 +16,8 @@ const inputLabels = ['Left comparison input', 'Right comparison input'] as const
 const mark = (operator: ComparisonIndex['operators'][number]) => operator.status !== 'paired' ? operator.status : [operator.structural ? 'Structure changed' : operator.structureUnknown ? 'Parent relationship unavailable' : '', operator.propertiesChanged ? 'Properties changed' : operator.propertiesUnverified ? 'Property equality unverified (shortened fields)' : ''].filter(Boolean).join(' · ') || 'Paired'
 
 /** Owns exactly two immutable inputs. Each frozen input keeps one preparation scope for as long as it is held, so a swap
- * (a new matching generation, `run.id`) reuses its parse, pending or finished, and its layouts. Replacing the inputs,
- * hiding or unmounting drops the scopes; every generation change terminates matching and rejects late results. */
+ * (a new matching generation, `run.id`) reuses its parse, pending or finished, and its layouts. Replacing the inputs
+ * or unmounting drops the scopes. Hiding detaches readers and releases cached models while in-flight parses settle. */
 export default function PlanComparison({ initialSnapshot, initialDocument, active = true, close }: { initialSnapshot?: string; initialDocument?: string; active?: boolean; close(): void }) {
   const { retainedPlans, documents, planPreparation, files } = useWorkbench()
   const history = useServiceSnapshot(retainedPlans), docs = useServiceSnapshot(documents)
@@ -52,18 +52,20 @@ export default function PlanComparison({ initialSnapshot, initialDocument, activ
     setComparison(undefined); setError('')
     try {
       const id = 'comparison:' + crypto.randomUUID()
-      setRun({ id, owner: id, inputs: [capture(picks[0]), capture(picks[1])], scopes: [id + ':input:0', id + ':input:1'] })
+      const left = capture(picks[0]), same = picks[0] === picks[1]
+      setRun({ id, owner: id, inputs: [left, same ? left : capture(picks[1])], scopes: [id + ':input:0', id + (same ? ':input:0' : ':input:1')] })
     }
     catch (error) { setRun(undefined); setError(error instanceof Error ? error.message : 'The inputs could not be acquired.') }
   }
   const owner = run?.owner
   useEffect(() => {
-    if (!owner || !active) return
+    if (!owner) return
     return () => { for (const side of [0, 1]) planPreparation.close(`${owner}:input:${side}`) }
-  }, [owner, active, planPreparation])
+  }, [owner, planPreparation])
   useEffect(() => {
     setComparison(undefined); setSelected(['', '']); camerasRef.current = [undefined, undefined]; setPairIndex(0); setOperatorIndex(-1); setPage(0)
-    if (!run || !active) return
+    if (!run) return
+    if (!active) { for (const scope of run.scopes) planPreparation.evict(scope); return }
     setError('')
     const stop = new AbortController(), scopes = run.scopes
     let worker: Worker | undefined
@@ -72,8 +74,7 @@ export default function PlanComparison({ initialSnapshot, initialDocument, activ
     const release = () => { detach(); for (const scope of scopes) planPreparation.close(scope) }
     const timer = setTimeout(() => { release(); setError('Comparison preparation exceeded 35 seconds. Choose inputs and compare again.') }, 35_000)
     const parse = (xml: string) => window.varia.parsePlan(xml)
-    void Promise.all(run.inputs.map((input, side) => loadPlanSources([input.source], parse, stop.signal,
-      (source, signal, remaining) => planPreparation.prepare(scopes[side], source, parse, signal, remaining)).then(prepared => ({ ...prepared,
+    void Promise.all(run.inputs.map((input, side) => planPreparation.load(scopes[side], [input.source], parse, stop.signal).then(prepared => ({ ...prepared,
         statements: prepared.statements.map(statement => ({ ...statement, captureLabel: input.provenance })) })))).then(prepared => {
       if (stop.signal.aborted) return
       worker = new Worker(new URL('./comparison.worker.ts', import.meta.url), { type: 'module' })

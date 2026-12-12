@@ -396,7 +396,8 @@ belongs to the query tab. Execute normally, then open **Client Statistics** besi
 | Plan history | 32 entries and 64 MiB accounted payload (pins count; oldest unpinned evicted first; when pins fill it, new entries are rejected with a notice); 64 documents per execution; 2 acquisitions per window, 5 s deadline each |
 | Comparison | 2 frozen inputs (up to 32 MiB UTF-16 XML); 35 s preparation deadline; up to 20,000 operator entries; 50 pairing entries per page; text cells show 4,096 characters (equality uses the full value) |
 | Diagnostics | 64 items per structured list, 128 thread entries per operator, 16,384 structured entries per document, 1 Mi-character diagnostic text allowance |
-| Parsed LRU | 64 entries, 20,000 operators, 16 Mi serialized text units; up to 64 outstanding backend parses |
+| Preparation | 2 active reads or parses across viewers and comparisons, 64 distinct requests including the queue |
+| Parsed LRU | 64 entries, 20,000 operators, 16 Mi serialized text units |
 | Layout LRU | 32 entries, 20,000 operators, 4 Mi weighted units |
 | Labels | 128 reusable spare sprites; 2,048 fitted-text entries |
 | Minimap | 80 × 48 cells |
@@ -427,9 +428,13 @@ Deferral and caching:
   output releases Pixi; showing it reuses cached parses and layouts, as do Graph/XML and tab switches. GPU contexts are
   recreated on show. Pixi draws on demand, with no animation ticker, culls to the viewport and draws nothing while
   hidden.
-- Parse cache keys include owner, source and document revision and hold parsed models, not XML. Concurrent readers
-  share a parse; the last to leave cancels it, but a parse already sent to the backend cannot be cancelled, stays
-  counted until it settles and is never retried. Failures are not cached. Layout keys use exact ordered
+- The viewer and both sides of Compare share two preparation slots. Compare freezes selected documents
+  when you click Compare. Preparation waits for a slot before reading the source and submitting the XML.
+  Leaving the view drops a waiting request when its last reader leaves. A submitted
+  parse keeps its slot until it settles and is never retried automatically. The comparison deadline includes
+  time spent waiting.
+- The cache shares a parsed model by owner, source and document revision. It keeps no XML or failed
+  parses. Layout keys use exact ordered
   statement/operator/parent identities, not runtime values. Result release, backend restarts, query replacement and
   document edits or close invalidate entries; late replies cannot repopulate them.
 - Labels are pooled by statement/operator identity and role; only newly visible or changed labels get new text.
