@@ -3225,6 +3225,12 @@ try {
   // The toolbar folds Compare into ⋯ when it is narrow (a CI runner's window can be), so the window is made wide enough.
   await resize(1280, 800)
   const compareTool = resultsToolbar(page).getByRole('button', { name: 'Compare', exact: true })
+  // Minimize and restore without a focus or grid change to refresh the toolbar.
+  await expect(compareTool).toBeEnabled()
+  await page.evaluate(() => window.__variaLive.setPageHidden(true))
+  await expect(compareTool).toBeDisabled()
+  await page.evaluate(() => window.__variaLive.setPageHidden(false))
+  await expect(compareTool).toBeEnabled()
   await compareTool.click()
   await expect(picker).toBeVisible()
   await expect(compareTool).toHaveAttribute('aria-expanded', 'true')

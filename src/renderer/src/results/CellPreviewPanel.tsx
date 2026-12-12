@@ -518,10 +518,11 @@ export default function CellPreviewPanel({
       return
     }
     if (columnInfo.role === 'json' || columnInfo.role === 'xml' || columnInfo.role === 'plan') {
-      void commands.execute('output.openValue', { tabId, cell: { entry: entry.key, row: target.row, column: target.column } }, 'toolbar')
+      void commands.execute('output.openValue', { tabId, outputQueryId: tab.queryId, outputEntry: { key: entry.key, result: entry.handle.key }, cell: { entry: entry.key, row: target.row, column: target.column, drawn: handle } }, 'toolbar')
       return
     }
     const kind = resolvedLang === 'xml' ? 'xml' : 'json'
+    if (results.currentEntry(tabId, entry.key)?.handle !== entry.handle || (results.drawnViewOf(tabId, entry.key) ?? entry.handle) !== handle) return
     void results.openValue(tabId, entry.key, target.row, target.column, false, kind).then(({ opened, message }) => {
       if (message) commands.reportError(message)
       if (opened) documents.focusActive()

@@ -7,25 +7,16 @@ import { outputPaneIds } from '../../../shared/layouts'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { resolveBlocks } from '../grid/selection'
-import { outputOf, type LiveOutput, type MenuTargetService, type OutputTarget } from '../menus/targets'
-import { entryOf, hasMultiSummary, isSummaryActive, summaryEntryKey, targetOfEntry, type ResultSetEntry, type SelectionFilter } from '../results/ResultsService'
+import type { LiveOutput, OutputTarget } from '../menus/targets'
+import { hasMultiSummary, isSummaryActive, summaryEntryKey, targetOfEntry, type ResultSetEntry, type SelectionFilter } from '../results/ResultsService'
 import { requestFrame, windows } from '../core/windows'
-import { pendingFocusedWindow } from '../core/focus'
+import { commandView, currentGrid, outputRun } from './output-target'
 import { jumpResult, pickerRequests, stackReveals, stepResult, stepView } from '../grid/result-picker'
 import { focusHeld } from '../core/modal'
 import { isHiddenColumn } from '../grid/hidden-columns'
 import { cellPreviewRequests } from '../results/cell-preview'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
-
-/** The Query Output view that has focus, read as its menu would be: keys and the Edit menu act on it. */
-export function focusedOutput(menuTargets: Pick<MenuTargetService, 'targetFor'> & Partial<Pick<MenuTargetService, 'outputFor'>>): OutputTarget | undefined {
-  if (typeof document === 'undefined') return undefined
-  const element = pendingFocusedWindow()?.document.activeElement ?? windows.activeElement(), hit = menuTargets.targetFor(element)
-  if (hit?.target.kind === 'output') return hit.target
-  // An owner's menu around the grid (Job Activity Monitor's row menu) replaces Query Output's menu, not its keys.
-  return hit ? menuTargets.outputFor?.(element) : undefined
-}
 
 /** Closing a running job must not reopen hidden output on its way out. Keep the finish itself synchronous. */
 export function revealFinishedOutput({ queries, results, documents }: Pick<Workbench, 'queries' | 'results' | 'documents'>, tabId: string, queryId: string, reveal: () => void): void {
@@ -68,7 +59,11 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   }
   const showWhitespace = (mode: 'spaces' | 'all') =>
     settings.choose('queryResults.grid.whitespace', settings.getSnapshot().values['queryResults.grid.whitespace'] === mode ? 'none' : mode)
-  const targetOf = (args?: CommandArgs) => outputOf(args) ?? (args?.target ? undefined : focusedOutput(menuTargets))
+  const sources = { results, documents, menuTargets }
+  const targetOf = (args?: CommandArgs) => {
+    const view = commandView(menuTargets, args)
+    return view?.queryId !== undefined && results.getSnapshot()[view.tabId]?.queryId !== view.queryId ? undefined : view
+  }
   const tabDialectOf = (tabId: string | undefined): SqlDialect => {
     const doc = tabId ? documents.get(tabId) : undefined
     if (!doc) return 'sqlserver'
@@ -87,24 +82,25 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     const cells = selected(targetOf(args))
     return cells && !results.isSingleColumn(cells.tabId, cells.key) ? 'Select cells from a single column for SQL IN.' : undefined
   }
-  /** The grid's result set (its tab and entry key with it), while its results are still readable and its entry still shows
-   *  the stored result the target was read from. */
-  const grid = (target: Pick<OutputTarget, 'tabId' | 'view' | 'entry' | 'result'> | undefined) => {
-    if (target?.view !== 'grid') return undefined
-    const set = entryOf(results.getSnapshot()[target.tabId]?.sets, target.entry)
-    const state = set?.handle.getSnapshot()
-    const current = !target.result || (set?.descriptor.generation === target.result.generation && set.descriptor.resultId === target.result.resultId)
-    return set && current && state && state.state !== 'lost' && state.state !== 'released' ? { tabId: target.tabId, key: set.key, set, rows: state.rowsAvailable, columns: set.descriptor.columns.length } : undefined
+  const grid = (target: OutputTarget | undefined) => target?.view === 'grid' && target.entry !== undefined
+    ? currentGrid(results, target.tabId, target.entry, target) : undefined
+  /** A direct click already names the cell. A menu captures coordinates before keyboard focus can move. */
+  const addressedCell = (args?: CommandArgs) => {
+    if (args?.cell && args.tabId) {
+      const { tabId, cell, outputEntry, outputQueryId } = args
+      if (outputQueryId !== undefined && results.getSnapshot()[tabId]?.queryId !== outputQueryId || outputEntry && outputEntry.key !== cell.entry) return undefined
+      const shown = currentGrid(results, tabId, cell.entry, { result: outputEntry?.result, drawn: cell.drawn }, cell.capturedPlan)
+      return shown && { ...cell, tabId, set: shown.set }
+    }
+    const target = targetOf(args), shown = grid(target)
+    if (!shown) return undefined
+    const active = results.selection(shown.tabId, shown.key)?.active
+    const row = target?.row ?? active?.row, column = target?.column ?? active?.column
+    if (row === undefined || column === undefined) return undefined
+    return { tabId: shown.tabId, entry: shown.key, row, column, capturedPlan: undefined, set: shown.set }
   }
   const valueCell = (args?: CommandArgs) => {
-    let cell: (NonNullable<CommandArgs['cell']> & { tabId: string }) | undefined
-    if (args?.cell && args.tabId) cell = { tabId: args.tabId, ...args.cell }
-    else {
-      const target = targetOf(args), active = target?.view === 'grid' && target.entry !== undefined ? results.selection(target.tabId, target.entry)?.active : undefined
-      if (target?.entry !== undefined && active) cell = { tabId: target.tabId, entry: target.entry, row: active.row, column: active.column }
-    }
-    const tab = cell && results.getSnapshot()[cell.tabId]
-    const role = cell && entryOf(cell.capturedPlan ? tab?.planSets : tab?.sets, cell.entry)?.descriptor.columns[cell.column]?.role
+    const cell = addressedCell(args), role = cell?.set.descriptor.columns[cell.column]?.role
     return role && valueRoles.has(role) ? cell : undefined
   }
   /** The grid, when it has cells selected. */
@@ -164,16 +160,10 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     when: (args?: CommandArgs) => { const shown = grid(targetOf(args)); return !!shown && results.canFilterDuplicates(shown.tabId, shown.key, allColumns) },
     run: (args?: CommandArgs) => { const shown = grid(targetOf(args)); if (shown) results.filterDuplicates(shown.tabId, shown.key, allColumns) }
   })
-  /** The tab search in results acts on: the focused output's, else the active query's. */
-  const searchTab = (args?: CommandArgs) => targetOf(args)?.tabId ?? documents.getSnapshot().activeId
   const closeTab = (args?: CommandArgs) => {
-    const target = outputOf(args) ?? (args?.tabId || args?.target ? undefined : focusedOutput(menuTargets))
-    if (args?.target && !target) return undefined
-    if (target?.view === 'grid' && (target.bare || !grid(target))) return undefined
-    const tabId = target?.tabId ?? args?.tabId ?? documents.getSnapshot().activeId
-    const tab = tabId && results.getSnapshot()[tabId]
-    const queryId = target?.queryId ?? args?.outputQueryId
-    if (!tab || tab.bare || (queryId !== undefined && queryId !== tab.queryId) || queries.pendingResultClose(tab.queryId)) return undefined
+    const run = outputRun(sources, args)
+    if (!run || run.view?.bare || run.tab.bare || queries.pendingResultClose(run.tab.queryId)) return undefined
+    const { tabId, tab } = run
     // BigQuery can report a job before the first result set, when hasResults is still false.
     if (tab.status === 'running' ? !queries.canCloseRunningJob(tabId) || queries.getSnapshot()[tabId]?.running?.queryId !== tab.queryId
       : !results.context.getSnapshot()[tabId]) return undefined
@@ -183,104 +173,119 @@ export function outputContribution({ commands, results, queries, menuTargets, do
    *  the focus in the named or active query tab, and nothing when none has had it; once the run has ended, and never a
    *  Peek grid. */
   const closeEntry = (args?: CommandArgs) => {
-    const named = outputOf(args), focused = named || args?.tabId || args?.target ? undefined : focusedOutput(menuTargets)
-    if (args?.target && !named) return undefined
-    // A menu's target must be a grid. Focus in Messages (a key, the palette) names no grid: the one last used, as from the editor.
-    const target = named ?? (focused?.view === 'grid' ? focused : undefined)
-    if (named ? named.view !== 'grid' : focused?.view === 'live') return undefined
-    if (target && (target.bare || !grid(target))) return undefined
-    const tabId = target?.tabId ?? focused?.tabId ?? args?.tabId ?? documents.getSnapshot().activeId
-    const tab = tabId ? results.getSnapshot()[tabId] : undefined
+    const run = outputRun(sources, args)
+    if (!run || run.view?.bare || args?.target && !run.grid) return undefined
+    const { tabId, tab } = run
     // Never the run's first result for want of one: closing has no undo, so it takes a grid the user has used.
     // The virtual Summary view is not a closable result entry.
-    const key = target?.entry ?? tab?.focused
-    return tabId && tab && key !== undefined && key !== summaryEntryKey && !tab.bare && tab.status !== 'running' && tab.status !== 'closed' ? { tabId, key } : undefined
+    const key = run.grid?.key ?? tab.focused
+    if (key === undefined || key === summaryEntryKey || tab.bare || tab.status === 'running' || tab.status === 'closed') return undefined
+    const set = results.currentEntry(tabId, key)
+    return set && { tabId, key, handle: set.handle }
   }
   /** The query whose results Next Result, Go to Result N, the view commands and Go to Result… act on: the focused output's,
    *  else the active query's, while it has a result to show; `tabs`, only while results show as tabs. A bare grid focused
    *  (a Peek card's rows) is not a query's: from there they act on the active query, as from anywhere else. */
   const tabs = () => settings.getSnapshot().values['queryResults.grid.layout'] === 'tabs'
+  const navigationRun = (args?: CommandArgs) => {
+    const view = commandView(menuTargets, args)
+    return view?.bare ? outputRun(sources, { tabId: documents.getSnapshot().activeId }) : outputRun(sources, args, view)
+  }
+  const resultState = (run: ReturnType<typeof outputRun>) => ({
+    hasResults: !!run && !!results.context.getSnapshot()[run.tabId], hasResultSets: hasResultSets(run?.tabId)
+  })
+  const navigationState = (args?: CommandArgs) => resultState(navigationRun(args))
   const resultsRun = (args?: CommandArgs, onlyTabs = false) => {
-    const target = targetOf(args), tabId = target && !target.bare ? target.tabId : documents.getSnapshot().activeId
-    const tab = tabId ? results.getSnapshot()[tabId] : undefined
-    const runnable = hasMultiSummary(tab) ? !!results.context.getSnapshot()[tabId] : !!tab && tab.sets.length > 0 && hasResultSets(tabId)
-    return tabId && tab && !tab.bare && tab.status !== 'closed' && runnable && (!onlyTabs || tabs()) ? { tabId, tab } : undefined
+    const run = navigationRun(args)
+    if (!run) return undefined
+    const { tabId, tab } = run
+    const runnable = hasMultiSummary(tab) ? !!results.context.getSnapshot()[tabId] : tab.sets.length > 0 && hasResultSets(tabId)
+    return !tab.bare && tab.status !== 'closed' && runnable && (!onlyTabs || tabs()) ? { tabId, tab } : undefined
   }
   const tabsRun = (args?: CommandArgs) => resultsRun(args, true)
   /** Shows the Results view and its panel without moving the focus: in a popout, its tab; with every output panel closed
    *  (Ctrl+R), the output panels Ctrl+R hid, back as they were, with Results' tab selected; otherwise the dock's reveal,
    *  which opens it again when closed, shows its hidden group, ends another group's maximize and selects its tab. */
-  const showResults = (tabId: string) => {
+  const showResults = (tabId: string, queryId: string) => {
+    // The dock follows the active document. Activate the named owner before asking its toolbar or picker to mount.
+    if (documents.getSnapshot().activeId !== tabId) documents.activate(tabId)
+    const current = () => documents.getSnapshot().activeId === tabId && results.getSnapshot()[tabId]?.queryId === queryId
+    if (!current()) return false
     results.setView(tabId, 'results')
-    if (panes.getSnapshot().results) return
-    if (panes.location('results') === 'window') { panes.select('results'); return }
-    if (outputPaneIds.every(id => panes.location(id) === 'closed')) { void commands.execute('view.toggleResultsPane', undefined, 'toolbar'); panes.select('results'); return }
-    void commands.execute('window.results', undefined, 'toolbar')
+    if (!current()) return false
+    if (!panes.getSnapshot().results) {
+      if (panes.location('results') === 'window') panes.select('results')
+      else if (outputPaneIds.every(id => panes.location(id) === 'closed')) { void commands.execute('view.toggleResultsPane', undefined, 'toolbar'); panes.select('results') }
+      else void commands.execute('window.results', undefined, 'toolbar')
+    }
+    return current()
   }
   /** Selects the view `pick` names, showing the Results view if Messages or another output panel had its place; Stacked
    *  scrolls it into view (and the focus with it, from a grid), Tabs shows it. The view commands are Tabs' only: Stacked
    *  shows a Table and its Pivot together. */
   const selectResult = (pick: (tab: NonNullable<ReturnType<typeof resultsRun>>['tab']) => string | undefined, onlyTabs = false) => ({
+    targetState: navigationState,
     when: (args?: CommandArgs) => { const run = resultsRun(args, onlyTabs); return !!run && pick(run.tab) !== undefined },
     run: (args?: CommandArgs) => {
       const run = resultsRun(args, onlyTabs), key = run && pick(run.tab)
-      if (!run || key === undefined) return
-      showResults(run.tabId)
+      if (!run || key === undefined || !showResults(run.tabId, run.tab.queryId)) return
       results.focusEntry(run.tabId, key)
       if (!tabs()) stackReveals.request(run.tabId, key)
     }
   })
+  /** Peek and Properties have no Results search box. Live grids provide their own Find. */
+  const searchRun = (args?: CommandArgs) => {
+    const run = outputRun(sources, args)
+    return run && !run.view?.bare && !run.tab.bare && hasResultSets(run.tabId) ? run : undefined
+  }
   /** F3 in a grid moves its active cell to the match as well; from the search box or the editor it only scrolls. */
-  const fromGrid = (args?: CommandArgs) => targetOf(args)?.view === 'grid'
+  const findStep = (direction: 1 | -1) => ({
+    targetState: (args?: CommandArgs) => resultState(searchRun(args)),
+    when: (args?: CommandArgs) => !!searchRun(args),
+    run: (args?: CommandArgs) => {
+      const run = searchRun(args)
+      if (run && showResults(run.tabId, run.tab.queryId)) resultsSearch.step(run.tabId, direction, run.view?.view === 'grid')
+    }
+  })
   /** Find in Results is disabled while a multi-server run's Summary view is active in Tabs layout (no grid is shown). */
-  const canSearchTab = (tabId: string | undefined) => !!hasResultSets(tabId) && !(tabs() && isSummaryActive(results.getSnapshot()[tabId!]))
+  const canSearchTab = (run: ReturnType<typeof searchRun>) => !!run && !(tabs() && isSummaryActive(run.tab))
   /** A grid button or menu names the exact result. Else use that query's focused grid (or its first in Stacked). */
   const saveTarget = (args?: CommandArgs): { tabId: string; key: string } | { live: LiveOutput } | { reason: string | undefined } => {
-    const target = outputOf(args) ?? (args?.target || args?.tabId !== undefined ? undefined : focusedOutput(menuTargets))
-    if (args?.target && !target) return { reason: noResults }
-    if (target?.view === 'live') {
-      const live = target.live
-      return live?.hasRows() && (live.canSave?.() ?? true) ? { live } : { reason: undefined }
-    }
-    const tabId = target?.tabId ?? args?.tabId ?? documents.getSnapshot().activeId
-    const tab = results.getSnapshot()[tabId]
-    const queryId = target?.queryId ?? args?.outputQueryId
-    if (!tab || !hasResultSets(tabId) || (queryId !== undefined && queryId !== tab.queryId)) return { reason: noResults }
-    const captured = args?.outputEntry
-    const addressed = captured ? { view: 'grid' as const, tabId, entry: captured.key, result: captured.result } : target
-    const key = addressed?.view === 'grid' ? grid(addressed)?.key : results.focusedEntry(tabId)?.key ?? (!tabs() ? tab.sets[0]?.key : undefined)
+    const live = liveOf(args)
+    if (live) return live.hasRows() && (live.canSave?.() ?? true) ? { live } : { reason: undefined }
+    const run = outputRun(sources, args)
+    if (!run || args?.outputEntry === null || !hasResultSets(run.tabId)) return { reason: noResults }
+    const { tabId, tab } = run
+    const key = run.grid?.key ?? results.focusedEntry(tabId)?.key ?? (!tabs() ? tab.sets[0]?.key : undefined)
     return key === undefined ? { reason: 'Select a result grid first.' } : { tabId, key }
   }
   const exportAllExcelTarget = (args?: CommandArgs): { tabId: string } | { reason: string } => {
-    const target = outputOf(args) ?? (args?.target || args?.tabId !== undefined ? undefined : focusedOutput(menuTargets))
-    if (args?.target && !target) return { reason: noResults }
-    if (target?.view === 'live' || target?.bare) return { reason: noResults }
-    const tabId = target?.tabId ?? args?.tabId ?? documents.getSnapshot().activeId
-    if (!tabId) return { reason: noResults }
-    const tab = results.getSnapshot()[tabId]
-    const queryId = target?.queryId ?? args?.outputQueryId
-    if (!tab || tab.bare || (queryId !== undefined && queryId !== tab.queryId)) return { reason: noResults }
-    const status = results.canExportAllExcel(tabId)
-    return status.ok ? { tabId } : { reason: status.reason }
+    const run = outputRun(sources, args)
+    if (!run || run.view?.bare || run.tab.bare) return { reason: noResults }
+    const status = results.canExportAllExcel(run.tabId)
+    return status.ok ? { tabId: run.tabId } : { reason: status.reason }
+  }
+  const previewCell = (args?: CommandArgs) => {
+    if (!args?.cell && !selected(targetOf(args))) return undefined
+    const cell = addressedCell(args)
+    if (!cell || cell.capturedPlan || results.getSnapshot()[cell.tabId]?.bare) return undefined
+    const { tabId, entry, row, column, set } = cell
+    const info = set.descriptor.columns[column]
+    return info && !isHiddenColumn(info) ? { tabId, entry, row, column } : undefined
   }
   const registrations = [
     commands.register('output.find', {
-      unavailable: args => liveOf(args) ? undefined : hasResultSets(searchTab(args)) ? 'Select a result grid first.' : noResults,
-      // A query's result sets (no hasResultSets precondition: a live view's grid finds through its owner's filter box).
-      when: args => { const live = liveOf(args); return live ? live.canFind() : canSearchTab(searchTab(args)) },
+      unavailable: args => liveOf(args) ? undefined : searchRun(args) ? 'Select a result grid first.' : noResults,
+      when: args => { const live = liveOf(args); return live ? live.canFind() : canSearchTab(searchRun(args)) },
       run: args => {
         const live = liveOf(args)
         if (live) { live.find(); return }
-        const tabId = searchTab(args)
-        if (!tabId || !canSearchTab(tabId) || !results.getSnapshot()[tabId]?.sets.length) return
-        // The box is in the Results view's toolbar.
-        results.setView(tabId, 'results')
-        resultsSearch.focus(tabId)
+        const run = searchRun(args)
+        if (run && canSearchTab(run) && run.tab.sets.length && showResults(run.tabId, run.tab.queryId)) resultsSearch.focus(run.tabId)
       }
     }),
-    // The catalogue's hasResultSets precondition reads the active query; the tab they step through may be another's.
-    commands.register('output.findNext', { when: args => hasResultSets(searchTab(args)), run: args => { const tabId = searchTab(args); if (tabId) resultsSearch.step(tabId, 1, fromGrid(args)) } }),
-    commands.register('output.findPrevious', { when: args => hasResultSets(searchTab(args)), run: args => { const tabId = searchTab(args); if (tabId) resultsSearch.step(tabId, -1, fromGrid(args)) } }),
+    commands.register('output.findNext', findStep(1)),
+    commands.register('output.findPrevious', findStep(-1)),
     commands.register('output.sortAscending', sortCommand('ascending', false)),
     commands.register('output.sortDescending', sortCommand('descending', false)),
     commands.register('output.thenSortAscending', sortCommand('ascending', true)),
@@ -313,8 +318,8 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       when: args => { const target = targetOf(args), live = liveOf(args); return live ? live.hasSelection() : !!selected(target) || (target?.view !== 'grid' && !!target?.selectedText) },
       run: async args => {
         const target = targetOf(args), cells = selected(target), live = liveOf(args)
-        // Any copy supersedes a local grid's still formatting (copy-generation.ts); a local grid begins its own after this.
-        beginCopy()
+        // ResultsService starts its own generation for stored rows.
+        if (live || target?.selectedText) beginCopy()
         const headers = settings.get('queryResults.grid.copyColumnHeaders')
         if (live) { if (live.hasSelection()) live.copy(headers); return }
         // Tools › Options › Query Results › Results to Grid decides the header row; a single cell without headers copies raw.
@@ -330,8 +335,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       when: args => { const live = liveOf(args); return live ? live.hasSelection() : !!selected(targetOf(args)) },
       run: async args => {
         const live = liveOf(args)
-        beginCopy()
-        if (live) { if (live.hasSelection()) live.copy(true, 'tsv'); return }
+        if (live) { beginCopy(); if (live.hasSelection()) live.copy(true, 'tsv'); return }
         const cells = selected(targetOf(args))
         const failure = cells && await results.copy(cells.tabId, cells.key, true, 'tsv')
         if (failure) commands.reportError(failure)
@@ -341,8 +345,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       when: args => { const live = liveOf(args); return live ? live.hasSelection() : !!selected(targetOf(args)) },
       run: async args => {
         const live = liveOf(args)
-        beginCopy()
-        if (live) { if (live.hasSelection()) live.copy(false, 'raw'); return }
+        if (live) { beginCopy(); if (live.hasSelection()) live.copy(false, 'raw'); return }
         const cells = selected(targetOf(args))
         const failure = cells && await results.copy(cells.tabId, cells.key, false, 'raw')
         if (failure) commands.reportError(failure)
@@ -356,8 +359,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       when: args => { const live = liveOf(args); return live ? live.hasSelection() : !!selected(targetOf(args)) },
       run: async args => {
         const live = liveOf(args), headers = useHeadersSetting ? settings.get('queryResults.grid.copyColumnHeaders') : false
-        beginCopy()
-        if (live) { if (live.hasSelection()) live.copy(headers, format); return }
+        if (live) { beginCopy(); if (live.hasSelection()) live.copy(headers, format); return }
         const cells = selected(targetOf(args))
         const failure = cells && await results.copy(cells.tabId, cells.key, headers, format)
         if (failure) commands.reportError(failure)
@@ -371,8 +373,8 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       unavailable: singleColumnUnavailable,
       run: async args => {
         const target = targetOf(args), live = liveOf(args)
-        beginCopy()
         if (live) {
+          beginCopy()
           const dialect = tabDialectOf(target?.tabId)
           if (live.hasSelection() && (!live.hasSingleColumnSelection || live.hasSingleColumnSelection())) {
             live.copy(false, 'sqlIn', { dialect, ...(distinct ? { distinct: true } : {}) })
@@ -391,8 +393,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       when: args => { const live = liveOf(args); return live ? live.hasSelection() : !!selected(targetOf(args)) },
       run: async args => {
         const target = targetOf(args), live = liveOf(args)
-        beginCopy()
-        if (live) { if (live.hasSelection()) live.copy(true, 'sqlInsert', { dialect: tabDialectOf(target?.tabId) }); return }
+        if (live) { beginCopy(); if (live.hasSelection()) live.copy(true, 'sqlInsert', { dialect: tabDialectOf(target?.tabId) }); return }
         const cells = selected(target)
         if (!cells) return
         const dialect = entryDialectOf(cells.tabId, cells.set)
@@ -406,8 +407,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       when: args => { const live = liveOf(args); return live ? live.hasSelection() : !!selected(targetOf(args)) },
       run: async args => {
         const live = liveOf(args)
-        beginCopy()
-        if (live) { if (live.hasSelection()) live.copy(true, 'markdown'); return }
+        if (live) { beginCopy(); if (live.hasSelection()) live.copy(true, 'markdown'); return }
         const cells = selected(targetOf(args))
         const failure = cells && await results.copy(cells.tabId, cells.key, true, 'markdown')
         if (failure) commands.reportError(failure)
@@ -458,39 +458,9 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.previewCell', {
-      when: args => {
-        if (args?.cell && args.tabId) {
-          const tab = results.getSnapshot()[args.tabId]
-          if (!tab || tab.bare) return false
-          const entry = entryOf(tab.sets, args.cell.entry)
-          return !!entry && args.cell.column >= 0 && args.cell.column < entry.descriptor.columns.length && !isHiddenColumn(entry.descriptor.columns[args.cell.column])
-        }
-        const target = targetOf(args)
-        const cells = selected(target)
-        return !!cells && !results.getSnapshot()[cells.tabId]?.bare
-      },
+      when: args => !!previewCell(args),
       run: async args => {
-        let preview: { tabId: string; entry: string; row: number; column: number } | undefined
-        if (args?.cell && args.tabId) {
-          const tab = results.getSnapshot()[args.tabId]
-          const entry = tab && !tab.bare ? entryOf(tab.sets, args.cell.entry) : undefined
-          if (entry && args.cell.column >= 0 && args.cell.column < entry.descriptor.columns.length && !isHiddenColumn(entry.descriptor.columns[args.cell.column])) {
-            preview = { tabId: args.tabId, entry: entry.key, row: args.cell.row, column: args.cell.column }
-          }
-        } else {
-          const target = targetOf(args)
-          const cells = selected(target)
-          if (cells) {
-            const tab = results.getSnapshot()[cells.tabId]
-            const entry = tab && !tab.bare ? entryOf(tab.sets, cells.key) : undefined
-            const selection = results.selection(cells.tabId, cells.key)
-            const row = target?.row ?? selection?.active.row ?? 0
-            const column = target?.column ?? selection?.active.column ?? 0
-            if (entry && column >= 0 && column < entry.descriptor.columns.length && !isHiddenColumn(entry.descriptor.columns[column])) {
-              preview = { tabId: cells.tabId, entry: cells.key, row, column }
-            }
-          }
-        }
+        const preview = previewCell(args)
         if (!preview) return
         cellPreviewRequests.request(preview)
         await settings.choose('queryResults.grid.cellPreview', true)
@@ -516,9 +486,9 @@ export function outputContribution({ commands, results, queries, menuTargets, do
         // Only when the focus is in a grid that closes; elsewhere it stays where it is.
         const closing = new Set(results.closing(target.tabId, target.key).map(entry => entry.key))
         const from = windows.activeElement()?.closest('[data-result-grid]')
-        const own = from && closing.has(from.getAttribute('data-result-entry') ?? '') ? from.closest('.output-panel') : undefined
+        const own = from?.getAttribute('data-tab-id') === target.tabId && closing.has(from.getAttribute('data-result-entry') ?? '') ? from.closest('.output-panel') : undefined
         own?.querySelector<HTMLElement>('[role="tab"][data-output-tab="results"]')?.focus({ preventScroll: true })
-        if (!results.removeEntry(target.tabId, target.key) || !own) return
+        if (results.currentEntry(target.tabId, target.key)?.handle !== target.handle || !results.removeEntry(target.tabId, target.key) || !own) return
         const next = results.getSnapshot()[target.tabId]?.focused
         if (next !== undefined) own.querySelector<HTMLElement>(`[data-result-grid][data-result-entry="${next}"]`)?.focus({ preventScroll: true })
       }
@@ -610,13 +580,13 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     commands.register('output.nextResultView', selectResult(tab => stepView(tab, 1), true)),
     commands.register('output.previousResultView', selectResult(tab => stepView(tab, -1), true)),
     commands.register('output.goToResult', {
+      targetState: navigationState,
       when: args => !!tabsRun(args),
       run: args => {
         const run = tabsRun(args)
         if (!run) return
         // The picker is in the Results view's tab row; a layout drawn once the view shows takes the request then.
-        showResults(run.tabId)
-        pickerRequests.request(run.tabId)
+        if (showResults(run.tabId, run.tab.queryId)) pickerRequests.request(run.tabId)
       }
     }),
     commands.register('output.toggleRowSize', { run: () => settings.toggle('queryResults.grid.rowSize') })

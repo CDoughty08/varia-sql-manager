@@ -4,6 +4,7 @@ import { canPopOut, defaultWorkspaceLayout, dockReference, emptyLayoutState, hid
 import type { DockSide } from './contributions/shell'
 import { useWorkbench } from './core/WorkbenchContext'
 import DockShell, { type PanelPlacementDefaults, type ReturnLocation, type WorkspaceShellHandle } from './dock/DockShell'
+import { documentPage } from './live/LiveService'
 import { OutputYield } from './output-yield'
 import type { PaneLocation } from './services/panes'
 
@@ -57,6 +58,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
   const hiddenOutput = useRef<{ ids: OutputPaneId[]; shown: OutputPaneId[] } | null>(null)
   const [outputYield] = useState(() => new OutputYield())
   const yieldWanted = useRef(false)
+  const [resultsDocument, setResultsDocument] = useState<Document>()
 
   const syncYield = useCallback(() => {
     const shell = shellRef.current
@@ -90,6 +92,16 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
     })
     return () => { selector.dispose() }
   }, [shown, selectOutput, workbench.live])
+
+  // Compare and Match require Results on screen. Minimize and restore can leave both focus and dock state unchanged.
+  useEffect(() => {
+    const page = resultsDocument ? documentPage(resultsDocument) : workbench.live.page
+    const refresh = () => workbench.commands.notifyWorkspaceChanged()
+    const stop = page.subscribe(refresh)
+    // The new owner may already have changed visibility before the subscription moved.
+    refresh()
+    return stop
+  }, [resultsDocument, workbench.live, workbench.commands])
 
   function revealOutput(view: OutputPaneId | undefined, options?: { focus?: boolean }) {
     const shell = shellRef.current
@@ -195,6 +207,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
     onPublishVisibility={(api, { showing, location, recordOf }) => {
       const peers = (id: OutputPaneId) => recordOf(id) ? [id] : api.getPanel(id)?.group.panels.map(panel => panel.id).filter(isOutputPane) ?? []
       const each = <T,>(read: (id: PaneId) => T) => Object.fromEntries(paneIds.map(id => [id, read(id)])) as Record<PaneId, T>
+      setResultsDocument(recordOf('results')?.window.document)
       shown.set(each(showing), each(location), { results: peers('results'), messages: peers('messages'), plan: peers('plan'), statistics: peers('statistics') })
     }}
     beforeApply={api => outputYield.restore(api)}

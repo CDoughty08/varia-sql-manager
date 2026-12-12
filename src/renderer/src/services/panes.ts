@@ -61,6 +61,17 @@ export class PaneService extends GenericPaneService<PaneId> {
     if (peers) this.peers.set(peers)
     super.set(visible, locations)
   }
+  /** The mounted plan view. Its tab can stay selected beside another output panel, even after its window is minimized. */
+  private readonly displayedPlans = new Map<string, { kind: 'estimate' | 'live'; id: string }>()
+  showPlan(tabId: string, kind: 'estimate' | 'live', id: string): Disposable {
+    const view = { kind, id }
+    this.displayedPlans.set(tabId, view)
+    return { dispose: () => { if (this.displayedPlans.get(tabId) === view) this.displayedPlans.delete(tabId) } }
+  }
+  planOnScreen(tabId: string, kind: 'estimate' | 'live', id: string): boolean {
+    const current = this.displayedPlans.get(tabId)
+    return current?.kind === kind && current.id === id && this.onScreen('plan')
+  }
   private selector?: (id: OutputPaneId) => void
   private windowVisible?: (id: OutputPaneId) => boolean
   /** A selected panel may be in a minimized window. Resolve the owner on demand after any dock changes. */
@@ -78,7 +89,7 @@ export class PaneService extends GenericPaneService<PaneId> {
   select(id: OutputPaneId): void { this.selector?.(id) }
   /** Whether any output panel is showing. */
   outputShowing(): boolean { const visible = this.getSnapshot(); return outputPaneIds.some(id => visible[id]) }
-  override dispose(): void { super.dispose(); this.peers.dispose() }
+  override dispose(): void { super.dispose(); this.peers.dispose(); this.displayedPlans.clear() }
 }
 
 export class SsisPaneService extends GenericPaneService<SsisPaneId> {

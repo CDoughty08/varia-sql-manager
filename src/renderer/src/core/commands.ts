@@ -11,6 +11,8 @@ import type { CommandArgs, Disposable } from './types'
 export type CommandSource = 'keybinding' | 'menu' | 'palette' | 'toolbar' | 'api'
 export interface CommandHandler {
   run(args?: CommandArgs): void | Promise<void>
+  /** Live keys for a command acting on another document. Scope only its provider and result preconditions. */
+  targetState?(args?: CommandArgs): Partial<Pick<ContextKeys, 'activeDocumentProvider' | 'hasResults' | 'hasResultSets'>>
   when?(args?: CommandArgs): boolean
   /** Why the command is unavailable now, when it can say (a greyed action's reason): a key that reaches it, or the palette's greyed row, shows this. */
   unavailable?(args?: CommandArgs): string | undefined
@@ -47,7 +49,7 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
     this.modalOpen = options.modalOpen ?? (() => false)
     this.workspace = options.workspace
   }
-  /** Notifies enablement subscribers when the effective workspace flips (e.g. focusing a popout SQL window while the main window is in SSIS Studio). */
+  /** Refreshes command enablement when the effective workspace or the visibility of a command's window changes. */
   notifyWorkspaceChanged(): void { this.handlersChanged.emit() }
   /** Effective workspace for `args`: honours explicit `args.state.activeWorkspace`, else the active window's workspace override (`'sql'` in popouts), else the main window's workspace. */
   effectiveWorkspace(args?: CommandArgs): WorkspaceId { return this.stateFor(args).activeWorkspace }
@@ -71,7 +73,8 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
     const handler = this.handlers.get(id)
     if (!handler) return false
     try {
-      const { precondition } = commandDescriptor(id), state = this.stateFor(args)
+      const { precondition } = commandDescriptor(id), base = this.stateFor(args)
+      const state = handler.targetState ? { ...base, ...handler.targetState(args) } : base
       if (!commandAllowsWorkspace(id, state.activeWorkspace)) return false
       // A command for another engine than the document's, or than the object or Explorer selection it runs on, is
       // unavailable (`providers`). An Object Explorer node's own engine counts, selected or not: its menu, row buttons,
