@@ -84,9 +84,12 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
   }, [])
 
   useEffect(() => {
-    const selector = shown.bindSelector(selectOutput)
+    const selector = shown.bindSelector(selectOutput, id => {
+      const owner = shellRef.current?.popoutRecordOf(id)?.window
+      return owner ? !owner.closed && owner.document.visibilityState === 'visible' : !workbench.live.pageHidden() && !workbench.live.workspaceHidden()
+    })
     return () => { selector.dispose() }
-  }, [shown, selectOutput])
+  }, [shown, selectOutput, workbench.live])
 
   function revealOutput(view: OutputPaneId | undefined, options?: { focus?: boolean }) {
     const shell = shellRef.current

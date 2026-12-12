@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Discard results after execution's lasting signs: the Results view's notice for a run that kept none of its sets (with the
 // step that turns the setting off, then the one that runs the query again), and the status bar item while the setting is on.
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
@@ -9,12 +9,13 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { EventBus } from '../src/renderer/src/core/events'
 import DiscardStatus from '../src/renderer/src/results/DiscardStatus'
 import OutputPane, { DiscardNotice, discardNotice, hasResultsView, outputViewOf } from '../src/renderer/src/results/OutputPane'
-import { ResultsService, type TabResults } from '../src/renderer/src/results/ResultsService'
+import { ResultsService } from '../src/renderer/src/results/ResultsService'
 import type { DocumentService } from '../src/renderer/src/services/documents'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
 import type { VariaApi } from '../src/shared/contracts'
+import { TestEditor } from './fixtures/documents'
 import { descriptor, fakeResultClient, summaryOf } from './fixtures/results'
-import { manualTimers } from './fixtures/workbench'
+import { connectionInfo, manualTimers, readyBackend, workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -44,9 +45,9 @@ function settingsStore(values: Partial<SettingsValues>) {
   }
 }
 
-function render(element: ReturnType<typeof createElement>, settings: ReturnType<typeof settingsStore>) {
+function render(element: ReturnType<typeof createElement>, settings: ReturnType<typeof settingsStore>, services?: ReturnType<typeof workbenchFixture>) {
   const commands = { execute: vi.fn(async () => true) }, documents = { focusActive: vi.fn() }
-  const workbench = { settings, commands, documents } as unknown as Workbench
+  const workbench = { commands, documents, ...services, settings } as unknown as Workbench
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -54,6 +55,23 @@ function render(element: ReturnType<typeof createElement>, settings: ReturnType<
   const button = (name: string) => [...container.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent) === name)
   const rerender = (next: ReturnType<typeof createElement>) => root.render(createElement(WorkbenchProvider, { workbench, children: next }))
   return { container, commands, documents, button, rerender, unmount: () => act(() => { root.unmount(); container.remove() }) }
+}
+
+function discardView({ on = true, running = false } = {}) {
+  const f = workbenchFixture()
+  f.api.push(readyBackend())
+  f.connect(connectionInfo('one'))
+  f.connect(connectionInfo('two'))
+  const owner = f.documents.create('A.sql', 'SELECT 1\nSELECT 3', 'master', 'one')
+  const other = f.documents.create('B.sql', 'SELECT 2', 'master', 'two')
+  f.documents.activate(other.id)
+  f.results.begin(owner.id, 'discarded', undefined, { discard: true })
+  if (!running) void f.results.finish(owner.id, 'discarded', { summary: summaryOf([], { discardedResultSets: 2 }) })
+  const settings = settingsStore({ 'queryResults.grid.discardResults': on })
+  const notice = () => createElement(DiscardNotice, { tabId: owner.id, tab: f.results.getSnapshot()[owner.id] })
+  const view = render(notice(), settings, f)
+  onTestFinished(() => { view.unmount(); f.dispose() })
+  return { f, owner, other, settings, notice, view }
 }
 
 describe('discard results after execution', () => {
@@ -105,13 +123,13 @@ describe('discard results after execution', () => {
     expect(discardNotice(tab(), false)).toBeUndefined()
   })
 
-  it('turns the setting off from the notice, keeps the keyboard on it, then executes again', async () => {
-    const { results, tab } = service()
-    results.begin('t1', 'q1', undefined, { discard: true })
-    void results.finish('t1', 'q1', { summary: summaryOf([], { discardedResultSets: 2 }) })
-    const settings = settingsStore({ 'queryResults.grid.discardResults': true })
-    const view = render(createElement(DiscardNotice, { tab: tab() as TabResults }), settings)
+  it('keeps focus when turning discard off and runs only the named query without a preceding focus event', async () => {
+    const { f, view, owner, other, settings } = discardView()
     expect(view.container.textContent).toContain('Results were not kept')
+    const editor = new TestEditor()
+    f.documents.showIn(editor.asEditor(), owner.id)
+    editor.selection = { startLineNumber: 2, startColumn: 1, endLineNumber: 2, endColumn: 9,
+      selectionStartLineNumber: 2, selectionStartColumn: 1, positionLineNumber: 2, positionColumn: 9 }
     const turnOff = view.button('Turn off Discard results')!
     turnOff.focus()
     await act(async () => { turnOff.click() })
@@ -119,27 +137,53 @@ describe('discard results after execution', () => {
     const again = view.button('Execute again')!
     expect(document.activeElement).toBe(again)
     expect(view.container.textContent).toContain('is now off')
+    again.blur()
+    const execute = vi.spyOn(f.commands, 'execute')
     await act(async () => { again.click() })
-    expect(view.commands.execute).toHaveBeenCalledWith('query.execute', undefined, 'toolbar')
-    view.unmount()
+    expect(execute).toHaveBeenCalledWith('query.execute', expect.objectContaining({ tabId: owner.id,
+      state: expect.objectContaining({ activeDocumentConnected: true, activeDocumentIsQuery: true, queryRunning: false }) }), 'toolbar')
+    expect(f.api.execute.mock.calls.map(([options]) => [options.sessionId, options.connectionId, options.sql])).toEqual([[owner.id, 'one', 'SELECT 3']])
+    expect(f.documents.active?.id).toBe(other.id)
+  })
+
+  it.each(['running', 'disconnected', 'closed', 'replaced', 'multi', 'other running'] as const)('respects the target at dispatch (%s)', async state => {
+    const { f, view, owner, other } = discardView({ on: false })
+    const reconnect = vi.fn()
+    f.events.subscribe(event => { if (event.type === 'query.connectRequested') reconnect(event.tabId) })
+    let pending: ReturnType<typeof f.startQuery> | undefined
+    await act(async () => {
+      if (state === 'running' || state === 'other running') {
+        if (state === 'running') f.documents.activate(owner.id)
+        pending = f.startQuery()
+        f.documents.activate(other.id)
+      }
+      if (state === 'closed') await f.documents.close(owner.id)
+      if (state === 'disconnected') f.documents.update(owner.id, { connectionId: undefined })
+      if (state === 'replaced') f.results.begin(owner.id, 'replacement')
+      if (state === 'multi') f.documents.toMultiServer(owner.id, [{ provider: 'sqlserver', database: 'master', enabled: true }])
+    })
+    const again = view.button('Execute again')!
+    if (state === 'running' || state === 'closed' || state === 'multi') expect(again.disabled).toBe(true)
+    f.api.execute.mockClear()
+    await act(async () => { again.click() })
+    expect(f.api.execute.mock.calls.map(([options]) => options.sessionId)).toEqual(state === 'other running' ? [owner.id] : [])
+    expect(f.documents.active?.id).toBe(other.id)
+    // A disconnected single-server query follows the same Connect-first path as its Query Bar.
+    expect(reconnect.mock.calls).toEqual(state === 'disconnected' ? [[owner.id]] : [])
+    await act(async () => { await pending?.finish() })
   })
 
   it('keeps the keyboard in the notice when the setting is turned off while the run still runs', async () => {
-    const { results, tab } = service()
-    results.begin('t1', 'q1', undefined, { discard: true })
-    const settings = settingsStore({ 'queryResults.grid.discardResults': true })
-    const notice = (current: TabResults) => createElement(DiscardNotice, { tab: current })
-    const view = render(notice(tab()), settings)
+    const { f, view, owner, settings, notice } = discardView({ running: true })
     view.button('Turn off Discard results')!.focus()
-    // Turned off from elsewhere (Options, the palette) while the button has focus: a running run offers no step yet.
     await act(async () => { await settings.choose('queryResults.grid.discardResults', false) })
     expect(view.button('Execute again')).toBeUndefined()
     expect(view.container.textContent).toContain('is now off')
-    // The run ends: Execute again appears and takes the focus that nothing else took.
-    void results.finish('t1', 'q1', { summary: summaryOf([], { discardedResultSets: 1 }) })
-    act(() => { view.rerender(notice(tab())) })
+    await act(async () => {
+      await f.results.finish(owner.id, 'discarded', { summary: summaryOf([], { discardedResultSets: 1 }) })
+      view.rerender(notice())
+    })
     expect(document.activeElement).toBe(view.button('Execute again'))
-    view.unmount()
   })
 
   it('shows the status bar item only while the setting is on, and opens Options on the setting', async () => {

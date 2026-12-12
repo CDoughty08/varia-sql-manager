@@ -26,6 +26,21 @@ export function focusedOutput(menuTargets: Pick<MenuTargetService, 'targetFor'> 
   return hit ? menuTargets.outputFor?.(element) : undefined
 }
 
+/** Closing a running job must not reopen hidden output on its way out. Keep the finish itself synchronous. */
+export function revealFinishedOutput({ queries, results, documents }: Pick<Workbench, 'queries' | 'results' | 'documents'>, tabId: string, queryId: string, reveal: () => void): void {
+  const current = () => {
+    const tab = results.getSnapshot()[tabId]
+    return tabId === documents.getSnapshot().activeId && tab?.queryId === queryId && tab.status !== 'closed'
+  }
+  if (!current()) return
+  const closing = queries.pendingResultClose(queryId)
+  if (!closing) { reveal(); return }
+  const input = windows.inputRevision, version = queries.executionVersion(tabId), view = results.getSnapshot()[tabId].view
+  void closing.then(closed => {
+    if (!closed && current() && version === queries.executionVersion(tabId) && input === windows.inputRevision && view === results.getSnapshot()[tabId].view) reveal()
+  })
+}
+
 /** Columns whose values open in a document tab: XML (FOR XML too), JSON (FOR JSON too) and execution plans. */
 const valueRoles: ReadonlySet<string> = new Set(['xml', 'json', 'plan'])
 
@@ -55,7 +70,7 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   const targetOf = (args?: CommandArgs) => outputOf(args) ?? (args?.target ? undefined : focusedOutput(menuTargets))
   /** The grid's result set (its tab and entry key with it), while its results are still readable and its entry still shows
    *  the stored result the target was read from. */
-  const grid = (target: OutputTarget | undefined) => {
+  const grid = (target: Pick<OutputTarget, 'tabId' | 'view' | 'entry' | 'result'> | undefined) => {
     if (target?.view !== 'grid') return undefined
     const set = entryOf(results.getSnapshot()[target.tabId]?.sets, target.entry)
     const state = set?.handle.getSnapshot()
@@ -136,7 +151,14 @@ export function outputContribution({ commands, results, queries, menuTargets, do
     const target = outputOf(args) ?? (args?.tabId || args?.target ? undefined : focusedOutput(menuTargets))
     if (args?.target && !target) return undefined
     if (target?.view === 'grid' && (target.bare || !grid(target))) return undefined
-    return target?.tabId ?? args?.tabId ?? documents.getSnapshot().activeId
+    const tabId = target?.tabId ?? args?.tabId ?? documents.getSnapshot().activeId
+    const tab = tabId && results.getSnapshot()[tabId]
+    const queryId = target?.queryId ?? args?.outputQueryId
+    if (!tab || tab.bare || (queryId !== undefined && queryId !== tab.queryId) || queries.pendingResultClose(tab.queryId)) return undefined
+    // BigQuery can report a job before the first result set, when hasResults is still false.
+    if (tab.status === 'running' ? !queries.canCloseRunningJob(tabId) || queries.getSnapshot()[tabId]?.running?.queryId !== tab.queryId
+      : !results.context.getSnapshot()[tabId]) return undefined
+    return { tabId, queryId: tab.queryId, running: tab.status === 'running' }
   }
   /** The view Close Result closes: the menu's grid, else the focused one, else (from the palette) the grid that last had
    *  the focus in the named or active query tab, and nothing when none has had it; once the run has ended, and never a
@@ -193,7 +215,23 @@ export function outputContribution({ commands, results, queries, menuTargets, do
   const fromGrid = (args?: CommandArgs) => targetOf(args)?.view === 'grid'
   /** Find in Results is disabled while a multi-server run's Summary view is active in Tabs layout (no grid is shown). */
   const canSearchTab = (tabId: string | undefined) => !!hasResultSets(tabId) && !(tabs() && isSummaryActive(results.getSnapshot()[tabId!]))
-  const saveEntry = (tabId: string | undefined) => !tabId ? undefined : results.focusedEntry(tabId) ?? (!tabs() ? results.getSnapshot()[tabId]?.sets[0] : undefined)
+  /** A grid button or menu names the exact result. Else use that query's focused grid (or its first in Stacked). */
+  const saveTarget = (args?: CommandArgs): { tabId: string; key: string } | { live: LiveOutput } | { reason: string | undefined } => {
+    const target = outputOf(args) ?? (args?.target || args?.tabId !== undefined ? undefined : focusedOutput(menuTargets))
+    if (args?.target && !target) return { reason: noResults }
+    if (target?.view === 'live') {
+      const live = target.live
+      return live?.hasRows() && (live.canSave?.() ?? true) ? { live } : { reason: undefined }
+    }
+    const tabId = target?.tabId ?? args?.tabId ?? documents.getSnapshot().activeId
+    const tab = results.getSnapshot()[tabId]
+    const queryId = target?.queryId ?? args?.outputQueryId
+    if (!tab || !hasResultSets(tabId) || (queryId !== undefined && queryId !== tab.queryId)) return { reason: noResults }
+    const captured = args?.outputEntry
+    const addressed = captured ? { view: 'grid' as const, tabId, entry: captured.key, result: captured.result } : target
+    const key = addressed?.view === 'grid' ? grid(addressed)?.key : results.focusedEntry(tabId)?.key ?? (!tabs() ? tab.sets[0]?.key : undefined)
+    return key === undefined ? { reason: 'Select a result grid first.' } : { tabId, key }
+  }
   const registrations = [
     commands.register('output.find', {
       unavailable: args => liveOf(args) ? undefined : hasResultSets(searchTab(args)) ? 'Select a result grid first.' : noResults,
@@ -316,31 +354,14 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.saveResultsAs', {
-      unavailable: args => {
-        if (liveOf(args)) return undefined
-        const target = targetOf(args), tabId = target?.tabId ?? documents.getSnapshot().activeId
-        return hasResultSets(tabId) ? 'Select a result grid first.' : noResults
-      },
-      // A query's result sets, or a live view's grid with rows (which has no query, so no hasResultSets precondition).
-      // Non-live, non-grid invocations require a focused saveable entry (or first set in Stacked) so Summary never exposes Save Results As as a no-op.
-      when: args => {
-        const live = liveOf(args)
-        if (live) return live.hasRows() && (live.canSave?.() ?? true)
-        const target = targetOf(args), tabId = target?.tabId ?? documents.getSnapshot().activeId
-        if (!hasResultSets(tabId)) return false
-        return target?.view === 'grid' ? target.entry !== undefined : saveEntry(tabId) !== undefined
-      },
+      unavailable: args => { const target = saveTarget(args); return 'reason' in target ? target.reason : undefined },
+      when: args => !('reason' in saveTarget(args)),
       run: async args => {
-        const live = liveOf(args)
-        if (live) { if (live.hasRows() && (live.canSave?.() ?? true)) live.save(); return }
-        const target = targetOf(args), tabId = target?.tabId ?? documents.getSnapshot().activeId
-        const tab = results.getSnapshot()[tabId]
-        if (!tab?.sets.length) return
-        // The grid the menu or the caption's button names, else the one that last had the focus (or the first set in Stacked).
-        const key = target?.view === 'grid' ? target.entry : saveEntry(tabId)?.key
-        if (key === undefined) return
-        const name = documents.getSnapshot().documents.find(document => document.id === tabId)?.name ?? ''
-        const failure = await results.saveAs(tabId, key, baseName(name))
+        const target = saveTarget(args)
+        if ('reason' in target) return
+        if ('live' in target) { target.live.save(); return }
+        const name = documents.get(target.tabId)?.name ?? ''
+        const failure = await results.saveAs(target.tabId, target.key, baseName(name))
         if (failure) commands.reportError(failure)
       }
     }),
@@ -411,24 +432,30 @@ export function outputContribution({ commands, results, queries, menuTargets, do
       }
     }),
     commands.register('output.closeResults', {
-      // A BigQuery job that runs asks first (docs/bigquery.md, Close Results while a job runs); other runs keep it disabled.
-      when: args => { const tabId = closeTab(args); return !!tabId && !!results.context.getSnapshot()[tabId] && (results.getSnapshot()[tabId]?.status !== 'running' || queries.canCloseRunningJob(tabId)) },
-      run: args => {
-        const tabId = closeTab(args)
-        if (!tabId) return
-        if (results.getSnapshot()[tabId]?.status === 'running') {
-          void queries.closeRunningJob(tabId).then(closed => { if (closed && results.getSnapshot()[tabId]?.status !== 'running') results.closeResults(tabId) })
-          return
+      when: args => !!closeTab(args),
+      run: async args => {
+        const target = closeTab(args)
+        if (!target) return
+        const { tabId, queryId, running } = target
+        const revision = windows.inputRevision
+        if (running && !await queries.closeRunningJob(tabId)) return
+        const current = () => {
+          const tab = results.getSnapshot()[tabId]
+          return tab?.queryId === queryId && tab.status !== 'running' && tab.status !== 'closed' && !!documents.get(tabId)
         }
+        if (!current()) return
         // The grid and its tools unmount. Leave focus on the surviving Results tab in their own window; closing another
         // query's contextual results leaves focus in the current query alone.
         const active = windows.activeElement(), panel = active?.closest('.output-panel')
-        const ownPanel = panel?.getAttribute('data-tab-id') === tabId ? panel : undefined
+        const ownPanel = panel?.getAttribute('data-tab-id') === tabId && revision === windows.inputRevision && !focusHeld() ? panel : undefined
         const before = ownPanel?.querySelector<HTMLElement>('[role="tab"][data-output-tab="results"]')
         before?.focus({ preventScroll: true })
+        if (!current()) return
         results.closeResults(tabId)
+        if (results.getSnapshot()[tabId]?.queryId !== queryId) return
+        queries.selectEstimateView(tabId, 'results')
         if (ownPanel && ownPanel.getAttribute('data-output-panel') !== 'results') {
-          const doc = ownPanel.ownerDocument, queryId = results.getSnapshot()[tabId]?.queryId
+          const doc = ownPanel.ownerDocument
           let moved = false
           const input = () => { moved = true }, events = ['pointerdown', 'focusin'] as const
           for (const event of events) doc.addEventListener(event, input, true)
@@ -438,9 +465,9 @@ export function outputContribution({ commands, results, queries, menuTargets, do
           requestFrame(() => {
             for (const event of events) doc.removeEventListener(event, input, true)
             const focused = doc.activeElement, run = results.getSnapshot()[tabId]
-            if (moved || focusHeld() || windows.activeDocument() !== doc || !run || run.queryId !== queryId || run.status !== 'closed'
+            if (moved || revision !== windows.inputRevision || focusHeld() || windows.activeDocument() !== doc || !run || run.queryId !== queryId || run.status !== 'closed'
               || focused && focused !== doc.body && focused !== before && focused !== active) return
-            const target = doc.querySelector<HTMLElement>('[data-output-panel="results"] [data-output-tab="results"]')
+            const target = doc.querySelector<HTMLElement>(`[data-tab-id="${tabId}"][data-output-panel="results"] [data-output-tab="results"]`)
             if (target?.closest('[data-tab-id]')?.getAttribute('data-tab-id') === tabId && target.checkVisibility()) target.focus({ preventScroll: true })
           })
         }

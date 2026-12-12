@@ -1,5 +1,6 @@
 import { Fragment, memo, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { outputPaneIds, type OutputPaneId } from '../../../shared/layouts'
+import { useQueryCommands } from '../QueryBar'
 import PaneMenuButton from '../PaneMenuButton'
 import Icon from '../Icon'
 import { useTicker } from '../core/useTicker'
@@ -121,8 +122,9 @@ const discardLabels = { turnOff: 'Turn off Discard results', execute: 'Execute a
  *  changes (here, from Options or from the palette) while the button has focus, focus moves to the button that replaces it,
  *  so the keyboard stays in the notice; while the run still runs there is none, and the run's end brings Execute again,
  *  which takes the focus only if nothing else took it meanwhile. */
-export function DiscardNotice({ tab }: { tab: TabResults }) {
-  const { settings, commands } = useWorkbench()
+export function DiscardNotice({ tabId, tab }: { tabId: string; tab: TabResults }) {
+  const { settings, commands, results } = useWorkbench()
+  const { commandArgs, canExecute } = useQueryCommands(tabId)
   const on = useServiceSelector(settings, snapshot => snapshot.values[discardSetting])
   const notice = discardNotice(tab, on)!
   const button = useRef<HTMLButtonElement>(null), refocus = useRef(false)
@@ -136,9 +138,13 @@ export function DiscardNotice({ tab }: { tab: TabResults }) {
   }, [notice.action])
   const run = notice.action === 'turnOff'
     ? () => { void settings.choose(discardSetting, false) }
-    : () => void commands.execute('query.execute', undefined, 'toolbar')
+    : () => {
+      if (canExecute && results.getSnapshot()[tabId]?.queryId === tab.queryId && !settings.getSnapshot().values[discardSetting]) {
+        void commands.execute('query.execute', commandArgs, 'toolbar')
+      }
+    }
   return <EmptyState className="output-empty output-discarded" icon="circle-slash" title={notice.title} detail={notice.detail}
-    actions={notice.action ? [{ label: discardLabels[notice.action], run, primary: true, buttonRef: button }] : []} />
+    actions={notice.action ? [{ label: discardLabels[notice.action], run, disabled: notice.action === 'execute' && !canExecute, primary: true, buttonRef: button }] : []} />
 }
 /** What the Results view says in place of grids, when it shows none. */
 export function emptyResultsText(tab: Pick<TabResults, 'status' | 'emptied'>): string {
@@ -367,9 +373,9 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const previewPanel = drawersAllowed && previewOpen ? <CellPreviewPanel key={'preview:' + tab.queryId} tabId={tabId} tab={tab}
     shown={shownKey} profileOpen={profileOpen} pivotOpen={pivotOpen} paneVisible={paneVisible} /> : null
   const grids = !tab ? null : shown ? tabs ? <ResultsTabs key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} />
-    : discardNotice(tab, true) ? <DiscardNotice tab={tab} />
+    : discardNotice(tab, true) ? <DiscardNotice key={tab.queryId} tabId={tabId} tab={tab} />
     : <EmptyState className="output-empty" {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />
-  return <section className="output-panel" aria-label={regionNames[pane]} data-output-panel={pane} data-tab-id={tabId}>
+  return <section className="output-panel" aria-label={regionNames[pane]} data-output-panel={pane} data-tab-id={tabId} data-query-id={tab?.queryId}>
     <div className="output-toolbar">
       {views.length > 0 && <div className="output-views" role="tablist" aria-label="Query output views" onKeyDown={tabKey}>
         {/* The badges are drawn; the names say what they mean ("!" alone is not spoken). */}

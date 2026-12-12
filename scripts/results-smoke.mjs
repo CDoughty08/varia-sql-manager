@@ -210,12 +210,13 @@ try {
   await firstConnectDialog.getByLabel('Server Name', { exact: true }).fill('server-a')
   await firstConnectDialog.getByLabel('Authentication', { exact: true }).selectOption('windows')
   await submitConnect(firstConnectWin, firstConnectDialog)
-  // The output pane gets most of the window: the editor above it shrinks to a few lines.
-  await enlargeOutput(page)
-
   // A first run compiles the grid's code paths; long tasks are measured from the next one.
   await run('-- varia-fake: sets=W1*100,N1*10')
   await expect(cell(0, 1)).toHaveText(w1(0)[1])
+  // Wait for the first run to reveal output before dragging. A drag during startup can leave the stack at its minimum.
+  const stackHeight = () => page.locator(part.resultStack).evaluate(stack => stack.clientHeight)
+  // Aim for a roomy stack. A small desktop can clamp it, so check the actual five grids in step 4.
+  await sizeResultStack(page, 600)
 
   // 1. Streaming: rows show while the script runs and their count grows, Ctrl+End reaches the last row read so far,
   // and the run completes. (`hold` keeps it running after its rows until the control file goes.)
@@ -380,7 +381,6 @@ try {
   // The splitter moves 30 px by mouse, so both grids need that much above their floor. A stack's height follows the window,
   // which a small display clamps: at the 700 px minimum the two grids are each a few pixels above it. So the steps run at
   // that size, the sash giving the stack the room, and the stack gets its height back after.
-  const stackHeight = () => page.locator(part.resultStack).evaluate(stack => stack.clientHeight)
   const unsized = await stackHeight()
   await resize(1024, 700)
   await run('-- varia-fake: sets=N1*50,N1*50')
@@ -772,6 +772,7 @@ try {
   await outputEmpty(page).getByRole('button', { name: 'Turn off Discard results', exact: true }).click()
   await expect(discardItem()).toHaveCount(0)
   await expect(outputEmpty(page).getByRole('button', { name: 'Execute again', exact: true })).toBeFocused()
+  await page.screenshot({ path: resolve('artifacts', 'results-execute-again.png') })
   await page.keyboard.press('Enter')
   await expect(outputTab('Results, 2 result sets')).toHaveAttribute('aria-selected', 'true')
   await expect(anyResultGrid(page)).toHaveCount(2)
@@ -1058,7 +1059,9 @@ try {
   await page.keyboard.press('Escape')
   await expect(notice).toHaveText('Saving was cancelled. The file was not written.')
   await expect.poll(files).toEqual(['result2.csv', 'totals1.csv', 'w1.csv', 'w1.json', 'w1.txt'])
-  // Running the query again releases the result, but the save goes on with its strip and finishes the file.
+  // Running the query again releases the result. The save keeps its progress strip, but its outcome belongs to the old run.
+  const toast = toasts(page)
+  await expect(toast).toHaveCount(0)
   await choose(join(saveDir, 'kept.csv'))
   await cell(0, 0).click()
   await page.keyboard.press('Control+S')
@@ -1066,13 +1069,15 @@ try {
   await run('-- varia-fake: sets=M1*1')
   await expect(jobProgress(page)).toContainText('Saving kept.csv…')
   await rm(join(control, 'hold', 'results.export'))
-  await expect(notice).toHaveText('Saved 5,000 rows to kept.csv.', { timeout: 30000 })
+  await expect(toastMessage(toast)).toHaveText('Saved 5,000 rows to kept.csv.', { timeout: 30000 })
+  await expect(toast.getByRole('button', { name: 'Show results', exact: true })).toHaveCount(0)
+  await expect(notice).toHaveCount(0)
   await expect(jobProgress(page)).toHaveCount(0)
+  await page.screenshot({ path: resolve('artifacts', 'results-save-after-rerun.png') })
+  await toast.getByRole('button', { name: 'Dismiss notification' }).click()
   expect((await readFile(join(saveDir, 'kept.csv'), 'utf8')).split('\r\n')).toHaveLength(5002)
   expect(await files()).toEqual(['kept.csv', 'result2.csv', 'totals1.csv', 'w1.csv', 'w1.json', 'w1.txt'])
-  // The saves above ended in view and showed no toast. One that ends while its query is in the background says so in a
-  // toast with Show results, which Focus Notifications reaches from the keyboard.
-  const toast = toasts(page)
+  // A save whose result still exists in a background query offers Show results, reachable from the keyboard.
   await expect(toast).toHaveCount(0)
   await run('-- varia-fake: sets=W1*5000')
   await writeFile(join(control, 'hold', 'results.export'), '')
@@ -3687,9 +3692,10 @@ try {
     })
     await expect(backendReady(page)).toBeVisible({ timeout: 30000 })
     await connectLive(application, page, expect)
-    await enlargeOutput(page)
-    // The session opens with the first run, so the timed one below measures rows, not the login.
+    // Open the session and wait for its grid before sizing output for the timed run.
     await run('SELECT 1 AS warm;')
+    await expect(cell(0, 0)).toHaveText('1')
+    await enlargeOutput(page)
     await checkClientStatistics(page, expect, run, true, application)
     const liveText = n => liveRow(n).map(value => value ?? 'NULL')
     // Row 1 painted, timed in the page from just before F5 (a poll from here would add its own interval). The server holds

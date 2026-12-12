@@ -55,18 +55,16 @@ export function useExecutionScope(tabId?: string, statusService?: EditorStatusSe
 /** A query document's server and database lists, scoped to `tabId` (or the active document when omitted). */
 export function useQueryContext(tabId?: string): { readonly tab: QueryTab | undefined; readonly model: QueryContextModel; readonly running: boolean; readonly startedAt: number | undefined } {
   const workbench = useWorkbench()
-  const { documents: tabs, activeId, busy } = useServiceSnapshot(workbench.documents)
-  const queryState = useServiceSnapshot(workbench.queries)
+  const tab = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(value => value.id === (tabId ?? snapshot.activeId)))
+  const busy = useServiceSelector(workbench.documents, snapshot => snapshot.busy)
+  const startedAt = useServiceSelector(workbench.queries, snapshot => tab ? snapshot[tab.id]?.running?.startedAt : undefined)
   const connections = useServiceSnapshot(workbench.connections)
   const rememberedTargets = useServiceSnapshot(workbench.targets)
-  const databaseLists = useServiceSnapshot(workbench.databaseList)
-  const targetId = tabId ?? activeId
-  const tab = tabs.find(value => value.id === targetId)
-  const startedAt = tab ? queryState[tab.id]?.running?.startedAt : undefined
+  const databases = useServiceSelector(workbench.databaseList, snapshot => tab?.connectionId ? snapshot.get(tab.connectionId) : undefined)
   const running = startedAt !== undefined
   const baseModel = queryContextModel({
     connectionId: tab?.connectionId, targetId: tab?.targetId, target: rememberedTargets.find(target => target.id === tab?.targetId), lastServer: tab?.lastServer,
-    database: tab?.database ?? 'master', connections, databases: tab?.connectionId ? databaseLists.get(tab.connectionId) ?? [] : [],
+    database: tab?.database ?? 'master', connections, databases: databases ?? [],
     query: !!tab && documentKind(tab) === 'sql', running, busy
   })
   if (!tab?.multiMode) return { tab, model: baseModel, running, startedAt }
@@ -83,6 +81,29 @@ export function useQueryContext(tabId?: string): { readonly tab: QueryTab | unde
     serverName: summary.label
   }
   return { tab, model, running, startedAt }
+}
+
+/** A button in a split group can run before focus activates that group. Keep even a closed target explicit. */
+export function useQueryCommands(tabId?: string) {
+  const context = useQueryContext(tabId)
+  const { tab, model, running } = context
+  const isMulti = !!tab?.multiMode
+  const commandArgs: CommandArgs | undefined = tabId === undefined ? undefined : tab ? {
+    tabId,
+    state: {
+      activeDocumentIsQuery: documentKind(tab) === 'sql',
+      activeDocumentProvider: documentProvider(tab),
+      activeDocumentConnected: model.live,
+      activeDocumentIsMultiServer: isMulti,
+      activeDocumentCrossFile: tab.multiMode === 'cross' && tab.crossView === 'file',
+      queryRunning: running,
+      includeActualPlan: documentKind(tab) === 'sql' && !isMulti && !!tab.includeActualPlan,
+      includeLivePlan: documentKind(tab) === 'sql' && !isMulti && !!tab.includeLivePlan,
+      includeClientStatistics: documentKind(tab) === 'sql' && !isMulti && !!tab.includeClientStatistics
+    }
+  } : { tabId, state: { activeDocumentIsQuery: false, queryRunning: false } }
+  const canExecute = useCommandEnabled('query.execute', commandArgs) && (!isMulti || model.live)
+  return { ...context, commandArgs, canExecute }
 }
 
 /**
@@ -353,26 +374,11 @@ export function QueryElapsed({ startedAt }: { startedAt: number }) {
  */
 export default function QueryBar({ tabId, onActivate, status }: { tabId?: string; onActivate?: () => void; status?: EditorStatusService }) {
   const { commands, documents } = useWorkbench()
-  const { tab, model, running, startedAt } = useQueryContext(tabId)
+  const { tab, model, running, startedAt, commandArgs, canExecute } = useQueryCommands(tabId)
   const scope = useExecutionScope(tabId, status)
   const isMulti = !!tab?.multiMode
   const isCross = tab?.multiMode === 'cross'
   const isBigQuery = !!tab && documentProvider(tab) === 'bigquery' && !isMulti
-  const commandArgs: CommandArgs | undefined = tabId && tab ? {
-    tabId,
-    state: {
-      activeDocumentIsQuery: documentKind(tab) === 'sql',
-      activeDocumentProvider: documentProvider(tab),
-      activeDocumentConnected: model.live,
-      activeDocumentIsMultiServer: isMulti,
-      activeDocumentCrossFile: isCross && tab.crossView === 'file',
-      queryRunning: running,
-      includeActualPlan: documentKind(tab) === 'sql' && !isMulti && !!tab.includeActualPlan,
-      includeLivePlan: documentKind(tab) === 'sql' && !isMulti && !!tab.includeLivePlan,
-      includeClientStatistics: documentKind(tab) === 'sql' && !isMulti && !!tab.includeClientStatistics
-    }
-  } : undefined
-  const canExecute = useCommandEnabled('query.execute', commandArgs) && (!isMulti || model.live)
   const canCancel = useCommandEnabled('query.cancel', commandArgs)
   const keys = { execute: useKeybindingLabel('query.execute'), cancel: useKeybindingLabel('query.cancel') }
   const accent = useConnectionAccent(model.color)
