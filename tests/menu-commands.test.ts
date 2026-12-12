@@ -10,12 +10,14 @@ import type { Platform } from '../src/shared/commands/keybindings'
 import { KeybindingService, type KeyDownEvent } from '../src/renderer/src/core/keybindings'
 import type { CommandArgs } from '../src/renderer/src/core/types'
 import { selectAll, type GridSelection } from '../src/renderer/src/grid/selection'
-import { argsFor, type ExplorerMenuNode, type InputTarget, type LiveOutput, type OutputTarget, type OutputView } from '../src/renderer/src/menus/targets'
+import { argsFor, outputTarget, type ExplorerMenuNode, type InputTarget, type LiveOutput, type OutputTarget, type OutputView } from '../src/renderer/src/menus/targets'
 import type { ExplorerNodeRef, ObjectRef } from '../src/shared/explorer/refs'
 import { fakeDocument, FakeElement } from './fixtures/elements'
 import * as windowTools from '../src/renderer/src/core/windows'
 import { keyAt } from './fixtures/entries'
 import { stackReveals } from '../src/renderer/src/grid/result-picker'
+import type { RemoteViews } from '../src/renderer/src/results/remote-views'
+import { summaryEntryKey } from '../src/renderer/src/results/ResultsService'
 
 const cleanups: (() => void)[] = []
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
@@ -633,6 +635,189 @@ describe('Query Output commands', () => {
     } })
     return { ...fixture, tab, doc, element, on, key, block }
   }
+  /** The toolbar's overflow menu and a grid menu opened on the same result. */
+  function capture(results: ReturnType<typeof setup>['results'], tabId: string) {
+    const queryId = results.getSnapshot()[tabId].queryId
+    const { key, handle } = results.focusedEntry(tabId)!
+    const tools = argsFor({ kind: 'resultsTools', tabId, queryId, entry: { key, result: handle.key } })
+    const doc = fakeDocument()
+    const grid = new FakeElement(doc, 'div', { attributes: {
+      'data-output-view': 'grid', 'data-tab-id': tabId, 'data-result-entry': key,
+      'data-result-generation': String(handle.key.generation), 'data-result-id': String(handle.key.resultId)
+    } })
+    new FakeElement(doc, 'section', { attributes: { 'data-output-panel': 'results', 'data-query-id': queryId } }).append(grid)
+    return { tools, grid: argsFor(outputTarget(grid.dom)!) }
+  }
+  it.each(['tools', 'grid'] as const)('keeps the %s menu on the original result when another grid or query gets focus', async origin => {
+    const { commands, documents, results, tab, key, pivot, compare } = await ran()
+    const first = key(0), second = key(1)
+    results.focusEntry(tab.id, first)
+    const args = capture(results, tab.id)[origin]
+    results.focusEntry(tab.id, second)
+    expect(await commands.execute('output.compare', args, 'menu')).toBe(true)
+    expect(compare.getSnapshot().pickers[tab.id]).toMatchObject({ active: first, target: second })
+    compare.close(tab.id)
+    results.focusEntry(tab.id, second)
+    const other = documents.create('Other.sql', 'SELECT 2', 'master', 'server-b')
+    results.begin(other.id, 'other')
+    results.finish(other.id, 'other', { summary: { ...queryOutput, resultSets: [descriptor(10)] } })
+    expect(commands.isEnabled('output.compare', args)).toBe(false)
+    expect(await commands.execute('output.transpose', args, 'menu')).toBe(true)
+    expect(results.orientation(tab.id, first).transposed).toBe(true)
+    expect(results.orientation(tab.id, second).transposed).toBe(false)
+    expect(await commands.execute('output.pivot', args, 'menu')).toBe(true)
+    expect(pivot.getSnapshot().tabs[tab.id]).toMatchObject({ source: first, open: true })
+    expect(results.getSnapshot()[other.id].sets).toHaveLength(1)
+    expect(documents.getSnapshot().activeId).toBe(other.id)
+  })
+  const windowed = (id: number) => descriptor(id, { rowsStored: 0, rowsAvailable: 5_000, rowsTotal: 5_000, residence: 'remote' })
+  function remoteWorkbench() {
+    const f = setup({ remote: { rerun: async () => windowed(3) } as unknown as RemoteViews })
+    const remoteQuery = vi.fn<VariaApi['remoteQuery']>(async () => ({ ok: true, value: queryOutput }))
+    Object.assign(f.api, { remoteQuery })
+    return { ...f, remoteQuery }
+  }
+  async function crossResults(windowedBigQuery = false) {
+    const f = remoteWorkbench()
+    const targets = (['sqlserver', 'bigquery'] as const).map(provider => ({ targetKey: provider, label: provider, connectionId: provider, provider }))
+    const tab = f.documents.openMultiQuery({
+      mode: 'cross', sql: 'SELECT 1', bigQuerySql: 'SELECT 2',
+      targets: targets.map(target => ({ ...target, targetId: target.targetKey, database: 'sales', enabled: true, attachWanted: true }))
+    })
+    const queryId = 'cross', mode = 'crossEngineReadOnly'
+    f.results.begin(tab.id, queryId, undefined, { multi: { mode, targets } })
+    await f.results.finish(tab.id, queryId, { multiSummary: {
+      ...queryOutput, status: 'completed', mode,
+      targets: targets.map((target, index) => ({ ...target, status: 'succeeded', batchesCompleted: 1, batchesTotal: 1, rowsAffected: 0, elapsedMs: 1, resultSetIds: [index + 1] })),
+      resultSets: targets.map((target, index) => ({ ...(windowedBigQuery && index === 1 ? windowed(2) : descriptor(index + 1)), targetKey: target.targetKey, statementSlot: 0 }))
+    } })
+    f.panes.set({ ...f.panes.getSnapshot(), results: true })
+    return { ...f, tab, queryId, key: (place: number) => keyAt(f.results, tab.id, place) }
+  }
+  it('keeps Compare on the default Summary pair and never redirects a Summary menu to a newly focused grid', async () => {
+    const { commands, results, compare, tab, key, queryId } = await crossResults()
+    results.focusEntry(tab.id, summaryEntryKey)
+    const summary = argsFor({ kind: 'resultsTools', tabId: tab.id, queryId, entry: null })
+    expect(commands.isEnabled('output.pivot', summary)).toBe(false)
+    expect(await commands.execute('output.compare', summary, 'menu')).toBe(true)
+    expect(compare.getSnapshot().pickers[tab.id]).toMatchObject({ active: key(1), target: key(0), exact: true })
+    compare.close(tab.id)
+    results.focusEntry(tab.id, key(0))
+    const fresh = capture(results, tab.id).tools
+    for (const id of ['output.compare', 'output.pivot', 'output.transpose', 'output.saveResultsAs'] as const) {
+      expect(commands.isEnabled(id, fresh), id).toBe(true)
+      expect(commands.isEnabled(id, summary), id).toBe(false)
+    }
+  })
+  it('enables Load and Sample for a Cross-Engine BigQuery grid while its SQL Server editor is active', async () => {
+    const { commands, results, tab, key, context } = await crossResults(true)
+    results.focusEntry(tab.id, key(1))
+    expect(context.getState().activeDocumentProvider).toBe('sqlserver')
+    const { tools } = capture(results, tab.id)
+    expect(commands.isEnabled('output.loadIntoMemory', tools)).toBe(true)
+    expect(commands.isEnabled('output.loadSample', tools)).toBe(true)
+  })
+  it('compares the grid with its previous result after focus moves to another query', async () => {
+    const { commands, results, documents, tab, key } = await ran()
+    results.focusEntry(tab.id, key(1))
+    const { grid } = capture(results, tab.id)
+    results.focusEntry(tab.id, key(0))
+    const other = documents.create('Other.sql', 'SELECT 2', 'master', 'server-b')
+    expect(await commands.execute('output.compareWithPrevious', grid, 'menu')).toBe(true)
+    expect(results.getSnapshot()[tab.id].sets.at(-1)?.descriptor.kind).toBe('diff')
+    expect(documents.getSnapshot().activeId).toBe(other.id)
+  })
+  it('shows the captured comparison for Match Rows By and expires its controls after swapping sides', async () => {
+    const { commands, results, compare, tab, key } = await ran('win32', undefined, { 'queryResults.grid.layout': 'tabs' })
+    await compare.compare(tab.id, key(1))
+    const slot = key(2)
+    results.focusEntry(tab.id, slot)
+    const before = capture(results, tab.id)
+    results.focusEntry(tab.id, key(0))
+    expect(await commands.execute('output.compareMatch', before.tools, 'menu')).toBe(true)
+    stackReveals.take(tab.id)
+    expect(compare.getSnapshot().matchMenu).toMatchObject({ tabId: tab.id, key: slot })
+    expect(results.getSnapshot()[tab.id].focused).toBe(slot)
+    compare.closeMatchMenu()
+    expect(await compare.replace(tab.id, slot, { swap: true })).toMatchObject({ key: slot })
+    const fresh = capture(results, tab.id)
+    expect(fresh.tools.outputEntry?.result).not.toEqual(before.tools.outputEntry?.result)
+    expect(commands.isEnabled('output.compareChangesOnly', fresh.tools)).toBe(true)
+    expect(commands.isEnabled('output.compareChangesOnly', before.tools)).toBe(false)
+    expect(commands.isEnabled('output.compareChangesOnly', before.grid)).toBe(false)
+  })
+  it('rechecks the toolbar target during dispatch and rejects a previous run even when the new one offers the same commands', async () => {
+    const { commands, results, tab, key } = await ran()
+    const before = capture(results, tab.id)
+    const replaced = commands.onWillExecute(() => {
+      results.begin(tab.id, 'replacement')
+      results.finish(tab.id, 'replacement', { summary: { ...queryOutput, resultSets: [descriptor(10, { index: 0 }), descriptor(11, { index: 1 })] } })
+    })
+    await commands.execute('output.transpose', before.tools, 'toolbar')
+    replaced.dispose()
+    expect(results.getSnapshot()[tab.id].queryId).toBe('replacement')
+    expect(results.orientation(tab.id, key()).transposed).toBe(false)
+    const fresh = capture(results, tab.id)
+    for (const id of ['output.compare', 'output.pivot', 'output.transpose'] as const) {
+      expect(commands.isEnabled(id, fresh.tools), id).toBe(true)
+      expect(commands.isEnabled(id, before.tools), id).toBe(false)
+      expect(commands.isEnabled(id, before.grid), id).toBe(false)
+    }
+  })
+  it('ignores a pending header choice and menu actions when a rebuilt Pivot reuses the entry', async () => {
+    const { commands, results, tab, quickInput } = await ran()
+    const build = (id: number) => results.addSet(tab.id, descriptor(id, { kind: 'pivot' }), 'Pivot', ['1:1'])!
+    const key = build(3)
+    results.focusEntry(tab.id, key)
+    const { tools, grid } = capture(results, tab.id)
+    expect(await commands.execute('output.transposeChooseHeaders', tools, 'toolbar')).toBe(true)
+    expect(quickInput.getSnapshot().rows[1].item.id).toBe('0')
+    expect(build(4)).toBe(key)
+    quickInput.accept(1)
+    expect(results.orientation(tab.id, key)).toEqual({ transposed: false })
+    const fresh = capture(results, tab.id)
+    for (const id of ['output.pivot', 'output.transpose', 'output.transposeChooseHeaders'] as const) {
+      expect(commands.isEnabled(id, fresh.grid), id).toBe(true)
+      expect(commands.isEnabled(id, tools), id).toBe(false)
+      expect(commands.isEnabled(id, grid), id).toBe(false)
+    }
+  })
+  async function windowedResults() {
+    const f = remoteWorkbench()
+    f.connections.add({ ...connectionInfo('bq'), server: 'example-project', providerId: 'bigquery' }, { provider: 'bigquery', project: 'example-project', authentication: 'gcloud' })
+    const tab = f.documents.create('Job.sql', 'SELECT 1', 'sales', 'bq')
+    f.results.begin(tab.id, 'job')
+    await f.results.finish(tab.id, 'job', { summary: { ...queryOutput, resultSets: [windowed(1), windowed(2)] } })
+    return { ...f, tab }
+  }
+  it('loads or samples the captured BigQuery result while a SQL Server query is active', async () => {
+    const { commands, results, tab, connections, documents, remoteQuery, sampleDialog } = await windowedResults()
+    const { tools } = capture(results, tab.id)
+    expect(commands.isEnabled('output.loadSample', tools)).toBe(true)
+    expect(commands.isEnabled('output.loadIntoMemory', tools)).toBe(true)
+    results.focusEntry(tab.id, keyAt(results, tab.id, 1))
+    connections.add(connectionInfo('server-b'), connectionOptions)
+    const other = documents.create('Other.sql', 'SELECT 2', 'master', 'server-b')
+    expect(await commands.execute('output.loadSample', tools, 'menu')).toBe(true)
+    expect(sampleDialog.getSnapshot().request).toMatchObject({ tabId: tab.id, resultId: 1 })
+    sampleDialog.close()
+    expect(await commands.execute('output.loadIntoMemory', tools, 'menu')).toBe(true)
+    expect(remoteQuery).toHaveBeenCalledWith(expect.objectContaining({ kind: 'load', resultId: 1 }))
+    expect(documents.getSnapshot().activeId).toBe(other.id)
+  })
+  it('rejects stale Load and Sample requests after a BigQuery re-run replaces the result in place', async () => {
+    const { commands, results, tab, remoteQuery, sampleDialog } = await windowedResults()
+    const before = capture(results, tab.id), key = keyAt(results, tab.id, 0)
+    await results.rerun(tab.id, key)
+    expect(results.focusedEntry(tab.id)).toMatchObject({ key, descriptor: { resultId: 3 } })
+    const fresh = capture(results, tab.id)
+    for (const id of ['output.loadIntoMemory', 'output.loadSample'] as const) {
+      expect(commands.isEnabled(id, fresh.tools), id).toBe(true)
+      expect([await commands.execute(id, before.tools, 'menu'), await commands.execute(id, before.grid, 'menu')], id).toEqual([false, false])
+    }
+    expect(remoteQuery).not.toHaveBeenCalled()
+    expect(sampleDialog.getSnapshot().request).toBeUndefined()
+  })
   it('Keep Selected Rows filters the menu\'s grid to its selected rows, and needs a selection there', async () => {
     const { commands, results, resultSelection, tab, on, block, key } = await ran()
     expect(commands.isEnabled('output.keepSelectedRows', on('grid'))).toBe(false)

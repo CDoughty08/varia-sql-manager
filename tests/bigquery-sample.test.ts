@@ -349,6 +349,25 @@ describe('Re-run in the results service', () => {
 })
 
 describe('Load sample\'s dialog', () => {
+  it('expires a dialog whose entry now holds different rows even if those rows can also be sampled', () => {
+    let refresh = () => {}
+    const source = { name: 'Result', resultId: 1, generation: 1, total: 10 }
+    const dialog = new SampleDialogService({ sampleSource: () => source, subscribe: listener => { refresh = listener; return () => {} } })
+    expect(dialog.open('t1', 'k1')).toBe(true)
+    const old = dialog.getSnapshot().request!
+    source.resultId++
+    refresh()
+    expect(dialog.getSnapshot().request).toBeUndefined()
+    expect(dialog.open('t1', 'k1')).toBe(true)
+    const next = dialog.getSnapshot().request!
+    expect(dialog.accept(old)).toBe(false)
+    expect(dialog.getSnapshot().request).toBe(next)
+    source.generation++
+    expect(dialog.accept(next)).toBe(false)
+    expect(dialog.getSnapshot().request).toBeUndefined()
+    dialog.dispose()
+  })
+
   it('opens for a result that can be sampled, with what it needs, and not otherwise', () => {
     const source = { name: 'Result 1', resultId: 1, generation: 1, total: 5_000, projectedBytes: 500_000, freeBytes: 10_000 }
     const results = { sampleSource: vi.fn((_tabId: string, key: string) => key === 'k1' ? source : undefined), subscribe: () => () => {} }
@@ -357,7 +376,7 @@ describe('Load sample\'s dialog', () => {
     expect(dialog.getSnapshot().request).toBeUndefined()
     expect(dialog.open('t1', 'k1')).toBe(true)
     expect(dialog.getSnapshot().request).toEqual({ tabId: 't1', key: 'k1', name: 'Result 1', resultId: 1, generation: 1, total: 5_000, rowBytes: 100, freeBytes: 10_000 })
-    dialog.close()
+    expect(dialog.accept(dialog.getSnapshot().request!)).toBe(true)
     expect(dialog.getSnapshot().request).toBeUndefined()
     dialog.dispose()
   })

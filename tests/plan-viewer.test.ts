@@ -8,6 +8,7 @@ import PlanViewer, { type PlanViewerHandle, type PlanViewerProps } from '../src/
 import { PlanPreparationCache } from '../src/renderer/src/plans/preparation'
 import { layoutPlans, type LayoutStatement } from '../src/renderer/src/plans/layout'
 import type { QueryPlanState } from '../src/renderer/src/plans/QueryPlansService'
+import { emptyLivePlan } from '../src/renderer/src/plans/live-model'
 import type { PlanSource } from '../src/renderer/src/plans/sources'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { defaultSettings, type BooleanSettingKey } from '../src/shared/settings/catalog'
@@ -295,6 +296,175 @@ it('preserves the WebGL canvas and avoids placeholder flash when live plans add 
     expect(terminatedWorkers).toBe(1)
     localCache.dispose()
     localHost.remove()
+  }
+})
+
+it.each(['visible', 'hidden', 'Statement SQL', 'finished', 'same topology', 'no capture'])('drops released live graphs and late layout replies (%s)', async view => {
+  const localCache = new PlanPreparationCache()
+  const localHost = document.createElement('div')
+  document.body.append(localHost)
+  const localRoot = createRoot(localHost)
+  const localWorkbench = { ...workbench, planPreparation: localCache } as unknown as Workbench
+  const pending: (() => void)[] = []
+  const terminate = vi.fn()
+  vi.stubGlobal('Worker', class {
+    onmessage?: (event: { data: unknown }) => void
+    postMessage({ id, statements }: { id: number; statements: LayoutStatement[] }) {
+      // Keep the original callback to model a reply already queued when the live snapshot is released.
+      const reply = this.onmessage!
+      pending.push(() => reply({ data: { id, ok: true, layout: layoutPlans(statements) } }))
+    }
+    terminate = terminate
+  })
+  const statement = { ...model.statements[0], id: 'partial', text: 'select live_only', sourceKey: 'live', partial: true,
+    nodes: [{ ...model.statements[0].nodes[0], id: 'partial:n', physicalOp: 'Live only' }] }
+  const live: QueryPlanState = { queryId: 'q', running: true, note: '', model: { ...emptyLivePlan, statements: [statement] } }
+  const released: QueryPlanState = { ...live, running: view !== 'finished', model: emptyLivePlan, released: true, note: 'Live snapshot released.' }
+  let sources = view === 'no capture' ? [] : [input]
+  const prepared = view === 'same topology' ? { notices: [], statements: [{ ...statement, sourceKey: 'document', partial: false,
+    text: 'select actual', nodes: [{ ...statement.nodes[0], physicalOp: 'Scan' }] }] } : undefined
+  const show = async (state: QueryPlanState, visible = true) => {
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: localWorkbench,
+      children: createElement(PlanViewer, { sources, identity: 'query:q', visible, live: state, prepared }) })))
+  }
+  const button = (name: string) => Array.from(localHost.querySelectorAll('button')).find(button => button.textContent === name)!
+  mocks.canvas.mockClear(); mocks.dispose.mockClear(); mocks.setLayout.mockClear()
+  try {
+    await show(live)
+    await act(async () => mocks.observe?.(true))
+    await act(async () => pending[0]())
+    expect(mocks.canvas).toHaveBeenCalledTimes(1)
+    const second = { ...statement, id: 'other', nodes: [{ ...statement.nodes[0], id: 'other:n' }] }
+    await show(view === 'finished' ? { ...live, running: false } : { ...live, model: { ...live.model, statements: [statement, second] } })
+    expect(pending).toHaveLength(2)
+    if (view === 'Statement SQL') {
+      await act(async () => button(view).click())
+      expect(localHost.querySelector('.plan-sql-view')?.textContent).toContain('select live_only')
+      await act(async () => mocks.observe?.(true, false))
+    } else if (view === 'hidden') await show(live, false)
+
+    await show(released, view !== 'hidden')
+    expect(localHost.querySelector('.plan-notice')?.textContent).toContain(released.note)
+    expect(button('Fit batch').disabled).toBe(!prepared)
+    expect(button('Live').disabled).toBe(true)
+    expect(localHost.textContent).not.toContain('select live_only')
+    expect(mocks.dispose).toHaveBeenCalledTimes(1)
+    expect(terminate).toHaveBeenCalledTimes(1)
+    await act(async () => pending[1]())
+    expect(mocks.setLayout).not.toHaveBeenCalled()
+    expect(mocks.canvas).toHaveBeenCalledTimes(prepared ? 2 : 1)
+    if (view === 'hidden') await show(released)
+    if (view === 'Statement SQL') await act(async () => mocks.observe?.(true))
+    if (!sources.length) {
+      expect(localHost.querySelector('.plan-canvas-state')?.textContent).toContain('actual plan')
+      await show({ ...released, running: false })
+      expect(localHost.querySelector('.plan-canvas-state')?.textContent).toContain('No actual plan')
+      expect(pending).toHaveLength(2)
+      // Capture may finish independently after the query ends.
+      sources = [input]
+      await show({ ...released, running: false })
+    }
+    expect(button('Actual').getAttribute('aria-pressed')).toBe('true')
+    expect(localHost.querySelector('[role="treeitem"]')?.textContent).toContain('Scan')
+    if (prepared) expect(pending).toHaveLength(2)
+    else {
+      expect(localHost.querySelector('.plan-canvas-state')?.textContent).toContain('Preparing')
+      expect(pending).toHaveLength(3)
+      await act(async () => pending[2]())
+    }
+    expect(mocks.canvas).toHaveBeenCalledTimes(2)
+    expect(mocks.canvas.mock.lastCall?.[0].statements.map((item: { sourceKey: string }) => item.sourceKey)).toEqual(['document'])
+    expect(localHost.querySelector('.plan-canvas-state')).toBeNull()
+  } finally {
+    await act(async () => localRoot.unmount())
+    localCache.dispose()
+    localHost.remove()
+  }
+})
+
+it.each(['captured SQL', 'captured SQL with operator', 'captured graph', 'focused live SQL', 'other query', 'inactive window', 'hidden viewer', 'hidden ancestor'])('preserves Statement SQL or returns focus locally on release (%s)', async scenario => {
+  const localCache = new PlanPreparationCache(), localHost = document.createElement('div'), elsewhere = document.createElement('button')
+  document.body.append(localHost, elsewhere)
+  const localRoot = createRoot(localHost)
+  const localWorkbench = { ...workbench, planPreparation: localCache } as unknown as Workbench
+  const captured = scenario.startsWith('captured')
+  const graphOnly = scenario === 'captured graph'
+  const selectOperator = graphOnly || scenario === 'captured SQL with operator' || scenario === 'focused live SQL'
+  const selection = createRef<PlanViewerHandle>()
+  const first = { ...model.statements[0], sourceKey: input.key, sourceStatementIndex: 0, batchNumber: 1, queryHash: 'first', text: 'select first' }
+  const second = { ...first, sourceStatementIndex: 1, queryHash: 'second', text: 'select second' }
+  const prepared = { statements: [first, second], notices: [] }
+  // The completed view pairs the second capture with a live statement under its temporary id.
+  // Releasing the snapshot restores the original statement order and the capture's own id.
+  const statement = { ...second, id: 'temporary', sourceKey: '', partial: true, text: captured ? '' : 'select live_only' }
+  const live: QueryPlanState = { queryId: 'q', running: !captured, note: '', model: { ...emptyLivePlan, statements: [statement] } }
+  const show = async (state: QueryPlanState, visible = true) => {
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: localWorkbench,
+      children: createElement(PlanViewer, { sources: [input], identity: 'query:q', visible, live: state, prepared, controllerRef: selection }) })))
+  }
+  const focused = vi.spyOn(document, 'hasFocus').mockReturnValue(scenario !== 'inactive window')
+  let replacements = 0
+  const changes = new MutationObserver(records => { replacements += records.length })
+  try {
+    await show(live)
+    await act(async () => mocks.observe?.(true, false))
+    const release = () => show({ ...live, released: true, model: emptyLivePlan, note: 'Released.' }, scenario !== 'hidden viewer')
+    const selectedOperator = () => localHost.querySelector<HTMLElement>('[role="treeitem"][aria-selected="true"]')?.dataset.operator
+    if (selectOperator) {
+      await act(async () => localHost.querySelector<HTMLElement>('[role="treeitem"]')!.click())
+      expect(selection.current?.getSelectedOperator()).toBeTruthy()
+    }
+    if (graphOnly) {
+      await release()
+      expect(localHost.querySelector<HTMLSelectElement>('[aria-label="Plan statement"]')!.selectedOptions[0].textContent).toContain('select second')
+      expect(selectedOperator()).toBeTruthy()
+      expect(selection.current?.getSelectedOperator()).toBe(selectedOperator())
+      return
+    }
+    await act(async () => Array.from(localHost.querySelectorAll('button')).find(button => button.textContent === 'Statement SQL')!.click())
+    const sql = localHost.querySelector<HTMLElement>('.plan-sql-view pre')!
+    const graph = localHost.querySelector<HTMLElement>('.plan-canvas')!
+    const rects = [new DOMRect(0, 0, 300, 100)] as unknown as DOMRectList
+    vi.spyOn(graph, 'getClientRects').mockReturnValue(rects)
+    // An ancestor can hide before the visibility observer has delivered a change.
+    vi.spyOn(sql.closest('section')!, 'getClientRects').mockReturnValue(scenario === 'hidden ancestor' ? [] as unknown as DOMRectList : rects)
+    expect(sql.textContent).toBe(captured ? 'select second' : 'select live_only')
+    await act(async () => (scenario === 'other query' ? elsewhere : sql).focus())
+    if (captured) {
+      const range = document.createRange()
+      range.setStart(sql.firstChild!, 7)
+      range.setEnd(sql.firstChild!, 13)
+      document.getSelection()!.addRange(range)
+      expect(document.getSelection()!.toString()).toBe('second')
+      // A transient text replacement can collapse the selection in Chromium even when the final text agrees.
+      changes.observe(sql, { characterData: true, childList: true, subtree: true })
+    }
+    await release()
+    if (captured) {
+      if (selectOperator) {
+        expect(selectedOperator()).toBeTruthy()
+        expect(selection.current?.getSelectedOperator()).toBe(selectedOperator())
+      }
+      expect(localHost.querySelector('.plan-sql-view pre')).toBe(sql)
+      expect(sql.textContent).toBe('select second')
+      expect(replacements + changes.takeRecords().length).toBe(0)
+      expect(document.getSelection()!.toString()).toBe('second')
+      expect(document.activeElement).toBe(sql)
+    } else {
+      expect(localHost.querySelector('.plan-sql-view')).toBeNull()
+      if (selectOperator) expect(selection.current?.getSelectedOperator()).toBe('')
+      if (scenario === 'focused live SQL') expect(document.activeElement).toBe(graph)
+      else if (scenario === 'other query') expect(document.activeElement).toBe(elsewhere)
+      else expect(localHost.contains(document.activeElement)).toBe(false)
+    }
+  } finally {
+    changes.disconnect()
+    if (captured) document.getSelection()?.removeAllRanges()
+    focused.mockRestore()
+    await act(async () => localRoot.unmount())
+    localCache.dispose()
+    localHost.remove()
+    elsewhere.remove()
   }
 })
 

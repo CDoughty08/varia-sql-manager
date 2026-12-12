@@ -74,7 +74,11 @@ export interface ReadOnlyRefusalItem {
  *  `adopt` false (Job History's Open Results) attaches without taking over the session the job ran in, which another tab may
  *  still use. */
 export type TabJob = RestoredJob & { readonly adopt?: false }
-export interface EstimatedPlanState { readonly requestId: string; readonly connectionId?: string; readonly mode?: EstimatedPlanMode; readonly result?: EstimatedPlanResult; readonly error?: string; readonly loading?: true; readonly view?: OutputViewName }
+export interface EstimatedPlanState {
+  readonly requestId: string; readonly connectionId?: string; readonly mode?: EstimatedPlanMode; readonly result?: EstimatedPlanResult
+  readonly error?: string; readonly loading?: true; readonly released?: true; readonly view?: OutputViewName
+  readonly retention?: { readonly characters: number; readonly order: number }
+}
 /** The tab's SQL session as its execution reported it: its SPID and login, read when it opened (SSMS's status bar
  *  shows them). It belongs to the connection it ran on, so a query moved elsewhere (or a connection lost) no longer has
  *  it. Its open transaction is not kept here: it is read from the session only when the session is about to end. */
@@ -105,6 +109,13 @@ export interface QueryState {
   readonly reset?: never
   readonly running?: RunningQuery; readonly summary?: QueryResult; readonly multiSummary?: QueryMultiResult; readonly multiTargets?: readonly MultiTargetLiveState[]; readonly error?: string; readonly session?: QuerySession; readonly provenance?: QueryProvenance; readonly estimated?: EstimatedPlanState; readonly livePlan?: { queryId: string; connectionId: string }; readonly readOnlyBlocked?: ReadOnlyBlockedState }
 export type QueryApi = Pick<VariaApi, 'execute' | 'cancel' | 'confirmSessions' | 'querySessionState'> & Partial<Pick<VariaApi, 'executeMulti' | 'parseQuery' | 'estimatePlan' | 'attach' | 'dropJobRecords' | 'cancelRestoredJobs' | 'confirmRunningJob' | 'bigQueryResetSessionDefaults' | 'transactionAction'>>
+// A prompt keeps the estimate in the published state. Cancellation must use its latest view and never restore evicted XML.
+function withoutEstimate(state: QueryState | undefined): QueryState | undefined {
+  if (!state?.estimated) return state
+  const { estimated: _estimate, ...rest } = state
+  return rest
+}
+const estimateDuringGate = (state?: QueryState) => state?.estimated ? { estimated: state.estimated } : {}
 const withoutResetMark = ({ resettingBigQuery: _mark, ...state }: QueryState): QueryState => state
 const withoutSession = ({ session: _session, bigQuerySession: _bigQuery, transaction: _transaction, readOnlyBlocked: _readOnlyBlocked, ...state }: QueryState): QueryState => state
 export type QuerySnapshot = Readonly<Record<string, QueryState>>
@@ -222,6 +233,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   readonly statistics = new ClientStatisticsService()
   private disposed = false
   private lastReadOnlyBlockedAt = -1
+  private estimateOrder = 0
   /** Each running execution, so closing its tab can wait for the cancel to land. */
   private readonly runs = new Map<string, Promise<void>>()
   private readonly closingResults = new Map<string, Promise<boolean>>()
@@ -268,7 +280,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   estimateOf?: (tabId: string, sql: string) => number | undefined
   constructor(private documents: DocumentService, private api: QueryApi, private getConnection: (id: string) => QueryConnection | undefined, private events: EventBus,
     private results: MultiResultsSink, private now: () => number = () => Date.now(), private wait: (ms: number) => Promise<void> = ms => new Promise(resolve => { setTimeout(resolve, ms) }),
-    private settings: () => SettingsValues = () => defaultSettings, private retainedPlans?: RetainedPlansService) {
+    private settings: () => SettingsValues = () => defaultSettings, private retainedPlans?: RetainedPlansService,
+    private isEstimateOnScreen: (tabId: string, requestId: string) => boolean = () => false) {
     super({})
     this.subscription = events.subscribe(event => {
       if (event.type === 'session.ended') this.sessionEnded(event.tabId)
@@ -360,7 +373,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (!document || !isQueryDocument(document) || !document.multiMode) return undefined
     const queryId = crypto.randomUUID()
     const stop = new AbortController()
-    const before = this.getSnapshot()[tabId]
+    const before = withoutEstimate(this.getSnapshot()[tabId])
     const connectionIds = [...new Set(
       (document.multiTargets ?? [])
         .filter(target => target.enabled && !!target.connectionId && isLiveConnection(this.getConnection(target.connectionId)))
@@ -368,6 +381,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     )]
     this.gated.set(tabId, { queryId, stop, before })
     this.update(tabId, {
+      ...estimateDuringGate(this.getSnapshot()[tabId]),
       running: {
         queryId,
         connectionId: connectionIds[0] ?? '',
@@ -390,7 +404,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     this.gated.delete(tabId)
     const current = this.getSnapshot()[tabId]
     if (current?.running?.queryId === gated.queryId) {
-      const { running: _running, ...rest } = current
+      const { running: _running, estimated: _estimated, ...rest } = current
       const next = { ...this.getSnapshot() }
       if (Object.keys(rest).length) next[tabId] = rest
       else delete next[tabId]
@@ -411,6 +425,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         // As it was, but with the session as it is now: one that ended while the run waited stays ended.
         const { session, bigQuerySession, resettingBigQuery, transaction, readOnlyBlocked } = current
         const now: QueryState = {
+          ...estimateDuringGate(current),
           ...session ? { session } : {},
           ...bigQuerySession ? { bigQuerySession } : {},
           ...resettingBigQuery ? { resettingBigQuery } : {},
@@ -1263,9 +1278,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const document = this.documents.get(tabId)!, connectionId = document.connectionId!
     const { sql, startLine } = this.documents.getExecuteText(tabId)
     if (!sql.trim()) return
-    const requestId = crypto.randomUUID(), previous = this.getSnapshot()[tabId]
+    const requestId = crypto.randomUUID()
     const planContext = this.retainedPlans ? this.planContext(tabId, requestId, sql, startLine, this.now(), mode) : undefined
-    this.update(tabId, { ...previous, running: { queryId: requestId, connectionId, startedAt: this.now(), kind: 'estimate', estimateMode: mode }, estimated: { requestId, connectionId, mode, loading: true, view: 'plan' } })
+    this.update(tabId, { ...this.getSnapshot()[tabId], running: { queryId: requestId, connectionId, startedAt: this.now(), kind: 'estimate', estimateMode: mode }, estimated: { requestId, connectionId, mode, loading: true, view: 'plan' } })
     this.events.emit({ type: 'query.estimateStarted', tabId })
     let result: EstimatedPlanResult | undefined, error: string | undefined, code: ErrorCode | undefined
     try {
@@ -1285,21 +1300,38 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         key: `${requestId}:${index}`, label: `Estimated plan ${index + 1}`, captureType: 'estimated',
         batchNumber: plan.batchNumber, iteration: plan.iteration, read: async () => ({ text: plan.xml })
       })))
-      if (this.disposed || !this.documents.get(tabId) || this.getSnapshot()[tabId]?.running?.queryId !== requestId) return
     }
-    if (mode === 'session' && result?.session && this.documents.get(tabId)?.connectionId === connectionId && this.connected(tabId)) {
-      this.update(tabId, { ...this.getSnapshot()[tabId], session: { connectionId, ...result.session } })
+    const snapshot = this.getSnapshot(), current = snapshot[tabId]
+    if (this.disposed || !this.documents.get(tabId) || current?.running?.queryId !== requestId) return
+    const session = mode === 'session' && result?.session && this.documents.get(tabId)?.connectionId === connectionId && this.connected(tabId)
+      ? { connectionId, ...result.session } : undefined
+    const characters = result?.plans.reduce((sum, plan) => sum + plan.xml.length, 0) ?? 0
+    const estimated: EstimatedPlanState = {
+      requestId, connectionId, mode, result, error, view: current.estimated?.view,
+      ...characters ? { retention: { characters, order: ++this.estimateOrder } } : {}
     }
-    const next = { ...this.getSnapshot(), [tabId]: { ...this.getSnapshot()[tabId], running: undefined, estimated: { requestId, connectionId, mode, result, error, view: this.getSnapshot()[tabId].estimated?.view } } }
-    const size = (state: QueryState) => state.estimated?.result?.plans.reduce((sum, plan) => sum + plan.xml.length, 0) ?? 0
-    let characters = Object.values(next).reduce((sum, state) => sum + size(state), 0)
-    for (const [id, state] of Object.entries(next)) {
-      if (characters <= estimatedPlanCacheCharacters) break
-      if (id === tabId || !state.estimated?.result) continue
-      characters -= size(state)
-      next[id] = { ...state, estimated: { requestId: state.estimated.requestId, mode: state.estimated.mode, view: state.estimated.view, error: 'This estimated plan was released to limit memory. Display Estimated Execution Plan again to reload it.' } }
-    }
+    const next = { ...snapshot, [tabId]: { ...current, ...session ? { session } : {}, running: undefined, estimated } }
+    if (characters) this.trimEstimates(next, tabId)
     this.publish(next)
+  }
+  private trimEstimates(next: Record<string, QueryState>, requester: string): void {
+    let characters = 0
+    for (const id in next) characters += next[id].estimated?.retention?.characters ?? 0
+    if (characters <= estimatedPlanCacheCharacters) return
+    // Decide at completion, after capture. A tab can have changed views or acquired a newer estimate in the meantime.
+    const candidates: { id: string; visible: boolean; order: number }[] = []
+    for (const id in next) {
+      const estimated = next[id].estimated
+      if (id !== requester && estimated?.retention)
+        candidates.push({ id, visible: this.isEstimateOnScreen(id, estimated.requestId), order: estimated.retention.order })
+    }
+    candidates.sort((a, b) => Number(a.visible) - Number(b.visible) || a.order - b.order)
+    for (const { id } of candidates) {
+      const { result: _xml, retention, ...estimate } = next[id].estimated!
+      next[id] = { ...next[id], estimated: { ...estimate, released: true } }
+      characters -= retention!.characters
+      if (characters <= estimatedPlanCacheCharacters) break
+    }
   }
   /** Runs the tab's text, or re-attaches it to one of its BigQuery jobs (`attach`, query.attach): the same lifecycle, events
    *  and results, without the text, its cost gate or plans. */
@@ -1311,7 +1343,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if ((preview || attach) && connection.providerId !== 'bigquery') return
     const { sql, startLine, startColumn } = attach ? { sql: '', startLine: 1, startColumn: 1 } : this.documents.getExecuteText(tabId)
     if (!attach && !sql.trim()) return
-    const queryId = crypto.randomUUID(), before = this.getSnapshot()[tabId], previous = before?.session, previousBigQuery = before?.bigQuerySession
+    const queryId = crypto.randomUUID(), before = withoutEstimate(this.getSnapshot()[tabId]), previous = before?.session, previousBigQuery = before?.bigQuerySession
     const provenance: QueryProvenance = Object.freeze({ queryId, connectionId: connection.id, generation: connection.generation, database: document.database, ...connection.targetId ? { targetId: connection.targetId } : {} })
     // A BigQuery query has no SQL Server options (plans, client statistics) and takes the tab's dataset, not a database.
     const bigQuery = connection.providerId === 'bigquery'
@@ -1332,7 +1364,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     // A re-attached job has run since it was created, which the job prompt names.
     this.clearTxnWarningTimer(tabId)
     const previousTxn = before?.transaction?.connectionId === connection.id ? { ...before.transaction, actionError: undefined } : undefined
-    this.update(tabId, { running: { queryId, connectionId: connection.id, startedAt: attach ? Math.min(this.now(), attach.createdAt) : this.now(), ...attach ? { kind: 'attach' as const, jobId: attach.jobId, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} }, session: previous, ...previousBigQuery ? { bigQuerySession: previousBigQuery } : {}, ...previousTxn ? { transaction: previousTxn } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {} })
+    const willGate = !preview && !attach && (this.safetyGate || bigQuery && this.costGate)
+    this.update(tabId, { ...willGate ? estimateDuringGate(this.getSnapshot()[tabId]) : {}, running: { queryId, connectionId: connection.id, startedAt: attach ? Math.min(this.now(), attach.createdAt) : this.now(), ...attach ? { kind: 'attach' as const, jobId: attach.jobId, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} }, session: previous, ...previousBigQuery ? { bigQuerySession: previousBigQuery } : {}, ...previousTxn ? { transaction: previousTxn } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {} })
     // The text's version and scope as sent, read before the gate: an edit while it waits must not make the run's error
     // locations point into the edited text.
     const revision = this.documents.revision(tabId), sqlScope = sql === this.documents.getModel(tabId)?.getValue() ? 'document' as const : 'selection' as const
@@ -1376,9 +1409,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     // The mode as it is now: the user may have switched it while the cost prompt waited (the switch ended the session then).
     const fresh = bigQuery && !attach && runsFresh(this.documents.get(tabId), this.settings()['queryExecution.bigQuery.queryMode'])
     const estimateBytes = bigQuery && !attach && !preview ? this.estimateOf?.(tabId, sql) : undefined
-    if (estimateBytes !== undefined) {
+    if (estimateBytes !== undefined || this.getSnapshot()[tabId]?.estimated) {
       const current = this.getSnapshot()[tabId]
-      if (current?.running?.queryId === queryId) this.update(tabId, { ...current, running: { ...current.running, estimateBytes } })
+      if (current?.running?.queryId === queryId)
+        this.update(tabId, { ...withoutEstimate(current), running: estimateBytes === undefined ? current.running : { ...current.running, estimateBytes } })
     }
     if (!attach) this.sources.set(tabId, { queryId, revision })
     const planContext = this.retainedPlans && !attach ? this.planContext(tabId, queryId, sql, startLine, this.now(), undefined, sqlScope) : undefined

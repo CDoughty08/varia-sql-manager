@@ -32,8 +32,10 @@
 
 - **Client Statistics.** Each query remembers the selected execution and each report’s scroll position and selected cells. Converting the query to Multi-Server clears its statistics.
 - **Grid scrolling.** Returning to a wide grid at the bottom or right edge keeps the last row and column fully in view.
+- **Results commands.** Find and navigation reveal the intended query. Grid tools keep the result you chose when you opened the menu. An old Stop button or a delayed Copy message no longer affects a newer run.
 - **Query output actions.** Execute again uses the query that showed the discarded results. A save that outlasts its result reports the outcome in a notification. Close Results works before a running BigQuery job returns rows and keeps newer runs intact.
 - **Messages.** Switching queries keeps the selected text, scroll position and server filter. The full log and the strip under Results remember their own settings, including which BigQuery job details are open.
+- **Pivot refresh.** Switching queries or minimizing the Results window pauses automatic Pivot rebuilds. When you return, the Pivot uses the latest filters. Builds you start yourself keep running.
 - **Lower memory use.** Large query results can fit more rows in the same memory limit, including results with precise floating-point values. Keeping a small selection in an unsorted result uses less memory. The grid also releases excess cached pages after overlapping reads finish or are cancelled.
 - **Smaller search index allocations.** Building editor lookups and saving small indexes use less temporary memory. Large dictionaries release their storage when the last indexed texts are removed.
 
@@ -44,6 +46,7 @@
 
 #### Query editor
 
+- **Keeping execution plans.** When memory fills, Varia releases finished live snapshots before running ones and gives priority to plans you can see. The viewer explains when it has released an estimate or a live snapshot. Cancelling a query at a safety prompt keeps the earlier plan within the same memory limits.
 - **Loading several execution plans.** Opening or comparing multiple plans at once now queues extra requests so they can load as soon as a slot is free.
 - **Editor keeps its size after a tab switch:** After switching query tabs, or closing the active tab, the editor could be taller than its space by the height of the query toolbar, hiding its last lines and the end of its scrollbar, and an edit could then slide it up under the toolbar until the editor was resized. The editor now takes the right size as soon as a tab is shown and can no longer slide under its toolbar. Switching between two execution plan tabs that both show XML source had the same fault and is fixed too.
 

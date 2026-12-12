@@ -29,13 +29,18 @@ export interface ResultVisibilityOptions {
   windows?: WindowRegistry
   /** Runs a flush after the current task's changes (a microtask): one message per change set, never a timer. */
   defer?: (callback: () => void) => void
-  /** Runs a callback once on the dock's next frame: the main window's, where dockview un-hides its panels (another
-   *  window's frame may come first). The checks pass their own. */
-  frame?: (callback: () => void) => void
+  /** Schedules the owner's next frame. Tests can supply their own queue and cancellation. */
+  frame?: (callback: () => void, owner: Window) => void | (() => void)
 }
 
 interface Tracked { readonly result: VisibleResult; readonly element: Element; owner: Window | undefined }
-interface Watched { readonly observer: ResizeObserver | undefined; readonly stop: () => void; count: number }
+interface PendingFrame { cancel?: () => void }
+interface Watched {
+  readonly observer: ResizeObserver | undefined
+  readonly stop: () => void
+  count: number
+  frame?: PendingFrame
+}
 
 /**
  * Tells the backend which query results' grids are shown in any window (results.visibility), so a memory policy can treat
@@ -59,7 +64,8 @@ export class ResultVisibilityService implements Disposable {
   private readonly o: ResultVisibilityOptions
   private readonly windows: WindowRegistry
   private readonly defer: (callback: () => void) => void
-  private readonly frame: (callback: () => void) => void
+  private readonly frame: NonNullable<ResultVisibilityOptions['frame']>
+  private readonly mainWindow: Window | undefined
   private readonly tracked = new Set<Tracked>()
   private readonly byElement = new Map<Element, Tracked>()
   private readonly watched = new Map<Window, Watched>()
@@ -74,8 +80,7 @@ export class ResultVisibilityService implements Disposable {
   private status: BackendStatus | undefined
   private readonly source: string
   private seq = 0
-  /** A frame is asked for after a pane change; more changes before it draws share it. */
-  private framePending = false
+  private layoutQueued = false
   private disposed = false
 
   constructor(o: ResultVisibilityOptions) {
@@ -83,16 +88,18 @@ export class ResultVisibilityService implements Disposable {
     this.windows = o.windows ?? registry
     // Called unbound: Chromium's queueMicrotask throws Illegal invocation when called as a method of another object.
     this.defer = o.defer ?? (callback => queueMicrotask(callback))
-    // Not requestFrame: a popout's frame may run before the main window's, where the dock shows the panel. A minimized
-    // main window draws none, and its grids count as hidden until it shows again, which draws.
-    this.frame = o.frame ?? (callback => { (o.mainWindow ?? globalThis).requestAnimationFrame(() => callback()) })
+    this.mainWindow = o.mainWindow ?? this.windows.main
+    this.frame = o.frame ?? ((callback, owner) => {
+      const id = owner.requestAnimationFrame(callback)
+      return () => { if (!owner.closed) owner.cancelAnimationFrame(id) }
+    })
     this.source = o.source ?? crypto.randomUUID()
     const generations = o.onGeneration(() => this.resend())
     this.stops.push(() => generations.dispose())
     this.stops.push(o.onBackendState(state => this.backend(state)))
     // A pushed state wins over this answer, which may be older.
     void o.backendState?.().then(result => { if (result.ok && this.status === undefined && !this.disposed) this.backend(result.value) }, () => {})
-    this.stops.push(o.mainPage.subscribe(() => this.changed()))
+    this.stops.push(o.mainPage.subscribe(() => this.visibilityChanged(this.mainWindow)))
     if (o.onLayout) this.stops.push(o.onLayout(() => this.laidOut()))
     const adoption = this.windows.onDidAdopt(() => this.rebind())
     this.stops.push(() => adoption.dispose())
@@ -128,28 +135,52 @@ export class ResultVisibilityService implements Disposable {
     if (this.disposed) return
     this.disposed = true
     for (const stop of this.stops.splice(0)) stop()
-    for (const watched of this.watched.values()) { watched.observer?.disconnect(); watched.stop() }
-    this.watched.clear()
+    for (const [owner, watched] of this.watched) this.stopWatching(owner, watched)
     this.tracked.clear()
     this.byElement.clear()
   }
 
   private windowHidden(owner: Window | undefined): boolean {
-    if (!owner || owner === this.o.mainWindow) return this.o.mainPage.hidden()
-    return owner.closed || owner.document.visibilityState !== 'visible'
+    if (!owner || owner.closed || !this.watched.has(owner)) return true
+    return owner === this.mainWindow ? this.o.mainPage.hidden() : owner.document.visibilityState !== 'visible'
   }
 
-  /** The dock hides a panel at once but shows one again only in its next frame (dockview positions the overlay, then
-   *  clears its `visibility: hidden`), so a pane change is checked now and once more in that window's next frame, asked
-   *  for after the task's handlers ran so that it comes after the dock's own. */
+  /** The dock hides immediately and can reveal without a resize in its own next frame. Ask after this task's
+   *  layout handlers, once per window with grids. A minimized window may never draw. */
   private laidOut(): void {
     this.changed()
-    if (this.framePending) return
-    this.framePending = true
+    if (this.layoutQueued) return
+    this.layoutQueued = true
     this.defer(() => {
-      if (this.disposed) return
-      this.frame(() => { this.framePending = false; this.changed() })
+      this.layoutQueued = false
+      for (const [owner, watched] of this.watched) this.recheck(owner, watched)
     })
+  }
+
+  private visibilityChanged(owner: Window | undefined): void {
+    this.changed()
+    const watched = owner && this.watched.get(owner)
+    if (owner && watched && !this.layoutQueued) this.recheck(owner, watched)
+  }
+
+  private cancelFrame(watched: Watched): void {
+    const previous = watched.frame
+    watched.frame = undefined
+    previous?.cancel?.()
+  }
+
+  private recheck(owner: Window, watched: Watched): void {
+    // A later task can have queued its dock reveal behind our pending callback. Move our check behind it.
+    this.cancelFrame(watched)
+    if (this.windowHidden(owner)) return
+    const pending: PendingFrame = {}
+    watched.frame = pending
+    const cancel = this.frame(() => {
+      if (watched.frame !== pending) return
+      watched.frame = undefined
+      this.changed()
+    }, owner)
+    if (cancel) pending.cancel = cancel
   }
 
   private backend(state: BackendState): void {
@@ -201,12 +232,26 @@ export class ResultVisibilityService implements Disposable {
     entry.owner = owner
     let watched = this.watched.get(owner)
     if (!watched) {
-      const observer = typeof owner.ResizeObserver === 'function' ? new owner.ResizeObserver(records => this.resized(records)) : undefined
+      const current = () => this.watched.get(owner) === watched
+      const observer = typeof owner.ResizeObserver === 'function' ? new owner.ResizeObserver(records => {
+        // An observer can deliver an old record after its grid has moved to a different window.
+        if (current() && records.some(record => this.byElement.get(record.target)?.owner === owner)) this.changed()
+      }) : undefined
       // The main window's visibility comes from mainPage; a popout's from its own document.
-      const doc = owner === this.o.mainWindow ? undefined : owner.document
-      const onVisibility = () => this.changed()
+      const doc = owner === this.mainWindow ? undefined : owner.document
+      const onVisibility = () => { if (current()) this.visibilityChanged(owner) }
+      const onHide = () => {
+        // pagehide can arrive before window.closed or document.visibilityState changes.
+        if (!watched || !current()) return
+        this.stopWatching(owner, watched)
+        this.changed()
+      }
       doc?.addEventListener('visibilitychange', onVisibility)
-      watched = { observer, stop: () => doc?.removeEventListener('visibilitychange', onVisibility), count: 0 }
+      if (doc) owner.addEventListener('pagehide', onHide)
+      watched = { observer, count: 0, stop: () => {
+        doc?.removeEventListener('visibilitychange', onVisibility)
+        if (doc) owner.removeEventListener('pagehide', onHide)
+      } }
       this.watched.set(owner, watched)
     }
     watched.count++
@@ -220,10 +265,14 @@ export class ResultVisibilityService implements Disposable {
     const watched = this.watched.get(owner)
     if (!watched) return
     watched.observer?.unobserve(entry.element)
-    if (--watched.count > 0) return
+    if (--watched.count === 0) this.stopWatching(owner, watched)
+  }
+
+  private stopWatching(owner: Window, watched: Watched): void {
+    this.watched.delete(owner)
+    this.cancelFrame(watched)
     watched.observer?.disconnect()
     watched.stop()
-    this.watched.delete(owner)
   }
 
   /** Content moved between windows (a popout opened, docked back or closed): each grid is observed where it is now. */
@@ -232,12 +281,7 @@ export class ResultVisibilityService implements Disposable {
       if (entry.owner === windowOf(entry.element)) continue
       this.bind(entry)
     }
-    this.changed()
-  }
-
-  /** A frame's size changes: the set is measured again when it is flushed, so these only say when to look. */
-  private resized(records: readonly ResizeObserverEntry[]): void {
-    if (records.some(record => this.byElement.has(record.target))) this.changed()
+    this.laidOut()
   }
 }
 
