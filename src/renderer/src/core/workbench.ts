@@ -559,7 +559,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // A job's menu follows its live enabled state as its row does (Enable Job once a read shows it disabled elsewhere).
   const explorerJobs = explorer.useJobStatus(agentTree)
   const gridStats = api.testMode ? new GridStats() : undefined
-  const queries = new QueryService(documents, api, id => connections.get(id), events, results, undefined, undefined, () => settings.getSnapshot().values, retainedPlans)
+  const queries = new QueryService(documents, api, id => connections.get(id), events, results, undefined, undefined, () => settings.getSnapshot().values, retainedPlans,
+    (tabId, requestId) => panes.planOnScreen(tabId, 'estimate', requestId))
   // A BigQuery close's note shows in the query's Messages while it stays, else as a notification (docs/bigquery.md, Sessions).
   queries.notify = text => { notifications.notify({ severity: 'warning', message: text }) }
   const txnWarningSettingsSub = settings.subscribe(() => { queries.reconcileTransactionWarnings() })
