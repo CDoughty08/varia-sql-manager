@@ -403,4 +403,35 @@ describe('SelectionSummaryBar UI & LocalGrid integration', () => {
       f.dispose()
     }
   })
+
+  it('omits SelectionSummaryBar on a settled 0-row ResultGrid so empty/errored grids leave room for the Messages strip', async () => {
+    const f = workbenchFixture()
+    const tab = f.documents.create('summary-empty.sql', 'SELECT 1/0 AS boom', 'master')
+    const descriptor = resultDescriptor(44, {
+      index: 0,
+      columns: [{ name: 'boom', dataType: 'int', sortKind: 'integer', wire: 'text', nullable: false }],
+      rowsRead: 0, rowsStored: 0, rowsAvailable: 0, bytesStored: 0, incomplete: true
+    })
+    f.results.begin(tab.id, 'q-summary-empty')
+    f.resultClient.emit('q-summary-empty', { type: 'resultSet.opened', descriptor })
+    await f.results.finish(tab.id, 'q-summary-empty', { summary: summaryOf([descriptor]) })
+    const entry = f.results.getSnapshot()[tab.id]!.sets[0]!
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: f as unknown as Workbench,
+          children: createElement(ResultGrid, { tabId: tab.id, entry, count: 1, focused: true, onFocus: () => {} })
+        }))
+      })
+      expect(host.querySelector('.rg-selection-bar')).toBeNull()
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      f.dispose()
+    }
+  })
 })
