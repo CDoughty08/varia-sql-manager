@@ -366,7 +366,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
     if (readOnlyBlocked && readOnlyBlocked.at !== lastBlockedAt.current) {
       lastBlockedAt.current = readOnlyBlocked.at
       setLockPopoverOpen(true)
-    } else if (!readOnlyBlocked) {
+    } else if (!readOnlyBlocked && lastBlockedAt.current !== undefined) {
       lastBlockedAt.current = undefined
       setLockPopoverOpen(false)
     }

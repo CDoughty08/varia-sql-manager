@@ -48,8 +48,13 @@ export function OpenTransactionChip({
   const shouldTick = active && (open || transaction.tranState === 'open' || transaction.tranState === 'uncommittable') && transaction.tranOpenedAt !== undefined
   const now = useTicker(shouldTick)
 
+  const prevState = useRef({ active, running })
   useEffect(() => () => { if (copyTimer.current !== undefined) clearTimeout(copyTimer.current) }, [])
-  useEffect(() => { if (!active || running) setOpen(false) }, [active, running])
+  useEffect(() => {
+    const prev = prevState.current
+    prevState.current = { active, running }
+    if (open && ((!active && prev.active) || (running && !prev.running))) setOpen(false)
+  }, [active, running, open])
 
   if (!active) return null
 

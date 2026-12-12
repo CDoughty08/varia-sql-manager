@@ -197,7 +197,7 @@ keys it uses are listed below.
 | Display Estimated Plan in Query Session | `query.estimateSessionPlan` | — | — | — | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Display Estimated Plan in Query Session; Editor context menu › Display Estimated Plan in Query Session |
 | Include Client Statistics | `query.includeClientStatistics` | Shift+Alt+S (`editorFocus \|\| queryBarFocus`) | Shift+Alt+S (`editorFocus \|\| queryBarFocus`) | — | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer`; checked when `includeClientStatistics` | Query › Include Client Statistics |
 | Reset Client Statistics | `query.resetClientStatistics` | — | — | — | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Reset Client Statistics |
-| Commit Open Transaction | `query.commitTransaction` | — | — | — | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && activeTabHasOpenTransaction` | — |
+| Commit Open Transaction | `query.commitTransaction` | — | — | — | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && activeTabHasOpenTransaction && !activeTabReadOnlyLocked` | — |
 | Roll Back Open Transaction | `query.rollbackTransaction` | — | — | — | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && activeTabHasOpenTransaction` | — |
 | Ask Before Costly Queries in This Tab | `query.askBeforeCostlyQueries` | — | — | — | `activeTabCostPrompt == 'asks' \|\| activeTabCostPrompt == 'skipped'`; checked when `activeTabCostPrompt == 'asks'` | Query › Ask Before Costly Queries in This Tab |
 | Change Connection… | `query.changeConnection` | — | — | — | `hasActiveDocument && activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Connection › Change Connection… |
@@ -1699,7 +1699,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (250)
+## Context keys (251)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1816,6 +1816,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `activeConnectionLost` | boolean | state | The active query's remembered server is disconnected or was lost. |
 | `queryRunning` | boolean | state | The active query is running. |
 | `activeTabHasOpenTransaction` | boolean | state | The active idle query tab reports an open, uncommittable, or unknown transaction. |
+| `activeTabReadOnlyLocked` | boolean | state | The active query tab has Read-Only Lock enabled. |
 | `activeTabCostPrompt` | `''`, `'off'`, `'asks'`, `'skipped'` | state | How the active BigQuery query tab's cost-threshold prompt stands: 'asks', 'skipped' (Don't ask again in this tab), 'off' (turned off in Tools › Options or for every connection the tab runs on), or '' (not a connected BigQuery tab). |
 | `includeActualPlan` | boolean | state | The active query will capture actual execution plans. |
 | `includeLivePlan` | boolean | state | The active query will show live execution plans. |

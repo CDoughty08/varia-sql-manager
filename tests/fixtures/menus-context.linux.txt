@@ -402,6 +402,12 @@ output.context, for a results grid with selected cells
     Copy as &Quoted TSV (Excel)  ++++
     &Copy as CSV  ++++
     Copy as &JSON  ++++
+    ---
+    Copy as SQL &IN  ++++
+    Copy as SQL IN (&Distinct)  ++++
+    Copy as I&NSERT INTO  ++++
+    ---
+    Copy as &Markdown Table  ++++
   Cop&y Column Name  ++++
   ---
   Preview Cell  ++++
@@ -468,6 +474,12 @@ output.context, for a results grid without
     Copy as &Quoted TSV (Excel)  ----
     &Copy as CSV  ----
     Copy as &JSON  ----
+    ---
+    Copy as SQL &IN  ----
+    Copy as SQL IN (&Distinct)  ----
+    Copy as I&NSERT INTO  ----
+    ---
+    Copy as &Markdown Table  ----
   Cop&y Column Name  ----
   ---
   Preview Cell  ----

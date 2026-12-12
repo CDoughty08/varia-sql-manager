@@ -1037,18 +1037,15 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .query-shelf-overflow > button { display: block; width: 100%; padding: 5px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
 .query-shelf-overflow > button:hover { background: var(--varia-list-hoverBackground); }
 .query-shelf-feedback { position: absolute; right: 8px; z-index: 4; max-width: calc(100% - 16px); padding: 6px 10px; border: 1px solid var(--varia-menu-border); border-radius: var(--varia-radius-sm); background: var(--varia-menu-background); color: var(--varia-menu-foreground); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-xs); pointer-events: none; }
-/* Compact spacing follows each tab's cell, including narrow columns inside a wide shelf. */
-@container (width < 338px) {
-  .query-tab .tab-select { gap: 4px; padding-inline: 4px; }
-}
 /* Decoration yields in narrow splits; the environment and SID still have their own row. */
 @container (width < 176px) {
-  .query-tab .tab-select { gap: 0; padding-inline: 0; }
+  .query-tab .tab-select { gap: 0; padding-inline: 6px var(--varia-space-1); }
   .query-tab .tab-select > .tab-icon { display: none; }
   .query-tab .tab-swatch-stack .tab-swatch:nth-child(n+3) { display: none; }
 }
 /* Narrow split groups reserve the second line for the complete SID; the environment remains in the tab's description. */
 @container (width < 140px) {
+  .query-tab .tab-select { padding-inline: 0; }
   .query-tab .environment-tag[data-place="tab"] { display: none; }
   .query-tab .tab-swatch-stack { display: none; }
   /* Keep both action targets intact; their outer gutter gives wider platform fonts room for the whole SID. */
@@ -1077,7 +1074,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .editor-groups { --tab-focus-color: var(--varia-tab-activeBorderTop); --tab-bar-h: 2.5px; --tab-wash-opacity: 0.13; --tab-frame-opacity: 0.36; --tab-inactive-opacity: 0.74; --tab-stripe-opacity: 0.32; }
 .editor-groups[data-focus-mode="connectionColor"] .query-tab { --tab-focus-color: var(--tab-accent, var(--varia-tab-activeBorderTop)); }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab { border-top: 0; }
-.editor-groups[data-tab-style] .dv-tabs-container .query-tab .tab-select { padding-top: var(--varia-space-1); }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab::before,
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab::after { content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 0; }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active) { opacity: var(--tab-inactive-opacity); }
@@ -1097,7 +1093,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .editor-groups[data-tab-style="accentWash"] .dv-tabs-container .query-tab.active::after { box-shadow: inset 1px 0 0 var(--tab-focus-color), inset -1px 0 0 var(--tab-focus-color); opacity: var(--tab-frame-opacity); }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .dv-tab { padding: 2px; }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab { border-right: 0; border-radius: var(--varia-radius-sm); }
-.editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab .tab-select { padding-top: var(--varia-space-0); }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab::before,
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab::after { border-radius: var(--varia-radius-sm); }
 .editor-groups[data-tab-style="floatingPill"] .dv-tabs-container .query-tab:not(.active)::after { box-shadow: none; opacity: 0; }
@@ -1130,7 +1125,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab,
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active),
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover { border-top: 2px solid transparent; box-shadow: none; opacity: 1; background: transparent; color: CanvasText; }
-  .editor-groups[data-tab-style] .dv-tabs-container .query-tab .tab-select { padding-top: var(--varia-space-0); }
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab::before,
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab::after { display: none; box-shadow: none; background: transparent; opacity: 0; }
   .editor-groups[data-tab-style] .dv-tabs-container .dv-tab { padding: 0; }
@@ -1148,14 +1142,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .query-tab.active .tab-swatch { box-shadow: 0 0 0 1px var(--varia-documentTabs-activeBackground); }
 .tab-swatch + .tab-swatch { margin-left: -2px; }
 .tab-multi-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-documentTabs-inactiveForeground); }
-.tab-select { display: flex; flex: 1; min-width: 0; overflow: hidden; align-items: flex-start; gap: var(--varia-space-1); height: 100%; border: 0; border-radius: 0; padding: var(--varia-space-0) var(--varia-space-2) 0; color: inherit; }
+.tab-select { display: flex; flex: 1; min-width: 0; overflow: hidden; align-items: center; gap: 6px; height: 100%; border: 0; border-radius: 0; padding: 0 var(--varia-space-1) 0 10px; color: inherit; }
 .tab-select:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
-.tab-select:has(.tab-title:only-child) { align-items: center; }
-.tab-content { display: flex; flex-direction: column; flex: 1; min-width: 0; height: 100%; }
+.tab-content { display: flex; flex-direction: column; justify-content: center; flex: 1; min-width: 0; height: 100%; gap: 1px; }
 .tab-title { display: flex; align-items: center; flex: none; gap: var(--varia-space-1); min-width: 0; min-height: var(--varia-line-sm); line-height: var(--varia-line-sm); }
-.tab-title:only-child { margin-block: auto; }
-/* The automatic margins split the space below the title equally above and below the chips. */
-.tab-metadata { display: flex; align-items: center; flex: none; gap: var(--varia-space-1); min-width: 0; margin-block: auto; }
+.tab-metadata { display: flex; align-items: center; flex: none; gap: var(--varia-space-1); min-width: 0; }
 .tab-remembered-server { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-renaming { padding-right: 6px; }
@@ -13572,7 +13563,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .tab-studio-groups .dv-tabs-and-actions-container { display: flex; align-items: stretch; background: var(--varia-documentTabs-background); border-bottom: 1px solid var(--varia-documentTabs-border); }
 .tab-studio-tabs-row { display: flex; align-items: stretch; flex: 1; min-width: 0; height: var(--varia-documentTab); overflow-x: auto; scrollbar-width: none; }
 .tab-studio-tabs-row::-webkit-scrollbar { display: none; }
-.tab-studio-tabs-row .dv-tab { flex: 1 0 184px; min-width: 184px; height: 100%; display: flex; box-sizing: border-box; }
+.tab-studio-tabs-row .dv-tab { flex: 1 0 200px; min-width: 200px; height: 100%; display: flex; box-sizing: border-box; }
 .tab-studio-tabs-row .query-tab { width: 100%; }
 .tab-studio-tabs-row .tab-select { background: transparent; text-align: left; }
 .tab-studio-tabs-row .tab-select:hover:not(:disabled) { background: transparent; color: inherit; }
@@ -13581,7 +13572,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .tab-studio-split-grid { display: grid; grid-template-columns: 1fr 1fr; }
 .tab-studio-split-group { min-width: 0; cursor: pointer; }
 .tab-studio-split-group + .tab-studio-split-group { border-left: 1px solid var(--varia-editorGroup-border); }
-.tab-studio-split-group .tab-studio-tabs-row .dv-tab { flex: 1 0 176px; min-width: 176px; }
+.tab-studio-split-group .tab-studio-tabs-row .dv-tab { flex: 1 0 184px; min-width: 184px; }
 .tab-studio-group-badge { display: flex; align-items: center; padding: 0 var(--varia-space-1); background: var(--varia-documentTabs-background); flex: none; }
 .tab-studio-legend { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; padding: var(--varia-space-1) var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
 .tab-studio-legend-icons { display: flex; align-items: center; gap: var(--varia-space-3); flex-wrap: wrap; }

@@ -13,11 +13,14 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { NotificationService } from '../src/renderer/src/core/notifications'
 import { LocalGrid } from '../src/renderer/src/grid/LocalGrid'
+import ResultGrid from '../src/renderer/src/grid/ResultGrid'
 import SelectionSummaryBar, { formatSelectionNumericDisplay } from '../src/renderer/src/grid/SelectionSummaryBar'
+import { ResultError } from '../src/renderer/src/results/ResultClient'
 import { buildSelectionPlan, isSelectionTextColumn, SelectionStatsAccumulator } from '../src/renderer/src/results/selection-stats-math'
 import { ResultsWorkerCore } from '../src/renderer/src/results/worker-core'
 import type { WorkerResponse } from '../src/renderer/src/results/worker-protocol'
 import { workbenchFixture } from './fixtures/workbench'
+import { descriptor as resultDescriptor, summaryOf } from './fixtures/results'
 
 function makeEncodedPage(resultId: number, firstRow: number, wires: readonly WireKind[], rows: PageCell[][]): ArrayBuffer {
   const bytes = encodePage({ resultId, firstRow, columns: wires.map(w => ({ wire: w })), rows })
@@ -260,5 +263,73 @@ describe('SelectionSummaryBar UI & LocalGrid integration', () => {
     }))
     expect(markup).toContain('rg-selection-bar')
     expect(markup).toContain('Select cells for summary')
+  })
+
+  it('resets SelectionSummaryBar to idle on RESULT_UNAVAILABLE and VIEW_NOT_FOUND, and switches to windowed on REMOTE_RESULT', async () => {
+    const f = workbenchFixture()
+    const tab = f.documents.create('summary-reset.sql', 'SELECT 1', 'master')
+    const descriptor = resultDescriptor(42, {
+      index: 0,
+      columns: [
+        { name: 'id', dataType: 'int', sortKind: 'integer', wire: 'text', nullable: false },
+        { name: 'amount', dataType: 'int', sortKind: 'integer', wire: 'text', nullable: false }
+      ],
+      rowsRead: 4,
+      rowsStored: 4,
+      rowsAvailable: 4,
+      bytesStored: 128
+    })
+    f.results.begin(tab.id, 'q-summary-reset')
+    f.resultClient.emit('q-summary-reset', { type: 'resultSet.opened', descriptor })
+    await f.results.finish(tab.id, 'q-summary-reset', { summary: summaryOf([descriptor]) })
+
+    const entry = f.results.getSnapshot()[tab.id]!.sets[0]!
+    const selectionStatsSpy = vi.fn(entry.handle.selectionStats.bind(entry.handle))
+    entry.handle.selectionStats = selectionStatsSpy
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: f as unknown as Workbench,
+          children: createElement(ResultGrid, { tabId: tab.id, entry, count: 1, focused: true, onFocus: () => {} })
+        }))
+      })
+
+      const bar = () => host.querySelector('.rg-selection-bar') as HTMLElement
+
+      selectionStatsSpy.mockResolvedValueOnce({
+        cells: 8, scannedCells: 8, nonNull: 8, distinct: 4, distinctExact: true,
+        numericCount: 8, sum: '20', avg: '2.5', min: '1', max: '4', partial: false
+      })
+      await act(async () => { f.results.selectAll(tab.id, entry.key) })
+      await vi.waitFor(() => { expect(bar().dataset.state).toBe('ready') })
+
+      selectionStatsSpy.mockRejectedValueOnce(new ResultError('RESULT_UNAVAILABLE', 'Result is no longer available'))
+      await act(async () => { f.results.selectAll(tab.id, entry.key) })
+      await vi.waitFor(() => { expect(bar().dataset.state).toBe('idle') })
+      expect(bar().textContent).toContain('Select cells for summary')
+
+      selectionStatsSpy.mockResolvedValueOnce({
+        cells: 8, scannedCells: 8, nonNull: 8, distinct: 4, distinctExact: true,
+        numericCount: 8, sum: '20', avg: '2.5', min: '1', max: '4', partial: false
+      })
+      await act(async () => { f.results.selectAll(tab.id, entry.key) })
+      await vi.waitFor(() => { expect(bar().dataset.state).toBe('ready') })
+
+      selectionStatsSpy.mockRejectedValueOnce(new ResultError('VIEW_NOT_FOUND', 'Sorted view closed'))
+      await act(async () => { f.results.selectAll(tab.id, entry.key) })
+      await vi.waitFor(() => { expect(bar().dataset.state).toBe('idle') })
+
+      selectionStatsSpy.mockRejectedValueOnce(new ResultError('REMOTE_RESULT', 'Windowed result'))
+      await act(async () => { f.results.selectAll(tab.id, entry.key) })
+      await vi.waitFor(() => { expect(bar().dataset.state).toBe('windowed') })
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      f.dispose()
+    }
   })
 })

@@ -221,6 +221,7 @@ export type SafetyGate = (tabId: string, sql: string, origin: { readonly line: n
 export class QueryService extends SnapshotStore<QuerySnapshot> implements Disposable {
   readonly statistics = new ClientStatisticsService()
   private disposed = false
+  private lastReadOnlyBlockedAt = -1
   /** Each running execution, so closing its tab can wait for the cancel to land. */
   private readonly runs = new Map<string, Promise<void>>()
   // Per tab, older jobs left as references beside a newer one re-attached: never attached on a later connection either.
@@ -311,6 +312,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   setReadOnlyBlocked(tabId: string, statements: readonly ClassifiedStatement[], summary: string): void {
     if (this.disposed || !this.documents.get(tabId)) return
     const current = this.getSnapshot()[tabId]
+    const at = Math.max(this.now(), (current?.readOnlyBlocked?.at ?? -1) + 1, this.lastReadOnlyBlockedAt + 1)
+    this.lastReadOnlyBlockedAt = at
     this.update(tabId, {
       ...current,
       readOnlyBlocked: {
@@ -318,7 +321,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         statements,
         summary,
         cursor: 0,
-        at: this.now()
+        at
       }
     })
   }

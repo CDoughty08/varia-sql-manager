@@ -233,6 +233,56 @@ describe('QueryService transaction lifecycle, lazy inspect, and idle warning', (
     await vi.advanceTimersByTimeAsync(120_000)
     expect(h.notifySpy).toHaveBeenCalledTimes(1)
   })
+
+  it('preserves open transaction, warning timer, and readOnlyBlocked across stopGated cancellation', async () => {
+    vi.useFakeTimers()
+    const h = setupQueryService({ warningMinutes: 1, initialNow: 1_700_000_000_000 })
+    h.executeSpy.mockResolvedValueOnce({
+      ok: true,
+      value: makeQueryResult({ tranCount: 1, tranState: 'open', xactState: 'committable', tranOpenedAt: 1_700_000_000_000 })
+    })
+    await h.service.execute(h.tab.id)
+    // Gate records readOnlyBlocked while gated and cancels execution (triggers stopGated).
+    h.service.setSafetyGate(async tabId => {
+      h.service.setReadOnlyBlocked(tabId, [], 'DELETE is blocked in Read-Only mode.')
+      return { allowed: false }
+    })
+    await h.service.execute(h.tab.id)
+
+    const snap = h.service.getSnapshot()[h.tab.id]
+    expect(snap?.transaction).toMatchObject({ connectionId: h.connectionId, tranCount: 1, tranState: 'open', xactState: 'committable' })
+    expect(snap?.readOnlyBlocked?.summary).toBe('DELETE is blocked in Read-Only mode.')
+    expect(h.executeSpy).toHaveBeenCalledTimes(1)
+
+    // Warning timer remains armed after stopGated and fires on schedule.
+    await vi.advanceTimersByTimeAsync(61_000)
+    expect(h.notifySpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks Commit and Commit All while tab is Read-Only locked, but still allows Roll Back', async () => {
+    const h = setupQueryService()
+    h.executeSpy.mockResolvedValueOnce({
+      ok: true,
+      value: makeQueryResult({ tranCount: 2, tranState: 'open', xactState: 'committable', tranOpenedAt: 1_700_000_000_000 })
+    })
+    await h.service.execute(h.tab.id)
+    h.documents.update(h.tab.id, { readOnlyLock: true })
+
+    const commitErr = await h.service.executeTransactionAction(h.tab.id, 'commit')
+    expect(commitErr).toContain('Read-Only')
+    expect(h.actionSpy).not.toHaveBeenCalled()
+    expect(h.service.getSnapshot()[h.tab.id]?.transaction?.actionError).toContain('Read-Only')
+
+    const commitAllErr = await h.service.executeTransactionAction(h.tab.id, 'commitAll')
+    expect(commitAllErr).toContain('Read-Only')
+    expect(h.actionSpy).not.toHaveBeenCalled()
+
+    h.actionSpy.mockResolvedValueOnce({ ok: true, value: { tranCount: 0, tranState: 'none', xactState: 'none' } })
+    const rollbackErr = await h.service.executeTransactionAction(h.tab.id, 'rollback')
+    expect(rollbackErr).toBeUndefined()
+    expect(h.actionSpy).toHaveBeenCalledTimes(1)
+    expect(h.service.getSnapshot()[h.tab.id]?.transaction).toBeUndefined()
+  })
 })
 
 describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
@@ -333,5 +383,80 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
     commands.register('query.rollbackTransaction', { run: () => {} })
     expect(commands.isEnabled('query.commitTransaction')).toBe(true)
     expect(commands.isEnabled('query.rollbackTransaction')).toBe(true)
+  })
+
+  it('disables Commit/Commit All in popover and CommandService while readOnlyLocked, keeping Roll Back enabled', async () => {
+    const txn: TransactionIndicatorState = {
+      connectionId: 'conn-1', tranCount: 2, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() - 10_000
+    }
+    const { host } = mountChip(createElement(OpenTransactionChip, {
+      transaction: txn, provider: 'sqlserver', serverLabel: 'prod-sql', database: 'SalesDB', spid: 64,
+      running: false, readOnlyLocked: true, placement: 'below',
+      onInspect: vi.fn(), onAction: vi.fn(async () => undefined), onCopyRollback: vi.fn()
+    }))
+    const trigger = host.querySelector('button.query-txn-chip') as HTMLButtonElement
+    await act(async () => { trigger.click() })
+    const popover = document.body.querySelector('.state-chip-popover.query-txn-popover')!
+    expect(popover.textContent).toContain('Tab is Read-Only — Roll Back or unlock tab to commit')
+    const commitBtn = [...popover.querySelectorAll('button')].find(b => b.textContent === 'Commit') as HTMLButtonElement
+    const commitAllBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.startsWith('Commit All')) as HTMLButtonElement
+    const rollbackBtn = [...popover.querySelectorAll('button')].find(b => b.textContent === 'Roll Back') as HTMLButtonElement
+    expect(commitBtn.disabled).toBe(true)
+    expect(commitAllBtn.disabled).toBe(true)
+    expect(rollbackBtn.disabled).toBe(false)
+
+    const lockedCommands = new CommandService({
+      state: () => contextRecord('win32', {
+        activeDocumentIsQuery: true, activeDocumentProvider: 'sqlserver', activeDocumentConnected: true,
+        queryRunning: false, documentBusy: false, activeDocumentIsMultiServer: false,
+        activeTabHasOpenTransaction: true, activeTabReadOnlyLocked: true
+      })
+    })
+    lockedCommands.register('query.commitTransaction', { run: () => {} })
+    lockedCommands.register('query.rollbackTransaction', { run: () => {} })
+    expect(lockedCommands.isEnabled('query.commitTransaction')).toBe(false)
+    expect(lockedCommands.isEnabled('query.rollbackTransaction')).toBe(true)
+  })
+
+  it('allows inspecting details and Copy ROLLBACK while running, and auto-closes when running transitions false -> true', async () => {
+    const onInspect = vi.fn(async () => {})
+    const onCopyRollback = vi.fn()
+    const txn: TransactionIndicatorState = {
+      connectionId: 'conn-1', tranCount: 1, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() - 5_000
+    }
+    const { host, root } = mountChip(createElement(OpenTransactionChip, {
+      transaction: txn, provider: 'sqlserver', serverLabel: 'prod-sql', database: 'SalesDB', spid: 64,
+      running: true, placement: 'below', onInspect, onAction: vi.fn(async () => undefined), onCopyRollback
+    }))
+    const trigger = host.querySelector('button.query-txn-chip') as HTMLButtonElement
+    await act(async () => { trigger.click() })
+    // Opening while running stays open (no flash-close), skips onInspect, disables actions, keeps Copy ROLLBACK working.
+    const popover = document.body.querySelector('.state-chip-popover.query-txn-popover')!
+    expect(popover).toBeTruthy()
+    expect(onInspect).not.toHaveBeenCalled()
+    const commitBtn = [...popover.querySelectorAll('button')].find(b => b.textContent === 'Commit') as HTMLButtonElement
+    const rollbackBtn = [...popover.querySelectorAll('button')].find(b => b.textContent === 'Roll Back') as HTMLButtonElement
+    const copyBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.includes('Copy ROLLBACK')) as HTMLButtonElement
+    expect(commitBtn.disabled).toBe(true)
+    expect(rollbackBtn.disabled).toBe(true)
+    expect(copyBtn.disabled).toBe(false)
+    act(() => { copyBtn.click() })
+    expect(onCopyRollback).toHaveBeenCalledTimes(1)
+
+    // Transition running true -> false keeps popover open, then false -> true auto-closes it.
+    act(() => {
+      root.render(createElement(OpenTransactionChip, {
+        transaction: txn, provider: 'sqlserver', serverLabel: 'prod-sql', database: 'SalesDB', spid: 64,
+        running: false, placement: 'below', onInspect, onAction: vi.fn(async () => undefined), onCopyRollback
+      }))
+    })
+    expect(document.body.querySelector('.state-chip-popover.query-txn-popover')).toBeTruthy()
+    act(() => {
+      root.render(createElement(OpenTransactionChip, {
+        transaction: txn, provider: 'sqlserver', serverLabel: 'prod-sql', database: 'SalesDB', spid: 64,
+        running: true, placement: 'below', onInspect, onAction: vi.fn(async () => undefined), onCopyRollback
+      }))
+    })
+    expect(document.body.querySelector('.state-chip-popover.query-txn-popover')).toBeNull()
   })
 })
