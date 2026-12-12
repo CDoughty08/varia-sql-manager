@@ -181,11 +181,13 @@ internal sealed partial class SqlService
             // Fall through cleanly to synchronized opt-in fallback or unknown degradation.
         }
 
-        if (probeFallback && !runToken.IsCancellationRequested && session.TryEnter())
+        if (probeFallback && !runToken.IsCancellationRequested)
         {
+            var entered = false;
             try
             {
-                if (session.Connection.State == ConnectionState.Open)
+                entered = session.TryEnter();
+                if (entered && session.Connection.State == ConnectionState.Open)
                 {
                     using var probeBudget = CancellationTokenSource.CreateLinkedTokenSource(runToken);
                     probeBudget.CancelAfter(TimeSpan.FromSeconds(2));
@@ -206,13 +208,18 @@ internal sealed partial class SqlService
                     }
                 }
             }
+            catch (RequestException ex) when (ex.Code == "SESSION_CLOSED")
+            {
+                tracker.ClearIfCurrent(trackerSeq);
+                return (0, TxnObserverSql.StateNone, TxnObserverSql.XactNone, null);
+            }
             catch (Exception) when (!runToken.IsCancellationRequested)
             {
                 // Ignore fallback failure; degrade to unknown cleanly.
             }
             finally
             {
-                session.Exit();
+                if (entered) session.Exit();
             }
         }
 

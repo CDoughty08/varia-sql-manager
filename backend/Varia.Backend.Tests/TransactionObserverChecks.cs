@@ -146,5 +146,18 @@ static class TransactionObserverChecks
         // Unopened/broken offline session without HasOpened returns SESSION_CLOSED cleanly.
         var unopened = await DispatchRaw(new { connectionId, sessionId, action = "rollback" });
         check(unopened.Code == "SESSION_CLOSED", $"unopened connection returns SESSION_CLOSED cleanly: {unopened.Code}");
+
+        // Closed session during fallback probe catches SESSION_CLOSED and degrades cleanly to none without throwing.
+        using var closedConn = new SqlConnection("Data Source=offline");
+        var closedSession = new QuerySession(connectionId, closedConn);
+        typeof(QuerySession).GetProperty("Spid")!.SetValue(closedSession, 56);
+        typeof(QuerySession).GetProperty("ServerConnectionId")!.SetValue(closedSession, Guid.NewGuid());
+        closedSession.Close();
+        observerCalled = false;
+        sessionFaultCalled = false;
+        var closedFallback = await (Task<(int? TranCount, string? TranState, string? XactState, long? TranOpenedAt)>)observeMethod.Invoke(
+            service, [connectionId, "master", closedSession, true, false, true, 0L, CancellationToken.None])!;
+        check(observerCalled && !sessionFaultCalled && closedFallback.TranState == TxnObserverSql.StateNone && closedFallback.TranCount == 0,
+            $"closed session during fallback probe returns none cleanly without throwing: observer={observerCalled} session={sessionFaultCalled} {closedFallback}");
     }
 }
