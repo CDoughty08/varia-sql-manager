@@ -140,8 +140,15 @@ to column commands in Tools > Options > Environment > Shortcuts.
   (`queryResults.grid.cellPreviewPosition`) and resizes via its inner-edge sash (`queryResults.grid.cellPreviewWidth`, 220
   to 900 px; double-click resets to 380 px). When both Column Profile and Cell Preview are open on the same side, they sit
   side by side with **Column Profile closest to the grid**.
-  Pin keeps the same value through sorts, filters and hiding the panel with Results. Closing Cell Preview or
-  replacing or losing its source result clears the pin.
+  Switch queries and return to the same cell. Each result remembers Pretty or Raw, Word Wrap and Show White
+  Space. A language override follows the current cell. **Pin** keeps a value through sorts, filters and switching
+  queries. **Follow selection** returns to the cell selected in the grid. Closing Cell Preview clears pins in all
+  queries. Running the query again, replacing a result or losing its connection to the backend clears its pin.
+
+  Pins share space for 16,777,216 UTF-16 units of raw and formatted text across all windows. If a new pin
+  needs space, Varia releases the least recently viewed hidden pins first and tells you when you return.
+  Visible pins stay in place. If releasing all hidden pins would still leave too little room, Varia keeps every
+  existing pin. Unpin a value in another query and try again.
 - **Row size** draws a bar behind each row number for the row's size (the sum of DATALENGTH over its columns), flagging
   only genuine large outliers (over half the largest row and either at least 4 KiB or 2.5× the mean) in the warning
   colour so uniform rows stay calm; hover a row number for the exact bytes.

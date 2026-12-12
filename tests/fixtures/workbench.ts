@@ -432,7 +432,8 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   // The fixture's grids are in generation 1; the main page never hides.
   const resultVisibility = new ResultVisibilityService({ send: params => api.setResultVisibility(params), generation: () => 1, onGeneration: listener => resultClient.onGeneration(listener),
     onBackendState: listener => api.onBackendState(listener), mainPage: { hidden: () => false, subscribe: () => () => {} } })
-  const results = new ResultsService({ client: resultClient, api, events, documents, remote: options.remote, frame: callback => callback(), timers: options.timers ?? browserTimers, newId: () => crypto.randomUUID() })
+  const results = new ResultsService({ client: resultClient, api, events, documents, remote: options.remote, frame: callback => callback(), timers: options.timers ?? browserTimers, newId: () => crypto.randomUUID(),
+    cellPreview: { get: () => settings.get('queryResults.grid.cellPreview'), subscribe: settings.subscribe } })
   const highlights = new HighlightsService(results, { timers: options.timers ?? browserTimers })
   const compare = new CompareService(results)
   const pivot = new PivotService(results)
