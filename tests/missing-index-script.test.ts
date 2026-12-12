@@ -32,6 +32,7 @@ import { defaultSettings } from '../src/shared/settings/catalog'
 import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 import { descriptor } from './fixtures/results'
+import { deferred } from './fixtures/documents'
 
 const canvasMocks = vi.hoisted(() => ({
   observeViewer: undefined as ((visible: boolean) => void) | undefined,
@@ -313,6 +314,17 @@ describe('PlanProperties & PlanViewer missing index UI actions and zero-shift po
     }
   ]
 
+  const planEntry = {
+    key: '1:1',
+    number: 1,
+    capturedPlan: true,
+    descriptor: descriptor(1, { kind: 'executionPlan', generation: 1, batchNumber: 1, iteration: 1 }),
+    handle: {
+      getSnapshot: () => ({ state: 'ready' as const, rowsAvailable: 1 }),
+      getCell: async () => ({ text: '<ShowPlanXML/>', isNull: false, truncated: false, error: false, formatted: false })
+    }
+  }
+
   beforeEach(() => {
     host = document.createElement('div')
     document.body.append(host)
@@ -593,21 +605,12 @@ describe('PlanProperties & PlanViewer missing index UI actions and zero-shift po
     )
 
     openSpy.mockClear()
-    const planEntry = {
-      key: '1:1',
-      number: 1,
-      capturedPlan: true,
-      descriptor: descriptor(1, { kind: 'executionPlan', generation: 1, batchNumber: 1, iteration: 1 }),
-      handle: {
-        getSnapshot: () => ({ state: 'ready' as const, rowsAvailable: 1 }),
-        getCell: async () => ({ text: '<ShowPlanXML/>', isNull: false, truncated: false, error: false, formatted: false })
-      }
-    }
+    await act(async () => { await fixture.queries.execute(queryTab.id) })
     await act(async () => {
       root.render(createElement(WorkbenchProvider, {
         workbench: planWorkbench,
         children: createElement(ResultPlans, {
-          queryId: 'q-1',
+          queryId: fixture.queries.getSnapshot()[queryTab.id].provenance!.queryId,
           tabId: queryTab.id,
           plans: [planEntry as never],
           visible: true,
@@ -761,6 +764,47 @@ describe('PlanProperties & PlanViewer missing index UI actions and zero-shift po
     expect(saved.database).toBe('SalesDB')
   })
 
+  it('keeps a delayed actual plan disconnected while another run awaits safety checks or the origin is missing', async () => {
+    const { fixture, planWorkbench, queryTab, parsePlan } = setupPlanConnections()
+    await fixture.queries.execute(queryTab.id)
+    const queryId = fixture.queries.getSnapshot()[queryTab.id].provenance!.queryId
+    const parsed = deferred<Awaited<ReturnType<typeof parsePlan>>>()
+    parsePlan.mockReturnValueOnce(parsed.promise)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: planWorkbench,
+        children: createElement(ResultPlans, { queryId, tabId: queryTab.id, plans: [planEntry as never], visible: true })
+      }))
+    })
+    await act(async () => { canvasMocks.observeViewer?.(true); canvasMocks.observeCanvas?.(true) })
+    expect(parsePlan).toHaveBeenCalledOnce()
+    // The new run has reserved the tab, but its safety gate leaves the prior results visible.
+    const gate = deferred<{ allowed: false }>()
+    fixture.queries.setSafetyGate(() => gate.promise)
+    let run!: Promise<void>
+    await act(async () => {
+      fixture.documents.update(queryTab.id, { connectionId: 'c-other', database: 'OtherDB' })
+      run = fixture.queries.execute(queryTab.id)
+      parsed.resolve({ ok: true, value: makeModel([{ ...twoIndexes[0], database: '' }]) })
+    })
+    expect(fixture.queries.isGated(queryTab.id)).toBe(true)
+    const open = async () => {
+      await act(async () => { fixture.documents.activate(queryTab.id) })
+      expect(fixture.documents.active?.connectionId).toBe('c-other')
+      await act(async () => host.querySelector<HTMLButtonElement>('button.plan-missing-index-chip')!.click())
+      const script = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.plan-missing-index-popover button'))
+        .find(button => button.textContent === 'Script Missing Index…')!
+      await act(async () => script.click())
+      expect(fixture.documents.active?.name).toBe('IX_Orders_CustomerId_OrderDate.sql')
+      return fixture.documents.active!
+    }
+    expect(await open()).toMatchObject({ connectionId: undefined, database: 'master' })
+    await act(async () => { gate.resolve({ allowed: false }); await run })
+    expect(await open()).toMatchObject({ connectionId: 'c-orig', database: 'AnalyticsDB' })
+    await act(async () => { fixture.queries.forget(queryTab.id) })
+    expect(await open()).toMatchObject({ connectionId: undefined, database: 'master' })
+  })
+
   it('never falls back across provenance connections, never binds lost/disconnecting/BigQuery connections, and clears dead PlanDocument connections', async () => {
     const { fixture, planWorkbench, queryTab } = setupPlanConnections()
     // Record provenance for q-switch on c-orig, then move the tab to c-other and remove c-orig.
@@ -774,16 +818,6 @@ describe('PlanProperties & PlanViewer missing index UI actions and zero-shift po
     fixture.connections.remove('c-orig')
 
     const openSpy = vi.fn()
-    const planEntry = {
-      key: '1:1',
-      number: 1,
-      capturedPlan: true,
-      descriptor: descriptor(1, { kind: 'executionPlan', generation: 1, batchNumber: 1, iteration: 1 }),
-      handle: {
-        getSnapshot: () => ({ state: 'ready' as const, rowsAvailable: 1 }),
-        getCell: async () => ({ text: '<ShowPlanXML/>', isNull: false, truncated: false, error: false, formatted: false })
-      }
-    }
     await act(async () => {
       root.render(createElement(WorkbenchProvider, {
         workbench: switchedWorkbench,

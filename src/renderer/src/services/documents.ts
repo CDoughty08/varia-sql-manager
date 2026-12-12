@@ -343,10 +343,18 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     this.notifyContentChanged(id)
     return { ok: true }
   }
+  /** Restored tabs acquire their connection defaults on attachment. An explicit unlock stays with the tab. */
+  private multiReadOnlyDefault(targets: readonly MultiDocumentTarget[], previous?: QueryDocument): Pick<QueryDocument, 'readOnlyLock'> {
+    const readOnly = this.options.readOnly
+    if (!readOnly || previous?.multiMode === 'cross' || previous?.readOnlyLock !== undefined) return {}
+    const enabled = new Set(previous?.multiTargets?.filter(target => target.enabled).map(target => target.connectionId))
+    return targets.some(target => target.enabled && target.connectionId && !enabled.has(target.connectionId) && readOnly(target.connectionId))
+      ? { readOnlyLock: true } : {}
+  }
   setMultiTargets(id: string, targets: readonly MultiDocumentTarget[]): void {
     const document = this.get(id)
     if (this.disposed || !document || !document.multiMode) return
-    this.replace(id, { multiTargets: targets.map(target => ({ ...target })) })
+    this.replace(id, { multiTargets: targets.map(target => ({ ...target })), ...this.multiReadOnlyDefault(targets, document) })
   }
   /**
    * Makes a single-server query a same-engine multi-server query on `targets` (TargetService.toMultiServer, which has ended
@@ -359,6 +367,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     if (switched && model) this.options.setLanguage?.(model, queryLanguages[provider])
     this.replace(id, {
       multiMode: 'same', multiTargets: targets.map(target => ({ ...target })), provider: provider === 'sqlserver' ? undefined : provider,
+      ...this.multiReadOnlyDefault(targets, document),
       connectionId: undefined, targetId: undefined, attachWanted: undefined, database: '', lastServer: undefined, sessionNotice: undefined,
       includeActualPlan: undefined, includeLivePlan: undefined, includeClientStatistics: undefined
     })
@@ -376,7 +385,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       changed = true
       return typeof patch === 'function' ? patch(target) : { ...target, ...patch }
     })
-    if (changed) this.replace(id, { multiTargets: next })
+    if (changed) this.replace(id, { multiTargets: next, ...this.multiReadOnlyDefault(next, document) })
   }
   canReopenClosed(): boolean { return !this.disposed && this.closedQueries.length > 0 }
   /** Reopens a safe unsaved copy: no file registration, connection, results, or previous SQL session follows it. */
@@ -658,12 +667,11 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       if (this.options.modelOptions) model.updateOptions(this.options.modelOptions())
       if (eol) model.setEOL(eol === 'crlf' ? 1 : 0)
       const dirty = !!o.unsaved && (!!o.file || text.length > 0)
-      const readOnlyLock = targets.some(t => t.enabled && t.connectionId && this.options.readOnly?.(t.connectionId)) ? true : undefined
       const document: QueryDocument = {
         id, name, ...o.baseName !== undefined ? { baseName: o.baseName } : {}, database: '', file: o.file,
         dirty, savedVersionId: dirty ? null : model.getAlternativeVersionId(),
         ...provider ? { provider } : {}, ...o.pinned ? { pinned: true } : {},
-        ...readOnlyLock ? { readOnlyLock } : {},
+        ...this.multiReadOnlyDefault(targets),
         multiMode: 'same', multiTargets: targets
       }
       const subscription = model.onDidChangeContent(() => this.handleModelContentChange(id, model))

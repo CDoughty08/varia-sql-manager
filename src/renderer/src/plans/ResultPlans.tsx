@@ -26,23 +26,18 @@ export const planSourceLabel = (entry: Pick<ResultSetEntry, 'capturedPlan' | 'nu
 
 export default function ResultPlans({ queryId, tabId, plans, order, live, visible, openQueryTab }: { queryId: string; tabId: string; plans: readonly ResultSetEntry[]; order?: readonly number[]; live?: QueryPlanState; visible: boolean; openQueryTab?(sql: string, target: PlanMissingIndexTarget): void }) {
   const { commands, documents, planPreparation, queries, connections } = useWorkbench()
-  const provenanceKey = useOptionalSelector(queries, snapshot => {
-    const state = snapshot[tabId]
-    return state?.provenance?.queryId === queryId ? `${state.provenance.connectionId}\0${state.provenance.database}` : undefined
+  // A new run can be waiting for safety checks while the prior plan is still visible. Only the displayed
+  // run may supply the script target. The tab's current server and database may already belong to another run.
+  const provenance = useOptionalSelector(queries, snapshot => {
+    const run = snapshot[tabId]?.provenance
+    return run?.queryId === queryId ? run : undefined
   }, undefined)
-  const [provenanceConnectionId, provenanceDatabase] = provenanceKey !== undefined ? provenanceKey.split('\0') : [undefined, undefined]
-  const docContext = useOptionalSelector(documents, snapshot => {
-    const tab = snapshot.documents.find(item => item.id === tabId)
-    return tab ? `${tab.connectionId ?? ''}\0${tab.database}` : ''
-  }, '')
-  const [docConnectionId, docDatabase] = docContext ? docContext.split('\0') : ['', '']
-  const rawConnectionId = provenanceKey !== undefined ? (provenanceConnectionId || undefined) : (docConnectionId || undefined)
   const connectionId = useOptionalSelector(connections, list => {
-    if (!rawConnectionId) return undefined
-    const conn = list.find(item => item.id === rawConnectionId)
-    return isPlanSqlConnection(conn) ? rawConnectionId : undefined
-  }, rawConnectionId)
-  const database = provenanceDatabase || docDatabase || undefined
+    if (!provenance) return undefined
+    const conn = list.find(item => item.id === provenance.connectionId)
+    return isPlanSqlConnection(conn) ? provenance.connectionId : undefined
+  }, undefined)
+  const database = provenance?.database || undefined
   const navigating = useRef<AbortController | undefined>(undefined)
   useEffect(() => () => navigating.current?.abort(), [])
   const key = plans.map(entry => `${entry.descriptor.generation}:${entry.descriptor.resultId}:${entry.key}:${entry.handle.getSnapshot().rowsAvailable}:${entry.handle.getSnapshot().state}`).join('|')
