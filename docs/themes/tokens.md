@@ -80,7 +80,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `shadow` | Shadows. | `#00000085` | `#10182824` |
 | `backdrop` | Modal scrim. | `#0a0c10b3` | `#1c1f2652` |
 
-## Color keys (313)
+## Color keys (317)
 
 ### Base
 
@@ -232,11 +232,15 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | --- | --- | --- | --- | --- | --- |
 | `documentTabs.background` | Varia | `@editorGroupHeader.tabsBackground` | `#111317` | `#f7f8fa` | Query tab strip. |
 | `documentTabs.activeBackground` | Varia | `@editor.background` | `#16181d` | `#ffffff` | Active query tab. |
+| `documentTabs.elevatedBackground` | Varia | `$raised` | `#1c1f25` | `#f1f3f6` | Elevated background of active query tabs in raised emphasis styles. |
 | `documentTabs.activeForeground` | Varia | `$text` | `#d9dce3` | `#1c1f26` | Label of the active query tab. |
 | `documentTabs.inactiveForeground` | Varia | `$textMuted` | `#9298a4` | `#5c6370` | Labels of inactive query tabs. |
 | `documentTabs.border` | Varia | `$border` | `#262a31` | `#e3e6eb` | Dividers between query tabs. |
 | `documentTabs.closeForeground` | Varia | `$textMuted` | `#9298a4` | `#5c6370` | Close buttons of query tabs. |
 | `documentTabs.iconForeground` | Varia | `$textTertiary` | `#a3a9b5` | `#4d5461` | SQL badge of query tabs. |
+| `documentTabs.tsqlIconForeground` | Varia | `$blue` | `#6ea4ea` | `#2563a8` | Dialect icon color of Transact-SQL query tabs. |
+| `documentTabs.bigqueryIconForeground` | Varia | `$purple` | `#ab95ea` | `#7a4bbf` | Dialect icon color of GoogleSQL (BigQuery) query tabs. |
+| `documentTabs.crossEngineIconForeground` | Varia | Dark `$teal`, Light `$successText` | `#38bdb2` | `#0f5a2f` | Dialect icon color of Cross-Engine query tabs. |
 | `documentTabs.modifiedIndicator` | Varia | `$textMuted` | `#9298a4` | `#5c6370` | Dot that marks a query with unsaved changes. |
 | `breadcrumb.foreground` | VS Code | `$textMuted` | `#9298a4` | `#5c6370` | The location in a document header (the server, its folders and database), and the bar that names an XML, JSON or execution plan document opened from the results. |
 | `breadcrumb.separatorForeground` | Varia | `@breadcrumb.foreground` | `#9298a4` | `#5c6370` | The chevrons between the steps of the location in a document header. |

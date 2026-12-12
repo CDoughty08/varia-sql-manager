@@ -4,6 +4,11 @@
 
 ### New and improved
 
+#### Workbench
+
+- **Distinct query tab dialect icons:** Added `query-tsql`, `query-bigquery`, and `query-cross-engine` `16×16` SVG glyphs with optional dialect tinting so SQL Server, BigQuery, and cross-engine compare tabs read cleanly at a glance.
+- **Active query tab emphasis & Tab Studio options page:** Added seven configurable active-tab emphasis treatments (`abCombined` default, `bottomBar`, `accentWash`, `floatingPill`, `leftBar`, `contrastSplit`, `baseline`), indicator color modes (theme accent, connection color, custom swatches/hex), indicator thickness, wash/frame/inactive/split opacity controls, and an interactive Tab Studio live preview in **Tools › Options › Text Editor › Editor Tab and Status Bar**.
+
 #### Query editor
 
 - **Live open-transaction indicator (`TXN` pill):** Query tabs now surface open transactions (`TXN (N) · MM:SS`) in the query bar and status bar using an out-of-band SQL Server DMV observer (without resetting `@@ROWCOUNT` or `@@ERROR`) and tracked BigQuery session transaction state. Click the pill to inspect `XACT_STATE()` lazily, commit one or all nesting levels, roll back (with 60 s rollback timeout), or copy `ROLLBACK TRANSACTION;`, with configurable idle reminders (`queryExecution.sqlServer.openTransactionWarningMinutes`) and Command Palette actions (`Commit Open Transaction`, `Roll Back Open Transaction`).

@@ -322,7 +322,7 @@ try {
   await undoToClean()
   await redoToText(typed)
   await expect(unsavedMark(activeDocument(page))).toHaveCount(1)
-  await expect(kindIcon(activeDocument(page), 'Transact-SQL')).toHaveAttribute('data-icon', 'database')
+  await expect(kindIcon(activeDocument(page), 'Transact-SQL')).toHaveAttribute('data-icon', 'query-tsql')
   // The unsaved dot sits in the Close button's place; pointing at the tab brings the × back in its stead.
   const dirtyName = await activeDocument(page).getAttribute('aria-label'), dirtyClose = closeDocumentButton(page, dirtyName)
   const [dot, closeBox] = [await unsavedMark(activeDocument(page)).boundingBox(), await dirtyClose.boundingBox()]

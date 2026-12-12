@@ -173,7 +173,7 @@ Sections: **Settings**, **Display**.
 
 ### Text Editor › Editor Tab and Status Bar
 
-The query window's status bar: where it is, and what it shows. A property grid: 1-click True/False switches, values that differ from their default in bold with per-row reset.
+Active tab emphasis, query dialect icons, and the query window's status bar. A property grid: 1-click True/False switches, values that differ from their default in bold with per-row reset.
 
 | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -184,6 +184,17 @@ The query window's status bar: where it is, and what it shows. A property grid: 
 | `textEditor.statusBar.showServer` | Include server name | Boolean | True | All | At once | Include server name on the status bar, with the server's major and minor version. |
 | `textEditor.statusBar.queryWindow` | Show query window status bar | Boolean | False | All | At once | Shows a status bar in the query window, below or above the query (Status bar location), with the query's state, server, login, database, time and rows. Without it the window's status bar shows the active query's server, login and database, and the results head how its last execution went, its time and its rows. This option will be removed in a later release. |
 | `textEditor.statusBar.location` | Status bar location | One of `bottom` (Bottom), `top` (Top) | Bottom | All | At once | Select the location of the status bar for the editor: below the query text, or above it. Greyed while `textEditor.statusBar.queryWindow` is False. |
+| `textEditor.editorTab.activeTabEmphasis` | Active tab emphasis | One of `abCombined` (Bottom Bar + Accent Wash), `bottomBar` (Bottom Bar), `accentWash` (Accent Wash + Frame), `floatingPill` (Floating Pill), `leftBar` (Left Accent Bar), `contrastSplit` (Top Focus / Bottom Connection), `baseline` (Classic Bold Only) | Bottom Bar + Accent Wash | All | At once | Visual emphasis applied to the active tab in each editor group. |
+| `textEditor.editorTab.indicatorColorMode` | Focus indicator color | One of `themeAccent` (Theme Accent), `connectionColor` (Connection Color), `custom` (Custom) | Theme Accent | All | At once | Color used for the active tab focus indicator, wash, and frame. |
+| `textEditor.editorTab.indicatorCustomColor` | Custom indicator color | Text, at most 7 characters | #5da9e9 | All | At once | Hex color (#rrggbb) used for the active tab indicator when Focus indicator color is set to Custom. |
+| `textEditor.editorTab.indicatorThicknessPx` | Indicator thickness | One of `1.5` (1.5 px), `2` (2 px), `2.5` (2.5 px), `3` (3 px), `3.5` (3.5 px), `4` (4 px) | 2.5 px | All | At once | Thickness in pixels of the active tab focus indicator bar. |
+| `textEditor.editorTab.activeWashOpacity` | Active tab wash opacity | Integer 0–30 % | 13 % | All | At once | Tint opacity blended onto the active tab background, capped at 30% to preserve text contrast. Shown after the field: max 30% for contrast. |
+| `textEditor.editorTab.activeFrameOpacity` | Active frame opacity | Integer 0–80 % | 36 % | All | At once | Opacity of the active tab side hairlines or floating pill outline ring. |
+| `textEditor.editorTab.inactiveTabOpacity` | Inactive tab opacity | Integer 45–100 % | 74 % | All | At once | Opacity of inactive editor tabs relative to the active tab. |
+| `textEditor.editorTab.inactiveConnectionStripeOpacity` | Inactive connection stripe opacity | Integer 0–100 % | 32 % | All | At once | Opacity of the connection color stripe on inactive tabs. |
+| `textEditor.editorTab.unfocusedSplitEmphasis` | Unfocused split group emphasis | One of `muted` (Muted), `minimal` (Minimal), `matchActive` (Match Active) | Muted | All | At once | How the active tab in an unfocused split editor group is emphasized relative to the focused group. |
+| `textEditor.editorTab.showDialectIcons` | Show dialect icons on query tabs | Boolean | True | All | At once | Show distinct SQL Server, BigQuery, and Cross-Engine dialect icons on query tabs. |
+| `textEditor.editorTab.dialectIconColoring` | Dialect icon coloring | One of `dialectTinted` (Dialect-tinted), `monochrome` (Monochrome) | Dialect-tinted | All | At once | Tint query tab dialect icons by SQL engine or render them in monochrome. |
 
 ### Text Editor › Transact-SQL › General
 
@@ -519,4 +530,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (221 today).
+A patch holds at most one entry per setting (232 today).

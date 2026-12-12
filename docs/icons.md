@@ -9,13 +9,16 @@ half pixels, so they are sharp at 100 % zoom where the icon's box starts on a wh
 same name. Icons are sized with the `--varia-glyph-*` tokens ([metrics](themes/metrics.md)) and coloured
 with theme keys; Microsoft's SSMS icons are never used.
 
-## Varia's icons (53)
+## Varia's icons (56)
 
 | Id | Use |
 | --- | --- |
 | `varia` | The brand mark in the title bar. |
 | `server` | Servers: Object Explorer's server nodes, saved and discovered connections. |
 | `database` | Databases, and query documents. |
+| `query-tsql` | Transact-SQL (SQL Server) query document tabs. |
+| `query-bigquery` | GoogleSQL (BigQuery) query document tabs. |
+| `query-cross-engine` | Cross-Engine query document tabs. |
 | `table` | Tables and table types, the table designer, and Both mode in the results toolbar search box. |
 | `view` | Views. |
 | `procedure` | Stored procedures. |
