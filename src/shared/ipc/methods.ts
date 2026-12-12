@@ -178,6 +178,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'results.search': { kind: 'unary', lane: 'results', deadlineMs: 120_000, ...both },
   // Profiles stored rows in memory off the frame loop, two passes over the pages; Stop and a newer profile cancel it.
   'results.profile': { kind: 'unary', lane: 'results', deadlineMs: 120_000, ...both },
+  // Live selection summary over multi-range parts of stored rows (500 ms backend budget; a newer selection cancels it).
+  'results.selectionStats': { kind: 'unary', lane: 'results', deadlineMs: 5_000, ...both },
   // Groups and aggregates stored rows in memory off the frame loop, then stores the pivot as a result; Stop cancels it.
   'results.pivot': { kind: 'unary', lane: 'results', deadlineMs: 120_000, ...both },
   // Combines 2 to 32 complete rows results of the same query into one stored result (`kind: 'combined'`).

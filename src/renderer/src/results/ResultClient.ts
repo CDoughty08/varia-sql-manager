@@ -1,7 +1,7 @@
 // The renderer's access to stored query results (the PR7 grid contract). Rows stay in the backend; the results worker
 // reads and decodes pages, and the UI thread receives only windows of display text. Live subscriptions run through the
 // same worker and port: their tables are ordinary stored results, opened with the same handles.
-import type { ApiResult, BackendStatus, DiffLayout, DiffMatch, IdentityBy, PivotValueSpec, QueryEvent, QueryResult, ResolvedViewFilter, ResultColumn, ResultDescriptor, ResultResidence, ResultsCombineResult, ResultsDiffResult, ResultsDiffSeekResult, ResultsDistinctReadParams, ResultsDistinctReadResult, ResultsDistinctResult, ResultsDistinctTickParams, ResultsDistinctTickResult, ResultsFindRowsResult, ResultsIdentifyResult, ResultsPivotResult, ResultsProfileResult, ResultsRowIdsResult, ResultsSearchResult, TruncationReason, VariaApi, ViewFilter, ViewSortKey, WireKind } from '../../../shared/contracts'
+import type { ApiResult, BackendStatus, CopyPart, DiffLayout, DiffMatch, IdentityBy, PivotValueSpec, QueryEvent, QueryResult, ResolvedViewFilter, ResultColumn, ResultDescriptor, ResultResidence, ResultsCombineResult, ResultsDiffResult, ResultsDiffSeekResult, ResultsDistinctReadParams, ResultsDistinctReadResult, ResultsDistinctResult, ResultsDistinctTickParams, ResultsDistinctTickResult, ResultsFindRowsResult, ResultsIdentifyResult, ResultsPivotResult, ResultsProfileResult, ResultsRowIdsResult, ResultsSearchResult, ResultsSelectionStatsResult, TruncationReason, VariaApi, ViewFilter, ViewSortKey, WireKind } from '../../../shared/contracts'
 import { refusedResultNameChars, resultNameChars } from '../../../shared/ipc/descriptors'
 import type { MemoryFeature, MemoryReport, OperationPhase } from '../../../shared/ipc/port-messages'
 import { limits as wire, type ErrorCode } from '../../../shared/ipc/wire/protocol'
@@ -133,6 +133,9 @@ export interface ResultHandle extends Disposable {
    *  positions on a view): every match counted, and a run of up to `maxMatches` in whole rows from `fromRow`, or with
    *  `backward` the last before it. Aborting the signal stops the search. */
   search(text: string, fromRow: number, o?: SearchOptions): Promise<ResultsSearchResult>
+  /** Live Excel-style selection summary over 1..64 cell parts: uses worker fast path on cached pages (<= 2,000 cells)
+   *  and falls back to backend `results.selectionStats` for large or uncached selections. */
+  selectionStats(parts: readonly CopyPart[], o?: { transposed?: boolean; maxScanCells?: number; signal?: AbortSignal }): Promise<ResultsSelectionStatsResult>
 }
 /** A pivot's layout: row-group columns, an optional column-group column and its values. */
 export interface PivotSpec { readonly rows: readonly number[]; readonly column?: number; readonly values: readonly PivotValueSpec[] }
@@ -517,6 +520,41 @@ export class ResultClient implements Disposable {
         const maxMatches = Math.max(1, Math.min(wire.search.maxMatches, Math.floor(o.maxMatches ?? wire.search.maxMatches)))
         const response = await this.request(id => ({ type: 'search', id, key: state.key, text, fromRow, maxMatches, backward: !!o.backward }), o.signal)
         if (response.type !== 'search') throw new ResultError('RESULT_DECODER_FAILED', workerStopped)
+        return response.result
+      },
+      selectionStats: async (parts, o = {}) => {
+        this.usable(state)
+        if (parts.length < 1 || parts.length > wire.selectionStats.maxParts)
+          throw new ResultError('INVALID_PARAMS', 'Selection summary requires 1 to 64 selection parts.')
+        if (o.maxScanCells !== undefined && (!Number.isSafeInteger(o.maxScanCells) || o.maxScanCells < 1 || o.maxScanCells > wire.selectionStats.maxScanCells))
+          throw new ResultError('INVALID_PARAMS', 'Selection scan cap is out of range.')
+        const validRanges = (ranges: readonly (readonly [number, number])[], max: number): boolean => {
+          if (ranges.length < 1 || ranges.length > wire.selectionStats.maxParts) return false
+          let prev = -1
+          for (const [first, last] of ranges) {
+            if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 0 || first > last || last > max || first <= prev) return false
+            prev = last
+          }
+          return true
+        }
+        const maxCol = Math.min(state.columns.length - 1, wire.page.maxColumns - 1)
+        if (maxCol < 0) return { cells: 0, scannedCells: 0, nonNull: 0, distinct: 0, distinctExact: true, numericCount: 0, partial: false }
+        for (const part of parts) {
+          if (!validRanges(part.rows, Number.MAX_SAFE_INTEGER) || !validRanges(part.columns, maxCol))
+            throw new ResultError('INVALID_PARAMS', 'Selection parts must hold valid ascending, disjoint ranges.')
+        }
+        const columns = state.columns.map(column => ({
+          dataType: column.dataType,
+          ...(column.collation === undefined ? {} : { collation: column.collation }),
+          ...(column.sortKind === undefined ? {} : { sortKind: column.sortKind }),
+          ...(column.role === undefined ? {} : { role: column.role })
+        }))
+        const response = await this.request(id => ({
+          type: 'selectionStats', id, key: state.key, columns, rowsAvailable: state.snapshot.rowsAvailable, parts,
+          ...(o.transposed ? { transposed: true } : {}),
+          ...(o.maxScanCells === undefined ? {} : { maxScanCells: o.maxScanCells })
+        }), o.signal)
+        if (response.type !== 'selectionStats') throw new ResultError('RESULT_DECODER_FAILED', workerStopped)
         return response.result
       },
       dispose: () => {
@@ -955,7 +993,7 @@ export class ResultClient implements Disposable {
 
   private received(message: WorkerResponse): void {
     switch (message.type) {
-      case 'window': case 'cell': case 'closed': case 'rowBytes': case 'measure': case 'stats': case 'liveUpdated': case 'view': case 'viewClosed': case 'identity': case 'search': case 'profile': case 'distinct': case 'combined': {
+      case 'window': case 'cell': case 'closed': case 'rowBytes': case 'measure': case 'stats': case 'liveUpdated': case 'view': case 'viewClosed': case 'identity': case 'search': case 'profile': case 'selectionStats': case 'distinct': case 'combined': {
         const pending = this.pending.get(message.id)
         this.pending.delete(message.id)
         pending?.resolve(message)

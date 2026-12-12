@@ -577,7 +577,7 @@ describe('the results layout toggle', () => {
 
 describe('the Tabs layout in a short pane', () => {
   it('keep both rows of tabs while the grid has room for its header and two rows, then one row, then none', () => {
-    const need = g.headerHeight + 2 * g.rowHeight + 10 + g.stackBorder
+    const need = g.headerHeight + 2 * g.rowHeight + 10 + g.selectionSummaryHeight + g.stackBorder
     expect(tabsFold(0, 10)).toBeUndefined()
     expect(tabsFold(g.resultTabsHeight + g.viewTabsHeight + need, 10)).toBeUndefined()
     expect(tabsFold(g.resultTabsHeight + g.viewTabsHeight + need - 1, 10)).toBe('one')

@@ -1,6 +1,6 @@
 // Messages between the UI thread (ResultClient) and the results worker. The worker also owns the results port to main
 // (src/shared/ipc/port-messages.ts).
-import type { BackendStatus, DiffLayout, DiffMatch, IdentityBy, PivotValueSpec, QueryEvent, ResolvedViewFilter, ResultsCombineResult, ResultsDiffResult, ResultsDiffSeekResult, ResultsDistinctCloseResult, ResultsDistinctReadParams, ResultsDistinctReadResult, ResultsDistinctResult, ResultsDistinctTickParams, ResultsDistinctTickResult, ResultsFindRowsResult, ResultsIdentifyResult, ResultsPivotResult, ResultsProfileResult, ResultsRowIdsResult, ResultsSearchResult, ViewFilter, ViewSortKey, WireKind } from '../../../shared/contracts'
+import type { BackendStatus, CopyPart, DiffLayout, DiffMatch, IdentityBy, PivotValueSpec, QueryEvent, ResolvedViewFilter, ResultColumn, ResultsCombineResult, ResultsDiffResult, ResultsDiffSeekResult, ResultsDistinctCloseResult, ResultsDistinctReadParams, ResultsDistinctReadResult, ResultsDistinctResult, ResultsDistinctTickParams, ResultsDistinctTickResult, ResultsFindRowsResult, ResultsIdentifyResult, ResultsPivotResult, ResultsProfileResult, ResultsRowIdsResult, ResultsSearchResult, ResultsSelectionStatsResult, ViewFilter, ViewSortKey, WireKind } from '../../../shared/contracts'
 import type { MemoryFeature, MemoryReport, OperationPhase } from '../../../shared/ipc/port-messages'
 import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
 import type { LiveEnd, LiveEvent, LiveSubscribeParams, LiveUpdateParams, LiveUpdateResult } from '../../../shared/live/schema'
@@ -96,6 +96,8 @@ export type WorkerRequest =
   | { readonly type: 'search'; readonly id: number; readonly key: ResultKey; readonly text: string; readonly fromRow: number; readonly maxMatches: number; readonly backward: boolean }
   /** A column profile (results.profile) of `key`'s rows, through its view when it names one; `cancel` with the same id stops it. */
   | { readonly type: 'profile'; readonly id: number; readonly key: ResultKey; readonly columns: readonly number[] }
+  /** Live selection summary: computes synchronously on cached worker pages when <= fastMaxCells, else delegates to backend `results.selectionStats`. */
+  | { readonly type: 'selectionStats'; readonly id: number; readonly key: ResultKey; readonly columns: readonly Pick<ResultColumn, 'dataType' | 'collation' | 'sortKind' | 'role'>[]; readonly rowsAvailable: number; readonly parts: readonly CopyPart[]; readonly transposed?: boolean; readonly maxScanCells?: number }
   /** A distinct snapshot's request (results.distinct and its windows, ticks and close), relayed to main as it is: a
    *  snapshot of `key`'s rows, through its view when it names one; `cancel` with the same id stops building it or a read. */
   | { readonly type: 'distinct'; readonly id: number; readonly key: ResultKey; readonly request: DistinctRequest }
@@ -127,6 +129,7 @@ export type WorkerResponse =
   | { readonly type: 'identity'; readonly id: number; readonly result: ResultsIdentifyResult | ResultsRowIdsResult | ResultsFindRowsResult | ResultsDiffResult | ResultsPivotResult | ResultsDiffSeekResult }
   | { readonly type: 'search'; readonly id: number; readonly result: ResultsSearchResult }
   | { readonly type: 'profile'; readonly id: number; readonly result: ResultsProfileResult }
+  | { readonly type: 'selectionStats'; readonly id: number; readonly result: ResultsSelectionStatsResult }
   | { readonly type: 'distinct'; readonly id: number; readonly result: DistinctAnswer }
   | { readonly type: 'error'; readonly id: number; readonly code: ErrorCode; readonly message: string }
   | { readonly type: 'query'; readonly queryId: string; readonly event: QueryEvent }

@@ -37,7 +37,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "system.health", "connections.connect", "connections.databases", "connections.changePassword", "connections.discover", "connections.preview", "connections.disconnect",
         "connections.identity",
         "databases.list", "tables.columns", "query.execute", "query.executeMulti", "query.parse", "query.cancel", "query.session.close", "query.session.state", "query.transactionAction",
-        "results.visibility", "results.read", "results.close", "results.rowBytes", "results.view", "results.viewClose", "results.identify", "results.rowIds", "results.findRows", "results.diff", "results.search", "results.profile", "results.pivot", "results.combine", "explorer.children", "explorer.peek", "explorer.peekDependencies", "explorer.peekDefinition", "explorer.dependencies", "explorer.index", "explorer.indexStatus", "explorer.search", "explorer.search.more", "explorer.search.close", "results.copy", "results.export",
+        "results.visibility", "results.read", "results.close", "results.rowBytes", "results.view", "results.viewClose", "results.identify", "results.rowIds", "results.findRows", "results.diff", "results.search", "results.profile", "results.selectionStats", "results.pivot", "results.combine", "explorer.children", "explorer.peek", "explorer.peekDependencies", "explorer.peekDefinition", "explorer.dependencies", "explorer.index", "explorer.indexStatus", "explorer.search", "explorer.search.more", "explorer.search.close", "results.copy", "results.export",
         "results.setMemoryLimit", "results.distinct", "results.distinctRead", "results.distinctTick", "results.distinctClose",
         "scripting.script", "actions.describe", "actions.script", "actions.execute",
         "entra.cache.clear", "live.subscribe", "live.update", "activity.details", "activity.kill",
@@ -615,7 +615,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     public RequestLane LaneOf(string method) => method switch
     {
         "query.execute" or "query.executeMulti" or "query.parse" or "plans.estimate" or "results.remoteQuery" or "query.attach" => RequestLane.Query,
-        "results.read" or "results.copy" or "results.export" or "results.view" or "results.identify" or "results.findRows" or "results.diff" or "results.search" or "results.profile" or "results.pivot" or "results.combine" or "results.distinct" or "results.distinctRead" or "results.distinctTick" or "results.diffSeek" => RequestLane.Results,
+        "results.read" or "results.copy" or "results.export" or "results.view" or "results.identify" or "results.findRows" or "results.diff" or "results.search" or "results.profile" or "results.selectionStats" or "results.pivot" or "results.combine" or "results.distinct" or "results.distinctRead" or "results.distinctTick" or "results.diffSeek" => RequestLane.Results,
         "explorer.children" or "explorer.peek" or "explorer.peekDependencies" or "explorer.peekDefinition" or "explorer.dependencies" or "explorer.index" or "explorer.indexStatus" or "explorer.search" or "explorer.search.more" or "agent.profile" => RequestLane.Explorer,
         "actions.execute" => RequestLane.Actions,
         "ssis.describe" or "ssis.execute" or "ssis.catalogSetup" or "ssis.execution" or "ssis.packageRuns" => RequestLane.Ssis,
@@ -789,6 +789,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "results.diffSeek" => await DiffSeekAsync(Read<ResultsDiffSeekArgs>(parameters, json), Token(context)),
         "results.search" => await SearchAsync(Read<ResultsSearchArgs>(parameters, json), Token(context)),
         "results.profile" => await ProfileAsync(Read<ResultsProfileArgs>(parameters, json), context),
+        "results.selectionStats" => await SelectionStatsAsync(Read<ResultsSelectionStatsArgs>(parameters, json), context),
         "results.pivot" => await PivotAsync(Read<ResultsPivotArgs>(parameters, json), context),
         "results.combine" => await CombineAsync(Read<ResultsCombineArgs>(parameters, json), context),
         "results.distinct" => await DistinctAsync(Read<ResultsDistinctArgs>(parameters, json), context),
@@ -2852,6 +2853,68 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             }
             finally { store.Return(set.Budget, working + charges.Extra); }
         }
+    }
+
+    /// <summary>results.selectionStats: live Excel-style summary over 1 to 64 selection parts of a stored result or view,
+    /// computed off the frame loop within a 500 ms wall-clock budget and working memory reservation.</summary>
+    private async Task<ResultsSelectionStatsResult> SelectionStatsAsync(ResultsSelectionStatsArgs args, RequestContext? context)
+    {
+        var token = Token(context);
+        var maxScanCells = args.MaxScanCells ?? SelectionStats.DefaultMaxScanCells;
+        if (args.ResultId == 0 || args.ViewId == 0 || args.Parts is not { Length: >= 1 and <= SelectionStats.MaxParts }
+            || maxScanCells is <= 0 or > SelectionStats.DefaultMaxScanCells)
+            throw new RequestException("INVALID_PARAMS", "Selection summary requires 1 to 64 valid selection parts.");
+        var set = Stored(store.Find(args.ResultId) ?? throw Unavailable(args.ResultId));
+        static bool ValidRanges(long[][]? ranges, long max)
+        {
+            if (ranges is not { Length: >= 1 and <= SelectionStats.MaxParts }) return false;
+            long prev = -1;
+            foreach (var r in ranges)
+            {
+                if (r is not [>= 0, _] || r[0] > r[1] || r[1] > max || r[0] <= prev) return false;
+                prev = r[1];
+            }
+            return true;
+        }
+        static bool ValidColRanges(int[][]? ranges, int max)
+        {
+            if (ranges is not { Length: >= 1 and <= SelectionStats.MaxParts }) return false;
+            var prev = -1;
+            foreach (var r in ranges)
+            {
+                if (r is not [>= 0, _] || r[0] > r[1] || r[1] > max || r[0] <= prev) return false;
+                prev = r[1];
+            }
+            return true;
+        }
+        var maxCol = set.Columns.Count - 1;
+        if (maxCol < 0) return new ResultsSelectionStatsResult(0, 0, 0, 0, true, 0);
+        foreach (var part in args.Parts)
+        {
+            if (!ValidRanges(part.Rows, 9_007_199_254_740_991L) || !ValidColRanges(part.Columns, maxCol))
+                throw new RequestException("INVALID_PARAMS", "Selection parts must hold ascending, disjoint row and column ranges.");
+        }
+        var view = args.ViewId is { } viewId ? FindView(args.ResultId, viewId) : null;
+        using var pin = set.Pin();
+        var revision = set.Revision;
+        var pages = set.SealedSnapshot();
+        const string tooLarge = "There is not enough result memory to summarize this selection. Close other results and try again.";
+        var working = SelectionStats.WorkingBytes(args.Parts.Length);
+        if (!store.TryReserveWork(set.Budget, working)) throw TooLarge(tooLarge);
+        var steps = new WorkSteps(store, set.Budget);
+        try
+        {
+            var result = await UntilReleased(work => SelectionStats.Compute(set, pages, view, args.Parts, args.Transposed, maxScanCells, steps.TryReserve, work), token, set);
+            if (set.IsReleased) throw Unavailable(args.ResultId);
+            if (set.Revision != revision || set.IsRemote) throw RemoteRefused();
+            if (view is not null && !store.HasView(view)) throw ViewClosed();
+            return result;
+        }
+        catch (SelectionStats.SelectionStatsTooLargeException)
+        {
+            throw steps.LowMemory ? new RequestException("TOO_LARGE", LowMemory) : TooLarge(tooLarge);
+        }
+        finally { store.Return(set.Budget, working + steps.Held); }
     }
 
     /// <summary>results.distinct: keeps a column's distinct values with their counts (ViewSorter.DistinctValues) over a

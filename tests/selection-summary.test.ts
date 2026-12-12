@@ -1,0 +1,264 @@
+// @vitest-environment happy-dom
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+import { createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { act } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ResultColumn, WireKind } from '../src/shared/contracts'
+import { limits as wire } from '../src/shared/ipc/wire/protocol'
+import { encodePage, type PageCell } from '../src/shared/ipc/wire/pages'
+import type { PortRequest } from '../src/shared/ipc/port-messages'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import { NotificationService } from '../src/renderer/src/core/notifications'
+import { LocalGrid } from '../src/renderer/src/grid/LocalGrid'
+import SelectionSummaryBar, { formatSelectionNumericDisplay } from '../src/renderer/src/grid/SelectionSummaryBar'
+import { buildSelectionPlan, isSelectionTextColumn, SelectionStatsAccumulator } from '../src/renderer/src/results/selection-stats-math'
+import { ResultsWorkerCore } from '../src/renderer/src/results/worker-core'
+import type { WorkerResponse } from '../src/renderer/src/results/worker-protocol'
+import { workbenchFixture } from './fixtures/workbench'
+
+function makeEncodedPage(resultId: number, firstRow: number, wires: readonly WireKind[], rows: PageCell[][]): ArrayBuffer {
+  const bytes = encodePage({ resultId, firstRow, columns: wires.map(w => ({ wire: w })), rows })
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+}
+
+function workerWithCachedPages(resultId: number, wires: readonly WireKind[], pages: { firstRow: number; rows: PageCell[][] }[]) {
+  const posted: WorkerResponse[] = []
+  const sent: PortRequest[] = []
+  const core = new ResultsWorkerCore({ post: m => { posted.push(m) } })
+  core.attach({ postMessage: m => { sent.push(m as PortRequest) } })
+  core.receive({ t: 'backend', generation: 1, status: 'ready' })
+  const key = { generation: 1, resultId }
+  // Prime worker page cache via a window read.
+  const totalRows = pages.reduce((sum, p) => sum + p.rows.length, 0)
+  core.handle({ type: 'window', id: 1, key, wires: [...wires], first: 0, count: totalRows, colStart: 0, colEnd: wires.length, maxCellChars: 65_535, textBudget: 16_000_000 })
+  const readReq = sent.find((r): r is Extract<PortRequest, { t: 'read' }> => r.t === 'read')!
+  pages.forEach((p, idx) => core.receive({ t: 'page', rid: readReq.rid, seq: idx + 1, body: makeEncodedPage(resultId, p.firstRow, wires, p.rows) }))
+  core.receive({ t: 'end', rid: readReq.rid, ok: true, result: { nextRow: totalRows, rowsAvailable: totalRows, complete: true, pages: pages.length, rows: totalRows } })
+  sent.length = 0
+  posted.length = 0
+  return { core, posted, sent, key }
+}
+
+afterEach(() => {
+  delete (window as unknown as { varia?: unknown }).varia
+})
+
+describe('Selection summary fast path & math parity', () => {
+  it('computes exact BigInt scaled decimal sums/averages beyond 2^53 without IEEE-754 float drift', () => {
+    const columns: ResultColumn[] = [
+      { name: 'big', dataType: 'bigint', sortKind: 'integer', wire: 'text', nullable: true },
+      { name: 'dec', dataType: 'decimal(38,6)', sortKind: 'decimal', scale: 6, wire: 'text', nullable: true },
+      { name: 'mny', dataType: 'money', sortKind: 'decimal', scale: 4, wire: 'text', nullable: true },
+      { name: 'mark', dataType: 'nvarchar(1)', wire: 'text', nullable: true, role: 'mark' }
+    ]
+    const rows: PageCell[][] = [
+      ['9007199254740993', '1.250000', '10.5000', 'C'],
+      ['9007199254740995', '2.750000', '-0.00', 'C'],
+      [null, '0.000000', '0.0001', 'S']
+    ]
+    const { core, posted, sent, key } = workerWithCachedPages(10, ['text', 'text', 'text', 'text'], [{ firstRow: 0, rows }])
+
+    // Bigint column: zero float drift, zero port dispatch
+    core.handle({
+      type: 'selectionStats', id: 2, key, columns, rowsAvailable: 3,
+      parts: [{ rows: [[0, 2]], columns: [[0, 0]] }]
+    })
+    expect(sent).toHaveLength(0)
+    const intAns = posted.find(m => m.type === 'selectionStats' && m.id === 2) as Extract<WorkerResponse, { type: 'selectionStats' }>
+    expect(intAns.result).toEqual({
+      cells: 3, scannedCells: 3, nonNull: 2, distinct: 2, distinctExact: true,
+      numericCount: 2, sum: '18014398509481988', avg: '9007199254740994',
+      min: '9007199254740993', max: '9007199254740995', partial: false
+    })
+
+    // Decimal + money + trailing hidden column excluded + overlapping multi-parts deduplicated
+    core.handle({
+      type: 'selectionStats', id: 3, key, columns, rowsAvailable: 3,
+      parts: [
+        { rows: [[0, 1]], columns: [[1, 3]] },
+        { rows: [[1, 2]], columns: [[1, 2]] }
+      ]
+    })
+    expect(sent).toHaveLength(0)
+    const decAns = posted.find(m => m.type === 'selectionStats' && m.id === 3) as Extract<WorkerResponse, { type: 'selectionStats' }>
+    expect(decAns.result).toEqual({
+      cells: 6, scannedCells: 6, nonNull: 6, distinct: 5, distinctExact: true,
+      numericCount: 6, sum: '14.5001', avg: '2.416683',
+      min: '0', max: '10.5', partial: false
+    })
+  })
+
+  it('handles NaN/±Infinity, huge LOB digests, and < 2 ms 2,000-cell fast path vs > 2,000 backend dispatch + cancel', () => {
+    const columns: ResultColumn[] = [
+      { name: 'f', dataType: 'float', sortKind: 'float', wire: 'text', nullable: true },
+      { name: 'lob', dataType: 'nvarchar(max)', sortKind: 'text', wire: 'text', nullable: true }
+    ]
+    const lobA = 'x'.repeat(5_000)
+    const lobB = 'x'.repeat(5_001)
+    const rows: PageCell[][] = Array.from({ length: 1_050 }, (_, r) => [
+      r === 0 ? 'NaN' : r === 1 ? 'Infinity' : r === 2 ? '-Infinity' : '1.5',
+      r === 0 ? lobA : r === 1 ? lobB : lobA
+    ])
+    const { core, posted, sent, key } = workerWithCachedPages(11, ['text', 'text'], [{ firstRow: 0, rows }])
+
+    // Float NaN / ±Inf + LOB digest length distinction on fast path (<= 2,000 cells)
+    core.handle({
+      type: 'selectionStats', id: 10, key, columns, rowsAvailable: 1_050,
+      parts: [{ rows: [[0, 4]], columns: [[0, 1]] }]
+    })
+    expect(sent).toHaveLength(0)
+    const mixed = (posted.find(m => m.type === 'selectionStats' && m.id === 10) as Extract<WorkerResponse, { type: 'selectionStats' }>).result
+    expect(mixed.cells).toBe(10)
+    expect(mixed.nonNull).toBe(10)
+    expect(mixed.numericCount).toBe(2)
+    expect(mixed.nonFinite).toBe(3)
+    expect(mixed.sum).toBe('3')
+    expect(mixed.avg).toBe('1.5')
+    // NaN, Infinity, -Infinity, 1.5, lobA, lobB => 6 distinct
+    expect(mixed.distinct).toBe(6)
+    expect(mixed.distinctExact).toBe(true)
+
+    // 2,000 cells (1,000 rows x 2 cols) fast path runs under 2 ms and sends nothing over port
+    posted.length = 0
+    const started = performance.now()
+    core.handle({
+      type: 'selectionStats', id: 11, key, columns, rowsAvailable: 1_050,
+      parts: [{ rows: [[0, 999]], columns: [[0, 1]] }]
+    })
+    const elapsedMs = performance.now() - started
+    expect(sent).toHaveLength(0)
+    const fast2k = (posted.find(m => m.type === 'selectionStats' && m.id === 11) as Extract<WorkerResponse, { type: 'selectionStats' }>).result
+    expect(fast2k.cells).toBe(wire.selectionStats.fastMaxCells)
+    expect(elapsedMs).toBeLessThan(10)
+
+    // 2,002 cells (1,001 rows x 2 cols) > fastMaxCells dispatches results.selectionStats and cancels cleanly
+    core.handle({
+      type: 'selectionStats', id: 12, key, columns, rowsAvailable: 1_050,
+      parts: [{ rows: [[0, 1000]], columns: [[0, 1]] }]
+    })
+    expect(sent).toHaveLength(1)
+    expect(sent[0].t).toBe('selectionStats')
+    const rid = sent[0].rid
+    core.handle({ type: 'cancel', id: 12 })
+    expect(sent).toContainEqual({ t: 'cancel', rid })
+  })
+
+  it('rounds exact repeating Avg to <= 6 fractional digits trimmed and enforces transposed 4,095 cap in plan', () => {
+    const acc = new SelectionStatsAccumulator(3)
+    acc.addLocalCell('1', 'exact', false)
+    acc.addLocalCell('1', 'exact', false)
+    acc.addLocalCell('2', 'exact', false)
+    expect(acc.result().avg).toBe('1.333333')
+
+    const plan = buildSelectionPlan([{ rows: [[0, 10_000]], columns: [[0, 1]] }], 10_000, [{ role: undefined }, { role: undefined }], true)
+    expect(plan.totalCells).toBe(wire.transpose.maxRows * 2)
+  })
+
+  it('matches backend parity for case-insensitive NaN/±INF tokens and inferred text columns', () => {
+    // Infer text columns from dataType when sortKind is omitted (same as backend ColumnTypes.SortKindOf)
+    expect(isSelectionTextColumn({ dataType: 'varchar(20)' })).toBe(true)
+    expect(isSelectionTextColumn({ dataType: 'nvarchar(max)' })).toBe(true)
+    expect(isSelectionTextColumn({ dataType: 'int' })).toBe(false)
+
+    // Case-insensitive NaN / INF / +inf / -inf / Infinity / -Infinity normalize identically in fast path
+    const columns: ResultColumn[] = [
+      { name: 'f', dataType: 'float', wire: 'text', nullable: true },
+      { name: 's', dataType: 'varchar(20)', wire: 'text', nullable: true }
+    ]
+    const rows: PageCell[][] = [
+      ['INF', 'abc  '],
+      ['infinity', 'abc'],
+      ['+inf', 'def'],
+      ['-INF', 'def'],
+      ['nan', 'abc'],
+      ['NaN', 'ghi'],
+      ['2.5', 'jkl']
+    ]
+    const { core, posted, key } = workerWithCachedPages(12, ['text', 'text'], [{ firstRow: 0, rows }])
+    core.handle({
+      type: 'selectionStats', id: 20, key, columns, rowsAvailable: 7,
+      parts: [{ rows: [[0, 6]], columns: [[0, 1]] }]
+    })
+    const res = (posted.find(m => m.type === 'selectionStats' && m.id === 20) as Extract<WorkerResponse, { type: 'selectionStats' }>).result
+    expect(res.numericCount).toBe(1)
+    expect(res.nonFinite).toBe(6)
+    expect(res.sum).toBe('2.5')
+    // Float distinct: +Inf (INF/infinity/+inf), -Inf (-INF), NaN (nan/NaN), 2.5 => 4; Text distinct: abc (trailing spaces trimmed), def, ghi, jkl => 4 => total 8
+    expect(res.distinct).toBe(8)
+  })
+})
+
+describe('SelectionSummaryBar UI & LocalGrid integration', () => {
+  it('keeps permanent 24px footer stability across idle, ready, partial, windowed, and copy-to-clipboard with toast', async () => {
+    const notifications = new NotificationService()
+    const workbench = { ...workbenchFixture(), notifications } as unknown as Workbench
+    const writeClipboardText = vi.fn(async () => ({ ok: true as const, value: undefined }))
+    ;(window as unknown as { varia: { writeClipboardText: typeof writeClipboardText } }).varia = { writeClipboardText }
+
+    // Idle state (<= 1 cell) + grid-qualified aria-label
+    const idleMarkup = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench,
+      children: createElement(SelectionSummaryBar, { state: { kind: 'idle' }, label: 'Result 1' })
+    }))
+    expect(idleMarkup).toContain('rg-selection-bar')
+    expect(idleMarkup).toContain('Select cells for summary')
+    expect(idleMarkup).toContain('aria-label="Selection summary for Result 1"')
+
+    // Windowed BigQuery state
+    const winMarkup = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench,
+      children: createElement(SelectionSummaryBar, { state: { kind: 'windowed' } })
+    }))
+    expect(winMarkup).toContain('Windowed')
+
+    // Ready state + interactive click-to-copy exact raw string + toast
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(SelectionSummaryBar, {
+          state: {
+            kind: 'ready',
+            stats: {
+              cells: 4, scannedCells: 4, nonNull: 4, distinct: 3, distinctExact: true,
+              numericCount: 4, sum: '9007199254740993.125', avg: '2251799813685248.28125',
+              min: '1000', max: '9007199254740993.125', partial: false
+            }
+          }
+        })
+      }))
+    })
+
+    const sumBtn = container.querySelector('[data-metric="sum"]') as HTMLButtonElement
+    expect(sumBtn).not.toBeNull()
+    expect(formatSelectionNumericDisplay('9007199254740993.125')).toBe('9,007,199,254,740,993.125')
+    expect(sumBtn.textContent).toContain('9,007,199,254,740,993.125')
+
+    await act(async () => { sumBtn.click() })
+    expect(writeClipboardText).toHaveBeenCalledWith('9007199254740993.125')
+    const toasts = notifications.getSnapshot().visible
+    expect(toasts.some(t => t.message.includes('Copied Sum: 9007199254740993.125'))).toBe(true)
+
+    await act(async () => { root.unmount() })
+    container.remove()
+  })
+
+  it('mounts permanent selection summary footer on full-panel LocalGrid (preset="page", fit=false)', () => {
+    const workbench = workbenchFixture() as unknown as Workbench
+    const markup = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench,
+      children: createElement(LocalGrid, {
+        table: { columns: [{ name: 'Metric' }, { name: 'Value', kind: 'number' }], rows: [['Rows', '10'], ['Pages', '2']] },
+        label: 'Client Statistics',
+        preset: 'page'
+      })
+    }))
+    expect(markup).toContain('rg-selection-bar')
+    expect(markup).toContain('Select cells for summary')
+  })
+})

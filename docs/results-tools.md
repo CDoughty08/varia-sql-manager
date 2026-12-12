@@ -582,3 +582,11 @@ focuses the query at that line, allowing for selection and `GO` batch offsets. E
 re-executing replaces it. Copying Messages copies only text. Procedure-relative errors and batches that can run nested
 SQL have no link (SQL Server may report a nested line); errors without a location, cancellation and connection failures
 stay plain messages.
+
+## Live selection summary bar
+
+Mounted result grids and full-panel local grids keep a permanent 24 px footer strip (`Select cells for summary` when at most one cell is selected) so selecting cells never shifts the grid height:
+
+- **Live metrics:** Selecting two or more cells displays right-aligned chips for **Cells**, **Non-NULL**, and **Distinct**, plus **Sum**, **Avg**, **Min**, and **Max** when numeric cells are included (plus **Non-finite** if `NaN` or `±Infinity` values are present).
+- **Exact precision & fast path:** Selections up to 2,000 cells on cached worker pages compute instantly in the results worker using exact `BigInt` scaled decimal arithmetic; larger selections run cancellably in the backend with matching `BigInteger` precision within a 500 ms / 1,000,000-cell scan budget. Windowed BigQuery selections past cached pages display **Windowed**.
+- **Click to copy:** Clicking any metric chip copies its exact raw value (no grouping commas) to the clipboard and shows a transient toast confirmation.

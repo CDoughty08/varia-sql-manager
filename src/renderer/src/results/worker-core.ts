@@ -2,15 +2,16 @@
 // from main through the results port, validates and caches them (decodePage), and answers the UI's windows and cells
 // with display text decoded only for the cells asked for. It also relays live subscriptions between the page and main
 // without decoding anything, and grants each live event's bytes back only once the page says it applied the event.
-import type { BackendStatus, ResultsCloseResult, ResultsCombineResult, ResultsDiffResult, ResultsDiffSeekResult, ResultsFindRowsResult, ResultsIdentifyResult, ResultsPivotResult, ResultsProfileResult, ResultsRowBytesResult, ResultsRowIdsResult, ResultsSearchResult, ResultsViewCloseResult, ResultsViewResult, WireKind } from '../../../shared/contracts'
+import type { BackendStatus, ResultsCloseResult, ResultsCombineResult, ResultsDiffResult, ResultsDiffSeekResult, ResultsFindRowsResult, ResultsIdentifyResult, ResultsPivotResult, ResultsProfileResult, ResultsRowBytesResult, ResultsRowIdsResult, ResultsSearchResult, ResultsSelectionStatsResult, ResultsViewCloseResult, ResultsViewResult, WireKind } from '../../../shared/contracts'
 import type { OperationPhase, PortEndResult, PortMessage, PortRequest } from '../../../shared/ipc/port-messages'
 import { decodePage, pageMemoryBytes, PageFormatError, type PageView } from '../../../shared/ipc/wire/pages'
-import { CELL_ERROR, CELL_NULL, cellFlags, cellSlice, cellText, displayText, runSlice, textRun, type TextRun } from '../../../shared/ipc/wire/cells'
+import { CELL_ERROR, CELL_NULL, CELL_TRUNCATED, cellFlags, cellSlice, cellText, displayText, runSlice, textRun, type TextRun } from '../../../shared/ipc/wire/cells'
 import { limits as wire, type ErrorCode } from '../../../shared/ipc/wire/protocol'
 import type { LiveEnd, LiveEvent, LiveUpdateResult } from '../../../shared/live/schema'
 import { gridLimits as g } from '../grid/constants'
 import { displayColumns } from '../grid/measure'
 import { formatJson, formatXml } from './doc-format'
+import { buildSelectionPlan, classifySelectionNumeric, isSelectionTextColumn, SelectionStatsAccumulator } from './selection-stats-math'
 import { FLAG_CAPPED, FLAG_OVER_BUDGET, type DistinctAnswer, type MeasureRequest, type ResultKey, type ValueFormat, type WindowRequest, type WorkerRequest, type WorkerResponse } from './worker-protocol'
 
 /** The parts of a MessagePort the core uses. */
@@ -108,6 +109,8 @@ export class ResultsWorkerCore {
   private readonly searches = new Map<number, number>()
   /** results.profile requests in flight: the page's id by rid. */
   private readonly profiles = new Map<number, number>()
+  /** results.selectionStats requests in flight: the page's id by rid. */
+  private readonly selectionStatsMap = new Map<number, number>()
   /** Distinct snapshot requests in flight (results.distinct and its windows, ticks and close): the page's id by rid. */
   private readonly distincts = new Map<number, number>()
   /** results.viewClose requests in flight: the page's id by rid. */
@@ -157,7 +160,7 @@ export class ResultsWorkerCore {
       for (const read of this.reads.values()) read.cancelled = true
       this.reads.clear()
       // Main drops answers meant for the old port, so requests asked on it would never settle.
-      for (const requests of [this.closes, this.sizes, this.viewCloses, this.profiles, this.distincts, this.searches, this.identities]) for (const [rid, id] of [...requests]) {
+      for (const requests of [this.closes, this.sizes, this.viewCloses, this.profiles, this.selectionStatsMap, this.distincts, this.searches, this.identities]) for (const [rid, id] of [...requests]) {
         requests.delete(rid)
         this.error(id, 'PORT_CLOSED', portClosed)
       }
@@ -190,6 +193,7 @@ export class ResultsWorkerCore {
       case 'identity': return this.identity(request)
       case 'search': return this.search(request)
       case 'profile': return this.profile(request)
+      case 'selectionStats': return this.selectionStats(request)
       case 'distinct': return this.distinct(request)
       case 'measure': return this.measure(request)
       case 'stats': this.post({ type: 'stats', id: request.id, bytes: this.cacheBytes, pages: this.cache.size, ...this.cacheShape() }); return
@@ -232,7 +236,7 @@ export class ResultsWorkerCore {
   /** The next port rid, skipping those still in use (a live stream may outlive 2^31 reads). */
   private allocate(): number {
     let rid = this.nextRid
-    while (this.reads.has(rid) || this.closes.has(rid) || this.sizes.has(rid) || this.profiles.has(rid) || this.distincts.has(rid) || this.searches.has(rid) || this.sorts.has(rid) || this.viewCloses.has(rid) || this.identities.has(rid) || this.combines.has(rid) || this.orphanCloses.has(rid) || this.lives.has(rid) || this.updates.has(rid)) rid = rid >= 2 ** 31 - 1 ? 1 : rid + 1
+    while (this.reads.has(rid) || this.closes.has(rid) || this.sizes.has(rid) || this.profiles.has(rid) || this.selectionStatsMap.has(rid) || this.distincts.has(rid) || this.searches.has(rid) || this.sorts.has(rid) || this.viewCloses.has(rid) || this.identities.has(rid) || this.combines.has(rid) || this.orphanCloses.has(rid) || this.lives.has(rid) || this.updates.has(rid)) rid = rid >= 2 ** 31 - 1 ? 1 : rid + 1
     this.nextRid = rid >= 2 ** 31 - 1 ? 1 : rid + 1
     return rid
   }
@@ -372,6 +376,9 @@ export class ResultsWorkerCore {
       // Main answers the cancelled profile (CANCELLED), which settles the page's request.
       if (profile === id) return this.send({ t: 'cancel', rid })
     }
+    for (const [rid, statsId] of this.selectionStatsMap) {
+      if (statsId === id) return this.send({ t: 'cancel', rid })
+    }
     for (const [rid, distinct] of this.distincts) {
       // Main answers the cancelled request (CANCELLED), which settles the page's request.
       if (distinct === id) return this.send({ t: 'cancel', rid })
@@ -463,6 +470,70 @@ export class ResultsWorkerCore {
     this.profiles.set(rid, request.id)
     const { generation, resultId, view } = request.key
     this.send({ t: 'profile', rid, generation, resultId, columns: [...request.columns], ...(view === undefined ? {} : { viewId: view }) })
+  }
+
+  private selectionStats(request: Extract<WorkerRequest, { type: 'selectionStats' }>): void {
+    const plan = buildSelectionPlan(request.parts, request.rowsAvailable, request.columns, !!request.transposed)
+    if (plan.totalCells === 0) {
+      this.post({ type: 'selectionStats', id: request.id, result: { cells: 0, scannedCells: 0, nonNull: 0, distinct: 0, distinctExact: true, numericCount: 0, partial: false } })
+      return
+    }
+    const resultKey = resultOf(request.key)
+    if (plan.totalCells <= wire.selectionStats.fastMaxCells && plan.slabs.every(slab => this.missing(resultKey, slab.first, slab.last + 1).length === 0)) {
+      const fast = this.computeFastSelectionStats(resultKey, request.columns, plan)
+      if (fast) {
+        this.post({ type: 'selectionStats', id: request.id, result: fast })
+        return
+      }
+    }
+    if (!this.port) return this.error(request.id, 'PORT_CLOSED', portClosed)
+    if (this.stale(request.key)) return this.error(request.id, 'RESULT_UNAVAILABLE', resultUnavailable)
+    const rid = this.allocate()
+    this.selectionStatsMap.set(rid, request.id)
+    const { generation, resultId, view } = request.key
+    this.send({
+      t: 'selectionStats', rid, generation, resultId,
+      parts: request.parts.map(part => ({
+        rows: part.rows.map(([first, last]) => [first, last] as [number, number]),
+        columns: part.columns.map(([first, last]) => [first, last] as [number, number])
+      })),
+      ...(view === undefined ? {} : { viewId: view }),
+      ...(request.transposed ? { transposed: true } : {}),
+      ...(request.maxScanCells === undefined ? {} : { maxScanCells: request.maxScanCells })
+    })
+  }
+
+  private computeFastSelectionStats(
+    resultKey: string,
+    columns: Extract<WorkerRequest, { type: 'selectionStats' }>['columns'],
+    plan: ReturnType<typeof buildSelectionPlan>
+  ): ResultsSelectionStatsResult | undefined {
+    const acc = new SelectionStatsAccumulator(plan.totalCells)
+    const numKinds = columns.map(classifySelectionNumeric)
+    const textCols = columns.map(isSelectionTextColumn)
+    let page: CachedPage | undefined
+    for (const slab of plan.slabs) {
+      for (let row = slab.first; row <= slab.last; row++) {
+        if (!page || row < page.firstRow || row >= page.firstRow + page.rowCount) {
+          page = this.pageAt(resultKey, row)
+          if (!page) return undefined
+          this.touch(page)
+        }
+        const local = row - page.firstRow
+        for (let ci = 0; ci < slab.columns.length; ci++) {
+          const col = slab.columns[ci]
+          const flag = cellFlags(page.view, col, local)
+          if ((flag & (CELL_NULL | CELL_ERROR)) !== 0) {
+            acc.addNull()
+            continue
+          }
+          const chunk = page.view.columns[col]
+          const bytes = chunk.data.subarray(chunk.offsets[local], chunk.offsets[local + 1])
+          acc.addRawCellBytes(chunk.wire, bytes, numKinds[col], textCols[col], (flag & CELL_TRUNCATED) !== 0)
+        }
+      }
+    }
+    return acc.result()
   }
 
   private distinct(request: Extract<WorkerRequest, { type: 'distinct' }>): void {
@@ -730,6 +801,12 @@ export class ResultsWorkerCore {
       this.post({ type: 'profile', id: profile, result: result as ResultsProfileResult })
       return
     }
+    const statsId = this.selectionStatsMap.get(rid)
+    if (statsId !== undefined) {
+      this.selectionStatsMap.delete(rid)
+      this.post({ type: 'selectionStats', id: statsId, result: result as ResultsSelectionStatsResult })
+      return
+    }
     const distinct = this.distincts.get(rid)
     if (distinct !== undefined) {
       this.distincts.delete(rid)
@@ -821,6 +898,11 @@ export class ResultsWorkerCore {
     if (profile !== undefined) {
       this.profiles.delete(rid)
       return this.error(profile, code, message)
+    }
+    const statsId = this.selectionStatsMap.get(rid)
+    if (statsId !== undefined) {
+      this.selectionStatsMap.delete(rid)
+      return this.error(statsId, code, message)
     }
     const distinct = this.distincts.get(rid)
     if (distinct !== undefined) {

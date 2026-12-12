@@ -9,6 +9,10 @@
 - **Live open-transaction indicator (`TXN` pill):** Query tabs now surface open transactions (`TXN (N) · MM:SS`) in the query bar and status bar using an out-of-band SQL Server DMV observer (without resetting `@@ROWCOUNT` or `@@ERROR`) and tracked BigQuery session transaction state. Click the pill to inspect `XACT_STATE()` lazily, commit one or all nesting levels, roll back (with 60 s rollback timeout), or copy `ROLLBACK TRANSACTION;`, with configurable idle reminders (`queryExecution.sqlServer.openTransactionWarningMinutes`) and Command Palette actions (`Commit Open Transaction`, `Roll Back Open Transaction`).
 - **Environment-aware safety guardrails and Read-Only tab mode:** New `Tools › Options › Query Execution › Safety & Guardrails` settings classify SQL Server and BigQuery statements before execution (`language.classifySafety`) and ask for confirmation according to each connection's Environment tag (`Production`, `Staging`, `Test`, `Development`, `None`, or custom rules), focusing Cancel by default on Production and exempting session-local `#temp` tables and `@table` variables. Each connection profile also supports **Open tabs read-only by default**, and query tabs offer a **Read-Only** lock button that enforces read-only execution in the backend (`query.execute` / `query.executeMulti`) while surfacing blocked statements via a non-shifting popover and editor markers.
 
+#### Results grid
+
+- **Live selection summary bar:** Mounted result grids and full-panel local grids now show a permanent 24 px footer strip with live `Cells`, `Non-NULL`, `Distinct`, `Sum`, `Avg`, `Min`, and `Max` chips whenever 2 or more cells are selected (`<= 2,000` cached cells in `< 2 ms` via exact `BigInt` scaled decimal math; larger selections cancellably via `results.selectionStats` in the backend; click any chip to copy its exact raw value).
+
 ### Fixes
 
 #### Workbench
