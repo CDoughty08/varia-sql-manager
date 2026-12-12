@@ -58,24 +58,129 @@ describe('bounded plan preparation', () => {
     expect(parse).toHaveBeenCalledTimes(1)
     cache.dispose()
   })
-  it('counts cancelled producers against the work limit until their backend parses settle', async () => {
-    const cache = new PlanPreparationCache(), controllers = Array.from({ length: preparationLimits.entries }, () => new AbortController())
+  it('keeps a submitted viewer parse cached when it finishes during a switch to XML', async () => {
+    const cache = new PlanPreparationCache(), input = source(), viewer = new AbortController()
     let finish!: (result: { ok: true; value: PlanDocument }) => void
     const pending = new Promise<{ ok: true; value: PlanDocument }>(resolve => { finish = resolve })
     const parse = vi.fn(() => pending)
-    const preparations = controllers.map((controller, index) => cache.prepare('tab', source(String(index)), parse, controller.signal))
-    const settled = Promise.allSettled(preparations)
-    await vi.waitFor(() => expect(parse).toHaveBeenCalledTimes(preparationLimits.entries))
-    cache.clear()
-    const extra = cache.prepare('tab', source('extra'), parse, signal())
-    const extraSettled = Promise.allSettled([extra])
-    // Release the held backend replies before asserting, so a failed check cannot leave promises behind.
+    const load = cache.load('tab', [input], parse, viewer.signal)
+    await vi.waitFor(() => expect(parse).toHaveBeenCalledOnce())
+    const cancelled = expect(load).rejects.toMatchObject({ name: 'AbortError' })
+    viewer.abort()
+    await cancelled
     finish({ ok: true, value: document })
-    const [result] = await extraSettled
-    expect(result.status).toBe('rejected')
-    if (result.status === 'rejected') expect(result.reason.message).toContain('already in progress')
-    await settled
-    expect(parse).toHaveBeenCalledTimes(preparationLimits.entries)
+    await vi.waitFor(() => expect(cache.stats.pending).toBe(0))
+    expect((await cache.load('tab', [input], parse, signal())).statements).toHaveLength(1)
+    expect(input.read).toHaveBeenCalledOnce()
+    expect(parse).toHaveBeenCalledOnce()
+    cache.dispose()
+  })
+  it('bounds active and queued sources, dropping obsolete reads but counting submitted parses until settlement', async () => {
+    const cache = new PlanPreparationCache(), inputs = Array.from({ length: preparationLimits.entries }, (_, i) => source(String(i)))
+    let finish!: (result: { ok: true; value: PlanDocument }) => void
+    const pending = new Promise<{ ok: true; value: PlanDocument }>(resolve => { finish = resolve })
+    const parse = vi.fn(() => pending)
+    const settled = Promise.allSettled(inputs.map(input => cache.prepare('tab', input, parse, signal())))
+    await expect(cache.prepare('extra', source(), parse, signal())).rejects.toThrow('already in progress')
+    expect(parse).toHaveBeenCalledTimes(2)
+    expect(cache.stats.pending).toBe(preparationLimits.entries)
+    cache.clear()
+    expect(cache.stats.pending).toBe(2)
+    const next = source('extra')
+    const replacement = cache.prepare('next', next, parse, signal())
+    await Promise.resolve()
+    expect(next.read).not.toHaveBeenCalled()
+    finish({ ok: true, value: document })
+    expect((await settled).every(result => result.status === 'rejected' && result.reason.name === 'AbortError')).toBe(true)
+    expect(inputs.filter(input => input.read.mock.calls.length)).toEqual(inputs.slice(0, 2))
+    expect((await replacement).document).toBe(document)
+    expect(parse).toHaveBeenCalledTimes(3)
+    expect(cache.stats.pending).toBe(0)
+    cache.dispose()
+  })
+  it('queues before XML reads, shares a waiting source and drops the budget of a departed viewer', async () => {
+    const cache = new PlanPreparationCache(), parse = parser()
+    let finish!: (xml: string) => void
+    const held = new Promise<string>(resolve => { finish = resolve })
+    const blocker = { ...source(), read: () => held }
+    const busy = ['a', 'b'].map(scope => cache.prepare(scope, blocker, parse, signal()))
+    const shared = source('shared'), left = new AbortController(), skipped = source('hidden')
+    const large = cache.prepare('tab', shared, parse, left.signal)
+    const small = cache.prepare('tab', shared, parse, signal(), 1)
+    const hidden = cache.prepare('tab', skipped, parse, left.signal)
+    const cancelled = Promise.allSettled([large, hidden])
+    const limited = expect(small).rejects.toThrow('combined input budget')
+    left.abort()
+    expect(shared.read).not.toHaveBeenCalled()
+    expect(cache.stats.pending).toBe(3)
+    finish('xml')
+    await limited
+    await Promise.all(busy)
+    expect((await cancelled).map(r => r.status)).toEqual(['rejected', 'rejected'])
+    expect(skipped.read).not.toHaveBeenCalled()
+    expect(shared.read).toHaveBeenCalledOnce()
+    expect(parse).toHaveBeenCalledTimes(2)
+    cache.dispose()
+  })
+  it('does not advance to another source after a queued document closes', async () => {
+    const cache = new PlanPreparationCache(), parse = parser()
+    let finish!: (xml: string) => void
+    const held = new Promise<string>(resolve => { finish = resolve })
+    const busy = ['a', 'b'].map(scope => cache.prepare(scope, { ...source(), read: () => held }, parse, signal()))
+    const inputs = [source('first'), source('second')]
+    const load = cache.load('old', inputs, parse, signal())
+    cache.close('old')
+    finish('xml')
+    await expect(load).rejects.toMatchObject({ name: 'AbortError' })
+    await Promise.all(busy)
+    for (const input of inputs) expect(input.read).not.toHaveBeenCalled()
+    expect(parse).toHaveBeenCalledTimes(2)
+    cache.dispose()
+  })
+  it.each(['close', 'clear', 'release', 'edit', 'other'])('checks invalidation after a warm cache hit on %s', async action => {
+    const cache = new PlanPreparationCache(), first = source(), second = source('second'), parse = parser()
+    await cache.prepare('old', first, parse, signal())
+    const load = cache.load('old', [first, second], parse, signal())
+    if (action === 'release') cache.release([first.result])
+    else if (action === 'clear') cache.clear()
+    else if (action === 'edit') cache.forgetScope('old')
+    else cache.close(action === 'other' ? 'other' : 'old')
+    if (action === 'other') {
+      expect((await load).statements).toHaveLength(2)
+      expect(second.read).toHaveBeenCalledOnce()
+    } else {
+      await expect(load).rejects.toMatchObject({ name: 'AbortError' })
+      expect(second.read).not.toHaveBeenCalled()
+      expect(cache.stats.parsed.entries).toBe(0)
+    }
+    cache.dispose()
+  })
+  it('allows a larger reader to prepare when a budget failure is awaiting delivery', async () => {
+    const cache = new PlanPreparationCache(), input = source(), parse = parser()
+    const limited = expect(cache.prepare('tab', input, parse, signal(), 1)).rejects.toThrow('combined input budget')
+    await Promise.resolve()
+    const larger = cache.prepare('tab', input, parse, signal(), 100)
+    await limited
+    expect((await larger).document).toBe(document)
+    expect(parse).toHaveBeenCalledOnce()
+    cache.dispose()
+  })
+  it('admits distinct waiting sources in arrival order even when the first parse fails', async () => {
+    const cache = new PlanPreparationCache(), order: string[] = []
+    const parse = vi.fn(async (xml: string) => {
+      if (xml === '0') throw new Error('Bad XML')
+      return { ok: true as const, value: document }
+    })
+    const runs = Array.from({ length: 8 }, (_, index) => {
+      const key = String(index)
+      return cache.prepare(key, { key, label: key, read: async () => { order.push(key); return key } }, parse, signal())
+    })
+    const settled = Promise.allSettled(runs)
+    expect(order).toEqual(['0', '1'])
+    const outcomes = await settled
+    expect(outcomes.filter(result => result.status === 'rejected')).toHaveLength(1)
+    expect(order).toEqual(['0', '1', '2', '3', '4', '5', '6', '7'])
+    expect(parse).toHaveBeenCalledTimes(8)
     expect(cache.stats.pending).toBe(0)
     cache.dispose()
   })

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 /** Independent of ordinary XML cell limits. The original XML stays in its document/result; parsed graphs live only while viewed. */
-export const planLimits = { characters: 8_388_608, compressedBytes: 2_097_152, nodes: 10_000, statements: 512, depth: 256, properties: 64, text: 1_048_576, replyBytes: 12_582_912 } as const
+export const planLimits = { preparations: 2, characters: 8_388_608, compressedBytes: 2_097_152, nodes: 10_000, statements: 512, depth: 256, properties: 64, text: 1_048_576, replyBytes: 12_582_912 } as const
 export const maxQueryPlanDocuments = 64
 const text = z.string().max(16_384)
 const number = z.number().finite().nonnegative().nullable().default(null)
