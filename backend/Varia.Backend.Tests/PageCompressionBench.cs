@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text.Json;
+using System.Text.Unicode;
 using Varia.Backend.Results;
 
 namespace Varia.Backend.Tests;
@@ -29,6 +30,18 @@ internal static partial class PageCompressionBench
     private const int SamplePages = 384;
 
     private sealed record Column(ResultColumn Meta, Action<PageBuilder, long> Write);
+
+    // Give profile and comparison reads the same size rules as the benchmark's row writers.
+    private static ColumnLength[] Lengths(IEnumerable<ResultColumn> columns) => [.. columns.Select(column => column.DataType switch
+    {
+        "int" => ColumnLength.Fixed(4),
+        "bigint" or "float" or "datetime2(7)" => ColumnLength.Fixed(8),
+        "date" => ColumnLength.Fixed(3),
+        "uniqueidentifier" => ColumnLength.Fixed(16),
+        "bit" => ColumnLength.Fixed(1),
+        var type when type.StartsWith("decimal(", StringComparison.Ordinal) => ColumnLength.Decimal,
+        _ => ColumnLength.Utf16
+    })];
 
     /// <summary>A shape and the columns its operations use: an int sort, a text sort, an IN filter on a low-cardinality
     /// column (the values of row 0), a profile of two columns, and a pivot by the low-cardinality column.</summary>
@@ -72,7 +85,25 @@ internal static partial class PageCompressionBench
     private static long Below(long row, ulong salt, long limit) => (long)(Mix(row, salt) % (ulong)limit);
     private static double Unit(long row, ulong salt) => (Mix(row, salt) >> 11) * (1.0 / (1UL << 53));
     private static bool Null(long row, ulong salt, double share) => Unit(row, salt ^ 0x5555) < share;
-    private static void Integer(PageBuilder builder, long value) => builder.EndFormatted(CellFormat.WriteInteger(builder.BeginFormatted(), value));
+
+    // Match ColumnReaders so the benchmark pays for the same row lengths and exact values as a live result.
+    private static void Integer(PageBuilder builder, long value, int bytes = 4)
+    {
+        builder.EndFormatted(CellFormat.WriteInteger(builder.BeginFormatted(), value));
+        builder.Measure(0, bytes);
+    }
+
+    private static void NVarChar(PageBuilder builder, ReadOnlySpan<char> text)
+    {
+        builder.AppendText(text);
+        builder.Measure(text.Length, 2L * text.Length);
+    }
+
+    private static void DateTime2(PageBuilder builder, DateTime value)
+    {
+        builder.EndFormatted(CellFormat.WriteDateTime2(builder.BeginFormatted(), value, 7));
+        builder.Measure(0, 8);
+    }
 
     /// <summary>Common English words then identifier-like words, picked with a skew toward the front (a rough Zipf), so text
     /// compresses about as prose and log messages do rather than as repeated filler.</summary>
@@ -123,34 +154,44 @@ internal static partial class PageCompressionBench
     private static readonly string[] Levels = ["INFO", "INFO", "INFO", "INFO", "DEBUG", "DEBUG", "WARN", "ERROR"];
     private static readonly string[] Domains = ["example.com", "contoso.com", "fabrikam.net", "northwind.org", "adventure-works.com", "mail.test"];
 
-    private static Column Id(string name) => new(new ResultColumn(name, "int", "text", Nullable: false), Integer);
+    private static Column Id(string name) => new(new ResultColumn(name, "int", "text", Nullable: false), (b, row) => Integer(b, row));
     private static Column RandomInt(string name, ulong salt, long limit, double nulls = 0) => new(new ResultColumn(name, "int", "text"), (b, row) =>
     {
         if (nulls > 0 && Null(row, salt, nulls)) b.AppendNull();
         else Integer(b, Below(row, salt, limit));
     });
-    private static Column RandomBigint(string name, ulong salt) => new(new ResultColumn(name, "bigint", "text"), (b, row) => Integer(b, (long)(Mix(row, salt) >> 2)));
+    private static Column RandomBigint(string name, ulong salt) => new(new ResultColumn(name, "bigint", "text"), (b, row) => Integer(b, (long)(Mix(row, salt) >> 2), 8));
     private static Column Money(string name, ulong salt, long cents, double nulls = 0, int precision = 18) => new(new ResultColumn(name, "decimal(" + precision + ",2)", "text", Precision: precision, Scale: 2), (b, row) =>
     {
-        if (nulls > 0 && Null(row, salt, nulls)) b.AppendNull();
-        else b.EndFormatted(CellFormat.WriteDecimal(b.BeginFormatted(), new decimal(Below(row, salt, cents)) / 100m));
+        if (nulls > 0 && Null(row, salt, nulls)) { b.AppendNull(); return; }
+        var value = new decimal(Below(row, salt, cents)) / 100m;
+        var written = CellFormat.WriteDecimal(b.BeginFormatted(), value);
+        b.EndFormatted(written);
+        b.Measure(written, ColumnLength.DecimalBytes(value));
     });
     private static Column BigDecimal(string name, ulong salt) => new(new ResultColumn(name, "decimal(38,10)", "text", Precision: 38, Scale: 10), (b, row) =>
     {
-        Span<char> text = stackalloc char[48];
-        text.TryWrite(CultureInfo.InvariantCulture, $"{Below(row, salt, 1_000_000_000_000)}.{Below(row, salt + 1, 10_000_000_000):D10}", out var length);
-        b.AppendText(text[..length]);
+        var text = b.BeginFormatted();
+        Utf8.TryWrite(text, CultureInfo.InvariantCulture, $"{Below(row, salt, 1_000_000_000_000)}.{Below(row, salt + 1, 10_000_000_000):D10}", out var length);
+        var bytes = ColumnLength.DecimalBytes(text[..length]);
+        b.EndFormatted(length);
+        b.Measure(length, bytes);
     });
-    private static Column Float(string name, ulong salt) => new(new ResultColumn(name, "float", "text", Precision: 53), (b, row) => b.EndFormatted(CellFormat.WriteFloat(b.BeginFormatted(), Unit(row, salt) * 1000)));
+    private static Column Float(string name, ulong salt) => new(new ResultColumn(name, "float", "text", Precision: 53), (b, row) =>
+    {
+        b.AppendFloat(Unit(row, salt) * 1000);
+        b.Measure(0, 8);
+    });
     /// <summary>Increasing with the row, a few seconds apart, with sub-second ticks: a typical created or logged column.</summary>
     private static Column Moment(string name, ulong salt, long secondsPerRow) => new(new ResultColumn(name, "datetime2(7)", "text", Scale: 7), (b, row) =>
-        b.EndFormatted(CellFormat.WriteDateTime2(b.BeginFormatted(), Epoch.AddTicks(row * secondsPerRow * 10_000_000 + Below(row, salt, secondsPerRow * 10_000_000)), 7)));
+        DateTime2(b, Epoch.AddTicks(row * secondsPerRow * 10_000_000 + Below(row, salt, secondsPerRow * 10_000_000))));
     private static Column RandomMoment(string name, ulong salt) => new(new ResultColumn(name, "datetime2(7)", "text", Scale: 7), (b, row) =>
-        b.EndFormatted(CellFormat.WriteDateTime2(b.BeginFormatted(), Epoch.AddTicks(Below(row, salt, 3L * 365 * 86_400 * 10_000_000)), 7)));
+        DateTime2(b, Epoch.AddTicks(Below(row, salt, 3L * 365 * 86_400 * 10_000_000))));
     private static Column Date(string name, ulong salt, double nulls) => new(new ResultColumn(name, "date", "text"), (b, row) =>
     {
-        if (Null(row, salt, nulls)) b.AppendNull();
-        else b.EndFormatted(CellFormat.WriteDate(b.BeginFormatted(), Epoch.AddSeconds(row * 4).AddDays(1 + Below(row, salt, 9)).Date));
+        if (Null(row, salt, nulls)) { b.AppendNull(); return; }
+        b.EndFormatted(CellFormat.WriteDate(b.BeginFormatted(), Epoch.AddSeconds(row * 4).AddDays(1 + Below(row, salt, 9)).Date));
+        b.Measure(0, 3);
     });
     private static Column Guid(string name, ulong salt) => new(new ResultColumn(name, "uniqueidentifier", "text"), (b, row) =>
     {
@@ -158,26 +199,31 @@ internal static partial class PageCompressionBench
         BitConverter.TryWriteBytes(bytes, Mix(row, salt));
         BitConverter.TryWriteBytes(bytes[8..], Mix(row, salt + 1));
         b.EndFormatted(CellFormat.WriteGuid(b.BeginFormatted(), new System.Guid(bytes)));
+        b.Measure(0, 16);
     });
-    private static Column Bit(string name, ulong salt) => new(new ResultColumn(name, "bit", "text"), (b, row) => b.EndFormatted(CellFormat.WriteBit(b.BeginFormatted(), Below(row, salt, 4) == 0)));
-    private static Column Pick(string name, ulong salt, string[] values, int size) => new(new ResultColumn(name, "nvarchar(" + size + ")", "text", Collation: CaseInsensitive), (b, row) => b.AppendText(values[Below(row, salt, values.Length)]));
+    private static Column Bit(string name, ulong salt) => new(new ResultColumn(name, "bit", "text"), (b, row) =>
+    {
+        b.EndFormatted(CellFormat.WriteBit(b.BeginFormatted(), Below(row, salt, 4) == 0));
+        b.Measure(0, 1);
+    });
+    private static Column Pick(string name, ulong salt, string[] values, int size) => new(new ResultColumn(name, "nvarchar(" + size + ")", "text", Collation: CaseInsensitive), (b, row) => NVarChar(b, values[Below(row, salt, values.Length)]));
     private static Column Label(string name, ulong salt, string prefix, long values) => new(new ResultColumn(name, "nvarchar(40)", "text", Collation: CaseInsensitive), (b, row) =>
     {
         Span<char> text = stackalloc char[40];
         text.TryWrite(CultureInfo.InvariantCulture, $"{prefix} {Below(row, salt, values)}", out var length);
-        b.AppendText(text[..length]);
+        NVarChar(b, text[..length]);
     });
     private static Column Email(string name, ulong salt) => new(new ResultColumn(name, "nvarchar(100)", "text", Collation: CaseInsensitive), (b, row) =>
     {
         Span<char> text = stackalloc char[100];
         text.TryWrite(CultureInfo.InvariantCulture, $"{Word(row, salt)}.{Word(row, salt + 1)}{Below(row, salt + 2, 1000)}@{Domains[Below(row, salt + 3, Domains.Length)]}", out var length);
-        b.AppendText(text[..length]);
+        NVarChar(b, text[..length]);
     });
     private static Column Prose(string name, string type, ulong salt, int min, int max, double nulls) => new(new ResultColumn(name, type, "text", Collation: CaseInsensitive), (b, row) =>
     {
         if (nulls > 0 && Null(row, salt, nulls)) { b.AppendNull(); return; }
         Span<char> text = max <= 512 ? stackalloc char[max] : new char[max];
-        b.AppendText(text[..Sentence(text, row, salt, min, max)]);
+        NVarChar(b, text[..Sentence(text, row, salt, min, max)]);
     });
 
     private static Shape Build(string shape)
@@ -381,8 +427,9 @@ internal static partial class PageCompressionBench
         var policy = args.Contains("--policy");
         var store = new ResultStore(4 * budget, policy ? 2 * budget : budget) { TypedPacking = !untyped };
         var query = store.BeginQuery("compression");
-        var set = store.Open(query, 0, 1, 1, "rows", columns, [.. columns.Select(_ => WireKind.Text)]) ?? throw new InvalidOperationException("The result set was not kept.");
+        var set = store.Open(query, 0, 1, 1, "rows", columns, [.. columns.Select(_ => WireKind.Text)], lengths: Lengths(columns)) ?? throw new InvalidOperationException("The result set was not kept.");
         var watch = Stopwatch.StartNew();
+        double? firstPageMs = null;
         long rows = 0;
         while (set.BeginRow() is { } builder)
         {
@@ -391,9 +438,13 @@ internal static partial class PageCompressionBench
             else foreach (var column in shape.Columns) column.Write(builder, rows);
             if (!set.TryCommitRow()) break;
             rows++;
+            if (firstPageMs is null && set.SealedPages > 0) firstPageMs = watch.Elapsed.TotalMilliseconds;
             if (policy && (rows & 4095) == 0 && set.BytesStored >= budget) break;
         }
         set.Complete();
+        watch.Stop();
+        if (set.SealedPages == 0) throw new InvalidOperationException("No rows fit in memory for this benchmark.");
+        Print("firstPageMs", firstPageMs ?? watch.Elapsed.TotalMilliseconds, "ms", "single cold sample from the start of the fill to the first sealed page");
         if (policy)
         {
             Print("fillSeconds", watch.Elapsed.TotalSeconds, "s", rows.ToString("N0", CultureInfo.InvariantCulture) + " rows");
@@ -422,6 +473,7 @@ internal static partial class PageCompressionBench
         Print("pages", pages.Length, "pages", detail);
         Print("bytesPerRow", (double)bodyBytes / rows, "B", "page bodies only");
         Print("lengthsShare", (double)lengthBytes / (bodyBytes + lengthBytes), "x", "the lengths sidecar's share of the stored bytes (" + (lengthBytes >> 20) + " MiB)");
+        Print("exactValues", pages.Sum(page => (long)page.Lengths.ExactCount), "cells", "floating-point cells with a separately stored value");
         Print("fillSeconds", watch.Elapsed.TotalSeconds, "s", detail);
         Print("workers", workers, "threads", "ViewSorter.Workers on " + Environment.ProcessorCount + " logical processors");
         Memory("raw", "after the fill and a compacting collection", compact: true);
@@ -748,7 +800,8 @@ internal static partial class PageCompressionBench
         // A second query of a quarter of the first's rows, alone, then while the policy packs the first again.
         long FillSecond(string session)
         {
-            var second = store.Open(store.BeginQuery(session), 0, 1, 1, "rows", [.. shape.Columns.Select(column => column.Meta)], [.. shape.Columns.Select(_ => WireKind.Text)])!;
+            ResultColumn[] columns = [.. shape.Columns.Select(column => column.Meta)];
+            var second = store.Open(store.BeginQuery(session), 0, 1, 1, "rows", columns, [.. shape.Columns.Select(_ => WireKind.Text)], lengths: Lengths(columns))!;
             for (long row = 0; row < rows / 4 && second.BeginRow() is { } builder; row++)
             {
                 second.CountRow();

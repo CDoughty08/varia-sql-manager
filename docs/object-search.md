@@ -189,6 +189,8 @@ States come from the build's skip list, which keeps the first 255 skips and the 
   path). Each object is a packed 24-byte entry in
   its database's `ObjectTable`; names and definitions live in one reference-counted pool shared by every connection, so
   each distinct text (msdb's procedures, master's `spt_` objects, common column names) is held and charged once.
+  The pool drops a string or compressed-text dictionary's backing arrays when that dictionary empties at a capacity
+  of 4,096 slots or more. Smaller tables stay available for reuse. Other connections can still hold shared texts.
 - A definition of 512 characters or more is held compressed (`PackedText`: one zstd frame of its UTF-8 text, level 3),
   about a seventh of the string on real module definitions, and charged at its compressed size. The same text always
   compresses to the same frame, so the pool still holds a definition shared by several databases or servers once. A

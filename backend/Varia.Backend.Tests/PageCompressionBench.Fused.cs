@@ -25,7 +25,7 @@ internal static partial class PageCompressionBench
         // --whole: two more results of the same size and their unpacked copies.
         var store = new ResultStore((whole ? 7 : 4) * budget, (whole ? 7 : 4) * budget) { Packing = PagePacking.OnRequest, TypedPacking = !untyped };
         var query = store.BeginQuery("fused");
-        var set = store.Open(query, 0, 1, 1, "rows", columns, [.. columns.Select(_ => WireKind.Text)]) ?? throw new InvalidOperationException("The result set was not kept.");
+        var set = store.Open(query, 0, 1, 1, "rows", columns, [.. columns.Select(_ => WireKind.Text)], lengths: Lengths(columns)) ?? throw new InvalidOperationException("The result set was not kept.");
         long rows = 0;
         while (query.UsedBytes < budget && set.BeginRow() is { } builder)
         {
@@ -41,7 +41,7 @@ internal static partial class PageCompressionBench
         // permutation of the positions).
         ResultSetBuffer Second(int index, Func<long, long> position)
         {
-            var other = store.Open(query, index, 1, 1, "rows", columns, [.. columns.Select(_ => WireKind.Text)]) ?? throw new InvalidOperationException("The second result was not kept.");
+            var other = store.Open(query, index, 1, 1, "rows", columns, [.. columns.Select(_ => WireKind.Text)], lengths: Lengths(columns)) ?? throw new InvalidOperationException("The second result was not kept.");
             for (var k = 0L; k < rows; k++)
             {
                 var at = position(k);

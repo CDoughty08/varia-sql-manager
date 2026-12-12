@@ -20,6 +20,8 @@ internal static class IndexUnitCodecChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         await RoundTrips(check);
+        SmallEncode(check);
+        DefinitionGrowth(check);
         await Resources(check);
         await Accounting(check);
         await Fallbacks(check);
@@ -137,6 +139,33 @@ internal static class IndexUnitCodecChecks
     ];
 
     // ---- Round trips ----
+
+    private static void SmallEncode(Action<bool, string> check)
+    {
+        var tables = Enumerable.Range(0, 20).Select(i => new BigQueryEntry("bqTable", "bqTables", null, "orders_" + i, 1700000000000, null)).ToList();
+        var read = Dataset(new World(), tables, children: false, definitions: false);
+        var unit = IndexUnit.Of(read, IndexUnitKind.Dataset);
+        var plan = IndexUnitCodec.Prepare(unit, 0);
+        var (summary, allocated, _) = IdentityChecks.LeastAllocated(() => IndexUnitCodec.Encode(unit, plan, [], new Blocks(), CancellationToken.None));
+        check(summary.Blocks[(int)IndexSection.Names] == 1 && summary.Blocks.Sum() == 1 && allocated < 64 * 1024,
+            $"a small names-only dataset encodes in one block with less than 64 KiB allocated including its output ({allocated} bytes)");
+    }
+
+    private static void DefinitionGrowth(Action<bool, string> check)
+    {
+        // A lone surrogate fixes the size at two bytes per character. With unaligned growth the last
+        // definition nearly doubles the necessary buffer, even when the first frame is over 64 KiB.
+        foreach (var (count, chars, limit) in new[] { (33, 1950, 768 * 1024), (9, 58_000, 6 * 1024 * 1024) })
+        {
+            var table = ObjectTable.Of(Enumerable.Range(0, count).Select(i => new IndexedObject("view", "views", "dbo", "v" + i,
+                Definition: ("SELECT N'\uD800' -- " + i).PadRight(chars, 'x'))));
+            var unit = IndexUnit.Of(new DatabaseIndex("Sales", table, 4096, table.Count, 0), IndexUnitKind.Database);
+            var plan = IndexUnitCodec.Prepare(unit, 0);
+            var (summary, allocated, _) = IdentityChecks.LeastAllocated(() => IndexUnitCodec.Encode(unit, plan, [], new Blocks(), CancellationToken.None), tries: 3);
+            check(summary.Blocks[(int)IndexSection.Definitions] == 1 && allocated < limit,
+                $"encoding {count} raw definitions fits the allocation bound including the block and its output copy ({allocated} of {limit} bytes)");
+        }
+    }
 
     private static async Task RoundTrips(Action<bool, string> check)
     {
@@ -495,6 +524,23 @@ internal static class IndexUnitCodecChecks
                 && empty.Blocks[(int)IndexSection.Listing] == 0 && emptyBlocks.Payloads.Count == empty.Blocks[0] && Decode(new World(), empty, emptyBlocks).Value is not null,
                 "a unit read without children or definitions, and with no listing, writes only its Names section, and decodes");
             agent.Connection.Abandon(bare);
+        }
+
+        // Either case alone needs a Definitions block, even with no dedicated text or no owners.
+        foreach (var shared in new[] { true, false })
+        {
+            var builder = new ObjectTable.Builder();
+            builder.Text("dbo");
+            builder.Text("Orders");
+            var at = builder.Add(new IndexedObject("view", "views", "dbo", "Orders"));
+            if (shared) builder.SetDefinition(at, "Orders", cut: false);
+            else builder.Text(DefinitionText.Hold(new string('x', PackedText.MinChars)));
+            var read = new DatabaseIndex("Sales", builder.Build(), 1024, shared ? 1 : 0, 0);
+            var (one, content) = Encode(read, IndexUnitKind.Database);
+            check(one.Blocks[(int)IndexSection.Definitions] == 1
+                && DefinitionBlock(content, 0) is [{ Owners: var owners }] && owners == (shared ? 1 : 0)
+                && Decode(new World(), one, content).Value is { } decodedRead && decodedRead.Table.HasDefinition(0) == shared,
+                shared ? "a definition reusing its view's name still writes its owner" : "an unused packed text still writes its ownerless record");
         }
 
         await TextBlockForm(check);

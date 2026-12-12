@@ -56,8 +56,8 @@ internal sealed class PackedPage(byte[] bytes, PageFilter? filter = null)
 
 /// <summary>One stored result set: an append-only page directory that results.read serves, and, while the set is open,
 /// the page being built. One query task writes; readers, progress events and releases may run concurrently.
-/// Budget: each sealed page costs its length plus <see cref="ResultStore.PageOverhead"/> plus its lengths sidecar (4 bytes a
-/// row, 24 per sparse cell entry, <see cref="PageLengths.MemoryBytes"/>), and the builder's buffers are charged as they
+/// Budget: each sealed page costs its length plus <see cref="ResultStore.PageOverhead"/> plus its lengths sidecar
+/// (<see cref="PageLengths.MemoryBytes"/>), and the builder's buffers are charged as they
 /// grow; both come from reservations taken in 256 KiB steps. A packed page (<see cref="Pack"/>) costs its packed length
 /// instead, and the pages unpacked for reads (<see cref="CachePages"/> of them) are charged as working memory while kept.
 /// Copy and export jobs lease the set: a release during a job ends reads and stops storing at once, but its pages and
@@ -1488,6 +1488,13 @@ internal sealed class ResultSetBuffer
     {
         // Under the lock Demote takes: a set switched to windowed since its reader's check is refused, never read as empty.
         lock (gate) return remote is null ? [.. pages] : throw SqlService.RemoteRefused();
+    }
+
+    /// <summary>The row count of <see cref="SealedSnapshot"/> without copying page references. As with a snapshot,
+    /// refuse a switch to windowed under the lock and count no rows once the pages are freed.</summary>
+    internal long SealedRowCount()
+    {
+        lock (gate) return remote is null ? (pages.Count == 0 ? 0 : rowsAvailable) : throw SqlService.RemoteRefused();
     }
 
     /// <summary>The bytes (sum of DATALENGTH) of up to <paramref name="count"/> rows from <paramref name="firstRow"/>, as far

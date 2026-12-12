@@ -160,7 +160,7 @@ internal static class ProfileChecks
         check(wideHist is not null && wideHist.Counts.Length == 20 && wideHist.Counts.Sum() == 3
             && wideHist.Counts[0] == 1 && wideHist.Counts[10] == 1 && wideHist.Counts[19] == 1,
             "wide float distribution [-double.MaxValue, 0, double.MaxValue] bins across endpoints and midpoint without overflow: " + (wideHist is null ? "null" : string.Join(",", wideHist.Counts)));
-        // NaN stored in PageLengths.Exacts must not land in bin 0; it is excluded from histogram bins.
+        // An exact NaN must not land in bin 0; it is excluded from histogram bins.
         var nanSet = store.Open(store.BeginQuery("nan-hist"), 0, 1, 1, "rows", [new ResultColumn("v", "float", "text")], [WireKind.Text])
             ?? throw new InvalidOperationException("The result set was not kept.");
         foreach (var value in new[] { 0.0, double.NaN, 10.0 })

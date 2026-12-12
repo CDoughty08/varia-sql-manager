@@ -4,6 +4,11 @@
 
 ### Fixes
 
+#### Results and object search
+
+- **Lower memory use.** Large query results can fit more rows in the same memory limit, including results with precise floating-point values. Keeping a small selection in an unsorted result uses less memory. The grid also releases excess cached pages after overlapping reads finish or are cancelled.
+- **Smaller search index allocations.** Building editor lookups and saving small indexes use less temporary memory. Large dictionaries release their storage when the last indexed texts are removed.
+
 #### Workbench
 
 - **Workspace stays in place:** The whole workspace could slide up inside the window when a control or the caret was brought into view, cutting off its top with nothing to scroll it back. The workspace can no longer be moved this way.

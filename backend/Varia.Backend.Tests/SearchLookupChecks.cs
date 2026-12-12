@@ -14,6 +14,7 @@ internal static class SearchLookupChecks
         Sql(check);
         Reads(check).GetAwaiter().GetResult();
         Arrays(check).GetAwaiter().GetResult();
+        ChildGrouping(check);
         Cases(check);
         States(check);
         Resource(check);
@@ -125,6 +126,27 @@ internal static class SearchLookupChecks
         wrong.Rows.Add(1);
         tables[^1] = wrong;
         return new System.Data.DataTableReader([.. tables]);
+    }
+
+    private static void ChildGrouping(Action<bool, string> check)
+    {
+        static TableLookup Names(int roots, int columns)
+        {
+            var rows = Enumerable.Range(0, roots).Select(i => new IndexedObject("table", "tables", "dbo", "t" + i)).ToList();
+            rows.Add(new("key", "keys", null, "pk", "table", "dbo", "t" + (roots - 1)));
+            for (var i = 0; i < columns; i++)
+                rows.Add(new("column", "columns", null, "c" + i, "table", "dbo", "t" + (roots - 1 - (i * 17 % roots))));
+            return TableLookup.BuildNames(ObjectTable.Of(rows));
+        }
+        static bool InOrder(TableLookup lookup) => lookup.HasChildren && Enumerable.Range(0, lookup.Table.Count).Where(at => lookup.Table.Parent(at) >= 0)
+            .GroupBy(lookup.Table.Parent).All(group => lookup.Children(group.Key).SequenceEqual(group));
+
+        var dense = Names(64, 4096);
+        var sparse = Names(8192, 8);
+        var (built, allocated, _) = IdentityChecks.LeastAllocated(() => (Dense: dense.WithChildren(dense.Table), Sparse: sparse.WithChildren(sparse.Table)));
+        check(InOrder(built.Dense) && InOrder(built.Sparse), "dense and sparse child lookups preserve entry order for interleaved columns and Names-tier keys");
+        // The dense result alone takes 16 KiB. Sorting a long per dense child or counting every sparse parent would add 32 KiB.
+        check(allocated < 32 * 1024, $"building both child lookups keeps scratch proportional to the smaller dimension ({allocated} bytes allocated)");
     }
 
     private static async Task Arrays(Action<bool, string> check)

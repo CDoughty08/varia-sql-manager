@@ -1,4 +1,5 @@
 using System.Data.SqlTypes;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace Varia.Backend.Results;
@@ -221,51 +222,89 @@ internal readonly struct CellLength(int row, int column, long chars, long bytes,
 /// comparisons and aggregates must still tell them apart. A real is kept widened to double, which is exact.</summary>
 internal readonly record struct ExactValue(int Row, int Column, double Value);
 
-/// <summary>The lengths sidecar of a sealed page: every row's bytes (the sum of DATALENGTH over its cells, NULL counting
-/// 0) as a uint32, a row of 4 GiB or more stored as uint.MaxValue with its exact figure in <see cref="Large"/>, the
-/// sparse <see cref="CellLength"/> entries in row and column order, and the float and real cells' exact values whose
-/// text does not read back as them (<see cref="ExactValue"/>), in the same order.</summary>
-internal sealed class PageLengths(uint[] rowBytes, CellLength[] cells, (int Row, long Bytes)[] large, ExactValue[]? exacts = null)
+/// <summary>One random-access row size per row, relative to the page minimum where that saves space. The builder
+/// reuses its input buffer as soon as the page seals.</summary>
+internal readonly struct RowSizes
 {
-    /// <summary>Bookkeeping charged per page on top of the arrays: three array headers and this object.</summary>
-    public const long Overhead = 96;
+    private readonly uint minimum;
+    private readonly Array? values;
+    public int Count { get; }
+    public long Bytes => values switch { null => 0, byte[] => Count, ushort[] => 2L * Count, _ => 4L * Count };
+
+    public RowSizes(ReadOnlySpan<uint> sizes)
+    {
+        Count = sizes.Length;
+        if (sizes.IsEmpty) return;
+        uint low = uint.MaxValue, high = 0;
+        foreach (var size in sizes)
+        {
+            low = Math.Min(low, size);
+            high = Math.Max(high, size);
+        }
+        minimum = low;
+        if (low == high) return;
+        if (high - low <= byte.MaxValue)
+        {
+            var narrow = new byte[Count];
+            for (var i = 0; i < Count; i++) narrow[i] = (byte)(sizes[i] - low);
+            values = narrow;
+        }
+        else if (high - low <= ushort.MaxValue)
+        {
+            var wide = new ushort[Count];
+            for (var i = 0; i < Count; i++) wide[i] = (ushort)(sizes[i] - low);
+            values = wide;
+        }
+        else values = sizes.ToArray();
+    }
+
+    public uint this[int row]
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get
+        {
+            if (values is null)
+            {
+                if ((uint)row >= (uint)Count) throw new IndexOutOfRangeException();
+                return minimum;
+            }
+            if (values is byte[] narrow) return minimum + narrow[row];
+            return values is ushort[] wide ? minimum + wide[row] : ((uint[])values)[row];
+        }
+    }
+}
+
+/// <summary>The lengths sidecar of a sealed page: each row's DATALENGTH sum (NULL counting 0), uint.MaxValue
+/// sentinels with their full figures in <see cref="Large"/>, sparse cell lengths and exact floating-point values.</summary>
+internal sealed class PageLengths(ReadOnlySpan<uint> sizes, CellLength[] cells, (int Row, long Bytes)[] large, PageExacts exacts = default)
+{
+    /// <summary>Page object including the inline RowSizes and PageExacts. Only nonempty arrays need their own header.</summary>
+    public const long Overhead = 72;
+    private static long ArrayBytes(long bytes) => bytes == 0 ? 0 : 24 + ((bytes + 7) & ~7L);
     /// <summary>What one sparse entry costs.</summary>
     public const int CellBytes = 24;
     public const int LargeBytes = 16;
     /// <summary>What one exact value costs.</summary>
     public const int ExactBytes = 16;
     public static readonly PageLengths Empty = new([], [], []);
-    private readonly ExactValue[] exacts = exacts ?? [];
+    private readonly RowSizes rowBytes = new(sizes);
 
-    public int Rows => rowBytes.Length;
+    public int Rows => rowBytes.Count;
     public IReadOnlyList<CellLength> Cells => cells;
     public IReadOnlyList<(int Row, long Bytes)> Large => large;
-    public IReadOnlyList<ExactValue> Exacts => exacts;
+    internal int ExactCount => exacts.Count;
     /// <summary>Whether any cell of the page has an exact value apart from its text.</summary>
-    public bool HasExacts => exacts.Length > 0;
+    public bool HasExacts => exacts.Count != 0;
+    /// <summary>A view page copies exact values but never measures row or cell sizes.</summary>
+    public PageLengths ExactsOnly() => HasExacts ? new([], [], [], exacts) : Empty;
     /// <summary>The memory the sidecar holds, as charged to the query's budget.</summary>
-    public long MemoryBytes => Overhead + 4L * rowBytes.Length + (long)CellBytes * cells.Length + (long)LargeBytes * large.Length + (long)ExactBytes * exacts.Length;
+    public long MemoryBytes => Overhead + ArrayBytes(rowBytes.Bytes) + ArrayBytes((long)CellBytes * cells.Length)
+        + ArrayBytes((long)LargeBytes * large.Length) + exacts.Bytes;
 
     /// <summary>A float or real cell's exact value, when its text does not read back as it; false for any other cell.</summary>
-    public bool TryExact(int row, int column, out double value)
-    {
-        int low = 0, high = exacts.Length;
-        while (low < high)
-        {
-            var middle = (low + high) >>> 1;
-            var probe = exacts[middle];
-            if (probe.Row < row || (probe.Row == row && probe.Column < column)) low = middle + 1;
-            else high = middle;
-        }
-        if (low < exacts.Length && exacts[low].Row == row && exacts[low].Column == column)
-        {
-            value = exacts[low].Value;
-            return true;
-        }
-        value = 0;
-        return false;
-    }
+    public bool TryExact(int row, int column, out double value) => exacts.TryGet(row, column, out value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long RowBytes(int row)
     {
         var value = rowBytes[row];

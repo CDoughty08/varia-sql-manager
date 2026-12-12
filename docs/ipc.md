@@ -1430,13 +1430,16 @@ statistics and the row-size bar use these; nothing re-reads SQL Server.
   (SQL Server: datetimeoffset is `timestamp`, SQL Server's timestamp (rowversion) `binary`, xml `json`, uniqueidentifier,
   sql_variant and CLR types `other`; `tests/fixtures/sort-kinds/sql-server.json`). It is optional in the schema, and the
   renderer derives it from `dataType` with the same mapping (`sortKindOf`, `src/shared/results/sort-kind.ts`) when absent.
-- **Storage.** Per sealed page, `PageLengths`: a `uint32` per row (cell bytes summed, NULL 0), a sorted sparse list of
-  24-byte `(row, column, chars, bytes)` entries for cells whose stored text does not give their length (truncated, xml,
-  vector, sql_variant, estimates; estimates flagged by the column's sign bit), and 16-byte `(row, bytes)` entries for
-  rows of 4 GiB or more (`uint32` = `uint.MaxValue`). An unreadable cell (NULL with the error flag) counts 0 bytes as an
-  estimate; a row's sum is exact unless it holds an estimate or a column whose rule is a guess. Entries wait until
-  `CommitRow`, and a rolled-back row leaves none. Charged with the page: 4 bytes a row, 24 per entry, 96 a page; the open
-  page's lengths count in the builder's working space.
+- **Storage.** On sealing, `PageLengths` stores the minimum row sum (cell bytes summed, NULL 0). Equal sums need no
+  array. Differences up to 255 or 65,535 take one or two bytes per row. Wider ranges use the original four-byte sums.
+  A sum at or above `uint.MaxValue` uses that marker and a 16-byte `(row, bytes)` entry with the full value.
+  A sorted list holds 24-byte `(row, column, chars, bytes)` entries for truncated, xml, vector, sql_variant and estimated
+  cells. A negative column marks an estimate. An unreadable cell (NULL with the error flag) counts as an estimated
+  zero. A row's sum is exact unless it holds an estimate or a column whose rule is a guess.
+  The open page reserves four bytes per row and sparse entries until sealing. Rolled-back rows leave no entries.
+  The sealed charge includes 72 bytes per sidecar and 24 bytes per nonempty array plus its data rounded up to eight bytes.
+  Exact floating-point exceptions use 16 bytes each in row and column order. Where smaller, a column uses an eight-byte
+  value per row and one presence bit per row in 64-bit words. The choice includes the column map, objects and array headers.
 - **Reading.** `results.rowBytes { resultId, firstRow, count: 1..16,384 }` answers `{ firstRow, bytes: number[],
   rowsAvailable, estimated: number[] }` for sealed rows only: fewer than `count` past `rowsAvailable` (none for a range
   past it). `estimated` lists, ascending, rows whose sum includes an estimate. Main forwards it only for a result the
@@ -1563,7 +1566,8 @@ view is an order of some or all of a result's base rows, read through the result
   much text..."). `results.distinct` and `results.pivot` use the same keys.
 - **Memory**, all charged to the query budget (`TOO_LARGE` past it): a sort 8 – 16 bytes per row and key plus 8 a row of
   positions and any key extras; a filter its key per column it compares and 16 bytes per kept row; a view 4 bytes per shown row. Build
-  memory returns at once, the order when the view is closed, replaced or released.
+  memory returns at once, the order when the view is closed, replaced or released. A lone `keepRows` filter without
+  a sort takes only the sealed row count and reserves for the bounded selection, its ranges and the resulting view.
 - **Reading through a view.** `results.read`, `results.rowBytes`, `results.copy` and `results.export` take `viewId`, with
   rows as view positions; pages are built in view order (flags and truncation kept), cached as
   `generation:resultId#viewId`. Gone: `VIEW_NOT_FOUND`. Copy through a view of a loading set says `partial`; Save refuses
@@ -2508,7 +2512,9 @@ back once the page applied it). Live streams and updates end with `end` (`result
 
 **The worker** (`worker-core.ts`) keeps an LRU of decoded pages keyed by generation, result and first row (64 MiB or 512
 pages; each page charged its bytes plus 320 bytes per column). Pages a pending window needs are never evicted; once
-those alone pass 64 MiB, windows that already have rows answer early with them. It reads each missing contiguous range
+those alone pass 64 MiB, windows that already have rows answer early with them. The worker trims to both limits
+after each window answers, fails or is cancelled, protecting any other pending windows. Releasing a result or view
+also cancels its reads so late pages cannot refill the cache. It reads each missing contiguous range
 once with 4 MiB of credit, waits for rows a read in flight will bring, cancels reads nobody waits for, and grants credit
 after caching each page (a duplicate boundary page is credited without decoding). A page failing `decodePage` ends its
 read with `PAGE_INVALID` and is not cached. A new generation fails pending work with `RESULT_UNAVAILABLE` and drops

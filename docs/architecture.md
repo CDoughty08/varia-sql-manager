@@ -300,8 +300,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   `tests/sort-kind.test.ts` pin each consumer's kinds for every SQL Server type.
 - **float and real cells keep their exact value apart from their text.** A page holds SSMS's display text (15 and 7
   significant digits), so Copy, Save and the grid are unchanged; a cell whose text reads back as another value
-  (`PageBuilder.AppendFloat`/`AppendReal`) keeps its exact value in the page's lengths sidecar (`PageLengths.Exacts`,
-  charged with it, never sent to main). Stored pages' readers attach the sidecar (`PageView.With`), and every value
+  (`PageBuilder.AppendFloat`/`AppendReal`) keeps its exact value in the page's lengths sidecar (`PageExacts`,
+  sparse entries or dense columns with presence bits, charged with it, never sent to main). Stored pages' readers attach the sidecar (`PageView.With`), and every value
   operation (sort keys, filters, distinct values, duplicates, profiles, Pivot, row identity and comparisons) reads
   `PageView.TryExact` before parsing the text, only for columns that may hold one (`ColumnTypes.HoldsExact`: float
   and real; a sql_variant sorts and groups by its text). A new reader of stored pages attaches it too, and a result built from another (Pivot, comparison)
