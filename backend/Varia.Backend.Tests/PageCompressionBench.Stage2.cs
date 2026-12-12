@@ -25,7 +25,7 @@ internal static partial class PageCompressionBench
         var watch = Stopwatch.StartNew();
         for (var r = 0; r < 4; r++)
         {
-            var set = store.Open(store.BeginQuery("stage2-" + r), 0, 1, 1, "rows", columns, [.. columns.Select(_ => WireKind.Text)]) ?? throw new InvalidOperationException("The result set was not kept.");
+            var set = store.Open(store.BeginQuery("stage2-" + r), 0, 1, 1, "rows", columns, [.. columns.Select(_ => WireKind.Text)], lengths: Lengths(columns)) ?? throw new InvalidOperationException("The result set was not kept.");
             for (long row = 0; set.BeginRow() is { } builder; row++)
             {
                 set.CountRow();

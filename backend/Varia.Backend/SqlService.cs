@@ -2603,15 +2603,14 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var complete = set.IsComplete;
         // A packed result stays packed: the build reads it fused, page by page on its workers (ViewSorter.PageSource).
         using var pin = set.Pin();
-        var pages = set.SealedSnapshot();
-        long rows = 0;
+        var selection = ViewSorter.OnlyKeepRows(keys, filters);
+        var pages = selection is null ? set.SealedSnapshot() : [];
+        var rows = selection is null ? 0L : set.SealedRowCount();
         foreach (var page in pages) rows += page.Rows;
-        // A key per column the filters compare and per sort key (a Value key on a filtered column is the filter's), and what the
-        // running filter needs (FilterBytes a row at most).
-        var working = ViewSorter.WorkingBytes(rows, ViewSorter.KeyCount(keys, filters)) + (filters.Length > 0 ? ViewSorter.FilterBytes * rows : 0);
+        var (working, maxRows) = ViewSorter.ViewMemory(rows, keys, filters);
         // A diff's view keeps its running totals of change units too (DiffIndex.ViewBlocks), at most one block's for its rows.
         var index = set.DiffIndex;
-        var kept = 4 * rows + ResultStore.ViewOverhead + (index is null ? 0 : DiffIndex.ViewBlockBytes(rows));
+        var kept = 4 * maxRows + ResultStore.ViewOverhead + (index is null ? 0 : DiffIndex.ViewBlockBytes(maxRows));
         if (!store.TryReserveWork(set.Budget, working + kept))
             throw TooLarge(filters.Length > 0
                 ? "There is not enough result memory to filter these rows. Close other results and try again."
@@ -2624,7 +2623,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         {
             built = await UntilReleased(work =>
             {
-                var order = ViewSorter.Build(set, pages, keys, filters, work, keyMemory);
+                var order = selection is null
+                    ? ViewSorter.Build(set, pages, keys, filters, work, keyMemory)
+                    : ViewSorter.BuildSelection(selection, rows, work);
                 unitBlocks = index?.ViewBlocks(order.Order, work);
                 return order;
             }, token, ProgressOf(context), set);

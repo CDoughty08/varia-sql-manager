@@ -42,6 +42,7 @@ internal static class ViewChecks
         HostReads(check);
         Jobs(check).GetAwaiter().GetResult();
         Instants(check);
+        InstantKeyMemory(check);
         check(ViewSorter.CompareNumericText("12345678901234567890123456789012.5"u8, "12345678901234567890123456789012.25"u8) > 0
             && ViewSorter.CompareNumericText("-0.00"u8, "0"u8) == 0 && ViewSorter.CompareNumericText("-10"u8, "-9.5"u8) < 0 && ViewSorter.CompareNumericText("0.10"u8, "0.1"u8) == 0,
             "exact numerics compare as numbers at any precision: digits past double's, a negative zero, and trailing zeros");
@@ -152,6 +153,33 @@ internal static class ViewChecks
             "a date column sorts by its ticks across widths and space/T separators, and by its text's bytes once a cell is not an instant: "
             + string.Join(" / ", byTicks.Concat(mixed).Concat(widths).Concat(crossDialect)));
         check(wrong.Count == 0 && same.Count == written.Length, "date and time text read directly gives the general parser's ticks for the text the backend writes, and declines any other; columns holding cells of another kind sort and profile as that parser has them: " + string.Join(" | ", wrong));
+    }
+
+    private static void InstantKeyMemory(Action<bool, string> check)
+    {
+        // The key needs ticks and a null bitmap. Building a text prefix key first would double both arrays.
+        const int rows = 16_384;
+        var store = new ResultStore(1L << 30, 1L << 29);
+        var dates = store.Open(store.BeginQuery("dateMemory"), 0, 1, 1, "rows", [new("at", "date", "text")], [WireKind.Text])!;
+        for (var i = 0; i < rows; i++)
+        {
+            dates.CountRow();
+            dates.BeginRow()!.AppendText("2024-03-01");
+            dates.TryCommitRow();
+        }
+        dates.Complete();
+        using var pin = dates.Pin();
+        dates.TryUnpackAll();
+        using var source = new ViewSorter.PageSource(dates.SealedSnapshot(), 1);
+        using var workers = ViewSorter.WorkersHere(1);
+        ViewSorter.Key DateKey()
+        {
+            var approximate = false;
+            return ViewSorter.Build(dates, source, new ViewKey(0, false, SortMode.Value), null, rows, CancellationToken.None, ref approximate);
+        }
+        DateKey();
+        var (key, allocated, _) = IdentityChecks.LeastAllocated(DateKey, tries: 3);
+        check(key.Layout == "ticks" && allocated < 12L * rows, $"a date key allocates just one set of values for {rows} rows ({allocated} bytes)");
     }
 
     private static ResultSetBuffer Fill(ResultStore store)

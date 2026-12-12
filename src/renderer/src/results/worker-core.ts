@@ -4,7 +4,7 @@
 // without decoding anything, and grants each live event's bytes back only once the page says it applied the event.
 import type { BackendStatus, ResultsCloseResult, ResultsCombineResult, ResultsDiffResult, ResultsDiffSeekResult, ResultsFindRowsResult, ResultsIdentifyResult, ResultsPivotResult, ResultsProfileResult, ResultsRowBytesResult, ResultsRowIdsResult, ResultsSearchResult, ResultsSelectionStatsResult, ResultsViewCloseResult, ResultsViewResult, WireKind } from '../../../shared/contracts'
 import type { OperationPhase, PortEndResult, PortMessage, PortRequest } from '../../../shared/ipc/port-messages'
-import { decodePage, pageMemoryBytes, PageFormatError, type PageView } from '../../../shared/ipc/wire/pages'
+import { decodePage, pageMemoryBytes, PAGE_FORMAT_VERSION, PageFormatError, type PageView } from '../../../shared/ipc/wire/pages'
 import { CELL_ERROR, CELL_NULL, CELL_TRUNCATED, cellFlags, cellSlice, cellText, displayText, runSlice, textRun, type TextRun } from '../../../shared/ipc/wire/cells'
 import { limits as wire, type ErrorCode } from '../../../shared/ipc/wire/protocol'
 import type { LiveEnd, LiveEvent, LiveUpdateResult } from '../../../shared/live/schema'
@@ -38,7 +38,7 @@ const portClosed = 'The results connection is not open. Reload the workbench.'
 const released = 'These results were closed. Execute the query again to see them.'
 
 interface CachedPage { readonly id: string; readonly result: string; readonly firstRow: number; readonly rowCount: number; readonly view: PageView; readonly bytes: number }
-interface Read { readonly rid: number; readonly key: ResultKey; readonly result: string; readonly wires: readonly WireKind[]; readonly firstRow: number; readonly end: number; readonly waiters: Set<Waiter>; cancelled: boolean }
+interface Read { readonly rid: number; readonly key: ResultKey; readonly result: string; readonly wires: readonly WireKind[]; nextRow: number; readonly end: number; readonly waiters: Set<Waiter>; cancelled: boolean }
 /** A window, cell or prefetch waiting for reads. Prefetches have no id and are never answered. */
 interface Waiter {
   readonly id: number | undefined
@@ -61,7 +61,7 @@ const baseOf = (result: string): string => { const at = result.indexOf('#'); ret
 
 /** A page's firstRow and rowCount from its header (array(7) of uints: version, resultId, firstRow, rowCount, …), or
  *  undefined when the header is not in that canonical form; decodePage validates everything properly. */
-function pageRows(body: ArrayBuffer): { firstRow: number; rowCount: number } | undefined {
+function pageRows(body: ArrayBuffer, resultId: number): { firstRow: number; rowCount: number } | undefined {
   const bytes = new Uint8Array(body, 0, Math.min(body.byteLength, 32))
   let at = 1
   const uint = (): number | undefined => {
@@ -75,11 +75,9 @@ function pageRows(body: ArrayBuffer): { firstRow: number; rowCount: number } | u
     at += 1 + size
     return value
   }
-  if (bytes[0] !== 0x97) return undefined
-  uint()
-  uint()
+  if (bytes[0] !== 0x97 || uint() !== PAGE_FORMAT_VERSION || uint() !== resultId) return undefined
   const firstRow = uint(), rowCount = uint()
-  return firstRow === undefined || rowCount === undefined ? undefined : { firstRow, rowCount }
+  return firstRow === undefined || !rowCount ? undefined : { firstRow, rowCount }
 }
 
 /**
@@ -154,7 +152,7 @@ export class ResultsWorkerCore {
     if (this.port && this.port !== port) {
       this.endLives(() => true, 'PORT_CLOSED', portClosed)
       for (const waiter of [...this.waiters.values(), ...this.prefetches]) {
-        this.forget(waiter)
+        this.finishWaiter(waiter)
         this.error(waiter.id, 'PORT_CLOSED', portClosed)
       }
       for (const read of this.reads.values()) read.cancelled = true
@@ -323,26 +321,26 @@ export class ResultsWorkerCore {
   private wait(id: number | undefined, key: ResultKey, wires: readonly WireKind[], first: number, count: number, answer: () => void, viewer?: number): void {
     if (this.stale(key)) return this.error(id, 'RESULT_UNAVAILABLE', resultUnavailable)
     const result = resultOf(key)
-    const waiter: Waiter = { id, key, result, wires, first, count, reads: new Set(), settle: () => { this.forget(waiter); answer() } }
+    const waiter: Waiter = { id, key, result, wires, first, count, reads: new Set(), settle: () => this.finishWaiter(waiter, answer) }
     const gaps = this.missing(result, first, first + count)
     if (gaps.length === 0) return waiter.settle()
     if (!this.port) return this.error(id, 'PORT_CLOSED', portClosed)
     if (id === undefined) this.prefetches.add(waiter)
     else this.waiters.set(id, waiter)
-    // Rows a read in flight covers come with it, so they are not read (and sent through main) a second time.
-    const flying = [...this.reads.values()].filter(item => !item.cancelled && item.result === result).sort((a, b) => a.firstRow - b.firstRow)
+    // Share only rows still to come. Cancelling a wider window can evict the prefix of a read another window needs.
+    const flying = [...this.reads.values()].filter(item => !item.cancelled && item.result === result && item.nextRow < item.end).sort((a, b) => a.nextRow - b.nextRow)
     for (const [start, end] of gaps) {
       let from = start
       while (from < end) {
-        const covering = flying.find(item => item.firstRow <= from && item.end > from)
+        const covering = flying.find(item => item.nextRow <= from && item.end > from)
         if (covering) {
           covering.waiters.add(waiter)
           waiter.reads.add(covering)
           from = covering.end
           continue
         }
-        const next = flying.find(item => item.firstRow > from)
-        const to = Math.min(end, from + this.limits.readRows, next ? next.firstRow : end)
+        const next = flying.find(item => item.nextRow > from)
+        const to = Math.min(end, from + this.limits.readRows, next ? next.nextRow : end)
         const read = this.read(key, wires, from, to, viewer)
         read.waiters.add(waiter)
         waiter.reads.add(read)
@@ -351,16 +349,20 @@ export class ResultsWorkerCore {
     }
   }
 
-  private forget(waiter: Waiter): void {
-    if (waiter.id !== undefined && this.waiters.get(waiter.id) === waiter) this.waiters.delete(waiter.id)
+  private finishWaiter(waiter: Waiter, answer?: () => void): void {
+    const pinned = waiter.id !== undefined && this.waiters.get(waiter.id) === waiter
+    if (pinned) this.waiters.delete(waiter.id)
     this.prefetches.delete(waiter)
     for (const read of waiter.reads) read.waiters.delete(waiter)
     waiter.reads.clear()
+    // A cell retry can reuse this id, so unlink first. A pending window can pin more pages than fit (even beyond
+    // a gap where it cannot answer early). Let it read those pages before trimming, including on a short read.
+    try { answer?.() } finally { if (pinned) this.evict() }
   }
 
   private read(key: ResultKey, wires: readonly WireKind[], firstRow: number, end: number, viewer?: number): Read {
     const rid = this.allocate()
-    const read: Read = { rid, key, result: resultOf(key), wires, firstRow, end, waiters: new Set(), cancelled: false }
+    const read: Read = { rid, key, result: resultOf(key), wires, nextRow: firstRow, end, waiters: new Set(), cancelled: false }
     this.reads.set(rid, read)
     this.send({ t: 'read', rid, generation: key.generation, resultId: key.resultId, firstRow, maxRows: end - firstRow, credit: this.limits.readCredit, ...(key.view === undefined ? {} : { viewId: key.view }), ...(viewer === undefined ? {} : { viewer }) })
     return read
@@ -418,7 +420,7 @@ export class ResultsWorkerCore {
     const waiter = this.waiters.get(id)
     if (!waiter) return
     const reads = [...waiter.reads]
-    this.forget(waiter)
+    this.finishWaiter(waiter)
     for (const read of reads) this.abandon(read)
   }
 
@@ -429,7 +431,7 @@ export class ResultsWorkerCore {
   }
 
   private close(id: number, generation: number, resultIds: readonly number[]): void {
-    for (const resultId of resultIds) this.dropAll(resultOf({ generation, resultId }))
+    this.forgetResults(generation, resultIds)
     if (!this.port) return this.error(id, 'PORT_CLOSED', portClosed)
     const rid = this.allocate()
     this.closes.set(rid, id)
@@ -584,7 +586,7 @@ export class ResultsWorkerCore {
   /** The views' pages go at once; the backend frees their order when it answers. */
   private viewClose(request: Extract<WorkerRequest, { type: 'viewClose' }>): void {
     const { generation, resultId } = request.key
-    for (const view of request.viewIds) this.drop(resultOf({ generation, resultId, view }))
+    for (const view of request.viewIds) this.forgetView(resultOf({ generation, resultId, view }))
     if (!this.port) return this.error(request.id, 'PORT_CLOSED', portClosed)
     if (this.stale(request.key)) return this.error(request.id, 'RESULT_UNAVAILABLE', resultUnavailable)
     const rid = this.allocate()
@@ -608,7 +610,7 @@ export class ResultsWorkerCore {
       this.generation = generation
       for (const waiter of [...this.waiters.values(), ...this.prefetches]) {
         if (waiter.key.generation === generation) continue
-        this.forget(waiter)
+        this.finishWaiter(waiter)
         this.error(waiter.id, 'RESULT_UNAVAILABLE', resultUnavailable)
       }
       for (const read of this.reads.values()) if (read.key.generation !== generation) read.cancelled = true
@@ -701,12 +703,16 @@ export class ResultsWorkerCore {
     for (const waiter of settled) waiter.settle()
   }
 
-  /** Results the backend already released: their pages go, and reads still bringing rows of them end, since main would
-   *  refuse to read them again. No results.close is sent. */
+  /** Closing or already released: end reads too, so late pages cannot fill the cache again. */
   private forgetResults(generation: number, resultIds: readonly number[]): void {
     const results = new Set(resultIds.map(resultId => resultOf({ generation, resultId })))
     for (const read of [...this.reads.values()]) if (!read.cancelled && results.has(baseOf(read.result))) this.abandonRead(read, 'RESULT_RELEASED', released)
     for (const result of results) this.dropAll(result)
+  }
+
+  private forgetView(result: string): void {
+    for (const read of [...this.reads.values()]) if (!read.cancelled && read.result === result) this.abandonRead(read, 'VIEW_NOT_FOUND', 'This sorted view was closed. Sort the results again.')
+    this.drop(result)
   }
 
   private page(rid: number, body: ArrayBuffer): void {
@@ -714,10 +720,10 @@ export class ResultsWorkerCore {
     if (!read || read.cancelled) return
     // A page another read already brought is credited but not decoded again: the same rows from the same row. A windowed
     // result's block fetched again may break its pages elsewhere (a longer page from the same row): that one is kept.
-    const rows = pageRows(body)
+    const rows = pageRows(body, read.key.resultId)
     const cached = rows && this.cache.get(`${read.result}:${rows.firstRow}`)
     if (rows && cached && cached.rowCount >= rows.rowCount) {
-      this.send({ t: 'credit', rid, bytes: body.byteLength })
+      this.creditPage(read, rows, body.byteLength)
       return
     }
     let view: PageView
@@ -731,8 +737,15 @@ export class ResultsWorkerCore {
       return
     }
     this.store(read, view, pageMemoryBytes(view))
-    this.send({ t: 'credit', rid, bytes: body.byteLength })
+    this.creditPage(read, view, body.byteLength)
     if (this.cacheBytes > this.limits.cacheBytes) this.shorten()
+  }
+
+  private creditPage(read: Read, page: { firstRow: number; rowCount: number }, bytes: number): void {
+    // Pages continue the rows of one stream in order, sometimes starting before the requested row. Advance by
+    // the page sent, even when a longer page from a different read was already cached.
+    if (page.firstRow <= read.nextRow) read.nextRow = Math.max(read.nextRow, page.firstRow + page.rowCount)
+    this.send({ t: 'credit', rid: read.rid, bytes })
   }
 
   /** The cache is over its bound with pages that pending windows pin: windows that have rows answer with those now
@@ -744,7 +757,6 @@ export class ResultsWorkerCore {
       const reads = [...waiter.reads]
       waiter.settle()
       for (const read of reads) this.abandon(read)
-      this.evict()
     }
   }
 
@@ -754,7 +766,7 @@ export class ResultsWorkerCore {
     this.send({ t: 'cancel', rid: read.rid })
     for (const waiter of [...read.waiters]) {
       const others = [...waiter.reads].filter(item => item !== read)
-      this.forget(waiter)
+      this.finishWaiter(waiter)
       this.error(waiter.id, code, message)
       for (const other of others) this.abandon(other)
     }
@@ -779,7 +791,7 @@ export class ResultsWorkerCore {
     if (sort) {
       this.sorts.delete(rid)
       const view = result as ResultsViewResult
-      if (sort.replaces !== undefined) this.drop(resultOf({ ...sort.key, view: sort.replaces }))
+      if (sort.replaces !== undefined) this.forgetView(resultOf({ ...sort.key, view: sort.replaces }))
       // Built before the cancel reached it: nobody holds the view, so it goes (the answer is not awaited).
       if (sort.cancelled) {
         const close = this.allocate()
@@ -941,7 +953,7 @@ export class ResultsWorkerCore {
     if (read.cancelled) return
     for (const waiter of [...read.waiters]) {
       const others = [...waiter.reads].filter(item => item !== read)
-      this.forget(waiter)
+      this.finishWaiter(waiter)
       this.error(waiter.id, code, message)
       for (const other of others) this.abandon(other)
     }

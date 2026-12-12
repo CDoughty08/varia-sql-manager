@@ -126,14 +126,41 @@ internal sealed class TableLookup
     /// entries are at the same numbers).</summary>
     public TableLookup WithChildren(ObjectTable over)
     {
-        var childKeys = new List<long>();
-        for (var at = 0; at < over.Count; at++)
-            if (over.Parent(at) is var parent and >= 0) childKeys.Add(((long)parent << 32) | (uint)at);
-        var sorted = childKeys.ToArray();
-        Array.Sort(sorted);
-        var kids = Array.ConvertAll(sorted, key => (int)(key & 0xFFFFFFFF));
+        // byName covers every entry without a parent. Keys and triggers can be children in Names itself.
+        var kids = ByParent(over, over.Count - byName.Length);
         var keys = over.Details?.ForeignKeys().OrderBy(key => key.Referenced).ThenBy(key => key.At).Select(key => key.At).ToArray() ?? [];
         return new(over, byName, kids, keys);
+    }
+
+    private static int[] ByParent(ObjectTable table, int count)
+    {
+        if (count == 0) return [];
+        // Spend at most one long of scratch per child, even for a large catalog with very few children.
+        if (table.NamesCount > 2L * count)
+        {
+            var sorted = new long[count];
+            var next = 0;
+            for (var at = 0; at < table.Count; at++)
+                if (table.Parent(at) is var parent and >= 0) sorted[next++] = ((long)parent << 32) | (uint)at;
+            Array.Sort(sorted);
+            return Array.ConvertAll(sorted, key => (int)(key & 0xFFFFFFFF));
+        }
+
+        // Parents are always in Names. Turn counts into starting positions, then fill each range in entry order.
+        var offsets = new int[table.NamesCount];
+        for (var at = 0; at < table.Count; at++)
+            if (table.Parent(at) is var parent and >= 0) offsets[parent]++;
+        var start = 0;
+        for (var i = 0; i < offsets.Length; i++)
+        {
+            var size = offsets[i];
+            offsets[i] = start;
+            start += size;
+        }
+        var children = new int[count];
+        for (var at = 0; at < table.Count; at++)
+            if (table.Parent(at) is var parent and >= 0) children[offsets[parent]++] = at;
+        return children;
     }
 
     /// <summary>The name index alone over <paramref name="over"/>: Children was evicted (its part goes with it).</summary>

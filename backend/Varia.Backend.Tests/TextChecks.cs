@@ -583,7 +583,7 @@ internal static class TextChecks
                 exactMatch = rawMixedPages[p].FirstRow == packedMixedPages[p].FirstRow
                     && rawMixedPages[p].Rows == packedMixedPages[p].Rows
                     && rawMixedPages[p].Body().AsSpan().SequenceEqual(packedMixedPages[p].Body())
-                    && rawMixedPages[p].Lengths.Exacts.SequenceEqual(packedMixedPages[p].Lengths.Exacts);
+                    && FloatExactChecks.Entries(rawMixedPages[p], mixedCols.Length).SequenceEqual(FloatExactChecks.Entries(packedMixedPages[p], mixedCols.Length));
             }
             check(exactMatch && mixedSet.HasPacked && mixedSet.SealedSnapshot().Length > ViewPages.UnpackTogether,
                 $"BlockGather preserves exact page bodies, float ExactValue sidecars and >1 MiB outlier rows across {mixedSet.SealedSnapshot().Length} packed pages");

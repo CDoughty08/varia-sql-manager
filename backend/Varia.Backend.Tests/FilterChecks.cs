@@ -248,6 +248,35 @@ internal static class FilterChecks
             "256 overlapping ranges count each row once");
         check(Build(many, [], KeepNamed([.. Enumerable.Range(2, limit)])).Order.Length == limit && Throws(() => Build(many, [], KeepNamed([.. Enumerable.Range(0, limit + 1)]))) == "INVALID_PARAMS",
             "resolved keepRows rows are at most 4,095");
+        var selection = Keep(null, (limit, 2));
+        var (picked, allocated, _) = IdentityChecks.LeastAllocated(() => ViewSorter.BuildSelection(selection, many.SealedRowCount(), CancellationToken.None), tries: 3);
+        check(many.SealedPages > 1 && picked.Order is [4095, 4096] && allocated < 12 * 1024,
+            $"keeping two rows skips the full result's page list and order array ({allocated} bytes allocated)");
+
+        // Room for a selection and its echo, far less than a full order. A second filter or sort still needs its keys.
+        // The two selected rows straddle a diff block boundary, but the selection itself needs only one block.
+        var changes = new DiffIndex.Builder(limit + 2, 0, DiffIndex.BytesFor(limit + 2, 0));
+        for (var i = 0; i < limit + 2; i++) changes.Add(DiffRowKind.Added, false, false, 1);
+        var index = changes.Build()!;
+        if (!many.TryReserveWork(index.Bytes)) throw new InvalidOperationException("The diff index did not fit.");
+        many.KeepDiffIndex(index);
+        using var service = new SqlService(store);
+        var before = many.Budget.UsedBytes;
+        store.Resize(1L << 30, before + 1024);
+        ResultsViewResult View(object[] sort, params object[] filters) => (ResultsViewResult)service.DispatchAsync("results.view",
+            JsonSerializer.SerializeToElement(new { resultId = many.ResultId, sort, filters }, HostChecks.Json), HostChecks.Json).GetAwaiter().GetResult()!;
+        var pick = new { op = "keepRows", cells = new { ranges = new[] { new long[] { limit, 2 }, new long[] { limit, 1 } } } };
+        var selected = View([], pick);
+        var held = before + ResultStore.ViewOverhead + 8 + DiffIndex.ViewBlockBytes(2);
+        check(selected is { Rows: 2, BaseRows: 4097, Complete: true, Approximate: false } && selected.Filters![0].Rows is [4095, 4096]
+            && store.FindView(many.ResultId, selected.ViewId)!.UnitBlocks is [0, 2] && many.Budget.UsedBytes == held,
+            "a lone keepRows fits a small budget and retains only its two selected rows and their change totals");
+        check(Throws(() => View([new { column = 0, descending = false, mode = "value" }], pick)) == "TOO_LARGE"
+            && Throws(() => View([], pick, new { op = "in", column = 0, rows = new[] { limit } })) == "TOO_LARGE"
+            && Throws(() => View([], new { op = "keepRows", rows = new[] { limit + 2 } })) == "INVALID_PARAMS" && many.Budget.UsedBytes == held,
+            "sorting or filtering the selection still reserves the full build, and a rejected selection returns its reservation");
+        store.CloseViews(many.ResultId, [selected.ViewId]);
+        check(many.Budget.UsedBytes == before, "closing the selection returns the order and its overhead");
     }
 
     private static void Limits(Action<bool, string> check)
@@ -321,6 +350,11 @@ internal static class FilterChecks
         var whole = View(new { op = "keepRows", rows = resolved });
         check(whole is { Rows: 5, BaseRows: 14, Complete: true } && whole.Filters![0].Rows!.SequenceEqual(resolved),
             "re-sent once the set completes, keepRows keeps the rows it resolved and none that arrived later");
+        using var lane = new SemaphoreSlim(1, 1);
+        var remote = RemoteResult.Create(store, set.ResultId, set.Wires, 14, false, 64, 1L << 20, lane, (_, _, _, _) => Task.CompletedTask);
+        check(store.Demote(set, remote, 14) && Throws(() => set.SealedRowCount()) == "REMOTE_RESULT",
+            "a switch to windowed after a view's initial check also refuses a count-only snapshot");
+        store.Release(set.ResultId);
     }
 
     private static string? Throws(Action action)

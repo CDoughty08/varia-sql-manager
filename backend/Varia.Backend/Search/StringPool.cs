@@ -21,8 +21,8 @@ internal sealed class StringPool(IndexBudget budget)
     public const long EntryBytes = 56;
 
     private readonly object gate = new();
-    private readonly Dictionary<string, Entry> entries = new(StringComparer.Ordinal);
-    private readonly Dictionary<PackedText, Entry> packed = [];
+    private Dictionary<string, Entry> entries = new(StringComparer.Ordinal);
+    private Dictionary<PackedText, Entry> packed = [];
     /// <summary>References held across every text, and what the texts cost the budget together (the Memory panel's Nerd metrics).</summary>
     private long references, charged;
     /// <summary>Exact total bytes of entries currently having <see cref="Entry.NamesRefs"/> &gt; 0 (read lock-free via Interlocked).</summary>
@@ -41,6 +41,7 @@ internal sealed class StringPool(IndexBudget budget)
     public IndexBudget Budget => budget;
     /// <summary>Distinct texts held (the checks read it).</summary>
     public int Count { get { lock (gate) return entries.Count + packed.Count; } }
+    internal (int Strings, int Packed) Capacities { get { lock (gate) return (entries.Capacity, packed.Capacity); } }
 
     /// <summary>Exact total bytes of distinct texts currently referenced by at least one Names tier (never resource sets, Children,
     /// or Definitions). Maintained in O(1) per acquire/release and readable lock-free.</summary>
@@ -159,7 +160,7 @@ internal sealed class StringPool(IndexBudget budget)
         {
             foreach (var value in values)
                 freed += ReleaseOneLocked(value, namesTier, forcedTier);
-            if (freed > 0) budget.Release(freed);
+            ReturnFreedLocked(freed);
         }
         return freed;
     }
@@ -174,7 +175,7 @@ internal sealed class StringPool(IndexBudget budget)
         {
             for (var i = 0; i < values.Length; i++)
                 freed += ReleaseOneLocked(values[i], namesTier: i < namesCount, forcedTier: false);
-            if (freed > 0) budget.Release(freed);
+            ReturnFreedLocked(freed);
         }
         return freed;
     }
@@ -189,9 +190,20 @@ internal sealed class StringPool(IndexBudget budget)
         {
             for (var i = 0; i < values.Count; i++)
                 freed += ReleaseOneLocked(values[i], namesTier: false, forcedTier: i < forcedMask.Length && forcedMask[i]);
-            if (freed > 0) budget.Release(freed);
+            ReturnFreedLocked(freed);
         }
         return freed;
+    }
+
+    private void ReturnFreedLocked(long freed)
+    {
+        if (freed == 0) return;
+        // Remove leaves the backing arrays at peak size. Keep small tables for reuse, but drop an empty
+        // large table in constant time without scanning its old slots under the shared pool lock.
+        const int large = 4096;
+        if (entries.Count == 0 && entries.Capacity >= large) entries = new(StringComparer.Ordinal);
+        if (packed.Count == 0 && packed.Capacity >= large) packed = [];
+        budget.Release(freed);
     }
 
     private long ReleaseOneLocked(object? value, bool namesTier, bool forcedTier)

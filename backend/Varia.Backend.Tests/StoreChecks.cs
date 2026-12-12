@@ -1098,7 +1098,7 @@ internal static class StoreChecks
                 { openRowOk = false; detail = "committed row " + r + " mismatch at " + committedCount; break; }
             }
             if (!openRowOk) break;
-            if (firstLengths.Cells.Any(c => c.Row >= committedCount) || firstLengths.Exacts.Any(e => e.Row >= committedCount))
+            if (firstLengths.Cells.Any(c => c.Row >= committedCount) || firstLengths.TryExact(committedCount, 1, out _))
             { openRowOk = false; detail = "open row sidecar leaked into sealed page at " + committedCount; break; }
 
             // Finish col 2 of the open row and commit it on the next page.
