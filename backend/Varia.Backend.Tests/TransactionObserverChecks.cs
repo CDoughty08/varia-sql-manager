@@ -1,8 +1,9 @@
 using System.Collections.Concurrent;
+using System.IO;
 using System.Reflection;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Microsoft.Data.SqlClient;
+using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Varia.Backend.Plans;
 using Varia.Backend.Protocol;
 
@@ -12,9 +13,15 @@ static class TransactionObserverChecks
 {
     public static async Task RunAsync(Action<bool, string> check)
     {
-        // 1. TxnObserverSql lint & 3-way permission scope selection (Azure DB -> SQL 2022+ -> ServerScope).
-        check(TxnObserverSql.All.Count == 3 && TxnObserverSql.All.All(sql => TxnObserverSql.Lint(sql).Count == 0),
-            "every TxnObserverSql batch passes LiveSql lint and @spid/@client filter check");
+        // 1. TxnObserverSql lint, TSql180Parser syntax check, & 3-way permission scope selection.
+        var parser = new TSql180Parser(initialQuotedIdentifiers: true);
+        var parsedAll = TxnObserverSql.All.All(sql =>
+        {
+            parser.Parse(new StringReader(sql), out var errors);
+            return errors.Count == 0;
+        });
+        check(TxnObserverSql.All.Count == 3 && parsedAll && TxnObserverSql.All.All(sql => TxnObserverSql.Lint(sql).Count == 0),
+            "every TxnObserverSql batch parses cleanly under TSql180Parser and passes LiveSql lint + @spid/@client check");
         check(TxnObserverSql.Lint("SELECT 1 FROM sys.dm_exec_sessions WHERE session_id = @spid;").Count > 0,
             "TxnObserverSql.Lint rejects observer SQL missing @client filter");
         check(TxnObserverSql.Lint("SELECT 1 FROM sys.dm_exec_connections WHERE connection_id = @client;").Count > 0,
@@ -40,7 +47,7 @@ static class TransactionObserverChecks
         var no3930 = (bool)contains3930.Invoke(null, [new List<MessageEntry> { new("Msg 547, Level 16, State 0", QueryMessages.Error) }, null])!;
         check(has3930 && !no3930, "ContainsError3930 detects SQL Server error 3930 without false positives");
 
-        // 4. Out-of-band observer nullable SPID/ConnectionId guard & fault degradation.
+        // 4. Out-of-band observer nullable SPID/ConnectionId guard, fault degradation, and synchronized fallback gate.
         var flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var connections = (ConcurrentDictionary<string, string>)typeof(SqlService).GetField("connections", flags)!.GetValue(service)!;
         var sessions = (ConcurrentDictionary<string, QuerySession>)typeof(SqlService).GetField("sessions", flags)!.GetValue(service)!;
@@ -58,21 +65,20 @@ static class TransactionObserverChecks
         service.SessionFault = _ => { sessionFaultCalled = true; return new InvalidOperationException("Should not run on user session"); };
 
         // Nullable SPID / ServerConnectionId must degrade cleanly to unknown without touching DMVs or user session.
-        var noSpidTask = (Task<(int? TranCount, string? TranState, string? XactState, long? TranOpenedAt)>)observeMethod.Invoke(
-            service, [connectionId, "master", session, true, false, false, CancellationToken.None])!;
-        var noSpid = await noSpidTask;
+        var noSpid = await (Task<(int? TranCount, string? TranState, string? XactState, long? TranOpenedAt)>)observeMethod.Invoke(
+            service, [connectionId, "master", session, true, false, false, 0L, CancellationToken.None])!;
         check(!observerCalled && !sessionFaultCalled && noSpid.TranState == TxnObserverSql.StateUnknown && noSpid.XactState == TxnObserverSql.XactUnknown,
             $"null Spid/ServerConnectionId degrades to unknown without DMV or session probes: {noSpid} observer={observerCalled} session={sessionFaultCalled}");
 
         // Nullable SPID + Error 3930 still surfaces uncommittable.
         var uncommittableNoSpid = await (Task<(int? TranCount, string? TranState, string? XactState, long? TranOpenedAt)>)observeMethod.Invoke(
-            service, [connectionId, "master", session, true, true, false, CancellationToken.None])!;
+            service, [connectionId, "master", session, true, true, false, 0L, CancellationToken.None])!;
         check(uncommittableNoSpid.TranState == TxnObserverSql.StateUncommittable && uncommittableNoSpid.XactState == TxnObserverSql.XactUncommittable,
             $"null Spid with Error 3930 reports uncommittable: {uncommittableNoSpid}");
 
         // Lost session resets cleanly to none.
         var lostResult = await (Task<(int? TranCount, string? TranState, string? XactState, long? TranOpenedAt)>)observeMethod.Invoke(
-            service, [connectionId, "master", session, false, false, false, CancellationToken.None])!;
+            service, [connectionId, "master", session, false, false, false, 0L, CancellationToken.None])!;
         check(lostResult.TranState == TxnObserverSql.StateNone && lostResult.TranCount == 0 && lostResult.TranOpenedAt is null,
             $"lost session degrades to none: {lostResult}");
 
@@ -82,9 +88,25 @@ static class TransactionObserverChecks
         observerCalled = false;
         sessionFaultCalled = false;
         var deniedNoFallback = await (Task<(int? TranCount, string? TranState, string? XactState, long? TranOpenedAt)>)observeMethod.Invoke(
-            service, [connectionId, "master", session, true, false, false, CancellationToken.None])!;
+            service, [connectionId, "master", session, true, false, false, 0L, CancellationToken.None])!;
         check(observerCalled && !sessionFaultCalled && deniedNoFallback.TranState == TxnObserverSql.StateUnknown,
             $"DMV denial with probeFallback=false never touches user session and returns unknown: observer={observerCalled} session={sessionFaultCalled} {deniedNoFallback}");
+
+        // When probeFallback=true and session is busy (TryEnter() fails), fallback does NOT touch user session either.
+        observerCalled = false;
+        sessionFaultCalled = false;
+        check(session.TryEnter(), "session enters before busy fallback guard test");
+        try
+        {
+            var busyFallback = await (Task<(int? TranCount, string? TranState, string? XactState, long? TranOpenedAt)>)observeMethod.Invoke(
+                service, [connectionId, "master", session, true, false, true, 0L, CancellationToken.None])!;
+            check(observerCalled && !sessionFaultCalled && busyFallback.TranState == TxnObserverSql.StateUnknown,
+                $"fallback probe respects session.TryEnter() gate when session is busy: observer={observerCalled} session={sessionFaultCalled} {busyFallback}");
+        }
+        finally
+        {
+            session.Exit();
+        }
 
         // 5. query.transactionAction validation, closed-session, and busy-session guards.
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);

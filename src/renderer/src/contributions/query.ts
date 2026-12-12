@@ -168,7 +168,7 @@ export function queryContribution(
         const txn = tab && !tab.multiMode && tab.connectionId && connections.isLive(tab.connectionId) ? queries.getSnapshot()[tab.id]?.transaction : undefined
         return !!tab && isQueryDocument(tab) && !tab.multiMode && !!tab.connectionId && connections.isLive(tab.connectionId)
           && !queries.isRunning(tab.id) && !documents.getSnapshot().busy
-          && !!txn && (txn.tranState === 'open' || txn.tranState === 'unknown') && txn.xactState !== 'uncommittable'
+          && !!txn && (txn.tranCount > 0 || txn.tranState === 'open') && txn.tranState !== 'uncommittable' && txn.xactState !== 'uncommittable'
       },
       run: async args => {
         const tab = targetTab(args?.tabId)
@@ -183,7 +183,7 @@ export function queryContribution(
         const txn = tab && !tab.multiMode && tab.connectionId && connections.isLive(tab.connectionId) ? queries.getSnapshot()[tab.id]?.transaction : undefined
         return !!tab && isQueryDocument(tab) && !tab.multiMode && !!tab.connectionId && connections.isLive(tab.connectionId)
           && !queries.isRunning(tab.id) && !documents.getSnapshot().busy
-          && !!txn && (txn.tranState === 'open' || txn.tranState === 'uncommittable' || txn.tranState === 'unknown')
+          && !!txn && (txn.tranCount > 0 || txn.tranState === 'open' || txn.tranState === 'uncommittable')
       },
       run: async args => {
         const tab = targetTab(args?.tabId)

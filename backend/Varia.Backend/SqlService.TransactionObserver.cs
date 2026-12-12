@@ -12,7 +12,60 @@ internal sealed partial class SqlService
 {
     private sealed class SessionTxnTracker
     {
+        public readonly object Gate = new();
         public long? OpenedAt;
+        public long Sequence;
+
+        public long AdvanceSequence() { lock (Gate) return ++Sequence; }
+        public long? GetOpenedAt() { lock (Gate) return OpenedAt; }
+
+        public long? UpdateFromObserver(long expectedSeq, int openCount, long? elapsedMs, long nowMs)
+        {
+            lock (Gate)
+            {
+                if (Sequence != expectedSeq) return OpenedAt;
+                if (openCount <= 0) { OpenedAt = null; return null; }
+                OpenedAt ??= elapsedMs is >= 0 ? Math.Max(0, nowMs - elapsedMs.Value) : nowMs;
+                return OpenedAt;
+            }
+        }
+
+        public long? SetFallbackOpenedAt(long expectedSeq, long nowMs)
+        {
+            lock (Gate)
+            {
+                if (Sequence != expectedSeq) return OpenedAt;
+                OpenedAt ??= nowMs;
+                return OpenedAt;
+            }
+        }
+
+        public void ClearIfCurrent(long expectedSeq)
+        {
+            lock (Gate)
+            {
+                if (Sequence == expectedSeq) OpenedAt = null;
+            }
+        }
+
+        public void ForceClear()
+        {
+            lock (Gate)
+            {
+                Sequence++;
+                OpenedAt = null;
+            }
+        }
+
+        public long ForceOpen(long nowMs)
+        {
+            lock (Gate)
+            {
+                Sequence++;
+                OpenedAt ??= nowMs;
+                return OpenedAt.Value;
+            }
+        }
     }
 
     private readonly ConditionalWeakTable<QuerySession, SessionTxnTracker> sessionTxnTrackers = [];
@@ -71,12 +124,12 @@ internal sealed partial class SqlService
     /// keeping @@ROWCOUNT, @@ERROR, and SET options on the user's session untouched.
     /// </summary>
     private async Task<(int? TranCount, string? TranState, string? XactState, long? TranOpenedAt)> ObserveTransactionAfterExecutionAsync(
-        string connectionId, string? database, QuerySession session, bool sessionAlive, bool sawError3930, bool probeFallback, CancellationToken runToken)
+        string connectionId, string? database, QuerySession session, bool sessionAlive, bool sawError3930, bool probeFallback, long trackerSeq, CancellationToken runToken)
     {
         var tracker = TrackerFor(session);
         if (!sessionAlive)
         {
-            tracker.OpenedAt = null;
+            tracker.ClearIfCurrent(trackerSeq);
             return (0, TxnObserverSql.StateNone, TxnObserverSql.XactNone, null);
         }
 
@@ -84,7 +137,7 @@ internal sealed partial class SqlService
         if (session.Spid is not { } spid || session.ServerConnectionId is not { } clientId)
         {
             return (0, sawError3930 ? TxnObserverSql.StateUncommittable : TxnObserverSql.StateUnknown,
-                sawError3930 ? TxnObserverSql.XactUncommittable : TxnObserverSql.XactUnknown, tracker.OpenedAt);
+                sawError3930 ? TxnObserverSql.XactUncommittable : TxnObserverSql.XactUnknown, tracker.GetOpenedAt());
         }
 
         try
@@ -113,59 +166,62 @@ internal sealed partial class SqlService
             {
                 var openCount = reader.IsDBNull(0) ? 0 : Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
                 long? elapsedMs = reader.IsDBNull(1) ? null : Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture);
-                if (openCount <= 0)
-                {
-                    tracker.OpenedAt = null;
-                    return (0, TxnObserverSql.StateNone, TxnObserverSql.XactNone, null);
-                }
-
                 var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                if (tracker.OpenedAt is null)
-                    tracker.OpenedAt = elapsedMs is >= 0 ? Math.Max(0, nowMs - elapsedMs.Value) : nowMs;
+                var openedAt = tracker.UpdateFromObserver(trackerSeq, openCount, elapsedMs, nowMs);
+                if (openCount <= 0)
+                    return (0, TxnObserverSql.StateNone, TxnObserverSql.XactNone, null);
+
                 var tranState = sawError3930 ? TxnObserverSql.StateUncommittable : TxnObserverSql.StateOpen;
                 var xactState = sawError3930 ? TxnObserverSql.XactUncommittable : TxnObserverSql.XactUnknown;
-                return (openCount, tranState, xactState, tracker.OpenedAt);
+                return (openCount, tranState, xactState, openedAt);
             }
         }
         catch (Exception) when (!runToken.IsCancellationRequested)
         {
-            // Fall through cleanly to opt-in fallback or unknown degradation.
+            // Fall through cleanly to synchronized opt-in fallback or unknown degradation.
         }
 
-        if (probeFallback && !runToken.IsCancellationRequested && session.Connection.State == ConnectionState.Open)
+        if (probeFallback && !runToken.IsCancellationRequested && session.TryEnter())
         {
             try
             {
-                using var probeBudget = CancellationTokenSource.CreateLinkedTokenSource(runToken);
-                probeBudget.CancelAfter(TimeSpan.FromSeconds(2));
-                var tuple = await ProbeXactTupleAsync(session.Connection, TxnObserverSql.XactProbeSql, probeBudget.Token);
-                if (tuple is { } t)
+                if (session.Connection.State == ConnectionState.Open)
                 {
-                    if (t.TranCount <= 0)
+                    using var probeBudget = CancellationTokenSource.CreateLinkedTokenSource(runToken);
+                    probeBudget.CancelAfter(TimeSpan.FromSeconds(2));
+                    var tuple = await ProbeXactTupleAsync(session.Connection, TxnObserverSql.XactProbeSql, probeBudget.Token);
+                    if (tuple is { } t)
                     {
-                        tracker.OpenedAt = null;
-                        return (0, TxnObserverSql.StateNone, TxnObserverSql.XactNone, null);
+                        if (t.TranCount <= 0)
+                        {
+                            tracker.ClearIfCurrent(trackerSeq);
+                            return (0, TxnObserverSql.StateNone, TxnObserverSql.XactNone, null);
+                        }
+                        var openedAt = tracker.SetFallbackOpenedAt(trackerSeq, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                        var uncommittable = t.XactCode == -1 || sawError3930;
+                        return (t.TranCount,
+                            uncommittable ? TxnObserverSql.StateUncommittable : TxnObserverSql.StateOpen,
+                            uncommittable ? TxnObserverSql.XactUncommittable : XactStateName(t.XactCode),
+                            openedAt);
                     }
-                    tracker.OpenedAt ??= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                    var uncommittable = t.XactCode == -1 || sawError3930;
-                    return (t.TranCount,
-                        uncommittable ? TxnObserverSql.StateUncommittable : TxnObserverSql.StateOpen,
-                        uncommittable ? TxnObserverSql.XactUncommittable : XactStateName(t.XactCode),
-                        tracker.OpenedAt);
                 }
             }
             catch (Exception) when (!runToken.IsCancellationRequested)
             {
                 // Ignore fallback failure; degrade to unknown cleanly.
             }
+            finally
+            {
+                session.Exit();
+            }
         }
 
         if (sawError3930)
         {
-            tracker.OpenedAt ??= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            return (1, TxnObserverSql.StateUncommittable, TxnObserverSql.XactUncommittable, tracker.OpenedAt);
+            var openedAt = tracker.SetFallbackOpenedAt(trackerSeq, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            return (1, TxnObserverSql.StateUncommittable, TxnObserverSql.XactUncommittable, openedAt);
         }
-        return (0, TxnObserverSql.StateUnknown, TxnObserverSql.XactUnknown, tracker.OpenedAt);
+        return (0, TxnObserverSql.StateUnknown, TxnObserverSql.XactUnknown, tracker.GetOpenedAt());
     }
 
     private async Task<TransactionActionResult> TransactionActionAsync(TransactionActionArgs args, CancellationToken token)
@@ -213,7 +269,7 @@ internal sealed partial class SqlService
 
                 if (probe.TranCount == 0)
                 {
-                    tracker.OpenedAt = null;
+                    tracker.ForceClear();
                     return new(0, TxnObserverSql.StateNone, TxnObserverSql.XactNone, null);
                 }
 
@@ -229,20 +285,20 @@ internal sealed partial class SqlService
                 committing = false;
 
                 if (after is null)
-                    return new(0, TxnObserverSql.StateUnknown, TxnObserverSql.XactUnknown, tracker.OpenedAt);
+                    return new(0, TxnObserverSql.StateUnknown, TxnObserverSql.XactUnknown, tracker.GetOpenedAt());
 
                 if (after.Value.TranCount <= 0)
                 {
-                    tracker.OpenedAt = null;
+                    tracker.ForceClear();
                     return new(0, TxnObserverSql.StateNone, TxnObserverSql.XactNone, null);
                 }
 
-                tracker.OpenedAt ??= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                var openedAt = tracker.ForceOpen(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 var uncommittable = after.Value.XactCode == -1;
                 return new(after.Value.TranCount,
                     uncommittable ? TxnObserverSql.StateUncommittable : TxnObserverSql.StateOpen,
                     XactStateName(after.Value.XactCode),
-                    tracker.OpenedAt);
+                    openedAt);
             }
             catch (Exception error) when (error is SqlException or InvalidOperationException && !token.IsCancellationRequested)
             {

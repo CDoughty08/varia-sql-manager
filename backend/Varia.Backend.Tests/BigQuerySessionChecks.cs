@@ -1343,5 +1343,10 @@ internal static partial class BigQuerySessionChecks
         });
         check(txnCommitted.Code == "ok" && txnCommitted.Result is TransactionActionResult { TranCount: 0, TranState: "none", XactState: "none" },
             $"BigQuery query.transactionAction commit succeeds once detached job finishes: {txnCommitted.Code} {txnCommitted.Result}");
+
+        // BigQuery refuses SQL Server's ProbeTransactionFallback cleanly.
+        var rejectedFallback = await harness.Call("query.execute", harness.Query(Tab(), "SELECT 1", query => query["probeTransactionFallback"] = true));
+        check(rejectedFallback.Code == "UNSUPPORTED_PROVIDER",
+            $"BigQuery rejects probeTransactionFallback with UNSUPPORTED_PROVIDER: {rejectedFallback.Code} {rejectedFallback.Message}");
     }
 }

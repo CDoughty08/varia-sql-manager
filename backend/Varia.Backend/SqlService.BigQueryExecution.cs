@@ -112,8 +112,8 @@ internal sealed partial class SqlService
             || args.TimeoutSeconds is < 0 or > 86400 || args.StartLine is < 1 or > 1_000_000 || args.StartColumn is < 1 or > 1_000_000 || !Guid.TryParse(args.QueryId, out _) || !Guid.TryParse(args.SessionId, out _))
             throw new RequestException("INVALID_PARAMS", "Query text, ID, session, timeout, or row limit is invalid.");
         // SQL Server's options have no BigQuery meaning; main refuses them first (methods.ts, providerOptionsAllow).
-        if (args.StopOnError || args.IncludeActualPlan || args.IncludeLivePlan || args.IncludeClientStatistics)
-            throw new RequestException("UNSUPPORTED_PROVIDER", "Stop on error, actual and live plans and client statistics are not available for BigQuery connections.");
+        if (args.StopOnError || args.IncludeActualPlan || args.IncludeLivePlan || args.IncludeClientStatistics || args.ProbeTransactionFallback)
+            throw new RequestException("UNSUPPORTED_PROVIDER", "Stop on error, actual and live plans, client statistics and fallback transaction probing are not available for BigQuery connections.");
         if (args.NoDefaultDataset && args.Dataset is not null)
             throw new RequestException("INVALID_PARAMS", "A query cannot name both a dataset and no default dataset.");
         // The connection's default dataset and location from one snapshot, as bigquery.setDefaultDataset may change both

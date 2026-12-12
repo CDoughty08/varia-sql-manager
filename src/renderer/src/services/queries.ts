@@ -727,7 +727,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (!document || !connectionId || !this.connected(tabId) || this.isRunning(tabId)) return
     let response: ApiResult<import('../../../shared/contracts').SessionState>
     try { response = await this.api.querySessionState(tabId, { inspectXactState: true }) } catch { return }
-    if (this.disposed || this.documents.get(tabId)?.connectionId !== connectionId || !this.connected(tabId)) return
+    if (this.disposed || this.isRunning(tabId) || this.documents.get(tabId)?.connectionId !== connectionId || !this.connected(tabId)) return
     if (!response.ok) {
       if (sessionGone.has(response.code)) this.sessionEnded(tabId)
       return

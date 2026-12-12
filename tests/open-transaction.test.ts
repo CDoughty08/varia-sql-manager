@@ -236,14 +236,32 @@ describe('QueryService transaction lifecycle, lazy inspect, and idle warning', (
 })
 
 describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
-  it('renders nothing when tranState is none or missing, and formats elapsed MM:SS', () => {
+  it('renders nothing when tranState is none, missing, or unknown with tranCount 0, and formats elapsed MM:SS', () => {
     expect(formatElapsedMmSs(10_000, 75_000)).toBe('01:05')
     expect(formatElapsedMmSs(0, 3_661_000)).toBe('1:01:01')
-    const { host } = mountChip(createElement(OpenTransactionChip, {
+    const { host: emptyHost } = mountChip(createElement(OpenTransactionChip, {
       transaction: undefined, running: false, placement: 'below',
       onInspect: vi.fn(), onAction: vi.fn(async () => undefined), onCopyRollback: vi.fn()
     }))
-    expect(host.innerHTML).toBe('')
+    expect(emptyHost.innerHTML).toBe('')
+
+    const { host: unknownHost } = mountChip(createElement(OpenTransactionChip, {
+      transaction: { connectionId: 'conn-1', tranCount: 0, tranState: 'unknown', xactState: 'unknown' },
+      running: false, placement: 'below',
+      onInspect: vi.fn(), onAction: vi.fn(async () => undefined), onCopyRollback: vi.fn()
+    }))
+    expect(unknownHost.innerHTML).toBe('')
+
+    const unknownCommands = new CommandService({
+      state: () => contextRecord('win32', {
+        activeDocumentIsQuery: true, activeDocumentProvider: 'sqlserver', activeDocumentConnected: true,
+        queryRunning: false, documentBusy: false, activeDocumentIsMultiServer: false, activeTabHasOpenTransaction: false
+      })
+    })
+    unknownCommands.register('query.commitTransaction', { run: () => {} })
+    unknownCommands.register('query.rollbackTransaction', { run: () => {} })
+    expect(unknownCommands.isEnabled('query.commitTransaction')).toBe(false)
+    expect(unknownCommands.isEnabled('query.rollbackTransaction')).toBe(false)
   })
 
   it('opens popover on click, triggers lazy inspect, disables Commit when uncommittable, shows rollback spinner, and returns focus on Escape', async () => {

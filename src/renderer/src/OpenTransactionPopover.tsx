@@ -41,7 +41,7 @@ export function OpenTransactionChip({
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
-  const active = !!transaction && transaction.tranState !== 'none'
+  const active = !!transaction && (transaction.tranCount > 0 || transaction.tranState === 'open' || transaction.tranState === 'uncommittable')
   const shouldTick = active && (open || transaction.tranState === 'open' || transaction.tranState === 'uncommittable') && transaction.tranOpenedAt !== undefined
   const now = useTicker(shouldTick)
 

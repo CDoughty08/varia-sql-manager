@@ -1768,6 +1768,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         string? login = null;
         QuerySession? observedSession = null;
         var observedAlive = false;
+        long observedTrackerSeq = 0;
         var completed = 0;
         var batchNumber = 0;
         var iteration = 0;
@@ -2323,6 +2324,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                         {
                             observedSession = session;
                             observedAlive = !lost && state == System.Data.ConnectionState.Open;
+                            observedTrackerSeq = TrackerFor(session).AdvanceSequence();
                         }
                         if (!lost && state == System.Data.ConnectionState.Open)
                         {
@@ -2375,7 +2377,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (completed > 0 || batchNumber > 0) MarkIndexStale(args.ConnectionId, args.Sql, args.Database, database);
         var completedAt = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture);
         var txn = observedSession is not null && !args.NoSession
-            ? await ObserveTransactionAfterExecutionAsync(args.ConnectionId, database, observedSession, observedAlive, ContainsError3930(output, failure), args.ProbeTransactionFallback, CancellationToken.None)
+            ? await ObserveTransactionAfterExecutionAsync(args.ConnectionId, database, observedSession, observedAlive, ContainsError3930(output, failure), args.ProbeTransactionFallback, observedTrackerSeq, CancellationToken.None)
             : default;
         return new(descriptors, tally.Discarded, output, recordsAffected, watch.ElapsedMilliseconds, status, failure, completed,
             totalBatches, database, messages.Truncated, SummaryBudget(budget?.StoppedBytes), completedAt, spid, login, plans.Count > 0 ? plans : null, planOrder,
