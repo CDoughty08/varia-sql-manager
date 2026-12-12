@@ -5,7 +5,7 @@ import { detailsOf, type ConnectionService, type SavedOptions } from './connecti
 /** A saved entry of either engine's History. */
 interface SavedEntry { readonly options: SavedOptions; readonly autoReconnect?: ConnectionDetails['autoReconnect'] }
 
-const presentation = (details: ConnectionDetails) => JSON.stringify([details.displayName ?? '', details.color ?? '', details.environment ?? ''])
+const presentation = (details: ConnectionDetails) => JSON.stringify([details.displayName ?? '', details.color ?? '', details.environment ?? '', !!details.readOnly])
 
 /**
  * A saved History entry's Name, Color, Environment and Reconnect on startup now label every Explorer connection with the

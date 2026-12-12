@@ -112,8 +112,8 @@ internal sealed partial class SqlService
             || args.TimeoutSeconds is < 0 or > 86400 || args.StartLine is < 1 or > 1_000_000 || args.StartColumn is < 1 or > 1_000_000 || !Guid.TryParse(args.QueryId, out _) || !Guid.TryParse(args.SessionId, out _))
             throw new RequestException("INVALID_PARAMS", "Query text, ID, session, timeout, or row limit is invalid.");
         // SQL Server's options have no BigQuery meaning; main refuses them first (methods.ts, providerOptionsAllow).
-        if (args.StopOnError || args.IncludeActualPlan || args.IncludeLivePlan || args.IncludeClientStatistics)
-            throw new RequestException("UNSUPPORTED_PROVIDER", "Stop on error, actual and live plans and client statistics are not available for BigQuery connections.");
+        if (args.StopOnError || args.IncludeActualPlan || args.IncludeLivePlan || args.IncludeClientStatistics || args.ProbeTransactionFallback)
+            throw new RequestException("UNSUPPORTED_PROVIDER", "Stop on error, actual and live plans, client statistics and fallback transaction probing are not available for BigQuery connections.");
         if (args.NoDefaultDataset && args.Dataset is not null)
             throw new RequestException("INVALID_PARAMS", "A query cannot name both a dataset and no default dataset.");
         // The connection's default dataset and location from one snapshot, as bigquery.setDefaultDataset may change both
@@ -123,6 +123,12 @@ internal sealed partial class SqlService
         if (dataset is not null && (dataset.Length is 0 or > BigQueryLimits.Dataset || !BigQueryLimits.DatasetId().IsMatch(dataset)))
             throw new RequestException("INVALID_PARAMS", "A dataset name has only letters, numbers and underscores.");
         if (args.JobKey is not null && !BigQueryLimits.Uuid().IsMatch(args.JobKey)) throw new RequestException("INVALID_PARAMS", "The job key is not valid.");
+        if (attach is null && args.ReadOnly)
+        {
+            var inspection = GoogleSqlScanner.InspectReadOnlyScript(args.Sql, args.AllowDeclareInReadOnly);
+            if (!inspection.Allowed)
+                throw new RequestException("READ_ONLY_VIOLATION", inspection.Message);
+        }
         // Whether the script names the session's default project or dataset (read back after it runs) or assigns the project
         // (so it goes without a default dataset BigQuery would refuse) (docs/bigquery.md, Session defaults).
         var defaultsUse = attach is null ? GoogleSqlScanner.SessionDefaults(args.Sql) : default;
@@ -281,6 +287,11 @@ internal sealed partial class SqlService
             if (child.Error is not null) { nameBinder?.NoteChildError(); return; }
             succeededChildren++;
             var statement = child.StatementType;
+            if (attach is null && args.ReadOnly)
+            {
+                try { MultiQuery.BigQueryMultiRunner.AuditReadOnlyStatement(child.DmlAffected, child.Ddl, statement, args.AllowDeclareInReadOnly, "during script execution"); }
+                catch (RequestException error) { throw new ChildReadFailure(error); }
+            }
             if (statement == "SELECT")
             {
                 if (args.DiscardResults)
@@ -498,6 +509,14 @@ internal sealed partial class SqlService
                     defaultNoted = true;
                     messages.Add(defaultsUse.SetsProject ? DefaultDatasetSkippedForScript : DefaultDatasetSkipped(session.DefaultProject, dataset));
                 }
+                if (attach is null && args.ReadOnly)
+                {
+                    var readOnlyEst = await bigQuery.EstimateAsync(connection, args.Sql, token,
+                        dataset: defaultDataset?.DatasetId, location: location,
+                        session: session.Id is not null ? (session.Id, session.Location) : null);
+                    if (!readOnlyEst.Faked && readOnlyEst.StatementType is not ("SELECT" or "SCRIPT"))
+                        throw new RequestException("READ_ONLY_VIOLATION", $"Read-Only BigQuery dry run reported non-read-only statement type '{readOnlyEst.StatementType ?? "unknown"}'.");
+                }
                 var job = new Job
                 {
                     JobReference = new JobReference { ProjectId = project, JobId = jobId, Location = location },
@@ -624,6 +643,22 @@ internal sealed partial class SqlService
                     scriptListedAll = listedAll;
                     scriptListingFailed = children is null;
                     scriptHasChildren = children is { Count: > 0 };
+                }
+                if (attach is null && args.ReadOnly)
+                {
+                    if (!script || children is null || children.Count == 0)
+                    {
+                        var topDml = finished.Statistics?.Query?.NumDmlAffectedRows is >= 0
+                            ? finished.Statistics.Query.NumDmlAffectedRows
+                            : page?.NumDmlAffectedRows;
+                        var topDdl = finished.Statistics?.Query?.DdlOperationPerformed;
+                        MultiQuery.BigQueryMultiRunner.AuditReadOnlyStatement(topDml, topDdl, statement, args.AllowDeclareInReadOnly, "on completed job");
+                    }
+                    else
+                    {
+                        foreach (var child in children)
+                            MultiQuery.BigQueryMultiRunner.AuditReadOnlyStatement(child.DmlAffected, child.Ddl, child.StatementType, args.AllowDeclareInReadOnly, "on completed script");
+                    }
                 }
                 // DDL changes what the Search Objects index holds: its datasets are re-read by the next stale-only build.
                 // A re-attached job ran under its own default dataset (its configuration's), not this tab's.
@@ -853,12 +888,18 @@ internal sealed partial class SqlService
         if (context is not null) context.Unsent = () => store.Release(descriptors.Select(set => set.ResultId));
         var finalJob = WithChildTables(summary ?? (created ? new BigQueryJobSummary(project, jobId, location) : null), childTables);
         var completedAt = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture);
+        var hasTabSession = !outside && session.Id is not null && (attach is null || sessionJob) && bigQuery.FindSession(args.SessionId) == session;
+        var bqTxn = hasTabSession ? BigQueryService.TransactionSnapshot(session) : default;
         return new(descriptors, discarded, output, recordsAffected, watch.ElapsedMilliseconds, status, failure, status is "completed" ? 1 : 0, 1,
             dataset ?? "", messages.Truncated, SummaryBudget(budget?.StoppedBytes), completedAt, Job: finalJob,
             IndexStale: search.StaleMarkOf(args.ConnectionId),
             // The tab's own session as the query bar shows it; none for a run outside it (Fresh each run, Open Results).
             // A session the tab let go of while the run went on (closed with Leave it running) is no longer the tab's.
-            BigQuerySession: !outside && session.Id is not null && (attach is null || sessionJob) && bigQuery.FindSession(args.SessionId) == session ? BigQueryService.Info(session) : null);
+            BigQuerySession: hasTabSession ? BigQueryService.Info(session) : null,
+            TranCount: hasTabSession ? bqTxn.TranCount : null,
+            TranState: hasTabSession ? bqTxn.TranState : null,
+            XactState: hasTabSession ? bqTxn.XactState : null,
+            TranOpenedAt: hasTabSession ? bqTxn.TranOpenedAt : null);
     }
 
     /// <summary>Polls a top-level BigQuery job for completion and its first page of rows.</summary>

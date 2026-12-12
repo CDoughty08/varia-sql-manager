@@ -137,7 +137,7 @@ export function tabsNeed(tab: Pick<TabResults, 'sets' | 'settled' | 'focused'> &
  */
 export function tabsFold(height: number, scrollbar: number = scrollbarSize(), twoRows = true, noticeHeight = 0): 'one' | 'none' | undefined {
   if (height <= 0) return undefined
-  const need = g.headerHeight + 2 * g.rowHeight + Math.max(0, scrollbar) + g.stackBorder + Math.max(0, noticeHeight)
+  const need = g.headerHeight + 2 * g.rowHeight + Math.max(0, scrollbar) + g.selectionSummaryHeight + g.stackBorder + Math.max(0, noticeHeight)
   if (twoRows) {
     if (height - g.resultTabsHeight - g.viewTabsHeight >= need) return undefined
     return height - g.resultTabsHeight >= need ? 'one' : 'none'

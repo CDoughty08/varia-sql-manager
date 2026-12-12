@@ -268,6 +268,17 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   `explorer/peek-editor.ts`): read-only, one per card or tab, a model per definition disposed as the view moves on. Its
   focus key is `peekEditorFocus`, never `editorFocus`, and its Monaco context key `variaPeekEditor` keeps bridge chords
   off it, so no query command acts on it except Go To and Peek Definition.
+- **Environment-aware safety guardrails & Read-Only mode.** `language.classifySafety` runs statically in the backend on
+  the slotless `Lookup` lane (`StatementSafetyClassifier` using `TSql180Parser` + `ReadOnlySqlValidator.InspectSubtree` for
+  T-SQL and `GoogleSqlScanner.ClassifySafety` for BigQuery) and classifies every statement (including inside `IF`,
+  `BEGIN ... END`, `WHILE`, `TRY ... CATCH`, labeled BigQuery blocks, tautological `WHERE` predicates, `OUTPUT INTO`, and
+  `SELECT ... INTO`) with `#temp` / `@table` exemptions (`##globalTemp` stays guarded) and fail-closed `unparsed` results.
+  `SafetyGuardService` and `multiExecute` evaluate per-target connection environments before dispatching `query.execute` or
+  `query.executeMulti` (via `SafetyGuardDialog`, focusing `Cancel` on `Production`). When a tab is locked Read-Only
+  (`ReadOnlyLockChip` or connection `readOnly` default), `query.execute` and `query.executeMulti` also enforce
+  `readOnly?: boolean` inside the backend (`READ_ONLY_VIOLATION` via `StatementSafetyClassifier` on SQL Server and
+  `GoogleSqlScanner.InspectReadOnlyScript` + free `dryRun` + child-job audit on BigQuery), while `QueryBar` surfaces
+  zero-shift feedback via a floating `.state-chip-popover` and Monaco markers.
 
 ## Results
 
@@ -627,6 +638,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   own pool (" - Activity Monitor" for server DMVs, " - Integration Services" in the catalog's database) with its prologue
   (READ UNCOMMITTED, or READ COMMITTED for an SSISDB with RCSI; LOCK_TIMEOUT 1000, DEADLOCK_PRIORITY LOW), under the live
   gates and one budget per probe (shared by an `ActivityReader` probe's statements); failures are values that back off.
+  The out-of-band open-transaction observer (`Plans/TxnObserverSql.cs`, run by `SqlService.TransactionObserver.cs`) mirrors `LivePlanSql`'s three permission scopes and `LiveSql` lint to query `sys.dm_exec_sessions`, `sys.dm_exec_connections`, and `sys.dm_tran_active_transactions` on a separate short-timeout pooled connection by `(@spid, @client)`.
 - **Views.** Views open live data only through `LiveService` (`src/renderer/src/live/`), which pauses hidden views, ends
   dormant ones and follows Reconnect; badges and summaries read `LiveService.peek` and never subscribe. Charts draw only
   through `ChartView` (`live/ChartView.ts`): a canvas from the probe's ring, at most one draw a frame and none off screen
@@ -1056,7 +1068,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
 - **BigQuery** (`BigQueryService`, docs/bigquery.md) runs GoogleSQL through its REST client, never legacy SQL
   (`useLegacySql` false; `#legacySQL` is refused before a job exists). The connect probe dry-runs the constant
   `BigQueryService.ProbeSql`; every job carries `BigQueryService.Labels`. Its own session statements are the constants in
-  `BigQuerySql` (`COMMIT TRANSACTION` in the tab's session; `CALL BQ.ABORT_SESSION(@session_id)` outside it, the id a
+  `BigQuerySql` (`COMMIT TRANSACTION` and `ROLLBACK TRANSACTION` in the tab's session; `CALL BQ.ABORT_SESSION(@session_id)` outside it, the id a
   STRING parameter), held to constant text by `BigQuerySessionChecks`; a session id is kept only when `BigQuerySql.SessionId`
   accepts it, and never leaves the backend.
 - **BigQuery names** (`BqNames`, docs/bigquery.md#object-explorer). BigQuery has no `QUOTENAME` and no identifier parameters,

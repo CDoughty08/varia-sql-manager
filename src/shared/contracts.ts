@@ -52,6 +52,7 @@ import type { PlanDocument } from './plans'
 import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
+import type { ClassifySafetyParams, ClassifySafetyResult } from './safety/guardrails'
 import type {
   SsisPluginEntry,
   SsisPluginProbeToolsResult,
@@ -356,6 +357,8 @@ export interface ConnectionOptions {
   color?: string
   /** None when absent; a preset (Production, Staging, Test, Development) or a custom label of 1–32 characters (src/shared/environments.ts). */
   environment?: string
+  /** Open new query tabs on this connection in Read-Only mode by default. */
+  readOnly?: boolean
   advanced?: Partial<AdvancedConnectionOptions>
 }
 
@@ -380,6 +383,8 @@ export interface BigQueryConnectionOptions {
   displayName?: string
   color?: string
   environment?: string
+  /** Open new query tabs on this connection in Read-Only mode by default. */
+  readOnly?: boolean
 }
 /**
  * The credential a BigQuery request signs in with, which only main builds (docs/bigquery.md, Authentication): a key or
@@ -420,6 +425,8 @@ export interface ConnectionInfo {
   id: string; server: string; database: string; serverVersion: string; displayName?: string; color?: string; commandTimeout?: number; historyWarning?: string; generation: number
   /** Set by main: the saved entry's environment label, which a connect without one kept. */
   environment?: string
+  /** Set by main when the connection profile defaults new tabs to Read-Only mode. */
+  readOnly?: boolean
   productVersion?: string; login?: string; engineEdition?: number; linux?: boolean
   /** Backend verified stable identity (SQL/Windows SID or Entra tenant/object IDs), never a display login or token. */
   principalId?: string
@@ -499,6 +506,13 @@ export interface QueryOptions {
   /** BigQuery: Fresh each run (docs/bigquery.md, Session defaults): the query runs outside any session, creating none, so its
    *  SET, temp tables and variables last for this run only. SQL Server refuses it. */
   noSession?: true
+  /** SQL Server: opt-in post-batch fallback probe (SELECT @@TRANCOUNT, XACT_STATE()) when DMV permissions are denied.
+   *  Resets @@ROWCOUNT and @@ERROR after the script finishes. BigQuery refuses it. */
+  probeTransactionFallback?: boolean
+  /** Backend-enforced Read-Only mode (QOL-02): rejects non-read-only statements before and during execution. */
+  readOnly?: boolean
+  /** Permits local DECLARE / scalar variable assignments when Read-Only mode is enabled. */
+  allowDeclareInReadOnly?: boolean
 }
 /** A BigQuery tab's session as the query bar shows it (docs/bigquery.md, Session defaults): its default project and dataset as
  *  Varia last read them (`defaultProjectSet` when the project is set, even to a value not shown), the temp tables its
@@ -554,6 +568,8 @@ export interface MultiQueryOptions {
   prices?: boolean
   residence?: ResidenceSetting
   windowCacheMiB?: number
+  readOnly?: boolean
+  allowDeclareInReadOnly?: boolean
 }
 /** Tools › Options' result residence for BigQuery: decide by size, always in memory, or always windowed in BigQuery. */
 export type ResidenceSetting = 'automatic' | 'memory' | 'windowed'
@@ -687,6 +703,29 @@ export interface QueryResult {
   indexStale?: number
   /** BigQuery: the tab's session after the run, as the query bar shows it; absent for a run outside it (Fresh each run). */
   bigQuerySession?: BigQuerySessionInfo
+  /** Live transaction nesting count observed out-of-band after execution (`@@TRANCOUNT` or BigQuery `0 | 1`). */
+  tranCount?: number
+  /** Observed transaction health (`none` | `open` | `uncommittable` | `unknown`). */
+  tranState?: TransactionStateKind
+  /** `XACT_STATE()` when inspected or observed via Error 3930 / fallback probe (`unknown` until inspected). */
+  xactState?: XactStateKind
+  /** UTC epoch milliseconds when the active transaction was first opened/observed; preserved across batches while open. */
+  tranOpenedAt?: number
+}
+export type TransactionStateKind = 'none' | 'open' | 'uncommittable' | 'unknown'
+export type XactStateKind = 'committable' | 'uncommittable' | 'none' | 'unknown'
+export type TransactionActionKind = 'commit' | 'commitAll' | 'rollback'
+export interface TransactionActionParams {
+  connectionId: string
+  sessionId?: string
+  tabId?: string
+  action: TransactionActionKind
+}
+export interface TransactionActionResult {
+  tranCount: number
+  tranState: TransactionStateKind
+  xactState: XactStateKind
+  tranOpenedAt?: number
 }
 export const multiQueryTargetStatuses = ['committed', 'succeeded', 'rolledBack', 'commitInDoubt', 'failed', 'cancelled', 'timedOut', 'skipped'] as const
 export type MultiQueryTargetStatus = typeof multiQueryTargetStatuses[number]
@@ -776,7 +815,7 @@ export interface BigQueryJobSummary {
 }
 /** An idle session's open transaction as `query.session.state` read it: `checked` is false when its SET options (SHOWPLAN_*,
  *  NOEXEC, PARSEONLY or FMTONLY ON) kept the SELECT from returning @@TRANCOUNT, so it may hold one. */
-export interface SessionState { transactionCount: number; checked: boolean; /** BigQuery: whether the session holds a job running or detached in BigQuery. */ job?: 'running' | 'none' }
+export interface SessionState { transactionCount: number; checked: boolean; /** BigQuery: whether the session holds a job running or detached in BigQuery. */ job?: 'running' | 'none'; /** Lazy `XACT_STATE()` when `inspectXactState: true`. */ xactState?: XactStateKind }
 /** Orders each feature's memory reports. Results events and summaries share a sequence within a backend generation. */
 export interface MemoryOrder { generation: number; seq: number }
 /** One of the largest results a results.memory event names: its rows as read and what holds them now. `progress` (0 to
@@ -1034,6 +1073,15 @@ export interface ColumnProfile {
 /** `rows` profiled (the view's, or the rows sealed when it ran) and whether that was all of them; the rows' byte sizes
  *  (absent without rows); the columns asked for, in order. */
 export interface ResultsProfileResult { rows: number; complete: boolean; rowBytes?: ProfileLengths; columns: ColumnProfile[] }
+/** results.selectionStats: live selection summary over 1..64 cell parts of a result or view (ViewId). */
+export interface ResultsSelectionStatsParams { resultId: number; parts: readonly CopyPart[]; viewId?: number; rotated?: boolean; maxScanCells?: number }
+/** Aggregated selection summary: exact BigInt/BigInteger scaled decimal sum/min/max when numeric columns are selected,
+ *  rounded avg (<= 6 fractional digits trimmed), bounded distinct count, and partial/timedOut indicators. */
+export interface ResultsSelectionStatsResult {
+  cells: number; scannedCells: number; nonNull: number; distinct: number; distinctExact: boolean
+  numericCount: number; sum?: string; avg?: string; min?: string; max?: string; nonFinite?: number
+  partial: boolean; timedOut?: boolean
+}
 /** results.distinct: keeps a column's distinct values through `viewId`'s rows when given (else the rows sealed now) as a
  *  snapshot the funnel's checklist reads by window (results.distinctRead) and ticks (results.distinctTick), closed with
  *  results.distinctClose or its result. Every value and NULL start ticked, or with `keptViewId`, another view of the
@@ -1084,16 +1132,18 @@ export type ResultsFormat = 'csv' | 'tsv' | 'json'
 /** `transposed` copies a grid drawn transposed as it is drawn: the parts still name the result's rows and columns, and each
  *  is written with a line per column and a field per row, for the rows such a grid draws (view positions under
  *  `limits.transpose.maxRows`). `headerColumn` (with `transposed` only) is the column whose values name the fields. */
-/** Clipboard copy format: flattened TSV (default), verbatim raw (retains line breaks & tabs), spreadsheet-quoted TSV, CSV, or JSON. */
-export type CopyFormat = 'tsv' | 'raw' | 'quotedTsv' | 'csv' | 'json'
-export interface ResultsCopyRequest { jobId: string; generation: number; resultId: number; headers: boolean; parts: readonly CopyPart[]; format?: CopyFormat; viewId?: number; transposed?: boolean; headerColumn?: number }
+/** SQL dialect for SQL Copy Special formats (`sqlIn`, `sqlInsert`). */
+export type SqlDialect = 'sqlserver' | 'bigquery'
+/** Clipboard copy format: flattened TSV (default), verbatim raw (retains line breaks & tabs), spreadsheet-quoted TSV, CSV, JSON, SQL IN, SQL INSERT, or Markdown table. */
+export type CopyFormat = 'tsv' | 'raw' | 'quotedTsv' | 'csv' | 'json' | 'sqlIn' | 'sqlInsert' | 'markdown'
+export interface ResultsCopyRequest { jobId: string; generation: number; resultId: number; headers: boolean; parts: readonly CopyPart[]; format?: CopyFormat; dialect?: SqlDialect; tableName?: string; distinct?: boolean; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** Save Results As: main shows the save dialog (the renderer never supplies a path) and runs results.export.
  *  `transposed` and `headerColumn` are as a copy's. */
 /** `suggestedSuffix` ends `suggestedName` and tells results apart ('-Result2-Pivot'): main never cuts it when it shortens the name. */
 export interface ResultsSaveRequest { jobId: string; generation: number; resultId: number; format?: ResultsFormat; suggestedName: string; suggestedSuffix?: string; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** `rows`: the result's rows written. `partial`: the set was still open, so open-ended selections ended at the rows stored
  *  then. `capped`: the rows a transposed copy or save left out, for lying past the rows a transposed grid draws (0 otherwise). */
-export interface ResultsJobResult { rows: number; bytes: number; truncatedCells: number; partial: boolean; capped: number }
+export interface ResultsJobResult { rows: number; bytes: number; truncatedCells: number; partial: boolean; capped: number; nullsOmitted?: number }
 /** Save Results As of a local table (a Peek list, a Properties table: src/shared/results/local-table.ts): main shows the
  *  save dialog, writes the rows given, in their order, with the TypeScript twin of ResultTextWriter, and returns only the
  *  file's name. Bounded by `localTableLimits`. */
@@ -1104,7 +1154,7 @@ export interface SavedResults extends ResultsJobResult { fileName: string; forma
 /** Pushed on `varia:results-job` at most 4 times a second per job. A save reports once as soon as its file is chosen;
  *  its reports carry the file's name (never its path). */
 export interface ResultsJobProgress { jobId: string; kind: 'copy' | 'save'; rowsDone: number; rowsTotal: number; bytes: number; fileName?: string }
-export interface ResultsCopyParams { resultId: number; parts: readonly CopyPart[]; headers: boolean; eol: 'crlf' | 'lf'; maxBytes: number; format?: CopyFormat; viewId?: number; transposed?: boolean; headerColumn?: number }
+export interface ResultsCopyParams { resultId: number; parts: readonly CopyPart[]; headers: boolean; eol: 'crlf' | 'lf'; maxBytes: number; format?: CopyFormat; dialect?: SqlDialect; tableName?: string; distinct?: boolean; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** `temporaryId` (32 hex digits) names the file written beside the target, `.varia-{temporaryId}.tmp`, which main removes
  *  if the backend dies before it does. */
 export interface ResultsExportParams { resultId: number; path: string; format: ResultsFormat; headers: boolean; nullText: 'empty' | 'NULL'; temporaryId: string; viewId?: number; transposed?: boolean; headerColumn?: number }
@@ -1199,8 +1249,10 @@ export interface RpcMethods {
    *  `abortOnRefusedCommit` (default true) lets a BigQuery commit refused on an unchecked session end the session anyway;
    *  the result's `note` says what became of a BigQuery commit or of the session's end. */
   'query.session.close': { params: { sessionId: string; transaction?: SessionEnd; abortOnRefusedCommit?: boolean; keepJob?: true; cancelJob?: true }; result: SessionCloseResult }
-  /** An idle session's @@TRANCOUNT, read before it ends; see SessionState. */
-  'query.session.state': { params: { sessionId: string }; result: SessionState }
+  /** An idle session's @@TRANCOUNT (and optionally XACT_STATE() when `inspectXactState` is true); see SessionState. */
+  'query.session.state': { params: { sessionId: string; inspectXactState?: boolean }; result: SessionState }
+  /** Executes COMMIT TRANSACTION, Commit All, or ROLLBACK TRANSACTION on an idle tab session. */
+  'query.transactionAction': { params: TransactionActionParams; result: TransactionActionResult }
   /** The results whose grids are shown in any window now: the whole set each time, replacing the last (an advisory hint for
    *  the backend's memory policy). `visible` is how many ids the backend's visible set holds; `applied` is false for a set
    *  older than one it already applied. */
@@ -1251,6 +1303,7 @@ export interface RpcMethods {
   'language.parse': { params: LanguageParseRequest; result: LanguageParseResult }
   'language.lookup': { params: LanguageLookupRequest; result: LanguageLookupResult }
   'language.hydrate': { params: LanguageHydrateRequest; result: LanguageHydrateResult }
+  'language.classifySafety': { params: ClassifySafetyParams; result: ClassifySafetyResult }
 }
 export type RpcMethod = keyof RpcMethods
 /** results.visibility: distinct result ids of the backend's current generation, at most limits.visibility.maxResults.
@@ -1277,6 +1330,8 @@ export interface PortMethods {
   'results.search': { params: ResultsSearchParams; result: ResultsSearchResult }
   /** Aggregates over a result's rows or a view's, for the column profile panel: never rows. */
   'results.profile': { params: ResultsProfileParams; result: ResultsProfileResult }
+  /** Live selection summary (Cells, Non-NULL, Distinct, Sum, Avg, Min, Max) over multi-range parts of a result or view. */
+  'results.selectionStats': { params: ResultsSelectionStatsParams; result: ResultsSelectionStatsResult }
   /** A pivot of a result's rows or a view's, grouped by collation, stored as a new result. */
   'results.pivot': { params: ResultsPivotParams; result: ResultsPivotResult }
   /** Combines 2 to 32 complete rows results of the same query into one stored combined result. */
@@ -1594,6 +1649,8 @@ export interface VariaApi {
   agentErrorLogs(params: AgentErrorLogsRequest): Promise<ApiResult<AgentErrorLogsResult>>
   /** The job step editor's Parse (AG-6b): ScriptDom only, no connection. */
   languageParse(params: LanguageParseRequest): Promise<ApiResult<LanguageParseResult>>
+  /** Static safety & Read-Only classification for T-SQL and GoogleSQL scripts (QOL-02). */
+  classifySafety(params: ClassifySafetyParams): Promise<ApiResult<ClassifySafetyResult>>
   /** The Search Objects index by path, for the editor's completion and hover (BigQuery connections; src/shared/language-lookup.ts). */
   languageLookup(params: LanguageLookupRequest): Promise<ApiResult<LanguageLookupResult>>
   /** Free on-demand REST tables.get / routines.get schema hydration for referenced BigQuery objects (src/shared/language-lookup.ts). */
@@ -1628,8 +1685,10 @@ export interface VariaApi {
   /** Ends a query's session; `transaction` commits or rolls back its open transaction first. A commit that fails leaves
    *  the session open, with its transaction. The result's `note` says what became of a BigQuery commit or session end. */
   closeQuerySession(sessionId: string, options?: SessionCloseOptions): Promise<ApiResult<SessionCloseResult>>
-  /** Reads an idle query session's open transaction before it ends. A busy, lost or unknown session is an error value. */
-  querySessionState(sessionId: string): Promise<ApiResult<SessionState>>
+  /** Reads an idle query session's open transaction (and optionally XACT_STATE() when opening the TXN popover). */
+  querySessionState(sessionId: string, options?: { inspectXactState?: boolean }): Promise<ApiResult<SessionState>>
+  /** Commits, commits all nested levels, or rolls back an idle query tab's open transaction. */
+  transactionAction(params: TransactionActionParams): Promise<ApiResult<TransactionActionResult>>
   /** Tells the backend which results' grids are shown in any window (the whole set, replacing the last). */
   setResultVisibility(params: ResultsVisibilityParams): Promise<ApiResult<ResultsVisibilityResult>>
   getBackendState(): Promise<ApiResult<BackendState>>

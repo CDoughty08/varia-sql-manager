@@ -300,7 +300,12 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
       : connections.some(connection => connection.inExplorer !== false && offline(connection) && !!connection.reconnectable),
     activeDocumentConnected: isDocumentConnected(active), activeConnectionLost: !!rememberedConnection && offline(rememberedConnection),
     anyDocumentConnected: documents.documents.some(document => isQueryDocument(document) && isDocumentConnected(document)),
-    queryRunning: !!active && !!inputs.queries[active.id]?.running, hasResults: !!active && !!inputs.results?.[active.id], hasResultSets: !!active && !!inputs.resultSets?.[active.id], multipleResults: !!active && !!inputs.resultsSteppable?.[active.id], outputPaneVisible: !!inputs.panes && outputPaneIds.some(id => inputs.panes![id]), panelTabsVisible: !!inputs.panelTabs, ...inputs.explorer,
+    queryRunning: !!active && !!inputs.queries[active.id]?.running,
+    activeTabHasOpenTransaction: !!active && ((inputs.queries[active.id]?.transaction?.tranCount ?? 0) > 0
+      || inputs.queries[active.id]?.transaction?.tranState === 'open'
+      || inputs.queries[active.id]?.transaction?.tranState === 'uncommittable'),
+    activeTabReadOnlyLocked: isQueryDocument(active) && !!active?.readOnlyLock,
+    hasResults: !!active && !!inputs.results?.[active.id], hasResultSets: !!active && !!inputs.resultSets?.[active.id], multipleResults: !!active && !!inputs.resultsSteppable?.[active.id], outputPaneVisible: !!inputs.panes && outputPaneIds.some(id => inputs.panes![id]), panelTabsVisible: !!inputs.panelTabs, ...inputs.explorer,
     activeTabCostPrompt: active ? inputs.tabCostPrompts?.[active.id] ?? '' : '',
     includeActualPlan: isQueryDocument(active) && !!active?.includeActualPlan,
     includeLivePlan: isQueryDocument(active) && !!active?.includeLivePlan,

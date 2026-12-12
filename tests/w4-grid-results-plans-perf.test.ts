@@ -857,9 +857,9 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
       expect(grids).toBe(items)
     })
     const stackEl = host.querySelector<HTMLElement>('.rs-stack')!
-    // Scroll to 30px first (past the 1224px overscan edge), let mounts settle, then scroll 50px strictly inside the same mounted range.
+    // Scroll to 80px first (past the 1272px overscan edge for grid 8 at step=159px), let mounts settle, then scroll 50px strictly inside [0, 8].
     await act(async () => {
-      stackEl.scrollTop = 30
+      stackEl.scrollTop = 80
       stackEl.dispatchEvent(new Event('scroll', { bubbles: true }))
     })
     await vi.waitFor(() => {
@@ -869,8 +869,8 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
     gridRenderCounter.count = 0
     gridRenderCounter.byEntry.clear()
 
-    // 50 pixel-level scroll ticks inside the same mounted range (31..80px) -> 0 stack renders, 0 grid renders!
-    for (let px = 31; px <= 80; px++) {
+    // 50 pixel-level scroll ticks inside the same mounted range (81..130px) -> 0 stack renders, 0 grid renders!
+    for (let px = 81; px <= 130; px++) {
       await act(async () => {
         stackEl.scrollTop = px
         stackEl.dispatchEvent(new Event('scroll', { bubbles: true }))

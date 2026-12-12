@@ -1,13 +1,13 @@
 import { limits as wire, type ErrorCode } from '../../../shared/ipc/wire/protocol'
 import { cycleSortKeys, sortKeysBy, type SortDirection } from '../grid/sort-keys'
-import { multiQueryTargetStatuses, type CopyFormat, type DiffKindName, type MessageEntry, type QueryEvent, type QueryMultiResult, type QueryMultiStatus, type QueryResult, type QueryStatus, type ResolvedGroupsFilter, type ResolvedViewFilter, type ResultColumn, type ResultDescriptor, type ResultsJobProgress, type ResultsRemoteQueryParams, type VariaApi, type ViewFilter, type ViewSortKey, type ViewSortMode } from '../../../shared/contracts'
+import { multiQueryTargetStatuses, type CopyFormat, type DiffKindName, type MessageEntry, type QueryEvent, type QueryMultiResult, type QueryMultiStatus, type QueryResult, type QueryStatus, type ResolvedGroupsFilter, type ResolvedViewFilter, type ResultColumn, type ResultDescriptor, type ResultsJobProgress, type ResultsRemoteQueryParams, type SqlDialect, type VariaApi, type ViewFilter, type ViewSortKey, type ViewSortMode } from '../../../shared/contracts'
 import type { EventBus } from '../core/events'
 import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore } from '../core/types'
 import { requestFrame } from '../core/windows'
 import { gridLimits as g } from '../grid/constants'
-import { columnSelection, copyPlan, hasOverlappingCopyBlocks, hasTransposedOverlappingCopyBlocks, isSingleCellSelection, isTransposedSingleCellSelection, noColumnName, overlappingSelectionMessage, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
+import { columnSelection, copyPlan, hasOverlappingCopyBlocks, hasTransposedOverlappingCopyBlocks, isSingleCellSelection, isSingleColumnSelection, isTransposedSingleCellSelection, isTransposedSingleColumnSelection, noColumnName, overlappingSelectionMessage, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
 import { cellPreviewRequests } from './cell-preview'
 import { kindInfo } from '../documents'
 import type { DocumentService, TextDocument } from '../services/documents'
@@ -1958,12 +1958,24 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       : isSingleCellSelection(selection, rows, cols)
   }
 
+  /** Whether the grid's current selection covers cells from a single column. */
+  isSingleColumn(tabId: string, key: EntryKey): boolean {
+    const run = this.runs.get(tabId), set = this.entry(run, key), selection = set && this.selection(tabId, set.key)
+    if (!run || !set || !selection) return false
+    const view = this.drawnView(run, set.key)
+    const rows = (view ?? set.handle).getSnapshot().rowsAvailable
+    const cols = visibleColumnCount(set.descriptor)
+    return transposedView(this.views.get(tabId)?.grids.get(set.key), set.descriptor)
+      ? isTransposedSingleColumnSelection(selection, rows, cols)
+      : isSingleColumnSelection(selection, rows, cols)
+  }
+
   /**
    * Copies the grid's selection: the backend formats it (Copy's TSV, with headers on request) and main writes the
    * clipboard. One copy runs per window, so a new one cancels the last. Resolves to the sentence the error banner shows
    * when it fails; a cancelled copy is silent.
    */
-  async copy(tabId: string, key: EntryKey, headers: boolean, format?: CopyFormat): Promise<string | undefined> {
+  async copy(tabId: string, key: EntryKey, headers: boolean, format?: CopyFormat, options?: { dialect?: SqlDialect; tableName?: string; distinct?: boolean }): Promise<string | undefined> {
     const run = this.runs.get(tabId), set = this.entry(run, key), selection = set && this.selection(tabId, set.key)
     if (!run || !set || !selection) return undefined
     const snapshot = set.handle.getSnapshot()
@@ -1985,10 +1997,22 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.schedule(tabId)
     running.timer = this.timers.setTimeout(() => { running.timer = undefined; this.updateJob(running, { visible: true }) }, g.copyStripDelayMs)
     let result
-    try { result = await this.api.copyResults({ jobId, ...jobSource(set.handle, view), headers, parts, ...format && format !== 'tsv' ? { format } : {}, ...turned ? { transposed: true, ...turned } : {} }) }
+    try { result = await this.api.copyResults({ jobId, ...jobSource(set.handle, view), headers, parts, ...format && format !== 'tsv' ? { format } : {}, ...options?.dialect ? { dialect: options.dialect } : {}, ...options?.tableName !== undefined ? { tableName: options.tableName } : {}, ...options?.distinct ? { distinct: true } : {}, ...turned ? { transposed: true, ...turned } : {} }) }
     finally { this.endJob(running) }
     if (result.ok) {
-      const { rows, partial, truncatedCells, capped } = result.value
+      const { rows, bytes, partial, truncatedCells, capped, nullsOmitted = 0 } = result.value
+      if (format === 'sqlIn' && bytes === 0) {
+        const sentence = nullsOmitted > 0
+          ? `Selection contains only NULL values (${formatCount(nullsOmitted)} omitted).`
+          : 'Selection contains no values to copy.'
+        this.notify(tabId, sentence)
+        return undefined
+      }
+      if (format === 'sqlIn' && nullsOmitted > 0) {
+        const sentence = `Copied SQL IN list (${formatCount(nullsOmitted)} ${nullsOmitted === 1 ? 'NULL value' : 'NULL values'} omitted).${truncatedClause(truncatedCells)}${cappedClause(capped)}`
+        this.notify(tabId, sentence)
+        return undefined
+      }
       const sentence = `Copied ${formatCount(rows)} ${plural(rows, 'row')}${turned ? ' as columns' : ''}${partial ? '; the query is still running.' : '.'}${truncatedClause(truncatedCells)}${cappedClause(capped)}`
       // Values cut where they were stored are copied cut, and rows past those drawn are left out: that is shown, not only read out.
       if (truncatedCells > 0 || capped > 0) this.notify(tabId, sentence)

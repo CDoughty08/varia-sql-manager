@@ -88,7 +88,7 @@ interface ClosedQuery {
   readonly multiTargets?: readonly MultiDocumentTarget[]
   readonly crossView?: 'split' | 'file'
 }
-type DocumentPatch = Partial<Pick<QueryDocument, 'name' | 'connectionId' | 'targetId' | 'attachWanted' | 'database' | 'file' | 'sessionNotice' | 'lastServer' | 'includeActualPlan' | 'includeLivePlan' | 'includeClientStatistics' | 'jobKey' | 'bigQueryMode'>>
+type DocumentPatch = Partial<Pick<QueryDocument, 'name' | 'connectionId' | 'targetId' | 'attachWanted' | 'database' | 'file' | 'sessionNotice' | 'lastServer' | 'includeActualPlan' | 'includeLivePlan' | 'includeClientStatistics' | 'jobKey' | 'bigQueryMode' | 'readOnlyLock'>>
 type DocumentApi = Pick<VariaApi, 'saveSqlFile' | 'closeQuerySession'>
 /**
  * What a document without text in the editor (a table designer) needs from its owner: Save (true when it saved), why it
@@ -149,6 +149,8 @@ export interface DocumentOptions {
   readonly setLanguage?: (model: editor.ITextModel, language: string) => void
   /** A query with text changed engine with its connection: the editor says so, since its SQL is unlikely to run as is. */
   readonly providerChanged?: (document: QueryDocument) => void
+  /** Whether a live connection defaults newly opened/attached tabs to Read-Only Lock (QOL-02). */
+  readonly readOnly?: (connectionId: string) => boolean
 }
 /** The document options Tools › Options sets. Keep tabs (SSMS's default) inserts tab characters. */
 export function settingsDocumentOptions(values: () => SettingsValues): Required<Pick<DocumentOptions, 'modelOptions' | 'matchBrackets'>> {
@@ -341,10 +343,18 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     this.notifyContentChanged(id)
     return { ok: true }
   }
+  /** Restored tabs acquire their connection defaults on attachment. An explicit unlock stays with the tab. */
+  private multiReadOnlyDefault(targets: readonly MultiDocumentTarget[], previous?: QueryDocument): Pick<QueryDocument, 'readOnlyLock'> {
+    const readOnly = this.options.readOnly
+    if (!readOnly || previous?.multiMode === 'cross' || previous?.readOnlyLock !== undefined) return {}
+    const enabled = new Set(previous?.multiTargets?.filter(target => target.enabled).map(target => target.connectionId))
+    return targets.some(target => target.enabled && target.connectionId && !enabled.has(target.connectionId) && readOnly(target.connectionId))
+      ? { readOnlyLock: true } : {}
+  }
   setMultiTargets(id: string, targets: readonly MultiDocumentTarget[]): void {
     const document = this.get(id)
     if (this.disposed || !document || !document.multiMode) return
-    this.replace(id, { multiTargets: targets.map(target => ({ ...target })) })
+    this.replace(id, { multiTargets: targets.map(target => ({ ...target })), ...this.multiReadOnlyDefault(targets, document) })
   }
   /**
    * Makes a single-server query a same-engine multi-server query on `targets` (TargetService.toMultiServer, which has ended
@@ -357,6 +367,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     if (switched && model) this.options.setLanguage?.(model, queryLanguages[provider])
     this.replace(id, {
       multiMode: 'same', multiTargets: targets.map(target => ({ ...target })), provider: provider === 'sqlserver' ? undefined : provider,
+      ...this.multiReadOnlyDefault(targets, document),
       connectionId: undefined, targetId: undefined, attachWanted: undefined, database: '', lastServer: undefined, sessionNotice: undefined,
       includeActualPlan: undefined, includeLivePlan: undefined, includeClientStatistics: undefined
     })
@@ -374,7 +385,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
       changed = true
       return typeof patch === 'function' ? patch(target) : { ...target, ...patch }
     })
-    if (changed) this.replace(id, { multiTargets: next })
+    if (changed) this.replace(id, { multiTargets: next, ...this.multiReadOnlyDefault(next, document) })
   }
   canReopenClosed(): boolean { return !this.disposed && this.closedQueries.length > 0 }
   /** Reopens a safe unsaved copy: no file registration, connection, results, or previous SQL session follows it. */
@@ -579,8 +590,12 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /** A name change from the document's owner (a save, a designer's table name) goes under the user's rename, if any. */
   update(id: string, patch: DocumentPatch): void {
     const { name, ...rest } = patch
+    const previous = this.get(id)
     const switched = patch.connectionId ? this.switchProvider(id, patch.connectionId) : undefined
-    this.replace(id, { ...rest, ...name === undefined ? {} : this.named(id, name), ...switched ? { provider: switched === 'sqlserver' ? undefined : switched } : {} })
+    const applyDefaultReadOnly = patch.connectionId && patch.connectionId !== previous?.connectionId
+      && previous?.readOnlyLock === undefined && patch.readOnlyLock === undefined
+      && !previous?.multiMode && !isCustomKind(previous?.kind) && this.options.readOnly?.(patch.connectionId)
+    this.replace(id, { ...rest, ...applyDefaultReadOnly ? { readOnlyLock: true } : {}, ...name === undefined ? {} : this.named(id, name), ...switched ? { provider: switched === 'sqlserver' ? undefined : switched } : {} })
     const document = switched && this.get(id)
     if (document && (this.entries.get(id)?.model.getValueLength() ?? 0) > 0) this.options.providerChanged?.(document)
   }
@@ -656,6 +671,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
         id, name, ...o.baseName !== undefined ? { baseName: o.baseName } : {}, database: '', file: o.file,
         dirty, savedVersionId: dirty ? null : model.getAlternativeVersionId(),
         ...provider ? { provider } : {}, ...o.pinned ? { pinned: true } : {},
+        ...this.multiReadOnlyDefault(targets),
         multiMode: 'same', multiTargets: targets
       }
       const subscription = model.onDidChangeContent(() => this.handleModelContentChange(id, model))
@@ -855,9 +871,10 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     // Before the saved version is read: setting the line ending is a change, though not one Undo reverts.
     if (eol) model.setEOL(eol === 'crlf' ? 1 : 0)
     const targetId = !kind && connectionId ? this.options.target?.(connectionId) : undefined
+    const readOnlyLock = !kind && connectionId && this.options.readOnly?.(connectionId) ? true : undefined
     // A recovered file can have an unsaved deletion of its entire contents.
     const dirty = unsaved && (!!file || text.length > 0)
-    const document: QueryDocument = { id, name, database, connectionId, file, dirty, savedVersionId: dirty ? null : model.getAlternativeVersionId(), ...kind ? { kind } : {}, ...targetId ? { targetId, attachWanted: true } : {}, ...extra }
+    const document: QueryDocument = { id, name, database, connectionId, file, dirty, savedVersionId: dirty ? null : model.getAlternativeVersionId(), ...kind ? { kind } : {}, ...targetId ? { targetId, attachWanted: true } : {}, ...readOnlyLock ? { readOnlyLock } : {}, ...extra }
     const subscription = model.onDidChangeContent(() => this.handleModelContentChange(id, model))
     this.entries.set(id, { model, subscription, retiredSecondaryVersions: 0, plain, viewState, edits: model.getVersionId() })
     this.insertDocument(document)
@@ -1190,6 +1207,9 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     if (this.get(id)?.multiMode) return undefined
     // A BigQuery job is left running (keepJob: the session is not aborted) or cancelled and waited for (cancelJob).
     const transaction: SessionEnd | undefined = entry === 'commit' || entry === 'leaveCommit' ? 'commit' : entry === 'rollback' || entry === 'leaveRollback' ? 'rollback' : undefined
+    // A save, another tab's close or a quit hook can run after the transaction prompt. Never change a commit to rollback.
+    if (transaction === 'commit' && this.get(id)?.readOnlyLock)
+      throw new Error('This tab is Read-Only. Roll back the transaction or unlock the tab to commit.')
     const params = { ...transaction ? { transaction } : {}, ...entry === 'leave' ? { keepJob: true as const } : entry === 'cancelJob' ? { cancelJob: true as const } : {},
       ...options.abortOnRefusedCommit === undefined ? {} : { abortOnRefusedCommit: options.abortOnRefusedCommit } }
     const result = Object.keys(params).length ? await this.api.closeQuerySession(id, params) : await this.api.closeQuerySession(id)

@@ -225,6 +225,10 @@ try {
   // server list's value alone.
   await queryServer(page).focus()
   await page.keyboard.press('ArrowLeft')
+  const readOnlyLock = queryBarButton(page, 'Read-Only Lock (Off)')
+  await expect(readOnlyLock).toBeFocused()
+  await expect(readOnlyLock).toHaveCSS('height', '26px')
+  await page.keyboard.press('ArrowLeft')
   const clientStatistics = queryBarButton(page, 'Include Client Statistics')
   await expect(clientStatistics).toBeFocused()
   await expect(clientStatistics).toHaveCSS('height', '26px')
@@ -264,6 +268,8 @@ try {
   await page.keyboard.press('ArrowRight')
   await expect(clientStatistics).toBeFocused()
   await page.keyboard.press('ArrowRight')
+  await expect(readOnlyLock).toBeFocused()
+  await page.keyboard.press('ArrowRight')
   await expect(queryServer(page)).toBeFocused()
   await expect(queryServer(page)).toHaveCSS('outline-width', '2px')
   await expect(queryServer(page)).toHaveCSS('outline-offset', '-2px')
@@ -278,7 +284,7 @@ try {
     return [server.left - edge.left, server.top - edge.top, edge.bottom - server.bottom, edge.right - database.right]
   })).toEqual([0, 0, 0, 0])
   await expect(queryServer(page)).toHaveValue('')
-  expect(await queryBar(page).evaluate(bar => [...bar.querySelectorAll('button, select')].map(control => control.tabIndex))).toEqual([-1, -1, -1, -1, 0, -1])
+  expect(await queryBar(page).evaluate(bar => [...bar.querySelectorAll('button, select')].map(control => control.tabIndex))).toEqual([-1, -1, -1, -1, -1, 0, -1])
   await expect(toolbarButton(page, 'New query')).toBeVisible()
   await expect(queryConnection(page).getByLabel('Query server', { exact: true })).toBeVisible()
   // The renderer draws the title-bar menus: no native popup or menu-focus channel is left to call.
@@ -322,7 +328,7 @@ try {
   await undoToClean()
   await redoToText(typed)
   await expect(unsavedMark(activeDocument(page))).toHaveCount(1)
-  await expect(kindIcon(activeDocument(page), 'Transact-SQL')).toHaveAttribute('data-icon', 'database')
+  await expect(kindIcon(activeDocument(page), 'Transact-SQL')).toHaveAttribute('data-icon', 'query-tsql')
   // The unsaved dot sits in the Close button's place; pointing at the tab brings the × back in its stead.
   const dirtyName = await activeDocument(page).getAttribute('aria-label'), dirtyClose = closeDocumentButton(page, dirtyName)
   const [dot, closeBox] = [await unsavedMark(activeDocument(page)).boundingBox(), await dirtyClose.boundingBox()]

@@ -1,8 +1,11 @@
 import { Component, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ErrorInfo, type HTMLAttributes, type KeyboardEvent, type ReactNode, type RefCallback } from 'react'
 import { onUnexpectedError } from '../core/errors'
+import { observeResize } from '../core/windows'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { ColumnFilterPopover, type ColumnFilterSource, type ColumnFilterTarget } from '../results/ColumnFilterPopover'
+import { gridLimits as g } from './constants'
 import { GridView, type GridStatus, type GridViewOptions, type HeaderNotes, type HeaderSortKey } from './GridView'
+import { scrollbarSize } from './scrollbar'
 import type { WhitespaceMode } from './whitespace'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
@@ -106,6 +109,8 @@ export interface GridShellProps {
   /** How cells show white space, when not the results setting (a grid whose menu has no White space item). */
   readonly whitespace?: WhitespaceMode
   onApi?(api: GridShellApi | undefined): void
+  /** Permanent footer summary bar (ResultGrid / full-panel LocalGrid). */
+  readonly summary?: ReactNode
   /** More inside the frame (a live log's "n new rows" button). */
   readonly children?: ReactNode
 }
@@ -118,7 +123,7 @@ export interface GridShellProps {
  */
 export interface GridShellBusy { readonly shown: boolean; readonly held: boolean; readonly column?: number; readonly percent?: number; readonly label: string }
 
-export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mount, mountKey, sort, onSort, funnels, update, busy, onHeld, gone, empty, strip, expired, head, contents = 'result', whitespace: ownWhitespace, onApi, children }: GridShellProps) {
+export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mount, mountKey, sort, onSort, funnels, update, busy, onHeld, gone, empty, strip, expired, head, contents = 'result', whitespace: ownWhitespace, onApi, summary, children }: GridShellProps) {
   const { resultClient, platform, settings } = useWorkbench()
   const setting = useServiceSelector(settings, snapshot => ownWhitespace ?? snapshot.values['queryResults.grid.whitespace'])
   const filterWidth = useServiceSelector(settings, snapshot => funnels ? snapshot.values['queryResults.grid.filterPopupWidth'] : undefined)
@@ -135,8 +140,39 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
     if (Object.keys(patch).length) void settings.chooseAll(patch)
   }, [settings])
   const whitespace = ownWhitespace ?? setting
+  const frameRef = useRef<HTMLDivElement | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null), scrollRef = useRef<HTMLDivElement>(null), viewRef = useRef<GridView | undefined>(undefined)
   const [status, setStatus] = useState<GridStatus>({})
+  const [summaryFits, setSummaryFits] = useState(true)
+  const hasSummary = Boolean(summary)
+  const hasStrip = (!gone && (status.renderError || (status.tileError && status.expired || expired?.shown) && !!expired || !!status.tileError)) || !!strip
+  const summaryMinFrame = g.headerHeight + g.rowHeight + g.selectionSummaryHeight + (hasStrip ? g.stripHeight : 0) + (head ? g.comparisonBarHeight : 0)
+  // Hide the selection summary footer when the frame is squeezed too short to fit header + 1 row + scrollbar + footer,
+  // preventing GridView's viewport from starving below headerHeight (which leaves zero visible rows/headers).
+  useLayoutEffect(() => {
+    if (!hasSummary) {
+      setSummaryFits(current => current ? current : true)
+      return
+    }
+    const frame = frameRef.current
+    if (!frame) return
+    const stripEl = hasStrip ? frame.querySelector<HTMLElement>('.rg-strip') : null
+    const check = () => {
+      const height = frame.clientHeight
+      const extraStrip = stripEl ? Math.max(0, stripEl.offsetHeight - g.stripHeight) : 0
+      const fits = height === 0 || height >= summaryMinFrame + scrollbarSize() + extraStrip
+      if (!fits) {
+        const active = frame.ownerDocument.activeElement
+        if (active && frame.querySelector('.rg-selection-bar')?.contains(active)) {
+          rootRef.current?.focus({ preventScroll: true })
+        }
+      }
+      setSummaryFits(current => current === fits ? current : fits)
+    }
+    const observer = observeResize(stripEl ? [frame, stripEl] : frame, check)
+    check()
+    return () => observer.dispose()
+  }, [hasSummary, hasStrip, summaryMinFrame, mountKey])
   // The header funnel's popover, while open: its column and where it opens.
   const [funnel, setFunnel] = useState<ColumnFilterTarget | undefined>()
   const latest = useRef({ mount, sort, onSort, funnels, whitespace, onApi, busy, onHeld })
@@ -258,7 +294,7 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
   const failed = failedText(contents)
   const columnName = funnel && funnels?.columnName(funnel.column)
   // The grid holds only rows; its strips and the overlay are its siblings, outside the table structure.
-  return <div {...frameProps} className={'rg-frame' + (frameProps?.className ? ' ' + frameProps.className : '')}>
+  return <div ref={frameRef} {...frameProps} className={'rg-frame' + (frameProps?.className ? ' ' + frameProps.className : '')}>
     {head}
     {busy?.shown && <div className={'rg-op-bar' + (busy.percent === undefined ? ' indeterminate' : '')} aria-hidden="true" title={busy.label}><span style={busy.percent === undefined ? undefined : { width: `${busy.percent}%` }} /></div>}
     <div {...rootProps} ref={setRoot} className={'results-grid rg' + (rootProps.className ? ' ' + rootProps.className : '')} role="grid" tabIndex={0}
@@ -278,6 +314,7 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
               {action.icon && <Icon name={action.icon} />}{action.label}
             </button></> : strip.lead ? <StripLeadText lead={strip.lead} /> : strip.text}
         </div> : null}
+    {summaryFits && summary}
     {funnel && !gone && funnels && columnName !== undefined && rootRef.current && <ColumnFilterPopover key={funnel.column} source={funnels.source} target={funnel}
       columnName={columnName || '(No column name)'} filtered={funnels.filtered.has(funnel.column)} grid={rootRef.current} size={filterSize} onResized={filterResized} onClose={closeFunnel} />}
   </div>

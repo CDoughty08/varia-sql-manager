@@ -350,8 +350,63 @@ describe('Wave 2a: TargetService, connection-pruning & database-rename', () => {
     pruning.dispose()
   })
 
+  it.each(['sqlserver', 'bigquery'] as const)('defaults a same-engine tab to Read-Only when a %s target becomes active', provider => {
+    const { documents } = documentFixture({ readOnly: id => id === uuid(12) })
+    const target = { connectionId: uuid(12), database: 'Sales', enabled: true, provider }
+    const other = { ...target, connectionId: uuid(13) }
+    const original = documents.openMultiQuery({ mode: 'same', targets: [other, target] })
+    expect(original.readOnlyLock).toBe(true)
+    const disabled = documents.openMultiQuery({ mode: 'same', targets: [other, { ...target, enabled: false }] })
+    expect(disabled.readOnlyLock).toBeUndefined()
+    documents.updateMultiTarget(disabled.id, 1, { enabled: true })
+    expect(documents.get(disabled.id)?.readOnlyLock).toBe(true)
+
+    const converted = documents.create('convert.sql', 'SELECT 1', 'master')
+    documents.toMultiServer(converted.id, [other, target])
+    expect(documents.get(converted.id)?.readOnlyLock).toBe(true)
+    const added = documents.openMultiQuery({ mode: 'same', targets: [other] })
+    documents.setMultiTargets(added.id, [other, target])
+    expect(documents.get(added.id)?.readOnlyLock).toBe(true)
+  })
+
+  it.each([true, false])('preserves an explicit lock choice of %s through conversion and target edits', readOnlyLock => {
+    const { documents } = documentFixture({ readOnly: id => id === uuid(12) })
+    const tab = documents.create('choice.sql', 'SELECT 1', 'master')
+    const target = { connectionId: uuid(12), database: 'Sales', enabled: true, provider: 'sqlserver' as const }
+    documents.update(tab.id, { readOnlyLock })
+    documents.toMultiServer(tab.id, [target])
+    expect(documents.get(tab.id)?.readOnlyLock).toBe(readOnlyLock)
+    documents.setMultiTargets(tab.id, [{ ...target, enabled: false }])
+    expect(documents.get(tab.id)?.readOnlyLock).toBe(readOnlyLock)
+    documents.updateMultiTarget(tab.id, 0, { enabled: true })
+    expect(documents.get(tab.id)?.readOnlyLock).toBe(readOnlyLock)
+  })
+
+  it('applies changed connection defaults on reattachment, leaving database-only edits alone', () => {
+    let readOnly = false
+    const { documents } = documentFixture({ readOnly: () => readOnly })
+    const target = { connectionId: uuid(12), database: 'Sales', enabled: true, provider: 'sqlserver' as const }
+    const tab = documents.openMultiQuery({ mode: 'same', targets: [target] })
+    readOnly = true
+    documents.updateMultiTarget(tab.id, 0, { database: 'Reporting' })
+    expect(documents.get(tab.id)?.readOnlyLock).toBeUndefined()
+    documents.updateMultiTarget(tab.id, 0, { connectionId: undefined })
+    documents.updateMultiTarget(tab.id, 0, { connectionId: uuid(13) })
+    expect(documents.get(tab.id)?.readOnlyLock).toBe(true)
+  })
+
+  it('keeps cross-engine tabs on their separate read-only policy when targets reconnect', () => {
+    const { documents } = documentFixture({ readOnly: () => true })
+    const tab = documents.openMultiQuery({
+      mode: 'cross',
+      targets: [{ database: 'Sales', enabled: true, provider: 'sqlserver' }, { database: 'analytics', enabled: true, provider: 'bigquery' }]
+    })
+    documents.updateMultiTarget(tab.id, 0, { connectionId: uuid(12) })
+    expect(documents.get(tab.id)?.readOnlyLock).toBeUndefined()
+  })
+
   it('updates multiTargets across attachTarget, coalesceTarget (deduping by targetId), detached, retarget, and disconnectAll', async () => {
-    const f = documentFixture()
+    const f = documentFixture({ readOnly: id => id === uuid(12) })
     const registry = new ConnectionTargetService()
     registry.markLostBefore(1)
     registry.add({ id: uuid(1), options: connectionTargetOptions({ server: 's1', database: 'master', authentication: 'sql', username: 'u', trustServerCertificate: false }), details: { autoReconnect: 'inherit' }, inExplorer: true, resumeWanted: true })
@@ -377,14 +432,23 @@ describe('Wave 2a: TargetService, connection-pruning & database-rename', () => {
       ]
     })
 
-    // attachTarget respects attachWanted: false on target 2 (must stay disconnected).
+    // Hot exit restores target IDs first. The connection default becomes available only on reattachment.
+    const restored = f.documents.reopen({
+      name: 'Restored.sql', kind: 'sql', eol: 'lf', dirty: true, text: 'SELECT 1', multiMode: 'same',
+      multiTargets: [{ targetId: uuid(2), database: 'Sales', enabled: true, provider: 'sqlserver', attachWanted: true }]
+    })
+    expect(restored.readOnlyLock).toBeUndefined()
     targets.attachTarget(uuid(2), uuid(12))
+    expect(f.documents.get(restored.id)?.readOnlyLock).toBe(true)
+    // attachWanted: false on target 2 must leave the other tab disconnected.
     expect(f.documents.get(doc.id)?.multiTargets?.[1]?.connectionId).toBeUndefined()
+    expect(f.documents.get(doc.id)?.readOnlyLock).toBeUndefined()
 
     // coalesceTarget migrates target 1 -> target 2 AND deduplicates multiTargets by targetId!
     targets.coalesceTarget(uuid(1), uuid(2), uuid(12))
     expect(f.documents.get(doc.id)?.multiTargets).toHaveLength(1)
     expect(f.documents.get(doc.id)?.multiTargets?.[0]).toMatchObject({ targetId: uuid(2), connectionId: uuid(12), attachWanted: true })
+    expect(f.documents.get(doc.id)?.readOnlyLock).toBe(true)
 
     // retarget updates matching connectionId once the target holds the new live handle.
     registry.markLostBefore(2)

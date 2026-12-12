@@ -36,15 +36,15 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "language.status", "language.complete", "language.hover", "language.diagnostics", "language.refresh", "language.close", "language.definition",
         "system.health", "connections.connect", "connections.databases", "connections.changePassword", "connections.discover", "connections.preview", "connections.disconnect",
         "connections.identity",
-        "databases.list", "tables.columns", "query.execute", "query.executeMulti", "query.parse", "query.cancel", "query.session.close", "query.session.state",
-        "results.visibility", "results.read", "results.close", "results.rowBytes", "results.view", "results.viewClose", "results.identify", "results.rowIds", "results.findRows", "results.diff", "results.search", "results.profile", "results.pivot", "results.combine", "explorer.children", "explorer.peek", "explorer.peekDependencies", "explorer.peekDefinition", "explorer.dependencies", "explorer.index", "explorer.indexStatus", "explorer.search", "explorer.search.more", "explorer.search.close", "results.copy", "results.export",
+        "databases.list", "tables.columns", "query.execute", "query.executeMulti", "query.parse", "query.cancel", "query.session.close", "query.session.state", "query.transactionAction",
+        "results.visibility", "results.read", "results.close", "results.rowBytes", "results.view", "results.viewClose", "results.identify", "results.rowIds", "results.findRows", "results.diff", "results.search", "results.profile", "results.selectionStats", "results.pivot", "results.combine", "explorer.children", "explorer.peek", "explorer.peekDependencies", "explorer.peekDefinition", "explorer.dependencies", "explorer.index", "explorer.indexStatus", "explorer.search", "explorer.search.more", "explorer.search.close", "results.copy", "results.export",
         "results.setMemoryLimit", "results.distinct", "results.distinctRead", "results.distinctTick", "results.distinctClose",
         "scripting.script", "actions.describe", "actions.script", "actions.execute",
         "entra.cache.clear", "live.subscribe", "live.update", "activity.details", "activity.kill",
         "ssis.describe", "ssis.execute", "ssis.catalogSetup", "ssis.execution", "ssis.packageRuns",
         "bigquery.account", "bigquery.projects", "bigquery.connectionProjects", "bigquery.dryRun", "bigquery.properties", "bigquery.indexEstimate", "agent.profile", "agent.historyMessage", "agent.errorLogs", "agent.counterValues", "results.remoteQuery",
         "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel", "bigquery.resetSessionDefaults", "bigquery.setDefaultDataset",
-        "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit",
+        "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "language.classifySafety", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit",
         "ssisStudio.openSolution", "ssisStudio.openProject", "ssisStudio.createProject", "ssisStudio.closeSolution",
         "ssisStudio.loadProject", "ssisStudio.unloadProject", "ssisStudio.unlockProject", "ssisStudio.openStandalonePackage",
         "ssisStudio.createPackage", "ssisStudio.addExistingPackage", "ssisStudio.renamePackage", "ssisStudio.duplicatePackage", "ssisStudio.deletePackage", "ssisStudio.setEntryPointPackage",
@@ -615,7 +615,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     public RequestLane LaneOf(string method) => method switch
     {
         "query.execute" or "query.executeMulti" or "query.parse" or "plans.estimate" or "results.remoteQuery" or "query.attach" => RequestLane.Query,
-        "results.read" or "results.copy" or "results.export" or "results.view" or "results.identify" or "results.findRows" or "results.diff" or "results.search" or "results.profile" or "results.pivot" or "results.combine" or "results.distinct" or "results.distinctRead" or "results.distinctTick" or "results.diffSeek" => RequestLane.Results,
+        "results.read" or "results.copy" or "results.export" or "results.view" or "results.identify" or "results.findRows" or "results.diff" or "results.search" or "results.profile" or "results.selectionStats" or "results.pivot" or "results.combine" or "results.distinct" or "results.distinctRead" or "results.distinctTick" or "results.diffSeek" => RequestLane.Results,
         "explorer.children" or "explorer.peek" or "explorer.peekDependencies" or "explorer.peekDefinition" or "explorer.dependencies" or "explorer.index" or "explorer.indexStatus" or "explorer.search" or "explorer.search.more" or "agent.profile" => RequestLane.Explorer,
         "actions.execute" => RequestLane.Actions,
         "ssis.describe" or "ssis.execute" or "ssis.catalogSetup" or "ssis.execution" or "ssis.packageRuns" => RequestLane.Ssis,
@@ -653,8 +653,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,
         // Editor lookups, completion and hover run slotless under the search service's own waiter caps so cold-part waits never consume metadata slots.
-        "language.lookup" or "language.complete" or "language.hover" => RequestLane.Lookup,
-        "system.health" or "connections.disconnect" or "bigquery.account" or "bigquery.projects" or "bigquery.endIdleSessions" or "bigquery.cancelJobs" or "bigquery.jobs.cancel" or "query.cancel" or "query.session.close" or "query.session.state" or "results.close" or "results.rowBytes" or "results.viewClose" or "results.distinctClose" or "results.rowIds" or "results.setMemoryLimit" or "results.visibility" or "entra.cache.clear" or "explorer.indexStore.configure" or "explorer.indexStore.clear" or "explorer.index.setMemoryLimit" or "explorer.search.close" or "network.configure"
+        "language.lookup" or "language.complete" or "language.hover" or "language.classifySafety" => RequestLane.Lookup,
+        "system.health" or "connections.disconnect" or "bigquery.account" or "bigquery.projects" or "bigquery.endIdleSessions" or "bigquery.cancelJobs" or "bigquery.jobs.cancel" or "query.cancel" or "query.session.close" or "query.session.state" or "query.transactionAction" or "results.close" or "results.rowBytes" or "results.viewClose" or "results.distinctClose" or "results.rowIds" or "results.setMemoryLimit" or "results.visibility" or "entra.cache.clear" or "explorer.indexStore.configure" or "explorer.indexStore.clear" or "explorer.index.setMemoryLimit" or "explorer.search.close" or "network.configure"
             or "live.update" or "language.status" or "language.refresh" or "language.close" => RequestLane.Control,
         SynthesizeMethod when hooks => RequestLane.Metadata,
         _ when Array.IndexOf(MethodNames, method) < 0 => RequestLane.Control,
@@ -770,6 +770,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "query.cancel" => Cancel(Read<CancelArgs>(parameters, json)),
         "query.session.close" => await CloseSessionAsync(Read<SessionArgs>(parameters, json), Token(context)),
         "query.session.state" => await SessionStateAsync(Read<SessionStateArgs>(parameters, json), Token(context)),
+        "query.transactionAction" => await TransactionActionAsync(Read<TransactionActionArgs>(parameters, json), Token(context)),
         "results.read" => await ReadResultsAsync(Read<ResultsReadArgs>(parameters, json), context),
         "results.remoteQuery" => await RemoteQueryAsync(Read<RemoteQueryArgs>(parameters, json), context),
         "query.attach" => await AttachBigQueryAsync(Read<BigQueryAttachArgs>(parameters, json), context),
@@ -788,6 +789,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "results.diffSeek" => await DiffSeekAsync(Read<ResultsDiffSeekArgs>(parameters, json), Token(context)),
         "results.search" => await SearchAsync(Read<ResultsSearchArgs>(parameters, json), Token(context)),
         "results.profile" => await ProfileAsync(Read<ResultsProfileArgs>(parameters, json), context),
+        "results.selectionStats" => await SelectionStatsAsync(Read<ResultsSelectionStatsArgs>(parameters, json), context),
         "results.pivot" => await PivotAsync(Read<ResultsPivotArgs>(parameters, json), context),
         "results.combine" => await CombineAsync(Read<ResultsCombineArgs>(parameters, json), context),
         "results.distinct" => await DistinctAsync(Read<ResultsDistinctArgs>(parameters, json), context),
@@ -841,6 +843,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "language.parse" => await StepParser.ParseAsync(Read<LanguageParseArgs>(parameters, json), Token(context)),
         "language.lookup" => await LookupIndexAsync(Read<LanguageLookupArgs>(parameters, json), context),
         "language.hydrate" => await HydrateIndexAsync(Read<LanguageHydrateArgs>(parameters, json), Token(context)),
+        "language.classifySafety" => await ClassifySafetyAsync(Read<ClassifySafetyArgs>(parameters, json), Token(context)),
         _ when method.StartsWith("ssisStudio.", StringComparison.Ordinal) => await ssisStudio.DispatchAsync(method, parameters, json, Token(context)),
         SynthesizeMethod when hooks => Synthesize(Read<SynthesizeArgs>(parameters, json), Token(context)),
         _ => throw new RequestException("METHOD_NOT_FOUND", "Unsupported backend method.")
@@ -1699,6 +1702,35 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         return new(columns, truncated);
     }
 
+    private async Task<ClassifySafetyResult> ClassifySafetyAsync(ClassifySafetyArgs args, CancellationToken token)
+    {
+        if (args.Sql is null || args.Sql.Length > StatementSafetyClassifier.MaxScriptCharacters || args.StartLine is < 1 or > 1_000_000)
+            throw new RequestException("INVALID_PARAMS", "Query text or start line is out of range for safety classification.");
+        string dialect;
+        if (!string.IsNullOrEmpty(args.ConnectionId))
+        {
+            var connProvider = ConnectionProvider(args.ConnectionId)
+                ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+            if (!string.IsNullOrEmpty(args.Dialect) && !string.Equals(args.Dialect, connProvider, StringComparison.Ordinal))
+                throw new RequestException("INVALID_PARAMS", "Dialect does not match the connection provider.");
+            dialect = connProvider;
+        }
+        else if (string.IsNullOrEmpty(args.Dialect))
+        {
+            dialect = Providers.SqlServer;
+        }
+        else if (args.Dialect is Providers.SqlServer or Providers.BigQuery)
+        {
+            dialect = args.Dialect;
+        }
+        else
+        {
+            throw new RequestException("INVALID_PARAMS", "Dialect must be sqlserver or bigquery.");
+        }
+
+        return await StatementSafetyClassifier.ClassifyAsync(args with { Dialect = dialect }, token);
+    }
+
     private async Task<QueryResult> ExecuteAsync(QueryArgs args, RequestContext? context)
     {
         if (string.IsNullOrWhiteSpace(args.Sql) || args.Sql.Length > 1_000_000 || args.MaxRows < 0 || args.MaxResultSets is < 1 or > 1000
@@ -1711,6 +1743,13 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (args.Dataset is not null || args.NoDefaultDataset) throw new RequestException("INVALID_PARAMS", "A dataset applies only to BigQuery connections.");
         if (args.MaximumBytesBilled is not null || args.Prices is not null) throw new RequestException("INVALID_PARAMS", "Maximum bytes billed and prices apply only to BigQuery connections.");
         if (args.Residence is not null || args.WindowCacheMiB is not null) throw new RequestException("INVALID_PARAMS", "Result residence and the window cache apply only to BigQuery connections.");
+        if (args.ReadOnly)
+        {
+            var violations = await StatementSafetyClassifier.ValidateSqlServerReadOnlyAsync(
+                args.Sql, args.StartLine, args.AllowDeclareInReadOnly, Token(context));
+            if (violations.Count > 0)
+                throw new RequestException("READ_ONLY_VIOLATION", violations[0].Message);
+        }
         Name(args.Database);
         using var cancellation = args.TimeoutSeconds == 0 ? new CancellationTokenSource() : new CancellationTokenSource(TimeSpan.FromSeconds(args.TimeoutSeconds));
         var running = new RunningQuery(args.ConnectionId, args.SessionId, cancellation);
@@ -1765,6 +1804,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var watch = Stopwatch.StartNew();
         int? spid = null;
         string? login = null;
+        QuerySession? observedSession = null;
+        var observedAlive = false;
+        long observedTrackerSeq = 0;
         var completed = 0;
         var batchNumber = 0;
         var iteration = 0;
@@ -2316,6 +2358,12 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                         // A severity 20 error ends the session even while its connection still reads Open (IsSessionLost).
                         // A session whose initial open never completed (e.g. cancelled mid-open) must always be removed so the next run opens fresh.
                         var lost = !session.HasOpened || pendingAbandoned || state is System.Data.ConnectionState.Closed or System.Data.ConnectionState.Broken || ended is not null && IsSessionLost(ended, state);
+                        if (!args.NoSession)
+                        {
+                            observedSession = session;
+                            observedAlive = !lost && state == System.Data.ConnectionState.Open;
+                            observedTrackerSeq = TrackerFor(session).AdvanceSequence();
+                        }
                         if (!lost && state == System.Data.ConnectionState.Open)
                         {
                             // Nothing runs on the user's session after the script, preserving @@ROWCOUNT and @@ERROR.
@@ -2366,10 +2414,14 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // DDL the script may have run marks the databases it ran in stale: the index checks them at its next use (docs/object-search.md, Freshness).
         if (completed > 0 || batchNumber > 0) MarkIndexStale(args.ConnectionId, args.Sql, args.Database, database);
         var completedAt = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture);
+        var txn = observedSession is not null && !args.NoSession
+            ? await ObserveTransactionAfterExecutionAsync(args.ConnectionId, database, observedSession, observedAlive, ContainsError3930(output, failure), args.ProbeTransactionFallback, observedTrackerSeq, CancellationToken.None)
+            : default;
         return new(descriptors, tally.Discarded, output, recordsAffected, watch.ElapsedMilliseconds, status, failure, completed,
             totalBatches, database, messages.Truncated, SummaryBudget(budget?.StoppedBytes), completedAt, spid, login, plans.Count > 0 ? plans : null, planOrder,
             statisticsSample ?? (args.IncludeClientStatistics ? new([], null, "Execution ended before statistics collection could start.") : null),
-            IndexStale: search.StaleMarkOf(args.ConnectionId));
+            IndexStale: search.StaleMarkOf(args.ConnectionId),
+            TranCount: txn.TranCount, TranState: txn.TranState, XactState: txn.XactState, TranOpenedAt: txn.TranOpenedAt);
     }
 
     private bool StoreActualPlans(string sessionId, List<ActualPlanCapture.CapturedPlan> captured, Dictionary<int, uint>? idsByEvent, List<ResultDescriptor> plans)
@@ -2802,6 +2854,68 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             }
             finally { store.Return(set.Budget, working + charges.Extra); }
         }
+    }
+
+    /// <summary>results.selectionStats: live Excel-style summary over 1 to 64 selection parts of a stored result or view,
+    /// computed off the frame loop within a 500 ms wall-clock budget and working memory reservation.</summary>
+    private async Task<ResultsSelectionStatsResult> SelectionStatsAsync(ResultsSelectionStatsArgs args, RequestContext? context)
+    {
+        var token = Token(context);
+        var maxScanCells = args.MaxScanCells ?? SelectionStats.DefaultMaxScanCells;
+        if (args.ResultId == 0 || args.ViewId == 0 || args.Parts is not { Length: >= 1 and <= SelectionStats.MaxParts }
+            || maxScanCells is <= 0 or > SelectionStats.DefaultMaxScanCells)
+            throw new RequestException("INVALID_PARAMS", "Selection summary requires 1 to 64 valid selection parts.");
+        var set = Stored(store.Find(args.ResultId) ?? throw Unavailable(args.ResultId));
+        static bool ValidRanges(long[][]? ranges, long max)
+        {
+            if (ranges is not { Length: >= 1 and <= SelectionStats.MaxParts }) return false;
+            long prev = -1;
+            foreach (var r in ranges)
+            {
+                if (r is not [>= 0, _] || r[0] > r[1] || r[1] > max || r[0] <= prev) return false;
+                prev = r[1];
+            }
+            return true;
+        }
+        static bool ValidColRanges(int[][]? ranges, int max)
+        {
+            if (ranges is not { Length: >= 1 and <= SelectionStats.MaxParts }) return false;
+            var prev = -1;
+            foreach (var r in ranges)
+            {
+                if (r is not [>= 0, _] || r[0] > r[1] || r[1] > max || r[0] <= prev) return false;
+                prev = r[1];
+            }
+            return true;
+        }
+        var maxCol = set.Columns.Count - 1;
+        if (maxCol < 0) return new ResultsSelectionStatsResult(0, 0, 0, 0, true, 0);
+        foreach (var part in args.Parts)
+        {
+            if (!ValidRanges(part.Rows, 9_007_199_254_740_991L) || !ValidColRanges(part.Columns, maxCol))
+                throw new RequestException("INVALID_PARAMS", "Selection parts must hold ascending, disjoint row and column ranges.");
+        }
+        var view = args.ViewId is { } viewId ? FindView(args.ResultId, viewId) : null;
+        using var pin = set.Pin();
+        var revision = set.Revision;
+        var pages = set.SealedSnapshot();
+        const string tooLarge = "There is not enough result memory to summarize this selection. Close other results and try again.";
+        var working = SelectionStats.WorkingBytes(args.Parts.Length);
+        if (!store.TryReserveWork(set.Budget, working)) throw TooLarge(tooLarge);
+        var steps = new WorkSteps(store, set.Budget);
+        try
+        {
+            var result = await UntilReleased(work => SelectionStats.Compute(set, pages, view, args.Parts, args.Rotated, maxScanCells, steps.TryReserve, work), token, set);
+            if (set.IsReleased) throw Unavailable(args.ResultId);
+            if (set.Revision != revision || set.IsRemote) throw RemoteRefused();
+            if (view is not null && !store.HasView(view)) throw ViewClosed();
+            return result;
+        }
+        catch (SelectionStats.SelectionStatsTooLargeException)
+        {
+            throw steps.LowMemory ? new RequestException("TOO_LARGE", LowMemory) : TooLarge(tooLarge);
+        }
+        finally { store.Return(set.Budget, working + steps.Held); }
     }
 
     /// <summary>results.distinct: keeps a column's distinct values with their counts (ViewSorter.DistinctValues) over a
@@ -3957,7 +4071,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     {
         if (!Guid.TryParse(args.SessionId, out _)) throw new RequestException("INVALID_PARAMS", "A valid session ID is required.");
         // A BigQuery tab's transaction is tracked, not read: nothing is sent to BigQuery.
-        if (bigQuery.OwnsSession(args.SessionId)) return bigQuery.State(args.SessionId);
+        if (bigQuery.OwnsSession(args.SessionId)) return bigQuery.State(args.SessionId, args.InspectXactState);
         if (!sessions.TryGetValue(args.SessionId, out var session)) throw new RequestException("SESSION_CLOSED", "This query has no open SQL session.");
         if (!session.TryEnter()) throw new RequestException("SESSION_BUSY", "A query is running in this tab.");
         try
@@ -3970,6 +4084,13 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             }
             try
             {
+                if (args.InspectXactState)
+                {
+                    var tuple = await ProbeXactTupleAsync(connection, TxnObserverSql.XactProbeSql, token);
+                    return tuple is { } t
+                        ? new SessionState(t.TranCount, true, XactState: XactStateName(t.XactCode))
+                        : new SessionState(0, false, XactState: TxnObserverSql.XactUnknown);
+                }
                 var open = await CountAsync(connection, TransactionCountSql, token);
                 return new SessionState(open ?? 0, open is not null);
             }

@@ -166,8 +166,12 @@ internal static class TextChecks
                 {
                     count++;
                     var format = copy.TryGetProperty("format", out var fmtProp) ? fmtProp.GetString() : null;
+                    var dialect = copy.TryGetProperty("dialect", out var dialectProp) ? dialectProp.GetString() : null;
+                    var tableName = copy.TryGetProperty("tableName", out var tableProp) ? tableProp.GetString() : null;
+                    var distinct = copy.TryGetProperty("distinct", out var distinctProp) && distinctProp.GetBoolean();
+                    var expectedNulls = copy.TryGetProperty("nullsOmitted", out var nullsProp) ? nullsProp.GetInt64() : 0;
                     var args = new ResultsCopyArgs(set.ResultId, [.. copy.GetProperty("parts").EnumerateArray().Select(PartOf)], copy.GetProperty("headers").GetBoolean(), copy.GetProperty("eol").GetString()!, ResultJobs.MaxCopyBytes,
-                        Format: format, Transposed: Transposed(copy), HeaderColumn: HeaderColumn(copy));
+                        Format: format, Dialect: dialect, TableName: tableName, Distinct: distinct, Transposed: Transposed(copy), HeaderColumn: HeaderColumn(copy));
                     var run = await Copy(jobs, args);
                     var expected = copy.GetProperty("expected").GetString()!;
                     var actual = Encoding.UTF8.GetString(run.Text);
@@ -176,7 +180,7 @@ internal static class TextChecks
                     var checkEstimate = format is null or "tsv" or "raw";
                     var estimate = checkEstimate ? ResultJobs.EstimateCopy(set, args.Parts, args.Headers, args.Eol == "crlf", args.Transposed, args.HeaderColumn) : run.Text.Length;
                     if (actual != expected || run.Result.Rows != copy.GetProperty("rows").GetInt64() || run.Result.TruncatedCells != copy.GetProperty("truncatedCells").GetInt64() || run.Result.Bytes != run.Text.Length || run.Result.Partial
-                        || run.Result.Capped != Capped(copy) || estimate < run.Text.Length)
+                        || run.Result.Capped != Capped(copy) || (run.Result.NullsOmitted ?? 0) != expectedNulls || estimate < run.Text.Length)
                         failures.Add(name + " / copy " + copy.GetProperty("name").GetString() + ": " + Show(actual) + " (" + run.Result + ", estimate " + estimate + ")");
                 }
                 foreach (var save in item.GetProperty("save").EnumerateArray())
@@ -1269,12 +1273,67 @@ internal static class TextChecks
             && parsed.RootElement[1].GetProperty("Column").GetString() == "note",
             "transposed JSON copy emits Column names even when headers is false");
 
-        foreach (var fmt in new[] { "quotedTsv", "csv", "json" })
+        foreach (var fmt in new[] { "quotedTsv", "csv", "json", "sqlIn", "sqlInsert", "markdown" })
         {
             string? err = null;
-            try { await Copy(jobs, new ResultsCopyArgs(set.ResultId, [Part(0, 1, 0, 1)], true, "crlf", 8, Format: fmt)); }
+            try { await Copy(jobs, new ResultsCopyArgs(set.ResultId, [Part(0, 1, 1, 1)], true, "crlf", 8, Format: fmt)); }
             catch (RequestException ex) { err = ex.Code; }
             check(err == "TOO_LARGE", $"copy format {fmt} enforces MaxBytes with TOO_LARGE (got {err ?? "none"})");
+        }
+
+        // sqlIn rejects multi-column selections and invalid Copy Special options cleanly.
+        {
+            string? multiErr = null;
+            try { await Copy(jobs, new ResultsCopyArgs(set.ResultId, [Part(0, 1, 0, 1)], false, "lf", ResultJobs.MaxCopyBytes, Format: "sqlIn")); }
+            catch (RequestException ex) { multiErr = ex.Code; }
+            check(multiErr == "INVALID_PARAMS", "sqlIn rejects multi-column selection");
+
+            foreach (var bad in new[]
+            {
+                new ResultsCopyArgs(set.ResultId, [Part(0, 1, 0, 0)], false, "lf", ResultJobs.MaxCopyBytes, Format: "sqlInsert", Dialect: "postgres"),
+                new ResultsCopyArgs(set.ResultId, [Part(0, 1, 0, 0)], false, "lf", ResultJobs.MaxCopyBytes, Format: "sqlInsert", TableName: new string('x', 257)),
+                new ResultsCopyArgs(set.ResultId, [Part(0, 1, 0, 0)], false, "lf", ResultJobs.MaxCopyBytes, Format: "sqlInsert", TableName: "   "),
+                new ResultsCopyArgs(set.ResultId, [Part(0, 1, 0, 0)], false, "lf", ResultJobs.MaxCopyBytes, Format: "sqlInsert", TableName: "a\0b")
+            })
+            {
+                string? badErr = null;
+                try { await Copy(jobs, bad); }
+                catch (RequestException ex) { badErr = ex.Code; }
+                check(badErr == "INVALID_PARAMS", "invalid Copy Special options fail with INVALID_PARAMS");
+            }
+        }
+
+        // SQL Server sqlInsert chunks multi-row VALUES at 1,000 rows per INSERT (Error 10738), while BigQuery stays one statement.
+        {
+            var chunkCols = new ResultColumn[] { new("id", "int", "text") };
+            var chunkRows = Enumerable.Range(1, 1001).Select(i => new[] { JsonDocument.Parse($"\"{i}\"").RootElement }).ToList();
+            var chunkSet = Build(store, chunkCols, chunkRows, rowsPerPage: 256);
+
+            var sqlServerInsert = await Copy(jobs, new ResultsCopyArgs(chunkSet.ResultId, [Part(0, 1000, 0, 0)], true, "lf", ResultJobs.MaxCopyBytes, Format: "sqlInsert", Dialect: "sqlserver", TableName: "dbo.Items"));
+            var sqlServerText = Encoding.UTF8.GetString(sqlServerInsert.Text);
+            var insertHeaders = sqlServerText.Split("INSERT INTO [dbo].[Items] ([id])\nVALUES\n", StringSplitOptions.None).Length - 1;
+            check(insertHeaders == 2 && sqlServerText.Contains("(1000);\nINSERT INTO [dbo].[Items] ([id])\nVALUES\n(1001);", StringComparison.Ordinal),
+                $"SQL Server sqlInsert chunks 1,001 rows into 2 INSERT statements at row 1,000 (headers={insertHeaders})");
+
+            var bigQueryInsert = await Copy(jobs, new ResultsCopyArgs(chunkSet.ResultId, [Part(0, 1000, 0, 0)], true, "lf", ResultJobs.MaxCopyBytes, Format: "sqlInsert", Dialect: "bigquery", TableName: "ds.items"));
+            var bigQueryText = Encoding.UTF8.GetString(bigQueryInsert.Text);
+            var bqHeaders = bigQueryText.Split("INSERT INTO `ds.items` (`id`)\nVALUES\n", StringSplitOptions.None).Length - 1;
+            check(bqHeaders == 1 && bigQueryText.EndsWith("(1001);", StringComparison.Ordinal),
+                $"BigQuery sqlInsert keeps 1,001 rows in one INSERT statement (headers={bqHeaders})");
+
+            // sqlIn distinct avoids CopyFloor false-positive and fits in a small MaxBytes budget when values repeat.
+            var dupRows = Enumerable.Range(0, 500).Select(_ => new[] { JsonDocument.Parse("\"42\"").RootElement }).ToList();
+            var dupSet = Build(store, chunkCols, dupRows, rowsPerPage: 128);
+            var dupIn = await Copy(jobs, new ResultsCopyArgs(dupSet.ResultId, [Part(0, 499, 0, 0)], false, "lf", 64, Format: "sqlIn", Distinct: true));
+            check(Encoding.UTF8.GetString(dupIn.Text) == "IN (42)", "sqlIn distinct fits within tight MaxBytes when values deduplicate");
+
+            // Large non-boolean value in a bit/boolean column falls back safely to quoted literal without crashing.
+            var hugeBoolCols = new ResultColumn[] { new("flag", "bit", "text") { SortKind = "boolean" } };
+            var hugeBoolVal = new string('x', 200_000);
+            var hugeBoolRows = new List<JsonElement[]> { new[] { JsonDocument.Parse($"\"{hugeBoolVal}\"").RootElement } };
+            var hugeBoolSet = Build(store, hugeBoolCols, hugeBoolRows, rowsPerPage: 1);
+            var hugeBoolIn = await Copy(jobs, new ResultsCopyArgs(hugeBoolSet.ResultId, [Part(0, 0, 0, 0)], false, "lf", ResultJobs.MaxCopyBytes, Format: "sqlIn", Dialect: "sqlserver"));
+            check(Encoding.UTF8.GetString(hugeBoolIn.Text) == $"IN (N'{hugeBoolVal}')", "huge value in boolean column quotes safely without error");
         }
     }
 }
