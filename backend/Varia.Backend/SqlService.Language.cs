@@ -1,11 +1,44 @@
 using System.Text.Json;
 using Varia.Backend.Explorer;
 using Varia.Backend.Language;
+using Varia.Backend.Language.Formatting;
 
 namespace Varia.Backend;
 
 internal sealed partial class SqlService
 {
+    private readonly SqlFormatService sqlFormatter = new();
+
+    private FormatSqlResult FormatSql(FormatSqlArgs args, CancellationToken token)
+    {
+        if (args.Sql is null || args.Sql.Length > SqlFormatService.MaxScriptCharacters)
+            throw new RequestException("INVALID_PARAMS", "SQL script is null or exceeds the 1,000,000 character limit.");
+
+        string dialect;
+        if (!string.IsNullOrEmpty(args.ConnectionId))
+        {
+            var connProvider = LiveProvider(args.ConnectionId)
+                ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+            if (!string.IsNullOrEmpty(args.Dialect) && !string.Equals(args.Dialect, connProvider, StringComparison.Ordinal))
+                throw new RequestException("INVALID_PARAMS", "Dialect does not match the connection provider.");
+            dialect = connProvider;
+        }
+        else if (string.IsNullOrEmpty(args.Dialect))
+        {
+            dialect = Providers.SqlServer;
+        }
+        else if (args.Dialect is Providers.SqlServer or Providers.BigQuery)
+        {
+            dialect = args.Dialect;
+        }
+        else
+        {
+            throw new RequestException("INVALID_PARAMS", "Dialect must be sqlserver or bigquery.");
+        }
+
+        return sqlFormatter.Format(args with { Dialect = dialect }, token);
+    }
+
     private LanguageStatus GetLanguageStatus(JsonElement parameters, JsonSerializerOptions json)
     {
         _ = Read<LanguageStatusArgs>(parameters, json);

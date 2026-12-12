@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { maxSafetyScriptCharacters, safetyCategories } from '../shared/safety/guardrails'
+import { deleteProfileRequestSchema, formatSqlRequestSchema, formatSqlResultSchema, setScopedDefaultRequestSchema, sqlFormatProfileSchema } from '../shared/formatting'
 import { planParseSchema, planDocumentSchema } from '../shared/plans'
 import { estimatedPlanRequestSchema, estimatedPlanResultSchema } from '../shared/estimated-plans'
 import { queryParseRequestSchema, queryParseResultSchema, tooLargeParseScript } from '../shared/query-parse'
@@ -34,7 +35,7 @@ import { languageCloseSchema, languageRequestSchema, languageCompleteRequestSche
 
 // Identifiers are used verbatim by the backend, so they are never trimmed here (a database may be named ' x').
 const name = z.string().min(1).max(128).refine(value => value.trim().length > 0)
-export { maxScriptCharacters }
+export { maxScriptCharacters, deleteProfileRequestSchema, formatSqlRequestSchema, formatSqlResultSchema, setScopedDefaultRequestSchema, sqlFormatProfileSchema }
 const tooLargeScript = 'The script is too large to execute (limit: 1,000,000 characters). Execute a smaller selection.'
 const connectionId = z.uuid()
 const database = name
@@ -191,7 +192,8 @@ export const requestSchemas = {
     connectionId: connectionId.optional(),
     startLine: lineNumber.optional(),
     allowDeclareInReadOnly: z.boolean().optional()
-  }).strict()
+  }).strict(),
+  'language.formatSql': formatSqlRequestSchema
 } satisfies Record<RpcMethod, z.ZodType>
 
 /** Databases, or BigQuery's datasets with their locations (BigQueryService.ListDatasetsAsync bounds them the same). */
@@ -271,7 +273,8 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
     }).strict()).max(100_000),
     hasSyntaxErrors: z.boolean(),
     readOnlySafe: z.boolean()
-  }).strict()
+  }).strict(),
+  'language.formatSql': formatSqlResultSchema
 }
 
 export function validateResult(method: RpcMethod, value: unknown): unknown {

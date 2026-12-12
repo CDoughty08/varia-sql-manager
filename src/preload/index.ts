@@ -145,6 +145,13 @@ const api: VariaApi = {
   agentErrorLogs: params => request('agent.errorLogs', params),
   languageParse: params => request('language.parse', params),
   classifySafety: params => request('language.classifySafety', params),
+  formatSql: params => request('language.formatSql', params),
+  formattingProfiles: {
+    listState: () => ipcRenderer.invoke('formatting:listState'),
+    saveProfile: profile => ipcRenderer.invoke('formatting:saveProfile', profile),
+    deleteProfile: req => ipcRenderer.invoke('formatting:deleteProfile', req),
+    setScopedDefault: req => ipcRenderer.invoke('formatting:setScopedDefault', req)
+  },
   languageLookup: params => request('language.lookup', params),
   languageHydrate: params => request('language.hydrate', params),
   cancelSsis: requestIds => ipcRenderer.invoke('varia:ssis-cancel', { requestIds }),

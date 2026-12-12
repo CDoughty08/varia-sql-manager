@@ -46,6 +46,7 @@ import { deliverLaunchFiles as deliverWaiting, droppedPathsSchema, fileArguments
 import { recentFilesMenuModel } from '../shared/files/recent'
 import { legacyCodePage } from './text-encoding'
 import { LayoutStore } from './layout-store'
+import { SqlFormattingProfileStore } from './sql-formatting-profiles'
 import { InspectorVitalsStore } from './inspector-vitals-store'
 import { ConnectionStore } from './connection-store'
 import { SavedPasswordStore } from './saved-passwords'
@@ -1335,6 +1336,7 @@ app.whenReady().then(async () => {
     smokeProfile
   })
   const inspectorVitals = new InspectorVitalsStore(join(app.getPath('userData'), 'inspector-vitals.json'))
+  const formattingProfiles = new SqlFormattingProfileStore(join(app.getPath('userData'), 'sql-formatting-profiles.json'), { smokeProfile })
   const connectionStore = new ConnectionStore(join(profileDirectory, profileFiles.connections.current))
   bigQueryStore = new BigQueryConnectionStore(join(profileDirectory, profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })
   const history = connectionHistory(connectionStore, bigQueryStore)
@@ -1946,6 +1948,10 @@ app.whenReady().then(async () => {
   handle('varia:ssis-layouts-save', value => ssisLayouts.save(value))
   handle('varia:inspector-vitals-load', () => inspectorVitals.load())
   handle('varia:inspector-vitals-save', value => inspectorVitals.save(value))
+  handle('formatting:listState', () => formattingProfiles.listState())
+  handle('formatting:saveProfile', value => formattingProfiles.saveProfile(value))
+  handle('formatting:deleteProfile', value => formattingProfiles.deleteProfile(value))
+  handle('formatting:setScopedDefault', value => formattingProfiles.setScopedDefault(value))
   handle('varia:layout-import', async () => {
     const selection = await pageDialog(window => dialog.showOpenDialog(window, { title: 'Load workspace layout', filters: [{ name: 'Varia layout', extensions: ['json'] }], properties: ['openFile'] }), { canceled: true, filePaths: [] })
     return selection.canceled || !selection.filePaths[0] ? null : layouts.import(selection.filePaths[0])

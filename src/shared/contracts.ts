@@ -53,6 +53,7 @@ import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
 import type { ClassifySafetyParams, ClassifySafetyResult } from './safety/guardrails'
+import type { DeleteProfileRequest, FormatSqlParams, FormatSqlResult, SetScopedDefaultRequest, SqlFormatProfile, SqlFormatProfilesState } from './formatting'
 import type {
   SsisPluginEntry,
   SsisPluginProbeToolsResult,
@@ -1304,6 +1305,8 @@ export interface RpcMethods {
   'language.lookup': { params: LanguageLookupRequest; result: LanguageLookupResult }
   'language.hydrate': { params: LanguageHydrateRequest; result: LanguageHydrateResult }
   'language.classifySafety': { params: ClassifySafetyParams; result: ClassifySafetyResult }
+  /** Unified SQL formatting for T-SQL and GoogleSQL (QOL-07a1). */
+  'language.formatSql': { params: FormatSqlParams; result: FormatSqlResult }
 }
 export type RpcMethod = keyof RpcMethods
 /** results.visibility: distinct result ids of the backend's current generation, at most limits.visibility.maxResults.
@@ -1651,6 +1654,15 @@ export interface VariaApi {
   languageParse(params: LanguageParseRequest): Promise<ApiResult<LanguageParseResult>>
   /** Static safety & Read-Only classification for T-SQL and GoogleSQL scripts (QOL-02). */
   classifySafety(params: ClassifySafetyParams): Promise<ApiResult<ClassifySafetyResult>>
+  /** Unified SQL formatting for T-SQL and GoogleSQL scripts (QOL-07a1). */
+  formatSql(params: FormatSqlParams): Promise<ApiResult<FormatSqlResult>>
+  /** Persistent all-dialect SQL formatting profiles and scoped defaults (QOL-07a1). */
+  formattingProfiles: {
+    listState(): Promise<ApiResult<SqlFormatProfilesState>>
+    saveProfile(profile: SqlFormatProfile): Promise<ApiResult<SqlFormatProfilesState>>
+    deleteProfile(request: DeleteProfileRequest): Promise<ApiResult<SqlFormatProfilesState>>
+    setScopedDefault(request: SetScopedDefaultRequest): Promise<ApiResult<SqlFormatProfilesState>>
+  }
   /** The Search Objects index by path, for the editor's completion and hover (BigQuery connections; src/shared/language-lookup.ts). */
   languageLookup(params: LanguageLookupRequest): Promise<ApiResult<LanguageLookupResult>>
   /** Free on-demand REST tables.get / routines.get schema hydration for referenced BigQuery objects (src/shared/language-lookup.ts). */

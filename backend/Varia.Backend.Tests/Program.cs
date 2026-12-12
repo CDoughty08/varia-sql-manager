@@ -191,6 +191,12 @@ if (args is [SafetyClassifierChecks.Argument])
     Console.WriteLine("Passed " + passed + " safety classifier checks.");
     return;
 }
+if (args is [SqlFormatCoreChecks.Argument])
+{
+    await SqlFormatCoreChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " SQL format core checks.");
+    return;
+}
 if (args is ["--bigquery-checks"])
 {
     var failed = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -1063,7 +1069,8 @@ if (liveGroup is null)
         ("IndexRebuilds", () => IndexRebuildsChecks.RunAsync(Check)),
         ("IndexReloadTier", () => IndexReloadTierChecks.RunAsync(Check)),
         ("BackendSafety", () => BackendSafetyChecks.RunAsync(Check)),
-        ("SafetyClassifier", () => SafetyClassifierChecks.RunAsync(Check))
+        ("SafetyClassifier", () => SafetyClassifierChecks.RunAsync(Check)),
+        ("SqlFormatCore", () => SqlFormatCoreChecks.RunAsync(Check))
     ];
     var suiteNames = offlineSuites.Select(suite => suite.Name).ToArray();
     Check(suiteNames.Distinct().Count() == suiteNames.Length && OfflineSuites.Alone.All(suiteNames.Contains) && OfflineSuites.Weights.Keys.All(suiteNames.Contains)
