@@ -1126,7 +1126,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .editor-groups[data-unfocused-mode="minimal"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active::after { box-shadow: inset 0 2px 0 var(--tab-accent, transparent); opacity: 0.28; }
 /* Forced colours: the active group's shown tab is marked with Highlight, another group's with GrayText. */
 @media (forced-colors: active) {
-  .editor-groups[data-tab-style] .dv-tabs-container .query-tab { border-top: 2px solid transparent; box-shadow: none; opacity: 1; background: transparent; color: CanvasText; }
+  .editor-groups[data-tab-style] .dv-tabs-container .query-tab,
+  .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active),
+  .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active):hover { border-top: 2px solid transparent; box-shadow: none; opacity: 1; background: transparent; color: CanvasText; }
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab .tab-select { padding-top: var(--varia-space-0); }
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab::before,
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab::after { display: none; box-shadow: none; background: transparent; opacity: 0; }
