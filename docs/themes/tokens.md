@@ -240,7 +240,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `documentTabs.iconForeground` | Varia | `$textTertiary` | `#a3a9b5` | `#4d5461` | SQL badge of query tabs. |
 | `documentTabs.tsqlIconForeground` | Varia | `$blue` | `#6ea4ea` | `#2563a8` | Dialect icon color of Transact-SQL query tabs. |
 | `documentTabs.bigqueryIconForeground` | Varia | `$purple` | `#ab95ea` | `#7a4bbf` | Dialect icon color of GoogleSQL (BigQuery) query tabs. |
-| `documentTabs.crossEngineIconForeground` | Varia | `$teal` | `#38bdb2` | `#0e7c74` | Dialect icon color of Cross-Engine query tabs. |
+| `documentTabs.crossEngineIconForeground` | Varia | Dark `$teal`, Light `$successText` | `#38bdb2` | `#0f5a2f` | Dialect icon color of Cross-Engine query tabs. |
 | `documentTabs.modifiedIndicator` | Varia | `$textMuted` | `#9298a4` | `#5c6370` | Dot that marks a query with unsaved changes. |
 | `breadcrumb.foreground` | VS Code | `$textMuted` | `#9298a4` | `#5c6370` | The location in a document header (the server, its folders and database), and the bar that names an XML, JSON or execution plan document opened from the results. |
 | `breadcrumb.separatorForeground` | Varia | `@breadcrumb.foreground` | `#9298a4` | `#5c6370` | The chevrons between the steps of the location in a document header. |

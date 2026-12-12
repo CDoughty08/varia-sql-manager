@@ -38,8 +38,8 @@ export const guideCatalog = {
     title: 'Run your first query', summary: 'Create a query, choose its database and understand what Execute runs.',
     keywords: ['SQL', 'selection', 'execute', 'parse', 'editor', 'font', 'zoom', 'messages', 'cancel', 'name', '#Name'],
     sections: [{ id: 'new', title: 'Open a query' }, { id: 'execute', title: 'Choose what runs' }, { id: 'read', title: 'Read the outcome' }],
-    related: ['connect', 'results', 'multi-server-query'], commands: [{ id: 'file.new', context: 'workbench' }, { id: 'query.execute', context: 'queryEditor' }, { id: 'query.parse', context: 'queryEditor' }], settings: [], gestures: ['editor.wheelZoom'],
-    sourceAreas: ['src/renderer/src/contributions/query.ts', 'src/renderer/src/services/queries.ts', 'src/renderer/src/services/documents.ts', 'src/renderer/src/services/targets.ts', 'src/renderer/src/services/session.ts', 'src/renderer/src/editor/create-editor.ts']
+    related: ['connect', 'results', 'multi-server-query'], commands: [{ id: 'file.new', context: 'workbench' }, { id: 'query.execute', context: 'queryEditor' }, { id: 'query.parse', context: 'queryEditor' }], settings: ['textEditor.editorTab.activeTabEmphasis', 'textEditor.editorTab.showDialectIcons'], gestures: ['editor.wheelZoom'],
+    sourceAreas: ['src/renderer/src/contributions/query.ts', 'src/renderer/src/services/queries.ts', 'src/renderer/src/services/documents.ts', 'src/renderer/src/services/targets.ts', 'src/renderer/src/services/session.ts', 'src/renderer/src/editor/create-editor.ts', 'src/renderer/src/editor-groups/SqlDocumentTab.tsx', 'src/renderer/src/settings/EditorTabOptionsPreview.tsx']
   },
   results: {
     title: 'Work with query results', summary: 'Sort and filter returned rows, select cells and copy with confidence.',

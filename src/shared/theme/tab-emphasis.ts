@@ -215,7 +215,7 @@ export function tabGroupPresentation(input: TabEmphasisInput): {
   const unfocusedMode: UnfocusedSplitEmphasis = unfocusedSplitEmphasisValues.includes(input.unfocusedSplitEmphasis as UnfocusedSplitEmphasis)
     ? input.unfocusedSplitEmphasis as UnfocusedSplitEmphasis
     : 'muted'
-  const showDialectIcons = input.showDialectIcons !== false
+  const showDialectIcons = input.showDialectIcons !== false && input.showDialectIcons !== 'false'
   const iconTint: DialectIconColoring = dialectIconColoringValues.includes(input.dialectIconColoring as DialectIconColoring)
     ? input.dialectIconColoring as DialectIconColoring
     : 'dialectTinted'

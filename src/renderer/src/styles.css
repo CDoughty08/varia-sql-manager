@@ -1084,7 +1084,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab:not(.active)::after { box-shadow: inset 0 2px 0 var(--tab-accent, transparent); opacity: var(--tab-stripe-opacity); }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab.active { opacity: 1; color: var(--varia-tab-activeForeground); transition: none; }
 .editor-groups[data-tab-style] .dv-tabs-container .query-tab.active .tab-sid,
-.editor-groups[data-tab-style] .dv-tabs-container .query-tab.active .tab-multi-summary { color: var(--varia-tab-unfocusedActiveForeground); }
+.editor-groups[data-tab-style] .dv-tabs-container .query-tab.active .tab-multi-summary { color: var(--varia-tab-activeForeground); }
 .editor-groups[data-tab-style="abCombined"] .dv-tabs-container .query-tab.active { background: var(--varia-documentTabs-activeBackground); box-shadow: inset 0 2px 0 var(--tab-accent, transparent), inset 0 calc(-1 * var(--tab-bar-h)) 0 var(--tab-focus-color); }
 .editor-groups[data-tab-style="abCombined"] .dv-tabs-container .query-tab.active::before { background: var(--tab-focus-color); opacity: var(--tab-wash-opacity); }
 .editor-groups[data-tab-style="abCombined"] .dv-tabs-container .query-tab.active::after { box-shadow: inset 1px 0 0 var(--tab-focus-color), inset -1px 0 0 var(--tab-focus-color); opacity: var(--tab-frame-opacity); }
@@ -1114,23 +1114,29 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .editor-groups[data-tab-style="baseline"] .dv-tabs-container .query-tab.active { background: var(--varia-documentTabs-activeBackground); box-shadow: inset 0 2px 0 var(--tab-accent, var(--tab-focus-color)); }
 .editor-groups[data-tab-style="baseline"] .dv-tabs-container .query-tab.active::before { opacity: 0; }
 .editor-groups[data-tab-style="baseline"] .dv-tabs-container .query-tab.active::after { box-shadow: none; opacity: 0; }
-.editor-groups[data-unfocused-mode="muted"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active { background: var(--varia-documentTabs-elevatedBackground); color: var(--varia-tab-unfocusedActiveForeground); opacity: 0.85; box-shadow: inset 0 -2px 0 var(--varia-widget-border); }
+.editor-groups[data-unfocused-mode="muted"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active { background: var(--varia-documentTabs-elevatedBackground); color: var(--varia-tab-unfocusedActiveForeground); opacity: 1; box-shadow: inset 0 -2px 0 var(--varia-widget-border); }
+.editor-groups[data-unfocused-mode="muted"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active .tab-sid,
+.editor-groups[data-unfocused-mode="muted"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active .tab-multi-summary { color: var(--varia-tab-unfocusedActiveForeground); }
 .editor-groups[data-unfocused-mode="muted"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active::before { opacity: 0; }
 .editor-groups[data-unfocused-mode="muted"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active::after { box-shadow: inset 0 2px 0 var(--tab-accent, transparent); opacity: 0.45; }
-.editor-groups[data-unfocused-mode="minimal"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active { background: var(--varia-documentTabs-activeBackground); color: var(--varia-tab-unfocusedActiveForeground); opacity: 0.72; box-shadow: none; }
+.editor-groups[data-unfocused-mode="minimal"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active { background: var(--varia-documentTabs-activeBackground); color: var(--varia-tab-unfocusedActiveForeground); opacity: 1; box-shadow: none; }
+.editor-groups[data-unfocused-mode="minimal"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active .tab-sid,
+.editor-groups[data-unfocused-mode="minimal"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active .tab-multi-summary { color: var(--varia-tab-unfocusedActiveForeground); }
 .editor-groups[data-unfocused-mode="minimal"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active::before { opacity: 0; }
 .editor-groups[data-unfocused-mode="minimal"] .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active::after { box-shadow: inset 0 2px 0 var(--tab-accent, transparent); opacity: 0.28; }
 /* Forced colours: the active group's shown tab is marked with Highlight, another group's with GrayText. */
 @media (forced-colors: active) {
-  .editor-groups[data-tab-style] .dv-tabs-container .query-tab { border-top: 2px solid transparent; box-shadow: none; opacity: 1; }
+  .editor-groups[data-tab-style] .dv-tabs-container .query-tab { border-top: 2px solid transparent; box-shadow: none; opacity: 1; background: transparent; color: CanvasText; }
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab .tab-select { padding-top: var(--varia-space-0); }
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab::before,
-  .editor-groups[data-tab-style] .dv-tabs-container .query-tab::after { display: none; }
+  .editor-groups[data-tab-style] .dv-tabs-container .query-tab::after { display: none; box-shadow: none; background: transparent; opacity: 0; }
   .editor-groups[data-tab-style] .dv-tabs-container .dv-tab { padding: 0; }
   .editor-groups[data-tab-style] .dv-tabs-container .query-tab { border-radius: 0; }
-  .query-tab[data-tab-accent] { border-top-color: CanvasText; }
-  .query-tab.active { border-top-color: Highlight; forced-color-adjust: none; }
-  .editor-groups .dv-groupview:not(.dv-active-group) .query-tab.active { border-top-color: GrayText; }
+  .editor-groups[data-tab-style] .dv-tabs-container .query-tab[data-tab-accent] { border-top-color: CanvasText; }
+  .editor-groups[data-tab-style] .dv-tabs-container .query-tab.active { border-top-color: Highlight; background: transparent; color: CanvasText; box-shadow: none; forced-color-adjust: none; }
+  .editor-groups[data-tab-style] .dv-tabs-container .query-tab.active .tab-sid,
+  .editor-groups[data-tab-style] .dv-tabs-container .query-tab.active .tab-multi-summary { color: CanvasText; }
+  .editor-groups .dv-groupview:not(.dv-active-group) .dv-tabs-container .query-tab.active { border-top-color: GrayText; background: transparent; color: CanvasText; opacity: 1; box-shadow: none; }
   .query-tab:not([data-pinned]) .tab-pin { opacity: 1; }
   .query-tab[data-pinned] .tab-pin { color: Highlight; }
 }
@@ -1173,6 +1179,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .editor-groups[data-icon-tint="monochrome"] .query-tab[data-dialect] .tab-icon { color: var(--varia-documentTabs-iconForeground); }
 .editor-groups[data-icon-tint="monochrome"] .query-tab.active[data-dialect] .tab-icon { color: var(--varia-tab-activeForeground); }
 .editor-groups[data-dialect-icons="false"] .query-tab[data-query] .tab-icon { display: none; }
+@media (forced-colors: active) {
+  .editor-groups[data-icon-tint] .query-tab.active[data-dialect] .tab-icon,
+  .editor-groups[data-icon-tint] .query-tab[data-dialect] .tab-icon,
+  .query-tab[data-dialect] .tab-icon,
+  .tab-studio-legend-item[data-dialect] .tab-icon { color: inherit; forced-color-adjust: auto; }
+}
 /* Running turns a spinner after the name; unsaved changes are a dot in the close button's place, which the pointer or
    keyboard focus on Close turns back into the X. */
 .tab-select .tab-running { font-size: var(--varia-glyph-sm); }
@@ -13244,7 +13256,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .tab-studio-groups .dv-tabs-and-actions-container { display: flex; align-items: stretch; background: var(--varia-documentTabs-background); border-bottom: 1px solid var(--varia-documentTabs-border); }
 .tab-studio-tabs-row { display: flex; align-items: stretch; flex: 1; min-width: 0; height: var(--varia-documentTab); overflow-x: auto; scrollbar-width: none; }
 .tab-studio-tabs-row::-webkit-scrollbar { display: none; }
-.tab-studio-tabs-row .dv-tab { flex: 1 1 0; min-width: 112px; height: 100%; display: flex; box-sizing: border-box; }
+.tab-studio-tabs-row .dv-tab { flex: 1 0 184px; min-width: 184px; height: 100%; display: flex; box-sizing: border-box; }
 .tab-studio-tabs-row .query-tab { width: 100%; }
 .tab-studio-tabs-row .tab-select { background: transparent; text-align: left; }
 .tab-studio-tabs-row .tab-select:hover:not(:disabled) { background: transparent; color: inherit; }
@@ -13253,11 +13265,14 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .tab-studio-split-grid { display: grid; grid-template-columns: 1fr 1fr; }
 .tab-studio-split-group { min-width: 0; cursor: pointer; }
 .tab-studio-split-group + .tab-studio-split-group { border-left: 1px solid var(--varia-editorGroup-border); }
-.tab-studio-split-group .tab-studio-tabs-row .dv-tab { min-width: 88px; }
+.tab-studio-split-group .tab-studio-tabs-row .dv-tab { flex: 1 0 176px; min-width: 176px; }
 .tab-studio-group-badge { display: flex; align-items: center; padding: 0 var(--varia-space-1); background: var(--varia-documentTabs-background); flex: none; }
 .tab-studio-legend { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-wrap: wrap; padding: var(--varia-space-1) var(--varia-space-2); border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); border: 1px solid var(--varia-panel-border); font-size: var(--varia-size-xs); }
 .tab-studio-legend-icons { display: flex; align-items: center; gap: var(--varia-space-3); flex-wrap: wrap; }
 .tab-studio-legend-item { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-weight: 600; color: var(--varia-foreground); }
+.tab-studio-legend[data-icon-tint="monochrome"] .tab-studio-legend-item[data-dialect] .tab-icon { color: var(--varia-documentTabs-iconForeground); }
+.tab-studio-legend[data-dialect-icons="false"] .tab-studio-legend-item .tab-icon { display: none; }
+.tab-studio-legend[data-dialect-icons="false"] .tab-studio-legend-icons { opacity: 0.6; }
 .tab-studio-token-summary { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .tab-studio-sec-actions { display: flex; align-items: center; gap: var(--varia-space-2); margin-left: auto; }
 .tab-style-gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-1); }
@@ -13295,7 +13310,7 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .tab-studio-ctrl-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
 .tab-studio-ctrl-row label { font-weight: 500; }
 .tab-studio-hint { font-weight: 400; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.tab-studio-ctrl-val { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-text-accent, var(--varia-list-highlightForeground)); font-variant-numeric: tabular-nums; }
+.tab-studio-ctrl-val { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-list-highlightForeground); font-variant-numeric: tabular-nums; }
 .tab-studio-range { width: 100%; height: 4px; padding: 0; border: 0; background: transparent; accent-color: var(--varia-button-background); cursor: pointer; }
 .tab-studio-select { width: 140px; }
 .tab-studio-swatch-row { display: flex; align-items: center; gap: var(--varia-space-1); flex-wrap: wrap; margin-top: var(--varia-space-0); }

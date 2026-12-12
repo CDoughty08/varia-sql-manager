@@ -98,17 +98,17 @@ Last Query, or results while focus is in the results pane):
   buttons, not labels. Document tabs use the refined 2-line height (`40 px` Compact / `44 px` Comfortable) with a
   `196 px` default cell width target, omit the session chip when a query has no live SPID or remembered disconnected
   server, and keep Pin and Close in fixed `20 px` slots so buttons never shift horizontally on hover. Ctrl+scroll down
-- **Dialect icons & active tab emphasis.** Query document tabs display distinct `16×16` engine glyphs (`query-tsql`,
-  `query-bigquery`, and `query-cross-engine` for cross-engine compare tabs) with optional dialect tinting, and emphasize
-  the active tab in both single and split groups via customizable styles (`abCombined` default, `bottomBar`, `accentWash`,
-  `floatingPill`, `leftBar`, `contrastSplit`, or `baseline`) configured in **Tools › Options › Text Editor › Editor Tab
-  and Status Bar**.
   over a shelf adds rows, up removes them; **Increase/Decrease Tab Stack Height** in a tab's menu change its shelf, in
   the palette the active document's. A brief hint reports the row count, when all tabs fit, or the one-row minimum. A
   one-row shelf scrolls horizontally; a taller one uses its last slot for **… N more**, listing tabs outside the shown
   rows (its entries have no tab context menu). Row counts and scroll positions are independent per shelf and group.
   Stacks can grow until every tab fits, with no window-height cap; a header taller than its group scrolls vertically
   (Ctrl+scroll still changes the height), and keyboard selection and rename reveal the tab.
+- **Dialect icons & active tab emphasis.** Query document tabs display distinct `16×16` engine glyphs (`query-tsql`,
+  `query-bigquery`, and `query-cross-engine` for cross-engine compare tabs) with optional dialect tinting, and emphasize
+  the active tab in both single and split groups via customizable styles (`abCombined` default, `bottomBar`, `accentWash`,
+  `floatingPill`, `leftBar`, `contrastSplit`, or `baseline`) configured in **Tools › Options › Text Editor › Editor Tab
+  and Status Bar**.
 - **Pins** stay first in their group's order (`EditorAreaController.keepPinsFirst`, after every layout change and
   reconcile); Move Left and Right never cross that boundary. A pinned tab dragged to another group joins its pinned shelf.
   Pins survive hot exit and Reload Window with the groups (docs/hot-exit.md).

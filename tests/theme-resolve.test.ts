@@ -62,7 +62,7 @@ dock.guideActiveBorder #8f9cff #4453d0|dock.guideActiveRing #8f9cff99 #4453d099|
 dock.previewBorder #8f9cff #4453d0|dock.previewInnerBorder #8f9cff59 #4453d059|documentTabs.background #111317 #f7f8fa
 documentTabs.activeBackground #16181d #ffffff|documentTabs.elevatedBackground #1c1f25 #f1f3f6|documentTabs.activeForeground #d9dce3 #1c1f26|documentTabs.inactiveForeground #9298a4 #5c6370
 documentTabs.border #262a31 #e3e6eb|documentTabs.closeForeground #9298a4 #5c6370|documentTabs.iconForeground #a3a9b5 #4d5461
-documentTabs.tsqlIconForeground #6ea4ea #2563a8|documentTabs.bigqueryIconForeground #ab95ea #7a4bbf|documentTabs.crossEngineIconForeground #38bdb2 #0e7c74
+documentTabs.tsqlIconForeground #6ea4ea #2563a8|documentTabs.bigqueryIconForeground #ab95ea #7a4bbf|documentTabs.crossEngineIconForeground #38bdb2 #0f5a2f
 documentTabs.modifiedIndicator #9298a4 #5c6370|breadcrumb.foreground #9298a4 #5c6370|breadcrumb.separatorForeground #9298a4 #5c6370
 editor.background #16181d #ffffff|editor.foreground #d9dce3 #1c1f26|editor.lineHighlightBackground #1e2025 #f6f6f6
 editor.selectionBackground #2f3b66 #c8d2fa|editor.selectionHighlightBackground #21273bf2 #e7ebfcf2|editor.selectionHighlightBorder #8f9cff00 #4453d000

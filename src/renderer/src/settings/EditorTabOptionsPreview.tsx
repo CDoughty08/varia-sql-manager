@@ -4,6 +4,7 @@ import { resolveBuiltin } from '../../../shared/theme/resolve'
 import {
   activeTabTitleContrast,
   calmTabAccentSwatches,
+  defaultTabCustomColor,
   tabEmphasisInputFromSettings,
   tabGroupPresentation,
   tabStyleSpecs,
@@ -21,6 +22,7 @@ import type { OptionsDraft } from './options-form'
 interface Props {
   readonly draft: OptionsDraft
   readonly theme?: ThemeState['active']
+  readonly errors?: ReadonlyMap<string, string>
   readonly onChange: (key: SettingKey, text: string) => void
   readonly onReset: (key: SettingKey) => void
   readonly onFocusKey: (key: string) => void
@@ -73,16 +75,6 @@ const densePreviewTabs: readonly PreviewTabDef[] = [
     accentVar: 'var(--varia-connection-red)',
     dirty: true,
     dbLabel: 'PROD-SQL-01 (SalesDB)'
-  },
-  {
-    id: 'dev-migration',
-    name: 'dev-migration.sql',
-    dialect: 'tsql',
-    icon: 'query-tsql',
-    env: 'Development',
-    sid: 'SID 71',
-    accentVar: 'var(--varia-connection-blue)',
-    dbLabel: 'DEV-SQL-01 (SalesDB)'
   },
   {
     id: 'sql-vs-bq',
@@ -203,6 +195,7 @@ function PreviewTab({
 export default function EditorTabOptionsPreview({
   draft,
   theme,
+  errors,
   onChange,
   onReset,
   onFocusKey,
@@ -216,6 +209,9 @@ export default function EditorTabOptionsPreview({
   const presentation = tabGroupPresentation(tabEmphasisInputFromSettings(draft))
   const spec = tabStyleSpecs[presentation.styleId]
   const activeTheme = theme ?? fallbackDarkTheme
+  const rawCustomColor = String(draft['textEditor.editorTab.indicatorCustomColor'] ?? presentation.customColor)
+  const customColorError = errors?.get('textEditor.editorTab.indicatorCustomColor')
+    ?? (/^#[0-9a-fA-F]{6}$/.test(rawCustomColor) ? undefined : `Enter a 6-digit hex color like ${defaultTabCustomColor}.`)
 
   const tintHexForContrast = presentation.colorMode === 'custom'
     ? presentation.customColor
@@ -401,11 +397,16 @@ export default function EditorTabOptionsPreview({
       </div>
 
       {/* Dialect Icon Legend + Effective Summary */}
-      <div className="tab-studio-legend">
+      <div
+        className="tab-studio-legend"
+        data-dialect-icons={presentation.attributes['data-dialect-icons']}
+        data-icon-tint={presentation.attributes['data-icon-tint']}
+      >
         <div className="tab-studio-legend-icons">
           <span className="tab-studio-legend-item" data-dialect="tsql"><Icon name="query-tsql" className="tab-icon" /> T-SQL</span>
           <span className="tab-studio-legend-item" data-dialect="bigquery"><Icon name="query-bigquery" className="tab-icon" /> BigQuery</span>
           <span className="tab-studio-legend-item" data-dialect="cross"><Icon name="query-cross-engine" className="tab-icon" /> Cross-Engine</span>
+          {!presentation.showDialectIcons && <span className="tab-studio-hint">(dialect icons hidden)</span>}
         </div>
         <span className="tab-studio-token-summary">{summaryParts.join(' · ')}</span>
       </div>
@@ -513,10 +514,17 @@ export default function EditorTabOptionsPreview({
                   aria-label="Custom indicator color hex"
                   data-setting="textEditor.editorTab.indicatorCustomColor"
                   maxLength={7}
-                  value={String(draft['textEditor.editorTab.indicatorCustomColor'] ?? presentation.customColor)}
+                  value={rawCustomColor}
+                  aria-invalid={customColorError ? true : undefined}
+                  aria-errormessage={customColorError ? `${controlId('textEditor.editorTab.indicatorCustomColor')}-error` : undefined}
                   onChange={event => onChange('textEditor.editorTab.indicatorCustomColor', event.target.value)}
                   onFocus={() => onFocusKey('textEditor.editorTab.indicatorCustomColor')}
                 />
+                {customColorError && (
+                  <span className="options-field-error" id={`${controlId('textEditor.editorTab.indicatorCustomColor')}-error`}>
+                    {customColorError}
+                  </span>
+                )}
               </div>
             )}
           </div>

@@ -141,31 +141,43 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
       }
     })
 
-    it('keeps active tab secondary metadata (tab.unfocusedActiveForeground) >= 4.5:1 and dialect icons >= 3.0:1 up to 30% #e05252 wash', () => {
+    it('keeps active tab title/secondary foreground (tab.activeForeground) >= 4.5:1 across all swatches & presets up to 30% wash, unfocused split foreground >= 4.5:1 at 0% wash, and dialect icons >= 3.0:1', () => {
+      const presetColors = connectionPresets.map(preset => preset.stored)
+      const customColors = calmTabAccentSwatches.map(swatch => swatch.hex)
+
       for (const theme of themes) {
         const editorBg = theme.colors['editor.background']
         const surfaces = [theme.colors['documentTabs.activeBackground'], theme.colors['documentTabs.elevatedBackground']]
-        const secondaryFg = theme.colors['tab.unfocusedActiveForeground']
+        const unfocusedFg = theme.colors['tab.unfocusedActiveForeground']
         const iconTokens = [
           theme.colors['documentTabs.tsqlIconForeground'],
           theme.colors['documentTabs.bigqueryIconForeground'],
           theme.colors['documentTabs.crossEngineIconForeground']
         ]
+        const accents = [
+          worstCaseProdRedHex,
+          theme.colors['tab.activeBorderTop'],
+          ...presetColors,
+          ...customColors
+        ]
 
         for (const surface of surfaces) {
-          for (const washPct of [0, 13, 30]) {
-            const secondaryRatio = tabWashMixContrast(secondaryFg, surface, worstCaseProdRedHex, washPct, editorBg)
-            expect(
-              secondaryRatio,
-              `${theme.id} secondary metadata contrast on surface=${surface} wash=${washPct}%`
-            ).toBeGreaterThanOrEqual(4.5)
+          // Unfocused split tabs (muted / minimal) keep opacity: 1 and wash: 0 over opaque surfaces.
+          const unfocusedRatio = tabWashMixContrast(unfocusedFg, surface, worstCaseProdRedHex, 0, editorBg)
+          expect(
+            unfocusedRatio,
+            `${theme.id} unfocused split active foreground contrast on surface=${surface}`
+          ).toBeGreaterThanOrEqual(4.5)
 
-            for (const iconFg of iconTokens) {
-              const iconRatio = tabWashMixContrast(iconFg, surface, worstCaseProdRedHex, washPct, editorBg)
-              expect(
-                iconRatio,
-                `${theme.id} dialect icon ${iconFg} contrast on surface=${surface} wash=${washPct}%`
-              ).toBeGreaterThanOrEqual(3.0)
+          for (const tintHex of accents) {
+            for (const washPct of [0, 13, 30]) {
+              for (const iconFg of iconTokens) {
+                const iconRatio = tabWashMixContrast(iconFg, surface, tintHex, washPct, editorBg)
+                expect(
+                  iconRatio,
+                  `${theme.id} dialect icon ${iconFg} tint=${tintHex} wash=${washPct}% contrast`
+                ).toBeGreaterThanOrEqual(3.0)
+              }
             }
           }
         }
@@ -352,7 +364,7 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
       // abCombined exposes indicatorColorMode, whereas baseline does not
       expect(host.querySelector('[data-setting="textEditor.editorTab.indicatorColorMode"]')).not.toBeNull()
 
-      // Switch to custom color mode and click a calm accent swatch
+      // Switch to custom color mode, click a calm accent swatch, and verify validation feedback for invalid hex
       const customDraft = {
         ...draft,
         'textEditor.editorTab.indicatorColorMode': 'custom'
@@ -373,6 +385,43 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
         ;(swatches[0] as HTMLButtonElement).click()
       })
       expect(onChange).toHaveBeenCalledWith('textEditor.editorTab.indicatorCustomColor', calmTabAccentSwatches[0].hex)
+
+      const invalidHexDraft = {
+        ...customDraft,
+        'textEditor.editorTab.indicatorCustomColor': '#12z'
+      }
+      act(() => {
+        root.render(createElement(EditorTabOptionsPreview, {
+          draft: invalidHexDraft,
+          errors: new Map([['textEditor.editorTab.indicatorCustomColor', 'Invalid hex color.']]),
+          onChange,
+          onReset,
+          onFocusKey,
+          onHoverKey
+        }))
+      })
+      const hexInput = host.querySelector('[data-setting="textEditor.editorTab.indicatorCustomColor"]')
+      expect(hexInput?.getAttribute('aria-invalid')).toBe('true')
+      expect(host.querySelector('.options-field-error')?.textContent).toBe('Invalid hex color.')
+
+      // Toggling dialect icons updates legend attributes cleanly
+      const hiddenIconsDraft = {
+        ...draft,
+        'textEditor.editorTab.showDialectIcons': 'false',
+        'textEditor.editorTab.dialectIconColoring': 'monochrome'
+      }
+      act(() => {
+        root.render(createElement(EditorTabOptionsPreview, {
+          draft: hiddenIconsDraft,
+          onChange,
+          onReset,
+          onFocusKey,
+          onHoverKey
+        }))
+      })
+      const legend = host.querySelector('.tab-studio-legend')
+      expect(legend?.getAttribute('data-dialect-icons')).toBe('false')
+      expect(legend?.getAttribute('data-icon-tint')).toBe('monochrome')
 
       // Baseline omits wash / color / bar thickness contextual controls
       const baselineDraft = {

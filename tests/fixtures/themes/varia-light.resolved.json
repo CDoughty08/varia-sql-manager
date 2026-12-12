@@ -132,7 +132,7 @@
     "documentTabs.iconForeground": "#4d5461",
     "documentTabs.tsqlIconForeground": "#2563a8",
     "documentTabs.bigqueryIconForeground": "#7a4bbf",
-    "documentTabs.crossEngineIconForeground": "#0e7c74",
+    "documentTabs.crossEngineIconForeground": "#0f5a2f",
     "documentTabs.modifiedIndicator": "#5c6370",
     "breadcrumb.foreground": "#5c6370",
     "breadcrumb.separatorForeground": "#5c6370",

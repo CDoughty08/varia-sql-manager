@@ -119,7 +119,13 @@ export function WorkbenchEditorPane({ controller, adapter, windowId, localStatus
     if (!groups || !tabPresentation) return
     for (const [attr, value] of Object.entries(tabPresentation.attributes)) groups.setAttribute(attr, value)
     for (const [prop, value] of Object.entries(tabPresentation.cssVariables)) groups.style.setProperty(prop, value)
-  }, [tabPresentation, themeType])
+  }, [tabPresentation, themeType, restored])
+  useEffect(() => {
+    const groups = root.current?.querySelector<HTMLElement>('.editor-groups')
+    if (!groups || !tabPresentation) return
+    for (const [attr, value] of Object.entries(tabPresentation.attributes)) groups.setAttribute(attr, value)
+    for (const [prop, value] of Object.entries(tabPresentation.cssVariables)) groups.style.setProperty(prop, value)
+  }, [tabPresentation, themeType, restored])
   return <div className="editor-groups-root" data-editor-workspace={adapter.workspace} {...(tabPresentation?.attributes ?? {})} style={tabPresentation?.cssVariables as CSSProperties | undefined} ref={root} onPointerDown={activateOnPrimaryPress} onFocus={activatePane}>
     <AdapterContext.Provider value={adapter}>
       <PaneWindowContext.Provider value={paneContext}>

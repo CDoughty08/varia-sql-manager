@@ -160,7 +160,7 @@ const groups = {
     'documentTabs.iconForeground': ['X', '$textTertiary', 'SQL badge of query tabs.', 'css'],
     'documentTabs.tsqlIconForeground': ['X', '$blue', 'Dialect icon color of Transact-SQL query tabs.', 'css'],
     'documentTabs.bigqueryIconForeground': ['X', '$purple', 'Dialect icon color of GoogleSQL (BigQuery) query tabs.', 'css'],
-    'documentTabs.crossEngineIconForeground': ['X', '$teal', 'Dialect icon color of Cross-Engine query tabs.', 'css script'],
+    'documentTabs.crossEngineIconForeground': ['X', pair('$teal', '$successText'), 'Dialect icon color of Cross-Engine query tabs.', 'css script'],
     'documentTabs.modifiedIndicator': ['X', '$textMuted', 'Dot that marks a query with unsaved changes.', 'css'],
     'breadcrumb.foreground': ['V', '$textMuted', 'The location in a document header (the server, its folders and database), and the bar that names an XML, JSON or execution plan document opened from the results.', 'css'],
     'breadcrumb.separatorForeground': ['X', '@breadcrumb.foreground', 'The chevrons between the steps of the location in a document header.', 'css']

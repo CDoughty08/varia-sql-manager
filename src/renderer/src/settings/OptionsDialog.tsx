@@ -791,6 +791,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                   <EditorTabOptionsPreview
                     draft={draft}
                     theme={themeState?.active}
+                    errors={errors}
                     onChange={change}
                     onReset={resetOneSetting}
                     onFocusKey={focusGridRow}

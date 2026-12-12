@@ -1053,8 +1053,8 @@
         },
         "documentTabs.crossEngineIconForeground": {
           "$ref": "#/definitions/value",
-          "description": "(Varia) Dialect icon color of Cross-Engine query tabs. Default $teal (Dark #38bdb2, Light #0e7c74).",
-          "markdownDescription": "(Varia) Dialect icon color of Cross-Engine query tabs. Default `$teal` (Dark `#38bdb2`, Light `#0e7c74`)."
+          "description": "(Varia) Dialect icon color of Cross-Engine query tabs. Default Dark $teal, Light $successText (Dark #38bdb2, Light #0f5a2f).",
+          "markdownDescription": "(Varia) Dialect icon color of Cross-Engine query tabs. Default Dark `$teal`, Light `$successText` (Dark `#38bdb2`, Light `#0f5a2f`)."
         },
         "documentTabs.modifiedIndicator": {
           "$ref": "#/definitions/value",
