@@ -17,6 +17,7 @@ import MultiTargetPopover, { multiTargetTriggerSummary, resolveMultiTargets } fr
 import ClientStatisticsToggle from './statistics/ClientStatisticsToggle'
 import BigQueryCostChip from './BigQueryCostChip'
 import BigQuerySessionChip, { DatasetOverridePill, useDatasetOverride } from './BigQuerySessionChip'
+import ConnectedOpenTransactionChip from './OpenTransactionPopover'
 import { formatElapsed, lostHint, planButtonState, queryContextModel, toolbarMove, toolbarReturn, toolbarStop, withKey, type QueryContextModel } from './query-context'
 import { documentUri } from './services/documents'
 
@@ -459,6 +460,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
       </span>}
       {isBigQuery && <BigQueryCostChip tabId={tab.id} />}
       {isBigQuery && <BigQuerySessionChip tabId={tab.id} />}
+      {!isMulti && tab && <ConnectedOpenTransactionChip tabId={tab.id} placement="below" variant="toolbar" />}
       {!isMulti && <>
         <span className="query-bar-sep" aria-hidden="true" />
         <ParseButton args={commandArgs} onBeforeExecute={beforeButtonExecute} />

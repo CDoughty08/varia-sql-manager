@@ -1,0 +1,319 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { OpenTransactionChip, formatElapsedMmSs } from '../src/renderer/src/OpenTransactionPopover'
+import { CommandService } from '../src/renderer/src/core/commands'
+import { EventBus } from '../src/renderer/src/core/events'
+import { contextRecord } from '../src/shared/commands/context-keys'
+import { commandCatalog } from '../src/shared/commands/catalog'
+import { defaultSettings, settingDef } from '../src/shared/settings/catalog'
+import { queryResultSchema } from '../src/shared/ipc/port-messages'
+import { methodPolicies, optionsAllow } from '../src/shared/ipc/methods'
+import { validateRequest, validateResult } from '../src/main/validation'
+import type { ApiResult, QueryResult, SessionState, TransactionActionParams, TransactionActionResult } from '../src/shared/contracts'
+import { DocumentService } from '../src/renderer/src/services/documents'
+import { QueryService, type QueryApi, type TransactionIndicatorState } from '../src/renderer/src/services/queries'
+import type { MultiResultsSink } from '../src/renderer/src/results/multi-results-contract'
+
+const createStubModel = (text: string, uri: string, language: string) => ({
+  getValue: () => text, setValue: () => {}, uri: { toString: () => uri },
+  getLanguageId: () => language, getVersionId: () => 1, getAlternativeVersionId: () => 1,
+  onDidChangeContent: () => ({ dispose: () => {} }), updateOptions: () => {}, dispose: () => {}
+}) as never
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const cleanups: (() => void)[] = []
+afterEach(() => {
+  cleanups.splice(0).reverse().forEach(fn => fn())
+  document.body.replaceChildren()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+function mountChip(element: ReturnType<typeof createElement>) {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const dispose = () => { act(() => { root.unmount() }); host.remove() }
+  cleanups.push(dispose)
+  act(() => { root.render(element) })
+  return { host, root, dispose }
+}
+
+function makeQueryResult(overrides: Partial<QueryResult> = {}): QueryResult {
+  return {
+    resultSets: [],
+    discardedResultSets: 0,
+    messages: [],
+    recordsAffected: 0,
+    elapsedMs: 12,
+    status: 'completed',
+    completedBatches: 1,
+    totalBatches: 1,
+    database: 'master',
+    messagesTruncated: false,
+    budget: { usedBytes: 0, globalBytes: 1024, queryBytes: 1024, generation: 1, seq: 1 },
+    completedAt: '2026-12-12T00:00:00.0000000+00:00',
+    spid: 54,
+    login: 'sa',
+    ...overrides
+  }
+}
+
+describe('Open transaction IPC, settings, and command catalog', () => {
+  it('validates extended QueryResult transaction fields strictly', () => {
+    const backendSummary = {
+      ...makeQueryResult({ tranCount: 2, tranState: 'open', xactState: 'unknown', tranOpenedAt: 1_790_000_000_000 }),
+      budget: { usedBytes: 0, globalBytes: 1024, queryBytes: 1024, seq: 1 }
+    }
+    expect(queryResultSchema.parse(backendSummary)).toMatchObject({ tranCount: 2, tranState: 'open', xactState: 'unknown' })
+    expect(queryResultSchema.safeParse({ ...backendSummary, tranState: 'invalid' }).success).toBe(false)
+    expect(queryResultSchema.safeParse({ ...backendSummary, xactState: 'broken' }).success).toBe(false)
+    expect(queryResultSchema.safeParse({ ...backendSummary, tranCount: -1 }).success).toBe(false)
+  })
+
+  it('registers query.transactionAction with 60 s control policy on both providers', () => {
+    const connId = crypto.randomUUID()
+    const sessId = crypto.randomUUID()
+    expect(methodPolicies['query.transactionAction']).toMatchObject({ kind: 'unary', lane: 'control', deadlineMs: 60_000, providers: ['sqlserver', 'bigquery'] })
+    expect(validateRequest('query.transactionAction', { connectionId: connId, sessionId: sessId, action: 'rollback' })).toMatchObject({ action: 'rollback' })
+    expect(validateRequest('query.transactionAction', { connectionId: connId, tabId: sessId, action: 'commitAll' })).toMatchObject({ action: 'commitAll' })
+    expect(() => validateRequest('query.transactionAction', { connectionId: connId, action: 'commit' })).toThrow('Invalid request')
+    expect(() => validateRequest('query.transactionAction', { connectionId: connId, sessionId: sessId, action: 'commit', extra: true })).toThrow('Invalid request')
+    expect(validateResult('query.transactionAction', { tranCount: 0, tranState: 'none', xactState: 'none' })).toMatchObject({ tranCount: 0, tranState: 'none' })
+    expect(validateRequest('query.session.state', { sessionId: sessId, inspectXactState: true })).toEqual({ sessionId: sessId, inspectXactState: true })
+    expect(validateResult('query.session.state', { transactionCount: 1, checked: true, xactState: 'committable' })).toMatchObject({ xactState: 'committable' })
+  })
+
+  it('gates probeTransactionFallback to SQL Server in optionsAllow', () => {
+    const base = { connectionId: crypto.randomUUID(), sessionId: crypto.randomUUID(), queryId: crypto.randomUUID(), sql: 'SELECT 1', maxRows: 0, timeoutSeconds: 0, probeTransactionFallback: true }
+    expect(validateRequest('query.execute', base)).toMatchObject({ probeTransactionFallback: true })
+    expect(optionsAllow('query.execute', 'sqlserver', base)).toBe(true)
+    expect(optionsAllow('query.execute', 'bigquery', base)).toBe(false)
+  })
+
+  it('defines warning minutes (0-240, default 10) and fallback probe (default false) settings and chordless commands', () => {
+    const warning = settingDef('queryExecution.sqlServer.openTransactionWarningMinutes')
+    const fallback = settingDef('queryExecution.sqlServer.openTransactionFallbackProbe')
+    expect(warning).toMatchObject({ type: 'integer', min: 0, max: 240, default: 10 })
+    expect(fallback).toMatchObject({ type: 'boolean', default: false })
+    expect(fallback.description).toContain('@@ROWCOUNT')
+    expect(fallback.description).toContain('@@ERROR')
+    expect(commandCatalog['query.commitTransaction'].providers).toEqual(['sqlserver', 'bigquery'])
+    expect('keybindings' in commandCatalog['query.commitTransaction']).toBe(false)
+    expect(commandCatalog['query.rollbackTransaction'].providers).toEqual(['sqlserver', 'bigquery'])
+    expect('keybindings' in commandCatalog['query.rollbackTransaction']).toBe(false)
+  })
+})
+
+describe('QueryService transaction lifecycle, lazy inspect, and idle warning', () => {
+  function setupQueryService(options?: { providerId?: 'sqlserver' | 'bigquery'; warningMinutes?: number; fallbackProbe?: boolean; initialNow?: number }) {
+    let clock = options?.initialNow ?? 1_700_000_000_000
+    const connectionId = crypto.randomUUID()
+    const providerId = options?.providerId ?? 'sqlserver'
+    const events = new EventBus()
+    const documents = new DocumentService(createStubModel, {} as never, events, cb => cb())
+    let currentSettings = {
+      ...defaultSettings,
+      'queryExecution.sqlServer.openTransactionWarningMinutes': options?.warningMinutes ?? 10,
+      'queryExecution.sqlServer.openTransactionFallbackProbe': options?.fallbackProbe ?? false
+    }
+    const executeSpy = vi.fn<QueryApi['execute']>()
+    const stateSpy = vi.fn<QueryApi['querySessionState']>()
+    const actionSpy = vi.fn<(params: TransactionActionParams) => Promise<ApiResult<TransactionActionResult>>>()
+    const notifySpy = vi.fn<(text: string) => void>()
+
+    const resultsSink: MultiResultsSink = {
+      begin: (_tabId, _queryId, onEvent) => { onEvent?.({ type: 'session.opened', spid: 54, login: 'sa' }) },
+      finish: vi.fn(async () => {})
+    }
+    const api: QueryApi = {
+      execute: executeSpy,
+      cancel: vi.fn(async () => ({ ok: true as const, value: { cancelled: true } })),
+      confirmSessions: vi.fn(async () => ({ ok: true as const, value: 'proceed' as const })),
+      querySessionState: stateSpy,
+      transactionAction: actionSpy
+    }
+    const connection = { id: connectionId, server: 'sql-prod', database: 'master', serverVersion: '16.0', providerId, generation: 1 }
+    const service = new QueryService(documents, api, id => id === connectionId ? connection : undefined, events, resultsSink, () => clock, async () => {}, () => currentSettings)
+    service.notify = notifySpy
+    cleanups.push(() => { service.dispose(); documents.dispose(); events.dispose() })
+
+    const tab = documents.create('SQLQuery1.sql', 'BEGIN TRAN;', 'master')
+    documents.update(tab.id, { connectionId })
+
+    return {
+      tab, connectionId, service, documents, executeSpy, stateSpy, actionSpy, notifySpy,
+      advanceClock: (ms: number) => { clock += ms },
+      setSettings: (patch: Partial<typeof currentSettings>) => {
+        currentSettings = { ...currentSettings, ...patch }
+        service.reconcileTransactionWarnings()
+      }
+    }
+  }
+
+  it('tracks open transactions without calling query.session.state until inspectTransaction, and preserves tranOpenedAt', async () => {
+    const h = setupQueryService()
+    const openedAt = 1_700_000_000_000
+    h.executeSpy.mockResolvedValueOnce({ ok: true, value: makeQueryResult({ tranCount: 1, tranState: 'open', xactState: 'unknown', tranOpenedAt: openedAt }) })
+    await h.service.execute(h.tab.id)
+
+    expect(h.stateSpy).not.toHaveBeenCalled()
+    expect(h.executeSpy.mock.calls[0][0].probeTransactionFallback).toBeUndefined()
+    expect(h.service.getSnapshot()[h.tab.id]?.transaction).toEqual({
+      connectionId: h.connectionId, tranCount: 1, tranState: 'open', xactState: 'unknown', tranOpenedAt: openedAt
+    })
+
+    // Second batch nests another transaction and keeps original tranOpenedAt.
+    h.advanceClock(30_000)
+    h.executeSpy.mockResolvedValueOnce({ ok: true, value: makeQueryResult({ tranCount: 2, tranState: 'open', xactState: 'unknown', tranOpenedAt: openedAt }) })
+    await h.service.execute(h.tab.id)
+    expect(h.service.getSnapshot()[h.tab.id]?.transaction).toMatchObject({ tranCount: 2, tranOpenedAt: openedAt })
+
+    // Lazy XACT_STATE() inspection only runs when popover requests it.
+    h.stateSpy.mockResolvedValueOnce({ ok: true, value: { transactionCount: 2, checked: true, xactState: 'committable' } satisfies SessionState })
+    await h.service.inspectTransaction(h.tab.id)
+    expect(h.stateSpy).toHaveBeenCalledWith(h.tab.id, { inspectXactState: true })
+    expect(h.service.getSnapshot()[h.tab.id]?.transaction).toMatchObject({ tranCount: 2, xactState: 'committable', inspected: true })
+  })
+
+  it('forwards probeTransactionFallback only when opt-in setting is enabled', async () => {
+    const h = setupQueryService({ fallbackProbe: true })
+    h.executeSpy.mockResolvedValueOnce({ ok: true, value: makeQueryResult({ tranCount: 0, tranState: 'none', xactState: 'none' }) })
+    await h.service.execute(h.tab.id)
+    expect(h.executeSpy.mock.calls[0][0].probeTransactionFallback).toBe(true)
+    expect(h.service.getSnapshot()[h.tab.id]?.transaction).toBeUndefined()
+  })
+
+  it('updates and clears transaction state on executeTransactionAction and Error 3930', async () => {
+    const h = setupQueryService({ providerId: 'bigquery' })
+    h.executeSpy.mockResolvedValueOnce({
+      ok: true,
+      value: makeQueryResult({
+        bigQuerySession: { tempTables: [], tempTableCount: 0, transaction: 'open' },
+        tranCount: 1, tranState: 'open', xactState: 'committable', tranOpenedAt: 1_700_000_000_000
+      })
+    })
+    await h.service.execute(h.tab.id)
+    expect(h.service.getSnapshot()[h.tab.id]?.transaction).toMatchObject({ tranCount: 1, tranState: 'open' })
+
+    // Refused commit with 3930 marks uncommittable.
+    h.actionSpy.mockResolvedValueOnce({ ok: false, error: 'Msg 3930, Level 16, State 1\nCannot commit.', code: 'SQL_ERROR' })
+    const err = await h.service.executeTransactionAction(h.tab.id, 'commit')
+    expect(err).toContain('3930')
+    expect(h.service.getSnapshot()[h.tab.id]?.transaction).toMatchObject({ tranState: 'uncommittable', xactState: 'uncommittable' })
+
+    // Rollback clears transaction and updates BigQuery session transaction to none.
+    h.actionSpy.mockResolvedValueOnce({ ok: true, value: { tranCount: 0, tranState: 'none', xactState: 'none' } })
+    const rollbackErr = await h.service.executeTransactionAction(h.tab.id, 'rollback')
+    expect(rollbackErr).toBeUndefined()
+    expect(h.service.getSnapshot()[h.tab.id]?.transaction).toBeUndefined()
+    expect(h.service.getSnapshot()[h.tab.id]?.bigQuerySession?.info.transaction).toBe('none')
+  })
+
+  it('fires an idle warning toast after openTransactionWarningMinutes and cancels if rolled back', async () => {
+    vi.useFakeTimers()
+    const h = setupQueryService({ warningMinutes: 1, initialNow: 1_700_000_000_000 })
+    h.executeSpy.mockResolvedValueOnce({ ok: true, value: makeQueryResult({ tranCount: 1, tranState: 'open', xactState: 'unknown', tranOpenedAt: 1_700_000_000_000 }) })
+    await h.service.execute(h.tab.id)
+
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(h.notifySpy).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(h.notifySpy).toHaveBeenCalledTimes(1)
+    expect(h.notifySpy.mock.calls[0][0]).toContain('open transaction')
+
+    // New transaction cancelled before deadline does not warn.
+    h.executeSpy.mockResolvedValueOnce({ ok: true, value: makeQueryResult({ tranCount: 1, tranState: 'open', xactState: 'unknown', tranOpenedAt: 1_700_000_100_000 }) })
+    await h.service.execute(h.tab.id)
+    h.service.sessionEnded(h.tab.id)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(h.notifySpy).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
+  it('renders nothing when tranState is none or missing, and formats elapsed MM:SS', () => {
+    expect(formatElapsedMmSs(10_000, 75_000)).toBe('01:05')
+    expect(formatElapsedMmSs(0, 3_661_000)).toBe('1:01:01')
+    const { host } = mountChip(createElement(OpenTransactionChip, {
+      transaction: undefined, running: false, placement: 'below',
+      onInspect: vi.fn(), onAction: vi.fn(async () => undefined), onCopyRollback: vi.fn()
+    }))
+    expect(host.innerHTML).toBe('')
+  })
+
+  it('opens popover on click, triggers lazy inspect, disables Commit when uncommittable, shows rollback spinner, and returns focus on Escape', async () => {
+    const onInspect = vi.fn(async () => {})
+    const onAction = vi.fn(async () => undefined)
+    const onCopyRollback = vi.fn()
+    const txn: TransactionIndicatorState = {
+      connectionId: 'conn-1', tranCount: 2, tranState: 'open', xactState: 'unknown', tranOpenedAt: Date.now() - 65_000
+    }
+    const { host, root } = mountChip(createElement(OpenTransactionChip, {
+      transaction: txn, provider: 'sqlserver', serverLabel: 'localhost', database: 'AdventureWorks', spid: 58,
+      running: false, placement: 'below', onInspect, onAction, onCopyRollback
+    }))
+
+    const trigger = host.querySelector('button.query-txn-chip') as HTMLButtonElement
+    expect(trigger).toBeTruthy()
+    expect(trigger.textContent).toContain('TXN (2)')
+
+    await act(async () => { trigger.click() })
+    expect(onInspect).toHaveBeenCalledTimes(1)
+    const popover = document.body.querySelector('.state-chip-popover.query-txn-popover')!
+    expect(popover).toBeTruthy()
+    expect(popover.textContent).toContain('Commit All (2)')
+    expect(popover.textContent).toContain('AdventureWorks')
+    expect(popover.textContent).toContain('58')
+
+    // Copy ROLLBACK
+    const copyBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.includes('Copy ROLLBACK'))!
+    act(() => { copyBtn.click() })
+    expect(onCopyRollback).toHaveBeenCalledTimes(1)
+
+    // Switch to uncommittable + rollback in flight: Commit & Commit All disabled, spinner visible.
+    act(() => {
+      root.render(createElement(OpenTransactionChip, {
+        transaction: { ...txn, tranState: 'uncommittable', xactState: 'uncommittable', actionInFlight: 'rollback' },
+        provider: 'sqlserver', serverLabel: 'localhost', database: 'AdventureWorks', spid: 58,
+        running: false, placement: 'below', onInspect, onAction, onCopyRollback
+      }))
+    })
+    const commitBtn = [...popover.querySelectorAll('button')].find(b => b.textContent === 'Commit') as HTMLButtonElement
+    const commitAllBtn = [...popover.querySelectorAll('button')].find(b => b.textContent?.startsWith('Commit All')) as HTMLButtonElement
+    expect(commitBtn.disabled).toBe(true)
+    expect(commitAllBtn.disabled).toBe(true)
+    expect(popover.textContent).toContain('Rolling back transaction…')
+
+    // Escape closes popover and restores focus to trigger pill.
+    act(() => { copyBtn.focus() })
+    act(() => { copyBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(document.body.querySelector('.state-chip-popover.query-txn-popover')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('hides Commit All on BigQuery and exposes CommandService enablement via activeTabHasOpenTransaction', async () => {
+    const txn: TransactionIndicatorState = {
+      connectionId: 'bq-1', tranCount: 1, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() - 5_000
+    }
+    const { host } = mountChip(createElement(OpenTransactionChip, {
+      transaction: txn, provider: 'bigquery', serverLabel: 'my-project', database: 'analytics',
+      running: false, placement: 'below', onInspect: vi.fn(), onAction: vi.fn(async () => undefined), onCopyRollback: vi.fn()
+    }))
+    const trigger = host.querySelector('button.query-txn-chip') as HTMLButtonElement
+    await act(async () => { trigger.click() })
+    const popover = document.body.querySelector('.state-chip-popover.query-txn-popover')!
+    expect(popover.textContent).not.toContain('Commit All')
+    expect(popover.textContent).not.toContain('XACT_STATE()')
+
+    const commands = new CommandService({ state: () => contextRecord('win32', { activeDocumentIsQuery: true, activeDocumentProvider: 'sqlserver', activeDocumentConnected: true, queryRunning: false, documentBusy: false, activeDocumentIsMultiServer: false, activeTabHasOpenTransaction: true }) })
+    commands.register('query.commitTransaction', { run: () => {} })
+    commands.register('query.rollbackTransaction', { run: () => {} })
+    expect(commands.isEnabled('query.commitTransaction')).toBe(true)
+    expect(commands.isEnabled('query.rollbackTransaction')).toBe(true)
+  })
+})

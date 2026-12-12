@@ -1,0 +1,128 @@
+using System.Collections.Concurrent;
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Data.SqlClient;
+using Varia.Backend.Plans;
+using Varia.Backend.Protocol;
+
+namespace Varia.Backend.Tests;
+
+static class TransactionObserverChecks
+{
+    public static async Task RunAsync(Action<bool, string> check)
+    {
+        // 1. TxnObserverSql lint & 3-way permission scope selection (Azure DB -> SQL 2022+ -> ServerScope).
+        check(TxnObserverSql.All.Count == 3 && TxnObserverSql.All.All(sql => TxnObserverSql.Lint(sql).Count == 0),
+            "every TxnObserverSql batch passes LiveSql lint and @spid/@client filter check");
+        check(TxnObserverSql.Lint("SELECT 1 FROM sys.dm_exec_sessions WHERE session_id = @spid;").Count > 0,
+            "TxnObserverSql.Lint rejects observer SQL missing @client filter");
+        check(TxnObserverSql.Lint("SELECT 1 FROM sys.dm_exec_connections WHERE connection_id = @client;").Count > 0,
+            "TxnObserverSql.Lint rejects observer SQL missing @spid filter");
+        check(TxnObserverSql.For(5, 12) == TxnObserverSql.Database
+            && TxnObserverSql.For(3, 16) == TxnObserverSql.Performance
+            && TxnObserverSql.For(3, 15) == TxnObserverSql.Server
+            && TxnObserverSql.For(null, null) == TxnObserverSql.Server,
+            "TxnObserverSql.For routes Azure SQL DB (EngineEdition=5), SQL 2022+ (major>=16), and legacy SQL Server correctly");
+
+        using var service = new SqlService();
+        // 2. Provider & IPC registration.
+        check(Providers.BothMethods.Contains("query.transactionAction", StringComparer.Ordinal),
+            "query.transactionAction is listed in Providers.BothMethods");
+        check(SqlService.MethodNames.Contains("query.transactionAction"),
+            "query.transactionAction is registered in SqlService.MethodNames");
+        check(service.LaneOf("query.transactionAction") == RequestLane.Control,
+            "query.transactionAction runs on RequestLane.Control");
+
+        // 3. Error 3930 text helper.
+        var contains3930 = typeof(SqlService).GetMethod("ContainsError3930", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var has3930 = (bool)contains3930.Invoke(null, [new List<MessageEntry> { new("Msg 3930, Level 16, State 1\nThe current transaction cannot be committed.", QueryMessages.Error) }, null])!;
+        var no3930 = (bool)contains3930.Invoke(null, [new List<MessageEntry> { new("Msg 547, Level 16, State 0", QueryMessages.Error) }, null])!;
+        check(has3930 && !no3930, "ContainsError3930 detects SQL Server error 3930 without false positives");
+
+        // 4. Out-of-band observer nullable SPID/ConnectionId guard & fault degradation.
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var connections = (ConcurrentDictionary<string, string>)typeof(SqlService).GetField("connections", flags)!.GetValue(service)!;
+        var sessions = (ConcurrentDictionary<string, QuerySession>)typeof(SqlService).GetField("sessions", flags)!.GetValue(service)!;
+        var connectionId = Guid.NewGuid().ToString();
+        var sessionId = Guid.NewGuid().ToString();
+        connections[connectionId] = "Data Source=offline";
+        using var conn = new SqlConnection("Data Source=offline");
+        var session = new QuerySession(connectionId, conn);
+        sessions[sessionId] = session;
+
+        var observeMethod = typeof(SqlService).GetMethod("ObserveTransactionAfterExecutionAsync", flags)!;
+        var observerCalled = false;
+        var sessionFaultCalled = false;
+        service.ObserverFault = _ => { observerCalled = true; return new InvalidOperationException("Should not run without SPID/ConnectionId"); };
+        service.SessionFault = _ => { sessionFaultCalled = true; return new InvalidOperationException("Should not run on user session"); };
+
+        // Nullable SPID / ServerConnectionId must degrade cleanly to unknown without touching DMVs or user session.
+        var noSpidTask = (Task<(int? TranCount, string? TranState, string? XactState, long? TranOpenedAt)>)observeMethod.Invoke(
+            service, [connectionId, "master", session, true, false, false, CancellationToken.None])!;
+        var noSpid = await noSpidTask;
+        check(!observerCalled && !sessionFaultCalled && noSpid.TranState == TxnObserverSql.StateUnknown && noSpid.XactState == TxnObserverSql.XactUnknown,
+            $"null Spid/ServerConnectionId degrades to unknown without DMV or session probes: {noSpid} observer={observerCalled} session={sessionFaultCalled}");
+
+        // Nullable SPID + Error 3930 still surfaces uncommittable.
+        var uncommittableNoSpid = await (Task<(int? TranCount, string? TranState, string? XactState, long? TranOpenedAt)>)observeMethod.Invoke(
+            service, [connectionId, "master", session, true, true, false, CancellationToken.None])!;
+        check(uncommittableNoSpid.TranState == TxnObserverSql.StateUncommittable && uncommittableNoSpid.XactState == TxnObserverSql.XactUncommittable,
+            $"null Spid with Error 3930 reports uncommittable: {uncommittableNoSpid}");
+
+        // Lost session resets cleanly to none.
+        var lostResult = await (Task<(int? TranCount, string? TranState, string? XactState, long? TranOpenedAt)>)observeMethod.Invoke(
+            service, [connectionId, "master", session, false, false, false, CancellationToken.None])!;
+        check(lostResult.TranState == TxnObserverSql.StateNone && lostResult.TranCount == 0 && lostResult.TranOpenedAt is null,
+            $"lost session degrades to none: {lostResult}");
+
+        // With SPID & ServerConnectionId set, DMV failure with probeFallback=false does NOT touch user session.
+        typeof(QuerySession).GetProperty("Spid")!.SetValue(session, 55);
+        typeof(QuerySession).GetProperty("ServerConnectionId")!.SetValue(session, Guid.NewGuid());
+        observerCalled = false;
+        sessionFaultCalled = false;
+        var deniedNoFallback = await (Task<(int? TranCount, string? TranState, string? XactState, long? TranOpenedAt)>)observeMethod.Invoke(
+            service, [connectionId, "master", session, true, false, false, CancellationToken.None])!;
+        check(observerCalled && !sessionFaultCalled && deniedNoFallback.TranState == TxnObserverSql.StateUnknown,
+            $"DMV denial with probeFallback=false never touches user session and returns unknown: observer={observerCalled} session={sessionFaultCalled} {deniedNoFallback}");
+
+        // 5. query.transactionAction validation, closed-session, and busy-session guards.
+        var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        async Task<(string Code, string? Message)> DispatchRaw(object payload)
+        {
+            try
+            {
+                await service.DispatchAsync("query.transactionAction", JsonSerializer.SerializeToElement(payload, json), json);
+                return ("ok", null);
+            }
+            catch (RequestException ex)
+            {
+                return (ex.Code, ex.Message);
+            }
+        }
+
+        var invalidAction = await DispatchRaw(new { connectionId, sessionId, action = "noop" });
+        var invalidConn = await DispatchRaw(new { connectionId = "bad", sessionId, action = "commit" });
+        var missingConn = await DispatchRaw(new { connectionId = Guid.NewGuid().ToString(), sessionId, action = "commit" });
+        var missingSession = await DispatchRaw(new { connectionId, sessionId = Guid.NewGuid().ToString(), action = "rollback" });
+        check(invalidAction.Code == "INVALID_PARAMS" && invalidConn.Code == "INVALID_PARAMS"
+            && missingConn.Code == "NOT_CONNECTED" && missingSession.Code == "SESSION_CLOSED",
+            $"query.transactionAction validates args and missing targets: {invalidAction.Code} {invalidConn.Code} {missingConn.Code} {missingSession.Code}");
+
+        // Busy session check.
+        check(session.TryEnter(), "session enters for busy test");
+        try
+        {
+            var busy = await DispatchRaw(new { connectionId, sessionId, action = "commit" });
+            check(busy.Code == "SESSION_BUSY", $"busy session returns SESSION_BUSY: {busy.Code} {busy.Message}");
+        }
+        finally
+        {
+            session.Exit();
+        }
+
+        // Unopened/broken offline session without HasOpened returns SESSION_CLOSED cleanly.
+        var unopened = await DispatchRaw(new { connectionId, sessionId, action = "rollback" });
+        check(unopened.Code == "SESSION_CLOSED", $"unopened connection returns SESSION_CLOSED cleanly: {unopened.Code}");
+    }
+}

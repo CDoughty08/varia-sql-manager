@@ -853,12 +853,18 @@ internal sealed partial class SqlService
         if (context is not null) context.Unsent = () => store.Release(descriptors.Select(set => set.ResultId));
         var finalJob = WithChildTables(summary ?? (created ? new BigQueryJobSummary(project, jobId, location) : null), childTables);
         var completedAt = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture);
+        var hasTabSession = !outside && session.Id is not null && (attach is null || sessionJob) && bigQuery.FindSession(args.SessionId) == session;
+        var bqTxn = hasTabSession ? BigQueryService.TransactionSnapshot(session) : default;
         return new(descriptors, discarded, output, recordsAffected, watch.ElapsedMilliseconds, status, failure, status is "completed" ? 1 : 0, 1,
             dataset ?? "", messages.Truncated, SummaryBudget(budget?.StoppedBytes), completedAt, Job: finalJob,
             IndexStale: search.StaleMarkOf(args.ConnectionId),
             // The tab's own session as the query bar shows it; none for a run outside it (Fresh each run, Open Results).
             // A session the tab let go of while the run went on (closed with Leave it running) is no longer the tab's.
-            BigQuerySession: !outside && session.Id is not null && (attach is null || sessionJob) && bigQuery.FindSession(args.SessionId) == session ? BigQueryService.Info(session) : null);
+            BigQuerySession: hasTabSession ? BigQueryService.Info(session) : null,
+            TranCount: hasTabSession ? bqTxn.TranCount : null,
+            TranState: hasTabSession ? bqTxn.TranState : null,
+            XactState: hasTabSession ? bqTxn.XactState : null,
+            TranOpenedAt: hasTabSession ? bqTxn.TranOpenedAt : null);
     }
 
     /// <summary>Polls a top-level BigQuery job for completion and its first page of rows.</summary>

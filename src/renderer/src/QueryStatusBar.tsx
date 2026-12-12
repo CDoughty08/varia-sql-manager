@@ -13,6 +13,7 @@ import type { TabResults } from './results/ResultsService'
 import type { LiveConnection } from './services/connections'
 import { liveBigQuerySession, liveQuerySession, type QueryState } from './services/queries'
 import { datasetOverride } from './BigQuerySessionChip'
+import ConnectedOpenTransactionChip from './OpenTransactionPopover'
 import { queryConnectionPresentation } from './query-connection'
 
 const redPresetColor = connectionPresets.find(preset => preset.name === 'red')!.stored
@@ -140,6 +141,7 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
   return <div className={className} role="status" aria-label="Query status" data-tone={model.tone} data-location={location} data-compact={quietReady ? 'true' : undefined} data-multi-server={isMulti ? 'true' : undefined} style={edge} title={[model.place, versions].filter(Boolean).join('\n')}>
     <span className={quietReady ? 'query-status-state visually-hidden' : 'query-status-state'}>{!quietReady && <Icon name={model.icon} spin={model.icon === 'loading'} />}<span className="query-status-text">{model.text}</span></span>
     <span className="query-status-segments">
+      {!isMulti && <ConnectedOpenTransactionChip tabId={tab.id} placement="above" variant="status" />}
       {showBarEnvironment && <span className="query-status-environment"><span className="visually-hidden">Environment: </span><EnvironmentTag environment={barEnvironment} place="queryStatus" about={barEnvironmentAbout} /></span>}
       {visibleSegments.map(segment => <span key={segment.key} className={`query-status-segment query-status-${segment.key}`} aria-live={segment.key === 'time' || segment.key === 'rows' ? 'off' : undefined}>
         <span className="visually-hidden">{segment.label}: </span>{segment.key === 'login' ? <span className="status-session">{segment.text}</span> : segment.text}

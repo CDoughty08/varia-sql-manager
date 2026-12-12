@@ -162,6 +162,36 @@ export function queryContribution(
       when: args => { const tab = targetTab(args?.tabId); return !!tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) !== 'bigquery' && !queries.isRunning(tab.id) && !documents.getSnapshot().busy },
       run: args => { const tab = targetTab(args?.tabId); if (tab && isQueryDocument(tab) && !tab.multiMode && documentProvider(tab) !== 'bigquery' && !queries.isRunning(tab.id) && !documents.getSnapshot().busy) queries.statistics.reset(tab.id) }
     }),
+    commands.register('query.commitTransaction', {
+      when: args => {
+        const tab = targetTab(args?.tabId)
+        const txn = tab && !tab.multiMode && tab.connectionId && connections.isLive(tab.connectionId) ? queries.getSnapshot()[tab.id]?.transaction : undefined
+        return !!tab && isQueryDocument(tab) && !tab.multiMode && !!tab.connectionId && connections.isLive(tab.connectionId)
+          && !queries.isRunning(tab.id) && !documents.getSnapshot().busy
+          && !!txn && (txn.tranState === 'open' || txn.tranState === 'unknown') && txn.xactState !== 'uncommittable'
+      },
+      run: async args => {
+        const tab = targetTab(args?.tabId)
+        if (!tab) return
+        const err = await queries.executeTransactionAction(tab.id, 'commit')
+        if (err) notifications?.notify({ severity: 'error', message: err })
+      }
+    }),
+    commands.register('query.rollbackTransaction', {
+      when: args => {
+        const tab = targetTab(args?.tabId)
+        const txn = tab && !tab.multiMode && tab.connectionId && connections.isLive(tab.connectionId) ? queries.getSnapshot()[tab.id]?.transaction : undefined
+        return !!tab && isQueryDocument(tab) && !tab.multiMode && !!tab.connectionId && connections.isLive(tab.connectionId)
+          && !queries.isRunning(tab.id) && !documents.getSnapshot().busy
+          && !!txn && (txn.tranState === 'open' || txn.tranState === 'uncommittable' || txn.tranState === 'unknown')
+      },
+      run: async args => {
+        const tab = targetTab(args?.tabId)
+        if (!tab) return
+        const err = await queries.executeTransactionAction(tab.id, 'rollback')
+        if (err) notifications?.notify({ severity: 'error', message: err })
+      }
+    }),
     commands.register('query.changeConnection', { run: () => {
       const tab = documents.active
       if (!tab) return

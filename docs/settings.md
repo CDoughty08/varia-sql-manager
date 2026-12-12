@@ -284,12 +284,14 @@ Sections: **Highlights & Selection** (Matching text highlights, bracket pairs, a
 | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- |
 | `queryExecution.executionTimeout` | Execution time-out | Integer 0–86,400 seconds | 0 seconds | All | Next execution | The number of seconds to wait before cancelling a query. 0 waits indefinitely. A connection whose Advanced properties set a command timeout uses that instead. |
+| `queryExecution.sqlServer.openTransactionWarningMinutes` | Warn when an open transaction stays idle for | Integer 0–240 minutes | 10 minutes | All | At once | Shows an advisory notification when a query tab holds an open transaction idle for this many minutes. Set to 0 to disable open-transaction reminders. Shown after the field: 0 = off. |
 
 ### Query Execution › SQL Server › Advanced
 
 | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- |
 | `queryExecution.stopOnError` | Stop the script at the first batch that raises an error | Boolean | False | All | Next execution | Skips the remaining batches of a script after a batch fails. Otherwise every batch runs. |
+| `queryExecution.sqlServer.openTransactionFallbackProbe` | Probe @@TRANCOUNT on the query session when DMV access is denied | Boolean | False | All | Next execution | When SQL Server denies permission for the out-of-band DMV observer, reads SELECT @@TRANCOUNT, XACT_STATE() directly on the tab session after each run. Off by default because running a post-batch probe resets @@ROWCOUNT and @@ERROR on the session. |
 
 ### Query Execution › BigQuery › Cost
 
@@ -499,4 +501,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (211 today).
+A patch holds at most one entry per setting (213 today).

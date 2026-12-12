@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Live open-transaction indicator (`TXN` pill):** Query tabs now surface open transactions (`TXN (N) · MM:SS`) in the query bar and status bar using an out-of-band SQL Server DMV observer (without resetting `@@ROWCOUNT` or `@@ERROR`) and tracked BigQuery session transaction state. Click the pill to inspect `XACT_STATE()` lazily, commit one or all nesting levels, roll back (with 60 s rollback timeout), or copy `ROLLBACK TRANSACTION;`, with configurable idle reminders (`queryExecution.sqlServer.openTransactionWarningMinutes`) and Command Palette actions (`Commit Open Transaction`, `Roll Back Open Transaction`).
+
 ## [0.11.2] - 2026-12-09
 
 Varia is now MIT licensed\. SSIS Studio gains a docked Properties pane, inline rename, native Script Task and Script Component editors, multiple solutions with colored tabs and Favorites, resizable panels and toolbars that fold into a More actions menu; Enter accepts IntelliSense suggestions; notices become toasts; and fixes for WinForms editors, custom x64 extensions, large nested packages and UI alignment\.

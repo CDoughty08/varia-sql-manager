@@ -150,6 +150,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'query.session.close': { ...control, ...both, deadlineMs: params => params.transaction === 'commit' ? 60_000 : 30_000 },
   // One SELECT @@TRANCOUNT in an idle session (a busy one answers at once); a prompt waits on it, so it is short.
   'query.session.state': { ...control, ...both, deadlineMs: 5000 },
+  // Explicit transaction commit / commitAll / rollback on an idle tab session; rollbacks ignore attention so allow 60 s.
+  'query.transactionAction': { ...control, ...both, deadlineMs: 60_000 },
   // Bookkeeping only (ResultVisibility): answered at once, so it never queues behind reads.
   'results.visibility': { ...control, ...both },
   // Pages arrive as DATA frames within the stream's credit; the RESPONSE ends the stream.
@@ -454,7 +456,7 @@ export function optionsAllow(method: BackendMethod, provider: ProviderId | undef
   }
   if (method !== 'query.execute') return true
   const options = params as Partial<BackendMethods['query.execute']['params']>
-  if (provider === 'bigquery') return !options.stopOnError && !options.includeActualPlan && !options.includeLivePlan && !options.includeClientStatistics
+  if (provider === 'bigquery') return !options.stopOnError && !options.includeActualPlan && !options.includeLivePlan && !options.includeClientStatistics && !options.probeTransactionFallback
   return options.dataset === undefined && options.noDefaultDataset === undefined && options.maximumBytesBilled === undefined && options.prices === undefined && options.preview === undefined && options.residence === undefined && options.windowCacheMiB === undefined
     && options.noSession === undefined
 }
