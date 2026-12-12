@@ -177,13 +177,14 @@ describe('BigQueryJobCard in MessagesView', () => {
     const root: Root = createRoot(host)
     cleanups.add(() => { act(() => root.unmount()); host.remove() })
     const wb = { ...f, bigQueryProperties } as unknown as Workbench
-    act(() => {
+    const render = (compact = options?.compact) => act(() => {
       root.render(createElement(WorkbenchProvider, {
         workbench: wb,
-        children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id], firstError: options?.compact })
+        children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id], firstError: compact })
       }))
     })
-    return { f, doc, host, writeClipboardText, bigQueryProperties }
+    render()
+    return { f, doc, host, writeClipboardText, bigQueryProperties, render, detach: () => act(() => root.render(null)) }
   }
 
   it('renders the Job Summary Card with clickable temp table, Copy, Query in New Tab, Insert, and expandable Job details', async () => {
@@ -341,7 +342,7 @@ describe('BigQueryJobCard in MessagesView', () => {
     }
   })
 
-  it('reactively updates BigQueryJobCard actions when a tab changes connection without editing SQL and resets card state across tab switches', async () => {
+  it('updates job actions on reconnect and restores only the original tab details without replaying copy feedback', async () => {
     const f = workbenchFixture()
     cleanups.add(f.dispose)
     const writeClipboardText = vi.fn().mockResolvedValue({ ok: true })
@@ -391,11 +392,55 @@ describe('BigQueryJobCard in MessagesView', () => {
     await act(async () => { copyRefBtn.click() })
     expect(copyRefBtn.textContent).toContain('Copied')
 
-    // Switching to Tab 2 must reset expanded and copiedId state cleanly.
+    // Another tab starts with its own details collapsed. Copy feedback is transient in both tabs.
     renderTab(doc2.id)
     expect(host.querySelector('.bq-job-details')).toBeNull()
     const copyRefTab2 = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Copy SQL Ref'))!
     expect(copyRefTab2.textContent).not.toContain('Copied')
+    renderTab(doc1.id)
+    expect(host.querySelector('.bq-job-details')).not.toBeNull()
+    expect(host.textContent).toContain('Copy SQL Ref')
+    expect(host.textContent).not.toContain('Copied')
+  })
+
+  it('retains script details and child-table choices through compact Messages, remount and Close Results only for this run', () => {
+    const job = sampleJob({
+      statementType: 'SCRIPT', destination: undefined, endedAt: Date.now() - 60_000,
+      childTables: [{ resultIndex: 1, name: 'Slice 1', jobId: 'child_1',
+        destination: { project: 'example-project', dataset: '_script_1', table: 'anon_1', temporary: true } }]
+    })
+    const { f, doc, host, render, detach } = setup(job)
+    const children = () => host.querySelector<HTMLButtonElement>('.bq-job-children-toggle')!
+    const details = () => host.querySelector<HTMLButtonElement>('.bq-job-card-actions [aria-expanded]')!
+    const expectRestored = () => {
+      expect(children().getAttribute('aria-expanded')).toBe('false')
+      expect(host.querySelector('.bq-job-child-row')).toBeNull()
+      expect(details().getAttribute('aria-expanded')).toBe('true')
+      expect(host.querySelector('.bq-job-details')).not.toBeNull()
+    }
+    act(() => { children().click(); details().click() })
+    expectRestored()
+    detach()
+    render(true)
+    expect(host.querySelector('[data-bq-job-card]')).toBeNull()
+    expect(host.textContent).toContain('Slice 1:')
+    detach()
+    render(false)
+    expectRestored()
+    detach()
+    f.results.closeResults(doc.id)
+    expect(f.results.getSnapshot()[doc.id].status).toBe('closed')
+    render(false)
+    expectRestored()
+
+    // A new run may refer to the same backend job, but its Messages start fresh.
+    detach()
+    f.results.begin(doc.id, 'replacement')
+    void f.results.finish(doc.id, 'replacement', { summary: { ...summaryOf([]), job } })
+    render(false)
+    expect(details().getAttribute('aria-expanded')).toBe('false')
+    expect(children().getAttribute('aria-expanded')).toBe('true')
+    expect(host.querySelector('.bq-job-child-row')).not.toBeNull()
   })
 
   it('reactively updates multi-server BigQuery target connectionId after reconnect in MessagesView', () => {

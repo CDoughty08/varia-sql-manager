@@ -563,6 +563,72 @@ describe('CompareService & ComparePopover for multi-server & cross-engine runs',
 })
 
 describe('MessagesView multi-server filtering, Ctrl+A boundary, dialect line reveal, and BigQuery JobLine', () => {
+  it.each(['tab switch', 'unmount', 'Close Results'])('retains distinct Messages and strip filters across %s, then resets both on rerun', operation => {
+    const f = workbenchFixture()
+    cleanups.add(f.dispose)
+    const a = f.documents.create('a.sql', 'SELECT 1', 'SalesDB'), b = f.documents.create('b.sql', 'SELECT 2', 'SalesDB')
+    const targets = sqlTargets.slice(0, 2)
+    const run = (tabId: string, queryId: string) => {
+      f.results.begin(tabId, queryId, undefined, { multi: { mode: 'fireAndForget', targets } })
+      void f.results.finish(tabId, queryId, { multiSummary: multiSummaryOf(targets.map(target => multiOutcome(target)), [], { messages: [
+        { text: 'East output', kind: 'info', targetKey: 'prod-east' },
+        { text: 'West output', kind: 'info', targetKey: 'prod-west' }
+      ] }) })
+    }
+    run(a.id, 'first')
+    run(b.id, 'other')
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+    const render = (tabId: string) => act(() => {
+      const tab = f.results.getSnapshot()[tabId]
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f as unknown as Workbench,
+        children: createElement('div', null, createElement(MessagesView, { tabId, tab }), createElement(MessagesView, { tabId, tab, firstError: true }))
+      }))
+    })
+    const strip = () => host.querySelector<HTMLSelectElement>('select.messages-filter-select')!
+    const choose = (full: string, compact: string) => act(() => {
+      const pill = [...host.querySelectorAll<HTMLButtonElement>('.messages-filter-pill')].find(button => button.textContent === full)!
+      pill.click()
+      strip().value = compact
+      strip().dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const expectFilters = (full: string, compact: string) => {
+      expect(host.querySelector('.messages-filter-pill[aria-pressed="true"]')?.textContent).toBe(full)
+      expect(strip().value).toBe(compact)
+    }
+    render(a.id)
+    choose('prod-sql-east-01', 'prod-west')
+    expectFilters('prod-sql-east-01', 'prod-west')
+    if (operation === 'tab switch') {
+      render(b.id)
+      expectFilters('All', 'all')
+      choose('prod-sql-west-01', 'prod-east')
+      expectFilters('prod-sql-west-01', 'prod-east')
+    } else {
+      act(() => root.render(null))
+      if (operation === 'Close Results') {
+        f.results.closeResults(a.id)
+        expect(f.results.getSnapshot()[a.id].status).toBe('closed')
+      }
+    }
+    render(a.id)
+    expectFilters('prod-sql-east-01', 'prod-west')
+    const logs = host.querySelectorAll('[data-output-view="messages"]')
+    expect(logs[0].textContent).toContain('East output')
+    expect(logs[0].textContent).not.toContain('West output')
+    expect(logs[1].textContent).toContain('West output')
+    expect(logs[1].textContent).not.toContain('East output')
+    run(a.id, 'replacement')
+    render(a.id)
+    expectFilters('All', 'all')
+    if (operation === 'tab switch') {
+      render(b.id)
+      expectFilters('prod-sql-west-01', 'prod-east')
+    }
+  })
+
   it('mounts filter bar outside [data-output-view="messages"], preserves unfiltered index, threads dialect, and uses <select> when >6 targets or firstError', () => {
     const f = workbenchFixture()
     cleanups.add(f.dispose)
@@ -867,7 +933,7 @@ describe('Round 1 adversarial regression checks (Domain 4: Results & CSS)', () =
     expect(document.activeElement).toBe(summaryEl)
   })
 
-  it('R1-6: MessagesView requires hasCoordinatorLines for coordinatorFilter and resets filter on queryId/tabId change', () => {
+  it('R1-6: MessagesView clears unavailable filters and resets the filter on rerun', () => {
     const f = workbenchFixture()
     cleanups.add(f.dispose)
     const doc = f.documents.create('msg.sql', 'SELECT 1', 'SalesDB')
@@ -907,11 +973,29 @@ describe('Round 1 adversarial regression checks (Domain 4: Results & CSS)', () =
     })
     expect(host.querySelector('[data-output-view="messages"]')?.textContent).toContain('East output')
 
-    // Pick prod-east filter, then start a new run (new queryId): filter resets to 'all'.
+    // A filter that disappeared must not revive when its coordinator line or target returns.
     renderView(doc.id)
-    const eastPill = [...host.querySelectorAll<HTMLButtonElement>('.messages-filter-pill')].find(btn => btn.textContent?.includes('prod-sql-east-01'))!
-    act(() => { eastPill.click() })
-    expect(eastPill.getAttribute('aria-pressed')).toBe('true')
+    const selected = () => host.querySelector('.messages-filter-pill[aria-pressed="true"]')?.textContent
+    expect(selected()).toBe('All')
+    const chooseEast = () => act(() => {
+      const pill = [...host.querySelectorAll<HTMLButtonElement>('.messages-filter-pill')].find(btn => btn.textContent === 'prod-sql-east-01')!
+      pill.click()
+    })
+    chooseEast()
+    expect(selected()).toBe('prod-sql-east-01')
+    const tab = f.results.getSnapshot()[doc.id]
+    const withoutEast = { ...tab, multi: { ...tab.multi!, targets: tab.multi!.targets.filter(target => target.targetKey !== 'prod-east') } }
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f as unknown as Workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: withoutEast })
+      }))
+    })
+    expect(selected()).toBe('All')
+    renderView(doc.id)
+    expect(selected()).toBe('All')
+    chooseEast()
+    expect(selected()).toBe('prod-sql-east-01')
 
     f.results.begin(doc.id, 'q2', undefined, { multi: { mode: 'fireAndForget', targets: sqlTargets.slice(0, 2) } })
     void f.results.finish(doc.id, 'q2', {

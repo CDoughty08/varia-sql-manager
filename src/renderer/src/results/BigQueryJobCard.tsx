@@ -9,6 +9,7 @@ import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/Wo
 import Icon from '../Icon'
 import { isLiveConnection, type ConnectionAvailability } from '../services/connection-availability'
 import { crossEngineBigQueryInsertEdit, destinationQuerySql, destinationSqlRef, jobDetailFacts, shortDestinationDisplay, tempTableExpiry } from './bigquery-job-card'
+import type { JobCardState } from './messages-view-state'
 import { entryNumber, type TabResults } from './ResultsService'
 import { formatCount, plural } from './status'
 
@@ -74,6 +75,7 @@ function jobBadge(status: JobCardStatus | undefined, cacheHit: boolean | undefin
 }
 
 interface Props {
+  readonly state?: JobCardState
   readonly job: BigQueryJobSummary
   readonly tabId: string
   readonly connectionId?: string
@@ -89,19 +91,21 @@ interface Props {
  * anonymous temporary (or named) destination table with one-click Inspect Properties, Copy SQL Ref,
  * Query in New Tab, Insert in Editor, Copy Console Link, and an expandable Console-parity Job Information grid.
  */
-const BigQueryJobCard = memo(function BigQueryJobCard({ job, tabId, connectionId, targetLabel, status, elapsedMs, compact }: Props) {
+const BigQueryJobCard = memo(function BigQueryJobCard({ state, job, tabId, connectionId, targetLabel, status, elapsedMs, compact }: Props) {
   const { commands, connections, documents, bigQueryProperties, settings } = useWorkbench()
   const connectionList = useServiceSnapshot(connections)
   const prices = useServiceSelector(settings, snapshot => snapshot.values['queryExecution.bigQuery.showCost'] !== 'bytes')
-  const [expanded, setExpanded] = useState(false)
-  const [childrenOpen, setChildrenOpen] = useState(true)
+  const [expanded, setExpanded] = useState(state?.expanded ?? false)
+  const [childrenOpen, setChildrenOpen] = useState(state?.childrenOpen ?? true)
+  const revealDetails = useRef(false)
   const { copiedId, announcement, copy } = useCopyFeedback()
   const detailsId = useId()
   const childrenId = useId()
   const detailsRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    if (expanded) detailsRef.current?.scrollIntoView?.({ block: 'nearest' })
+    if (expanded && revealDetails.current) detailsRef.current?.scrollIntoView?.({ block: 'nearest' })
+    revealDetails.current = false
   }, [expanded])
 
   const qualifiedId = qualifiedJobId(job.project, job.jobId, job.location)
@@ -274,7 +278,11 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ job, tabId, connectionId
           <span>{copiedId === 'job-console' ? 'Copied Link' : 'Console Link'}</span>
         </button>
         <button type="button" className="bq-job-btn bq-job-btn-outline" aria-expanded={expanded} aria-controls={detailsId}
-          onClick={() => setExpanded(value => !value)}>
+          onClick={() => {
+            if (state) state.expanded = !expanded
+            revealDetails.current = !expanded
+            setExpanded(!expanded)
+          }}>
           <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
           <span>{expanded ? 'Hide job info' : 'Job details'}</span>
         </button>
@@ -349,7 +357,10 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ job, tabId, connectionId
     {!destination && childTables.length > 0 && <div className="bq-job-children" data-expired={(allChildrenTemp && tempExpired) || undefined} data-collapsed={!childrenOpen || undefined}>
       <div className="bq-job-children-head">
         <button type="button" className="bq-job-children-toggle" aria-expanded={childrenOpen} aria-controls={childrenId}
-          onClick={() => setChildrenOpen(value => !value)}>
+          onClick={() => {
+            if (state) state.childrenOpen = !childrenOpen
+            setChildrenOpen(!childrenOpen)
+          }}>
           <Icon name={childrenOpen ? 'chevron-down' : 'chevron-right'} />
           <span className="bq-job-dest-kind">
             <Icon name="table" />
