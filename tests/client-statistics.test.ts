@@ -7,6 +7,69 @@ import { ClientStatisticsService, metricAverage, statisticsPeers, statisticsTabl
 
 const summary = (bytes: number, status: QueryResult['status'] = 'completed') => ({ status, clientStatistics: { counters: { BytesSent: bytes }, collectionElapsedMs: bytes } }) as QueryResult
 describe('client statistics history', () => {
+  it('keeps the report and its grid per tab and sample, then follows the latest when the chosen run expires', () => {
+    const service = new ClientStatisticsService()
+    const add = (tab: string, i: number) => {
+      service.begin(tab, String(i), 'c', 'master', false)
+      service.finish(tab, String(i), summary(i))
+    }
+    add('a', 1); add('a', 2); add('b', 1)
+    expect(service.selected('a')?.sequence).toBe(2)
+    const other = service.selected('b')!
+    const second = service.gridState(service.selected('a')!)
+    service.select('a', '1')
+    const first = service.selected('a')!
+    expect(first.sequence).toBe(1)
+    const grid = service.gridState(first)
+    grid.scrollLeft = 90
+    expect(service.gridState(other).scrollLeft).toBe(0)
+    expect(second.scrollLeft).toBe(0)
+    service.select('a', '2')
+    expect(service.gridState(service.selected('a')!)).toBe(second)
+    service.select('a', '1')
+    service.sessionEnded('a')
+    for (let i = 3; i <= 10; i++) add('a', i)
+    expect(service.selected('a')).toBe(first)
+    expect(service.gridState(service.selected('a')!).scrollLeft).toBe(90)
+    service.begin('a', '11', 'c', 'master', false)
+    expect(service.selected('a')).toMatchObject({ sequence: 11, status: 'running' })
+    service.finish('a', '11', summary(11))
+    service.select('a', '1')
+    add('a', 12)
+    expect(service.selected('a')?.sequence).toBe(12)
+    expect(service.selected('b')).toBe(other)
+  })
+
+  it('ignores stale report choices and forgets manual selection and grid state on reset', () => {
+    const service = new ClientStatisticsService()
+    const fill = () => {
+      for (const key of ['x', 'y']) {
+        service.begin('a', key, 'c', 'master', false)
+        service.finish('a', key, summary(1))
+      }
+    }
+    fill()
+    const changed = vi.fn(), off = service.subscribe(changed)
+    service.select('a', 'x')
+    service.select('a', 'x')
+    service.select('a', 'missing')
+    expect(changed).toHaveBeenCalledOnce()
+    const old = service.gridState(service.selected('a')!)
+    old.virtualTop = 88
+    service.reset('a')
+    service.select('a', 'x')
+    service.reset('a')
+    expect(changed).toHaveBeenCalledTimes(2)
+    off()
+    expect(service.selected('a')).toBeUndefined()
+    fill()
+    expect(service.selected('a')?.queryId).toBe('y')
+    service.select('a', 'x')
+    expect(service.gridState(service.selected('a')!).virtualTop).toBe(0)
+    service.dispose()
+    expect(service.selected('a')).toBeUndefined()
+  })
+
   it('bounds independent samples per query and compares only successful runs with the same context', () => {
     const service = new ClientStatisticsService()
     for (let i = 1; i <= 15; i++) {

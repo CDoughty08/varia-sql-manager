@@ -416,8 +416,9 @@ Stacked. It is the first toolbar tool to fold ([Narrow and short panes](#narrow-
   because rows mix column types.
 - A comparison's tab reads old → new ("Result 1 → Result 3") beside the comparison icon, each side shortened in the
   middle past 16 characters ("Open ord…sult 1) → Open ord…sult 3)"); its tooltip and accessible name are its full name.
-- Only the shown grid is mounted; each returns with its scroll, widths, selection, orientation, sort and filters. The
-  shown view is the current grid; a result's tab returns to its last view; new Pivots and comparisons show at once.
+- Only the visible grid is mounted. Each grid keeps its scroll position, column widths, selection, orientation,
+  sort and filters. If you leave at the bottom or right edge, switching back at the same size keeps that edge in view.
+  A result's tab returns to its last view. New Pivots and comparisons show at once.
 - While running, the first result stays selected unless you pick one; after a re-run the same number is selected.
 - Find Next onto another view selects it; from a grid (F3) that grid takes focus with the match active.
 - Tab close buttons work as caption ones; closing the selected view selects and focuses its Table (after a Pivot), else

@@ -1,4 +1,5 @@
-import { gridCell, localGrid, menuItemNames, outputView, queryBarButton, paneMenuButton } from './ui.mjs'
+import { activeDocumentName, closeDocumentButton, documentTab, gridCell, gridPart, localGrid, menuItemNames, outputPane, outputView, queryBarButton, paneMenuButton, toolbarButton } from './ui.mjs'
+import { sizeOutput } from './results-pane.mjs'
 
 /**
  * Exercise the feature through its normal query toolbar and output tab, within the results suite's existing launch. The
@@ -64,6 +65,38 @@ export async function checkClientStatistics(page, expect, run, live, app) {
     await expect(page.getByLabel('Statistics execution').getByRole('option')).toHaveCount(3)
     await expect(header('Run 1')).toBeVisible()
     expect(await kept.evaluate(element => element.isConnected), 'the same grid after another run').toBe(true)
+
+    // Leave space to scroll even on a large monitor. The selection is above the last row so revealing it alone
+    // would not restore the original scroll position.
+    const height = (await outputPane(page).boundingBox()).height
+    await sizeOutput(page, 400)
+    const execution = page.getByLabel('Statistics execution')
+    const choice = await execution.inputValue()
+    const scrolled = () => table.locator(gridPart.scroller).evaluate(element => element.scrollTop)
+    const selected = gridCell(table, copied.labels.length - 3, 1)
+    await gridCell(table, 2, 1).click()
+    await page.keyboard.press('ControlOrMeta+ArrowDown')
+    await page.keyboard.press('ArrowUp')
+    await page.keyboard.press('ArrowUp')
+    await expect(selected).toHaveAttribute('aria-selected', 'true')
+    await expect.poll(scrolled).toBeGreaterThan(0)
+    const top = await scrolled(), original = await activeDocumentName(page)
+    const previous = await table.elementHandle()
+    await toolbarButton(page, 'New query').click()
+    await expect(documentTab(page, original)).toHaveAttribute('aria-selected', 'false')
+    await expect.poll(() => previous.evaluate(element => element.isConnected)).toBe(false)
+    await expect(table).toHaveCount(0)
+    await closeDocumentButton(page, await activeDocumentName(page)).click()
+    await expect(documentTab(page, original)).toHaveAttribute('aria-selected', 'true')
+    await show()
+    await expect(execution).toHaveValue(choice)
+    await expect(header('Run 1')).toBeVisible()
+    await expect.poll(scrolled).toBe(top)
+    await expect(selected).toHaveAttribute('aria-selected', 'true')
+    await expect(table.locator(gridPart.selectedCell)).toHaveCount(1)
+    expect(await previous.evaluate(element => element.isConnected), 'the old statistics grid stayed detached').toBe(false)
+    await page.screenshot({ path: 'artifacts/client-statistics-restored.png' })
+    await sizeOutput(page, height)
   }
   await page.screenshot({ path: `artifacts/client-statistics-${live ? 'live' : 'fallback'}.png` })
   if (live) {

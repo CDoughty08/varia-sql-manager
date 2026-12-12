@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import { outputTarget } from '../src/renderer/src/menus/targets'
 import EstimatedPlans from '../src/renderer/src/plans/EstimatedPlans'
 import ClientStatisticsPane from '../src/renderer/src/statistics/ClientStatisticsPane'
 import type { EstimatedPlanState } from '../src/renderer/src/services/queries'
@@ -12,6 +13,8 @@ import { deferred } from './fixtures/documents'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const statisticsSummary = (bytes: number): QueryResult => ({ status: 'completed', clientStatistics: { counters: { BytesSent: bytes }, collectionElapsedMs: bytes } }) as QueryResult
 
 describe('split-tab and popout panes target their own tabId (H46)', () => {
   let root: Root
@@ -90,6 +93,75 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     expect(btn().disabled).toBe(false)
   })
 
+  it('restores the chosen execution per tab and grid selection and scroll per report across remounts', async () => {
+    // happy-dom has no layout. Give the report a viewport smaller than the table so GridView can scroll.
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(150)
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    fixture.connect(connectionInfo('c1'))
+    const a = fixture.documents.create('TabA.sql', 'SELECT 1', 'master', 'c1')
+    const b = fixture.documents.create('TabB.sql', 'SELECT 2', 'master', 'c1')
+    const statistics = fixture.queries.statistics
+    for (const [tab, prefix] of [[a, 'a'], [b, 'b']] as const) {
+      for (const run of [1, 2]) {
+        statistics.begin(tab.id, prefix + run, 'c1', 'master', false)
+        statistics.finish(tab.id, prefix + run, statisticsSummary(run * 100))
+      }
+    }
+
+    const mount = async (tabId: string) => {
+      await act(async () => root.render(null))
+      await act(async () => root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(ClientStatisticsPane, { tabId })
+      })))
+    }
+    const execution = () => host.querySelector<HTMLSelectElement>('select[aria-label="Statistics execution"]')!
+    const grid = () => host.querySelector<HTMLElement>('[role="grid"]')!
+    const scroller = () => grid().querySelector<HTMLElement>('.rg-scroll')!
+    const choose = (queryId: string) => act(() => {
+      execution().value = queryId
+      execution().dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const position = () => [execution().value, outputTarget(grid())!.live!.activeColumn(), scroller().scrollTop]
+    const paint = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    const move = async (columns: number, top: number) => {
+      await act(async () => {
+        for (let i = 0; i < columns; i++) grid().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+        await paint()
+        scroller().scrollTop = top
+        scroller().dispatchEvent(new Event('scroll'))
+        await paint()
+      })
+    }
+
+    await mount(a.id)
+    expect(position()).toEqual(['a2', 0, 0])
+    choose('a1')
+    await move(1, 72)
+    choose('a2')
+    expect(position()).toEqual(['a2', 0, 0])
+    choose('a1')
+    expect(position()).toEqual(['a1', 1, 72])
+
+    await mount(b.id)
+    expect(position()).toEqual(['b2', 0, 0])
+    choose('b1')
+    expect(position()).toEqual(['b1', 0, 0])
+    await move(2, 120)
+    await mount(a.id)
+    expect(position()).toEqual(['a1', 1, 72])
+    // A new sample changes the average column of an older report without moving its selection.
+    act(() => statistics.begin(a.id, 'a3', 'c1', 'master', false))
+    expect(position()).toEqual(['a1', 1, 72])
+    act(() => statistics.finish(a.id, 'a3', statisticsSummary(300)))
+    expect(outputTarget(grid())!.live!.columnName(4)).toBe('Average (3 runs)')
+    expect(position()).toEqual(['a1', 1, 72])
+    await mount(b.id)
+    expect(position()).toEqual(['b1', 2, 120])
+  })
+
   it('ClientStatisticsPane resets only its own tabId even when another tab is active and running or multi-server', async () => {
     const fixture = workbenchFixture()
     cleanups.push(fixture.dispose)
@@ -101,11 +173,10 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     fixture.documents.activate(customDoc.id)
     expect(fixture.documents.active?.id).toBe(customDoc.id)
 
-    const summary = (bytes: number): QueryResult => ({ status: 'completed', clientStatistics: { counters: { BytesSent: bytes }, collectionElapsedMs: bytes } }) as QueryResult
     fixture.queries.statistics.begin(tabA.id, 'q-a', 'c1', 'master', false)
-    fixture.queries.statistics.finish(tabA.id, 'q-a', summary(100))
+    fixture.queries.statistics.finish(tabA.id, 'q-a', statisticsSummary(100))
     fixture.queries.statistics.begin(tabB.id, 'q-b', 'c1', 'master', false)
-    fixture.queries.statistics.finish(tabB.id, 'q-b', summary(200))
+    fixture.queries.statistics.finish(tabB.id, 'q-b', statisticsSummary(200))
 
     await act(async () => {
       root.render(createElement(WorkbenchProvider, {
@@ -130,7 +201,8 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     fixture.connect({ ...connectionInfo('bq1'), providerId: 'bigquery' })
     await act(async () => { fixture.documents.update(tabA.id, { connectionId: 'bq1' }) })
     expect(resetBtn().disabled).toBe(true)
-    await act(async () => { await fixture.commands.execute('query.resetClientStatistics', { tabId: tabA.id, state: { activeDocumentIsQuery: true, activeDocumentProvider: 'sqlserver', activeDocumentIsMultiServer: false, queryRunning: false, documentBusy: false } }, 'toolbar') })
+    const resetTarget = { tabId: tabA.id, state: { activeDocumentIsQuery: true, activeDocumentProvider: 'sqlserver', activeDocumentIsMultiServer: false, queryRunning: false, documentBusy: false } } as const
+    await act(async () => { await fixture.commands.execute('query.resetClientStatistics', resetTarget, 'toolbar') })
     expect(fixture.queries.statistics.getSnapshot()[tabA.id]).toHaveLength(1)
     await act(async () => { fixture.documents.update(tabA.id, { connectionId: 'c1' }) })
     expect(resetBtn().disabled).toBe(false)
@@ -138,6 +210,13 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     // Clicking Reset Statistics in Tab A resets ONLY Tab A and preserves Tab B's statistics.
     await act(async () => { resetBtn().click() })
     expect(fixture.queries.statistics.getSnapshot()[tabA.id]).toBeUndefined()
+    expect(fixture.queries.statistics.getSnapshot()[tabB.id]).toHaveLength(1)
+
+    // A delayed reset from a closed pane must never fall back to the active query.
+    await act(async () => { fixture.documents.activate(tabB.id); await fixture.documents.close(tabA.id) })
+    expect(fixture.documents.get(tabA.id)).toBeUndefined()
+    expect(fixture.documents.active?.id).toBe(tabB.id)
+    await act(async () => { await fixture.commands.execute('query.resetClientStatistics', resetTarget, 'toolbar') })
     expect(fixture.queries.statistics.getSnapshot()[tabB.id]).toHaveLength(1)
   })
 })

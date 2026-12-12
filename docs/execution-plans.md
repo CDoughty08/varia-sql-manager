@@ -366,12 +366,13 @@ belongs to the query tab. Execute normally, then open **Client Statistics** besi
   successful, available samples, per metric. Zero is measured; **Unavailable** means no usable measurement. Errors,
   cancellations and timeouts keep partial counters but are excluded from averages. An execution with no summary (for
   example a backend crash) has an unavailable sample.
-- History holds ten attempts per tab, including the running one, in renderer memory. Re-execution and Close Results
-  keep it; closing the tab, **Reset Statistics** (Query › Reset Client Statistics; touches neither SQL Server nor the toggle) or closing or
-  reloading the window
-  clears it; turning collection off keeps it. Changing connection or database, session loss or reconnect, and changing
-  Actual or Live capture start a new comparison context. Completed samples survive backend restarts. Tabs never share
-  history.
+- Each query tab keeps ten attempts in memory, including the running one. The report follows the latest run until you
+  choose an execution. Switching tabs or output views keeps that choice and each report’s selected cells and scroll
+  position. When the chosen execution falls out of history, the report follows the latest run again.
+- Close Results, re-execution and turning collection off keep the history. **Query › Reset Client Statistics** clears
+  it without changing the toggle or affecting SQL Server. Converting to Multi-Server, closing the tab or reloading or
+  closing the workbench also clears it. A connection or database change, session loss, reconnect or change to Actual
+  or Live capture starts a new comparison context. Completed samples survive backend restarts.
 - SqlConnection statistics are reset after session setup (prologue, database change, plan observer) and read after
   every reader closes. No extra SQL runs on the user's connection, so `@@ROWCOUNT`, `@@ERROR`, SET options, temporary
   objects and transactions are preserved. Monitoring and plan capture use other connections and are excluded;

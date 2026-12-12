@@ -48,7 +48,7 @@ function source(rows: number, columns: number) {
 const descriptor = (handle: ResultHandle): ResultDescriptor => ({ generation: 1, resultId: 1, index: 0, batchNumber: 1, iteration: 1, kind: 'rows', columns: [...handle.columns], rowsRead: 0, rowsStored: 0, rowsAvailable: 0, bytesStored: 0, truncatedCells: 0, state: 'complete', incomplete: false } as unknown as ResultDescriptor)
 const cells = (a: [number, number], b: [number, number] = a): GridSelection => ({ entry: 'e1', active: { row: b[0], column: b[1] }, blocks: [{ kind: 'cells', anchor: { row: a[0], column: a[1] }, focus: { row: b[0], column: b[1] } }] })
 
-function mount(o: { rows: number; columns: number; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; before?: (handle: ResultHandle) => void }) {
+function mount(o: { rows: number; columns: number; state?: GridViewState; widths?: readonly number[]; resultName?: string; resultNumber?: number; resultCount?: number; stats?: GridStats; on?: { root: HTMLElement; scroller: HTMLElement }; unsized?: boolean; before?: (handle: ResultHandle) => void }) {
   const made = source(o.rows, o.columns)
   o.before?.(made.handle)
   // `on` builds this view on an earlier view's root and scroller, as a shell rebuilds its view (GridShell's mountKey).
@@ -57,7 +57,7 @@ function mount(o: { rows: number; columns: number; widths?: readonly number[]; r
   root.append(scroller)
   document.body.append(root)
   if (!o.on) for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300]] as const) Object.defineProperty(scroller, name, { value })
-  const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: !o.unsized, ...o.widths ? { widths: Float64Array.from(o.widths) } : {} }
+  const state: GridViewState = o.state ?? { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: !o.unsized, ...o.widths ? { widths: Float64Array.from(o.widths) } : {} }
   const onSelection = vi.fn(), onOpenValue = vi.fn(), onSort = vi.fn(), onFirstCell = vi.fn()
   const view = new GridView({
     root, scroller, handle: made.handle, client: { windowsInFlight: 0 }, descriptor: descriptor(made.handle), state, entry: 'e1', ...o.stats ? { stats: o.stats } : {}, resultNumber: o.resultNumber ?? 1, resultCount: o.resultCount ?? 1, ...o.resultName ? { resultName: o.resultName } : {}, platform: 'win32',
@@ -80,6 +80,38 @@ describe('the grid\'s seams', () => {
     expect([...rebuilt.state.widths!]).toEqual([initial[0], 250, initial[2]])
     expect(rebuilt.state.sized).toBe(true)
     rebuilt.view.dispose()
+  })
+
+  it('restores the bottom right pixel after both scrollbars reclaim space on remount', async () => {
+    const root = document.createElement('div'), scroller = document.createElement('div')
+    // The browser reserves each scrollbar only once the spacer overflows on that axis.
+    const extent = (axis: 'width' | 'height') => parseFloat(scroller.querySelector<HTMLElement>('.rg-spacer')?.style[axis] ?? '') || 0
+    let height = 274
+    Object.defineProperties(scroller, {
+      offsetWidth: { value: 900 },
+      clientWidth: { get: () => extent('height') > height ? 892 : 900 },
+      clientHeight: { get: () => extent('width') > 900 ? height - 8 : height }
+    })
+    // Only the row header pushes these columns past the 900 px viewport.
+    const options = { rows: 20, columns: 4, widths: [220, 220, 220, 220], on: { root, scroller } }
+    const first = mount(options)
+    await first.frame()
+    const top = extent('height') - scroller.clientHeight, left = extent('width') - scroller.clientWidth
+    expect(Math.min(top, left)).toBeGreaterThan(8)
+    first.view.dispose()
+    const state = { ...first.state, topRow: Math.floor(top / gridLimits.rowHeight), virtualTop: top, scrollLeft: left }
+    const restored = mount({ ...options, state })
+    await restored.frame()
+    expect([scroller.scrollTop, scroller.scrollLeft]).toEqual([top, left])
+    expect([state.virtualTop, state.scrollLeft]).toEqual([top, left])
+    restored.view.dispose()
+
+    height += 50
+    const taller = mount({ ...options, state })
+    await taller.frame()
+    expect(state.virtualTop).toBe(top - 50)
+    expect(scroller.scrollTop).toBe(top - 50)
+    taller.view.dispose()
   })
 
   it('reads tiles of 128 rows by 32 columns and shows each cell from its own row and column', async () => {

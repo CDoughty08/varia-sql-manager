@@ -3,6 +3,7 @@ import type { ClientStatisticsSample } from '../../../shared/client-statistics'
 import { clientStatisticsHistoryLimit, providerMetricDefinitions } from '../../../shared/client-statistics'
 import type { LocalTableData } from '../../../shared/results/local-table'
 import { SnapshotStore } from '../core/store'
+import type { GridViewState } from '../results/ResultsService'
 
 export interface StatisticsRun {
   readonly queryId: string
@@ -18,13 +19,38 @@ export interface StatisticsRun {
 /** Small, renderer-only history, independent of result buffers. Reset also excludes an already-started run. */
 export class ClientStatisticsService extends SnapshotStore<Readonly<Record<string, readonly StatisticsRun[]>>> {
   private scopes = new Map<string, { key: string; scope: number; sequence: number }>()
+  private readonly choices = new Map<string, string>()
+  // Finished samples are immutable. Eviction and reset release their grids with the samples.
+  private readonly grids = new WeakMap<StatisticsRun, GridViewState>()
   constructor() { super({}) }
+  selected(tabId: string): StatisticsRun | undefined {
+    const runs = this.getSnapshot()[tabId], choice = this.choices.get(tabId)
+    return runs?.find(run => run.queryId === choice) ?? runs?.at(-1)
+  }
+  select(tabId: string, queryId: string): void {
+    const snapshot = this.getSnapshot()
+    if (this.choices.get(tabId) === queryId || !snapshot[tabId]?.some(run => run.queryId === queryId)) return
+    this.choices.set(tabId, queryId)
+    this.publish(snapshot)
+  }
+  gridState(run: StatisticsRun): GridViewState {
+    let state = this.grids.get(run)
+    if (!state) {
+      state = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }
+      this.grids.set(run, state)
+    }
+    return state
+  }
   begin(tabId: string, queryId: string, connectionId: string, database: string, actualPlan: boolean, server?: string, livePlan = false): void {
     const key = JSON.stringify([connectionId, database, actualPlan, livePlan]), previous = this.scopes.get(tabId)
     const context = { key, scope: previous ? previous.scope + (previous.key === key ? 0 : 1) : 1, sequence: (previous?.sequence ?? 0) + 1 }
     this.scopes.set(tabId, context)
     const run: StatisticsRun = { queryId, sequence: context.sequence, scope: context.scope, database, server, actualPlan, livePlan, status: 'running' }
-    this.publish({ ...this.getSnapshot(), [tabId]: [...this.getSnapshot()[tabId] ?? [], run].slice(-clientStatisticsHistoryLimit) })
+    const snapshot = this.getSnapshot()
+    const runs = [...snapshot[tabId] ?? [], run].slice(-clientStatisticsHistoryLimit)
+    const choice = this.choices.get(tabId)
+    if (choice !== undefined && !runs.some(item => item.queryId === choice)) this.choices.delete(tabId)
+    this.publish({ ...snapshot, [tabId]: runs })
   }
   finish(tabId: string, queryId: string, summary?: QueryResult): void {
     const runs = this.getSnapshot()[tabId]
@@ -38,9 +64,12 @@ export class ClientStatisticsService extends SnapshotStore<Readonly<Record<strin
     if (context) this.scopes.set(tabId, { ...context, key: '' })
   }
   reset(tabId: string): void {
-    const next = { ...this.getSnapshot() }; delete next[tabId]; this.scopes.delete(tabId); this.publish(next)
+    if (!this.getSnapshot()[tabId]) return
+    this.choices.delete(tabId)
+    this.scopes.delete(tabId)
+    const next = { ...this.getSnapshot() }; delete next[tabId]; this.publish(next)
   }
-  dispose(): void { this.scopes.clear(); this.publish({}); this.clearListeners() }
+  dispose(): void { this.choices.clear(); this.scopes.clear(); this.publish({}); this.clearListeners() }
 }
 
 /** Compare only successful runs from the selected session/database/capture context. Partial runs never dilute averages. */
