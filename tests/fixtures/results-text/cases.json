@@ -241,12 +241,13 @@
         {"name": "score", "dataType": "FLOAT64", "wire": "text", "sortKind": "float"},
         {"name": "meta", "dataType": "JSON", "wire": "text", "sortKind": "json"},
         {"name": "tags", "dataType": "ARRAY<STRING>", "wire": "text", "sortKind": "json"},
-        {"name": "dt", "dataType": "DATE", "wire": "text", "sortKind": "date"}
+        {"name": "dt", "dataType": "DATE", "wire": "text", "sortKind": "date"},
+        {"name": "amt", "dataType": "BIGNUMERIC", "wire": "text", "sortKind": "decimal"}
       ],
       "rows": [
-        ["10", "a\\b", "true", {"hex": "CAFEBABE"}, "NaN", "{\"k\":\"v's\\n1\"}", "[\"a\",\"b\"]", "2025-02-01"],
-        ["20", "c'd\ne\rf\tg\u0000h", "false", null, "Infinity", null, "[1,2]", "2025-02-02"],
-        [null, "a\\b", null, {"hex": ""}, "-Infinity", "{}", "[]", null]
+        ["10", "a\\b", "true", {"hex": "CAFEBABE"}, "NaN", "{\"k\":\"v's\\n1\"}", "[\"a\",\"b\"]", "2025-02-01", "12345678901234567890123456789012345678.12345678901234567890123456789012345678"],
+        ["20", "c'd\ne\rf\tg\u0000h", "false", null, "Infinity", null, "[1,2]", "2025-02-02", "-99999999999999999999999999999999999999.99999999999999999999999999999999999999"],
+        [null, "a\\b", null, {"hex": ""}, "-Infinity", "{}", "[]", null, null]
       ],
       "copy": [
         {"name": "sqlIn BigQuery distinct strings", "format": "sqlIn", "dialect": "bigquery", "distinct": true, "headers": false, "eol": "lf", "parts": [{"rows": [[0, 2]], "columns": [[1, 1]]}], "expected": "IN ('a\\\\b', 'c\\'d\\ne\\rf\\tg\\x00h')", "rows": 3, "truncatedCells": 0},
@@ -254,7 +255,8 @@
         {"name": "sqlIn BigQuery BYTES", "format": "sqlIn", "dialect": "bigquery", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 2]], "columns": [[3, 3]]}], "expected": "IN (FROM_HEX('CAFEBABE'), FROM_HEX(''))", "rows": 3, "truncatedCells": 0, "nullsOmitted": 1},
         {"name": "sqlIn BigQuery FLOAT64 non-finite", "format": "sqlIn", "dialect": "bigquery", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 2]], "columns": [[4, 4]]}], "expected": "IN (CAST('NaN' AS FLOAT64), CAST('Infinity' AS FLOAT64), CAST('-Infinity' AS FLOAT64))", "rows": 3, "truncatedCells": 0},
         {"name": "sqlIn BigQuery JSON", "format": "sqlIn", "dialect": "bigquery", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 2]], "columns": [[5, 5]]}], "expected": "IN ('{\"k\":\"v\\'s\\\\n1\"}', '{}')", "rows": 3, "truncatedCells": 0, "nullsOmitted": 1},
-        {"name": "sqlInsert BigQuery default fallback", "format": "sqlInsert", "dialect": "bigquery", "headers": true, "eol": "lf", "parts": [{"rows": [[0, 1]], "columns": [[0, 7]]}], "expected": "INSERT INTO `dataset.table_name` (`id`, `label`, `flag`, `payload`, `score`, `meta`, `tags`, `dt`)\nVALUES\n(10, 'a\\\\b', TRUE, FROM_HEX('CAFEBABE'), CAST('NaN' AS FLOAT64), '{\"k\":\"v\\'s\\\\n1\"}', '[\"a\",\"b\"]', '2025-02-01'),\n(20, 'c\\'d\\ne\\rf\\tg\\x00h', FALSE, NULL, CAST('Infinity' AS FLOAT64), NULL, '[1,2]', '2025-02-02');", "rows": 2, "truncatedCells": 0},
+        {"name": "sqlIn BigQuery 77-digit BIGNUMERIC", "format": "sqlIn", "dialect": "bigquery", "headers": false, "eol": "lf", "parts": [{"rows": [[0, 2]], "columns": [[8, 8]]}], "expected": "IN (12345678901234567890123456789012345678.12345678901234567890123456789012345678, -99999999999999999999999999999999999999.99999999999999999999999999999999999999)", "rows": 3, "truncatedCells": 0, "nullsOmitted": 1},
+        {"name": "sqlInsert BigQuery default fallback", "format": "sqlInsert", "dialect": "bigquery", "headers": true, "eol": "lf", "parts": [{"rows": [[0, 1]], "columns": [[0, 8]]}], "expected": "INSERT INTO `dataset.table_name` (`id`, `label`, `flag`, `payload`, `score`, `meta`, `tags`, `dt`, `amt`)\nVALUES\n(10, 'a\\\\b', TRUE, FROM_HEX('CAFEBABE'), CAST('NaN' AS FLOAT64), '{\"k\":\"v\\'s\\\\n1\"}', '[\"a\",\"b\"]', '2025-02-01', 12345678901234567890123456789012345678.12345678901234567890123456789012345678),\n(20, 'c\\'d\\ne\\rf\\tg\\x00h', FALSE, NULL, CAST('Infinity' AS FLOAT64), NULL, '[1,2]', '2025-02-02', -99999999999999999999999999999999999999.99999999999999999999999999999999999999);", "rows": 2, "truncatedCells": 0},
         {"name": "sqlInsert BigQuery backtick escaping", "format": "sqlInsert", "dialect": "bigquery", "tableName": "proj.ds.bad`tbl", "headers": true, "eol": "lf", "parts": [{"rows": [[0, 0]], "columns": [[0, 1]]}], "expected": "INSERT INTO `proj.ds.bad\\`tbl` (`id`, `label`)\nVALUES\n(10, 'a\\\\b');", "rows": 1, "truncatedCells": 0}
       ],
       "save": []

@@ -908,7 +908,7 @@ internal sealed class ResultTextWriter
         if (kind == ValueKind.Number)
         {
             var trimmed = TrimAsciiSpaces(value);
-            if (!trimmed.IsEmpty && trimmed.Length <= 64)
+            if (!trimmed.IsEmpty && trimmed.Length <= 128)
             {
                 if (System.Text.Ascii.EqualsIgnoreCase(trimmed, "NaN"u8))
                 {

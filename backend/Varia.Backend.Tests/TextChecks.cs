@@ -1326,6 +1326,14 @@ internal static class TextChecks
             var dupSet = Build(store, chunkCols, dupRows, rowsPerPage: 128);
             var dupIn = await Copy(jobs, new ResultsCopyArgs(dupSet.ResultId, [Part(0, 499, 0, 0)], false, "lf", 64, Format: "sqlIn", Distinct: true));
             check(Encoding.UTF8.GetString(dupIn.Text) == "IN (42)", "sqlIn distinct fits within tight MaxBytes when values deduplicate");
+
+            // Large non-boolean value in a bit/boolean column falls back safely to quoted literal without crashing.
+            var hugeBoolCols = new ResultColumn[] { new("flag", "bit", "text") { SortKind = "boolean" } };
+            var hugeBoolVal = new string('x', 200_000);
+            var hugeBoolRows = new List<JsonElement[]> { new[] { JsonDocument.Parse($"\"{hugeBoolVal}\"").RootElement } };
+            var hugeBoolSet = Build(store, hugeBoolCols, hugeBoolRows, rowsPerPage: 1);
+            var hugeBoolIn = await Copy(jobs, new ResultsCopyArgs(hugeBoolSet.ResultId, [Part(0, 0, 0, 0)], false, "lf", ResultJobs.MaxCopyBytes, Format: "sqlIn", Dialect: "sqlserver"));
+            check(Encoding.UTF8.GetString(hugeBoolIn.Text) == $"IN (N'{hugeBoolVal}')", "huge value in boolean column quotes safely without error");
         }
     }
 }

@@ -346,6 +346,7 @@ function parseAsciiBool(text: Uint8Array): boolean | undefined {
     if (text[0] === 48) return false
     return undefined
   }
+  if (text.length !== 4 && text.length !== 5) return undefined
   const s = String.fromCharCode(...text).toLowerCase()
   return s === 'true' ? true : s === 'false' ? false : undefined
 }
@@ -378,7 +379,7 @@ function writeSqlValue(out: ChunkedBytes, value: Uint8Array, cellKind: CellKind,
   }
   if (cellKind === 'number') {
     const trimmed = trimAsciiSpaces(value)
-    if (trimmed.length > 0 && trimmed.length <= 64) {
+    if (trimmed.length > 0 && trimmed.length <= 128) {
       const ascii = String.fromCharCode(...trimmed)
       const lower = ascii.toLowerCase()
       if (lower === 'nan') { out.write(literal(dialect === 'bigquery' ? "CAST('NaN' AS FLOAT64)" : 'CAST(NULL AS float)')); return }

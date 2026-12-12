@@ -5,6 +5,8 @@ import { copyText, type TextColumn } from '../src/shared/results/text-writer'
 import { localCopyText, type LocalTableData } from '../src/shared/results/local-table'
 import { isSingleColumnSelection, isTransposedSingleColumnSelection, selectAll, type GridSelection, type SelectionBlock } from '../src/renderer/src/grid/selection'
 import type { LiveOutput } from '../src/renderer/src/menus/targets'
+import { DataViewerSource, isDataViewerSingleColumnSelection, runDataViewerCopy, type DataViewerCopyNotice } from '../src/renderer/src/ssis-studio/DataViewerGrid'
+import type { CopyGeneration } from '../src/renderer/src/grid/copy-generation'
 import { connectionInfo, connectionOptions, queryOutput, workbenchFixture } from './fixtures/workbench'
 import { fakeDocument, FakeElement } from './fixtures/elements'
 
@@ -117,6 +119,21 @@ describe('Copy Special formatting & bounds', () => {
 
     const md = await localCopyText(table, [{ rows: [[0, 2]], columns: [[0, 1]] }], { headers: true, crlf: false, format: 'markdown' })
     expect(md.text).toBe('| id | name |\n| ---: | --- |\n| 1 | Alice\\|A |\n| 2 | NULL |\n| 1 | Bob<br>Line2 |')
+  })
+
+  it('handles 200,000-byte cells in SortKind.Boolean without stack overflow and keeps 77-digit BIGNUMERIC unquoted', async () => {
+    const huge = 'x'.repeat(200_000)
+    const boolCols: TextColumn[] = [{ name: 'flag', dataType: 'BOOL', wire: 'text', sortKind: 'boolean' }]
+    const boolPages = makePages(boolCols, [[huge]])
+    const boolResult = await copyText({ columns: boolCols, pageAt: boolPages, available: 1, parts: [{ rows: [[0, 0]], columns: [[0, 0]] }], headers: false, crlf: false, format: 'sqlIn', dialect: 'bigquery' })
+    expect(new TextDecoder().decode(boolResult.text)).toBe(`IN ('${huge}')`)
+
+    const bigNum = '1'.repeat(38) + '.' + '9'.repeat(38)
+    expect(bigNum.length).toBe(77)
+    const numCols: TextColumn[] = [{ name: 'amt', dataType: 'BIGNUMERIC', wire: 'text', sortKind: 'decimal' }]
+    const numPages = makePages(numCols, [[bigNum]])
+    const numResult = await copyText({ columns: numCols, pageAt: numPages, available: 1, parts: [{ rows: [[0, 0]], columns: [[0, 0]] }], headers: false, crlf: false, format: 'sqlIn', dialect: 'bigquery' })
+    expect(new TextDecoder().decode(numResult.text)).toBe(`IN (${bigNum})`)
   })
 })
 
@@ -268,5 +285,191 @@ describe('Copy Special workbench integration', () => {
     expect(await commands.execute('output.copyAsMarkdown', { target }, 'menu')).toBe(true)
     expect(copy).toHaveBeenNthCalledWith(1, false, 'sqlIn', { dialect: 'sqlserver', distinct: true })
     expect(copy).toHaveBeenNthCalledWith(2, true, 'markdown')
+  })
+
+  it('resolves BigQuery dialect for Cross-Engine secondary target results and bigQueryProperties LiveOutput tabs', async () => {
+    const made = workbenchFixture()
+    cleanups.push(() => made.dispose())
+    const { commands, api, results, resultSelection, documents, connections, panes } = made
+
+    connections.add(connectionInfo('server-sql'), connectionOptions)
+    connections.add({ ...connectionInfo('server-bq'), providerId: 'bigquery' }, { ...connectionOptions, server: 'my-project' })
+    const crossTab = documents.openMultiQuery({
+      mode: 'cross',
+      targets: [
+        { targetId: 't-sql', connectionId: 'server-sql', database: 'master', enabled: true, provider: 'sqlserver', attachWanted: true },
+        { targetId: 't-bq', connectionId: 'server-bq', database: 'ds', enabled: true, provider: 'bigquery', attachWanted: true }
+      ],
+      sql: 'SELECT 1',
+      bigQuerySql: 'SELECT 1'
+    })
+    // Ensure activePane is 'primary' (SQL Server) while copying from a BigQuery target result set.
+    expect(crossTab.activePane).toBe('primary')
+
+    const qId = '00000000-0000-4000-8000-000000000099'
+    const bqDesc = {
+      generation: 10,
+      resultId: 101,
+      index: 0,
+      batchNumber: 1,
+      iteration: 1,
+      kind: 'rows' as const,
+      name: 'ds.bq_events',
+      targetKey: 'bq-target',
+      statementSlot: 0,
+      columns: [{ name: 'id', dataType: 'INT64', wire: 'text' as const, sortKind: 'integer' as const, nullable: false }],
+      rowsRead: 2,
+      rowsStored: 2,
+      rowsAvailable: 2,
+      bytesStored: 32,
+      truncatedCells: 0,
+      state: 'complete' as const,
+      incomplete: false
+    }
+    results.begin(crossTab.id, qId, undefined, {
+      multi: {
+        mode: 'crossEngineReadOnly',
+        targets: [
+          { targetKey: 'sql-target', connectionId: 'server-sql', provider: 'sqlserver', label: 'SQL', database: 'master' },
+          { targetKey: 'bq-target', connectionId: 'server-bq', provider: 'bigquery', label: 'BQ', database: 'ds' }
+        ]
+      }
+    })
+    await results.finish(crossTab.id, qId, {
+      multiSummary: {
+        status: 'completed',
+        mode: 'crossEngineReadOnly',
+        elapsedMs: 10,
+        targets: [
+          { targetKey: 'sql-target', provider: 'sqlserver', label: 'SQL', status: 'succeeded', batchesCompleted: 1, batchesTotal: 1, rowsAffected: 0, elapsedMs: 5, resultSetIds: [] },
+          { targetKey: 'bq-target', provider: 'bigquery', label: 'BQ', status: 'succeeded', batchesCompleted: 1, batchesTotal: 1, rowsAffected: 2, elapsedMs: 5, resultSetIds: [101] }
+        ],
+        resultSets: [bqDesc],
+        discardedResultSets: 0,
+        messages: [],
+        messagesTruncated: false,
+        budget: queryOutput.budget,
+        completedAt: '2026-12-12T00:00:00Z'
+      }
+    })
+    panes.set({ ...panes.getSnapshot(), results: true })
+    const doc = fakeDocument()
+    const el = new FakeElement(doc, 'div').dom
+    const bqEntry = results.getSnapshot()[crossTab.id]!.sets[0].key
+    resultSelection.set(crossTab.id, { entry: bqEntry, active: { row: 0, column: 0 }, blocks: [{ kind: 'cells', anchor: { row: 0, column: 0 }, focus: { row: 1, column: 0 } }] })
+    const onCrossBq = { tabId: crossTab.id, target: { kind: 'output' as const, tabId: crossTab.id, view: 'grid' as const, entry: bqEntry, selectedText: '', element: el } }
+
+    expect(await commands.execute('output.copyAsSqlIn', onCrossBq, 'menu')).toBe(true)
+    expect(await commands.execute('output.copyAsSqlInsert', onCrossBq, 'menu')).toBe(true)
+    expect(api.copyResults.mock.calls.slice(-2).map(([req]) => ({ format: req.format, dialect: req.dialect, tableName: req.tableName }))).toEqual([
+      { format: 'sqlIn', dialect: 'bigquery', tableName: undefined },
+      { format: 'sqlInsert', dialect: 'bigquery', tableName: 'ds.bq_events' }
+    ])
+
+    // bigQueryProperties custom document LiveOutput also resolves dialect: 'bigquery'.
+    documents.registerProvider({
+      kind: 'bigQueryProperties',
+      inSaveAll: false,
+      saves: false,
+      save: async () => true,
+      canClose: () => undefined,
+      revision: () => 0,
+      focus: () => {},
+      closed: () => {},
+      follows: () => false
+    })
+    const propTab = documents.openCustom('bigQueryProperties', 'Table Properties', 'server-bq', 'ds')
+    const liveCopy = vi.fn()
+    const bqLive: LiveOutput = {
+      sortable: true, filterable: false, hasRows: () => true, hasSelection: () => true,
+      hasSingleColumnSelection: () => true, activeColumn: () => 0, columnName: () => 'col',
+      canSort: () => true, canFilter: () => false, canFind: () => false, find: () => {},
+      sorted: () => false, filtered: () => false, copy: liveCopy, selectAll: () => {},
+      sort: () => {}, clearSort: () => {}, fitColumn: () => {}, filterColumn: () => {}, clearFilters: () => {}, save: () => {}
+    }
+    const onBqProp = { tabId: propTab.id, target: { kind: 'output' as const, tabId: propTab.id, view: 'live' as const, selectedText: '', element: el, live: bqLive } }
+    expect(await commands.execute('output.copyAsSqlIn', onBqProp, 'menu')).toBe(true)
+    expect(await commands.execute('output.copyAsSqlInsert', onBqProp, 'menu')).toBe(true)
+    expect(liveCopy).toHaveBeenNthCalledWith(1, false, 'sqlIn', { dialect: 'bigquery' })
+    expect(liveCopy).toHaveBeenNthCalledWith(2, true, 'sqlInsert', { dialect: 'bigquery' })
+  })
+
+  it('gives DataViewerGrid full Copy Special parity, single-column gating, and all-NULL safety', async () => {
+    const columns = [
+      { name: 'id', dataType: 'DT_I4', lineageId: '1' },
+      { name: 'note', dataType: 'DT_WSTR', lineageId: '2' }
+    ]
+    const source = new DataViewerSource(columns, [['1', 'a'], ['1', null], ['2', 'b']], undefined, 0)
+    const allNullSource = new DataViewerSource(columns, [['1', null], ['2', null]], undefined, 0)
+    const notices: (DataViewerCopyNotice | undefined)[] = []
+    const clipboardWrites: string[] = []
+    let tokenSeq = 0
+    const nextToken = (): CopyGeneration => ({ generation: ++tokenSeq, writes: 0 })
+    const isLatest = (token: CopyGeneration) => token.generation === tokenSeq
+
+    const multiSel: GridSelection = { entry: 'dv', active: { row: 0, column: 0 }, blocks: [{ kind: 'cells', anchor: { row: 0, column: 0 }, focus: { row: 1, column: 1 } }] }
+    const col0Sel: GridSelection = { entry: 'dv', active: { row: 0, column: 0 }, blocks: [{ kind: 'cells', anchor: { row: 0, column: 0 }, focus: { row: 2, column: 0 } }] }
+    const col1Sel: GridSelection = { entry: 'dv', active: { row: 0, column: 1 }, blocks: [{ kind: 'cells', anchor: { row: 0, column: 1 }, focus: { row: 2, column: 1 } }] }
+    const allNullCol1Sel: GridSelection = { entry: 'dv', active: { row: 0, column: 1 }, blocks: [{ kind: 'cells', anchor: { row: 0, column: 1 }, focus: { row: 1, column: 1 } }] }
+
+    expect(isDataViewerSingleColumnSelection(multiSel, source, false)).toBe(false)
+    expect(isDataViewerSingleColumnSelection(col0Sel, source, false)).toBe(true)
+
+    // Multi-column sqlIn surfaces the single-column notice (never "too large").
+    await runDataViewerCopy({
+      source, selection: multiSel, headers: false, format: 'sqlIn', multiline: 'flatten', platform: 'linux',
+      beginCopy: nextToken, latestCopy: isLatest,
+      writeClipboardText: async text => { clipboardWrites.push(text); return { ok: true } },
+      setCopyNotice: n => notices.push(n)
+    })
+    expect(notices.at(-1)).toEqual({ text: 'Select cells from a single column for SQL IN.', error: true })
+    expect(clipboardWrites).toHaveLength(0)
+
+    // All-NULL sqlIn skips clipboard write and surfaces clean omission notice.
+    await runDataViewerCopy({
+      source: allNullSource, selection: allNullCol1Sel, headers: false, format: 'sqlIn', multiline: 'flatten', platform: 'linux',
+      beginCopy: nextToken, latestCopy: isLatest,
+      writeClipboardText: async text => { clipboardWrites.push(text); return { ok: true } },
+      setCopyNotice: n => notices.push(n)
+    })
+    expect(notices.at(-1)).toEqual({ text: 'Selection contains only NULL values (2 omitted).' })
+    expect(clipboardWrites).toHaveLength(0)
+
+    // Distinct sqlIn on col 0 deduplicates and copies IN (1, 2).
+    await runDataViewerCopy({
+      source, selection: col0Sel, headers: false, format: 'sqlIn', options: { distinct: true, dialect: 'sqlserver' }, multiline: 'flatten', platform: 'linux',
+      beginCopy: nextToken, latestCopy: isLatest,
+      writeClipboardText: async text => { clipboardWrites.push(text); return { ok: true } },
+      setCopyNotice: n => notices.push(n)
+    })
+    expect(clipboardWrites.at(-1)).toBe('IN (1, 2)')
+
+    // Partial-NULL sqlIn on col 1 copies IN (N'a', N'b') and notifies about 1 omitted NULL.
+    await runDataViewerCopy({
+      source, selection: col1Sel, headers: false, format: 'sqlIn', options: { dialect: 'sqlserver' }, multiline: 'flatten', platform: 'linux',
+      beginCopy: nextToken, latestCopy: isLatest,
+      writeClipboardText: async text => { clipboardWrites.push(text); return { ok: true } },
+      setCopyNotice: n => notices.push(n)
+    })
+    expect(clipboardWrites.at(-1)).toBe("IN (N'a', N'b')")
+    expect(notices.at(-1)).toEqual({ text: 'Copied SQL IN list (1 NULL value omitted).' })
+
+    // sqlInsert forwards tableName and dialect.
+    await runDataViewerCopy({
+      source, selection: multiSel, headers: true, format: 'sqlInsert', options: { dialect: 'sqlserver', tableName: 'dbo.DvRows' }, multiline: 'flatten', platform: 'linux',
+      beginCopy: nextToken, latestCopy: isLatest,
+      writeClipboardText: async text => { clipboardWrites.push(text); return { ok: true } },
+      setCopyNotice: n => notices.push(n)
+    })
+    expect(clipboardWrites.at(-1)).toBe("INSERT INTO [dbo].[DvRows] ([id], [note])\nVALUES\n(1, N'a'),\n(1, NULL);")
+
+    // Exceeding copyBytesLimit reports too large.
+    await runDataViewerCopy({
+      source, selection: multiSel, headers: true, format: 'markdown', multiline: 'flatten', platform: 'linux', copyBytesLimit: 10,
+      beginCopy: nextToken, latestCopy: isLatest,
+      writeClipboardText: async text => { clipboardWrites.push(text); return { ok: true } },
+      setCopyNotice: n => notices.push(n)
+    })
+    expect(notices.at(-1)).toEqual({ text: 'Selection is too large to copy. Use Export instead.', error: true })
   })
 })
