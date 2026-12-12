@@ -486,10 +486,14 @@ function ToolbarChoiceMenu<T extends string>({ label, icon, choices, current, de
 
 /** The ⋯ at the toolbar's end: More results tools, every tool of the toolbar as a menu (`output.tools`), so whatever a narrow
  *  pane folded away is a click away, Show Results as Tabs among them. */
-function MoreTools({ tabId }: { tabId: string }) {
-  const { menus } = useWorkbench()
+function MoreTools({ tabId, queryId }: { tabId: string; queryId?: string }) {
+  const { menus, results } = useWorkbench()
   const button = useRef<HTMLButtonElement | null>(null)
-  const register = useMenuTarget<HTMLButtonElement>(() => ({ kind: 'resultsTools', tabId }))
+  const register = useMenuTarget<HTMLButtonElement>(() => {
+    if (!queryId || results.getSnapshot()[tabId]?.queryId !== queryId) return null
+    const entry = results.focusedEntry(tabId)
+    return { kind: 'resultsTools', tabId, queryId, ...entry ? { entry: { key: entry.key, result: entry.handle.key } } : {} }
+  })
   const ref = useCallback((element: HTMLButtonElement | null) => { button.current = element; register(element) }, [register])
   const menuFor = useServiceSnapshot(menus.menuFor)
   return <button type="button" ref={ref} className="results-icon-toggle results-more" aria-label="More results tools" aria-haspopup="menu" aria-expanded={!!menuFor && menuFor === button.current}
@@ -510,7 +514,8 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   const [openMenu, setOpenMenu] = useState<'space' | 'sort' | null>(null)
   // The addressed query can update while another query is active; the command hook also follows global busy state.
   const tab = useServiceSnapshot(results)[tabId]
-  const canClose = useCommandEnabled('output.closeResults', { tabId })
+  const closeArgs = { tabId, outputQueryId: tab?.queryId }
+  const canClose = useCommandEnabled('output.closeResults', closeArgs)
   const canPivot = useCommandEnabled('output.pivot', { tabId })
   const canTranspose = useCommandEnabled('output.transpose', { tabId })
   const pivotOpen = !!useServiceSnapshot(pivot).tabs[tabId]?.open
@@ -587,8 +592,8 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
         title="Tabs: show one result at a time, under a row of tabs, with its Table and Pivot as view tabs; off, every result is stacked"
         onClick={() => void commands.execute('output.toggleResultsTabs', undefined, 'toolbar')}><Icon name="window" /></button>
       <button type="button" className="results-icon-toggle" aria-label="Close Results" tabIndex={-1} disabled={!canClose}
-        title="Close all results for this query to free memory; keep Messages" onClick={() => void commands.execute('output.closeResults', { tabId }, 'toolbar')}><Icon name="close" /></button>
-      <MoreTools tabId={tabId} />
+        title="Close all results for this query to free memory; keep Messages" onClick={() => void commands.execute('output.closeResults', closeArgs, 'toolbar')}><Icon name="close" /></button>
+      <MoreTools tabId={tabId} queryId={tab?.queryId} />
     </div>
   </div>
 }

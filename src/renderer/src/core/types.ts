@@ -5,6 +5,16 @@ import type { OutputViewName } from '../results/ResultsService'
 import type { ThemePreferencePatch } from '../../../shared/theme/types'
 import type { MenuTarget } from '../menus/targets'
 
+/** Identifies the execution, entry and stored rows chosen before the Save Results As dialog opens. */
+export interface SavedResultSource {
+  readonly tabId: string
+  readonly queryId: string
+  readonly entry: string
+  readonly generation: number
+  readonly resultId: number
+  readonly viewId?: number
+}
+
 export type { CommandId } from '../../../shared/commands/catalog'
 export interface Disposable { dispose(): void }
 /** Renderer-only command arguments; they never cross IPC. */
@@ -17,6 +27,11 @@ export interface CommandContext {
   readonly releaseVersion?: string
   /** The tab a tab-strip button acts on. */
   readonly tabId?: string
+  /** The originating results of a save notification's Show results action. */
+  readonly savedResult?: SavedResultSource
+  /** The execution and focused grid when the Results toolbar or its More menu was opened. */
+  readonly outputQueryId?: string
+  readonly outputEntry?: { readonly key: string; readonly result: { readonly generation: number; readonly resultId: number } }
   /** New Query's explicit editor group, from that group's header or empty strip. */
   readonly editorGroup?: string
   /** A Messages entry and its execution, captured before another run can replace it. */
@@ -59,8 +74,8 @@ export type WorkbenchEvent =
   | { type: 'help.aboutRequested' }
   /** The query's SQL session ended (closed, or found lost), and its open transaction with it. */
   | { type: 'session.ended'; tabId: string }
-  /** Save Results As wrote its file; `text` is the sentence the tab's toolbar shows, such as "Saved 400 rows to w1.csv." */
-  | { type: 'results.saved'; tabId: string; text: string }
+  /** Save Results As completed or was cancelled after the dialog. An abandoned dialog is silent. */
+  | ({ type: 'results.saved'; text: string; cancelled?: true } & SavedResultSource)
   /** Object Explorer reloaded a server, a databases folder, or another node of the connection, because the user asked. */
   | { type: 'explorer.refreshed'; connectionId: string; scope: 'server' | 'databases' | 'other'; nodeId: number }
   /** SSIS Studio "Open in SQL Workbench" bridge carrying sanitized connection target metadata (never raw passwords). */

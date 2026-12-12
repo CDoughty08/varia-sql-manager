@@ -164,7 +164,7 @@ const SaveView = memo(function SaveView({ tabId, entry, name }: { tabId: string;
   const state = useSyncExternalStore(entry.handle.subscribe, () => entry.handle.getSnapshot().state)
   if (state === 'lost' || state === 'released') return null
   const save = (event: MouseEvent<HTMLButtonElement>) => {
-    void commands.execute('output.saveResultsAs', { target: { kind: 'output', tabId, view: 'grid', entry: entry.key, selectedText: '', element: event.currentTarget } }, 'toolbar')
+    void commands.execute('output.saveResultsAs', { target: { kind: 'output', tabId, view: 'grid', entry: entry.key, result: entry.handle.key, selectedText: '', element: event.currentTarget } }, 'toolbar')
   }
   return <button type="button" className="icon-button rt-save" aria-label={`Save ${name} As…`} title={`Save ${name} As…`} onClick={save}><Icon name="save-as" /></button>
 })

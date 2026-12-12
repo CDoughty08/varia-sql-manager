@@ -17,7 +17,8 @@ export async function startBigQueryRest({ project = 'varia-emulator', dataset = 
   /** Jobs by id: the statement, its table and its rows. */
   const jobs = new Map()
   const expired = new Set()
-  const inserted = []
+  const inserted = [], cancelled = []
+  let holdNext = false, running
   /** tabledata.list reads of result tables: the table, the first row and how many rows were asked for. */
   const reads = []
   /** jobs.getQueryResults pages: the job's result table and the first row asked for (query.execute, Load into memory). */
@@ -30,7 +31,7 @@ export async function startBigQueryRest({ project = 'varia-emulator', dataset = 
   let next = 0
   const reference = jobId => ({ projectId: project, jobId, location: 'US' })
   const destination = table => ({ projectId: project, datasetId: '_anon_fake', tableId: table })
-  const job = (id, state = 'DONE') => {
+  const job = (id, state = running === id ? 'RUNNING' : 'DONE') => {
     const entry = jobs.get(id)
     return {
       kind: 'bigquery#job', id: `${project}:US.${id}`, jobReference: reference(id), status: { state },
@@ -91,19 +92,30 @@ export async function startBigQueryRest({ project = 'varia-emulator', dataset = 
       const table = `anon_${++next}`
       tables.set(table, sample ? Math.min(sampleRows, rows) : rows)
       jobs.set(id, { query: config.query ?? '', table, dataset: config.defaultDataset })
+      if (holdNext) { running = id; holdNext = false }
       inserted.push({ id, query: config.query ?? '', parameters: config.queryParameters ?? [] })
       return [200, job(id)]
     }
-    // Object Explorer's running-jobs chip (explorer.bigquery) lists the principal's open jobs: the fake holds none open.
-    if (method === 'GET' && rest === '/jobs' && !query.has('parentJobId')) return [200, { kind: 'bigquery#jobList' }]
+    // Object Explorer lists open jobs. Cancellation can check for children, but these jobs are single statements.
+    if (method === 'GET' && rest === '/jobs') {
+      const parent = query.get('parentJobId')
+      if (parent !== null) return jobs.has(parent) ? [200, { kind: 'bigquery#jobList', jobs: [] }] : notFound(parent)
+      return [200, { kind: 'bigquery#jobList', jobs: running ? [job(running)] : [] }]
+    }
     match = /^\/jobs\/([^/]+)\/cancel$/.exec(rest)
-    if (method === 'POST' && match) return jobs.has(match[1]) ? [200, { kind: 'bigquery#jobCancelResponse', job: job(match[1]) }] : notFound(match[1])
+    if (method === 'POST' && match) {
+      if (!jobs.has(match[1])) return notFound(match[1])
+      cancelled.push(match[1])
+      if (running === match[1]) running = undefined
+      return [200, { kind: 'bigquery#jobCancelResponse', job: job(match[1]) }]
+    }
     match = /^\/jobs\/([^/]+)$/.exec(rest)
     if (method === 'GET' && match) return jobs.has(match[1]) ? [200, job(match[1])] : notFound(match[1])
     match = /^\/queries\/([^/]+)$/.exec(rest)
     if (method === 'GET' && match) {
       const entry = jobs.get(match[1])
       if (!entry) return notFound(match[1])
+      if (running === match[1]) return [200, { kind: 'bigquery#getQueryResultsResponse', jobReference: reference(match[1]), jobComplete: false }]
       const count = tables.get(entry.table)
       results.push({ table: entry.table, start: query.get('pageToken') ? Number(query.get('pageToken').slice(5)) : Number(query.get('startIndex') ?? 0) })
       return [200, { kind: 'bigquery#getQueryResultsResponse', jobReference: reference(match[1]), jobComplete: true, schema, totalRows: String(count), totalBytesProcessed: '0', cacheHit: false, ...page(count, query, count) }]
@@ -141,6 +153,8 @@ export async function startBigQueryRest({ project = 'varia-emulator', dataset = 
   const { port } = server.address()
   return {
     endpoint: `http://127.0.0.1:${port}`, project, dataset, inserted, reads, results, unanswered, gets,
+    cancelled,
+    holdNextJob: () => { holdNext = true },
     /** Holds the fixture dataset's tables.list until the returned function is called. */
     hold: () => { tablesHeld = Promise.withResolvers(); const held = tablesHeld; return () => { if (tablesHeld === held) tablesHeld = undefined; held.resolve() } },
     /** The result table the latest job wrote, by its statement's text (a substring). */

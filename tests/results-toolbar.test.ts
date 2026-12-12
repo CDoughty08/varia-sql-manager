@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import ResultsToolbar from '../src/renderer/src/results/ResultsToolbar'
+import { argsFor } from '../src/renderer/src/menus/targets'
 import { descriptor, summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
 
@@ -41,6 +42,23 @@ async function setupToolbar() {
 }
 
 describe('ResultsToolbar progressive disclosure chips', () => {
+  it('keeps the More results tools menu tied to its run and focused grid across a rerun', async () => {
+    const f = await setupToolbar()
+    const more = f.container.querySelector<HTMLButtonElement>('button[aria-label="More results tools"]')!
+    const args = () => argsFor(f.menuTargets.targetFor(more)!.target)
+    const before = args()
+    expect(before).toMatchObject({ tabId: f.tab.id, outputQueryId: 'q1',
+      outputEntry: { key: f.results.focusedEntry(f.tab.id)!.key, result: { generation: 1, resultId: 1 } } })
+    expect(f.commands.isEnabled('output.closeResults', before)).toBe(true)
+    await act(async () => {
+      f.results.begin(f.tab.id, 'q2')
+      await f.results.finish(f.tab.id, 'q2', { summary: summaryOf([descriptor(2)]) })
+    })
+    expect(await f.commands.execute('output.closeResults', before, 'menu')).toBe(false)
+    expect(f.results.getSnapshot()[f.tab.id].status).toBe('completed')
+    expect(f.commands.isEnabled('output.closeResults', args())).toBe(true)
+  })
+
   it('stay compact at default and expand into tinted state chips when White space or Sort text by is non-default', async () => {
     const { commands, settings, trigger, menu, items } = await setupToolbar()
     const execute = vi.spyOn(commands, 'execute')

@@ -7,6 +7,8 @@ import { connectFix } from '../src/renderer/src/connect-fix'
 import { FailureDetails } from '../src/renderer/src/ConnectDialog'
 import { advancedDefaults } from '../src/shared/connections'
 import { computeContextKeys } from '../src/renderer/src/core/contextkeys'
+import { deferred } from './fixtures/documents'
+import { descriptor, summaryOf } from './fixtures/results'
 import { manualTimers, workbenchFixture } from './fixtures/workbench'
 
 const service = () => {
@@ -276,70 +278,150 @@ describe('toast stack', () => {
 describe('notifications in the workbench', () => {
   const fixtures: ReturnType<typeof workbenchFixture>[] = []
   afterEach(() => { fixtures.splice(0).forEach(fixture => fixture.dispose()) })
-  it('shows a toast for a save that ends while its query is not the active document, and none for the active one', async () => {
-    const fixture = workbenchFixture()
+  function saveFixture() {
+    const clock = manualTimers()
+    const fixture = workbenchFixture({ timers: clock.timers, settings: { 'ssisStudio.enabled': true } })
     fixtures.push(fixture)
-    const { documents, events, notifications, commands, host, panes } = fixture
+    const { documents, results, panes, api } = fixture
     panes.set({ explorer: true, editor: true, results: true, messages: false, plan: false, statistics: false })
     documents.newQuery()
-    const first = documents.getSnapshot().activeId
+    const tabId = documents.getSnapshot().activeId
+    results.begin(tabId, 'q1')
+    results.finish(tabId, 'q1', { summary: summaryOf([descriptor(1)]) })
+    const entry = results.getSnapshot()[tabId].sets[0].key
+    const save = (key = entry, cancel = false) => {
+      api.saveResults.mockResolvedValueOnce(cancel ? { ok: false, code: 'CANCELLED', error: 'Cancelled.' } : {
+        ok: true, value: { rows: 5, bytes: 50, truncatedCells: 0, partial: false, capped: 0, fileName: 'a.csv', format: 'csv' }
+      })
+      return results.saveAs(tabId, key, 'Query')
+    }
+    return { ...fixture, tabId, entry, save, clock }
+  }
+  const saved = 'Saved 5 rows to a.csv.', cancelled = 'Saving was cancelled. The file was not written.'
+  it('announces a visible save in its toolbar only and clears the notice, including for a cancelled save', async () => {
+    const { results, notifications, tabId, entry, save, clock } = saveFixture()
+    for (const cancel of [false, true]) {
+      await save(entry, cancel)
+      expect(notifications.getSnapshot().visible).toEqual([])
+      expect(results.getSnapshot()[tabId].jobNotice).toBe(cancel ? cancelled : saved)
+      clock.advance(300)
+      expect(results.getSnapshot()[tabId].announcement).toBe(cancel ? cancelled : saved)
+      clock.advance(8000)
+      expect(results.getSnapshot()[tabId].jobNotice).toBe('')
+    }
+  })
+  it('cancels a pending save announcement when the query runs again inside the debounce', async () => {
+    const { results, tabId, save, clock } = saveFixture()
+    await save()
+    results.begin(tabId, 'q2')
+    clock.advance(300)
+    expect(results.getSnapshot()[tabId]).toMatchObject({ jobNotice: '', announcement: '', announced: 0 })
+  })
+  it('reveals the originating results from a background save only on request, even from SSIS Studio', async () => {
+    const { documents, results, notifications, commands, host, workspace, tabId, save } = saveFixture()
     expect(commands.isEnabled('notifications.clearAll')).toBe(false)
-    events.emit({ type: 'results.saved', tabId: first, text: 'Saved 5 rows to a.csv.' })
-    expect(notifications.getSnapshot().visible).toEqual([])
-    documents.newQuery()
-    events.emit({ type: 'results.saved', tabId: first, text: 'Saved 6 rows to a.csv.' })
-    const [toast] = notifications.getSnapshot().visible
-    expect(toast).toMatchObject({ severity: 'info', message: 'Saved 6 rows to a.csv.', actions: [{ label: 'Show results' }] })
-    expect(commands.isEnabled('notifications.clearAll') && commands.isEnabled('notifications.focus')).toBe(true)
-    // Show results: back to that query, with the output pane shown.
-    notifications.run(toast.id, toast.actions![0])
-    await vi.waitFor(() => expect(host.reveal).toHaveBeenCalledWith('results', { raise: true }))
-    expect(documents.getSnapshot().activeId).toBe(first)
-    expect(notifications.getSnapshot().visible).toEqual([])
-  })
-  it('shows a toast for a save that ends on the active query while its results pane is hidden', () => {
-    const fixture = workbenchFixture()
-    fixtures.push(fixture)
-    const { documents, events, notifications, panes } = fixture
-    documents.newQuery()
-    const tab = documents.getSnapshot().activeId
-    // Ctrl+R hid the results while the save wrote: the toolbar notice it would get is out of sight.
-    panes.set({ explorer: true, editor: true, results: false, messages: false, plan: false, statistics: false })
-    events.emit({ type: 'results.saved', tabId: tab, text: 'Saved 5 rows to a.csv.' })
-    expect(notifications.getSnapshot().visible).toMatchObject([{ message: 'Saved 5 rows to a.csv.', actions: [{ label: 'Show results' }] }])
-    notifications.clear()
-    panes.set({ explorer: true, editor: true, results: true, messages: false, plan: false, statistics: false })
-    events.emit({ type: 'results.saved', tabId: tab, text: 'Saved 6 rows to a.csv.' })
-    expect(notifications.getSnapshot().visible).toEqual([])
-  })
-  it('takes Show results off a toast once its query closes, so it never reveals another query\'s output', async () => {
-    const fixture = workbenchFixture()
-    fixtures.push(fixture)
-    const { documents, events, notifications } = fixture
-    documents.newQuery()
-    const first = documents.getSnapshot().activeId
+    const writing = save()
+    results.setView(tabId, 'messages')
     documents.newQuery()
     const second = documents.getSnapshot().activeId
-    events.emit({ type: 'results.saved', tabId: first, text: 'Saved 6 rows to a.csv.' })
+    workspace.switchTo('ssis')
+    await writing
+    const [toast] = notifications.getSnapshot().visible
+    expect(toast).toMatchObject({ severity: 'info', message: saved, actions: [{ label: 'Show results' }] })
+    expect(documents.getSnapshot().activeId).toBe(second)
+    expect(workspace.active).toBe('ssis')
+    expect(host.reveal).not.toHaveBeenCalled()
+    expect(commands.isEnabled('notifications.clearAll') && commands.isEnabled('notifications.focus')).toBe(true)
+    notifications.run(toast.id, toast.actions![0])
+    expect(host.reveal).toHaveBeenCalledWith('results', { raise: true })
+    expect(documents.getSnapshot().activeId).toBe(tabId)
+    expect(workspace.active).toBe('sql')
+    expect(results.getSnapshot()[tabId].view).toBe('results')
+    expect(notifications.getSnapshot().visible).toEqual([])
+  })
+  it.each(['hidden', 'messages', 'minimized'])('toasts once for an active query with Results out of view (%s)', async state => {
+    const { results, notifications, panes, tabId, save, clock } = saveFixture()
+    panes.set({ explorer: true, editor: true, results: state === 'minimized', messages: state === 'messages', plan: false, statistics: false })
+    const binding = panes.bindSelector(() => {}, () => state !== 'minimized')
+    await save()
+    expect(notifications.getSnapshot().visible).toMatchObject([{ message: saved, actions: [{ label: 'Show results' }] }])
+    clock.advance(300)
+    expect(results.getSnapshot()[tabId].jobNotice).toBe('')
+    expect(results.getSnapshot()[tabId].announcement).not.toContain(saved)
+    binding.dispose()
+  })
+  it.each([false, true])('reports a late save once after a rerun without touching the new run (cancelled %s)', async cancel => {
+    const { results, entry, tabId, notifications, save, clock } = saveFixture()
+    const writing = save(entry, cancel)
+    results.begin(tabId, 'q2')
+    results.finish(tabId, 'q2', { summary: summaryOf([descriptor(2)]) })
+    results.notify(tabId, 'Current run.')
+    await writing
+    clock.advance(300)
+    expect(results.getSnapshot()[tabId]).toMatchObject({ jobs: [], jobNotice: 'Current run.', announcement: 'Current run.' })
+    expect(notifications.getSnapshot().visible).toMatchObject([{ message: cancel ? cancelled : saved, actions: [] }])
+    expect(notifications.getSnapshot().announcement).toMatchObject({ id: 1, text: cancel ? cancelled : saved })
+  })
+  it('keeps a save off a rebuilt Pivot with the same entry key', async () => {
+    const { tabId, results, notifications, save } = saveFixture()
+    const key = results.addSet(tabId, descriptor(2, { kind: 'pivot' }), 'Pivot', ['1:1'])!
+    const writing = save(key)
+    expect(results.addSet(tabId, descriptor(3, { kind: 'pivot' }), 'Pivot', ['1:1'])).toBe(key)
+    await writing
+    expect(results.getSnapshot()[tabId].jobNotice).toBe('')
+    expect(notifications.getSnapshot().visible).toMatchObject([{ message: saved, actions: [] }])
+  })
+  it.each(['rerun', 'close result', 'close results', 'backend loss'])('explains an expired Show results action after %s without changing the active query', async operation => {
+    const { documents, results, resultClient, notifications, host, tabId, entry, save } = saveFixture()
+    documents.newQuery()
+    const second = documents.getSnapshot().activeId
+    await save()
+    const [toast] = notifications.getSnapshot().visible
+    if (operation === 'rerun') results.begin(tabId, 'q2')
+    if (operation === 'close result') results.removeEntry(tabId, entry)
+    if (operation === 'close results') results.closeResults(tabId)
+    if (operation === 'backend loss') resultClient.lose()
+    notifications.run(toast.id, toast.actions![0])
+    expect(messages(notifications)).toEqual(['The original result is no longer available.'])
+    expect(documents.getSnapshot().activeId).toBe(second)
+    expect(host.reveal).not.toHaveBeenCalled()
+  })
+  it('abandons a reveal when selecting the output starts another query', async () => {
+    const { documents, results, events, notifications, host, tabId, save } = saveFixture()
+    documents.newQuery()
+    await save()
+    const [toast] = notifications.getSnapshot().visible
+    const listener = events.subscribe(event => { if (event.type === 'query.outputSelected') results.begin(tabId, 'q2') })
+    notifications.run(toast.id, toast.actions![0])
+    listener.dispose()
+    expect(results.getSnapshot()[tabId]).toMatchObject({ queryId: 'q2', view: 'messages', manualView: false })
+    expect(host.reveal).not.toHaveBeenCalled()
+  })
+  it('takes Show results off an existing toast once its query closes, without replaying the notice', async () => {
+    const { documents, notifications, tabId, save } = saveFixture()
+    documents.newQuery()
+    const second = documents.getSnapshot().activeId
+    await save()
     const [toast] = notifications.getSnapshot().visible
     expect(toast.actions?.map(action => action.label)).toEqual(['Show results'])
     const announced = notifications.getSnapshot().announcement
-    await documents.close(first)
-    // The same toast, read once already, now with nothing to click; it leaves by itself as plain information does.
-    expect(notifications.getSnapshot().visible).toMatchObject([{ id: toast.id, message: 'Saved 6 rows to a.csv.', actions: [] }])
+    await documents.close(tabId)
+    expect(notifications.getSnapshot().visible).toMatchObject([{ id: toast.id, message: saved, actions: [] }])
     expect(notifications.getSnapshot().announcement).toBe(announced)
     expect(autoHides(notifications.getSnapshot().visible[0])).toBe(true)
     expect(documents.getSnapshot().activeId).toBe(second)
   })
-  it('says a save ended for a closed query too, with nothing to show, and Clear All empties the stack', async () => {
-    const fixture = workbenchFixture()
-    fixtures.push(fixture)
-    const { events, notifications, commands } = fixture
-    // Enablement follows the toasts alone: nothing else changes between these checks.
+  it('reports a save for a closed query, with nothing to show, and Clear All empties the stack', async () => {
+    const { documents, notifications, commands, tabId, entry, api, results } = saveFixture()
     expect(commands.isEnabled('notifications.clearAll')).toBe(false)
-    events.emit({ type: 'results.saved', tabId: 'closed-tab', text: 'Saved 7 rows to b.csv.' })
+    const dialog = deferred<Awaited<ReturnType<typeof api.saveResults>>>()
+    api.saveResults.mockReturnValueOnce(dialog.promise)
+    const writing = results.saveAs(tabId, entry, 'Query')
+    await documents.close(tabId)
+    dialog.resolve({ ok: true, value: { rows: 5, bytes: 50, truncatedCells: 0, partial: false, capped: 0, fileName: 'a.csv', format: 'csv' } })
+    await writing
     expect(commands.isEnabled('notifications.clearAll')).toBe(true)
-    expect(notifications.getSnapshot().visible).toMatchObject([{ message: 'Saved 7 rows to b.csv.', actions: [] }])
+    expect(notifications.getSnapshot().visible).toMatchObject([{ message: saved, actions: [] }])
     expect(await commands.execute('notifications.clearAll', undefined, 'palette')).toBe(true)
     expect(notifications.getSnapshot().visible).toEqual([])
   })

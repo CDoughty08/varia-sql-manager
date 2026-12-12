@@ -726,25 +726,18 @@ describe('results service', () => {
     pending.resolve({ ok: true, value: { rows: 5, bytes: 50, truncatedCells: 1, partial: false, capped: 0, fileName: 'out.csv', format: 'csv' } })
     expect(await saving).toBeUndefined()
     flush()
-    expect(tab()).toMatchObject({ jobs: [], jobNotice: 'Saved 5 rows to out.csv. 1 value was truncated.' })
-    // The workbench hears of it too, for a toast when the tab is not in view.
-    expect(saved).toEqual([{ type: 'results.saved', tabId: 't1', text: 'Saved 5 rows to out.csv. 1 value was truncated.' }])
-    timers.advance(300)
-    expect(tab().announcement).toBe('Saved 5 rows to out.csv. 1 value was truncated.')
-    timers.advance(8000)
-    flush()
-    expect(tab().jobNotice).toBe('')
+    expect(tab().jobs).toEqual([])
+    // The workbench chooses the toolbar or a toast using the original entry, even after a rerun.
+    const source = { type: 'results.saved', tabId: 't1', queryId: 'q1', generation: 1 }
+    expect(saved).toEqual([{ ...source, entry: keyAt(service, 't1', 1), resultId: 2, text: 'Saved 5 rows to out.csv. 1 value was truncated.' }])
     // A cancelled dialog says nothing; a cancelled save says the file was not written.
     api.saveResults.mockResolvedValueOnce({ ok: true, value: null })
     expect(await service.saveAs('t1', keyAt(service, 't1', 0), 'SQLQuery1')).toBeUndefined()
-    flush()
-    expect(tab().jobNotice).toBe('')
+    expect(saved).toHaveLength(1)
     api.saveResults.mockResolvedValueOnce({ ok: false, code: 'CANCELLED', error: 'The operation was cancelled.' })
     expect(await service.saveAs('t1', keyAt(service, 't1', 0), 'SQLQuery1')).toBeUndefined()
-    flush()
-    expect(tab().jobNotice).toBe('Saving was cancelled. The file was not written.')
-    // A cancelled dialog or save is no news elsewhere.
-    expect(saved).toHaveLength(1)
+    expect(saved).toHaveLength(2)
+    expect(saved[1]).toEqual({ ...source, entry: keyAt(service, 't1', 0), resultId: 1, cancelled: true, text: 'Saving was cancelled. The file was not written.' })
   })
   it('returns why a save could not run: main\'s and the backend\'s sentences as they are, anything else prefixed', async () => {
     const { api, client, service } = fixture()
@@ -1623,7 +1616,10 @@ describe('results service sorting', () => {
     expect(api.copyResults).toHaveBeenLastCalledWith(expect.objectContaining({ resultId: 1, viewId: 7 }))
     await service.saveAs('t1', keyAt(service, 't1', 0), 'SQLQuery1')
     expect(api.saveResults).toHaveBeenLastCalledWith(expect.objectContaining({ resultId: 1, viewId: 7 }))
+    const source = { tabId: 't1', queryId: 'q1', entry: keyAt(service, 't1', 0), generation: 1, resultId: 1, viewId: 7 }
+    expect(service.hasSaveSource(source)).toBe(true)
     service.clearSort('t1', keyAt(service, 't1', 0))
+    expect(service.hasSaveSource(source)).toBe(false)
     await service.copy('t1', keyAt(service, 't1', 0), false)
     expect(api.copyResults.mock.lastCall![0]).not.toHaveProperty('viewId')
   })
@@ -1704,7 +1700,9 @@ describe('results service sorting', () => {
     expect((service as unknown as { selectionAnnounced: Map<string, string> }).selectionAnnounced.has('t1')).toBe(false)
   })
   it('copies and saves a grid drawn transposed as drawn: its orientation, header column and the selection it shows', async () => {
-    const { service, handle, api, tab, flush, timers } = sorted()
+    const { service, handle, api, tab, flush, timers, events } = sorted()
+    const saved: unknown[] = []
+    events.subscribe(event => { if (event.type === 'results.saved') saved.push(event) })
     const key = keyAt(service, 't1', 0), state = service.gridState('t1', key), cap = limits.transpose.maxRows
     const cells = (anchor: [number, number], focus: [number, number]) => ({ kind: 'cells' as const, anchor: { row: anchor[0], column: anchor[1] }, focus: { row: focus[0], column: focus[1] } })
     // A table's requests say nothing of orientation, whatever header column its state keeps.
@@ -1759,7 +1757,7 @@ describe('results service sorting', () => {
     api.saveResults.mockResolvedValueOnce({ ok: true, value: { rows: cap, bytes: 10, truncatedCells: 0, partial: false, capped: 1, fileName: 'out.csv', format: 'csv' } })
     await service.saveAs('t1', key, 'SQLQuery1')
     flush()
-    expect(tab().jobNotice).toBe('Saved 4,095 rows as columns to out.csv. 1 row past the first 4,095 was left out; filter the results to copy or save others.')
+    expect(saved.at(-1)).toMatchObject({ entry: key, viewId: 7, text: 'Saved 4,095 rows as columns to out.csv. 1 row past the first 4,095 was left out; filter the results to copy or save others.' })
     // The job's strip counts the result's columns (its lines) while a transposed job runs.
     const pending = deferred<ApiResult<ResultsJobResult>>()
     api.copyResults.mockReturnValueOnce(pending.promise)

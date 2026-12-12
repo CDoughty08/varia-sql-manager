@@ -12,7 +12,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { startBigQueryRest } from './fixtures/bigquery-rest.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
-import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, moreResultsTools, outputStatus, resultGrid, resultIdOf, resultsToolsMenu, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, connectDialogWindow, editorTextbox, gridCell, gridPart, jobNotice, moreResultsTools, outputEmpty, outputPane, outputStatus, queryBarButton, quickInput, quickInputActive, resultGrid, resultIdOf, resultsToolsMenu, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'bigquery-results-profile-'))
@@ -201,6 +201,35 @@ try {
   expect(fake.reads.filter(read => read.table === automatic)).toEqual([])
   expect(await stripText('Result 1')).not.toContain('windowed in BigQuery')
   console.log('BigQuery results checks: Automatically, by size keeps a result that fits in memory.')
+  // No result set yet, and the user deliberately hid output. Cancelling via Close Results must leave it hidden.
+  expect((await page.evaluate(() => window.varia.updateSettings({ 'queryExecution.bigQuery.closeRunningJob': 'cancel' }))).ok).toBe(true)
+  fake.holdNextJob()
+  await editorTextbox(page).focus()
+  await page.keyboard.press('F5')
+  await expect.poll(() => fake.inserted.length, { timeout: 30000 }).toBe(loaded + 2)
+  await expect(resultGrid(page, 'Result 1')).toHaveCount(0)
+  await expect(outputPane(page)).toBeVisible()
+  await page.keyboard.press('Control+r')
+  await expect(outputPane(page)).toHaveCount(0)
+  // The palette snapshots eligibility. The backend may still be delivering the job ID on the first attempt.
+  await expect.poll(async () => {
+    await page.keyboard.press('F1')
+    await page.keyboard.type('close results')
+    await expect(quickInputActive(page)).toContainText('Query: Close Results')
+    if (await quickInputActive(page).getAttribute('aria-disabled') !== 'true') return true
+    await page.keyboard.press('Escape')
+    await expect(quickInput(page)).toHaveCount(0)
+    return false
+  }, { timeout: 30000 }).toBe(true)
+  await page.screenshot({ path: resolve('artifacts', 'bigquery-close-before-rows.png') })
+  await page.keyboard.press('Enter')
+  await expect.poll(() => fake.cancelled, { timeout: 30000 }).toEqual([fake.inserted.at(-1).id])
+  await expect(queryBarButton(page, 'Execute')).toBeEnabled()
+  await expect(outputPane(page)).toHaveCount(0)
+  await page.keyboard.press('Control+r')
+  await expect(outputEmpty(page)).toContainText('Results were closed to free memory.')
+  await page.screenshot({ path: resolve('artifacts', 'bigquery-closed.png') })
+  console.log('BigQuery results checks: Close Results before the first set cancels the job and leaves hidden output hidden.')
   expect(failures).toEqual([])
   expect(fake.unanswered.filter(path => !/\/datasets\/_anon_fake\/tables\//.test(path))).toEqual([])
   console.log('BigQuery results checks passed: paging, Copy and Save over a windowed result, Load Sample… of the first rows and at random, Re-run of an expired result in place, Load into memory and the automatic residence.')

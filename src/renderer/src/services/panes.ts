@@ -62,10 +62,14 @@ export class PaneService extends GenericPaneService<PaneId> {
     super.set(visible, locations)
   }
   private selector?: (id: OutputPaneId) => void
+  private windowVisible?: (id: OutputPaneId) => boolean
+  /** A selected panel may be in a minimized window. Resolve the owner on demand after any dock changes. */
+  onScreen(id: OutputPaneId): boolean { return this.getSnapshot()[id] && (this.windowVisible?.(id) ?? true) }
   /** The dock workspace's way to show an output panel's tab in its group (`select`), set while it is mounted. */
-  bindSelector(selector: (id: OutputPaneId) => void): Disposable {
+  bindSelector(selector: (id: OutputPaneId) => void, windowVisible?: (id: OutputPaneId) => boolean): Disposable {
     this.selector = selector
-    return { dispose: () => { if (this.selector === selector) this.selector = undefined } }
+    this.windowVisible = windowVisible
+    return { dispose: () => { if (this.selector === selector) { this.selector = undefined; this.windowVisible = undefined } } }
   }
   /**
    * Shows an output panel in place of the output panel its group shows: an output toolbar's tab, or the active query's

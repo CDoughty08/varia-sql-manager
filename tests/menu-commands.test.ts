@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { connectionInfo, connectionOptions, queryOutput, readyBackend, workbenchFixture } from './fixtures/workbench'
 import { deferred, TestEditor } from './fixtures/documents'
-import type { QueryResult, ResultColumn } from '../src/shared/contracts'
+import type { QueryResult, ResultColumn, VariaApi } from '../src/shared/contracts'
+import { revealFinishedOutput } from '../src/renderer/src/contributions/output'
 import { connectionTargetOptions } from '../src/shared/connection-targets'
 import { descriptor } from './fixtures/results'
 import { contextRecord } from '../src/shared/commands/context-keys'
@@ -9,7 +10,7 @@ import type { Platform } from '../src/shared/commands/keybindings'
 import { KeybindingService, type KeyDownEvent } from '../src/renderer/src/core/keybindings'
 import type { CommandArgs } from '../src/renderer/src/core/types'
 import { selectAll, type GridSelection } from '../src/renderer/src/grid/selection'
-import type { ExplorerMenuNode, InputTarget, LiveOutput, OutputTarget, OutputView } from '../src/renderer/src/menus/targets'
+import { argsFor, type ExplorerMenuNode, type InputTarget, type LiveOutput, type OutputTarget, type OutputView } from '../src/renderer/src/menus/targets'
 import type { ExplorerNodeRef, ObjectRef } from '../src/shared/explorer/refs'
 import { fakeDocument, FakeElement } from './fixtures/elements'
 import * as windowTools from '../src/renderer/src/core/windows'
@@ -755,6 +756,30 @@ describe('Query Output commands', () => {
     await running.finish()
     expect(commands.isEnabled('output.closeResults')).toBe(true)
   })
+  it('saves only the addressed query and rejects a replaced result even during dispatch', async () => {
+    const { commands, documents, results, api, tab, on } = await ran()
+    const other = documents.create('Other.sql', 'SELECT 2', 'master', 'server-b')
+    results.begin(other.id, 'other')
+    results.finish(other.id, 'other', { summary: { ...queryOutput, resultSets: [descriptor(10)] } })
+    expect(await commands.execute('output.saveResultsAs', { tabId: tab.id }, 'toolbar')).toBe(true)
+    expect(api.saveResults.mock.lastCall![0]).toMatchObject({ resultId: 1, suggestedName: 'SQLQuery1-Result1' })
+    expect(commands.isEnabled('output.saveResultsAs', { tabId: 'missing' })).toBe(false)
+    const messages = on('messages')
+    expect(commands.isEnabled('output.saveResultsAs', { target: { ...messages.target as OutputTarget, queryId: 'expired' } })).toBe(false)
+    const key = results.addSet(tab.id, descriptor(3, { kind: 'pivot' }), 'Pivot', ['1:1'])!
+    const args: CommandArgs = { target: { ...on('grid').target as OutputTarget, entry: key, result: { generation: 1, resultId: 3 } } }
+    const overflow = argsFor({ kind: 'resultsTools', tabId: tab.id, queryId: results.getSnapshot()[tab.id].queryId, entry: { key, result: { generation: 1, resultId: 3 } } })
+    expect(commands.isEnabled('output.saveResultsAs', overflow)).toBe(true)
+    expect(commands.isEnabled('output.saveResultsAs', { ...overflow, outputQueryId: 'expired' })).toBe(false)
+    expect(commands.isEnabled('output.saveResultsAs', args)).toBe(true)
+    const replacement = commands.onWillExecute(() => { results.addSet(tab.id, descriptor(4, { kind: 'pivot' }), 'Pivot', ['1:1']) })
+    await commands.execute('output.saveResultsAs', args, 'menu')
+    replacement.dispose()
+    expect(commands.isEnabled('output.saveResultsAs', args)).toBe(false)
+    expect(await commands.execute('output.saveResultsAs', overflow, 'menu')).toBe(false)
+    expect(api.saveResults).toHaveBeenCalledOnce()
+    expect(documents.getSnapshot().activeId).toBe(other.id)
+  })
   it('copies only the raw column name and fits the captured column of the addressed grid', async () => {
     const columns: ResultColumn[] = [{ name: ' Total ] net\t', dataType: 'int', wire: 'text', nullable: false }, { name: '', dataType: 'nvarchar', wire: 'text', nullable: true }]
     const { commands, documents, api, results, resultSelection, tab, on, key, block } = await ran('win32', { ...queryOutput, resultSets: [descriptor(1), descriptor(2, { index: 1, columns })] })
@@ -1055,6 +1080,137 @@ describe('Query Output commands', () => {
     expect(await commands.execute('output.closeResults', { tabId: other.id }, 'toolbar')).toBe(true)
     expect(results.getSnapshot()[other.id].status).toBe('closed')
     expect(commands.isEnabled('output.closeResults', { tabId: tab.id })).toBe(false)
+  })
+  function runningJob() {
+    const f = setup(), prompt = deferred<Awaited<ReturnType<VariaApi['confirmRunningJob']>>>()
+    const confirmRunningJob = vi.fn<VariaApi['confirmRunningJob']>(() => prompt.promise)
+    Object.assign(f.api, { confirmRunningJob })
+    f.connections.add({ ...connectionInfo('bq'), server: 'example-project', providerId: 'bigquery' }, { provider: 'bigquery', project: 'example-project', authentication: 'gcloud' })
+    const tab = f.documents.create('Job.sql', 'SELECT 1', 'sales', 'bq')
+    const pending = deferred<Awaited<ReturnType<VariaApi['execute']>>>()
+    f.api.execute.mockReturnValueOnce(pending.promise)
+    const run = f.queries.execute(tab.id)
+    const queryId = f.queries.getSnapshot()[tab.id].running!.queryId
+    const reveal = vi.fn()
+    const listener = f.events.subscribe(event => {
+      if (event.type === 'query.finished') revealFinishedOutput(f, event.tabId, event.queryId, reveal)
+    })
+    cleanups.push(() => listener.dispose())
+    const reportJob = () => f.resultClient.emit(queryId, { type: 'query.job', project: 'example-project', jobId: 'job_1', state: 'running', transaction: 'none', auxiliary: false })
+    const finish = async (value: QueryResult = queryOutput) => { pending.resolve({ ok: true, value }); await run }
+    return { ...f, tab, queryId, reportJob, finish, prompt, confirmRunningJob, reveal }
+  }
+  it.each(['proceed', 'leave'] as const)('closes a running BigQuery job from hidden output before the first set (%s)', async choice => {
+    const f = runningJob()
+    expect(f.panes.outputShowing()).toBe(false)
+    expect(f.commands.isEnabled('output.closeResults')).toBe(false)
+    f.reportJob()
+    expect(f.commands.isEnabled('output.closeResults')).toBe(true)
+    const closing = f.commands.execute('output.closeResults', undefined, 'palette')
+    expect(f.commands.isEnabled('output.closeResults')).toBe(false)
+    expect(await f.commands.execute('output.closeResults', undefined, 'palette')).toBe(false)
+    expect(f.confirmRunningJob).toHaveBeenCalledOnce()
+    f.prompt.resolve({ ok: true, value: choice })
+    await f.finish({ ...queryOutput, status: choice === 'leave' ? 'detached' : 'cancelled' })
+    expect(await closing).toBe(true)
+    expect(f.api.cancel.mock.calls).toEqual([choice === 'leave' ? [f.queryId, { detach: true }] : [f.queryId]])
+    expect(f.results.getSnapshot()[f.tab.id]).toMatchObject({ queryId: f.queryId, status: 'closed', view: 'results' })
+    expect(f.reveal).not.toHaveBeenCalled()
+    expect(f.panes.outputShowing()).toBe(false)
+  })
+  it.each(['leave', 'cancel', 'failed', 'selection', 'input', 'replacement'] as const)('defers a finish during Close Results and replays only a current, unclosed result (%s)', async action => {
+    const f = runningJob()
+    f.reportJob()
+    const cancellation = deferred<Awaited<ReturnType<VariaApi['cancel']>>>()
+    if (action === 'failed') f.api.cancel.mockReturnValueOnce(cancellation.promise)
+    const closing = f.commands.execute('output.closeResults', { tabId: f.tab.id }, 'toolbar')
+    if (action === 'failed') f.prompt.resolve({ ok: true, value: 'proceed' })
+    await f.finish(results)
+    expect(f.results.getSnapshot()[f.tab.id].status).toBe('completed')
+    expect(f.reveal).not.toHaveBeenCalled()
+    expect(f.commands.isEnabled('output.closeResults')).toBe(false)
+    if (action === 'selection') f.results.setView(f.tab.id, 'messages')
+    if (action === 'input') {
+      const revision = vi.spyOn(windowTools.windows, 'inputRevision', 'get').mockReturnValue(windowTools.windows.inputRevision + 1)
+      cleanups.push(() => revision.mockRestore())
+    }
+    if (action === 'replacement') {
+      f.api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, resultSets: [descriptor(3)] } })
+      await f.queries.execute(f.tab.id)
+      expect(f.results.context.getSnapshot()[f.tab.id]).toBe(true)
+      expect(f.reveal).toHaveBeenCalledOnce()
+      f.reveal.mockClear()
+    }
+    if (action === 'failed') cancellation.resolve({ ok: false, code: 'TIMEOUT', error: 'No answer.' })
+    else f.prompt.resolve({ ok: true, value: action === 'leave' || action === 'replacement' ? 'leave' : 'cancel' })
+    await closing
+    expect(f.api.cancel).toHaveBeenCalledTimes(action === 'failed' ? 1 : 0)
+    expect(f.results.getSnapshot()[f.tab.id].status).toBe(action === 'leave' ? 'closed' : 'completed')
+    expect(f.reveal).toHaveBeenCalledTimes(action === 'cancel' || action === 'failed' ? 1 : 0)
+  })
+  it('refuses a Messages menu opened on a previous run, even when its log element was reused', async () => {
+    const f = await ran()
+    const log = f.element('messages')
+    const panel = new FakeElement(f.doc, 'section', { attributes: { 'data-output-panel': 'messages', 'data-query-id': f.results.getSnapshot()[f.tab.id].queryId } }).append(log)
+    const args = { target: f.menuTargets.targetFor(log.dom)!.target }
+    expect(f.commands.isEnabled('output.closeResults', args)).toBe(true)
+    f.api.execute.mockResolvedValueOnce({ ok: true, value: { ...queryOutput, resultSets: [descriptor(3)] } })
+    await f.queries.execute(f.tab.id)
+    panel.setAttribute('data-query-id', f.results.getSnapshot()[f.tab.id].queryId)
+    expect(f.results.context.getSnapshot()[f.tab.id]).toBe(true)
+    expect(await f.commands.execute('output.closeResults', args, 'menu')).toBe(false)
+    expect(f.results.getSnapshot()[f.tab.id].status).toBe('completed')
+    expect(f.commands.isEnabled('output.closeResults', { target: f.menuTargets.targetFor(log.dom)!.target })).toBe(true)
+  })
+  it('restores focus after a running close only while the same output still owns it', async () => {
+    const active = vi.spyOn(windowTools.windows, 'activeElement')
+    cleanups.push(() => active.mockRestore())
+    for (const move of [false, true]) {
+      const f = runningJob(), doc = fakeDocument()
+      f.reportJob()
+      const tab = new FakeElement(doc, 'button', { attributes: { role: 'tab', 'data-output-tab': 'results' } })
+      const button = new FakeElement(doc, 'button')
+      new FakeElement(doc, 'section', { className: 'output-panel', attributes: { 'data-tab-id': f.tab.id, 'data-output-panel': 'results' } }).append(tab, button)
+      active.mockReturnValue(button.dom)
+      const closing = f.commands.execute('output.closeResults', { tabId: f.tab.id }, 'toolbar')
+      if (move) active.mockReturnValue(new FakeElement(doc, 'input').dom)
+      f.prompt.resolve({ ok: true, value: 'proceed' })
+      await f.finish({ ...queryOutput, status: 'cancelled' })
+      await closing
+      expect(f.results.getSnapshot()[f.tab.id].status).toBe('closed')
+      expect(tab.focusCalls).toBe(move ? 0 : 1)
+    }
+  })
+  it('closes the original results without revealing or discarding a separate estimated plan', async () => {
+    const f = await ran()
+    await f.queries.estimate(f.tab.id)
+    const estimate = f.queries.getSnapshot()[f.tab.id].estimated
+    expect(estimate?.view).toBe('plan')
+    const reveals = vi.fn()
+    const listener = f.events.subscribe(event => { if (event.type === 'query.outputSelected') reveals() })
+    cleanups.push(() => listener.dispose())
+    expect(await f.commands.execute('output.closeResults', { tabId: f.tab.id }, 'palette')).toBe(true)
+    expect(f.queries.getSnapshot()[f.tab.id].estimated).toEqual({ ...estimate, view: 'results' })
+    expect(reveals).not.toHaveBeenCalled()
+  })
+  it('releases only finished query results in bulk without changing focus or opening output', async () => {
+    const f = runningJob()
+    f.reportJob()
+    const other = f.documents.create('Other.sql', 'SELECT 2', 'master')
+    for (const tabId of [other.id, 'peek']) {
+      f.results.begin(tabId, tabId, undefined, { bare: tabId === 'peek' })
+      await f.results.finish(tabId, tabId, { summary: { ...queryOutput, resultSets: [descriptor(tabId === 'peek' ? 31 : 32)] } })
+    }
+    f.resultClient.emit(f.queryId, { type: 'resultSet.opened', descriptor: descriptor(33, { index: 0, state: 'open' }) })
+    const focus = vi.spyOn(f.documents, 'focusActive')
+    expect(f.results.closeAllResults(id => f.queries.isRunning(id))).toBe(1)
+    expect(f.results.getSnapshot()[other.id].status).toBe('closed')
+    expect(f.results.getSnapshot()[f.tab.id].status).toBe('running')
+    expect(f.results.getSnapshot().peek.status).toBe('completed')
+    expect(focus).not.toHaveBeenCalled()
+    expect(f.panes.outputShowing()).toBe(false)
+    await f.finish()
+    expect(f.reveal).not.toHaveBeenCalled()
   })
   it('returns focus to the surviving output tab in the output\'s own window when its toolbar closes results', async () => {
     const { commands, doc, element, tab } = await ran()
