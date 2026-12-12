@@ -87,10 +87,6 @@ const SelectionSummaryBar = memo(function SelectionSummaryBar({ state, label }: 
       void variaApi.writeClipboardText(chip.raw).then(res => finish(res.ok), () => finish(false))
       return
     }
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(chip.raw).then(() => finish(true), () => finish(false))
-      return
-    }
     finish(false)
   }, [notifications])
 

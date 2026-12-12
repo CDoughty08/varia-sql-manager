@@ -861,7 +861,7 @@ internal sealed class MultiQueryCoordinator(
         }
         else if (args.ReadOnly == true)
         {
-            var sqlCtx = Array.Find(contexts, c => c.Provider == Providers.SqlServer);
+            var sqlCtx = contexts.FirstOrDefault(c => c.Provider == Providers.SqlServer);
             if (sqlCtx is not null)
             {
                 IReadOnlyList<ReadOnlySqlViolation> violations;
@@ -900,7 +900,7 @@ internal sealed class MultiQueryCoordinator(
                 }
             }
 
-            var bqCtx = Array.Find(contexts, c => c.Provider == Providers.BigQuery);
+            var bqCtx = contexts.FirstOrDefault(c => c.Provider == Providers.BigQuery);
             if (bqCtx is not null)
             {
                 var inspection = BigQuery.GoogleSqlScanner.InspectReadOnlyScript(bqCtx.Sql, args.AllowDeclareInReadOnly == true);
