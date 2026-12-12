@@ -16,6 +16,7 @@
 
 #### Query editor
 
+- **Loading several execution plans.** Opening or comparing multiple plans at once now queues extra requests so they can load as soon as a slot is free.
 - **Editor keeps its size after a tab switch:** After switching query tabs, or closing the active tab, the editor could be taller than its space by the height of the query toolbar, hiding its last lines and the end of its scrollbar, and an edit could then slide it up under the toolbar until the editor was resized. The editor now takes the right size as soon as a tab is shown and can no longer slide under its toolbar. Switching between two execution plan tabs that both show XML source had the same fault and is fixed too.
 
 ## [0.11.2] - 2026-12-09

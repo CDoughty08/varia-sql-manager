@@ -7,7 +7,7 @@ let pending = 0
 /** Compression runs in libuv, not on Electron's UI thread. Never change the protocol's request limit for plan XML. */
 export async function preparePlan(xml: string): Promise<{ xml: string; encoding: 'gzip' }> {
   if (!xml.length || xml.length > planLimits.characters) throw new Error('Execution plans are limited to 8,388,608 characters.')
-  if (pending >= 2) throw new Error('Two execution plans are already being prepared. Try again shortly.')
+  if (pending >= planLimits.preparations) throw new Error('Two execution plans are already being prepared. Try again shortly.')
   pending++
   try {
     const bytes = await compress(xml, { level: 1 })

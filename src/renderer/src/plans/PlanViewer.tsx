@@ -5,7 +5,7 @@ import { observeIntersection, observeResize, windows } from '../core/windows'
 import EmptyState from '../kit/EmptyState'
 import type { CanvasColors, HoveredOperator, PlanCanvas } from './PlanCanvas'
 import type { Camera, PlanLayout } from './geometry'
-import { loadPlanSources, type PlanSource, type SourceStatement } from './sources'
+import type { PlanSource, SourceStatement } from './sources'
 import { PlanHoverCard } from './PlanHoverCard'
 import { allOperatorCosts, batchStatementCostShares, discrepancyLabel, formatCostPercent, formatPlanMetric, rankOperators, rankingValue, type OperatorCostInfo, type OperatorRanking } from './diagnostics'
 import type { QueryPlanState } from './QueryPlansService'
@@ -326,7 +326,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     if (!previous || previous.generation !== generation || !previous.sources.every(old => input.some(source => source.key === old.key && source.revision === old.revision)))
       setParsed({ statements: [], notices: [] })
     const parse = (xml: string) => window.varia.parsePlan(xml)
-    void loadPlanSources(sourceRef.current, parse, stop.signal, (source, signal, remaining) => planPreparation.prepare(scope, source, parse, signal, remaining)).then(
+    void planPreparation.load(scope, input, parse, stop.signal).then(
       value => { if (!stop.signal.aborted) { preparedSources.current = { generation, sources: input }; setParsed({ ...value, empty: !value.statements.length }) } },
       error => { if (!stop.signal.aborted) setParsed({ statements: [], notices: [], error: message(error) }) })
     return () => stop.abort()

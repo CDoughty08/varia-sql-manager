@@ -151,6 +151,64 @@ it('closing while unary parses are pending releases inputs and ignores later res
   expect(MatchingWorker.instances).toHaveLength(0); expect(cache.stats.parsed.entries).toBe(0)
 })
 
+it('rejoins submitted parses after a comparison is hidden and shown, then releases cached models on hide', async () => {
+  const waiting = deferred<{ ok: true; value: PlanDocument }>()
+  parse.mockImplementation(() => waiting.promise)
+  await render(); await click('Compare selected plans')
+  await render(true, false); await render(true, true)
+  await act(async () => waiting.resolve({ ok: true, value: model }))
+  expect(parse).toHaveBeenCalledTimes(2)
+  expect(MatchingWorker.instances).toHaveLength(1)
+  await act(async () => MatchingWorker.instances[0].complete())
+  expect(cache.stats.parsed.entries).toBe(2)
+  await render(true, false)
+  expect(cache.stats.parsed.entries).toBe(0)
+})
+
+it('discards parses that settle while the comparison stays hidden', async () => {
+  const waiting = deferred<{ ok: true; value: PlanDocument }>()
+  parse.mockImplementation(() => waiting.promise)
+  await render(); await click('Compare selected plans')
+  await render(true, false)
+  await act(async () => waiting.resolve({ ok: true, value: model }))
+  expect(cache.stats.pending).toBe(0)
+  expect(cache.stats.parsed.entries).toBe(0)
+  expect(MatchingWorker.instances).toHaveLength(0)
+})
+
+it('prepares a repeated comparison input once while rendering both sides', async () => {
+  await render()
+  const right = host.querySelector<HTMLSelectElement>('select[aria-label="Right comparison input"]')!
+  await act(async () => { right.value = 'document:a'; right.dispatchEvent(new Event('change', { bubbles: true })) })
+  await click('Compare selected plans')
+  expect(parse).toHaveBeenCalledExactlyOnceWith('<a/>')
+  await act(async () => MatchingWorker.instances[0].complete())
+  expect(viewers.navigation.every(Boolean)).toBe(true)
+  expect(viewers.scopes).toHaveLength(2)
+  expect(viewers.scopes[0]).toBe(viewers.scopes[1])
+})
+
+it('keeps shared viewer reads queued until a submitted comparison parse settles even after closing', async () => {
+  const left = deferred<{ ok: true; value: PlanDocument }>(), right = deferred<{ ok: true; value: PlanDocument }>()
+  parse.mockImplementationOnce(() => left.promise).mockImplementationOnce(() => right.promise)
+  await render(); await click('Compare selected plans')
+  expect(parse).toHaveBeenCalledTimes(2)
+  const read = vi.fn(async () => '<viewer/>')
+  const viewer = cache.load('viewer', [{ key: 'v', label: 'Viewer', read }],
+    xml => window.varia.parsePlan(xml), new AbortController().signal)
+  await render(false)
+  expect(read).not.toHaveBeenCalled()
+  expect(parse).toHaveBeenCalledTimes(2)
+  await act(async () => left.resolve({ ok: true, value: model }))
+  expect(read).toHaveBeenCalledOnce()
+  expect(parse).toHaveBeenNthCalledWith(3, '<viewer/>')
+  await viewer
+  await act(async () => right.resolve({ ok: true, value: model }))
+  expect(parse).toHaveBeenCalledTimes(3)
+  expect(MatchingWorker.instances).toHaveLength(0)
+  expect(cache.stats.parsed.entries).toBe(1)
+})
+
 it('swapping while loads are pending joins the two parses already in flight and matches only the new ordering', async () => {
   const waiting = deferred<{ ok: true; value: PlanDocument }>()
   parse.mockImplementation(() => waiting.promise)
