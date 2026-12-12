@@ -123,6 +123,12 @@ internal sealed partial class SqlService
         if (dataset is not null && (dataset.Length is 0 or > BigQueryLimits.Dataset || !BigQueryLimits.DatasetId().IsMatch(dataset)))
             throw new RequestException("INVALID_PARAMS", "A dataset name has only letters, numbers and underscores.");
         if (args.JobKey is not null && !BigQueryLimits.Uuid().IsMatch(args.JobKey)) throw new RequestException("INVALID_PARAMS", "The job key is not valid.");
+        if (attach is null && args.ReadOnly)
+        {
+            var inspection = GoogleSqlScanner.InspectReadOnlyScript(args.Sql, args.AllowDeclareInReadOnly);
+            if (!inspection.Allowed)
+                throw new RequestException("READ_ONLY_VIOLATION", inspection.Message);
+        }
         // Whether the script names the session's default project or dataset (read back after it runs) or assigns the project
         // (so it goes without a default dataset BigQuery would refuse) (docs/bigquery.md, Session defaults).
         var defaultsUse = attach is null ? GoogleSqlScanner.SessionDefaults(args.Sql) : default;
@@ -281,6 +287,11 @@ internal sealed partial class SqlService
             if (child.Error is not null) { nameBinder?.NoteChildError(); return; }
             succeededChildren++;
             var statement = child.StatementType;
+            if (attach is null && args.ReadOnly)
+            {
+                try { MultiQuery.BigQueryMultiRunner.AuditReadOnlyStatement(child.DmlAffected, child.Ddl, statement, args.AllowDeclareInReadOnly, "during script execution"); }
+                catch (RequestException error) { throw new ChildReadFailure(error); }
+            }
             if (statement == "SELECT")
             {
                 if (args.DiscardResults)
@@ -498,6 +509,14 @@ internal sealed partial class SqlService
                     defaultNoted = true;
                     messages.Add(defaultsUse.SetsProject ? DefaultDatasetSkippedForScript : DefaultDatasetSkipped(session.DefaultProject, dataset));
                 }
+                if (attach is null && args.ReadOnly)
+                {
+                    var readOnlyEst = await bigQuery.EstimateAsync(connection, args.Sql, token,
+                        dataset: defaultDataset?.DatasetId, location: location,
+                        session: session.Id is not null ? (session.Id, session.Location) : null);
+                    if (!readOnlyEst.Faked && readOnlyEst.StatementType is not ("SELECT" or "SCRIPT"))
+                        throw new RequestException("READ_ONLY_VIOLATION", $"Read-Only BigQuery dry run reported non-read-only statement type '{readOnlyEst.StatementType ?? "unknown"}'.");
+                }
                 var job = new Job
                 {
                     JobReference = new JobReference { ProjectId = project, JobId = jobId, Location = location },
@@ -624,6 +643,22 @@ internal sealed partial class SqlService
                     scriptListedAll = listedAll;
                     scriptListingFailed = children is null;
                     scriptHasChildren = children is { Count: > 0 };
+                }
+                if (attach is null && args.ReadOnly)
+                {
+                    if (!script || children is null || children.Count == 0)
+                    {
+                        var topDml = finished.Statistics?.Query?.NumDmlAffectedRows is >= 0
+                            ? finished.Statistics.Query.NumDmlAffectedRows
+                            : page?.NumDmlAffectedRows;
+                        var topDdl = finished.Statistics?.Query?.DdlOperationPerformed;
+                        MultiQuery.BigQueryMultiRunner.AuditReadOnlyStatement(topDml, topDdl, statement, args.AllowDeclareInReadOnly, "on completed job");
+                    }
+                    else
+                    {
+                        foreach (var child in children)
+                            MultiQuery.BigQueryMultiRunner.AuditReadOnlyStatement(child.DmlAffected, child.Ddl, child.StatementType, args.AllowDeclareInReadOnly, "on completed script");
+                    }
                 }
                 // DDL changes what the Search Objects index holds: its datasets are re-read by the next stale-only build.
                 // A re-attached job ran under its own default dataset (its configuration's), not this tab's.

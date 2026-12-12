@@ -2708,6 +2708,126 @@ async function workbench(id, method, params, credit) {
       }
       return respond(id, { index: 'ready', answers: params.requests.map(sqlServerLookup) })
     }
+    case 'language.classifySafety': {
+      const sql = String(params?.sql ?? '')
+      const dialect = params?.dialect === 'bigquery' ? 'bigquery' : 'sqlserver'
+      const baseLine = Math.max(1, Number(params?.startLine) || 1)
+      const allowDeclare = !!params?.allowDeclareInReadOnly
+      const statements = []
+      const lines = sql.split(/\r?\n/)
+      let currentStartLine = baseLine
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].trim()
+        if (!line || line.startsWith('--') || /^GO(\s+\d+)?$/i.test(line)) {
+          if (/^GO\s+\d+$/i.test(line)) {
+            statements.push({
+              category: 'unparsed',
+              kind: line.toUpperCase(),
+              startLine: baseLine + i,
+              startColumn: 1,
+              endLine: baseLine + i,
+              endColumn: Math.max(1, lines[i].length),
+              batchNumber: 1,
+              tempOnly: false,
+              readOnlyAllowed: false,
+              summary: 'Batch repetition cannot be statically verified.',
+              readOnlyReason: 'Batch repetition is not allowed in Read-Only mode.'
+            })
+          }
+          continue
+        }
+        currentStartLine = baseLine + i
+        const upper = line.toUpperCase()
+        if (/^(DROP|TRUNCATE)\b/.test(upper)) {
+          statements.push({
+            category: 'destructiveDdl',
+            kind: upper.startsWith('DROP') ? 'DROP' : 'TRUNCATE',
+            startLine: currentStartLine,
+            startColumn: 1,
+            endLine: currentStartLine,
+            endColumn: Math.max(1, lines[i].length),
+            batchNumber: 1,
+            tempOnly: /#[a-z0-9_]+/i.test(line) && !/##/.test(line),
+            readOnlyAllowed: false,
+            summary: line.slice(0, 120),
+            readOnlyReason: `${upper.startsWith('DROP') ? 'DROP' : 'TRUNCATE'} is not allowed in Read-Only mode.`
+          })
+        } else if (/^(DELETE|UPDATE)\b/.test(upper)) {
+          const hasWhere = /\bWHERE\b/i.test(line) && !/\bWHERE\s+(1\s*=\s*1|TRUE)\b/i.test(line)
+          statements.push({
+            category: hasWhere ? 'dmlScoped' : 'dmlUnscoped',
+            kind: upper.startsWith('DELETE') ? 'DELETE' : 'UPDATE',
+            startLine: currentStartLine,
+            startColumn: 1,
+            endLine: currentStartLine,
+            endColumn: Math.max(1, lines[i].length),
+            batchNumber: 1,
+            tempOnly: /(?:\bFROM\b|\bUPDATE\b)\s+#[a-z0-9_]+/i.test(line) && !/##/.test(line),
+            readOnlyAllowed: false,
+            summary: line.slice(0, 120),
+            readOnlyReason: `${upper.startsWith('DELETE') ? 'DELETE' : 'UPDATE'} is not allowed in Read-Only mode.`
+          })
+        } else if (/^(INSERT|MERGE)\b/.test(upper)) {
+          statements.push({
+            category: 'dmlScoped',
+            kind: upper.startsWith('INSERT') ? 'INSERT' : 'MERGE',
+            startLine: currentStartLine,
+            startColumn: 1,
+            endLine: currentStartLine,
+            endColumn: Math.max(1, lines[i].length),
+            batchNumber: 1,
+            tempOnly: /\bINTO\s+#[a-z0-9_]+/i.test(line) && !/##/.test(line),
+            readOnlyAllowed: false,
+            summary: line.slice(0, 120),
+            readOnlyReason: `${upper.startsWith('INSERT') ? 'INSERT' : 'MERGE'} is not allowed in Read-Only mode.`
+          })
+        } else if (/^(EXEC(?:UTE)?\b|SP_EXECUTESQL\b|CALL\b)/.test(upper)) {
+          statements.push({
+            category: 'dynamicSql',
+            kind: 'EXEC',
+            startLine: currentStartLine,
+            startColumn: 1,
+            endLine: currentStartLine,
+            endColumn: Math.max(1, lines[i].length),
+            batchNumber: 1,
+            tempOnly: false,
+            readOnlyAllowed: false,
+            summary: line.slice(0, 120),
+            readOnlyReason: 'Dynamic SQL is not allowed in Read-Only mode.'
+          })
+        } else if (/^DECLARE\b/.test(upper)) {
+          statements.push({
+            category: 'otherWrite',
+            kind: 'DECLARE',
+            startLine: currentStartLine,
+            startColumn: 1,
+            endLine: currentStartLine,
+            endColumn: Math.max(1, lines[i].length),
+            batchNumber: 1,
+            tempOnly: true,
+            readOnlyAllowed: allowDeclare,
+            summary: 'DECLARE local variable',
+            ...allowDeclare ? {} : { readOnlyReason: 'DECLARE is blocked in strict Read-Only mode.' }
+          })
+        } else {
+          statements.push({
+            category: 'readOnly',
+            kind: 'SELECT',
+            startLine: currentStartLine,
+            startColumn: 1,
+            endLine: currentStartLine,
+            endColumn: Math.max(1, lines[i].length),
+            batchNumber: 1,
+            tempOnly: false,
+            readOnlyAllowed: true,
+            summary: 'SELECT query'
+          })
+        }
+      }
+      const hasSyntaxErrors = statements.some(s => s.category === 'unparsed')
+      const readOnlySafe = !hasSyntaxErrors && statements.every(s => s.readOnlyAllowed)
+      return respond(id, { dialect, statements, hasSyntaxErrors, readOnlySafe })
+    }
     case 'language.hydrate': {
       if (!workbenchConnections.get(params.connectionId)?.bigQuery) return fail(id, 'UNSUPPORTED_PROVIDER', 'language.hydrate needs a BigQuery connection.')
       const outcomes = params.targets.map(target => {
@@ -3284,6 +3404,9 @@ GO
     case 'query.execute': {
       // As the real backend's crash handler does: a best-effort GOAWAY, then exit 70.
       if (await controlled('crash-next', true)) return exitAfter(encodeFrame(FrameKind.GOAWAY, 0, 0, encodeControl({ code: 'BACKEND_CRASH', message: 'The SQL backend failed unexpectedly (Exception).' })), 70)
+      if (params.readOnly && /^\s*(DROP|TRUNCATE|DELETE|UPDATE|INSERT|MERGE|ALTER|CREATE|EXEC(?:UTE)?|CALL)\b/im.test(String(params.sql ?? ''))) {
+        return fail(id, 'READ_ONLY_VIOLATION', 'Execution refused: tab is locked in Read-Only mode.')
+      }
       beginQuery(params.sessionId)
       runInSession(params)
       write(FrameKind.EVENT, id, 0, { type: 'session.opened', ...probe(params.sessionId) })

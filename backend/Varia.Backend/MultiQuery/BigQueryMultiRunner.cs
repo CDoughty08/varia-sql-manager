@@ -27,9 +27,10 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
         "ASSERT", "RAISE", "GRANT", "REVOKE"
     };
 
-    private static bool IsForbiddenCrossEngineStatement(string? statement) =>
+    internal static bool IsForbiddenReadOnlyStatement(string? statement, bool allowDeclare = false) =>
         statement is { Length: > 0 }
-        && (CrossEngineForbiddenStatements.Contains(statement)
+        && (!allowDeclare && string.Equals(statement, "DECLARE", StringComparison.OrdinalIgnoreCase)
+            || CrossEngineForbiddenStatements.Contains(statement)
             || statement.StartsWith("CREATE_", StringComparison.OrdinalIgnoreCase)
             || statement.StartsWith("DROP_", StringComparison.OrdinalIgnoreCase)
             || statement.StartsWith("ALTER_", StringComparison.OrdinalIgnoreCase)
@@ -38,13 +39,16 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
             || statement.StartsWith("LOAD_", StringComparison.OrdinalIgnoreCase)
             || statement.StartsWith("TRUNCATE", StringComparison.OrdinalIgnoreCase));
 
-    private static void AuditCrossEngineStatement(long? dmlAffected, string? ddl, string? statement, string context)
+    internal static void AuditReadOnlyStatement(long? dmlAffected, string? ddl, string? statement, bool allowDeclare, string context, string prefix = "Read-Only")
     {
         if (dmlAffected is >= 0)
-            throw new RequestException("READ_ONLY_VIOLATION", $"Cross-Engine BigQuery detected a mutating DML statement {context}.");
-        if (ddl is { Length: > 0 } || IsForbiddenCrossEngineStatement(statement))
-            throw new RequestException("READ_ONLY_VIOLATION", $"Cross-Engine BigQuery detected a forbidden or mutating statement ({statement ?? ddl ?? "unknown"}) {context}.");
+            throw new RequestException("READ_ONLY_VIOLATION", $"{prefix} BigQuery detected a mutating DML statement {context}.");
+        if (ddl is { Length: > 0 } || IsForbiddenReadOnlyStatement(statement, allowDeclare))
+            throw new RequestException("READ_ONLY_VIOLATION", $"{prefix} BigQuery detected a forbidden or mutating statement ({statement ?? ddl ?? "unknown"}) {context}.");
     }
+
+    private static void AuditCrossEngineStatement(long? dmlAffected, string? ddl, string? statement, string context) =>
+        AuditReadOnlyStatement(dmlAffected, ddl, statement, allowDeclare: true, context, "Cross-Engine");
     private readonly BigQueryService bigQuery = service.BigQuery;
     private readonly CrossEngineRunner crossEngine = crossEngine ?? new CrossEngineRunner(service, new ReadOnlySqlValidator());
     private readonly ConditionalWeakTable<QueryBudget, RunState> runs = new();
@@ -353,6 +357,10 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 if (statement == "SELECT" && !isExpression && ++crossEngineSelectCount > 1)
                     throw new RequestException("READ_ONLY_VIOLATION", "Cross-Engine BigQuery supports at most one SELECT result statement.");
             }
+            else if (target.ReadOnly)
+            {
+                AuditReadOnlyStatement(child.DmlAffected, child.Ddl, statement, target.AllowDeclareInReadOnly, "during script execution");
+            }
             if (isExpression) return;
             if (statement == "SELECT")
             {
@@ -474,6 +482,12 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 return FailEarly(new("UNSUPPORTED_PROVIDER", "BigQuery Transaction mode is not supported in emulator mode because the emulator does not support sessions or multi-statement transactions."));
             if (target.Mode == "crossEngineReadOnly" && CrossEngineRunner.ValidateBigQueryStatic(target.Sql, target.StartLine) is { } staticErr)
                 return FailEarly(staticErr);
+            if (target.ReadOnly && target.Mode != "crossEngineReadOnly")
+            {
+                var inspection = GoogleSqlScanner.InspectReadOnlyScript(target.Sql, target.AllowDeclareInReadOnly);
+                if (!inspection.Allowed)
+                    return FailEarly(new("READ_ONLY_VIOLATION", inspection.Message, Line: Math.Max(1, target.StartLine + Math.Max(1, inspection.Line) - 1)));
+            }
             if (BigQueryErrors.IsLegacySql(target.Sql))
                 return FailEarly(new("LEGACY_SQL", BigQueryErrors.LegacySql, Line: target.StartLine));
             if (isTransaction)
@@ -564,6 +578,12 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
             }
 
             // Submit the user script job (inside the ephemeral session for Transaction mode, or sessionless otherwise).
+            if (target.ReadOnly && target.Mode != "crossEngineReadOnly")
+            {
+                var readOnlyEst = await bigQuery.EstimateAsync(connection, target.Sql, token, dataset: dataset, location: location);
+                if (!readOnlyEst.Faked && readOnlyEst.StatementType is not ("SELECT" or "SCRIPT"))
+                    throw new RequestException("READ_ONLY_VIOLATION", $"Read-Only BigQuery dry run reported non-read-only statement type '{readOnlyEst.StatementType ?? "unknown"}'.");
+            }
             if (state.IncompleteScripts.TryRemove(target.Target.TargetKey, out var incompleteScript) && incompleteScript)
                 NoteIncompleteDryRun(target);
             var job = new Job
@@ -771,13 +791,16 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                 if (script && children is not null && !listedAll)
                     target.Messages.Add(SqlService.IncompleteScript, MessageKind.Info, targetKey: target.Target.TargetKey, dialect: Providers.BigQuery);
 
-                if (target.Mode == "crossEngineReadOnly" && (!script || children is null || children.Count == 0))
+                if ((target.Mode == "crossEngineReadOnly" || target.ReadOnly) && (!script || children is null || children.Count == 0))
                 {
                     var topDml = finished.Statistics?.Query?.NumDmlAffectedRows is >= 0
                         ? finished.Statistics.Query.NumDmlAffectedRows
                         : page?.NumDmlAffectedRows;
                     var topDdl = finished.Statistics?.Query?.DdlOperationPerformed;
-                    AuditCrossEngineStatement(topDml, topDdl, statement, "on completed job");
+                    if (target.Mode == "crossEngineReadOnly")
+                        AuditCrossEngineStatement(topDml, topDdl, statement, "on completed job");
+                    else
+                        AuditReadOnlyStatement(topDml, topDdl, statement, target.AllowDeclareInReadOnly, "on completed job");
                 }
 
                 if (script && children is { Count: > 0 })

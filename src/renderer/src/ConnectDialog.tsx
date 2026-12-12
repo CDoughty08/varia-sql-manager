@@ -42,7 +42,7 @@ import DialogWindow, { closesDialogWindow, DialogHeading, useDialogWindow } from
 /** What Cancel compares: settings and labels (the environment as stored), never the password. */
 function labels(from: ConnectionOptions, autoReconnect: ConnectionDetails['autoReconnect']) {
   const environment = parseEnvironment(from.environment)
-  return JSON.stringify([from.displayName ?? '', from.color ?? '', environment.ok ? environment.environment ?? '' : from.environment, autoReconnect])
+  return JSON.stringify([from.displayName ?? '', from.color ?? '', environment.ok ? environment.environment ?? '' : from.environment, autoReconnect, !!from.readOnly])
 }
 /** The details a form would give a connection, with the environment as stored. */
 function detailsFrom(from: ConnectionOptions, autoReconnect: ConnectionDetails['autoReconnect']): ConnectionDetails {
@@ -55,7 +55,7 @@ const testConnectionLabel = 'Test Connection'
 const cancelLabel = 'Cancel'
 // The settings' key without the labels, which it never includes: a label the schema refuses (a blank Custom environment)
 // must not hide the server and login from the comparison.
-const settingsKey = (from: ConnectionOptions) => entryKey({ ...from, displayName: undefined, color: undefined, environment: undefined })
+const settingsKey = (from: ConnectionOptions) => entryKey({ ...from, displayName: undefined, color: undefined, environment: undefined, readOnly: undefined })
 const shape = (from: ConnectionOptions, autoReconnect: ConnectionDetails['autoReconnect']) => JSON.stringify([settingsKey(from) ?? null, labels(from, autoReconnect)])
 function unwrap<T>(result: ApiResult<T>): T { if (!result.ok) throw new Error(result.error); return result.value }
 function message(error: unknown) { return error instanceof Error ? error.message : 'The operation failed.' }
@@ -69,7 +69,7 @@ const palette: readonly (readonly [string, string])[] = [['Default', ''], ...con
 type HistoryRow = { readonly sql: ConnectionProfile } | { readonly bigQuery: BigQueryConnectionProfile }
 const rowTime = (row: HistoryRow) => ('sql' in row ? row.sql : row.bigQuery).lastConnected ?? ''
 const bigQueryShape = bigQueryFormShape
-const bigQueryKey = (from: BigQueryConnectionOptions) => { try { return connectionKey(bigQueryFormOptions({ ...from, displayName: undefined, color: undefined, environment: undefined })) } catch { return undefined } }
+const bigQueryKey = (from: BigQueryConnectionOptions) => { try { return connectionKey(bigQueryFormOptions({ ...from, displayName: undefined, color: undefined, environment: undefined, readOnly: undefined })) } catch { return undefined } }
 const railStorageKey = 'varia.connect.railWidth'
 function loadRailWidth(dialogWidth: number): number {
   try {
@@ -713,7 +713,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     if (changePasswordPrompt && ('server' in patch || 'authentication' in patch || 'username' in patch || 'password' in patch || 'encrypt' in patch || 'trustServerCertificate' in patch || 'hostNameInCertificate' in patch || 'advanced' in patch)) closeChangePassword()
     setError(''); setNotice(''); setBusyNotice(''); setLastRemoved(undefined); setTested(undefined)
   }
-  function editDetails(patch: Partial<Pick<ConnectionOptions, 'displayName' | 'color' | 'environment'>>) { labelServer.current = null; for (const field of Object.keys(patch) as ConnectionDetailField[]) detailFields.current.add(field); update(patch) }
+  function editDetails(patch: Partial<Pick<ConnectionOptions, 'displayName' | 'color' | 'environment' | 'readOnly'>>) { labelServer.current = null; for (const field of Object.keys(patch)) detailFields.current.add(field as ConnectionDetailField); update(patch) }
   function choose(profile: ConnectionProfile) {
     closeChangePassword()
     const chosen = { ...profile.options, password: '' }
@@ -1136,7 +1136,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       })
       if (!alive.current) return
       if (result.ok) {
-        await onConnected(result.value, labelled, bigQueryReconnect, attempt, requestId, controller.signal, [])
+        const readOnly = labelled.readOnly ?? result.value.readOnly
+        await onConnected(result.value, readOnly !== undefined ? { ...labelled, readOnly } : labelled, bigQueryReconnect, attempt, requestId, controller.signal, [])
         targetAttempt.current = undefined
         if (alive.current && controller.signal.aborted) setNotice(cancelledNotice)
         else bigQuerySettled()
@@ -1312,6 +1313,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       displayName: latest.displayName,
       color: latest.color,
       environment: latest.environment,
+      readOnly: latest.readOnly,
       password: nextPassword
     }
     const binding = credentialBinding(requestOptions)
@@ -1378,17 +1380,18 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       // The entry this connect is recorded in: the chosen or starting one while it still has these settings, else (as main
       // chooses) the first with them. It takes only the changed labels and keeps its others.
       const owner = named && entryKey(named.options) === entryKey(labelled) ? named : library.profiles.find(profile => entryKey(profile.options) === entryKey(labelled))
-      const pick = <K extends 'displayName' | 'color' | 'environment'>(field: K, value: ConnectionOptions[K]) => owner && !changedDetails.includes(field) ? owner.options[field] : value
+      const pick = <K extends 'displayName' | 'color' | 'environment' | 'readOnly'>(field: K, value: ConnectionOptions[K]) => owner && !changedDetails.includes(field) ? owner.options[field] : value
       const environment = ownsEnvironment() ? labelled.environment : labelled.environment ?? (result.ok ? result.value.environment : undefined)
       // After Stop, nothing of this connect is kept: History and Explorer keep their labels.
-      const record = changedDetails.length ? { ...labelled, displayName: pick('displayName', labelled.displayName), color: pick('color', labelled.color), environment: pick('environment', environment) } : undefined
+      const record = changedDetails.length ? { ...labelled, displayName: pick('displayName', labelled.displayName), color: pick('color', labelled.color), environment: pick('environment', environment), readOnly: pick('readOnly', labelled.readOnly) } : undefined
       const recordReconnect = owner && changedDetails.length && !changedDetails.includes('autoReconnect') ? owner.autoReconnect ?? 'inherit' : autoReconnect
       const recorded = !result.ok || !record || controller.signal.aborted || await recordDetails(record, recordReconnect, owner?.id)
       // The dialog closes once connected, so a failed History save is reported where Connect reports history warnings.
       if (result.ok) {
         setShowPassword(false)
         const { environment: kept, ...connected } = result.value, info = recorded ? connected : { ...connected, historyWarning: connected.historyWarning ?? historyNotSaved }
-        await onConnected(info, record ? { ...record, password: '' } : { ...labelled, password: '', environment: labelled.environment ?? kept }, record ? recordReconnect : autoReconnect, attempt, requestId, controller.signal, changedDetails)
+        const effectiveReadOnly = labelled.readOnly ?? connected.readOnly
+        await onConnected(info, record ? { ...record, password: '' } : { ...labelled, password: '', environment: labelled.environment ?? kept, ...(effectiveReadOnly !== undefined ? { readOnly: effectiveReadOnly } : {}) }, record ? recordReconnect : autoReconnect, attempt, requestId, controller.signal, changedDetails)
         targetAttempt.current = undefined
         if (alive.current && controller.signal.aborted) { setNotice(cancelledNotice); return false }
         return true
@@ -1496,8 +1499,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const changePasswordMismatch = confirmPasswordInput.length > 0 && newPasswordInput !== confirmPasswordInput
   const changePasswordReady = !!(changePasswordPrompt && loaded && (!changeNeedsCurrent || currentPasswordInput.length > 0) && newPasswordInput.length > 0 && newPasswordInput.length <= 128 && confirmPasswordInput.length > 0 && newPasswordInput === confirmPasswordInput)
   const activeAdvancedError = isBigQuery ? bigQueryAdvancedError : sqlAdvancedError
-  /** Name, Color and Environment edit the type shown. */
-  const labelEdit = (patch: Partial<Pick<ConnectionOptions, 'displayName' | 'color' | 'environment'>>) => { if (isBigQuery) bigQueryUpdate(patch); else editDetails(patch) }
+  /** Name, Color, Environment and Read-Only edit the type shown. */
+  const labelEdit = (patch: Partial<Pick<ConnectionOptions, 'displayName' | 'color' | 'environment' | 'readOnly'>>) => { if (isBigQuery) bigQueryUpdate(patch); else editDetails(patch) }
 
   /** Reset: the type shown goes back to a new connection's fields; the other type's stay. */
   function reset() {
@@ -1823,6 +1826,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                     </div>
                     <div className="property-row"><label htmlFor="connect-environment">Environment</label><EnvironmentField id="connect-environment" controlClassName="ui-field" value={labelled.environment} disabled={locked} onChange={environment => { if (!isBigQuery) environmentOwner.current = options.server.trim().toLowerCase(); labelEdit({ environment }) }} /></div>
                     <div className="property-row"><label htmlFor="connect-auto-reconnect">Reconnect on startup</label><select className="ui-field" id="connect-auto-reconnect" disabled={locked} value={isBigQuery ? bigQueryReconnect : autoReconnect} onChange={event => { const value = event.target.value as ConnectionDetails['autoReconnect']; if (isBigQuery) { bigQueryUpdate({}); setBigQueryReconnect(value) } else { reconnectOwned.current = true; markEdited(); detailFields.current.add('autoReconnect'); setAutoReconnect(value) } }}><option value="inherit">Use global default</option><option value="on">On</option><option value="off">Off</option></select></div>
+                    <div className="property-row"><span /><label className="checkbox-label" htmlFor="connect-read-only"><input id="connect-read-only" type="checkbox" disabled={locked} checked={!!labelled.readOnly} onChange={event => labelEdit({ readOnly: event.target.checked })} />Open tabs read-only by default</label></div>
                   </div>
                 </fieldset>
               </>}

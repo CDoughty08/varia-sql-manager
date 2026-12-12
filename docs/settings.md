@@ -36,6 +36,7 @@ those declarations.
   - BigQuery
     - Cost (`queryExecution.bigQuery.cost`)
     - Sessions (`queryExecution.bigQuery.sessions`)
+  - Safety & Guardrails (`queryExecution.safety`)
 - Query Results
   - SQL Server
     - Results to Grid (`queryResults.sqlServer.grid`)
@@ -316,6 +317,23 @@ Each BigQuery query tab runs in its own BigQuery session, created by its first e
 | `queryExecution.bigQuery.queryMode` | New query tabs run | One of `session` (In a session), `fresh` (Fresh each run) | In a session | All | At once | In a session keeps a BigQuery query tab's temp tables, SET system variables (such as @@dataset_project_id) and transaction from one Execute to the next, until the tab closes. Fresh each run starts every Execute clean, as the BigQuery console does: nothing one run creates or sets is there for the next. The Session chip in the query bar switches one tab; a tab reopened after a restart takes this setting, unless it re-attaches to a job running in its session. |
 | `queryExecution.bigQuery.closeRunningJob` | When a closing query holds a running job | One of `ask` (Ask), `cancel` (Cancel the job), `leave` (Leave it running) | Ask | All | At once | What closing, Change Connection, disconnecting, switching location or Close Results does with a BigQuery query's running job. Ask offers Cancel the job, Leave it running or Don't close, and "Remember my choice" in that prompt sets this. Quitting always asks about tabs that will not be restored, listing the job ids; tabs hot exit keeps leave their jobs running. A job left running finishes in BigQuery, where its job history lists it. A prompt that also lists other executing queries asks anyway, with "Leave BigQuery jobs running" checked when this is Leave it running. |
 
+### Query Execution › Safety & Guardrails
+
+Configure environment-aware execution confirmation prompts and Read-Only tab enforcement for SQL Server and BigQuery.
+
+Sections: **Environment guardrails** (Choose which statement categories ask for confirmation before running on connections with an Environment tag), **Confirmation options** (Additional confirmation safeguards and local temporary object exemptions), **Read-Only mode** (Backend-enforced Read-Only tab restrictions).
+
+| Section | Setting key | Label | Type and bounds | Default | Platforms | Applies | What it changes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Environment guardrails | `queryExecution.safety.enabled` | Confirm risky statements before executing based on connection environment | Boolean | True | All | Next execution | Before executing a query on a connected server or BigQuery project, classifies every statement and asks for confirmation when a statement matches the active environment's safety policy. |
+| Environment guardrails | `queryExecution.safety.productionPrompt` | Production connections | One of `preset` (Recommended (Unscoped DML, Destructive DDL, Dynamic SQL, Unparsed)), `destructiveOnly` (Destructive DDL and unparsed only), `allWrites` (Every write statement), `off` (Off) | Recommended (Unscoped DML, Destructive DDL, Dynamic SQL, Unparsed) | All | Next execution | Which statement classes ask for confirmation before executing on connections tagged Production. Greyed while `queryExecution.safety.enabled` is False. |
+| Environment guardrails | `queryExecution.safety.stagingPrompt` | Staging connections | One of `preset` (Destructive DDL only (Default)), `productionLike` (Unscoped DML, Destructive DDL, Dynamic SQL, Unparsed), `allWrites` (Every write statement), `off` (Off) | Destructive DDL only (Default) | All | Next execution | Which statement classes ask for confirmation before executing on connections tagged Staging. Greyed while `queryExecution.safety.enabled` is False. |
+| Environment guardrails | `queryExecution.safety.nonProdPrompt` | Test, Development, and untagged connections | One of `off` (Off (Default)), `destructiveOnly` (Destructive DDL and unparsed only), `productionLike` (Unscoped DML, Destructive DDL, Dynamic SQL, Unparsed), `allWrites` (Every write statement) | Off (Default) | All | Next execution | Which statement classes ask for confirmation on connections tagged Test, Development, or with no environment label. Greyed while `queryExecution.safety.enabled` is False. |
+| Environment guardrails | `queryExecution.safety.customEnvironmentRules` | Custom rules by environment tag | Text, at most 2,048 characters | (empty) | All | Next execution | Optional semicolon-separated overrides per environment tag (for example QA=destructiveDdl,dmlUnscoped; Sandbox=off). Supported categories: dmlScoped, dmlUnscoped, destructiveDdl, dynamicSql, otherWrite, unparsed, or presets allWrites, preset, off. Greyed while `queryExecution.safety.enabled` is False. |
+| Confirmation options | `queryExecution.safety.exemptTempObjects` | Exempt local temporary tables (#temp) and table variables (@table) | Boolean | True | All | Next execution | Skips confirmation prompts for unscoped DML or DROP/TRUNCATE targeting only session-local #temp tables or @table variables. Global ##temp tables remain guarded, and Read-Only tab lock always blocks all writes. Greyed while `queryExecution.safety.enabled` is False. |
+| Confirmation options | `queryExecution.safety.confirmDatabaseNameOnProd` | Require typing database or project name for DROP DATABASE or TRUNCATE on Production | Boolean | False | All | Next execution | When turned on, executing DROP DATABASE or TRUNCATE on a Production connection requires typing the active database or BigQuery project name to enable Run Anyway. Greyed while `queryExecution.safety.enabled` is False. |
+| Read-Only mode | `queryExecution.safety.allowDeclareInReadOnly` | Allow local DECLARE variables in Read-Only mode | Boolean | False | All | Next execution | Allows DECLARE and local @variable assignments (SQL Server) or DECLARE script variables (BigQuery) when executing in a Read-Only locked tab. Off by default for strict SELECT and safe session SET enforcement. |
+
 ### Query Results › SQL Server › Results to Grid
 
 Sections: **Grid display** (How results look in the grid), **Copy and save**, **Limits and memory** (Rows past a limit are still read and counted, but not kept), **Execution plan** (The panes beside a graphical execution plan), **Comparisons** (How Compare shows the differences between two results).
@@ -501,4 +519,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (213 today).
+A patch holds at most one entry per setting (221 today).

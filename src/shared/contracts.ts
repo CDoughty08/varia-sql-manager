@@ -52,6 +52,7 @@ import type { PlanDocument } from './plans'
 import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
+import type { ClassifySafetyParams, ClassifySafetyResult } from './safety/guardrails'
 import type {
   SsisPluginEntry,
   SsisPluginProbeToolsResult,
@@ -356,6 +357,8 @@ export interface ConnectionOptions {
   color?: string
   /** None when absent; a preset (Production, Staging, Test, Development) or a custom label of 1–32 characters (src/shared/environments.ts). */
   environment?: string
+  /** Open new query tabs on this connection in Read-Only mode by default. */
+  readOnly?: boolean
   advanced?: Partial<AdvancedConnectionOptions>
 }
 
@@ -380,6 +383,8 @@ export interface BigQueryConnectionOptions {
   displayName?: string
   color?: string
   environment?: string
+  /** Open new query tabs on this connection in Read-Only mode by default. */
+  readOnly?: boolean
 }
 /**
  * The credential a BigQuery request signs in with, which only main builds (docs/bigquery.md, Authentication): a key or
@@ -420,6 +425,8 @@ export interface ConnectionInfo {
   id: string; server: string; database: string; serverVersion: string; displayName?: string; color?: string; commandTimeout?: number; historyWarning?: string; generation: number
   /** Set by main: the saved entry's environment label, which a connect without one kept. */
   environment?: string
+  /** Set by main when the connection profile defaults new tabs to Read-Only mode. */
+  readOnly?: boolean
   productVersion?: string; login?: string; engineEdition?: number; linux?: boolean
   /** Backend verified stable identity (SQL/Windows SID or Entra tenant/object IDs), never a display login or token. */
   principalId?: string
@@ -502,6 +509,10 @@ export interface QueryOptions {
   /** SQL Server: opt-in post-batch fallback probe (SELECT @@TRANCOUNT, XACT_STATE()) when DMV permissions are denied.
    *  Resets @@ROWCOUNT and @@ERROR after the script finishes. BigQuery refuses it. */
   probeTransactionFallback?: boolean
+  /** Backend-enforced Read-Only mode (QOL-02): rejects non-read-only statements before and during execution. */
+  readOnly?: boolean
+  /** Permits local DECLARE / scalar variable assignments when Read-Only mode is enabled. */
+  allowDeclareInReadOnly?: boolean
 }
 /** A BigQuery tab's session as the query bar shows it (docs/bigquery.md, Session defaults): its default project and dataset as
  *  Varia last read them (`defaultProjectSet` when the project is set, even to a value not shown), the temp tables its
@@ -557,6 +568,8 @@ export interface MultiQueryOptions {
   prices?: boolean
   residence?: ResidenceSetting
   windowCacheMiB?: number
+  readOnly?: boolean
+  allowDeclareInReadOnly?: boolean
 }
 /** Tools › Options' result residence for BigQuery: decide by size, always in memory, or always windowed in BigQuery. */
 export type ResidenceSetting = 'automatic' | 'memory' | 'windowed'
@@ -1279,6 +1292,7 @@ export interface RpcMethods {
   'language.parse': { params: LanguageParseRequest; result: LanguageParseResult }
   'language.lookup': { params: LanguageLookupRequest; result: LanguageLookupResult }
   'language.hydrate': { params: LanguageHydrateRequest; result: LanguageHydrateResult }
+  'language.classifySafety': { params: ClassifySafetyParams; result: ClassifySafetyResult }
 }
 export type RpcMethod = keyof RpcMethods
 /** results.visibility: distinct result ids of the backend's current generation, at most limits.visibility.maxResults.
@@ -1622,6 +1636,8 @@ export interface VariaApi {
   agentErrorLogs(params: AgentErrorLogsRequest): Promise<ApiResult<AgentErrorLogsResult>>
   /** The job step editor's Parse (AG-6b): ScriptDom only, no connection. */
   languageParse(params: LanguageParseRequest): Promise<ApiResult<LanguageParseResult>>
+  /** Static safety & Read-Only classification for T-SQL and GoogleSQL scripts (QOL-02). */
+  classifySafety(params: ClassifySafetyParams): Promise<ApiResult<ClassifySafetyResult>>
   /** The Search Objects index by path, for the editor's completion and hover (BigQuery connections; src/shared/language-lookup.ts). */
   languageLookup(params: LanguageLookupRequest): Promise<ApiResult<LanguageLookupResult>>
   /** Free on-demand REST tables.get / routines.get schema hydration for referenced BigQuery objects (src/shared/language-lookup.ts). */

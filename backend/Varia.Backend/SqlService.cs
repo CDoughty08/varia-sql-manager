@@ -44,7 +44,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssis.describe", "ssis.execute", "ssis.catalogSetup", "ssis.execution", "ssis.packageRuns",
         "bigquery.account", "bigquery.projects", "bigquery.connectionProjects", "bigquery.dryRun", "bigquery.properties", "bigquery.indexEstimate", "agent.profile", "agent.historyMessage", "agent.errorLogs", "agent.counterValues", "results.remoteQuery",
         "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel", "bigquery.resetSessionDefaults", "bigquery.setDefaultDataset",
-        "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit",
+        "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "language.classifySafety", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit",
         "ssisStudio.openSolution", "ssisStudio.openProject", "ssisStudio.createProject", "ssisStudio.closeSolution",
         "ssisStudio.loadProject", "ssisStudio.unloadProject", "ssisStudio.unlockProject", "ssisStudio.openStandalonePackage",
         "ssisStudio.createPackage", "ssisStudio.addExistingPackage", "ssisStudio.renamePackage", "ssisStudio.duplicatePackage", "ssisStudio.deletePackage", "ssisStudio.setEntryPointPackage",
@@ -653,7 +653,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,
         // Editor lookups, completion and hover run slotless under the search service's own waiter caps so cold-part waits never consume metadata slots.
-        "language.lookup" or "language.complete" or "language.hover" => RequestLane.Lookup,
+        "language.lookup" or "language.complete" or "language.hover" or "language.classifySafety" => RequestLane.Lookup,
         "system.health" or "connections.disconnect" or "bigquery.account" or "bigquery.projects" or "bigquery.endIdleSessions" or "bigquery.cancelJobs" or "bigquery.jobs.cancel" or "query.cancel" or "query.session.close" or "query.session.state" or "query.transactionAction" or "results.close" or "results.rowBytes" or "results.viewClose" or "results.distinctClose" or "results.rowIds" or "results.setMemoryLimit" or "results.visibility" or "entra.cache.clear" or "explorer.indexStore.configure" or "explorer.indexStore.clear" or "explorer.index.setMemoryLimit" or "explorer.search.close" or "network.configure"
             or "live.update" or "language.status" or "language.refresh" or "language.close" => RequestLane.Control,
         SynthesizeMethod when hooks => RequestLane.Metadata,
@@ -842,6 +842,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "language.parse" => await StepParser.ParseAsync(Read<LanguageParseArgs>(parameters, json), Token(context)),
         "language.lookup" => await LookupIndexAsync(Read<LanguageLookupArgs>(parameters, json), context),
         "language.hydrate" => await HydrateIndexAsync(Read<LanguageHydrateArgs>(parameters, json), Token(context)),
+        "language.classifySafety" => await ClassifySafetyAsync(Read<ClassifySafetyArgs>(parameters, json), Token(context)),
         _ when method.StartsWith("ssisStudio.", StringComparison.Ordinal) => await ssisStudio.DispatchAsync(method, parameters, json, Token(context)),
         SynthesizeMethod when hooks => Synthesize(Read<SynthesizeArgs>(parameters, json), Token(context)),
         _ => throw new RequestException("METHOD_NOT_FOUND", "Unsupported backend method.")
@@ -1700,6 +1701,35 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         return new(columns, truncated);
     }
 
+    private async Task<ClassifySafetyResult> ClassifySafetyAsync(ClassifySafetyArgs args, CancellationToken token)
+    {
+        if (args.Sql is null || args.Sql.Length > StatementSafetyClassifier.MaxScriptCharacters || args.StartLine is < 1 or > 1_000_000)
+            throw new RequestException("INVALID_PARAMS", "Query text or start line is out of range for safety classification.");
+        string dialect;
+        if (!string.IsNullOrEmpty(args.ConnectionId))
+        {
+            var connProvider = ConnectionProvider(args.ConnectionId)
+                ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+            if (!string.IsNullOrEmpty(args.Dialect) && !string.Equals(args.Dialect, connProvider, StringComparison.Ordinal))
+                throw new RequestException("INVALID_PARAMS", "Dialect does not match the connection provider.");
+            dialect = connProvider;
+        }
+        else if (string.IsNullOrEmpty(args.Dialect))
+        {
+            dialect = Providers.SqlServer;
+        }
+        else if (args.Dialect is Providers.SqlServer or Providers.BigQuery)
+        {
+            dialect = args.Dialect;
+        }
+        else
+        {
+            throw new RequestException("INVALID_PARAMS", "Dialect must be sqlserver or bigquery.");
+        }
+
+        return await StatementSafetyClassifier.ClassifyAsync(args with { Dialect = dialect }, token);
+    }
+
     private async Task<QueryResult> ExecuteAsync(QueryArgs args, RequestContext? context)
     {
         if (string.IsNullOrWhiteSpace(args.Sql) || args.Sql.Length > 1_000_000 || args.MaxRows < 0 || args.MaxResultSets is < 1 or > 1000
@@ -1712,6 +1742,13 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (args.Dataset is not null || args.NoDefaultDataset) throw new RequestException("INVALID_PARAMS", "A dataset applies only to BigQuery connections.");
         if (args.MaximumBytesBilled is not null || args.Prices is not null) throw new RequestException("INVALID_PARAMS", "Maximum bytes billed and prices apply only to BigQuery connections.");
         if (args.Residence is not null || args.WindowCacheMiB is not null) throw new RequestException("INVALID_PARAMS", "Result residence and the window cache apply only to BigQuery connections.");
+        if (args.ReadOnly)
+        {
+            var violations = await StatementSafetyClassifier.ValidateSqlServerReadOnlyAsync(
+                args.Sql, args.StartLine, args.AllowDeclareInReadOnly, Token(context));
+            if (violations.Count > 0)
+                throw new RequestException("READ_ONLY_VIOLATION", violations[0].Message);
+        }
         Name(args.Database);
         using var cancellation = args.TimeoutSeconds == 0 ? new CancellationTokenSource() : new CancellationTokenSource(TimeSpan.FromSeconds(args.TimeoutSeconds));
         var running = new RunningQuery(args.ConnectionId, args.SessionId, cancellation);

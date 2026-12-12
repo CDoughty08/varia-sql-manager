@@ -10,7 +10,7 @@ import type { ConnectionStore } from './connection-store'
  * Server's options reach it.
  */
 export interface ConnectionHistory {
-  rememberEntry(options: ProviderConnectionOptions, keepEnvironment?: boolean, autoReconnect?: ConnectionProfile['autoReconnect'], selectedProfileId?: string): Promise<{ id: string; environment?: string }>
+  rememberEntry(options: ProviderConnectionOptions, keepEnvironment?: boolean, autoReconnect?: ConnectionProfile['autoReconnect'], selectedProfileId?: string): Promise<{ id: string; environment?: string; readOnly?: boolean }>
   recordRecent(options: ProviderConnectionOptions, selectedProfileId?: string, autoReconnect?: ConnectionProfile['autoReconnect']): Promise<void>
   setAutoReconnect(options: ProviderConnectionOptions, value: NonNullable<ConnectionProfile['autoReconnect']>, selectedProfileId?: string): Promise<boolean>
   load(): Promise<{ library: ConnectionLibrary; warning?: string; trusted: boolean }>

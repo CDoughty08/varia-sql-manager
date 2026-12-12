@@ -18,6 +18,7 @@ export const connectionDetailsSchema = z.object({
   displayName: optionalText(z.string().trim().min(1).max(128).refine(value => !hidden.test(value), 'A connection name cannot contain control or formatting characters.')),
   color: optionalText(z.string().regex(/^#[\da-f]{6}$/i).transform(value => value.toLowerCase())),
   environment: optionalText(environmentSchema),
+  readOnly: z.boolean().optional(),
   autoReconnect: autoReconnectPreferenceSchema.default('inherit')
 }).strict().readonly()
 export type ConnectionDetails = z.infer<typeof connectionDetailsSchema>
@@ -55,12 +56,12 @@ export const isSqlServerTarget = <T extends { readonly options: ConnectionTarget
 
 /** The live request may carry a password. The snapshot never does, and validation rejects unknown connection fields. */
 export function connectionTargetOptions(options: ConnectionOptions): SqlServerTargetOptions {
-  const { displayName: _displayName, color: _color, environment: _environment, ...snapshot } = savedConnection(options)
+  const { displayName: _displayName, color: _color, environment: _environment, readOnly: _readOnly, ...snapshot } = savedConnection(options)
   return sqlServerTargetOptionsSchema.parse(snapshot)
 }
 /** BigQuery's target settings: the options without their labels, in the schema's key order (so two equal ones encode alike). */
 export function bigQueryTargetOptions(options: BigQueryConnectionOptions): BigQueryTargetOptions {
-  const { displayName: _displayName, color: _color, environment: _environment, costPrompt: _costPrompt, costThreshold: _costThreshold, ...snapshot } = bigQueryConnectionOptionsSchema.parse(options)
+  const { displayName: _displayName, color: _color, environment: _environment, costPrompt: _costPrompt, costThreshold: _costThreshold, readOnly: _readOnly, ...snapshot } = bigQueryConnectionOptionsSchema.parse(options)
   return bigQueryTargetOptionsSchema.parse(snapshot)
 }
 /** Either provider's target settings. */
@@ -196,10 +197,10 @@ export function canBulkReconnect(target: Pick<ConnectionTarget, 'options' | 'inE
     && (!target.lifecycle.reason || !interactiveReconnectReasons.has(target.lifecycle.reason))
 }
 
-export const connectionDetailFields = ['displayName', 'color', 'environment', 'autoReconnect'] as const
+export const connectionDetailFields = ['displayName', 'color', 'environment', 'readOnly', 'autoReconnect'] as const
 export type ConnectionDetailField = typeof connectionDetailFields[number]
 export const connectionDetailLabels: Readonly<Record<ConnectionDetailField, string>> = {
-  displayName: 'Name', color: 'Color', environment: 'Environment', autoReconnect: 'Startup reconnect'
+  displayName: 'Name', color: 'Color', environment: 'Environment', readOnly: 'Read-only default', autoReconnect: 'Startup reconnect'
 }
 export const connectionDetailsConfirmation = {
   title: 'Use selected connection details?',
@@ -208,5 +209,5 @@ export const connectionDetailsConfirmation = {
 /** Favorites belong to profiles. Every differing Explorer detail receives the same explicit confirmation. */
 export function changedConnectionDetails(current: ConnectionDetails, selected: ConnectionDetails): ConnectionDetailField[] {
   const before = connectionDetailsSchema.parse(current), after = connectionDetailsSchema.parse(selected)
-  return connectionDetailFields.filter(field => before[field] !== after[field])
+  return connectionDetailFields.filter(field => field === 'readOnly' ? !!before.readOnly !== !!after.readOnly : before[field] !== after[field])
 }

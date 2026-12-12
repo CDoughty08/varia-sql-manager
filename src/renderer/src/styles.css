@@ -13188,3 +13188,138 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
   font-weight: 400;
   color: var(--varia-descriptionForeground);
 }
+
+/* QOL-02: Environment-Aware Safety Guardrails & Read-Only Lock */
+.query-bar-action.query-lock-button[data-locked] {
+  background: var(--varia-statusPill-infoBackground);
+  color: var(--varia-statusPill-infoForeground);
+  border-color: var(--varia-button-border);
+}
+.query-bar-action.query-lock-button[data-blocked] {
+  background: var(--varia-statusPill-criticalBackground);
+  color: var(--varia-statusPill-criticalForeground);
+  border-color: var(--varia-notificationsError-border);
+}
+.safety-readonly-popover-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--varia-space-2);
+}
+.safety-readonly-popover-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.safety-readonly-popover-copy span,
+.safety-readonly-popover-copy small {
+  color: var(--varia-descriptionForeground);
+  overflow-wrap: anywhere;
+}
+.safety-readonly-popover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--varia-space-2);
+}
+.connection-modal.sub-dialog.safety-guard-dialog {
+  width: min(560px, calc(100vw - 48px));
+}
+.safety-guard-dialog .link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--varia-list-highlightForeground);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+@media (forced-colors: active) {
+  .safety-guard-dialog .link-button { color: LinkText; }
+}
+.safety-guard-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--varia-space-2);
+}
+.safety-guard-sentence {
+  margin: 0;
+}
+.safety-guard-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--varia-space-2);
+  max-height: 260px;
+  overflow-y: auto;
+}
+.safety-guard-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--varia-space-1);
+  padding: var(--varia-space-2);
+  border: 1px solid var(--varia-panel-border);
+  border-radius: var(--varia-radius-sm);
+  background: var(--varia-panel-background);
+}
+.safety-guard-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--varia-space-2);
+}
+.safety-guard-target {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.safety-guard-database {
+  color: var(--varia-descriptionForeground);
+}
+.safety-guard-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--varia-space-1);
+}
+.safety-guard-item {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--varia-space-1);
+  font-size: var(--varia-size-xs);
+}
+.safety-guard-line {
+  font-family: var(--varia-font-mono);
+  color: var(--varia-descriptionForeground);
+  white-space: nowrap;
+}
+.safety-guard-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px var(--varia-space-1);
+  border-radius: var(--varia-radius-sm);
+  font-weight: 600;
+  background: var(--varia-statusPill-warningBackground);
+  color: var(--varia-statusPill-warningForeground);
+  white-space: nowrap;
+}
+.safety-guard-badge[data-category="destructiveDdl"],
+.safety-guard-badge[data-category="dmlUnscoped"] {
+  background: var(--varia-statusPill-criticalBackground);
+  color: var(--varia-statusPill-criticalForeground);
+}
+.safety-guard-badge[data-category="unparsed"] {
+  background: var(--varia-statusPill-neutralBackground);
+  color: var(--varia-statusPill-neutralForeground);
+}
+.safety-guard-summary {
+  overflow-wrap: anywhere;
+}
+.safety-guard-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--varia-space-1);
+  padding-top: var(--varia-space-1);
+}
+

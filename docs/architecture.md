@@ -268,6 +268,17 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   `explorer/peek-editor.ts`): read-only, one per card or tab, a model per definition disposed as the view moves on. Its
   focus key is `peekEditorFocus`, never `editorFocus`, and its Monaco context key `variaPeekEditor` keeps bridge chords
   off it, so no query command acts on it except Go To and Peek Definition.
+- **Environment-aware safety guardrails & Read-Only mode.** `language.classifySafety` runs statically in the backend on
+  the slotless `Lookup` lane (`StatementSafetyClassifier` using `TSql180Parser` + `ReadOnlySqlValidator.InspectSubtree` for
+  T-SQL and `GoogleSqlScanner.ClassifySafety` for BigQuery) and classifies every statement (including inside `IF`,
+  `BEGIN ... END`, `WHILE`, `TRY ... CATCH`, labeled BigQuery blocks, tautological `WHERE` predicates, `OUTPUT INTO`, and
+  `SELECT ... INTO`) with `#temp` / `@table` exemptions (`##globalTemp` stays guarded) and fail-closed `unparsed` results.
+  `SafetyGuardService` and `multiExecute` evaluate per-target connection environments before dispatching `query.execute` or
+  `query.executeMulti` (via `SafetyGuardDialog`, focusing `Cancel` on `Production`). When a tab is locked Read-Only
+  (`ReadOnlyLockChip` or connection `readOnly` default), `query.execute` and `query.executeMulti` also enforce
+  `readOnly?: boolean` inside the backend (`READ_ONLY_VIOLATION` via `StatementSafetyClassifier` on SQL Server and
+  `GoogleSqlScanner.InspectReadOnlyScript` + free `dryRun` + child-job audit on BigQuery), while `QueryBar` surfaces
+  zero-shift feedback via a floating `.state-chip-popover` and Monaco markers.
 
 ## Results
 
