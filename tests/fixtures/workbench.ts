@@ -493,7 +493,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const liveViews = fakeLiveViews()
   const activity = new ActivityMonitorService({ api, documents, connections, live: liveViews, targetIdOf, owner: id => documentOwner(id, documents, panes), settings: () => settings.getSnapshot().values,
     openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') } })
-  const live = fakeLive()
+  const live = { ...fakeLive(), page: { hidden: () => false, subscribe: () => () => {} } }
   const ssisPlaces = new SsisPlacesService({ api })
   const operations = new SsisOperationsService({ api, documents, panes, live, places: ssisPlaces, connections, settings, targetIdOf })
   const jobHistory = new JobHistoryService({ api, documents, panes, live, connections, settings, queries, targetIdOf })

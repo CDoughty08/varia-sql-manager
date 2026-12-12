@@ -49,7 +49,7 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
     this.modalOpen = options.modalOpen ?? (() => false)
     this.workspace = options.workspace
   }
-  /** Notifies enablement subscribers when the effective workspace flips (e.g. focusing a popout SQL window while the main window is in SSIS Studio). */
+  /** Refreshes command enablement when the effective workspace or the visibility of a command's window changes. */
   notifyWorkspaceChanged(): void { this.handlersChanged.emit() }
   /** Effective workspace for `args`: honours explicit `args.state.activeWorkspace`, else the active window's workspace override (`'sql'` in popouts), else the main window's workspace. */
   effectiveWorkspace(args?: CommandArgs): WorkspaceId { return this.stateFor(args).activeWorkspace }
