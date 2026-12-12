@@ -133,6 +133,17 @@ internal static class SelectionStatsChecks
             && res.Sum == "4" && res.Avg == "2" && res.Min == "1.5" && res.Max == "2.5" && res.Distinct == 5,
             "float NaN/±Inf excluded from Sum/Avg/Min/Max while counted in NonNull/NonFinite/Distinct");
 
+        var mixedPrecision = Fill(store, [new("r", "real", "text"), new("f", "float", "text")], [["0.1", "0.10000000149011612"]]);
+        var equal = SelectionStats.Compute(mixedPrecision, mixedPrecision.SealedSnapshot(), null,
+            [new CopyPartArgs([[0, 0]], [[0, 1]])], false, SelectionStats.DefaultMaxScanCells, _ => true, CancellationToken.None);
+        check(equal.Distinct == 1 && equal.Min == equal.Max, "REAL widens before comparison with its FLOAT equivalent");
+
+        var overflow = Fill(store, [new("f", "float", "text")], [["1E308"], ["1E308"]]);
+        var overflowStats = SelectionStats.Compute(overflow, overflow.SealedSnapshot(), null,
+            [new CopyPartArgs([[0, 1]], [[0, 0]])], false, SelectionStats.DefaultMaxScanCells, _ => true, CancellationToken.None);
+        check(overflowStats.Partial && overflowStats.Sum is null && overflowStats.Avg is null && overflowStats.Max != "0",
+            "a floating point overflow cannot report zero as the sum and average");
+
         // Case-insensitive INF / +inf / -inf / nan aliases normalize identically to TS fast path
         var aliasSet = Fill(store, [new("f", "float", "text")], [["INF"], ["infinity"], ["+inf"], ["-INF"], ["nan"], ["NaN"], ["2.5"]]);
         var aliasRes = SelectionStats.Compute(aliasSet, aliasSet.SealedSnapshot(), null,
@@ -186,11 +197,11 @@ internal static class SelectionStatsChecks
         // Huge LOB digests (differs only after 4096 bytes vs different total length)
         var lobA = new string('x', 5_000);
         var lobB = new string('x', 5_001);
-        var lobSet = Fill(store, [new("lob", "nvarchar(max)", "text")], [[lobA], [lobB], [lobA]]);
+        var lobSet = Fill(store, [new("lob", "nvarchar(max)", "text")], [[lobA], [lobB], [lobA[..^1] + "y"]]);
         var lobRes = SelectionStats.Compute(lobSet, lobSet.SealedSnapshot(), null,
             [new CopyPartArgs([[0, 2]], [[0, 0]])], false, SelectionStats.DefaultMaxScanCells, _ => true, CancellationToken.None);
-        check(lobRes.Cells == 3 && lobRes.Distinct == 2 && lobRes.DistinctExact,
-            "LOB digest distinguishes lengths beyond DigestMaxBytes while deduplicating identical prefixes");
+        check(lobRes.Cells == 3 && lobRes.Distinct == 2 && !lobRes.DistinctExact,
+            "LOB digest distinguishes lengths and marks sampled values as estimates");
     }
 
     private static void CapsBudgetCancellationAndPacked(Action<bool, string> check)

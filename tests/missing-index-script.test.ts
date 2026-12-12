@@ -10,6 +10,7 @@ import {
   generateMissingIndexBatchScript,
   generateMissingIndexScript,
   quoteSqlIdentifier,
+  resolveMissingIndexBatchDatabase,
   sanitizeIndexNameSegment,
   stripControlChars,
   unquoteShowplanIdentifier,
@@ -97,8 +98,27 @@ describe('missing-index-script generator', () => {
     expect(generated.sql).toContain('-- Database: SalesDB')
     expect(generated.sql).toContain('-- Estimated Impact: 87.42%')
     expect(generated.sql).toContain('CREATE NONCLUSTERED INDEX [IX_Order_Details_CustomerId_Order_Date]')
-    expect(generated.sql).toContain('ON [dbo].[Order]]Details] ([CustomerId], [Order]]Date])')
+    expect(generated.sql).toContain('ON [SalesDB].[dbo].[Order]]Details] ([CustomerId], [Order]]Date])')
     expect(generated.sql).toContain('INCLUDE ([LineTotal]);')
+  })
+
+  it.each([
+    ['[Sales]]2026.Q1]', '', '[Sales]]2026.Q1]..[Orders]'],
+    ['', '[dbo]', '[dbo].[Orders]'],
+    ['', '', '[Orders]']
+  ])('keeps the target unambiguous for database "%s" and schema "%s"', (database, schema, target) => {
+    const script = generateMissingIndexScript({
+      database, schema, table: '[Orders]', impact: 25, columns: [{ usage: 'EQUALITY', name: '[Id]' }]
+    })
+    expect(script.sql).toContain('ON ' + target + ' ([Id]);')
+    expect(script.sql).not.toMatch(/^\s*USE\s+/im)
+  })
+
+  it('keeps unqualified entries in the plan database even when a sibling specifies a database', () => {
+    const entries = [{ database: 'SalesDB' }, { database: '' }]
+    expect(resolveMissingIndexBatchDatabase(entries, 'AnalyticsDB')).toBe('AnalyticsDB')
+    expect(resolveMissingIndexBatchDatabase(entries.reverse(), 'AnalyticsDB')).toBe('AnalyticsDB')
+    expect(resolveMissingIndexBatchDatabase(entries)).toBeUndefined()
   })
 
   it('orders EQUALITY before INEQUALITY, places INCLUDE separately, and avoids duplicate key/include columns', () => {
@@ -121,7 +141,7 @@ describe('missing-index-script generator', () => {
     expect(generated.equalityColumns).toEqual(['TenantId', 'CustomerId'])
     expect(generated.inequalityColumns).toEqual(['CreatedAt'])
     expect(generated.includeColumns).toEqual(['Notes'])
-    expect(generated.sql).toContain('ON [sales].[Invoices] ([TenantId], [CustomerId], [CreatedAt])\nINCLUDE ([Notes]);')
+    expect(generated.sql).toContain('ON [AppDB].[sales].[Invoices] ([TenantId], [CustomerId], [CreatedAt])\nINCLUDE ([Notes]);')
   })
 
   it('strips control characters including C1 and Bidi controls and sanitizes index names strictly to [A-Za-z0-9_]', () => {
@@ -145,7 +165,7 @@ describe('missing-index-script generator', () => {
     expect(generated.sql).toContain('-- Database: BadUSE [master];DB')
     expect(generated.sql).toContain('-- Estimated Impact: Unavailable')
     expect(generated.sql).not.toMatch(/^\s*USE\s+/im)
-    expect(generated.sql).toContain('ON [dbo].[My-TableName!] ([[col]]], [---]);')
+    expect(generated.sql).toContain('ON [BadUSE [master]];DB].[dbo].[My-TableName!] ([[col]]], [---]);')
   })
 
   it('truncates index names to <= 128 chars, trims trailing underscores before suffixes, and deduplicates deterministically with _2, _3', () => {
@@ -212,7 +232,7 @@ describe('missing-index-script generator', () => {
     })
     expect(emptyCols.indexName).toBe('IX_EmptyCols')
     expect(emptyCols.sql).toContain('-- Warning: No EQUALITY or INEQUALITY key columns were specified in the execution plan.')
-    expect(emptyCols.sql).toContain('ON [dbo].[EmptyCols] (/* specify key column(s) */);')
+    expect(emptyCols.sql).toContain('ON [SalesDB].[dbo].[EmptyCols] (/* specify key column(s) */);')
   })
 
   it('collects and deduplicates missing index names across multiple plan statements', () => {
@@ -232,13 +252,18 @@ describe('missing-index-script generator', () => {
           id: 's2', type: 'SELECT', text: 'SELECT 2', estimatedCost: 1, warnings: [], nodes: [],
           diagnostics: {
             degreeOfParallelism: 1, memoryGrant: [], warnings: [], parameters: [],
-            missingIndexes: [{ database: '[DB]', schema: '[dbo]', table: '[Orders]', impact: 30, columns: [{ usage: 'EQUALITY', name: '[CustomerId]' }, { usage: 'INCLUDE', name: '[Total]' }] }]
+            missingIndexes: [{ database: '[ArchiveDB]', schema: '[dbo]', table: '[Orders]', impact: 30, columns: [{ usage: 'EQUALITY', name: '[CustomerId]' }, { usage: 'INCLUDE', name: '[Total]' }] }]
           }
         }
       ]
     })
     const entries = collectPlanMissingIndexes(doc.statements)
     expect(entries.map(e => e.indexName)).toEqual(['IX_Orders_CustomerId', 'IX_Orders_CustomerId_2'])
+    const batch = generateMissingIndexBatchScript(entries.map(entry => entry.missingIndex))
+    expect(batch).toBe(entries.map(entry => entry.sql).join('\n\n'))
+    expect(batch).toContain('ON [DB].[dbo].[Orders] ([CustomerId]);')
+    expect(batch).toContain('ON [ArchiveDB].[dbo].[Orders] ([CustomerId])')
+    expect(batch).not.toMatch(/^\s*USE\s+/im)
     expect(buildMissingIndexName(doc.statements[0].diagnostics!.missingIndexes[0])).toBe('IX_Orders_CustomerId')
   })
 })
@@ -302,7 +327,10 @@ describe('PlanProperties & PlanViewer missing index UI actions and zero-shift po
     vi.restoreAllMocks()
   })
 
-  it('renders Script Missing Index…, Copy Script, Copy All, and Open All in PlanProperties', async () => {
+  it.each([
+    ['[SalesDB]', 'SalesDB'],
+    ['[ArchiveDB]', 'master']
+  ])('opens and copies single and batch scripts in PlanProperties with a second target in %s', async (secondDatabase, batchDatabase) => {
     const writeClipboardText = vi.fn(async (_text: string) => ({ ok: true as const, value: undefined }))
     Object.assign(window, { varia: { writeClipboardText } })
     const newQuery = vi.fn((_sql: string, _name?: string, _connectionId?: string | null, _database?: string, _unsaved?: boolean) => ({}))
@@ -315,7 +343,7 @@ describe('PlanProperties & PlanViewer missing index UI actions and zero-shift po
       notifications: { notify }
     } as unknown as Workbench
 
-    const model = makeModel(twoIndexes)
+    const model = makeModel([twoIndexes[0], { ...twoIndexes[1], database: secondDatabase }])
     await act(async () => {
       root.render(createElement(WorkbenchProvider, {
         workbench,
@@ -338,11 +366,12 @@ describe('PlanProperties & PlanViewer missing index UI actions and zero-shift po
     await act(async () => button('Copy Script', 0).click())
     expect(writeClipboardText).toHaveBeenCalledTimes(1)
     expect(writeClipboardText.mock.calls[0][0]).toContain('CREATE NONCLUSTERED INDEX [IX_Orders_CustomerId_OrderDate]')
+    expect(writeClipboardText.mock.calls[0][0]).toContain('ON [SalesDB].[dbo].[Orders] ([CustomerId], [OrderDate])')
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ severity: 'info', message: 'Missing index script copied to the clipboard.' }))
 
     await act(async () => button('Script Missing Index…', 0).click())
     expect(newQuery).toHaveBeenCalledWith(
-      expect.stringContaining('ON [dbo].[Orders] ([CustomerId], [OrderDate])'),
+      writeClipboardText.mock.calls[0][0],
       'IX_Orders_CustomerId_OrderDate.sql',
       'conn-1',
       'SalesDB',
@@ -352,15 +381,19 @@ describe('PlanProperties & PlanViewer missing index UI actions and zero-shift po
 
     await act(async () => button('Copy All').click())
     expect(writeClipboardText).toHaveBeenCalledTimes(2)
-    expect(writeClipboardText.mock.calls[1][0]).toContain('[IX_Orders_CustomerId]')
+    const copiedBatch = writeClipboardText.mock.calls[1][0]
+    expect(copiedBatch).toContain('[IX_Orders_CustomerId]')
+    expect(copiedBatch).toContain('ON [SalesDB].[dbo].[Orders] ([CustomerId], [OrderDate])')
+    expect(copiedBatch).toContain('ON ' + secondDatabase + '.[dbo].[Orders] ([CustomerId])')
+    expect(copiedBatch).not.toMatch(/^\s*USE\s+/im)
     expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'Copied 2 missing index scripts to the clipboard.' }))
 
     await act(async () => button('Open All in Query').click())
     expect(newQuery).toHaveBeenCalledTimes(2)
-    expect(newQuery.mock.calls[1][0]).toContain('[IX_Orders_CustomerId]')
+    expect(newQuery.mock.calls[1][0]).toBe(copiedBatch)
     expect(newQuery.mock.calls[1][1]).toBe('Missing Indexes.sql')
     expect(newQuery.mock.calls[1][2]).toBe('conn-1')
-    expect(newQuery.mock.calls[1][3]).toBe('SalesDB')
+    expect(newQuery.mock.calls[1][3]).toBe(batchDatabase)
   })
 
   it('shows No key columns specified for empty columns: [] in PlanProperties and PlanViewer popover and moves focus into popover on open', async () => {
@@ -420,8 +453,8 @@ describe('PlanProperties & PlanViewer missing index UI actions and zero-shift po
   it('renders a zero-shift Missing Index (N) toolbar chip and .state-chip-popover in PlanViewer with Escape focus restoration', async () => {
     const cache = new PlanPreparationCache()
     cleanups.push(() => cache.dispose())
-    const writeClipboardText = vi.fn(async () => ({ ok: true as const, value: undefined }))
-    const model = makeModel(twoIndexes)
+    const writeClipboardText = vi.fn(async (_text: string) => ({ ok: true as const, value: undefined }))
+    const model = makeModel([twoIndexes[0], { ...twoIndexes[1], database: '[ArchiveDB]' }])
     Object.assign(window, { varia: { parsePlan: vi.fn(async () => ({ ok: true, value: model })), writeClipboardText } })
     vi.stubGlobal('Worker', class {
       onmessage?: (event: { data: unknown }) => void
@@ -476,7 +509,10 @@ describe('PlanProperties & PlanViewer missing index UI actions and zero-shift po
     expect(popover.textContent).toContain('Inequality: OrderDate')
     expect(popover.textContent).toContain('Include: TotalAmount')
 
-    const copyBtn = Array.from(popover.querySelectorAll('button')).find(b => b.textContent === 'Copy Script')!
+    const action = (label: string) => Array.from(document.body.querySelectorAll<HTMLButtonElement>('.plan-missing-index-popover button')).find(b => b.textContent === label)!
+    const copyBtn = action('Copy Script')
+    await act(async () => copyBtn.click())
+    expect(writeClipboardText.mock.calls[0][0]).toContain('ON [SalesDB].[dbo].[Orders]')
     copyBtn.focus()
     expect(document.activeElement).toBe(copyBtn)
 
@@ -492,10 +528,19 @@ describe('PlanProperties & PlanViewer missing index UI actions and zero-shift po
     await act(async () => scriptBtn.click())
 
     expect(openQueryTab).toHaveBeenCalledWith(
-      expect.stringContaining('CREATE NONCLUSTERED INDEX [IX_Orders_CustomerId_OrderDate]'),
+      writeClipboardText.mock.calls[0][0],
       { connectionId: 'conn-42', database: 'SalesDB', title: 'IX_Orders_CustomerId_OrderDate.sql' }
     )
     expect(document.body.querySelector('.state-chip-popover.plan-missing-index-popover')).toBeNull()
+
+    await act(async () => chip.click())
+    await act(async () => action('Copy All').click())
+    const copiedBatch = writeClipboardText.mock.calls[1][0]
+    expect(copiedBatch).toContain('ON [SalesDB].[dbo].[Orders]')
+    expect(copiedBatch).toContain('ON [ArchiveDB].[dbo].[Orders]')
+    expect(copiedBatch).not.toMatch(/^\s*USE\s+/im)
+    await act(async () => action('Open All in Query').click())
+    expect(openQueryTab).toHaveBeenLastCalledWith(copiedBatch, { connectionId: 'conn-42', database: 'master', title: 'Missing Indexes.sql' })
   })
 
   it('threads connectionId, database, and openQueryTab through PlanDocument, EstimatedPlans, ResultPlans, and RetainedPlans', async () => {
@@ -531,7 +576,7 @@ describe('PlanProperties & PlanViewer missing index UI actions and zero-shift po
       root.render(createElement(WorkbenchProvider, {
         workbench: planWorkbench,
         children: createElement(EstimatedPlans, {
-          state: { requestId: 'est-1', mode: 'isolated', result: { database: 'AnalyticsDB', plans: [{ xml: '<ShowPlanXML/>', batchNumber: 1, iteration: 1 }] } },
+          state: { requestId: 'est-1', connectionId: 'c-live', mode: 'isolated', result: { database: 'AnalyticsDB', plans: [{ xml: '<ShowPlanXML/>', batchNumber: 1, iteration: 1 }] } },
           tabId: queryTab.id,
           visible: true,
           openQueryTab: openSpy
@@ -616,8 +661,8 @@ describe('PlanProperties & PlanViewer missing index UI actions and zero-shift po
     )
 
     openSpy.mockClear()
-    const planDoc = fixture.documents.openText({ name: 'Saved.sqlplan', text: '<ShowPlanXML/>', kind: 'sqlplan' })
     await act(async () => {
+      const planDoc = fixture.documents.openText({ name: 'Saved.sqlplan', text: '<ShowPlanXML/>', kind: 'sqlplan' })
       root.render(createElement(WorkbenchProvider, {
         workbench: planWorkbench,
         children: createElement(PlanDocument, { documentId: planDoc.id, source: false, onSource: () => {}, openQueryTab: openSpy })
@@ -633,9 +678,10 @@ describe('PlanProperties & PlanViewer missing index UI actions and zero-shift po
     )
   })
 
-  it('never falls back across provenance connections, never binds lost/disconnecting/BigQuery connections, and clears dead PlanDocument connections', async () => {
+  function setupPlanConnections() {
     const model = makeModel([twoIndexes[0]])
-    Object.assign(window, { varia: { parsePlan: vi.fn(async () => ({ ok: true, value: model })) } })
+    const parsePlan = vi.fn(async () => ({ ok: true, value: model }))
+    Object.assign(window, { varia: { parsePlan } })
     vi.stubGlobal('Worker', class {
       onmessage?: (event: { data: unknown }) => void
       postMessage(data: { id: number; statements: LayoutStatement[] }) {
@@ -664,6 +710,59 @@ describe('PlanProperties & PlanViewer missing index UI actions and zero-shift po
     fixture.connect({ ...connectionInfo('c-bq'), providerId: 'bigquery', server: 'bq-proj' })
     const queryTab = fixture.documents.create('Query.sql', 'SELECT 1', 'AnalyticsDB', 'c-orig')
 
+    return { fixture, planWorkbench, queryTab, parsePlan }
+  }
+
+  it('keeps the estimate target after switching servers and opens disconnected scripts without inheriting another live server', async () => {
+    const { fixture, planWorkbench, queryTab, parsePlan } = setupPlanConnections()
+    // The estimate has no explicit target database. Only its returned database is authoritative.
+    parsePlan.mockResolvedValueOnce({ ok: true, value: makeModel([{ ...twoIndexes[0], database: '' }]) })
+    fixture.api.estimatePlan.mockResolvedValueOnce({
+      ok: true, value: { database: 'EstimateDB', plans: [{ xml: '<ShowPlanXML/>', batchNumber: 1, iteration: 1 }] }
+    })
+    await fixture.queries.estimate(queryTab.id)
+    const state = fixture.queries.getSnapshot()[queryTab.id].estimated!
+    expect(state.connectionId).toBe('c-orig')
+    fixture.documents.update(queryTab.id, { connectionId: 'c-other', database: 'OtherDB' })
+    const openScript = async () => {
+      await act(async () => { fixture.documents.activate(queryTab.id) })
+      expect(fixture.documents.active?.connectionId).toBe('c-other')
+      await act(async () => { canvasMocks.observeViewer?.(true); canvasMocks.observeCanvas?.(true) })
+      await act(async () => host.querySelector<HTMLButtonElement>('button.plan-missing-index-chip')!.click())
+      const script = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.plan-missing-index-popover button'))
+        .find(button => button.textContent === 'Script Missing Index…')!
+      await act(async () => script.click())
+      const tab = fixture.documents.active!
+      expect(tab.name).toBe('IX_Orders_CustomerId_OrderDate.sql')
+      return tab
+    }
+
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: planWorkbench,
+        children: createElement(EstimatedPlans, { state, tabId: queryTab.id, visible: true })
+      }))
+    })
+    expect(await openScript()).toMatchObject({ connectionId: 'c-orig', database: 'EstimateDB' })
+    await act(async () => { fixture.connections.remove('c-orig') })
+    const disconnected = await openScript()
+    expect(disconnected.connectionId).toBeUndefined()
+    expect(disconnected.database).toBe('EstimateDB')
+
+    await act(async () => {
+      const planDoc = fixture.documents.openText({ name: 'Saved.sqlplan', text: '<ShowPlanXML/>', kind: 'sqlplan' })
+      root.render(createElement(WorkbenchProvider, {
+        workbench: planWorkbench,
+        children: createElement(PlanDocument, { documentId: planDoc.id, source: false, onSource: () => {} })
+      }))
+    })
+    const saved = await openScript()
+    expect(saved.connectionId).toBeUndefined()
+    expect(saved.database).toBe('SalesDB')
+  })
+
+  it('never falls back across provenance connections, never binds lost/disconnecting/BigQuery connections, and clears dead PlanDocument connections', async () => {
+    const { fixture, planWorkbench, queryTab } = setupPlanConnections()
     // Record provenance for q-switch on c-orig, then move the tab to c-other and remove c-orig.
     const provenanceSnap = { [queryTab.id]: { provenance: { queryId: 'q-switch', connectionId: 'c-orig', generation: 1, database: 'AnalyticsDB' } } }
     const provenanceStore = {

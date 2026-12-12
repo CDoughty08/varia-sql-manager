@@ -39,6 +39,20 @@ describe('session prompts', () => {
       expect(prompt.buttons[prompt.defaultId].answer).toBe(prompt.title === 'Uncommitted transactions' && !tabs.some(tab => tab.running) && action !== 'disconnect' ? 'commit' : 'cancel')
     })
   }
+  it.each(sessionActions)('%s offers only Roll Back or Cancel for Read-Only transactions, with Cancel as default', action => {
+    const locked = { ...unchecked('orders.sql'), readOnlyLock: true as const }
+    const request = sessionPromptRequestSchema.parse({ action, tabs: [locked] })
+    const prompt = sessionPrompt(request)!
+    expect(prompt.buttons).toEqual([{ label: 'Roll Back', answer: 'rollback' }, { label: 'Cancel', answer: 'cancel' }])
+    expect([prompt.defaultId, prompt.cancelId]).toEqual([1, 1])
+    expect(prompt.message).toContain('roll back')
+    expect(prompt.detail).toContain('orders.sql (not checked)')
+    expect(prompt.detail).toContain('unlock')
+    expect(prompt.detail).not.toContain('Yes commits')
+    // Even a mixed request cannot offer a commit that applies to the locked transaction.
+    expect(answers(action, [open('other.sql'), locked])).toEqual(['Roll Back=rollback', 'Cancel=cancel'])
+    expect(sessionPromptRequestSchema.safeParse({ action, tabs: [{ ...locked, readOnlyLock: 'true' }] }).success).toBe(false)
+  })
   it('asks SSMS\'s question, naming the queries and what is about to happen', () => {
     expect(sessionPrompt({ action: 'close', tabs: [open('Orders.sql')] })).toEqual({
       title: 'Uncommitted transactions', message: 'There are uncommitted transactions. Do you wish to commit these transactions before closing the window?',

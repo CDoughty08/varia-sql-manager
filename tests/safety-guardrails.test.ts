@@ -124,6 +124,20 @@ describe('Environment-aware safety policies & presets', () => {
     }
   })
 
+  it('keeps destructive statements in a GO n batch eligible for Staging and typed Production confirmation', () => {
+    const settings = defaultSafetySettings()
+    const repeat = makeStatement({ category: 'unparsed', kind: 'GO 2', readOnlyAllowed: false, summary: 'Batch repetition' })
+    const truncate = makeStatement({
+      category: 'destructiveDdl', kind: 'TRUNCATE TABLE', readOnlyAllowed: false, summary: 'TRUNCATE TABLE dbo.Orders'
+    })
+    const batch = [repeat, truncate]
+
+    expect(filterFlaggedStatements(batch, resolveSafetyPolicy('Staging', settings), true)).toEqual([truncate])
+    const production = filterFlaggedStatements(batch, resolveSafetyPolicy('Production', settings), true)
+    expect(production).toEqual(batch)
+    expect(requiresTypedConfirmationTarget(production, 'Production', true)).toBe(true)
+  })
+
   it('supports custom per-environment overrides and respects temp object exemptions', () => {
     const settings: SafetyPolicySettings = {
       ...defaultSafetySettings(),
@@ -435,6 +449,7 @@ describe('Read-Only Lock, SafetyGuardService, and multi-target evaluation', () =
       environment: 'Production',
       options: { server: 'prod-sql', database: 'AppDb', authentication: 'sql' as const, trustServerCertificate: false }
     }
+    let locked = false
     const baseDeps = (classifySafety: () => Promise<unknown>) => {
       const safetyPrompts = new SafetyPromptService()
       const askSpy = vi.spyOn(safetyPrompts, 'ask').mockResolvedValue(false)
@@ -448,6 +463,7 @@ describe('Read-Only Lock, SafetyGuardService, and multi-target evaluation', () =
             dirty: false,
             savedVersionId: 1,
             multiMode: 'same',
+            readOnlyLock: locked,
             multiTargets: [{ targetKey: 't1', connectionId: prodConn.id, provider: 'sqlserver', database: 'AppDb', enabled: true }]
           } as never),
           getExecuteText: () => ({ sql: 'SELECT * FROM', startLine: 1, startColumn: 1 }),
@@ -484,6 +500,26 @@ describe('Read-Only Lock, SafetyGuardService, and multi-target evaluation', () =
     expect(synErr.askSpy.mock.calls[0]![0].groups[0]?.statements[0]?.category).toBe('unparsed')
     expect(synErr.executeMulti).not.toHaveBeenCalled()
     synErr.safetyPrompts.dispose()
+
+    // A newly locked tab must not dispatch the unlocked request captured before classification.
+    const drift = baseDeps(async () => {
+      await Promise.resolve()
+      locked = true
+      return { ok: true, value: { dialect: 'sqlserver', statements: [], hasSyntaxErrors: false, readOnlySafe: true } }
+    })
+    expect(await executeMultiTab('tab-1', drift.deps)).toEqual({ status: 'cancelled' })
+    expect(drift.executeMulti).not.toHaveBeenCalled()
+    expect(drift.deps.notify).toHaveBeenCalledWith(expect.stringContaining('Read-Only lock changed'), 'warning')
+    drift.safetyPrompts.dispose()
+
+    const unlocked = baseDeps(async () => {
+      locked = false
+      return { ok: true, value: { dialect: 'sqlserver', statements: [], hasSyntaxErrors: true, readOnlySafe: false } }
+    })
+    expect(await executeMultiTab('tab-1', unlocked.deps)).toEqual({ status: 'cancelled' })
+    expect(unlocked.executeMulti).not.toHaveBeenCalled()
+    expect(unlocked.deps.notify).toHaveBeenCalledWith(expect.stringContaining('Read-Only lock changed'), 'warning')
+    unlocked.safetyPrompts.dispose()
   })
 
   it('persists, keeps, and explicitly clears connection readOnly across stores, settle, and applySavedDetails', async () => {

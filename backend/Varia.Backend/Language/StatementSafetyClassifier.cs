@@ -116,7 +116,7 @@ internal static class StatementSafetyClassifier
                 var msg = $"Batch repetition (GO {batch.RepeatCount.ToString(CultureInfo.InvariantCulture)}) cannot be statically verified.";
                 results.Add(new ClassifiedStatement("unparsed", $"GO {batch.RepeatCount}", batchFirstLine, 1, batchFirstLine, 1, batchNumber,
                     TempOnly: false, ReadOnlyAllowed: false, Summary: msg, ReadOnlyReason: $"Batch repetition (GO {batch.RepeatCount}) is not allowed in Read-Only mode."));
-                continue;
+                // Inspect the body once so repetition does not hide destructive statements from prompt policies.
             }
 
             if (batch.Sql.Length > ResultNames.MaxParseChars)
@@ -239,12 +239,42 @@ internal static class StatementSafetyClassifier
             return;
         }
 
-        results.Add(ClassifyAtomicTsqlStatement(stmt, batchFirstLine, batchNumber, allowDeclareInReadOnly, startLine, startCol, endLine, endCol, subtreeViolations));
+        // A remote source must not hide a permanent SELECT INTO from destructive-DDL-only policies.
+        if (stmt is SelectStatement { Into: { } into })
+        {
+            var target = FormatSchemaObject(into);
+            var isLocalTemp = IsLocalTempName(target);
+            if (!isLocalTemp || subtreeViolations.Count == 0)
+            {
+                results.Add(new ClassifiedStatement("destructiveDdl", "SELECT ... INTO", startLine, startCol, endLine, endCol, batchNumber,
+                    TempOnly: isLocalTemp, ReadOnlyAllowed: false,
+                    Summary: $"SELECT ... INTO {target}", TargetName: target,
+                    ReadOnlyReason: "SELECT ... INTO creates a table and is not allowed in Read-Only mode."));
+            }
+            if (subtreeViolations.Count == 0) return;
+        }
+
+        results.Add(ClassifyAtomicTsqlStatement(stmt, batchNumber, allowDeclareInReadOnly, startLine, startCol, endLine, endCol, subtreeViolations));
+        if (subtreeViolations.Any(v => v.Keyword == "DML_TABLE_SOURCE"))
+            stmt.Accept(new ComposedWriteVisitor(batchFirstLine, batchNumber, allowDeclareInReadOnly, results));
+    }
+
+    // INSERT ... SELECT FROM (DELETE ... OUTPUT ...) writes both tables. Classify the source independently
+    // so a scoped INSERT cannot conceal an unscoped DELETE, UPDATE or MERGE.
+    private sealed class ComposedWriteVisitor(
+        int batchFirstLine, int batchNumber, bool allowDeclareInReadOnly, List<ClassifiedStatement> results) : TSqlFragmentVisitor
+    {
+        public override void Visit(DataModificationTableReference node)
+        {
+            if (node.DataModificationSpecification is not { } source) return;
+            var (startLine, startCol, endLine, endCol) = SpanOf(source, batchFirstLine);
+            results.Add(ClassifyAtomicTsqlStatement(source, batchNumber, allowDeclareInReadOnly, startLine, startCol, endLine, endCol,
+                ReadOnlySqlValidator.InspectSubtree(source, batchFirstLine)));
+        }
     }
 
     private static ClassifiedStatement ClassifyAtomicTsqlStatement(
-        TSqlStatement stmt,
-        int batchFirstLine,
+        TSqlFragment stmt,
         int batchNumber,
         bool allowDeclareInReadOnly,
         int startLine,
@@ -255,28 +285,6 @@ internal static class StatementSafetyClassifier
     {
         if (stmt is SelectStatement select)
         {
-            if (select.Into is not null)
-            {
-                var intoTarget = FormatSchemaObject(select.Into);
-                if (subtreeViolations.Count > 0)
-                {
-                    var first = subtreeViolations[0];
-                    var cat = IsDynamicKeyword(first.Keyword) ? "dynamicSql" : "otherWrite";
-                    return new ClassifiedStatement(cat, first.Keyword, startLine, startCol, endLine, endCol, batchNumber,
-                        TempOnly: false, ReadOnlyAllowed: false,
-                        Summary: first.Message,
-                        TargetName: string.IsNullOrEmpty(intoTarget) ? null : intoTarget,
-                        ReadOnlyReason: first.Message);
-                }
-
-                var isLocalTemp = IsLocalTempName(intoTarget);
-                return new ClassifiedStatement("destructiveDdl", "SELECT ... INTO", startLine, startCol, endLine, endCol, batchNumber,
-                    TempOnly: isLocalTemp, ReadOnlyAllowed: false,
-                    Summary: $"SELECT ... INTO {intoTarget}",
-                    TargetName: intoTarget,
-                    ReadOnlyReason: "SELECT ... INTO creates a table and is not allowed in Read-Only mode.");
-            }
-
             if (subtreeViolations.Count > 0)
             {
                 var first = subtreeViolations[0];
@@ -284,6 +292,7 @@ internal static class StatementSafetyClassifier
                 return new ClassifiedStatement(cat, first.Keyword, startLine, startCol, endLine, endCol, batchNumber,
                     TempOnly: false, ReadOnlyAllowed: false,
                     Summary: first.Message,
+                    TargetName: select.Into is null ? null : FormatSchemaObject(select.Into),
                     ReadOnlyReason: first.Message);
             }
 
@@ -402,7 +411,15 @@ internal static class StatementSafetyClassifier
                 ReadOnlyReason: reason);
         }
 
-        if (stmt is DeleteStatement del && del.DeleteSpecification is { } delSpec)
+        var modification = stmt switch
+        {
+            DeleteStatement del => del.DeleteSpecification,
+            UpdateStatement upd => upd.UpdateSpecification,
+            MergeStatement merge => merge.MergeSpecification,
+            InsertStatement ins => ins.InsertSpecification,
+            _ => stmt as DataModificationSpecification
+        };
+        if (modification is DeleteSpecification delSpec)
         {
             var (targetName, isTemp) = ResolveTarget(delSpec.Target, delSpec.FromClause);
             var (outputTarget, outputTempOnly) = ResolveOutputIntoTarget(delSpec.OutputIntoClause);
@@ -425,7 +442,7 @@ internal static class StatementSafetyClassifier
                 ReadOnlyReason: "DELETE is not allowed in Read-Only mode.");
         }
 
-        if (stmt is UpdateStatement upd && upd.UpdateSpecification is { } updSpec)
+        if (modification is UpdateSpecification updSpec)
         {
             var (targetName, isTemp) = ResolveTarget(updSpec.Target, updSpec.FromClause);
             var (outputTarget, outputTempOnly) = ResolveOutputIntoTarget(updSpec.OutputIntoClause);
@@ -448,7 +465,7 @@ internal static class StatementSafetyClassifier
                 ReadOnlyReason: "UPDATE is not allowed in Read-Only mode.");
         }
 
-        if (stmt is MergeStatement merge && merge.MergeSpecification is { } mergeSpec)
+        if (modification is MergeSpecification mergeSpec)
         {
             var (targetName, isTemp) = ResolveTarget(mergeSpec.Target, null);
             var (outputTarget, outputTempOnly) = ResolveOutputIntoTarget(mergeSpec.OutputIntoClause);
@@ -474,20 +491,23 @@ internal static class StatementSafetyClassifier
                 ReadOnlyReason: "MERGE is not allowed in Read-Only mode.");
         }
 
-        if (stmt is InsertStatement ins && ins.InsertSpecification is { } insSpec)
+        if (modification is InsertSpecification insSpec)
         {
             var (targetName, isTemp) = ResolveTarget(insSpec.Target, null);
             var (outputTarget, outputTempOnly) = ResolveOutputIntoTarget(insSpec.OutputIntoClause);
-            var hasDynamic = HasDynamicSubtreeViolation(subtreeViolations);
-            var hasExtraSubtree = HasExtraSubtreeViolation(subtreeViolations);
+            // INSERT ... EXEC can run arbitrary SQL even when its rows are captured in a local temp table.
+            var executesSql = insSpec.InsertSource is ExecuteInsertSource;
+            var hasDynamic = executesSql || HasDynamicSubtreeViolation(subtreeViolations);
+            var hasExtraSubtree = executesSql || HasExtraSubtreeViolation(subtreeViolations);
             var cat = hasDynamic ? "dynamicSql" : "dmlScoped";
-            var kind = hasDynamic ? "INSERT (dynamic/remote)" : "INSERT";
+            var kind = executesSql ? "INSERT ... EXEC" : hasDynamic ? "INSERT (dynamic/remote)" : "INSERT";
             var effectiveTarget = !outputTempOnly && !string.IsNullOrEmpty(outputTarget)
                 ? (string.IsNullOrEmpty(targetName) ? outputTarget : $"{targetName} -> {outputTarget}")
                 : targetName;
             return new ClassifiedStatement(cat, kind, startLine, startCol, endLine, endCol, batchNumber,
                 TempOnly: isTemp && outputTempOnly && !hasExtraSubtree, ReadOnlyAllowed: false,
-                Summary: effectiveTarget is null ? "INSERT statement" : $"INSERT INTO {effectiveTarget}",
+                Summary: executesSql ? $"INSERT INTO {effectiveTarget ?? "table"} EXEC"
+                    : effectiveTarget is null ? "INSERT statement" : $"INSERT INTO {effectiveTarget}",
                 TargetName: effectiveTarget,
                 ReadOnlyReason: "INSERT is not allowed in Read-Only mode.");
         }
@@ -907,7 +927,7 @@ internal static class StatementSafetyClassifier
         return "DROP";
     }
 
-    private static string FormatStatementType(TSqlStatement stmt)
+    private static string FormatStatementType(TSqlFragment stmt)
     {
         var name = stmt.GetType().Name;
         if (name.EndsWith("Statement", StringComparison.Ordinal))

@@ -1040,8 +1040,8 @@ is an open transaction; `checked: false`, a read not done in time, or a failure 
 `TOO_MANY_REQUESTS`, is `unchecked`. A BigQuery tab's state is the backend's tracked transaction, read with no request to
 BigQuery. After a `SESSION_LOST` read the query's next run first says it runs in a new SQL session
 and that its previous transaction was rolled back, unless the query moves to another connection or disconnects first. It sends main `varia:confirm-sessions { action, tabs }` (`action`: `close`, `closeAll`,
-`changeConnection`, `disconnectQuery`, `disconnect`, `disconnectAll`, `exit` or `switchLocation`; ≤ 1,024 tabs `{ name ≤
-512, transactions, running, unchecked?, provider?, job? }`, only those with an open or unchecked transaction, a running
+`changeConnection`, `disconnectQuery`, `disconnect`, `disconnectAll`, `exit`, `freshMode` or `switchLocation`; ≤ 1,024 tabs `{ name ≤
+512, transactions, running, unchecked?, readOnlyLock?, provider?, job? }`, only those with an open or unchecked transaction, a running
 script or a BigQuery job). `provider` (`sqlserver` or `bigquery`) picks the "not checked" note's causes. `job` (BigQuery
 only: `{ elapsedMs, estimateBytes?, detached?, unattached?, jobIds? ≤ 8, moreJobIds? }`) asks about the tab's job instead of its transaction, and
 the answer may be `leave` ([The prompt](bigquery.md#re-attaching-to-jobs)); a box that would ask only about jobs is
@@ -1053,14 +1053,16 @@ dataset in another location first sends `location: { dataset, from, to }` with t
 to …?" (Switch or Don't Switch). Main composes the box (`src/shared/sessions.ts`) in its dialog queue; a crashed page
 gets Cancel.
 
-- Open transactions ask SSMS's "There are uncommitted transactions. Do you wish to commit these transactions before
+- Locked tabs with open or unchecked transactions have a separate prompt with **Roll Back** and **Cancel**
+  (default). To commit, cancel the close and unlock the tab. No session ends or query is cancelled until all session prompts are answered.
+- Other open transactions ask SSMS's "There are uncommitted transactions. Do you wish to commit these transactions before
   closing the window?" (or before changing the connection, disconnecting, disconnecting the server, closing Varia SQL
   Manager), **Yes** (commit, default), **No** (roll back), **Cancel** (Escape); unread ones say "There may be
   uncommitted transactions" and are listed as "not checked". Several queries are asked about once, listing up to 10 by
   name with their nesting.
 - Running queries are asked first, in a box of their own, **Cancel Query and Close** or **Keep Running** (default and
-  Escape); the open transactions go in a second request only after Cancel Query and Close, and nothing is cancelled
-  until both are answered. A running query is cancelled (up to 15 s), never committed. (A request mixing both lists the
+  Escape); transaction prompts follow only after Cancel Query and Close. Nothing is cancelled
+  until all prompts are answered. A running query is cancelled (up to 15 s), never committed. (A request mixing both lists the
   running queries under "Still executing" and defaults to Cancel.) Then `query.session.close` runs with the chosen
   `transaction`; a failed commit stops the flow. Close All and Disconnect All Queries leave running queries alone; one
   that finished after the prompt opened is read then, and if it may hold a transaction it stays open and is reported. A
@@ -1939,10 +1941,10 @@ The column profile panel and the row-size bar use `results.profile`, which answe
 
 ## Selection summary
 
-The live selection summary bar (`SelectionSummaryBar.tsx`) computes metrics on cached worker pages (`worker-core.ts`) when at most 2,000 cells are selected, and sends **`results.selectionStats`** (`Results/SelectionStats.cs`) for larger or uncached selections.
+The live selection summary bar (`SelectionSummaryBar.tsx`) computes metrics on cached worker pages (`worker-core.ts`) for up to 2,000 cells. It sends **`results.selectionStats`** (`Results/SelectionStats.cs`) for larger or uncached selections and SQL Server float or real columns, whose exact values stay in the backend.
 
 - **`results.selectionStats { resultId, parts: 1 – 64, viewId?, rotated?, maxScanCells? }`** answers `{ cells, scannedCells, nonNull, distinct, distinctExact, numericCount, sum?, avg?, min?, max?, nonFinite?, partial, timedOut? }`. Parts are swept into non-overlapping row slabs (so overlapping Ctrl-selections never double-count) and exclude hidden suffix columns (`ResultTextWriter.Hidden`).
-- **Exact numeric & distinct bounds.** Exact integers and decimals use arbitrary-precision scaled `BigInteger` (matching `BigInt` in `selection-stats-math.ts`), `avg` rounds to at most 6 fractional digits trimmed, float `NaN`/`±Inf` count in `nonFinite` without corrupting `sum`/`avg`/`min`/`max`, and `distinct` uses bounded LOB digests (4,096 bytes) exact up to 16,384 before switching to HyperLogLog (`distinctExact: false`).
+- **Exact numeric & distinct bounds.** Exact integers and decimals use arbitrary-precision scaled `BigInteger` (matching `BigInt` in `selection-stats-math.ts`), `avg` rounds to at most 6 fractional digits trimmed, float `NaN`/`±Inf` count in `nonFinite` without corrupting `sum`/`avg`/`min`/`max`, and an overflowing sum marks the result partial and omits `sum` and `avg`. Distinct counts are estimates when a value was truncated or sampled (4,096-byte prefix limit) or the number of distinct hashes exceeds 16,384 and the backend switches to HyperLogLog.
 - **Budget & windowed results.** Working memory is reserved via `store.TryReserveWork` and `WorkSteps` (`TOO_LARGE` when tight), scans honor a 500 ms budget (`partial: true, timedOut: true`) and cancellation, and windowed BigQuery `RemoteResult` sets are refused with `REMOTE_RESULT` before touching blocks.
 
 ## Distinct values

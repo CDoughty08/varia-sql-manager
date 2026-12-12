@@ -94,9 +94,26 @@ describe('Selection summary fast path & math parity', () => {
     })
   })
 
+  it('marks sampled distinct counts and overflowing floating point totals as incomplete', () => {
+    const acc = new SelectionStatsAccumulator(4)
+    for (const suffix of ['a', 'b']) acc.addLocalCell('x'.repeat(4096) + suffix, 'none')
+    for (let i = 0; i < 2; i++) acc.addLocalCell('1e308', 'float')
+    const stats = acc.result()
+    expect(stats).toMatchObject({ distinctExact: false, partial: true, min: '1e+308', max: '1e+308' })
+    expect(stats.sum).toBeUndefined()
+    expect(stats.avg).toBeUndefined()
+  })
+
+  it.each(['float', 'real'])('asks the backend for exact %s values even with cached display text', dataType => {
+    const { core, sent, key } = workerWithCachedPages(11, ['text'], [{ firstRow: 0, rows: [['1'], ['1']] }])
+    core.handle({ type: 'selectionStats', id: 9, key, columns: [{ dataType, sortKind: 'float' }], rowsAvailable: 2,
+      parts: [{ rows: [[0, 1]], columns: [[0, 0]] }] })
+    expect(sent).toMatchObject([{ t: 'selectionStats' }])
+  })
+
   it('handles NaN/±Infinity, huge LOB digests, and < 2 ms 2,000-cell fast path vs > 2,000 backend dispatch + cancel', () => {
     const columns: ResultColumn[] = [
-      { name: 'f', dataType: 'float', sortKind: 'float', wire: 'text', nullable: true },
+      { name: 'f', dataType: 'float64', sortKind: 'float', wire: 'text', nullable: true },
       { name: 'lob', dataType: 'nvarchar(max)', sortKind: 'text', wire: 'text', nullable: true }
     ]
     const lobA = 'x'.repeat(5_000)
@@ -122,7 +139,7 @@ describe('Selection summary fast path & math parity', () => {
     expect(mixed.avg).toBe('1.5')
     // NaN, Infinity, -Infinity, 1.5, lobA, lobB => 6 distinct
     expect(mixed.distinct).toBe(6)
-    expect(mixed.distinctExact).toBe(true)
+    expect(mixed.distinctExact).toBe(false)
 
     // 2,000 cells (1,000 rows x 2 cols) fast path runs in-worker with zero port roundtrips (best of 3 avoids single CI preemption jitter)
     let bestElapsedMs = Number.POSITIVE_INFINITY
@@ -172,7 +189,7 @@ describe('Selection summary fast path & math parity', () => {
 
     // Case-insensitive NaN / INF / +inf / -inf / Infinity / -Infinity normalize identically in fast path
     const columns: ResultColumn[] = [
-      { name: 'f', dataType: 'float', wire: 'text', nullable: true },
+      { name: 'f', dataType: 'FLOAT64', wire: 'text', nullable: true },
       { name: 's', dataType: 'varchar(20)', wire: 'text', nullable: true }
     ]
     const rows: PageCell[][] = [
@@ -213,6 +230,18 @@ describe('SelectionSummaryBar UI & LocalGrid integration', () => {
     expect(idleMarkup).toContain('rg-selection-bar')
     expect(idleMarkup).toContain('Select cells for summary')
     expect(idleMarkup).toContain('aria-label="Selection summary for Result 1"')
+
+    const overflow = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench,
+      children: createElement(SelectionSummaryBar, { state: { kind: 'ready', stats: {
+        cells: 2, scannedCells: 2, nonNull: 2, distinct: 1, distinctExact: true,
+        numericCount: 2, min: '1e+308', max: '1e+308', partial: true
+      } } })
+    }))
+    expect(overflow).toContain('Min: 1e+308')
+    expect(overflow).toContain('Max: 1e+308')
+    expect(overflow).toContain('calculation range')
+    expect(overflow).not.toContain('Sum: 0')
 
     // Windowed BigQuery state
     const winMarkup = renderToStaticMarkup(createElement(WorkbenchProvider, {

@@ -565,15 +565,33 @@ internal sealed class ResultTextWriter
         Write("("u8);
     }
 
+    // Float pages can have identical display text for distinct values. Keep machine-readable literals round-trippable.
+    private bool WriteExactNumber(IBufferWriter<byte> destination, in PageView page, int row, int column)
+    {
+        if (!page.TryExact(column, row, out var exact) || !double.IsFinite(exact)) return false;
+        Span<byte> formatted = stackalloc byte[32];
+        var ok = columns[column].DataType.Equals("real", StringComparison.OrdinalIgnoreCase) && (float)exact == exact
+            ? System.Buffers.Text.Utf8Formatter.TryFormat((float)exact, formatted, out var written)
+            : System.Buffers.Text.Utf8Formatter.TryFormat(exact, formatted, out written);
+        if (!ok || !IsJsonNumber(formatted[..written])) return false;
+        WriteTo(destination, formatted[..written]);
+        return true;
+    }
+
+    private void WriteSqlCell(IBufferWriter<byte> destination, in PageView page, int row, int column)
+    {
+        if (kinds[column] == ValueKind.Number && WriteExactNumber(destination, page, row, column)) return;
+        WriteSqlValue(destination, page.Span(column, row), kinds[column], temporals[column]);
+    }
+
     private void EmitSqlInValue(in PageView page, int row, int column)
     {
         if (page.IsNull(column, row)) { NullsOmitted++; return; }
         if (page.IsTruncated(column, row)) TruncatedCells++;
-        var value = page.Span(column, row);
         if (seenInValues is not null && sqlInScratch is not null)
         {
             sqlInScratch.Clear();
-            WriteSqlValue(sqlInScratch, value, kinds[column], temporals[column]);
+            WriteSqlCell(sqlInScratch, page, row, column);
             var key = Encoding.UTF8.GetString(sqlInScratch.WrittenSpan);
             if (!seenInValues.Add(key)) return;
             Write(sqlInCount == 0 ? "IN ("u8 : ", "u8);
@@ -582,7 +600,7 @@ internal sealed class ResultTextWriter
         else
         {
             Write(sqlInCount == 0 ? "IN ("u8 : ", "u8);
-            WriteSqlValue(output, value, kinds[column], temporals[column]);
+            WriteSqlCell(output, page, row, column);
         }
         sqlInCount++;
     }
@@ -598,12 +616,12 @@ internal sealed class ResultTextWriter
             return;
         }
         if (page.IsTruncated(column, row)) TruncatedCells++;
-        var value = page.Span(column, row);
         if (options.Format == TextFormat.SqlInsert)
         {
-            WriteSqlValue(output, value, kinds[column], temporals[column]);
+            WriteSqlCell(output, page, row, column);
             return;
         }
+        var value = page.Span(column, row);
         if (options.Format == TextFormat.Markdown)
         {
             if (kinds[column] == ValueKind.Binary)
@@ -626,18 +644,7 @@ internal sealed class ResultTextWriter
                 if (options.Format == TextFormat.Json) Write("\""u8);
                 return;
             case ValueKind.Number when typed && options.Format == TextFormat.Json:
-                if (page.TryExact(column, row, out var exact) && double.IsFinite(exact))
-                {
-                    Span<byte> formatted = stackalloc byte[32];
-                    var formattedOk = columns[column].DataType.Equals("real", StringComparison.OrdinalIgnoreCase) && (float)exact == exact
-                        ? System.Buffers.Text.Utf8Formatter.TryFormat((float)exact, formatted, out var written)
-                        : System.Buffers.Text.Utf8Formatter.TryFormat(exact, formatted, out written);
-                    if (formattedOk && IsJsonNumber(formatted[..written]))
-                    {
-                        Write(formatted[..written]);
-                        return;
-                    }
-                }
+                if (WriteExactNumber(output, page, row, column)) return;
                 if (IsJsonNumber(value) && KeepsValue(value))
                 {
                     Write(value);

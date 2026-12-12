@@ -26,7 +26,7 @@ internal static class SelectionStats
 
     internal sealed class SelectionStatsTooLargeException() : Exception("There is not enough result memory to summarize this selection.");
 
-    private enum NumericKind : byte { None, Exact, Float }
+    private enum NumericKind : byte { None, Exact, Float, Real }
 
     private static BigInteger[] BuildPowers()
     {
@@ -133,14 +133,15 @@ internal static class SelectionStats
     private static NumericKind ClassifyNumeric(ResultColumn col)
     {
         if (col.SortKind is ColumnTypes.Integer or ColumnTypes.Decimal) return NumericKind.Exact;
-        if (col.SortKind == ColumnTypes.Float) return NumericKind.Float;
+        if (col.SortKind == ColumnTypes.Float) return ColumnTypes.BaseName(col.DataType) == "real" ? NumericKind.Real : NumericKind.Float;
         if (col.SortKind is not null) return NumericKind.None;
         var baseName = ColumnTypes.BaseName(col.DataType);
         return baseName switch
         {
             "tinyint" or "smallint" or "int" or "bigint" or "int64" or "integer"
                 or "decimal" or "numeric" or "money" or "smallmoney" or "bignumeric" or "bigdecimal" => NumericKind.Exact,
-            "real" or "float" or "float64" => NumericKind.Float,
+            "real" => NumericKind.Real,
+            "float" or "float64" => NumericKind.Float,
             _ => NumericKind.None
         };
     }
@@ -410,6 +411,7 @@ internal static class SelectionStats
         private double floatMax;
 
         private HashSet<ulong>? exactDistinct = [];
+        private bool sampled;
         private byte[]? registers;
 
         public void AddCell(PageView view, int col, int row, NumericKind numKind, bool textCol)
@@ -417,12 +419,13 @@ internal static class SelectionStats
             ScannedCells++;
             if (view.IsNull(col, row) || view.IsError(col, row)) return;
             NonNull++;
-            if (view.IsTruncated(col, row)) Partial = true;
+            if (view.IsTruncated(col, row)) Partial = sampled = true;
 
             var wire = view.Wire(col);
             var span = view.Span(col, row);
 
-            // Distinct hashing with bounded LOB digest.
+            // Prefix digests can collide for same-length values with different suffixes.
+            if (span.Length > DigestMaxBytes) sampled = true;
             if (wire == WireKind.Binary)
             {
                 AddDistinct(HashBounded(wire: 1, span, trimTrailingSpaces: false));
@@ -436,7 +439,7 @@ internal static class SelectionStats
                 AddDistinct(HashCanonicalDecimal(val, scale));
                 return;
             }
-            if (numKind == NumericKind.Float)
+            if (numKind is NumericKind.Float or NumericKind.Real)
             {
                 if (view.TryExact(col, row, out var d))
                 {
@@ -459,7 +462,11 @@ internal static class SelectionStats
                     AddDistinct(HashNonFinite(nfToken));
                     return;
                 }
-                if (double.TryParse(span, NumberStyles.Float, CultureInfo.InvariantCulture, out d) && double.IsFinite(d))
+                // REAL display text round-trips as a single, then widens to the same double as an exact entry.
+                if (numKind == NumericKind.Real)
+                    d = float.TryParse(span, NumberStyles.Float, CultureInfo.InvariantCulture, out var single) ? single : double.NaN;
+                else if (!double.TryParse(span, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) d = double.NaN;
+                if (double.IsFinite(d))
                 {
                     NumericCount++;
                     AddFloat(d);
@@ -580,10 +587,14 @@ internal static class SelectionStats
                         if (dMin < totalMin) totalMin = dMin;
                         if (dMax > totalMax) totalMax = dMax;
                     }
-                    sumText = FormatFloat(totalSum);
+                    if (double.IsFinite(totalSum))
+                    {
+                        sumText = FormatFloat(totalSum);
+                        avgText = FormatFloatAvg(totalSum / NumericCount);
+                    }
+                    else Partial = true;
                     minText = FormatFloat(totalMin);
                     maxText = FormatFloat(totalMax);
-                    avgText = FormatFloatAvg(totalSum / NumericCount);
                 }
             }
 
@@ -592,7 +603,7 @@ internal static class SelectionStats
                 ScannedCells: ScannedCells,
                 NonNull: NonNull,
                 Distinct: distinct,
-                DistinctExact: distinctExact,
+                DistinctExact: distinctExact && !sampled,
                 NumericCount: NumericCount,
                 Sum: sumText,
                 Avg: avgText,

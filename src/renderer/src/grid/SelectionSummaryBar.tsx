@@ -41,10 +41,14 @@ function buildMetrics(stats: ResultsSelectionStatsResult): MetricChip[] {
       title: `${stats.distinctExact ? 'Distinct' : 'Distinct (estimated)'}: ${stats.distinct} (click to copy)`
     }
   ]
-  if (stats.numericCount > 0 && stats.sum !== undefined && stats.avg !== undefined && stats.min !== undefined && stats.max !== undefined) {
+  if (stats.numericCount > 0 && stats.sum !== undefined && stats.avg !== undefined) {
     chips.push(
       { id: 'sum', label: 'Sum', display: formatSelectionNumericDisplay(stats.sum), raw: stats.sum, title: `Sum: ${stats.sum} (click to copy)` },
-      { id: 'avg', label: 'Avg', display: formatSelectionNumericDisplay(stats.avg), raw: stats.avg, title: `Avg: ${stats.avg} (click to copy)` },
+      { id: 'avg', label: 'Avg', display: formatSelectionNumericDisplay(stats.avg), raw: stats.avg, title: `Avg: ${stats.avg} (click to copy)` }
+    )
+  }
+  if (stats.numericCount > 0 && stats.min !== undefined && stats.max !== undefined) {
+    chips.push(
       { id: 'min', label: 'Min', display: formatSelectionNumericDisplay(stats.min), raw: stats.min, title: `Min: ${stats.min} (click to copy)` },
       { id: 'max', label: 'Max', display: formatSelectionNumericDisplay(stats.max), raw: stats.max, title: `Max: ${stats.max} (click to copy)` }
     )
@@ -100,7 +104,7 @@ const SelectionSummaryBar = memo(function SelectionSummaryBar({ state, label }: 
       {state.kind === 'error' && <span className="rg-selection-hint" title={state.message}>Summary unavailable</span>}
       {state.kind === 'loading' && !shownStats && <span className="rg-selection-hint">Summarizing selection…</span>}
       {shownStats && (shownStats.partial || state.kind === 'loading') && (
-        <span className="rg-selection-note" title={shownStats.timedOut ? 'Stopped at 500 ms summary budget' : shownStats.scannedCells < shownStats.cells ? `Scanned ${formatCount(shownStats.scannedCells)} of ${formatCount(shownStats.cells)} cells` : 'Includes truncated cell values'}>
+        <span className="rg-selection-note" title={shownStats.timedOut ? 'Stopped at 500 ms summary budget' : shownStats.scannedCells < shownStats.cells ? `Scanned ${formatCount(shownStats.scannedCells)} of ${formatCount(shownStats.cells)} cells` : shownStats.numericCount > 0 && shownStats.sum === undefined ? 'The sum exceeds the calculation range, so the average is unavailable.' : 'Includes truncated cell values'}>
           {state.kind === 'loading' ? 'Updating…' : shownStats.timedOut ? 'Partial (500 ms cap)' : shownStats.scannedCells < shownStats.cells ? `Partial (${formatCount(shownStats.scannedCells)}/${formatCount(shownStats.cells)})` : 'Partial'}
         </span>
       )}

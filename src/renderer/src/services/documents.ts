@@ -1199,6 +1199,9 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
     if (this.get(id)?.multiMode) return undefined
     // A BigQuery job is left running (keepJob: the session is not aborted) or cancelled and waited for (cancelJob).
     const transaction: SessionEnd | undefined = entry === 'commit' || entry === 'leaveCommit' ? 'commit' : entry === 'rollback' || entry === 'leaveRollback' ? 'rollback' : undefined
+    // A save, another tab's close or a quit hook can run after the transaction prompt. Never change a commit to rollback.
+    if (transaction === 'commit' && this.get(id)?.readOnlyLock)
+      throw new Error('This tab is Read-Only. Roll back the transaction or unlock the tab to commit.')
     const params = { ...transaction ? { transaction } : {}, ...entry === 'leave' ? { keepJob: true as const } : entry === 'cancelJob' ? { cancelJob: true as const } : {},
       ...options.abortOnRefusedCommit === undefined ? {} : { abortOnRefusedCommit: options.abortOnRefusedCommit } }
     const result = Object.keys(params).length ? await this.api.closeQuerySession(id, params) : await this.api.closeQuerySession(id)

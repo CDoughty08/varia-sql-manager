@@ -585,8 +585,9 @@ stay plain messages.
 
 ## Live selection summary bar
 
-Mounted result grids and full-panel local grids keep a permanent 24 px footer strip (`Select cells for summary` when at most one cell is selected) so selecting cells never shifts the grid height:
+Result grids with rows and full-panel local grids reserve a 24 px footer so selecting cells keeps the grid height stable.
 
 - **Live metrics:** Selecting two or more cells displays right-aligned chips for **Cells**, **Non-NULL**, and **Distinct**, plus **Sum**, **Avg**, **Min**, and **Max** when numeric cells are included (plus **Non-finite** if `NaN` or `±Infinity` values are present).
-- **Exact precision & fast path:** Selections up to 2,000 cells on cached worker pages compute instantly in the results worker using exact `BigInt` scaled decimal arithmetic; larger selections run cancellably in the backend with matching `BigInteger` precision within a 500 ms / 1,000,000-cell scan budget. Windowed BigQuery selections past cached pages display **Windowed**.
+- **Precision.** The worker summarizes up to 2,000 cached cells using exact decimal arithmetic. Larger or uncached selections and SQL Server float and real columns use the backend, with a 500 ms or 1,000,000-cell scan limit. Windowed BigQuery selections past cached pages display **Windowed**.
+- **Estimates.** A tilde marks an estimated distinct count, including when long values were sampled. If a floating-point sum overflows, the summary shows **Partial** and omits the sum and average.
 - **Click to copy:** Clicking any metric chip copies its exact raw value (no grouping commas) to the clipboard and shows a transient toast confirmation.

@@ -152,10 +152,10 @@ export function generateMissingIndexScript(
   const table = unquoteShowplanIdentifier(missingIndex.table) || 'Table'
   const { equalityColumns, inequalityColumns, includeColumns } = parseMissingIndexColumns(missingIndex)
   const indexName = buildMissingIndexName(missingIndex, options?.usedNames)
-  const targetObject = schema
-    ? `${quoteSqlIdentifier(schema)}.${quoteSqlIdentifier(table)}`
-    : quoteSqlIdentifier(table)
-  const displayTarget = [database, schema, table].filter(Boolean).join('.')
+  // One batch may span databases. Keep the schema position empty when Showplan omits it.
+  const targetParts = database ? [database, schema, table] : schema ? [schema, table] : [table]
+  const targetObject = targetParts.map(part => part ? quoteSqlIdentifier(part) : '').join('.')
+  const displayTarget = targetParts.join('.')
 
   const lines: string[] = [
     '-- Missing Index Suggestion (review against workload, existing indexes, and write overhead before creating)'
@@ -239,9 +239,9 @@ export function resolveMissingIndexBatchDatabase(
   entries: readonly Pick<MissingIndexScriptEntry, 'database'>[],
   fallbackDatabase?: string
 ): string | undefined {
-  const databases = [...new Set(entries.map(entry => entry.database).filter(Boolean))]
-  if (databases.length === 1) return databases[0]
-  return fallbackDatabase || undefined
+  // An unqualified suggestion needs the plan context, even if its siblings specify another database.
+  const database = entries[0]?.database
+  return database && entries.every(entry => entry.database === database) ? database : fallbackDatabase || undefined
 }
 
 export type PlanConnectionRecord = ConnectionAvailability & {

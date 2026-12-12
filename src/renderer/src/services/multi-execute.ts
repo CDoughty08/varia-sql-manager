@@ -568,13 +568,17 @@ function validateBeforeDispatch(
   expectedMode: 'same' | 'cross',
   targets: readonly ResolvedTarget[],
   deps: Pick<MultiExecuteDeps, 'documents' | 'connections' | 'targets' | 'queries' | 'settings' | 'optOut' | 'notify'>,
-  options: { readonly signal?: AbortSignal; readonly expectedProvider?: ProviderId; readonly capturedRevision?: number; readonly silent?: boolean } = {}
+  options: { readonly signal?: AbortSignal; readonly expectedProvider?: ProviderId; readonly expectedLock?: boolean; readonly capturedRevision?: number; readonly silent?: boolean } = {}
 ): DispatchValidation {
   if (options.signal?.aborted) return { ok: false, outcome: { status: 'cancelled' } }
   const current = deps.documents.get(tabId)
   if (!current || !isQueryDocument(current) || current.multiMode !== expectedMode) return { ok: false, outcome: { status: 'cancelled' } }
   const runningNonGated = deps.queries.isRunning(tabId) && !deps.queries.isGated?.(tabId)
   if (deps.documents.getSnapshot().busy || runningNonGated) return { ok: false, outcome: { status: 'refused', reason: 'busy' } }
+  if (options.expectedLock !== undefined && !!current.readOnlyLock !== options.expectedLock) {
+    if (!options.silent) deps.notify('Execution cancelled because the Read-Only lock changed. Review the query and try again.', 'warning')
+    return { ok: false, outcome: { status: 'cancelled' } }
+  }
   if (options.capturedRevision !== undefined && deps.documents.revision?.(tabId) !== options.capturedRevision) {
     if (!options.silent) deps.notify('Execution cancelled because the query text changed before dispatch. Review the query and try again.', 'warning')
     return { ok: false, outcome: { status: 'refused', reason: 'sqlChanged' } }
@@ -652,10 +656,11 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
     return { status: 'refused', reason: 'emptySql' }
   }
 
+  const validation = { signal, expectedProvider: provider, expectedLock: !!document.readOnlyLock, capturedRevision }
   // Refresh saved BigQuery per-connection cost preferences before checking thresholds or opening the dialog.
   if (provider === 'bigquery') {
     await refreshBigQueryOptOut(engineTargets, deps.optOut)
-    const afterRefresh = validateBeforeDispatch(tabId, 'same', engineTargets, deps, { signal, expectedProvider: provider, capturedRevision })
+    const afterRefresh = validateBeforeDispatch(tabId, 'same', engineTargets, deps, validation)
     if (!afterRefresh.ok) return afterRefresh.outcome
   }
   const targets = resolveLiveTargets(tabId, deps).filter(target => target.item.provider === provider)
@@ -679,7 +684,8 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
 
   if (tabReadOnlyLock && deps.api.classifySafety) {
     const classified = await deps.api.classifySafety({ sql, dialect: provider, startLine, allowDeclareInReadOnly })
-    if (signal?.aborted) return { status: 'cancelled' }
+    const classifiedTab = validateBeforeDispatch(tabId, 'same', targets, deps, validation)
+    if (!classifiedTab.ok) return classifiedTab.outcome
     if (!classified.ok) {
       deps.notify(`Read-Only check failed: ${classified.error}`, 'error')
       return { status: 'refused', reason: 'readOnlyViolation' }
@@ -699,7 +705,8 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
     }))
     if (targetPolicies.some(entry => Object.values(entry.policy).some(Boolean))) {
       const classified = await deps.api.classifySafety({ sql, dialect: provider, startLine, allowDeclareInReadOnly })
-      if (signal?.aborted) return { status: 'cancelled' }
+      const classifiedTab = validateBeforeDispatch(tabId, 'same', targets, deps, validation)
+      if (!classifiedTab.ok) return classifiedTab.outcome
       const groups: SafetyTargetFlaggedGroup[] = []
       let requireTypedName: string | undefined
       if (!classified.ok) {
@@ -761,7 +768,7 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
           tabId,
           groups,
           ...requireTypedName ? { requireTypedName } : {}
-        }, signal, () => validateBeforeDispatch(tabId, 'same', targets, deps, { signal, expectedProvider: provider, capturedRevision, silent: true }).ok)
+        }, signal, () => validateBeforeDispatch(tabId, 'same', targets, deps, { ...validation, silent: true }).ok)
         if (signal?.aborted || !proceed) return { status: 'cancelled' }
       }
     }
@@ -775,7 +782,7 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
     const only = targets[0]!
     if (provider === 'bigquery') {
       const estimate = await dryRunTarget(deps.api, only, sql)
-      const afterDryRun = validateBeforeDispatch(tabId, 'same', [only], deps, { signal, expectedProvider: provider, capturedRevision })
+      const afterDryRun = validateBeforeDispatch(tabId, 'same', [only], deps, validation)
       if (!afterDryRun.ok) return afterDryRun.outcome
       if (estimate) {
         const signature = bigQueryTargetSignature([only])
@@ -785,7 +792,7 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
           thresholdBytes: thresholdBytes(),
           warnIncomplete: isIncompleteWarningEnabled(deps.settings) && !(deps.incompleteWarnings?.has(tabId, signature) ?? false)
         })
-        const isStillValid = () => validateBeforeDispatch(tabId, 'same', [only], deps, { signal, expectedProvider: provider, capturedRevision, silent: true }).ok
+        const isStillValid = () => validateBeforeDispatch(tabId, 'same', [only], deps, { ...validation, silent: true }).ok
         let prompt = currentPrompt()
         for (let turns = 0; prompt && turns < 16; turns++) {
           const kind = prompt.kind
@@ -820,7 +827,7 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
           await applied?.catch(() => {})
           if (signal?.aborted) return { status: 'cancelled' }
           if (answer.moot) {
-            const check = validateBeforeDispatch(tabId, 'same', [only], deps, { signal, expectedProvider: provider, capturedRevision })
+            const check = validateBeforeDispatch(tabId, 'same', [only], deps, validation)
             if (!check.ok) return check.outcome
             prompt = currentPrompt()
             continue
@@ -836,7 +843,7 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
       }
     }
 
-    const validated = validateBeforeDispatch(tabId, 'same', [only], deps, { signal, expectedProvider: provider, capturedRevision })
+    const validated = validateBeforeDispatch(tabId, 'same', [only], deps, validation)
     if (!validated.ok) return validated.outcome
     await deps.queries.executeMulti(tabId, {
       mode: 'fireAndForget',
@@ -862,13 +869,13 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
     defaultStopOnError: deps.settings.get('queryExecution.stopOnError'),
     executionTimeoutSeconds,
     warnIncomplete
-  }, signal, () => validateBeforeDispatch(tabId, 'same', targets, deps, { signal, expectedProvider: provider, capturedRevision, silent: true }).ok)
+  }, signal, () => validateBeforeDispatch(tabId, 'same', targets, deps, { ...validation, silent: true }).ok)
   if (signal?.aborted) return { status: 'cancelled' }
   if (!choice) {
-    const drifted = validateBeforeDispatch(tabId, 'same', targets, deps, { signal, expectedProvider: provider, capturedRevision })
+    const drifted = validateBeforeDispatch(tabId, 'same', targets, deps, validation)
     return drifted.ok ? { status: 'cancelled' } : drifted.outcome
   }
-  const validated = validateBeforeDispatch(tabId, 'same', targets, deps, { signal, expectedProvider: provider, capturedRevision })
+  const validated = validateBeforeDispatch(tabId, 'same', targets, deps, validation)
   if (!validated.ok) return validated.outcome
 
   await deps.queries.executeMulti(tabId, {

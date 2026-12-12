@@ -89,7 +89,10 @@ Counter scopes:
   INEQUALITY and INCLUDE groups; both the **Missing indexes** section in Properties and the toolbar's **Missing Index**
   chip popover offer **Script Missing Index…** (opening a commented `CREATE NONCLUSTERED INDEX` script in a new query
   tab bound to the plan's connection and target database, without `USE` or automatic execution) and **Copy Script**, as
-  well as **Copy All** and **Open All** when multiple suggestions are present.
+  well as **Copy All** and **Open All** when multiple suggestions are present. Each statement qualifies the table
+  with the database named in Showplan, even when suggestions span several databases. An estimate keeps its original
+  connection if the query tab switches servers. If that connection is unavailable or a saved plan has no connection,
+  the script opens in a disconnected tab.
 - Parameters keep compiled and runtime values separately; an absent runtime value is unavailable, not the compiled one.
   Memory amounts are KiB and GrantWaitTime is milliseconds. Warning and spill attributes keep SQL Server's names and
   units, including unknown newer attributes.

@@ -98,6 +98,44 @@ internal static class SafetyClassifierChecks
             && ddl.Statements[14].Category == "otherWrite",
             "tsql destructiveDdl, dynamicSql, and otherWrite classify accurately");
 
+        var insertExec = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs(
+                """
+                INSERT INTO #t EXEC dbo.LoadOrders;
+                INSERT INTO dbo.Archive EXEC (N'SELECT Id FROM dbo.Orders');
+                """,
+                Dialect: Providers.SqlServer),
+            CancellationToken.None);
+        check(insertExec.Statements.Count == 2
+            && insertExec.Statements.All(s => s.Category == "dynamicSql" && !s.TempOnly && !s.ReadOnlyAllowed),
+            "tsql INSERT ... EXEC guards both stored procedure and SQL text execution regardless of destination");
+
+        var remoteInto = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs("SELECT * INTO dbo.Import FROM OPENROWSET('SQLNCLI', 'Server=x', 'SELECT 1');", Dialect: Providers.SqlServer),
+            CancellationToken.None);
+        check(remoteInto.Statements.Count == 2
+            && remoteInto.Statements.Any(s => s.Category == "destructiveDdl" && s.TargetName == "dbo.Import")
+            && remoteInto.Statements.Any(s => s.Category == "dynamicSql")
+            && remoteInto.Statements.All(s => !s.TempOnly && !s.ReadOnlyAllowed),
+            "tsql SELECT INTO a permanent table from a remote source triggers both DDL and dynamic SQL policies");
+
+        var composed = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs(
+                """
+                INSERT INTO #Audit SELECT * FROM
+                    (DELETE FROM dbo.Orders OUTPUT DELETED.Id) AS d;
+                INSERT INTO dbo.Audit SELECT * FROM
+                    (UPDATE dbo.Orders SET Qty = 0 OUTPUT INSERTED.Id WHERE Id = 1) AS u;
+                """,
+                Dialect: Providers.SqlServer),
+            CancellationToken.None);
+        check(composed.Statements.Count == 4
+            && composed.Statements.Count(s => s.Kind == "INSERT" && s.Category == "dmlScoped") == 2
+            && composed.Statements.Any(s => s.Category == "dmlUnscoped" && s.TargetName == "dbo.Orders" && s.StartLine == 2 && !s.TempOnly)
+            && composed.Statements.Any(s => s.Kind == "UPDATE" && s.Category == "dmlScoped" && s.StartLine == 4)
+            && composed.Statements.All(s => !s.ReadOnlyAllowed),
+            "tsql composed writes keep the outer INSERT and independently guard the source DML with its own scope and location");
+
         // Full recursive AST walk inside IF / BEGIN / TRY..CATCH.
         var nested = await StatementSafetyClassifier.ClassifyAsync(
             new ClassifySafetyArgs(
@@ -158,6 +196,16 @@ internal static class SafetyClassifierChecks
             CancellationToken.None);
         check(goRepeat.HasSyntaxErrors && !goRepeat.ReadOnlySafe && goRepeat.Statements.Any(s => s.Category == "unparsed"),
             "tsql GO n repetition fails closed to unparsed");
+
+        var repeatedWrite = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs("SELECT 1;\nGO\nTRUNCATE TABLE dbo.Orders;\nGO 2\nSELECT 2;", Dialect: Providers.SqlServer, StartLine: 10),
+            CancellationToken.None);
+        check(repeatedWrite.HasSyntaxErrors && !repeatedWrite.ReadOnlySafe
+            && repeatedWrite.Statements.Any(s => s.Kind == "GO 2" && s.Category == "unparsed" && !s.ReadOnlyAllowed)
+            && repeatedWrite.Statements.Count(s => s.Category == "destructiveDdl") == 1
+            && repeatedWrite.Statements.Any(s => s.Kind == "TRUNCATE TABLE" && s.BatchNumber == 2 && s.StartLine == 12 && !s.TempOnly)
+            && repeatedWrite.Statements.Any(s => s.BatchNumber == 3 && s.StartLine == 14),
+            "tsql GO n keeps a single classification of the repeated write and preserves subsequent batch positions");
 
         var deepParens = new string('(', ResultNames.MaxParenDepth + 5) + "1" + new string(')', ResultNames.MaxParenDepth + 5);
         var deepRes = await StatementSafetyClassifier.ClassifyAsync(
@@ -227,6 +275,7 @@ internal static class SafetyClassifierChecks
         // Strict mode rejects DECLARE / SET @x / PRINT / USE / SET IDENTITY_INSERT / SELECT INTO / INSERT #t.
         var strictBlocked = new[]
         {
+            "SELECT 1;\nGO 2",
             "DECLARE @x INT = 1;",
             "SET @x = 2;",
             "PRINT 'hello';",

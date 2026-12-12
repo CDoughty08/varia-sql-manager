@@ -74,7 +74,7 @@ export interface ReadOnlyRefusalItem {
  *  `adopt` false (Job History's Open Results) attaches without taking over the session the job ran in, which another tab may
  *  still use. */
 export type TabJob = RestoredJob & { readonly adopt?: false }
-export interface EstimatedPlanState { readonly requestId: string; readonly mode?: EstimatedPlanMode; readonly result?: EstimatedPlanResult; readonly error?: string; readonly loading?: true; readonly view?: OutputViewName }
+export interface EstimatedPlanState { readonly requestId: string; readonly connectionId?: string; readonly mode?: EstimatedPlanMode; readonly result?: EstimatedPlanResult; readonly error?: string; readonly loading?: true; readonly view?: OutputViewName }
 /** The tab's SQL session as its execution reported it: its SPID and login, read when it opened (SSMS's status bar
  *  shows them). It belongs to the connection it ran on, so a query moved elsewhere (or a connection lost) no longer has
  *  it. Its open transaction is not kept here: it is read from the session only when the session is about to end. */
@@ -1261,7 +1261,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (!sql.trim()) return
     const requestId = crypto.randomUUID(), previous = this.getSnapshot()[tabId]
     const planContext = this.retainedPlans ? this.planContext(tabId, requestId, sql, startLine, this.now(), mode) : undefined
-    this.update(tabId, { ...previous, running: { queryId: requestId, connectionId, startedAt: this.now(), kind: 'estimate', estimateMode: mode }, estimated: { requestId, mode, loading: true, view: 'plan' } })
+    this.update(tabId, { ...previous, running: { queryId: requestId, connectionId, startedAt: this.now(), kind: 'estimate', estimateMode: mode }, estimated: { requestId, connectionId, mode, loading: true, view: 'plan' } })
     this.events.emit({ type: 'query.estimateStarted', tabId })
     let result: EstimatedPlanResult | undefined, error: string | undefined, code: ErrorCode | undefined
     try {
@@ -1286,7 +1286,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (mode === 'session' && result?.session && this.documents.get(tabId)?.connectionId === connectionId && this.connected(tabId)) {
       this.update(tabId, { ...this.getSnapshot()[tabId], session: { connectionId, ...result.session } })
     }
-    const next = { ...this.getSnapshot(), [tabId]: { ...this.getSnapshot()[tabId], running: undefined, estimated: { requestId, mode, result, error, view: this.getSnapshot()[tabId].estimated?.view } } }
+    const next = { ...this.getSnapshot(), [tabId]: { ...this.getSnapshot()[tabId], running: undefined, estimated: { requestId, connectionId, mode, result, error, view: this.getSnapshot()[tabId].estimated?.view } } }
     const size = (state: QueryState) => state.estimated?.result?.plans.reduce((sum, plan) => sum + plan.xml.length, 0) ?? 0
     let characters = Object.values(next).reduce((sum, state) => sum + size(state), 0)
     for (const [id, state] of Object.entries(next)) {
@@ -1603,16 +1603,16 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   /**
    * Before sessions end (`action`), reads the open transaction of each idle query among `tabIds` from its session (a few
    * at a time, within `stateBudgetMs` in all), then asks in main's message box: first whether to cancel the executing
-   * queries (Keep Running is the default), then about the open transactions (Yes, commit, is the default), as SSMS asks
-   * each window. It then cancels the running queries (a few at a time) and waits (up to 15 s) for them to stop. Resolves
-   * to how each session ends, or to undefined when the user chose Cancel or Keep Running; with nothing to ask, to an empty
+   * queries (Keep Running is the default), then separately about Read-Only transactions (Roll Back or Cancel) and other
+   * open transactions (Yes, commit, is the default). It then cancels running queries and waits up to 15 s for them to stop.
+   * Resolves to how each session ends, or undefined on Cancel or Keep Running. With nothing to ask it returns an empty
    * plan. An executing query is never committed: the prompt says that what it left open is rolled back.
    */
   async confirmSessions(action: SessionAction, tabIds: readonly string[], connectingTo?: { readonly bigQuery: boolean }): Promise<SessionPlan | undefined> {
     const prepared = await this.prepareSessions(action, tabIds, connectingTo)
-    if (!prepared) return undefined
+    if (!prepared?.current()) return undefined
     await this.cancelPreparedSessions(prepared, false)
-    return prepared.plan
+    return prepared.current() ? prepared.plan : undefined
   }
   /** Read and ask only: a later cancelled save or prompt cannot have already cancelled another tab's execution. */
   async prepareSessions(action: SessionAction, tabIds: readonly string[], connectingTo?: { readonly bigQuery: boolean }): Promise<PreparedSessions | undefined> {
@@ -1638,7 +1638,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       const connecting = action === 'changeConnection' && !!connectingTo?.bigQuery && !running && !this.connected(id)
       const holding = bigQuery && (running || (!connecting && !!this.getSnapshot()[id]?.jobs?.length))
       return document ? [{ id, name: document.name.slice(0, sessionPromptLimits.name), multi, running, estimating, operation, bigQuery, holding, job: undefined as SessionJob | undefined, outside: undefined as TransactionState | undefined,
-        connectionId: document.connectionId, generation: connection?.generation, multiHandles, version: this.executionVersions.get(id),
+        connectionId: document.connectionId, generation: connection?.generation, lost: !!connection?.lost, locked: !!document.readOnlyLock, multiHandles, version: this.executionVersions.get(id),
         state: !multi && !running && this.connected(id) ? mayBeOpen : nothingOpen }] : []
     })
     // A detached job is asked about while the backend still sees it running; a read that fails keeps it asked about.
@@ -1690,44 +1690,60 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (tabs.length > sessionPromptLimits.tabs) throw new Error('Too many query sessions to review together. Disconnect fewer queries at a time.')
     const estimates = candidates.filter(tab => tab.estimating)
     const running = tabs.filter(tab => tab.running || tab.job), open = tabs.filter(tab => !tab.running && !tab.job)
+    const current = () => !this.disposed && candidates.every(tab => {
+      const document = this.documents.get(tab.id)
+      if (!document || !!document.readOnlyLock !== tab.locked || this.executionVersions.get(tab.id) !== tab.version) return false
+      if (tab.multi) {
+        return !!document.multiMode && tab.multiHandles.every(handle => {
+          const conn = this.getConnection(handle.connectionId)
+          return handle.live
+            ? conn !== undefined && conn.generation === handle.generation && !conn.lost
+            : !conn || !!conn.lost
+        })
+      }
+      const connection = tab.connectionId ? this.getConnection(tab.connectionId) : undefined
+      // An already-lost connection can still have its tab closed. A strict disconnect requires a live handle.
+      return !document.multiMode && document.connectionId === tab.connectionId && connection?.generation === tab.generation
+        && (action === 'disconnect' ? !connection?.lost : !!connection?.lost === tab.lost)
+    })
     const ask = async (asked: typeof tabs) => {
+      if (!current()) return 'cancel'
       const response = await this.api.confirmSessions({
         action, tabs: asked.map(tab => ({ name: tab.name, running: tab.running, transactions: tab.running ? 0 : tab.state.transactions, ...!tab.running && tab.state.unchecked ? { unchecked: true as const } : {},
-          ...tab.bigQuery ? { provider: 'bigquery' as const } : {}, ...tab.job ? { job: tab.job } : {} }))
+          ...tab.locked && !tab.running && !tab.job ? { readOnlyLock: true as const } : {}, ...tab.bigQuery ? { provider: 'bigquery' as const } : {}, ...tab.job ? { job: tab.job } : {} }))
       })
       if (!response.ok) throw new Error(response.error)
-      return this.disposed ? 'cancel' : response.value
+      return current() ? response.value : 'cancel'
     }
     // The first box: executing queries, and BigQuery jobs (Cancel the job, or Leave it running).
     const first = running.length ? await ask(running) : 'proceed'
-    if (first === 'cancel') return undefined
+    if (first !== 'proceed' && first !== 'leave') return undefined
     const opened = (state?: TransactionState) => !!state && (state.transactions > 0 || !!state.unchecked)
-    // Jobs left running outside a session that may hold a transaction: the second box asks about that transaction too.
+    // A job left running outside its session can still have a separate transaction to end in that session.
     const leavingOutside = first === 'leave' ? running.filter(tab => tab.job && opened(tab.outside)) : []
-    const second = [...open, ...leavingOutside.map(tab => ({ ...tab, job: undefined, state: tab.outside! }))]
-    const answer = second.length ? await ask(second) : 'rollback'
-    if (answer === 'cancel') return undefined
+    const transactions = [...open, ...leavingOutside.map(tab => ({ ...tab, job: undefined, state: tab.outside! }))]
+    // Never apply an unlocked tab's Yes to a Read-Only tab. Rollback also needs an explicit answer.
+    const locked = transactions.filter(tab => tab.locked), unlocked = transactions.filter(tab => !tab.locked)
+    if (locked.length && await ask(locked) !== 'rollback') return undefined
+    const answer = unlocked.length ? await ask(unlocked) : 'rollback'
+    if (answer !== 'commit' && answer !== 'rollback') return undefined
+    const plan = new Map<string, SessionPlanEntry>()
+    for (const tab of tabs) {
+      // Multi-target runs have no persistent session. An executing query cannot have an approved commit.
+      if (tab.multi) continue
+      const commit = !tab.running && !tab.locked && answer === 'commit'
+      if (!tab.job) plan.set(tab.id, commit ? 'commit' : 'rollback')
+      else if (first !== 'leave') plan.set(tab.id, 'cancelJob')
+      else if (opened(tab.outside)) plan.set(tab.id, commit ? 'leaveCommit' : 'leaveRollback')
+      else plan.set(tab.id, 'leave')
+    }
     // A BigQuery job is cancelled or left by its session's close (cancelJob, keepJob), never by query.cancel here.
     // A run still in its estimate or cost prompt is stopped even beside held jobs: it sent nothing.
     const stopping = [...running.filter(tab => !tab.job || this.isGated(tab.id)), ...estimates]
     return {
-      // Multi-target tabs have no persistent session to end via endSession; they are only cancelled via `stopping`.
-      plan: new Map(tabs.filter(tab => !tab.multi).map(tab => [tab.id, tab.job ? first === 'leave' ? leavingOutside.includes(tab) ? answer === 'commit' ? 'leaveCommit' : 'leaveRollback' : 'leave' : 'cancelJob' : !tab.running && answer === 'commit' ? 'commit' : 'rollback'])),
+      plan,
       stopping: stopping.map(tab => ({ id: tab.id, queryId: tab.operation!.queryId })),
-      current: () => !this.disposed && candidates.every(tab => {
-        const document = this.documents.get(tab.id)
-        if (!document || this.executionVersions.get(tab.id) !== tab.version) return false
-        if (tab.multi) {
-          return !!document.multiMode && tab.multiHandles.every(handle => {
-            const conn = this.getConnection(handle.connectionId)
-            return handle.live
-              ? conn !== undefined && conn.generation === handle.generation && !conn.lost
-              : !conn || !!conn.lost
-          })
-        }
-        const connection = tab.connectionId ? this.getConnection(tab.connectionId) : undefined
-        return document.connectionId === tab.connectionId && connection?.generation === tab.generation && !connection?.lost
-      })
+      current
     }
   }
   /** Strict disconnects stop on a failed cancellation or unknown outcome, retaining every tab and the live root. */

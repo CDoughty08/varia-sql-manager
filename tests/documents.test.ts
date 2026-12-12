@@ -396,6 +396,16 @@ describe('query documents', () => {
     expect(instance.model).toBeNull()
     expect(documents.getSnapshot().activeId).toBe('')
   })
+  it.each(['commit', 'leaveCommit'] as const)('refuses a stale %s on a newly locked tab without rolling back', async entry => {
+    const { documents, api } = documentFixture()
+    const tab = documents.create('orders.sql', '', 'master')
+    documents.update(tab.id, { readOnlyLock: true })
+    await expect(documents.close(tab.id, entry)).rejects.toThrow('Read-Only')
+    expect(api.closeQuerySession).not.toHaveBeenCalled()
+    expect(documents.get(tab.id)).toBeDefined()
+    await documents.close(tab.id, entry === 'commit' ? 'rollback' : 'leaveRollback')
+    expect(api.closeQuerySession).toHaveBeenCalledExactlyOnceWith(tab.id, { transaction: 'rollback' })
+  })
   it("passes a close's options, returns a BigQuery note, and leaves a Messages line when BigQuery refuses", async () => {
     const { documents, api } = documentFixture()
     const message = vi.fn(), tab = documents.create('query.sql', 'SELECT 1', 'sales')

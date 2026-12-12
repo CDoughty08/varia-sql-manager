@@ -351,6 +351,7 @@ export class SelectionStatsAccumulator {
     this.scannedCells++
     this.nonNull++
     if (truncated) this.partial = true
+    if (truncated || bytes.length > wire.selectionStats.digestMaxBytes) this.distinctOverflow = true
     if (wireKind === 'binary') {
       this.addDistinct(boundedBytesKey(1, bytes, false))
       return
@@ -430,6 +431,7 @@ export class SelectionStatsAccumulator {
         }
       }
     }
+    if (text.length > wire.selectionStats.digestMaxBytes) this.distinctOverflow = true
     this.addDistinct(boundedTextKey(text, textCol))
   }
 
@@ -497,10 +499,12 @@ export class SelectionStatsAccumulator {
           if (dMin < totalMin) totalMin = dMin
           if (dMax > totalMax) totalMax = dMax
         }
-        sum = formatFloat(totalSum)
+        if (Number.isFinite(totalSum)) {
+          sum = formatFloat(totalSum)
+          avg = formatFloatAvg(totalSum / this.numericCount)
+        } else this.partial = true
         min = formatFloat(totalMin)
         max = formatFloat(totalMax)
-        avg = formatFloatAvg(totalSum / this.numericCount)
       }
     }
     return {
@@ -510,7 +514,8 @@ export class SelectionStatsAccumulator {
       distinct: this.distinctKeys.size,
       distinctExact: !this.distinctOverflow,
       numericCount: this.numericCount,
-      ...(sum !== undefined ? { sum, avg, min, max } : {}),
+      ...(sum !== undefined ? { sum, avg } : {}),
+      ...(min !== undefined ? { min, max } : {}),
       ...(this.nonFinite > 0 ? { nonFinite: this.nonFinite } : {}),
       partial: this.partial || this.scannedCells < this.totalCells
     }

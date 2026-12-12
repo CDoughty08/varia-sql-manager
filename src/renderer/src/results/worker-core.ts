@@ -512,6 +512,8 @@ export class ResultsWorkerCore {
   ): ResultsSelectionStatsResult | undefined {
     const acc = new SelectionStatsAccumulator(plan.totalCells)
     const numKinds = columns.map(classifySelectionNumeric)
+    // SQL Server float/real pages carry rounded display text. Only the backend has the exact values.
+    if (plan.slabs.some(slab => slab.columns.some(col => numKinds[col] === 'float' && columns[col].dataType.toLowerCase() !== 'float64'))) return undefined
     const textCols = columns.map(isSelectionTextColumn)
     let page: CachedPage | undefined
     for (const slab of plan.slabs) {
