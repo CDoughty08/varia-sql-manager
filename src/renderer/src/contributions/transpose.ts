@@ -1,9 +1,7 @@
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { columnTitle } from '../grid/selection'
-import { outputOf } from '../menus/targets'
-import { entryOf } from '../results/ResultsService'
-import { focusedOutput } from './output'
+import { toolGrid } from './output-target'
 import { isHiddenColumn } from '../grid/hidden-columns'
 
 /** The picker's row for "Row N" headers; a column's row has its index as id. */
@@ -18,17 +16,8 @@ const rowNumbers = 'rows'
  */
 export function transposeContribution({ commands, results, documents, menuTargets, quickInput }: Pick<Workbench, 'commands' | 'results' | 'documents' | 'menuTargets' | 'quickInput'>): Disposable {
   const targetOf = (args?: CommandArgs) => {
-    const target = outputOf(args) ?? (args?.tabId || args?.target ? undefined : focusedOutput(menuTargets))
-    if (args?.target && !target) return undefined
-    const found = target ? target.view === 'grid' && target.entry !== undefined ? { tabId: target.tabId, key: target.entry, column: target.column } : undefined : (() => {
-      const tabId = args?.tabId ?? documents.getSnapshot().activeId
-      const focused = tabId ? results.focusedEntry(tabId) : undefined
-      return tabId && focused ? { tabId, key: focused.key, column: undefined } : undefined
-    })()
-    const set = found && entryOf(results.getSnapshot()[found.tabId]?.sets, found.key)
-    // A menu opened on a result the entry no longer shows acts on nothing.
-    const current = !target?.result || (set?.descriptor.generation === target.result.generation && set.descriptor.resultId === target.result.resultId)
-    return found && set && current && results.canTranspose(found.tabId, found.key) ? { ...found, set } : undefined
+    const target = toolGrid({ results, documents, menuTargets }, args)
+    return target && results.canTranspose(target.tabId, target.key) ? target : undefined
   }
   /** The column Using Column as Headers takes: the menu's, else the active cell's, when it is one of the result's own. */
   const headerOf = (target: NonNullable<ReturnType<typeof targetOf>>) => {
@@ -79,8 +68,12 @@ export function transposeContribution({ commands, results, documents, menuTarget
             ...target.set.descriptor.columns.flatMap((column, index) => isHiddenColumn(column) ? [] : [{ id: String(index), label: columnTitle(column.name), description: column.dataType }])
           ],
           ...args?.anchor ? { anchor: args.anchor } : {},
-          // The entry may have been closed, or the query run again, while the list was open: the service then refuses.
-          onDidAccept: item => { results.setOrientation(tabId, key, { transposed: true, headerColumn: item.id === rowNumbers ? null : Number(item.id) }) }
+          // A Pivot can be rebuilt in the same slot while the header picker is open.
+          onDidAccept: item => {
+            if (results.currentEntry(tabId, key)?.handle === target.set.handle && results.canTranspose(tabId, key)) {
+              results.setOrientation(tabId, key, { transposed: true, headerColumn: item.id === rowNumbers ? null : Number(item.id) })
+            }
+          }
         })
       }
     })

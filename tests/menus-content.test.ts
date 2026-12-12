@@ -115,7 +115,16 @@ async function resolveContexts(platform: Platform): Promise<{ labels: string[]; 
     const selected = node ? vi.spyOn(fixture.context, 'getState').mockReturnValue({ ...state, ...scriptContextValues(scriptMenuState(scriptTarget(node))), ...actionContextValues(actionMenuState(node)) }) : undefined
     try { return fixture.menus.resolve(menuForTarget[target.kind], target) } finally { selected?.mockRestore() }
   }
-  const capture = () => { snapshots.push(targets.map(([, target]) => resolve(target))) }
+  const capture = () => {
+    const active = fixture.documents.getSnapshot().activeId
+    try {
+      snapshots.push(targets.map(([, target]) => {
+        // The grid menu belongs to the query actually shown in the dock. Its picker needs that query on screen.
+        if (target.kind === 'output' && fixture.documents.getSnapshot().activeId !== target.tabId) fixture.documents.activate(target.tabId)
+        return resolve(target)
+      }))
+    } finally { fixture.documents.activate(active) }
+  }
   capture()
   fixture.connections.add(connectionInfo('server-a'), connectionOptions)
   fixture.targets.update(saved.id, { connectionId: 'server-a' })

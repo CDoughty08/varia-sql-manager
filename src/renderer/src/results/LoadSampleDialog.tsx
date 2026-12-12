@@ -47,9 +47,11 @@ function Dialog({ request }: { readonly request: SampleRequest }) {
   const note = sampleNote({ method, rows, rowBytes: request.rowBytes, freeBytes: request.freeBytes, prices, ...estimate ? { estimate } : {} })
   const tooLarge = sampleTooLarge(rows, request.rowBytes, request.freeBytes)
   const ok = () => {
-    if (rows === undefined) return
-    sampleDialog.close()
-    void results.loadSample(tabId, request.key, rows, method).then(refused => { if (refused) results.announce(tabId, refused) })
+    if (rows === undefined || !sampleDialog.accept(request)) return
+    const source = results.currentEntry(tabId, request.key)?.handle
+    void results.loadSample(tabId, request.key, rows, method).then(refused => {
+      if (refused && source && results.currentEntry(tabId, request.key)?.handle === source) results.announce(tabId, refused)
+    })
   }
   return <SubDialog title="Load Sample" okLabel="Load" okDisabled={rows === undefined} onOk={ok} onCancel={() => sampleDialog.close()} className="load-sample-dialog"
     describedBy={tooLarge ? `${sourceId} ${noteId} ${warningId}` : `${sourceId} ${noteId}`} status={rows === undefined ? undefined : sampleStatus(method, rows, request.total)}>

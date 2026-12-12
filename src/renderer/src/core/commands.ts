@@ -11,6 +11,8 @@ import type { CommandArgs, Disposable } from './types'
 export type CommandSource = 'keybinding' | 'menu' | 'palette' | 'toolbar' | 'api'
 export interface CommandHandler {
   run(args?: CommandArgs): void | Promise<void>
+  /** Live keys for a command acting on another document. Scope only its provider and result preconditions. */
+  targetState?(args?: CommandArgs): Partial<Pick<ContextKeys, 'activeDocumentProvider' | 'hasResults' | 'hasResultSets'>>
   when?(args?: CommandArgs): boolean
   /** Why the command is unavailable now, when it can say (a greyed action's reason): a key that reaches it, or the palette's greyed row, shows this. */
   unavailable?(args?: CommandArgs): string | undefined
@@ -71,7 +73,8 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
     const handler = this.handlers.get(id)
     if (!handler) return false
     try {
-      const { precondition } = commandDescriptor(id), state = this.stateFor(args)
+      const { precondition } = commandDescriptor(id), base = this.stateFor(args)
+      const state = handler.targetState ? { ...base, ...handler.targetState(args) } : base
       if (!commandAllowsWorkspace(id, state.activeWorkspace)) return false
       // A command for another engine than the document's, or than the object or Explorer selection it runs on, is
       // unavailable (`providers`). An Object Explorer node's own engine counts, selected or not: its menu, row buttons,

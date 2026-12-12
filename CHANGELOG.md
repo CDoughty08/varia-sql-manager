@@ -31,6 +31,7 @@
 
 - **Client Statistics.** Each query remembers the selected execution and each report’s scroll position and selected cells. Converting the query to Multi-Server clears its statistics.
 - **Grid scrolling.** Returning to a wide grid at the bottom or right edge keeps the last row and column fully in view.
+- **Results commands.** Find and navigation reveal the intended query. Grid tools keep the result you chose when you opened the menu. An old Stop button or a delayed Copy message no longer affects a newer run.
 - **Query output actions.** Execute again uses the query that showed the discarded results. A save that outlasts its result reports the outcome in a notification. Close Results works before a running BigQuery job returns rows and keeps newer runs intact.
 - **Messages.** Switching queries keeps the selected text, scroll position and server filter. The full log and the strip under Results remember their own settings, including which BigQuery job details are open.
 - **Lower memory use.** Large query results can fit more rows in the same memory limit, including results with precise floating-point values. Keeping a small selection in an unsorted result uses less memory. The grid also releases excess cached pages after overlapping reads finish or are cancelled.
