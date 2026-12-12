@@ -11,6 +11,11 @@ Varia can run one query across up to 32 SQL Server instances or up to 32 BigQuer
 
 ## Managing targets on a query tab
 
+For a same-engine query, any enabled target with **Open tabs read-only by default** locks the whole tab. This also
+applies when you convert a query to Multi-Server, enable a target or reconnect after a restart. Once you explicitly
+lock or unlock the tab, that choice takes precedence for the rest of the tab’s lifetime. Removing a target never
+unlocks a tab. Cross-Engine queries always require read-only SQL.
+
 - **Target picker.** Multi-server tabs replace the single server/database dropdowns in the query bar with a target summary trigger (for example `3 SQL Servers` with a `2 PROD` tag, announced as `Targets: 3 SQL Servers (2 PROD)`; when any enabled target is disconnected, the trigger surfaces the disconnect count such as `1/3 SQL Servers · 2 disconnected`). Opening it displays the **Query Targets** (or **Cross-Engine Targets**) popover with:
   - checkboxes to enable or disable any connected server of the matching engine (or both engines in Cross-Engine tabs),
   - per-server database or default dataset selectors (lazy-loaded with bounded concurrency and locked while executing),

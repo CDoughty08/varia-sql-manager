@@ -185,6 +185,12 @@ if (args is [BackendSafetyChecks.Argument])
     Console.WriteLine("Passed " + passed + " backend safety checks.");
     return;
 }
+if (args is [SafetyClassifierChecks.Argument])
+{
+    await SafetyClassifierChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " safety classifier checks.");
+    return;
+}
 if (args is ["--bigquery-checks"])
 {
     var failed = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -224,6 +230,14 @@ if (args is ["--sql-definition-checks"])
 {
     await SqlDefinitionChecks.RunAsync(Check);
     Console.WriteLine("Passed " + passed + " SQL definition checks.");
+    return;
+}
+if (args is ["--transaction-checks"])
+{
+    await TransactionObserverChecks.RunAsync(Check);
+    SessionChecks.Run(Check);
+    await BigQuerySessionChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " transaction observer and session checks.");
     return;
 }
 if (args is ["--diff-checks"])
@@ -900,6 +914,7 @@ if (liveGroup is null)
         ("ConnectionFailure.Identity", () => ConnectionFailureChecks.IdentityAsync(Check)),
         ("Session", Sync(() => SessionChecks.Run(Check))),
         ("SessionDisconnect", Sync(() => SessionChecks.DisconnectDuringSessionOpen(Check))),
+        ("TransactionObserver", () => TransactionObserverChecks.RunAsync(Check)),
         ("Plan", Sync(() => { PlanChecks.Run(Check); ActualPlanRecoveryChecks.Run(Check); })),
         ("EstimatedPlan", Sync(() => EstimatedPlanChecks.Run(Check))),
         ("QueryParse", () => QueryParseChecks.RunOfflineAsync(Check)),
@@ -919,6 +934,7 @@ if (liveGroup is null)
         ("SearchNarrowing", Sync(() => SearchNarrowingChecks.Run(Check))),
         ("PageFilter", Sync(() => PageFilterChecks.Run(Check))),
         ("Profile", Sync(() => ProfileChecks.Run(Check))),
+        ("SelectionStats", Sync(() => SelectionStatsChecks.Run(Check))),
         ("SortKind", Sync(() => SortKindChecks.Run(Check))),
         ("Provider", () => ProviderChecks.RunAsync(Check)),
         ("BigQuery", () => BigQueryChecks.RunAsync(Check)),
@@ -1046,7 +1062,8 @@ if (liveGroup is null)
         ("ResultCombiner", () => ResultCombinerChecks.RunAsync(Check)),
         ("IndexRebuilds", () => IndexRebuildsChecks.RunAsync(Check)),
         ("IndexReloadTier", () => IndexReloadTierChecks.RunAsync(Check)),
-        ("BackendSafety", () => BackendSafetyChecks.RunAsync(Check))
+        ("BackendSafety", () => BackendSafetyChecks.RunAsync(Check)),
+        ("SafetyClassifier", () => SafetyClassifierChecks.RunAsync(Check))
     ];
     var suiteNames = offlineSuites.Select(suite => suite.Name).ToArray();
     Check(suiteNames.Distinct().Count() == suiteNames.Length && OfflineSuites.Alone.All(suiteNames.Contains) && OfflineSuites.Weights.Keys.All(suiteNames.Contains)
@@ -1068,7 +1085,7 @@ if (liveGroup is null)
     }
     // The result suites again with every complete result packed (ResultStore.DefaultPacking is AsyncLocal, so packed suites
     // share the offline lane pool with the raw pass without a mid-run barrier).
-    string[] packedPass = ["Store", "View", "Filter", "Identity", "Diff", "ResultSearch", "Profile", "Pivot", "Distinct", "FloatExact", "SearchNarrowing", "PageFilter", "ParallelResult", "CellLength", "Text", "TransposedText", "ResultCombiner"];
+    string[] packedPass = ["Store", "View", "Filter", "Identity", "Diff", "ResultSearch", "Profile", "SelectionStats", "Pivot", "Distinct", "FloatExact", "SearchNarrowing", "PageFilter", "ParallelResult", "CellLength", "Text", "TransposedText", "ResultCombiner"];
     Check(packedPass.All(suiteNames.Contains), "every suite of the packed pass is an offline suite");
     Varia.Backend.Results.ResultStore.DefaultPacking = Varia.Backend.Results.PagePacking.EveryComplete;
     try { Check(new Varia.Backend.Results.ResultStore(1L << 20, 1L << 20).Packing == Varia.Backend.Results.PagePacking.EveryComplete, "the packed pass's stores pack every complete result"); }

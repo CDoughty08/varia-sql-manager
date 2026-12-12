@@ -12,8 +12,9 @@ export const sessionActions = ['close', 'closeAll', 'changeConnection', 'disconn
 export type SessionAction = typeof sessionActions[number]
 /** A query whose session ends: its open-transaction count (@@TRANCOUNT, read from its idle session just before the
  *  prompt), whether that read could not tell (`unchecked`: SET SHOWPLAN_*, NOEXEC, PARSEONLY or FMTONLY ON, or a session
- *  that did not answer), and whether a query is still executing in it. Only queries with one of these are sent. */
-export interface SessionTab { readonly name: string; readonly transactions: number; readonly running: boolean; readonly unchecked?: true; readonly provider?: SessionProvider; readonly job?: SessionJob }
+ *  that did not answer), and whether a query is still executing in it. Only queries with one of these are sent.
+ *  A Read-Only tab with a possible open transaction can only roll back or cancel. */
+export interface SessionTab { readonly name: string; readonly transactions: number; readonly running: boolean; readonly unchecked?: true; readonly readOnlyLock?: true; readonly provider?: SessionProvider; readonly job?: SessionJob }
 /** A BigQuery query holding a job (docs/bigquery.md, The prompt): how long it has run, its estimate, whether it is detached
  *  (left running, or not yet re-attached) rather than followed, and its job ids, which a quit lists since no tab keeps them. */
 export interface SessionJob { readonly elapsedMs: number; readonly estimateBytes?: number; /** `detached`: left running (or held in its session after a failed run); `unattached`: a restored job not re-attached yet. */ readonly detached?: true; readonly unattached?: true; readonly jobIds?: readonly string[]; /** Running job ids beyond the `jobIds` sent. */ readonly moreJobIds?: number }
@@ -67,7 +68,7 @@ const jobSchema = z.object({
 }).strict()
 const tabSchema = z.object({
   name: z.string().min(1).max(sessionPromptLimits.name), transactions: z.number().int().min(0).max(2 ** 31 - 1), running: z.boolean(), unchecked: z.literal(true).optional(),
-  provider: z.enum(['sqlserver', 'bigquery']).optional(), job: jobSchema.optional()
+  readOnlyLock: z.literal(true).optional(), provider: z.enum(['sqlserver', 'bigquery']).optional(), job: jobSchema.optional()
 }).strict().refine(tab => !tab.job || tab.provider === 'bigquery', 'Only a BigQuery query holds a job.')
 const locationId = z.string().min(1).max(64).regex(/^[A-Za-z\d-]+$/)
 /** varia:confirm-sessions, from the renderer: main composes the dialog's text itself. Only queries with an open (or
@@ -120,7 +121,8 @@ const queries = (count: number) => count === 1 ? '1 query' : `${count} queries`
  * The prompt for ending these sessions, or undefined when nothing needs asking. Open transactions ask SSMS's question,
  * "There are uncommitted transactions. Do you wish to commit these transactions before closing the window?", with Yes
  * (commit), No (roll back) and Cancel, and Yes as the default, as in SSMS; Escape is Cancel. Several queries are asked
- * about once (SSMS asks per window). A query still executing is cancelled, never committed: what it left uncommitted
+ * about together, except Read-Only tabs which get a separate Roll Back or Cancel prompt with Cancel as the default.
+ * A query still executing is cancelled, never committed: what it left uncommitted
  * rolls back when its session closes, so a query that is only executing asks to cancel it or keep it running, and Keep
  * Running is the default. The renderer asks about executing queries and open transactions in separate prompts, as SSMS
  * asks each window; a request that mixes them defaults to Cancel, so Enter never cancels a running query.
@@ -136,14 +138,18 @@ export function sessionPrompt({ action, tabs, location }: SessionPromptRequest, 
   if (open.length) {
     const one = open.length === 1, phrase = phrases[action][one ? 0 : 1]
     // A session that could not be checked may have one: asking costs a click, not asking could lose work.
-    const unsure = open.some(tab => tab.unchecked)
-    const message = `There ${unsure ? 'may be' : 'are'} uncommitted transactions${one ? '' : ` in ${open.length} queries`}. Do you wish to commit these transactions before ${phrase}?`
+    const unsure = open.some(tab => tab.unchecked), locked = open.some(tab => tab.readOnlyLock)
+    const message = `There ${unsure ? 'may be' : 'are'} uncommitted transactions${one ? '' : ` in ${open.length} queries`}. Do you wish to ${locked ? 'roll back' : 'commit'} these transactions before ${phrase}?`
     const detail = [
       listed(open, nested),
       unsure ? notCheckedNote(open) : '',
-      'Yes commits every nesting level; No rolls back.',
+      locked ? 'Read-Only tabs cannot commit. To commit, choose Cancel and unlock the affected tabs.' : 'Yes commits every nesting level; No rolls back.',
       running.length ? `Still executing:\n${listed(running, () => '')}\n${runningNote}` : ''
     ].filter(Boolean).join('\n\n')
+    if (locked) return {
+      title: 'Uncommitted transactions', message, detail, defaultId: 1, cancelId: 1,
+      buttons: [{ label: 'Roll Back', answer: 'rollback' }, { label: 'Cancel', answer: 'cancel' }]
+    }
     return {
       title: 'Uncommitted transactions', message, detail, defaultId: running.length || action === 'disconnect' ? 2 : 0, cancelId: 2,
       buttons: [{ label: 'Yes', answer: 'commit' }, { label: 'No', answer: 'rollback' }, { label: 'Cancel', answer: 'cancel' }]

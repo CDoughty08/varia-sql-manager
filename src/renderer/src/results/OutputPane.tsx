@@ -132,10 +132,13 @@ export function DiscardNotice({ tabId, tab }: { tabId: string; tab: TabResults }
   if (button.current && button.current === button.current.ownerDocument.activeElement) refocus.current = true
   useEffect(() => {
     const target = button.current, focused = target?.ownerDocument.activeElement
-    if (!refocus.current || !target || target === focused) return
+    if (!refocus.current || !target) return
+    // The results can finish before the command becomes enabled. Keep the request only while focus is vacant.
+    const vacant = !focused || focused === target.ownerDocument.body
+    if (vacant && target.disabled) return
     refocus.current = false
-    if (!focused || focused === target.ownerDocument.body) target.focus()
-  }, [notice.action])
+    if (vacant) target.focus()
+  }, [notice.action, canExecute])
   const run = notice.action === 'turnOff'
     ? () => { void settings.choose(discardSetting, false) }
     : () => {

@@ -10,7 +10,7 @@ namespace Varia.Backend.BigQuery;
 internal sealed record BigQueryConnectOptions(string Provider, string Project, string Authentication,
     string? Location = null, string? Dataset = null, string? KeyFile = null,
     string? ImpersonateServiceAccount = null, long? MaximumBytesBilled = null, bool? CostPrompt = null, int? CostThreshold = null, string? DisplayName = null, string? Color = null,
-    string? Environment = null, bool NonInteractive = false, BigQueryCredentialMaterial? Credential = null);
+    string? Environment = null, bool NonInteractive = false, BigQueryCredentialMaterial? Credential = null, bool? ReadOnly = null);
 
 /// <summary>
 /// What main read for a credential: <c>file</c>, a key or federation configuration file (the options' key file reference);

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ResultsPortHost, toExactArrayBuffer, type FrameLike, type LiveStreamHandle, type OperationProgressSink, type PortMainLike, type ReadStream, type ResultsBackend } from '../src/main/backend/results-port'
+import { ResultsPortHost, supervisorResults, toExactArrayBuffer, type FrameLike, type LiveStreamHandle, type OperationProgressSink, type PortMainLike, type ReadStream, type ResultsBackend } from '../src/main/backend/results-port'
 import { BackendError } from '../src/main/backend/errors'
 import type { StreamSink } from '../src/main/backend/connection'
-import type { QueryEvent, QueryMultiResult, ResultDescriptor, ResultsCombineParams, ResultsCombineResult, ResultsDiffParams, ResultsDiffResult, ResultsDiffSeekParams, ResultsDiffSeekResult, ResultsDistinctParams, ResultsDistinctReadParams, ResultsDistinctReadResult, ResultsDistinctResult, ResultsFindRowsParams, ResultsIdentifyParams, ResultsIdentifyResult, ResultsPivotParams, ResultsPivotResult, ResultsProfileParams, ResultsProfileResult, ResultsReadParams, ResultsRowBytesParams, ResultsRowIdsParams, ResultsSearchParams, ResultsSearchResult, ResultsViewCloseParams, ResultsViewParams, ResultsViewResult } from '../src/shared/contracts'
+import type { QueryEvent, QueryMultiResult, ResultDescriptor, ResultsCombineParams, ResultsCombineResult, ResultsDiffParams, ResultsDiffResult, ResultsDiffSeekParams, ResultsDiffSeekResult, ResultsDistinctParams, ResultsDistinctReadParams, ResultsDistinctReadResult, ResultsDistinctResult, ResultsFindRowsParams, ResultsIdentifyParams, ResultsIdentifyResult, ResultsPivotParams, ResultsPivotResult, ResultsProfileParams, ResultsProfileResult, ResultsReadParams, ResultsRowBytesParams, ResultsRowIdsParams, ResultsSearchParams, ResultsSearchResult, ResultsSelectionStatsParams, ResultsSelectionStatsResult, ResultsViewCloseParams, ResultsViewParams, ResultsViewResult } from '../src/shared/contracts'
 import { cancelReasons, limits, type CancelReason } from '../src/shared/ipc/wire/protocol'
 import { buildPortRequestSchema, type PortMessage, type portRequestSchema } from '../src/shared/ipc/port-messages'
 import { buildLiveSchemas } from '../src/shared/live/schema'
@@ -39,6 +39,7 @@ interface FakePivot { generation: number; params: ResultsPivotParams; cancels: C
 interface FakeCombine { generation: number; params: ResultsCombineParams; cancels: CancelReason[]; resolve(value: unknown): void; reject(error: unknown): void }
 interface FakeSearch { generation: number; params: ResultsSearchParams; cancels: CancelReason[]; resolve(value: unknown): void; reject(error: unknown): void }
 interface FakeProfile { generation: number; params: ResultsProfileParams; cancels: CancelReason[]; resolve(value: unknown): void; reject(error: unknown): void }
+interface FakeSelectionStats { generation: number; params: ResultsSelectionStatsParams; cancels: CancelReason[]; resolve(value: unknown): void; reject(error: unknown): void }
 interface FakeDistinct { generation: number; params: ResultsDistinctParams; cancels: CancelReason[]; resolve(value: unknown): void; reject(error: unknown): void }
 interface FakeDistinctRead { generation: number; params: ResultsDistinctReadParams; cancels: CancelReason[]; resolve(value: unknown): void; reject(error: unknown): void }
 interface FakeUpdate { generation: number; params: LiveUpdateParams; resolve(value: LiveUpdateResult): void; reject(error: unknown): void }
@@ -54,6 +55,7 @@ function fixture(o: { now?: () => number; testSources?: boolean; schema?: typeof
   const combines: FakeCombine[] = []
   const searches: FakeSearch[] = []
   const profiles: FakeProfile[] = []
+  const selectionStatsList: FakeSelectionStats[] = []
   const distincts: FakeDistinct[] = []
   const distinctReads: FakeDistinctRead[] = []
   let ready: number | undefined = 1
@@ -121,6 +123,13 @@ function fixture(o: { now?: () => number; testSources?: boolean; schema?: typeof
       profiles.push(profile)
       return { done, cancel: reason => profile.cancels.push(reason) }
     },
+    selectionStats: (generation, params) => {
+      let resolve!: (value: unknown) => void, reject!: (error: unknown) => void
+      const done = new Promise<ResultsSelectionStatsResult>((onResolve, onReject) => { resolve = onResolve as (value: unknown) => void; reject = onReject })
+      const req: FakeSelectionStats = { generation, params, cancels: [], resolve, reject }
+      selectionStatsList.push(req)
+      return { done, cancel: reason => req.cancels.push(reason) }
+    },
     distinct: (generation, params) => {
       let resolve!: (value: unknown) => void, reject!: (error: unknown) => void
       const done = new Promise<ResultsDistinctResult>((onResolve, onReject) => { resolve = onResolve as (value: unknown) => void; reject = onReject })
@@ -158,7 +167,7 @@ function fixture(o: { now?: () => number; testSources?: boolean; schema?: typeof
     port().send({ t: 'live', rid, generation, params })
     return params
   }
-  return { host, backend, reads, lives, updates, views, identifies, diffs, pivots, combines, searches, profiles, distincts, distinctReads, ports, port, frame, read, live, setReady: (generation: number | undefined) => { ready = generation } }
+  return { host, backend, reads, lives, updates, views, identifies, diffs, pivots, combines, searches, profiles, selectionStatsList, distincts, distinctReads, ports, port, frame, read, live, setReady: (generation: number | undefined) => { ready = generation } }
 }
 const settle = () => new Promise(resolve => setImmediate(resolve))
 const descriptor = (resultId: number, generation = 1): Pick<ResultDescriptor, 'generation' | 'resultId'> => ({ generation, resultId })
@@ -1440,5 +1449,78 @@ describe('ResultsPortHost live subscriptions', () => {
     }
     host.querySummary(multiSummary)
     expect(host.owns(1, 201)).toBe(true)
+  })
+
+  it('summarizes owned result selections, validates parts/bounds, rejects unowned or stale results, cancels, and forwards via supervisorResults', async () => {
+    const { host, selectionStatsList, port } = fixture()
+    host.own([fullDescriptor(10)]) // 3 columns (0..2)
+
+    // Valid selectionStats request with viewId, rotated, and maxScanCells forwards accurately.
+    port().send({
+      t: 'selectionStats', rid: 1, generation: 1, resultId: 10, viewId: 4, rotated: true, maxScanCells: 50_000,
+      parts: [{ rows: [[0, 999]], columns: [[0, 1]] }]
+    })
+    expect(selectionStatsList).toHaveLength(1)
+    expect(selectionStatsList[0].generation).toBe(1)
+    expect(selectionStatsList[0].params).toEqual({
+      resultId: 10, viewId: 4, rotated: true, maxScanCells: 50_000,
+      parts: [{ rows: [[0, 999]], columns: [[0, 1]] }]
+    })
+    const expectedResult: ResultsSelectionStatsResult = {
+      cells: 2_000, scannedCells: 2_000, nonNull: 1_900, distinct: 120, distinctExact: true,
+      numericCount: 1_900, sum: '19000', avg: '10', min: '1', max: '20', partial: false
+    }
+    selectionStatsList[0].resolve(expectedResult)
+    await settle()
+    expect(port().ends()).toContainEqual({ t: 'end', rid: 1, ok: true, result: expectedResult })
+
+    // Invalid bounds & ranges fail with INVALID_REQUEST without reaching backend.
+    const validPart = { rows: [[0, 0]], columns: [[0, 0]] }
+    port().send({ t: 'selectionStats', rid: 2, generation: 1, resultId: 10, parts: [] }) // empty parts
+    port().send({ t: 'selectionStats', rid: 3, generation: 1, resultId: 10, parts: [{ rows: [[5, 2]], columns: [[0, 0]] }] }) // start > end
+    port().send({ t: 'selectionStats', rid: 4, generation: 1, resultId: 10, parts: [{ rows: [[0, 2], [2, 4]], columns: [[0, 0]] }] }) // overlapping rows
+    port().send({ t: 'selectionStats', rid: 5, generation: 1, resultId: 10, parts: [{ rows: [[0, 0]], columns: [[0, 3]] }] }) // column >= owned columns (3)
+    port().send({ t: 'selectionStats', rid: 6, generation: 1, resultId: 10, maxScanCells: 0, parts: [validPart] }) // maxScanCells < 1
+    port().send({ t: 'selectionStats', rid: 7, generation: 1, resultId: 10, maxScanCells: 1_000_001, parts: [validPart] }) // maxScanCells > cap
+
+    // Unowned resultId or stale generation fails with RESULT_UNAVAILABLE.
+    port().send({ t: 'selectionStats', rid: 8, generation: 1, resultId: 999, parts: [validPart] })
+    port().send({ t: 'selectionStats', rid: 9, generation: 2, resultId: 10, parts: [validPart] })
+
+    expect(port().ends().filter(end => !end.ok).map(end => [end.rid, !end.ok && end.code])).toEqual([
+      [2, 'INVALID_REQUEST'],
+      [3, 'INVALID_REQUEST'],
+      [4, 'INVALID_REQUEST'],
+      [5, 'INVALID_REQUEST'],
+      [6, 'INVALID_REQUEST'],
+      [7, 'INVALID_REQUEST'],
+      [8, 'RESULT_UNAVAILABLE'],
+      [9, 'RESULT_UNAVAILABLE']
+    ])
+    expect(selectionStatsList).toHaveLength(1)
+
+    // Cancel forwards cancelReasons.user to in-flight backend call.
+    port().send({ t: 'selectionStats', rid: 10, generation: 1, resultId: 10, parts: [validPart] })
+    expect(selectionStatsList).toHaveLength(2)
+    port().send({ t: 'cancel', rid: 10 })
+    expect(selectionStatsList[1].cancels).toEqual([cancelReasons.user])
+
+    // supervisorResults forwards results.selectionStats and cancels by assigned request id.
+    const supCalls: { method: string; params: unknown; generation?: number }[] = []
+    const supCancels: { generation: number; id: number; reason: number }[] = []
+    const fakeSupervisor = {
+      request: (method: string, params: unknown, options: { generation?: number; onSent?: (id: number) => void } = {}) => {
+        supCalls.push({ method, params, generation: options.generation })
+        options.onSent?.(42)
+        return Promise.resolve(expectedResult)
+      },
+      cancel: (generation: number, id: number, reason: CancelReason) => supCancels.push({ generation, id, reason })
+    } as unknown as Parameters<typeof supervisorResults>[0]
+    const sup = supervisorResults(fakeSupervisor)
+    const supHandle = sup.selectionStats(1, { resultId: 10, parts: [{ rows: [[0, 1]], columns: [[0, 1]] }] })
+    expect(supCalls).toEqual([{ method: 'results.selectionStats', params: { resultId: 10, parts: [{ rows: [[0, 1]], columns: [[0, 1]] }] }, generation: 1 }])
+    supHandle.cancel(cancelReasons.user)
+    expect(supCancels).toEqual([{ generation: 1, id: 42, reason: cancelReasons.user }])
+    await expect(supHandle.done).resolves.toEqual(expectedResult)
   })
 })

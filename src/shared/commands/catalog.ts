@@ -378,6 +378,18 @@ export const commandCatalog = {
     title: 'Reset Client Statistics', category: 'Query', icon: 'clear-all', precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     menus: [{ menu: 'query', group: '1_execute', order: 9, mnemonic: 'r' }]
   },
+  'query.commitTransaction': {
+    title: 'Commit Open Transaction', category: 'Query', icon: 'check', keywords: ['transaction', 'commit', 'trancount'],
+    precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && activeTabHasOpenTransaction && !activeTabReadOnlyLocked',
+    providers: both, methods: ['query.transactionAction'],
+    unavailableHint: 'Connect an idle, unlocked query tab with an open transaction to commit it.'
+  },
+  'query.rollbackTransaction': {
+    title: 'Roll Back Open Transaction', category: 'Query', icon: 'discard', keywords: ['transaction', 'rollback', 'trancount', 'abort'],
+    precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && activeTabHasOpenTransaction',
+    providers: both, methods: ['query.transactionAction'],
+    unavailableHint: 'Connect an idle query tab with an open transaction to roll it back.'
+  },
   // A BigQuery tab's own "Don't ask again" for the cost-threshold prompt (docs/bigquery.md, Cost): ticked while it asks.
   'query.askBeforeCostlyQueries': {
     title: 'Ask Before Costly Queries in This Tab', category: 'Query', icon: 'bell', keywords: ['bigquery', 'cost', 'prompt', 'threshold', 'estimate', 'ignore', 'skip', 'warning', 'bytes'],
@@ -1371,6 +1383,26 @@ export const commandCatalog = {
     title: 'Copy as JSON', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
     keywords: ['copy', 'json'],
     menus: [{ menu: 'output.copySpecial', group: '1_formats', order: 3, title: 'Copy as JSON', mnemonic: 'j' }]
+  },
+  'output.copyAsSqlIn': {
+    title: 'Copy as SQL IN', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
+    keywords: ['copy', 'sql', 'in', 'filter'],
+    menus: [{ menu: 'output.copySpecial', group: '2_sql', order: 1, title: 'Copy as SQL IN', mnemonic: 'i' }]
+  },
+  'output.copyAsSqlInDistinct': {
+    title: 'Copy as SQL IN (Distinct)', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
+    keywords: ['copy', 'sql', 'in', 'distinct'],
+    menus: [{ menu: 'output.copySpecial', group: '2_sql', order: 2, title: 'Copy as SQL IN (Distinct)', mnemonic: 'd' }]
+  },
+  'output.copyAsSqlInsert': {
+    title: 'Copy as INSERT INTO', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
+    keywords: ['copy', 'sql', 'insert', 'values'],
+    menus: [{ menu: 'output.copySpecial', group: '2_sql', order: 3, title: 'Copy as INSERT INTO', mnemonic: 'n' }]
+  },
+  'output.copyAsMarkdown': {
+    title: 'Copy as Markdown Table', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
+    keywords: ['copy', 'markdown', 'table'],
+    menus: [{ menu: 'output.copySpecial', group: '3_markup', order: 1, title: 'Copy as Markdown Table', mnemonic: 'm' }]
   },
   'output.copyColumnName': {
     title: 'Copy Column Name', category: 'Query', icon: 'copy', palette: false, providers: both, workspaces: bothWorkspaces,

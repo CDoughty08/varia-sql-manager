@@ -324,10 +324,11 @@ refused, or whose request never left the machine, holds nothing; nor does one cu
 - **Transactions.** The backend tracks the session's transaction from the statement types of its jobs, top-level and
   child: `BEGIN TRANSACTION` opens it, a successful `COMMIT` or `ROLLBACK` closes it, and a statement failing inside it
   makes it unknown (BigQuery names no reason, so message text is never read for this), as does a script whose children
-  could not all be listed or a finished job's statements could not all be read. `query.session.state` answers from this, with no request to BigQuery: open is
-  `{ transactionCount: 1, checked: true }`, unknown or a stopped job not yet DONE is `checked: false`, and a running query
-  answers `SESSION_BUSY`.
-- **Closing.** Close, Change Connection, Disconnect and quitting ask Commit or Roll Back for an open or unchecked
+  could not all be listed or a finished job's statements could not all be read. `QueryResult` carries `{ tranCount, tranState, xactState, tranOpenedAt }` from `BigQueryTabSession.Transaction`, and `query.session.state` answers from this, with no request to BigQuery: open is
+  `{ transactionCount: 1, checked: true }` (plus `xactState` when `inspectXactState: true`), unknown or a stopped job not yet DONE is `checked: false`, and a running query
+  answers `SESSION_BUSY`. `query.transactionAction` runs `BigQuerySql.Commit` (`COMMIT TRANSACTION`) or `BigQuerySql.Rollback` (`ROLLBACK TRANSACTION`) serialized through `BigQueryTabSession.Queue` (guarded against `Active`, `HoldsJob`, and `Tail`, and rejecting nested `commitAll` with `INVALID_PARAMS`).
+- **Closing.** A locked Read-Only tab with an open or unchecked transaction offers Roll Back or Cancel.
+  Cancel and unlock the tab if you intend to commit. For unlocked tabs, Close, Change Connection, Disconnect and quitting ask Commit or Roll Back for an open or unchecked
   transaction as they do for SQL Server, with BigQuery's own "not checked" note; a tab holding a job is asked about the
   job instead ([Re-attaching to jobs](#re-attaching-to-jobs)). Commit runs `COMMIT TRANSACTION` in the
   session; every close then ends the session with `CALL BQ.ABORT_SESSION(@session_id)` outside it, which rolls back
@@ -411,7 +412,7 @@ In the workbench:
   is Bytes only): Cancel the job, Leave it running, or Don't close (the default). It never
   asks about that tab's transaction: Cancel the job rolls it back, and Leave it running keeps it open in the session.
   When the tab's jobs run outside its session (restored ones not re-attached) and the session itself may hold a
-  transaction, Leave it running is followed by the Commit or Roll Back box for that session.
+  transaction, Leave it running is followed by the transaction prompt for that session, with Commit available only on an unlocked tab.
   "Remember my choice" sets `queryExecution.bigQuery.closeRunningJob` (Ask, Cancel the job, Leave it running), which
   then answers without asking, except at a quit. Beside other executing queries (SQL Server, or a BigQuery run without a
   job such as Preview Rows) the box keeps their buttons, and the BigQuery choice is its "Leave BigQuery jobs running"

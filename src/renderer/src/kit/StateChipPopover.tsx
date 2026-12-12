@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { isNode } from '../core/focus'
 import { modalOpen } from '../core/modal'
@@ -31,13 +31,19 @@ export interface StateChipPopoverProps {
   readonly triggerClassName?: string
   readonly triggerTitle?: string
   readonly triggerAriaLabel?: string
+  readonly triggerDisabled?: boolean
   readonly triggerDataAttributes?: Readonly<Record<string, string | undefined>>
+  readonly triggerOnPointerDown?: (event: ReactPointerEvent<HTMLButtonElement>) => void
   readonly triggerContent: ReactNode
   readonly popoverClassName?: string
   readonly popoverRole?: 'dialog' | 'alert' | 'status' | 'region'
   readonly popoverAriaLabel?: string
   readonly popoverAriaLive?: 'polite' | 'assertive' | 'off'
   readonly popoverDataAttributes?: Readonly<Record<string, string | undefined>>
+  /** When true, moves focus into the popover (first focusable descendant or popover container) when opened. */
+  readonly autoFocusPopover?: boolean
+  /** When true, moves focus into the popover only when opened via keyboard activation (Enter/Space), not pointer or programmatic open. */
+  readonly autoFocusOnKeyboard?: boolean
   readonly children: ReactNode
 }
 
@@ -61,13 +67,17 @@ export default function StateChipPopover({
   triggerClassName,
   triggerTitle,
   triggerAriaLabel,
+  triggerDisabled,
   triggerDataAttributes,
+  triggerOnPointerDown,
   triggerContent,
   popoverClassName,
   popoverRole = 'dialog',
   popoverAriaLabel,
   popoverAriaLive,
   popoverDataAttributes,
+  autoFocusPopover = false,
+  autoFocusOnKeyboard = false,
   children
 }: StateChipPopoverProps) {
   const workbench = useOptionalWorkbench()
@@ -128,7 +138,37 @@ export default function StateChipPopover({
   }, [align, placement, popoverId])
 
   const target = portalTarget === null ? null : (portalTarget ?? ownerBody)
-  const canRenderPopover = open && (portalTarget === null || target !== null)
+  const effectiveOpen = open && !triggerDisabled
+  const canRenderPopover = effectiveOpen && (portalTarget === null || target !== null)
+  const wasPopoverOpenRef = useRef(false)
+  const pointerDownRef = useRef(false)
+  const keyboardActivatedRef = useRef(false)
+
+  useLayoutEffect(() => {
+    if (triggerDisabled && open) onOpenChangeRef.current(false)
+  }, [triggerDisabled, open])
+
+  useLayoutEffect(() => {
+    if (!canRenderPopover) {
+      wasPopoverOpenRef.current = false
+      keyboardActivatedRef.current = false
+      return
+    }
+    const shouldFocus = autoFocusPopover || (autoFocusOnKeyboard && keyboardActivatedRef.current)
+    keyboardActivatedRef.current = false
+    if (shouldFocus && !wasPopoverOpenRef.current) {
+      wasPopoverOpenRef.current = true
+      const popover = popoverRef.current
+      if (popover) {
+        const firstFocusable = popover.querySelector<HTMLElement>(
+          'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+        )
+        ;(firstFocusable ?? popover).focus({ preventScroll: true })
+      }
+    } else if (!wasPopoverOpenRef.current) {
+      wasPopoverOpenRef.current = true
+    }
+  }, [canRenderPopover, autoFocusPopover, autoFocusOnKeyboard])
 
   useLayoutEffect(() => {
     if (!canRenderPopover) return
@@ -261,9 +301,21 @@ export default function StateChipPopover({
       data-tone={tone}
       title={triggerTitle}
       aria-label={triggerAriaLabel}
-      aria-expanded={open}
-      aria-controls={open ? popoverId : undefined}
-      onClick={() => onOpenChange(!open)}
+      disabled={triggerDisabled}
+      aria-expanded={effectiveOpen}
+      aria-controls={effectiveOpen ? popoverId : undefined}
+      onPointerDown={event => {
+        pointerDownRef.current = true
+        triggerOnPointerDown?.(event)
+      }}
+      onClick={event => {
+        const fromPointer = pointerDownRef.current
+        pointerDownRef.current = false
+        if (!open && autoFocusOnKeyboard && !fromPointer && event.detail === 0) {
+          keyboardActivatedRef.current = true
+        }
+        onOpenChange(!open)
+      }}
       onKeyDown={handleTriggerKeyDown}
       {...triggerDataAttributes}
     >

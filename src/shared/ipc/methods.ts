@@ -150,6 +150,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'query.session.close': { ...control, ...both, deadlineMs: params => params.transaction === 'commit' ? 60_000 : 30_000 },
   // One SELECT @@TRANCOUNT in an idle session (a busy one answers at once); a prompt waits on it, so it is short.
   'query.session.state': { ...control, ...both, deadlineMs: 5000 },
+  // Explicit transaction commit / commitAll / rollback on an idle tab session; rollbacks ignore attention so allow 60 s.
+  'query.transactionAction': { ...control, ...both, deadlineMs: 60_000 },
   // Bookkeeping only (ResultVisibility): answered at once, so it never queues behind reads.
   'results.visibility': { ...control, ...both },
   // Pages arrive as DATA frames within the stream's credit; the RESPONSE ends the stream.
@@ -176,6 +178,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'results.search': { kind: 'unary', lane: 'results', deadlineMs: 120_000, ...both },
   // Profiles stored rows in memory off the frame loop, two passes over the pages; Stop and a newer profile cancel it.
   'results.profile': { kind: 'unary', lane: 'results', deadlineMs: 120_000, ...both },
+  // Live selection summary over multi-range parts of stored rows (500 ms backend budget; a newer selection cancels it).
+  'results.selectionStats': { kind: 'unary', lane: 'results', deadlineMs: 5_000, ...both },
   // Groups and aggregates stored rows in memory off the frame loop, then stores the pivot as a result; Stop cancels it.
   'results.pivot': { kind: 'unary', lane: 'results', deadlineMs: 120_000, ...both },
   // Combines 2 to 32 complete rows results of the same query into one stored result (`kind: 'combined'`).
@@ -250,6 +254,7 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   // Reads of the Search Objects index (both BigQuery and SQL Server): completion, hover and lazy preview drawers run on the
   // slotless lookup lane so cold-part waits (at most 8 s) never occupy metadata slots.
   'language.lookup': { kind: 'unary', lane: 'lookup', deadlineMs: 10_000, ...both },
+  'language.classifySafety': { kind: 'unary', lane: 'lookup', deadlineMs: 5_000, ...both },
   // Free on-demand REST tables.get / routines.get hydration into the in-memory index, rate-limited per principal.
   'language.hydrate': { kind: 'unary', lane: 'metadata', deadlineMs: 15_000, providers: ['bigquery'] },
   // Help › Clear Entra ID Token Cache: empties memory only, at once.
@@ -454,7 +459,7 @@ export function optionsAllow(method: BackendMethod, provider: ProviderId | undef
   }
   if (method !== 'query.execute') return true
   const options = params as Partial<BackendMethods['query.execute']['params']>
-  if (provider === 'bigquery') return !options.stopOnError && !options.includeActualPlan && !options.includeLivePlan && !options.includeClientStatistics
+  if (provider === 'bigquery') return !options.stopOnError && !options.includeActualPlan && !options.includeLivePlan && !options.includeClientStatistics && !options.probeTransactionFallback
   return options.dataset === undefined && options.noDefaultDataset === undefined && options.maximumBytesBilled === undefined && options.prices === undefined && options.preview === undefined && options.residence === undefined && options.windowCacheMiB === undefined
     && options.noSession === undefined
 }

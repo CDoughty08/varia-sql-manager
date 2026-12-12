@@ -268,10 +268,9 @@ describe('IPC validation', () => {
       database: 'master', messagesTruncated: false, budget: { usedBytes: 0, globalBytes: 1, queryBytes: 1, seq: 1 }, completedAt: '2026-10-09T12:34:56.1234567+02:00'
     }
     expect(queryResultSchema.safeParse(summary).success).toBe(true)
-    // The session's smallint @@SPID and login name, read when it opened. No transaction count: the session is not asked
-    // after a script, only when it is about to end (query.session.state).
-    expect(queryResultSchema.safeParse({ ...summary, spid: 32767, login: 'x'.repeat(128) }).success).toBe(true)
-    for (const patch of [{ transactionCount: 0 }, { spid: 32768 }, { spid: 1.5 }, { login: 'x'.repeat(129) }, { login: 1 }])
+    // The session's smallint @@SPID, login name, and out-of-band transaction snapshot (never touching the user session by default).
+    expect(queryResultSchema.safeParse({ ...summary, spid: 32767, login: 'x'.repeat(128), tranCount: 2, tranState: 'open', xactState: 'unknown', tranOpenedAt: 1_790_000_000_000 }).success).toBe(true)
+    for (const patch of [{ transactionCount: 0 }, { spid: 32768 }, { spid: 1.5 }, { login: 'x'.repeat(129) }, { login: 1 }, { tranState: 'bad' }, { xactState: 'bad' }, { tranCount: -1 }])
       expect(queryResultSchema.safeParse({ ...summary, ...patch }).success, JSON.stringify(patch)).toBe(false)
     // The budget's seq orders it with the results.memory events; main adds the generation.
     for (const patch of [{ completedAt: undefined }, { completedAt: 'x'.repeat(41) }, { messages: ['(1 row affected)'] }, { budget: { usedBytes: 0, globalBytes: 1, queryBytes: 1 } },
@@ -295,12 +294,17 @@ describe('IPC validation', () => {
     expect(validateRequest('query.execute', { ...base, startColumn: 7 })).toMatchObject({ startColumn: 7 })
     for (const startColumn of [0, 1.5, 1_000_001, '7']) expect(() => validateRequest('query.execute', { ...base, startColumn })).toThrow()
   })
-  it('reads a query session\'s transaction with only its id, on the control lane, within a short deadline', () => {
-    const sessionId = crypto.randomUUID()
+  it('reads a query session\'s transaction on the control lane, and supports query.transactionAction and probeTransactionFallback', () => {
+    const sessionId = crypto.randomUUID(), connectionId = crypto.randomUUID()
     expect(validateRequest('query.session.state', { sessionId })).toEqual({ sessionId })
+    expect(validateRequest('query.session.state', { sessionId, inspectXactState: true })).toEqual({ sessionId, inspectXactState: true })
     for (const params of [{}, { sessionId: 'tab-1' }, { sessionId, transaction: 'commit' }, { sessionId: 'x'.repeat(4096) }]) expect(() => validateRequest('query.session.state', params)).toThrow()
     expect(methodPolicies['query.session.state']).toMatchObject({ kind: 'unary', lane: 'control' })
     expect(deadlineFor('query.session.state', { sessionId })).toEqual({ deadlineMs: 5000, backstopMs: 10_000 })
+    expect(validateRequest('query.transactionAction', { connectionId, sessionId, action: 'rollback' })).toEqual({ connectionId, sessionId, action: 'rollback' })
+    expect(methodPolicies['query.transactionAction']).toMatchObject({ kind: 'unary', lane: 'control', deadlineMs: 60_000, providers: ['sqlserver', 'bigquery'] })
+    const execBase = { connectionId, sessionId, queryId: crypto.randomUUID(), database: 'master', sql: 'SELECT 1', maxRows: 100, timeoutSeconds: 30, probeTransactionFallback: true }
+    expect(validateRequest('query.execute', execBase)).toMatchObject({ probeTransactionFallback: true })
   })
   it('takes the shown results as at most limits.visibility.maxResults distinct ids with an ordered source, on the control lane', () => {
     const most = Array.from({ length: limits.visibility.maxResults }, (_, at) => at + 1), source = crypto.randomUUID()
@@ -400,7 +404,7 @@ describe('IPC validation', () => {
     expect(methodProviders('bigquery.account')).toEqual(['bigquery'])
     expect(methodProviders('connections.preview')).toEqual(['sqlserver'])
     expect(main).not.toContain('plans.estimate')
-    expect(main).toEqual(expect.arrayContaining(['system.health', 'query.execute', 'query.cancel', 'query.session.close', 'query.session.state', 'results.read', 'results.close', 'results.copy', 'results.export']))
+    expect(main).toEqual(expect.arrayContaining(['system.health', 'query.execute', 'query.cancel', 'query.session.close', 'query.session.state', 'query.transactionAction', 'results.read', 'results.close', 'results.copy', 'results.export']))
   })
   it('resolves a request\'s provider as main can tell it, and refuses a method for another engine', () => {
     const providers = new Map([['bq-handle', 'bigquery' as const], ['sql-handle', 'sqlserver' as const]])

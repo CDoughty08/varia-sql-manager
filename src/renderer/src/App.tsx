@@ -20,6 +20,7 @@ import CreateCatalogDialog from './ssis/CreateCatalogDialog'
 import ServerFilePicker from './server-files/ServerFilePicker'
 import BigQueryCostPrompt from './BigQueryCostPrompt'
 import MultiExecuteDialog from './dialogs/MultiExecuteDialog'
+import SafetyGuardDialog from './safety/SafetyGuardDialog'
 import LoadSampleDialog from './results/LoadSampleDialog'
 import GoToLineDialog from './editor/GoToLineDialog'
 import RecoveryDialog from './RecoveryDialog'
@@ -860,6 +861,7 @@ export default function App() {
     <LoadSampleDialog />
     <BigQueryCostPrompt />
     <MultiExecuteDialog service={workbench.multiExecutePrompts} />
+    <SafetyGuardDialog />
     {showAbout > 0 && <AboutDialog raise={showAbout} onClose={() => setShowAbout(0)} />}
     <GlobalNotificationBridge />
     <AppToasts />

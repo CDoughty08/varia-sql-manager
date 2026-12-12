@@ -14,8 +14,11 @@ interface Props {
   readonly notice?: string
   onChoose(choice: 'selected' | 'current' | 'cancel'): void
 }
-const label = (field: keyof ConnectionDetails, value: string | undefined) => field === 'autoReconnect'
-  ? value === 'on' ? 'On' : value === 'off' ? 'Off' : 'Use global default' : value || 'None'
+const label = (field: keyof ConnectionDetails, value: string | boolean | undefined) => field === 'readOnly'
+  ? value ? 'Read-only' : 'Read-write'
+  : field === 'autoReconnect'
+    ? value === 'on' ? 'On' : value === 'off' ? 'Off' : 'Use global default'
+    : (typeof value === 'string' && value) || 'None'
 
 export default function ConnectionDetailsDialog({ current, selected, server, database, account, notice, onChoose }: Props) {
   const dialog = useRef<HTMLDivElement>(null), [returnFocus] = useState(focusToReturn)

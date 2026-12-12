@@ -9,20 +9,21 @@ import { maxClipboardText } from '../../../shared/contracts'
 import { displayText } from '../../../shared/ipc/wire/cells'
 import { limits as wire } from '../../../shared/ipc/wire/protocol'
 import type { LiveFacet } from '../../../shared/live/schema'
-import { copyText, resolveCopyFormat, type TextColumn } from '../../../shared/results/text-writer'
+import { copyText, resolveCopyFormat, type CopyMultilineMode, type TextColumn } from '../../../shared/results/text-writer'
+import type { CopyFormat, SqlDialect } from '../../../shared/contracts'
 import type { ColumnView, PageView } from '../../../shared/ipc/wire/pages'
 import {
   ssisDataViewerLimits,
   type SsisDataViewerColumn
 } from '../../../shared/ssis-studio/execution'
 import { useWorkbench } from '../core/WorkbenchContext'
-import { beginCopy, latestCopy } from '../grid/copy-generation'
+import { beginCopy, latestCopy, type CopyGeneration } from '../grid/copy-generation'
 import { gridLimits as g } from '../grid/constants'
 import GridShell, { GridErrorBoundary, instanceKey, type GridFunnels, type GridShellApi, type GridSpec } from '../grid/GridShell'
 import type { GridSource, GridView, HeaderSortKey } from '../grid/GridView'
 import { cellKey, type GridMarks } from '../grid/marks'
 import { displayColumns } from '../grid/measure'
-import { copyPlan, isSingleCellSelection } from '../grid/selection'
+import { copyPlan, isSingleCellSelection, isSingleColumnSelection, isTransposedSingleCellSelection, isTransposedSingleColumnSelection, transposedCopyPlan } from '../grid/selection'
 import { cycleSortKeys, sortKeysBy } from '../grid/sort-keys'
 import { remapSelection } from '../grid/swap'
 import { liveFilterSource, type LiveValueFilter } from '../live/live-filter'
@@ -476,6 +477,128 @@ export interface DataViewerGridProps {
   readonly onRequestExport?: (order: readonly number[] | undefined) => void
 }
 
+export interface DataViewerCopyNotice {
+  readonly text: string
+  readonly error?: boolean
+}
+
+export function isDataViewerSingleColumnSelection(
+  selection: ReturnType<GridView['currentSelection']>,
+  source: Pick<DataViewerSource, 'rowCount' | 'columns'>,
+  transposed = false
+): boolean {
+  return !!selection && (transposed ? isTransposedSingleColumnSelection : isSingleColumnSelection)(selection, source.rowCount, source.columns.length)
+}
+
+export async function runDataViewerCopy(params: {
+  readonly source: DataViewerSource
+  readonly selection: NonNullable<ReturnType<GridView['currentSelection']>>
+  readonly headers: boolean
+  readonly format?: CopyFormat
+  readonly options?: { readonly dialect?: SqlDialect; readonly tableName?: string; readonly distinct?: boolean }
+  readonly multiline: CopyMultilineMode
+  readonly platform: string
+  readonly transposed?: boolean
+  readonly headerColumn?: number
+  readonly copyBytesLimit?: number
+  readonly beginCopy?: () => CopyGeneration
+  readonly latestCopy?: (token: CopyGeneration) => boolean
+  readonly writeClipboardText: (text: string) => Promise<{ readonly ok: true } | { readonly ok: false; readonly error: string }>
+  readonly setCopyNotice: (notice: DataViewerCopyNotice | undefined) => void
+}): Promise<void> {
+  const {
+    source: curSource,
+    selection,
+    headers,
+    format,
+    options,
+    multiline,
+    platform,
+    transposed = false,
+    headerColumn,
+    copyBytesLimit: limit = copyBytesLimit,
+    beginCopy: startCopy = beginCopy,
+    latestCopy: isLatest = latestCopy,
+    writeClipboardText,
+    setCopyNotice
+  } = params
+  const parts = (transposed ? transposedCopyPlan : copyPlan)(selection, curSource.columns.length)
+  if (parts.length === 0) return
+  setCopyNotice(undefined)
+  const resolvedFormat = format ?? resolveCopyFormat({
+    headers,
+    singleCell: (transposed ? isTransposedSingleCellSelection : isSingleCellSelection)(selection, curSource.rowCount, curSource.columns.length),
+    multiline
+  })
+  const singleCol = isDataViewerSingleColumnSelection(selection, curSource, transposed)
+  if (resolvedFormat === 'sqlIn' && !singleCol) {
+    setCopyNotice({ text: 'Select cells from a single column for SQL IN.', error: true })
+    return
+  }
+  const copyToken = startCopy()
+  const textCols: TextColumn[] = curSource.columns.map(col => ({
+    name: col.name,
+    dataType: isNumericSsisDataType(col.dataType) ? 'decimal' : 'nvarchar',
+    wire: 'text'
+  }))
+  let cachedPage: { page: PageView; cols?: readonly number[] } | undefined
+  const pageAt = (row: number, last = row, selected?: readonly number[]) => {
+    const count = Math.min(512 - (row % 512), last - row + 1)
+    if (cachedPage && row >= cachedPage.page.firstRow && row + count <= cachedPage.page.firstRow + cachedPage.page.rowCount) {
+      const cols = cachedPage.cols
+      if (!cols || cols.length === curSource.columns.length || (selected?.length === cols.length && selected.every((c, i) => c === cols[i]))) {
+        return cachedPage.page
+      }
+    }
+    const page = buildCopyPage(curSource, row, count, selected)
+    cachedPage = { page, cols: selected }
+    return page
+  }
+  try {
+    const copied = await copyText({
+      columns: textCols,
+      pageAt,
+      available: curSource.rowCount,
+      parts,
+      headers,
+      crlf: platform === 'win32',
+      format: resolvedFormat,
+      ...(options?.dialect ? { dialect: options.dialect } : {}),
+      ...(options?.tableName !== undefined ? { tableName: options.tableName } : {}),
+      ...(options?.distinct ? { distinct: true } : {}),
+      transposed,
+      ...(transposed && headerColumn !== undefined ? { headerColumn } : {})
+    }, async writer => {
+      if (writer.bytes > limit) throw new RangeError('COPY_TOO_LARGE')
+      await new Promise(resolve => setTimeout(resolve, 0))
+      if (!isLatest(copyToken)) throw new Error('COPY_SUPERSEDED')
+    })
+    if (!isLatest(copyToken)) return
+    if (copied.bytes > limit) {
+      setCopyNotice({ text: 'Selection is too large to copy. Use Export instead.', error: true })
+      return
+    }
+    if (resolvedFormat === 'sqlIn' && copied.text.length === 0) {
+      setCopyNotice({ text: copied.nullsOmitted > 0 ? `Selection contains only NULL values (${copied.nullsOmitted} omitted).` : 'Selection contains no values to copy.' })
+      return
+    }
+    const written = await writeClipboardText(utf8Decoder.decode(copied.text))
+    if (!isLatest(copyToken)) return
+    if (!written.ok) { setCopyNotice({ text: `Could not copy rows: ${written.error}`, error: true }); return }
+    if (resolvedFormat === 'sqlIn' && copied.nullsOmitted > 0) {
+      setCopyNotice({ text: `Copied SQL IN list (${copied.nullsOmitted} ${copied.nullsOmitted === 1 ? 'NULL value' : 'NULL values'} omitted).` })
+    }
+  } catch (err) {
+    if (!isLatest(copyToken)) return
+    if (err instanceof Error && err.message === 'COPY_SUPERSEDED') return
+    if (err instanceof RangeError && err.message === 'COPY_TOO_LARGE') {
+      setCopyNotice({ text: 'Selection is too large to copy. Use Export instead.', error: true })
+    } else {
+      setCopyNotice({ text: `Could not copy rows: ${err instanceof Error ? err.message : String(err)}`, error: true })
+    }
+  }
+}
+
 function DataViewerGridBody({
   packageId,
   viewerId,
@@ -698,72 +821,35 @@ function DataViewerGridBody({
       filterable: true,
       hasRows,
       hasSelection: () => hasRows() && !!view()?.currentSelection(),
+      hasSingleColumnSelection: () => {
+        const curSource = mountedSourceRef.current, selection = view()?.currentSelection()
+        return !!curSource && isDataViewerSingleColumnSelection(selection, curSource, transposed)
+      },
       activeColumn: () => view()?.currentSelection()?.active.column,
       columnName: col => columns[col]?.name,
       canSort: col => col >= 0 && col < columns.length,
       canFilter: col => col >= 0 && col < columns.length,
       sorted: () => sortKeys.length > 0,
       filtered: () => filters.size > 0,
-      copy: (headers, format) => {
+      copy: (headers, format, options) => {
         const curSource = mountedSourceRef.current
         const selection = view()?.currentSelection()
-        const parts = curSource && selection ? copyPlan(selection, curSource.columns.length) : []
-        if (!curSource || parts.length === 0) return
-        setCopyNotice(undefined)
-        const resolvedFormat = format ?? resolveCopyFormat({
+        if (!curSource || !selection) return
+        void runDataViewerCopy({
+          source: curSource,
+          selection,
           headers,
-          singleCell: isSingleCellSelection(selection, curSource.rowCount, curSource.columns.length),
-          multiline: settings.getSnapshot().values['queryResults.grid.copyMultiline']
-        })
-        const copyToken = beginCopy()
-        const textCols: TextColumn[] = curSource.columns.map(col => ({
-          name: col.name,
-          dataType: isNumericSsisDataType(col.dataType) ? 'decimal' : 'nvarchar',
-          wire: 'text'
-        }))
-        let cachedPage: { page: PageView; cols?: readonly number[] } | undefined
-        const pageAt = (row: number, last = row, selected?: readonly number[]) => {
-          const count = Math.min(512 - (row % 512), last - row + 1)
-          if (cachedPage && row >= cachedPage.page.firstRow && row + count <= cachedPage.page.firstRow + cachedPage.page.rowCount) {
-            const cols = cachedPage.cols
-            if (!cols || cols.length === curSource.columns.length || (selected?.length === cols.length && selected.every((c, i) => c === cols[i]))) {
-              return cachedPage.page
-            }
-          }
-          const page = buildCopyPage(curSource, row, count, selected)
-          cachedPage = { page, cols: selected }
-          return page
-        }
-        void copyText({
-          columns: textCols,
-          pageAt,
-          available: curSource.rowCount,
-          parts,
-          headers,
-          crlf: platform === 'win32',
-          format: resolvedFormat,
+          format,
+          options,
+          multiline: settings.getSnapshot().values['queryResults.grid.copyMultiline'],
+          platform,
           transposed,
-          ...(transposed && headerColumn !== undefined ? { headerColumn } : {})
-        }, async writer => {
-          if (writer.bytes > copyBytesLimit) throw new RangeError('COPY_TOO_LARGE')
-          await new Promise(resolve => setTimeout(resolve, 0))
-          if (!latestCopy(copyToken)) throw new Error('COPY_SUPERSEDED')
-        }).then(async copied => {
-          if (!latestCopy(copyToken)) return
-          if (copied.bytes > copyBytesLimit) {
-            setCopyNotice({ text: 'Selection is too large to copy. Use Export instead.', error: true })
-            return
-          }
-          const written = await window.varia.writeClipboardText(utf8Decoder.decode(copied.text))
-          if (!written.ok) setCopyNotice({ text: `Could not copy rows: ${written.error}`, error: true })
-        }).catch(err => {
-          if (!latestCopy(copyToken)) return
-          if (err instanceof Error && err.message === 'COPY_SUPERSEDED') return
-          if (err instanceof RangeError) {
-            setCopyNotice({ text: 'Selection is too large to copy. Use Export instead.', error: true })
-          } else {
-            setCopyNotice({ text: `Could not copy rows: ${err instanceof Error ? err.message : String(err)}`, error: true })
-          }
+          headerColumn,
+          copyBytesLimit,
+          beginCopy,
+          latestCopy,
+          writeClipboardText: text => window.varia.writeClipboardText(text),
+          setCopyNotice
         })
       },
       selectAll: () => view()?.selectAll(),

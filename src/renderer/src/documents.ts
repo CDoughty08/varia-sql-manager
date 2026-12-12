@@ -60,6 +60,8 @@ export interface QueryDocument {
   readonly crossView?: 'split' | 'file'
   /** Cross-Engine Split focused pane: 'primary' (Transact-SQL) or 'secondary' (GoogleSQL). */
   readonly activePane?: 'primary' | 'secondary'
+  /** Per-tab Read-Only Lock (QOL-02): `true` enforces Read-Only execution on backend & frontend; `false` explicitly unlocked. */
+  readonly readOnlyLock?: boolean
 }
 /** What a tab holds: a shared DocumentKind (its text crosses IPC to be saved and kept by AutoRecover), or a table designer,
  *  Database Properties, New Database, an SSIS Catalog object's properties, an Activity Monitor, Integration Services Operations or Restore Database, which live only in the renderer. */
@@ -91,7 +93,7 @@ type KindInfo = { readonly language: string; readonly icon: IconId; readonly lab
  * banners), what its value is called, and the file name a value of that kind gets when its column has none.
  */
 export const kindInfo: Readonly<Record<WorkbenchDocumentKind, KindInfo>> = {
-  sql: { language: 'sql', icon: 'database', label: 'Transact-SQL', value: 'SQL', blankName: 'SQL' },
+  sql: { language: 'sql', icon: 'query-tsql', label: 'Transact-SQL', value: 'SQL', blankName: 'SQL' },
   xml: { language: 'xml', icon: 'code', label: 'XML document', value: 'XML', blankName: 'XML' },
   json: { language: 'json', icon: 'json', label: 'JSON document', value: 'JSON', blankName: 'JSON' },
   sqlplan: { language: 'xml', icon: 'execution-plan', label: 'Execution plan', value: 'execution plan', blankName: 'PLAN' },
@@ -125,7 +127,7 @@ export const kindInfo: Readonly<Record<WorkbenchDocumentKind, KindInfo>> = {
 
 /** Each engine's query language in Monaco: Transact-SQL is Monaco's `sql`, GoogleSQL Varia's own (languages/googlesql.ts). */
 export const queryLanguages: Readonly<Record<ProviderId, string>> = { sqlserver: 'sql', bigquery: 'googlesql' }
-const googleSqlInfo: KindInfo = { ...kindInfo.sql, language: queryLanguages.bigquery, label: 'GoogleSQL' }
+const googleSqlInfo: KindInfo = { ...kindInfo.sql, language: queryLanguages.bigquery, icon: 'query-bigquery', label: 'GoogleSQL' }
 /** The active document's engine: a query's (SQL Server unless it says otherwise; Cross-Engine Split follows activePane), BigQuery for Job History, SQL Server for every
  *  other tab, '' with none open. */
 export const documentProvider = (document: Pick<QueryDocument, 'kind' | 'provider' | 'multiMode' | 'crossView' | 'activePane'> | undefined): ProviderContext =>

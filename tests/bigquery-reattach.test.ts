@@ -455,6 +455,19 @@ describe('the job prompt', () => {
     expect(dropJobRecords).toHaveBeenLastCalledWith(key)
     expect(dropJobRecords).toHaveBeenCalledTimes(3)
   })
+  it('requires rollback or cancel when leaving a restored job outside a Read-Only session with an open transaction', async () => {
+    const f = fixture()
+    f.queryApi.attach.mockResolvedValueOnce({ ok: false, error: 'Another project.', code: 'AUTH_IDENTITY' })
+    f.queries.restoreJobs(f.tab.id, [job('job_p')])
+    await settle(); await settle()
+    f.documents.update(f.tab.id, { readOnlyLock: true })
+    f.queryApi.querySessionState.mockResolvedValue({ ok: true, value: { transactionCount: 1, checked: true, job: 'none' } })
+    f.queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'leave' }).mockResolvedValueOnce({ ok: true, value: 'commit' })
+    expect(await f.queries.prepareSessions('close', [f.tab.id])).toBeUndefined()
+    expect(f.queryApi.confirmSessions.mock.calls[1][0].tabs).toEqual([{ name: 'orders.sql', running: false, transactions: 1, provider: 'bigquery', readOnlyLock: true }])
+    f.queryApi.confirmSessions.mockResolvedValueOnce({ ok: true, value: 'leave' }).mockResolvedValueOnce({ ok: true, value: 'rollback' })
+    expect((await f.queries.prepareSessions('close', [f.tab.id]))?.plan.get(f.tab.id)).toBe('leaveRollback')
+  })
   it("asks the transaction of a session that holds none of the tab's jobs after Leave it running, and ends it as answered", async () => {
     // A restored job whose re-attach failed its project check: kept as a reference, outside the tab's session.
     const f = fixture(), notifyJobs = vi.fn(), dropJobRecords = vi.fn<VariaApi['dropJobRecords']>(async () => ({ ok: true, value: undefined }))

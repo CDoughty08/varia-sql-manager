@@ -186,6 +186,28 @@ describe('discard results after execution', () => {
     expect(document.activeElement).toBe(view.button('Execute again'))
   })
 
+  it.each([false, true])('waits for Execute again to be enabled without stealing focus (moved away: %s)', async moved => {
+    const { f, view, owner, settings, notice } = discardView({ running: true })
+    view.button('Turn off Discard results')!.focus()
+    await act(async () => { await settings.choose('queryResults.grid.discardResults', false) })
+    // Results can publish completion before the command is eligible.
+    let release!: () => void, task!: Promise<void>
+    await act(async () => {
+      task = f.documents.runTask(() => new Promise<void>(resolve => { release = resolve }))
+      await f.results.finish(owner.id, 'discarded', { summary: summaryOf([], { discardedResultSets: 1 }) })
+      view.rerender(notice())
+    })
+    const again = view.button('Execute again')!
+    expect(again.disabled).toBe(true)
+    expect(document.activeElement).not.toBe(again)
+    const other = document.body.appendChild(document.createElement('input'))
+    onTestFinished(() => { other.remove() })
+    if (moved) other.focus()
+    await act(async () => { release(); await task })
+    expect(again.disabled).toBe(false)
+    expect(document.activeElement).toBe(moved ? other : again)
+  })
+
   it('shows the status bar item only while the setting is on, and opens Options on the setting', async () => {
     const settings = settingsStore({ 'queryResults.grid.discardResults': true })
     const view = render(createElement(DiscardStatus), settings)

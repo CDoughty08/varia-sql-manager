@@ -204,14 +204,14 @@ export class ResultsJobHost {
       }
     }
     try {
-      const result = await this.deps.backend.copy(request.generation, { resultId: request.resultId, parts: request.parts, headers: request.headers, eol: this.deps.platform === 'win32' ? 'crlf' : 'lf', maxBytes, ...(request.format === undefined ? {} : { format: request.format }), ...(request.viewId === undefined ? {} : { viewId: request.viewId }), ...turnedParams(request) },
+      const result = await this.deps.backend.copy(request.generation, { resultId: request.resultId, parts: request.parts, headers: request.headers, eol: this.deps.platform === 'win32' ? 'crlf' : 'lf', maxBytes, ...(request.format === undefined ? {} : { format: request.format }), ...(request.dialect === undefined ? {} : { dialect: request.dialect }), ...(request.tableName === undefined ? {} : { tableName: request.tableName }), ...(request.distinct === undefined ? {} : { distinct: request.distinct }), ...(request.viewId === undefined ? {} : { viewId: request.viewId }), ...turnedParams(request) },
         { sink, credit: wire.jobs.copyCredit, onProgress: event => job.progress(event), onSent: id => job.sent(id) })
       if (overflow) throw new BackendError('TOO_LARGE', jobSentences.copyTooLarge)
       // The backend may finish a copy cancelled late (its credit covered the rest), but the chunks after the cancel were
       // dropped: the clipboard keeps its text rather than take a cut-off selection.
       if (job.cancelled) throw new BackendError('CANCELLED', jobSentences.copyCancelled)
       parts.push(decoder.decode())
-      this.deps.writeClipboard(parts.join(''))
+      if (request.format !== 'sqlIn' || result.bytes > 0) this.deps.writeClipboard(parts.join(''))
       return result
     } catch (error) {
       throw overflow ? new BackendError('TOO_LARGE', jobSentences.copyTooLarge) : error
