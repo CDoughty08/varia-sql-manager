@@ -974,8 +974,9 @@ internal static class IndexUnitCodec
 
         private void Grow(long needed)
         {
-            // A first frame just below 4 KiB should not force an almost 2 MiB buffer for a 1 MiB block.
-            var size = needed <= SmallLimit
+            // Preserve the first doubling of a 64 KiB buffer even when the first frame skips that size.
+            // Otherwise a frame just below 128 KiB can force an almost 2 MiB buffer for a 1 MiB block.
+            var size = needed <= 2 * SmallLimit
                 ? Math.Max(2048, (int)BitOperations.RoundUpToPowerOf2((uint)needed))
                 : Math.Max(2L * buffer.Length, needed);
             Array.Resize(ref buffer, (int)Math.Min(Array.MaxLength, size));

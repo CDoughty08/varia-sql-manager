@@ -396,8 +396,10 @@ what matters.
 [options]` (`PageCompressionBench.cs`, `PageCompressionBench.Fused.cs`, `PageCompressionBench.Stage2.cs`), one size and shape a process so each memory
 reading is its own. It fills a query budget as ingestion does (`ResultSetBuffer.BeginRow`/`TryCommitRow`, real
 `PageBuilder` pages and lengths sidecars). The `orders`, `wide`, `numeric` and `log` shapes measure cell sizes and
-retain exact floating-point values where needed. The shared `w1` fixture omits size measurements. The benchmark prints one JSON line per metric, measures only and checks nothing, and is
-not part of `npm run check` or CI. Every run warms the JIT with an untimed pass and reports the median of three.
+retain exact floating-point values where needed. The shared `w1` fixture omits size measurements. The benchmark
+prints one JSON line per metric and runs separately from `npm run check` and CI. The initial fill reports a single
+cold `firstPageMs` sample through the first seal, including JIT time. For a short result the first seal occurs at
+completion. Repeated operation timings use a warm-up pass before measurement.
 
 - With no mode flag: each codec over a 384-page sample on one thread and over every page on the workers; every
   operation on raw pages; reads of three pages, a scroll trace through LRU caches of 0, 6 and 24 pages, a sorted view's

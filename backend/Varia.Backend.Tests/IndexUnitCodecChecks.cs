@@ -153,15 +153,18 @@ internal static class IndexUnitCodecChecks
 
     private static void DefinitionGrowth(Action<bool, string> check)
     {
-        // A lone surrogate gives a fixed 3,900 bytes per definition, independent of the compressor.
-        // The 33rd passes 32 times that first size but all 33 fit in a 128 KiB buffer.
-        var table = ObjectTable.Of(Enumerable.Range(0, 33).Select(i => new IndexedObject("view", "views", "dbo", "v" + i,
-            Definition: ("SELECT N'\uD800' -- " + i).PadRight(1950, 'x'))));
-        var unit = IndexUnit.Of(new DatabaseIndex("Sales", table, 4096, table.Count, 0), IndexUnitKind.Database);
-        var plan = IndexUnitCodec.Prepare(unit, 0);
-        var (summary, allocated, _) = IdentityChecks.LeastAllocated(() => IndexUnitCodec.Encode(unit, plan, [], new Blocks(), CancellationToken.None));
-        check(summary.Blocks[(int)IndexSection.Definitions] == 1 && allocated < 768 * 1024,
-            $"encoding 33 raw definitions needs less than 768 KiB including the block and its output copy ({allocated} bytes)");
+        // A lone surrogate fixes the size at two bytes per character. With unaligned growth the last
+        // definition nearly doubles the necessary buffer, even when the first frame is over 64 KiB.
+        foreach (var (count, chars, limit) in new[] { (33, 1950, 768 * 1024), (9, 58_000, 6 * 1024 * 1024) })
+        {
+            var table = ObjectTable.Of(Enumerable.Range(0, count).Select(i => new IndexedObject("view", "views", "dbo", "v" + i,
+                Definition: ("SELECT N'\uD800' -- " + i).PadRight(chars, 'x'))));
+            var unit = IndexUnit.Of(new DatabaseIndex("Sales", table, 4096, table.Count, 0), IndexUnitKind.Database);
+            var plan = IndexUnitCodec.Prepare(unit, 0);
+            var (summary, allocated, _) = IdentityChecks.LeastAllocated(() => IndexUnitCodec.Encode(unit, plan, [], new Blocks(), CancellationToken.None), tries: 3);
+            check(summary.Blocks[(int)IndexSection.Definitions] == 1 && allocated < limit,
+                $"encoding {count} raw definitions fits the allocation bound including the block and its output copy ({allocated} of {limit} bytes)");
+        }
     }
 
     private static async Task RoundTrips(Action<bool, string> check)

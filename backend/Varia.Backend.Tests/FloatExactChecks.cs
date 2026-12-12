@@ -179,6 +179,10 @@ internal static class FloatExactChecks
 
         const int width = PageBuilder.MaxColumns;
         var wide = Enumerable.Range(0, 12 * width).Select(i => new ExactValue(i / width, i % width, i)).ToArray();
+        var (single, singleBytes, _) = IdentityChecks.LeastAllocated(() => new PageExacts(wide.AsSpan(0, width), 1, width), tries: 3);
+        // Leave room for allocation counter noise while still detecting a 16 KiB counts array.
+        check(single.Count == width && singleBytes < width * PageLengths.ExactBytes + 12 * 1024,
+            $"one wide row skips the per-column scratch array ({singleBytes} bytes)");
         var (widePage, allocated, _) = IdentityChecks.LeastAllocated(() => new PageExacts(wide, 12, width), tries: 3);
         check(widePage.Bytes < wide.Length * 12 && allocated < wide.Length * 12
             && wide.All(e => widePage.TryGet(e.Row, e.Column, out var v) && v == e.Value)

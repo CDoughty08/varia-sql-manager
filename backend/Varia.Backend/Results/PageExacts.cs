@@ -50,7 +50,8 @@ internal readonly struct PageExacts
         var perColumn = DenseColumns.ColumnBytes(rows);
         var mapBytes = DenseColumns.Overhead(columns);
         var sparseBytes = SparseBytes(entries.Length);
-        if (sparseBytes > perColumn + mapBytes)
+        // For a single row the value and bitmap word alone already cost as much as a sparse entry.
+        if (rows > 1 && sparseBytes > perColumn + mapBytes)
         {
             // Bounded by PageBuilder.MaxColumns. A narrow page needs no temporary heap allocation.
             var room = columns > 256 ? new int[columns] : null;

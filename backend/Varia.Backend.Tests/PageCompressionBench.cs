@@ -443,7 +443,8 @@ internal static partial class PageCompressionBench
         }
         set.Complete();
         watch.Stop();
-        Print("firstPageMs", firstPageMs ?? watch.Elapsed.TotalMilliseconds, "ms", "from the first row to the first sealed page");
+        if (set.SealedPages == 0) throw new InvalidOperationException("No rows fit in memory for this benchmark.");
+        Print("firstPageMs", firstPageMs ?? watch.Elapsed.TotalMilliseconds, "ms", "single cold sample from the start of the fill to the first sealed page");
         if (policy)
         {
             Print("fillSeconds", watch.Elapsed.TotalSeconds, "s", rows.ToString("N0", CultureInfo.InvariantCulture) + " rows");
