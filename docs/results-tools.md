@@ -579,6 +579,16 @@ none. The status bar's **Results discarded** opens Options at the setting.
 
 Multi-server and Cross-Engine runs add a **Summary** view (in both Tabs and Stacked layouts, including pure-DDL/DML runs), an automatic **Combined (`k/N`)** derived grid with a prepended `_server` column (supporting Sort, Filter, Search, Column Profile, Pivot, Transpose, Copy and Save Results As, with **Rebuild** / **Close** notices when a source server's result closes), rolled-back preview banners on cancelled/rolled-back coordinated transactions, **Compare…** pairing directly from Summary or Combined, and a sibling server filter bar above Messages that stays out of **Ctrl+A**. See [Multi-server and Cross-Engine queries](multi-server-query.md#composited-results-combined-compare-and-messages).
 
+## Reading Messages
+
+The full **Messages** log and the strip under **Results** remember separate selections, scroll positions
+and server filters for the current run. You can read an earlier error in the strip while the full log follows
+new messages. If you scroll up to pause, switching tabs keeps your place. Scroll back to the bottom to follow
+new messages again. The strip takes you to the first error once, so reopening it leaves you where you were.
+
+**Close Results** releases the grids and keeps the log. Running the query again starts a new log.
+A new run keeps your preference for opening the strip.
+
 ## Error source navigation
 
 Errors with a location in the submitted query have **Go to line** in Messages (keyboard, or double-click the error), which

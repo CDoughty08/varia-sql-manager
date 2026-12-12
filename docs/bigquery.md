@@ -233,7 +233,9 @@ not re-attached yet only attaches, so that job's session and results come back f
   indexes `_`-prefixed anonymous datasets), **Copy SQL Ref** copies the backtick-quoted `` `project.dataset.table` ``
   path, **Query in New Tab** opens a pre-filled `SELECT * FROM … LIMIT 1000;` tab, and **Insert** inserts the table
   reference into the active query editor. Inside the Results pane's compact bottom Messages strip, the card degrades to
-  lean inline Job ID and table-link rows. The Results status shows the bytes processed beside the row count
+  lean inline Job ID and table-link rows. For the current run, the full log and the strip remember which
+  job details and child tables you expanded. Switching tabs also keeps the height of the jobs pane in
+  the full log. The Results status shows the bytes processed beside the row count
   ("1.24 GiB processed · < $0.01"). Each job's start and end also go to the renderer as a `query.job` event
   (docs/ipc.md, Query events).
 - **Error positions.** BigQuery's `[line:column]` positions are the submitted text's; the backend maps them to the

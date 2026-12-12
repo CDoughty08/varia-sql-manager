@@ -8,6 +8,7 @@ import type { Disposable, ExternalStore, SavedResultSource } from '../core/types
 import { requestFrame } from '../core/windows'
 import { gridLimits as g } from '../grid/constants'
 import { columnSelection, copyPlan, hasOverlappingCopyBlocks, hasTransposedOverlappingCopyBlocks, isSingleCellSelection, isSingleColumnSelection, isTransposedSingleCellSelection, isTransposedSingleColumnSelection, noColumnName, overlappingSelectionMessage, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
+import { MessagesViewState } from './messages-view-state'
 import { cellPreviewRequests } from './cell-preview'
 import { kindInfo } from '../documents'
 import type { DocumentService, TextDocument } from '../services/documents'
@@ -447,6 +448,8 @@ export interface OpenedValue { readonly opened: boolean; readonly message?: stri
 /** What the service keeps of a slot beside its entry. */
 interface SlotRecord { readonly view: ViewKind; readonly group?: number; readonly revision: number; readonly sources: readonly SourceRef[]; readonly pivot?: PivotProvenance; readonly made?: number }
 interface Run {
+  messagesView?: MessagesViewState
+  stripView?: MessagesViewState
   readonly tabId: string
   readonly queryId: string
   readonly bare: boolean
@@ -1765,6 +1768,13 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (view.collapsed === collapsed) return
     view.collapsed = collapsed
     this.publishNow(tabId)
+  }
+
+  /** Close Results clears grids but keeps this run's messages. A late mount cannot write into its successor. */
+  messagesState(tabId: string, queryId: string, strip: boolean): MessagesViewState {
+    const run = this.runs.get(tabId)
+    if (!run || run.queryId !== queryId) return new MessagesViewState()
+    return run[strip ? 'stripView' : 'messagesView'] ??= new MessagesViewState()
   }
 
   /** The tab's view state, created on first use. */

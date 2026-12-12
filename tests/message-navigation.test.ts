@@ -8,6 +8,7 @@ import { GestureService } from '../src/renderer/src/core/gestures'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { TabResults } from '../src/renderer/src/results/ResultsService'
+import { MessagesViewState } from '../src/renderer/src/results/messages-view-state'
 import MessagesView from '../src/renderer/src/results/MessagesView'
 import { QueryService } from '../src/renderer/src/services/queries'
 import { documentFixture } from './fixtures/documents'
@@ -26,7 +27,7 @@ async function fixture() {
   const queries = new QueryService(docs.documents, api, id => id === connection.id ? connection : undefined, docs.events,
     { begin: vi.fn((_tabId, id) => { queryId = id }), finish: vi.fn() })
   const snapshot = () => ({ queryId, status: 'completedWithErrors', messages, notices: 0 } as unknown as TabResults)
-  const results = { getSnapshot: () => ({ [tab.id]: snapshot() }) } as unknown as Workbench['results']
+  const results = { getSnapshot: () => ({ [tab.id]: snapshot() }), messagesState: () => new MessagesViewState() } as unknown as Workbench['results']
   const workbench = { commands, documents: docs.documents, queries, results, gestures: new GestureService('win32') } as Workbench
   const contribution = messagesContribution(workbench)
   await queries.execute(tab.id)

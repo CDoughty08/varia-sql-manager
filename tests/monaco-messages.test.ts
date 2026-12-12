@@ -6,12 +6,13 @@ import type { BigQueryJobSummary, MessageEntry } from '../src/shared/contracts'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { focusFacts } from '../src/renderer/src/core/contextkeys'
+import { windows } from '../src/renderer/src/core/windows'
 import { MenuTargetService, outputTarget } from '../src/renderer/src/menus/targets'
 import MessagesView from '../src/renderer/src/results/MessagesView'
 import OutputPane from '../src/renderer/src/results/OutputPane'
 import { buildMessagesDocument, findErrorSpanAtLine, visibleErrorSpansWithLine } from '../src/renderer/src/results/messages-document'
 import { messagesEditorOf } from '../src/renderer/src/results/messages-editor-registry'
-import { summaryOf } from './fixtures/results'
+import { descriptor, summaryOf } from './fixtures/results'
 import { workbenchFixture } from './fixtures/workbench'
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -41,6 +42,13 @@ interface FakeModel {
   dispose(): void
 }
 
+interface FakeScrollEvent {
+  readonly scrollTop: number
+  readonly scrollHeight: number
+  readonly scrollTopChanged: boolean
+  readonly scrollHeightChanged: boolean
+}
+
 interface FakeDecoration {
   readonly range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }
   readonly options: { inlineClassName?: string; linesDecorationsClassName?: string; overviewRuler?: { color: string; position: number } }
@@ -68,12 +76,14 @@ function createFakeMonaco() {
     widgets = new Map<string, FakeContentWidget>()
     visibleRanges = [{ startLineNumber: 1, endLineNumber: 40 }]
     scrollTop = 0
-    scrollHeight = 800
+    private fixedHeight?: number
+    get scrollHeight() { return this.fixedHeight ?? Math.max(800, (this.model?.getLineCount() ?? 0) * 19 + 20) }
+    set scrollHeight(value: number) { this.fixedHeight = value }
     revealedLines: number[] = []
     focused = false
     disposed = false
     lastOptions: Record<string, unknown> = {}
-    private readonly scrollListeners = new Set<(event: { scrollTop: number; scrollHeight: number }) => void>()
+    private readonly scrollListeners = new Set<(event: FakeScrollEvent) => void>()
     private readonly layoutListeners = new Set<() => void>()
     private readonly modelListeners = new Set<() => void>()
     private readonly mouseDownListeners = new Set<(event: unknown) => void>()
@@ -93,6 +103,8 @@ function createFakeMonaco() {
     getModel() { return this.model }
     setModel(model: FakeModel | null) {
       this.model = model
+      this.selection = null
+      this.scrollTop = 0
       for (const listener of this.modelListeners) listener()
     }
     updateOptions(options: Record<string, unknown>) { Object.assign(this.lastOptions, options) }
@@ -108,7 +120,11 @@ function createFakeMonaco() {
     getScrollTop() { return this.scrollTop }
     getTopForLineNumber(line: number) { return this.lineTops[line] ?? (line - 1) * 19 }
     getScrollHeight() { return this.scrollHeight }
-    setScrollTop(value: number) { this.scrollTop = value }
+    setScrollTop(value: number) {
+      if (value === this.scrollTop) return
+      this.scrollTop = value
+      this.notifyScroll(false)
+    }
     revealLineNearTop(line: number) { this.revealedLines.push(line) }
     getVisibleRanges() { return this.visibleRanges }
     getSelection() { return this.selection }
@@ -143,7 +159,7 @@ function createFakeMonaco() {
       this.modelListeners.add(listener)
       return { dispose: () => { this.modelListeners.delete(listener) } }
     }
-    onDidScrollChange(listener: (event: { scrollTop: number; scrollHeight: number }) => void) {
+    onDidScrollChange(listener: (event: FakeScrollEvent) => void) {
       this.scrollListeners.add(listener)
       return { dispose: () => { this.scrollListeners.delete(listener) } }
     }
@@ -161,7 +177,10 @@ function createFakeMonaco() {
     emitScroll(startLine: number, endLine: number, scrollTop = 200) {
       this.visibleRanges = [{ startLineNumber: startLine, endLineNumber: endLine }]
       this.scrollTop = scrollTop
-      for (const listener of this.scrollListeners) listener({ scrollTop, scrollHeight: this.scrollHeight })
+      this.notifyScroll(false)
+    }
+    notifyScroll(heightChanged: boolean) {
+      for (const listener of this.scrollListeners) listener({ scrollTop: this.scrollTop, scrollHeight: this.scrollHeight, scrollTopChanged: !heightChanged, scrollHeightChanged: heightChanged })
     }
     emitDoubleClick(lineNumber: number, target?: EventTarget) {
       const browserEvent = new MouseEvent('mousedown', { button: 0, detail: 2, bubbles: true })
@@ -214,6 +233,8 @@ function createFakeMonaco() {
       applyEdits(edits) {
         for (const edit of edits) this.value += edit.text
         this.applyEditsCalls++
+        // Monaco can report a growing scroll height before the viewport moves to the new end.
+        for (const editor of editors) if (editor.model === this) editor.notifyScroll(true)
       },
       isDisposed() { return this.disposed },
       dispose() { this.disposed = true }
@@ -464,6 +485,177 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(focusFacts(findInput, undefined).messagesFocus).toBe(false)
   })
 
+  function messageViews() {
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const tabId = f.documents.create('messages.sql', 'SELECT 1', 'master').id
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+    const render = (surface: 'full' | 'strip' | 'hidden' = 'full', id = tabId) => {
+      const strip = surface === 'strip'
+      act(() => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench,
+          children: createElement(MessagesView, { key: strip ? 'strip' : 'full', tabId: id, tab: f.results.getSnapshot()[id], firstError: strip, visible: surface !== 'hidden' })
+        }))
+      })
+      return fake.editors.at(-1)!
+    }
+    const lines: MessageEntry[] = Array.from({ length: 60 }, (_, i) => ({ text: `Line ${i + 1}`, kind: 'print' }))
+    return { f, tabId, render, lines, host }
+  }
+
+  it('keeps a paused reader and selection through hidden appends, then follows new output after scrolling back to the end', () => {
+    const { f, tabId, render, lines } = messageViews()
+    f.results.begin(tabId, 'live')
+    const append = (messages: MessageEntry[]) => f.resultClient.emit('live', { type: 'messages', messages })
+    append(lines)
+    const original = render()
+    const originalModel = original.getModel()!
+    original.emitScroll(11, 23, 195)
+    original.setSelection({ startLineNumber: 12, startColumn: 6, endLineNumber: 12, endColumn: 8 })
+    render('hidden')
+    expect(original.disposed).toBe(true)
+    expect(originalModel.disposed).toBe(true)
+    append([{ text: 'Hidden output', kind: 'print' }])
+    const restored = render()
+    expect(restored.getModel()!.getValue()).toContain('Hidden output')
+    expect(restored.getScrollTop()).toBe(195)
+    expect(outputTarget(restored.domNode)?.selectedText).toBe('12')
+    append([{ text: 'Visible output', kind: 'print' }])
+    expect(render().getModel()!.getValue()).toContain('Visible output')
+    expect(restored.getScrollTop()).toBe(195)
+
+    const end = restored.getScrollHeight() - restored.getLayoutInfo().height
+    restored.emitScroll(50, 62, end)
+    render('hidden')
+    append([{ text: 'Newest output', kind: 'print' }])
+    const following = render()
+    expect(following.getScrollTop()).toBeGreaterThan(end)
+    expect(following.getScrollTop()).toBe(following.getScrollHeight() - following.getLayoutInfo().height)
+    append([{ text: 'Still following', kind: 'print' }])
+    expect(render().getModel()!.getValue()).toContain('Still following')
+    expect(following.getScrollTop()).toBe(following.getScrollHeight() - following.getLayoutInfo().height)
+  })
+
+  it('keeps scroll and selection scoped to each tab when one mounted editor switches models', () => {
+    const { f, tabId, render, lines } = messageViews()
+    const other = f.documents.create('other.sql', 'SELECT 2', 'master').id
+    for (const id of [tabId, other]) {
+      const queryId = `query-${id}`
+      f.results.begin(id, queryId)
+      void f.results.finish(id, queryId, { summary: summaryOf([], { messages: lines }) })
+    }
+    const first = render()
+    first.emitScroll(11, 23, 195)
+    first.setSelection({ startLineNumber: 12, startColumn: 6, endLineNumber: 12, endColumn: 8 })
+    const second = render('full', other)
+    expect(second.getScrollTop()).toBe(0)
+    expect(outputTarget(second.domNode)?.selectedText).toBe('')
+    second.emitScroll(21, 33, 385)
+    const back = render()
+    expect(back.getScrollTop()).toBe(195)
+    expect(outputTarget(back.domNode)?.selectedText).toBe('12')
+    expect(render('full', other).getScrollTop()).toBe(385)
+  })
+
+  it('rebinds Monaco with its position and selection when the log moves to a popout and docks back while hidden', () => {
+    const { f, tabId, render, lines, host } = messageViews()
+    f.results.begin(tabId, 'move')
+    f.resultClient.emit('move', { type: 'messages', messages: lines })
+    const original = render()
+    original.emitScroll(11, 23, 195)
+    original.setSelection({ startLineNumber: 12, startColumn: 6, endLineNumber: 12, endColumn: 8 })
+    const popout = document.implementation.createHTMLDocument('Popout')
+    act(() => { popout.body.append(host); windows.adopted() })
+    expect(original.disposed).toBe(true)
+    const child = render()
+    expect(child.domNode.ownerDocument).toBe(popout)
+    expect(child.getScrollTop()).toBe(195)
+    expect(outputTarget(child.domNode)?.selectedText).toBe('12')
+
+    child.emitScroll(21, 33, 385)
+    child.setSelection({ startLineNumber: 22, startColumn: 6, endLineNumber: 22, endColumn: 8 })
+    render('hidden')
+    expect(child.disposed).toBe(true)
+    act(() => { document.body.append(host); windows.adopted() })
+    const docked = render()
+    expect(docked.domNode.ownerDocument).toBe(document)
+    expect(docked.getScrollTop()).toBe(385)
+    expect(outputTarget(docked.domNode)?.selectedText).toBe('22')
+  })
+
+  it('binds the editor to the current log across single and Multi-Server tabs and clears position between identical filtered logs', () => {
+    const { f, tabId, render, lines, host } = messageViews()
+    f.results.addMessage(tabId, 'Single server')
+    render()
+    const multi = f.documents.create('multi.sql', 'SELECT 3', 'master').id
+    const targets = ['East', 'West'].map(label => ({ label, targetKey: label, connectionId: label, provider: 'sqlserver' as const }))
+    f.results.begin(multi, 'multi', undefined, { multi: { mode: 'fireAndForget', targets } })
+    const messages = targets.flatMap(({ targetKey }) => lines.map(line => ({ ...line, targetKey })))
+    void f.results.finish(multi, 'multi', { multiSummary: {
+      ...summaryOf([], { messages }), mode: 'fireAndForget', status: 'completed',
+      targets: targets.map(target => ({ ...target, status: 'succeeded', batchesCompleted: 1, batchesTotal: 1, rowsAffected: 0, elapsedMs: 1, resultSetIds: [] }))
+    } })
+    const pill = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('.messages-filter-pill')].find(button => button.textContent === label)!
+    expect(outputTarget(render('full', multi).domNode)?.tabId).toBe(multi)
+    act(() => pill('East').click())
+    const east = render('full', multi)
+    const text = east.getModel()!.getValue()
+    east.emitScroll(11, 23, 195)
+    east.setSelection({ startLineNumber: 12, startColumn: 6, endLineNumber: 12, endColumn: 8 })
+    expect(outputTarget(east.domNode)?.selectedText).toBe('12')
+    expect(outputTarget(render().domNode)?.tabId).toBe(tabId)
+    const back = render('full', multi)
+    expect(pill('East').getAttribute('aria-pressed')).toBe('true')
+    expect(back.getScrollTop()).toBe(195)
+    expect(outputTarget(back.domNode)?.selectedText).toBe('12')
+    act(() => pill('West').click())
+    const west = render('full', multi)
+    expect(pill('West').getAttribute('aria-pressed')).toBe('true')
+    expect(west.getModel()!.getValue()).toBe(text)
+    expect(west.getScrollTop()).toBe(0)
+    expect(outputTarget(west.domNode)?.selectedText).toBe('')
+  })
+
+  it('restores independent full and strip positions on remount, reveals the first error once per run and preserves Messages on Close Results', () => {
+    const { f, tabId, render, lines } = messageViews()
+    lines[29] = { text: 'Failure', kind: 'error' }
+    const finish = (queryId: string) => {
+      f.results.begin(tabId, queryId)
+      void f.results.finish(tabId, queryId, { summary: summaryOf([descriptor(1)], { status: 'completedWithErrors', messages: lines }) })
+    }
+    finish('first')
+    const full = render()
+    expect(full.revealedLines).toEqual([])
+    full.emitScroll(6, 18, 100)
+    full.setSelection({ startLineNumber: 10, startColumn: 1, endLineNumber: 10, endColumn: 8 })
+    const strip = render('strip')
+    expect(full.disposed).toBe(true)
+    expect(strip.revealedLines).toEqual([30])
+    expect(outputTarget(strip.domNode)?.selectedText).toBe('')
+    strip.emitScroll(39, 51, 730)
+    strip.setSelection({ startLineNumber: 44, startColumn: 1, endLineNumber: 44, endColumn: 8 })
+    const back = render()
+    expect(back.getScrollTop()).toBe(100)
+    expect(outputTarget(back.domNode)?.selectedText).toBe('Line 10')
+    const reopened = render('strip')
+    expect(reopened.revealedLines).toEqual([])
+    expect(reopened.getScrollTop()).toBe(730)
+    expect(outputTarget(reopened.domNode)?.selectedText).toBe('Line 44')
+
+    f.results.closeResults(tabId)
+    expect(f.results.getSnapshot()[tabId].status).toBe('closed')
+    const closed = render()
+    expect(closed.getScrollTop()).toBe(100)
+    expect(outputTarget(closed.domNode)?.selectedText).toBe('Line 10')
+    finish('replacement')
+    const fresh = render()
+    expect(fresh.getScrollTop()).toBe(0)
+    expect(outputTarget(fresh.domNode)?.selectedText).toBe('')
+    expect(render('strip').revealedLines).toEqual([30])
+  })
+
   it('disposes Monaco models cleanly on hide (Close Results / pane switch), re-execute, tab switch, and unmount', () => {
     const { f, fake, workbench } = setupMonacoWorkbench()
     const doc1 = f.documents.create('first.sql', 'SELECT 1', 'master')
@@ -542,12 +734,13 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     cleanups.add(() => { act(() => root.unmount()); host.remove() })
 
     // Full Messages tab: Monaco editor host + bottom-docked BigQueryJobCard.
-    act(() => {
+    const full = (visible: boolean) => act(() => {
       root.render(createElement(WorkbenchProvider, {
         workbench,
-        children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id] })
+        children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id], visible })
       }))
     })
+    full(true)
     const log = host.querySelector<HTMLElement>('[data-output-view="messages"]')!
     expect(log.getAttribute('data-has-jobs')).toBe('true')
     expect(log.querySelector('[data-messages-editor]')).not.toBeNull()
@@ -594,6 +787,23 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(outputTarget(dockTextEl)?.selectedText).toContain('Job ID: analytics-prod:US.bquxjob_monaco_001')
     expect(outputTarget(fake.editors[0].domNode)?.selectedText).toContain('(42 rows affected)')
     domSel.removeAllRanges()
+
+    // Restore the full dock, but a pointer captured before hiding cannot keep resizing it.
+    full(true)
+    const splitter = dock.querySelector<HTMLElement>('.messages-job-dock-splitter')!
+    act(() => { splitter.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })) })
+    const height = dock.style.height
+    expect(height).not.toBe('')
+    splitter.setPointerCapture = vi.fn()
+    const drag = (type: string, clientY: number) => act(() => {
+      splitter.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, clientY }), { pointerId: 9 }))
+    })
+    drag('pointerdown', 300)
+    expect(splitter.setPointerCapture).toHaveBeenCalledWith(9)
+    full(false)
+    full(true)
+    drag('pointermove', 100)
+    expect(dock.style.height).toBe(height)
   })
 
   it('falls back to setValue (not applyEdits) when multi-server targetLabels disambiguate mid-run with identical entry references', () => {

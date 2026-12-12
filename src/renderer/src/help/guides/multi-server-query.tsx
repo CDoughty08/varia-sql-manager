@@ -24,7 +24,7 @@ export default function MultiServerQueryGuide({ documentId }: GuideProps) {
     results: <>
       <p>Multi-server runs open a <strong>Summary</strong> view (in both Tabs and Stacked layouts, following <SettingRef id="queryResults.grid.layout" />) showing every target’s outcome, row counts, duration, and errors—even on pure-DDL or DML scripts that return no row sets.</p>
       <p>When two or more targets return in-memory rows and the merged result fits within the remaining query memory budget, Varia builds a <strong>Combined</strong> tab with a prepended <code>_server</code> column that supports sorting, filtering, Pivot, Transpose, Column Profile, Copy and Save Results As. Windowed BigQuery results stay out of Combined until loaded into memory.</p>
-      <p>Use the results toolbar or <CommandRef id="output.compare" context="resultsGrid" /> from Summary or Combined to diff results across two targets (or across SQL Server and BigQuery). Messages adds a server filter bar above the log while keeping Copy scoped to message lines, and error links jump directly to the matching dialect pane and line.</p>
+      <p>Use the results toolbar or <CommandRef id="output.compare" context="resultsGrid" /> from Summary or Combined to diff results across two targets (or across SQL Server and BigQuery). Messages adds a server filter above the log. The log and the strip under Results keep separate filters for the current run. Copy includes only message lines. Error links jump directly to the matching dialect pane and line.</p>
     </>
   }} />
 }

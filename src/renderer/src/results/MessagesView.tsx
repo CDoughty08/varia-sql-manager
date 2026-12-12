@@ -1,18 +1,19 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { editor as MonacoEditor } from 'monaco-editor'
 import { formatBytes } from '../../../shared/bigquery/cost'
-import type { MessageEntry } from '../../../shared/contracts'
+import type { BigQueryJobSummary, MessageEntry } from '../../../shared/contracts'
 import { hasMultiSummary, type TabResults } from './ResultsService'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import type { Workbench } from '../core/workbench'
-import { observeResize } from '../core/windows'
+import { observeResize, windows } from '../core/windows'
 import { createQueryEditor, type QueryEditorInstance } from '../editor/create-editor'
 import { peekEditorContextKey } from '../explorer/peek-editor'
 import Icon from '../Icon'
 import { followPointerDrag } from '../kit/pointer-drag'
 import BigQueryJobCard, { jobLinkConnection } from './BigQueryJobCard'
 import { findErrorSpanAtLine, MessagesDocumentBuilder, visibleErrorSpansWithLine, type IndexedMessage, type MessageLineSpan, type MessagesDocumentView } from './messages-document'
+import type { MessagesViewState, MessagePosition } from './messages-view-state'
 import { registerMessagesEditor } from './messages-editor-registry'
 import { endedStatus, formatCount, plural } from './status'
 
@@ -57,9 +58,13 @@ export function messageTail(tab: Pick<TabResults, 'status' | 'messages' | 'notic
   return lines
 }
 
+function positionOf(instance: MonacoEditor.IStandaloneCodeEditor, following: boolean, shownError: number): MessagePosition {
+  return { top: instance.getScrollTop(), selection: instance.getSelection() ?? undefined, following, shownError }
+}
+
 interface ModelSyncState {
+  readonly view: MessagesViewState
   readonly model: MonacoEditor.ITextModel
-  readonly runKey: string
   filter: string
   tailKey: string
   targetLabels: ReadonlyMap<string, string> | undefined
@@ -204,9 +209,14 @@ function resolveErrorColor(ownerDoc: Document): string | undefined {
  * On multi-server runs a server filter bar mounts as a sibling OUTSIDE `[data-output-view="messages"]` so `Ctrl+A`
  * selects only messages; each entry preserves its unfiltered index in `tab.messages`.
  */
-export default function MessagesView({ id, tabId, tab, firstError, visible = true }: {
-  id?: string; tabId: string; tab: TabResults; firstError?: boolean; visible?: boolean
-}) {
+export default function MessagesView(props: MessagesProps) {
+  // A server filter wraps the log in another element. Rebind Monaco and the menu controller to the new host.
+  return <MessageLog key={hasMultiSummary(props.tab) ? 'multi' : 'single'} {...props} />
+}
+
+interface MessagesProps { id?: string; tabId: string; tab: TabResults; firstError?: boolean; visible?: boolean }
+
+function MessageLog({ id, tabId, tab, firstError, visible = true }: MessagesProps) {
   const workbench = useWorkbench()
   const { commands, documents, queries, gestures } = workbench
   const hasMonaco = typeof workbench.monaco?.editor?.create === 'function'
@@ -228,16 +238,33 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
 
   const multi = hasMultiSummary(tab)
   const targets = multi ? tab.multi!.targets : []
-  const runKey = `${tabId}\u0000${tab.queryId}`
-  const [filterState, setFilterState] = useState<{ readonly runKey: string; readonly value: string }>({ runKey, value: 'all' })
-  const setFilter = useCallback((value: string) => setFilterState({ runKey, value }), [runKey])
-  const filter = filterState.runKey === runKey ? filterState.value : 'all'
+  const runKey = JSON.stringify([tabId, tab.queryId, !!firstError])
+  const view = useMemo(() => workbench.results.messagesState(tabId, tab.queryId, !!firstError),
+    [workbench.results, tabId, tab.queryId, firstError])
+  const [, redraw] = useReducer(n => n + 1, 0)
+  const filter = view.filter
+  const setFilter = (value: string) => {
+    if (view.filter === value) return
+    view.filter = value
+    view.position = undefined
+    view.dockTop = 0
+    redraw()
+  }
   const hasCoordinatorLines = useMemo(() => multi && tab.messages.some(entry => entry.targetKey === undefined), [multi, tab.messages])
   const validFilter = filter === 'all'
     || (filter === coordinatorFilter && hasCoordinatorLines)
     || targets.some(target => target.targetKey === filter)
     ? filter
     : 'all'
+
+  // Do not revive an obsolete target if it later reappears.
+  useLayoutEffect(() => {
+    if (filter !== validFilter) {
+      view.filter = validFilter
+      view.position = undefined
+      view.dockTop = 0
+    }
+  }, [view, filter, validFilter])
 
   const targetLabels = useMemo(() => new Map(targets.map(target => [target.targetKey, target.label])), [targets])
   const errorCounts = useMemo(() => {
@@ -271,19 +298,21 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
   const defaultDockCollapsed = !!firstError && showDockBar
   const dockBodyId = useId()
   const dockRef = useRef<HTMLDivElement | null>(null)
-  const [dockState, setDockState] = useState<{ readonly runKey: string; readonly collapsed?: boolean; readonly height?: number }>({ runKey })
-  const dockCollapsed = dockState.runKey === runKey && dockState.collapsed !== undefined ? dockState.collapsed : defaultDockCollapsed
-  const dockHeight = dockState.runKey === runKey ? dockState.height : undefined
+  const dockCollapsed = view.collapsed ?? defaultDockCollapsed
+  const dockHeight = view.height
+  const dockBody = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (dockBody.current) dockBody.current.scrollTop = view.dockTop
+  }, [view, hasJobs, dockCollapsed, validFilter, visible])
   const [dockAria, setDockAria] = useState<{ readonly now: number; readonly min: number; readonly max: number }>({ now: 240, min: minDockHeightPx, max: 400 })
-  const toggleDock = useCallback(() => {
-    setDockState(current => {
-      const currentCollapsed = current.runKey === runKey && current.collapsed !== undefined ? current.collapsed : defaultDockCollapsed
-      return current.runKey === runKey ? { ...current, collapsed: !currentCollapsed } : { runKey, collapsed: !defaultDockCollapsed }
-    })
-  }, [runKey, defaultDockCollapsed])
+  const toggleDock = () => {
+    view.collapsed = !dockCollapsed
+    redraw()
+  }
   const setDockHeight = useCallback((height: number | undefined) => {
-    setDockState(current => current.runKey === runKey ? { ...current, height } : { runKey, height })
-  }, [runKey])
+    view.height = height
+    redraw()
+  }, [view])
   const dockRange = useCallback((fallbackMax = 400) => {
     const containerHeight = logElementRef.current?.getBoundingClientRect().height ?? 0
     const maxHeight = containerHeight > 0 ? Math.max(0, Math.floor(containerHeight - minEditorHeightPx)) : fallbackMax
@@ -311,7 +340,9 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     event.preventDefault()
     const startY = event.clientY
     const startHeight = dock.getBoundingClientRect().height
-    followPointerDrag(event.currentTarget, event.pointerId, moved => {
+    const splitter = event.currentTarget, owner = splitter.ownerDocument
+    followPointerDrag(splitter, event.pointerId, moved => {
+      if (!splitter.isConnected || splitter.ownerDocument !== owner) return
       setDockHeight(clampDockHeight(startHeight + (startY - moved.clientY)))
     })
   }, [clampDockHeight, setDockHeight])
@@ -338,11 +369,13 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
   const logElementRef = useRef<HTMLDivElement | null>(null)
   const editorHostRef = useRef<HTMLDivElement | null>(null)
   const [ownerDoc, setOwnerDoc] = useState<Document | null>(null)
-  const setLogRef = useCallback((element: HTMLDivElement | null) => {
-    logElementRef.current = element
-    const nextDoc = element?.ownerDocument ?? null
-    setOwnerDoc(current => current === nextDoc ? current : nextDoc)
-  }, [])
+  useLayoutEffect(() => {
+    if (!hasMonaco) return
+    const syncDoc = () => setOwnerDoc(editorHostRef.current?.ownerDocument ?? null)
+    syncDoc()
+    const adoption = windows.onDidAdopt(syncDoc)
+    return () => adoption.dispose()
+  }, [hasMonaco])
 
   const editorRef = useRef<QueryEditorInstance | undefined>(undefined)
   const [editorVersion, setEditorVersion] = useState(0)
@@ -357,8 +390,6 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
 
   const atBottom = useRef(true)
   const shownError = useRef(-1)
-  const lastRun = useRef(runKey)
-  const lastFilter = useRef(validFilter)
 
   // Latest state refs read by Monaco event callbacks without tearing down the editor instance.
   const latestRef = useRef<{
@@ -648,7 +679,8 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     const onScroll = instance.onDidScrollChange?.(event => {
       const layout = instance.getLayoutInfo?.()
       const height = layout?.height ?? 0
-      atBottom.current = event.scrollTop + height >= event.scrollHeight - 6
+      // Appending lines changes scrollHeight without a scroll by the reader.
+      if (event.scrollTopChanged !== false) atBottom.current = event.scrollTop + height >= event.scrollHeight - 6
       syncVisibleWidgets(!!event.scrollLeftChanged)
     })
     const onLayout = instance.onDidLayoutChange?.(() => {
@@ -728,7 +760,22 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     syncDockAria()
   }, [hasMonaco, visible, hasJobs, multiJobs.length, showDockBar, dockCollapsed, dockHeight, syncVisibleWidgets, syncDockAria])
 
-  // Sync message text, error decorations, scroll position, and strict model disposal on run change / hide (including Close Results).
+  // Capture the outgoing binding before a layout effect detaches the model or a passive effect disposes
+  // the editor. A filter change deliberately starts a different document within the same view.
+  useLayoutEffect(() => {
+    if (!visible) return
+    const log = logElementRef.current
+    return () => {
+      const state = modelStateRef.current, instance = editorRef.current?.instance
+      if (state?.view === view && state.filter === view.filter && instance && !state.model.isDisposed()) {
+        view.position = positionOf(instance, atBottom.current, shownError.current)
+      } else if (!hasMonaco && log && validFilter === view.filter) {
+        view.position = { top: log.scrollTop, following: atBottom.current, shownError: shownError.current }
+      }
+    }
+  }, [visible, ownerDoc, view, validFilter, hasMonaco, workbench])
+
+  // Sync text and decorations. Dispose the old model even when its lightweight view state survives.
   useLayoutEffect(() => {
     if (!hasMonaco) return
     const created = editorRef.current
@@ -755,21 +802,12 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     const matchesFilter = (entry: MessageEntry): boolean => !multi || validFilter === 'all'
       || (validFilter === coordinatorFilter ? entry.targetKey === undefined : entry.targetKey === validFilter)
 
-    if (lastRun.current !== runKey) {
-      lastRun.current = runKey
-      shownError.current = -1
-      atBottom.current = tab.status === 'running'
-    }
-    if (lastFilter.current !== validFilter) {
-      lastFilter.current = validFilter
-      shownError.current = -1
-    }
-
     let state = modelStateRef.current
-    const needsNewModel = !state || state.model.isDisposed() || state.runKey !== runKey
+    const needsNewModel = !state || state.model.isDisposed() || state.view !== view
     let fullSync = needsNewModel
+    let restore: MessagePosition | undefined
     if (needsNewModel) {
-      if (tab.status !== 'running') atBottom.current = false
+      restore = view.position
       clearWidgets(instance)
       clearDecorations()
       if (state) {
@@ -789,7 +827,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
       instance.setModel(model)
       state = {
         model,
-        runKey,
+        view,
         filter: validFilter,
         tailKey,
         targetLabels: labelsMap,
@@ -854,7 +892,17 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
           builder.append(items, labelsMap)
           builder.appendTail(tail)
           const nextText = builder.getText()
-          if (state.model.getValue() !== nextText) state.model.setValue(nextText)
+          if (state.model.getValue() !== nextText) {
+            if (state.filter === validFilter) restore = positionOf(instance, atBottom.current, shownError.current)
+            state.model.setValue(nextText)
+          }
+          // Two servers can print identical lines. Their selections still belong to different filters.
+          if (state.filter !== validFilter) {
+            instance.setSelection({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 })
+            instance.setScrollTop(0)
+            atBottom.current = tab.status === 'running'
+            shownError.current = -1
+          }
           state.filter = validFilter
           state.tailKey = tailKey
           state.targetLabels = labelsMap
@@ -872,6 +920,15 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
 
     const doc = latestRef.current.doc
     if (!doc) return
+    if (restore) {
+      if (restore.selection) instance.setSelection(restore.selection)
+      instance.setScrollTop(restore.top)
+      atBottom.current = restore.following
+      shownError.current = restore.shownError
+    } else if (needsNewModel) {
+      atBottom.current = tab.status === 'running'
+      shownError.current = -1
+    }
     if (firstError && doc.firstErrorLine !== undefined) {
       if (shownError.current !== doc.firstErrorLine) {
         shownError.current = doc.firstErrorLine
@@ -883,20 +940,19 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
       if (scrollHeight !== undefined && scrollHeight > layoutHeight) instance.setScrollTop?.(scrollHeight - layoutHeight)
     }
     syncVisibleWidgets(fullSync)
-  }, [hasMonaco, editorVersion, visible, tab.messages, tail, multi, showTargetLabels, targetLabels, runKey, validFilter, firstError, tab.status, workbench.monaco, ownerDoc, applyDecorations, appendDecorations, clearDecorations, clearWidgets, syncVisibleWidgets])
+  }, [hasMonaco, editorVersion, visible, tab.messages, tail, multi, showTargetLabels, targetLabels, runKey, view, validFilter, firstError, tab.status, workbench.monaco, ownerDoc, applyDecorations, appendDecorations, clearDecorations, clearWidgets, syncVisibleWidgets])
 
   // Fallback DOM scrolling when Monaco is unavailable (SSR / minimal test doubles).
   useLayoutEffect(() => {
-    if (hasMonaco) return
-    if (lastRun.current !== runKey) {
-      lastRun.current = runKey
-      shownError.current = -1
-      atBottom.current = tab.status === 'running'
-    }
-    if (lastFilter.current !== validFilter) {
-      lastFilter.current = validFilter
-      shownError.current = -1
-    }
+    if (hasMonaco || !visible || !logElementRef.current) return
+    const position = view.position
+    atBottom.current = position?.following ?? tab.status === 'running'
+    shownError.current = position?.shownError ?? -1
+    logElementRef.current.scrollTop = position?.top ?? 0
+  }, [hasMonaco, visible, view, runKey, validFilter])
+
+  useLayoutEffect(() => {
+    if (hasMonaco || !visible) return
     const element = logElementRef.current
     if (!element) return
     const error = firstError ? filtered.findIndex(item => item.entry.kind === 'error') : -1
@@ -908,7 +964,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
       return
     }
     if (atBottom.current) element.scrollTop = element.scrollHeight
-  }, [hasMonaco, filtered, tail.length, tab.summary?.job, multiJobs.length, firstError, runKey, validFilter, tab.status])
+  }, [hasMonaco, visible, filtered, tail.length, tab.summary?.job, multiJobs.length, firstError, runKey, validFilter, tab.status])
 
   const resolvedStatus = endedStatus(tab.status, tab.closedFrom)
   const dockSummary = useMemo(() => {
@@ -957,15 +1013,21 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     ? { height: dockHeight, maxHeight: `calc(100% - ${minEditorHeightPx}px)` }
     : undefined
 
+  const cardProps = (job: BigQueryJobSummary, targetKey?: string) => {
+    const key = JSON.stringify([runKey, targetKey, job.project, job.location, job.jobId])
+    return { key, state: view.card(key) }
+  }
+  const singleCard = hasSingleJob ? cardProps(tab.summary!.job!) : undefined
   const jobCards = hasJobs ? <>
-    {hasSingleJob && <BigQueryJobCard key={`${tabId}:${tab.queryId}:${tab.summary!.job!.jobId}`}
+    {singleCard && <BigQueryJobCard key={singleCard.key} state={singleCard.state}
       job={tab.summary!.job!} tabId={tabId} connectionId={tabConnectionId}
       status={resolvedStatus} elapsedMs={tab.summary!.elapsedMs} compact={!!firstError} />}
     {multiJobs.map(target => {
       const liveConnectionId = liveTargetConnections.has(target.targetKey)
         ? (liveTargetConnections.get(target.targetKey) || undefined)
         : (target.connectionId || undefined)
-      return <BigQueryJobCard key={`${tabId}:${tab.queryId}:${target.targetKey}:${target.job!.jobId}`}
+      const card = cardProps(target.job!, target.targetKey)
+      return <BigQueryJobCard key={card.key} state={card.state}
         job={target.job!} tabId={tabId} connectionId={liveConnectionId}
         targetLabel={validFilter === 'all' ? target.label : undefined} status={target.phase}
         elapsedMs={target.elapsedMs} compact={!!firstError} />
@@ -973,7 +1035,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
   </> : null
 
   const log = hasMonaco
-    ? <div ref={setLogRef} id={id} className="messages messages-monaco" role="log" aria-label="Messages" tabIndex={-1}
+    ? <div ref={logElementRef} id={id} className="messages messages-monaco" role="log" aria-label="Messages" tabIndex={-1}
         data-output-view="messages" data-tab-id={tabId} data-pane-focus="messages" data-has-jobs={hasJobs || undefined}
         onFocus={event => { if (event.target === event.currentTarget) editorRef.current?.instance.focus() }}>
         <div ref={editorHostRef} className="messages-editor-host" data-messages-editor="" />
@@ -996,7 +1058,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
         })}
         {jobCards && <div ref={dockRef} className="messages-job-dock" data-compact={firstError || undefined}
           data-collapsed={(showDockBar && dockCollapsed) || undefined} data-job-count={totalJobs} style={dockStyle}>
-          {!firstError && !dockCollapsed && <div className="messages-job-dock-splitter" role="separator" aria-orientation="horizontal"
+          {!firstError && !dockCollapsed && <div key={runKey + visible} className="messages-job-dock-splitter" role="separator" aria-orientation="horizontal"
             aria-label="Resize BigQuery jobs pane" aria-controls={dockBodyId}
             aria-valuenow={dockAria.now} aria-valuemin={dockAria.min} aria-valuemax={dockAria.max} tabIndex={0}
             title="Drag to resize BigQuery jobs pane (double-click to reset)"
@@ -1014,10 +1076,11 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
               </span>}
             </button>
           </div>}
-          {(!showDockBar || !dockCollapsed) && <div id={dockBodyId} className="messages-job-dock-body">{jobCards}</div>}
+          {(!showDockBar || !dockCollapsed) && <div id={dockBodyId} ref={dockBody} className="messages-job-dock-body"
+            onScroll={event => { view.dockTop = event.currentTarget.scrollTop }}>{jobCards}</div>}
         </div>}
       </div>
-    : <div ref={setLogRef} id={id} className="messages" role="log" aria-label="Messages" tabIndex={0} data-output-view="messages" data-tab-id={tabId} data-pane-focus="messages"
+    : <div ref={logElementRef} id={id} className="messages" role="log" aria-label="Messages" tabIndex={0} data-output-view="messages" data-tab-id={tabId} data-pane-focus="messages"
         onScroll={event => { const element = event.currentTarget; atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 4 }}>
         {filtered.map(({ entry, originalIndex }) => <Message key={originalIndex} entry={entry} index={originalIndex} tabId={tabId} queryId={tab.queryId}
           targetLabel={showTargetLabels && entry.targetKey ? targetLabels.get(entry.targetKey) ?? entry.targetKey : undefined}
