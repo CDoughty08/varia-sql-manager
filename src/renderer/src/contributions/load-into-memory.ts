@@ -1,7 +1,19 @@
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
-import { outputOf } from '../menus/targets'
-import { focusedOutput } from './output'
+import { toolGrid } from './output-target'
+
+function loadingTarget(sources: Pick<Workbench, 'results' | 'documents' | 'menuTargets'>, available: (tabId: string, key: string) => boolean) {
+  const targetOf = (args?: CommandArgs) => {
+    const grid = toolGrid(sources, args)
+    return grid && available(grid.tabId, grid.key) ? grid : undefined
+  }
+  const targetState = (args?: CommandArgs) => {
+    // A windowed result belongs to BigQuery even when the SQL Server editor of a Cross-Engine query has focus.
+    const grid = toolGrid(sources, args)
+    return grid?.set.handle.getSnapshot().residence === 'remote' ? { activeDocumentProvider: 'bigquery' as const } : {}
+  }
+  return { targetOf, targetState }
+}
 
 /**
  * Load Result into Memory: reads a windowed BigQuery result of a finished run into result memory, in place
@@ -10,21 +22,15 @@ import { focusedOutput } from './output'
  * the grid's strip offers Stop.
  */
 export function loadIntoMemoryContribution({ commands, results, documents, menuTargets }: Pick<Workbench, 'commands' | 'results' | 'documents' | 'menuTargets'>): Disposable {
-  const targetOf = (args?: CommandArgs) => {
-    const target = outputOf(args) ?? (args?.tabId || args?.target ? undefined : focusedOutput(menuTargets))
-    if (args?.target && !target) return undefined
-    if (target) return target.view === 'grid' && target.entry !== undefined && results.canLoadIntoMemory(target.tabId, target.entry) ? { tabId: target.tabId, key: target.entry } : undefined
-    const tabId = args?.tabId ?? documents.getSnapshot().activeId
-    const focused = tabId ? results.focusedEntry(tabId) : undefined
-    return tabId && focused && results.canLoadIntoMemory(tabId, focused.key) ? { tabId, key: focused.key } : undefined
-  }
+  const { targetOf, targetState } = loadingTarget({ results, documents, menuTargets }, (tabId, key) => results.canLoadIntoMemory(tabId, key))
   return commands.register('output.loadIntoMemory', {
+    targetState,
     when: (args?: CommandArgs) => !!targetOf(args),
     run: async (args?: CommandArgs) => {
       const target = targetOf(args)
       if (!target) return
       const refused = await results.loadIntoMemory(target.tabId, target.key)
-      if (refused) results.announce(target.tabId, refused)
+      if (refused && results.currentEntry(target.tabId, target.key)?.handle === target.set.handle) results.announce(target.tabId, refused)
     }
   })
 }
@@ -34,15 +40,9 @@ export function loadIntoMemoryContribution({ commands, results, documents, menuT
  * the same target Load Result into Memory takes. Its grid's strip offers it too when the result is too large to load.
  */
 export function loadSampleContribution({ commands, results, documents, menuTargets, sampleDialog }: Pick<Workbench, 'commands' | 'results' | 'documents' | 'menuTargets' | 'sampleDialog'>): Disposable {
-  const targetOf = (args?: CommandArgs) => {
-    const target = outputOf(args) ?? (args?.tabId || args?.target ? undefined : focusedOutput(menuTargets))
-    if (args?.target && !target) return undefined
-    if (target) return target.view === 'grid' && target.entry !== undefined && results.canLoadSample(target.tabId, target.entry) ? { tabId: target.tabId, key: target.entry } : undefined
-    const tabId = args?.tabId ?? documents.getSnapshot().activeId
-    const focused = tabId ? results.focusedEntry(tabId) : undefined
-    return tabId && focused && results.canLoadSample(tabId, focused.key) ? { tabId, key: focused.key } : undefined
-  }
+  const { targetOf, targetState } = loadingTarget({ results, documents, menuTargets }, (tabId, key) => results.canLoadSample(tabId, key))
   return commands.register('output.loadSample', {
+    targetState,
     when: (args?: CommandArgs) => !!targetOf(args),
     run: (args?: CommandArgs) => {
       const target = targetOf(args)

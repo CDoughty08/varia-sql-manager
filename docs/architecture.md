@@ -613,8 +613,10 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   plan set or a comparison), and gates Find, Find Next/Previous and Save Results As.
 - **Entry keys.** A result is an entry of its run, named everywhere by the opaque `EntryKey` `ResultsService` mints (the
   grid's `data-result-entry`), never by position: sorts, held views, grid state, stack weights, collapse, focus, search
-  marks, highlights, panels, commands and menu targets follow the key. A grid's menu target also carries the generation
-  and result id, which `contributions/output.ts`'s grid commands check before acting. Names come from the entry's number
+  marks, highlights, panels, commands and menu targets follow the key. Grid and toolbar actions carry the query ID,
+  entry key, generation and result ID. Grid menus also capture the handle drawing the rows. `contributions/output-target.ts`
+  checks these against the current run before dispatch. Copy rechecks the handle, view and clipboard generation before
+  reporting progress or announcing an outcome. Names come from the entry's number
   (`entryName`). List order is read only where order is the meaning: stack layout, Compare with Previous Result, search
   order.
 

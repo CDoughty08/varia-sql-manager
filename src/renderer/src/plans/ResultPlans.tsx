@@ -81,6 +81,6 @@ export default function ResultPlans({ queryId, tabId, plans, order, live, visibl
         const doc = documents.openText({ name: 'Execution Plan.sqlplan', text, kind: 'sqlplan' }); planPreparation.requestXml(doc.id, { ...target, revision: undefined }); documents.focusActive()
       }).catch(error => { if (!stop.signal.aborted) commands.reportError(error instanceof Error ? error.message : 'The plan XML is unavailable.') })
         .finally(() => { if (navigating.current === stop) navigating.current = undefined })
-    } else if (source) void commands.execute('output.openValue', { tabId, cell: { entry: source.entry.key, row: source.row, column: 0, capturedPlan: source.entry.capturedPlan } }, 'toolbar')
+    } else if (source) void commands.execute('output.openValue', { tabId, outputQueryId: queryId, outputEntry: { key: source.entry.key, result: source.entry.handle.key }, cell: { entry: source.entry.key, row: source.row, column: 0, capturedPlan: source.entry.capturedPlan } }, 'toolbar')
   }} />
 }

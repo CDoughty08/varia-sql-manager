@@ -1,9 +1,8 @@
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
-import { outputOf } from '../menus/targets'
 import { pivotGroup } from '../results/PivotService'
 import { pivotOutOfDate } from '../results/ResultsService'
-import { focusedOutput } from './output'
+import { outputRun } from './output-target'
 
 /**
  * Pivot… (PivotService): opens the pivot builder on the group of the menu's grid, else the focused one, else (from the
@@ -16,11 +15,9 @@ import { focusedOutput } from './output'
 export function pivotContribution({ commands, pivot, compare, results, documents, menuTargets }: Pick<Workbench, 'commands' | 'pivot' | 'compare' | 'results' | 'documents' | 'menuTargets'>): Disposable {
   /** The tab, and the grid when the command names one (`key`). Undefined when it names something Pivot does not act on. */
   const targetOf = (args?: CommandArgs): { tabId: string; key?: string } | undefined => {
-    const target = outputOf(args) ?? (args?.tabId || args?.target ? undefined : focusedOutput(menuTargets))
-    if (args?.target && !target) return undefined
-    if (target) return target.view === 'grid' && target.entry !== undefined && !target.bare ? { tabId: target.tabId, key: target.entry } : undefined
-    const tabId = args?.tabId ?? documents.getSnapshot().activeId
-    return tabId ? { tabId } : undefined
+    const run = outputRun({ results, documents, menuTargets }, args)
+    if (!run || args?.outputEntry === null || run.view && (run.view.bare || !run.grid)) return undefined
+    return { tabId: run.tabId, key: run.grid?.key }
   }
   const offered = (target: { tabId: string; key?: string } | undefined): target is { tabId: string; key?: string } => {
     const tab = target ? results.getSnapshot()[target.tabId] : undefined

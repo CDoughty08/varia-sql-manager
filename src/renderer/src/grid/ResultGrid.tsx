@@ -21,6 +21,7 @@ import { gridOperation, operationNoun } from '../results/operations'
 import type { GridView } from './GridView'
 import { copyPlan, describeSelection, transposedCopyPlan, type GridSelection } from './selection'
 import { diffKeyFlags, type DiffSides } from './diff-gutter'
+import { registerGridSource } from './anchor'
 import { visibleColumnCount } from './hidden-columns'
 
 /** The name a grid's accessible label starts with for a Pivot or a comparison: its own ("Differences: Result 1 → Result 3"),
@@ -134,7 +135,7 @@ export const keysOf = (sort: GridSort | undefined) => (sort?.keys.map(key => `${
  * shell with its own source (LiveGridPane).
  */
 function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, group, bare, incompleteNoted, onFocus, onWide }: ResultGridProps) {
-  const { results, commands, gridStats, panes, settings, resultsSearch, highlights, compare, pivot, queries, resultVisibility, resultMemory, sampleDialog, documents } = useWorkbench()
+  const { results, commands, gridStats, panes, settings, resultsSearch, highlights, compare, pivot, queries, resultVisibility, resultMemory, documents } = useWorkbench()
   // The tab's engine: a BigQuery result's strips say where its limits are set.
   const provider = useSyncExternalStore(documents.subscribe, () => documents.get(tabId)?.provider)
   // The query still running that made the rows shown: an estimate runs without results, and a finished run's results stay
@@ -142,6 +143,8 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
   const runningId = useSyncExternalStore(queries.subscribe, () => queries.getSnapshot()[tabId]?.running?.queryId)
   const resultsRun = useSyncExternalStore(results.subscribe, () => { const run = results.getSnapshot()[tabId]; return run?.status === 'running' ? run.queryId : undefined })
   const running = runningId !== undefined && runningId === resultsRun
+  const gridArgs = { tabId, outputEntry: { key: entry.key, result: entry.handle.key } }
+  const current = () => results.currentEntry(tabId, entry.key)?.handle === entry.handle
   const cancelKey = useKeybindingLabel('query.cancel')
   const marked = useSyncExternalStore(highlights.subscribe, () => highlights.getSnapshot()[tabId]?.get(entry.key))
   const compared = useSyncExternalStore(compare.subscribe, () => compare.getSnapshot().info.get(setKey(entry.descriptor)))
@@ -277,11 +280,11 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
         // Bare grids (Peek, Properties Preview) have no Cell Preview drawer and keep opening values in a new tab.
         // In Results panes, execution plans open in the plan viewer while JSON, XML, structs and arrays open in Cell Preview.
         const command = bare || role === 'plan' ? 'output.openValue' : 'output.previewCell'
-        void commands.execute(command, { tabId, cell: { entry: key, row, column } }, 'keybinding')
+        void commands.execute(command, { ...gridArgs, cell: { entry: key, row, column, drawn: shownRef.current.handle } }, 'keybinding')
       },
       ...!bare ? {
         onPreviewCell: (row, column) => {
-          void commands.execute('output.previewCell', { tabId, cell: { entry: key, row, column } }, 'keybinding')
+          void commands.execute('output.previewCell', { ...gridArgs, cell: { entry: key, row, column, drawn: shownRef.current.handle } }, 'keybinding')
         }
       } : {},
       // Find Next onto a match in a row the transposed grid does not draw: the toolbar says so.
@@ -292,6 +295,7 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
     viewRef.current = view
     view.setMarks(now.marks)
     refreshSummary(view.currentSelection())
+    const unregisterSource = registerGridSource(view.root, () => shownRef.current.handle)
     const registration = results.registerGrid(tabId, key, {
       selectAll: () => view.selectAll(), repaint: () => view.repaint(), fitColumn: column => view.fitColumn(column),
       fitDrawn: row => { if (row === undefined) view.fitNames(); else view.fitRow(row) },
@@ -309,6 +313,7 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
       clearSummaryPending()
       shown.dispose()
       unsubscribe()
+      unregisterSource()
       registration.dispose()
       view.dispose()
       if (viewRef.current === view) viewRef.current = undefined
@@ -379,7 +384,8 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
   const cap = turnedView && !lost && shownRows > wire.transpose.maxRows ? capStripText(shownRows, entry.descriptor.kind === 'pivot', snapshot.residence === 'remote') : undefined
   // A windowed result loading into memory says how far it has got, with Stop; a finished one offers to load (and when it
   // has nothing else to say, says it is windowed).
-  const loading = useSyncExternalStore(results.subscribe, () => loadingState(results.getSnapshot()[tabId]?.loads?.get(key)))
+  const loadStatus = useSyncExternalStore(results.subscribe, () => results.getSnapshot()[tabId]?.loads?.get(key))
+  const loading = loadingState(loadStatus)
   const lastSwapsRef = useRef(swaps)
   const lastResidenceRef = useRef(snapshot.residence)
   useEffect(() => {
@@ -435,15 +441,16 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
   // grid's tab, whose running state stands in for the active tab's in the command's precondition.
   const stop = running && other !== undefined && other === truncation && stopsQuery(snapshot.truncated)
     ? { label: 'Stop query', icon: commandDescriptor('query.cancel').icon, title: withKey(commandDescriptor('query.cancel').title, cancelKey), keys: cancelKey?.aria,
-      run: () => void commands.execute('query.cancel', { tabId, state: { queryRunning: running } }, 'toolbar') }
+      run: () => void commands.execute('query.cancel', { tabId, outputQueryId: runningId, state: { queryRunning: running } }, 'toolbar') }
     : undefined
   const offer = loadOffer({ loading, loadable, other, stopping: !!stop, sampleable })
   const stopTitle = loading === 'sample' ? 'Stop the sample: no new result is made' : loading === 'rerun' ? 'Stop running the query again: the result stays as it was' : 'Stop loading: the result stays windowed in BigQuery'
-  const load = offer === 'stop' ? { label: 'Stop', icon: commandDescriptor('query.cancel').icon, title: stopTitle, run: () => results.stopLoad(tabId, key) }
+  const stopLoad = () => { if (loadStatus && current()) results.stopLoad(tabId, key, loadStatus) }
+  const load = offer === 'stop' ? { label: 'Stop', icon: commandDescriptor('query.cancel').icon, title: stopTitle, run: stopLoad }
     : offer === 'load' ? { label: 'Load into memory', icon: commandDescriptor('output.loadIntoMemory').icon, title: 'Read every row of this result into result memory, so it can be sorted, filtered, searched and pivoted',
-      run: () => void results.loadIntoMemory(tabId, key).then(refused => { if (refused) results.announce(tabId, refused) }) }
+      run: () => void commands.execute('output.loadIntoMemory', gridArgs, 'toolbar') }
     : offer === 'sample' ? { label: 'Load sample…', icon: commandDescriptor('output.loadSample').icon, title: 'Read some of this result\'s rows into a new result in memory, where Pivot, Compare and Column Profile work',
-      run: () => { sampleDialog.open(tabId, key) } }
+      run: () => void commands.execute('output.loadSample', gridArgs, 'toolbar') }
     : undefined
   const action = stop ?? load
   // An expired windowed result offers Re-run: its own statement runs again in BigQuery, after its estimate and the cost
@@ -451,9 +458,9 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
   const rerunning = loading === 'rerun' || loading === 'rerunStopping'
   const rerun = snapshot.residence !== 'remote' || bare ? undefined
     // Stop pressed again while stopping does nothing (stopLoad keeps the first).
-    : rerunning ? { text: loadingText(loading, snapshot), label: 'Stop', icon: commandDescriptor('query.cancel').icon, title: stopTitle, run: () => results.stopLoad(tabId, key) }
+    : rerunning ? { text: loadingText(loading, snapshot), label: 'Stop', icon: commandDescriptor('query.cancel').icon, title: stopTitle, run: stopLoad }
       : { label: 'Re-run…', icon: commandDescriptor('query.execute').icon, title: 'Run this result\'s query again in BigQuery and show the new result here: it is estimated first',
-        run: () => void results.rerun(tabId, key).then(refused => { if (refused) results.announce(tabId, refused) }) }
+        run: () => { if (current()) void results.rerun(tabId, key).then(refused => { if (refused && current()) results.announce(tabId, refused) }) } }
   const quiet = loadNote !== undefined && other === loadNote
   // The entry's key names the grid for commands and menus; the generation and result id say which stored result it showed
   // when a target was read from it, so a target read before a re-run is told from the new one.

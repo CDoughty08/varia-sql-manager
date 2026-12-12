@@ -6,7 +6,7 @@ import { stackReveals } from '../grid/result-picker'
 import { outputOf } from '../menus/targets'
 import { compareSources, fallbackText, type CompareChange } from '../results/CompareService'
 import { hasMultiSummary, setKey, slotOf, summaryEntryKey } from '../results/ResultsService'
-import { focusedOutput } from './output'
+import { outputRun } from './output-target'
 
 /**
  * Compare… (the picker) and Compare with Previous Result with its Exact Text form (CompareService): the menu's grid, else
@@ -16,26 +16,20 @@ import { focusedOutput } from './output'
  * button (which passes itself as `anchor`), else the grid it opens on.
  */
 export function compareContribution({ commands, compare, results, documents, menuTargets, panes }: Pick<Workbench, 'commands' | 'compare' | 'results' | 'documents' | 'menuTargets' | 'panes'>): Disposable {
-  /** The grid a command names (a menu's), else the focused grid of the tab it names (the toolbar's) or of any tab (the
-   *  palette's), else the focused entry of that tab or of the active document: never another tab's grid. */
   const gridOf = (args?: CommandArgs) => {
-    if (args?.target) {
-      const target = outputOf(args)
-      return target?.view === 'grid' && target.entry !== undefined && !target.bare ? { tabId: target.tabId, key: target.entry } : undefined
-    }
-    const focused = focusedOutput(menuTargets)
-    if (focused?.view === 'grid' && focused.entry !== undefined && !focused.bare && (args?.tabId === undefined || focused.tabId === args.tabId)) return { tabId: focused.tabId, key: focused.entry }
-    const tabId = args?.tabId ?? documents.getSnapshot().activeId
-    const tab = tabId ? results.getSnapshot()[tabId] : undefined
-    if (!tabId || !tab || tab.bare) return undefined
-    if (tab.focused !== undefined) return { tabId, key: tab.focused }
-    if (hasMultiSummary(tab)) return { tabId, key: summaryEntryKey }
-    return undefined
+    const run = outputRun({ results, documents, menuTargets }, args)
+    if (!run || run.view?.bare || run.tab.bare || args?.target && !run.grid) return undefined
+    const key = run.grid?.key ?? run.tab.focused ?? (hasMultiSummary(run.tab) ? summaryEntryKey : undefined)
+    return key !== undefined ? { tabId: run.tabId, key } : undefined
   }
   const previousOf = (args?: CommandArgs) => { const target = gridOf(args); return target && compare.canCompare(target.tabId, target.key) ? target : undefined }
   // The popover is drawn in the Results panel, so it is offered only while that panel shows: opened unseen, it would wait
   // there and take the focus when the panel came back.
-  const pickerOf = (args?: CommandArgs) => { const target = panes.getSnapshot().results ? gridOf(args) : undefined; return target && compare.canPick(target.tabId, target.key) ? target : undefined }
+  const showing = (tabId: string) => documents.getSnapshot().activeId === tabId && panes.onScreen('results')
+  const pickerOf = (args?: CommandArgs) => {
+    const target = gridOf(args)
+    return target && showing(target.tabId) && compare.canPick(target.tabId, target.key) ? target : undefined
+  }
   /** The grid's comparison, with its state (its change in flight's, while one runs). */
   const comparisonOf = (args?: CommandArgs) => {
     const target = gridOf(args), slot = target ? slotOf(results.getSnapshot()[target.tabId], target.key) : undefined
@@ -45,6 +39,10 @@ export function compareContribution({ commands, compare, results, documents, men
   const closedOf = (args?: CommandArgs) => { const target = comparisonOf(args); return target ? compare.closedReason(target.tabId, target.key) : undefined }
   // A change runs the comparison again: never while one of its inputs is closed (D10, which `unavailable` says).
   const changeable = (args?: CommandArgs) => { const target = comparisonOf(args); return target && compare.closedReason(target.tabId, target.key) === undefined ? target : undefined }
+  const matchTarget = (args?: CommandArgs) => {
+    const target = changeable(args)
+    return target && showing(target.tabId) ? target : undefined
+  }
   const change = (of: (state: NonNullable<ReturnType<typeof comparisonOf>>['state']) => CompareChange) => ({
     when: (args?: CommandArgs) => !!changeable(args),
     unavailable: (args?: CommandArgs) => closedOf(args),
@@ -100,11 +98,12 @@ export function compareContribution({ commands, compare, results, documents, men
     // The focused comparison's toolbar controls, for More results tools and the palette (a narrow pane folds them there).
     commands.register('output.compareMatch', {
       // Drawn in the Results panel, it is offered only while that panel shows (as Compare is).
-      when: args => panes.getSnapshot().results && !!changeable(args),
+      when: args => !!matchTarget(args),
       unavailable: args => closedOf(args),
       run: args => {
-        const target = panes.getSnapshot().results ? changeable(args) : undefined
+        const target = matchTarget(args)
         if (!target) return
+        results.focusEntry(target.tabId, target.key)
         results.setView(target.tabId, 'results')
         // Its grid is drawn first (a collapsed or scrolled-away stacked one opened and scrolled to; Tabs shows it), since
         // the menu is drawn by its toolbar and would otherwise wait unseen to show up later.

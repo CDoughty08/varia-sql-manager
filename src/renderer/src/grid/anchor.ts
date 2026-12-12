@@ -1,6 +1,16 @@
+import type { ResultHandle } from '../results/ResultClient'
+
 // What a keyboard-opened menu on a results grid opens below. GridView registers each grid root; the menu targets ask at
 // event time, and the grid first paints a frame that is still pending, so a Shift+F10 pressed right after a click or a
 // key opens below the cell that is active now rather than the one painted last.
+
+// A sort can swap the rows beneath an open menu without changing the grid's stored result.
+const sources = new WeakMap<Element, () => ResultHandle>()
+export function registerGridSource(root: Element, source: () => ResultHandle): () => void {
+  sources.set(root, source)
+  return () => { if (sources.get(root) === source) sources.delete(root) }
+}
+export const gridSource = (root: Element) => sources.get(root)?.()
 
 const anchors = new WeakMap<Element, () => Element>()
 

@@ -59,6 +59,25 @@ describe('ResultsToolbar progressive disclosure chips', () => {
     expect(f.commands.isEnabled('output.closeResults', args())).toBe(true)
   })
 
+  it('uses the toolbar’s grid for its check marks and rechecks the same rows when dispatching a button', async () => {
+    const f = await setupToolbar()
+    const tabId = f.tab.id, key = f.results.focusedEntry(tabId)!.key
+    await act(async () => {
+      f.results.setOrientation(tabId, key, { transposed: true })
+      f.documents.create('Other.sql', 'SELECT 2', 'master')
+    })
+    const more = f.container.querySelector<HTMLButtonElement>('button[aria-label="More results tools"]')!
+    const args = argsFor(f.menuTargets.targetFor(more)!.target)
+    expect(f.commands.isToggled('output.transpose', args)).toBe(true)
+    expect(f.commands.isToggled('output.transpose')).toBe(false)
+    const execute = vi.spyOn(f.commands, 'execute')
+    await act(async () => f.container.querySelector<HTMLButtonElement>('button[aria-label="Transposed"]')!.click())
+    expect(execute).toHaveBeenCalledWith('output.transpose', expect.objectContaining({
+      tabId, outputQueryId: 'q1', outputEntry: args.outputEntry
+    }), 'toolbar')
+    expect(f.results.orientation(tabId, key).transposed).toBe(false)
+  })
+
   it('stay compact at default and expand into tinted state chips when White space or Sort text by is non-default', async () => {
     const { commands, settings, trigger, menu, items } = await setupToolbar()
     const execute = vi.spyOn(commands, 'execute')

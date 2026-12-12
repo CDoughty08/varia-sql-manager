@@ -7,6 +7,7 @@ import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore, SavedResultSource } from '../core/types'
 import { requestFrame } from '../core/windows'
 import { gridLimits as g } from '../grid/constants'
+import { beginCopy, latestCopy, type CopyGeneration } from '../grid/copy-generation'
 import { columnSelection, copyPlan, hasOverlappingCopyBlocks, hasTransposedOverlappingCopyBlocks, isSingleCellSelection, isSingleColumnSelection, isTransposedSingleCellSelection, isTransposedSingleColumnSelection, noColumnName, overlappingSelectionMessage, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
 import { MessagesViewState } from './messages-view-state'
 import { cellPreviewRequests } from './cell-preview'
@@ -368,7 +369,7 @@ export interface TabResults {
   /** A view made only to show Messages lines written outside any execution (`addMessage`): no run summary is drawn. */
   readonly messagesOnly?: true
   /** Windowed BigQuery results loading into memory, by entry key, and whether Stop was asked. */
-  readonly loads?: ReadonlyMap<EntryKey, { readonly stopping: boolean; readonly kind?: AuxiliaryKind }>
+  readonly loads?: ReadonlyMap<EntryKey, LoadStatus>
   /** Multi-server / cross-engine run state (live target phases + terminal outcomes + combine warnings). */
   readonly multi?: MultiRunState
   /** Authoritative multi-server completion summary once the run settles. */
@@ -493,7 +494,7 @@ interface Run {
   jobs: ResultJob[]
   announcement: string
   announced: number
-  jobNotice: string
+  jobNotice?: JobFeedback
   subscription?: Disposable
   endedAt?: number
   closedFrom?: Exclude<RunStatus, 'running' | 'closed'>
@@ -534,14 +535,14 @@ interface Run {
   /** In-flight `results.combine` rebuilds per combined entry key, aborted on drop or run disposal. */
   readonly combining: Map<EntryKey, AbortController>
 }
-/** A Load into memory: its own query id (query.cancel stops it) and the subscription to its events. */
-/** A query over a windowed result its grid shows running: Load into memory (no kind), Load sample or Re-run, which `abort`
- *  stops (their RemoteViews query cancels itself). */
-interface RunningLoad { readonly queryId: string; readonly subscription?: Disposable; readonly stopping: boolean; readonly kind?: AuxiliaryKind; readonly abort?: AbortController }
+/** Stop targets the load the grid showed. Load into memory has no kind, unlike Load sample and Re-run. */
+export interface LoadStatus { readonly stopping: boolean; readonly kind?: AuxiliaryKind }
+interface RunningLoad extends LoadStatus { readonly queryId: string; readonly subscription?: Disposable; readonly abort?: AbortController }
 /** The queries over a windowed result besides Load into memory that its strip shows running, with Stop. */
 export type AuxiliaryKind = 'sample' | 'rerun'
-/** `handle` and `done`: a save's result, and when it ends (a rebuilt Pivot releases the old one only after its saves). */
-interface RunningJob { job: ResultJob; readonly tabId: string; timer?: unknown; handle?: ResultSetEntry['handle']; done?: Promise<void> }
+interface JobFeedback { readonly text: string; readonly current?: () => boolean }
+/** A copy loses its generation on cancellation. A save holds its result until it ends, even across a Pivot rebuild. */
+interface RunningJob { job: ResultJob; readonly tabId: string; timer?: unknown; copy?: CopyGeneration; handle?: ResultSetEntry['handle']; done?: Promise<void> }
 
 const emptyView = (): TabViewState => ({ stackScrollTop: 0, grids: new Map(), collapsed: new Set() })
 
@@ -698,7 +699,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   /** Residence switches said by tab whose announcement has not been read out yet: the run's end, within the live region's
    *  delay, would replace it, so it says them too. */
   /** The other sentence waiting in the debounce with unheard switches (announce). */
-  private readonly unheardSentence = new Map<string, string>()
+  private readonly unheardSentence = new Map<string, JobFeedback>()
   private readonly unheardSwitches = new Map<string, string[]>()
   private minted = 0
 
@@ -766,7 +767,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       tabId, bare: o.bare === true, slots: new Map(), selected: new Set(), ...refocus === undefined || multi ? {} : { refocus },
       queryId, startedAt: this.now(), status: 'running', sets: [], planSets: [], setKeys: new Map(), entries: new Map(), numbered: 0, compared: 0, setsPublished: false, rowsRead: new Map(), messages: [], notices: [], messagesTruncated: false,
       completedBatches: 0, totalBatches: 0, view: multi ? 'results' : 'messages', manualView: false, strip: this.stripChoices.get(tabId) === true, stripManual: false,
-      settled: new Map(), settledPublished: false, jobs: this.savesOf(tabId), announcement: '', announced: 0, jobNotice: '', sorts: new Map(), sorting: new Map(), held: new Map(), emptied: false, discard: o.discard === true, ...o.cellCaps ? { cellCaps: o.cellCaps } : {}, ...o.parseOnly ? { parseOnly: true as const } : {}, notes: [], loads: new Map(),
+      settled: new Map(), settledPublished: false, jobs: this.savesOf(tabId), announcement: '', announced: 0, sorts: new Map(), sorting: new Map(), held: new Map(), emptied: false, discard: o.discard === true, ...o.cellCaps ? { cellCaps: o.cellCaps } : {}, ...o.parseOnly ? { parseOnly: true as const } : {}, notes: [], loads: new Map(),
       ...multi ? { multi } : {}, activeSummary: !!multi, rolledBackIds: new Map(), staleCombined: new Set(), baseCombineWarnings: [], combineWarnings: new Map(), combinedCounts: new Map(), combining: new Map()
     }
     run.subscription = this.client.onQueryEvent(queryId, event => {
@@ -1159,9 +1160,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
 
   /** Stops a Load into memory (query.cancel with its own id): the result stays windowed, whole. Stops a Load sample or a
    *  Re-run the same way (their RemoteViews query cancels itself): the result stays as it was. */
-  stopLoad(tabId: string, key: EntryKey): void {
+  stopLoad(tabId: string, key: EntryKey, expected?: LoadStatus): void {
     const run = this.runs.get(tabId), load = run?.loads.get(key)
-    if (!run || !load || load.stopping || (!load.abort && !this.api.cancel)) return
+    if (!run || !load || (expected && load !== expected) || load.stopping || (!load.abort && !this.api.cancel)) return
     run.loads = new Map(run.loads).set(key, { ...load, stopping: true })
     this.schedule(tabId)
     // A re-run's strip is a status that says it is stopping itself.
@@ -1783,6 +1784,11 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (!view) this.views.set(tabId, view = emptyView())
     return view
   }
+  /** The live command target, even before its next snapshot. Captured plans are separate from grid entries. */
+  currentEntry(tabId: string, key: EntryKey, capturedPlan = false): ResultSetEntry | undefined {
+    const run = this.runs.get(tabId)
+    return capturedPlan ? run?.planSets.find(plan => plan.key === key) : this.entry(run, key)
+  }
   /** The entry whose grid last had the focus, else the run's first (undefined when Summary is active): what a command acts on when it names no grid. */
   focusedEntry(tabId: string): ResultSetEntry | undefined {
     const run = this.runs.get(tabId), focused = this.views.get(tabId)?.focused
@@ -1948,7 +1954,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
    *  rebuild nobody asked for waits for it rather than cancel it. */
   copyingEntry(tabId: string): EntryKey | undefined {
     const copying = this.copying
-    return copying && copying.tabId === tabId && this.runs.get(tabId)?.jobs.includes(copying.job) ? copying.job.entry : undefined
+    return copying?.tabId === tabId && copying.copy && latestCopy(copying.copy) && this.runs.get(tabId)?.jobs.includes(copying.job) ? copying.job.entry : undefined
   }
 
   /** Whether the grid's current selection resolves to a single cell (respecting the transposed 4,095-row cap). */
@@ -1996,7 +2002,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (parts.length === 0) return undefined
     this.cancelRunning(this.copying)
     const jobId = this.newId()
-    const running: RunningJob = { tabId, job: { jobId, kind: 'copy', entry: set.key, label: this.jobLabel(run, set), rowsDone: 0, rowsTotal: 0, startedAt: this.now(), visible: false, ...turned ? { columns: true } : {} } }
+    const running: RunningJob = { tabId, copy: beginCopy(), job: { jobId, kind: 'copy', entry: set.key, label: this.jobLabel(run, set), rowsDone: 0, rowsTotal: 0, startedAt: this.now(), visible: false, ...turned ? { columns: true } : {} } }
     this.copying = running
     run.jobs = [...run.jobs, running.job]
     this.schedule(tabId)
@@ -2004,24 +2010,28 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     let result
     try { result = await this.api.copyResults({ jobId, ...jobSource(set.handle, view), headers, parts, ...format && format !== 'tsv' ? { format } : {}, ...options?.dialect ? { dialect: options.dialect } : {}, ...options?.tableName !== undefined ? { tableName: options.tableName } : {}, ...options?.distinct ? { distinct: true } : {}, ...turned ? { transposed: true, ...turned } : {} }) }
     finally { this.endJob(running) }
+    // Cancellation or a rebuild can race both the reply and the debounced live-region update.
+    const current = () => !!running.copy && latestCopy(running.copy) && this.runs.get(tabId) === run
+      && run.entries.get(key)?.handle === set.handle && held(set) && this.drawnView(run, key) === view
+    if (!current()) return undefined
     if (result.ok) {
       const { rows, bytes, partial, truncatedCells, capped, nullsOmitted = 0 } = result.value
       if (format === 'sqlIn' && bytes === 0) {
         const sentence = nullsOmitted > 0
           ? `Selection contains only NULL values (${formatCount(nullsOmitted)} omitted).`
           : 'Selection contains no values to copy.'
-        this.notify(tabId, sentence)
+        this.notify(tabId, sentence, current)
         return undefined
       }
       if (format === 'sqlIn' && nullsOmitted > 0) {
         const sentence = `Copied SQL IN list (${formatCount(nullsOmitted)} ${nullsOmitted === 1 ? 'NULL value' : 'NULL values'} omitted).${truncatedClause(truncatedCells)}${cappedClause(capped)}`
-        this.notify(tabId, sentence)
+        this.notify(tabId, sentence, current)
         return undefined
       }
       const sentence = `Copied ${formatCount(rows)} ${plural(rows, 'row')}${turned ? ' as columns' : ''}${partial ? '; the query is still running.' : '.'}${truncatedClause(truncatedCells)}${cappedClause(capped)}`
       // Values cut where they were stored are copied cut, and rows past those drawn are left out: that is shown, not only read out.
-      if (truncatedCells > 0 || capped > 0) this.notify(tabId, sentence)
-      else this.announce(tabId, sentence)
+      if (truncatedCells > 0 || capped > 0) this.notify(tabId, sentence, current)
+      else this.announce(tabId, sentence, false, current)
       return undefined
     }
     if (result.code === 'CANCELLED') return undefined
@@ -2122,8 +2132,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
    * NULL or unreadable value opens nothing.
    */
   async openValue(tabId: string, key: EntryKey, row: number, column: number, capturedPlan = false, formatOverride?: 'json' | 'xml'): Promise<OpenedValue> {
-    // A captured plan's set is not one of the stack's entries: it is looked up among the run's plan sets.
-    const run = this.runs.get(tabId), set = capturedPlan ? run?.planSets.find(plan => plan.key === key) : this.entry(run, key)
+    const run = this.runs.get(tabId), set = this.currentEntry(tabId, key, capturedPlan)
     const info = set?.descriptor.columns[column], spec = (info?.role ? valueKinds[info.role] : undefined) ?? (formatOverride ? valueKinds[formatOverride] : undefined)
     if (!set || !info || !spec || !this.documents) return { opened: false }
     const state = set.handle.getSnapshot().state
@@ -2431,7 +2440,11 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   /** Escape in a grid: cancels the tab's running copy, else its save once the file is chosen, else its sorts, filters and
    *  other operations over whole results; false when there is none. */
   cancelTabJob(tabId: string): boolean {
-    if (this.copying?.tabId === tabId) { this.cancelRunning(this.copying); return true }
+    if (this.copying?.tabId === tabId && this.copying.copy) {
+      const current = latestCopy(this.copying.copy)
+      this.cancelRunning(this.copying)
+      if (current) return true
+    }
     for (const save of this.saves.values()) {
       if (save.tabId === tabId && save.job.fileName !== undefined) { this.cancelRunning(save); return true }
     }
@@ -2472,19 +2485,25 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   }
 
   /** The live region's sentence, after the 300 ms debounce; a copy's or save's outcome is read out again when repeated. */
-  announce(tabId: string, sentence: string, fromSwitch = false): void {
+  announce(tabId: string, sentence: string, fromSwitch = false, current?: () => boolean): void {
     // Switches not read out yet are said first, then the other sentence waiting (a selection, a copy): neither kind replaces
     // the other inside the debounce, while a later sentence of the same kind replaces an earlier one.
-    if (!fromSwitch) this.unheardSentence.set(tabId, sentence)
-    const text = [...this.unheardSwitches.get(tabId) ?? [], this.unheardSentence.get(tabId) ?? ''].filter(Boolean).join(' ')
+    if (!fromSwitch) this.unheardSentence.set(tabId, { text: sentence, current })
     const previous = this.announcements.get(tabId)
     if (previous !== undefined) this.timers.clearTimeout(previous)
     this.announcements.set(tabId, this.timers.setTimeout(() => {
+      const switches = this.unheardSwitches.get(tabId) ?? [], pending = this.unheardSentence.get(tabId)
       this.announcements.delete(tabId)
       this.unheardSwitches.delete(tabId)
       this.unheardSentence.delete(tabId)
       const run = this.runs.get(tabId)
       if (!run) return
+      const stale = pending?.current && !pending.current()
+      if (stale && !switches.length) {
+        if (run.jobNotice?.current === pending?.current) this.clearJobNotice(tabId)
+        return
+      }
+      const text = [...switches, stale ? '' : pending?.text].filter(Boolean).join(' ')
       // The same sentence again must still be read out: a zero-width space makes it a change.
       run.announcement = run.announcement === text ? text + '\u200b' : text
       run.announced = ++this.announcedCount
@@ -2500,6 +2519,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     for (const save of this.saves.values()) this.cancelRunning(save)
     for (const timer of [...this.announcements.values(), ...this.noticeTimers.values()]) this.timers.clearTimeout(timer)
     this.announcements.clear()
+    this.unheardSentence.clear()
     this.noticeTimers.clear()
     this.operations.dispose()
     this.controllers.clear()
@@ -2861,12 +2881,12 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     void this.client.release([{ generation: descriptor.generation, resultId: descriptor.resultId }]).catch(() => {})
   }
 
-  notify(tabId: string, text: string): void {
+  notify(tabId: string, text: string, current?: () => boolean): void {
     const run = this.runs.get(tabId)
     if (!run) return
-    this.announce(tabId, text)
+    this.announce(tabId, text, false, current)
     this.clearJobNotice(tabId)
-    run.jobNotice = text
+    run.jobNotice = { text, current }
     this.noticeTimers.set(tabId, this.timers.setTimeout(() => { this.noticeTimers.delete(tabId); this.clearJobNotice(tabId) }, g.jobNoticeMs))
     this.schedule(tabId)
   }
@@ -2875,10 +2895,15 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (timer !== undefined) this.timers.clearTimeout(timer)
     this.noticeTimers.delete(tabId)
     const run = this.runs.get(tabId)
-    if (run?.jobNotice) { run.jobNotice = ''; this.schedule(tabId) }
+    if (run?.jobNotice) { run.jobNotice = undefined; this.schedule(tabId) }
   }
 
   private updateJob(running: RunningJob, patch: Partial<ResultJob>): void {
+    if (running.job.kind === 'copy') {
+      if (!running.copy || this.copying !== running) return
+      // A local grid or a text write can supersede a results copy before main's reply arrives.
+      if (!latestCopy(running.copy)) { this.cancelRunning(running); return }
+    }
     const run = this.runs.get(running.tabId)
     const next = { ...running.job, ...patch }
     if (run) run.jobs = run.jobs.map(job => job === running.job ? next : job)
@@ -2887,16 +2912,24 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   }
 
   private endJob(running: RunningJob): void {
-    if (running.timer !== undefined) this.timers.clearTimeout(running.timer)
-    running.timer = undefined
     if (this.copying === running) this.copying = undefined
     if (this.saves.get(running.job.jobId) === running) this.saves.delete(running.job.jobId)
+    this.removeJobStrip(running)
+  }
+
+  private removeJobStrip(running: RunningJob): void {
+    if (running.timer !== undefined) this.timers.clearTimeout(running.timer)
+    running.timer = undefined
     const run = this.runs.get(running.tabId)
     if (run && run.jobs.includes(running.job)) { run.jobs = run.jobs.filter(job => job !== running.job); this.schedule(running.tabId) }
   }
 
   private cancelRunning(running: RunningJob | undefined): void {
     if (!running) return
+    if (running.job.kind === 'copy') {
+      running.copy = undefined
+      this.removeJobStrip(running)
+    }
     void this.api.cancelResultsJob(running.job.jobId).catch(() => {})
   }
 
@@ -3374,6 +3407,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   private snapshotOf(run: Run): TabResults {
     run.setsPublished = true
     run.settledPublished = true
+    if (run.jobNotice?.current && !run.jobNotice.current()) run.jobNotice = undefined
     const focused = this.views.get(run.tabId)?.focused
     const validFocused = focused === summaryEntryKey ? hasMultiSummary(run) : focused !== undefined && run.entries.has(focused)
     return {
@@ -3383,7 +3417,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       messagesTruncated: run.messagesTruncated, rowsRead: this.totalRows(run), completedBatches: run.completedBatches, totalBatches: run.totalBatches,
       ...run.summary ? { summary: run.summary } : {}, ...run.error ? { error: run.error } : {}, view: run.view, manualView: run.manualView, strip: run.strip, stripChosen: run.stripManual, settled: run.settled,
       ...run.endedAt !== undefined ? { endedAt: run.endedAt } : {}, ...run.closedFrom ? { closedFrom: run.closedFrom } : {}, jobs: run.jobs, announcement: run.announcement, announced: run.announced,
-      jobNotice: run.jobNotice, sorts: run.sorts, numbered: run.numbered, ...run.emptied ? { emptied: true as const } : {}, ...run.discard ? { discard: true as const } : {}, ...run.cellCaps ? { cellCaps: run.cellCaps } : {},
+      jobNotice: run.jobNotice?.text ?? '', sorts: run.sorts, numbered: run.numbered, ...run.emptied ? { emptied: true as const } : {}, ...run.discard ? { discard: true as const } : {}, ...run.cellCaps ? { cellCaps: run.cellCaps } : {},
       ...run.messagesOnly ? { messagesOnly: true as const } : {}, ...run.loads.size ? { loads: run.loads } : {},
       ...run.multi ? { multi: run.multi } : {}, ...run.multiSummary ? { multiSummary: run.multiSummary } : {},
       ...run.parseSummary ? { parseSummary: run.parseSummary } : {},

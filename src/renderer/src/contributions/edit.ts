@@ -7,7 +7,7 @@ import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { inputOf, type InputTarget } from '../menus/targets'
 import { getSsisCanvasController } from '../ssis-studio/canvas/canvas-registry'
-import { focusedOutput } from './output'
+import { focusedOutput } from './output-target'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
 /** In a text field's menu, what the field allows (as Windows edit controls: nothing to copy from a password field); elsewhere, always. */

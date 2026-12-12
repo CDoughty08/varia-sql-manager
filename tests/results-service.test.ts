@@ -8,6 +8,7 @@ import { truncationLimitFor } from '../src/renderer/src/results/status'
 import { limits } from '../src/shared/ipc/wire/protocol'
 import { overlappingSelectionMessage, select, selectAll } from '../src/renderer/src/grid/selection'
 import { openEnd } from '../src/renderer/src/grid/constants'
+import { beginCopy } from '../src/renderer/src/grid/copy-generation'
 import { deferred } from './fixtures/documents'
 import { descriptor, fakeResultClient, summaryOf, type FakeHandle } from './fixtures/results'
 import { manualTimers } from './fixtures/workbench'
@@ -392,6 +393,143 @@ describe('results service', () => {
     timers.advance(300)
     expect(tab()).toMatchObject({ announcement: 'Copied 3 rows. 1 value was truncated.', announced: before + 1 })
   })
+  it.each(['run', 'same-key Pivot', 'sort', 'Escape', 'local copy', 'backend loss'] as const)('keeps late copy warnings out of the toolbar and live region (%s)', async change => {
+    const { api, client, service, tab, flush, timers } = fixture()
+    service.begin('t1', 'q1')
+    service.finish('t1', 'q1', { summary: summaryOf([descriptor(1)]) })
+    const pivot = (id: number) => service.addSet('t1', descriptor(id, { kind: 'pivot' }), 'Pivot', ['1:1'])!
+    const key = change === 'same-key Pivot' ? pivot(2) : keyAt(service, 't1', 0)
+    service.setSelection('t1', key, selectAll(key))
+    const pending = deferred<ApiResult<ResultsJobResult>>()
+    api.copyResults.mockReturnValueOnce(pending.promise)
+    const copying = service.copy('t1', key, false)
+    expect(api.copyResults).toHaveBeenCalledOnce()
+    if (change === 'run') {
+      service.begin('t1', 'q2')
+      expect(service.cancelTabJob('t1')).toBe(false)
+    }
+    if (change === 'backend loss') client.lose()
+    if (change === 'same-key Pivot') expect(pivot(3)).toBe(key)
+    if (change === 'Escape') expect(service.cancelTabJob('t1')).toBe(true)
+    if (change === 'local copy') beginCopy()
+    if (change === 'sort') {
+      const handle = client.handle(1)!, view = fakeView(handle, 7, [{ column: 0, descending: false, mode: 'value' }])
+      handle.sort.mockResolvedValueOnce(view)
+      service.sortBy('t1', key, 0, 'ascending')
+      await settle()
+      expect(service.drawnViewOf('t1', key)).toBe(view)
+    }
+    service.notify('t1', 'Current feedback')
+    pending.resolve({ ok: true, value: { rows: 1, bytes: 10, truncatedCells: 1, partial: false, capped: 0 } })
+    expect(await copying).toBeUndefined()
+    timers.advance(300)
+    flush()
+    expect(tab()).toMatchObject({ jobNotice: 'Current feedback', announcement: 'Current feedback', jobs: [] })
+    service.dispose()
+  })
+  it.each(['delay', 'progress', 'Escape'] as const)('retires a superseded copy strip before the old reply (%s)', async trigger => {
+    const { api, service, flush, tab, timers, progress } = fixture()
+    service.begin('t1', 'q1')
+    service.finish('t1', 'q1', { summary: summaryOf([descriptor(1)]) })
+    const key = keyAt(service, 't1', 0)
+    service.selectAll('t1', key)
+    const pending = deferred<ApiResult<ResultsJobResult>>()
+    api.copyResults.mockReturnValueOnce(pending.promise)
+    const copying = service.copy('t1', key, false)
+    if (trigger !== 'delay') {
+      timers.advance(300)
+      flush()
+      expect(tab().jobs[0].visible).toBe(true)
+    }
+    beginCopy()
+    if (trigger === 'delay') timers.advance(300)
+    if (trigger === 'progress') for (const listener of progress) listener({ jobId: 'job-1', kind: 'copy', rowsDone: 1, rowsTotal: 2, bytes: 5 })
+    if (trigger === 'Escape') expect(service.cancelTabJob('t1')).toBe(false)
+    flush()
+    expect(tab().jobs).toEqual([])
+    expect(service.copyingEntry('t1')).toBeUndefined()
+    expect(service.cancelTabJob('t1')).toBe(false)
+    expect(api.cancelResultsJob).toHaveBeenCalledWith('job-1')
+    pending.resolve({ ok: false, code: 'CANCELLED', error: 'Cancelled' })
+    await copying
+    service.dispose()
+  })
+  it.each([0, 1])('drops undelivered copy feedback when the Pivot is rebuilt after the reply (%i truncated cells)', async truncatedCells => {
+    const { api, service, timers, flush, tab } = fixture()
+    service.begin('t1', 'q1')
+    service.finish('t1', 'q1', { summary: summaryOf([descriptor(1)]) })
+    const pivot = (id: number) => service.addSet('t1', descriptor(id, { kind: 'pivot' }), 'Pivot', ['1:1'])!
+    const key = pivot(2)
+    service.selectAll('t1', key)
+    timers.advance(300)
+    const before = tab().announced
+    api.copyResults.mockResolvedValueOnce({ ok: true, value: { rows: 2, bytes: 5, truncatedCells, partial: false, capped: 0 } })
+    await service.copy('t1', key, false)
+    flush()
+    if (truncatedCells) expect(tab().jobNotice).toContain('truncated')
+    expect(pivot(3)).toBe(key)
+    expect(tab().jobNotice).toBe('')
+    timers.advance(300)
+    expect(tab().announced).toBe(before)
+    service.dispose()
+  })
+  it.each([false, true])('clears a superseded copy warning without losing a pending BigQuery switch (%s)', async switched => {
+    const { api, client, service, timers, flush, tab } = fixture()
+    service.begin('t1', 'q1')
+    client.emit('q1', { type: 'resultSet.opened', descriptor: descriptor(1, { state: 'open', residence: 'memory', revision: 0 }) })
+    flush()
+    service.selectAll('t1', keyAt(service, 't1', 0))
+    api.copyResults.mockResolvedValueOnce({ ok: true, value: { rows: 1, bytes: 5, truncatedCells: 1, partial: true, capped: 0 } })
+    await service.copy('t1', keyAt(service, 't1', 0), false)
+    flush()
+    expect(tab().jobNotice).toContain('truncated')
+    beginCopy()
+    if (switched) client.emit('q1', { type: 'resultSet.residence', descriptor: descriptor(1, { state: 'open', residence: 'remote', revision: 1 }) })
+    timers.advance(300)
+    flush()
+    expect(tab().jobNotice).toBe('')
+    expect(tab().announcement).toBe(switched ? 'The result is now windowed in BigQuery: rows are read as you scroll.' : '')
+    service.dispose()
+  })
+  it('still announces a copy if the final query summary updates the same streaming result', async () => {
+    const { api, client, service, tab, timers, flush } = fixture()
+    service.begin('t1', 'q1')
+    client.emit('q1', { type: 'resultSet.opened', descriptor: descriptor(1, { state: 'open' }) })
+    flush()
+    const entry = tab().sets[0]
+    service.selectAll('t1', entry.key)
+    const pending = deferred<ApiResult<ResultsJobResult>>()
+    api.copyResults.mockReturnValueOnce(pending.promise)
+    const copying = service.copy('t1', entry.key, false)
+    service.finish('t1', 'q1', { summary: summaryOf([descriptor(1)]) })
+    expect(service.currentEntry('t1', entry.key)?.handle).toBe(entry.handle)
+    pending.resolve({ ok: true, value: { rows: 2, bytes: 10, truncatedCells: 0, partial: false, capped: 0 } })
+    await copying
+    timers.advance(300)
+    expect(tab().announcement).toBe('Copied 2 rows.')
+    service.dispose()
+  })
+  it('ignores delayed copy progress and errors after a newer copy takes over', async () => {
+    const { api, service, tab, flush, timers, progress } = fixture()
+    service.begin('t1', 'q1')
+    service.finish('t1', 'q1', { summary: summaryOf([descriptor(1)]) })
+    const key = keyAt(service, 't1', 0)
+    service.setSelection('t1', key, selectAll(key))
+    const pending = deferred<ApiResult<ResultsJobResult>>()
+    api.copyResults.mockReturnValueOnce(pending.promise)
+    const first = service.copy('t1', key, false)
+    await service.copy('t1', key, true)
+    for (const listener of progress) listener({ jobId: 'job-1', kind: 'copy', rowsDone: 1, rowsTotal: 2, bytes: 5 })
+    timers.advance(300)
+    flush()
+    expect(tab().jobs.some(job => job.visible)).toBe(false)
+    expect(tab().announcement).toBe('Copied 2 rows.')
+    pending.resolve({ ok: false, code: 'TOO_LARGE', error: 'An earlier selection was too large.' })
+    expect(await first).toBeUndefined()
+    flush()
+    expect(tab().jobs).toEqual([])
+    service.dispose()
+  })
   it('runs one copy at a time, cancels it on Escape or a new run, and returns failures as sentences', async () => {
     const { api, service } = fixture()
     service.begin('t1', 'q1')
@@ -609,6 +747,25 @@ describe('results service', () => {
     expect(client.listening('job-1')).toBe(0)
     expect(tab()!.messages.at(-1)).toEqual({ text: 'The result was loaded into memory.', kind: 'info' })
     expect(tab()!.settled.get('1:1')).toEqual(expect.objectContaining({ rows: 5_000 }))
+    service.dispose()
+  })
+  it('does not let Stop from an earlier load cancel its successor on the same result', async () => {
+    const { api, service, tab } = fixture()
+    service.begin('t1', 'q1')
+    const summary = summaryOf([descriptor(1, { residence: 'remote', rowsStored: 0, rowsTotal: 2 })])
+    service.finish('t1', 'q1', { summary })
+    api.remoteQuery.mockResolvedValue({ ok: true, value: summary })
+    const key = keyAt(service, 't1', 0)
+    const first = service.loadIntoMemory('t1', key)
+    const previous = tab().loads!.get(key)!
+    await first
+    const next = service.loadIntoMemory('t1', key)
+    const current = tab().loads!.get(key)!
+    service.stopLoad('t1', key, previous)
+    expect(api.cancel).not.toHaveBeenCalled()
+    service.stopLoad('t1', key, current)
+    expect(api.cancel).toHaveBeenCalledWith('job-2')
+    await next
     service.dispose()
   })
   it('offers Load into memory only while the projection fits the result memory free', () => {
