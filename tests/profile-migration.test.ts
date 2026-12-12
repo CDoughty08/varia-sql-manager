@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { migrateProfile, migrationMarker, profileFiles } from '../src/main/profile-migration'
+import { migrateProfile, migrationMarker, migrationSteps, profileFiles, readMigrationMarker, recordEditorOutput } from '../src/main/profile-migration'
 import { ConnectionStore } from '../src/main/connection-store'
 import { SessionStore } from '../src/main/session-store'
 import { RecoveryStore, recoveryRecordSchema } from '../src/main/recovery-store'
@@ -207,16 +207,87 @@ describe('0.9.0 profile migration', () => {
     expect((await read(profileFiles.savedPasswords.current)).entries.map((entry: { profileId: string }) => entry.profileId)).toEqual([ownId, otherId])
   })
 
-  it('quarantines an unreadable marker rather than overwriting it, and repeats no step', async () => {
+  it('keeps a corrupt marker in place across restarts until the editor layout is durable', async () => {
     await seed09()
     await migrateProfile(directory)
-    await writeFile(join(directory, migrationMarker), '{ not json')
-    expect(await migrateProfile(directory)).toEqual({ connections: 'skipped', savedPasswords: 'skipped', session: 'skipped', autoRecover: 'skipped' })
-    expect((await readdir(directory)).some(name => name.startsWith(migrationMarker + '.invalid-'))).toBe(true)
-    // It is replaced with every step done, so the next start repeats nothing either.
-    expect(await read(migrationMarker)).toEqual({ version: 1, done: ['connections', 'savedPasswords', 'session', 'autoRecover'] })
+    const path = join(directory, migrationMarker)
+    await writeFile(path, '{ not json')
+    const skipped = { connections: 'skipped', savedPasswords: 'skipped', session: 'skipped', autoRecover: 'skipped' }
+    for (let i = 0; i < 2; i++) {
+      expect(await migrateProfile(directory)).toEqual(skipped)
+      expect(await readFile(path, 'utf8')).toBe('{ not json')
+    }
+    const marker = await readMigrationMarker(path)
+    await recordEditorOutput(path, marker)
+    const backup = (await readdir(directory)).find(name => name.startsWith(migrationMarker + '.invalid-'))
+    expect(await readFile(join(directory, backup!), 'utf8')).toBe('{ not json')
+    expect(await read(migrationMarker)).toEqual({ version: 1, done: [...migrationSteps, 'editorOutput'] })
+    expect(await migrateProfile(directory)).toEqual(skipped)
     expect((await read(profileFiles.connections.current)).profiles).toHaveLength(1)
     expect((await read(profileFiles.savedPasswords.current)).entries).toHaveLength(1)
+  })
+
+  it('continues unfinished steps when a legacy marker lists a completed step twice', async () => {
+    const path = join(directory, migrationMarker)
+    const copied = ['Session/session.json']
+    await writeFile(path, JSON.stringify({ version: 1, done: ['connections', 'connections'], copied }))
+    expect(await readMigrationMarker(path)).toEqual({ kind: 'ok', value: { version: 1, done: ['connections'], copied } })
+    await migrateProfile(directory)
+    expect(await read(migrationMarker)).toEqual({ version: 1, done: migrationSteps, copied })
+    await recordEditorOutput(path, await readMigrationMarker(path))
+    expect(await read(migrationMarker)).toEqual({ version: 1, done: [...migrationSteps, 'editorOutput'], copied })
+  })
+
+  it('rejects oversized marker arrays while still recognizing a later step', async () => {
+    const path = join(directory, migrationMarker)
+    const invalid = Array(50_000).fill(0)
+    for (const record of [{ done: invalid }, { done: [], copied: invalid }]) {
+      await writeFile(path, JSON.stringify({ version: 1, ...record }))
+      expect(await readMigrationMarker(path)).toEqual({ kind: 'corrupt' })
+    }
+    await writeFile(path, JSON.stringify({ version: 1, done: [...invalid, 'futureStep'] }))
+    expect(await readMigrationMarker(path)).toEqual({ kind: 'later' })
+  })
+
+  it('can append the output step with all 4,096 recovery receipts intact', async () => {
+    const path = join(directory, migrationMarker)
+    const copied = Array.from({ length: 4096 }, () => `AutoRecover/${randomUUID()}.json`)
+    await writeFile(path, JSON.stringify({ version: 1, done: migrationSteps, copied }))
+    await recordEditorOutput(path, await readMigrationMarker(path))
+    expect((await readFile(path)).length).toBeLessThanOrEqual(256 * 1024)
+    expect(await readMigrationMarker(path)).toEqual({ kind: 'ok', value: { version: 1, done: [...migrationSteps, 'editorOutput'], copied } })
+  })
+
+  it('keeps the previous marker when another copied record would exceed the reader limit', async () => {
+    await seed09()
+    const path = join(directory, migrationMarker)
+    const full = JSON.stringify({ version: 1, done: ['connections', 'savedPasswords'],
+      copied: Array.from({ length: 4096 }, () => `AutoRecover/${randomUUID()}.json`) })
+    await writeFile(path, full)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await migrateProfile(directory)).toMatchObject({ session: 'partial', autoRecover: 'partial' })
+      const files = await readdir(directory)
+      expect(files).not.toContain(profileFiles.session.current)
+      expect(files).not.toContain(profileFiles.autoRecover.current)
+    }
+    expect(await readFile(path, 'utf8')).toBe(full)
+    expect((await readMigrationMarker(path)).kind).toBe('ok')
+  })
+
+  it('preserves copied records and editorOutput while finishing an earlier step', async () => {
+    const path = join(directory, migrationMarker)
+    const copied = ['Session/session.json']
+    const partial = { version: 1, done: migrationSteps.slice(0, 3), copied }
+    await writeFile(path, JSON.stringify(partial))
+    await recordEditorOutput(path, await readMigrationMarker(path))
+    expect(await read(migrationMarker)).toEqual(partial)
+    await writeFile(path, JSON.stringify({ ...partial, done: [...partial.done, 'editorOutput'] }))
+    await migrateProfile(directory)
+    const write = vi.fn(writeBytesAtomic)
+    await recordEditorOutput(path, await readMigrationMarker(path), write)
+    expect(write).not.toHaveBeenCalled()
+    expect(await read(migrationMarker)).toEqual({ version: 1, done: [...migrationSteps, 'editorOutput'], copied })
   })
 
   it('tries a refused marker write once more at the end, so the next start repeats nothing', async () => {

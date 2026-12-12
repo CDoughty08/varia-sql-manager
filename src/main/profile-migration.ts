@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { connectionKey, connectionLibrarySchema } from '../shared/connections'
 import { recoveryLimits } from '../shared/files/recovery'
 import { sessionLimits } from '../shared/files/session'
-import { quarantine, readJsonFile, replaceFile, writeBytesAtomic } from './json-file'
+import { copyForQuarantine, quarantine, readJsonFile, replaceFile, writeBytesAtomic } from './json-file'
 import { recoveryRecordSchema } from './recovery-store'
 import { savedPasswordFileSchema, savedPasswordFileLimit } from './saved-passwords'
 import { storedSessionSchema } from './session-store'
@@ -47,8 +47,15 @@ export interface ProfileMigrationOptions {
  */
 export const migrationMarker = 'profile-migration.json'
 const copiedName = /^(?:AutoRecover\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json|Session\/(?:session|previous)\.json)$/i
+const copiedLimit = 4096
+const markerSteps = [...migrationSteps, 'editorOutput'] as const
 const markerSchema = z.object({
-  version: z.literal(1), done: z.array(z.enum(migrationSteps)).max(migrationSteps.length), copied: z.array(z.string().regex(copiedName)).max(4096).optional()
+  version: z.literal(1),
+  // Earlier readers accepted repeated steps and migrated the remaining ones using a Set.
+  done: z.array(z.enum(markerSteps)).max(markerSteps.length)
+    .refine(steps => steps.length <= migrationSteps.length || steps.includes('editorOutput'))
+    .transform(steps => [...new Set(steps)]),
+  copied: z.array(z.string().regex(copiedName)).max(copiedLimit).optional()
 }).strict()
 const markerLimit = 256 * 1024
 const staging = /^(?:WorkbenchSession|WorkbenchAutoRecover)\.migrating-[0-9a-f-]{36}$/
@@ -199,6 +206,8 @@ async function migrateSession({ path, write, copied, place }: StepContext): Prom
     if (read.kind === 'quarantined') quarantined = true
     if (read.kind === 'ok') sessions.push({ name, value: read.value })
   }
+  // A copy without room for its receipt could reappear on every restart after the user discards it.
+  if (copied.size + sessions.length > copiedLimit) return { outcome: 'partial', finished: false }
   if (!present) {
     if (!sessions.length) return finished(quarantined ? 'quarantined' : 'skipped')
     const temporary = `${to}.migrating-${randomUUID()}`
@@ -286,6 +295,7 @@ async function migrateAutoRecover({ path, write, copied, place }: StepContext): 
     let migrated = false
     for (const name of names) {
       if (present.has(name) || copied.has(`AutoRecover/${name}`)) continue
+      if (copied.size >= copiedLimit) { full = true; break }
       const result = await copy(to, name)
       if (result === undefined) continue
       if (result) migrated = true
@@ -300,12 +310,18 @@ async function migrateAutoRecover({ path, write, copied, place }: StepContext): 
     await makeFolder(temporary)
     let wrote = false
     for (const name of names) {
+      if (copied.has(`AutoRecover/${name}`)) continue
+      if (copied.size + copiedNow.length >= copiedLimit) { full = true; break }
       const result = await copy(temporary, name)
       if (result !== undefined) copiedNow.push(name)
       wrote ||= result === true
     }
     // Nothing copied: no folder, so a failed step leaves none behind.
     if (failure && !wrote) throw failure
+    if (full && !wrote) {
+      await rm(temporary, { recursive: true, force: true })
+      return { outcome: 'partial', finished: false }
+    }
     await place(temporary, to)
   } catch (error) {
     await rm(temporary, { recursive: true, force: true }).catch(() => {})
@@ -317,25 +333,39 @@ async function migrateAutoRecover({ path, write, copied, place }: StepContext): 
   return finished(quarantined ? 'quarantined' : 'migrated')
 }
 
-/**
- * The marker. One that exists but cannot be used means the migration ran before, and running its steps again would bring
- * back what the user has since closed, deleted or discarded, so every step counts as done: a newer version's marker (a
- * later version or step) is left for it, a corrupt one is quarantined (never overwritten) and replaced, and one that
- * cannot be read this start is left for the next.
- */
-type Marker = { readonly kind: 'none' } | { readonly kind: 'ok'; readonly value: z.infer<typeof markerSchema> } | { readonly kind: 'done'; readonly record: boolean }
-async function readMarker(path: string): Promise<Marker> {
+/** Never remove a corrupt marker before repairing it. A missing marker would bring back discarded sessions. */
+type Marker = { readonly kind: 'none' | 'later' | 'unreadable' | 'corrupt' } | { readonly kind: 'ok'; readonly value: z.infer<typeof markerSchema> }
+export async function readMigrationMarker(path: string): Promise<Marker> {
   let read: Awaited<ReturnType<typeof readJsonFile>>
-  try { read = await readJsonFile(path, markerLimit) } catch { return { kind: 'done', record: false } }
+  try { read = await readJsonFile(path, markerLimit) } catch { return { kind: 'unreadable' } }
   if (read.kind === 'missing') return { kind: 'none' }
-  const parsed = read.kind === 'ok' ? markerSchema.safeParse(read.value) : undefined
-  if (parsed?.success) return { kind: 'ok', value: parsed.data }
-  const version = read.kind === 'ok' && typeof read.value === 'object' && read.value !== null ? (read.value as { version?: unknown }).version : undefined
-  const done = read.kind === 'ok' && typeof read.value === 'object' && read.value !== null ? (read.value as { done?: unknown }).done : undefined
-  const laterStep = Array.isArray(done) && done.some(step => typeof step === 'string' && /^[A-Za-z]{1,64}$/.test(step) && !(migrationSteps as readonly string[]).includes(step))
-  if ((typeof version === 'number' && version > 1) || (version === 1 && laterStep)) return { kind: 'done', record: false }
-  await quarantine(path).catch(() => {})
-  return { kind: 'done', record: true }
+  if (read.kind === 'invalid' && read.tooLarge) return { kind: 'unreadable' }
+  if (read.kind !== 'ok' || typeof read.value !== 'object' || !read.value || Array.isArray(read.value)) return { kind: 'corrupt' }
+  const value = read.value as { version?: unknown; done?: unknown; copied?: unknown }
+  const laterStep = Array.isArray(value.done) && value.done.some(step => typeof step === 'string' && /^[A-Za-z]{1,64}$/.test(step) && !(markerSteps as readonly string[]).includes(step))
+  if ((typeof value.version === 'number' && value.version > 1) || (value.version === 1 && laterStep)) return { kind: 'later' }
+  if (!Array.isArray(value.done) || value.done.length > markerSteps.length || Array.isArray(value.copied) && value.copied.length > copiedLimit) return { kind: 'corrupt' }
+  const parsed = markerSchema.safeParse(value)
+  return parsed.success ? { kind: 'ok', value: parsed.data } : { kind: 'corrupt' }
+}
+
+/** A preservation failure blocks the store, unlike a marker write that can be retried independently. */
+export class MarkerPreservationError extends Error {}
+
+/** Only called after the v4 layout file is durable. A failed write leaves a marker for the next startup to retry. */
+export async function recordEditorOutput(path: string, marker: Marker, write = writeBytesAtomic, preserve = copyForQuarantine): Promise<void> {
+  if (marker.kind === 'corrupt') {
+    try { await preserve(path) } catch { throw new MarkerPreservationError('The old profile migration marker could not be preserved.') }
+    const value = { version: 1 as const, done: [...migrationSteps] }
+    await write(path, json(value))
+    marker = { kind: 'ok', value }
+  }
+  if (marker.kind !== 'ok') return
+  const { done } = marker.value
+  if (done.includes('editorOutput') || !migrationSteps.every(step => done.includes(step))) return
+  const bytes = json({ ...marker.value, done: [...done, 'editorOutput'] })
+  if (bytes.length > markerLimit) throw new Error('Profile migration marker exceeds its size limit.')
+  await write(path, bytes)
 }
 
 /**
@@ -349,12 +379,11 @@ export async function migrateProfile(userData: string, options: ProfileMigration
   const write = options.write ?? writeBytesAtomic
   const path = (name: string) => join(userData, name)
   // Check the migration marker first so normal startups after migration skip scanning userData altogether.
-  const marker = await readMarker(path(migrationMarker))
-  if (marker.kind === 'done') {
-    if (marker.record) await write(path(migrationMarker), json({ version: 1, done: migrationSteps })).catch(() => {})
+  const marker = await readMigrationMarker(path(migrationMarker))
+  if (marker.kind !== 'none' && marker.kind !== 'ok') {
     return Object.fromEntries(migrationSteps.map(step => [step, 'skipped'])) as Record<MigrationStep, MigrationOutcome>
   }
-  const done = new Set<MigrationStep>(marker.kind === 'ok' ? marker.value.done : []), copied = new Set<string>(marker.kind === 'ok' ? marker.value.copied : [])
+  const done = new Set<typeof markerSteps[number]>(marker.kind === 'ok' ? marker.value.done : []), copied = new Set<string>(marker.kind === 'ok' ? marker.value.copied : [])
   if (migrationSteps.every(step => done.has(step))) {
     return Object.fromEntries(migrationSteps.map(step => [step, 'skipped'])) as Record<MigrationStep, MigrationOutcome>
   }
@@ -367,8 +396,12 @@ export async function migrateProfile(userData: string, options: ProfileMigration
   }
   const outcomes = {} as Record<MigrationStep, MigrationOutcome>
   let unrecorded = false
-  const saveMarker = () => write(path(migrationMarker), json({ version: 1, done: migrationSteps.filter(item => done.has(item)), ...copied.size ? { copied: [...copied] } : {} }))
-    .then(() => true, () => false)
+  const saveMarker = async () => {
+    if (copied.size > copiedLimit) return false
+    const bytes = json({ version: 1, done: markerSteps.filter(item => done.has(item)), ...copied.size ? { copied: [...copied] } : {} })
+    if (bytes.length > markerLimit) return false
+    return write(path(migrationMarker), bytes).then(() => true, () => false)
+  }
   for (const step of migrationSteps) {
     if (done.has(step)) { outcomes[step] = 'skipped'; continue }
     if (step === 'savedPasswords' && !done.has('connections')) { outcomes[step] = 'failed'; continue }
