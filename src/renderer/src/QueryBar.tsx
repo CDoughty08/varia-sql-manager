@@ -56,7 +56,7 @@ export function useExecutionScope(tabId?: string, statusService?: EditorStatusSe
 }
 
 /** A query document's server and database lists, scoped to `tabId` (or the active document when omitted). */
-export function useQueryContext(tabId?: string): { readonly tab: QueryTab | undefined; readonly model: QueryContextModel; readonly running: boolean; readonly startedAt: number | undefined } {
+export function useQueryContext(tabId?: string): { readonly tab: QueryTab | undefined; readonly model: QueryContextModel; readonly running: boolean; readonly startedAt: number | undefined; readonly busy: boolean } {
   const workbench = useWorkbench()
   const { documents: tabs, activeId, busy } = useServiceSnapshot(workbench.documents)
   const targetId = tabId ?? activeId
@@ -71,7 +71,7 @@ export function useQueryContext(tabId?: string): { readonly tab: QueryTab | unde
     database: tab?.database ?? 'master', connections, databases: tab?.connectionId ? databaseLists.get(tab.connectionId) ?? [] : [],
     query: !!tab && documentKind(tab) === 'sql', running, busy
   })
-  if (!tab?.multiMode) return { tab, model: baseModel, running, startedAt }
+  if (!tab?.multiMode) return { tab, model: baseModel, running, startedAt, busy }
   const summary = multiTargetTriggerSummary(tab, connections, rememberedTargets)
   const resolved = resolveMultiTargets(tab, connections, rememberedTargets).filter(item => item.target.enabled)
   const prod = resolved.find(item => environmentPreset(item.environment) === 'Production')
@@ -84,7 +84,7 @@ export function useQueryContext(tabId?: string): { readonly tab: QueryTab | unde
     environment,
     serverName: summary.label
   }
-  return { tab, model, running, startedAt }
+  return { tab, model, running, startedAt, busy }
 }
 
 /**
@@ -355,7 +355,7 @@ export function QueryElapsed({ startedAt }: { startedAt: number }) {
  */
 export default function QueryBar({ tabId, onActivate, status }: { tabId?: string; onActivate?: () => void; status?: EditorStatusService }) {
   const { commands, documents, queries } = useWorkbench()
-  const { tab, model, running, startedAt } = useQueryContext(tabId)
+  const { tab, model, running, startedAt, busy } = useQueryContext(tabId)
   const queryKey = tab?.id ?? ''
   const tranState = useServiceSelector(queries, snapshot => snapshot[queryKey]?.transaction?.tranState)
   const tranCount = useServiceSelector(queries, snapshot => snapshot[queryKey]?.transaction?.tranCount)
@@ -363,6 +363,10 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
   const [lockPopoverOpen, setLockPopoverOpen] = useState(false)
   const lastBlockedAt = useRef<number | undefined>(undefined)
   useEffect(() => {
+    if (busy) {
+      if (lockPopoverOpen) setLockPopoverOpen(false)
+      return
+    }
     if (readOnlyBlocked && readOnlyBlocked.at !== lastBlockedAt.current) {
       lastBlockedAt.current = readOnlyBlocked.at
       setLockPopoverOpen(true)
@@ -370,7 +374,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
       lastBlockedAt.current = undefined
       setLockPopoverOpen(false)
     }
-  }, [readOnlyBlocked])
+  }, [readOnlyBlocked, busy, lockPopoverOpen])
   const scope = useExecutionScope(tabId, status)
   const isMulti = !!tab?.multiMode
   const isCross = tab?.multiMode === 'cross'
@@ -413,7 +417,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
   }
   useLayoutEffect(settle, [
     tabId, tab?.id, tab?.kind, tab?.provider, tab?.connectionId, isMulti, isCross, tab?.crossView,
-    running, canExecute, canCancel, model.live, model.connection?.id, model.connection?.lost, model.database,
+    running, busy, canExecute, canCancel, model.live, model.connection?.id, model.connection?.lost, model.database,
     tranState, tranCount,
     Boolean(readOnlyBlocked)
   ])
@@ -487,6 +491,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
       {tab && documentKind(tab) === 'sql' && !isCross && <ReadOnlyLockChip
         tabId={tab.id}
         locked={!!tab.readOnlyLock}
+        disabled={busy}
         blocked={readOnlyBlocked}
         popoverOpen={lockPopoverOpen}
         onPopoverOpenChange={open => {
@@ -518,6 +523,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
 function ReadOnlyLockChip({
   tabId,
   locked,
+  disabled,
   blocked,
   popoverOpen,
   onPopoverOpenChange,
@@ -526,6 +532,7 @@ function ReadOnlyLockChip({
 }: {
   readonly tabId: string
   readonly locked: boolean
+  readonly disabled?: boolean
   readonly blocked: ReadOnlyBlockedState | undefined
   readonly popoverOpen: boolean
   readonly onPopoverOpenChange: (open: boolean) => void
@@ -543,6 +550,7 @@ function ReadOnlyLockChip({
         className="ui-button query-bar-action query-lock-button"
         data-tab-id={tabId}
         data-locked={locked ? '' : undefined}
+        disabled={disabled}
         aria-pressed={locked}
         aria-label={locked ? 'Read-Only Lock (On)' : 'Read-Only Lock (Off)'}
         title={locked ? 'Read-Only mode is locked on this tab. Click to unlock writes.' : 'Lock this tab to Read-Only mode (SELECT and safe SET only).'}
@@ -567,6 +575,7 @@ function ReadOnlyLockChip({
       triggerClassName="ui-button query-bar-action query-lock-button"
       triggerTitle={`Blocked in Read-Only mode: ${blocked.summary}`}
       triggerAriaLabel="Read-Only Lock blocked execution"
+      triggerDisabled={disabled}
       triggerDataAttributes={{ 'data-tab-id': tabId, 'data-locked': locked ? '' : undefined, 'data-blocked': '' }}
       triggerOnPointerDown={keepFocus}
       triggerContent={triggerContent}
@@ -589,7 +598,7 @@ function ReadOnlyLockChip({
             Next blocked statement
           </button>
         )}
-        <button type="button" className="ui-button primary" onClick={onUnlock}>
+        <button type="button" className="ui-button primary" disabled={disabled} onClick={onUnlock}>
           Unlock tab for writes
         </button>
       </div>

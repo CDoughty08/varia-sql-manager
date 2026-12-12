@@ -31,6 +31,7 @@ export interface StateChipPopoverProps {
   readonly triggerClassName?: string
   readonly triggerTitle?: string
   readonly triggerAriaLabel?: string
+  readonly triggerDisabled?: boolean
   readonly triggerDataAttributes?: Readonly<Record<string, string | undefined>>
   readonly triggerOnPointerDown?: (event: ReactPointerEvent<HTMLButtonElement>) => void
   readonly triggerContent: ReactNode
@@ -66,6 +67,7 @@ export default function StateChipPopover({
   triggerClassName,
   triggerTitle,
   triggerAriaLabel,
+  triggerDisabled,
   triggerDataAttributes,
   triggerOnPointerDown,
   triggerContent,
@@ -136,10 +138,15 @@ export default function StateChipPopover({
   }, [align, placement, popoverId])
 
   const target = portalTarget === null ? null : (portalTarget ?? ownerBody)
-  const canRenderPopover = open && (portalTarget === null || target !== null)
+  const effectiveOpen = open && !triggerDisabled
+  const canRenderPopover = effectiveOpen && (portalTarget === null || target !== null)
   const wasPopoverOpenRef = useRef(false)
   const pointerDownRef = useRef(false)
   const keyboardActivatedRef = useRef(false)
+
+  useLayoutEffect(() => {
+    if (triggerDisabled && open) onOpenChangeRef.current(false)
+  }, [triggerDisabled, open])
 
   useLayoutEffect(() => {
     if (!canRenderPopover) {
@@ -294,8 +301,9 @@ export default function StateChipPopover({
       data-tone={tone}
       title={triggerTitle}
       aria-label={triggerAriaLabel}
-      aria-expanded={open}
-      aria-controls={open ? popoverId : undefined}
+      disabled={triggerDisabled}
+      aria-expanded={effectiveOpen}
+      aria-controls={effectiveOpen ? popoverId : undefined}
       onPointerDown={event => {
         pointerDownRef.current = true
         triggerOnPointerDown?.(event)

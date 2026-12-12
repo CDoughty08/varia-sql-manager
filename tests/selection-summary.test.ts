@@ -332,4 +332,71 @@ describe('SelectionSummaryBar UI & LocalGrid integration', () => {
       f.dispose()
     }
   })
+
+  it('hides SelectionSummaryBar when .rg-frame is squeezed too short for header + 1 row + footer, and restores it when grown', async () => {
+    const f = workbenchFixture()
+    const tab = f.documents.create('summary-cramped.sql', 'SELECT 1', 'master')
+    const descriptor = resultDescriptor(43, {
+      index: 0,
+      columns: [{ name: 'id', dataType: 'int', sortKind: 'integer', wire: 'text', nullable: false }],
+      rowsRead: 5, rowsStored: 5, rowsAvailable: 5, bytesStored: 64
+    })
+    f.results.begin(tab.id, 'q-summary-cramped')
+    f.resultClient.emit('q-summary-cramped', { type: 'resultSet.opened', descriptor })
+    await f.results.finish(tab.id, 'q-summary-cramped', { summary: summaryOf([descriptor]) })
+    const entry = f.results.getSnapshot()[tab.id]!.sets[0]!
+
+    let observedCallback: (() => void) | undefined
+    const OriginalRO = globalThis.ResizeObserver
+    class MockRO {
+      private cb: () => void
+      constructor(cb: () => void) { this.cb = cb }
+      observe(target: Element) { if (target.classList.contains('rg-frame')) observedCallback = this.cb }
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = MockRO as unknown as typeof ResizeObserver
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: f as unknown as Workbench,
+          children: createElement(ResultGrid, { tabId: tab.id, entry, count: 1, focused: true, onFocus: () => {} })
+        }))
+      })
+      const frame = host.querySelector('.rg-frame') as HTMLElement
+      const grid = host.querySelector('[role="grid"]') as HTMLElement
+      expect(frame).toBeTruthy()
+      expect(host.querySelector('.rg-selection-bar')).toBeTruthy()
+
+      // Focus a summary pill before shrinking so focus recovery to the grid is also verified.
+      entry.handle.selectionStats = vi.fn(async () => ({
+        cells: 5, scannedCells: 5, nonNull: 5, distinct: 5, distinctExact: true,
+        numericCount: 5, sum: '15', avg: '3', min: '1', max: '5', partial: false
+      }))
+      await act(async () => { f.results.selectAll(tab.id, entry.key) })
+      await vi.waitFor(() => { expect(host.querySelector('.rg-summary-pill')).toBeTruthy() })
+      const pill = host.querySelector('.rg-summary-pill') as HTMLButtonElement
+      pill.focus()
+      expect(document.activeElement).toBe(pill)
+
+      let mockHeight = 36
+      Object.defineProperty(frame, 'clientHeight', { configurable: true, get: () => mockHeight })
+      await act(async () => { observedCallback?.() })
+      expect(host.querySelector('.rg-selection-bar')).toBeNull()
+      expect(document.activeElement).toBe(grid)
+
+      mockHeight = 120
+      await act(async () => { observedCallback?.() })
+      expect(host.querySelector('.rg-selection-bar')).toBeTruthy()
+    } finally {
+      await act(async () => { root.unmount() })
+      host.remove()
+      globalThis.ResizeObserver = OriginalRO
+      f.dispose()
+    }
+  })
 })

@@ -1144,9 +1144,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .tab-multi-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-documentTabs-inactiveForeground); }
 .tab-select { display: flex; flex: 1; min-width: 0; overflow: hidden; align-items: center; gap: 6px; height: 100%; border: 0; border-radius: 0; padding: 0 var(--varia-space-1) 0 10px; color: inherit; }
 .tab-select:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
-.tab-content { display: flex; flex-direction: column; justify-content: center; flex: 1; min-width: 0; height: 100%; gap: 1px; }
+.tab-content { display: flex; flex-direction: column; flex: 1; min-width: 0; height: 100%; padding-top: var(--varia-space-0); box-sizing: border-box; }
+.tab-content:has(.tab-title:only-child) { padding-top: 0; }
 .tab-title { display: flex; align-items: center; flex: none; gap: var(--varia-space-1); min-width: 0; min-height: var(--varia-line-sm); line-height: var(--varia-line-sm); }
-.tab-metadata { display: flex; align-items: center; flex: none; gap: var(--varia-space-1); min-width: 0; }
+.tab-title:only-child { margin-block: auto; }
+/* The automatic margins split the space below the title equally above and below the chips. */
+.tab-metadata { display: flex; align-items: center; flex: none; gap: var(--varia-space-1); min-width: 0; margin-block: auto; }
 .tab-remembered-server { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab-renaming { padding-right: 6px; }
@@ -1280,7 +1283,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .query-connection select.ui-field:focus-visible { position: relative; z-index: 1; }
 @container (max-width: 960px) {
   .query-bar-action.execute kbd { display: none; }
-  .query-bar-action.actual-plan-toggle .query-bar-label, .query-bar-action.estimated-plan-button .query-bar-label, .query-bar-action.parse-button .query-bar-label { display: none; }
+  .query-bar-action.actual-plan-toggle .query-bar-label, .query-bar-action.estimated-plan-button .query-bar-label, .query-bar-action.parse-button .query-bar-label, .query-bar-action.query-lock-button .query-bar-label { display: none; }
 }
 @container (max-width: 500px) {
   .query-bar-label { display: none; }
@@ -5209,7 +5212,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* The package page: its run history takes the height it needs and the grid the rest; in a short document the page scrolls as
    one, keeping the grid tall enough to use, rather than cutting the grid off. */
 .ssis-page[data-ssis-page="package"] { overflow-y: auto; }
-.ssis-page[data-ssis-page="package"] > .ssis-fill-grid { min-height: 240px; }
+.ssis-page[data-ssis-page="package"] > .ssis-fill-grid { min-height: calc(240px + var(--varia-status)); }
 /* A page's grids keep their own layers (overlay, corner, progress) to themselves, under the lifted run history and its card. */
 .ssis-page .ssis-fill-grid { isolation: isolate; }
 .ssis-run-history { position: relative; z-index: 1; }

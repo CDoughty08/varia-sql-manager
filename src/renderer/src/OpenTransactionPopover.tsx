@@ -48,13 +48,14 @@ export function OpenTransactionChip({
   const shouldTick = active && (open || transaction.tranState === 'open' || transaction.tranState === 'uncommittable') && transaction.tranOpenedAt !== undefined
   const now = useTicker(shouldTick)
 
-  const prevState = useRef({ active, running })
+  const toolbarBusy = variant === 'toolbar' && busy
+  const prevState = useRef({ active, running, toolbarBusy })
   useEffect(() => () => { if (copyTimer.current !== undefined) clearTimeout(copyTimer.current) }, [])
   useEffect(() => {
     const prev = prevState.current
-    prevState.current = { active, running }
-    if (open && ((!active && prev.active) || (running && !prev.running))) setOpen(false)
-  }, [active, running, open])
+    prevState.current = { active, running, toolbarBusy }
+    if (open && ((!active && prev.active) || (running && !prev.running) || (toolbarBusy && !prev.toolbarBusy))) setOpen(false)
+  }, [active, running, toolbarBusy, open])
 
   if (!active) return null
 
@@ -115,6 +116,7 @@ export function OpenTransactionChip({
     triggerClassName={variant === 'status' ? 'state-chip-trigger query-txn-chip query-txn-status-chip' : 'state-chip-trigger query-txn-chip'}
     triggerTitle={title}
     triggerAriaLabel={title}
+    triggerDisabled={variant === 'toolbar' && busy}
     triggerDataAttributes={{ 'data-state': uncommittable ? 'uncommittable' : transaction.tranState }}
     triggerContent={<>
       <Icon name={icon} />

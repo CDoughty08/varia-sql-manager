@@ -459,4 +459,41 @@ describe('OpenTransactionChip & OpenTransactionPopover UI', () => {
     })
     expect(document.body.querySelector('.state-chip-popover.query-txn-popover')).toBeNull()
   })
+
+  it('disables the toolbar trigger and closes an open popover when busy transitions false -> true', async () => {
+    const txn: TransactionIndicatorState = {
+      connectionId: 'conn-1', tranCount: 1, tranState: 'open', xactState: 'committable', tranOpenedAt: Date.now() - 1_000
+    }
+    const { host, root } = mountChip(createElement(OpenTransactionChip, {
+      transaction: txn, provider: 'sqlserver', serverLabel: 'prod-sql', database: 'SalesDB', spid: 64,
+      running: false, busy: false, variant: 'toolbar', placement: 'below',
+      onInspect: vi.fn(), onAction: vi.fn(async () => undefined), onCopyRollback: vi.fn()
+    }))
+    const trigger = host.querySelector('button.query-txn-chip') as HTMLButtonElement
+    expect(trigger.disabled).toBe(false)
+    await act(async () => { trigger.click() })
+    expect(document.body.querySelector('.state-chip-popover.query-txn-popover')).toBeTruthy()
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+
+    act(() => {
+      root.render(createElement(OpenTransactionChip, {
+        transaction: txn, provider: 'sqlserver', serverLabel: 'prod-sql', database: 'SalesDB', spid: 64,
+        running: false, busy: true, variant: 'toolbar', placement: 'below',
+        onInspect: vi.fn(), onAction: vi.fn(async () => undefined), onCopyRollback: vi.fn()
+      }))
+    })
+    expect(trigger.disabled).toBe(true)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.body.querySelector('.state-chip-popover.query-txn-popover')).toBeNull()
+
+    act(() => {
+      root.render(createElement(OpenTransactionChip, {
+        transaction: txn, provider: 'sqlserver', serverLabel: 'prod-sql', database: 'SalesDB', spid: 64,
+        running: false, busy: false, variant: 'toolbar', placement: 'below',
+        onInspect: vi.fn(), onAction: vi.fn(async () => undefined), onCopyRollback: vi.fn()
+      }))
+    })
+    expect(trigger.disabled).toBe(false)
+    expect(document.body.querySelector('.state-chip-popover.query-txn-popover')).toBeNull()
+  })
 })
