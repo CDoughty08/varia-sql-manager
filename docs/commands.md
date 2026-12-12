@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (631)
+## Commands (635)
 
 ### File
 
@@ -208,6 +208,10 @@ keys it uses are listed below.
 | Copy as Quoted TSV (Excel) (not in the palette) | `output.copyAsQuotedTsv` | — | — | — | Always | Query Output context menu › Copy Special › Copy as Quoted TSV (Excel) |
 | Copy as CSV (not in the palette) | `output.copyAsCsv` | — | — | — | Always | Query Output context menu › Copy Special › Copy as CSV |
 | Copy as JSON (not in the palette) | `output.copyAsJson` | — | — | — | Always | Query Output context menu › Copy Special › Copy as JSON |
+| Copy as SQL IN (not in the palette) | `output.copyAsSqlIn` | — | — | — | Always | Query Output context menu › Copy Special › Copy as SQL IN |
+| Copy as SQL IN (Distinct) (not in the palette) | `output.copyAsSqlInDistinct` | — | — | — | Always | Query Output context menu › Copy Special › Copy as SQL IN (Distinct) |
+| Copy as INSERT INTO (not in the palette) | `output.copyAsSqlInsert` | — | — | — | Always | Query Output context menu › Copy Special › Copy as INSERT INTO |
+| Copy as Markdown Table (not in the palette) | `output.copyAsMarkdown` | — | — | — | Always | Query Output context menu › Copy Special › Copy as Markdown Table |
 | Copy Column Name (not in the palette) | `output.copyColumnName` | — | — | — | Always | Query Output context menu › Copy Column Name |
 | Select All (not in the palette) | `output.selectAll` | Ctrl+A (`outputGridFocus \|\| messagesFocus`) | Ctrl+A (`outputGridFocus \|\| messagesFocus`) | ⌘A (`outputGridFocus \|\| messagesFocus`) | Always | Query Output context menu › Select All |
 | Save Results As… | `output.saveResultsAs` | Ctrl+S (`outputGridFocus`) | Ctrl+S (`outputGridFocus`) | ⌘S (`outputGridFocus`) | Always | Query Output context menu › Save Results As…; Results toolbar › More results tools › Save Results As… |
@@ -1311,6 +1315,10 @@ Right-click the results grid or Messages, or press Shift+F10 or the context-menu
 | `1_formats` | Copy as **Q**uoted TSV (Excel) | `output.copyAsQuotedTsv` | Always |
 | `1_formats` | **C**opy as CSV | `output.copyAsCsv` | Always |
 | `1_formats` | Copy as **J**SON | `output.copyAsJson` | Always |
+| `2_sql` | Copy as SQL **I**N | `output.copyAsSqlIn` | Always |
+| `2_sql` | Copy as SQL IN (**D**istinct) | `output.copyAsSqlInDistinct` | Always |
+| `2_sql` | Copy as I**N**SERT INTO | `output.copyAsSqlInsert` | Always |
+| `3_markup` | Copy as **M**arkdown Table | `output.copyAsMarkdown` | Always |
 
 #### Query Output context menu › Highlight
 

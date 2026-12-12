@@ -437,7 +437,7 @@ internal sealed record CopyPartArgs(long[][] Rows, int[][] Columns);
 /// ViewId copies through a view of the result (results.view): rows are view positions.
 /// Transposed copies the parts as a transposed grid draws them: a line per column and a field per row, for the rows at the
 /// view's first 4,095 positions; HeaderColumn (with Transposed only) names the fields by that column's values.
-internal sealed record ResultsCopyArgs(uint ResultId, CopyPartArgs[] Parts, bool Headers, string Eol, long MaxBytes, uint? ViewId = null, bool Transposed = false, int? HeaderColumn = null, string? Format = null);
+internal sealed record ResultsCopyArgs(uint ResultId, CopyPartArgs[] Parts, bool Headers, string Eol, long MaxBytes, uint? ViewId = null, bool Transposed = false, int? HeaderColumn = null, string? Format = null, string? Dialect = null, string? TableName = null, bool Distinct = false);
 /// <summary>results.export (main only): Path comes from main's save dialog; Format is csv, tsv or json; NullText is
 /// "empty" or "NULL"; TemporaryId (32 hex digits) names the temporary file, .varia-{id}.tmp beside the target, which main
 /// removes if the backend dies while writing it.</summary>
@@ -446,7 +446,7 @@ internal sealed record ResultsCopyArgs(uint ResultId, CopyPartArgs[] Parts, bool
 internal sealed record ResultsExportArgs(uint ResultId, string Path, string Format, bool Headers, string NullText, string TemporaryId, uint? ViewId = null, bool Transposed = false, int? HeaderColumn = null);
 /// <summary>Rows are the source rows written; Capped those a transposed job left out for lying past the rows a transposed
 /// grid draws (0 otherwise).</summary>
-internal sealed record ResultsJobResult(long Rows, long Bytes, long TruncatedCells, bool Partial, long Capped = 0);
+internal sealed record ResultsJobResult(long Rows, long Bytes, long TruncatedCells, bool Partial, long Capped = 0, [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] long? NullsOmitted = null);
 /// <summary>debug.results.synthesize (VARIA_BACKEND_TEST_HOOKS=1 only). Pack packs the stored result's pages before it
 /// answers (the benchmarks' packed result), as the policy would once it went idle.</summary>
 internal sealed record SynthesizeArgs(string Shape, int Rows, bool Pack = false);

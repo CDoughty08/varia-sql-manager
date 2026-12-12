@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Developer Copy Special formats (`SQL IN`, `SQL IN (Distinct)`, `INSERT INTO`, `Markdown Table`):** Added four dialect-aware copy formats to the grid **Copy Special** submenu: single-column `SQL IN` / `SQL IN (Distinct)` (omitting `NULL`s with clear notices and generating T-SQL `N'...'`/`0x...`/`1`/`0` or BigQuery `FROM_HEX`/`TRUE`/`FALSE`/`CAST(... AS FLOAT64)` literals), multi-row `INSERT INTO ... VALUES` (using `#Name` or a safe table fallback, chunking SQL Server `VALUES` at 1,000 rows per statement), and GFM `Markdown Table` (escaping pipes/HTML tags, flattening line breaks to `<br>`, and right-aligning numeric columns).
+
 ## [0.11.2] - 2026-12-09
 
 Varia is now MIT licensed\. SSIS Studio gains a docked Properties pane, inline rename, native Script Task and Script Component editors, multiple solutions with colored tabs and Favorites, resizable panels and toolbars that fold into a More actions menu; Enter accepts IntelliSense suggestions; notices become toasts; and fixes for WinForms editors, custom x64 extensions, large nested packages and UI alignment\.

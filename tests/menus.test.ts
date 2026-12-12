@@ -424,7 +424,7 @@ describe('menu state', () => {
       // Search in results: the results toolbar's search box, its keys in a grid, and the palette.
       'output.find', 'output.findNext', 'output.findPrevious',
       // The results toolbar's Preview, Profile and Row size toggles, also in the grid's menu.
-      'output.copyRaw', 'output.copyAsQuotedTsv', 'output.copyAsCsv', 'output.copyAsJson',
+      'output.copyRaw', 'output.copyAsQuotedTsv', 'output.copyAsCsv', 'output.copyAsJson', 'output.copyAsSqlIn', 'output.copyAsSqlInDistinct', 'output.copyAsSqlInsert', 'output.copyAsMarkdown',
       'output.previewCell', 'output.toggleCellPreview', 'output.closeCellPreview', 'output.toggleCellPreviewLeft', 'output.moveCellPreviewLeft', 'output.moveCellPreviewRight',
       'output.toggleColumnProfile', 'output.toggleRowSize', 'output.compareWithPrevious', 'output.compareWithPreviousExact', 'output.compare', 'output.pivot', 'output.closeResult',
       // The column profile's Selected Columns Only button, also in the results toolbar's ⋯ menu.

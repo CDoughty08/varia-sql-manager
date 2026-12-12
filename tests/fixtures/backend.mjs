@@ -1307,17 +1307,17 @@ function readResults(id, credit, { resultId, firstRow, maxRows, viewId }) {
   streamBodies(id, credit, pages.map(page => page.body), () => ({ nextRow: next, rowsAvailable: available(result), complete: result.complete && next >= result.read, pages: pages.length, rows: pages.reduce((sum, page) => sum + page.rows, 0) }))
 }
 /** results.copy: the text-writer.ts text in DATA chunks of 1 MiB within credit; TOO_LARGE before any DATA. */
-async function copyResults(id, credit, { resultId, parts, headers, eol, maxBytes, format, viewId, transposed, headerColumn }) {
+async function copyResults(id, credit, { resultId, parts, headers, eol, maxBytes, format, dialect, tableName, distinct, viewId, transposed, headerColumn }) {
   const result = sourceOf(id, resultId, viewId)
   if (!result) return
   let copied
-  try { copied = await copyText({ columns: result.columns, pageAt: decodedPageAt(result), available: available(result), parts, headers, crlf: eol === 'crlf', format, transposed, headerColumn }) }
+  try { copied = await copyText({ columns: result.columns, pageAt: decodedPageAt(result), available: available(result), parts, headers, crlf: eol === 'crlf', format, dialect, tableName, distinct, transposed, headerColumn }) }
   catch { return fail(id, 'INVALID_PARAMS', 'The copy request is invalid.') }
   if (copied.bytes > maxBytes) return fail(id, 'TOO_LARGE', `The selection is too large to copy (${Math.ceil(copied.bytes / 1048576)} MB; the limit is ${Math.floor(maxBytes / 1048576)} MB). Use Save Results As instead.`)
   const chunks = []
   for (let at = 0; at < copied.text.length; at += 1024 * 1024) chunks.push(copied.text.subarray(at, at + 1024 * 1024))
   write(FrameKind.EVENT, id, 0, { type: 'job.progress', rowsDone: copied.lines, rowsTotal: copied.lines, bytes: copied.bytes })
-  streamBodies(id, credit, chunks, () => ({ rows: copied.rows, bytes: copied.bytes, truncatedCells: copied.truncatedCells, partial: !(result.sealed ?? result.complete), capped: copied.capped }))
+  streamBodies(id, credit, chunks, () => ({ rows: copied.rows, bytes: copied.bytes, truncatedCells: copied.truncatedCells, partial: !(result.sealed ?? result.complete), capped: copied.capped, ...(copied.nullsOmitted > 0 ? { nullsOmitted: copied.nullsOmitted } : {}) }))
 }
 /** results.export: a temporary file renamed over the target; hold/results.export pauses it after each page, and a
  *  CANCEL frame stops it (the temporary file is removed). */

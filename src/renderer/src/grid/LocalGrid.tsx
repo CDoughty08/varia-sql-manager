@@ -15,7 +15,7 @@ import { keptRows, localFilterSource, noFilters, withFilter, type LocalFilters }
 import { localDescriptor, LocalSource, sortOrder, type LocalSortKey } from './local-source'
 import { beginCopy, latestCopy } from './copy-generation'
 import { scrollbarSize } from './scrollbar'
-import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, overlappingSelectionMessage } from './selection'
+import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, isSingleColumnSelection, overlappingSelectionMessage } from './selection'
 import { resolveCopyFormat } from '../../../shared/results/text-writer'
 import { remapSelection } from './swap'
 import { cycleSortKeys, sortKeysBy } from './sort-keys'
@@ -192,13 +192,17 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     return {
       sortable, filterable,
       hasRows, hasSelection: () => hasRows() && !!view()?.currentSelection(),
+      hasSingleColumnSelection: () => {
+        const source = sourceRef.current, selection = view()?.currentSelection()
+        return !!source && !!selection && isSingleColumnSelection(selection, source.order?.length ?? source.table.rows.length, source.table.columns.length)
+      },
       activeColumn: () => view()?.currentSelection()?.active.column,
       columnName: column => bound.columns[column]?.name,
       canSort: column => sortable && column >= 0 && column < columns,
       canFilter: column => filterable && column >= 0 && column < columns, sorted: () => keys.length > 0, filtered: () => filters.size > 0,
       // Copy and Save read the shown source's table and order together, never this render's table with a later order: a
       // menu opened before a new table holds this LiveOutput.
-      copy: (headers, format) => {
+      copy: (headers, format, options) => {
         const source = sourceRef.current, selection = view()?.currentSelection()
         if (!source || !selection) return
         const rowCount = source.order?.length ?? source.table.rows.length
@@ -214,15 +218,26 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
           singleCell: isSingleCellSelection(selection, rowCount, source.table.columns.length),
           multiline: settings.getSnapshot().values['queryResults.grid.copyMultiline']
         })
+        if (resolvedFormat === 'sqlIn' && !isSingleColumnSelection(selection, rowCount, source.table.columns.length)) {
+          setNotice({ text: 'Select cells from a single column for SQL IN.', error: true })
+          return
+        }
         // Only the latest copy, of any grid, writes the clipboard: one still formatting stops at its next page once a later
         // copy begins, and never overwrites it.
         const copy = beginCopy()
         const afterPage = async () => { await yieldToEvents(); if (!latestCopy(copy)) throw new CopySuperseded() }
-        void localCopyText(source.table, parts, { headers, crlf: platform === 'win32', format: resolvedFormat, ...source.order ? { order: source.order } : {}, maxBytes: localCopyBytes, afterPage })
+        void localCopyText(source.table, parts, { headers, crlf: platform === 'win32', format: resolvedFormat, ...(options?.dialect ? { dialect: options.dialect } : {}), ...(options?.tableName !== undefined ? { tableName: options.tableName } : {}), ...(options?.distinct ? { distinct: true } : {}), ...source.order ? { order: source.order } : {}, maxBytes: localCopyBytes, afterPage })
           .then(async copied => {
             if (!latestCopy(copy)) return
+            if (resolvedFormat === 'sqlIn' && copied.text.length === 0) {
+              setNotice({ text: copied.nullsOmitted > 0 ? `Selection contains only NULL values (${formatCount(copied.nullsOmitted)} omitted).` : 'Selection contains no values to copy.' })
+              return
+            }
             const written = await window.varia.writeClipboardText(copied.text)
-            if (!written.ok) report('copy the rows', written.error)
+            if (!written.ok) { report('copy the rows', written.error); return }
+            if (resolvedFormat === 'sqlIn' && copied.nullsOmitted > 0) {
+              setNotice({ text: `Copied SQL IN list (${formatCount(copied.nullsOmitted)} ${copied.nullsOmitted === 1 ? 'NULL value' : 'NULL values'} omitted).` })
+            }
           })
           .catch(error => {
             if (error instanceof CopySuperseded || !latestCopy(copy)) return

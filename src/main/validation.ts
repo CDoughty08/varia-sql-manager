@@ -267,8 +267,10 @@ export const copyPartSchema = z.object({ rows: rangesSchema(Number.MAX_SAFE_INTE
 /** A grid drawn transposed copies and saves as drawn; only such a request names the column whose values head its fields. */
 const turned = { transposed: z.boolean().optional(), headerColumn: z.number().int().min(0).max(limits.page.maxColumns - 1).optional() }
 const turnedRule = [(request: { transposed?: boolean; headerColumn?: number }) => request.headerColumn === undefined || request.transposed === true, 'Only a transposed request has a header column.'] as const
-const copyFormatSchema = z.enum(['tsv', 'raw', 'quotedTsv', 'csv', 'json'])
-export const resultsCopyRequestSchema = z.object({ jobId: z.uuid(), generation: u31, resultId: u32, headers: z.boolean(), parts: z.array(copyPartSchema).min(1).max(64), format: copyFormatSchema.optional(), viewId: u32.optional(), ...turned }).strict().refine(...turnedRule)
+const sqlDialectSchema = z.enum(['sqlserver', 'bigquery'])
+const copyFormatSchema = z.enum(['tsv', 'raw', 'quotedTsv', 'csv', 'json', 'sqlIn', 'sqlInsert', 'markdown'])
+const copyTableNameSchema = z.string().max(256).refine(value => !value.includes('\0') && value.trim().length > 0, 'Table name must not be empty or contain NUL.')
+export const resultsCopyRequestSchema = z.object({ jobId: z.uuid(), generation: u31, resultId: u32, headers: z.boolean(), parts: z.array(copyPartSchema).min(1).max(64), format: copyFormatSchema.optional(), dialect: sqlDialectSchema.optional(), tableName: copyTableNameSchema.optional(), distinct: z.boolean().optional(), viewId: u32.optional(), ...turned }).strict().refine(...turnedRule)
 /** varia:results-save-local: a local table's rows, held to localTableLimits (rows as wide as the columns, 4 Mi characters in all). */
 export const localSaveRequestSchema = z.object({
   suggestedName: z.string().min(1).max(limits.jobs.suggestedName),

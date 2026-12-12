@@ -4,14 +4,16 @@ using System.Text;
 
 namespace Varia.Backend.Results;
 
-internal enum TextFormat { Tsv, Csv, Json }
+internal enum TextFormat { Tsv, Csv, Json, SqlIn, SqlInsert, Markdown }
 
 internal enum TsvMode { Flatten, Raw, Quoted }
 
-/// <summary>How text is laid out. Copy: tab-separated (flattened, raw or spreadsheet-quoted), CSV or JSON, the platform's
-/// end of line between lines and none after the last, NUL as a space on the clipboard. Save: a header row, a BOM for CSV
-/// and TSV, CRLF after every line (LF for JSON). docs/ipc.md has the table; tests/fixtures/results-text/cases.json pins
-/// the bytes.</summary>
+internal enum SqlDialect { SqlServer, BigQuery }
+
+/// <summary>How text is laid out. Copy: tab-separated (flattened, raw or spreadsheet-quoted), CSV, JSON, SQL IN,
+/// SQL INSERT or Markdown table, the platform's end of line between lines and none after the last, NUL as a space on
+/// the clipboard. Save: a header row, a BOM for CSV and TSV, CRLF after every line (LF for JSON). docs/ipc.md has the
+/// table; tests/fixtures/results-text/cases.json pins the bytes.</summary>
 internal sealed record TextOptions(TextFormat Format, bool Headers, bool NullAsEmpty, bool Crlf, bool TrailingEol, bool Bom)
 {
     /// <summary>Text for the clipboard, which Windows ends at the first NUL: each becomes a space, or the rest of the copy
@@ -22,17 +24,34 @@ internal sealed record TextOptions(TextFormat Format, bool Headers, bool NullAsE
     /// verbatim, Quoted wraps fields that hold tabs, quotes or line breaks in RFC-style double quotes for spreadsheets.</summary>
     public TsvMode TsvMode { get; init; }
 
-    public static TextOptions Copy(bool headers, bool crlf, string? format = null) => format switch
-    {
-        null or "tsv" => new(TextFormat.Tsv, headers, false, crlf, false, false) { Clipboard = true, TsvMode = TsvMode.Flatten },
-        "raw" => new(TextFormat.Tsv, headers, false, crlf, false, false) { Clipboard = true, TsvMode = TsvMode.Raw },
-        "quotedTsv" => new(TextFormat.Tsv, headers, false, crlf, false, false) { Clipboard = true, TsvMode = TsvMode.Quoted },
-        "csv" => new(TextFormat.Csv, headers, true, crlf, false, false) { Clipboard = true },
-        "json" => new(TextFormat.Json, false, false, false, false, false) { Clipboard = true },
-        _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Unknown copy format.")
-    };
+    public SqlDialect Dialect { get; init; } = SqlDialect.SqlServer;
+    public string? TableName { get; init; }
+    public bool Distinct { get; init; }
 
-    public static bool IsCopyFormat(string? format) => format is null or "tsv" or "raw" or "quotedTsv" or "csv" or "json";
+    public static TextOptions Copy(bool headers, bool crlf, string? format = null, string? dialect = null, string? tableName = null, bool distinct = false)
+    {
+        var parsedDialect = dialect switch
+        {
+            null or "sqlserver" => SqlDialect.SqlServer,
+            "bigquery" => SqlDialect.BigQuery,
+            _ => throw new ArgumentOutOfRangeException(nameof(dialect), dialect, "Unknown SQL dialect.")
+        };
+        return format switch
+        {
+            null or "tsv" => new(TextFormat.Tsv, headers, false, crlf, false, false) { Clipboard = true, TsvMode = TsvMode.Flatten },
+            "raw" => new(TextFormat.Tsv, headers, false, crlf, false, false) { Clipboard = true, TsvMode = TsvMode.Raw },
+            "quotedTsv" => new(TextFormat.Tsv, headers, false, crlf, false, false) { Clipboard = true, TsvMode = TsvMode.Quoted },
+            "csv" => new(TextFormat.Csv, headers, true, crlf, false, false) { Clipboard = true },
+            "json" => new(TextFormat.Json, false, false, false, false, false) { Clipboard = true },
+            "sqlIn" => new(TextFormat.SqlIn, false, false, crlf, false, false) { Clipboard = true, Dialect = parsedDialect, Distinct = distinct },
+            "sqlInsert" => new(TextFormat.SqlInsert, true, false, crlf, false, false) { Clipboard = true, Dialect = parsedDialect, TableName = tableName },
+            "markdown" => new(TextFormat.Markdown, true, false, crlf, false, false) { Clipboard = true },
+            _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Unknown copy format.")
+        };
+    }
+
+    public static bool IsCopyFormat(string? format) => format is null or "tsv" or "raw" or "quotedTsv" or "csv" or "json" or "sqlIn" or "sqlInsert" or "markdown";
+    public static bool IsSqlDialect(string? dialect) => dialect is null or "sqlserver" or "bigquery";
 
     /// <param name="nullText">"empty" or "NULL"; JSON always writes null.</param>
     public static TextOptions Export(TextFormat format, bool headers, string nullText) =>
@@ -66,6 +85,7 @@ internal sealed class ResultTextWriter
     private readonly TextOptions options;
     private readonly IReadOnlyList<ResultColumn> columns;
     private readonly ValueKind[] kinds;
+    private readonly bool[] temporals;
     /// <summary>Each column's pair when it is a previous-value column (role old), else -1.</summary>
     private readonly int[] olds;
     private readonly byte[][]? keys;
@@ -75,6 +95,15 @@ internal sealed class ResultTextWriter
     /// <summary>JSON objects written, which the separators and the closing bracket follow.</summary>
     private long records;
     private int field;
+    private readonly int maxInsertRows;
+    private readonly HashSet<string>? seenInValues;
+    private readonly ArrayBufferWriter<byte>? sqlInScratch;
+    private long sqlInCount;
+    private byte[]? insertPrefix;
+    private int insertRowsInChunk;
+    private bool insertChunkOpen;
+    private bool hasInsertOutput;
+    private bool markdownHasTable;
 
     public ResultTextWriter(IBufferWriter<byte> output, TextOptions options, IReadOnlyList<ResultColumn> columns)
     {
@@ -82,8 +111,15 @@ internal sealed class ResultTextWriter
         this.options = options;
         this.columns = columns;
         kinds = [.. columns.Select(Kind)];
+        temporals = [.. columns.Select(column => column.SortKind is ColumnTypes.Date or ColumnTypes.Time or ColumnTypes.DateTime or ColumnTypes.Timestamp)];
         olds = [.. columns.Select(column => column is { Role: "old", Of: { } of } ? of : -1)];
         if (options.Format == TextFormat.Json) keys = JsonKeys(columns);
+        maxInsertRows = options.Dialect == SqlDialect.SqlServer ? 1000 : int.MaxValue;
+        if (options.Format == TextFormat.SqlIn && options.Distinct)
+        {
+            seenInValues = new HashSet<string>(StringComparer.Ordinal);
+            sqlInScratch = new ArrayBufferWriter<byte>(256);
+        }
     }
 
     public long Bytes { get; private set; }
@@ -92,6 +128,7 @@ internal sealed class ResultTextWriter
     /// <summary>Transposed text: the source columns written so far, each a line (or a JSON object).</summary>
     public long Columns { get; private set; }
     public long TruncatedCells { get; private set; }
+    public long NullsOmitted { get; private set; }
     private ReadOnlySpan<byte> Eol => options.Crlf ? "\r\n"u8 : "\n"u8;
 
     /// <summary>A column that is not data: a live table's or a diff's row tone (role tone), which the grid shows as the row's
@@ -188,6 +225,51 @@ internal sealed class ResultTextWriter
     /// <summary>A header line for the selected columns, when headers are on (never for JSON, whose rows carry their keys).</summary>
     public void Header(ReadOnlySpan<int> selected)
     {
+        if (options.Format == TextFormat.SqlIn) return;
+        if (options.Format == TextFormat.SqlInsert)
+        {
+            CloseInsertChunk();
+            if (selected.IsEmpty) { insertPrefix = null; return; }
+            var sb = new StringBuilder();
+            sb.Append("INSERT INTO ");
+            sb.Append(FormatSqlTableName(options.TableName, options.Dialect, options.Clipboard));
+            sb.Append(" (");
+            for (var i = 0; i < selected.Length; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                var colName = columns[selected[i]].Name;
+                sb.Append(QuoteSqlIdentifier(string.IsNullOrEmpty(colName) ? $"Column{selected[i] + 1}" : colName, options.Dialect, options.Clipboard));
+            }
+            sb.Append(')');
+            sb.Append(options.Crlf ? "\r\n" : "\n");
+            sb.Append("VALUES");
+            insertPrefix = Encoding.UTF8.GetBytes(sb.ToString());
+            return;
+        }
+        if (options.Format == TextFormat.Markdown)
+        {
+            if (selected.IsEmpty) return;
+            if (markdownHasTable) { Write(Eol); Write(Eol); }
+            markdownHasTable = true;
+            Write("| "u8);
+            for (var i = 0; i < selected.Length; i++)
+            {
+                if (i > 0) Write(" | "u8);
+                var name = columns[selected[i]].Name;
+                WriteMarkdownText(Encoding.UTF8.GetBytes(string.IsNullOrEmpty(name) ? NoColumnName : name));
+            }
+            Write(" |"u8);
+            Write(Eol);
+            Write("| "u8);
+            for (var i = 0; i < selected.Length; i++)
+            {
+                if (i > 0) Write(" | "u8);
+                Write(kinds[selected[i]] == ValueKind.Number ? "---:"u8 : "---"u8);
+            }
+            Write(" |"u8);
+            lines += 2;
+            return;
+        }
         if (options.Format == TextFormat.Json || !options.Headers) return;
         BeginLine();
         for (var i = 0; i < selected.Length; i++)
@@ -209,6 +291,44 @@ internal sealed class ResultTextWriter
     /// "unchanged".</summary>
     public void Row(in PageView page, int row, ReadOnlySpan<int> selected, ReadOnlySpan<bool> changed)
     {
+        if (options.Format == TextFormat.SqlIn)
+        {
+            for (var i = 0; i < selected.Length; i++) EmitSqlInValue(page, row, selected[i]);
+            Rows++;
+            return;
+        }
+        if (options.Format == TextFormat.SqlInsert)
+        {
+            if (!selected.IsEmpty && insertPrefix is not null)
+            {
+                BeginInsertRow();
+                for (var i = 0; i < selected.Length; i++)
+                {
+                    if (i > 0) Write(", "u8);
+                    Cell(page, row, selected[i]);
+                }
+                Write(")"u8);
+            }
+            Rows++;
+            return;
+        }
+        if (options.Format == TextFormat.Markdown)
+        {
+            if (!selected.IsEmpty)
+            {
+                Write(Eol);
+                Write("| "u8);
+                for (var i = 0; i < selected.Length; i++)
+                {
+                    if (i > 0) Write(" | "u8);
+                    Cell(page, row, selected[i]);
+                }
+                Write(" |"u8);
+                lines++;
+            }
+            Rows++;
+            return;
+        }
         if (options.Format == TextFormat.Json)
         {
             Write(records == 0 ? "\n{"u8 : ",\n{"u8);
@@ -250,6 +370,45 @@ internal sealed class ResultTextWriter
     /// called once before a block's <see cref="BeginColumn"/> calls, with as many names as each line then has cells.</summary>
     public void TransposedHeader(IReadOnlyList<string> names)
     {
+        if (options.Format == TextFormat.SqlIn) return;
+        if (options.Format == TextFormat.SqlInsert)
+        {
+            CloseInsertChunk();
+            var sb = new StringBuilder();
+            sb.Append("INSERT INTO ");
+            sb.Append(FormatSqlTableName(options.TableName, options.Dialect, options.Clipboard));
+            sb.Append(" (");
+            sb.Append(QuoteSqlIdentifier(NameField, options.Dialect, options.Clipboard));
+            foreach (var name in names)
+            {
+                sb.Append(", ");
+                sb.Append(QuoteSqlIdentifier(name, options.Dialect, options.Clipboard));
+            }
+            sb.Append(')');
+            sb.Append(options.Crlf ? "\r\n" : "\n");
+            sb.Append("VALUES");
+            insertPrefix = Encoding.UTF8.GetBytes(sb.ToString());
+            return;
+        }
+        if (options.Format == TextFormat.Markdown)
+        {
+            if (markdownHasTable) { Write(Eol); Write(Eol); }
+            markdownHasTable = true;
+            Write("| "u8);
+            WriteMarkdownText(Encoding.UTF8.GetBytes(NameField));
+            foreach (var name in names)
+            {
+                Write(" | "u8);
+                WriteMarkdownText(Encoding.UTF8.GetBytes(name));
+            }
+            Write(" |"u8);
+            Write(Eol);
+            Write("| ---"u8);
+            for (var i = 0; i < names.Count; i++) Write(" | ---"u8);
+            Write(" |"u8);
+            lines += 2;
+            return;
+        }
         if (options.Format == TextFormat.Json)
         {
             fieldKeys = new byte[names.Count + 1][];
@@ -272,7 +431,21 @@ internal sealed class ResultTextWriter
     public void BeginColumn(int column)
     {
         field = 0;
+        if (options.Format == TextFormat.SqlIn) return;
         var name = Encoding.UTF8.GetBytes(string.IsNullOrEmpty(columns[column].Name) ? NoColumnName : columns[column].Name);
+        if (options.Format == TextFormat.SqlInsert)
+        {
+            BeginInsertRow();
+            WriteSqlValue(output, name, ValueKind.Text, temporal: false);
+            return;
+        }
+        if (options.Format == TextFormat.Markdown)
+        {
+            Write(Eol);
+            Write("| "u8);
+            WriteMarkdownText(name);
+            return;
+        }
         if (options.Format == TextFormat.Json)
         {
             Write(records == 0 ? "\n{"u8 : ",\n{"u8);
@@ -289,6 +462,26 @@ internal sealed class ResultTextWriter
     /// holds a value of every column, so it has no one type), and NULL as null.</summary>
     public void ColumnCell(in PageView page, int row, int column)
     {
+        if (options.Format == TextFormat.SqlIn)
+        {
+            EmitSqlInValue(page, row, column);
+            field++;
+            return;
+        }
+        if (options.Format == TextFormat.SqlInsert)
+        {
+            Write(", "u8);
+            field++;
+            Cell(page, row, column);
+            return;
+        }
+        if (options.Format == TextFormat.Markdown)
+        {
+            Write(" | "u8);
+            field++;
+            Cell(page, row, column, typed: false);
+            return;
+        }
         if (options.Format == TextFormat.Json)
         {
             Write(","u8);
@@ -302,6 +495,9 @@ internal sealed class ResultTextWriter
 
     public void EndColumn()
     {
+        if (options.Format == TextFormat.SqlIn) { Columns++; return; }
+        if (options.Format == TextFormat.SqlInsert) { Write(")"u8); Columns++; return; }
+        if (options.Format == TextFormat.Markdown) { Write(" |"u8); lines++; Columns++; return; }
         if (options.Format == TextFormat.Json)
         {
             Write("}"u8);
@@ -315,6 +511,8 @@ internal sealed class ResultTextWriter
     public void End()
     {
         if (options.Format == TextFormat.Json) Write(records == 0 ? "]\n"u8 : "\n]\n"u8);
+        else if (options.Format == TextFormat.SqlIn && sqlInCount > 0) Write(")"u8);
+        else if (options.Format == TextFormat.SqlInsert) CloseInsertChunk();
     }
 
     private void Separator() => Write(options.Format == TextFormat.Csv ? ","u8 : "\t"u8);
@@ -337,6 +535,58 @@ internal sealed class ResultTextWriter
         lines++;
     }
 
+    private void CloseInsertChunk()
+    {
+        if (!insertChunkOpen) return;
+        Write(";"u8);
+        insertChunkOpen = false;
+        insertRowsInChunk = 0;
+    }
+
+    private void BeginInsertRow()
+    {
+        if (insertRowsInChunk >= maxInsertRows) CloseInsertChunk();
+        if (!insertChunkOpen)
+        {
+            if (hasInsertOutput) Write(Eol);
+            Write(insertPrefix!);
+            Write(Eol);
+            insertChunkOpen = true;
+            hasInsertOutput = true;
+            insertRowsInChunk = 0;
+        }
+        else
+        {
+            Write(","u8);
+            Write(Eol);
+        }
+        insertRowsInChunk++;
+        lines++;
+        Write("("u8);
+    }
+
+    private void EmitSqlInValue(in PageView page, int row, int column)
+    {
+        if (page.IsNull(column, row)) { NullsOmitted++; return; }
+        if (page.IsTruncated(column, row)) TruncatedCells++;
+        var value = page.Span(column, row);
+        if (seenInValues is not null && sqlInScratch is not null)
+        {
+            sqlInScratch.Clear();
+            WriteSqlValue(sqlInScratch, value, kinds[column], temporals[column]);
+            var key = Encoding.UTF8.GetString(sqlInScratch.WrittenSpan);
+            if (!seenInValues.Add(key)) return;
+            Write(sqlInCount == 0 ? "IN ("u8 : ", "u8);
+            Write(sqlInScratch.WrittenSpan);
+        }
+        else
+        {
+            Write(sqlInCount == 0 ? "IN ("u8 : ", "u8);
+            WriteSqlValue(output, value, kinds[column], temporals[column]);
+        }
+        sqlInCount++;
+    }
+
     /// <param name="typed">JSON writes a number or a bit as one (a table's rows); otherwise as text.</param>
     private void Cell(in PageView page, int row, int column, bool typed = true)
     {
@@ -349,6 +599,24 @@ internal sealed class ResultTextWriter
         }
         if (page.IsTruncated(column, row)) TruncatedCells++;
         var value = page.Span(column, row);
+        if (options.Format == TextFormat.SqlInsert)
+        {
+            WriteSqlValue(output, value, kinds[column], temporals[column]);
+            return;
+        }
+        if (options.Format == TextFormat.Markdown)
+        {
+            if (kinds[column] == ValueKind.Binary)
+            {
+                Write("0x"u8);
+                HexBytes(value);
+            }
+            else
+            {
+                WriteMarkdownText(value);
+            }
+            return;
+        }
         switch (kinds[column])
         {
             case ValueKind.Binary:
@@ -574,39 +842,324 @@ internal sealed class ResultTextWriter
             && consumed == number.Length && double.IsFinite(parsed);
     }
 
-    private void HexBytes(ReadOnlySpan<byte> bytes)
+    private void HexBytes(ReadOnlySpan<byte> bytes) => HexBytes(output, bytes);
+
+    private void HexBytes(IBufferWriter<byte> dest, ReadOnlySpan<byte> bytes)
     {
         Span<byte> pair = stackalloc byte[2];
+        var track = ReferenceEquals(dest, output);
         while (!bytes.IsEmpty)
         {
-            var span = output.GetSpan(1);
+            var span = dest.GetSpan(1);
             var count = Math.Min(bytes.Length, span.Length / 2);
             if (count == 0)
             {
                 pair[0] = Hex[bytes[0] >> 4];
                 pair[1] = Hex[bytes[0] & 15];
-                Write(pair);
+                WriteTo(dest, pair);
                 bytes = bytes[1..];
                 continue;
             }
             Convert.TryToHexString(bytes[..count], span, out _);
-            output.Advance(2 * count);
-            Bytes += 2 * count;
+            dest.Advance(2 * count);
+            if (track) Bytes += 2 * count;
             bytes = bytes[count..];
         }
     }
 
-    private void Write(ReadOnlySpan<byte> bytes)
+    private void Write(ReadOnlySpan<byte> bytes) => WriteTo(output, bytes);
+
+    private void WriteTo(IBufferWriter<byte> dest, ReadOnlySpan<byte> bytes)
     {
+        var track = ReferenceEquals(dest, output);
         while (!bytes.IsEmpty)
         {
-            var span = output.GetSpan(1);
+            var span = dest.GetSpan(1);
             var count = Math.Min(span.Length, bytes.Length);
             bytes[..count].CopyTo(span);
-            output.Advance(count);
-            Bytes += count;
+            dest.Advance(count);
+            if (track) Bytes += count;
             bytes = bytes[count..];
         }
+    }
+
+    private void WriteSqlValue(IBufferWriter<byte> dest, ReadOnlySpan<byte> value, ValueKind kind, bool temporal)
+    {
+        if (kind == ValueKind.Binary)
+        {
+            if (options.Dialect == SqlDialect.BigQuery)
+            {
+                WriteTo(dest, "FROM_HEX('"u8);
+                HexBytes(dest, value);
+                WriteTo(dest, "')"u8);
+            }
+            else
+            {
+                WriteTo(dest, "0x"u8);
+                HexBytes(dest, value);
+            }
+            return;
+        }
+        if (kind == ValueKind.Bit && TryParseSqlBool(value, out var boolVal))
+        {
+            WriteTo(dest, options.Dialect == SqlDialect.BigQuery ? (boolVal ? "TRUE"u8 : "FALSE"u8) : (boolVal ? "1"u8 : "0"u8));
+            return;
+        }
+        if (kind == ValueKind.Number)
+        {
+            var trimmed = TrimAsciiSpaces(value);
+            if (!trimmed.IsEmpty && trimmed.Length <= 64)
+            {
+                if (System.Text.Ascii.EqualsIgnoreCase(trimmed, "NaN"u8))
+                {
+                    WriteTo(dest, options.Dialect == SqlDialect.BigQuery ? "CAST('NaN' AS FLOAT64)"u8 : "CAST(NULL AS float)"u8);
+                    return;
+                }
+                if (System.Text.Ascii.EqualsIgnoreCase(trimmed, "Infinity"u8) || System.Text.Ascii.EqualsIgnoreCase(trimmed, "+Infinity"u8)
+                    || System.Text.Ascii.EqualsIgnoreCase(trimmed, "Inf"u8) || System.Text.Ascii.EqualsIgnoreCase(trimmed, "+Inf"u8))
+                {
+                    WriteTo(dest, options.Dialect == SqlDialect.BigQuery ? "CAST('Infinity' AS FLOAT64)"u8 : "CAST(NULL AS float)"u8);
+                    return;
+                }
+                if (System.Text.Ascii.EqualsIgnoreCase(trimmed, "-Infinity"u8) || System.Text.Ascii.EqualsIgnoreCase(trimmed, "-Inf"u8))
+                {
+                    WriteTo(dest, options.Dialect == SqlDialect.BigQuery ? "CAST('-Infinity' AS FLOAT64)"u8 : "CAST(NULL AS float)"u8);
+                    return;
+                }
+                if (IsSqlNumber(trimmed))
+                {
+                    WriteTo(dest, trimmed);
+                    return;
+                }
+            }
+        }
+        if (options.Dialect == SqlDialect.BigQuery) WriteBigQueryString(dest, value);
+        else WriteSqlServerString(dest, value, !temporal);
+    }
+
+    private void WriteSqlServerString(IBufferWriter<byte> dest, ReadOnlySpan<byte> text, bool national)
+    {
+        WriteTo(dest, national ? "N'"u8 : "'"u8);
+        var start = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var b = text[i];
+            if (b == '\'')
+            {
+                WriteTo(dest, text[start..i]);
+                WriteTo(dest, "''"u8);
+                start = i + 1;
+            }
+            else if (options.Clipboard && b == 0)
+            {
+                WriteTo(dest, text[start..i]);
+                WriteTo(dest, " "u8);
+                start = i + 1;
+            }
+        }
+        WriteTo(dest, text[start..]);
+        WriteTo(dest, "'"u8);
+    }
+
+    private void WriteBigQueryString(IBufferWriter<byte> dest, ReadOnlySpan<byte> text)
+    {
+        WriteTo(dest, "'"u8);
+        var start = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            ReadOnlySpan<byte> escaped = text[i] switch
+            {
+                (byte)'\\' => "\\\\"u8,
+                (byte)'\'' => "\\'"u8,
+                (byte)'\n' => "\\n"u8,
+                (byte)'\r' => "\\r"u8,
+                (byte)'\t' => "\\t"u8,
+                0 when options.Clipboard => "\\x00"u8,
+                _ => default
+            };
+            if (escaped.IsEmpty) continue;
+            WriteTo(dest, text[start..i]);
+            WriteTo(dest, escaped);
+            start = i + 1;
+        }
+        WriteTo(dest, text[start..]);
+        WriteTo(dest, "'"u8);
+    }
+
+    private static bool TryParseSqlBool(ReadOnlySpan<byte> text, out bool value)
+    {
+        if (text.Length == 1)
+        {
+            if (text[0] == '1') { value = true; return true; }
+            if (text[0] == '0') { value = false; return true; }
+        }
+        else if (System.Text.Ascii.EqualsIgnoreCase(text, "true"u8)) { value = true; return true; }
+        else if (System.Text.Ascii.EqualsIgnoreCase(text, "false"u8)) { value = false; return true; }
+        value = false;
+        return false;
+    }
+
+    private static ReadOnlySpan<byte> TrimAsciiSpaces(ReadOnlySpan<byte> text)
+    {
+        var start = 0;
+        var end = text.Length;
+        while (start < end && text[start] is (byte)' ' or (byte)'\t') start++;
+        while (end > start && text[end - 1] is (byte)' ' or (byte)'\t') end--;
+        return text[start..end];
+    }
+
+    private static bool IsSqlNumber(ReadOnlySpan<byte> text)
+    {
+        if (text.IsEmpty) return false;
+        var i = 0;
+        if (text[i] == '-') i++;
+        var digitsBefore = 0;
+        while (i < text.Length && text[i] is >= (byte)'0' and <= (byte)'9') { digitsBefore++; i++; }
+        var digitsAfter = 0;
+        if (i < text.Length && text[i] == '.')
+        {
+            i++;
+            while (i < text.Length && text[i] is >= (byte)'0' and <= (byte)'9') { digitsAfter++; i++; }
+        }
+        if (digitsBefore == 0 && digitsAfter == 0) return false;
+        if (i < text.Length && text[i] is (byte)'e' or (byte)'E')
+        {
+            i++;
+            if (i < text.Length && text[i] is (byte)'+' or (byte)'-') i++;
+            var expDigits = 0;
+            while (i < text.Length && text[i] is >= (byte)'0' and <= (byte)'9') { expDigits++; i++; }
+            if (expDigits == 0) return false;
+        }
+        return i == text.Length;
+    }
+
+    private static string SanitizeClipboardString(string text, bool clipboard) => clipboard ? text.Replace('\0', ' ') : text;
+
+    private static string QuoteSqlIdentifier(string name, SqlDialect dialect, bool clipboard)
+    {
+        var clean = SanitizeClipboardString(name, clipboard);
+        return dialect == SqlDialect.BigQuery
+            ? "`" + clean.Replace("\\", "\\\\").Replace("`", "\\`") + "`"
+            : "[" + clean.Replace("]", "]]") + "]";
+    }
+
+    private static string FormatSqlTableName(string? rawTableName, SqlDialect dialect, bool clipboard)
+    {
+        var trimmed = SanitizeClipboardString((rawTableName ?? string.Empty).Trim(), clipboard);
+        if (trimmed.Length == 0) return dialect == SqlDialect.BigQuery ? "`dataset.table_name`" : "[dbo].[TableName]";
+        if (dialect == SqlDialect.BigQuery)
+        {
+            var target = trimmed;
+            if (trimmed.StartsWith('`') && trimmed.EndsWith('`') && trimmed.Length >= 2)
+            {
+                var inner = trimmed.AsSpan(1, trimmed.Length - 2);
+                var sb = new StringBuilder(inner.Length);
+                var valid = true;
+                for (var i = 0; i < inner.Length; i++)
+                {
+                    var ch = inner[i];
+                    if (ch == '\\' && i + 1 < inner.Length && inner[i + 1] is '`' or '\\')
+                    {
+                        sb.Append(inner[i + 1]);
+                        i++;
+                        continue;
+                    }
+                    if (ch == '`') { valid = false; break; }
+                    sb.Append(ch);
+                }
+                if (valid && sb.Length > 0) target = sb.ToString();
+            }
+            return "`" + target.Replace("\\", "\\\\").Replace("`", "\\`") + "`";
+        }
+        var parts = new List<string>();
+        var idx = 0;
+        var ok = !trimmed.EndsWith('.');
+        while (ok && idx < trimmed.Length)
+        {
+            if (trimmed[idx] == '[')
+            {
+                idx++;
+                var sb = new StringBuilder();
+                var closed = false;
+                while (idx < trimmed.Length)
+                {
+                    if (trimmed[idx] == ']')
+                    {
+                        if (idx + 1 < trimmed.Length && trimmed[idx + 1] == ']') { sb.Append(']'); idx += 2; continue; }
+                        closed = true;
+                        idx++;
+                        break;
+                    }
+                    sb.Append(trimmed[idx]);
+                    idx++;
+                }
+                if (!closed || sb.Length == 0) { ok = false; break; }
+                parts.Add(sb.ToString());
+                if (idx < trimmed.Length)
+                {
+                    if (trimmed[idx] == '.') idx++;
+                    else { ok = false; break; }
+                }
+            }
+            else
+            {
+                var start = idx;
+                while (idx < trimmed.Length && trimmed[idx] != '.') idx++;
+                var segment = trimmed[start..idx].Trim();
+                if (segment.Length == 0) { ok = false; break; }
+                parts.Add(segment);
+                if (idx < trimmed.Length && trimmed[idx] == '.') idx++;
+            }
+        }
+        if (!ok || parts.Count == 0) return "[" + trimmed.Replace("]", "]]") + "]";
+        return string.Join('.', parts.Select(part => "[" + part.Replace("]", "]]") + "]"));
+    }
+
+    private void WriteMarkdownText(ReadOnlySpan<byte> text)
+    {
+        var start = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var b = text[i];
+            if (b == '|')
+            {
+                Write(text[start..i]);
+                Write("\\|"u8);
+                start = i + 1;
+            }
+            else if (b == '<')
+            {
+                Write(text[start..i]);
+                Write("&lt;"u8);
+                start = i + 1;
+            }
+            else if (b == '>')
+            {
+                Write(text[start..i]);
+                Write("&gt;"u8);
+                start = i + 1;
+            }
+            else if (b == '\r')
+            {
+                Write(text[start..i]);
+                if (i + 1 < text.Length && text[i + 1] == '\n') i++;
+                Write("<br>"u8);
+                start = i + 1;
+            }
+            else if (b == '\n')
+            {
+                Write(text[start..i]);
+                Write("<br>"u8);
+                start = i + 1;
+            }
+            else if (options.Clipboard && b == 0)
+            {
+                Write(text[start..i]);
+                Write(" "u8);
+                start = i + 1;
+            }
+        }
+        Write(text[start..]);
     }
 
     /// <summary>An upper bound on Copy's bytes for rows [first, last] of a page: the stored text (replacements never

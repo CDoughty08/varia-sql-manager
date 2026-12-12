@@ -25,9 +25,10 @@ const keepsValue = (text: string) => Number.isFinite(Number(text)) && text.split
 const hexDigits = bytes('0123456789ABCDEF')
 const B = { tab: 9, lf: 10, cr: 13, quote: 34, comma: 44, backslash: 92 } as const
 
-export type TextFormat = 'tsv' | 'csv' | 'json'
+export type TextFormat = 'tsv' | 'csv' | 'json' | 'sqlIn' | 'sqlInsert' | 'markdown'
 export type TsvMode = 'flatten' | 'raw' | 'quoted'
-export type CopyFormat = 'tsv' | 'raw' | 'quotedTsv' | 'csv' | 'json'
+export type SqlDialect = 'sqlserver' | 'bigquery'
+export type CopyFormat = 'tsv' | 'raw' | 'quotedTsv' | 'csv' | 'json' | 'sqlIn' | 'sqlInsert' | 'markdown'
 export type CopyMultilineMode = 'flatten' | 'quote' | 'raw'
 /** Picks the copy format for standard Copy: headers always flatten to TSV; a single cell without headers copies verbatim
  *  raw; multi-cell without headers follows the user's multi-cell copy setting. */
@@ -45,6 +46,9 @@ export interface TextOptions {
   readonly bom: boolean
   readonly clipboard?: boolean
   readonly tsvMode?: TsvMode
+  readonly dialect?: SqlDialect
+  readonly tableName?: string
+  readonly distinct?: boolean
 }
 /** A column as the writer needs it: its name, its SQL type (numbers and bits are typed in JSON) and how its cells travel. */
 export interface TextColumn { readonly name: string; readonly dataType: string; readonly wire: WireKind; readonly role?: string; readonly sortKind?: SortKind }
@@ -54,15 +58,22 @@ export interface ResolvedPart { readonly rows: readonly (readonly [number, numbe
 /** The decoded page containing a row. Row-wise writers also supply the end of the range and its selected columns. */
 export type PageAt = (row: number, last?: number, selected?: readonly number[]) => PageView
 
-export const isCopyFormat = (value: unknown): value is CopyFormat => value === 'tsv' || value === 'raw' || value === 'quotedTsv' || value === 'csv' || value === 'json'
-/** Copy: tab-separated (flattened, raw or spreadsheet-quoted), CSV or JSON, platform EOL between lines and none after the last, NUL as a space. */
-export function copyOptions(headers: boolean, crlf: boolean, format: CopyFormat = 'tsv'): TextOptions {
+export const isCopyFormat = (value: unknown): value is CopyFormat =>
+  value === 'tsv' || value === 'raw' || value === 'quotedTsv' || value === 'csv' || value === 'json' || value === 'sqlIn' || value === 'sqlInsert' || value === 'markdown'
+export const isSqlDialect = (value: unknown): value is SqlDialect => value === undefined || value === 'sqlserver' || value === 'bigquery'
+export interface CopyOptionsExtra { readonly dialect?: SqlDialect; readonly tableName?: string; readonly distinct?: boolean }
+/** Copy: tab-separated (flattened, raw or spreadsheet-quoted), CSV, JSON, SQL IN, SQL INSERT or Markdown table, platform EOL between lines and none after the last, NUL as a space. */
+export function copyOptions(headers: boolean, crlf: boolean, format: CopyFormat = 'tsv', extra?: CopyOptionsExtra): TextOptions {
+  const dialect = extra?.dialect ?? 'sqlserver'
   switch (format) {
     case 'tsv': return { format: 'tsv', headers, nullAsEmpty: false, crlf, trailingEol: false, bom: false, clipboard: true, tsvMode: 'flatten' }
     case 'raw': return { format: 'tsv', headers, nullAsEmpty: false, crlf, trailingEol: false, bom: false, clipboard: true, tsvMode: 'raw' }
     case 'quotedTsv': return { format: 'tsv', headers, nullAsEmpty: false, crlf, trailingEol: false, bom: false, clipboard: true, tsvMode: 'quoted' }
     case 'csv': return { format: 'csv', headers, nullAsEmpty: true, crlf, trailingEol: false, bom: false, clipboard: true }
     case 'json': return { format: 'json', headers: false, nullAsEmpty: false, crlf: false, trailingEol: false, bom: false, clipboard: true }
+    case 'sqlIn': return { format: 'sqlIn', headers: false, nullAsEmpty: false, crlf, trailingEol: false, bom: false, clipboard: true, dialect, distinct: extra?.distinct ?? false }
+    case 'sqlInsert': return { format: 'sqlInsert', headers: true, nullAsEmpty: false, crlf, trailingEol: false, bom: false, clipboard: true, dialect, tableName: extra?.tableName }
+    case 'markdown': return { format: 'markdown', headers: true, nullAsEmpty: false, crlf, trailingEol: false, bom: false, clipboard: true }
   }
 }
 /** Save: CSV and TSV with a BOM and CRLF after every line; JSON with LF, no BOM and no header. */
@@ -118,6 +129,10 @@ function kind(column: TextColumn): CellKind {
   if (column.wire === 'binary') return 'binary'
   const sort = sortKindOf(column)
   return sort === 'boolean' ? 'bit' : numberKinds.has(sort) ? 'number' : 'text'
+}
+function isTemporal(column: TextColumn): boolean {
+  const sort = sortKindOf(column)
+  return sort === 'date' || sort === 'time' || sort === 'datetime' || sort === 'timestamp'
 }
 
 /** `name`, or with _2, _3 and so on when it is already used. */
@@ -283,6 +298,203 @@ function hex(out: ChunkedBytes, data: Uint8Array): void {
   out.write(text)
 }
 
+const sqlNumber = /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
+
+function writeSqlServerString(out: ChunkedBytes, text: Uint8Array, national: boolean, clipboard: boolean | undefined): void {
+  out.write(literal(national ? "N'" : "'"))
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    const value = text[i]
+    if (value === 39) {
+      out.write(text.subarray(start, i))
+      out.write(literal("''"))
+      start = i + 1
+    } else if (clipboard && value === 0) {
+      out.write(text.subarray(start, i))
+      out.write(literal(' '))
+      start = i + 1
+    }
+  }
+  out.write(text.subarray(start))
+  out.write(literal("'"))
+}
+
+function writeBigQueryString(out: ChunkedBytes, text: Uint8Array, clipboard: boolean | undefined): void {
+  out.write(literal("'"))
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    const value = text[i]
+    let escaped: string | undefined
+    if (value === B.backslash) escaped = '\\\\'
+    else if (value === 39) escaped = "\\'"
+    else if (value === B.lf) escaped = '\\n'
+    else if (value === B.cr) escaped = '\\r'
+    else if (value === B.tab) escaped = '\\t'
+    else if (clipboard && value === 0) escaped = '\\x00'
+    if (escaped === undefined) continue
+    out.write(text.subarray(start, i))
+    out.write(literal(escaped))
+    start = i + 1
+  }
+  out.write(text.subarray(start))
+  out.write(literal("'"))
+}
+
+function parseAsciiBool(text: Uint8Array): boolean | undefined {
+  if (text.length === 1) {
+    if (text[0] === 49) return true
+    if (text[0] === 48) return false
+    return undefined
+  }
+  const s = String.fromCharCode(...text).toLowerCase()
+  return s === 'true' ? true : s === 'false' ? false : undefined
+}
+
+function trimAsciiSpaces(text: Uint8Array): Uint8Array {
+  let start = 0, end = text.length
+  while (start < end && (text[start] === 32 || text[start] === 9)) start++
+  while (end > start && (text[end - 1] === 32 || text[end - 1] === 9)) end--
+  return start === 0 && end === text.length ? text : text.subarray(start, end)
+}
+
+function writeSqlValue(out: ChunkedBytes, value: Uint8Array, cellKind: CellKind, temporal: boolean, dialect: SqlDialect, clipboard: boolean | undefined): void {
+  if (cellKind === 'binary') {
+    if (dialect === 'bigquery') {
+      out.write(literal("FROM_HEX('"))
+      hex(out, value)
+      out.write(literal("')"))
+    } else {
+      out.write(literal('0x'))
+      hex(out, value)
+    }
+    return
+  }
+  if (cellKind === 'bit') {
+    const parsed = parseAsciiBool(value)
+    if (parsed !== undefined) {
+      out.write(literal(dialect === 'bigquery' ? (parsed ? 'TRUE' : 'FALSE') : (parsed ? '1' : '0')))
+      return
+    }
+  }
+  if (cellKind === 'number') {
+    const trimmed = trimAsciiSpaces(value)
+    if (trimmed.length > 0 && trimmed.length <= 64) {
+      const ascii = String.fromCharCode(...trimmed)
+      const lower = ascii.toLowerCase()
+      if (lower === 'nan') { out.write(literal(dialect === 'bigquery' ? "CAST('NaN' AS FLOAT64)" : 'CAST(NULL AS float)')); return }
+      if (lower === 'infinity' || lower === '+infinity' || lower === 'inf' || lower === '+inf') { out.write(literal(dialect === 'bigquery' ? "CAST('Infinity' AS FLOAT64)" : 'CAST(NULL AS float)')); return }
+      if (lower === '-infinity' || lower === '-inf') { out.write(literal(dialect === 'bigquery' ? "CAST('-Infinity' AS FLOAT64)" : 'CAST(NULL AS float)')); return }
+      if (sqlNumber.test(ascii)) { out.write(trimmed); return }
+    }
+  }
+  if (dialect === 'bigquery') writeBigQueryString(out, value, clipboard)
+  else writeSqlServerString(out, value, !temporal, clipboard)
+}
+
+function sanitizeClipboardString(text: string, clipboard: boolean | undefined): string {
+  return clipboard ? text.replace(/\0/g, ' ') : text
+}
+
+function quoteSqlIdentifier(name: string, dialect: SqlDialect, clipboard: boolean | undefined): string {
+  const clean = sanitizeClipboardString(name, clipboard)
+  if (dialect === 'bigquery') return '`' + clean.replace(/\\/g, '\\\\').replace(/`/g, '\\`') + '`'
+  return '[' + clean.replace(/\]/g, ']]') + ']'
+}
+
+function formatSqlTableName(rawTableName: string | undefined, dialect: SqlDialect, clipboard: boolean | undefined): string {
+  const trimmed = sanitizeClipboardString((rawTableName ?? '').trim(), clipboard)
+  if (trimmed === '') return dialect === 'bigquery' ? '`dataset.table_name`' : '[dbo].[TableName]'
+  if (dialect === 'bigquery') {
+    let target = trimmed
+    if (trimmed.startsWith('`') && trimmed.endsWith('`') && trimmed.length >= 2) {
+      const inner = trimmed.slice(1, -1)
+      let unescaped = ''
+      let valid = true
+      for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i]
+        if (ch === '\\' && i + 1 < inner.length && (inner[i + 1] === '`' || inner[i + 1] === '\\')) {
+          unescaped += inner[i + 1]
+          i++
+          continue
+        }
+        if (ch === '`') { valid = false; break }
+        unescaped += ch
+      }
+      if (valid && unescaped.length > 0) target = unescaped
+    }
+    return '`' + target.replace(/\\/g, '\\\\').replace(/`/g, '\\`') + '`'
+  }
+  const parts: string[] = []
+  let i = 0
+  let ok = !trimmed.endsWith('.')
+  while (ok && i < trimmed.length) {
+    if (trimmed[i] === '[') {
+      i++
+      let segment = ''
+      let closed = false
+      while (i < trimmed.length) {
+        if (trimmed[i] === ']') {
+          if (i + 1 < trimmed.length && trimmed[i + 1] === ']') { segment += ']'; i += 2; continue }
+          closed = true
+          i++
+          break
+        }
+        segment += trimmed[i]
+        i++
+      }
+      if (!closed || segment.length === 0) { ok = false; break }
+      parts.push(segment)
+      if (i < trimmed.length) {
+        if (trimmed[i] === '.') i++
+        else { ok = false; break }
+      }
+    } else {
+      const start = i
+      while (i < trimmed.length && trimmed[i] !== '.') i++
+      const segment = trimmed.slice(start, i).trim()
+      if (segment.length === 0) { ok = false; break }
+      parts.push(segment)
+      if (i < trimmed.length && trimmed[i] === '.') i++
+    }
+  }
+  if (!ok || parts.length === 0) return '[' + trimmed.replace(/\]/g, ']]') + ']'
+  return parts.map(part => '[' + part.replace(/\]/g, ']]') + ']').join('.')
+}
+
+function writeMarkdownText(out: ChunkedBytes, text: Uint8Array, clipboard: boolean | undefined): void {
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    const value = text[i]
+    if (value === 124) {
+      out.write(text.subarray(start, i))
+      out.write(literal('\\|'))
+      start = i + 1
+    } else if (value === 60) {
+      out.write(text.subarray(start, i))
+      out.write(literal('&lt;'))
+      start = i + 1
+    } else if (value === 62) {
+      out.write(text.subarray(start, i))
+      out.write(literal('&gt;'))
+      start = i + 1
+    } else if (value === B.cr) {
+      out.write(text.subarray(start, i))
+      if (i + 1 < text.length && text[i + 1] === B.lf) i++
+      out.write(literal('<br>'))
+      start = i + 1
+    } else if (value === B.lf) {
+      out.write(text.subarray(start, i))
+      out.write(literal('<br>'))
+      start = i + 1
+    } else if (clipboard && value === 0) {
+      out.write(text.subarray(start, i))
+      out.write(literal(' '))
+      start = i + 1
+    }
+  }
+  out.write(text.subarray(start))
+}
+
 export class TextWriter {
   readonly options: TextOptions
   readonly columns: readonly TextColumn[]
@@ -294,20 +506,35 @@ export class TextWriter {
   columnsWritten = 0
   capped = 0
   truncatedCells = 0
+  nullsOmitted = 0
   private readonly kinds: CellKind[]
+  private readonly temporals: boolean[]
   private readonly keys: Uint8Array[] | undefined
   private fieldKeys: Uint8Array[] = []
   private field = 0
   private readonly eol: Uint8Array
   private readonly separator: Uint8Array
+  private readonly dialect: SqlDialect
+  private readonly maxInsertRows: number
+  private readonly seenInValues: Set<string> | undefined
+  private sqlInCount = 0
+  private insertPrefix: Uint8Array | undefined
+  private insertRowsInChunk = 0
+  private insertChunkOpen = false
+  private hasInsertOutput = false
+  private markdownHasTable = false
   constructor(options: TextOptions, columns: readonly TextColumn[], out = new ChunkedBytes()) {
     this.options = options
     this.columns = columns
     this.out = out
     this.kinds = columns.map(kind)
+    this.temporals = columns.map(isTemporal)
     this.keys = options.format === 'json' ? jsonKeys(columns) : undefined
     this.eol = bytes(options.crlf ? '\r\n' : '\n')
     this.separator = bytes(options.format === 'csv' ? ',' : '\t')
+    this.dialect = options.dialect ?? 'sqlserver'
+    this.maxInsertRows = this.dialect === 'sqlserver' ? 1000 : Number.MAX_SAFE_INTEGER
+    this.seenInValues = options.format === 'sqlIn' && options.distinct ? new Set() : undefined
   }
   get bytes(): number { return this.out.length }
   begin(): void {
@@ -315,6 +542,37 @@ export class TextWriter {
     if (this.options.format === 'json') this.out.write(literal('['))
   }
   header(selected: readonly number[]): void {
+    if (this.options.format === 'sqlIn') return
+    if (this.options.format === 'sqlInsert') {
+      this.closeInsertChunk()
+      if (selected.length === 0) { this.insertPrefix = undefined; return }
+      const colList = selected.map(column => quoteSqlIdentifier(this.columns[column].name === '' ? `Column${column + 1}` : this.columns[column].name, this.dialect, this.options.clipboard)).join(', ')
+      const tableExpr = formatSqlTableName(this.options.tableName, this.dialect, this.options.clipboard)
+      const eolText = this.options.crlf ? '\r\n' : '\n'
+      this.insertPrefix = bytes(`INSERT INTO ${tableExpr} (${colList})${eolText}VALUES`)
+      return
+    }
+    if (this.options.format === 'markdown') {
+      if (selected.length === 0) return
+      if (this.markdownHasTable) { this.out.write(this.eol); this.out.write(this.eol) }
+      this.markdownHasTable = true
+      this.out.write(literal('| '))
+      selected.forEach((column, i) => {
+        if (i > 0) this.out.write(literal(' | '))
+        const name = bytes(this.columns[column].name === '' ? NO_COLUMN_NAME : this.columns[column].name)
+        writeMarkdownText(this.out, name, this.options.clipboard)
+      })
+      this.out.write(literal(' |'))
+      this.out.write(this.eol)
+      this.out.write(literal('| '))
+      selected.forEach((column, i) => {
+        if (i > 0) this.out.write(literal(' | '))
+        this.out.write(literal(this.kinds[column] === 'number' ? '---:' : '---'))
+      })
+      this.out.write(literal(' |'))
+      this.lines += 2
+      return
+    }
     if (this.options.format === 'json' || !this.options.headers) return
     this.beginLine()
     selected.forEach((column, i) => {
@@ -327,6 +585,37 @@ export class TextWriter {
   }
   /** One row of a decoded page (wire/pages.ts PageView). */
   row(page: PageView, row: number, selected: readonly number[]): void {
+    if (this.options.format === 'sqlIn') {
+      for (const column of selected) this.emitSqlInValue(page, row, column)
+      this.rows++
+      return
+    }
+    if (this.options.format === 'sqlInsert') {
+      if (selected.length > 0 && this.insertPrefix !== undefined) {
+        this.beginInsertRow()
+        selected.forEach((column, i) => {
+          if (i > 0) this.out.write(literal(', '))
+          this.cell(page, row, column)
+        })
+        this.out.write(literal(')'))
+      }
+      this.rows++
+      return
+    }
+    if (this.options.format === 'markdown') {
+      if (selected.length > 0) {
+        this.out.write(this.eol)
+        this.out.write(literal('| '))
+        selected.forEach((column, i) => {
+          if (i > 0) this.out.write(literal(' | '))
+          this.cell(page, row, column)
+        })
+        this.out.write(literal(' |'))
+        this.lines++
+      }
+      this.rows++
+      return
+    }
     if (this.options.format === 'json') {
       this.out.write(literal(this.records === 0 ? '\n{' : ',\n{'))
       selected.forEach((column, i) => {
@@ -349,6 +638,29 @@ export class TextWriter {
   }
   /** Transposed text: names the fields (the rows written); a first line with headers, every object's keys for JSON. */
   transposedHeader(names: readonly string[]): void {
+    if (this.options.format === 'sqlIn') return
+    if (this.options.format === 'sqlInsert') {
+      this.closeInsertChunk()
+      const colList = [NAME_FIELD, ...names].map(name => quoteSqlIdentifier(name, this.dialect, this.options.clipboard)).join(', ')
+      const tableExpr = formatSqlTableName(this.options.tableName, this.dialect, this.options.clipboard)
+      const eolText = this.options.crlf ? '\r\n' : '\n'
+      this.insertPrefix = bytes(`INSERT INTO ${tableExpr} (${colList})${eolText}VALUES`)
+      return
+    }
+    if (this.options.format === 'markdown') {
+      if (this.markdownHasTable) { this.out.write(this.eol); this.out.write(this.eol) }
+      this.markdownHasTable = true
+      this.out.write(literal('| '))
+      writeMarkdownText(this.out, bytes(NAME_FIELD), this.options.clipboard)
+      for (const name of names) { this.out.write(literal(' | ')); writeMarkdownText(this.out, bytes(name), this.options.clipboard) }
+      this.out.write(literal(' |'))
+      this.out.write(this.eol)
+      this.out.write(literal('| ---'))
+      for (let i = 0; i < names.length; i++) this.out.write(literal(' | ---'))
+      this.out.write(literal(' |'))
+      this.lines += 2
+      return
+    }
     if (this.options.format === 'json') { this.fieldKeys = [NAME_FIELD, ...names].map(jsonKey); return }
     if (!this.options.headers) return
     this.beginLine()
@@ -359,7 +671,19 @@ export class TextWriter {
   /** Starts a source column's line (or JSON object), with its name first when headers are on (always for JSON). */
   beginColumn(column: number): void {
     this.field = 0
+    if (this.options.format === 'sqlIn') return
     const name = bytes(this.columns[column].name === '' ? NO_COLUMN_NAME : this.columns[column].name)
+    if (this.options.format === 'sqlInsert') {
+      this.beginInsertRow()
+      writeSqlValue(this.out, name, 'text', false, this.dialect, this.options.clipboard)
+      return
+    }
+    if (this.options.format === 'markdown') {
+      this.out.write(this.eol)
+      this.out.write(literal('| '))
+      writeMarkdownText(this.out, name, this.options.clipboard)
+      return
+    }
     if (this.options.format === 'json') {
       this.out.write(literal(this.records === 0 ? '\n{' : ',\n{'))
       this.out.write(this.fieldKeys[0])
@@ -372,6 +696,19 @@ export class TextWriter {
   }
   /** The line's next field: the column's value for one source row; JSON writes every value as text, NULL as null. */
   columnCell(page: PageView, row: number, column: number): void {
+    if (this.options.format === 'sqlIn') { this.emitSqlInValue(page, row, column); this.field++; return }
+    if (this.options.format === 'sqlInsert') {
+      this.out.write(literal(', '))
+      this.field++
+      this.cell(page, row, column)
+      return
+    }
+    if (this.options.format === 'markdown') {
+      this.out.write(literal(' | '))
+      this.field++
+      this.cell(page, row, column, false)
+      return
+    }
     if (this.options.format === 'json') {
       this.out.write(literal(','))
       this.out.write(this.fieldKeys[this.field + 1])
@@ -381,6 +718,9 @@ export class TextWriter {
     this.cell(page, row, column, false)
   }
   endColumn(): void {
+    if (this.options.format === 'sqlIn') { this.columnsWritten++; return }
+    if (this.options.format === 'sqlInsert') { this.out.write(literal(')')); this.columnsWritten++; return }
+    if (this.options.format === 'markdown') { this.out.write(literal(' |')); this.lines++; this.columnsWritten++; return }
     if (this.options.format === 'json') { this.out.write(literal('}')); this.records++ } else this.endLine()
     this.columnsWritten++
   }
@@ -388,9 +728,56 @@ export class TextWriter {
     if (this.options.format === 'csv') csvField(this.out, name, this.options.clipboard)
     else tsvHeaderText(this.out, name, this.options.clipboard, this.options.tsvMode)
   }
-  end(): void { if (this.options.format === 'json') this.out.write(literal(this.records === 0 ? ']\n' : '\n]\n')) }
+  end(): void {
+    if (this.options.format === 'json') this.out.write(literal(this.records === 0 ? ']\n' : '\n]\n'))
+    else if (this.options.format === 'sqlIn' && this.sqlInCount > 0) this.out.write(literal(')'))
+    else if (this.options.format === 'sqlInsert') this.closeInsertChunk()
+  }
   private beginLine(): void { if (!this.options.trailingEol && this.lines > 0) this.out.write(this.eol) }
   private endLine(): void { if (this.options.trailingEol) this.out.write(this.eol); this.lines++ }
+  private closeInsertChunk(): void {
+    if (!this.insertChunkOpen) return
+    this.out.write(literal(';'))
+    this.insertChunkOpen = false
+    this.insertRowsInChunk = 0
+  }
+  private beginInsertRow(): void {
+    if (this.insertRowsInChunk >= this.maxInsertRows) this.closeInsertChunk()
+    if (!this.insertChunkOpen) {
+      if (this.hasInsertOutput) this.out.write(this.eol)
+      this.out.write(this.insertPrefix!)
+      this.out.write(this.eol)
+      this.insertChunkOpen = true
+      this.hasInsertOutput = true
+      this.insertRowsInChunk = 0
+    } else {
+      this.out.write(literal(','))
+      this.out.write(this.eol)
+    }
+    this.insertRowsInChunk++
+    this.lines++
+    this.out.write(literal('('))
+  }
+  private emitSqlInValue(page: PageView, row: number, column: number): void {
+    const chunk: ColumnView = page.columns[column]
+    if (chunk.validity !== undefined && !bit(chunk.validity, row)) { this.nullsOmitted++; return }
+    if (bit(chunk.truncated, row)) this.truncatedCells++
+    const value = chunk.data.subarray(chunk.offsets[row], chunk.offsets[row + 1])
+    if (this.seenInValues) {
+      const temp = new ChunkedBytes(1024)
+      writeSqlValue(temp, value, this.kinds[column], this.temporals[column], this.dialect, this.options.clipboard)
+      const encoded = temp.bytes()
+      const key = fieldDecoder.decode(encoded)
+      if (this.seenInValues.has(key)) return
+      this.seenInValues.add(key)
+      this.out.write(literal(this.sqlInCount === 0 ? 'IN (' : ', '))
+      this.out.write(encoded)
+    } else {
+      this.out.write(literal(this.sqlInCount === 0 ? 'IN (' : ', '))
+      writeSqlValue(this.out, value, this.kinds[column], this.temporals[column], this.dialect, this.options.clipboard)
+    }
+    this.sqlInCount++
+  }
   private cell(page: PageView, row: number, column: number, typed = true): void {
     const chunk: ColumnView = page.columns[column]
     if (chunk.validity !== undefined && !bit(chunk.validity, row)) {
@@ -400,6 +787,19 @@ export class TextWriter {
     }
     if (bit(chunk.truncated, row)) this.truncatedCells++
     const value = chunk.data.subarray(chunk.offsets[row], chunk.offsets[row + 1])
+    if (this.options.format === 'sqlInsert') {
+      writeSqlValue(this.out, value, this.kinds[column], this.temporals[column], this.dialect, this.options.clipboard)
+      return
+    }
+    if (this.options.format === 'markdown') {
+      if (this.kinds[column] === 'binary') {
+        this.out.write(literal('0x'))
+        hex(this.out, value)
+      } else {
+        writeMarkdownText(this.out, value, this.options.clipboard)
+      }
+      return
+    }
     const json = this.options.format === 'json'
     switch (this.kinds[column] === 'binary' || typed ? this.kinds[column] : 'text') {
       case 'binary':
@@ -511,17 +911,26 @@ export interface CopyRequest {
   readonly headers: boolean
   readonly crlf: boolean
   readonly format?: CopyFormat
+  readonly dialect?: SqlDialect
+  readonly tableName?: string
+  readonly distinct?: boolean
   readonly transposed?: boolean
   readonly headerColumn?: number
 }
-export interface CopiedText { readonly text: Uint8Array; readonly rows: number; readonly bytes: number; readonly truncatedCells: number; readonly capped: number; readonly lines: number }
+export interface CopiedText { readonly text: Uint8Array; readonly rows: number; readonly bytes: number; readonly truncatedCells: number; readonly capped: number; readonly lines: number; readonly nullsOmitted: number }
 /** Copy's text for parts of a result (all of it at once; callers check its size against their limit).
  *  `transposed` writes each part as a transposed grid draws it. */
-export async function copyText({ columns, pageAt, available, parts, headers, crlf, format = 'tsv', transposed = false, headerColumn }: CopyRequest, afterPage?: (writer: TextWriter) => Promise<void>): Promise<CopiedText> {
+export async function copyText({ columns, pageAt, available, parts, headers, crlf, format = 'tsv', dialect, tableName, distinct, transposed = false, headerColumn }: CopyRequest, afterPage?: (writer: TextWriter) => Promise<void>): Promise<CopiedText> {
   const plans = parts.map(part => resolvePart(part, columns.length, available)).map(plan => plan && { ...plan, columns: plan.columns.filter(column => !isHidden(columns[column])) })
-  if (plans.some(plan => plan === undefined) || !isCopyFormat(format) || !validTurn(transposed, headerColumn, columns.length)) throw new RangeError('The copy request is invalid.')
-  const options = copyOptions(headers, crlf, format)
-  const named = headers || options.format === 'json'
+  if (plans.some(plan => plan === undefined) || !isCopyFormat(format) || !isSqlDialect(dialect) || !validTurn(transposed, headerColumn, columns.length)) throw new RangeError('The copy request is invalid.')
+  if (format === 'sqlIn') {
+    const selectedColumns = new Set<number>()
+    for (const plan of plans as ResolvedPart[]) for (const column of plan.columns) selectedColumns.add(column)
+    if (selectedColumns.size > 1) throw new RangeError('SQL IN supports only a single-column selection.')
+  }
+  const options = copyOptions(headers, crlf, format, { dialect, tableName, distinct })
+  const named = headers || options.format === 'json' || options.format === 'sqlInsert' || options.format === 'markdown'
+  const emitHeader = headers || options.format === 'sqlInsert' || options.format === 'markdown'
   const writer = new TextWriter(options, columns)
   const after = afterPage && (() => afterPage(writer))
   let rows = 0
@@ -534,11 +943,11 @@ export async function copyText({ columns, pageAt, available, parts, headers, crl
       if (turned.columns.length > 0 && (named || turned.positions.length > 0)) await writeColumns(writer, pageAt, turned, after)
       continue
     }
-    if (headers) writer.header(plan.columns)
+    if (emitHeader) writer.header(plan.columns)
     for (const [first, last] of plan.rows) await writeRows(writer, pageAt, plan.columns, first, last, after)
   }
   writer.end()
-  return { text: writer.out.bytes(), rows: transposed ? rows : writer.rows, bytes: writer.bytes, truncatedCells: writer.truncatedCells, capped: writer.capped, lines: transposed ? writer.columnsWritten : writer.rows }
+  return { text: writer.out.bytes(), rows: transposed ? rows : writer.rows, bytes: writer.bytes, truncatedCells: writer.truncatedCells, capped: writer.capped, lines: transposed ? writer.columnsWritten : writer.rows, nullsOmitted: writer.nullsOmitted }
 }
 
 export interface ExportRequest {

@@ -2009,21 +2009,27 @@ Transposed rows are read by per-row page lookups (`RowAccess`), copying no rows;
 and checks the token every 1,024 cells (`TransposedTextChecks.cs`).
 
 - **`results.copy { resultId, parts, headers, eol: 'crlf' | 'lf', maxBytes: 1 … 67,108,864, format?: 'tsv' | 'raw' |
-  'quotedTsv' | 'csv' | 'json', viewId?, transposed?, headerColumn? }`** (stream). A part is 1 – 64 ascending, disjoint
+  'quotedTsv' | 'csv' | 'json' | 'sqlIn' | 'sqlInsert' | 'markdown', dialect?: 'sqlserver' | 'bigquery', tableName?,
+  distinct?, viewId?, transposed?, headerColumn? }`** (stream). A part is 1 – 64 ascending, disjoint
   inclusive row ranges (last row 2⁵³ − 1 runs to the end) by 1 – 64 column ranges; up to 64 parts. Open-ended rows end
   at the rows available at start (`partial`: set still open). `format` defaults to `'tsv'` (flattened tab-separated);
   `'raw'` preserves newlines and tabs verbatim inside cells (sanitizing NUL bytes to a space for clipboard safety),
   `'quotedTsv'` wraps fields containing tabs, newlines or quotes in RFC-style double quotes for spreadsheet paste,
-  `'csv'` writes RFC 4180 CSV (with NUL bytes sanitized), and `'json'` writes a JSON array of row objects (one object per line;
-  transposed JSON always emits column names even when `headers` is false). Every copy first checks an O(1) separator
-  floor (`CopyFloor`) before reading any page, answering `TOO_LARGE` ("The selection is too large to copy (more than
-  {m} MB; the limit is {m} MB). Use Save Results As instead.") with no DATA. For plain (non-view, non-remote) `'tsv'`
+  `'csv'` writes RFC 4180 CSV (with NUL bytes sanitized), `'json'` writes a JSON array of row objects (one object per line;
+  transposed JSON always emits column names even when `headers` is false), `'sqlIn'` writes a single-column `IN (...)`
+  list (`INVALID_PARAMS` if more than one column is selected; omits `NULL`s and returns 0 bytes rather than `IN ()` when
+  all selected cells are `NULL`, with optional `distinct` deduplication and `dialect` `'sqlserver'` or `'bigquery'`),
+  `'sqlInsert'` writes dialect-aware `INSERT INTO ... VALUES` statements (using optional `tableName`, max 256 characters,
+  chunking SQL Server `VALUES` at 1,000 rows per statement), and `'markdown'` writes a GFM table with escaped pipes/tags,
+  `<br>` line flattening, and right-aligned numeric columns. Every copy first checks an O(1) separator
+  floor (`CopyFloor`, skipped for `'sqlIn'` where `NULL` omission or `distinct` can shrink output) before reading any page,
+  answering `TOO_LARGE` ("The selection is too large to copy (more than {m} MB; the limit is {m} MB). Use Save Results As instead.") with no DATA. For plain (non-view, non-remote) `'tsv'`
   and `'raw'` (and transposed in-memory `'tsv'`/`'raw'`), an upper-bound `EstimateBytes` (text spans, `2 × bytes + 2`
   per binary cell, 4 per NULL, separators, headers) stops early past `maxBytes` (checking cancellation per page) and
-  answers `TOO_LARGE` with no DATA; copies through a sorted/filtered view, `'quotedTsv'`, `'csv'`, `'json'`, and
+  answers `TOO_LARGE` with no DATA; copies through a sorted/filtered view, `'quotedTsv'`, `'csv'`, `'json'`, `'sqlIn'`, `'sqlInsert'`, `'markdown'`, and
   windowed remote results enforce `maxBytes` strictly while draining chunks so view pages are built at most once. Otherwise DATA bodies of
-  at most 1 MiB under credit, checked for cancellation per page, then `{ rows, bytes, truncatedCells, partial, capped }`
-  (`capped` 0 unless transposed). `headerColumn` (0 to 4,095, a shown column) only with `transposed: true`
+  at most 1 MiB under credit, checked for cancellation per page, then `{ rows, bytes, truncatedCells, partial, capped, nullsOmitted? }`
+  (`capped` 0 unless transposed; `nullsOmitted` present when `> 0`). `headerColumn` (0 to 4,095, a shown column) only with `transposed: true`
   (`INVALID_PARAMS`).
 - **`results.export { resultId, path, format: 'csv' | 'tsv' | 'json', headers, nullText: 'empty' | 'NULL', temporaryId,
   viewId?, transposed?, headerColumn? }`** (unary; answer includes `capped`). The path must be fully qualified, without
