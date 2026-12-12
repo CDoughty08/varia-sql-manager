@@ -1,0 +1,503 @@
+import type { ConnectionInfo, QueryHistoryApi, VariaApi } from '../../../shared/contracts'
+import {
+  queryHistoryLimits,
+  type QueryHistoryDialect,
+  type QueryHistoryEntry,
+  type QueryHistoryListParams,
+  type QueryHistoryRecordInput,
+  type QueryHistoryStatus,
+  type QueryHistoryStatusInfo
+} from '../../../shared/query-history'
+import type { SettingsValues } from '../../../shared/settings/catalog'
+import type { NotificationService } from '../core/notifications'
+import { SnapshotStore } from '../core/store'
+import type { Disposable } from '../core/types'
+import { isQueryDocument } from '../documents'
+import type { DocumentService } from './documents'
+
+export interface QueryHistoryFilters {
+  readonly search: string
+  readonly dialect?: QueryHistoryDialect
+  readonly server?: string
+  readonly environment?: string
+  readonly status?: QueryHistoryStatus
+  readonly pinnedOnly: boolean
+}
+
+export interface QueryHistoryState {
+  readonly documentId?: string
+  readonly entries: readonly QueryHistoryEntry[]
+  readonly total: number
+  readonly servers: readonly string[]
+  readonly environments: readonly string[]
+  readonly status?: QueryHistoryStatusInfo
+  readonly filters: QueryHistoryFilters
+  readonly loading: boolean
+  readonly loadingMore: boolean
+  readonly error?: string
+  readonly selectedId?: string
+  readonly selectedSql?: string
+  readonly selectedSqlLoading: boolean
+  readonly selectedSqlError?: string
+  readonly diffMode: boolean
+  readonly recordingEnabled: boolean
+  readonly lastSqlDocumentId?: string
+}
+
+const initialFilters: QueryHistoryFilters = {
+  search: '',
+  pinnedOnly: false
+}
+
+export interface QueryHistorySettingsAdapter {
+  get<K extends keyof SettingsValues>(key: K): SettingsValues[K]
+  update(patch: Partial<SettingsValues>): Promise<unknown>
+  subscribe(listener: () => void): () => void
+}
+
+export interface QueryHistoryConnectionsAdapter {
+  getSnapshot(): readonly (ConnectionInfo & { readonly lost?: true })[]
+  isLive(id: string): boolean
+}
+
+export interface QueryHistoryServiceOptions {
+  readonly api: Partial<Pick<VariaApi, 'queryHistory' | 'writeClipboardText'>>
+  readonly documents: Pick<DocumentService, 'registerProvider' | 'openCustom' | 'get' | 'activate' | 'create' | 'newQuery' | 'update' | 'getSnapshot' | 'subscribe' | 'getText' | 'insertAtCaret' | 'focusActive'>
+  readonly connections: QueryHistoryConnectionsAdapter
+  readonly settings: QueryHistorySettingsAdapter
+  readonly notifications?: Pick<NotificationService, 'notify'>
+  readonly focus?: (id: string) => void
+}
+
+export class QueryHistoryService extends SnapshotStore<QueryHistoryState> implements Disposable {
+  private readonly registration: Disposable
+  private readonly docSub: () => void
+  private readonly settingsSub: () => void
+  private readonly focusFn: (id: string) => void
+  private disposed = false
+  private listSeq = 0
+  private detailSeq = 0
+  private hasLoaded = false
+  private lastMaxEntries: number
+  private lastMaxPayloadMiB: number
+
+  constructor(private readonly options: QueryHistoryServiceOptions) {
+    super({
+      entries: [],
+      total: 0,
+      servers: [],
+      environments: [],
+      filters: initialFilters,
+      loading: false,
+      loadingMore: false,
+      selectedSqlLoading: false,
+      diffMode: false,
+      recordingEnabled: options.settings.get('environment.queryHistory.enabled')
+    })
+    this.focusFn = options.focus ?? (() => {})
+    this.lastMaxEntries = options.settings.get('environment.queryHistory.maxEntries')
+    this.lastMaxPayloadMiB = options.settings.get('environment.queryHistory.maxPayloadMiB')
+    this.registration = options.documents.registerProvider({
+      kind: 'queryHistory',
+      inSaveAll: false,
+      saves: false,
+      save: async () => false,
+      canClose: () => undefined,
+      revision: () => 0,
+      follows: () => false,
+      focus: id => this.focusFn(id),
+      closed: id => {
+        const current = this.getSnapshot()
+        if (current.documentId === id) {
+          this.hasLoaded = false
+          this.publish({ ...current, documentId: undefined, diffMode: false })
+        }
+      }
+    })
+    this.docSub = options.documents.subscribe(() => this.trackActiveSqlDocument())
+    this.settingsSub = options.settings.subscribe(() => {
+      if (this.disposed) return
+      const enabled = options.settings.get('environment.queryHistory.enabled')
+      const maxEntries = options.settings.get('environment.queryHistory.maxEntries')
+      const maxPayloadMiB = options.settings.get('environment.queryHistory.maxPayloadMiB')
+      const limitsChanged = maxEntries !== this.lastMaxEntries || maxPayloadMiB !== this.lastMaxPayloadMiB
+      this.lastMaxEntries = maxEntries
+      this.lastMaxPayloadMiB = maxPayloadMiB
+      const current = this.getSnapshot()
+      if (current.recordingEnabled !== enabled) {
+        this.publish({ ...current, recordingEnabled: enabled })
+      }
+      // M2: Refresh open panel whenever retention limits change so updated caps/evictions show immediately.
+      if (limitsChanged && current.documentId) {
+        void this.refresh()
+      }
+    })
+    this.trackActiveSqlDocument()
+  }
+
+  private get historyApi(): QueryHistoryApi | undefined {
+    return this.options.api.queryHistory
+  }
+
+  private trackActiveSqlDocument(): void {
+    if (this.disposed) return
+    const snap = this.options.documents.getSnapshot()
+    const active = snap.documents.find(doc => doc.id === snap.activeId)
+    const current = this.getSnapshot()
+    if (active && isQueryDocument(active)) {
+      if (current.lastSqlDocumentId !== active.id) {
+        this.publish({ ...current, lastSqlDocumentId: active.id })
+      }
+      return
+    }
+    if (current.lastSqlDocumentId && !snap.documents.some(doc => doc.id === current.lastSqlDocumentId && isQueryDocument(doc))) {
+      const fallback = snap.documents.find(doc => isQueryDocument(doc))?.id
+      this.publish({ ...current, lastSqlDocumentId: fallback })
+    }
+  }
+
+  /** Resolves the most recently active open SQL query document for Insert at Caret and Diff with Active Tab. */
+  targetSqlDocument(): { readonly id: string; readonly name: string; readonly text: string } | undefined {
+    const snap = this.options.documents.getSnapshot()
+    const preferredId = this.getSnapshot().lastSqlDocumentId
+    const doc = (preferredId ? snap.documents.find(item => item.id === preferredId && isQueryDocument(item)) : undefined)
+      ?? snap.documents.find(item => isQueryDocument(item))
+    if (!doc) return undefined
+    return { id: doc.id, name: doc.name, text: this.options.documents.getText(doc.id) }
+  }
+
+  /** Opens or activates the singleton Query History workbench document tab. */
+  open(): void {
+    if (this.disposed) return
+    this.trackActiveSqlDocument()
+    const current = this.getSnapshot()
+    let documentId = current.documentId
+    if (!documentId || !this.options.documents.get(documentId)) {
+      documentId = this.options.documents.openCustom('queryHistory', 'Query History', undefined, '').id
+      this.publish({ ...this.getSnapshot(), documentId })
+    }
+    this.options.documents.activate(documentId)
+    this.focusFn(documentId)
+    void this.refresh()
+  }
+
+  /** L3: Called on panel mount to avoid duplicating the IPC fetch already started by `open()`. */
+  ensureLoaded(): void {
+    if (this.disposed) return
+    const current = this.getSnapshot()
+    if (!this.hasLoaded && !current.loading) {
+      void this.refresh()
+    }
+  }
+
+  /** Records a completed/failed/cancelled SQL execution if recording is enabled; never throws or blocks execution. */
+  async recordExecution(input: QueryHistoryRecordInput): Promise<void> {
+    if (this.disposed || !this.historyApi) return
+    if (!this.options.settings.get('environment.queryHistory.enabled')) return
+    if (input.status !== 'succeeded' && !this.options.settings.get('environment.queryHistory.recordFailedQueries')) return
+    if (!input.sqlText.trim() || input.sqlText.length > queryHistoryLimits.maxSqlChars) return
+    const bounded: QueryHistoryRecordInput = {
+      sqlText: input.sqlText,
+      dialect: input.dialect,
+      server: (input.server.trim() || 'Unknown server').slice(0, queryHistoryLimits.serverChars),
+      ...input.database ? { database: input.database.slice(0, queryHistoryLimits.databaseChars) } : {},
+      ...input.environment ? { environment: input.environment.slice(0, queryHistoryLimits.environmentChars) } : {},
+      status: input.status,
+      durationMs: Math.max(0, Math.round(input.durationMs)),
+      ...input.rowCount !== undefined ? { rowCount: Math.max(0, Math.floor(input.rowCount)) } : {},
+      ...input.bytesProcessed !== undefined ? { bytesProcessed: Math.max(0, Math.floor(input.bytesProcessed)) } : {},
+      ...input.errorSummary ? { errorSummary: input.errorSummary.slice(0, queryHistoryLimits.errorSummaryChars) } : {},
+      ...input.executedAt !== undefined ? { executedAt: input.executedAt } : {}
+    }
+    try {
+      const response = await this.historyApi.record(bounded)
+      if (!response.ok || this.disposed) return
+      if (this.getSnapshot().documentId) void this.refresh()
+    } catch {
+      // Never block or surface recording errors onto query execution.
+    }
+  }
+
+  private buildListParams(filters: QueryHistoryFilters, offset: number, limit: number): QueryHistoryListParams {
+    return {
+      ...filters.search.trim() ? { search: filters.search.trim().slice(0, queryHistoryLimits.searchChars) } : {},
+      ...filters.dialect ? { dialect: filters.dialect } : {},
+      ...filters.server ? { server: filters.server } : {},
+      ...filters.environment ? { environment: filters.environment } : {},
+      ...filters.status ? { status: filters.status } : {},
+      ...filters.pinnedOnly ? { pinnedOnly: true } : {},
+      offset,
+      limit
+    }
+  }
+
+  async refresh(resetPage = false): Promise<void> {
+    if (this.disposed) return
+    const api = this.historyApi
+    if (!api) {
+      this.publish({ ...this.getSnapshot(), loading: false, loadingMore: false, error: 'Query History is unavailable.' })
+      return
+    }
+    const seq = ++this.listSeq
+    const current = this.getSnapshot()
+    const limit = resetPage
+      ? queryHistoryLimits.defaultPageSize
+      : Math.max(queryHistoryLimits.defaultPageSize, current.entries.length)
+    this.publish({ ...current, loading: true, loadingMore: false, error: undefined })
+    try {
+      const response = await api.list(this.buildListParams(current.filters, 0, Math.min(limit, queryHistoryLimits.maxListLimit)))
+      if (this.disposed || seq !== this.listSeq) return
+      if (!response.ok) {
+        this.publish({ ...this.getSnapshot(), loading: false, error: response.error })
+        return
+      }
+      this.hasLoaded = true
+      const { entries, total, servers, environments, status } = response.value
+      const prev = this.getSnapshot()
+      const stillSelected = prev.selectedId && entries.some(entry => entry.id === prev.selectedId) ? prev.selectedId : entries[0]?.id
+      const selectionChanged = stillSelected !== prev.selectedId
+      this.publish({
+        ...prev,
+        entries,
+        total,
+        servers,
+        environments,
+        status,
+        loading: false,
+        loadingMore: false,
+        error: undefined,
+        selectedId: stillSelected,
+        ...selectionChanged ? { selectedSql: undefined, selectedSqlError: undefined } : {}
+      })
+      if (stillSelected && (selectionChanged || prev.selectedSql === undefined)) {
+        void this.loadSelectedSql(stillSelected)
+      } else if (!stillSelected) {
+        this.publish({ ...this.getSnapshot(), selectedSql: undefined, selectedSqlLoading: false, selectedSqlError: undefined })
+      }
+    } catch (error) {
+      if (this.disposed || seq !== this.listSeq) return
+      this.publish({ ...this.getSnapshot(), loading: false, error: error instanceof Error ? error.message : 'Failed to load query history.' })
+    }
+  }
+
+  /** M6: Loads the next page (`defaultPageSize`) when more matching entries exist. */
+  async loadMore(): Promise<void> {
+    if (this.disposed) return
+    const api = this.historyApi
+    const current = this.getSnapshot()
+    if (!api || current.loading || current.loadingMore || current.entries.length >= current.total) return
+    const seq = this.listSeq
+    const offset = current.entries.length
+    this.publish({ ...current, loadingMore: true })
+    try {
+      const response = await api.list(this.buildListParams(current.filters, offset, queryHistoryLimits.defaultPageSize))
+      if (this.disposed || seq !== this.listSeq) return
+      if (!response.ok) {
+        this.publish({ ...this.getSnapshot(), loadingMore: false, error: response.error })
+        return
+      }
+      const prev = this.getSnapshot()
+      const seen = new Set(prev.entries.map(item => item.id))
+      const appended = response.value.entries.filter(item => !seen.has(item.id))
+      this.publish({
+        ...prev,
+        entries: [...prev.entries, ...appended],
+        total: response.value.total,
+        servers: response.value.servers,
+        environments: response.value.environments,
+        status: response.value.status,
+        loadingMore: false
+      })
+    } catch (error) {
+      if (this.disposed || seq !== this.listSeq) return
+      this.publish({ ...this.getSnapshot(), loadingMore: false, error: error instanceof Error ? error.message : 'Failed to load more entries.' })
+    }
+  }
+
+  select(entryId: string | undefined): void {
+    if (this.disposed) return
+    const current = this.getSnapshot()
+    if (current.selectedId === entryId && current.selectedSql !== undefined) return
+    this.publish({
+      ...current,
+      selectedId: entryId,
+      selectedSql: undefined,
+      selectedSqlError: undefined,
+      selectedSqlLoading: !!entryId
+    })
+    if (entryId) void this.loadSelectedSql(entryId)
+  }
+
+  private async loadSelectedSql(entryId: string): Promise<void> {
+    const api = this.historyApi
+    if (!api || this.disposed) return
+    const seq = ++this.detailSeq
+    this.publish({ ...this.getSnapshot(), selectedSqlLoading: true, selectedSqlError: undefined })
+    try {
+      const response = await api.get(entryId)
+      if (this.disposed || seq !== this.detailSeq || this.getSnapshot().selectedId !== entryId) return
+      if (!response.ok) {
+        this.publish({ ...this.getSnapshot(), selectedSqlLoading: false, selectedSqlError: response.error })
+        return
+      }
+      if (!response.value) {
+        this.publish({ ...this.getSnapshot(), selectedSqlLoading: false, selectedSql: undefined, selectedSqlError: 'This history entry is no longer available.' })
+        return
+      }
+      this.publish({ ...this.getSnapshot(), selectedSqlLoading: false, selectedSql: response.value.sqlText, selectedSqlError: undefined })
+    } catch (error) {
+      if (this.disposed || seq !== this.detailSeq || this.getSnapshot().selectedId !== entryId) return
+      this.publish({ ...this.getSnapshot(), selectedSqlLoading: false, selectedSqlError: error instanceof Error ? error.message : 'Could not load SQL text.' })
+    }
+  }
+
+  setFilter(patch: Partial<QueryHistoryFilters>): void {
+    if (this.disposed) return
+    const current = this.getSnapshot()
+    // Keep existing entries visible during search while resetting page size back to page 1.
+    this.publish({ ...current, filters: { ...current.filters, ...patch } })
+    void this.refresh(true)
+  }
+
+  resetFilters(): void {
+    if (this.disposed) return
+    this.publish({ ...this.getSnapshot(), filters: initialFilters })
+    void this.refresh(true)
+  }
+
+  setDiffMode(enabled: boolean): void {
+    if (this.disposed) return
+    const current = this.getSnapshot()
+    if (current.diffMode === enabled) return
+    this.publish({ ...current, diffMode: enabled })
+  }
+
+  async toggleRecording(): Promise<void> {
+    if (this.disposed) return
+    const next = !this.options.settings.get('environment.queryHistory.enabled')
+    await this.options.settings.update({ 'environment.queryHistory.enabled': next })
+    if (!this.disposed) {
+      this.publish({ ...this.getSnapshot(), recordingEnabled: next })
+      this.options.notifications?.notify({
+        severity: 'info',
+        message: next ? 'Query history recording resumed.' : 'Query history recording paused.'
+      })
+    }
+  }
+
+  async togglePin(entryId: string): Promise<void> {
+    const api = this.historyApi
+    if (!api || this.disposed) return
+    const response = await api.togglePin(entryId)
+    if (!response.ok) {
+      this.options.notifications?.notify({ severity: 'error', message: response.error })
+      return
+    }
+    await this.refresh()
+  }
+
+  async deleteEntry(entryId: string): Promise<string | undefined> {
+    const api = this.historyApi
+    if (!api || this.disposed) return undefined
+    const before = this.getSnapshot().entries
+    const idx = before.findIndex(item => item.id === entryId)
+    const nextFocusId = before[idx + 1]?.id ?? before[idx - 1]?.id
+    const response = await api.delete(entryId)
+    if (!response.ok) {
+      this.options.notifications?.notify({ severity: 'error', message: response.error })
+      return undefined
+    }
+    if (nextFocusId) {
+      this.publish({ ...this.getSnapshot(), selectedId: nextFocusId, selectedSql: undefined })
+    }
+    await this.refresh()
+    return this.getSnapshot().selectedId
+  }
+
+  async clearHistory(keepPinned = false): Promise<{ readonly ok: boolean; readonly deleted: number; readonly error?: string }> {
+    const api = this.historyApi
+    if (!api || this.disposed) return { ok: false, deleted: 0, error: 'Query History is unavailable.' }
+    const response = await api.clear({ keepPinned })
+    if (!response.ok) {
+      this.options.notifications?.notify({ severity: 'error', message: response.error })
+      return { ok: false, deleted: 0, error: response.error }
+    }
+    await this.refresh(true)
+    this.options.notifications?.notify({
+      severity: 'info',
+      message: keepPinned
+        ? `Cleared ${response.value.deleted} unpinned history ${response.value.deleted === 1 ? 'entry' : 'entries'}.`
+        : `Cleared ${response.value.deleted} query history ${response.value.deleted === 1 ? 'entry' : 'entries'}.`
+    })
+    return { ok: true, deleted: response.value.deleted }
+  }
+
+  private async resolveSql(entryId: string): Promise<{ readonly entry?: QueryHistoryEntry; readonly sql?: string }> {
+    const current = this.getSnapshot()
+    const entry = current.entries.find(item => item.id === entryId)
+    if (current.selectedId === entryId && current.selectedSql !== undefined) {
+      return { entry, sql: current.selectedSql }
+    }
+    const api = this.historyApi
+    if (!api) return { entry }
+    const response = await api.get(entryId)
+    if (!response.ok || !response.value) return { entry }
+    return { entry: response.value, sql: response.value.sqlText }
+  }
+
+  async openInNewTab(entryId: string): Promise<boolean> {
+    if (this.disposed) return false
+    const { entry, sql } = await this.resolveSql(entryId)
+    if (this.disposed || sql === undefined) return false
+    const dialect = entry?.dialect ?? 'sqlserver'
+    const matchingConn = entry
+      ? this.options.connections.getSnapshot().find(conn =>
+        !conn.lost
+        && this.options.connections.isLive(conn.id)
+        && (conn.providerId ?? 'sqlserver') === dialect
+        && (conn.displayName === entry.server || conn.server === entry.server)
+      )
+      : undefined
+    const database = entry?.database ?? (dialect === 'bigquery' ? '' : 'master')
+    // H4: Thread dialect provider so disconnected BigQuery history entries open with GoogleSQL language & icon.
+    const provider = dialect === 'bigquery' ? 'bigquery' : undefined
+    const created = this.options.documents.newQuery(sql, undefined, matchingConn?.id ?? null, database, true, provider)
+    if (!matchingConn && entry) {
+      this.options.documents.update(created.id, { lastServer: entry.server })
+    }
+    this.options.documents.activate(created.id)
+    this.options.documents.focusActive()
+    return true
+  }
+
+  async insertAtCaret(entryId: string): Promise<boolean> {
+    if (this.disposed) return false
+    const { sql } = await this.resolveSql(entryId)
+    if (this.disposed || sql === undefined) return false
+    const target = this.targetSqlDocument()
+    if (!target) return this.openInNewTab(entryId)
+    return this.options.documents.insertAtCaret(target.id, sql)
+  }
+
+  async copySql(entryId: string): Promise<boolean> {
+    if (this.disposed || !this.options.api.writeClipboardText) return false
+    const { sql } = await this.resolveSql(entryId)
+    if (this.disposed || sql === undefined) return false
+    const result = await this.options.api.writeClipboardText(sql)
+    if (!result.ok) {
+      this.options.notifications?.notify({ severity: 'error', message: result.error })
+      return false
+    }
+    this.options.notifications?.notify({ severity: 'info', message: 'SQL copied to clipboard.' })
+    return true
+  }
+
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.registration.dispose()
+    this.docSub()
+    this.settingsSub()
+    this.clearListeners()
+  }
+}

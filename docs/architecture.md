@@ -90,6 +90,18 @@ only when a summary line stops being true.
   - New Login's password lives only in `ObjectDialogService`'s secret slot (`setSecret`, never the snapshot), travels
     only in the sensitive `actions.execute`, reaches SQL only as one parameter in a constant batch, and is scrubbed from
     replies; Script writes `<password>`.
+  - **Local Query Execution History** ([query-history.md](query-history.md)). Main owns a dedicated 32-byte key in
+    `query-history-key.json` (`src/main/query-history-key.ts`, atomic, `0600`, reusing `SecretCipher`'s fail-closed
+    availability checks without sharing `search-index-key.ts`'s quarantine/reset lifecycle, and honoring
+    `profilePathsRefused(smokeProfile)`). When OS disk encryption is unavailable or locked, `QueryHistoryStore`
+    (`src/main/query-history-store.ts`) never writes plaintext to disk and runs strictly in memory (`memory-only`).
+    On disk, `<userData>/query-history/index.bin` and per-entry `<userData>/query-history/entries/<id>.bin` (`0700`
+    dirs, `0600` files, atomic writes) are `node:zlib` gzip-compressed (bounded `maxOutputLength` on read) and
+    AES-256-GCM encrypted with a fresh 12-byte random IV per write and AAD binding `(version, id)`. Before storing
+    `sqlText` or deriving previews, `redactCredentialDdl` (`src/shared/query-history.ts`) redacts sensitive string
+    literals in credential-bearing DDL to `'***REDACTED***'`. Retention enforces both `maxEntries` (`100`–`5,000`)
+    and `maxPayloadBytes` (`16`–`256` MiB) by evicting oldest unpinned entries and removing orphaned `.bin` files;
+    strict UUID `entryId` validation prevents path traversal.
 - **Drag-and-drop boundary.** Preload reads dropped paths from trusted drop events (`varia:files-dropped`, never on
   `window.varia`), and main validates each dropped path (`validateDroppedPath`, `src/main/launch-files.ts`) before
   opening: on Windows only local drive paths without UNC, device/NT prefixes, drive-relative paths or NTFS alternate

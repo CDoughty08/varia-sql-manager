@@ -31,6 +31,15 @@ import { agentCounterValuesResultSchema, agentCounterValuesSchema } from '../sha
 import { agentErrorLogsResultSchema, agentErrorLogsSchema } from '../shared/agent/error-log.ts'
 import { languageParseResultSchema, languageParseSchema } from '../shared/agent/parse.ts'
 import { languageCloseSchema, languageRequestSchema, languageCompleteRequestSchema, languageHoverRequestSchema, languageDiagnosticsRequestSchema, languageCompletionsSchema, languageHoverSchema, languageStatusSchema, languageRefreshRequestSchema, languageRefreshResultSchema, languageDiagnosticResultSchema, languageDefinitionSchema } from '../shared/language-service'
+export {
+  queryHistoryClearSchema,
+  queryHistoryDeleteSchema,
+  queryHistoryEntryIdSchema,
+  queryHistoryGetSchema,
+  queryHistoryListSchema,
+  queryHistoryRecordSchema,
+  queryHistoryTogglePinSchema
+} from '../shared/query-history'
 
 // Identifiers are used verbatim by the backend, so they are never trimmed here (a database may be named ' x').
 const name = z.string().min(1).max(128).refine(value => value.trim().length > 0)

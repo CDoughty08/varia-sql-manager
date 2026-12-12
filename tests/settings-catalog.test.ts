@@ -25,6 +25,7 @@ const expectedTree = [
   '  Object Explorer (environment.objectExplorer)',
   '  Network (environment.network)',
   '  Connections (environment.connections)',
+  '  Query History (environment.queryHistory)',
   'Text Editor',
   '  General (textEditor.general)',
   '  Editor Tab and Status Bar (textEditor.editorTabAndStatusBar)',

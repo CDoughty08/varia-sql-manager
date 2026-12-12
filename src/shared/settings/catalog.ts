@@ -15,6 +15,7 @@ import { liveDataSettings } from './live-data'
 import { objectExplorerSettings, scriptingSettingPrefix } from './object-explorer'
 import { settingPages as pages } from './pages'
 import { queryExecutionSettings } from './query-execution'
+import { queryHistorySettings } from './query-history'
 import { queryResultsSettings } from './query-results'
 import { safetySettings } from './safety'
 import { statusBarSettings } from './status-bar'
@@ -29,6 +30,7 @@ export type { SettingDef, SettingPage } from './types'
 /** One import and one entry a line: each area belongs to the PR that owns it. */
 const settingAreas = [
   environmentSettings,
+  queryHistorySettings,
   connectionSettings,
   documentSettings,
   textEditorSettings,

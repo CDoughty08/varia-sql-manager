@@ -8,6 +8,7 @@ import type { ProviderId } from '../../../shared/providers'
 import { cancelNotesText, sessionCloseNoteText, sessionPromptLimits, type SessionAction, type SessionCloseNote, type SessionJob, type SessionLocationSwitch, type SessionPlanEntry } from '../../../shared/sessions'
 import { defaultSettings, type SettingsValues } from '../../../shared/settings/catalog'
 import type { ClassifiedStatement } from '../../../shared/safety/guardrails'
+import type { QueryHistoryRecordInput } from '../../../shared/query-history'
 import { EventBus } from '../core/events'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
@@ -266,6 +267,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
   notifyJobs?: (text: string, jobIds: readonly string[]) => void
   /** BigQuery: the dry-run estimate in bytes of exactly `sql` (BigQueryCostService), kept with a run for the job prompt. */
   estimateOf?: (tabId: string, sql: string) => number | undefined
+  /** Optional hook called after each completed/failed/cancelled SQL execution to record local query history. */
+  onQueryRecorded?: (record: QueryHistoryRecordInput) => void
   constructor(private documents: DocumentService, private api: QueryApi, private getConnection: (id: string) => QueryConnection | undefined, private events: EventBus,
     private results: MultiResultsSink, private now: () => number = () => Date.now(), private wait: (ms: number) => Promise<void> = ms => new Promise(resolve => { setTimeout(resolve, ms) }),
     private settings: () => SettingsValues = () => defaultSettings, private retainedPlans?: RetainedPlansService) {
@@ -1118,8 +1121,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     this.sources.set(tabId, { queryId, revision })
     const connectionIds = resolvedTargets.map(target => target.connectionId)
     const initialTargets = initialMultiTargetStates(identities)
+    const multiStartedAt = this.now()
     this.update(tabId, {
-      running: { queryId, connectionId: connectionIds[0]!, connectionIds, multi: true, mode: request.mode, startedAt: this.now() },
+      running: { queryId, connectionId: connectionIds[0]!, connectionIds, multi: true, mode: request.mode, startedAt: multiStartedAt },
       multiTargets: initialTargets
     })
 
@@ -1194,6 +1198,85 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       else if (readOnlyTarget) this.setReadOnlyBlocked(tabId, [], readOnlyTarget.error?.message ?? 'Blocked in Read-Only mode.')
     }
     this.events.emit({ type: 'query.finished', tabId, queryId, error })
+    if (this.onQueryRecorded) {
+      const durationMs = Math.max(0, this.now() - multiStartedAt)
+      const resultSetsById = new Map((multiSummary?.resultSets ?? []).map(set => [set.resultId, set]))
+      const summarizeSubset = (subset: readonly MultiTargetIdentity[]) => {
+        const keys = new Set(subset.map(target => target.targetKey))
+        const liveSubset = finalTargets.filter(target => keys.has(target.targetKey))
+        const outcomeSubset = (multiSummary?.targets ?? []).filter(target => keys.has(target.targetKey))
+        const cancelled = code === 'CANCELLED' || liveSubset.some(target => target.phase === 'cancelled')
+        const failed = !!error || liveSubset.some(target => target.phase === 'failed')
+        const status = cancelled ? 'cancelled' as const : failed ? 'failed' as const : 'succeeded' as const
+        const subsetErr = error ?? liveSubset.find(target => target.errorMessage)?.errorMessage ?? outcomeSubset.find(target => target.error?.message)?.error?.message
+        let rowSum = 0
+        let hasRows = false
+        let bytesSum = 0
+        let hasBytes = false
+        for (const outcome of outcomeSubset) {
+          if (outcome.resultSetIds.length) {
+            for (const rid of outcome.resultSetIds) {
+              const set = resultSetsById.get(rid)
+              if (set) { rowSum += set.rowsRead; hasRows = true }
+            }
+          } else if (outcome.rowsAffected >= 0) {
+            rowSum += outcome.rowsAffected
+            hasRows = true
+          }
+          const bytes = outcome.bytesProcessed ?? outcome.job?.bytesProcessed
+          if (bytes !== undefined) { bytesSum += bytes; hasBytes = true }
+        }
+        return {
+          status,
+          ...subsetErr ? { errorSummary: subsetErr } : {},
+          ...hasRows ? { rowCount: rowSum } : {},
+          ...hasBytes ? { bytesProcessed: bytesSum } : {}
+        }
+      }
+      if (payload.scripts) {
+        const sqlTargets = identities.filter(t => t.provider === 'sqlserver')
+        const bqTargets = identities.filter(t => t.provider === 'bigquery')
+        if (payload.scripts.sqlserver.trim() && sqlTargets.length) {
+          const stats = summarizeSubset(sqlTargets)
+          this.onQueryRecorded({
+            sqlText: payload.scripts.sqlserver,
+            dialect: 'sqlserver',
+            server: sqlTargets.length === 1 ? sqlTargets[0]!.label : `${sqlTargets[0]!.label} (+${sqlTargets.length - 1})`,
+            ...sqlTargets[0]?.database ? { database: sqlTargets[0].database } : {},
+            ...sqlTargets[0]?.environment ? { environment: sqlTargets[0].environment } : {},
+            durationMs,
+            executedAt: multiStartedAt,
+            ...stats
+          })
+        }
+        if (payload.scripts.bigquery.trim() && bqTargets.length) {
+          const stats = summarizeSubset(bqTargets)
+          this.onQueryRecorded({
+            sqlText: payload.scripts.bigquery,
+            dialect: 'bigquery',
+            server: bqTargets.length === 1 ? bqTargets[0]!.label : `${bqTargets[0]!.label} (+${bqTargets.length - 1})`,
+            ...bqTargets[0]?.database ? { database: bqTargets[0].database } : {},
+            ...bqTargets[0]?.environment ? { environment: bqTargets[0].environment } : {},
+            durationMs,
+            executedAt: multiStartedAt,
+            ...stats
+          })
+        }
+      } else if (payload.sql?.trim() && identities.length) {
+        const dialect = identities[0]!.provider === 'bigquery' ? 'bigquery' : 'sqlserver'
+        const stats = summarizeSubset(identities)
+        this.onQueryRecorded({
+          sqlText: payload.sql,
+          dialect,
+          server: identities.length === 1 ? identities[0]!.label : `${identities[0]!.label} (+${identities.length - 1})`,
+          ...identities[0]?.database ? { database: identities[0].database } : {},
+          ...identities[0]?.environment ? { environment: identities[0].environment } : {},
+          durationMs,
+          executedAt: multiStartedAt,
+          ...stats
+        })
+      }
+    }
   }
   /** Runs the active query, or the query `tabId` names. `preview`: a BigQuery tab's Preview Rows, read with tabledata.list
    *  (free, no job, so no cost prompt) instead of running the text, which is the SELECT it stands for. `rerunOf`: the
@@ -1332,7 +1415,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     // A re-attached job has run since it was created, which the job prompt names.
     this.clearTxnWarningTimer(tabId)
     const previousTxn = before?.transaction?.connectionId === connection.id ? { ...before.transaction, actionError: undefined } : undefined
-    this.update(tabId, { running: { queryId, connectionId: connection.id, startedAt: attach ? Math.min(this.now(), attach.createdAt) : this.now(), ...attach ? { kind: 'attach' as const, jobId: attach.jobId, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} }, session: previous, ...previousBigQuery ? { bigQuerySession: previousBigQuery } : {}, ...previousTxn ? { transaction: previousTxn } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {} })
+    const runStartedAt = attach ? Math.min(this.now(), attach.createdAt) : this.now()
+    this.update(tabId, { running: { queryId, connectionId: connection.id, startedAt: runStartedAt, ...attach ? { kind: 'attach' as const, jobId: attach.jobId, ...attach.state === 'running' ? {} : { finished: true as const } } : preview ? { kind: 'preview' as const } : {} }, session: previous, ...previousBigQuery ? { bigQuerySession: previousBigQuery } : {}, ...previousTxn ? { transaction: previousTxn } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...held?.length ? { jobs: held } : {} })
     // The text's version and scope as sent, read before the gate: an edit while it waits must not make the run's error
     // locations point into the edited text.
     const revision = this.documents.revision(tabId), sqlScope = sql === this.documents.getModel(tabId)?.getValue() ? 'document' as const : 'selection' as const
@@ -1384,6 +1468,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const planContext = this.retainedPlans && !attach ? this.planContext(tabId, queryId, sql, startLine, this.now(), undefined, sqlScope) : undefined
     if (sqlServerOnly.includeClientStatistics) this.statistics.begin(tabId, queryId, connection.id, document.database, !!(document.includeActualPlan || document.includeLivePlan), connection.server, !!document.includeLivePlan)
     let summary: QueryResult | undefined, error: string | undefined, code: ErrorCode | undefined
+    // M7: Measure execution start strictly AFTER safetyGate and costGate complete (excluding user prompt dwell time).
+    const execStartedAt = this.now()
     try {
       // The options are read once, so the Results view's discard notice and cell-cap labels describe what this run was asked.
       const options = this.executionOptions(connection)
@@ -1555,6 +1641,33 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     }
     if (jobs.length) this.reattach()
     this.events.emit({ type: 'query.finished', tabId, queryId, summary, error })
+    if (this.onQueryRecorded && !attach && !preview && sql.trim() && summary?.status !== 'superseded') {
+      const status = summary?.status === 'cancelled' || summary?.status === 'detached' || code === 'CANCELLED'
+        ? 'cancelled'
+        : summary?.status === 'failed' || !!error
+          ? 'failed'
+          : 'succeeded'
+      const durationMs = summary?.elapsedMs ?? Math.max(0, this.now() - execStartedAt)
+      const rowCount = summary?.resultSets?.length
+        ? summary.resultSets.reduce((sum, set) => sum + set.rowsRead, 0)
+        : undefined
+      const bytesProcessed = summary?.job?.bytesProcessed
+      const errorSummary = summary?.status === 'failed' ? summary.error?.message : error
+      const db = summary?.database ?? document.database
+      this.onQueryRecorded({
+        sqlText: sql,
+        dialect: bigQuery ? 'bigquery' : 'sqlserver',
+        server: connection.displayName || connection.server,
+        ...db ? { database: db } : {},
+        ...connection.environment ? { environment: connection.environment } : {},
+        status,
+        durationMs,
+        ...rowCount !== undefined ? { rowCount } : {},
+        ...bytesProcessed !== undefined ? { bytesProcessed } : {},
+        ...errorSummary ? { errorSummary } : {},
+        executedAt: execStartedAt
+      })
+    }
   }
   /** Whether Close Results may ask about the tab's run: a BigQuery job it runs or follows (not an estimate, cost prompt, or multi-target run). */
   canCloseRunningJob(tabId: string): boolean {
