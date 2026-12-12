@@ -259,31 +259,142 @@ function isStmtBoundary(sql: string, token: ScanToken | undefined): boolean {
 }
 
 function unwrapStringLiteral(literal: string): { readonly open: string; readonly body: string; readonly close: string } | undefined {
-  const tripleMatch = /^([nNrRbB]?['"]{3})([\s\S]*)(['"]{3})$/.exec(literal)
-  if (tripleMatch && tripleMatch[1]!.slice(-3) === tripleMatch[3]) {
-    return { open: tripleMatch[1]!, body: tripleMatch[2]!, close: tripleMatch[3]! }
+  let prefixLen = 0
+  if (literal.length >= 2) {
+    const first = literal[0]!
+    if ((first === 'N' || first === 'n' || first === 'R' || first === 'r' || first === 'B' || first === 'b')
+      && (literal[1] === '\'' || literal[1] === '"')) {
+      prefixLen = 1
+    }
   }
-  const singleMatch = /^([nNrRbB]?')([\s\S]*)(')$/.exec(literal)
-  if (singleMatch) return { open: singleMatch[1]!, body: singleMatch[2]!, close: singleMatch[3]! }
-  const doubleMatch = /^([rRbB]?")([\s\S]*)(")$/.exec(literal)
-  if (doubleMatch) return { open: doubleMatch[1]!, body: doubleMatch[2]!, close: doubleMatch[3]! }
+  const rest = literal.slice(prefixLen)
+  if (rest.length >= 6) {
+    const q3 = rest.slice(0, 3)
+    if ((q3 === '\'\'\'' || q3 === '"""') && rest.endsWith(q3)) {
+      return { open: literal.slice(0, prefixLen + 3), body: rest.slice(3, -3), close: q3 }
+    }
+  }
+  if (rest.length >= 2) {
+    const q1 = rest[0]!
+    if ((q1 === '\'' || q1 === '"') && rest.endsWith(q1)) {
+      return { open: literal.slice(0, prefixLen + 1), body: rest.slice(1, -1), close: q1 }
+    }
+  }
   return undefined
+}
+
+function scanConnectionValueEnd(body: string, start: number, singleQuotedTsql: boolean): number {
+  const len = body.length
+  if (start >= len) return start
+  const ch = body[start]!
+  if (ch === '{') {
+    let i = start + 1
+    while (i < len) {
+      if (body[i] === '}') {
+        if (body[i + 1] === '}') { i += 2; continue }
+        i++
+        while (i < len && body[i] !== ';') i++
+        return i
+      }
+      i++
+    }
+    return len
+  }
+  if (ch === '"') {
+    let i = start + 1
+    while (i < len) {
+      if (body[i] === '\\' && i + 1 < len) { i += 2; continue }
+      if (body[i] === '"') {
+        if (body[i + 1] === '"') { i += 2; continue }
+        i++
+        while (i < len && body[i] !== ';') i++
+        return i
+      }
+      i++
+    }
+    let fallback = start
+    while (fallback < len && body[fallback] !== ';') fallback++
+    return fallback
+  }
+  if (singleQuotedTsql && ch === '\'' && body[start + 1] === '\'') {
+    let i = start + 2
+    while (i < len) {
+      if (body[i] === '\'' && body[i + 1] === '\'') {
+        if (body[i + 2] === '\'' && body[i + 3] === '\'') { i += 4; continue }
+        i += 2
+        while (i < len && body[i] !== ';') i++
+        return i
+      }
+      i++
+    }
+    let fallback = start
+    while (fallback < len && body[fallback] !== ';') fallback++
+    return fallback
+  }
+  if (!singleQuotedTsql && ch === '\'') {
+    let i = start + 1
+    while (i < len) {
+      if (body[i] === '\\' && i + 1 < len) { i += 2; continue }
+      if (body[i] === '\'') {
+        if (body[i + 1] === '\'') { i += 2; continue }
+        i++
+        while (i < len && body[i] !== ';') i++
+        return i
+      }
+      i++
+    }
+    let fallback = start
+    while (fallback < len && body[fallback] !== ';') fallback++
+    return fallback
+  }
+  let i = start
+  while (i < len && body[i] !== ';') i++
+  return i
+}
+
+/** Linear-time O(n) connection-string scanner that redacts `Password=` / `Pwd=` values without ReDoS-prone regexes. */
+function scrubConnectionStringBody(body: string, singleQuotedTsql: boolean): { readonly text: string; readonly changed: boolean } {
+  const len = body.length
+  let pos = 0
+  let changed = false
+  const parts: string[] = []
+  while (pos < len) {
+    const segStart = pos
+    while (pos < len && body[pos] !== '=' && body[pos] !== ';') pos++
+    if (pos >= len || body[pos] === ';') {
+      if (pos < len && body[pos] === ';') pos++
+      parts.push(body.slice(segStart, pos))
+      continue
+    }
+    const key = body.slice(segStart, pos).trim().toUpperCase()
+    pos++ // skip '='
+    while (pos < len && (body[pos] === ' ' || body[pos] === '\t')) pos++
+    const valStart = pos
+    const valEnd = scanConnectionValueEnd(body, valStart, singleQuotedTsql)
+    if ((key === 'PASSWORD' || key === 'PWD') && valEnd > valStart) {
+      parts.push(body.slice(segStart, valStart))
+      parts.push('***REDACTED***')
+      changed = true
+    } else {
+      parts.push(body.slice(segStart, valEnd))
+    }
+    pos = valEnd
+    if (pos < len && body[pos] === ';') {
+      parts.push(';')
+      pos++
+    }
+  }
+  return { text: changed ? parts.join('') : body, changed }
 }
 
 /** Scrubs `Password=...` / `Pwd=...` segments inside a connection-string literal without touching surrounding keys. */
 function scrubConnectionStringLiteral(literal: string): string | undefined {
   const unwrapped = unwrapStringLiteral(literal)
   const target = unwrapped ? unwrapped.body : literal
-  const pattern = unwrapped?.close === '"'
-    ? /(\b(?:password|pwd)\s*=\s*)(?:\{(?:}}|[^}])*}|'(?:''|\\.|[^'\\])*'|"(?:""|\\.|[^"\\])*"|[^;]+)/gi
-    : /(\b(?:password|pwd)\s*=\s*)(?:\{(?:}}|[^}])*}|"(?:""|\\.|[^"\\])*"|''(?:''''|(?!'')[\s\S])*''|[^;]+)/gi
-  let changed = false
-  const scrubbed = target.replace(pattern, (_match, prefix: string) => {
-    changed = true
-    return `${prefix}***REDACTED***`
-  })
+  const singleQuotedTsql = unwrapped ? unwrapped.close.startsWith('\'') : true
+  const { text, changed } = scrubConnectionStringBody(target, singleQuotedTsql)
   if (!changed) return undefined
-  return unwrapped ? `${unwrapped.open}${scrubbed}${unwrapped.close}` : scrubbed
+  return unwrapped ? `${unwrapped.open}${text}${unwrapped.close}` : text
 }
 
 /**
