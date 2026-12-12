@@ -526,7 +526,29 @@ export class ResultClient implements Disposable {
         this.usable(state)
         if (parts.length < 1 || parts.length > wire.selectionStats.maxParts)
           throw new ResultError('INVALID_PARAMS', 'Selection summary requires 1 to 64 selection parts.')
-        const columns = state.columns.map(column => ({ dataType: column.dataType, ...(column.sortKind === undefined ? {} : { sortKind: column.sortKind }), ...(column.role === undefined ? {} : { role: column.role }) }))
+        if (o.maxScanCells !== undefined && (!Number.isSafeInteger(o.maxScanCells) || o.maxScanCells < 1 || o.maxScanCells > wire.selectionStats.maxScanCells))
+          throw new ResultError('INVALID_PARAMS', 'Selection scan cap is out of range.')
+        const validRanges = (ranges: readonly (readonly [number, number])[], max: number): boolean => {
+          if (ranges.length < 1 || ranges.length > wire.selectionStats.maxParts) return false
+          let prev = -1
+          for (const [first, last] of ranges) {
+            if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || first < 0 || first > last || last > max || first <= prev) return false
+            prev = last
+          }
+          return true
+        }
+        const maxCol = Math.min(state.columns.length - 1, wire.page.maxColumns - 1)
+        if (maxCol < 0) return { cells: 0, scannedCells: 0, nonNull: 0, distinct: 0, distinctExact: true, numericCount: 0, partial: false }
+        for (const part of parts) {
+          if (!validRanges(part.rows, Number.MAX_SAFE_INTEGER) || !validRanges(part.columns, maxCol))
+            throw new ResultError('INVALID_PARAMS', 'Selection parts must hold valid ascending, disjoint ranges.')
+        }
+        const columns = state.columns.map(column => ({
+          dataType: column.dataType,
+          ...(column.collation === undefined ? {} : { collation: column.collation }),
+          ...(column.sortKind === undefined ? {} : { sortKind: column.sortKind }),
+          ...(column.role === undefined ? {} : { role: column.role })
+        }))
         const response = await this.request(id => ({
           type: 'selectionStats', id, key: state.key, columns, rowsAvailable: state.snapshot.rowsAvailable, parts,
           ...(o.transposed ? { transposed: true } : {}),

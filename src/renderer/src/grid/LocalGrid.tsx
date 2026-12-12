@@ -335,7 +335,7 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     // An empty table says so in the surface's words under the header, keeping headers, funnels and the grid's menu live.
     empty={rows === 0 ? filters.size > 0 ? localGridText.noneMatch : empty ?? 'No rows.' : undefined}
     strip={strip}
-    summary={showSummary ? <SelectionSummaryBar state={localSummary} /> : undefined} />
+    summary={showSummary ? <SelectionSummaryBar state={localSummary} label={label} /> : undefined} />
 }
 
 export const localGridText = { noneMatch: 'No rows match the column filters. Clear Filters from the grid\'s menu shows them all again.' } as const

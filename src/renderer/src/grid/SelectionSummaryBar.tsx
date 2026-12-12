@@ -61,7 +61,7 @@ function buildMetrics(stats: ResultsSelectionStatsResult): MetricChip[] {
   return chips
 }
 
-const SelectionSummaryBar = memo(function SelectionSummaryBar({ state }: { readonly state: SelectionSummaryState }) {
+const SelectionSummaryBar = memo(function SelectionSummaryBar({ state, label }: { readonly state: SelectionSummaryState; readonly label?: string }) {
   const { notifications } = useWorkbench()
   const [copiedId, setCopiedId] = useState<string | undefined>(undefined)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -98,7 +98,7 @@ const SelectionSummaryBar = memo(function SelectionSummaryBar({ state }: { reado
   const metrics = shownStats ? buildMetrics(shownStats) : undefined
 
   return (
-    <div className="rg-selection-bar" role="region" aria-label="Selection summary" data-state={state.kind}>
+    <div className="rg-selection-bar" role="region" aria-label={label ? `Selection summary for ${label}` : 'Selection summary'} data-state={state.kind}>
       {state.kind === 'idle' && <span className="rg-selection-hint">Select cells for summary</span>}
       {state.kind === 'windowed' && <span className="rg-selection-badge" data-tone="windowed" title="Selection spans uncached rows in a windowed BigQuery result. Load into memory for full summary.">Windowed</span>}
       {state.kind === 'error' && <span className="rg-selection-hint" title={state.message}>Summary unavailable</span>}

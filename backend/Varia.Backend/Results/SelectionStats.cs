@@ -38,32 +38,9 @@ internal static class SelectionStats
 
     private static BigInteger Pow10(int exp) => exp < TenPow.Length ? TenPow[exp] : BigInteger.Pow(10, exp);
 
-    /// <summary>Base working memory reserved upfront before entering <see cref="Compute"/>.</summary>
-    public static long WorkingBytes(long totalRows, CopyPartArgs[] parts, bool hasView, int maxScanCells)
-    {
-        var estimatedCells = Math.Min(EstimateCells(totalRows, parts), maxScanCells);
-        var distinct = 24L * Math.Min(estimatedCells, ExactDistinct) + (estimatedCells > ExactDistinct ? Registers : 0);
-        var viewMap = hasView ? Math.Min(totalRows, maxScanCells) * 12L : 0L;
-        return distinct + viewMap + 8_192;
-    }
-
-    private static long EstimateCells(long totalRows, CopyPartArgs[] parts)
-    {
-        long sum = 0;
-        foreach (var part in parts)
-        {
-            long r = 0;
-            foreach (var rr in part.Rows)
-                if (rr.Length == 2 && rr[0] <= rr[1] && rr[0] < totalRows)
-                    r += Math.Min(rr[1], totalRows - 1) - rr[0] + 1;
-            long c = 0;
-            foreach (var cr in part.Columns)
-                if (cr.Length == 2 && cr[0] <= cr[1])
-                    c += cr[1] - cr[0] + 1;
-            sum = Math.Min(DefaultMaxScanCells * 2L, sum + r * c);
-        }
-        return sum;
-    }
+    /// <summary>Base fixed working memory reserved upfront before entering <see cref="Compute"/>; per-cell distinct
+    /// and view mapping buffers are reserved once via <paramref name="reserve"/> inside <see cref="Compute"/>.</summary>
+    public static long WorkingBytes(int partsCount) => 8_192 + partsCount * 128L;
 
     public static ResultsSelectionStatsResult Compute(
         ResultSetBuffer set,
@@ -135,7 +112,7 @@ internal static class SelectionStats
             var wire = set.Wires[c];
             if (wire == WireKind.Binary || ResultTextWriter.Hidden(col)) continue;
             numKinds[c] = ClassifyNumeric(col);
-            isText[c] = ViewSorter.IsText(col);
+            isText[c] = ViewSorter.IsText(col) || (col.SortKind is null && ColumnTypes.SortKindOf(col.DataType) is ColumnTypes.Text or ColumnTypes.Json);
         }
 
         using var rooms = PageRooms.Over(pages, colCount, () => new SelectionStatsTooLargeException());
@@ -459,20 +436,36 @@ internal static class SelectionStats
                 AddDistinct(HashCanonicalDecimal(val, scale));
                 return;
             }
-            if (numKind == NumericKind.Float && (view.TryExact(col, row, out var d) || double.TryParse(span, NumberStyles.Float, CultureInfo.InvariantCulture, out d)))
+            if (numKind == NumericKind.Float)
             {
-                if (double.IsFinite(d))
+                if (view.TryExact(col, row, out var d))
+                {
+                    if (double.IsFinite(d))
+                    {
+                        NumericCount++;
+                        AddFloat(d);
+                        AddDistinct(HashCanonicalDouble(d));
+                    }
+                    else
+                    {
+                        NonFinite++;
+                        AddDistinct(HashNonFinite(double.IsNaN(d) ? (byte)0 : double.IsPositiveInfinity(d) ? (byte)1 : (byte)2));
+                    }
+                    return;
+                }
+                if (TryParseNonFinite(span, out var nfToken))
+                {
+                    NonFinite++;
+                    AddDistinct(HashNonFinite(nfToken));
+                    return;
+                }
+                if (double.TryParse(span, NumberStyles.Float, CultureInfo.InvariantCulture, out d) && double.IsFinite(d))
                 {
                     NumericCount++;
                     AddFloat(d);
                     AddDistinct(HashCanonicalDouble(d));
+                    return;
                 }
-                else
-                {
-                    NonFinite++;
-                    AddDistinct(HashBounded(wire: 0, span, trimTrailingSpaces: false));
-                }
-                return;
             }
 
             AddDistinct(HashBounded(wire: 0, span, trimTrailingSpaces: textCol));
@@ -714,6 +707,49 @@ internal static class SelectionStats
         var rounded = Math.Round(d, 6, MidpointRounding.AwayFromZero);
         if (rounded == 0) return "0";
         return rounded.ToString("0.######", CultureInfo.InvariantCulture);
+    }
+
+    private static bool TryParseNonFinite(ReadOnlySpan<byte> bytes, out byte token)
+    {
+        var i = 0;
+        while (i < bytes.Length && bytes[i] == (byte)' ') i++;
+        var end = bytes.Length;
+        while (end > i && bytes[end - 1] == (byte)' ') end--;
+        var trimmed = bytes[i..end];
+        if (EqualsAsciiIgnoreCase(trimmed, "nan"u8)) { token = 0; return true; }
+        if (EqualsAsciiIgnoreCase(trimmed, "infinity"u8) || EqualsAsciiIgnoreCase(trimmed, "+infinity"u8)
+            || EqualsAsciiIgnoreCase(trimmed, "inf"u8) || EqualsAsciiIgnoreCase(trimmed, "+inf"u8))
+        {
+            token = 1;
+            return true;
+        }
+        if (EqualsAsciiIgnoreCase(trimmed, "-infinity"u8) || EqualsAsciiIgnoreCase(trimmed, "-inf"u8))
+        {
+            token = 2;
+            return true;
+        }
+        token = 0;
+        return false;
+    }
+
+    private static bool EqualsAsciiIgnoreCase(ReadOnlySpan<byte> left, ReadOnlySpan<byte> asciiLower)
+    {
+        if (left.Length != asciiLower.Length) return false;
+        for (var i = 0; i < left.Length; i++)
+        {
+            var b = left[i];
+            if (b is >= (byte)'A' and <= (byte)'Z') b = (byte)(b + 32);
+            if (b != asciiLower[i]) return false;
+        }
+        return true;
+    }
+
+    private static ulong HashNonFinite(byte token)
+    {
+        var text = token switch { 0 => "#NaN"u8, 1 => "#Infinity"u8, _ => "#-Infinity"u8 };
+        var hash = 14695981039346656037UL;
+        foreach (var b in text) hash = (hash ^ b) * 1099511628211UL;
+        return Mix(hash);
     }
 
     private static ulong HashCanonicalDecimal(BigInteger value, int scale)

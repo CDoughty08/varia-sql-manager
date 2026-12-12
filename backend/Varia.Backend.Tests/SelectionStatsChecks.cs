@@ -15,7 +15,7 @@ internal static class SelectionStatsChecks
     private static ResultSetBuffer Fill(ResultStore store, ResultColumn[] columns, IEnumerable<object?[]> rows)
     {
         var wires = columns.Select(column => column.Wire == "binary" ? WireKind.Binary : WireKind.Text).ToArray();
-        var set = store.Open(store.BeginQuery("selstats-" + columns[0].Name), 0, 1, 1, "rows", columns, wires)
+        var set = store.Open(store.BeginQuery("selstats-" + Guid.NewGuid().ToString("N")), 0, 1, 1, "rows", columns, wires)
             ?? throw new InvalidOperationException("The result set was not kept.");
         foreach (var row in rows)
         {
@@ -90,7 +90,7 @@ internal static class SelectionStatsChecks
         ResultColumn[] cols =
         [
             new("a", "int", "text"),
-            new("b", "nvarchar", "text", Collation: CaseInsensitive),
+            new("b", "varchar(20)", "text"),
             new("mark", "nvarchar(1)", "text", Role: "mark"),
             new("tone", "nvarchar(50)", "text", Role: "tone")
         ];
@@ -132,6 +132,13 @@ internal static class SelectionStatsChecks
         check(res.Cells == 6 && res.NonNull == 5 && res.NumericCount == 2 && res.NonFinite == 3
             && res.Sum == "4" && res.Avg == "2" && res.Min == "1.5" && res.Max == "2.5" && res.Distinct == 5,
             "float NaN/±Inf excluded from Sum/Avg/Min/Max while counted in NonNull/NonFinite/Distinct");
+
+        // Case-insensitive INF / +inf / -inf / nan aliases normalize identically to TS fast path
+        var aliasSet = Fill(store, [new("f", "float", "text")], [["INF"], ["infinity"], ["+inf"], ["-INF"], ["nan"], ["NaN"], ["2.5"]]);
+        var aliasRes = SelectionStats.Compute(aliasSet, aliasSet.SealedSnapshot(), null,
+            [new CopyPartArgs([[0, 6]], [[0, 0]])], false, SelectionStats.DefaultMaxScanCells, _ => true, CancellationToken.None);
+        check(aliasRes.NumericCount == 1 && aliasRes.NonFinite == 6 && aliasRes.Sum == "2.5" && aliasRes.Distinct == 4,
+            "case-insensitive NaN/±INF tokens normalize identically across float spellings: distinct=" + aliasRes.Distinct + " nf=" + aliasRes.NonFinite);
 
         // Non-numeric column only: Sum/Avg/Min/Max omitted
         var txtRes = SelectionStats.Compute(set, set.SealedSnapshot(), null,

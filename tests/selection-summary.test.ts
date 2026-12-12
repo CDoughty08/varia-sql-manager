@@ -14,7 +14,7 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { NotificationService } from '../src/renderer/src/core/notifications'
 import { LocalGrid } from '../src/renderer/src/grid/LocalGrid'
 import SelectionSummaryBar, { formatSelectionNumericDisplay } from '../src/renderer/src/grid/SelectionSummaryBar'
-import { buildSelectionPlan, SelectionStatsAccumulator } from '../src/renderer/src/results/selection-stats-math'
+import { buildSelectionPlan, isSelectionTextColumn, SelectionStatsAccumulator } from '../src/renderer/src/results/selection-stats-math'
 import { ResultsWorkerCore } from '../src/renderer/src/results/worker-core'
 import type { WorkerResponse } from '../src/renderer/src/results/worker-protocol'
 import { workbenchFixture } from './fixtures/workbench'
@@ -156,6 +156,39 @@ describe('Selection summary fast path & math parity', () => {
     const plan = buildSelectionPlan([{ rows: [[0, 10_000]], columns: [[0, 1]] }], 10_000, [{ role: undefined }, { role: undefined }], true)
     expect(plan.totalCells).toBe(wire.transpose.maxRows * 2)
   })
+
+  it('matches backend parity for case-insensitive NaN/±INF tokens and inferred text columns', () => {
+    // Infer text columns from dataType when sortKind is omitted (same as backend ColumnTypes.SortKindOf)
+    expect(isSelectionTextColumn({ dataType: 'varchar(20)' })).toBe(true)
+    expect(isSelectionTextColumn({ dataType: 'nvarchar(max)' })).toBe(true)
+    expect(isSelectionTextColumn({ dataType: 'int' })).toBe(false)
+
+    // Case-insensitive NaN / INF / +inf / -inf / Infinity / -Infinity normalize identically in fast path
+    const columns: ResultColumn[] = [
+      { name: 'f', dataType: 'float', wire: 'text', nullable: true },
+      { name: 's', dataType: 'varchar(20)', wire: 'text', nullable: true }
+    ]
+    const rows: PageCell[][] = [
+      ['INF', 'abc  '],
+      ['infinity', 'abc'],
+      ['+inf', 'def'],
+      ['-INF', 'def'],
+      ['nan', 'abc'],
+      ['NaN', 'ghi'],
+      ['2.5', 'jkl']
+    ]
+    const { core, posted, key } = workerWithCachedPages(12, ['text', 'text'], [{ firstRow: 0, rows }])
+    core.handle({
+      type: 'selectionStats', id: 20, key, columns, rowsAvailable: 7,
+      parts: [{ rows: [[0, 6]], columns: [[0, 1]] }]
+    })
+    const res = (posted.find(m => m.type === 'selectionStats' && m.id === 20) as Extract<WorkerResponse, { type: 'selectionStats' }>).result
+    expect(res.numericCount).toBe(1)
+    expect(res.nonFinite).toBe(6)
+    expect(res.sum).toBe('2.5')
+    // Float distinct: +Inf (INF/infinity/+inf), -Inf (-INF), NaN (nan/NaN), 2.5 => 4; Text distinct: abc (trailing spaces trimmed), def, ghi, jkl => 4 => total 8
+    expect(res.distinct).toBe(8)
+  })
 })
 
 describe('SelectionSummaryBar UI & LocalGrid integration', () => {
@@ -165,13 +198,14 @@ describe('SelectionSummaryBar UI & LocalGrid integration', () => {
     const writeClipboardText = vi.fn(async () => ({ ok: true as const, value: undefined }))
     ;(window as unknown as { varia: { writeClipboardText: typeof writeClipboardText } }).varia = { writeClipboardText }
 
-    // Idle state (<= 1 cell)
+    // Idle state (<= 1 cell) + grid-qualified aria-label
     const idleMarkup = renderToStaticMarkup(createElement(WorkbenchProvider, {
       workbench,
-      children: createElement(SelectionSummaryBar, { state: { kind: 'idle' } })
+      children: createElement(SelectionSummaryBar, { state: { kind: 'idle' }, label: 'Result 1' })
     }))
     expect(idleMarkup).toContain('rg-selection-bar')
     expect(idleMarkup).toContain('Select cells for summary')
+    expect(idleMarkup).toContain('aria-label="Selection summary for Result 1"')
 
     // Windowed BigQuery state
     const winMarkup = renderToStaticMarkup(createElement(WorkbenchProvider, {

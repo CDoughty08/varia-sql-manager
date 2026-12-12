@@ -8,8 +8,8 @@ const sum = (values: readonly number[]) => values.reduce((total, value) => total
 
 describe('stacked result sets', () => {
   it('give one set the whole pane and split it equally between several, within 1 px', () => {
-    // The caption, the header, four rows, the scroll bar and the border.
-    expect(min).toBe(26 + 22 + 80 + 15 + 2)
+    // The caption, the header, four rows, the scroll bar, the selection summary bar and the border.
+    expect(min).toBe(26 + 22 + 80 + 15 + 24 + 2)
     expect(stackLayout(500, 1, undefined, min)).toEqual({ heights: [500], offsets: [0], total: 500 })
     expect(stackLayout(500, 0, undefined, min)).toEqual({ heights: [], offsets: [], total: 0 })
     const three = stackLayout(1000, 3, undefined, min)
@@ -33,10 +33,10 @@ describe('stacked result sets', () => {
     expect(weighted.heights[0]).toBeGreaterThan(400)
   })
   it('size a set that has all its rows to them when they fit its share, and give the rest to the others', () => {
-    // The caption, the header, three rows, the scroll bar and the border; and a set with a strip.
-    expect(contentHeight(3, 15, false)).toBe(26 + 22 + 60 + 15 + 2)
-    expect(contentHeight(3, 15, true)).toBe(26 + 22 + 60 + 15 + 2 + 25)
-    expect(contentHeight(0, 0, false)).toBe(26 + 22 + 2)
+    // The caption, the header, three rows, the scroll bar, the selection summary bar and the border; and a set with a strip.
+    expect(contentHeight(3, 15, false)).toBe(26 + 22 + 60 + 15 + 24 + 2)
+    expect(contentHeight(3, 15, true)).toBe(26 + 22 + 60 + 15 + 24 + 2 + 25)
+    expect(contentHeight(0, 0, false)).toBe(26 + 22 + 24 + 2)
     const small = contentHeight(3, 15, false), large = contentHeight(10_000, 15, false)
     // A 3-row set beside a large one: the small one fits its rows, the large one takes the rest of the pane.
     const pair = stackLayout(1000, 2, undefined, min, { content: [small, large] })
@@ -58,7 +58,7 @@ describe('stacked result sets', () => {
     expect(fits.offsets).toEqual([0, small + 5, small + eight + 10])
     expect(fits.total).toBe(1000)
     const ones = stackLayout(600, 2, undefined, min, { content: [contentHeight(1, 0, false), contentHeight(1, 0, false)] })
-    expect(ones.heights).toEqual([26 + 22 + 20 + 2, 26 + 22 + 20 + 2])
+    expect(ones.heights).toEqual([26 + 22 + 20 + 24 + 2, 26 + 22 + 20 + 24 + 2])
     // A set whose columns fit has no horizontal scroll bar to count.
     expect(contentHeight(3, 0, false)).toBe(contentHeight(3, 15, false) - 15)
     // A set with fewer rows than the minimum is not stretched to it; many small sets scroll at their own heights.
@@ -162,14 +162,16 @@ describe('stacked result sets', () => {
   it('mount the grids in view first, then those within a view above and below, at most 12', () => {
     const layout = stackLayout(600, 1000, undefined, min)
     const step = min + 5
-    // At the top: the 4 grids in view and the 4 that start within one view below.
-    expect(mountedRange(layout, 0, 600)).toEqual([0, 7])
+    // At the top: the 4 grids in view and the 3 that start within one view below.
+    expect(mountedRange(layout, 0, 600)).toEqual([0, 6])
     expect(mountedRange(layout, 0, 600, 3)).toEqual([0, 2])
-    // In view: grids 100–104 (the view is 600 px tall); then alternately below and above.
+    // In view: grids 100–103 (the view is 600 px tall); then alternately below and above (11 within ±1 view; 12 cap with 700 px view).
     const [first, last] = mountedRange(layout, 100 * step, 600)
     expect(first).toBeLessThanOrEqual(100)
-    expect(last).toBeGreaterThanOrEqual(104)
-    expect(last - first + 1).toBe(12)
+    expect(last).toBeGreaterThanOrEqual(103)
+    expect(last - first + 1).toBe(11)
+    const [capFirst, capLast] = mountedRange(layout, 100 * step, 700)
+    expect(capLast - capFirst + 1).toBe(12)
     expect(mountedRange(layout, 999 * step, 600)[1]).toBe(999)
     expect(mountedRange(layout, layout.total, 600)[1]).toBe(999)
     // A few grids: all of them.

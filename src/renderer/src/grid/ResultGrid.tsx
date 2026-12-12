@@ -381,6 +381,7 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
   // has nothing else to say, says it is windowed).
   const loading = useSyncExternalStore(results.subscribe, () => loadingState(results.getSnapshot()[tabId]?.loads?.get(key)))
   const lastSwapsRef = useRef(swaps)
+  const lastResidenceRef = useRef(snapshot.residence)
   useEffect(() => {
     if (lost) {
       clearSummaryPending()
@@ -388,10 +389,12 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
       return
     }
     const swapChanged = swaps !== lastSwapsRef.current
+    const residenceChanged = snapshot.residence !== lastResidenceRef.current
     lastSwapsRef.current = swaps
+    lastResidenceRef.current = snapshot.residence
     const sel = viewRef.current?.currentSelection() ?? selectionRef.current
-    if (sel && (swapChanged || sel.blocks.some(b => b.kind === 'columns' || b.kind === 'all'))) refreshSummary(sel)
-  }, [lost, swaps, shownRows, refreshSummary, clearSummaryPending])
+    if (sel && (swapChanged || residenceChanged || sel.blocks.some(b => b.kind === 'columns' || b.kind === 'all'))) refreshSummary(sel)
+  }, [lost, swaps, shownRows, snapshot.residence, refreshSummary, clearSummaryPending])
   // Load into memory is offered while the projection fits the result memory free, so it follows memory's reports too.
   const loadSubscribe = useCallback((listener: () => void) => {
     const unsubscribe = results.subscribe(listener), memory = resultMemory?.subscribe(listener)
@@ -469,7 +472,7 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
     sort={sort?.keys} onSort={(column, add) => results.cycleSort(tabId, key, column, add)} funnels={funnels} busy={busy} onHeld={() => results.operations.refused(tabId, key)}
     update={{ resultCount: count, showTypes, rowSize, ...turnedView ? { headerColumn: headerColumn ?? null } : {} }} gone={lost ? lostText : undefined}
     strip={note ? { text: note, ...action ? { action } : {}, ...lead ? { lead } : {}, ...quiet ? { quiet } : {} } : undefined} {...rerun ? { expired: { ...rerun, ...expiredMark ? { shown: true } : {}, seen: onExpired } } : {}} rootRef={setRootEl}
-    summary={<SelectionSummaryBar state={summaryState} />}
+    summary={<SelectionSummaryBar state={summaryState} label={derivedGridName(entry) ?? `Result ${entry.number}`} />}
     head={compared && !bare && !lost ? <ComparisonToolbar tabId={tabId} entry={entry} info={compared} sources={sources} goTo={goTo} /> : undefined} />
 }
 

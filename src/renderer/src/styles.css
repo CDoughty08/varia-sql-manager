@@ -1952,6 +1952,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .rg-summary-label { color: var(--varia-descriptionForeground); }
 .rg-summary-pill[data-copied="true"] .rg-summary-label { color: inherit; }
 .rg-summary-value { color: inherit; font-weight: 500; }
+@media (forced-colors: active) {
+  .rg-summary-pill[data-copied="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .rg-selection-badge { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+}
 /* A strip with a button (Stop query while a truncated query runs): the text is cut, the button always shows. */
 .rg-strip.has-action { display: flex; align-items: center; }
 .rg-strip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

@@ -66,8 +66,11 @@ export const pivotValueSchema = z.union([
   z.object({ aggregate: z.enum(['count', 'countDistinct', 'sum', 'avg', 'min', 'max']), column }).strict(),
   z.object({ aggregate: z.literal('count') }).strict()
 ])
-const selectionRanges = (max: number) => z.array(z.tuple([z.number().int().min(0).max(max), z.number().int().min(0).max(max)])).min(1).max(limits.selectionStats.maxParts)
-  .refine(ranges => ranges.every(([first, last], index) => first <= last && (index === 0 || first > ranges[index - 1][1])), 'Ranges must be ascending and disjoint.')
+const selectionRanges = (max: number) => z.array(
+  z.tuple([z.number().int().min(0).max(max), z.number().int().min(0).max(max)])
+    .refine(([first, last]) => first <= last, 'Range start must not exceed end.')
+).min(1).max(limits.selectionStats.maxParts)
+  .refine(ranges => ranges.every(([first], index) => index === 0 || first > ranges[index - 1][1]), 'Ranges must be ascending and disjoint.')
 export const selectionPartSchema = z.object({ rows: selectionRanges(Number.MAX_SAFE_INTEGER), columns: selectionRanges(limits.page.maxColumns - 1) }).strict()
 
 /** The port schema around a set of live schemas (buildLiveSchemas): the shipped ones, or a test catalogue's. */

@@ -2847,10 +2847,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         using var pin = set.Pin();
         var revision = set.Revision;
         var pages = set.SealedSnapshot();
-        long rows = 0;
-        foreach (var page in pages) rows += page.Rows;
         const string tooLarge = "There is not enough result memory to summarize this selection. Close other results and try again.";
-        var working = SelectionStats.WorkingBytes(rows, args.Parts, view is not null, maxScanCells);
+        var working = SelectionStats.WorkingBytes(args.Parts.Length);
         if (!store.TryReserveWork(set.Budget, working)) throw TooLarge(tooLarge);
         var steps = new WorkSteps(store, set.Budget);
         try

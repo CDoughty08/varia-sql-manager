@@ -39,8 +39,26 @@ export function classifySelectionNumeric(column: Pick<ResultColumn, 'dataType' |
   return 'none'
 }
 
-export function isSelectionTextColumn(column: Pick<ResultColumn, 'collation' | 'role' | 'sortKind'>): boolean {
-  return column.collation !== undefined || column.role === 'xml' || column.role === 'json' || column.sortKind === 'text' || column.sortKind === 'json'
+export function isSelectionTextColumn(column: Pick<ResultColumn, 'dataType' | 'collation' | 'role' | 'sortKind'>): boolean {
+  const kind = sortKindOf(column)
+  return column.collation !== undefined || column.role === 'xml' || column.role === 'json' || kind === 'text' || kind === 'json'
+}
+
+export function parseNonFiniteFloat(raw: string): '#NaN' | '#Infinity' | '#-Infinity' | undefined {
+  switch (raw.trim().toLowerCase()) {
+    case 'nan':
+      return '#NaN'
+    case 'infinity':
+    case '+infinity':
+    case 'inf':
+    case '+inf':
+      return '#Infinity'
+    case '-infinity':
+    case '-inf':
+      return '#-Infinity'
+    default:
+      return undefined
+  }
 }
 
 function normalizeRows(raw: readonly (readonly [number, number])[], limit: number): [number, number][] {
@@ -348,16 +366,17 @@ export class SelectionStatsAccumulator {
     } else if (numKind === 'float') {
       const raw = utf8Decoder.decode(bytes).trim()
       if (raw.length > 0) {
+        const nf = parseNonFiniteFloat(raw)
+        if (nf) {
+          this.nonFinite++
+          this.addDistinct(nf)
+          return
+        }
         const d = Number(raw)
         if (Number.isFinite(d)) {
           this.numericCount++
           this.addFloat(d)
           this.addDistinct('#' + formatFloat(d))
-          return
-        }
-        if (raw === 'NaN' || raw === 'Infinity' || raw === '-Infinity' || raw === '+Infinity' || raw === 'INF' || raw === '-INF') {
-          this.nonFinite++
-          this.addDistinct(boundedTextKey(raw, false))
           return
         }
       }
@@ -379,32 +398,34 @@ export class SelectionStatsAccumulator {
       }
       const trimmed = text.trim()
       if (trimmed.length > 0) {
+        const nf = parseNonFiniteFloat(trimmed)
+        if (nf) {
+          this.nonFinite++
+          this.addDistinct(nf)
+          return
+        }
         const d = Number(trimmed)
         if (Number.isFinite(d)) {
           this.numericCount++
           this.addFloat(d)
           this.addDistinct('#' + formatFloat(d))
-          return
-        }
-        if (trimmed === 'NaN' || trimmed === 'Infinity' || trimmed === '-Infinity' || trimmed === '+Infinity') {
-          this.nonFinite++
-          this.addDistinct(boundedTextKey(trimmed, false))
           return
         }
       }
     } else if (numKind === 'float') {
       const trimmed = text.trim()
       if (trimmed.length > 0) {
+        const nf = parseNonFiniteFloat(trimmed)
+        if (nf) {
+          this.nonFinite++
+          this.addDistinct(nf)
+          return
+        }
         const d = Number(trimmed)
         if (Number.isFinite(d)) {
           this.numericCount++
           this.addFloat(d)
           this.addDistinct('#' + formatFloat(d))
-          return
-        }
-        if (trimmed === 'NaN' || trimmed === 'Infinity' || trimmed === '-Infinity' || trimmed === '+Infinity') {
-          this.nonFinite++
-          this.addDistinct(boundedTextKey(trimmed, false))
           return
         }
       }
