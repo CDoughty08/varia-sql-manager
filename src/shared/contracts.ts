@@ -1132,16 +1132,18 @@ export type ResultsFormat = 'csv' | 'tsv' | 'json'
 /** `transposed` copies a grid drawn transposed as it is drawn: the parts still name the result's rows and columns, and each
  *  is written with a line per column and a field per row, for the rows such a grid draws (view positions under
  *  `limits.transpose.maxRows`). `headerColumn` (with `transposed` only) is the column whose values name the fields. */
-/** Clipboard copy format: flattened TSV (default), verbatim raw (retains line breaks & tabs), spreadsheet-quoted TSV, CSV, or JSON. */
-export type CopyFormat = 'tsv' | 'raw' | 'quotedTsv' | 'csv' | 'json'
-export interface ResultsCopyRequest { jobId: string; generation: number; resultId: number; headers: boolean; parts: readonly CopyPart[]; format?: CopyFormat; viewId?: number; transposed?: boolean; headerColumn?: number }
+/** SQL dialect for SQL Copy Special formats (`sqlIn`, `sqlInsert`). */
+export type SqlDialect = 'sqlserver' | 'bigquery'
+/** Clipboard copy format: flattened TSV (default), verbatim raw (retains line breaks & tabs), spreadsheet-quoted TSV, CSV, JSON, SQL IN, SQL INSERT, or Markdown table. */
+export type CopyFormat = 'tsv' | 'raw' | 'quotedTsv' | 'csv' | 'json' | 'sqlIn' | 'sqlInsert' | 'markdown'
+export interface ResultsCopyRequest { jobId: string; generation: number; resultId: number; headers: boolean; parts: readonly CopyPart[]; format?: CopyFormat; dialect?: SqlDialect; tableName?: string; distinct?: boolean; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** Save Results As: main shows the save dialog (the renderer never supplies a path) and runs results.export.
  *  `transposed` and `headerColumn` are as a copy's. */
 /** `suggestedSuffix` ends `suggestedName` and tells results apart ('-Result2-Pivot'): main never cuts it when it shortens the name. */
 export interface ResultsSaveRequest { jobId: string; generation: number; resultId: number; format?: ResultsFormat; suggestedName: string; suggestedSuffix?: string; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** `rows`: the result's rows written. `partial`: the set was still open, so open-ended selections ended at the rows stored
  *  then. `capped`: the rows a transposed copy or save left out, for lying past the rows a transposed grid draws (0 otherwise). */
-export interface ResultsJobResult { rows: number; bytes: number; truncatedCells: number; partial: boolean; capped: number }
+export interface ResultsJobResult { rows: number; bytes: number; truncatedCells: number; partial: boolean; capped: number; nullsOmitted?: number }
 /** Save Results As of a local table (a Peek list, a Properties table: src/shared/results/local-table.ts): main shows the
  *  save dialog, writes the rows given, in their order, with the TypeScript twin of ResultTextWriter, and returns only the
  *  file's name. Bounded by `localTableLimits`. */
@@ -1152,7 +1154,7 @@ export interface SavedResults extends ResultsJobResult { fileName: string; forma
 /** Pushed on `varia:results-job` at most 4 times a second per job. A save reports once as soon as its file is chosen;
  *  its reports carry the file's name (never its path). */
 export interface ResultsJobProgress { jobId: string; kind: 'copy' | 'save'; rowsDone: number; rowsTotal: number; bytes: number; fileName?: string }
-export interface ResultsCopyParams { resultId: number; parts: readonly CopyPart[]; headers: boolean; eol: 'crlf' | 'lf'; maxBytes: number; format?: CopyFormat; viewId?: number; transposed?: boolean; headerColumn?: number }
+export interface ResultsCopyParams { resultId: number; parts: readonly CopyPart[]; headers: boolean; eol: 'crlf' | 'lf'; maxBytes: number; format?: CopyFormat; dialect?: SqlDialect; tableName?: string; distinct?: boolean; viewId?: number; transposed?: boolean; headerColumn?: number }
 /** `temporaryId` (32 hex digits) names the file written beside the target, `.varia-{temporaryId}.tmp`, which main removes
  *  if the backend dies before it does. */
 export interface ResultsExportParams { resultId: number; path: string; format: ResultsFormat; headers: boolean; nullText: 'empty' | 'NULL'; temporaryId: string; viewId?: number; transposed?: boolean; headerColumn?: number }

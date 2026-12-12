@@ -1384,6 +1384,26 @@ export const commandCatalog = {
     keywords: ['copy', 'json'],
     menus: [{ menu: 'output.copySpecial', group: '1_formats', order: 3, title: 'Copy as JSON', mnemonic: 'j' }]
   },
+  'output.copyAsSqlIn': {
+    title: 'Copy as SQL IN', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
+    keywords: ['copy', 'sql', 'in', 'filter'],
+    menus: [{ menu: 'output.copySpecial', group: '2_sql', order: 1, title: 'Copy as SQL IN', mnemonic: 'i' }]
+  },
+  'output.copyAsSqlInDistinct': {
+    title: 'Copy as SQL IN (Distinct)', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
+    keywords: ['copy', 'sql', 'in', 'distinct'],
+    menus: [{ menu: 'output.copySpecial', group: '2_sql', order: 2, title: 'Copy as SQL IN (Distinct)', mnemonic: 'd' }]
+  },
+  'output.copyAsSqlInsert': {
+    title: 'Copy as INSERT INTO', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
+    keywords: ['copy', 'sql', 'insert', 'values'],
+    menus: [{ menu: 'output.copySpecial', group: '2_sql', order: 3, title: 'Copy as INSERT INTO', mnemonic: 'n' }]
+  },
+  'output.copyAsMarkdown': {
+    title: 'Copy as Markdown Table', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
+    keywords: ['copy', 'markdown', 'table'],
+    menus: [{ menu: 'output.copySpecial', group: '3_markup', order: 1, title: 'Copy as Markdown Table', mnemonic: 'm' }]
+  },
   'output.copyColumnName': {
     title: 'Copy Column Name', category: 'Query', icon: 'copy', palette: false, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'output.context', group: '1_copy', order: 5, mnemonic: 'y', when: "outputView == 'grid' || outputView == 'live'" }]

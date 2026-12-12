@@ -12,6 +12,7 @@
 #### Results grid
 
 - **Live selection summary bar:** Mounted result grids and full-panel local grids now show a permanent 24 px footer strip with live `Cells`, `Non-NULL`, `Distinct`, `Sum`, `Avg`, `Min`, and `Max` chips whenever 2 or more cells are selected (`<= 2,000` cached cells in `< 2 ms` via exact `BigInt` scaled decimal math; larger selections cancellably via `results.selectionStats` in the backend; click any chip to copy its exact raw value).
+- **Developer Copy Special formats (`SQL IN`, `SQL IN (Distinct)`, `INSERT INTO`, `Markdown Table`):** Added four dialect-aware copy formats to the grid **Copy Special** submenu: single-column `SQL IN` / `SQL IN (Distinct)` (omitting `NULL`s with clear notices and generating T-SQL `N'...'`/`0x...`/`1`/`0` or BigQuery `FROM_HEX`/`TRUE`/`FALSE`/`CAST(... AS FLOAT64)` literals), multi-row `INSERT INTO ... VALUES` (using `#Name` or a safe table fallback, chunking SQL Server `VALUES` at 1,000 rows per statement), and GFM `Markdown Table` (escaping pipes/HTML tags, flattening line breaks to `<br>`, and right-aligning numeric columns).
 
 ### Fixes
 
