@@ -4,6 +4,7 @@ import { comparisonChoices, snapshotInput, documentInput, type ComparisonInput }
 import type { ComparisonIndex } from './comparison.worker'
 import ComparisonDetails from './ComparisonDetails'
 import PlanViewer, { type PlanViewerHandle } from './PlanViewer'
+import { resolvePlanSqlConnectionId } from './missing-index-script'
 import type { Camera } from './geometry'
 import { loadPlanSources, type SourceStatement } from './sources'
 import './comparison.css'
@@ -19,7 +20,7 @@ const mark = (operator: ComparisonIndex['operators'][number]) => operator.status
  * (a new matching generation, `run.id`) reuses its parse, pending or finished, and its layouts. Replacing the inputs,
  * hiding or unmounting drops the scopes; every generation change terminates matching and rejects late results. */
 export default function PlanComparison({ initialSnapshot, initialDocument, active = true, close }: { initialSnapshot?: string; initialDocument?: string; active?: boolean; close(): void }) {
-  const { retainedPlans, documents, planPreparation, files } = useWorkbench()
+  const { retainedPlans, documents, planPreparation, files, connections } = useWorkbench()
   const history = useServiceSnapshot(retainedPlans), docs = useServiceSnapshot(documents)
   const choices = useMemo(() => comparisonChoices(history.entries, docs.documents), [history.entries, docs.documents])
   const initial = initialSnapshot ? 'snapshot:' + initialSnapshot : initialDocument ? 'document:' + initialDocument : choices[0]?.id ?? ''
@@ -183,9 +184,14 @@ export default function PlanComparison({ initialSnapshot, initialDocument, activ
         {pair.operators.slice(page * pageSize, (page + 1) * pageSize).map((op, offset) => <button type="button" key={page * pageSize + offset} aria-pressed={operatorIndex === page * pageSize + offset}
           onClick={() => select(op.left ? 0 : 1, op.left ?? op.right!)}>{mark(op)} · L: {op.left ? indexes?.[0].nodes.get(op.left)?.physicalOp : 'Unmatched'} · R: {op.right ? indexes?.[1].nodes.get(op.right)?.physicalOp : 'Unmatched'} · {op.reason}</button>)}
       </div>}
-      <div className="comparison-viewers">{sideNames.map((side, index) => <section key={side} aria-label={side + ' plan view'}>
+      <div className="comparison-viewers">{sideNames.map((side, index) => {
+        const snapshot = run.inputs[index].snapshot
+        const sideConnectionId = snapshot ? resolvePlanSqlConnectionId(snapshot.context.connectionId, connections) : undefined
+        const sideDatabase = snapshot ? (snapshot.outcome.database || snapshot.context.database || undefined) : undefined
+        return <section key={side} aria-label={side + ' plan view'}>
         <div className="comparison-side-note">{side} · {(index === 0 ? pair?.left : pair?.right) ? 'Statement in selected pair' : 'No statement counterpart; the input remains available to inspect'}</div>
         <PlanViewer key={run.id + side} controllerRef={viewerRefs[index]} sources={[run.inputs[index].source]} identity={run.id + ':' + side} scope={run.scopes[index]} visible={active} compact transient
+          connectionId={sideConnectionId} database={sideDatabase}
           prepared={comparison.prepared[index]} marks={marks[index]} navigation={{ selected: selected[index], statement: linked ? (index === 0 ? pair?.left : pair?.right) ?? '' : undefined,
             select: id => select(index, id), selectStatement: id => {
               lastSide.current = index
@@ -199,7 +205,8 @@ export default function PlanComparison({ initialSnapshot, initialDocument, activ
                 viewerRefs[1 - index].current?.restoreCamera(camera)
               }
             } }} />
-      </section>)}</div>
+      </section>
+      })}</div>
       {details && <ComparisonDetails left={indexes?.[0].nodes.get(operator?.left ?? '')} right={indexes?.[1].nodes.get(operator?.right ?? '')}
         leftStatement={indexes?.[0].statements.get(pair?.left ?? '')} rightStatement={indexes?.[1].statements.get(pair?.right ?? '')}
         reason={operator ? `${mark(operator)} · ${operator.reason}` : pair?.reason} />}

@@ -55,9 +55,38 @@ internal static class TransactionLiveChecks
             check(begun.Status == "completed" && opened == "1" && begun.Spid > 0 && spid.Spid == begun.Spid && First(spid) == begun.Spid.ToString()
                 && !string.IsNullOrEmpty(begun.Login) && begun.Login == info.Login && spid.Login == begun.Login,
                 "after BEGIN TRANSACTION the session reports 1 open transaction on demand, and the summary its SPID and login (" + opened + ", " + begun.Spid + ", " + begun.Login + ")");
+            check(begun.TranCount == 1 && begun.TranState == "open" && begun.TranOpenedAt is > 0,
+                $"out-of-band DMV observer reports TranCount=1, TranState=open, TranOpenedAt on QueryResult: count={begun.TranCount} state={begun.TranState} openedAt={begun.TranOpenedAt}");
+            var inspected = (SessionState)await Call("query.session.state", new SessionStateArgs(tab, InspectXactState: true));
+            check(inspected.TransactionCount == 1 && inspected.Checked && inspected.XactState == "committable",
+                $"lazy inspectXactState reports XACT_STATE=committable: {inspected}");
             await Run("BEGIN TRANSACTION;", tab);
             var nested = await State(tab);
             check(nested == "2", "a nested BEGIN TRANSACTION reports 2: " + nested);
+            var commitOne = (TransactionActionResult)await Call("query.transactionAction", new TransactionActionArgs(info.Id, "commit", tab));
+            check(commitOne.TranCount == 1 && commitOne.TranState == "open" && commitOne.XactState == "committable",
+                $"query.transactionAction commit commits 1 level (2 -> 1): {commitOne}");
+            await Run("BEGIN TRANSACTION;", tab);
+            var commitAll = (TransactionActionResult)await Call("query.transactionAction", new TransactionActionArgs(info.Id, "commitAll", tab));
+            check(commitAll.TranCount == 0 && commitAll.TranState == "none" && commitAll.XactState == "none",
+                $"query.transactionAction commitAll commits all nesting levels to 0: {commitAll}");
+            await Run("BEGIN TRANSACTION; INSERT " + table + " VALUES (99);", tab);
+            var actionRolledBack = (TransactionActionResult)await Call("query.transactionAction", new TransactionActionArgs(info.Id, "rollback", tab));
+            check(actionRolledBack.TranCount == 0 && actionRolledBack.TranState == "none" && actionRolledBack.XactState == "none" && await Rows() == "1",
+                $"query.transactionAction rollback drops transaction and preserves row count: {actionRolledBack}");
+            // Non-executing SET options must be refused cleanly by query.transactionAction without toggling SET options off.
+            await Run("BEGIN TRANSACTION;", tab);
+            await Run("SET SHOWPLAN_TEXT ON;", tab);
+            var showplanRefused = "";
+            try { await Call("query.transactionAction", new TransactionActionArgs(info.Id, "commit", tab)); }
+            catch (RequestException ex) { showplanRefused = ex.Code; }
+            check(showplanRefused == "SQL_ERROR" && await State(tab) == "0?",
+                $"query.transactionAction refuses SHOWPLAN_TEXT ON without altering SET option: {showplanRefused}");
+            await Run("SET SHOWPLAN_TEXT OFF;", tab);
+            var afterResetCommit = (TransactionActionResult)await Call("query.transactionAction", new TransactionActionArgs(info.Id, "commitAll", tab));
+            check(afterResetCommit.TranCount == 0 && afterResetCommit.TranState == "none",
+                $"after SHOWPLAN_TEXT OFF, commitAll succeeds: {afterResetCommit}");
+            await Run("BEGIN TRANSACTION; BEGIN TRANSACTION;", tab);
             var committed = await Run("COMMIT; COMMIT;", tab);
             var none = await State(tab);
             check(committed.Status == "completed" && none == "0", "after COMMIT the session reports 0: " + none);

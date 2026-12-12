@@ -3,7 +3,7 @@
 // that is not on screen (a masked value's secret) can leave through Copy or Save. Copy and Save text is written by the
 // TypeScript twin of ResultTextWriter (text-writer.ts) over a page built here, so it matches a results grid's byte for byte.
 import type { ColumnView, PageView } from '../ipc/wire/pages.ts'
-import { copyText, exportText, jsonKeyBytes, NO_COLUMN_NAME, type CopyFormat, type TextColumn, type TextFormat, type TextPart, type TextWriter } from './text-writer.ts'
+import { copyText, exportText, jsonKeyBytes, NO_COLUMN_NAME, type CopyFormat, type SqlDialect, type TextColumn, type TextFormat, type TextPart, type TextWriter } from './text-writer.ts'
 
 /** How a column's values read: numbers right-align, sort by value and are numbers in JSON; the rest is text. */
 export type LocalColumnKind = 'text' | 'number'
@@ -131,7 +131,7 @@ const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
  */
 /** A local copy stopped at its bound (`maxBytes`): parts that overlap copy their rows again, past what the table holds. */
 export class LocalCopyTooLarge extends RangeError {}
-export async function localCopyText(table: LocalTableData, parts: readonly TextPart[], o: { headers: boolean; crlf: boolean; format?: CopyFormat; order?: readonly number[]; maxBytes?: number; afterPage?: () => Promise<void> }): Promise<{ text: string; rows: number }> {
+export async function localCopyText(table: LocalTableData, parts: readonly TextPart[], o: { headers: boolean; crlf: boolean; format?: CopyFormat; dialect?: SqlDialect; tableName?: string; distinct?: boolean; order?: readonly number[]; maxBytes?: number; afterPage?: () => Promise<void> }): Promise<{ text: string; rows: number; nullsOmitted?: number }> {
   let previous: { page: PageView; columns?: readonly number[] } | undefined
   const pageAt = (row: number, last = row, selected?: readonly number[]) => {
     const count = Math.min(localSavePageRows - row % localSavePageRows, last - row + 1)
@@ -150,9 +150,9 @@ export async function localCopyText(table: LocalTableData, parts: readonly TextP
     if (writer.bytes > maxBytes) throw new LocalCopyTooLarge('The selection is too large to copy.')
     await o.afterPage?.()
   }
-  const copied = await copyText({ columns: textColumns(table.columns), pageAt, available: o.order?.length ?? table.rows.length, parts, headers: o.headers, crlf: o.crlf, ...o.format ? { format: o.format } : {} }, afterPage)
+  const copied = await copyText({ columns: textColumns(table.columns), pageAt, available: o.order?.length ?? table.rows.length, parts, headers: o.headers, crlf: o.crlf, ...(o.format ? { format: o.format } : {}), ...(o.dialect ? { dialect: o.dialect } : {}), ...(o.tableName !== undefined ? { tableName: o.tableName } : {}), ...(o.distinct !== undefined ? { distinct: o.distinct } : {}) }, afterPage)
   if (copied.bytes > maxBytes) throw new LocalCopyTooLarge('The selection is too large to copy.')
-  return { text: decoder.decode(copied.text), rows: copied.rows }
+  return { text: decoder.decode(copied.text), rows: copied.rows, ...(o.format === 'sqlIn' ? { nullsOmitted: copied.nullsOmitted } : {}) }
 }
 
 /**

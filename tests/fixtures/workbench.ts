@@ -124,6 +124,7 @@ import { notificationsContribution } from '../../src/renderer/src/contributions/
 import { inspectorContribution } from '../../src/renderer/src/contributions/inspector'
 import { InspectorService } from '../../src/renderer/src/services/inspector'
 import { NotificationService } from '../../src/renderer/src/core/notifications'
+import { SafetyPromptService } from '../../src/renderer/src/services/safety-prompts'
 import { providerSwitchToast } from '../../src/renderer/src/languages/query-language'
 import { UpdateService } from '../../src/renderer/src/updates/UpdateService'
 import { ReleaseNotesService } from '../../src/renderer/src/release-notes/ReleaseNotesService'
@@ -526,6 +527,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const objectSearch = new ObjectSearchService({ api, documents, connections, settings, targetIdOf })
   const inputMode = new InputModeService(fakeInputMode())
   const notifications = new NotificationService(options.timers ? { timers: options.timers } : {})
+  const safetyPrompts = new SafetyPromptService()
   const workspace = new WorkspaceService({ settings })
   const ssisStudio = new SsisStudioService(api, workspace)
   const ssisDocuments = new SsisDocumentService({ ssisStudio, monaco: monaco as never })
@@ -825,6 +827,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     ssisExplorer.dispose()
     ssisExecute.dispose()
     notifications.dispose()
+    safetyPrompts.dispose()
     ssisCloseSuccessor.dispose()
     ssisDocuments.dispose()
     ssisStudio.dispose()
@@ -916,6 +919,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     live,
     focusEditor,
     notifications,
+    safetyPrompts,
     updates,
     releaseNotes,
     help,

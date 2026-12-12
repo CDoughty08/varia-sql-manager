@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { maxSafetyScriptCharacters, safetyCategories } from '../shared/safety/guardrails'
 import { planParseSchema, planDocumentSchema } from '../shared/plans'
 import { estimatedPlanRequestSchema, estimatedPlanResultSchema } from '../shared/estimated-plans'
 import { queryParseRequestSchema, queryParseResultSchema, tooLargeParseScript } from '../shared/query-parse'
@@ -90,7 +91,9 @@ const queryExecuteMultiSchema = z.object({
   discardResults: z.boolean().optional(),
   prices: z.boolean().optional(),
   residence: z.enum(['automatic', 'memory', 'windowed']).optional(),
-  windowCacheMiB: z.number().int().min(16).max(4096).optional()
+  windowCacheMiB: z.number().int().min(16).max(4096).optional(),
+  readOnly: z.boolean().optional(),
+  allowDeclareInReadOnly: z.boolean().optional()
 }).strict()
   .refine(params => params.mode === 'crossEngineReadOnly'
     ? params.scripts !== undefined && params.sql === undefined && params.startLine === undefined && params.startColumn === undefined
@@ -136,7 +139,7 @@ export const requestSchemas = {
     timeoutSeconds: z.number().int().min(0).max(86400), stopOnError: z.boolean().optional(), includeActualPlan: z.boolean().optional(), includeClientStatistics: z.boolean().optional(), includeLivePlan: z.boolean().optional(), discardResults: z.boolean().optional(),
     maximumBytesBilled: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(), prices: z.boolean().optional(), preview: bigQueryPreviewTargetSchema.optional(),
     residence: z.enum(['automatic', 'memory', 'windowed']).optional(), windowCacheMiB: z.number().int().min(16).max(4096).optional(), jobKey: jobKeySchema.optional(),
-    noSession: z.literal(true).optional()
+    noSession: z.literal(true).optional(), probeTransactionFallback: z.boolean().optional(), readOnly: z.boolean().optional(), allowDeclareInReadOnly: z.boolean().optional()
   }).strict().refine(params => !(params.dataset !== undefined && params.noDefaultDataset), 'A query cannot name both a dataset and no default dataset.'),
   'query.executeMulti': queryExecuteMultiSchema,
   'query.parse': queryParseRequestSchema,
@@ -148,7 +151,10 @@ export const requestSchemas = {
     .refine(params => !(params.keepJob && params.cancelJob) && !((params.keepJob || params.cancelJob) && params.transaction), 'A job is left running or cancelled, and its transaction is not asked about.'),
   // Main checks the renderer owns the result, and every value list its filters name, in that generation before sending it.
   'results.remoteQuery': resultsRemoteQuerySchema,
-  'query.session.state': z.object({ sessionId: z.uuid() }).strict(),
+  'query.session.state': z.object({ sessionId: z.uuid(), inspectXactState: z.boolean().optional() }).strict(),
+  'query.transactionAction': z.object({
+    connectionId, sessionId: z.uuid().optional(), tabId: z.string().min(1).max(128).optional(), action: z.enum(['commit', 'commitAll', 'rollback'])
+  }).strict().refine(params => params.sessionId !== undefined || params.tabId !== undefined, 'A sessionId or tabId is required.'),
   // Distinct, as C# checks (SqlService.SetVisibility); an empty set says no result is shown.
   'results.visibility': z.object({ source: z.uuid(), seq: z.number().int().min(1).max(2 ** 31 - 1), visible: z.array(z.number().int().min(1).max(0xffffffff)).max(limits.visibility.maxResults).refine(ids => new Set(ids).size === ids.length, 'Result ids must be distinct.') }).strict(),
   'explorer.children': explorerChildrenParamsSchema,
@@ -178,7 +184,14 @@ export const requestSchemas = {
   'agent.errorLogs': agentErrorLogsSchema,
   'language.parse': languageParseSchema,
   'language.lookup': languageLookupRequestSchema,
-  'language.hydrate': languageHydrateRequestSchema
+  'language.hydrate': languageHydrateRequestSchema,
+  'language.classifySafety': z.object({
+    sql: z.string().max(maxSafetyScriptCharacters, tooLargeScript),
+    dialect: z.enum(['sqlserver', 'bigquery']).optional(),
+    connectionId: connectionId.optional(),
+    startLine: lineNumber.optional(),
+    allowDeclareInReadOnly: z.boolean().optional()
+  }).strict()
 } satisfies Record<RpcMethod, z.ZodType>
 
 /** Databases, or BigQuery's datasets with their locations (BigQueryService.ListDatasetsAsync bounds them the same). */
@@ -221,7 +234,16 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
   'query.parse': queryParseResultSchema,
   'connections.identity': z.object({ principal: principal.optional() }).strict(),
   'connections.disconnect': z.object({ disconnected: z.boolean(), failedAborts: z.number().int().min(0).max(2 ** 31 - 1).optional() }).strict(),
-  'query.session.state': z.object({ transactionCount: z.number().int().min(0).max(2 ** 31 - 1), checked: z.boolean(), job: z.enum(['running', 'none']).optional() }).strict(),
+  'query.session.state': z.object({
+    transactionCount: z.number().int().min(0).max(2 ** 31 - 1), checked: z.boolean(),
+    job: z.enum(['running', 'none']).optional(), xactState: z.enum(['committable', 'uncommittable', 'none', 'unknown']).optional()
+  }).strict(),
+  'query.transactionAction': z.object({
+    tranCount: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    tranState: z.enum(['none', 'open', 'uncommittable', 'unknown']),
+    xactState: z.enum(['committable', 'uncommittable', 'none', 'unknown']),
+    tranOpenedAt: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()
+  }).strict(),
   // Steps carry SQL Server's text and names: bounded here as in C# (ActionSteps.Bound).
   'actions.execute': actionExecuteResultSchema,
   'agent.profile': agentProfileResultSchema,
@@ -230,7 +252,26 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
   'agent.errorLogs': agentErrorLogsResultSchema,
   'language.parse': languageParseResultSchema,
   'language.lookup': languageLookupResultSchema,
-  'language.hydrate': languageHydrateResultSchema
+  'language.hydrate': languageHydrateResultSchema,
+  'language.classifySafety': z.object({
+    dialect: z.enum(['sqlserver', 'bigquery']),
+    statements: z.array(z.object({
+      category: z.enum(safetyCategories),
+      kind: z.string().min(1).max(128),
+      startLine: z.number().int().min(1),
+      startColumn: z.number().int().min(1),
+      endLine: z.number().int().min(1),
+      endColumn: z.number().int().min(1),
+      batchNumber: z.number().int().min(1),
+      tempOnly: z.boolean(),
+      readOnlyAllowed: z.boolean(),
+      summary: z.string().min(1).max(1024),
+      targetName: z.string().max(256).optional(),
+      readOnlyReason: z.string().max(1024).optional()
+    }).strict()).max(100_000),
+    hasSyntaxErrors: z.boolean(),
+    readOnlySafe: z.boolean()
+  }).strict()
 }
 
 export function validateResult(method: RpcMethod, value: unknown): unknown {
@@ -267,8 +308,10 @@ export const copyPartSchema = z.object({ rows: rangesSchema(Number.MAX_SAFE_INTE
 /** A grid drawn transposed copies and saves as drawn; only such a request names the column whose values head its fields. */
 const turned = { transposed: z.boolean().optional(), headerColumn: z.number().int().min(0).max(limits.page.maxColumns - 1).optional() }
 const turnedRule = [(request: { transposed?: boolean; headerColumn?: number }) => request.headerColumn === undefined || request.transposed === true, 'Only a transposed request has a header column.'] as const
-const copyFormatSchema = z.enum(['tsv', 'raw', 'quotedTsv', 'csv', 'json'])
-export const resultsCopyRequestSchema = z.object({ jobId: z.uuid(), generation: u31, resultId: u32, headers: z.boolean(), parts: z.array(copyPartSchema).min(1).max(64), format: copyFormatSchema.optional(), viewId: u32.optional(), ...turned }).strict().refine(...turnedRule)
+const sqlDialectSchema = z.enum(['sqlserver', 'bigquery'])
+const copyFormatSchema = z.enum(['tsv', 'raw', 'quotedTsv', 'csv', 'json', 'sqlIn', 'sqlInsert', 'markdown'])
+const copyTableNameSchema = z.string().max(256).refine(value => !value.includes('\0') && value.trim().length > 0, 'Table name must not be empty or contain NUL.')
+export const resultsCopyRequestSchema = z.object({ jobId: z.uuid(), generation: u31, resultId: u32, headers: z.boolean(), parts: z.array(copyPartSchema).min(1).max(64), format: copyFormatSchema.optional(), dialect: sqlDialectSchema.optional(), tableName: copyTableNameSchema.optional(), distinct: z.boolean().optional(), viewId: u32.optional(), ...turned }).strict().refine(...turnedRule)
 /** varia:results-save-local: a local table's rows, held to localTableLimits (rows as wide as the columns, 4 Mi characters in all). */
 export const localSaveRequestSchema = z.object({
   suggestedName: z.string().min(1).max(limits.jobs.suggestedName),

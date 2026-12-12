@@ -104,6 +104,11 @@ Last Query, or results while focus is in the results pane):
   rows (its entries have no tab context menu). Row counts and scroll positions are independent per shelf and group.
   Stacks can grow until every tab fits, with no window-height cap; a header taller than its group scrolls vertically
   (Ctrl+scroll still changes the height), and keyboard selection and rename reveal the tab.
+- **Dialect icons & active tab emphasis.** Query document tabs display distinct `16×16` engine glyphs (`query-tsql`,
+  `query-bigquery`, and `query-cross-engine` for cross-engine compare tabs) with optional dialect tinting, and emphasize
+  the active tab in both single and split groups via customizable styles (`abCombined` default, `bottomBar`, `accentWash`,
+  `floatingPill`, `leftBar`, `contrastSplit`, or `baseline`) configured in **Tools › Options › Text Editor › Editor Tab
+  and Status Bar**.
 - **Pins** stay first in their group's order (`EditorAreaController.keepPinsFirst`, after every layout change and
   reconcile); Move Left and Right never cross that boundary. A pinned tab dragged to another group joins its pinned shelf.
   Pins survive hot exit and Reload Window with the groups (docs/hot-exit.md).

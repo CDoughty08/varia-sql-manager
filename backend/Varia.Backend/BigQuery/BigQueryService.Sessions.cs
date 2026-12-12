@@ -52,6 +52,7 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
     private string? id;
     private string? location;
     private int transaction;
+    private long tranOpenedAt;
     private BigQueryTail? tail;
     private string? cancelUnconfirmed;
     private Action? stopActive;
@@ -65,7 +66,19 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
     /// <summary>BigQuery's session id, once a job created it; null before the first execution and in emulator mode.</summary>
     public string? Id { get => Volatile.Read(ref id); set => Volatile.Write(ref id, value); }
     public string? Location { get => Volatile.Read(ref location); set => Volatile.Write(ref location, value); }
-    public BigQueryTransaction Transaction { get => (BigQueryTransaction)Volatile.Read(ref transaction); set => Volatile.Write(ref transaction, (int)value); }
+    public BigQueryTransaction Transaction
+    {
+        get => (BigQueryTransaction)Volatile.Read(ref transaction);
+        set
+        {
+            Volatile.Write(ref transaction, (int)value);
+            if (value == BigQueryTransaction.Open)
+                Interlocked.CompareExchange(ref tranOpenedAt, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), 0);
+            else if (value == BigQueryTransaction.None)
+                Volatile.Write(ref tranOpenedAt, 0);
+        }
+    }
+    public long? TranOpenedAt => Volatile.Read(ref tranOpenedAt) is > 0 and var ms ? ms : null;
     public BigQueryTail? Tail { get => Volatile.Read(ref tail); set => Volatile.Write(ref tail, value); }
     /// <summary>A job a stopped re-attach could not cancel (its identity check or the cancel failed): the next close says the
     /// outcome is unknown, naming it.</summary>
@@ -779,21 +792,101 @@ internal sealed partial class BigQueryService
         });
     }
 
+    /// <summary>Snapshot of the tab's tracked BigQuery transaction as a <see cref="QueryResult"/> / <see cref="TransactionActionResult"/> DTO.</summary>
+    internal static (int TranCount, string TranState, string XactState, long? TranOpenedAt) TransactionSnapshot(BigQueryTabSession session) =>
+        session.Transaction switch
+        {
+            BigQueryTransaction.Open => (1, Plans.TxnObserverSql.StateOpen, Plans.TxnObserverSql.XactCommittable, session.TranOpenedAt),
+            BigQueryTransaction.Unknown => (0, Plans.TxnObserverSql.StateUnknown, Plans.TxnObserverSql.XactUnknown, session.TranOpenedAt),
+            _ => (0, Plans.TxnObserverSql.StateNone, Plans.TxnObserverSql.XactNone, null)
+        };
+
+    /// <summary>query.transactionAction for a BigQuery tab: runs COMMIT TRANSACTION or ROLLBACK TRANSACTION serialized through
+    /// <see cref="BigQueryTabSession.Queue"/>, guarding against an active execution or detached/running job.</summary>
+    internal async Task<TransactionActionResult> ExecuteTransactionActionAsync(string tabId, string action, CancellationToken token)
+    {
+        if (action == "commitAll")
+            throw new RequestException("INVALID_PARAMS", "BigQuery does not support nested transactions; use Commit or Roll Back.");
+        if (action is not ("commit" or "rollback"))
+            throw new RequestException("INVALID_PARAMS", "Invalid transaction action.");
+        if (!sessions.TryGetValue(tabId, out var session))
+            throw new RequestException("SESSION_CLOSED", "This query has no open BigQuery session.");
+        if (session.Active && !session.ActiveCancelled)
+            throw new RequestException("SESSION_BUSY", "A query is running in this tab.");
+        if (session.HoldsJob)
+            throw new RequestException("JOB_RUNNING", "A BigQuery job is still running in this tab's session.");
+
+        await session.Queue.WaitAsync(token);
+        try
+        {
+            if (session.Active && !session.ActiveCancelled)
+                throw new RequestException("SESSION_BUSY", "A query is running in this tab.");
+            if (session.HoldsJob)
+                throw new RequestException("JOB_RUNNING", "A BigQuery job is still running in this tab's session.");
+            if (session.Tail is not null)
+            {
+                var settled = await SettleAsync(session, token);
+                if (!settled.Done || session.Tail is not null)
+                    throw new RequestException("JOB_RUNNING", "A BigQuery job is still running in this tab's session.");
+            }
+            if (session.Id is null)
+                throw new RequestException("SESSION_CLOSED", "This query has no open BigQuery session.");
+
+            var connection = session.Connection;
+            var project = connection.Options.Project;
+            var jobId = NewJobId();
+            var sql = action == "commit" ? BigQuerySql.Commit : BigQuerySql.Rollback;
+            var job = SessionJob(session, sql, jobId);
+            try
+            {
+                var inserted = await InsertJobAsync(connection, job, null, token);
+                var location = inserted.JobReference?.Location ?? session.Location;
+                var done = inserted.Status?.State == "DONE" ? inserted : await WaitDoneAsync(connection, project, jobId, location, token);
+                if (BigQueryJobException.Of(done) is { } failed) throw failed;
+                session.Transaction = BigQueryTransaction.None;
+                return new(0, Plans.TxnObserverSql.StateNone, Plans.TxnObserverSql.XactNone, null);
+            }
+            catch (Exception error)
+            {
+                if (SessionGone(error, session.Id))
+                {
+                    Forget(session);
+                    throw new RequestException("SESSION_LOST", ExpiredCommit);
+                }
+                if (error is BigQueryJobException jobError)
+                    throw BigQueryErrors.Job(jobError.Result, jobError.Errors, project, null);
+                if (!NeverCreated(error))
+                    session.Transaction = BigQueryTransaction.Unknown;
+                if (error is RequestException req) throw req;
+                var mapped = BigQueryErrors.Map(error, project) as RequestException
+                    ?? (HasDisposed(error) ? new RequestException("NOT_CONNECTED", "The connection was closed.")
+                    : error is OperationCanceledException ? new RequestException("CANCELLED", "The transaction action was cancelled; check whether it completed in BigQuery.")
+                    : new RequestException("SQL_ERROR", "BigQuery refused the transaction action."));
+                throw mapped;
+            }
+        }
+        finally
+        {
+            session.Queue.Release();
+        }
+    }
+
     /// <summary>query.session.state for a BigQuery tab: the tracked transaction, read without a request to BigQuery. An
     /// execution holding the session answers SESSION_BUSY; a session whose last job is not yet DONE and read answers
     /// unchecked, as an unknown transaction does.</summary>
-    internal SessionState State(string tabId)
+    internal SessionState State(string tabId, bool inspectXactState = false)
     {
         if (!sessions.TryGetValue(tabId, out var session)) throw new RequestException("SESSION_CLOSED", "This query has no open BigQuery session.");
         if (session.Active && !session.ActiveCancelled) throw new RequestException("SESSION_BUSY", "A query is running in this tab.");
         // job: a detached job (or one held after a network failure) the background poll has not yet seen DONE.
         var job = session.Tail is { Holds: true } ? "running" : "none";
-        if (session.Tail is not null || session.Active) return new SessionState(0, false, job);
+        if (session.Tail is not null || session.Active)
+            return new SessionState(0, false, job, inspectXactState ? Plans.TxnObserverSql.XactUnknown : null);
         return session.Transaction switch
         {
-            BigQueryTransaction.Open => new SessionState(1, true, job),
-            BigQueryTransaction.Unknown => new SessionState(0, false, job),
-            _ => new SessionState(0, true, job)
+            BigQueryTransaction.Open => new SessionState(1, true, job, inspectXactState ? Plans.TxnObserverSql.XactCommittable : null),
+            BigQueryTransaction.Unknown => new SessionState(0, false, job, inspectXactState ? Plans.TxnObserverSql.XactUnknown : null),
+            _ => new SessionState(0, true, job, inspectXactState ? Plans.TxnObserverSql.XactNone : null)
         };
     }
 

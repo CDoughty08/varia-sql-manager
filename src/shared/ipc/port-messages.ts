@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { isBigQueryName } from '../bigquery/names'
 import { bigQuerySessionInfoSchema } from '../bigquery/session'
 import { clientStatisticsSchema } from '../client-statistics'
-import type { BackendStatus, IndexMemoryDetail, IndexStoreStatus, MemoryOrder, QueryEvent, ResultMemoryDetail, ResultsCloseResult, ResultsCombineResult, ResultsDiffResult, ResultsDiffSeekResult, ResultsDistinctCloseResult, ResultsDistinctReadResult, ResultsDistinctResult, ResultsDistinctTickResult, ResultsFindRowsResult, ResultsIdentifyResult, ResultsPivotResult, ResultsProfileResult, ResultsReadResult, ResultsRowBytesResult, ResultsRowIdsResult, ResultsSearchResult, ResultsViewCloseResult, ResultsViewResult } from '../contracts'
+import type { BackendStatus, IndexMemoryDetail, IndexStoreStatus, MemoryOrder, QueryEvent, ResultMemoryDetail, ResultsCloseResult, ResultsCombineResult, ResultsDiffResult, ResultsDiffSeekResult, ResultsDistinctCloseResult, ResultsDistinctReadResult, ResultsDistinctResult, ResultsDistinctTickResult, ResultsFindRowsResult, ResultsIdentifyResult, ResultsPivotResult, ResultsProfileResult, ResultsReadResult, ResultsRowBytesResult, ResultsRowIdsResult, ResultsSearchResult, ResultsSelectionStatsResult, ResultsViewCloseResult, ResultsViewResult } from '../contracts'
 import { multiQueryModes, multiQueryTargetPhases, multiQueryTargetStatuses, queryMultiStatuses } from '../contracts'
 import { maxQueryPlanDocuments } from '../plans'
 import { providerIds } from '../providers'
@@ -66,6 +66,12 @@ export const pivotValueSchema = z.union([
   z.object({ aggregate: z.enum(['count', 'countDistinct', 'sum', 'avg', 'min', 'max']), column }).strict(),
   z.object({ aggregate: z.literal('count') }).strict()
 ])
+const selectionRanges = (max: number) => z.array(
+  z.tuple([z.number().int().min(0).max(max), z.number().int().min(0).max(max)])
+    .refine(([first, last]) => first <= last, 'Range start must not exceed end.')
+).min(1).max(limits.selectionStats.maxParts)
+  .refine(ranges => ranges.every(([first], index) => index === 0 || first > ranges[index - 1][1]), 'Ranges must be ascending and disjoint.')
+export const selectionPartSchema = z.object({ rows: selectionRanges(Number.MAX_SAFE_INTEGER), columns: selectionRanges(limits.page.maxColumns - 1) }).strict()
 
 /** The port schema around a set of live schemas (buildLiveSchemas): the shipped ones, or a test catalogue's. */
 export const buildPortRequestSchema = (live: { subscribe: z.ZodType<LiveSubscribeParams>; update: z.ZodType<LiveUpdateParams> }) => z.discriminatedUnion('t', [
@@ -99,6 +105,8 @@ export const buildPortRequestSchema = (live: { subscribe: z.ZodType<LiveSubscrib
   }).strict(),
   // Column profiles (results.profile): aggregates over a result's rows or a view's; `cancel` stops one.
   z.object({ t: z.literal('profile'), rid: u31, generation, resultId: u32, columns: z.array(z.number().int().min(0).max(limits.page.maxColumns - 1)).max(limits.profile.maxColumns).refine(columns => new Set(columns).size === columns.length, 'Columns must be distinct.'), viewId: u32.optional() }).strict(),
+  // Live selection summary (results.selectionStats): aggregates over selected cell parts; `cancel` stops one.
+  z.object({ t: z.literal('selectionStats'), rid: u31, generation, resultId: u32, parts: z.array(selectionPartSchema).min(1).max(limits.selectionStats.maxParts), viewId: u32.optional(), rotated: z.boolean().optional(), maxScanCells: z.number().int().min(1).max(limits.selectionStats.maxScanCells).optional() }).strict(),
   // A pivot (results.pivot) of a result's rows or a view's, stored as a new result the port then owns; `cancel` stops one.
   z.object({
     t: z.literal('pivot'), rid: u31, generation, resultId: u32, rows: z.array(column).max(limits.pivot.maxRowFields).refine(columns => new Set(columns).size === columns.length, 'Columns must be distinct.'),
@@ -203,6 +211,12 @@ export const profileResultSchema = z.object({
     histogram: z.object({ basis: z.enum(['value', 'time', 'chars', 'bytes']), low: z.number(), high: z.number(), counts: z.array(count).length(limits.profile.bins) }).strict().optional()
   }).strict()).max(limits.profile.maxColumns)
 }).strict()
+const numericStat = z.string().max(512).optional()
+export const selectionStatsResultSchema = z.object({
+  cells: count, scannedCells: count, nonNull: count, distinct: count, distinctExact: z.boolean(),
+  numericCount: count, sum: numericStat, avg: numericStat, min: numericStat, max: numericStat,
+  nonFinite: count.optional(), partial: z.boolean(), timedOut: z.boolean().optional()
+}).strict().refine(result => result.scannedCells <= result.cells && result.nonNull <= result.scannedCells && result.numericCount <= result.nonNull, 'Counts fit within scanned selection cells.')
 /** A results.pivot answer as the backend sends it (its descriptor without the generation, which main adds). */
 export const pivotResultSchema = z.object({
   descriptor: backendDescriptorSchema.extend({ kind: z.literal('pivot') }), rows: count, rowGroups: z.number().int().min(0).max(limits.pivot.maxRowGroups),
@@ -225,7 +239,7 @@ export const distinctReadResultSchema = z.object({
 }).strict().refine(result => result.offset + result.values.length <= Math.max(result.total, result.offset), 'The window lies in the values.')
 export const distinctTickResultSchema = z.object({ checked: count, nullsChecked: z.boolean() }).strict()
 export const distinctCloseResultSchema = z.object({ closed: z.number().int().min(0).max(limits.distinct.maxClose) }).strict()
-export type PortEndResult = ResultsPivotResult | ResultsCombineResult | ResultsDistinctResult | ResultsDistinctReadResult | ResultsDistinctTickResult | ResultsDistinctCloseResult | ResultsDiffResult | ResultsReadResult | ResultsCloseResult | ResultsRowBytesResult | ResultsViewResult | ResultsViewCloseResult | ResultsIdentifyResult | ResultsRowIdsResult | ResultsFindRowsResult | ResultsSearchResult | ResultsProfileResult | LiveEnd | LiveUpdateResult | ResultsDiffSeekResult
+export type PortEndResult = ResultsPivotResult | ResultsCombineResult | ResultsDistinctResult | ResultsDistinctReadResult | ResultsDistinctTickResult | ResultsDistinctCloseResult | ResultsDiffResult | ResultsReadResult | ResultsCloseResult | ResultsRowBytesResult | ResultsViewResult | ResultsViewCloseResult | ResultsIdentifyResult | ResultsRowIdsResult | ResultsFindRowsResult | ResultsSearchResult | ResultsProfileResult | ResultsSelectionStatsResult | LiveEnd | LiveUpdateResult | ResultsDiffSeekResult
 
 const message = z.object({
   text: z.string().max(limits.messages.entryCharacters), kind: z.enum(['info', 'server', 'print', 'error']),
@@ -319,6 +333,10 @@ export const queryResultSchema = z.object({
   indexStale: count.min(1).optional(),
   // BigQuery: the tab's session after the run (docs/bigquery.md, Session defaults).
   bigQuerySession: bigQuerySessionInfoSchema.optional(),
+  tranCount: count.optional(),
+  tranState: z.enum(['none', 'open', 'uncommittable', 'unknown']).optional(),
+  xactState: z.enum(['committable', 'uncommittable', 'none', 'unknown']).optional(),
+  tranOpenedAt: count.optional(),
   budget: z.object({ usedBytes: count, globalBytes: count, queryBytes: count, seq: count, stoppedBytes: count.min(1).optional() }).strict(), completedAt: z.string().max(40),
   // The session's @@SPID (a smallint) and SUSER_SNAME(), read when it opened.
   ...session, spid: session.spid.optional()

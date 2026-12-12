@@ -79,7 +79,7 @@ export interface CostPromptSnapshot {
   readonly pendingMulti?: PendingMulti
 }
 
-export type ModalPromptOwner = 'cost' | 'multi'
+export type ModalPromptOwner = 'cost' | 'multi' | 'safety'
 
 /**
  * Non-preemptive turn coordinator shared by `BigQueryCostPrompt` and `MultiExecuteDialog` so whichever modal is

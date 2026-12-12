@@ -62,7 +62,8 @@ export function bigQueryFormOptions(form: BigQueryConnectionOptions): BigQueryCo
     ...usesKeyFile(form.authentication) && form.keyFile ? { keyFile: form.keyFile } : {},
     ...impersonate ? { impersonateServiceAccount: impersonate } : {}, ...form.maximumBytesBilled ? { maximumBytesBilled: form.maximumBytesBilled } : {},
     ...form.costPrompt !== undefined ? { costPrompt: form.costPrompt } : {}, ...form.costThreshold !== undefined ? { costThreshold: form.costThreshold } : {},
-    ...form.displayName?.trim() ? { displayName: form.displayName } : {}, ...form.color ? { color: form.color } : {}, ...form.environment ? { environment: form.environment } : {}
+    ...form.displayName?.trim() ? { displayName: form.displayName } : {}, ...form.color ? { color: form.color } : {}, ...form.environment ? { environment: form.environment } : {},
+    ...form.readOnly !== undefined ? { readOnly: form.readOnly } : {}
   }
   const parsed = bigQueryConnectionOptionsSchema.safeParse(value)
   if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? 'Check the connection settings.')
@@ -123,8 +124,8 @@ export function advancedCostPrompt(options: BigQueryConnectionOptions, saved: fa
  *  threshold typed and put back, is no change. */
 export function bigQueryFormShape(from: BigQueryConnectionOptions, autoReconnect: string | undefined, costPrompt = from.costPrompt, costThreshold = from.costThreshold): string {
   const { costPrompt: _costPrompt, costThreshold: _costThreshold, ...rest } = from
-  // A field typed into and cleared again holds '' where the saved entry has none: both are empty.
-  return JSON.stringify([Object.entries(rest).map(([key, value]) => [key, typeof value === 'string' ? value.trim() : value] as const).filter(([, value]) => value !== undefined && value !== '').sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0), autoReconnect, costPrompt !== false, costThreshold || null])
+  // A field typed into and cleared again holds '' where the saved entry has none: both are empty; false readOnly matches omitted.
+  return JSON.stringify([Object.entries(rest).map(([key, value]) => [key, key === 'readOnly' ? (value ? true : undefined) : typeof value === 'string' ? value.trim() : value] as const).filter(([, value]) => value !== undefined && value !== '').sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0), autoReconnect, costPrompt !== false, costThreshold || null])
 }
 
 /** How many projects Load projects keeps across its pages. */

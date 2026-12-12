@@ -42,6 +42,7 @@ const expectedTree = [
   '  BigQuery',
   '    Cost (queryExecution.bigQuery.cost)',
   '    Sessions (queryExecution.bigQuery.sessions)',
+  '  Safety & Guardrails (queryExecution.safety)',
   'Query Results',
   '  SQL Server',
   '    Results to Grid (queryResults.sqlServer.grid)',

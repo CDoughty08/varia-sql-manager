@@ -273,16 +273,40 @@ export class ConnectionService extends SnapshotStore<readonly LiveConnection[]> 
   setDetails(id: string, details: ConnectionDetails): boolean {
     const connection = this.get(id), parsed = connectionDetailsSchema.parse(details)
     if (!connection) return false
-    if (connection.targetId && this.connectionTargets.get(connection.targetId)) return this.connectionTargets.setDetails(connection.targetId, parsed)
+    if (connection.targetId && this.connectionTargets.get(connection.targetId)) {
+      const meta = this.metadata.get(connection.targetId)
+      if (meta) {
+        const nextMeta = { ...meta }
+        if (parsed.readOnly) nextMeta.readOnly = true
+        else delete nextMeta.readOnly
+        this.metadata.set(connection.targetId, nextMeta)
+      }
+      return this.connectionTargets.setDetails(connection.targetId, parsed)
+    }
     this.legacyDetails.set(connection.targetId ?? connection.id, parsed)
-    const presentation = { displayName: parsed.displayName, color: parsed.color, environment: parsed.environment }
-    this.legacy = this.legacy.map(value => value === connection ? { ...value, ...presentation, options: { ...value.options, ...presentation } } : value)
+    const presentation = {
+      displayName: parsed.displayName,
+      color: parsed.color,
+      environment: parsed.environment,
+      ...(parsed.readOnly ? { readOnly: true as const } : {})
+    }
+    this.legacy = this.legacy.map(value => {
+      if (value !== connection) return value
+      const next = { ...value, ...presentation, options: { ...value.options, ...presentation } }
+      if (!parsed.readOnly) {
+        delete (next as { readOnly?: boolean }).readOnly
+        delete (next.options as { readOnly?: boolean }).readOnly
+      }
+      return next
+    })
     this.refresh()
     return true
   }
   details(id: string): ConnectionDetails | undefined {
     const connection = this.get(id)
-    return connection ? (connection.targetId ? this.connectionTargets.get(connection.targetId)?.details : undefined) ?? this.legacyDetails.get(connection.targetId ?? connection.id) ?? detailsOf(connection.options) : undefined
+    if (!connection) return undefined
+    const found = (connection.targetId ? this.connectionTargets.get(connection.targetId)?.details : undefined) ?? this.legacyDetails.get(connection.targetId ?? connection.id) ?? detailsOf(connection.options)
+    return found.readOnly === undefined && connection.readOnly ? { ...found, readOnly: true } : found
   }
   /** The backend moved on to `generation`: every connection held by an earlier one is gone with its process. */
   markLostBefore(generation: number): void {
@@ -308,12 +332,16 @@ export class ConnectionService extends SnapshotStore<readonly LiveConnection[]> 
       if (this.targetStates.get(target.id) !== encoded) { this.targetStates.set(target.id, encoded); this.targetEpochs.set(target.id, ++this.targetRevision) }
       const info = this.metadata.get(target.id) ?? this.legacy.find(connection => connection.targetId === target.id), lifecycle = target.lifecycle
       const live = lifecycle.state === 'connected' || lifecycle.state === 'disconnecting'
-      const { autoReconnect: _autoReconnect, ...presentation } = target.details
+      const { autoReconnect: _autoReconnect, readOnly: detailReadOnly, ...labelPresentation } = target.details
+      const readOnly = detailReadOnly !== undefined ? detailReadOnly : info?.readOnly
+      const presentation = { ...labelPresentation, ...readOnly ? { readOnly: true } : {} }
+      const baseInfo = info ? (() => { const { readOnly: _infoReadOnly, ...rest } = info; return rest })() : undefined
       return {
-        ...info, id: live ? lifecycle.handle.id : info?.id ?? target.id, generation: live ? lifecycle.handle.generation : info?.generation ?? this.liveGeneration,
+        ...baseInfo, id: live ? lifecycle.handle.id : info?.id ?? target.id, generation: live ? lifecycle.handle.generation : info?.generation ?? this.liveGeneration,
         server: info?.server ?? targetServerName(target.options), database: info?.database ?? (isBigQueryTarget(target.options) ? target.options.dataset ?? '' : target.options.database), serverVersion: info?.serverVersion ?? '',
         ...isBigQueryTarget(target.options) ? { providerId: 'bigquery' as const } : {},
         displayName: target.details.displayName, color: target.details.color, environment: target.details.environment,
+        ...readOnly ? { readOnly: true } : {},
         login: info?.login ?? (isBigQueryTarget(target.options) ? undefined : target.options.username), options: optionsWith(target.options, presentation), targetId: target.id, inExplorer: target.inExplorer, lifecycle,
         ...live ? {} : { lost: true as const, ...canBulkReconnect(target) ? { reconnectable: true as const } : {} }
       }
@@ -324,9 +352,16 @@ export class ConnectionService extends SnapshotStore<readonly LiveConnection[]> 
 }
 
 /** A target's settings with its labels, as the connection's options. */
-export function optionsWith(options: ConnectionTargetOptions, presentation: Partial<Pick<ConnectionDetails, 'displayName' | 'color' | 'environment'>>): SavedOptions {
-  return { ...options, ...presentation }
+export function optionsWith(options: ConnectionTargetOptions, presentation: Partial<Pick<ConnectionDetails, 'displayName' | 'color' | 'environment' | 'readOnly'>>): SavedOptions {
+  const { readOnly, ...rest } = presentation
+  return { ...options, ...rest, ...readOnly ? { readOnly: true } : {} }
 }
 export function detailsOf(options: SavedOptions, autoReconnect: ConnectionDetails['autoReconnect'] = 'inherit'): ConnectionDetails {
-  return connectionDetailsSchema.parse({ displayName: options.displayName, color: options.color, environment: options.environment, autoReconnect })
+  return connectionDetailsSchema.parse({
+    displayName: options.displayName,
+    color: options.color,
+    environment: options.environment,
+    ...options.readOnly !== undefined ? { readOnly: options.readOnly } : {},
+    autoReconnect
+  })
 }
