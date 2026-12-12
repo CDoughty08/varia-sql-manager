@@ -36,6 +36,7 @@ export interface PlanViewerProps {
 }
 
 interface Content { statements: SourceStatement[]; notices: string[]; layout?: PlanLayout; error?: string; empty?: boolean }
+type CapturedSelection = Pick<SourceStatement, 'sourceKey' | 'sourceRevision' | 'sourceStatementIndex' | 'id'> & { nodeId?: string }
 /** Optional host control for paired views. Remote updates do not emit selection/camera events. */
 export interface PlanNavigation {
   selected?: string; statement?: string; camera?: Camera
@@ -182,9 +183,11 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   const colors = useServiceSnapshot(theme).active.colors
   const [parsed, setParsed] = useState<Content>({ statements: [], notices: [] })
   const [layoutState, setLayoutState] = useState<{ scope?: string; identity?: string; topology?: string; layout?: PlanLayout; statements?: readonly PlanStatement[]; error?: string }>({})
-  const [mode, setMode] = useState<'live' | 'actual'>(live?.running ? 'live' : 'actual')
+  const released = !!live?.released
+  const [preferredMode, setMode] = useState<'live' | 'actual'>(live?.running ? 'live' : 'actual')
+  const mode = released ? 'actual' : preferredMode
   const actual = useMemo(() => live ? queryPlanStatements(parsed.statements) : parsed.statements, [parsed.statements, !!live])
-  const display = useMemo(() => live ? mode === 'live' ? { statements: live.model.statements, omitted: 0 } : completedPlanView(live.model.statements, actual) : { statements: actual, omitted: 0 }, [live?.model.statements, actual, mode])
+  const display = useMemo(() => live && !released ? mode === 'live' ? { statements: live.model.statements, omitted: 0 } : completedPlanView(live.model.statements, actual) : { statements: actual, omitted: 0 }, [live?.model.statements, actual, mode, released])
   const statements = display.statements
   const fullTopology = useMemo(() => planTopology(statements), [statements])
   const statementsRef = useRef(statements)
@@ -221,7 +224,18 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   const hasLayout = !!content.layout
   const layoutRef = useRef<{ layout?: PlanLayout; statements: readonly PlanStatement[] }>({ layout: content.layout, statements: layoutStatements })
   layoutRef.current = { layout: content.layout, statements: layoutStatements }
-  const [selected, setSelected] = useState(saved?.selected ?? '')
+  const [storedSelection, setSelected] = useState(saved?.selected ?? '')
+  // A capture can borrow a live id in the combined view. Resolve its original identity during
+  // the first released render so even a transient text replacement cannot discard a SQL selection.
+  // null means the previous view had no capture to match. undefined means no transition is pending.
+  const [beforeRelease, setBeforeRelease] = useState<CapturedSelection | null>()
+  const restoring = released && beforeRelease !== undefined
+  const captureIndex = released && beforeRelease ? statements.findIndex(entry => entry.sourceKey === beforeRelease.sourceKey && entry.sourceRevision === beforeRelease.sourceRevision
+    && (beforeRelease.sourceStatementIndex === undefined ? entry.id === beforeRelease.id : entry.sourceStatementIndex === beforeRelease.sourceStatementIndex)) : -1
+  const capture = captureIndex < 0 ? undefined : statements[captureIndex]
+  const operators = capture && beforeRelease?.nodeId && /^\d+$/.test(beforeRelease.nodeId)
+    ? capture.nodes.filter(node => node.nodeId === beforeRelease.nodeId) : []
+  const selected = restoring ? operators.length === 1 ? operators[0].id : '' : storedSelection
   const [statement, setStatement] = useState(saved?.statement)
   const [xmlSource, setXmlSource] = useState(saved?.xmlSource)
   const [query, setQuery] = useState(saved?.query ?? '')
@@ -256,6 +270,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   }, [])
   const [hovered, setHovered] = useState<HoveredOperator>()
   const [showSql, setShowSql] = useState(false)
+  const sqlView = useRef<HTMLElement>(null)
   const returnToGraph = useRef(false)
   const pendingPillFocus = useRef<'graph' | 'filter' | undefined>(undefined)
   const viewer = useRef<HTMLElement>(null)
@@ -337,6 +352,13 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   }, [identity, scope, sourceKey, retry, active, generation, planPreparation, prepared])
   const layoutWorker = useRef<Worker | undefined>(undefined)
   const layoutRequest = useRef(0)
+  // Release is a boundary even for a hidden graph. Drop the previous layout's statement references
+  // before paint, and retire its worker even if a captured plan has the same topology.
+  useLayoutEffect(() => {
+    if (!released) return
+    setLayoutState({})
+    setHovered(undefined)
+  }, [released])
   useEffect(() => () => {
     layoutRequest.current++
     const worker = layoutWorker.current
@@ -347,7 +369,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       worker.terminate()
       layoutWorker.current = undefined
     }
-  }, [])
+  }, [released])
   useEffect(() => {
     if (!graphActive) {
       layoutRequest.current++
@@ -412,7 +434,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       worker.onerror = idleError
       worker.onmessageerror = idleError
     }
-  }, [identity, scope, topology, retry, graphActive, planPreparation])
+  }, [identity, scope, topology, retry, graphActive, planPreparation, released])
   const matches = useMemo(() => findOperators(content.statements, appliedQuery, warningsOnly), [content.statements, appliedQuery, warningsOnly])
   const filterActive = Boolean(appliedQuery.trim() || warningsOnly)
   useLayoutEffect(() => {
@@ -434,7 +456,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   const palette: CanvasColors = useMemo(() => planCanvasColors(colors), [colors])
   const paletteRef = useRef(palette)
   paletteRef.current = palette
-  const liveRunning = Boolean(live?.running)
+  const liveRunning = Boolean(live?.running && !released)
   const liveRunningRef = useRef(liveRunning)
   liveRunningRef.current = liveRunning
   // The canvas is created after an asynchronous import, so it reads the preferences current at that moment.
@@ -456,7 +478,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       revealPending.current = false
     }).catch(() => { if (!disposed) setGpuFailed(true) })
     return () => { disposed = true; canvas.current?.dispose(); canvas.current = undefined }
-  }, [identity, scope, graphActive, retry, hasLayout])
+  }, [identity, scope, graphActive, retry, hasLayout, released])
   useEffect(() => { canvas.current?.setLiveTelemetry?.(liveRunning) }, [liveRunning])
   useEffect(() => {
     if (!content.layout || !canvas.current) return
@@ -498,8 +520,30 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   const hoveredNode = !gpuFailed && content.layout && hovered ? allNodes.get(hovered.id)?.node : undefined
   const selectedMatch = allNodes.get(selected)
   const selectedNode = selectedMatch?.node
-  const activeStatement = selectedMatch?.statement ?? Math.max(0, content.statements.findIndex(entry => entry.id === statement?.id))
+  const activeStatement = capture ? captureIndex : selectedMatch?.statement ?? Math.max(0, content.statements.findIndex(entry => entry.id === statement?.id))
   const current = content.statements[activeStatement]
+  // Retain only identifiers. Live counter updates must not trigger another render or pin the model.
+  const source = live && !released && mode === 'actual' && !current?.partial ? current : undefined
+  const nodeId = source && selectedNode?.nodeId
+  useLayoutEffect(() => {
+    if (!live || released) { setBeforeRelease(undefined); return }
+    if (!source) { setBeforeRelease(null); return }
+    const { sourceKey, sourceRevision, sourceStatementIndex, id } = source
+    setBeforeRelease({ sourceKey, sourceRevision, sourceStatementIndex, id, nodeId })
+  }, [!!live, released, source?.sourceKey, source?.sourceRevision, source?.sourceStatementIndex, source?.id, nodeId])
+  useLayoutEffect(() => {
+    if (!restoring) return
+    setStatement(capture && { id: capture.id, sourceKey: capture.sourceKey })
+    if (selected !== storedSelection) {
+      reveal.current = selected ? { id: selected, ancestors: true } : undefined
+      setSelected(selected)
+      events.current.onSelectionChanged?.(selected)
+    }
+    if (!showSql || capture) return
+    const section = sqlView.current, owner = section?.ownerDocument
+    returnToGraph.current = !!(active && section && owner?.hasFocus() && section.contains(owner.activeElement) && section.getClientRects().length)
+    setShowSql(false)
+  }, [restoring])
   const shown = useMemo(() => rankOperators(appliedQuery.trim() || warningsOnly ? matches : matches.filter(match => match.statement === activeStatement), ranking, operatorCosts), [matches, appliedQuery, warningsOnly, activeStatement, ranking, operatorCosts])
   const rowHeight = outlineRowHeight
   const choose = (id: string) => {
@@ -666,6 +710,9 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       })
     })
   }, [notifications])
+  const noCapture = released && !sources.length
+  const placeholder = noCapture ? live?.running ? 'An actual plan will appear here if SQL Server returns one.' : 'No actual plan is available for this query.'
+    : statements.length || sources.length ? 'Preparing execution plans…' : 'Plans appear here when the query returns them.'
   return <section ref={viewer} className="plan-viewer" aria-label="Execution plan viewer" onKeyDownCapture={event => {
     if (event.key !== 'Escape' || !hovered) return
     canvas.current?.dismissHover()
@@ -674,8 +721,8 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   }}>
     <div className="plan-tools" role="toolbar" aria-label="Plan navigation">
       {live && <>
-        <button type="button" aria-pressed={mode === 'live'} onClick={() => setMode('live')}>Live</button>
-        <button type="button" aria-pressed={mode === 'actual'} onClick={() => setMode('actual')} disabled={live.running && !sources.length}>Actual</button>
+        <button type="button" aria-pressed={mode === 'live'} onClick={() => setMode('live')} disabled={released}>Live</button>
+        <button type="button" aria-pressed={mode === 'actual' && !noCapture} onClick={() => setMode('actual')} disabled={noCapture || live.running && !sources.length}>Actual</button>
         <span className="plan-tools-fact">{live.running ? 'Query running' : 'Query ended'}</span>
       </>}
       <button ref={outlineButton} type="button" aria-pressed={outline} onClick={() => void settings.toggle('queryResults.plan.outline')}>Outline</button>
@@ -787,7 +834,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       {outline && <PlanPaneSizer name="outline" value={outlineWidth} minimum={120} defaultWidth={220} resize={setOutlineWidth} commit={value => void settings.choose('queryResults.plan.outlineWidth', value)} />}
       <div className="plan-canvas-shell">
         <div className="plan-canvas" ref={root} hidden={showSql} tabIndex={0} role="region" aria-label="Query plan canvas" aria-description="Drag or scroll to pan. Pinch or Control-scroll to zoom. Hover over an operator for statistics, or use the outline or arrow keys to select it." aria-describedby={hoveredNode ? labelId + 'stats' : undefined} onKeyDown={navigate} />
-        {showSql && <section className="plan-sql-view" aria-label="Statement SQL from plan"><button type="button" onClick={() => { returnToGraph.current = true; setShowSql(false) }}>Back to graph</button><p>SQL text supplied by SQL Server for this statement.</p><pre tabIndex={0}>{current?.text || 'SQL text unavailable'}</pre></section>}
+        {showSql && <section ref={sqlView} className="plan-sql-view" aria-label="Statement SQL from plan"><button type="button" onClick={() => { returnToGraph.current = true; setShowSql(false) }}>Back to graph</button><p>SQL text supplied by SQL Server for this statement.</p><pre tabIndex={0}>{current?.text || 'SQL text unavailable'}</pre></section>}
         {!showSql && minimap && content.layout && !gpuFailed && <button type="button" className="plan-minimap-control" aria-label="Plan minimap" aria-description="Click or drag to center the viewport. Arrow keys pan; Home fits the batch. The overview groups operators into a fixed grid."
           onKeyDown={event => {
             if (event.key === 'Home') canvas.current?.fit()
@@ -799,7 +846,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
           onPointerUp={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId) }} />}
         {hovered && hoveredNode && root.current && <PlanHoverCard node={hoveredNode} cost={operatorCosts.get(hoveredNode.id)} anchor={hovered.anchor} owner={root.current.ownerDocument} id={labelId + 'stats'}
           hold={() => canvas.current?.holdHover()} leave={() => canvas.current?.leaveHover()} />}
-        {!showSql && (!content.layout || gpuFailed) && <div className="plan-canvas-state"><EmptyState icon="execution-plan" detail={gpuFailed ? 'GPU rendering is unavailable. Use the operator outline and properties, or open the XML source.' : content.error ?? (content.empty ? 'This plan contains no statements to display. Its XML source is available.' : statements.length || sources.length ? 'Preparing execution plans…' : 'Plans appear here when the query returns them.')}
+        {!showSql && (!content.layout || gpuFailed) && <div className="plan-canvas-state"><EmptyState icon="execution-plan" detail={gpuFailed ? 'GPU rendering is unavailable. Use the operator outline and properties, or open the XML source.' : content.error ?? (content.empty ? 'This plan contains no statements to display. Its XML source is available.' : placeholder)}
           actions={content.error || gpuFailed ? [{ label: 'Retry plan viewer', run: () => setRetry(value => value + 1) }] : undefined} /></div>}
       </div>
       {inspector && <PlanPaneSizer name="properties" value={propertiesWidth} minimum={140} defaultWidth={260} reverse resize={setPropertiesWidth} commit={value => void settings.choose('queryResults.plan.propertiesWidth', value)} />}

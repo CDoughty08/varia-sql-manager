@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { estimatedPlanCacheCharacters, estimatedPlanLimits } from '../src/shared/estimated-plans'
 import type { ApiResult, BigQuerySessionInfo, ConnectionInfo, QueryResult, VariaApi } from '../src/shared/contracts'
 import { bigQueryLostSessionMessage, cancelSettleMs, lostSessionMessage, newSessionMessage, QueryService, sessionRequests, stateBudgetMs, type QueryApi } from '../src/renderer/src/services/queries'
 import { CommandService } from '../src/renderer/src/core/commands'
@@ -14,7 +15,7 @@ const output = (patch: Partial<QueryResult> = {}): QueryResult => ({
   budget: { usedBytes: 0, globalBytes: 1, queryBytes: 1, generation: 1, seq: 1 }, completedAt: '2026-10-08T21:48:01.1234567+00:00', ...patch
 })
 /** `commandTimeout` is the profile's Advanced property; `settings` are Tools › Options'. */
-function fixture(commandTimeout?: number, wait?: (ms: number) => Promise<void>, settings: Partial<SettingsValues> = {}) {
+function fixture(commandTimeout?: number, wait?: (ms: number) => Promise<void>, settings: Partial<SettingsValues> = {}, isEstimateOnScreen?: (tabId: string, requestId: string) => boolean) {
   const docs = documentFixture()
   // The backend reports the connection string's timeout (0 unless the profile set one); queries read the profile's.
   const connection: ConnectionInfo & { lost?: true; options: { advanced?: { commandTimeout?: number } } } = {
@@ -31,11 +32,31 @@ function fixture(commandTimeout?: number, wait?: (ms: number) => Promise<void>, 
   const calls: string[] = []
   const results = { begin: vi.fn<ResultsService['begin']>(tabId => { calls.push('begin ' + tabId) }), finish: vi.fn() }
   api.execute.mockImplementation(async () => { calls.push('execute'); return { ok: true, value: output() } })
-  const queries = new QueryService(docs.documents, api, id => id === connection.id ? connection : undefined, docs.events, results, () => 1000, wait, () => ({ ...defaultSettings, ...settings }))
+  const queries = new QueryService(docs.documents, api, id => id === connection.id ? connection : undefined, docs.events, results, () => 1000, wait, () => ({ ...defaultSettings, ...settings }), undefined, isEstimateOnScreen)
   const tab = docs.documents.create('query.sql', 'SELECT 1', 'master', connection.id)
   const events: WorkbenchEvent[] = []
   docs.events.subscribe(event => { events.push(event) })
   return { ...docs, bus: docs.events, queries, queryApi: api, connection, tab, events, results, calls }
+}
+const fullEstimate = estimatedPlanLimits.characters
+const fullSlots = estimatedPlanCacheCharacters / fullEstimate
+const estimateResponse = (...sizes: number[]): Awaited<ReturnType<VariaApi['estimatePlan']>> => ({
+  ok: true, value: { database: 'master', plans: sizes.map((size, index) => ({ batchNumber: index + 1, iteration: 1, xml: 'x'.repeat(size) })) }
+})
+function estimateFixture() {
+  const onScreen = vi.fn<(tabId: string, requestId: string) => boolean>(() => false)
+  const f = fixture(undefined, undefined, {}, onScreen)
+  const create = () => f.documents.create('estimate.sql', 'SELECT 1', 'master', f.connection.id).id
+  const state = (id: string) => f.queries.getSnapshot()[id].estimated!
+  const characters = () => Object.values(f.queries.getSnapshot()).reduce((sum, tab) =>
+    sum + (tab.estimated?.result?.plans.reduce((total, plan) => total + plan.xml.length, 0) ?? 0), 0)
+  f.queryApi.estimatePlan.mockResolvedValue(estimateResponse(fullEstimate))
+  const fill = async (count: number) => {
+    const ids = Array.from({ length: count }, create)
+    for (const id of ids) await f.queries.estimate(id)
+    return ids
+  }
+  return { ...f, onScreen, create, state, characters, fill }
 }
 describe('query orchestration', () => {
   it('collects session choices without cancelling an execution until the complete preflight is applied', async () => {
@@ -270,21 +291,117 @@ describe('query orchestration', () => {
     expect(f.queries.getSnapshot()[f.tab.id]).toBeUndefined()
     expect(f.results.begin).not.toHaveBeenCalled(); expect(f.results.finish).not.toHaveBeenCalled()
   })
-  it('caps retained estimate XML across tabs while preserving ordinary results and the newest estimate', async () => {
-    const f = fixture()
-    await f.queries.execute()
-    const summary = f.queries.getSnapshot()[f.tab.id].summary
-    f.queryApi.estimatePlan.mockResolvedValue({ ok: true, value: { database: 'master', plans: [{ xml: 'x'.repeat(2_097_152), batchNumber: 1, iteration: 1 }] } })
+  it('does not finalize an estimate forgotten while notifying subscribers of session loss', async () => {
+    const f = fixture(), id = f.tab.id
+    f.queryApi.execute.mockResolvedValueOnce({ ok: true, value: output({ spid: 47 }) })
+    await f.queries.execute(id)
+    const unsubscribe = f.queries.subscribe(() => {
+      const state = f.queries.getSnapshot()[id]
+      if (state?.running?.kind === 'estimate' && !state.session) f.queries.forget(id)
+    })
+    f.queryApi.estimatePlan.mockResolvedValueOnce({ ok: false, code: 'SESSION_LOST', error: 'Session closed.' })
+    await f.queries.estimate(id, 'session')
+    unsubscribe()
+    expect(f.queries.getSnapshot()[id]).toBeUndefined()
+  })
+  it('checks visibility by request at completion, keeping the requester and releasing a hidden estimate only above the XML cap', async () => {
+    const f = estimateFixture()
+    const shown = f.tab.id, hidden = f.create()
+    await f.queries.estimate(shown)
+    await f.queries.execute(hidden)
+    const summary = f.queries.getSnapshot()[hidden].summary
+    await f.queries.estimate(hidden, 'session')
+    const requestId = f.state(hidden).requestId
+    f.bus.emit({ type: 'query.outputSelected', tabId: hidden, view: 'results' })
+    await f.fill(fullSlots - 2)
+    expect(f.characters()).toBe(estimatedPlanCacheCharacters)
+    const requester = f.create(), response = deferred<Awaited<ReturnType<VariaApi['estimatePlan']>>>()
+    f.onScreen.mockImplementation(id => id === hidden)
+    f.queryApi.estimatePlan.mockReturnValueOnce(response.promise)
+    const pending = f.queries.estimate(requester)
+    expect(f.onScreen).not.toHaveBeenCalled()
+    f.onScreen.mockImplementation((id, request) => id === shown && request === f.state(shown).requestId)
+    response.resolve(estimateResponse(1))
+    await pending
+    expect(f.state(shown).result?.plans.length).toBe(1)
+    expect(f.state(requester).result?.plans[0].xml).toBe('x')
+    expect(f.characters()).toBe(estimatedPlanCacheCharacters - fullEstimate + 1)
+    expect(f.queries.getSnapshot()[hidden].summary).toBe(summary)
+    expect(f.state(hidden)).toEqual({ requestId, connectionId: f.connection.id, mode: 'session', view: 'results', released: true })
+  })
+  it('falls back to the oldest completed visible estimate, even after a new estimate in an older tab', async () => {
+    const f = estimateFixture()
     await f.queries.estimate(f.tab.id)
-    f.bus.emit({ type: 'query.outputSelected', tabId: f.tab.id, view: 'results' })
-    for (let i = 0; i < 8; i++) {
-      const tab = f.documents.create(`q${i}.sql`, 'SELECT 1', 'master', f.connection.id)
-      await f.queries.estimate(tab.id)
-    }
-    const states = Object.values(f.queries.getSnapshot())
-    expect(states.filter(state => state.estimated?.result)).toHaveLength(8)
-    expect(f.queries.getSnapshot()[f.tab.id]).toMatchObject({ summary, estimated: { view: 'results', error: expect.stringContaining('released to limit memory') } })
-    expect(f.queries.getSnapshot()[f.documents.active!.id].estimated?.result).toBeDefined()
+    const [oldest] = await f.fill(fullSlots - 1)
+    await f.queries.estimate(f.tab.id)
+    const requester = f.create()
+    f.onScreen.mockImplementation(id => id !== requester)
+    await f.queries.estimate(requester)
+    expect(f.state(f.tab.id).result?.plans.length).toBe(1)
+    expect(f.state(oldest).released).toBe(true)
+    expect(f.state(requester).result?.plans.length).toBe(1)
+    expect(f.characters()).toBe(estimatedPlanCacheCharacters)
+  })
+  it('releases only enough whole estimates across visibility tiers and leaves empty, failed and pending outcomes alone', async () => {
+    const f = estimateFixture()
+    const empty = f.tab.id, failed = f.create(), loading = f.create()
+    f.queryApi.estimatePlan.mockResolvedValueOnce(estimateResponse()).mockResolvedValueOnce({ ok: false, error: 'No SHOWPLAN access', code: 'SQL_ERROR' })
+    await f.queries.estimate(empty)
+    await f.queries.estimate(failed)
+    const response = deferred<Awaited<ReturnType<VariaApi['estimatePlan']>>>()
+    f.queryApi.estimatePlan.mockReturnValueOnce(response.promise)
+    const pending = f.queries.estimate(loading)
+    const prior = [empty, failed, loading].map(f.state)
+    const visible = f.create(), hidden = f.create()
+    f.queryApi.estimatePlan.mockResolvedValueOnce(estimateResponse(fullEstimate / 2)).mockResolvedValueOnce(estimateResponse(1, fullEstimate / 2 - 1))
+    await f.queries.estimate(visible)
+    await f.queries.estimate(hidden)
+    await f.fill(fullSlots - 1)
+    f.onScreen.mockImplementation(id => id !== hidden)
+    await f.queries.estimate(f.create())
+    expect(f.characters()).toBe(estimatedPlanCacheCharacters)
+    expect([empty, failed, loading].map(f.state)).toEqual(prior)
+    expect([visible, hidden].map(id => f.state(id).released)).toEqual([true, true])
+    response.resolve(estimateResponse())
+    await pending
+  })
+  it.each([false, true])('keeps estimates in the budget through preflight cancellation (multi=%s)', async multi => {
+    const f = estimateFixture()
+    const id = f.tab.id
+    await f.queries.estimate(id)
+    const requestId = f.state(id).requestId
+    await f.fill(fullSlots - 1)
+    const prompt = deferred<{ allowed: false }>()
+    f.queries.setSafetyGate(() => prompt.promise)
+    if (multi) f.documents.toMultiServer(id, [{ provider: 'sqlserver', connectionId: f.connection.id, database: 'master', enabled: true }])
+    const signal = multi ? f.queries.beginMultiGate(id) : undefined
+    const pending = multi ? undefined : f.queries.execute(id)
+    expect(f.queries.isGated(id)).toBe(true)
+    f.bus.emit({ type: 'query.outputSelected', tabId: id, view: 'results' })
+    await f.queries.estimate(f.create())
+    if (multi) f.queries.endMultiGate(id, true, signal)
+    else prompt.resolve({ allowed: false })
+    await pending
+    expect(f.characters()).toBe(estimatedPlanCacheCharacters)
+    expect(f.state(id)).toMatchObject({ requestId, view: 'results', released: true })
+    expect(f.queryApi.execute).not.toHaveBeenCalled()
+  })
+  it('keeps explicit estimate view changes through cancelled preflight and clears the prior estimate on dispatch', async () => {
+    const f = estimateFixture(), id = f.tab.id
+    await f.queries.estimate(id)
+    const requestId = f.state(id).requestId
+    f.queries.setSafetyGate(async () => ({ allowed: false }))
+    const cancelled = f.queries.execute(id)
+    f.bus.emit({ type: 'query.outputSelected', tabId: id, view: 'messages' })
+    await cancelled
+    expect(f.state(id)).toMatchObject({ requestId, view: 'messages' })
+    f.queries.setSafetyGate(async () => ({ allowed: true }))
+    let estimateOnDispatch = true
+    f.results.begin.mockImplementation(() => { estimateOnDispatch = !!f.state(id) })
+    await f.queries.execute(id)
+    expect(estimateOnDispatch).toBe(false)
+    expect(f.queryApi.execute).toHaveBeenCalledOnce()
+    expect(f.state(id)).toBeUndefined()
   })
   it('reserves execution before notifying statistics listeners, preventing a reentrant second execution', async () => {
     const { documents, queries, queryApi, tab } = fixture()

@@ -9,7 +9,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import { columnTitle } from '../grid/selection'
 import type { WhitespaceMode } from '../grid/whitespace'
 import Icon from '../Icon'
-import { entryOf, isSummaryActive } from './ResultsService'
+import { entryOf, isSummaryActive, selectedEntry, type TabResults } from './ResultsService'
 import { searchBoxKeyAction, searchCount, searchCountTitle, type SearchMode } from './search'
 import { formatCount } from './status'
 
@@ -484,15 +484,29 @@ function ToolbarChoiceMenu<T extends string>({ label, icon, choices, current, de
   </>
 }
 
+function toolEntry(tab: TabResults) {
+  const entry = selectedEntry(tab)
+  return entry ? { key: entry.key, result: entry.handle.key } : isSummaryActive(tab) ? null : undefined
+}
+
 /** The ⋯ at the toolbar's end: More results tools, every tool of the toolbar as a menu (`output.tools`), so whatever a narrow
  *  pane folded away is a click away, Show Results as Tabs among them. */
 function MoreTools({ tabId, queryId }: { tabId: string; queryId?: string }) {
-  const { menus, results } = useWorkbench()
+  const { menus, results, compare } = useWorkbench()
   const button = useRef<HTMLButtonElement | null>(null)
   const register = useMenuTarget<HTMLButtonElement>(() => {
-    if (!queryId || results.getSnapshot()[tabId]?.queryId !== queryId) return null
-    const entry = results.focusedEntry(tabId)
-    return { kind: 'resultsTools', tabId, queryId, ...entry ? { entry: { key: entry.key, result: entry.handle.key } } : {} }
+    const tab = results.getSnapshot()[tabId]
+    if (!queryId || tab?.queryId !== queryId) return null
+    const comparison = results.comparing.getSnapshot()[tabId], toggles = compare.toggles.getSnapshot()[tabId]
+    return {
+      kind: 'resultsTools', tabId, queryId, entry: toolEntry(tab),
+      state: {
+        resultsGridTransposed: !!results.turned.getSnapshot()[tabId],
+        resultsGridComparison: !!comparison, comparisonInputsOpen: !!comparison?.inputsOpen,
+        comparisonExactText: !!toggles?.exact, comparisonOneRow: !!toggles?.oneRow,
+        comparisonChangesOnly: !!toggles?.changesOnly, comparisonRowHasPartner: !!toggles?.partner
+      }
+    }
   })
   const ref = useCallback((element: HTMLButtonElement | null) => { button.current = element; register(element) }, [register])
   const menuFor = useServiceSnapshot(menus.menuFor)
@@ -515,11 +529,12 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
   // The addressed query can update while another query is active; the command hook also follows global busy state.
   const tab = useServiceSnapshot(results)[tabId]
   const closeArgs = { tabId, outputQueryId: tab?.queryId }
+  const toolArgs = { ...closeArgs, outputEntry: tab && toolEntry(tab) }
   const canClose = useCommandEnabled('output.closeResults', closeArgs)
-  const canPivot = useCommandEnabled('output.pivot', { tabId })
-  const canTranspose = useCommandEnabled('output.transpose', { tabId })
+  const canPivot = useCommandEnabled('output.pivot', toolArgs)
+  const canTranspose = useCommandEnabled('output.transpose', toolArgs)
   const pivotOpen = !!useServiceSnapshot(pivot).tabs[tabId]?.open
-  const canCompare = useCommandEnabled('output.compare', { tabId })
+  const canCompare = useCommandEnabled('output.compare', toolArgs)
   const compareOpen = !!useServiceSnapshot(compare).pickers[tabId]
   // The grid the toolbar's commands act on (the one that last had the focus), while it is drawn transposed: the button is
   // pressed, and Headers beside it names the column that heads the drawn columns.
@@ -575,16 +590,16 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
         onClick={() => void commands.execute('output.toggleRowSize', undefined, 'toolbar')}><Icon name="list-flat" /></button>
       <button type="button" className="results-icon-toggle" aria-label="Pivot" aria-pressed={pivotOpen} tabIndex={-1} disabled={gridDisabled || (!pivotOpen && !canPivot)}
         title={gridDisabled ? 'Pivot: unavailable on Summary' : "Pivot: group the focused grid's rows by columns and summarize them (count, sum, average, min, max) as a new result"}
-        onClick={() => { if (pivotOpen) pivot.close(tabId); else void commands.execute('output.pivot', { tabId }, 'toolbar') }}><Icon name="pivot" /></button>
+        onClick={() => { if (pivotOpen) pivot.close(tabId); else void commands.execute('output.pivot', toolArgs, 'toolbar') }}><Icon name="pivot" /></button>
       <button type="button" className="results-icon-toggle results-compare" aria-label="Compare" aria-haspopup="dialog" aria-expanded={compareOpen} tabIndex={-1} disabled={!compareOpen && !canCompare}
         title="Compare: compare the focused grid's result with another result of this run"
-        onClick={event => { if (compareOpen) compare.close(tabId); else void commands.execute('output.compare', { tabId, anchor: event.currentTarget }, 'toolbar') }}><Icon name="git-compare" /></button>
+        onClick={event => { if (compareOpen) compare.close(tabId); else void commands.execute('output.compare', { ...toolArgs, anchor: event.currentTarget }, 'toolbar') }}><Icon name="git-compare" /></button>
       <button type="button" className="results-icon-toggle results-transpose" aria-label="Transposed" aria-pressed={!!turned} tabIndex={-1} disabled={gridDisabled || !canTranspose}
         title={gridDisabled ? 'Transposed: unavailable on Summary' : "Transposed: draw the focused grid's columns as rows and its rows as columns. Nothing is copied; the grid follows its sort and filters"}
-        onClick={() => void commands.execute('output.transpose', { tabId }, 'toolbar')}><Icon name="transpose" /></button>
+        onClick={() => void commands.execute('output.transpose', toolArgs, 'toolbar')}><Icon name="transpose" /></button>
       {turned && <button type="button" className="results-transpose results-headers" aria-haspopup="listbox" tabIndex={-1} disabled={gridDisabled || !canTranspose}
         title={gridDisabled ? 'Headers: unavailable on Summary' : `Using Column as Headers: the drawn columns are headed by ${headerColumn ? `the values of ${headers}` : 'row numbers'}. Choose another column`}
-        onClick={event => void commands.execute('output.transposeChooseHeaders', { tabId, anchor: event.currentTarget }, 'toolbar')}><span>Headers: {headers}</span><Icon name="chevron-down" /></button>}
+        onClick={event => void commands.execute('output.transposeChooseHeaders', { ...toolArgs, anchor: event.currentTarget }, 'toolbar')}><span>Headers: {headers}</span><Icon name="chevron-down" /></button>}
     </div>
     <span className="results-divider results-show" aria-hidden="true" />
     <div className="results-segments" role="group" aria-label="Results">

@@ -2,7 +2,7 @@ import { activityIntervalsSeconds, chartWindowsMinutes } from '../../../shared/a
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { explorerNodeOf, outputOf, type LiveRowAction, type LiveRowActions } from '../menus/targets'
-import { focusedOutput } from './output'
+import { focusedOutput } from './output-target'
 import { serverItems } from './query'
 
 /** The monitor's focusable regions in F6 order: the tiles, the charts, then each pane slot. */

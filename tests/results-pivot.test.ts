@@ -31,13 +31,13 @@ function fixture(o: { frames?: boolean; jobs?: DerivedJobs; follow?: PivotFollow
   const flush = () => { for (const frame of queued.splice(0)) frame() }
   let next = 1
   /** Runs a query of `count` complete sets of `columns`; `finish: false` leaves it running. */
-  const run = (count: number, o: { finish?: boolean; queryId?: string; columns?: ResultColumn[]; names?: Record<number, string> } = {}) => {
-    const queryId = o.queryId ?? 'q1'
-    results.begin('t1', queryId)
+  const run = (count: number, o: { finish?: boolean; tabId?: string; queryId?: string; columns?: ResultColumn[]; names?: Record<number, string> } = {}) => {
+    const queryId = o.queryId ?? 'q1', tabId = o.tabId ?? 't1'
+    results.begin(tabId, queryId)
     const values = Array.from({ length: count }, (_, index) => descriptor(next++, { index, columns: o.columns ?? columns, ...o.names?.[index] ? { name: o.names[index] } : {} }))
     for (const value of values) client.emit(queryId, { type: 'resultSet.opened', descriptor: value })
-    if (o.finish !== false) void results.finish('t1', queryId, { summary: summaryOf(values) })
-    return results.getSnapshot().t1.sets.map(set => set.handle as FakeHandle)
+    if (o.finish !== false) void results.finish(tabId, queryId, { summary: summaryOf(values) })
+    return results.getSnapshot()[tabId].sets.map(set => set.handle as FakeHandle)
   }
   return { client, api, results, pivot, run, flush, timers }
 }
@@ -1330,7 +1330,7 @@ describe("a Pivot following its Table's filters", () => {
   const wait = async () => { for (let i = 0; i < 40; i++) await Promise.resolve() }
   /** A results pane laid out as `layout` (which a test changes, as the setting would), a clock a build's answer can move
    *  (`clock.ms`), and a run of `count` sets whose first group has a Pivot built over its stored rows in `buildMs`. */
-  async function following(o: { layout?: ResultsLayout; count?: number; buildMs?: number } = {}) {
+  async function following(o: { layout?: ResultsLayout; count?: number; buildMs?: number; frames?: boolean; jobs?: DerivedJobs } = {}) {
     let layout: ResultsLayout = o.layout ?? 'stacked'
     const listeners = new Set<() => void>(), clock = { ms: 0 }
     // The Results panel shares one dock group with the other output panels unless a test docks them apart (`panel`):
@@ -1340,24 +1340,28 @@ describe("a Pivot following its Table's filters", () => {
       layout: () => layout, resultsShowing: () => panel.results ?? base.results.getSnapshot().t1?.view === 'results',
       onLayout: listener => { listeners.add(listener); return () => { listeners.delete(listener) } }
     }
-    const base = fixture({ follow: host, now: () => clock.ms })
+    const base = fixture({ ...o, follow: host, now: () => clock.ms })
     const { results, pivot, run } = base
     const handles = run(o.count ?? 1)
+    base.flush()
     const one = keyAt(results, 't1', 0)
     pivot.open('t1', one)
     pivot.setDraft('t1', { rows: [0], values: [{ aggregate: 'count' }] })
     vi.mocked(handles[0].pivot).mockImplementationOnce(async () => { clock.ms += o.buildMs ?? 40; return pivoted(801, 3) })
     await pivot.run('t1')
+    base.flush()
     await wait()
     const setLayout = (next: ResultsLayout) => { layout = next; for (const listener of listeners) listener() }
     /** Docks the Results panel apart and says whether it shows (`undefined`: back in the shared group). */
-    const setPanel = (results: boolean | undefined) => { panel.results = results; for (const listener of listeners) listener() }
+    const setPanel = (results: boolean | undefined, notify = true) => { panel.results = results; if (notify) for (const listener of listeners) listener() }
     /** Shows `shown` in the Table's grid, as a filter (or sort, by `column`) the backend built would. */
-    const show = async (shown: ResultView, column = 0) => {
+    const show = async (shown: ResultView, column = 0, publish = true) => {
       vi.mocked(handles[0].sort).mockResolvedValueOnce(shown)
       results.sortBy('t1', one, column, 'ascending')
       await settle()
+      if (publish) base.flush()
       results.viewShown('t1', one, shown)
+      if (publish) base.flush()
       await wait()
     }
     const group = () => results.getSnapshot().t1.groups[0]
@@ -1444,6 +1448,169 @@ describe("a Pivot following its Table's filters", () => {
     for (const other of others) other.resolve()
     await Promise.all(held)
     expect(results.getSnapshot().t1.groups[0].pivot!.pivot!.buildMs).toBe(30)
+  })
+
+  it('follows each visible Results tab independently and only the latest hidden filters on reveal', async () => {
+    const hidden = new Set<string>()
+    let changed!: () => void
+    const { pivot, results, run } = fixture({ now: () => 0, follow: {
+      layout: () => 'stacked', resultsShowing: (tabId: string) => !hidden.has(tabId), onLayout: listener => { changed = listener; return () => {} }
+    } })
+    const build = async (tabId: string) => {
+      const [first] = run(1, { tabId, queryId: 'q-' + tabId })
+      const key = keyAt(results, tabId, 0)
+      pivot.open(tabId, key)
+      await pivot.run(tabId)
+      return async (id: number) => {
+        const filtered = view(first, id, [{ op: 'in', column: 0, rows: [id], nulls: false }])
+        filtered.pivot.mockResolvedValueOnce(pivoted(900 + id))
+        first.sort.mockResolvedValueOnce(filtered)
+        results.sortBy(tabId, key, 0, 'ascending')
+        await settle()
+        results.viewShown(tabId, key, filtered)
+        await wait()
+        return filtered
+      }
+    }
+    const a = await build('t1'), b = await build('t2')
+    hidden.add('t1')
+    changed()
+    const views = [await a(1), await a(2), await b(3)]
+    const builds = () => views.map(item => item.pivot.mock.calls.length)
+    expect(builds()).toEqual([0, 0, 1])
+    hidden.clear()
+    changed()
+    await wait()
+    expect(builds()).toEqual([0, 1, 1])
+    expect(results.getSnapshot().t1.groups[0].pivot!.pivot!.filters).toEqual(views[1].filters)
+  })
+
+  it('gives up a hidden rebuild even while the next filter is waiting for its frame', async () => {
+    const f = await following({ frames: true })
+    const a = view(f.first, 1, [{ op: 'in', column: 0, rows: [1], nulls: false }])
+    const late = deferred<ReturnType<typeof pivoted>>()
+    a.pivot.mockReturnValueOnce(late.promise)
+    await f.show(a)
+    const b = view(f.first, 2, [{ op: 'in', column: 0, rows: [2], nulls: false }])
+    b.pivot.mockResolvedValueOnce(pivoted(902))
+    await f.show(b, 0, false)
+    expect(f.results.getSnapshot().t1.sorts.get(f.one)?.view).toBe(a)
+    expect(f.results.sortOf('t1', f.one)?.view).toBe(b)
+    f.setPanel(false)
+    await wait()
+    expect(a.pivot.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    late.resolve(pivoted(901))
+    f.flush()
+    await wait()
+    expect(f.client.released()).toContain(901)
+    expect(b.pivot).not.toHaveBeenCalled()
+    f.setPanel(true)
+    await wait()
+    expect(b.pivot).toHaveBeenCalledOnce()
+    expect(f.stale()).toBe(false)
+  })
+
+  it.each(['queued', 'running'])('abandons a %s automatic build when another filter shows before its frame publishes', async state => {
+    const jobs = new DerivedJobs({ limit: 1 }), f = await following({ frames: true, jobs })
+    const held = deferred<void>(), occupied = state === 'queued' ? jobs.run(() => held.promise) : undefined
+    const a = view(f.first, 1, [{ op: 'in', column: 0, rows: [1], nulls: false }])
+    const late = deferred<ReturnType<typeof pivoted>>()
+    a.pivot.mockReturnValueOnce(late.promise)
+    await f.show(a)
+    expect(jobs.load.waiting).toBe(state === 'queued' ? 1 : 0)
+    const b = view(f.first, 2, [{ op: 'in', column: 0, rows: [2], nulls: false }])
+    b.pivot.mockResolvedValueOnce(pivoted(902))
+    await f.show(b, 0, false)
+    // Installing a slow obsolete reply would also disqualify B from following automatically.
+    f.clock.ms += pivotFollow.maxLastBuildMs
+    held.resolve()
+    await occupied
+    late.resolve(pivoted(901))
+    await wait()
+    if (state === 'queued') expect(a.pivot).not.toHaveBeenCalled()
+    else expect(f.client.released()).toContain(901)
+    expect(f.group().pivot!.entry.descriptor.resultId).toBe(801)
+    expect(b.pivot).not.toHaveBeenCalled()
+    f.flush()
+    await wait()
+    expect(b.pivot).toHaveBeenCalledOnce()
+    expect(f.group().pivot!.entry.descriptor.resultId).toBe(902)
+  })
+
+  it('checks visibility when taking a queued place before the next layout notification', async () => {
+    const jobs = new DerivedJobs({ limit: 1 }), f = await following({ jobs })
+    const held = deferred<void>(), occupied = jobs.run(() => held.promise)
+    const a = view(f.first, 1, [{ op: 'in', column: 0, rows: [1], nulls: false }])
+    a.pivot.mockResolvedValueOnce(pivoted(902))
+    await f.show(a)
+    expect(jobs.load.waiting).toBe(1)
+    f.setPanel(false, false)
+    held.resolve()
+    await occupied
+    await wait()
+    expect(a.pivot).not.toHaveBeenCalled()
+    expect(f.results.getSnapshot().t1.jobNotice).toBe('')
+    f.setPanel(true)
+    await wait()
+    expect(a.pivot).toHaveBeenCalledOnce()
+    expect(f.stale()).toBe(false)
+  })
+
+  it('releases an automatic answer when its owner hides before the next layout notification', async () => {
+    const f = await following()
+    const a = view(f.first, 1, [{ op: 'in', column: 0, rows: [1], nulls: false }])
+    const late = deferred<ReturnType<typeof pivoted>>()
+    a.pivot.mockReturnValueOnce(late.promise).mockResolvedValueOnce(pivoted(902))
+    await f.show(a)
+    f.setPanel(false, false)
+    late.resolve(pivoted(901))
+    await wait()
+    expect(f.client.released()).toContain(901)
+    expect(f.group().pivot!.entry.descriptor.resultId).toBe(801)
+    f.setPanel(true)
+    await wait()
+    expect(a.pivot).toHaveBeenCalledTimes(2)
+    expect(f.group().pivot!.entry.descriptor.resultId).toBe(902)
+  })
+
+  it('closes an evicted view rebuilt after hiding without starting another Pivot request', async () => {
+    const f = await following()
+    const a = view(f.first, 1, [{ op: 'in', column: 0, rows: [1], nulls: false }])
+    const rebuilt = view(f.first, 2, a.filters), sorted = deferred<ResultView>()
+    a.pivot.mockRejectedValueOnce(new ResultError('VIEW_NOT_FOUND', 'The view was closed.'))
+    f.first.sort.mockResolvedValueOnce(a).mockReturnValueOnce(sorted.promise)
+    f.results.sortBy('t1', f.one, 0, 'ascending')
+    await settle()
+    f.results.viewShown('t1', f.one, a)
+    await wait()
+    expect(f.first.sort).toHaveBeenCalledTimes(2)
+    f.setPanel(false)
+    await wait()
+    sorted.resolve(rebuilt)
+    await wait()
+    expect(rebuilt.close).toHaveBeenCalledOnce()
+    expect(rebuilt.pivot).not.toHaveBeenCalled()
+  })
+
+  it('leaves explicit Build and Update running when Results goes off screen', async () => {
+    const f = await following()
+    f.setPanel(false)
+    const a = view(f.first, 1, [{ op: 'in', column: 0, rows: [1], nulls: false }])
+    await f.show(a)
+    expect(a.pivot).not.toHaveBeenCalled()
+    a.pivot.mockResolvedValueOnce(pivoted(901))
+    await f.pivot.update('t1', f.one)
+    expect(f.group().pivot!.entry.descriptor.resultId).toBe(901)
+    f.setPanel(true)
+    const late = deferred<ReturnType<typeof pivoted>>()
+    a.pivot.mockReturnValueOnce(late.promise)
+    const build = f.pivot.run('t1')
+    f.setPanel(false)
+    await wait()
+    expect(a.pivot.mock.lastCall![1]?.signal?.aborted).toBe(false)
+    late.resolve(pivoted(902))
+    await build
+    expect(f.group().pivot!.entry.descriptor.resultId).toBe(902)
   })
 
   it('leaves a hidden Pivot marked and rebuilds it when it is shown: a collapsed item expanded, its view tab selected, Results shown again', async () => {

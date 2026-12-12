@@ -13,7 +13,7 @@ import type { WorkspaceId } from '../../../shared/workspace'
 import { explorerNodeProvider } from '../../../shared/providers'
 import { onUnexpectedError } from '../core/errors'
 import type { CommandArgs } from '../core/types'
-import { gridAnchor, gridTarget } from '../grid/anchor'
+import { gridAnchor, gridSource, gridTarget } from '../grid/anchor'
 import { messagesEditorOf } from '../results/messages-editor-registry'
 import { turnableKinds } from '../results/ResultsService'
 
@@ -83,6 +83,8 @@ export interface OutputTarget {
   readonly row?: number
   /** Refuses commands after the entry came to show another stored result than the one the menu opened on. */
   readonly result?: { readonly generation: number; readonly resultId: number }
+  /** The row order drawn when the menu opened, including a sort or filter. */
+  readonly drawn?: ReturnType<typeof gridSource>
   /** The grid's result kind ('rows', 'diff', 'pivot'…), for the commands only some kinds offer. */
   readonly resultKind?: string
   /** The grid is drawn bare (Peek's rows): Pivot, Compare and the close commands are off for it. */
@@ -176,7 +178,7 @@ export type MenuTarget =
   | SearchHitTarget
   | InputTarget
   /** The results toolbar's ⋯ button (More results tools): its items act on the toolbar's query, as its buttons do. */
-  | { readonly kind: 'resultsTools'; readonly tabId: string; readonly queryId?: string; readonly entry?: CommandArgs['outputEntry'] }
+  | { readonly kind: 'resultsTools'; readonly tabId: string; readonly queryId?: string; readonly entry?: CommandArgs['outputEntry']; readonly state?: CommandArgs['state'] }
   /** Peek's Properties pane: Copy writes `text`, the facts read when the menu opened (`PeekPropertiesTarget`). */
   | PeekPropertiesTarget
   | PlanOutlineTarget
@@ -313,9 +315,8 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
  * for the focused grid's (a Peek card's grid belongs to no query tab).
  */
 export function argsFor(target: MenuTarget): CommandArgs {
-  // The results toolbar's ⋯ runs its items as the toolbar's buttons do: with the toolbar's query and no target, so a command
-  // that reads a grid from its target falls back to that query's focused grid.
-  if (target.kind === 'resultsTools') return { tabId: target.tabId, outputQueryId: target.queryId, outputEntry: target.entry }
+  // The toolbar’s menu captures its focused entry and check marks when opened.
+  if (target.kind === 'resultsTools') return { tabId: target.tabId, outputQueryId: target.queryId, outputEntry: target.entry, state: target.state }
   const tabId = target.kind === 'editor' || target.kind === 'documentTab' || target.kind === 'output' || target.kind === 'tableDesigner' || target.kind === 'ssisOperations' || target.kind === 'jobHistory' || target.kind === 'jobActivity' || target.kind === 'agentStep' ? target.tabId : undefined
   // A Job History row pressed outside the active row: its job is read when an action runs, so every row action is offered
   // (as for a selected row whose cells are still being read) and each says why when it does not apply.
@@ -456,7 +457,7 @@ export function outputTarget(element: Element): OutputTarget | undefined {
   const inMessagesEditor = kind === 'messages' && !!element.closest('[data-messages-editor]')
   const messagesSelected = inMessagesEditor ? messagesEditorOf(view)?.selectedText() : undefined
   const queryId = view.closest('[data-output-panel]')?.getAttribute('data-query-id')
-  return { kind: 'output', tabId, view: kind as OutputView, ...queryId ? { queryId } : {}, ...(kind === 'grid' ? { entry } : {}), selectedText: kind === 'grid' ? '' : (messagesSelected ?? selectedTextIn(view)), element: view,
+  return { kind: 'output', tabId, view: kind as OutputView, ...queryId ? { queryId } : {}, ...(kind === 'grid' ? { entry, drawn: gridSource(view) } : {}), selectedText: kind === 'grid' ? '' : (messagesSelected ?? selectedTextIn(view)), element: view,
     ...(column !== undefined ? { column } : {}), ...(row !== undefined ? { row } : {}), ...(result ? { result } : {}), ...(resultKind ? { resultKind } : {}), ...(transposed ? { transposed } : {}), ...(inputsOpen ? { inputsOpen } : {}), ...(partner ? { rowHasPartner: true } : {}), ...(bare ? { bare: true as const } : {}) }
 }
 

@@ -67,8 +67,8 @@ type Results = Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'addSet' | 'di
  *  Table's filters by itself (the checks that do not ask for it). */
 export interface PivotFollowHost {
   layout(): ResultsLayout
-  /** Whether the Results panel is showing (docked and selected in its group, or popped out). */
-  resultsShowing(): boolean
+  /** Whether this tab's Results panel is on screen in its own window. */
+  resultsShowing(tabId: string): boolean
   /** Called when either changes. */
   onLayout(listener: () => void): () => void
 }
@@ -80,7 +80,7 @@ interface Build {
    *  builder may be closed or on another group. */
   readonly update: boolean
   /** It rebuilds by itself, for the Table's stored set and filters: a newer change gives it up. */
-  readonly auto?: { readonly sourceSet: string; readonly filters: string }
+  readonly auto?: { readonly view: ResultView | undefined; readonly filters: string }
   queued: 'place' | 'busy' | undefined; cancelled: boolean
   /** When it last took its place: the build's time is measured from there to its answer, leaving out its waits. */
   startedAt?: number
@@ -371,7 +371,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
     const item: Build = {
       // An automatic build is named by the source set and filters of the view it reads (the results' own state, which may be a frame
       // ahead of the snapshot that started it), so it is superseded only by a source replacement or filters it does not read.
-      abort, queryId: tab.queryId, source: entry.key, sourceSet, ordinal: group.ordinal, ...replaces === undefined ? {} : { replaces }, update, ...auto ? { auto: { sourceSet, filters: reads } } : {},
+      abort, queryId: tab.queryId, source: entry.key, sourceSet, ordinal: group.ordinal, ...replaces === undefined ? {} : { replaces }, update, ...auto ? { auto: { view: shown, filters: reads } } : {},
       queued: undefined, cancelled: false
     }
     builds.set(group.ordinal, item)
@@ -381,23 +381,16 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
     const ticket = this.results.operations.begin(tabId, { kind: 'pivot', target: distinctName(entry, this.results.getSnapshot()[tabId]?.sets ?? []), entry: entry.key, cancel: () => this.cancel(tabId, group.ordinal) })
     let error: string | undefined, done = false
     try {
-      const built = await this.jobs.run<Built>(() => this.build(tabId, entry, spec, shown, abort.signal, (phase, percent) => ticket.progress(phase, percent)), {
+      const built = await this.jobs.run<Built>(() => this.build(tabId, entry, spec, shown, item, (phase, percent) => ticket.progress(phase, percent)), {
         signal: abort.signal, onWait: why => { item.queued = why; this.refresh(tabId) }, onStart: () => { item.queued = undefined; item.startedAt = this.now(); this.refresh(tabId) }
       })
       const buildMs = Math.max(0, this.now() - (item.startedAt ?? this.now()))
       const { result, filters } = built
+      this.recheckFollow(tabId, item)
       // A build given up (a newer one, its Table or Pivot closed, a new run) adds nothing: its answer is released.
       if (abort.signal.aborted) {
         this.results.discard(result.descriptor)
         if (item.cancelled && replaces !== undefined) error = cancelledText(group)
-        return
-      }
-      // A copy of the Pivot started after this build's last look (before the follow could give it up): the answer is
-      // released rather than cancel the copy, and its filters are built again once the copy ends.
-      if (auto && replaces !== undefined && this.results.copyingEntry(tabId) === replaces) {
-        this.results.discard(result.descriptor)
-        const last = this.tried.get(tabId), prev = last?.get(item.ordinal)
-        if (prev?.sourceSet === sourceSet && prev.filters === reads) last!.delete(item.ordinal)
         return
       }
       const sourceLabel = distinctName(entry, this.results.getSnapshot()[tabId]?.sets ?? []), snapshot = entry.handle.getSnapshot()
@@ -426,6 +419,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
       this.fresh.set(setKey(result.descriptor), { tabId, queryId: tab.queryId })
       this.publish({ ...current, info: new Map([...this.shown(current.info), [setKey(result.descriptor), info]]) })
     } catch (failure) {
+      this.recheckFollow(tabId, item)
       if (abort.signal.aborted) {
         // Cancelled by the user while a Pivot is shown: it stays, and the builder says so.
         if (item.cancelled && replaces !== undefined) error = cancelledText(group)
@@ -460,12 +454,36 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
     }
   }
 
+  /** Unlike a user's Cancel, a rebuild given up by follow may be tried again when its Pivot is shown. */
+  private abandon(tabId: string, build: Build): void {
+    if (!build.auto || build.abort.signal.aborted) return
+    const tried = this.tried.get(tabId), prev = tried?.get(build.ordinal)
+    if (prev?.queryId === build.queryId && prev.sourceSet === build.sourceSet && prev.filters === build.auto.filters) tried!.delete(build.ordinal)
+    build.abort.abort()
+  }
+
+  /** Taking a queued place, retrying a read or receiving its reply can beat the next follow microtask. */
+  private recheckFollow(tabId: string, build: Build): void {
+    if (!build.auto || build.abort.signal.aborted) return
+    const tab = this.results.getSnapshot()[tabId], group = groupOf(tab, build.source)
+    // The displayed view can be a frame ahead of the published one. A sort alone keeps the same filters.
+    const current = this.results.sortOf(tabId, build.source)?.view
+    if (!group || tab.queryId !== build.queryId || group.pivot?.key !== build.replaces || this.results.copyingEntry(tabId) === build.replaces
+      || (current !== build.auto.view && filtersIdentity(current?.filters ?? []) !== build.auto.filters)
+      || !pivotShown(tab, group, this.follow!.layout(), this.results.viewState?.(tabId).collapsed ?? new Set<EntryKey>(), this.follow!.resultsShowing(tabId))) {
+      this.abandon(tabId, build)
+    }
+  }
+
   /** One build in the backend: the Table's view the grid showed at the click (`view`, held by run), or its stored rows. The backend may evict a view (it keeps eight a result): the build then runs once more, over the grid's current
    *  view when the grid has built another since, else over the same order and filters built again for it alone (closed
    *  when the build ends; the grid keeps its own view, which it will find closed when it next reads). */
-  private async build(tabId: string, entry: ResultSetEntry, spec: PivotSpec, view: ResultView | undefined, signal: AbortSignal, onProgress: OperationProgressListener): Promise<Built> {
+  private async build(tabId: string, entry: ResultSetEntry, spec: PivotSpec, view: ResultView | undefined, build: Build, onProgress: OperationProgressListener): Promise<Built> {
+    const signal = build.abort.signal
+    const beforeRead = () => { this.recheckFollow(tabId, build); signal.throwIfAborted() }
     const shown = () => { const sort = this.results.sortOf(tabId, entry.key); return sort && !sort.sorting && !sort.stale ? sort.view : undefined }
     const once = async (source: ResultView | undefined): Promise<Built> => {
+      beforeRead()
       const hold = source ? this.results.holdView(tabId, entry.key, source) : undefined
       try { return { result: await (source ?? entry.handle).pivot(spec, { signal, onProgress }), filters: source?.filters ?? [], viewed: !!source } }
       finally { hold?.() }
@@ -477,8 +495,10 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
     }
     const current = shown()
     if (current && current !== view) return once(current)
+    beforeRead()
     const rebuilt = await entry.handle.sort(view.keys, { ...view.filters.length ? { filters: view.filters } : {}, signal })
     try {
+      beforeRead()
       const built = await (rebuilt.pivot(spec, { signal, onProgress }))
       return { result: built, filters: rebuilt.filters, viewed: true }
     } finally {
@@ -641,7 +661,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
 
   /** Every group's Pivot that follows its Table's filters: see `followGroup`. */
   private followAll(): void {
-    const layout = this.follow!.layout(), showing = this.follow!.resultsShowing(), snapshot = this.results.getSnapshot()
+    const layout = this.follow!.layout(), snapshot = this.results.getSnapshot()
     for (const [tabId, tried] of this.tried) {
       const tab = snapshot[tabId]
       if (!tab) { this.tried.delete(tabId); continue }
@@ -649,7 +669,7 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
     }
     for (const [tabId, tab] of Object.entries(snapshot)) {
       if (tab.bare || !tab.groups.some(group => group.pivot)) continue
-      const collapsed = this.results.viewState?.(tabId).collapsed ?? new Set<EntryKey>()
+      const showing = this.follow!.resultsShowing(tabId), collapsed = this.results.viewState?.(tabId).collapsed ?? new Set<EntryKey>()
       for (const group of tab.groups) this.followGroup(tabId, tab, group, layout, collapsed, showing)
     }
   }
@@ -669,29 +689,30 @@ export class PivotService extends SnapshotStore<PivotSnapshot> implements Dispos
     if (!recipe) return
     // A build already given up (superseded, cancelled) is no longer in flight here, though it stays listed until it settles.
     const build = this.running.get(tabId)?.get(group.ordinal), live = build?.queryId === tab.queryId && !build.abort.signal.aborted ? build : undefined
+    // Avoid looking up the selected entry for every up-to-date Pivot in a large Tabs layout.
+    if (live && !live.auto) return
+    const stale = showing && pivotOutOfDate(tab, group)
+    if (!live && !stale) return
+    // A hidden Pivot or one being copied gives up its rebuild even if a new view is waiting for its frame. A copy
+    // started this frame is not in the published job list yet, and replacing the Pivot would cancel it.
+    if (!pivotShown(tab, group, layout, collapsed, showing) || this.results.copyingEntry(tabId) === group.pivot!.key) {
+      if (live) this.abandon(tabId, live)
+      return
+    }
     // The grid's filters may have shown a newer view not yet published (results publish on the next frame): its publish
     // looks again, so nothing is decided over filters about to change.
     const published = tab.sorts.get(group.table.key)?.view
     if (published !== this.results.sortOf(tabId, group.table.key)?.view) return
     const sourceSet = setKey(group.table.entry.descriptor)
     const filters = filtersIdentity(shownFilters(tab, group.table.key))
-    // Hidden while it builds (Messages picked, another view selected, its item collapsed), it is given up too: only a shown
-    // Pivot rebuilds by itself, and it rebuilds when shown again.
-    // A copy of the Pivot the user started is never stopped by a rebuild nobody asked for (`replaceSet` cancels it): the
-    // Pivot waits until it ends, whose publish looks again. The service's own state is read: a copy started this frame is
-    // not yet in the published job list.
-    const copying = this.results.copyingEntry(tabId) === group.pivot!.key
-    const superseded = live?.auto !== undefined && (live.auto.sourceSet !== sourceSet || live.auto.filters !== filters || copying || !pivotShown(tab, group, layout, collapsed, showing))
-    if (superseded) {
-      // Given up by this service, not ended: its source set and filters were never built over, so they may be tried again.
-      const tried = this.tried.get(tabId), prev = tried?.get(group.ordinal)
-      if (prev?.sourceSet === live!.auto!.sourceSet && prev.filters === live!.auto!.filters) tried!.delete(group.ordinal)
-      live!.abort.abort()
+    if (live) {
+      if (live.sourceSet === sourceSet && live.auto?.filters === filters) return
+      this.abandon(tabId, live)
     }
-    if ((live && !superseded) || copying || !pivotOutOfDate(tab, group)) return
+    if (!stale) return
     const tried = this.tried.get(tabId)?.get(group.ordinal)
     if (tried?.queryId === tab.queryId && tried.sourceSet === sourceSet && tried.filters === filters) return
-    if (!pivotShown(tab, group, layout, collapsed, showing) || !followsByItself(group) || !this.canPivot(tabId, group.table.key)) return
+    if (!followsByItself(group) || !this.canPivot(tabId, group.table.key)) return
     const resolved = this.resolveRecipe(group)
     if ('error' in resolved) {
       let map = this.tried.get(tabId)

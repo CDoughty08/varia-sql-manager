@@ -1,5 +1,6 @@
-import { useMemo } from 'react'
+import { useLayoutEffect, useMemo } from 'react'
 import type { EstimatedPlanState } from '../services/queries'
+import { commandDescriptor } from '../../../shared/commands/catalog'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { documentProvider } from '../documents'
 import EmptyState from '../kit/EmptyState'
@@ -8,7 +9,13 @@ import type { PlanMissingIndexTarget } from './PlanProperties'
 import { resolvePlanSqlConnectionId } from './missing-index-script'
 
 export default function EstimatedPlans({ state, tabId, visible, openQueryTab }: { state: EstimatedPlanState; tabId: string; visible: boolean; openQueryTab?(sql: string, target: PlanMissingIndexTarget): void }) {
-  const { documents, queries, connections, planPreparation } = useWorkbench()
+  const { documents, queries, connections, planPreparation, panes } = useWorkbench()
+  const estimate = visible && state.result ? state.requestId : undefined
+  useLayoutEffect(() => {
+    if (!estimate) return
+    const view = panes.showPlan(tabId, 'estimate', estimate)
+    return () => view.dispose()
+  }, [panes, tabId, estimate])
   useServiceSelector(queries, snapshot => !!snapshot[tabId]?.running)
   const docState = useServiceSelector(documents, snapshot => {
     const tab = snapshot.documents.find(item => item.id === tabId)
@@ -39,6 +46,7 @@ export default function EstimatedPlans({ state, tabId, visible, openQueryTab }: 
       </button>
     </div>
     {state.loading ? <EmptyState icon="loading" detail="Compiling estimated execution plans…" />
+      : state.released ? <EmptyState icon="execution-plan" title="Estimated plan released" detail={`Varia released this estimate to free memory. In a connected SQL Server query outside Multi-Server mode, choose Query › ${commandDescriptor(state.mode === 'session' ? 'query.estimateSessionPlan' : 'query.estimatePlan').title} to compile the current SQL again.`} />
       : state.error ? <div role="alert"><EmptyState icon="error" title="Estimated plan unavailable" detail={state.error} /></div>
       : !sources.length ? <EmptyState icon="execution-plan" detail="SQL Server returned no estimated plan for this selection. Some statements do not produce a plan; temporary objects created by the selection are not created during estimation." />
       : <PlanViewer key={state.requestId} sources={sources} identity={'estimated:' + state.requestId} scope={tabId} visible={visible}

@@ -38,6 +38,7 @@ import { ExplorerService } from '../../src/renderer/src/explorer/ExplorerService
 import { DatabaseListService } from '../../src/renderer/src/services/database-list'
 import { ResultSelectionService } from '../../src/renderer/src/services/result-selection'
 import { ResultsService } from '../../src/renderer/src/results/ResultsService'
+import type { RemoteViews } from '../../src/renderer/src/results/remote-views'
 import { ResultVisibilityService } from '../../src/renderer/src/results/ResultVisibilityService'
 import { HighlightsService } from '../../src/renderer/src/results/HighlightsService'
 import { CompareService } from '../../src/renderer/src/results/CompareService'
@@ -305,7 +306,7 @@ export function updatesApi(initial: UpdateState = { status: 'idle', currentVersi
  * The renderer's services and every command contribution, wired as createWorkbench does but with fake IPC and a fake
  * shell host, so command enablement can be tested in Node.
  */
-export function workbenchFixture(options: { platform?: Platform; modal?: () => boolean; storage?: HistoryStorage; timers?: Timers; settings?: Partial<SettingsValues>; recovery?: RecoveryEntry[]; helpFocus?: (id: string) => void; startupReady?: Promise<void>; activeElement?: () => Element | null; windowsClient?: boolean } = {}) {
+export function workbenchFixture(options: { platform?: Platform; modal?: () => boolean; storage?: HistoryStorage; timers?: Timers; settings?: Partial<SettingsValues>; recovery?: RecoveryEntry[]; helpFocus?: (id: string) => void; startupReady?: Promise<void>; activeElement?: () => Element | null; windowsClient?: boolean; remote?: RemoteViews } = {}) {
   // Settings apply to documents as createWorkbench applies them; `settings` exists before the first document does.
   const doc = documentFixture({ ...settingsDocumentOptions(() => settings.getSnapshot().values), target: id => targets.targetForConnection(id), server: id => connections.get(id)?.server,
     provider: id => { const connection = connections.get(id); return connection ? connection.providerId ?? 'sqlserver' : undefined },
@@ -433,7 +434,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   // The fixture's grids are in generation 1; the main page never hides.
   const resultVisibility = new ResultVisibilityService({ send: params => api.setResultVisibility(params), generation: () => 1, onGeneration: listener => resultClient.onGeneration(listener),
     onBackendState: listener => api.onBackendState(listener), mainPage: { hidden: () => false, subscribe: () => () => {} } })
-  const results = new ResultsService({ client: resultClient, api, events, documents, frame: callback => callback(), timers: options.timers ?? browserTimers, newId: () => crypto.randomUUID() })
+  const results = new ResultsService({ client: resultClient, api, events, documents, remote: options.remote, frame: callback => callback(), timers: options.timers ?? browserTimers, newId: () => crypto.randomUUID() })
   const highlights = new HighlightsService(results, { timers: options.timers ?? browserTimers })
   const compare = new CompareService(results)
   const pivot = new PivotService(results)
@@ -494,7 +495,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const liveViews = fakeLiveViews()
   const activity = new ActivityMonitorService({ api, documents, connections, live: liveViews, targetIdOf, owner: id => documentOwner(id, documents, panes), settings: () => settings.getSnapshot().values,
     openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') } })
-  const live = fakeLive()
+  const live = { ...fakeLive(), page: { hidden: () => false, subscribe: () => () => {} } }
   const ssisPlaces = new SsisPlacesService({ api })
   const operations = new SsisOperationsService({ api, documents, panes, live, places: ssisPlaces, connections, settings, targetIdOf })
   const jobHistory = new JobHistoryService({ api, documents, panes, live, connections, settings, queries, targetIdOf })
@@ -882,6 +883,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     resultsSearch,
     resultClient,
     resultVisibility,
+    sampleDialog,
     pivot,
     highlights,
     compare,

@@ -1,6 +1,7 @@
 import type { ContextKeys } from '../../../shared/commands/context-keys'
 import type { QueryResult } from '../../../shared/contracts'
 import type { SsisSqlWorkbenchBridgePlan } from '../../../shared/ssis-studio/connections'
+import type { ResultHandle } from '../results/ResultClient'
 import type { OutputViewName } from '../results/ResultsService'
 import type { ThemePreferencePatch } from '../../../shared/theme/types'
 import type { MenuTarget } from '../menus/targets'
@@ -29,9 +30,9 @@ export interface CommandContext {
   readonly tabId?: string
   /** The originating results of a save notification's Show results action. */
   readonly savedResult?: SavedResultSource
-  /** The execution and focused grid when the Results toolbar or its More menu was opened. */
+  /** The execution and focused grid when the Results toolbar or its More menu was opened. A null entry captures Summary. */
   readonly outputQueryId?: string
-  readonly outputEntry?: { readonly key: string; readonly result: { readonly generation: number; readonly resultId: number } }
+  readonly outputEntry?: { readonly key: string; readonly result: { readonly generation: number; readonly resultId: number } } | null
   /** New Query's explicit editor group, from that group's header or empty strip. */
   readonly editorGroup?: string
   /** A Messages entry and its execution, captured before another run can replace it. */
@@ -45,7 +46,7 @@ export interface CommandContext {
   /** BigQuery: Job History on this connection filtered to these jobs (a Messages job id, the records dialog). */
   readonly bigQueryJobs?: { readonly connectionId: string; readonly jobs: readonly { readonly jobId: string; readonly location?: string }[] }
   /** The results grid cell a click or Enter opens (Open Value in New Tab), in the query tab `tabId`: its result's entry key, row and column. */
-  readonly cell?: { readonly entry: string; readonly row: number; readonly column: number; readonly capturedPlan?: true }
+  readonly cell?: { readonly entry: string; readonly row: number; readonly column: number; readonly capturedPlan?: true; readonly drawn?: ResultHandle }
   /** What the widget a command opens is placed below: the header's search box, for the Search it opens. */
   readonly anchor?: Element
   /** A command that shows a pane leaves keyboard focus where it is: Search Objects' Reveal, so the arrows keep walking its hits. */

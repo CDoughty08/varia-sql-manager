@@ -355,9 +355,12 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     name and line, never an error or logged, at most `ResultNames.MaxNotes` per run. The descriptor's optional `name`
     carries it; a result's identity stays its ordinal.
 - **Visibility** reaches the backend only through `results.visibility`, sent by `ResultVisibilityService` from the grids
-  `ResultGrid` registers (one ResizeObserver per window, PaneService for hidden dock tabs, document visibility, no
-  timers): the whole set when it changes and again on backend ready or results-port generation change, and, once main has
-  reported a state, only while main and the port agree on the generation (until then the backend is taken as ready), ordered by `{ source, seq }`. The backend keeps it in `ResultVisibility`,
+  `ResultGrid` registers. Each window with grids shares one ResizeObserver. Dock, workspace and editor group changes
+  trigger a check in the current task and one on the next frame of each visible window with grids. A minimized main
+  window cannot hold up a popout. Moving the last grid out of a window releases its observer and cancels its frame.
+  The service sends the whole set on change, backend ready or results-port generation change, ordered by
+  `{ source, seq }`. Once main has reported a state it sends only while main and the port agree on the generation
+  (until then the backend is taken as ready). The backend keeps it in `ResultVisibility`,
   outside page code, as a hint: it never releases, pins or changes a result by itself.
 - **Budget figures** change through `ResultStore.Resize` (`results.setMemoryLimit`, sent by main alone when the
   Options limit changes, as each generation becomes ready and after each successful settings read,
@@ -584,10 +587,12 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   after a results publish, a layout change (`PivotFollowHost`) or a build's end, never on a timer, over the published run
   only (it waits while the grid shows an unpublished view). It rebuilds through Update's path and never again over the
   filters it last built over (`tried`, the last set only; filters whose build it gave up itself may be tried again), so
-  failures, refusals and cancels never loop. An automatic build whose Pivot is hidden mid-run is given up; a `followed` rebuild
-  never switches the output pane. `pivotShown` is a function of the run, layout, collapsed entries and whether the
-  Results panel shows (`PaneService`), so every collapse change goes through `ResultsService.setCollapsed`, never
-  `TabViewState.collapsed` directly. The threshold is `pivotFollow`, in one place.
+  failures, refusals and cancels never loop. The shared dock hosts the active query. `pivotFollowHost` checks that
+  query and `PaneService.onScreen` and listens to SQL panel windows even when the stack has no grids mounted.
+  Automatic jobs recheck visibility before reading the source and before replacing the Pivot. Hidden Pivots drop
+  queued and running work and may retry on reveal. Explicit builds continue. A `followed` rebuild never switches
+  the output pane. `pivotShown` also checks the run, layout and collapsed entries, so every collapse change goes
+  through `ResultsService.setCollapsed`, never `TabViewState.collapsed` directly. The threshold is `pivotFollow`.
 - **Comparisons** read two group Tables of rows only (`comparableTable` in `CompareService`; the backend's `DiffAsync`
   refuses others). The Compare popover's pairing (`results/compare-pairing.ts`) copies `ResultDiffer.Pairs`, pinned by
   `tests/fixtures/compare-pairing/cases.json`, read by `DiffChecks.cs` and `tests/compare-pairing.test.ts`: change both
@@ -625,8 +630,10 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   plan set or a comparison), and gates Find, Find Next/Previous and Save Results As.
 - **Entry keys.** A result is an entry of its run, named everywhere by the opaque `EntryKey` `ResultsService` mints (the
   grid's `data-result-entry`), never by position: sorts, held views, grid state, stack weights, collapse, focus, search
-  marks, highlights, panels, commands and menu targets follow the key. A grid's menu target also carries the generation
-  and result id, which `contributions/output.ts`'s grid commands check before acting. Names come from the entry's number
+  marks, highlights, panels, commands and menu targets follow the key. Grid and toolbar actions carry the query ID,
+  entry key, generation and result ID. Grid menus also capture the handle drawing the rows. `contributions/output-target.ts`
+  checks these against the current run before dispatch. Copy rechecks the handle, view and clipboard generation before
+  reporting progress or announcing an outcome. Names come from the entry's number
   (`entryName`). List order is read only where order is the meaning: stack layout, Compare with Previous Result, search
   order.
 

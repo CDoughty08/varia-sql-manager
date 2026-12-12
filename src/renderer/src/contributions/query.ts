@@ -1,6 +1,6 @@
 import type { ApiResult, ConnectionInfo, DatabaseInfo, VariaApi } from '../../../shared/contracts'
 import type { Workbench } from '../core/workbench'
-import type { Disposable } from '../core/types'
+import type { CommandArgs, Disposable } from '../core/types'
 import type { QuickPickItem } from '../quickinput/QuickInputService'
 import { documentProvider, isQueryDocument, runsFresh } from '../documents'
 import { executeMultiTab } from '../services/multi-execute'
@@ -39,6 +39,8 @@ export function queryContribution(
     & { readonly bigQueryCost?: Pick<Workbench['bigQueryCost'], 'getSnapshot'> & Partial<Pick<Workbench['bigQueryCost'], 'incompleteWarnings' | 'optOutForTab' | 'tabPrompt' | 'toggleTabPrompt'>> },
   api: Pick<VariaApi, 'databases'> & Partial<Pick<VariaApi, 'bigQueryDryRun' | 'classifySafety'>>
 ): Disposable {
+  const canCancel = (args?: CommandArgs) => args?.outputQueryId === undefined
+    || !!args.tabId && queries.getSnapshot()[args.tabId]?.running?.queryId === args.outputQueryId
   const targetTab = (tabId?: string) => tabId === undefined ? documents.active : documents.get(tabId)
   /** Only an idle single-server query may request explicit connection. Multi-target tabs never fall through here. */
   const connectsFirst = (tabId?: string) => {
@@ -100,7 +102,7 @@ export function queryContribution(
       }
     }),
     // A results strip's Stop query and a split group's query bar name their own tab; menus and keys cancel the active one.
-    commands.register('query.cancel', { run: args => queries.cancel(args?.tabId) }),
+    commands.register('query.cancel', { when: canCancel, run: args => { if (canCancel(args)) return queries.cancel(args?.tabId) } }),
     commands.register('query.parse', {
       when: args => { const tab = targetTab(args?.tabId); return executesAttached(args?.tabId) && !!tab && documentProvider(tab) !== 'bigquery' },
       run: args => { const tab = targetTab(args?.tabId); if (executesAttached(args?.tabId) && tab && documentProvider(tab) !== 'bigquery') return queries.parse(args?.tabId) }

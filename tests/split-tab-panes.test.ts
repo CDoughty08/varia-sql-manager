@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { outputTarget } from '../src/renderer/src/menus/targets'
+import ResultPlans from '../src/renderer/src/plans/ResultPlans'
+import { emptyLivePlan } from '../src/renderer/src/plans/live-model'
 import EstimatedPlans from '../src/renderer/src/plans/EstimatedPlans'
 import ClientStatisticsPane from '../src/renderer/src/statistics/ClientStatisticsPane'
 import type { EstimatedPlanState } from '../src/renderer/src/services/queries'
@@ -13,6 +15,9 @@ import { deferred } from './fixtures/documents'
 import { connectionInfo, workbenchFixture } from './fixtures/workbench'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+// This suite tests which query owns the mounted view. PlanViewer has its own worker and canvas suite.
+vi.mock('../src/renderer/src/plans/PlanViewer', () => ({ default: () => null }))
 
 const statisticsSummary = (bytes: number): QueryResult => ({ status: 'completed', clientStatistics: { counters: { BytesSent: bytes }, collectionElapsedMs: bytes } }) as QueryResult
 
@@ -32,6 +37,92 @@ describe('split-tab and popout panes target their own tabId (H46)', () => {
     host.remove()
     cleanups.splice(0).forEach(fn => fn())
     vi.restoreAllMocks()
+  })
+
+  it('protects only the visible estimate, and distinguishes released XML from errors and empty plans', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    fixture.connect(connectionInfo('c1'))
+    const tab = fixture.documents.create('Estimate.sql', 'SELECT 1', 'master', 'c1')
+    const estimate = vi.spyOn(fixture.queries, 'estimate').mockResolvedValue(undefined)
+    const panes = fixture.panes
+    let minimized = false
+    panes.bindSelector(() => {}, () => !minimized)
+    panes.set({ ...panes.getSnapshot(), plan: true, messages: true })
+    const state: EstimatedPlanState = { requestId: 'request', result: { plans: [], database: 'master' } }
+    const draw = async (value: EstimatedPlanState, visible = true) => {
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench,
+          children: createElement(EstimatedPlans, { state: value, tabId: tab.id, visible }) }))
+      })
+    }
+    const showing = () => panes.planOnScreen(tab.id, 'estimate', 'request')
+    await draw(state)
+    expect(host.textContent).toContain('returned no estimated plan')
+    expect(showing()).toBe(true)
+    expect(panes.planOnScreen(tab.id, 'live', 'request')).toBe(false)
+    expect(panes.planOnScreen(tab.id, 'estimate', 'other')).toBe(false)
+    minimized = true
+    expect(showing()).toBe(false)
+    minimized = false
+    await draw(state, false)
+    expect(showing()).toBe(false)
+    await draw(state)
+    expect(showing()).toBe(true)
+    await draw({ requestId: 'request', released: true })
+    expect(showing()).toBe(false)
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    expect(host.textContent).toContain('released this estimate')
+    expect(host.textContent).toMatch(/Display Estimated Execution Plan to compile the current SQL again\.$/)
+    await draw({ requestId: 'session', mode: 'session', released: true })
+    expect(host.textContent).toMatch(/Display Estimated Plan in Query Session to compile the current SQL again\.$/)
+    await act(async () => fixture.documents.update(tab.id, { connectionId: undefined }))
+    expect(host.textContent).toContain('connected SQL Server query outside Multi-Server mode')
+    expect(host.querySelector<HTMLButtonElement>('.estimated-plan-context button')?.disabled).toBe(true)
+    expect(host.textContent).not.toContain('Display Estimated Execution Plan')
+    expect(estimate).not.toHaveBeenCalled()
+    await draw({ requestId: 'other', error: 'Compilation failed.' })
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Compilation failed.')
+  })
+
+  it('registers the displayed run and drops it when a different or released snapshot arrives', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const panes = fixture.panes
+    panes.set({ ...panes.getSnapshot(), plan: true })
+    const show = async (queryId: string, released?: true) => {
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children:
+          createElement(ResultPlans, { tabId: 'a', queryId: 'shown', visible: true, plans: [],
+            live: { queryId, running: true, model: emptyLivePlan, note: 'partial', released } }) }))
+      })
+    }
+    await show('shown')
+    expect(panes.planOnScreen('a', 'live', 'shown')).toBe(true)
+    await show('reserved')
+    expect(panes.planOnScreen('a', 'live', 'shown')).toBe(false)
+    expect(panes.planOnScreen('a', 'live', 'reserved')).toBe(false)
+    await show('shown')
+    await show('shown', true)
+    expect(panes.planOnScreen('a', 'live', 'shown')).toBe(false)
+  })
+
+  it('keeps a newly mounted plan registered through a late cleanup', () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const { panes } = fixture
+    panes.set({ ...panes.getSnapshot(), plan: true })
+    const old = panes.showPlan('a', 'live', 'run')
+    const now = panes.showPlan('a', 'live', 'run')
+    const other = panes.showPlan('b', 'estimate', 'request')
+    old.dispose()
+    expect(panes.planOnScreen('a', 'live', 'run')).toBe(true)
+    expect(panes.planOnScreen('b', 'estimate', 'request')).toBe(true)
+    now.dispose()
+    expect(panes.planOnScreen('a', 'live', 'run')).toBe(false)
+    panes.set({ ...panes.getSnapshot(), plan: false })
+    expect(panes.planOnScreen('b', 'estimate', 'request')).toBe(false)
+    other.dispose()
   })
 
   it('EstimatedPlans targets its tabId rather than documents.active and updates disabled state reactively', async () => {
