@@ -473,7 +473,7 @@ export class ResultsWorkerCore {
   }
 
   private selectionStats(request: Extract<WorkerRequest, { type: 'selectionStats' }>): void {
-    const plan = buildSelectionPlan(request.parts, request.rowsAvailable, request.columns, !!request.transposed)
+    const plan = buildSelectionPlan(request.parts, request.rowsAvailable, request.columns, !!request.rotated)
     if (plan.totalCells === 0) {
       this.post({ type: 'selectionStats', id: request.id, result: { cells: 0, scannedCells: 0, nonNull: 0, distinct: 0, distinctExact: true, numericCount: 0, partial: false } })
       return
@@ -498,7 +498,7 @@ export class ResultsWorkerCore {
         columns: part.columns.map(([first, last]) => [first, last] as [number, number])
       })),
       ...(view === undefined ? {} : { viewId: view }),
-      ...(request.transposed ? { transposed: true } : {}),
+      ...(request.rotated ? { rotated: true } : {}),
       ...(request.maxScanCells === undefined ? {} : { maxScanCells: request.maxScanCells })
     })
   }

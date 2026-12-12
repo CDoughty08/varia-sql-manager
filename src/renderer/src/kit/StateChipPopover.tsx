@@ -41,6 +41,8 @@ export interface StateChipPopoverProps {
   readonly popoverDataAttributes?: Readonly<Record<string, string | undefined>>
   /** When true, moves focus into the popover (first focusable descendant or popover container) when opened. */
   readonly autoFocusPopover?: boolean
+  /** When true, moves focus into the popover only when opened via keyboard activation (Enter/Space), not pointer or programmatic open. */
+  readonly autoFocusOnKeyboard?: boolean
   readonly children: ReactNode
 }
 
@@ -73,6 +75,7 @@ export default function StateChipPopover({
   popoverAriaLive,
   popoverDataAttributes,
   autoFocusPopover = false,
+  autoFocusOnKeyboard = false,
   children
 }: StateChipPopoverProps) {
   const workbench = useOptionalWorkbench()
@@ -135,13 +138,18 @@ export default function StateChipPopover({
   const target = portalTarget === null ? null : (portalTarget ?? ownerBody)
   const canRenderPopover = open && (portalTarget === null || target !== null)
   const wasPopoverOpenRef = useRef(false)
+  const pointerDownRef = useRef(false)
+  const keyboardActivatedRef = useRef(false)
 
   useLayoutEffect(() => {
     if (!canRenderPopover) {
       wasPopoverOpenRef.current = false
+      keyboardActivatedRef.current = false
       return
     }
-    if (autoFocusPopover && !wasPopoverOpenRef.current) {
+    const shouldFocus = autoFocusPopover || (autoFocusOnKeyboard && keyboardActivatedRef.current)
+    keyboardActivatedRef.current = false
+    if (shouldFocus && !wasPopoverOpenRef.current) {
       wasPopoverOpenRef.current = true
       const popover = popoverRef.current
       if (popover) {
@@ -150,8 +158,10 @@ export default function StateChipPopover({
         )
         ;(firstFocusable ?? popover).focus({ preventScroll: true })
       }
+    } else if (!wasPopoverOpenRef.current) {
+      wasPopoverOpenRef.current = true
     }
-  }, [canRenderPopover, autoFocusPopover])
+  }, [canRenderPopover, autoFocusPopover, autoFocusOnKeyboard])
 
   useLayoutEffect(() => {
     if (!canRenderPopover) return
@@ -286,8 +296,18 @@ export default function StateChipPopover({
       aria-label={triggerAriaLabel}
       aria-expanded={open}
       aria-controls={open ? popoverId : undefined}
-      onPointerDown={triggerOnPointerDown}
-      onClick={() => onOpenChange(!open)}
+      onPointerDown={event => {
+        pointerDownRef.current = true
+        triggerOnPointerDown?.(event)
+      }}
+      onClick={event => {
+        const fromPointer = pointerDownRef.current
+        pointerDownRef.current = false
+        if (!open && autoFocusOnKeyboard && !fromPointer && event.detail === 0) {
+          keyboardActivatedRef.current = true
+        }
+        onOpenChange(!open)
+      }}
       onKeyDown={handleTriggerKeyDown}
       {...triggerDataAttributes}
     >

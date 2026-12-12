@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
   backendReady, connectDialogWindow, dialogClosed, dialogWindow, documentTabSlots, editorText as editorTextOf, memoryIndicator, memorySaved, menubar, movePane, quickInput, optionsControls, optionsDescription, optionsForm, optionsHeading, optionsNotes, optionsSection, pane, dockPopoutBack, popoutTabs, queryServer, resultGrid,
-  shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
+  shortcutsInspector, shortcutsRow, shortcutsSearch, shortcutsSheet, shortcutsTable, submitConnect, tabStudio, tabStudioGroups, tabStudioTabEnvironment, tabStudioTabIcon, tabStyleCard, tabStyleCards, toasts, toolbarButton, warningBanner as warningBannerOf, expectEditorShown, pressToClose, clickToClose, editorTextbox } from './fixtures/ui.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
@@ -461,16 +461,16 @@ try {
   await optionsSection(dialog(), 'Execution plan').getByRole('spinbutton', { name: 'Outline width', exact: true }).hover()
   await expect(optionsDescription(dialog()).locator('strong')).toHaveText('Outline width')
   await showPage('Text Editor', 'Editor Tab and Status Bar')
-  await expect(dialog().locator('.tab-studio')).toBeVisible()
-  await expect(dialog().locator('.tab-style-card')).toHaveCount(7)
-  await expect(dialog().locator('.tab-style-card[data-tstyle="abCombined"]')).toHaveClass(/\bis-active\b/)
-  await expect(dialog().locator('.tab-studio-groups').first()).toHaveAttribute('data-tab-style', 'abCombined')
-  await expect(dialog().locator('.tab-studio-tabs-row .query-tab .tab-icon').first()).toBeVisible()
-  await expect(dialog().locator('.tab-studio-tabs-row .query-tab .environment-tag[data-place="tab"]').first()).toBeVisible()
-  await dialog().locator('.tab-style-card[data-tstyle="bottomBar"]').click()
-  await expect(dialog().locator('.tab-studio-groups').first()).toHaveAttribute('data-tab-style', 'bottomBar')
-  await dialog().locator('.tab-style-card[data-tstyle="abCombined"]').click()
-  await expect(dialog().locator('.tab-studio-groups').first()).toHaveAttribute('data-tab-style', 'abCombined')
+  await expect(tabStudio(dialog())).toBeVisible()
+  await expect(tabStyleCards(dialog())).toHaveCount(7)
+  await expect(tabStyleCard(dialog(), 'abCombined')).toHaveAttribute('aria-checked', 'true')
+  await expect(tabStudioGroups(dialog()).first()).toHaveAttribute('data-tab-style', 'abCombined')
+  await expect(tabStudioTabIcon(dialog()).first()).toBeVisible()
+  await expect(tabStudioTabEnvironment(dialog()).first()).toBeVisible()
+  await tabStyleCard(dialog(), 'bottomBar').click()
+  await expect(tabStudioGroups(dialog()).first()).toHaveAttribute('data-tab-style', 'bottomBar')
+  await tabStyleCard(dialog(), 'abCombined').click()
+  await expect(tabStudioGroups(dialog()).first()).toHaveAttribute('data-tab-style', 'abCombined')
   await expect(field('Include database name')).toBeVisible()
   await showPage('SQL Server Object Explorer', 'Commands')
   expect(await controlShape(field('Value for Select Top <n> Rows command'))).toEqual(denseControl)

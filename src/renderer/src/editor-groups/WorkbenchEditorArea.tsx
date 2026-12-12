@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewReadyEvent, type IDockviewHeaderActionsProps, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type IWatermarkPanelProps } from 'dockview-react'
-import type { tabGroupPresentation } from '../../../shared/theme/tab-emphasis'
+import type { tabEmphasisPresentation } from '../../../shared/theme/tab-emphasis'
 import type { ThemeType } from '../../../shared/theme/types'
 import { isElement } from '../core/focus'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -76,7 +76,7 @@ export function WorkbenchEditorPane({ controller, adapter, windowId, localStatus
   readonly windowId?: string
   readonly localStatus?: EditorStatusService
   readonly onPaneVersion?: (version: number) => void
-  readonly tabPresentation?: ReturnType<typeof tabGroupPresentation>
+  readonly tabPresentation?: ReturnType<typeof tabEmphasisPresentation>
 }) {
   const workbench = useWorkbench()
   const themeType = useServiceSnapshot(workbench.theme).active.type

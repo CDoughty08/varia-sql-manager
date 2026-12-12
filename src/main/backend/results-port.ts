@@ -655,7 +655,7 @@ export class ResultsPortHost {
       }))
     }
     if (request.viewId !== undefined) params.viewId = request.viewId
-    if (request.transposed !== undefined) params.transposed = request.transposed
+    if (request.rotated !== undefined) params.rotated = request.rotated
     if (request.maxScanCells !== undefined) params.maxScanCells = request.maxScanCells
     this.cancellable(request, () => this.backend.selectionStats(request.generation, params), result => {
       const parsed = selectionStatsResultSchema.safeParse(result)

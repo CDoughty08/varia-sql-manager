@@ -223,14 +223,14 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
     summaryAbortRef.current = abort
     const dispatch = () => {
       if (abort.signal.aborted) return
-      void handle.selectionStats(parts, { transposed: turnedView, signal: abort.signal }).then(stats => {
+      void handle.selectionStats(parts, { rotated: turnedView, signal: abort.signal }).then(stats => {
         if (!abort.signal.aborted) setSummaryState({ kind: 'ready', stats })
       }, err => {
         if (abort.signal.aborted) return
         const code = err instanceof ResultError ? err.code : undefined
         if (code === 'CANCELLED') return
         if (code === 'REMOTE_RESULT') setSummaryState({ kind: 'windowed' })
-        else if (code === 'RESULT_RELEASED' || code === 'RESULT_NOT_FOUND') setSummaryState({ kind: 'idle' })
+        else if (code === 'RESULT_RELEASED' || code === 'RESULT_NOT_FOUND' || code === 'RESULT_UNAVAILABLE' || code === 'VIEW_NOT_FOUND') setSummaryState({ kind: 'idle' })
         else setSummaryState({ kind: 'error', message: err instanceof Error ? err.message : 'Summary unavailable' })
       })
     }
@@ -472,7 +472,7 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
     sort={sort?.keys} onSort={(column, add) => results.cycleSort(tabId, key, column, add)} funnels={funnels} busy={busy} onHeld={() => results.operations.refused(tabId, key)}
     update={{ resultCount: count, showTypes, rowSize, ...turnedView ? { headerColumn: headerColumn ?? null } : {} }} gone={lost ? lostText : undefined}
     strip={note ? { text: note, ...action ? { action } : {}, ...lead ? { lead } : {}, ...quiet ? { quiet } : {} } : undefined} {...rerun ? { expired: { ...rerun, ...expiredMark ? { shown: true } : {}, seen: onExpired } } : {}} rootRef={setRootEl}
-    summary={<SelectionSummaryBar state={summaryState} label={derivedGridName(entry) ?? `Result ${entry.number}`} />}
+    summary={<SelectionSummaryBar state={summaryState} label={derivedGridName(entry) ?? entryNumber(entry)} />}
     head={compared && !bare && !lost ? <ComparisonToolbar tabId={tabId} entry={entry} info={compared} sources={sources} goTo={goTo} /> : undefined} />
 }
 

@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { isProductionEnvironment, safetyCategoryLabel } from '../../../shared/safety/guardrails'
 import { focusToReturn, returnFocusTo } from '../core/focus'
+import type { Workbench } from '../core/workbench'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import SubDialog from '../dialogs/SubDialog'
 import EnvironmentTag from '../EnvironmentTag'
@@ -19,6 +20,21 @@ function focusCandidate(): HTMLElement | null {
  */
 export default function SafetyGuardDialog() {
   const { safetyPrompts, costPrompts, commands, dialogWindows } = useWorkbench()
+  if (!safetyPrompts) return null
+  return <SafetyGuardDialogInner safetyPrompts={safetyPrompts} costPrompts={costPrompts} commands={commands} dialogWindows={!!dialogWindows} />
+}
+
+function SafetyGuardDialogInner({
+  safetyPrompts,
+  costPrompts,
+  commands,
+  dialogWindows
+}: {
+  readonly safetyPrompts: Workbench['safetyPrompts']
+  readonly costPrompts: Workbench['costPrompts']
+  readonly commands: Workbench['commands']
+  readonly dialogWindows: boolean
+}) {
   const { pending } = useServiceSnapshot(safetyPrompts)
   const turnLock = promptTurnLockFor(costPrompts)
   const turnOwner = useServiceSnapshot(turnLock)
@@ -56,7 +72,7 @@ export default function SafetyGuardDialog() {
 
   if (!isOpen || !pending) return null
 
-  return <ActiveSafetyPrompt id={pending.id} request={pending.request} dialogWindows={!!dialogWindows} commands={commands} safetyPrompts={safetyPrompts} returnFocus={returnFocus} />
+  return <ActiveSafetyPrompt id={pending.id} request={pending.request} dialogWindows={dialogWindows} commands={commands} safetyPrompts={safetyPrompts} returnFocus={returnFocus} />
 }
 
 function ActiveSafetyPrompt({

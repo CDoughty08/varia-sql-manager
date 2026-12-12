@@ -166,7 +166,7 @@ internal static class SelectionStatsChecks
 
         // Transposed clamps open-ended selection to ResultTextWriter.MaxTransposedRows (4,095)
         var statsTransposed = (ResultsSelectionStatsResult)service.DispatchAsync("results.selectionStats",
-            JsonSerializer.SerializeToElement(new { resultId = set.ResultId, transposed = true, parts = new[] { new { rows = new[] { new long[] { 0, 9_007_199_254_740_991L } }, columns = new[] { new[] { 0, 0 } } } } }, HostChecks.Json),
+            JsonSerializer.SerializeToElement(new { resultId = set.ResultId, rotated = true, parts = new[] { new { rows = new[] { new long[] { 0, 9_007_199_254_740_991L } }, columns = new[] { new[] { 0, 0 } } } } }, HostChecks.Json),
             HostChecks.Json).GetAwaiter().GetResult();
         check(statsTransposed.Cells == ResultTextWriter.MaxTransposedRows && statsTransposed.Max == ResultTextWriter.MaxTransposedRows.ToString(),
             "transposed clamps open-ended row selection to MaxTransposedRows");

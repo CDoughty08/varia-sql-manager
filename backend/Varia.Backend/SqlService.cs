@@ -2904,7 +2904,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         var steps = new WorkSteps(store, set.Budget);
         try
         {
-            var result = await UntilReleased(work => SelectionStats.Compute(set, pages, view, args.Parts, args.Transposed, maxScanCells, steps.TryReserve, work), token, set);
+            var result = await UntilReleased(work => SelectionStats.Compute(set, pages, view, args.Parts, args.Rotated, maxScanCells, steps.TryReserve, work), token, set);
             if (set.IsReleased) throw Unavailable(args.ResultId);
             if (set.Revision != revision || set.IsRemote) throw RemoteRefused();
             if (view is not null && !store.HasView(view)) throw ViewClosed();

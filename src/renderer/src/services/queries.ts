@@ -106,7 +106,7 @@ export interface QueryState {
   readonly running?: RunningQuery; readonly summary?: QueryResult; readonly multiSummary?: QueryMultiResult; readonly multiTargets?: readonly MultiTargetLiveState[]; readonly error?: string; readonly session?: QuerySession; readonly provenance?: QueryProvenance; readonly estimated?: EstimatedPlanState; readonly livePlan?: { queryId: string; connectionId: string }; readonly readOnlyBlocked?: ReadOnlyBlockedState }
 export type QueryApi = Pick<VariaApi, 'execute' | 'cancel' | 'confirmSessions' | 'querySessionState'> & Partial<Pick<VariaApi, 'executeMulti' | 'parseQuery' | 'estimatePlan' | 'attach' | 'dropJobRecords' | 'cancelRestoredJobs' | 'confirmRunningJob' | 'bigQueryResetSessionDefaults' | 'transactionAction'>>
 const withoutResetMark = ({ resettingBigQuery: _mark, ...state }: QueryState): QueryState => state
-const withoutSession = ({ session: _session, bigQuerySession: _bigQuery, transaction: _transaction, ...state }: QueryState): QueryState => state
+const withoutSession = ({ session: _session, bigQuerySession: _bigQuery, transaction: _transaction, readOnlyBlocked: _readOnlyBlocked, ...state }: QueryState): QueryState => state
 export type QuerySnapshot = Readonly<Record<string, QueryState>>
 /** The last reported session only belongs to a tab while it is still on that live connection. */
 export function liveQuerySession(query: QueryState | undefined, connection: { readonly id: string; readonly lost?: true } | undefined): { spid: number; login?: string } | undefined {
@@ -403,14 +403,21 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         delete next[tabId]
       } else {
         // As it was, but with the session as it is now: one that ended while the run waited stays ended.
-        const { session, bigQuerySession, resettingBigQuery } = current
-        const now: QueryState = { ...session ? { session } : {}, ...bigQuerySession ? { bigQuerySession } : {}, ...resettingBigQuery ? { resettingBigQuery } : {} }
+        const { session, bigQuerySession, resettingBigQuery, transaction, readOnlyBlocked } = current
+        const now: QueryState = {
+          ...session ? { session } : {},
+          ...bigQuerySession ? { bigQuerySession } : {},
+          ...resettingBigQuery ? { resettingBigQuery } : {},
+          ...transaction ? { transaction } : {},
+          ...readOnlyBlocked ? { readOnlyBlocked } : {}
+        }
         const kept = gated.before ? withoutResetMark(gated.before) : undefined
         const restored = kept ? { ...withoutSession(kept), ...now } : Object.keys(now).length ? now : undefined
         if (restored) next[tabId] = restored
         else delete next[tabId]
       }
       this.publish(next)
+      this.scheduleTxnWarning(tabId, next[tabId]?.transaction)
     }
     return true
   }
@@ -821,6 +828,13 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const document = this.documents.get(tabId), connectionId = document?.connectionId
     if (!document || !connectionId || !this.connected(tabId)) return 'The query is not connected.'
     if (this.isRunning(tabId)) return 'Wait for the query to finish before acting on its transaction.'
+    if (document.readOnlyLock && (action === 'commit' || action === 'commitAll')) {
+      const msg = 'Tab is Read-Only — Roll Back or unlock tab to commit'
+      const current = this.getSnapshot()[tabId]
+      const prevTxn = current?.transaction?.connectionId === connectionId ? current.transaction : undefined
+      if (prevTxn) this.update(tabId, { ...current, transaction: { ...prevTxn, actionError: msg } })
+      return msg
+    }
     const actionFn = this.api.transactionAction
     if (!actionFn) return 'Transaction actions are unavailable.'
     const current = this.getSnapshot()[tabId]
@@ -1167,6 +1181,11 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
           : { ...target, phase: 'failed' as const, ...code ? { errorCode: code } : {}, errorMessage: error })
         : currentTargets
     this.update(tabId, { multiSummary, multiTargets: finalTargets, error })
+    if (request.readOnly) {
+      const readOnlyTarget = multiSummary?.targets.find(target => target.error?.code === 'READ_ONLY_VIOLATION')
+      if (code === 'READ_ONLY_VIOLATION') this.setReadOnlyBlocked(tabId, [], error ?? 'Blocked in Read-Only mode.')
+      else if (readOnlyTarget) this.setReadOnlyBlocked(tabId, [], readOnlyTarget.error?.message ?? 'Blocked in Read-Only mode.')
+    }
     this.events.emit({ type: 'query.finished', tabId, queryId, error })
   }
   /** Runs the active query, or the query `tabId` names. `preview`: a BigQuery tab's Preview Rows, read with tabledata.list
@@ -1493,7 +1512,8 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
         liveTxn = prevTabTxn
       }
     }
-    this.update(tabId, { summary, error, session: liveSession, ...bigQuerySession ? { bigQuerySession } : {}, ...liveTxn ? { transaction: liveTxn } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...jobs.length ? { jobs } : {} })
+    const readOnlyBlocked = this.getSnapshot()[tabId]?.readOnlyBlocked
+    this.update(tabId, { summary, error, session: liveSession, ...bigQuerySession ? { bigQuerySession } : {}, ...liveTxn ? { transaction: liveTxn } : {}, ...this.getSnapshot()[tabId]?.resettingBigQuery ? { resettingBigQuery: true as const } : {}, provenance, ...livePlan ? { livePlan } : {}, ...jobs.length ? { jobs } : {}, ...readOnlyBlocked ? { readOnlyBlocked } : {} })
     this.scheduleTxnWarning(tabId, liveTxn)
     // A job that carries on in BigQuery is never unseen: the tab says so, and re-attaches once its connection is back.
     // A re-attach that failed for a passing reason on a live connection is not one whose connection went away.

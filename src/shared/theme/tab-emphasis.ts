@@ -183,7 +183,9 @@ export function tabEmphasisInputFromSettings(values: Readonly<Record<string, unk
   }
 }
 
-export function tabGroupPresentation(input: TabEmphasisInput): {
+export type TabEmphasisPresentation = ReturnType<typeof tabEmphasisPresentation>
+
+export function tabEmphasisPresentation(input: TabEmphasisInput): {
   readonly styleId: ActiveTabEmphasis
   readonly colorMode: IndicatorColorMode
   readonly customColor: string

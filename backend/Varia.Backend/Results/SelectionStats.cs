@@ -47,7 +47,7 @@ internal static class SelectionStats
         StoredPage[] pages,
         ResultView? view,
         CopyPartArgs[] parts,
-        bool transposed,
+        bool rotated,
         int maxScanCells,
         Func<long, bool> reserve,
         CancellationToken token,
@@ -58,7 +58,7 @@ internal static class SelectionStats
         long baseRows = 0;
         foreach (var page in pages) baseRows += page.Rows;
         var rowLimit = view is not null ? view.Rows : baseRows;
-        if (transposed) rowLimit = Math.Min(rowLimit, ResultTextWriter.MaxTransposedRows);
+        if (rotated) rowLimit = Math.Min(rowLimit, ResultTextWriter.MaxTransposedRows);
         var colCount = set.Columns.Count;
         if (rowLimit <= 0 || colCount == 0 || parts.Length == 0)
             return new ResultsSelectionStatsResult(0, 0, 0, 0, true, 0);

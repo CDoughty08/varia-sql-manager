@@ -1365,6 +1365,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .query-txn-details dd { margin: 0; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .query-txn-busy { display: inline-flex; align-items: center; gap: var(--varia-space-1); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .query-txn-error { font-size: var(--varia-size-xs); color: var(--varia-errorForeground); overflow-wrap: anywhere; }
+.query-txn-note { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); overflow-wrap: anywhere; }
 .query-txn-actions { display: flex; flex-wrap: wrap; gap: var(--varia-space-1); padding-top: var(--varia-space-1); border-top: 1px solid var(--varia-panel-border); }
 @media (forced-colors: active) {
   .state-chip-trigger.query-txn-chip { border-color: CanvasText; }
@@ -13293,6 +13294,24 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
   color: var(--varia-statusPill-criticalForeground);
   border-color: var(--varia-notificationsError-border);
 }
+@media (forced-colors: active) {
+  .query-bar-action.query-lock-button[data-locked] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: CanvasText;
+  }
+  .query-bar-action.query-lock-button[data-blocked] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: CanvasText;
+    border-width: 2px;
+  }
+  .query-bar-action.query-lock-button:focus-visible {
+    outline-color: CanvasText;
+  }
+}
 .safety-readonly-popover-head {
   display: flex;
   align-items: flex-start;
@@ -13524,7 +13543,16 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
     border-color: CanvasText;
     color: CanvasText;
   }
-  .plan-tools .plan-missing-index-chip[aria-expanded="true"] {
+  .plan-tools .plan-missing-index-chip:hover:not(:disabled) {
+    border-color: Highlight;
+    color: Highlight;
+  }
+  .plan-tools .plan-missing-index-chip:focus-visible {
+    outline-color: CanvasText;
+  }
+  .plan-tools .plan-missing-index-chip[aria-expanded="true"],
+  .plan-tools .plan-missing-index-chip[aria-expanded="true"]:hover:not(:disabled) {
+    forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;

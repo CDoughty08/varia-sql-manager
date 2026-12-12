@@ -303,7 +303,9 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     queryRunning: !!active && !!inputs.queries[active.id]?.running,
     activeTabHasOpenTransaction: !!active && ((inputs.queries[active.id]?.transaction?.tranCount ?? 0) > 0
       || inputs.queries[active.id]?.transaction?.tranState === 'open'
-      || inputs.queries[active.id]?.transaction?.tranState === 'uncommittable'), hasResults: !!active && !!inputs.results?.[active.id], hasResultSets: !!active && !!inputs.resultSets?.[active.id], multipleResults: !!active && !!inputs.resultsSteppable?.[active.id], outputPaneVisible: !!inputs.panes && outputPaneIds.some(id => inputs.panes![id]), panelTabsVisible: !!inputs.panelTabs, ...inputs.explorer,
+      || inputs.queries[active.id]?.transaction?.tranState === 'uncommittable'),
+    activeTabReadOnlyLocked: isQueryDocument(active) && !!active?.readOnlyLock,
+    hasResults: !!active && !!inputs.results?.[active.id], hasResultSets: !!active && !!inputs.resultSets?.[active.id], multipleResults: !!active && !!inputs.resultsSteppable?.[active.id], outputPaneVisible: !!inputs.panes && outputPaneIds.some(id => inputs.panes![id]), panelTabsVisible: !!inputs.panelTabs, ...inputs.explorer,
     activeTabCostPrompt: active ? inputs.tabCostPrompts?.[active.id] ?? '' : '',
     includeActualPlan: isQueryDocument(active) && !!active?.includeActualPlan,
     includeLivePlan: isQueryDocument(active) && !!active?.includeLivePlan,

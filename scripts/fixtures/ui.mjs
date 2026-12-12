@@ -266,6 +266,11 @@ export const part = {
   activeDockingGuideCell: '.docking-guide-cell.active',
   dockingPreview: '.docking-preview:not([hidden])',
   editorGroupsRoot: `${sqlScope} .editor-groups-root`,
+  sqlEditorGroups: '[data-editor-workspace="sql"] .editor-groups',
+  sqlActiveTab: '[data-editor-workspace="sql"] .editor-groups .query-tab.active',
+  tabStudioGroups: '.tab-studio-groups',
+  tabStudioTabIcon: '.tab-studio-tabs-row .query-tab .tab-icon',
+  tabStudioTabEnvironment: '.tab-studio-tabs-row .query-tab .environment-tag[data-place="tab"]',
   queryPopoutDragHandle: '[data-query-popout-drag-handle]',
   /** Varia's class on Dockview's shell, next to Dockview's theme class: the dock's colours hang off it. */
   dockShell: '.varia-dock',
@@ -1325,3 +1330,12 @@ export const fieldRingAndNote = control => control.evaluate(element => {
   const style = getComputedStyle(element), note = element.closest('.property-field')?.querySelector('.property-field-note')
   return { ringBottom: element.getBoundingClientRect().bottom + Math.max(0, parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth)), noteTop: note?.getBoundingClientRect().top ?? Infinity }
 })
+
+// Editor Tab Emphasis Studio (Options) and SQL editor tab groups.
+export const tabStudio = scope => scope.getByRole('region', { name: 'Editor Tab Emphasis Studio', exact: true })
+export const tabStyleCards = scope => tabStudio(scope).getByRole('radiogroup', { name: 'Active tab emphasis style', exact: true }).getByRole('radio')
+export const tabStyleCard = (scope, styleId) => tabStyleCards(scope).and(scope.locator(`[data-tstyle="${styleId}"]`))
+export const tabStudioGroups = scope => scope.locator(part.tabStudioGroups)
+export const tabStudioTabIcon = scope => scope.locator(part.tabStudioTabIcon)
+export const tabStudioTabEnvironment = scope => scope.locator(part.tabStudioTabEnvironment)
+export const sqlEditorGroups = page => page.locator(part.sqlEditorGroups)

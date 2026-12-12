@@ -17,7 +17,7 @@ import {
   calmTabAccentSwatches,
   defaultTabCustomColor,
   tabEmphasisInputFromSettings,
-  tabGroupPresentation,
+  tabEmphasisPresentation,
   tabStyleSpecs,
   tabWashMixContrast,
   worstCaseProdRedHex
@@ -266,7 +266,7 @@ describe('editor tab dialect icons & active emphasis (QOL-05b)', () => {
     })
 
     it('produces normalized data attributes and --tab-* CSS variables from settings', () => {
-      const pres = tabGroupPresentation(tabEmphasisInputFromSettings({
+      const pres = tabEmphasisPresentation(tabEmphasisInputFromSettings({
         ...defaultSettings,
         'textEditor.editorTab.activeTabEmphasis': 'floatingPill',
         'textEditor.editorTab.indicatorColorMode': 'custom',

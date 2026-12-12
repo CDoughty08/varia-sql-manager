@@ -106,7 +106,7 @@ export const buildPortRequestSchema = (live: { subscribe: z.ZodType<LiveSubscrib
   // Column profiles (results.profile): aggregates over a result's rows or a view's; `cancel` stops one.
   z.object({ t: z.literal('profile'), rid: u31, generation, resultId: u32, columns: z.array(z.number().int().min(0).max(limits.page.maxColumns - 1)).max(limits.profile.maxColumns).refine(columns => new Set(columns).size === columns.length, 'Columns must be distinct.'), viewId: u32.optional() }).strict(),
   // Live selection summary (results.selectionStats): aggregates over selected cell parts; `cancel` stops one.
-  z.object({ t: z.literal('selectionStats'), rid: u31, generation, resultId: u32, parts: z.array(selectionPartSchema).min(1).max(limits.selectionStats.maxParts), viewId: u32.optional(), transposed: z.boolean().optional(), maxScanCells: z.number().int().min(1).max(limits.selectionStats.maxScanCells).optional() }).strict(),
+  z.object({ t: z.literal('selectionStats'), rid: u31, generation, resultId: u32, parts: z.array(selectionPartSchema).min(1).max(limits.selectionStats.maxParts), viewId: u32.optional(), rotated: z.boolean().optional(), maxScanCells: z.number().int().min(1).max(limits.selectionStats.maxScanCells).optional() }).strict(),
   // A pivot (results.pivot) of a result's rows or a view's, stored as a new result the port then owns; `cancel` stops one.
   z.object({
     t: z.literal('pivot'), rid: u31, generation, resultId: u32, rows: z.array(column).max(limits.pivot.maxRowFields).refine(columns => new Set(columns).size === columns.length, 'Columns must be distinct.'),

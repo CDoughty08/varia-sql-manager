@@ -6,7 +6,7 @@ import {
   calmTabAccentSwatches,
   defaultTabCustomColor,
   tabEmphasisInputFromSettings,
-  tabGroupPresentation,
+  tabEmphasisPresentation,
   tabStyleSpecs,
   worstCaseProdRedHex,
   type ActiveTabEmphasis
@@ -206,7 +206,7 @@ export default function EditorTabOptionsPreview({
   const [group1ActiveIdx, setGroup1ActiveIdx] = useState(0)
   const [group2ActiveIdx, setGroup2ActiveIdx] = useState(0)
 
-  const presentation = tabGroupPresentation(tabEmphasisInputFromSettings(draft))
+  const presentation = tabEmphasisPresentation(tabEmphasisInputFromSettings(draft))
   const spec = tabStyleSpecs[presentation.styleId]
   const activeTheme = theme ?? fallbackDarkTheme
   const rawCustomColor = String(draft['textEditor.editorTab.indicatorCustomColor'] ?? presentation.customColor)

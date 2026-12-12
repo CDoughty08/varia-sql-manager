@@ -170,13 +170,17 @@ export function queryContribution(
       when: args => {
         const tab = targetTab(args?.tabId)
         const txn = tab && !tab.multiMode && tab.connectionId && connections.isLive(tab.connectionId) ? queries.getSnapshot()[tab.id]?.transaction : undefined
-        return !!tab && isQueryDocument(tab) && !tab.multiMode && !!tab.connectionId && connections.isLive(tab.connectionId)
+        return !!tab && isQueryDocument(tab) && !tab.multiMode && !tab.readOnlyLock && !!tab.connectionId && connections.isLive(tab.connectionId)
           && !queries.isRunning(tab.id) && !documents.getSnapshot().busy
           && !!txn && (txn.tranCount > 0 || txn.tranState === 'open') && txn.tranState !== 'uncommittable' && txn.xactState !== 'uncommittable'
       },
       run: async args => {
         const tab = targetTab(args?.tabId)
         if (!tab) return
+        if (tab.readOnlyLock) {
+          notifications?.notify({ severity: 'error', message: 'Tab is Read-Only — Roll Back or unlock tab to commit' })
+          return
+        }
         const err = await queries.executeTransactionAction(tab.id, 'commit')
         if (err) notifications?.notify({ severity: 'error', message: err })
       }

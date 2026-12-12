@@ -1074,7 +1074,7 @@ export interface ColumnProfile {
  *  (absent without rows); the columns asked for, in order. */
 export interface ResultsProfileResult { rows: number; complete: boolean; rowBytes?: ProfileLengths; columns: ColumnProfile[] }
 /** results.selectionStats: live selection summary over 1..64 cell parts of a result or view (ViewId). */
-export interface ResultsSelectionStatsParams { resultId: number; parts: readonly CopyPart[]; viewId?: number; transposed?: boolean; maxScanCells?: number }
+export interface ResultsSelectionStatsParams { resultId: number; parts: readonly CopyPart[]; viewId?: number; rotated?: boolean; maxScanCells?: number }
 /** Aggregated selection summary: exact BigInt/BigInteger scaled decimal sum/min/max when numeric columns are selected,
  *  rounded avg (<= 6 fractional digits trimmed), bounded distinct count, and partial/timedOut indicators. */
 export interface ResultsSelectionStatsResult {

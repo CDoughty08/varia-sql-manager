@@ -2,7 +2,7 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } fro
 import type { DockviewGroupPanel, IDockviewPanelProps, IWatermarkPanelProps } from 'dockview-react'
 import { editorGroupLimits, windowGroupId } from '../../../shared/editor-groups'
 import { isSsisDocumentKind } from '../../../shared/ssis/catalog.ts'
-import { tabEmphasisInputFromSettings, tabGroupPresentation } from '../../../shared/theme/tab-emphasis'
+import { tabEmphasisInputFromSettings, tabEmphasisPresentation } from '../../../shared/theme/tab-emphasis'
 import ActivityMonitor from '../activity/ActivityMonitor'
 import AgentOverview from '../agent/AgentOverview'
 import AlertDocument from '../agent/AlertDocument'
@@ -279,7 +279,7 @@ export function EditorAreaPane({ controller, windowId, localStatus }: {
     return `${v['textEditor.editorTab.activeTabEmphasis']}|${v['textEditor.editorTab.indicatorColorMode']}|${v['textEditor.editorTab.indicatorCustomColor']}|${v['textEditor.editorTab.indicatorThicknessPx']}|${v['textEditor.editorTab.activeWashOpacity']}|${v['textEditor.editorTab.activeFrameOpacity']}|${v['textEditor.editorTab.inactiveTabOpacity']}|${v['textEditor.editorTab.inactiveConnectionStripeOpacity']}|${v['textEditor.editorTab.unfocusedSplitEmphasis']}|${v['textEditor.editorTab.showDialectIcons']}|${v['textEditor.editorTab.dialectIconColoring']}`
   })
   const tabPresentation = useMemo(
-    () => tabGroupPresentation(tabEmphasisInputFromSettings(settings.getSnapshot().values)),
+    () => tabEmphasisPresentation(tabEmphasisInputFromSettings(settings.getSnapshot().values)),
     [settings, tabKey]
   )
   const [paneVersion, setPaneVersion] = useState(0)

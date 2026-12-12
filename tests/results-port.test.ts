@@ -1455,15 +1455,15 @@ describe('ResultsPortHost live subscriptions', () => {
     const { host, selectionStatsList, port } = fixture()
     host.own([fullDescriptor(10)]) // 3 columns (0..2)
 
-    // Valid selectionStats request with viewId, transposed, and maxScanCells forwards accurately.
+    // Valid selectionStats request with viewId, rotated, and maxScanCells forwards accurately.
     port().send({
-      t: 'selectionStats', rid: 1, generation: 1, resultId: 10, viewId: 4, transposed: true, maxScanCells: 50_000,
+      t: 'selectionStats', rid: 1, generation: 1, resultId: 10, viewId: 4, rotated: true, maxScanCells: 50_000,
       parts: [{ rows: [[0, 999]], columns: [[0, 1]] }]
     })
     expect(selectionStatsList).toHaveLength(1)
     expect(selectionStatsList[0].generation).toBe(1)
     expect(selectionStatsList[0].params).toEqual({
-      resultId: 10, viewId: 4, transposed: true, maxScanCells: 50_000,
+      resultId: 10, viewId: 4, rotated: true, maxScanCells: 50_000,
       parts: [{ rows: [[0, 999]], columns: [[0, 1]] }]
     })
     const expectedResult: ResultsSelectionStatsResult = {

@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import type { TransactionActionKind } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/providers'
 import Icon from './Icon'
 import StateChipPopover from './kit/StateChipPopover'
 import { useTicker } from './core/useTicker'
-import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import { liveQuerySession, liveQueryTransaction, type TransactionIndicatorState } from './services/queries'
 import { queryConnectionPresentation } from './query-connection'
+
+const keepFocus = (event: PointerEvent<HTMLButtonElement>) => { if (event.button === 0) event.preventDefault() }
 
 export function formatElapsedMmSs(openedAt: number, now: number): string {
   const totalSeconds = Math.max(0, Math.floor((now - openedAt) / 1000))
@@ -25,6 +27,7 @@ export interface OpenTransactionChipProps {
   readonly spid?: number
   readonly running: boolean
   readonly busy?: boolean
+  readonly readOnlyLocked?: boolean
   readonly placement: 'below' | 'above'
   readonly variant?: 'toolbar' | 'status'
   readonly onInspect: () => void | Promise<void>
@@ -33,7 +36,7 @@ export interface OpenTransactionChipProps {
 }
 
 export function OpenTransactionChip({
-  transaction, provider, serverLabel, database, spid, running, busy = false,
+  transaction, provider, serverLabel, database, spid, running, busy = false, readOnlyLocked = false,
   placement, variant = 'toolbar', onInspect, onAction, onCopyRollback
 }: OpenTransactionChipProps) {
   const [open, setOpen] = useState(false)
@@ -83,7 +86,7 @@ export function OpenTransactionChip({
   }
 
   const actionsDisabled = running || busy || !!transaction.actionInFlight
-  const commitDisabled = actionsDisabled || uncommittable
+  const commitDisabled = actionsDisabled || uncommittable || readOnlyLocked
   const xactLabel = transaction.xactState === 'committable'
     ? 'Committable (1)'
     : transaction.xactState === 'uncommittable'
@@ -102,6 +105,8 @@ export function OpenTransactionChip({
     align="end"
     dismissOnOutsideClick
     dismissOnModal
+    autoFocusOnKeyboard
+    triggerOnPointerDown={keepFocus}
     triggerClassName={variant === 'status' ? 'state-chip-trigger query-txn-chip query-txn-status-chip' : 'state-chip-trigger query-txn-chip'}
     triggerTitle={title}
     triggerAriaLabel={title}
@@ -134,6 +139,7 @@ export function OpenTransactionChip({
       <span>{transaction.actionInFlight === 'rollback' ? 'Rolling back transaction…' : 'Committing transaction…'}</span>
     </div>}
     {transaction.actionError && <div className="query-txn-error" role="alert">{transaction.actionError}</div>}
+    {readOnlyLocked && <div className="query-txn-note" role="note">Tab is Read-Only — Roll Back or unlock tab to commit</div>}
     <div className="query-txn-actions">
       <button type="button" className={uncommittable ? 'ui-button' : 'ui-button primary'} disabled={commitDisabled} onClick={() => void runAction('commit')}>
         Commit
@@ -157,7 +163,7 @@ export default function ConnectedOpenTransactionChip({ tabId, placement, variant
   const doc = docSnapshot.documents.find(item => item.id === tabId)
   const allConnections = useServiceSnapshot(connections)
   const rememberedTargets = useServiceSnapshot(targets)
-  const query = useServiceSnapshot(queries)[tabId]
+  const query = useServiceSelector(queries, snapshot => snapshot[tabId])
 
   if (!doc || doc.multiMode) return null
   const connection = doc.connectionId ? allConnections.find(item => item.id === doc.connectionId) : undefined
@@ -175,6 +181,7 @@ export default function ConnectedOpenTransactionChip({ tabId, placement, variant
     spid={session?.spid}
     running={!!query?.running}
     busy={docSnapshot.busy}
+    readOnlyLocked={!!doc.readOnlyLock}
     placement={placement}
     variant={variant}
     onInspect={() => queries.inspectTransaction(tabId)}

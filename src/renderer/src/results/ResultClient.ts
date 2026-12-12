@@ -135,7 +135,7 @@ export interface ResultHandle extends Disposable {
   search(text: string, fromRow: number, o?: SearchOptions): Promise<ResultsSearchResult>
   /** Live Excel-style selection summary over 1..64 cell parts: uses worker fast path on cached pages (<= 2,000 cells)
    *  and falls back to backend `results.selectionStats` for large or uncached selections. */
-  selectionStats(parts: readonly CopyPart[], o?: { transposed?: boolean; maxScanCells?: number; signal?: AbortSignal }): Promise<ResultsSelectionStatsResult>
+  selectionStats(parts: readonly CopyPart[], o?: { rotated?: boolean; maxScanCells?: number; signal?: AbortSignal }): Promise<ResultsSelectionStatsResult>
 }
 /** A pivot's layout: row-group columns, an optional column-group column and its values. */
 export interface PivotSpec { readonly rows: readonly number[]; readonly column?: number; readonly values: readonly PivotValueSpec[] }
@@ -551,7 +551,7 @@ export class ResultClient implements Disposable {
         }))
         const response = await this.request(id => ({
           type: 'selectionStats', id, key: state.key, columns, rowsAvailable: state.snapshot.rowsAvailable, parts,
-          ...(o.transposed ? { transposed: true } : {}),
+          ...(o.rotated ? { rotated: true } : {}),
           ...(o.maxScanCells === undefined ? {} : { maxScanCells: o.maxScanCells })
         }), o.signal)
         if (response.type !== 'selectionStats') throw new ResultError('RESULT_DECODER_FAILED', workerStopped)

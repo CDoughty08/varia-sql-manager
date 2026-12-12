@@ -1,7 +1,7 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeMenuItem, backendReady, dialogClosed, dialogWindow, dockShell, documentTabs, editorFindWidget, editorText as editorTextOf, editorViewLines, openMenus, paneTab, part, searchBox, statusBar, themeNotice, toolbar, queryBarButton, queryDatabase, queryServer, toolbarButton, expectEditorShown, editorTextbox, pressToClose } from './fixtures/ui.mjs'
+import { activeMenuItem, backendReady, dialogClosed, dialogWindow, dockShell, documentTabs, editorFindWidget, editorText as editorTextOf, editorViewLines, openMenus, paneTab, part, searchBox, sqlEditorGroups, statusBar, themeNotice, toolbar, queryBarButton, queryDatabase, queryServer, toolbarButton, expectEditorShown, editorTextbox, pressToClose } from './fixtures/ui.mjs'
 import { glyphConditions, glyphSizes, glyphUse } from '../src/shared/theme/metrics.ts'
 
 await mkdir('artifacts', { recursive: true })
@@ -169,7 +169,7 @@ try {
   }
   // Icons come from the registry: Varia's SVGs and codicons share the 16 px grid, and a document tab keeps its kind icon.
   const activeTabContrastCheck = async () => {
-    const contrastOfActiveTab = () => page.evaluate(() => {
+    const contrastOfActiveTab = () => page.evaluate(p => {
       const parseRgb = value => {
         const match = value.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/)
         if (!match) return [0, 0, 0, 1]
@@ -183,8 +183,8 @@ try {
         const chan = v => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4 }
         return 0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b)
       }
-      const tab = document.querySelector('[data-editor-workspace="sql"] .editor-groups .query-tab.active')
-      const name = tab?.querySelector('.tab-name')
+      const tab = document.querySelector(p.sqlActiveTab)
+      const name = tab?.querySelector(p.tabName)
       if (!tab || !name) return 0
       const base = parseRgb(getComputedStyle(tab).backgroundColor)
       const beforeStyle = getComputedStyle(tab, '::before')
@@ -194,8 +194,8 @@ try {
       const fg = parseRgb(getComputedStyle(name).color)
       const l1 = luminance(fg), l2 = luminance(surface)
       return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
-    })
-    await expect(page.locator('[data-editor-workspace="sql"] .editor-groups')).toHaveAttribute('data-tab-style', 'abCombined')
+    }, part)
+    await expect(sqlEditorGroups(page)).toHaveAttribute('data-tab-style', 'abCombined')
     for (const washPct of [0, 30]) {
       expect(await page.evaluate(pct => window.varia.updateSettings({ 'textEditor.editorTab.activeWashOpacity': pct }), washPct)).toMatchObject({ ok: true })
       await expect.poll(contrastOfActiveTab).toBeGreaterThanOrEqual(4.5)

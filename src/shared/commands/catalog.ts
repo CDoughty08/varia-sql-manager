@@ -380,9 +380,9 @@ export const commandCatalog = {
   },
   'query.commitTransaction': {
     title: 'Commit Open Transaction', category: 'Query', icon: 'check', keywords: ['transaction', 'commit', 'trancount'],
-    precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && activeTabHasOpenTransaction',
+    precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer && activeTabHasOpenTransaction && !activeTabReadOnlyLocked',
     providers: both, methods: ['query.transactionAction'],
-    unavailableHint: 'Connect an idle query tab with an open transaction to commit it.'
+    unavailableHint: 'Connect an idle, unlocked query tab with an open transaction to commit it.'
   },
   'query.rollbackTransaction': {
     title: 'Roll Back Open Transaction', category: 'Query', icon: 'discard', keywords: ['transaction', 'rollback', 'trancount', 'abort'],

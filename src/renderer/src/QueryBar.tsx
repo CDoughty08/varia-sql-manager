@@ -59,13 +59,12 @@ export function useExecutionScope(tabId?: string, statusService?: EditorStatusSe
 export function useQueryContext(tabId?: string): { readonly tab: QueryTab | undefined; readonly model: QueryContextModel; readonly running: boolean; readonly startedAt: number | undefined } {
   const workbench = useWorkbench()
   const { documents: tabs, activeId, busy } = useServiceSnapshot(workbench.documents)
-  const queryState = useServiceSnapshot(workbench.queries)
+  const targetId = tabId ?? activeId
+  const startedAt = useServiceSelector(workbench.queries, snapshot => targetId ? snapshot[targetId]?.running?.startedAt : undefined)
   const connections = useServiceSnapshot(workbench.connections)
   const rememberedTargets = useServiceSnapshot(workbench.targets)
   const databaseLists = useServiceSnapshot(workbench.databaseList)
-  const targetId = tabId ?? activeId
   const tab = tabs.find(value => value.id === targetId)
-  const startedAt = tab ? queryState[tab.id]?.running?.startedAt : undefined
   const running = startedAt !== undefined
   const baseModel = queryContextModel({
     connectionId: tab?.connectionId, targetId: tab?.targetId, target: rememberedTargets.find(target => target.id === tab?.targetId), lastServer: tab?.lastServer,
@@ -357,7 +356,9 @@ export function QueryElapsed({ startedAt }: { startedAt: number }) {
 export default function QueryBar({ tabId, onActivate, status }: { tabId?: string; onActivate?: () => void; status?: EditorStatusService }) {
   const { commands, documents, queries } = useWorkbench()
   const { tab, model, running, startedAt } = useQueryContext(tabId)
-  const query = useServiceSnapshot(queries)[tab?.id ?? '']
+  const queryKey = tab?.id ?? ''
+  const tranState = useServiceSelector(queries, snapshot => snapshot[queryKey]?.transaction?.tranState)
+  const tranCount = useServiceSelector(queries, snapshot => snapshot[queryKey]?.transaction?.tranCount)
   const readOnlyBlocked = useServiceSelector(queries, snapshot => (tabId ?? tab?.id) ? snapshot[(tabId ?? tab?.id)!]?.readOnlyBlocked : undefined)
   const [lockPopoverOpen, setLockPopoverOpen] = useState(false)
   const lastBlockedAt = useRef<number | undefined>(undefined)
@@ -413,7 +414,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
   useLayoutEffect(settle, [
     tabId, tab?.id, tab?.kind, tab?.provider, tab?.connectionId, isMulti, isCross, tab?.crossView,
     running, canExecute, canCancel, model.live, model.connection?.id, model.connection?.lost, model.database,
-    query?.transaction?.tranState, query?.transaction?.tranCount,
+    tranState, tranCount,
     Boolean(readOnlyBlocked)
   ])
   const activate = (focusEditor = false) => {
@@ -562,6 +563,7 @@ function ReadOnlyLockChip({
       align="start"
       dismissOnOutsideClick
       dismissOnModal
+      autoFocusOnKeyboard
       triggerClassName="ui-button query-bar-action query-lock-button"
       triggerTitle={`Blocked in Read-Only mode: ${blocked.summary}`}
       triggerAriaLabel="Read-Only Lock blocked execution"

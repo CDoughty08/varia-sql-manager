@@ -262,14 +262,15 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
         void localCopyText(source.table, parts, { headers, crlf: platform === 'win32', format: resolvedFormat, ...(options?.dialect ? { dialect: options.dialect } : {}), ...(options?.tableName !== undefined ? { tableName: options.tableName } : {}), ...(options?.distinct ? { distinct: true } : {}), ...source.order ? { order: source.order } : {}, maxBytes: localCopyBytes, afterPage })
           .then(async copied => {
             if (!latestCopy(copy)) return
+            const nullsOmitted = copied.nullsOmitted ?? 0
             if (resolvedFormat === 'sqlIn' && copied.text.length === 0) {
-              setNotice({ text: copied.nullsOmitted > 0 ? `Selection contains only NULL values (${formatCount(copied.nullsOmitted)} omitted).` : 'Selection contains no values to copy.' })
+              setNotice({ text: nullsOmitted > 0 ? `Selection contains only NULL values (${formatCount(nullsOmitted)} omitted).` : 'Selection contains no values to copy.' })
               return
             }
             const written = await window.varia.writeClipboardText(copied.text)
             if (!written.ok) { report('copy the rows', written.error); return }
-            if (resolvedFormat === 'sqlIn' && copied.nullsOmitted > 0) {
-              setNotice({ text: `Copied SQL IN list (${formatCount(copied.nullsOmitted)} ${copied.nullsOmitted === 1 ? 'NULL value' : 'NULL values'} omitted).` })
+            if (resolvedFormat === 'sqlIn' && nullsOmitted > 0) {
+              setNotice({ text: `Copied SQL IN list (${formatCount(nullsOmitted)} ${nullsOmitted === 1 ? 'NULL value' : 'NULL values'} omitted).` })
             }
           })
           .catch(error => {
