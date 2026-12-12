@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useWorkbench } from '../core/WorkbenchContext'
 import PlanViewer from './PlanViewer'
+import type { PlanMissingIndexTarget } from './PlanProperties'
 import { documentXmlLocations, locateXml, targetAtXmlOffset, type PlanXmlTarget } from './navigation'
 
 interface SourceBookkeeping { entry?: { offset: number; revision: number }; preserve: boolean }
@@ -9,8 +10,9 @@ interface SourceBookkeeping { entry?: { offset: number; revision: number }; pres
 const bookkeeping = new WeakMap<object, SourceBookkeeping>()
 
 /** Keep the original text model for Save, recovery and an editable XML source view. */
-export default function PlanDocument({ documentId, source, onSource }: { documentId: string; source: boolean; onSource(value: boolean): void }) {
+export default function PlanDocument({ documentId, source, onSource, openQueryTab }: { documentId: string; source: boolean; onSource(value: boolean): void; openQueryTab?(sql: string, target: PlanMissingIndexTarget): void }) {
   const { documents, planPreparation } = useWorkbench()
+  const doc = documents.get?.(documentId)
   const model = documents.getModel(documentId)
   const locations = useMemo(() => model && documentXmlLocations(model), [model])
   const [xmlTarget, setXmlTarget] = useState(() => planPreparation.takeXml(documentId))
@@ -62,6 +64,11 @@ export default function PlanDocument({ documentId, source, onSource }: { documen
       }}>XML source</button>
     </div>
     {!source && <PlanViewer key={documentId} sources={sources} identity={'document:' + documentId} scope={documentId} xmlNavigation={navigation}
+      connectionId={doc?.connectionId} database={doc?.database || undefined}
+      openQueryTab={openQueryTab ?? (documents.newQuery ? (sql, target) => {
+        documents.newQuery(sql, target.title, target.connectionId ?? null, target.database, false)
+        documents.focusActive?.()
+      } : undefined)}
       navigateXml={target => { kept.preserve = false; kept.entry = undefined; setXmlTarget(target); onSource(true) }} />}
   </>
 }

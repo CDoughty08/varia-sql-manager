@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Actionable missing-index scripts in Execution Plans:** Statements with Showplan missing-index suggestions now expose **Script Missing Index…** and **Copy Script** (plus **Copy All** and **Open All** for multiple suggestions) in both the **Missing indexes** Properties section and a zero-shift **Missing Index** toolbar chip popover. Generated `CREATE NONCLUSTERED INDEX` scripts unquote and re-escape identifiers safely, order `EQUALITY` before `INEQUALITY` and `INCLUDE` columns, avoid `USE [db];`, and open directly in a query tab bound to the plan's connection and database.
+
 ## [0.11.2] - 2026-12-09
 
 Varia is now MIT licensed\. SSIS Studio gains a docked Properties pane, inline rename, native Script Task and Script Component editors, multiple solutions with colored tabs and Favorites, resizable panels and toolbars that fold into a More actions menu; Enter accepts IntelliSense suggestions; notices become toasts; and fixes for WinForms editors, custom x64 extensions, large nested packages and UI alignment\.

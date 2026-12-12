@@ -1,11 +1,19 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { maxQueryPlanDocuments } from '../../../shared/plans'
 import { limits } from '../../../shared/ipc/wire/protocol'
 import { entryTitle, type ResultSetEntry } from '../results/ResultsService'
 import PlanViewer from './PlanViewer'
+import type { PlanMissingIndexTarget } from './PlanProperties'
 import { orderPlanEntries, type PlanSource } from './sources'
 import { useWorkbench } from '../core/WorkbenchContext'
 import type { QueryPlanState } from './QueryPlansService'
+import type { ExternalStore } from '../core/types'
+
+function useOptionalSelector<T, R>(store: ExternalStore<T> | undefined, select: (snapshot: T) => R, fallback: R): R {
+  const subscribe = store?.subscribe ?? (() => () => {})
+  const read = () => store?.getSnapshot ? select(store.getSnapshot()) : fallback
+  return useSyncExternalStore(subscribe, read, read)
+}
 
 // A native Showplan result has one document. Unusual multi-row plan results can open further rows from their grid.
 const maxXmlSources = limits.maxResultSets.max + maxQueryPlanDocuments
@@ -15,8 +23,22 @@ const maxXmlSources = limits.maxResultSets.max + maxQueryPlanDocuments
 export const planSourceLabel = (entry: Pick<ResultSetEntry, 'capturedPlan' | 'number' | 'descriptor'>, row: number, batchLabel?: string): string =>
   entry.capturedPlan ? `Plan ${entry.number}${batchLabel ? ` · ${batchLabel}` : ''}` : `${entryTitle(entry)}, plan ${row + 1}`
 
-export default function ResultPlans({ queryId, tabId, plans, order, live, visible }: { queryId: string; tabId: string; plans: readonly ResultSetEntry[]; order?: readonly number[]; live?: QueryPlanState; visible: boolean }) {
-  const { commands, documents, planPreparation } = useWorkbench()
+export default function ResultPlans({ queryId, tabId, plans, order, live, visible, openQueryTab }: { queryId: string; tabId: string; plans: readonly ResultSetEntry[]; order?: readonly number[]; live?: QueryPlanState; visible: boolean; openQueryTab?(sql: string, target: PlanMissingIndexTarget): void }) {
+  const { commands, documents, planPreparation, queries, connections } = useWorkbench()
+  const provenance = useOptionalSelector(queries, snapshot => {
+    const state = snapshot[tabId]
+    return state?.provenance?.queryId === queryId ? state.provenance : undefined
+  }, undefined)
+  const docContext = useOptionalSelector(documents, snapshot => {
+    const tab = snapshot.documents.find(item => item.id === tabId)
+    return tab ? `${tab.connectionId ?? ''}\0${tab.database}` : ''
+  }, '')
+  const [docConnectionId, docDatabase] = docContext ? docContext.split('\0') : ['', '']
+  const rawConnectionId = provenance?.connectionId ?? (docConnectionId || undefined)
+  const liveConnection = useOptionalSelector(connections, list => rawConnectionId ? list.find(item => item.id === rawConnectionId && !item.lost)?.id : undefined, rawConnectionId)
+  const fallbackConnection = useOptionalSelector(connections, list => docConnectionId ? list.find(item => item.id === docConnectionId && !item.lost)?.id : undefined, docConnectionId || undefined)
+  const connectionId = liveConnection ?? fallbackConnection
+  const database = provenance?.database || docDatabase || undefined
   const navigating = useRef<AbortController | undefined>(undefined)
   useEffect(() => () => navigating.current?.abort(), [])
   const key = plans.map(entry => `${entry.descriptor.generation}:${entry.descriptor.resultId}:${entry.key}:${entry.handle.getSnapshot().rowsAvailable}:${entry.handle.getSnapshot().state}`).join('|')
@@ -43,7 +65,14 @@ export default function ResultPlans({ queryId, tabId, plans, order, live, visibl
     }
     return sources
   }, [key, order])
-  return <PlanViewer key={queryId} sources={sources} identity={'query:' + queryId} scope={tabId} visible={visible} live={live} openDocument={(key, target) => {
+  return <PlanViewer key={queryId} sources={sources} identity={'query:' + queryId} scope={tabId} visible={visible} live={live}
+    connectionId={connectionId} database={database}
+    openQueryTab={openQueryTab ?? (documents?.newQuery ? (sql, target) => {
+      const targetConn = target.connectionId && (!connections?.get || (connections.get(target.connectionId) && !connections.get(target.connectionId)?.lost)) ? target.connectionId : null
+      documents.newQuery(sql, target.title, targetConn, target.database, false)
+      documents.focusActive?.()
+    } : undefined)}
+    openDocument={(key, target) => {
     const source = sources.find(source => source.key === key)
     if (source && target) {
       if (navigating.current) return

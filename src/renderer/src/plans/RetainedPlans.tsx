@@ -1,9 +1,17 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import EmptyState from '../kit/EmptyState'
 import PlanViewer from './PlanViewer'
+import type { PlanMissingIndexTarget } from './PlanProperties'
 import PlanComparison from './PlanComparison'
 import { retainedPlanLimits, type RetainedPlan } from './RetainedPlansService'
+import type { ExternalStore } from '../core/types'
+
+function useOptionalSelector<T, R>(store: ExternalStore<T> | undefined, select: (snapshot: T) => R, fallback: R): R {
+  const subscribe = store?.subscribe ?? (() => () => {})
+  const read = () => store?.getSnapshot ? select(store.getSnapshot()) : fallback
+  return useSyncExternalStore(subscribe, read, read)
+}
 
 const types = { actual: 'Actual', estimated: 'Estimated', 'query-returned': 'SQL-returned (capture type unspecified)' } as const
 const size = (bytes: number) => `${(bytes / 1048576).toFixed(1)} MiB`
@@ -11,12 +19,17 @@ const position = (entry: RetainedPlan) => `${entry.batchNumber ? `Batch ${entry.
 const description = (entry: RetainedPlan) => `${entry.label} · ${position(entry)} · ${entry.context.name} · ${new Date(entry.context.startedAt).toLocaleString()}${entry.pinned ? ' · Pinned' : ''}`
 
 /** A window-wide XML history, available from Execution Plan even after all originating tabs close. */
-export default function RetainedPlans({ active }: { active: boolean }) {
-  const { retainedPlans, documents, files, planPreparation } = useWorkbench()
+export default function RetainedPlans({ active, openQueryTab }: { active: boolean; openQueryTab?(sql: string, target: PlanMissingIndexTarget): void }) {
+  const { retainedPlans, documents, files, planPreparation, connections } = useWorkbench()
   const history = useServiceSnapshot(retainedPlans), busy = useServiceSnapshot(documents).busy
   const [selected, setSelected] = useState(history.entries[0]?.id ?? '')
   const [comparing, setComparing] = useState(false)
   const entry = history.entries.find(entry => entry.id === selected) ?? history.entries[0]
+  const entryConnectionId = useOptionalSelector(connections, list => {
+    const id = entry?.context.connectionId
+    return id && list.some(item => item.id === id && !item.lost) ? id : undefined
+  }, entry?.context.connectionId)
+  const entryDatabase = entry ? (entry.outcome.database || entry.context.database || undefined) : undefined
   const sources = useMemo(() => entry ? [{ key: entry.sourceKey, label: entry.label, batchNumber: entry.batchNumber, iteration: entry.iteration,
     batchLabel: `${types[entry.captureType]} · ${position(entry)}`, read: async () => entry.xml }] : [], [entry?.id])
   const open = (save = false) => {
@@ -58,7 +71,14 @@ export default function RetainedPlans({ active }: { active: boolean }) {
         </dl>
         <pre aria-label="Captured SQL context">{entry.context.sql}</pre>
       </details>
-      {active && <PlanViewer key={'viewer:' + entry.id} sources={sources} identity={'retained:' + entry.id} openDocument={(_, target) => {
+      {active && <PlanViewer key={'viewer:' + entry.id} sources={sources} identity={'retained:' + entry.id}
+        connectionId={entryConnectionId} database={entryDatabase}
+        openQueryTab={openQueryTab ?? (documents?.newQuery ? (sql, target) => {
+          const targetConn = target.connectionId && (!connections?.get || (connections.get(target.connectionId) && !connections.get(target.connectionId)?.lost)) ? target.connectionId : null
+          documents.newQuery(sql, target.title, targetConn, target.database, false)
+          documents.focusActive?.()
+        } : undefined)}
+        openDocument={(_, target) => {
         const doc = documents.openText({ name: 'Retained Plan.sqlplan', text: entry.xml, kind: 'sqlplan' }); if (target) planPreparation.requestXml(doc.id, { ...target, revision: undefined }); documents.focusActive()
       }} />}
     </> : <EmptyState icon="execution-plan" title="No retained plans" detail="Completed actual and estimated plan documents are copied here automatically. Pin a snapshot to protect it from history eviction. Closing results or query tabs keeps this history." />}

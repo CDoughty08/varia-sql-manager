@@ -13171,3 +13171,108 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
   font-weight: 400;
   color: var(--varia-descriptionForeground);
 }
+
+/* QOL-05 */
+.plan-tools .plan-missing-index-chip {
+  height: auto;
+  padding: 3px var(--varia-space-2);
+  border: 1px solid var(--varia-notificationsWarning-border);
+  border-radius: var(--varia-radius-pill);
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.plan-tools .plan-missing-index-chip[aria-expanded="true"] {
+  border-color: var(--varia-focusBorder);
+  transition: none;
+}
+.plan-tools .plan-missing-index-chip .codicon {
+  color: var(--varia-notificationsWarningIcon-foreground);
+}
+.plan-tools .plan-missing-index-chip[aria-expanded="true"] .codicon {
+  color: inherit;
+}
+.state-chip-popover.plan-missing-index-popover {
+  width: min(460px, calc(100vw - 16px));
+  max-width: min(460px, calc(100vw - 16px));
+  gap: var(--varia-space-2);
+  font-size: var(--varia-size-xs);
+}
+.plan-missing-index-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--varia-space-2);
+}
+.plan-missing-index-popover-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  font-weight: 600;
+  font-size: var(--varia-size-sm);
+}
+.plan-missing-index-popover-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--varia-radius-sm);
+  background: transparent;
+  color: inherit;
+}
+.plan-missing-index-popover-close:hover {
+  background: var(--varia-button-secondaryHoverBackground);
+  color: var(--varia-button-secondaryHoverForeground);
+}
+.plan-missing-index-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--varia-space-2);
+}
+.plan-missing-index-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--varia-space-1);
+  padding-top: var(--varia-space-2);
+  border-top: 1px solid var(--varia-panel-border);
+}
+.plan-missing-index-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--varia-space-2);
+}
+.plan-missing-index-card-head strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.plan-missing-index-impact {
+  flex: 0 0 auto;
+  color: var(--varia-descriptionForeground);
+  font-variant-numeric: tabular-nums;
+}
+.plan-missing-index-cols {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--varia-descriptionForeground);
+  overflow-wrap: anywhere;
+}
+.plan-missing-index-actions,
+.plan-missing-index-batch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--varia-space-1);
+  margin-top: var(--varia-space-1);
+}
+.plan-missing-index-actions button,
+.plan-missing-index-batch button {
+  padding: 2px 8px;
+  font-size: var(--varia-size-xs);
+}
+@media (forced-colors: active) {
+  .plan-tools .plan-missing-index-chip {
+    border-color: Highlight;
+  }
+}

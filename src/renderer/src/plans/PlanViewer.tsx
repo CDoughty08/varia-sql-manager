@@ -18,13 +18,17 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import type { PlanOutlineTarget } from '../menus/targets'
 import { isCopyKey } from '../search/hit-actions'
 import { outlineCopyText } from './plan-copy'
-import { PlanPropertiesPane } from './PlanProperties'
+import { PlanPropertiesPane, type PlanMissingIndexTarget } from './PlanProperties'
+import StateChipPopover from '../kit/StateChipPopover'
+import { collectPlanMissingIndexes, formatMissingIndexImpact, generateMissingIndexBatchScript, resolveMissingIndexBatchDatabase } from './missing-index-script'
 
 export interface PlanViewerHandle { getCamera(): Camera | undefined; setCamera(camera: Camera): void; restoreCamera(camera: Camera): void; getSelectedOperator(): string
   /** Selects a known operator, or clears the selection when given ''. Unknown non-empty ids are ignored. `onSelectionChanged` fires only when the selection changes, so linked viewers can echo it. */
   selectOperator(id: string): void }
 export interface PlanViewerProps {
   sources: readonly PlanSource[]; identity: string; scope?: string; visible?: boolean; live?: QueryPlanState
+  connectionId?: string; database?: string
+  openQueryTab?(sql: string, target: PlanMissingIndexTarget): void
   openDocument?(sourceKey: string, target?: PlanXmlTarget): void
   navigateXml?(target: PlanXmlTarget): void; xmlNavigation?: PlanXmlTarget
   controllerRef?: Ref<PlanViewerHandle>; onSelectionChanged?(id: string): void; onCameraChanged?(camera: Camera): void
@@ -166,9 +170,9 @@ export function findOperators(statements: readonly PlanStatement[], query: strin
 }
 
 /** One shared world, a virtual operator outline and a text inspector. No statement owns a nested graph scroller. */
-export default function PlanViewer({ sources, identity, scope = identity, visible = true, openDocument, live, controllerRef, onSelectionChanged, onCameraChanged, navigateXml, xmlNavigation,
+export default function PlanViewer({ sources, identity, scope = identity, visible = true, connectionId, database, openQueryTab, openDocument, live, controllerRef, onSelectionChanged, onCameraChanged, navigateXml, xmlNavigation,
   prepared, navigation, marks, compact = false, transient = false }: PlanViewerProps) {
-  const { theme, planPreparation, resultClient, documents, settings, commands, platform } = useWorkbench()
+  const { theme, planPreparation, resultClient, documents, settings, commands, platform, connections, notifications } = useWorkbench()
   const preferences = useServiceSnapshot(settings).values
   const [generation, setGeneration] = useState(resultClient.backendGeneration)
   useEffect(() => {
@@ -618,6 +622,52 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   const xmlTarget: PlanXmlTarget | undefined = current?.sourceStatementIndex === undefined || !sources.some(source => source.key === current.sourceKey) ? undefined
     : { statement: current.sourceStatementIndex, revision: current.sourceRevision, ...selectedNode ? { operator: current.nodes.indexOf(selectedNode), nodeId: selectedNode.nodeId } : {} }
   const warnings = useMemo(() => [...allNodes.values()].filter(({ node }) => node.warnings.length).length, [allNodes])
+  const missingIndexes = useMemo(() => collectPlanMissingIndexes(content.statements), [content.statements])
+  const missingIndexBatchSql = useMemo(() => missingIndexes.length > 1 ? generateMissingIndexBatchScript(missingIndexes.map(entry => entry.missingIndex)) : '', [missingIndexes])
+  const [missingIndexOpen, setMissingIndexOpen] = useState(false)
+  useEffect(() => {
+    if (missingIndexOpen && !missingIndexes.length) setMissingIndexOpen(false)
+  }, [missingIndexOpen, missingIndexes.length])
+  const handleOpenQueryTab = useCallback((sql: string, target: PlanMissingIndexTarget) => {
+    const resolvedDatabase = target.database ?? database
+    const resolvedConnectionId = target.connectionId ?? connectionId
+    if (openQueryTab) {
+      openQueryTab(sql, { ...target, connectionId: resolvedConnectionId, database: resolvedDatabase })
+      return
+    }
+    const liveConn = resolvedConnectionId && connections?.get ? connections.get(resolvedConnectionId) : undefined
+    const boundConn = resolvedConnectionId && (!connections?.get || (liveConn && !liveConn.lost)) ? resolvedConnectionId : null
+    if (documents?.newQuery) {
+      documents.newQuery(sql, target.title, boundConn, resolvedDatabase, false)
+      documents.focusActive?.()
+    }
+  }, [openQueryTab, connectionId, database, connections, documents])
+  const handleCopyMissingIndex = useCallback((sql: string, count: number) => {
+    const write = typeof window !== 'undefined' ? window.varia?.writeClipboardText : undefined
+    if (!write) return
+    void write(sql).then(result => {
+      if (!notifications?.notify) return
+      if (result.ok) {
+        notifications.notify({
+          severity: 'info',
+          key: 'plans.missingIndex.copy',
+          message: count === 1 ? 'Missing index script copied to the clipboard.' : `Copied ${count} missing index scripts to the clipboard.`
+        })
+      } else {
+        notifications.notify({
+          severity: 'error',
+          key: 'plans.missingIndex.copyError',
+          message: result.error || 'Could not copy the missing index script.'
+        })
+      }
+    }, () => {
+      notifications?.notify({
+        severity: 'error',
+        key: 'plans.missingIndex.copyError',
+        message: 'Could not copy the missing index script.'
+      })
+    })
+  }, [notifications])
   return <section ref={viewer} className="plan-viewer" aria-label="Execution plan viewer" onKeyDownCapture={event => {
     if (event.key !== 'Escape' || !hovered) return
     canvas.current?.dismissHover()
@@ -663,6 +713,55 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
           <Icon name="close" />
         </button>
       </span>}
+      {missingIndexes.length > 0 && <StateChipPopover
+        open={missingIndexOpen}
+        onOpenChange={setMissingIndexOpen}
+        tone="warning"
+        placement="below"
+        align="start"
+        triggerClassName="plan-missing-index-chip"
+        triggerTitle="View and script missing index suggestions"
+        triggerAriaLabel={`Missing Index (${missingIndexes.length})`}
+        triggerContent={<><Icon name="warning" /><span>Missing Index ({missingIndexes.length})</span></>}
+        popoverClassName="plan-missing-index-popover"
+        popoverAriaLabel="Missing index suggestions"
+      >
+        <div className="plan-missing-index-popover-head">
+          <span className="plan-missing-index-popover-title"><Icon name="warning" className="state-chip-popover-icon" />Missing Index ({missingIndexes.length})</span>
+          <button type="button" className="plan-missing-index-popover-close" aria-label="Close missing index suggestions" onClick={() => setMissingIndexOpen(false)}>
+            <Icon name="close" />
+          </button>
+        </div>
+        <p className="plan-diagnostic-note">Optimizer suggestions and estimated impact; assess against the workload before creating an index.</p>
+        {missingIndexes.length > 1 && <div className="plan-missing-index-batch">
+          <button type="button" onClick={() => handleCopyMissingIndex(missingIndexBatchSql, missingIndexes.length)}>Copy All</button>
+          <button type="button" onClick={() => {
+            setMissingIndexOpen(false)
+            handleOpenQueryTab(missingIndexBatchSql, { database: resolveMissingIndexBatchDatabase(missingIndexes, database), title: 'Missing Indexes.sql' })
+          }}>Open All</button>
+        </div>}
+        <div className="plan-missing-index-list">
+          {missingIndexes.map((entry, idx) => <div key={`${entry.statementId}:${entry.indexPosition}:${idx}`} className="plan-missing-index-card">
+            <div className="plan-missing-index-card-head">
+              <strong>{entry.displayTarget || entry.table}</strong>
+              <span className="plan-missing-index-impact">{formatMissingIndexImpact(entry.missingIndex.impact)} impact</span>
+            </div>
+            <div className="plan-missing-index-cols">
+              {content.statements.length > 1 && <span>Statement {entry.statementIndex + 1}</span>}
+              {entry.equalityColumns.length > 0 && <span>Equality: {entry.equalityColumns.join(', ')}</span>}
+              {entry.inequalityColumns.length > 0 && <span>Inequality: {entry.inequalityColumns.join(', ')}</span>}
+              {entry.includeColumns.length > 0 && <span>Include: {entry.includeColumns.join(', ')}</span>}
+            </div>
+            <div className="plan-missing-index-actions">
+              <button type="button" onClick={() => {
+                setMissingIndexOpen(false)
+                handleOpenQueryTab(entry.sql, { database: entry.database || undefined, title: `${entry.indexName}.sql` })
+              }}>Script Missing Index…</button>
+              <button type="button" onClick={() => handleCopyMissingIndex(entry.sql, 1)}>Copy Script</button>
+            </div>
+          </div>)}
+        </div>
+      </StateChipPopover>}
       <span className="plan-tools-fact">{content.statements.length} statements · {allNodes.size} operators</span>
     </div>
     {content.notices.map((notice, index) => <div className="plan-notice" role="status" key={index}>{notice}</div>)}
@@ -702,7 +801,8 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       </div>
       {inspector && <PlanPaneSizer name="properties" value={propertiesWidth} minimum={140} defaultWidth={260} reverse resize={setPropertiesWidth} commit={value => void settings.choose('queryResults.plan.propertiesWidth', value)} />}
       <aside className="plan-inspector" aria-label="Plan properties" hidden={!inspector} style={{ flexBasis: propertiesWidth }}>
-        <PlanPropertiesPane statement={current} node={selectedNode} cost={selectedNode ? operatorCosts.get(selectedNode.id) : undefined} batchCostShare={current ? statementShares.get(current.id) : undefined} liveRunning={live?.running && mode === 'live'} />
+        <PlanPropertiesPane statement={current} node={selectedNode} cost={selectedNode ? operatorCosts.get(selectedNode.id) : undefined} batchCostShare={current ? statementShares.get(current.id) : undefined} liveRunning={live?.running && mode === 'live'}
+          connectionId={connectionId} database={database} onScriptMissingIndex={handleOpenQueryTab} onCopyMissingIndex={handleCopyMissingIndex} />
       </aside>
     </div>
   </section>

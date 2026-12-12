@@ -1,11 +1,31 @@
 import { useState } from 'react'
 import type { PlanNode } from '../../../shared/plans'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import { useMenuTarget } from '../menus/useMenuTarget'
 import type { PlanPropertiesTarget } from '../menus/targets'
 import { factText, selectedFacts } from '../menus/selected-facts'
 import type { SourceStatement } from './sources'
 import { discrepancyLabel, estimatedTotalRows, formatCostPercent, formatPlanMetric as amount, type OperatorCostInfo } from './diagnostics'
+import { buildMissingIndexEntries, generateMissingIndexBatchScript, resolveMissingIndexBatchDatabase } from './missing-index-script'
 import './diagnostics.css'
+
+export interface PlanMissingIndexTarget {
+  readonly connectionId?: string
+  readonly database?: string
+  readonly title?: string
+}
+
+export interface PlanPropertiesProps {
+  readonly statement?: SourceStatement
+  readonly node?: PlanNode
+  readonly cost?: OperatorCostInfo
+  readonly batchCostShare?: number
+  readonly liveRunning?: boolean
+  readonly connectionId?: string
+  readonly database?: string
+  readonly onScriptMissingIndex?: (sql: string, target: PlanMissingIndexTarget) => void
+  readonly onCopyMissingIndex?: (sql: string, count: number) => void
+}
 
 type Property = { name: string; value: string }
 function Facts({ values }: { values: readonly (readonly [string, string])[] }) {
@@ -74,18 +94,68 @@ function useFactMenu() {
 }
 
 /** The Properties pane, focusable, with a menu whose Copy and Copy Value write its facts. */
-export function PlanPropertiesPane(props: { statement?: SourceStatement; node?: PlanNode; cost?: OperatorCostInfo; batchCostShare?: number; liveRunning?: boolean }) {
+export function PlanPropertiesPane(props: PlanPropertiesProps) {
   const [copy] = useState(planPropertiesMenu)
   const menu = useMenuTarget<HTMLDivElement>(pane => copy.target(pane))
   return <div ref={element => { if (element) { paneMenus.set(element, copy); menu(element) } }} className="plan-properties-pane" tabIndex={0} role="group" aria-label="Properties"
     onPointerDownCapture={event => copy.press(event.currentTarget)}><PlanProperties {...props} /></div>
 }
 
-export function PlanProperties({ statement, node, cost, batchCostShare, liveRunning }: { statement?: SourceStatement; node?: PlanNode; cost?: OperatorCostInfo; batchCostShare?: number; liveRunning?: boolean }) {
+export function PlanProperties({ statement, node, cost, batchCostShare, liveRunning, connectionId, database, onScriptMissingIndex, onCopyMissingIndex }: PlanPropertiesProps) {
+  const workbench = useOptionalWorkbench()
   const data = statement?.diagnostics, diagnostic = node?.diagnostics
+  const missingIndexes = data?.missingIndexes ?? []
+  const missingIndexEntries = missingIndexes.length ? buildMissingIndexEntries(missingIndexes, statement?.id ?? '', 0) : []
+  const batchScript = missingIndexes.length > 1 ? generateMissingIndexBatchScript(missingIndexes) : ''
   const operatorCostText = cost
     ? cost.statementPct !== undefined ? `${formatCostPercent(cost.statementPct)} (${amount(cost.ownCost)})` : amount(cost.ownCost)
     : 'Unavailable'
+
+  const openScript = (sql: string, target: { readonly database?: string; readonly title?: string }) => {
+    if (onScriptMissingIndex) {
+      onScriptMissingIndex(sql, { connectionId, database: target.database ?? database, title: target.title })
+      return
+    }
+    const targetConn = connectionId && (!workbench?.connections?.get || (workbench.connections.get(connectionId) && !workbench.connections.get(connectionId)?.lost))
+      ? connectionId
+      : null
+    if (workbench?.documents?.newQuery) {
+      workbench.documents.newQuery(sql, target.title, targetConn, target.database ?? database, false)
+      workbench.documents.focusActive?.()
+    }
+  }
+
+  const copyScript = (sql: string, count: number) => {
+    if (onCopyMissingIndex) {
+      onCopyMissingIndex(sql, count)
+      return
+    }
+    const write = typeof window !== 'undefined' ? window.varia?.writeClipboardText : undefined
+    if (!write) return
+    void write(sql).then(result => {
+      if (!workbench?.notifications?.notify) return
+      if (result.ok) {
+        workbench.notifications.notify({
+          severity: 'info',
+          key: 'plans.missingIndex.copy',
+          message: count === 1 ? 'Missing index script copied to the clipboard.' : `Copied ${count} missing index scripts to the clipboard.`
+        })
+      } else {
+        workbench.notifications.notify({
+          severity: 'error',
+          key: 'plans.missingIndex.copyError',
+          message: result.error || 'Could not copy the missing index script.'
+        })
+      }
+    }, () => {
+      workbench?.notifications?.notify({
+        severity: 'error',
+        key: 'plans.missingIndex.copyError',
+        message: 'Could not copy the missing index script.'
+      })
+    })
+  }
+
   return <>
     <h3>{node?.physicalOp ?? 'Statement properties'}</h3>
     {statement && <>
@@ -104,11 +174,25 @@ export function PlanProperties({ statement, node, cost, batchCostShare, liveRunn
         ['Data type', parameter.dataType], ['Compiled value', parameter.compiledValue === '' ? '(empty)' : parameter.compiledValue ?? 'Unavailable'], ['Runtime value', parameter.runtimeValue === '' ? '(empty)' : parameter.runtimeValue ?? 'Unavailable']
       ]} /></div>) : <p>Parameter values unavailable in this view.</p>}</details>
       <details><summary>Memory grant</summary>{data?.memoryGrant.length ? <><p className="plan-diagnostic-note">Memory amounts are KiB; GrantWaitTime is milliseconds. Other attributes retain their XML names and values.</p><Attributes properties={data.memoryGrant} /></> : <p>{statement.partial ? 'Grant details require captured actual XML.' : 'Unavailable in this view.'}</p>}</details>
-      <details><summary>Missing indexes ({data?.missingIndexes.length ?? 0})</summary>{data?.missingIndexes.length ? <>
+      <details><summary>Missing indexes ({missingIndexes.length})</summary>{missingIndexes.length ? <>
         <p className="plan-diagnostic-note">Optimizer suggestions and estimated impact; assess against the workload before creating an index.</p>
-        {data.missingIndexes.map((index, position) => <div key={position} className="plan-diagnostic-detail"><strong>{[index.database, index.schema, index.table].filter(Boolean).join('.')}</strong><Facts values={[
-          ['Estimated impact (%)', amount(index.impact)], ...index.columns.map(column => [column.usage || 'Usage unavailable', column.name] as const)
-        ]} /></div>)}
+        {missingIndexEntries.length > 1 && <div className="plan-missing-index-batch">
+          <button type="button" onClick={() => copyScript(batchScript, missingIndexEntries.length)}>Copy All</button>
+          <button type="button" onClick={() => openScript(batchScript, { database: resolveMissingIndexBatchDatabase(missingIndexEntries, database), title: 'Missing Indexes.sql' })}>Open All</button>
+        </div>}
+        {missingIndexEntries.map((entry, position) => {
+          const index = entry.missingIndex
+          return <div key={position} className="plan-diagnostic-detail">
+            <strong>{[index.database, index.schema, index.table].filter(Boolean).join('.')}</strong>
+            <div className="plan-missing-index-actions">
+              <button type="button" onClick={() => openScript(entry.sql, { database: entry.database || undefined, title: `${entry.indexName}.sql` })}>Script Missing Index…</button>
+              <button type="button" onClick={() => copyScript(entry.sql, 1)}>Copy Script</button>
+            </div>
+            <Facts values={[
+              ['Estimated impact (%)', amount(index.impact)], ...index.columns.map(column => [column.usage || 'Usage unavailable', column.name] as const)
+            ]} />
+          </div>
+        })}
       </> : <p>No structured suggestions retained. Inspect the XML source for complete information.</p>}</details>
     </>}
     {node ? <>

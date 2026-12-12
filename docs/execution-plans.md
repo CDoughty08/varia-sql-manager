@@ -86,7 +86,10 @@ Counter scopes:
 - Costs, operator cost percentages, statement batch cost shares, estimated rows/executions, estimated execution mode and
   missing-index impact are optimizer estimates in every plan kind. Hover and Properties label derived operator cost
   percentages and batch cost shares explicitly as optimizer estimates. Missing-index suggestions keep EQUALITY,
-  INEQUALITY and INCLUDE groups; they are not actions.
+  INEQUALITY and INCLUDE groups; both the **Missing indexes** section in Properties and the toolbar's **Missing Index**
+  chip popover offer **Script Missing Index…** (opening a commented `CREATE NONCLUSTERED INDEX` script in a new query
+  tab bound to the plan's connection and target database, without `USE` or automatic execution) and **Copy Script**, as
+  well as **Copy All** and **Open All** when multiple suggestions are present.
 - Parameters keep compiled and runtime values separately; an absent runtime value is unavailable, not the compiled one.
   Memory amounts are KiB and GrantWaitTime is milliseconds. Warning and spill attributes keep SQL Server's names and
   units, including unknown newer attributes.
