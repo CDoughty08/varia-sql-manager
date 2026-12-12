@@ -9,7 +9,8 @@ namespace Varia.Backend;
 internal sealed record ConnectOptions(string Server, string Database, string Authentication, string? Username, string? Password, bool TrustServerCertificate,
     string Encrypt = "mandatory", string? HostNameInCertificate = null, string? DisplayName = null, string? Color = null, string? Environment = null, AdvancedConnectionOptions? Advanced = null, bool NonInteractive = false,
     // Read for the options union and cleared at once (SqlService.ReadConnect); never written, so serialised options stay 0.9.0's.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Provider = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Provider = null,
+    bool? ReadOnly = null);
 internal sealed record AdvancedConnectionOptions(
     int CommandTimeout = 0, int ConnectTimeout = 15, bool ColumnEncryption = false, bool SecureEnclaves = false,
     string AttestationProtocol = "None", string EnclaveAttestationUrl = "", bool MultipleActiveResultSets = false,
@@ -76,7 +77,8 @@ internal sealed record TableArgs(string ConnectionId, string Database, string Sc
 internal sealed record QueryArgs(string ConnectionId, string SessionId, string? Database, string Sql, string QueryId, int MaxRows, int TimeoutSeconds, int StartLine = 1, int MaxResultSets = 10,
     bool StopOnError = false, bool IncludeActualPlan = false, bool IncludeClientStatistics = false, bool IncludeLivePlan = false, bool DiscardResults = false, string? Dataset = null,
     long? MaximumBytesBilled = null, bool? Prices = null, int StartColumn = 1, string? Residence = null, int? WindowCacheMiB = null, BigQuery.BigQueryPreviewTarget? Preview = null,
-    string? JobKey = null, bool NoDefaultDataset = false, bool NoSession = false, int? MaxTextChars = null, int? MaxDocumentChars = null, int? MaxBinaryBytes = null);
+    string? JobKey = null, bool NoDefaultDataset = false, bool NoSession = false, int? MaxTextChars = null, int? MaxDocumentChars = null, int? MaxBinaryBytes = null,
+    bool ReadOnly = false, bool AllowDeclareInReadOnly = false);
 /// <summary>query.parse: SQL Server syntax-only parse (SET PARSEONLY ON) on an isolated non-pooled connection.</summary>
 internal sealed record QueryParseArgs(string ConnectionId, string SessionId, string RequestId, string Database, string Sql, int StartLine = 1);
 internal sealed record QueryParseResult(string Status, List<MessageEntry> Messages, bool MessagesTruncated, int CompletedBatches, int TotalBatches,
@@ -224,7 +226,8 @@ internal sealed record MultiQueryStartLines(int? Sqlserver = null, int? Bigquery
 internal sealed record QueryMultiArgs(string QueryId, string SessionId, string Mode, MultiQueryTargetArgs[] Targets, int? MaxRows, int? TimeoutSeconds,
     int MaxResultSets = 10, string? JobKey = null, bool? Sequential = null, bool? PreflightDryRun = null, bool? AutoCombine = null, bool? StopOnError = null,
     bool? DiscardResults = null, bool? Prices = null, string? Residence = null, int? WindowCacheMiB = null, string? Sql = null, int? StartLine = null,
-    int? StartColumn = null, MultiQueryScripts? Scripts = null, MultiQueryStartLines? StartLines = null, int? MaxTextChars = null, int? MaxDocumentChars = null, int? MaxBinaryBytes = null);
+    int? StartColumn = null, MultiQueryScripts? Scripts = null, MultiQueryStartLines? StartLines = null, int? MaxTextChars = null, int? MaxDocumentChars = null, int? MaxBinaryBytes = null,
+    bool? ReadOnly = null, bool? AllowDeclareInReadOnly = null);
 internal sealed record MultiTargetError(string Code, string Message, int? BatchNumber = null, int? Iteration = null, int? Line = null);
 internal sealed record MultiTargetOutcome(string TargetKey, string Provider, string Label, string Status, int BatchesCompleted, int BatchesTotal,
     long RowsAffected, long ElapsedMs, List<uint> ResultSetIds, string? Environment = null, int? Spid = null, string? Login = null,
@@ -871,6 +874,22 @@ internal sealed record LanguageHydrateOutcome(string Project, string Dataset, st
 internal sealed record LanguageHydrateResult(List<LanguageHydrateOutcome> Outcomes);
 internal sealed record LanguageParseError(int Line, int Column, int Number, string Message);
 internal sealed record LanguageParseResult(IReadOnlyList<LanguageParseError> Errors, bool Truncated);
+/// <summary>language.classifySafety (QOL-02): static safety &amp; read-only classification for T-SQL and GoogleSQL scripts.</summary>
+internal sealed record ClassifySafetyArgs(string Sql, string? Dialect = null, string? ConnectionId = null, int StartLine = 1, bool AllowDeclareInReadOnly = false);
+internal sealed record ClassifiedStatement(
+    string Category,
+    string Kind,
+    int StartLine,
+    int StartColumn,
+    int EndLine,
+    int EndColumn,
+    int BatchNumber,
+    bool TempOnly,
+    bool ReadOnlyAllowed,
+    string Summary,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetName = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ReadOnlyReason = null);
+internal sealed record ClassifySafetyResult(string Dialect, IReadOnlyList<ClassifiedStatement> Statements, bool HasSyntaxErrors, bool ReadOnlySafe);
 /// <summary>One step's whole content (src/shared/agent/steps.ts AgentStepWrite): strings '' for none, ProxyId 0 for the service account.</summary>
 internal sealed record AgentStepWriteDto(int Id, string Name, string Subsystem, string Command, string DatabaseName, string DatabaseUserName, int OnSuccessAction, int OnSuccessStepId,
     int OnFailAction, int OnFailStepId, int RetryAttempts, int RetryInterval, string OutputFileName, int Flags, int CmdexecSuccessCode, int ProxyId, string Server, int OsRunPriority);

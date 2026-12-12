@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { maxSafetyScriptCharacters, safetyCategories } from '../shared/safety/guardrails'
 import { planParseSchema, planDocumentSchema } from '../shared/plans'
 import { estimatedPlanRequestSchema, estimatedPlanResultSchema } from '../shared/estimated-plans'
 import { queryParseRequestSchema, queryParseResultSchema, tooLargeParseScript } from '../shared/query-parse'
@@ -90,7 +91,9 @@ const queryExecuteMultiSchema = z.object({
   discardResults: z.boolean().optional(),
   prices: z.boolean().optional(),
   residence: z.enum(['automatic', 'memory', 'windowed']).optional(),
-  windowCacheMiB: z.number().int().min(16).max(4096).optional()
+  windowCacheMiB: z.number().int().min(16).max(4096).optional(),
+  readOnly: z.boolean().optional(),
+  allowDeclareInReadOnly: z.boolean().optional()
 }).strict()
   .refine(params => params.mode === 'crossEngineReadOnly'
     ? params.scripts !== undefined && params.sql === undefined && params.startLine === undefined && params.startColumn === undefined
@@ -136,7 +139,7 @@ export const requestSchemas = {
     timeoutSeconds: z.number().int().min(0).max(86400), stopOnError: z.boolean().optional(), includeActualPlan: z.boolean().optional(), includeClientStatistics: z.boolean().optional(), includeLivePlan: z.boolean().optional(), discardResults: z.boolean().optional(),
     maximumBytesBilled: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(), prices: z.boolean().optional(), preview: bigQueryPreviewTargetSchema.optional(),
     residence: z.enum(['automatic', 'memory', 'windowed']).optional(), windowCacheMiB: z.number().int().min(16).max(4096).optional(), jobKey: jobKeySchema.optional(),
-    noSession: z.literal(true).optional()
+    noSession: z.literal(true).optional(), readOnly: z.boolean().optional(), allowDeclareInReadOnly: z.boolean().optional()
   }).strict().refine(params => !(params.dataset !== undefined && params.noDefaultDataset), 'A query cannot name both a dataset and no default dataset.'),
   'query.executeMulti': queryExecuteMultiSchema,
   'query.parse': queryParseRequestSchema,
@@ -178,7 +181,14 @@ export const requestSchemas = {
   'agent.errorLogs': agentErrorLogsSchema,
   'language.parse': languageParseSchema,
   'language.lookup': languageLookupRequestSchema,
-  'language.hydrate': languageHydrateRequestSchema
+  'language.hydrate': languageHydrateRequestSchema,
+  'language.classifySafety': z.object({
+    sql: z.string().max(maxSafetyScriptCharacters, tooLargeScript),
+    dialect: z.enum(['sqlserver', 'bigquery']).optional(),
+    connectionId: connectionId.optional(),
+    startLine: lineNumber.optional(),
+    allowDeclareInReadOnly: z.boolean().optional()
+  }).strict()
 } satisfies Record<RpcMethod, z.ZodType>
 
 /** Databases, or BigQuery's datasets with their locations (BigQueryService.ListDatasetsAsync bounds them the same). */
@@ -230,7 +240,26 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
   'agent.errorLogs': agentErrorLogsResultSchema,
   'language.parse': languageParseResultSchema,
   'language.lookup': languageLookupResultSchema,
-  'language.hydrate': languageHydrateResultSchema
+  'language.hydrate': languageHydrateResultSchema,
+  'language.classifySafety': z.object({
+    dialect: z.enum(['sqlserver', 'bigquery']),
+    statements: z.array(z.object({
+      category: z.enum(safetyCategories),
+      kind: z.string().min(1).max(128),
+      startLine: z.number().int().min(1),
+      startColumn: z.number().int().min(1),
+      endLine: z.number().int().min(1),
+      endColumn: z.number().int().min(1),
+      batchNumber: z.number().int().min(1),
+      tempOnly: z.boolean(),
+      readOnlyAllowed: z.boolean(),
+      summary: z.string().min(1).max(1024),
+      targetName: z.string().max(256).optional(),
+      readOnlyReason: z.string().max(1024).optional()
+    }).strict()).max(100_000),
+    hasSyntaxErrors: z.boolean(),
+    readOnlySafe: z.boolean()
+  }).strict()
 }
 
 export function validateResult(method: RpcMethod, value: unknown): unknown {

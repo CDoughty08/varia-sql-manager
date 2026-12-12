@@ -2,6 +2,7 @@ import type { ApiResult, MultiQueryMode, MultiQueryTarget, VariaApi } from '../.
 import { targetServerName, type ConnectionTarget } from '../../../shared/connection-targets'
 import { costPrompt, dryRunLimits, gibibytes, type BigQueryDryRunResult } from '../../../shared/bigquery/dry-run'
 import { checkCrossEngineReadOnly, hasExecutableSql, type StatementClassification } from '../../../shared/multi-query'
+import { filterFlaggedStatements, requiresTypedConfirmationTarget, resolveSafetyPolicy, type ClassifiedStatement, type SafetyPolicySettings } from '../../../shared/safety/guardrails'
 import type { ProviderId } from '../../../shared/providers'
 import type { SettingKey, SettingValue } from '../../../shared/settings/catalog'
 import { SnapshotStore } from '../core/store'
@@ -9,6 +10,7 @@ import type { Disposable } from '../core/types'
 import { isQueryDocument } from '../documents'
 import type { CostOptOut } from './bigquery-cost'
 import { disableIncompleteWarning, isIncompleteWarningEnabled, type CostPromptService, type MultiProjectCostEntry } from './bigquery-cost-prompt'
+import type { SafetyPromptService, SafetyTargetFlaggedGroup } from './safety-prompts'
 import type { ConnectionService, LiveConnection } from './connections'
 import type { DocumentService } from './documents'
 import type { MultiExecuteRequest, ReadOnlyRefusalItem } from './queries'
@@ -340,9 +342,11 @@ export interface MultiExecuteDeps {
     isGated?(id: string): boolean
     executeMulti(tabId: string, request: MultiExecuteRequest & { readonly stopOnError?: boolean }): Promise<void>
     refuseReadOnly(tabId: string, violations: readonly ReadOnlyRefusalItem[]): void
+    setReadOnlyBlocked?(tabId: string, statements: readonly ClassifiedStatement[], summary: string): void
   }
   readonly settings: { get<K extends SettingKey>(key: K): SettingValue<K> }
-  readonly api: Pick<VariaApi, 'bigQueryDryRun'>
+  readonly api: Pick<VariaApi, 'bigQueryDryRun'> & Partial<Pick<VariaApi, 'classifySafety'>>
+  readonly safetyPrompts?: Pick<SafetyPromptService, 'ask'>
   /** With `dontAskInTab` (BigQueryCostService.optOutForTab), the prompts offer Don't ask again in this tab, and `asks`
    *  counts that choice. */
   readonly optOut: Pick<CostOptOut, 'asks' | 'refresh' | 'dontAsk' | 'threshold'> & { readonly dontAskInTab?: (connections: readonly LiveConnection[]) => void }
@@ -660,6 +664,72 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
     return { status: 'refused', reason: 'noTargets' }
   }
 
+  const safetySettings: SafetyPolicySettings = {
+    'queryExecution.safety.enabled': deps.settings.get('queryExecution.safety.enabled'),
+    'queryExecution.safety.productionPrompt': deps.settings.get('queryExecution.safety.productionPrompt'),
+    'queryExecution.safety.stagingPrompt': deps.settings.get('queryExecution.safety.stagingPrompt'),
+    'queryExecution.safety.nonProdPrompt': deps.settings.get('queryExecution.safety.nonProdPrompt'),
+    'queryExecution.safety.customEnvironmentRules': deps.settings.get('queryExecution.safety.customEnvironmentRules'),
+    'queryExecution.safety.exemptTempObjects': deps.settings.get('queryExecution.safety.exemptTempObjects'),
+    'queryExecution.safety.confirmDatabaseNameOnProd': deps.settings.get('queryExecution.safety.confirmDatabaseNameOnProd'),
+    'queryExecution.safety.allowDeclareInReadOnly': deps.settings.get('queryExecution.safety.allowDeclareInReadOnly')
+  }
+  const allowDeclareInReadOnly = safetySettings['queryExecution.safety.allowDeclareInReadOnly']
+  const tabReadOnlyLock = !!document.readOnlyLock
+
+  if (tabReadOnlyLock && deps.api.classifySafety) {
+    const classified = await deps.api.classifySafety({ sql, dialect: provider, startLine, allowDeclareInReadOnly })
+    if (signal?.aborted) return { status: 'cancelled' }
+    if (!classified.ok) {
+      deps.notify(`Read-Only check failed: ${classified.error}`, 'error')
+      return { status: 'refused', reason: 'readOnlyViolation' }
+    }
+    const blocked = classified.value.statements.filter(stmt => !stmt.readOnlyAllowed)
+    if (blocked.length > 0 || classified.value.hasSyntaxErrors) {
+      const items = blocked.length > 0 ? blocked : classified.value.statements
+      const summary = items[0]?.readOnlyReason ?? 'Tab is locked in Read-Only mode.'
+      deps.queries.setReadOnlyBlocked?.(tabId, items, summary)
+      deps.notify(`Blocked in Read-Only mode: ${summary}`, 'warning')
+      return { status: 'refused', reason: 'readOnlyViolation' }
+    }
+  } else if (!tabReadOnlyLock && safetySettings['queryExecution.safety.enabled'] && deps.safetyPrompts && deps.api.classifySafety) {
+    const targetPolicies = targets.map(target => ({
+      target,
+      policy: resolveSafetyPolicy(target.connection.environment, safetySettings)
+    }))
+    if (targetPolicies.some(entry => Object.values(entry.policy).some(Boolean))) {
+      const classified = await deps.api.classifySafety({ sql, dialect: provider, startLine, allowDeclareInReadOnly })
+      if (signal?.aborted) return { status: 'cancelled' }
+      if (classified.ok) {
+        const groups: SafetyTargetFlaggedGroup[] = []
+        let requireTypedName: string | undefined
+        for (const { target, policy } of targetPolicies) {
+          const flagged = filterFlaggedStatements(classified.value.statements, policy, safetySettings['queryExecution.safety.exemptTempObjects'])
+          if (flagged.length === 0) continue
+          groups.push({
+            targetKey: target.item.targetKey,
+            label: target.item.label,
+            environment: target.connection.environment,
+            database: provider === 'bigquery' ? target.connection.server : (target.item.database ?? target.connection.database),
+            provider,
+            statements: flagged
+          })
+          if (!requireTypedName && requiresTypedConfirmationTarget(flagged, target.connection.environment, safetySettings['queryExecution.safety.confirmDatabaseNameOnProd'])) {
+            requireTypedName = provider === 'bigquery' ? target.connection.server : (target.item.database ?? target.connection.database)
+          }
+        }
+        if (groups.length > 0) {
+          const proceed = await deps.safetyPrompts.ask({
+            tabId,
+            groups,
+            ...requireTypedName ? { requireTypedName } : {}
+          }, signal, () => validateBeforeDispatch(tabId, 'same', targets, deps, { signal, expectedProvider: provider, capturedRevision, silent: true }).ok)
+          if (signal?.aborted || !proceed) return { status: 'cancelled' }
+        }
+      }
+    }
+  }
+
   const prices = deps.settings.get('queryExecution.bigQuery.showCost') !== 'bytes'
   const warnIncomplete = isIncompleteWarningEnabled(deps.settings)
 
@@ -737,7 +807,8 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
       sql,
       ...startLine > 1 ? { startLine } : {},
       ...startColumn > 1 ? { startColumn } : {},
-      targets: validated.targets.map(target => target.queryTarget)
+      targets: validated.targets.map(target => target.queryTarget),
+      ...tabReadOnlyLock ? { readOnly: true, ...allowDeclareInReadOnly ? { allowDeclareInReadOnly: true } : {} } : {}
     })
     return { status: 'executed', mode: 'fireAndForget', targetCount: 1, skippedDialog: true }
   }
@@ -772,7 +843,8 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
     sql,
     ...startLine > 1 ? { startLine } : {},
     ...startColumn > 1 ? { startColumn } : {},
-    targets: validated.targets.map(target => target.queryTarget)
+    targets: validated.targets.map(target => target.queryTarget),
+    ...tabReadOnlyLock ? { readOnly: true, ...allowDeclareInReadOnly ? { allowDeclareInReadOnly: true } : {} } : {}
   })
   return { status: 'executed', mode: choice.mode, targetCount: validated.targets.length }
 }

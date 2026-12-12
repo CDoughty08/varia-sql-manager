@@ -798,7 +798,9 @@ internal sealed class MultiQueryCoordinator(
                 isUserCancelled,
                 isTimedOut,
                 UsedDefaultTransactionTimeout: usedDefaultTransactionTimeout,
-                Caps: CellCaps.Resolve(args.MaxTextChars, args.MaxDocumentChars, args.MaxBinaryBytes));
+                Caps: CellCaps.Resolve(args.MaxTextChars, args.MaxDocumentChars, args.MaxBinaryBytes),
+                ReadOnly: args.ReadOnly == true,
+                AllowDeclareInReadOnly: args.AllowDeclareInReadOnly == true);
         }
 
         return contexts;
@@ -856,6 +858,69 @@ internal sealed class MultiQueryCoordinator(
                 if (contexts[i].Provider == Providers.SqlServer)
                     contexts[i] = contexts[i] with { ReadOnlyValidated = true };
             }
+        }
+        else if (args.ReadOnly == true)
+        {
+            var sqlCtx = Array.Find(contexts, c => c.Provider == Providers.SqlServer);
+            if (sqlCtx is not null)
+            {
+                IReadOnlyList<ReadOnlySqlViolation> violations;
+                try
+                {
+                    violations = await Language.StatementSafetyClassifier
+                        .ValidateSqlServerReadOnlyAsync(sqlCtx.Sql, sqlCtx.StartLine, args.AllowDeclareInReadOnly == true, token)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return BuildCancelledPreflight(contexts, running, deadlineCts, preflightTimeoutCts, shutdownCts, usedDefaultTransactionTimeout, messages, events, watch);
+                }
+
+                if (violations.Count > 0)
+                {
+                    var first = violations[0];
+                    var readOnlyErr = ClampError(new MultiTargetError("READ_ONLY_VIOLATION", first.Message, Line: first.Line));
+                    foreach (var ctx in contexts)
+                    {
+                        if (ctx.Provider == Providers.SqlServer)
+                        {
+                            foreach (var violation in violations)
+                                messages.Add(violation.Message, MessageKind.Error, violation.Line, ctx.Target.TargetKey, Providers.SqlServer);
+                            failures[ctx.Target.TargetKey] = readOnlyErr;
+                        }
+                    }
+                }
+                else
+                {
+                    for (var i = 0; i < contexts.Length; i++)
+                    {
+                        if (contexts[i].Provider == Providers.SqlServer)
+                            contexts[i] = contexts[i] with { ReadOnlyValidated = true };
+                    }
+                }
+            }
+
+            var bqCtx = Array.Find(contexts, c => c.Provider == Providers.BigQuery);
+            if (bqCtx is not null)
+            {
+                var inspection = BigQuery.GoogleSqlScanner.InspectReadOnlyScript(bqCtx.Sql, args.AllowDeclareInReadOnly == true);
+                if (!inspection.Allowed)
+                {
+                    var line = Math.Max(1, bqCtx.StartLine + Math.Max(1, inspection.Line) - 1);
+                    var readOnlyErr = ClampError(new MultiTargetError("READ_ONLY_VIOLATION", inspection.Message, Line: line));
+                    foreach (var ctx in contexts)
+                    {
+                        if (ctx.Provider == Providers.BigQuery)
+                        {
+                            messages.Add(inspection.Message, MessageKind.Error, line, ctx.Target.TargetKey, Providers.BigQuery);
+                            failures[ctx.Target.TargetKey] = readOnlyErr;
+                        }
+                    }
+                }
+            }
+
+            if (failures.Count > 0)
+                return BuildFailedPreflight(contexts, failures, messages, events, watch, messagesAlreadyLogged: true);
         }
 
         if (args.Mode == "crossEngineReadOnly" && crossEnginePreflight is not null)

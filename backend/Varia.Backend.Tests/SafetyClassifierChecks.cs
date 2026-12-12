@@ -1,0 +1,506 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Google.Apis.Auth.OAuth2;
+using Varia.Backend.BigQuery;
+using Varia.Backend.Language;
+using Varia.Backend.Protocol;
+
+namespace Varia.Backend.Tests;
+
+internal static class SafetyClassifierChecks
+{
+    public const string Argument = "--safety-classifier-checks";
+
+    private static readonly JsonSerializerOptions WireJson = new(JsonSerializerDefaults.Web);
+
+    public static async Task RunAsync(Action<bool, string> check)
+    {
+        await TsqlClassificationAsync(check);
+        BigQueryClassification(check);
+        await SqlServerReadOnlyEnforcementAsync(check);
+        BigQueryReadOnlyScriptInspection(check);
+        await RpcAndBigQueryFakeExecutionChecksAsync(check);
+    }
+
+    private static async Task TsqlClassificationAsync(Action<bool, string> check)
+    {
+        // Pure read-only + safe session SETs.
+        var ro = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs(
+                """
+                SET NOCOUNT ON;
+                SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+                SET STATISTICS IO ON;
+                WITH cte AS (SELECT 1 AS Id)
+                SELECT * FROM cte;
+                """,
+                Dialect: Providers.SqlServer),
+            CancellationToken.None);
+        check(!ro.HasSyntaxErrors && ro.ReadOnlySafe && ro.Statements.Count == 4
+            && ro.Statements.All(s => s.Category == "readOnly" && s.ReadOnlyAllowed),
+            "tsql readOnly + safe SET options classify as readOnly and ReadOnlySafe");
+
+        // DML scoped vs unscoped (including tautological WHERE and MERGE WHEN NOT MATCHED BY SOURCE THEN DELETE).
+        var dml = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs(
+                """
+                DELETE FROM dbo.Orders WHERE Id = 42;
+                UPDATE dbo.Orders SET State = 2 WHERE Id = 1;
+                INSERT INTO dbo.Orders (Id) VALUES (3);
+                DELETE FROM dbo.Orders;
+                UPDATE dbo.Orders SET State = 0 WHERE 1 = 1;
+                DELETE FROM dbo.Orders WHERE Id = 5 OR 1 = 1;
+                MERGE INTO dbo.Target AS t USING dbo.Source AS s ON t.Id = s.Id
+                WHEN MATCHED THEN UPDATE SET t.Name = s.Name
+                WHEN NOT MATCHED BY SOURCE THEN DELETE;
+                """,
+                Dialect: Providers.SqlServer),
+            CancellationToken.None);
+        check(dml.Statements.Count == 7
+            && dml.Statements[0].Category == "dmlScoped"
+            && dml.Statements[1].Category == "dmlScoped"
+            && dml.Statements[2].Category == "dmlScoped"
+            && dml.Statements[3].Category == "dmlUnscoped"
+            && dml.Statements[4].Category == "dmlUnscoped"
+            && dml.Statements[5].Category == "dmlUnscoped"
+            && dml.Statements[6].Category == "dmlUnscoped",
+            "tsql DML distinguishes scoped vs unscoped/tautological WHERE and MERGE source-delete");
+
+        // Destructive DDL + dynamic SQL + otherWrite.
+        var ddl = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs(
+                """
+                DROP TABLE dbo.OldOrders;
+                TRUNCATE TABLE dbo.AuditLog;
+                ALTER TABLE dbo.Orders DROP COLUMN LegacyNote;
+                ALTER TABLE dbo.Orders SWITCH TO dbo.Archive;
+                ALTER DATABASE AppDb SET SINGLE_USER;
+                RESTORE DATABASE AppDb FROM DISK = 'x.bak';
+                DBCC CHECKDB ('AppDb');
+                SHUTDOWN;
+                KILL 51;
+                SELECT * INTO dbo.BackupOrders FROM dbo.Orders;
+                EXEC('SELECT 1');
+                EXEC sp_executesql N'SELECT 1';
+                SELECT * FROM OPENROWSET('SQLNCLI', 'Server=x;', 'SELECT 1');
+                CREATE TABLE dbo.NewTbl (Id INT);
+                SET IDENTITY_INSERT dbo.NewTbl ON;
+                """,
+                Dialect: Providers.SqlServer),
+            CancellationToken.None);
+        check(ddl.Statements.Count == 15
+            && ddl.Statements.Take(10).All(s => s.Category == "destructiveDdl" && !s.TempOnly && !s.ReadOnlyAllowed)
+            && ddl.Statements[10].Category == "dynamicSql"
+            && ddl.Statements[11].Category == "dynamicSql"
+            && ddl.Statements[12].Category == "dynamicSql"
+            && ddl.Statements[13].Category == "otherWrite"
+            && ddl.Statements[14].Category == "otherWrite",
+            "tsql destructiveDdl, dynamicSql, and otherWrite classify accurately");
+
+        // Full recursive AST walk inside IF / BEGIN / TRY..CATCH.
+        var nested = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs(
+                """
+                IF 1 = 1
+                BEGIN
+                    DROP TABLE dbo.SecretTable;
+                END
+                BEGIN TRY
+                    DELETE FROM dbo.Orders;
+                END TRY
+                BEGIN CATCH
+                    PRINT 'err';
+                END CATCH
+                """,
+                Dialect: Providers.SqlServer),
+            CancellationToken.None);
+        check(nested.Statements.Any(s => s.Category == "destructiveDdl" && s.Kind == "DROP TABLE")
+            && nested.Statements.Any(s => s.Category == "dmlUnscoped" && s.Kind == "DELETE (no WHERE)")
+            && !nested.ReadOnlySafe,
+            "tsql recursive AST walk surfaces nested DROP TABLE and DELETE inside IF/TRY blocks");
+
+        // Local #temp & @tableVar exempt from prompts; ##globalTemp stays guarded.
+        var temps = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs(
+                """
+                DECLARE @tv TABLE (Id INT);
+                DELETE FROM @tv;
+                DELETE FROM #localTmp;
+                TRUNCATE TABLE #localTmp;
+                DROP TABLE #localTmp;
+                SELECT * INTO #localCopy FROM dbo.Orders;
+                DELETE FROM ##globalTmp;
+                DROP TABLE ##globalTmp;
+                """,
+                Dialect: Providers.SqlServer),
+            CancellationToken.None);
+        check(temps.Statements.Count == 8
+            && temps.Statements[1].TempOnly && temps.Statements[1].Category == "dmlUnscoped"
+            && temps.Statements[2].TempOnly && temps.Statements[2].Category == "dmlUnscoped"
+            && temps.Statements[3].TempOnly && temps.Statements[3].Category == "destructiveDdl"
+            && temps.Statements[4].TempOnly && temps.Statements[4].Category == "destructiveDdl"
+            && temps.Statements[5].TempOnly && temps.Statements[5].Category == "destructiveDdl"
+            && !temps.Statements[6].TempOnly && temps.Statements[6].Category == "dmlUnscoped"
+            && !temps.Statements[7].TempOnly && temps.Statements[7].Category == "destructiveDdl"
+            && temps.Statements.All(s => !s.ReadOnlyAllowed),
+            "tsql local #temp/@tableVar have TempOnly=true while ##globalTemp stays TempOnly=false and all writes blocked in ReadOnly");
+
+        // Fail-closed unparsed on syntax errors, GO n, oversize, and deep parentheses.
+        var syntaxErr = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs("SELECT * FROM WHERE;", Dialect: Providers.SqlServer),
+            CancellationToken.None);
+        check(syntaxErr.HasSyntaxErrors && !syntaxErr.ReadOnlySafe && syntaxErr.Statements.Any(s => s.Category == "unparsed"),
+            "tsql syntax errors fail closed to unparsed");
+
+        var goRepeat = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs("SELECT 1;\nGO 3", Dialect: Providers.SqlServer),
+            CancellationToken.None);
+        check(goRepeat.HasSyntaxErrors && !goRepeat.ReadOnlySafe && goRepeat.Statements.Any(s => s.Category == "unparsed"),
+            "tsql GO n repetition fails closed to unparsed");
+
+        var deepParens = new string('(', ResultNames.MaxParenDepth + 5) + "1" + new string(')', ResultNames.MaxParenDepth + 5);
+        var deepRes = await StatementSafetyClassifier.ClassifyAsync(
+            new ClassifySafetyArgs($"SELECT {deepParens};", Dialect: Providers.SqlServer),
+            CancellationToken.None);
+        check(deepRes.HasSyntaxErrors && !deepRes.ReadOnlySafe && deepRes.Statements.Any(s => s.Category == "unparsed"),
+            "tsql MaxParenDepth overflow fails closed to unparsed");
+    }
+
+    private static void BigQueryClassification(Action<bool, string> check)
+    {
+        var ro = GoogleSqlScanner.ClassifySafety(
+            """
+            WITH cte AS (SELECT 1 AS id) SELECT * FROM cte;
+            FROM my_dataset.events |> WHERE id > 0 |> SELECT id;
+            """);
+        check(!ro.HasSyntaxErrors && ro.ReadOnlySafe && ro.Statements.Count == 2
+            && ro.Statements.All(s => s.Category == "readOnly" && s.ReadOnlyAllowed),
+            "bigquery SELECT, WITH...SELECT, and FROM |> pipe queries classify as readOnly");
+
+        var risky = GoogleSqlScanner.ClassifySafety(
+            """
+            DELETE FROM prod.users WHERE TRUE;
+            UPDATE prod.users SET active = FALSE WHERE 1 = 1;
+            TRUNCATE TABLE prod.events;
+            DROP TABLE prod.legacy;
+            CREATE OR REPLACE TABLE prod.summary AS SELECT 1;
+            MERGE prod.t AS t USING prod.s AS s ON t.id = s.id WHEN NOT MATCHED BY SOURCE THEN DELETE;
+            EXECUTE IMMEDIATE 'DROP TABLE prod.x';
+            CALL prod.clean_up();
+            LOAD DATA OVERWRITE prod.staging FROM FILES(format = 'CSV', uris = ['gs://b/f.csv']);
+            """);
+        check(risky.Statements.Count == 9
+            && risky.Statements[0].Category == "dmlUnscoped"
+            && risky.Statements[1].Category == "dmlUnscoped"
+            && risky.Statements[2].Category == "destructiveDdl"
+            && risky.Statements[3].Category == "destructiveDdl"
+            && risky.Statements[4].Category == "destructiveDdl"
+            && risky.Statements[5].Category == "dmlUnscoped"
+            && risky.Statements[6].Category == "dynamicSql"
+            && risky.Statements[7].Category == "dynamicSql"
+            && risky.Statements[8].Category == "destructiveDdl",
+            "bigquery detects tautological WHERE TRUE/1=1, TRUNCATE, DROP, CREATE OR REPLACE, MERGE source-delete, EXECUTE IMMEDIATE, CALL, LOAD DATA OVERWRITE");
+
+        var script = GoogleSqlScanner.ClassifySafety(
+            """
+            BEGIN
+              IF TRUE THEN
+                DROP TABLE prod.inner_drop;
+              END IF;
+            END;
+            """);
+        check(script.Statements.Any(s => s.Category == "destructiveDdl" && s.Kind == "DROP TABLE") && !script.ReadOnlySafe,
+            "bigquery SCRIPT inner-statement inspection detects nested DROP TABLE");
+
+        var unknown = GoogleSqlScanner.ClassifySafety("MYSTERY_VERB foo;");
+        check(unknown.HasSyntaxErrors && !unknown.ReadOnlySafe && unknown.Statements.Any(s => s.Category == "unparsed"),
+            "bigquery unclassified statement fails closed to unparsed");
+
+        var unclosed = GoogleSqlScanner.ClassifySafety("SELECT 'unterminated");
+        check(unclosed.HasSyntaxErrors && !unclosed.ReadOnlySafe && unclosed.Statements.Any(s => s.Category == "unparsed"),
+            "bigquery unclosed string fails closed to unparsed");
+    }
+
+    private static async Task SqlServerReadOnlyEnforcementAsync(Action<bool, string> check)
+    {
+        // Strict mode rejects DECLARE / SET @x / PRINT / USE / SET IDENTITY_INSERT / SELECT INTO / INSERT #t.
+        var strictBlocked = new[]
+        {
+            "DECLARE @x INT = 1;",
+            "SET @x = 2;",
+            "PRINT 'hello';",
+            "USE master;",
+            "SET IDENTITY_INSERT dbo.Orders ON;",
+            "SELECT * INTO #t FROM dbo.Orders;",
+            "INSERT INTO #t VALUES (1);",
+            "EXEC sp_who2;",
+            "DELETE FROM dbo.Orders WHERE Id = 1;"
+        };
+        foreach (var sql in strictBlocked)
+        {
+            var violations = await StatementSafetyClassifier.ValidateSqlServerReadOnlyAsync(sql, 1, allowDeclareInReadOnly: false, CancellationToken.None);
+            check(violations.Count > 0, $"strict ReadOnly SQL Server rejects: {sql}");
+        }
+
+        // Toggle enabled permits scalar DECLARE & SET @var, while still blocking DML/DDL/SELECT INTO.
+        var declareAllowed = await StatementSafetyClassifier.ValidateSqlServerReadOnlyAsync(
+            "DECLARE @id INT = 5; SET @id = 10; SELECT @id AS Id;",
+            1,
+            allowDeclareInReadOnly: true,
+            CancellationToken.None);
+        check(declareAllowed.Count == 0, "allowDeclareInReadOnly=true permits DECLARE and scalar SET @var with SELECT");
+
+        var declareStillBlocksWrite = await StatementSafetyClassifier.ValidateSqlServerReadOnlyAsync(
+            "DECLARE @id INT = 5; INSERT INTO #t VALUES (@id);",
+            1,
+            allowDeclareInReadOnly: true,
+            CancellationToken.None);
+        check(declareStillBlocksWrite.Count > 0, "allowDeclareInReadOnly=true still blocks writes even to #temp");
+    }
+
+    private static void BigQueryReadOnlyScriptInspection(Action<bool, string> check)
+    {
+        check(GoogleSqlScanner.InspectReadOnlyScript("SELECT 1; WITH c AS (SELECT 2) SELECT * FROM c; FROM ds.t |> SELECT x;").Allowed,
+            "bigquery InspectReadOnlyScript allows SELECT, WITH...SELECT, FROM |> pipe, and multi-SELECT scripts");
+        check(!GoogleSqlScanner.InspectReadOnlyScript("DECLARE x INT64 DEFAULT 1; SELECT x;", allowDeclare: false).Allowed,
+            "bigquery InspectReadOnlyScript rejects DECLARE when allowDeclare=false");
+        check(GoogleSqlScanner.InspectReadOnlyScript("DECLARE x INT64 DEFAULT 1; SELECT x;", allowDeclare: true).Allowed,
+            "bigquery InspectReadOnlyScript allows DECLARE prefix when allowDeclare=true");
+        check(!GoogleSqlScanner.InspectReadOnlyScript("WITH c AS (SELECT 1) INSERT INTO ds.t SELECT * FROM c;", allowDeclare: true).Allowed,
+            "bigquery InspectReadOnlyScript rejects WITH ... INSERT");
+        check(!GoogleSqlScanner.InspectReadOnlyScript("CALL ds.proc();", allowDeclare: true).Allowed,
+            "bigquery InspectReadOnlyScript rejects CALL");
+        check(!GoogleSqlScanner.InspectReadOnlyScript("EXECUTE IMMEDIATE 'SELECT 1';", allowDeclare: true).Allowed,
+            "bigquery InspectReadOnlyScript rejects EXECUTE IMMEDIATE");
+        check(!GoogleSqlScanner.InspectReadOnlyScript("#legacySQL\nSELECT 1;", allowDeclare: true).Allowed,
+            "bigquery InspectReadOnlyScript rejects #legacySQL");
+    }
+
+    private static async Task RpcAndBigQueryFakeExecutionChecksAsync(Action<bool, string> check)
+    {
+        var store = CheckStores.Unprobed();
+        using var service = new SqlService(store);
+
+        // 1. language.classifySafety RPC roundtrip via DispatchAsync
+        var rpcResult = (ClassifySafetyResult)await service.DispatchAsync(
+            "language.classifySafety",
+            JsonSerializer.SerializeToElement(new ClassifySafetyArgs("DROP TABLE dbo.Users;", Dialect: Providers.SqlServer), WireJson),
+            WireJson);
+        check(rpcResult.Dialect == Providers.SqlServer && rpcResult.Statements.Count == 1 && rpcResult.Statements[0].Category == "destructiveDdl",
+            "language.classifySafety RPC classifies T-SQL via SqlService.DispatchAsync");
+
+        // 2. query.execute with readOnly: true on SQL Server rejects before touching any connection
+        var threwSqlReadOnly = false;
+        try
+        {
+            await service.DispatchAsync(
+                "query.execute",
+                JsonSerializer.SerializeToElement(new QueryArgs(
+                    ConnectionId: Guid.NewGuid().ToString("D"),
+                    SessionId: Guid.NewGuid().ToString("D"),
+                    Database: "master",
+                    Sql: "DELETE FROM dbo.Orders;",
+                    QueryId: Guid.NewGuid().ToString("D"),
+                    MaxRows: 100,
+                    TimeoutSeconds: 30,
+                    ReadOnly: true), WireJson),
+                WireJson);
+        }
+        catch (RequestException ex) when (ex.Code == "READ_ONLY_VIOLATION")
+        {
+            threwSqlReadOnly = true;
+        }
+        check(threwSqlReadOnly, "query.execute with readOnly=true throws READ_ONLY_VIOLATION for mutating T-SQL");
+
+        // 3. BigQueryFake query.execute with readOnly=true: dryRun mutation check + child-job DML audit
+        var fake = BigQueryFake.Google();
+        const string bqBase = "https://bigquery.googleapis.com/bigquery/v2/projects/varia-emulator";
+        var dryRunStatementType = "DELETE";
+        var childStatementType = "SELECT";
+        long? childDmlAffected = null;
+
+        fake.On("GET", bqBase + "/datasets", new BigQueryFake.Reply(200, "{\"datasets\":[]}"));
+        fake.On("GET", bqBase + "/queries/[^/]+", _ => new BigQueryFake.Reply(200, JsonSerializer.Serialize(new
+        {
+            kind = "bigquery#getQueryResultsResponse",
+            jobReference = new { projectId = "varia-emulator", jobId = "job-1", location = "US" },
+            jobComplete = true,
+            schema = new { fields = new[] { new { name = "x", type = "INT64", mode = "NULLABLE" } } },
+            rows = Array.Empty<object>(),
+            totalRows = "0"
+        })));
+        fake.On("POST", bqBase + "/jobs", req =>
+        {
+            var body = JsonNode.Parse(req.Body)!;
+            var isDryRun = body["configuration"]?["dryRun"]?.GetValue<bool>() == true;
+            if (isDryRun)
+            {
+                return new BigQueryFake.Reply(200, JsonSerializer.Serialize(new
+                {
+                    kind = "bigquery#job",
+                    jobReference = new { projectId = "varia-emulator", jobId = "dry-1", location = "US" },
+                    status = new { state = "DONE" },
+                    statistics = new { query = new { totalBytesProcessed = "0", statementType = dryRunStatementType } }
+                }));
+            }
+            var isCreateSession = body["configuration"]?["query"]?["createSession"]?.GetValue<bool>() == true;
+            if (isCreateSession)
+            {
+                return new BigQueryFake.Reply(200, JsonSerializer.Serialize(new
+                {
+                    kind = "bigquery#job",
+                    jobReference = new { projectId = "varia-emulator", jobId = "sess-job-1", location = "US" },
+                    status = new { state = "DONE" },
+                    statistics = new { sessionInfo = new { sessionId = "sess-1" }, query = new { totalBytesProcessed = "0", statementType = "SELECT" } }
+                }));
+            }
+            return new BigQueryFake.Reply(200, JsonSerializer.Serialize(new
+            {
+                kind = "bigquery#job",
+                jobReference = new { projectId = "varia-emulator", jobId = "job-1", location = "US" },
+                status = new { state = "DONE" },
+                statistics = new { numChildJobs = 1, query = new { totalBytesProcessed = "0", statementType = "SCRIPT" } }
+            }));
+        });
+        fake.On("GET", bqBase + "/jobs", req =>
+        {
+            var parentId = System.Web.HttpUtility.ParseQueryString(req.Uri.Query)["parentJobId"] ?? "job-1";
+            return new BigQueryFake.Reply(200, JsonSerializer.Serialize(new
+            {
+                kind = "bigquery#jobList",
+                jobs = new[]
+                {
+                    new
+                    {
+                        id = "varia-emulator:US.child_1",
+                        jobReference = new { projectId = "varia-emulator", jobId = "child_1", location = "US" },
+                        state = "DONE",
+                        statistics = new
+                        {
+                            creationTime = "1",
+                            parentJobId = parentId,
+                            query = new
+                            {
+                                statementType = childStatementType,
+                                numDmlAffectedRows = childDmlAffected?.ToString()
+                            }
+                        }
+                    }
+                }
+            }));
+        });
+        fake.On("GET", bqBase + "/jobs/[^/]+", req =>
+        {
+            var id = req.Url[(req.Url.LastIndexOf('/') + 1)..];
+            if (id == "child_1")
+            {
+                return new BigQueryFake.Reply(200, JsonSerializer.Serialize(new
+                {
+                    kind = "bigquery#job",
+                    jobReference = new { projectId = "varia-emulator", jobId = "child_1", location = "US" },
+                    status = new { state = "DONE" },
+                    statistics = new
+                    {
+                        query = new
+                        {
+                            statementType = childStatementType,
+                            numDmlAffectedRows = childDmlAffected?.ToString()
+                        }
+                    }
+                }));
+            }
+            return new BigQueryFake.Reply(200, JsonSerializer.Serialize(new
+            {
+                kind = "bigquery#job",
+                jobReference = new { projectId = "varia-emulator", jobId = id, location = "US" },
+                status = new { state = "DONE" },
+                statistics = new { numChildJobs = 1, query = new { totalBytesProcessed = "0", statementType = "SCRIPT" } }
+            }));
+        });
+
+        var env = new BigQueryEnvironment(null, fake.Factory, new SubjectTokens([]));
+        using var bqService = new SqlService(store: CheckStores.Unprobed(), bigQuery: env);
+        bqService.BigQuery.RetryDelay = TimeSpan.FromMilliseconds(1);
+        bqService.BigQuery.ChildPollMs = 20;
+        var connInfo = (ConnectionInfo)await bqService.DispatchAsync(
+            "connections.connect",
+            JsonSerializer.SerializeToElement(new BigQueryConnectOptions(
+                Provider: Providers.BigQuery,
+                Project: "varia-emulator",
+                Location: "US",
+                Authentication: "gcloud",
+                Credential: new BigQueryCredentialMaterial("metadata")), WireJson),
+            WireJson);
+
+        // dryRun reporting DELETE rejects even if SQL text looked like SELECT.
+        var threwBqDryRun = false;
+        var dryRunDiag = "";
+        try
+        {
+            var res = (QueryResult)await bqService.DispatchAsync(
+                "query.execute",
+                JsonSerializer.SerializeToElement(new QueryArgs(
+                    ConnectionId: connInfo.Id,
+                    SessionId: Guid.NewGuid().ToString("D"),
+                    Database: null,
+                    Sql: "SELECT 1;",
+                    QueryId: Guid.NewGuid().ToString("D"),
+                    MaxRows: 100,
+                    TimeoutSeconds: 30,
+                    NoSession: true,
+                    ReadOnly: true), WireJson),
+                WireJson);
+            dryRunDiag = $"{res.Status}:{res.Error?.Code}:{res.Error?.Message}";
+            threwBqDryRun = res.Status == "failed" && res.Error?.Code == "READ_ONLY_VIOLATION";
+        }
+        catch (RequestException ex) when (ex.Code == "READ_ONLY_VIOLATION")
+        {
+            threwBqDryRun = true;
+        }
+        check(threwBqDryRun, "query.execute BigQuery readOnly=true rejects when dryRun reports non-SELECT/SCRIPT statementType (" + dryRunDiag + ")");
+
+        // dryRun reports SCRIPT, but child job reports DELETE with DML rows -> child-job audit rejects with READ_ONLY_VIOLATION.
+        dryRunStatementType = "SCRIPT";
+        childStatementType = "DELETE";
+        childDmlAffected = 3;
+        var threwBqChildAudit = false;
+        try
+        {
+            var res = (QueryResult)await bqService.DispatchAsync(
+                "query.execute",
+                JsonSerializer.SerializeToElement(new QueryArgs(
+                    ConnectionId: connInfo.Id,
+                    SessionId: Guid.NewGuid().ToString("D"),
+                    Database: null,
+                    Sql: "SELECT 1;",
+                    QueryId: Guid.NewGuid().ToString("D"),
+                    MaxRows: 100,
+                    TimeoutSeconds: 30,
+                    NoSession: true,
+                    ReadOnly: true), WireJson),
+                WireJson);
+            threwBqChildAudit = res.Status == "failed" && res.Error?.Code == "READ_ONLY_VIOLATION";
+        }
+        catch (RequestException ex) when (ex.Code == "READ_ONLY_VIOLATION")
+        {
+            threwBqChildAudit = true;
+        }
+        check(threwBqChildAudit, "query.execute BigQuery readOnly=true audits child jobs and rejects DML with READ_ONLY_VIOLATION");
+
+        // query.executeMulti with readOnly=true rejects mutating BigQuery script via MultiQueryCoordinator preflight.
+        var multiRes = (QueryMultiResult)await bqService.DispatchAsync(
+            "query.executeMulti",
+            JsonSerializer.SerializeToElement(new QueryMultiArgs(
+                QueryId: Guid.NewGuid().ToString("D"),
+                SessionId: Guid.NewGuid().ToString("D"),
+                Mode: "fireAndForget",
+                Targets: [new MultiQueryTargetArgs("t1", connInfo.Id, "BQ Prod", Environment: "Production")],
+                MaxRows: 100,
+                TimeoutSeconds: 30,
+                Sql: "DROP TABLE prod.users;",
+                ReadOnly: true), WireJson),
+            WireJson);
+        check(multiRes.Status == "failed" && multiRes.Targets.Any(t => t.Error?.Code == "READ_ONLY_VIOLATION"),
+            "query.executeMulti with readOnly=true rejects mutating script with READ_ONLY_VIOLATION");
+    }
+}

@@ -2318,4 +2318,900 @@ internal static class GoogleSqlScanner
             if (text[i] == '\n' || text[i] == '\r' && (i + 1 == text.Length || text[i + 1] != '\n')) count++;
         return count;
     }
+
+    internal const int MaxSafetyScriptCharacters = 1_000_000;
+
+    /// <summary>
+    /// Dedicated Read-Only Lock inspector for BigQuery single/multi-statement scripts (QOL-02): allows <c>SELECT</c>,
+    /// <c>WITH ... SELECT</c>, GoogleSQL <c>FROM ... |&gt;</c> pipe queries, parenthesized queries, multi-<c>SELECT</c>
+    /// scripts, and optional <c>DECLARE</c> prefixes when <paramref name="allowDeclare"/> is true. Fails closed on
+    /// unclosed strings/comments, unbalanced brackets/parens, <c>#legacySQL</c>, and any mutating/control statement.
+    /// Paired with server-side <c>dryRun: true</c> and child-job auditing in <see cref="SqlService"/>.
+    /// </summary>
+    internal static BigQueryReadOnlyInspection InspectReadOnlyScript(string sql, bool allowDeclare = false)
+    {
+        if (string.IsNullOrWhiteSpace(sql))
+            return new(false, false, 1, "Enter a query before running.");
+        if (sql.Length > MaxSafetyScriptCharacters)
+            return new(false, false, 1, $"Query exceeds the {MaxSafetyScriptCharacters:N0}-character Read-Only inspection limit.");
+        if (BigQueryErrors.IsLegacySql(sql))
+            return new(false, false, 1, "Legacy SQL (#legacySQL) is not allowed in Read-Only mode.");
+        if (!TryTokenizeStrict(sql, out var tokens, out var errLine, out var errMsg))
+            return new(false, false, errLine, errMsg);
+        if (tokens.Count == 0)
+            return new(false, false, 1, "Enter a query before running.");
+
+        var statements = SplitStrictTopLevelStatements(tokens);
+        if (statements.Count == 0)
+            return new(false, false, 1, "Enter a query before running.");
+
+        var hasDeclare = false;
+        foreach (var stmt in statements)
+        {
+            if (stmt.Count == 0) continue;
+            if (!IsAllowedReadOnlyBigQueryStatement(sql, stmt, allowDeclare, ref hasDeclare, out var line, out var reason))
+                return new(false, hasDeclare, line, reason);
+        }
+
+        return new(true, hasDeclare, 0, "");
+    }
+
+    /// <summary>
+    /// Classifies every statement (including statements inside BigQuery procedural <c>SCRIPT</c> blocks) into
+    /// QOL-02 safety categories using <see cref="TryTokenizeStrict"/>. Fails closed to <c>unparsed</c> on syntax
+    /// errors, unbalanced delimiters, <c>#legacySQL</c>, oversize input, or unrecognized statements.
+    /// </summary>
+    internal static ClassifySafetyResult ClassifySafety(string sql, int baseLine = 1, bool allowDeclareInReadOnly = false)
+    {
+        if (string.IsNullOrWhiteSpace(sql))
+            return new("bigquery", [], HasSyntaxErrors: false, ReadOnlySafe: true);
+
+        if (sql.Length > MaxSafetyScriptCharacters)
+        {
+            return new("bigquery", [
+                new("unparsed", "Script", baseLine, 1, baseLine, 1, 1, TempOnly: false, ReadOnlyAllowed: false,
+                    Summary: $"Script exceeds the {MaxSafetyScriptCharacters:N0}-character safety analysis limit.",
+                    ReadOnlyReason: $"Script exceeds the {MaxSafetyScriptCharacters:N0}-character safety analysis limit.")
+            ], HasSyntaxErrors: true, ReadOnlySafe: false);
+        }
+
+        if (BigQueryErrors.IsLegacySql(sql))
+        {
+            return new("bigquery", [
+                new("unparsed", "#legacySQL", baseLine, 1, baseLine, 1, 1, TempOnly: false, ReadOnlyAllowed: false,
+                    Summary: "Legacy SQL (#legacySQL) cannot be statically verified and requires confirmation.",
+                    ReadOnlyReason: "Legacy SQL (#legacySQL) is not allowed in Read-Only mode.")
+            ], HasSyntaxErrors: false, ReadOnlySafe: false);
+        }
+
+        if (!TryTokenizeStrict(sql, out var tokens, out var errLine, out var errMsg))
+        {
+            var line = baseLine + Math.Max(0, errLine - 1);
+            return new("bigquery", [
+                new("unparsed", "Syntax Error", line, 1, line, 1, 1, TempOnly: false, ReadOnlyAllowed: false,
+                    Summary: errMsg,
+                    ReadOnlyReason: errMsg)
+            ], HasSyntaxErrors: true, ReadOnlySafe: false);
+        }
+
+        if (tokens.Count == 0)
+            return new("bigquery", [], HasSyntaxErrors: false, ReadOnlySafe: true);
+
+        var results = new List<ClassifiedStatement>();
+        var hasSyntaxErrors = false;
+        var index = 0;
+        ClassifyScriptRange(sql, tokens, ref index, stopWords: null, baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
+
+        if (results.Count == 0)
+            return new("bigquery", [], HasSyntaxErrors: hasSyntaxErrors, ReadOnlySafe: !hasSyntaxErrors);
+
+        var readOnlySafe = !hasSyntaxErrors && results.All(s => s.ReadOnlyAllowed);
+        return new("bigquery", results, hasSyntaxErrors, readOnlySafe);
+    }
+
+    static List<List<StrictToken>> SplitStrictTopLevelStatements(List<StrictToken> tokens)
+    {
+        var statements = new List<List<StrictToken>>();
+        var current = new List<StrictToken>();
+        foreach (var tok in tokens)
+        {
+            if (tok.Kind == StrictKind.Semicolon && tok.Depth == 0)
+            {
+                if (current.Count > 0)
+                {
+                    statements.Add(current);
+                    current = [];
+                }
+                continue;
+            }
+            current.Add(tok);
+        }
+        if (current.Count > 0) statements.Add(current);
+        return statements;
+    }
+
+    static bool IsAllowedReadOnlyBigQueryStatement(
+        string sql,
+        List<StrictToken> stmt,
+        bool allowDeclare,
+        ref bool hasDeclare,
+        out int failLine,
+        out string reason)
+    {
+        failLine = LineOf(sql, stmt[0].Start);
+        reason = "Statement is not allowed in Read-Only mode.";
+
+        // Unwrap matching outer parentheses (e.g. (SELECT 1) ORDER BY 1).
+        var startIdx = 0;
+        while (startIdx < stmt.Count && stmt[startIdx].Kind == StrictKind.OpenParen)
+            startIdx++;
+        if (startIdx >= stmt.Count)
+        {
+            reason = "Empty parenthesized expression is not allowed in Read-Only mode.";
+            return false;
+        }
+
+        var first = stmt[startIdx];
+        if (first.Kind != StrictKind.Word)
+        {
+            reason = "Only SELECT queries are allowed in Read-Only mode.";
+            return false;
+        }
+
+        if (IsStrict(sql, first, "SELECT") || IsStrict(sql, first, "FROM"))
+            return true;
+
+        if (IsStrict(sql, first, "WITH"))
+        {
+            var (verb, _) = ResolveWithMainStrict(sql, stmt, startIdx);
+            if (verb is "SELECT" or "FROM" or "(")
+                return true;
+            failLine = LineOf(sql, first.Start);
+            reason = string.IsNullOrEmpty(verb)
+                ? "Could not verify WITH query target in Read-Only mode."
+                : $"WITH ... {verb} is not allowed in Read-Only mode.";
+            return false;
+        }
+
+        if (IsStrict(sql, first, "DECLARE") && startIdx == 0)
+        {
+            if (!allowDeclare)
+            {
+                reason = "DECLARE is blocked in strict Read-Only mode (enable \"Allow local DECLARE variables in Read-Only mode\" to permit it).";
+                return false;
+            }
+            hasDeclare = true;
+            return true;
+        }
+
+        var keyword = sql.Substring(first.Start, first.Length).ToUpperInvariant();
+        if (keyword == "EXECUTE" && startIdx + 1 < stmt.Count && IsStrict(sql, stmt[startIdx + 1], "IMMEDIATE"))
+            keyword = "EXECUTE IMMEDIATE";
+        else if (keyword == "BEGIN" && startIdx + 1 < stmt.Count && IsStrict(sql, stmt[startIdx + 1], "TRANSACTION"))
+            keyword = "BEGIN TRANSACTION";
+
+        reason = $"{keyword} is not allowed in Read-Only mode.";
+        return false;
+    }
+
+    static readonly HashSet<string> BigQueryBlockEndWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "END", "ELSE", "ELSEIF", "WHEN", "UNTIL", "EXCEPTION"
+    };
+
+    static void ClassifyScriptRange(
+        string sql,
+        List<StrictToken> tokens,
+        ref int index,
+        HashSet<string>? stopWords,
+        int baseLine,
+        bool allowDeclareInReadOnly,
+        List<ClassifiedStatement> results,
+        ref bool hasSyntaxErrors)
+    {
+        while (index < tokens.Count)
+        {
+            // Skip stray semicolons.
+            while (index < tokens.Count && tokens[index].Kind == StrictKind.Semicolon)
+                index++;
+            if (index >= tokens.Count) break;
+
+            var first = tokens[index];
+            if (stopWords is not null && first.Kind == StrictKind.Word && first.Depth == 0)
+            {
+                var word = sql.Substring(first.Start, first.Length);
+                if (stopWords.Contains(word))
+                    return;
+            }
+
+            if (first.Kind == StrictKind.Word && first.Depth == 0)
+            {
+                // BEGIN TRANSACTION vs BEGIN ... END block.
+                if (IsStrict(sql, first, "BEGIN"))
+                {
+                    if (index + 1 < tokens.Count && IsStrict(sql, tokens[index + 1], "TRANSACTION"))
+                    {
+                        var txStmt = ReadAtomicStatement(tokens, ref index);
+                        results.Add(ClassifyAtomicBigQueryStatement(sql, txStmt, baseLine, allowDeclareInReadOnly, ref hasSyntaxErrors));
+                        continue;
+                    }
+                    ClassifyBeginBlock(sql, tokens, ref index, baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
+                    continue;
+                }
+
+                if (IsStrict(sql, first, "IF"))
+                {
+                    ClassifyIfBlock(sql, tokens, ref index, baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
+                    continue;
+                }
+
+                if (IsStrict(sql, first, "LOOP"))
+                {
+                    ClassifyLoopBlock(sql, tokens, ref index, "LOOP", "LOOP", baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
+                    continue;
+                }
+
+                if (IsStrict(sql, first, "WHILE"))
+                {
+                    ClassifyWhileOrForBlock(sql, tokens, ref index, "WHILE", "WHILE", baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
+                    continue;
+                }
+
+                if (IsStrict(sql, first, "FOR"))
+                {
+                    ClassifyWhileOrForBlock(sql, tokens, ref index, "FOR", "FOR", baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
+                    continue;
+                }
+
+                if (IsStrict(sql, first, "REPEAT"))
+                {
+                    ClassifyRepeatBlock(sql, tokens, ref index, baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
+                    continue;
+                }
+
+                if (IsStrict(sql, first, "CASE"))
+                {
+                    ClassifyCaseBlock(sql, tokens, ref index, baseLine, allowDeclareInReadOnly, results, ref hasSyntaxErrors);
+                    continue;
+                }
+            }
+
+            var stmtTokens = ReadAtomicStatement(tokens, ref index);
+            if (stmtTokens.Count > 0)
+                results.Add(ClassifyAtomicBigQueryStatement(sql, stmtTokens, baseLine, allowDeclareInReadOnly, ref hasSyntaxErrors));
+        }
+    }
+
+    static List<StrictToken> ReadAtomicStatement(List<StrictToken> tokens, ref int index)
+    {
+        var stmt = new List<StrictToken>();
+        while (index < tokens.Count)
+        {
+            var tok = tokens[index];
+            index++;
+            if (tok.Kind == StrictKind.Semicolon && tok.Depth == 0)
+                break;
+            stmt.Add(tok);
+        }
+        return stmt;
+    }
+
+    static void AddControlFlowEntry(string sql, StrictToken token, string kind, int baseLine, List<ClassifiedStatement> results)
+    {
+        var (startLine, startCol) = PositionOf(sql, token.Start, baseLine);
+        var (endLine, endCol) = PositionOf(sql, token.Start + token.Length, baseLine);
+        results.Add(new ClassifiedStatement(
+            "otherWrite", kind, startLine, startCol, endLine, endCol, 1, TempOnly: false, ReadOnlyAllowed: false,
+            Summary: $"{kind} script control flow block",
+            ReadOnlyReason: $"{kind} script block is not allowed in Read-Only mode."));
+    }
+
+    static void AddUnclosedBlockError(string sql, StrictToken token, string kind, int baseLine, List<ClassifiedStatement> results, ref bool hasSyntaxErrors)
+    {
+        hasSyntaxErrors = true;
+        var (startLine, startCol) = PositionOf(sql, token.Start, baseLine);
+        results.Add(new ClassifiedStatement(
+            "unparsed", "Syntax Error", startLine, startCol, startLine, startCol, 1, TempOnly: false, ReadOnlyAllowed: false,
+            Summary: $"Unclosed {kind} block (missing END).",
+            ReadOnlyReason: $"Unclosed {kind} block (missing END)."));
+    }
+
+    static void ClassifyBeginBlock(string sql, List<StrictToken> tokens, ref int index, int baseLine, bool allowDeclare, List<ClassifiedStatement> results, ref bool hasSyntaxErrors)
+    {
+        var startTok = tokens[index];
+        AddControlFlowEntry(sql, startTok, "BEGIN ... END", baseLine, results);
+        index++; // consume BEGIN
+        var stops = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "EXCEPTION", "END" };
+        ClassifyScriptRange(sql, tokens, ref index, stops, baseLine, allowDeclare, results, ref hasSyntaxErrors);
+
+        if (index < tokens.Count && IsStrict(sql, tokens[index], "EXCEPTION"))
+        {
+            // Skip EXCEPTION WHEN ERROR THEN
+            index++;
+            while (index < tokens.Count && !(tokens[index].Kind == StrictKind.Word && tokens[index].Depth == 0 && IsStrict(sql, tokens[index], "THEN")))
+                index++;
+            if (index < tokens.Count) index++; // consume THEN
+            var endStop = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "END" };
+            ClassifyScriptRange(sql, tokens, ref index, endStop, baseLine, allowDeclare, results, ref hasSyntaxErrors);
+        }
+
+        if (index < tokens.Count && IsStrict(sql, tokens[index], "END"))
+        {
+            index++; // consume END
+            if (index < tokens.Count && tokens[index].Kind == StrictKind.Semicolon) index++;
+            return;
+        }
+        AddUnclosedBlockError(sql, startTok, "BEGIN", baseLine, results, ref hasSyntaxErrors);
+    }
+
+    static void ClassifyIfBlock(string sql, List<StrictToken> tokens, ref int index, int baseLine, bool allowDeclare, List<ClassifiedStatement> results, ref bool hasSyntaxErrors)
+    {
+        var startTok = tokens[index];
+        AddControlFlowEntry(sql, startTok, "IF", baseLine, results);
+        index++; // consume IF
+        while (index < tokens.Count && !(tokens[index].Kind == StrictKind.Word && tokens[index].Depth == 0 && IsStrict(sql, tokens[index], "THEN")))
+            index++;
+        if (index >= tokens.Count) { AddUnclosedBlockError(sql, startTok, "IF", baseLine, results, ref hasSyntaxErrors); return; }
+        index++; // consume THEN
+
+        var stops = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ELSEIF", "ELSE", "END" };
+        while (true)
+        {
+            ClassifyScriptRange(sql, tokens, ref index, stops, baseLine, allowDeclare, results, ref hasSyntaxErrors);
+            if (index >= tokens.Count) { AddUnclosedBlockError(sql, startTok, "IF", baseLine, results, ref hasSyntaxErrors); return; }
+            if (IsStrict(sql, tokens[index], "ELSEIF"))
+            {
+                index++;
+                while (index < tokens.Count && !(tokens[index].Kind == StrictKind.Word && tokens[index].Depth == 0 && IsStrict(sql, tokens[index], "THEN")))
+                    index++;
+                if (index >= tokens.Count) { AddUnclosedBlockError(sql, startTok, "IF", baseLine, results, ref hasSyntaxErrors); return; }
+                index++;
+                continue;
+            }
+            if (IsStrict(sql, tokens[index], "ELSE"))
+            {
+                index++;
+                continue;
+            }
+            if (IsStrict(sql, tokens[index], "END"))
+            {
+                index++; // consume END
+                if (index < tokens.Count && IsStrict(sql, tokens[index], "IF")) index++;
+                if (index < tokens.Count && tokens[index].Kind == StrictKind.Semicolon) index++;
+                return;
+            }
+            AddUnclosedBlockError(sql, startTok, "IF", baseLine, results, ref hasSyntaxErrors);
+            return;
+        }
+    }
+
+    static void ClassifyLoopBlock(string sql, List<StrictToken> tokens, ref int index, string kind, string endWord, int baseLine, bool allowDeclare, List<ClassifiedStatement> results, ref bool hasSyntaxErrors)
+    {
+        var startTok = tokens[index];
+        AddControlFlowEntry(sql, startTok, kind, baseLine, results);
+        index++;
+        var stops = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "END" };
+        ClassifyScriptRange(sql, tokens, ref index, stops, baseLine, allowDeclare, results, ref hasSyntaxErrors);
+        if (index < tokens.Count && IsStrict(sql, tokens[index], "END"))
+        {
+            index++;
+            if (index < tokens.Count && IsStrict(sql, tokens[index], endWord)) index++;
+            if (index < tokens.Count && tokens[index].Kind == StrictKind.Semicolon) index++;
+            return;
+        }
+        AddUnclosedBlockError(sql, startTok, kind, baseLine, results, ref hasSyntaxErrors);
+    }
+
+    static void ClassifyWhileOrForBlock(string sql, List<StrictToken> tokens, ref int index, string kind, string endWord, int baseLine, bool allowDeclare, List<ClassifiedStatement> results, ref bool hasSyntaxErrors)
+    {
+        var startTok = tokens[index];
+        AddControlFlowEntry(sql, startTok, kind, baseLine, results);
+        index++;
+        while (index < tokens.Count && !(tokens[index].Kind == StrictKind.Word && tokens[index].Depth == 0 && IsStrict(sql, tokens[index], "DO")))
+            index++;
+        if (index >= tokens.Count) { AddUnclosedBlockError(sql, startTok, kind, baseLine, results, ref hasSyntaxErrors); return; }
+        index++; // consume DO
+        var stops = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "END" };
+        ClassifyScriptRange(sql, tokens, ref index, stops, baseLine, allowDeclare, results, ref hasSyntaxErrors);
+        if (index < tokens.Count && IsStrict(sql, tokens[index], "END"))
+        {
+            index++;
+            if (index < tokens.Count && IsStrict(sql, tokens[index], endWord)) index++;
+            if (index < tokens.Count && tokens[index].Kind == StrictKind.Semicolon) index++;
+            return;
+        }
+        AddUnclosedBlockError(sql, startTok, kind, baseLine, results, ref hasSyntaxErrors);
+    }
+
+    static void ClassifyRepeatBlock(string sql, List<StrictToken> tokens, ref int index, int baseLine, bool allowDeclare, List<ClassifiedStatement> results, ref bool hasSyntaxErrors)
+    {
+        var startTok = tokens[index];
+        AddControlFlowEntry(sql, startTok, "REPEAT", baseLine, results);
+        index++;
+        var stops = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "UNTIL", "END" };
+        ClassifyScriptRange(sql, tokens, ref index, stops, baseLine, allowDeclare, results, ref hasSyntaxErrors);
+        if (index < tokens.Count && IsStrict(sql, tokens[index], "UNTIL"))
+        {
+            index++;
+            while (index < tokens.Count && !(tokens[index].Kind == StrictKind.Word && tokens[index].Depth == 0 && IsStrict(sql, tokens[index], "END")))
+                index++;
+        }
+        if (index < tokens.Count && IsStrict(sql, tokens[index], "END"))
+        {
+            index++;
+            if (index < tokens.Count && IsStrict(sql, tokens[index], "REPEAT")) index++;
+            if (index < tokens.Count && tokens[index].Kind == StrictKind.Semicolon) index++;
+            return;
+        }
+        AddUnclosedBlockError(sql, startTok, "REPEAT", baseLine, results, ref hasSyntaxErrors);
+    }
+
+    static void ClassifyCaseBlock(string sql, List<StrictToken> tokens, ref int index, int baseLine, bool allowDeclare, List<ClassifiedStatement> results, ref bool hasSyntaxErrors)
+    {
+        var startTok = tokens[index];
+        AddControlFlowEntry(sql, startTok, "CASE", baseLine, results);
+        index++;
+        while (index < tokens.Count && !(tokens[index].Kind == StrictKind.Word && tokens[index].Depth == 0 && (IsStrict(sql, tokens[index], "WHEN") || IsStrict(sql, tokens[index], "ELSE") || IsStrict(sql, tokens[index], "END"))))
+            index++;
+        var stops = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "WHEN", "ELSE", "END" };
+        while (index < tokens.Count)
+        {
+            if (IsStrict(sql, tokens[index], "WHEN"))
+            {
+                index++;
+                while (index < tokens.Count && !(tokens[index].Kind == StrictKind.Word && tokens[index].Depth == 0 && IsStrict(sql, tokens[index], "THEN")))
+                    index++;
+                if (index >= tokens.Count) { AddUnclosedBlockError(sql, startTok, "CASE", baseLine, results, ref hasSyntaxErrors); return; }
+                index++;
+                ClassifyScriptRange(sql, tokens, ref index, stops, baseLine, allowDeclare, results, ref hasSyntaxErrors);
+                continue;
+            }
+            if (IsStrict(sql, tokens[index], "ELSE"))
+            {
+                index++;
+                ClassifyScriptRange(sql, tokens, ref index, stops, baseLine, allowDeclare, results, ref hasSyntaxErrors);
+                continue;
+            }
+            if (IsStrict(sql, tokens[index], "END"))
+            {
+                index++;
+                if (index < tokens.Count && IsStrict(sql, tokens[index], "CASE")) index++;
+                if (index < tokens.Count && tokens[index].Kind == StrictKind.Semicolon) index++;
+                return;
+            }
+            break;
+        }
+        AddUnclosedBlockError(sql, startTok, "CASE", baseLine, results, ref hasSyntaxErrors);
+    }
+
+    static ClassifiedStatement ClassifyAtomicBigQueryStatement(
+        string sql,
+        List<StrictToken> stmt,
+        int baseLine,
+        bool allowDeclareInReadOnly,
+        ref bool hasSyntaxErrors)
+    {
+        var firstTok = stmt[0];
+        var lastTok = stmt[^1];
+        var (startLine, startCol) = PositionOf(sql, firstTok.Start, baseLine);
+        var (endLine, endCol) = PositionOf(sql, lastTok.Start + lastTok.Length, baseLine);
+
+        var idx = 0;
+        while (idx < stmt.Count && stmt[idx].Kind == StrictKind.OpenParen) idx++;
+        if (idx >= stmt.Count || stmt[idx].Kind != StrictKind.Word)
+        {
+            hasSyntaxErrors = true;
+            return new("unparsed", "Unrecognized", startLine, startCol, endLine, endCol, 1, TempOnly: false, ReadOnlyAllowed: false,
+                Summary: "Unrecognized statement requires confirmation.",
+                ReadOnlyReason: "Unrecognized statement is not allowed in Read-Only mode.");
+        }
+
+        var wordTok = stmt[idx];
+        var word = sql.Substring(wordTok.Start, wordTok.Length).ToUpperInvariant();
+
+        if (word is "SELECT" or "FROM")
+        {
+            return new("readOnly", word, startLine, startCol, endLine, endCol, 1, TempOnly: false, ReadOnlyAllowed: true,
+                Summary: word == "FROM" ? "FROM pipe query" : "SELECT query");
+        }
+
+        if (word == "WITH")
+        {
+            var (verb, verbIdx) = ResolveWithMainStrict(sql, stmt, idx);
+            if (verb is "SELECT" or "FROM" or "(")
+                return new("readOnly", "WITH ... SELECT", startLine, startCol, endLine, endCol, 1, TempOnly: false, ReadOnlyAllowed: true,
+                    Summary: "CTE SELECT query");
+            if (verb is "INSERT" or "UPDATE" or "DELETE" or "MERGE")
+            {
+                // Classify starting from the resolved DML verb.
+                var tail = stmt.GetRange(verbIdx, stmt.Count - verbIdx);
+                var inner = ClassifyAtomicBigQueryStatement(sql, tail, baseLine, allowDeclareInReadOnly, ref hasSyntaxErrors);
+                return inner with { StartLine = startLine, StartColumn = startCol, EndLine = endLine, EndColumn = endCol, Kind = $"WITH ... {inner.Kind}" };
+            }
+            hasSyntaxErrors = true;
+            return new("unparsed", "WITH", startLine, startCol, endLine, endCol, 1, TempOnly: false, ReadOnlyAllowed: false,
+                Summary: "Unclassified WITH statement requires confirmation.",
+                ReadOnlyReason: "Could not verify WITH statement in Read-Only mode.");
+        }
+
+        if (word == "DECLARE")
+        {
+            return new("otherWrite", "DECLARE", startLine, startCol, endLine, endCol, 1, TempOnly: true, ReadOnlyAllowed: allowDeclareInReadOnly,
+                Summary: "DECLARE script variable",
+                ReadOnlyReason: allowDeclareInReadOnly ? null : "DECLARE requires enabling variable support or unlocking writes.");
+        }
+
+        if (word == "SET")
+        {
+            return new("otherWrite", "SET", startLine, startCol, endLine, endCol, 1, TempOnly: false, ReadOnlyAllowed: false,
+                Summary: "SET session/script variable",
+                ReadOnlyReason: "SET is not allowed in Read-Only mode.");
+        }
+
+        if (word == "INSERT")
+        {
+            var targetIdx = idx + 1 < stmt.Count && IsStrict(sql, stmt[idx + 1], "INTO") ? idx + 2 : idx + 1;
+            var target = ExtractBigQueryTarget(sql, stmt, targetIdx, out var isTemp);
+            return new("dmlScoped", "INSERT", startLine, startCol, endLine, endCol, 1, TempOnly: isTemp, ReadOnlyAllowed: false,
+                Summary: target is null ? "INSERT statement" : $"INSERT INTO {target}",
+                TargetName: target,
+                ReadOnlyReason: "INSERT is not allowed in Read-Only mode.");
+        }
+
+        if (word == "UPDATE")
+        {
+            var target = ExtractBigQueryTarget(sql, stmt, idx + 1, out var isTemp);
+            var (hasWhere, isTautological) = InspectBigQueryWhere(sql, stmt, idx + 1);
+            var unscoped = !hasWhere || isTautological;
+            var kind = !hasWhere ? "UPDATE (no WHERE)" : isTautological ? "UPDATE (tautological WHERE)" : "UPDATE";
+            var summary = !hasWhere ? $"UPDATE {target ?? "table"} without WHERE clause"
+                : isTautological ? $"UPDATE {target ?? "table"} with tautological WHERE clause"
+                : $"UPDATE {target ?? "table"}";
+            return new(unscoped ? "dmlUnscoped" : "dmlScoped", kind, startLine, startCol, endLine, endCol, 1, TempOnly: isTemp, ReadOnlyAllowed: false,
+                Summary: summary, TargetName: target, ReadOnlyReason: "UPDATE is not allowed in Read-Only mode.");
+        }
+
+        if (word == "DELETE")
+        {
+            var targetIdx = idx + 1 < stmt.Count && IsStrict(sql, stmt[idx + 1], "FROM") ? idx + 2 : idx + 1;
+            var target = ExtractBigQueryTarget(sql, stmt, targetIdx, out var isTemp);
+            var (hasWhere, isTautological) = InspectBigQueryWhere(sql, stmt, idx + 1);
+            var unscoped = !hasWhere || isTautological;
+            var kind = !hasWhere ? "DELETE (no WHERE)" : isTautological ? "DELETE (tautological WHERE)" : "DELETE";
+            var summary = !hasWhere ? $"DELETE FROM {target ?? "table"} without WHERE clause"
+                : isTautological ? $"DELETE FROM {target ?? "table"} with tautological WHERE clause"
+                : $"DELETE FROM {target ?? "table"}";
+            return new(unscoped ? "dmlUnscoped" : "dmlScoped", kind, startLine, startCol, endLine, endCol, 1, TempOnly: isTemp, ReadOnlyAllowed: false,
+                Summary: summary, TargetName: target, ReadOnlyReason: "DELETE is not allowed in Read-Only mode.");
+        }
+
+        if (word == "MERGE")
+        {
+            var targetIdx = idx + 1 < stmt.Count && IsStrict(sql, stmt[idx + 1], "INTO") ? idx + 2 : idx + 1;
+            var target = ExtractBigQueryTarget(sql, stmt, targetIdx, out var isTemp);
+            var hasUnscopedSourceDelete = HasMergeNotMatchedBySourceDelete(sql, stmt);
+            var cat = hasUnscopedSourceDelete ? "dmlUnscoped" : "dmlScoped";
+            var kind = hasUnscopedSourceDelete ? "MERGE (WHEN NOT MATCHED BY SOURCE THEN DELETE)" : "MERGE";
+            var summary = hasUnscopedSourceDelete
+                ? $"MERGE INTO {target ?? "table"} with WHEN NOT MATCHED BY SOURCE THEN DELETE"
+                : $"MERGE INTO {target ?? "table"}";
+            return new(cat, kind, startLine, startCol, endLine, endCol, 1, TempOnly: isTemp, ReadOnlyAllowed: false,
+                Summary: summary, TargetName: target, ReadOnlyReason: "MERGE is not allowed in Read-Only mode.");
+        }
+
+        if (word == "TRUNCATE")
+        {
+            var targetIdx = idx + 1 < stmt.Count && IsStrict(sql, stmt[idx + 1], "TABLE") ? idx + 2 : idx + 1;
+            var target = ExtractBigQueryTarget(sql, stmt, targetIdx, out var isTemp);
+            return new("destructiveDdl", "TRUNCATE TABLE", startLine, startCol, endLine, endCol, 1, TempOnly: isTemp, ReadOnlyAllowed: false,
+                Summary: target is null ? "TRUNCATE TABLE" : $"TRUNCATE TABLE {target}",
+                TargetName: target,
+                ReadOnlyReason: "TRUNCATE TABLE is not allowed in Read-Only mode.");
+        }
+
+        if (word == "DROP")
+        {
+            var objKind = idx + 1 < stmt.Count && stmt[idx + 1].Kind == StrictKind.Word
+                ? sql.Substring(stmt[idx + 1].Start, stmt[idx + 1].Length).ToUpperInvariant()
+                : "OBJECT";
+            var targetIdx = idx + 2;
+            if (targetIdx + 2 < stmt.Count && IsStrict(sql, stmt[targetIdx], "IF") && IsStrict(sql, stmt[targetIdx + 1], "EXISTS"))
+                targetIdx += 2;
+            var target = ExtractBigQueryTarget(sql, stmt, targetIdx, out var isTemp);
+            var kind = $"DROP {objKind}";
+            return new("destructiveDdl", kind, startLine, startCol, endLine, endCol, 1, TempOnly: isTemp, ReadOnlyAllowed: false,
+                Summary: target is null ? kind : $"{kind} {target}",
+                TargetName: target,
+                ReadOnlyReason: $"{kind} is not allowed in Read-Only mode.");
+        }
+
+        if (word == "CREATE")
+        {
+            var scan = idx + 1;
+            var isOrReplace = false;
+            var isTemp = false;
+            var objKind = "OBJECT";
+            if (scan + 1 < stmt.Count && IsStrict(sql, stmt[scan], "OR") && IsStrict(sql, stmt[scan + 1], "REPLACE"))
+            {
+                isOrReplace = true;
+                scan += 2;
+            }
+            if (scan < stmt.Count && (IsStrict(sql, stmt[scan], "TEMP") || IsStrict(sql, stmt[scan], "TEMPORARY")))
+            {
+                isTemp = true;
+                scan++;
+            }
+            else if (scan < stmt.Count && (IsStrict(sql, stmt[scan], "PUBLIC") || IsStrict(sql, stmt[scan], "PRIVATE")))
+            {
+                scan++;
+            }
+            if (scan < stmt.Count && stmt[scan].Kind == StrictKind.Word)
+            {
+                objKind = sql.Substring(stmt[scan].Start, stmt[scan].Length).ToUpperInvariant();
+                scan++;
+            }
+            if (scan + 2 < stmt.Count && IsStrict(sql, stmt[scan], "IF") && IsStrict(sql, stmt[scan + 1], "NOT") && IsStrict(sql, stmt[scan + 2], "EXISTS"))
+                scan += 3;
+            var target = ExtractBigQueryTarget(sql, stmt, scan, out var sessionTarget);
+            isTemp = isTemp || sessionTarget;
+            var kind = isOrReplace ? $"CREATE OR REPLACE {objKind}" : $"CREATE {(isTemp ? "TEMP " : "")}{objKind}";
+            var cat = isOrReplace ? "destructiveDdl" : "otherWrite";
+            return new(cat, kind, startLine, startCol, endLine, endCol, 1, TempOnly: isTemp, ReadOnlyAllowed: false,
+                Summary: target is null ? kind : $"{kind} {target}",
+                TargetName: target,
+                ReadOnlyReason: $"{kind} is not allowed in Read-Only mode.");
+        }
+
+        if (word == "ALTER")
+        {
+            var objKind = idx + 1 < stmt.Count && stmt[idx + 1].Kind == StrictKind.Word
+                ? sql.Substring(stmt[idx + 1].Start, stmt[idx + 1].Length).ToUpperInvariant()
+                : "OBJECT";
+            var hasDrop = false;
+            for (var i = idx + 2; i < stmt.Count; i++)
+            {
+                if (stmt[i].Depth == stmt[idx].Depth && IsStrict(sql, stmt[i], "DROP")) { hasDrop = true; break; }
+            }
+            var cat = hasDrop ? "destructiveDdl" : "otherWrite";
+            var kind = hasDrop ? $"ALTER {objKind} DROP" : $"ALTER {objKind}";
+            return new(cat, kind, startLine, startCol, endLine, endCol, 1, TempOnly: false, ReadOnlyAllowed: false,
+                Summary: kind, ReadOnlyReason: $"{kind} is not allowed in Read-Only mode.");
+        }
+
+        if (word == "LOAD")
+        {
+            var isOverwrite = false;
+            for (var i = idx + 1; i < stmt.Count; i++)
+            {
+                if (stmt[i].Depth == stmt[idx].Depth && IsStrict(sql, stmt[i], "OVERWRITE")) { isOverwrite = true; break; }
+            }
+            var kind = isOverwrite ? "LOAD DATA OVERWRITE" : "LOAD DATA";
+            return new(isOverwrite ? "destructiveDdl" : "otherWrite", kind, startLine, startCol, endLine, endCol, 1, TempOnly: false, ReadOnlyAllowed: false,
+                Summary: kind, ReadOnlyReason: $"{kind} is not allowed in Read-Only mode.");
+        }
+
+        if (word == "EXPORT")
+        {
+            return new("otherWrite", "EXPORT DATA", startLine, startCol, endLine, endCol, 1, TempOnly: false, ReadOnlyAllowed: false,
+                Summary: "EXPORT DATA", ReadOnlyReason: "EXPORT DATA is not allowed in Read-Only mode.");
+        }
+
+        if (word == "EXECUTE" && idx + 1 < stmt.Count && IsStrict(sql, stmt[idx + 1], "IMMEDIATE"))
+        {
+            return new("dynamicSql", "EXECUTE IMMEDIATE", startLine, startCol, endLine, endCol, 1, TempOnly: false, ReadOnlyAllowed: false,
+                Summary: "EXECUTE IMMEDIATE dynamic SQL", ReadOnlyReason: "EXECUTE IMMEDIATE is not allowed in Read-Only mode.");
+        }
+
+        if (word == "CALL")
+        {
+            var target = ExtractBigQueryTarget(sql, stmt, idx + 1, out _);
+            return new("dynamicSql", "CALL", startLine, startCol, endLine, endCol, 1, TempOnly: false, ReadOnlyAllowed: false,
+                Summary: target is null ? "CALL stored procedure" : $"CALL {target}",
+                TargetName: target,
+                ReadOnlyReason: "CALL is not allowed in Read-Only mode.");
+        }
+
+        if (word is "BEGIN" or "COMMIT" or "ROLLBACK" or "ASSERT" or "RAISE" or "RETURN" or "BREAK" or "CONTINUE" or "ITERATE" or "LEAVE")
+        {
+            var kind = word == "BEGIN" && idx + 1 < stmt.Count && IsStrict(sql, stmt[idx + 1], "TRANSACTION")
+                ? "BEGIN TRANSACTION"
+                : word;
+            return new("otherWrite", kind, startLine, startCol, endLine, endCol, 1, TempOnly: false, ReadOnlyAllowed: false,
+                Summary: kind, ReadOnlyReason: $"{kind} is not allowed in Read-Only mode.");
+        }
+
+        hasSyntaxErrors = true;
+        return new("unparsed", word, startLine, startCol, endLine, endCol, 1, TempOnly: false, ReadOnlyAllowed: false,
+            Summary: $"Unclassified statement ({word}) requires confirmation.",
+            ReadOnlyReason: $"Unclassified statement ({word}) is not allowed in Read-Only mode.");
+    }
+
+    static string? ExtractBigQueryTarget(string sql, List<StrictToken> stmt, int startIdx, out bool isTemp)
+    {
+        isTemp = false;
+        if (startIdx >= stmt.Count) return null;
+        var parts = new List<string>();
+        var i = startIdx;
+        while (i < stmt.Count && parts.Count < 4)
+        {
+            var t = stmt[i];
+            if (t.Kind is StrictKind.Word or StrictKind.QuotedIdentifier)
+                parts.Add(sql.Substring(t.Start, t.Length));
+            else break;
+            if (i + 1 < stmt.Count && IsStrictChar(sql, stmt[i + 1], '.'))
+            {
+                i += 2;
+                continue;
+            }
+            break;
+        }
+        if (parts.Count == 0) return null;
+        if (string.Equals(parts[0].Trim('`'), "_SESSION", StringComparison.OrdinalIgnoreCase))
+            isTemp = true;
+        var joined = string.Join('.', parts);
+        return joined.Length > 128 ? joined[..128] : joined;
+    }
+
+    static (bool HasWhere, bool IsTautological) InspectBigQueryWhere(string sql, List<StrictToken> stmt, int startIdx)
+    {
+        var baseDepth = stmt[0].Depth;
+        var whereIdx = -1;
+        for (var i = startIdx; i < stmt.Count; i++)
+        {
+            if (stmt[i].Depth == baseDepth && IsStrict(sql, stmt[i], "WHERE"))
+            {
+                whereIdx = i;
+                break;
+            }
+        }
+        if (whereIdx < 0) return (false, false);
+
+        var predicate = stmt.GetRange(whereIdx + 1, stmt.Count - (whereIdx + 1));
+        return (true, IsBigQueryTautologicalExpression(sql, predicate));
+    }
+
+    static bool IsBigQueryTautologicalExpression(string sql, List<StrictToken> expr)
+    {
+        // Trim wrapping parentheses: (TRUE), ((1 = 1)), etc.
+        var start = 0;
+        var end = expr.Count - 1;
+        while (start < end && expr[start].Kind == StrictKind.OpenParen && expr[end].Kind == StrictKind.CloseParen)
+        {
+            // Verify expr[start] matches expr[end] rather than (a) OR (b).
+            var depth = 0;
+            var matchesEnd = true;
+            for (var i = start; i <= end; i++)
+            {
+                if (expr[i].Kind == StrictKind.OpenParen) depth++;
+                else if (expr[i].Kind == StrictKind.CloseParen)
+                {
+                    depth--;
+                    if (depth == 0 && i < end) { matchesEnd = false; break; }
+                }
+            }
+            if (!matchesEnd) break;
+            start++;
+            end--;
+        }
+        if (start > end) return false;
+
+        var slice = expr.GetRange(start, end - start + 1);
+        var baseDepth = slice[0].Depth;
+
+        // Check top-level OR branches: if ANY OR branch is tautological (e.g. id = 5 OR 1 = 1), treat as tautological.
+        var branchStart = 0;
+        for (var i = 0; i < slice.Count; i++)
+        {
+            if (slice[i].Depth == baseDepth && IsStrict(sql, slice[i], "OR"))
+            {
+                if (branchStart < i && IsBigQueryTautologicalExpression(sql, slice.GetRange(branchStart, i - branchStart)))
+                    return true;
+                branchStart = i + 1;
+            }
+        }
+        if (branchStart > 0 && branchStart < slice.Count)
+            return IsBigQueryTautologicalExpression(sql, slice.GetRange(branchStart, slice.Count - branchStart));
+
+        // Check top-level AND branches: tautological only if ALL branches are tautological.
+        var andParts = new List<List<StrictToken>>();
+        var andStart = 0;
+        for (var i = 0; i < slice.Count; i++)
+        {
+            if (slice[i].Depth == baseDepth && IsStrict(sql, slice[i], "AND"))
+            {
+                if (andStart < i) andParts.Add(slice.GetRange(andStart, i - andStart));
+                andStart = i + 1;
+            }
+        }
+        if (andParts.Count > 0)
+        {
+            if (andStart < slice.Count) andParts.Add(slice.GetRange(andStart, slice.Count - andStart));
+            return andParts.Count > 0 && andParts.All(part => IsBigQueryTautologicalExpression(sql, part));
+        }
+
+        if (slice.Count == 1 && IsStrict(sql, slice[0], "TRUE")) return true;
+        if (slice.Count == 2 && IsStrict(sql, slice[0], "NOT") && IsStrict(sql, slice[1], "FALSE")) return true;
+
+        // Simple constant comparison: 1 = 1, 'a' = 'a', 1 <> 0, 1 != 0, TRUE = TRUE.
+        if (slice.Count == 3 && slice[1].Kind == StrictKind.Other)
+        {
+            var op = sql.Substring(slice[1].Start, slice[1].Length);
+            if (IsLiteralToken(slice[0]) && IsLiteralToken(slice[2]))
+            {
+                var left = NormalizeLiteral(sql, slice[0]);
+                var right = NormalizeLiteral(sql, slice[2]);
+                if (op is "=" or "==") return string.Equals(left, right, StringComparison.Ordinal);
+                if (op is "<>" or "!=") return !string.Equals(left, right, StringComparison.Ordinal);
+            }
+        }
+        return false;
+
+        static bool IsLiteralToken(StrictToken tok) =>
+            tok.Kind is StrictKind.Number or StrictKind.String
+            || tok.Kind == StrictKind.Word; // filtered below to TRUE/FALSE
+
+        string? NormalizeLiteral(string text, StrictToken tok)
+        {
+            var raw = text.Substring(tok.Start, tok.Length);
+            if (tok.Kind == StrictKind.Word)
+            {
+                if (raw.Equals("TRUE", StringComparison.OrdinalIgnoreCase)) return "B:1";
+                if (raw.Equals("FALSE", StringComparison.OrdinalIgnoreCase)) return "B:0";
+                return null;
+            }
+            if (tok.Kind == StrictKind.Number && decimal.TryParse(raw, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var dec))
+                return "N:" + dec.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (tok.Kind == StrictKind.String) return "S:" + raw;
+            return null;
+        }
+    }
+
+    static bool HasMergeNotMatchedBySourceDelete(string sql, List<StrictToken> stmt)
+    {
+        var baseDepth = stmt[0].Depth;
+        for (var i = 0; i + 5 < stmt.Count; i++)
+        {
+            if (stmt[i].Depth == baseDepth
+                && IsStrict(sql, stmt[i], "WHEN")
+                && IsStrict(sql, stmt[i + 1], "NOT")
+                && IsStrict(sql, stmt[i + 2], "MATCHED")
+                && IsStrict(sql, stmt[i + 3], "BY")
+                && IsStrict(sql, stmt[i + 4], "SOURCE")
+                && IsStrict(sql, stmt[i + 5], "THEN"))
+            {
+                var next = i + 6;
+                if (next < stmt.Count && IsStrict(sql, stmt[next], "AND"))
+                    continue;
+                if (next < stmt.Count && IsStrict(sql, stmt[next], "DELETE"))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    static (int Line, int Column) PositionOf(string sql, int offset, int baseLine)
+    {
+        var line = Math.Max(1, baseLine);
+        var col = 1;
+        var limit = Math.Min(Math.Max(0, offset), sql.Length);
+        for (var i = 0; i < limit; i++)
+        {
+            if (sql[i] == '\r')
+            {
+                if (i + 1 < limit && sql[i + 1] == '\n') i++;
+                line++;
+                col = 1;
+            }
+            else if (sql[i] == '\n')
+            {
+                line++;
+                col = 1;
+            }
+            else
+            {
+                col++;
+            }
+        }
+        return (line, col);
+    }
 }

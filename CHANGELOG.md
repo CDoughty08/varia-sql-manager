@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Environment-aware safety guardrails and Read-Only tab mode:** New `Tools › Options › Query Execution › Safety & Guardrails` settings classify SQL Server and BigQuery statements before execution (`language.classifySafety`) and ask for confirmation according to each connection's Environment tag (`Production`, `Staging`, `Test`, `Development`, `None`, or custom rules), focusing Cancel by default on Production and exempting session-local `#temp` tables and `@table` variables. Each connection profile also supports **Open tabs read-only by default**, and query tabs offer a **Read-Only** lock button that enforces read-only execution in the backend (`query.execute` / `query.executeMulti`) while surfacing blocked statements via a non-shifting popover and editor markers.
+
 ## [0.11.2] - 2026-12-09
 
 Varia is now MIT licensed\. SSIS Studio gains a docked Properties pane, inline rename, native Script Task and Script Component editors, multiple solutions with colored tabs and Favorites, resizable panels and toolbars that fold into a More actions menu; Enter accepts IntelliSense suggestions; notices become toasts; and fixes for WinForms editors, custom x64 extensions, large nested packages and UI alignment\.

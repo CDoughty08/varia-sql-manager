@@ -105,7 +105,8 @@ export class ConnectionStore {
       if (input.id && !profile) throw new Error('This saved connection no longer exists.')
       if (!profile) { profile = { id: randomUUID(), options, favorite: false, registered: false, autoReconnect: input.autoReconnect ?? 'inherit' }; library.profiles.push(profile) }
       const kept = keepEnvironment && options.environment === undefined ? profile.options.environment : undefined
-      if (connected !== 'reconnect') profile.options = kept ? { ...options, environment: kept } : options
+      const keptReadOnly = keepEnvironment && options.readOnly === undefined ? profile.options.readOnly : undefined
+      if (connected !== 'reconnect') profile.options = { ...options, ...kept ? { environment: kept } : {}, ...keptReadOnly ? { readOnly: true } : {} }
       if (input.favorite !== undefined) profile.favorite = input.favorite
       if (input.registered !== undefined) profile.registered = input.registered
       // Restoring a removed recent entry keeps its original recency instead of turning it into a Saved-only entry.
@@ -115,7 +116,7 @@ export class ConnectionStore {
       if (connected !== 'reconnect' && input.autoReconnect !== undefined) profile.autoReconnect = input.autoReconnect
       if (connected) { profile.lastConnected = recentTimestamp(library.profiles, this.now); delete profile.saved }
       prune(library, profile)
-      return { id: profile.id, environment: profile.options.environment }
+      return { id: profile.id, environment: profile.options.environment, readOnly: profile.options.readOnly }
     })
     return { library: changed.library, ...changed.value }
   }

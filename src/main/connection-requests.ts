@@ -403,6 +403,7 @@ async function settleBigQuery(prepared: PreparedRequest, outcome: Settled, deps:
   try {
     const entry = await deps.connections.rememberEntry(validated, !context?.setsEnvironment, context?.autoReconnect, context?.selectedProfileId)
     if (entry.environment && !validated.environment) info.environment = entry.environment
+    if (validated.readOnly === true || (validated.readOnly === undefined && entry.readOnly)) info.readOnly = true
   } catch { info.historyWarning = 'Connected successfully, but recent connections could not be saved.' }
   return outcome
 }
@@ -574,6 +575,7 @@ async function settleRequest(prepared: PreparedRequest, outcome: Settled, deps: 
     const entry = await deps.connections.rememberEntry(validated, !context?.setsEnvironment, context?.autoReconnect, context?.selectedProfileId)
     id = entry.id
     if (entry.environment && !validated.environment) info.environment = entry.environment
+    if (validated.readOnly === true || (validated.readOnly === undefined && entry.readOnly)) info.readOnly = true
   } catch { info.historyWarning = 'Connected successfully, but recent connections could not be saved.'; return outcome }
   const policy = context?.credentialPolicy ?? (context?.remember ? 'remember' : 'forget')
   let passwordSaved = false
@@ -641,7 +643,12 @@ export async function settleReused(prepared: PreparedRequest, connected: Connect
       try {
         const entry = await deps.connections.rememberEntry(bigQueryOptions, !context?.setsEnvironment, context?.autoReconnect, context?.selectedProfileId)
         if (entry.environment && !bigQueryOptions.environment) info.environment = entry.environment
+        if (bigQueryOptions.readOnly === true || (bigQueryOptions.readOnly === undefined && entry.readOnly)) info.readOnly = true
       } catch { info.historyWarning ??= 'Connected successfully, but recent connections could not be saved.' }
+    } else if ((params as ProviderConnectionOptions).readOnly === true) {
+      info.readOnly = true
+    } else if ((params as ProviderConnectionOptions).readOnly === false) {
+      delete info.readOnly
     }
     if (context?.mode !== 'background' && bigQueryOptions?.costPrompt !== undefined) {
       try {

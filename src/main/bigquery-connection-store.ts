@@ -380,7 +380,7 @@ export class BigQueryConnectionStore {
       const finish = (entry: BigQueryStoredProfile) => {
         if (connected) { entry.lastConnected = recentTimestamp(library.profiles, this.now); delete entry.saved }
         prune(library, entry)
-        return { id: entry.id, environment: entry.options.environment }
+        return { id: entry.id, environment: entry.options.environment, readOnly: entry.options.readOnly }
       }
       if (connected === 'reconnect' && profile) return finish(profile)
       if (!profile) { profile = { id: randomUUID(), options, favorite: false, autoReconnect: 'inherit' }; library.profiles.push(profile) }
@@ -389,6 +389,7 @@ export class BigQueryConnectionStore {
         profile.migratedKey = keyOf(profile.options)
       }
       const kept = keepEnvironment && options.environment === undefined ? profile.options.environment : undefined
+      const keptReadOnly = keepEnvironment && options.readOnly === undefined ? profile.options.readOnly : undefined
       // Options that do not name the cost-prompt choice take the one entries with these settings share (the choice is the
       // connection's, not the entry's: an entry edited to new settings leaves its old choice behind); true is the default.
       const shared = library.profiles.some(item => item.options.costPrompt === false && keyOf(item.options) === key) ? false : undefined
@@ -396,7 +397,7 @@ export class BigQueryConnectionStore {
       // The threshold likewise: options that name none (a connect from a live connection's settings) keep the shared one,
       // and 0 clears it.
       const costThreshold = options.costThreshold ?? sharedThreshold(library, key)
-      const { costPrompt: _costPrompt, costThreshold: _costThreshold, ...rest } = kept ? { ...options, environment: kept } : options
+      const { costPrompt: _costPrompt, costThreshold: _costThreshold, ...rest } = { ...options, ...kept ? { environment: kept } : {}, ...keptReadOnly ? { readOnly: true } : {} }
       profile.options = { ...rest, ...costPrompt === false ? { costPrompt: false } : {}, ...costThreshold ? { costThreshold } : {} }
       // A choice the options name is the connection's: entries with the same settings take it too.
       if (options.costPrompt !== undefined) setChoice(library, key, options.costPrompt)

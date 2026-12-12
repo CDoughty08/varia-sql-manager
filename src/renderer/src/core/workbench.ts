@@ -5,6 +5,8 @@ import { SqlDiagnosticsService } from '../languages/SqlDiagnosticsService'
 import { BigQueryCostService, costOptOut, type CostOptOut } from '../services/bigquery-cost'
 import { CostPromptService } from '../services/bigquery-cost-prompt'
 import { MultiExecutePromptService } from '../services/multi-execute'
+import { SafetyGuardService } from '../services/safety-guard'
+import { SafetyPromptService } from '../services/safety-prompts'
 import { BigQueryStarredService, bindBigQueryExplorerSync } from '../services/bigquery-starred'
 import { languagesContribution } from '../contributions/languages'
 import { EditorPeekService } from '../languages/EditorPeekService'
@@ -208,6 +210,10 @@ export interface Workbench extends Disposable {
   readonly costOptOut: CostOptOut
   /** Same-engine multi-server Run Mode prompt queue (`MultiExecuteDialog`). */
   readonly multiExecutePrompts: MultiExecutePromptService
+  /** Environment-aware safety guardrail confirmation queue (`SafetyGuardDialog`). */
+  readonly safetyPrompts: SafetyPromptService
+  /** Read-Only tab enforcement & safety pre-flight service. */
+  readonly safetyGuard: SafetyGuardService
   /** Per-principal BigQuery Starred Projects shown in Object Explorer. */
   readonly bigQueryStarred: BigQueryStarredService
   readonly queries: QueryService
@@ -485,7 +491,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       provider: id => { const connection = connections.get(id); return connection ? connection.providerId ?? 'sqlserver' : undefined },
       isLive: id => connections.isLive(id),
       setLanguage: (model, language) => switchModelLanguage(monaco, model, language),
-      providerChanged: document => notifications.notify(providerSwitchToast(document)) })
+      providerChanged: document => notifications.notify(providerSwitchToast(document)),
+      readOnly: id => { const conn = connections.get(id); return !!(conn?.readOnly ?? conn?.options?.readOnly) } })
   const editorStatus = new EditorStatusService(callback => frame(callback)), inputMode = new InputModeService()
   const sqlLanguage = new SqlLanguageService(monaco, api, documents, connections, backend)
   const sqlDiagnostics = new SqlDiagnosticsService(monaco, sqlLanguage, documents, connections,
@@ -578,6 +585,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   costChoiceChanged = () => bigQueryCost.optOutChanged()
   queries.estimateOf = (id, sql) => bigQueryCost.estimateFor(id, sql)
   queries.setCostGate((tabId, sql, origin, signal, rerunOf) => bigQueryCost.beforeExecute(tabId, sql, origin, signal, rerunOf))
+  const safetyPrompts = new SafetyPromptService()
+  const safetyGuard = new SafetyGuardService({ api, monaco, documents, connections, queries, settings, safetyPrompts, events })
+  queries.setSafetyGate((tabId, sql, origin, signal) => safetyGuard.beforeExecute(tabId, sql, origin, signal))
   const queryPlans = new QueryPlansService(live, documents, queries, panes, results)
   const planPreparation = new PlanPreparationCache()
   const planReleases = resultClient.onRelease(keys => planPreparation.release(keys))
@@ -1045,6 +1055,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     costPrompts,
     costOptOut: optOut,
     multiExecutePrompts,
+    safetyPrompts,
+    safetyGuard,
     bigQueryStarred,
     queries,
     connections,
@@ -1154,6 +1166,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       disconnectPrompts.cancelAll()
       costPrompts.dispose()
       multiExecutePrompts.dispose()
+      safetyPrompts.dispose()
       void recovery.flush()
     },
     attachWindow: (target, scope = 'sql', popoutKind) => {
@@ -1247,6 +1260,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       bigQueryCost.dispose()
       costPrompts.dispose()
       multiExecutePrompts.dispose()
+      safetyGuard.dispose()
+      safetyPrompts.dispose()
       sqlLanguage.dispose()
       indexCompletion.dispose()
       documents.dispose()

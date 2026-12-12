@@ -52,7 +52,7 @@ export const connectionOptionsSchema = z.object({
   server: z.string().trim().min(1, 'Enter a server name.').max(256), database: z.string().trim().max(128), authentication: z.enum(authenticationModes),
   username: text.optional(), password: z.string().max(1024).optional(), trustServerCertificate: z.boolean(),
   encrypt: z.enum(['optional', 'mandatory', 'strict']).optional(), hostNameInCertificate: z.string().max(256).optional(),
-  displayName: text.optional(), color: z.string().regex(/^#[\da-f]{6}$/i).optional(), environment: environmentSchema.optional(), advanced: advancedConnectionSchema.optional()
+  displayName: text.optional(), color: z.string().regex(/^#[\da-f]{6}$/i).optional(), environment: environmentSchema.optional(), readOnly: z.boolean().optional(), advanced: advancedConnectionSchema.optional()
 }).strict().refine(value => !requiresUser(value.authentication) || !!value.username?.trim(), { error: issue => (issue.input as ConnectionOptions).authentication === 'sql' ? 'SQL authentication requires a username.' : 'This authentication requires a user name.' })
 
 /** connections.changePassword: SQL Server Authentication only (error 18487 expired / 18488 must change at first login). */
@@ -83,7 +83,7 @@ export const bigQueryConnectionOptionsSchema = z.object({
   // The connection's own cost-prompt threshold in whole GiB, overriding Options' (docs/bigquery.md, Cost); a preference like
   // costPrompt. 0 is only ever sent, never kept: "use the Options default", which clears a saved threshold.
   costThreshold: z.number().int().min(0).max(bigQueryLimits.costThresholdGiB).optional(),
-  displayName: text.optional(), color: z.string().regex(/^#[\da-f]{6}$/i).optional(), environment: environmentSchema.optional()
+  displayName: text.optional(), color: z.string().regex(/^#[\da-f]{6}$/i).optional(), environment: environmentSchema.optional(), readOnly: z.boolean().optional()
 }).strict().refine(value => usesKeyFile(value.authentication) === (value.keyFile !== undefined), { error: issue => usesKeyFile((issue.input as BigQueryConnectionOptions).authentication) ? 'This authentication needs a key file.' : 'gcloud credentials take no key file.' })
 const keyFileRule = { error: (issue: { input: unknown }) => usesKeyFile((issue.input as { authentication: BigQueryAuthenticationMode }).authentication) ? 'This authentication needs a key file.' : 'gcloud credentials take no key file.' }
 /** bigquery.account's parameters (and bigquery.projects' with a page token): the mode and, for a key or configuration file,

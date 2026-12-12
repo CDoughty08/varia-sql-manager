@@ -60,6 +60,8 @@ export interface QueryDocument {
   readonly crossView?: 'split' | 'file'
   /** Cross-Engine Split focused pane: 'primary' (Transact-SQL) or 'secondary' (GoogleSQL). */
   readonly activePane?: 'primary' | 'secondary'
+  /** Per-tab Read-Only Lock (QOL-02): `true` enforces Read-Only execution on backend & frontend; `false` explicitly unlocked. */
+  readonly readOnlyLock?: boolean
 }
 /** What a tab holds: a shared DocumentKind (its text crosses IPC to be saved and kept by AutoRecover), or a table designer,
  *  Database Properties, New Database, an SSIS Catalog object's properties, an Activity Monitor, Integration Services Operations or Restore Database, which live only in the renderer. */

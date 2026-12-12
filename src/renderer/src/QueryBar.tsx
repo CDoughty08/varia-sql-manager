@@ -17,6 +17,8 @@ import MultiTargetPopover, { multiTargetTriggerSummary, resolveMultiTargets } fr
 import ClientStatisticsToggle from './statistics/ClientStatisticsToggle'
 import BigQueryCostChip from './BigQueryCostChip'
 import BigQuerySessionChip, { DatasetOverridePill, useDatasetOverride } from './BigQuerySessionChip'
+import StateChipPopover from './kit/StateChipPopover'
+import type { ReadOnlyBlockedState } from './services/queries'
 import { formatElapsed, lostHint, planButtonState, queryContextModel, toolbarMove, toolbarReturn, toolbarStop, withKey, type QueryContextModel } from './query-context'
 import { documentUri } from './services/documents'
 
@@ -352,8 +354,20 @@ export function QueryElapsed({ startedAt }: { startedAt: number }) {
  * moves to its nearest enabled neighbor. F5 runs the query from the bar or editor.
  */
 export default function QueryBar({ tabId, onActivate, status }: { tabId?: string; onActivate?: () => void; status?: EditorStatusService }) {
-  const { commands, documents } = useWorkbench()
+  const { commands, documents, queries } = useWorkbench()
   const { tab, model, running, startedAt } = useQueryContext(tabId)
+  const readOnlyBlocked = useServiceSelector(queries, snapshot => tabId ? snapshot[tabId]?.readOnlyBlocked : undefined)
+  const [lockPopoverOpen, setLockPopoverOpen] = useState(false)
+  const lastBlockedAt = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (readOnlyBlocked && readOnlyBlocked.at !== lastBlockedAt.current) {
+      lastBlockedAt.current = readOnlyBlocked.at
+      setLockPopoverOpen(true)
+    } else if (!readOnlyBlocked) {
+      lastBlockedAt.current = undefined
+      setLockPopoverOpen(false)
+    }
+  }, [readOnlyBlocked])
   const scope = useExecutionScope(tabId, status)
   const isMulti = !!tab?.multiMode
   const isCross = tab?.multiMode === 'cross'
@@ -465,6 +479,25 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
         <PlanMenuButton args={commandArgs} onBeforeExecute={beforeButtonExecute} />
         <ClientStatisticsToggle args={commandArgs} onBeforeExecute={beforeButtonExecute} />
       </>}
+      {tab && documentKind(tab) === 'sql' && !isCross && <ReadOnlyLockChip
+        tabId={tab.id}
+        locked={!!tab.readOnlyLock}
+        blocked={readOnlyBlocked}
+        popoverOpen={lockPopoverOpen}
+        onPopoverOpenChange={open => {
+          if (readOnlyBlocked) {
+            setLockPopoverOpen(open)
+          } else {
+            documents.update(tab.id, { readOnlyLock: !tab.readOnlyLock })
+          }
+        }}
+        onNextBlocked={() => { queries.nextReadOnlyBlockedStatement(tab.id) }}
+        onUnlock={() => {
+          setLockPopoverOpen(false)
+          documents.update(tab.id, { readOnlyLock: false })
+          queries.clearReadOnlyBlocked(tab.id)
+        }}
+      />}
     </div>
     <div className="query-connection" role="group" aria-label={isMulti ? 'Targets' : 'Connection'} data-multi-server={isMulti ? '' : undefined} data-lost={!isMulti && model.connection?.lost || undefined} data-connection-accent={accent ? '' : undefined} style={accentStyle}>
       {isMulti && tab ? <MultiTargetPopover tabId={tab.id} onActivate={() => activate(false)} /> : <>
@@ -474,4 +507,84 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
       </>}
     </div>
   </div>
+}
+
+function ReadOnlyLockChip({
+  tabId,
+  locked,
+  blocked,
+  popoverOpen,
+  onPopoverOpenChange,
+  onNextBlocked,
+  onUnlock
+}: {
+  readonly tabId: string
+  readonly locked: boolean
+  readonly blocked: ReadOnlyBlockedState | undefined
+  readonly popoverOpen: boolean
+  readonly onPopoverOpenChange: (open: boolean) => void
+  readonly onNextBlocked: () => void
+  readonly onUnlock: () => void
+}) {
+  const triggerContent = <>
+    <Icon name={locked ? 'lock' : 'unlock'} />
+    <span className="query-bar-label">Read-Only</span>
+  </>
+  if (!blocked) {
+    return (
+      <button
+        type="button"
+        className="ui-button query-bar-action query-lock-button"
+        data-tab-id={tabId}
+        data-locked={locked ? '' : undefined}
+        aria-pressed={locked}
+        aria-label={locked ? 'Read-Only Lock (On)' : 'Read-Only Lock (Off)'}
+        title={locked ? 'Read-Only mode is locked on this tab. Click to unlock writes.' : 'Lock this tab to Read-Only mode (SELECT and safe SET only).'}
+        onPointerDown={keepFocus}
+        onClick={() => onPopoverOpenChange(!popoverOpen)}
+      >
+        {triggerContent}
+      </button>
+    )
+  }
+  const blockedCount = blocked.statements.length
+  return (
+    <StateChipPopover
+      open={popoverOpen}
+      onOpenChange={onPopoverOpenChange}
+      tone="error"
+      placement="below"
+      align="start"
+      dismissOnOutsideClick
+      dismissOnModal
+      triggerClassName="ui-button query-bar-action query-lock-button"
+      triggerTitle={`Blocked in Read-Only mode: ${blocked.summary}`}
+      triggerAriaLabel="Read-Only Lock blocked execution"
+      triggerDataAttributes={{ 'data-tab-id': tabId, 'data-locked': locked ? '' : undefined, 'data-blocked': '' }}
+      triggerContent={triggerContent}
+      popoverClassName="safety-readonly-popover"
+      popoverRole="dialog"
+      popoverAriaLabel="Read-Only mode blocked execution"
+      popoverAriaLive="polite"
+    >
+      <div className="safety-readonly-popover-head">
+        <Icon name="lock" className="state-chip-popover-icon" />
+        <div className="safety-readonly-popover-copy">
+          <strong>Blocked in Read-Only mode</strong>
+          <span>{blocked.summary}</span>
+          {blockedCount > 1 && <small>{blockedCount} statements blocked in this script.</small>}
+        </div>
+      </div>
+      <div className="safety-readonly-popover-actions">
+        {blockedCount > 0 && (
+          <button type="button" className="ui-button" onClick={onNextBlocked}>
+            Next blocked statement
+          </button>
+        )}
+        <button type="button" className="ui-button primary" onClick={onUnlock}>
+          Unlock tab for writes
+        </button>
+      </div>
+    </StateChipPopover>
+  )
 }

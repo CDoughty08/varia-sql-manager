@@ -25,6 +25,7 @@ static class OfflineSuites
         "BigQueryExecution.Residence", "BigQueryExecution.Storage",
         "BigQuerySession", "BigQueryJobHistory",
         "Packing", "Packer", "IdlePacker", "SealPacking", "PageFilter", "RoomPool",
+        "SafetyClassifier",
     ];
 
     public static bool OsScope => string.Equals(Environment.GetEnvironmentVariable("VARIA_TEST_OFFLINE_SCOPE"), "os", StringComparison.OrdinalIgnoreCase);
@@ -46,7 +47,7 @@ static class OfflineSuites
         ["Seam"] = 5.1, ["IndexAccountingAdmission"] = 5.2, ["LiveTable"] = 5.0, ["MultiQuerySql"] = 5.0, ["Plan"] = 4.8, ["ActionProgress"] = 4.6, ["ServerFiles"] = 4.2,
         ["SqlLanguageDiagnostics"] = 4.2, ["BigQueryExecution.Core"] = 4.0, ["ActivityAction"] = 4.0, ["Agent"] = 3.9,
         ["BigQueryIndex"] = 3.9, ["TypedForm"] = 3.7, ["Login"] = 3.0, ["BackendSafety"] = 2.5, ["Entra"] = 2.5,
-        ["ResultSearch"] = 2.3, ["Peek"] = 2.2, ["TransposedText"] = 2.1, ["Action"] = 1.7, ["Diff"] = 1.6, ["Scripting"] = 1.6,
+        ["ResultSearch"] = 2.3, ["Peek"] = 2.2, ["TransposedText"] = 2.1, ["Action"] = 1.7, ["Diff"] = 1.6, ["Scripting"] = 1.6, ["SafetyClassifier"] = 1.0,
         ["SqlCompletion"] = 1.0, ["MultiQueryBigQuery"] = 1.0, ["IndexCacheCore"] = 4.0, ["ColdSearch"] = 2.0, ["IndexEditorLookup"] = 0.5, ["IndexStoreCopies"] = 2.0, ["IndexK19"] = 1.5, ["IndexRebuilds"] = 1.2, ["IndexReloadTier"] = 3.0, ["IndexStubLookup"] = 0.8, ["IndexChanged"] = 0.6, ["Unlock"] = 0.7, ["LoginAction"] = 0.7, ["OperationProgress"] = 0.5, ["ActivitySource"] = 0.4, ["SsisCore"] = 0.2, ["SsisCrypto"] = 0.5, ["SsisStudio"] = 0.3, ["SsisProperties"] = 0.5, ["SsisStudioPerf"] = 0.5, ["SsisScriptCodec"] = 0.5, ["SsisExpression"] = 0.4, ["SsisScriptLang"] = 1.2, ["SsisLineage"] = 0.4, ["SsisSchemaPropagation"] = 0.3, ["SsisWave3Audit"] = 0.6, ["SsisScriptProxy"] = 0.8, ["SsisDeploy"] = 0.6, ["SsisLinter"] = 0.5, ["SsisLinkedScript"] = 0.8, ["SsisSolutionSearch"] = 0.4, ["SsisEnvMatrix"] = 0.4, ["SsisBlueprints"] = 0.5, ["SsisSemanticDiff"] = 0.5, ["SsisPerfHistory"] = 0.4, ["SsisEngineControlFlow"] = 1.5, ["SsisEngineDataFlow"] = 2.0, ["SsisEngineParity"] = 0.8, ["SsisRunner"] = 1.5, ["SsisDtsFacade"] = 1.8,
     };
 
