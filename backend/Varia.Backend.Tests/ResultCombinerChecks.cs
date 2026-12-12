@@ -251,7 +251,7 @@ internal static class ResultCombinerChecks
             [b => b.AppendFloat(high), b => b.AppendFloat(low)]);
 
         var combined = (await combiner.CombineAsync(store, budget, [intSide, floatSide], 2, 1, 1, null, false, CancellationToken.None)).Buffer!;
-        var exactCount = combined.SealedSnapshot().Sum(p => p.Lengths.Exacts.Count);
+        var exactCount = combined.SealedSnapshot().Sum(p => p.Lengths.ExactCount);
         var distinct = ViewSorter.DistinctValues(combined, combined.SealedSnapshot(), null, 1, true, CancellationToken.None);
         var listed = string.Join(",", distinct.Read(DistinctOrder.Value, 0, 10, null, CancellationToken.None).Values.Select(v => v.Text + "×" + v.Count));
         check(combined.Columns[1].SortKind == ColumnTypes.Float && exactCount == 1 && distinct.Distinct == 2 && listed == "1×2,1.0000000000000002×1",

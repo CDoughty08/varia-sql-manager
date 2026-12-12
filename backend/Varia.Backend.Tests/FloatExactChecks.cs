@@ -4,7 +4,7 @@ namespace Varia.Backend.Tests;
 
 /// <summary>Float and real values whose display text is the same (1E0 and 1.0000000000000002E0 both show as 1; a real
 /// shows 7 digits) stay apart in every operation on a stored result: the page keeps the display text, and the exact value
-/// beside it (PageLengths.Exacts) orders, filters, groups, compares and profiles them, while text cells that read back as
+/// beside it (PageLengths.TryExact) orders, filters, groups, compares and profiles them, while text cells that read back as
 /// their value keep no entry.</summary>
 internal static class FloatExactChecks
 {
@@ -17,6 +17,7 @@ internal static class FloatExactChecks
     public static void Run(Action<bool, string> check)
     {
         Builder(check);
+        Dense(check);
         Operations(check);
         Comparison(check);
         Derived(check);
@@ -36,9 +37,15 @@ internal static class FloatExactChecks
         return set;
     }
 
-    /// <summary>A result's exact values as (row, column, value), in order.</summary>
+    internal static IEnumerable<ExactValue> Entries(StoredPage page, int columns)
+    {
+        for (var row = 0; row < page.Rows; row++)
+            for (var column = 0; column < columns; column++)
+                if (page.Lengths.TryExact(row, column, out var value)) yield return new(row, column, value);
+    }
+
     private static List<(long Row, int Column, double Value)> Exacts(ResultSetBuffer set) =>
-        [.. set.SealedSnapshot().SelectMany(page => page.Lengths.Exacts.Select(exact => (page.FirstRow + exact.Row, exact.Column, exact.Value)))];
+        [.. set.SealedSnapshot().SelectMany(page => Entries(page, set.Columns.Count).Select(exact => (page.FirstRow + exact.Row, exact.Column, exact.Value)))];
 
     private static string Distinct(ResultSetBuffer set, int column, string? search = null) =>
         string.Join(",", ViewSorter.DistinctValues(set, set.SealedSnapshot(), null, column, set.IsComplete, CancellationToken.None)
@@ -85,10 +92,10 @@ internal static class FloatExactChecks
         var view = PageView.Parse(page, 2).With(lengths);
         check(Text(view, 0, 0) == "1" && Text(view, 1, 0) == "0.3" && Text(view, 1, 1) == "0.1",
             "a float or real cell still holds its display text (15 or 7 significant digits)");
-        check(lengths.Exacts.Count == 2 && !view.TryExact(0, 0, out _) && view.TryExact(1, 0, out var sum) && sum == 0.1 + 0.2
+        check(lengths.ExactCount == 2 && !view.TryExact(0, 0, out _) && view.TryExact(1, 0, out var sum) && sum == 0.1 + 0.2
             && !view.TryExact(0, 1, out _) && view.TryExact(1, 1, out var real) && (float)real == RealHigh,
-            "only cells whose text reads back as another value keep their exact value, and an aborted row keeps none: " + string.Join(",", lengths.Exacts));
-        check(open >= 4 + 2 * PageLengths.ExactBytes && lengths.MemoryBytes == PageLengths.Overhead + 4 * 2 + 2 * PageLengths.ExactBytes,
+            "only cells whose text reads back as another value keep their exact value, and an aborted row keeps none");
+        check(open == 4 + 2 * PageLengths.ExactBytes && lengths.MemoryBytes == PageLengths.Overhead + 24 + 2 * PageLengths.ExactBytes,
             "the exact values are charged with the page's lengths sidecar, and an open row's are counted before it commits");
         check(!PageView.Parse(page, 2).TryExact(1, 0, out _), "a view without its page's sidecar reads only text");
         // JSON export writes a finite round-trippable number for double.MaxValue / -double.MaxValue from page exacts, and KeepsValue rejects overflowing G15 text.
@@ -131,6 +138,69 @@ internal static class FloatExactChecks
         using var viewJson = System.Text.Json.JsonDocument.Parse(viewOut.WrittenMemory);
         check(viewLengthsRows == 0 && viewJson.RootElement[0].GetProperty("F").GetDouble() == double.MaxValue && viewJson.RootElement[1].GetProperty("F").GetDouble() == -double.MaxValue,
             "JSON export through a sorted/filtered view preserves exact finite doubles without attaching zeroed rowBytes: " + System.Text.Encoding.UTF8.GetString(viewOut.WrittenSpan));
+    }
+
+    private static void Dense(Action<bool, string> check)
+    {
+        const int rows = 513;
+        var store = new ResultStore(1L << 30, 1L << 29);
+        var budget = store.BeginQuery("dense");
+        var set = Fill(store, budget, [.. Enumerable.Range(0, rows).Select(i =>
+            (i, i % 7 == 0 ? Low : High, i % 31 == 0 ? RealHigh : RealLow))]);
+        var pages = set.SealedSnapshot();
+        var entries = Exacts(set);
+        static IEnumerable<(long, int, double)> Expected(IEnumerable<int> order) => order.SelectMany((i, position) =>
+            new[] { ((long)position, 1, High), ((long)position, 2, (double)RealHigh) }
+            .Where(e => e.Item2 == 1 ? i % 7 != 0 : i % 31 == 0));
+        var charged = pages.Sum(p => p.Lengths.MemoryBytes);
+        check(entries.SequenceEqual(Expected(Enumerable.Range(0, rows))) && charged < entries.Count * PageLengths.ExactBytes * 0.8,
+            $"dense and sparse exact columns share a page and preserve every exception at lower cost ({charged} bytes)");
+        var sorted = ViewSorter.Sort(set, pages, [new(1, false, SortMode.Value)], CancellationToken.None);
+        check(sorted.Order.SequenceEqual(Enumerable.Range(0, rows).OrderBy(i => i % 7 != 0)),
+            "a dense float column sorts by the original values despite identical display text");
+        var view = store.AddView(set, sorted.Order, [], false, true, 0, null);
+        var exact = ViewPages.Stored(view, 0, rows).ToArray();
+        var reordered = exact.SelectMany(p => Entries(p, 3).Select(e => (p.FirstRow + e.Row, e.Column, e.Value)));
+        check(exact.All(p => p.Lengths.Rows == 0) && reordered.SequenceEqual(Expected(sorted.Order)),
+            "a view carries dense and sparse exact values through reordering without attaching row sizes");
+        store.ReleaseAll();
+        check(store.UsedBytes == 0 && budget.UsedBytes == 0, "dense float storage returns its full charge on release");
+
+        // At 40 exceptions the sparse payload alone is cheaper, but its array header tips the balance.
+        var boundary = Enumerable.Range(0, 40).Select(i => new ExactValue(i, 0, High)).ToArray();
+        check(new PageExacts(boundary.AsSpan(0, 39), 64, 1).Bytes == 24 + 39 * 16
+            && new PageExacts(boundary, 64, 1).Bytes == 128 + 520,
+            "the dense threshold includes both the sparse array header and the column map");
+        var marginal = Enumerable.Range(0, 128).Where(i => i % 2 == 0 || i < 64)
+            .Select(i => new ExactValue(i / 2, i % 2, i)).ToArray();
+        var both = new PageExacts(marginal, 64, 2);
+        check(both.Bytes == 128 + 2 * 520 && both.TryGet(31, 1, out var end) && end == 63 && !both.TryGet(32, 1, out _),
+            "moving the last column to dense storage can save the sparse header even at half occupancy");
+
+        const int width = PageBuilder.MaxColumns;
+        var wide = Enumerable.Range(0, 12 * width).Select(i => new ExactValue(i / width, i % width, i)).ToArray();
+        var (widePage, allocated, _) = IdentityChecks.LeastAllocated(() => new PageExacts(wide, 12, width), tries: 3);
+        check(widePage.Bytes < wide.Length * 12 && allocated < wide.Length * 12
+            && wide.All(e => widePage.TryGet(e.Row, e.Column, out var v) && v == e.Value)
+            && !widePage.TryGet(12, 0, out _) && !widePage.TryGet(0, width, out _),
+            $"a wide page shares dense storage across columns without crossing slot boundaries ({allocated} bytes)");
+
+        var builder = new PageBuilder(1, [WireKind.Text]);
+        for (var i = 0; i <= rows; i++)
+        {
+            builder.BeginRow();
+            builder.AppendText("x");
+            builder.KeepExact(i switch { 63 => -0d, 64 => double.NaN, 65 => double.PositiveInfinity, _ => i });
+            if (i < rows) builder.CommitRow();
+        }
+        builder.SealCommitted(out var first);
+        builder.CommitRow();
+        builder.Seal(out var last);
+        check(first.ExactCount == rows && !first.TryExact(rows, 0, out _) && first.TryExact(63, 0, out var zero)
+            && double.IsNegative(zero) && first.TryExact(64, 0, out var nan) && double.IsNaN(nan)
+            && first.TryExact(65, 0, out var inf) && double.IsPositiveInfinity(inf)
+            && last.TryExact(0, 0, out var moved) && moved == rows,
+            "dense exacts preserve special values across bitmap boundaries and exclude an open row carried to the next page");
     }
 
     private static string CellText(double value)

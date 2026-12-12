@@ -141,7 +141,91 @@ describe('results worker core', () => {
     expect(reads().at(-1)).toMatchObject({ firstRow: 0, maxRows: 64 })
     serve(4)
     expect(answer(id)?.type === 'window' && (answer(id) as { count: number }).count).toBe(192)
-    expect(core.cachedPages).toBe(3)
+    // Read all three pages before trimming. The two most recently used ones still answer immediately.
+    expect(core.cachedPages).toBe(2)
+    expect(answer(window(64, 128))).toMatchObject({ type: 'window', count: 128 })
+    expect(reads()).toHaveLength(4)
+  })
+
+  it.each(['cancel', 'short', 'error', 'invalid', 'port', 'generation'])('trims pages beyond a gap when the window ends (%s)', end => {
+    const cacheBytes = 2 * (page(192, 64).byteLength + wires.length * columnViewBytes)
+    const { window, serve, core, reads, answer } = fixture({ cacheBytes })
+    const first = window(0, 64)
+    const all = window(0, 256)
+    // The second window shares the first read. Its own pages arrive without the leading row, so it cannot answer early.
+    expect(reads().map(read => [read.firstRow, read.maxRows])).toEqual([[0, 64], [64, 192]])
+    serve(2)
+    expect(answer(all)).toBeUndefined()
+    expect(core.cachedBytes).toBeGreaterThan(cacheBytes)
+    switch (end) {
+      case 'cancel': core.handle({ type: 'cancel', id: all }); break
+      case 'short': serve(1, 0); break
+      case 'error': core.receive({ t: 'end', rid: 1, ok: false, code: 'TIMEOUT', message: 'Read timed out.' }); break
+      case 'invalid': core.receive({ t: 'page', rid: 1, seq: 1, body: new ArrayBuffer(1) }); break
+      case 'port': core.attach({ postMessage: () => {} }); break
+      case 'generation': core.receive({ t: 'backend', generation: 2, status: 'starting' }); break
+    }
+    expect(core.cachedBytes).toBeLessThanOrEqual(cacheBytes)
+    if (end === 'generation') expect(core.cachedPages).toBe(0)
+    if (end === 'cancel') {
+      serve(1)
+      expect(answer(first)).toMatchObject({ type: 'window', count: 64 })
+      expect(answer(all)).toBeUndefined()
+    } else if (end === 'short') expect(answer(all)).toMatchObject({ type: 'window', count: 0 })
+    else expect(answer(all)).toMatchObject({ type: 'error' })
+  })
+
+  it('keeps a shared window pinned through another waiter finishing and trims after the last answer', () => {
+    const { window, core, serve, answer } = fixture({ cachePages: 1 })
+    const first = window(0, 128)
+    const second = window(0, 192)
+    serve(1)
+    expect(answer(first)).toMatchObject({ type: 'window', count: 128 })
+    expect(core.cachedPages).toBe(2)
+    expect(answer(window(0, 128))).toMatchObject({ type: 'window', count: 128 })
+    serve(2)
+    expect(answer(second)).toMatchObject({ type: 'window', count: 192 })
+    expect(core.cachedPages).toBe(1)
+  })
+
+  it.each(['new', 'duplicate'])('rereads just the evicted prefix of a shared stream after cancellation (%s first page)', kind => {
+    const { window, core, serve, reads, sent, answer } = fixture({ cachePages: 1 })
+    // Two reads starting in the same page can both bring it, even though their requested rows are disjoint.
+    if (kind === 'duplicate') window(0, 1)
+    const wide = window(1, 191)
+    const tail = window(128, 64)
+    const rid = reads().at(-1)!.rid
+    if (kind === 'duplicate') serve(1)
+    core.receive({ t: 'page', rid, seq: 1, body: page(0, 64) })
+    core.receive({ t: 'page', rid, seq: 2, body: page(64, 64) })
+    expect(core.cachedPages).toBe(2)
+    core.handle({ type: 'cancel', id: wide })
+    expect(core.cachedPages).toBe(1)
+    expect(sent.some(request => request.t === 'cancel')).toBe(false)
+
+    // Rows 1–63 have already passed. Rows 64–127 remain cached and 128–191 are still on their way.
+    const again = window(1, 191)
+    expect(reads().slice(rid)).toMatchObject([{ firstRow: 1, maxRows: 63 }])
+    serve(rid + 1)
+    expect(answer(again)).toBeUndefined()
+    core.receive({ t: 'page', rid, seq: 3, body: page(128, 64) })
+    core.receive({ t: 'end', rid, ok: true, result: { nextRow: 192, rowsAvailable: 192, complete: true, pages: 3, rows: 191 } })
+    expect(answer(wide)).toBeUndefined()
+    expect(answer(tail)).toMatchObject({ type: 'window', count: 64 })
+    expect(answer(again)).toMatchObject({ type: 'window', count: 191 })
+    expect(sent.filter(request => request.t === 'credit' && request.rid === rid)).toHaveLength(3)
+    expect(core.cachedPages).toBe(1)
+  })
+
+  it('rejects a page for a different result even when its rows match a cached page', () => {
+    const { window, core, serve, sent, answer } = fixture()
+    window(0, 1)
+    const other = window(1, 1)
+    serve(1)
+    core.receive({ t: 'page', rid: 2, seq: 1, body: page(0, 64, 6) })
+    expect(answer(other)).toMatchObject({ type: 'error', code: 'PAGE_INVALID' })
+    expect(sent.filter(request => request.t === 'credit' && request.rid === 2)).toHaveLength(0)
+    expect(core.cachedPages).toBe(1)
   })
 
   it('answers a window whose pages outgrow the cache with the rows it has, instead of holding them all', () => {
@@ -468,6 +552,24 @@ describe('results worker core', () => {
     expect(core.cachedPages).toBe(2)
     core.handle({ type: 'close', id: 83, generation: 1, resultIds: [5] })
     expect(core.cachedPages).toBe(0)
+  })
+
+  it.each(['close', 'viewClose', 'replace'])('keeps late pages of released results and views out of the cache (%s)', action => {
+    const { core, sent, window, serve, answer } = fixture()
+    core.handle({ type: 'prefetch', key, wires, first: 0, count: 64 })
+    const pending = window(0, 64, { key: { ...key, view: 3 } })
+    if (action === 'close') core.handle({ type: 'close', id: 80, generation: 1, resultIds: [5] })
+    else if (action === 'viewClose') core.handle({ type: 'viewClose', id: 80, key, viewIds: [3] })
+    else {
+      core.handle({ type: 'view', id: 80, key, sort: [{ column: 0, descending: true, mode: 'value' }], replaces: 3 })
+      core.receive({ t: 'end', rid: 3, ok: true, result: { viewId: 4, rows: 64, baseRows: 64, complete: true, approximate: false } })
+    }
+    serve(1)
+    serve(2)
+    // A view's release leaves the base result's prefetch alone. Closing the result ends both.
+    expect(core.cachedPages).toBe(action === 'close' ? 0 : 1)
+    expect(sent.filter(request => request.t === 'cancel').map(request => request.rid)).toEqual(action === 'close' ? [1, 2] : [2])
+    expect(answer(pending)).toMatchObject({ type: 'error', code: action === 'close' ? 'RESULT_RELEASED' : 'VIEW_NOT_FOUND' })
   })
 
   it('relays op.progress to the page request a sort, profile, pivot or diff answers, and none once it was given up', () => {

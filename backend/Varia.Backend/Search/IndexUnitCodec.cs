@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -514,6 +515,7 @@ internal static class IndexUnitCodec
         {
             var names = sections.Stream(IndexSection.Names, NamesBlockBytes);
             var output = names.Output;
+            output.ReserveEntries(namesCount * 23L);
             output.UInt16((ushort)((unit.ChildrenLeftOut ? IndexFileUnit.ChildrenLeftOutFlag : 0) | (unit.DefinitionsLeftOut ? IndexFileUnit.DefinitionsLeftOutFlag : 0)
                 | (unit.Detailed ? IndexFileUnit.DetailedFlag : 0) | (unit.FailedPart ? IndexFileUnit.FailedPartFlag : 0) | (unit.CaseSensitive is not null ? IndexFileUnit.CaseKnownFlag : 0)
                 | (unit.CaseSensitive == true ? IndexFileUnit.CaseSensitiveFlag : 0) | (unit.DottedI ? IndexFileUnit.DottedIFlag : 0) | (unit.Facts is not null ? IndexFileUnit.FactsFlag : 0)
@@ -629,6 +631,7 @@ internal static class IndexUnitCodec
                 var local = new Dictionary<int, int>(block.Strings.Length);
                 for (var item = 0; item < block.Strings.Length; item++) local[block.Strings[item]] = item;
                 output.Clear();
+                output.ReserveEntries(block.Count * 27L);
                 output.Int32(block.First);
                 output.Int32(block.Count);
                 var run = entries.AsSpan(block.First, block.Count);
@@ -713,7 +716,10 @@ internal static class IndexUnitCodec
             }
         }
 
-        WriteDefinitions(state, sections, namesCount, token);
+        // An unused packed text still has its own record, and a definition can reuse a Names text.
+        // Skip the owner arrays only when neither kind of record can exist.
+        if (dt != 0 || (summary.Flags & IndexUnitSummary.Flag.HasDefinitions) != 0)
+            WriteDefinitions(state, sections, namesCount, token);
         return summary;
     }
 
@@ -910,7 +916,7 @@ internal static class IndexUnitCodec
     /// <summary>The encoder's sections: frames each block, numbers it, and counts it in the summary.</summary>
     private sealed class Sections(IIndexBlockSink sink, IndexUnitSummary summary, CancellationToken token)
     {
-        private byte[] room = new byte[64 * 1024];
+        private byte[] room = [];
 
         public void Block(IndexSection section, int number, ReadOnlySpan<byte> raw, bool compress)
         {
@@ -953,13 +959,31 @@ internal static class IndexUnitCodec
     /// <summary>A growing buffer of little-endian values and texts.</summary>
     private sealed class Output
     {
-        private byte[] buffer = new byte[64 * 1024];
+        // Each section has its own output. A small dataset leaves several of them completely empty.
+        private const int SmallLimit = 64 * 1024;
+        private byte[] buffer = [];
         public int Length { get; private set; }
         public ReadOnlySpan<byte> Written => buffer.AsSpan(0, Length);
 
+        // Skip the small growth steps when the fixed fields alone already need that space.
+        public void ReserveEntries(long bytes)
+        {
+            var needed = Math.Min(bytes, SmallLimit);
+            if (needed > buffer.Length) Grow(needed);
+        }
+
+        private void Grow(long needed)
+        {
+            // A first frame just below 4 KiB should not force an almost 2 MiB buffer for a 1 MiB block.
+            var size = needed <= SmallLimit
+                ? Math.Max(2048, (int)BitOperations.RoundUpToPowerOf2((uint)needed))
+                : Math.Max(2L * buffer.Length, needed);
+            Array.Resize(ref buffer, (int)Math.Min(Array.MaxLength, size));
+        }
+
         public Span<byte> Room(int bytes)
         {
-            if (buffer.Length - Length < bytes) Array.Resize(ref buffer, (int)Math.Min(Array.MaxLength, Math.Max(2L * buffer.Length, (long)Length + bytes)));
+            if (buffer.Length - Length < bytes) Grow((long)Length + bytes);
             var room = buffer.AsSpan(Length, bytes);
             Length += bytes;
             return room;

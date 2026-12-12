@@ -19,6 +19,7 @@ internal static class CellLengthChecks
         Rules(check);
         Counting(check);
         Sidecar(check);
+        Widths(check);
         Buffer(check);
         Service(check);
         Collectors(check);
@@ -271,7 +272,7 @@ internal static class CellLengthChecks
         var entries = string.Join(",", lengths.Cells.Select(cell => cell.Row + ":" + cell.Column + "=" + cell.Chars + "/" + cell.Bytes));
         check(twice && sums == "15,200000,5000000008" && entries == "1:1=100000/200000,2:1=4/8" && lengths.Large.Count == 1 && openLength == 4 + PageLengths.CellBytes + PageLengths.LargeBytes
             && lengths.TryCell(1, 1, out var cut) && cut.Chars == 100_000 && !lengths.TryCell(0, 1, out _) && !lengths.TryCell(2, 2, out _)
-            && lengths.MemoryBytes == PageLengths.Overhead + 3 * 4 + 2 * PageLengths.CellBytes + PageLengths.LargeBytes,
+            && lengths.MemoryBytes == PageLengths.Overhead + 3 * 24 + 16 + 2 * PageLengths.CellBytes + PageLengths.LargeBytes,
             "a page's sidecar holds each row's DATALENGTH sum (NULL as 0, 4 GiB and more exactly) and the full lengths of truncated and recorded cells only, none of an aborted row: " + sums + " " + entries);
 
         // The builder's own 8 MiB row limit cuts a cell its reader stored whole: the full lengths are kept all the same.
@@ -301,6 +302,25 @@ internal static class CellLengthChecks
             && lengths.TryCell(0, 0, out var estimated) && !estimated.Exact && packed.Column == int.MaxValue && !packed.Exact
             && System.Runtime.CompilerServices.Unsafe.SizeOf<CellLength>() == PageLengths.CellBytes,
             "an estimated cell keeps a 24-byte entry marked inexact, and a kept exact one stays exact");
+    }
+
+    private static void Widths(Action<bool, string> check)
+    {
+        foreach (var (range, width) in new[] { (0, 0), (1, 1), (255, 1), (256, 2), (65535, 2), (65536, 4) })
+        {
+            var values = Enumerable.Range(0, 8).Select(i => uint.MaxValue - (uint)(range * i / 7)).ToArray();
+            var expected = values.Select((v, i) => v == uint.MaxValue ? (long)v + i : v).ToArray();
+            var lengths = new PageLengths(values, [], [.. expected.Select((n, i) => (i, n)).Where(pair => pair.n >= uint.MaxValue)]);
+            Array.Clear(values);
+            check(Enumerable.Range(0, lengths.Rows).Select(lengths.RowBytes).SequenceEqual(expected)
+                && lengths.MemoryBytes == PageLengths.Overhead + (width == 0 ? 0 : 24 + width * values.Length)
+                    + 24 + lengths.Large.Count * PageLengths.LargeBytes,
+                $"range {range} uses {width} bytes per row and round-trips overflow values after input reuse");
+        }
+        var refused = false;
+        try { PageLengths.Empty.RowBytes(0); } catch (IndexOutOfRangeException) { refused = true; }
+        check(PageLengths.Empty.Rows == 0 && refused,
+            "a page with no measured sizes cannot supply a row size");
     }
 
     private static ResultSetBuffer Measured(ResultStore store, QueryBudget query, long rows, int textCap = int.MaxValue)
@@ -350,8 +370,8 @@ internal static class CellLengthChecks
         var metadata = 512 + (2 * "idnamedata".Length + 3 * 64);
         var charged = metadata + pages.Sum(page => page.StoredLength + ResultStore.PageOverhead + page.Lengths.MemoryBytes);
         var sidecar = pages.Sum(page => page.Lengths.MemoryBytes);
-        check(store.UsedBytes == charged && query.UsedBytes == charged && sidecar >= 4L * 10_000 && sidecar < 4L * 10_000 + pages.Count * (PageLengths.Overhead + 64),
-            "a complete set is charged its metadata and each page's bytes, overhead and lengths sidecar (4 bytes a row here): " + store.UsedBytes + " of " + charged + ", sidecar " + sidecar);
+        check(store.UsedBytes == charged && query.UsedBytes == charged && sidecar == 10_000 + pages.Count * (PageLengths.Overhead + 24),
+            "a complete set is charged its metadata and each page's bytes, overhead and lengths sidecar (1 byte a row here): " + store.UsedBytes + " of " + charged + ", sidecar " + sidecar);
 
         var cutSet = Measured(store, store.BeginQuery("t"), 20, textCap: 6);
         cutSet.Complete();

@@ -344,6 +344,24 @@ internal static partial class ViewSorter
         return count;
     }
 
+    internal static ViewFilter? OnlyKeepRows(IReadOnlyList<ViewKey> keys, IReadOnlyList<ViewFilter> filters) =>
+        keys.Count == 0 && filters is [{ Op: FilterOp.KeepRows } keep] ? keep : null;
+
+    /// <summary>Working memory and the longest order a view can keep. A selection on its own needs only its named
+    /// rows, even when those are positions in a sorted view of a much larger result.</summary>
+    internal static (long Working, long MaxRows) ViewMemory(long rows, IReadOnlyList<ViewKey> keys, IReadOnlyList<ViewFilter> filters)
+    {
+        if (OnlyKeepRows(keys, filters) is { } keep)
+        {
+            var ranges = keep.Cells?.Ranges;
+            var positions = keep.Cells?.Order?.LongLength ?? rows;
+            var count = keep.Rows?.LongLength ?? Math.Min(Math.Min(MaxKeepRows, positions), ranges!.Sum(range => range.Count));
+            // The resolved ids and a possible resize, plus both lists of ranges in Merge. The view keeps its own copy.
+            return (8 * count + 16L * (ranges?.Length ?? 0), Math.Min(rows, count));
+        }
+        return (WorkingBytes(rows, KeyCount(keys, filters)) + (filters.Count > 0 ? FilterBytes * rows : 0), rows);
+    }
+
     /// <summary>A view's order: the sealed rows its filters keep, in turn (each over the rows the ones before it kept), then
     /// sorted by its keys. Without keys, rows keep the result's order, except that Duplicates puts each group of equal rows
     /// together, in the order of their first rows. Returns the filters with their cells resolved to rows.</summary>
@@ -353,13 +371,25 @@ internal static partial class ViewSorter
         finally { memory?.ReturnAll(); }
     }
 
+    private static int CheckedRows(long total) => total > Array.MaxLength
+        ? throw new RequestException("TOO_LARGE", "This result has too many rows to sort.") : (int)total;
+
+    internal static (int[] Order, bool Approximate, ViewFilter[] Filters) BuildSelection(ViewFilter keep, long total, CancellationToken token)
+    {
+        var rows = CheckedRows(total);
+        token.ThrowIfCancellationRequested();
+        OperationProgress.Current?.Phase("filter", 0.98);
+        var named = ResolveRows(keep, rows, token);
+        return ((int[])named.Clone(), false, [keep with { Rows = named, Cells = null }]);
+    }
+
     private static (int[] Order, bool Approximate, ViewFilter[] Filters) Build(ResultSetBuffer set, StoredPage[] pages, IReadOnlyList<ViewKey> keys, IReadOnlyList<ViewFilter> filters, KeyMemory? memory, CancellationToken token)
     {
         using var pin = set.Pin();
         long total = 0;
         foreach (var page in pages) total += page.Rows;
-        if (total > Array.MaxLength) throw new RequestException("TOO_LARGE", "This result has too many rows to sort.");
-        var rows = (int)total;
+        if (OnlyKeepRows(keys, filters) is { } keep) return BuildSelection(keep, total, token);
+        var rows = CheckedRows(total);
         // A packed result is read fused: its rooms and extracts go back with the build.
         using var source = new PageSource(pages, set.Wires.Count, filters.Count > 0 ? FilterTooLarge : SortTooLarge);
         var approximate = false;
@@ -370,8 +400,8 @@ internal static partial class ViewSorter
                 values[column] = key = Build(set, source, new ViewKey(column, false, SortMode.Value), null, rows, token, ref approximate, memory);
             return key;
         }
-        var order = new int[rows];
-        for (var i = 0; i < rows; i++) order[i] = i;
+        var order = filters is [{ Op: FilterOp.KeepRows }, ..] ? [] : new int[rows];
+        for (var i = 0; i < order.Length; i++) order[i] = i;
         var resolved = new ViewFilter[filters.Count];
         // Progress: the filters share the first part (all of it without sort keys), then the sort keys are read, then sorted.
         var progress = OperationProgress.Current;
@@ -399,7 +429,7 @@ internal static partial class ViewSorter
             }
             if (filter.Op == FilterOp.KeepRows)
             {
-                var named = filter.Cells is { } selected ? Selected(selected, rows, token) : Named(filter.Rows!, rows);
+                var named = ResolveRows(filter, rows, token);
                 // The first filter sees every row in base order: the rows it names are the rows it keeps, without a pass over
                 // the result's.
                 order = f == 0 ? (int[])named.Clone() : KeepRows(order, named, token);
@@ -479,6 +509,9 @@ internal static partial class ViewSorter
         for (var i = 0; i < sorted.Length; i++) sorted[i] = kept[sorted[i]];
         return (sorted, approximate, resolved);
     }
+
+    private static int[] ResolveRows(ViewFilter filter, int rows, CancellationToken token) =>
+        filter.Cells is { } selected ? Selected(selected, rows, token) : Named(filter.Rows!, rows);
 
     /// <summary>The base rows at the positions a selection names, ascending: what KeepRows keeps. Ranges are merged first, so
     /// a row is counted once however many name it; more than <see cref="MaxKeepRows"/> are refused before any is read.</summary>
@@ -823,12 +856,9 @@ internal static partial class ViewSorter
             Kind.Ticks => new TicksKey(capacity),
             Kind.Guid => new GuidKey(capacity),
             Kind.Collated => BuildTextKey(meta, capacity, kept, source, column, memory),
+            Kind.Ordinal when wire == WireKind.Text && IsInstant(meta) => new InstantKey(capacity, kept, source, column, meta.SortKind == ColumnTypes.Time),
             _ => new OrdinalKey(capacity, kept, source, column, memory, trim: meta.Collation is not null)
         };
-        // The date and time types' text is fixed-width, so its byte order is its instants': read as ticks, 8 bytes are the
-        // whole value. Any unparseable cell falls back to byte comparison for that row only so valid cross-dialect instants stay chronologically ordered.
-        if (kind == Kind.Ordinal && wire == WireKind.Text && IsInstant(meta))
-            key = new InstantKey(capacity, kept, source, column, meta.SortKind == ColumnTypes.Time);
         var lengths = set.Lengths[column];
         // Each page's rows in the key: its own, or the kept rows that fall in it (kept is in base row order).
         int[]? starts = null;
@@ -2675,7 +2705,7 @@ internal static class ViewPages
     {
         if (!exactColumns) return (builder.Seal(), PageLengths.Empty);
         var body = builder.Seal(out var built);
-        return (body, built.HasExacts ? new PageLengths([], [], [], [.. built.Exacts]) : PageLengths.Empty);
+        return (body, built.ExactsOnly());
     }
 
     private static void Copy(PageBuilder builder, PageView source, int row, IReadOnlyList<WireKind> wires, IReadOnlyList<ResultColumn>? exactColumns, PageLengths sourceLengths)

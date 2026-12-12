@@ -117,7 +117,7 @@ internal sealed class PageBuilder
     public bool IsFull => rows >= MaxRows || ByteCount >= sealBytes;
     /// <summary>Cell bytes the open row has added so far.</summary>
     public long OpenRowBytes => next < 0 ? 0 : rowBytes;
-    /// <summary>What the open row adds to the lengths sidecar: its uint32 and its sparse entries (and a large row's entry).</summary>
+    /// <summary>Reserve the uncompressed row size and sparse entries. Sealing reconciles the actual representation.</summary>
     public long OpenRowLengthBytes => next < 0 ? 0 : 4L + (long)PageLengths.CellBytes * openCells + (long)PageLengths.ExactBytes * openExacts + (rowData >= uint.MaxValue ? PageLengths.LargeBytes : 0);
     /// <summary>Bytes held by the builder's buffers, for memory accounting.</summary>
     public long WorkingBytes =>
@@ -610,13 +610,8 @@ internal sealed class PageBuilder
         var committedExacts = exacts.Count - (next >= 0 ? openExacts : 0);
         var sealedCells = committedCells == 0 ? [] : new CellLength[committedCells];
         if (committedCells > 0) cells.CopyTo(0, sealedCells, 0, committedCells);
-        ExactValue[]? sealedExacts = null;
-        if (committedExacts > 0)
-        {
-            sealedExacts = new ExactValue[committedExacts];
-            exacts.CopyTo(0, sealedExacts, 0, committedExacts);
-        }
-        lengths = new PageLengths(rowLengths.AsSpan(0, rows).ToArray(), sealedCells, [.. large], sealedExacts);
+        var sealedExacts = new PageExacts(CollectionsMarshal.AsSpan(exacts)[..committedExacts], rows, columns.Length);
+        lengths = new PageLengths(rowLengths.AsSpan(0, rows), sealedCells, [.. large], sealedExacts);
         Reset();
         return page;
     }

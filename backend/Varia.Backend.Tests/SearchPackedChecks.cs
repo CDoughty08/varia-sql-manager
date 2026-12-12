@@ -16,6 +16,7 @@ internal static class SearchPackedChecks
     public static void Run(Action<bool, string> check)
     {
         Texts(check);
+        PoolCapacity(check);
         Reads(check).GetAwaiter().GetResult();
         Refused(check);
         Resources(check).GetAwaiter().GetResult();
@@ -59,6 +60,35 @@ internal static class SearchPackedChecks
         var first = DefinitionText.Read(packed, scratch).ToString();
         var second = DefinitionText.Read(PackedText.TryPack(other)!, scratch).ToString();
         check(first == text && second == other && DefinitionText.Read(packed, scratch).SequenceEqual(text), "one search's buffers unpack definitions of any length, one after another");
+    }
+
+    private static void PoolCapacity(Action<bool, string> check)
+    {
+        var pool = new StringPool(new IndexBudget(4 << 20));
+        var prefix = new string('d', PackedText.MinChars);
+        var names = new object[4096];
+        var definitions = new object[names.Length];
+        for (var i = 0; i < names.Length; i++)
+        {
+            names[i] = pool.TryAcquire("t" + i, namesTier: true)!;
+            definitions[i] = pool.TryAcquire(PackedText.TryPack(prefix + i)!)!;
+        }
+        var full = pool.Capacities;
+        var shared = pool.TryAcquire((string)names[0], force: true, forcedTier: true);
+        pool.Release(names.AsSpan(), names.Length);
+        check(pool.Capacities == full && pool.NamesTextBytes == 0 && pool.AllRefCounts(shared!) == (1, 0, 1),
+            "a resource reference keeps the string dictionary live after the last Names tier leaves");
+        pool.ReleaseResource([shared], [true]);
+        check(pool.Capacities == (0, full.Packed) && pool.ForcedTextBytes == 0 && pool.Count == definitions.Length,
+            "the large empty string dictionary releases its arrays while packed definitions stay live");
+        pool.Release(definitions.AsEnumerable());
+        check(pool.Capacities == (0, 0) && pool.Stats == (0, 0, 0) && pool.Budget.Used == 0,
+            "draining packed definitions releases the second dictionary's arrays and remaining budget");
+
+        var small = pool.TryAcquire("small");
+        var reused = pool.Capacities;
+        pool.Release([small]);
+        check(reused.Strings > 0 && pool.Capacities == reused && pool.Count == 0, "the emptied pool works again and keeps small arrays for reuse");
     }
 
     private static DataTable Rows((string Name, Type Type)[] columns, IEnumerable<object?[]> rows)
