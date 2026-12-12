@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  ancestorIds, clampOptionsRailWidth, commitOptions, draftFrom, firstPage, followValues, pageForm, patchFrom, pendingSettingsCount, resetPage, resetSetting, rowDisabled, rowNotes, setDraftValue, settingGridRow, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, type OptionsDraft, type SettingRow
+  ancestorIds, clampOptionsRailWidth, commitOptions, draftFrom, firstPage, followTheme, followValues, pageForm, patchFrom, pendingSettingsCount, resetPage, resetSetting, rowDisabled, rowNotes, setDraftValue, settingGridRow, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, type OptionsDraft, type SettingRow
 } from '../src/renderer/src/settings/options-form'
 import { highlightParts, normalizeQuery, searchAllOptions, searchPages } from '../src/renderer/src/settings/search'
 import { defaultThemePreference } from '../src/shared/theme/format'
@@ -248,6 +248,19 @@ describe('Options v2 search, reset, rail clamping and Apply/theme commit', () =>
     expect(singleReset['textEditor.sql.wordWrap']).toBe(true)
     expect(resetSetting(singleReset, 'queryExecution.executionTimeout')).toBe(singleReset)
     expect(pendingSettingsCount(defaultSettings, singleReset)).toBe(1)
+  })
+
+  it('follows a stored theme change field by field, keeping what the user changed in the dialog', () => {
+    const base = defaultThemePreference
+    // Create Custom Theme selects its starter in the store while the user has an unapplied Mode change here.
+    const draft = { ...base, mode: 'light' as const }, stored = { ...base, darkTheme: 'custom-theme' }
+    const followed = followTheme(draft, base, stored)
+    expect(followed).toEqual({ ...base, mode: 'light', darkTheme: 'custom-theme' })
+    expect(themePatchFrom(stored, followed)).toEqual({ mode: 'light' })
+    // A field the user changed keeps the user's choice; an untouched draft follows the store whole; no change keeps the draft itself.
+    expect(followTheme({ ...base, darkTheme: 'mine' }, base, stored).darkTheme).toBe('mine')
+    expect(followTheme(base, base, stored)).toEqual(stored)
+    expect(followTheme(draft, base, base)).toBe(draft)
   })
 
   it('computes theme preference diffs and saves theme patches through commitOptions', async () => {

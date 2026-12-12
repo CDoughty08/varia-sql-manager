@@ -94,9 +94,13 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
       if (!api.isActive) api.setActive()
       if (documents.getSnapshot().activeId !== api.id) documents.activate(api.id)
     }
+    // A hidden tab renders no bar, only its space: the visibility event mounts and measures a query tab's editor before
+    // React has rendered the bar back, so the slot is already the size it will keep and that measure is right. (A
+    // cross-engine tab has no slot until React commits.)
+    const bar = visible ? <QueryBar tabId={api.id} status={status} onActivate={activatePanel} /> : <div className="query-bar" aria-hidden="true" />
     if (sql && multiMode === 'cross') {
       return <div className="document-view">
-        {visible && <QueryBar tabId={api.id} status={status} onActivate={activatePanel} />}
+        {bar}
         <CrossEngineEditor tabId={api.id} visible={visible} primarySlotRef={slot} onActivate={activatePanel} />
       </div>
     }
@@ -106,7 +110,7 @@ function DocumentPanel({ api }: { readonly api: IDockviewPanelProps['api'] }) {
       {editor}
     </div>
     if (sql) return <div className="document-view">
-      {visible && <QueryBar tabId={api.id} status={status} onActivate={activatePanel} />}
+      {bar}
       {editor}
     </div>
     return editor

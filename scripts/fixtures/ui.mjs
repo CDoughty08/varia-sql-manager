@@ -611,6 +611,39 @@ export const editorTextbox = page => page.locator('.monaco-editor [role="textbox
 export const editorViewLines = page => page.locator('.monaco-editor .view-lines:not([data-messages-editor] *)')
 export const editorFindWidget = page => page.locator('.monaco-editor .find-widget:not([data-messages-editor] *)')
 export const editorText = page => editorViewLines(page).innerText()
+/**
+ * The boxes around the query editor that are scrolled or can be, each as `tag.class by N` (asked to scroll 200 pixels
+ * down and right, then put back) or `tag.class scrolled to top,left`. None expected (docs/architecture.md, "A dock shell
+ * and the editor's slot clip"). Monaco's own boxes are left out: it turns such a scroll into its own.
+ */
+export const editorScrollableAncestors = page => page.locator(`${part.editorPane} .monaco-editor`).first().evaluate(editor => {
+  const found = []
+  for (let element = editor.parentElement; element; element = element.parentElement) {
+    const top = element.scrollTop, left = element.scrollLeft
+    element.scrollTop = top + 200; element.scrollLeft = left + 200
+    const moved = Math.max(element.scrollTop - top, element.scrollLeft - left)
+    element.scrollTop = top; element.scrollLeft = left
+    const name = `${element.tagName.toLowerCase()}.${[...element.classList].join('.')}`
+    // A box already at its end cannot move further, and a fraction of a pixel is rounding, not room to scroll.
+    if (top >= 1 || left >= 1) found.push(`${name} scrolled to ${top},${left}`)
+    else if (moved >= 1) found.push(`${name} by ${moved}`)
+  }
+  return found
+})
+/**
+ * The shown editors (a query's, a plan's XML) whose Monaco view is not the size of the slot it sits in, each as
+ * `editor WxH in slot WxH` (none expected); with no editor shown to measure, it says so. A view taller than its slot
+ * keeps its last lines and the end of its scrollbar under whatever is below it.
+ */
+export const editorSlotMismatches = page => page.locator(part.editorPane).evaluateAll(slots => {
+  const size = element => { const box = element.getBoundingClientRect(); return [Math.round(box.width), Math.round(box.height)] }
+  const shown = slots.filter(slot => slot.checkVisibility() && slot.querySelector('.monaco-editor'))
+  if (!shown.length) return ['no editor is shown']
+  return shown.flatMap(slot => {
+    const [width, height] = size(slot.querySelector('.monaco-editor')), [slotWidth, slotHeight] = size(slot)
+    return Math.abs(width - slotWidth) > 1 || Math.abs(height - slotHeight) > 1 ? [`editor ${width}x${height} in slot ${slotWidth}x${slotHeight}`] : []
+  })
+})
 /** The query editor's rendered lines (one each, whatever their text). */
 export const editorLines = page => editorViewLines(page).locator('.view-line')
 /** A real Monaco editor view, excluding detached overflow widget hosts and the read-only Messages Monaco viewer. */

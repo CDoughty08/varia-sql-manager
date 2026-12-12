@@ -149,16 +149,17 @@ internal static class SsisScriptProxyWindowsChecks
         check(timeoutError != null && timeoutError.Code == "PROXY_CONNECT_TIMEOUT", "Hung child fails cleanly with PROXY_CONNECT_TIMEOUT");
         check(swTimeout.ElapsedMilliseconds < 5000, $"Connect timeout fired promptly in {swTimeout.ElapsedMilliseconds} ms");
 
-        // 3. Post-connect runtime stderr remains live in ProxyProcessHost.CapturedStderr.
+        // 3. Post-connect runtime stderr remains live in ProxyProcessHost.CapturedStderr. Both waits return as soon as the
+        // child has connected and written, so they are generous: PowerShell can take over 10 s to start on a loaded runner.
         using (var connectedHost = ProxyProcessHost.StartAndConnect(new ProxyStartOptions
         {
             HostExecutable = "powershell.exe",
             CustomArguments = "-NoProfile -NonInteractive -Command \"$p = New-Object System.IO.Pipes.NamedPipeClientStream('.', $env:VARIA_SSIS_PROXY_PIPE, 'InOut'); $p.Connect(5000); [Console]::Error.WriteLine('post-connect-runtime-stderr'); [Console]::Error.Flush(); Start-Sleep -Milliseconds 600; $p.Dispose()\"",
-            ConnectTimeoutMs = 10_000,
+            ConnectTimeoutMs = 60_000,
         }))
         {
             var deadline = Stopwatch.StartNew();
-            while (deadline.ElapsedMilliseconds < 4000 && !connectedHost.CapturedStderr.Contains("post-connect-runtime-stderr"))
+            while (deadline.ElapsedMilliseconds < 30_000 && !connectedHost.CapturedStderr.Contains("post-connect-runtime-stderr"))
             {
                 Thread.Sleep(25);
             }

@@ -554,6 +554,43 @@ describe('H42: CrossEngineEditor secondary editor lifecycle, narrowed selectors 
     expect(created[1].layout).toHaveBeenCalled()
   })
 
+  it('lays the editors out again once a guard strip has taken its height from a slot', () => {
+    const f = withThemeStore(workbenchFixture())
+    cleanups.push(f.dispose)
+    // The guard runs after the first commit, so its strip is absent at the mount's layout and present at the next one.
+    // The group's own (primary) editor is the one a tab switch moves in; the secondary is created with the tab.
+    const strips = () => document.querySelectorAll('.cross-engine-guard-strip').length
+    const stripsAtLayout: number[] = [], stripsAtPrimaryLayout: number[] = []
+    Object.assign(f.monaco.editor, {
+      create: vi.fn((container: HTMLElement) => {
+        const inst = makeFakeEditor(container, 1)
+        inst.layout.mockImplementation(() => { stripsAtLayout.push(strips()) })
+        return inst
+      }),
+      setModelMarkers: vi.fn()
+    })
+    const primary = makeFakeEditor(document.createElement('div'), 2)
+    primary.layout.mockImplementation(() => { stripsAtPrimaryLayout.push(strips()) })
+    vi.spyOn(f.documents, 'editorOf').mockImplementation((_id, pane) => (pane === 'secondary' ? undefined : primary) as never)
+    const c1 = connectionInfo('sql-1')
+    f.connections.add(c1, connectionOptions)
+    const tab = f.documents.openMultiQuery({
+      mode: 'cross',
+      sql: 'DELETE FROM dbo.Orders;',
+      bigQuerySql: 'SELECT 2;',
+      targets: [{ connectionId: c1.id, provider: 'sqlserver', database: 'master', enabled: true }]
+    })
+    mountIn(createElement(WorkbenchProvider, {
+      workbench: f as unknown as Workbench,
+      children: createElement(CrossEngineEditor, { tabId: tab.id, visible: true, primarySlotRef: { current: null as HTMLDivElement | null } })
+    }))
+    expect(document.querySelectorAll('.cross-engine-guard-strip')).toHaveLength(1)
+    expect(stripsAtLayout[0]).toBe(0)
+    expect(stripsAtLayout.at(-1)).toBe(1)
+    expect(stripsAtPrimaryLayout[0]).toBe(0)
+    expect(stripsAtPrimaryLayout.at(-1)).toBe(1)
+  })
+
   it('re-renders CrossEngineEditor when a target connection transitions lifecycle.state (e.g. connected -> disconnecting)', () => {
     const f = withThemeStore(workbenchFixture())
     cleanups.push(f.dispose)

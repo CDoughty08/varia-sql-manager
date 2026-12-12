@@ -35,7 +35,7 @@ const breadcrumb = (page: SettingPage) => pagePath(page.id).map(node => node.tit
 
 function pageSection(page: SettingPage): string {
   const defs = settingDefs.filter(def => def.page === page.id)
-  const intro = [page.description, page.provider === 'theme' ? 'Includes Color theme mode cards (Dark, Light, Follow System) and the active palette selector, with live preview (stored in `appearance.json`).' : '',
+  const intro = [page.description, page.provider === 'theme' ? 'Includes Color theme mode cards (Dark, Light, Follow System) and the active palette selector, with live preview (stored in `appearance.json`), and the **Create Custom Theme…** and **Open Themes Folder** buttons (docs/themes/README.md).' : '',
     page.layout === 'propertyGrid' ? 'A property grid: 1-click True/False switches, values that differ from their default in bold with per-row reset.' : '',
     page.layout === 'shortcuts' ? 'Not settings: a table of the shortcuts of every command above an inspector, with mouse gestures beside them. They are stored in `shortcuts.json`, not `settings.json` (docs/commands.md lists the defaults).' : ''].filter(Boolean).join(' ')
   // A sectioned page lists its sections, and its table leads with each row's section, in the order Options shows them.

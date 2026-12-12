@@ -16,7 +16,7 @@ import { trapFocus } from '../trap-focus'
 import {
   ancestorIds, commitOptions, draftFrom, followValues, firstPage, loadOptionsRailWidth,
   optionsRailLimits, pageForm, patchFrom, pendingSettingsCount, resetPage, resetSetting, rowNotes, saveOptionsRailWidth, setDraftValue,
-  settingGridRow, settingRow, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, type OptionsDraft, type RowGroup, type SettingRow
+  settingGridRow, settingRow, followTheme, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, type OptionsDraft, type RowGroup, type SettingRow
 } from './options-form'
 import PropertyGrid, { controlId } from './PropertyGrid'
 import { propertyGridAttribute } from './grid-rows'
@@ -313,11 +313,19 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     base.current = next
     setDraft(current => followValues(current, previous, next))
   }, [values])
+  const themeDraftRef = useRef(themeDraft)
+  themeDraftRef.current = themeDraft
   useEffect(() => {
     const next = storedTheme, previous = baseTheme.current
     baseTheme.current = next
-    setThemeDraft(current => themePreferenceChanged(current, previous) ? current : next)
+    const followed = followTheme(themeDraftRef.current, previous, next)
+    setThemeDraft(followed)
+    // A preview shows what the draft selects, which a followed field may have changed.
+    if (previewing.current) showThemePreview(followed, next)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storedTheme])
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
 
   // Whether the system can protect the saved Search Objects index: asked when the dialog opens, so its page can say when it cannot.
   const [indexStorage, setIndexStorage] = useState<SecretStorageState>()
@@ -529,8 +537,12 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     setThemeDraft(next)
     setAppliedNotice(false)
     setConfirmClose(false)
+    showThemePreview(next, storedTheme)
+  }
+  /** Previews what `next` selects, or ends the preview when it selects what is stored. */
+  const showThemePreview = (next: ThemePreference, stored: ThemePreference) => {
     if (!themeState) return
-    if (!themePreferenceChanged(next, storedTheme)) { clearPreview(); return }
+    if (!themePreferenceChanged(next, stored)) { clearPreview(); return }
     const variant = effectiveTypeFor(next, themeState.active.type)
     const id = next[slotOf(variant)]
     const targetId = themeState.themes.some(item => item.id === id && item.usable && item.types.includes(variant)) ? id : builtinThemes[variant].id
@@ -689,7 +701,21 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   </section>)
 
   const path = pagePath(form.page.id), ancestors = path.slice(0, -1).map(node => node.title).join(' › ')
-  const runThemeCommand = commands ? (id: 'preferences.createTheme' | 'preferences.openThemesFolder') => { void commands.execute(id, undefined, 'toolbar') } : undefined
+  // These buttons belong to this dialog, which is itself the open modal: a user source would be refused by the modal rule
+  // (neither command is allowInModal), so they execute with the api source, which skips only that rule, as About's own
+  // buttons do. A failure shows here, where the user is, and its toast in the main window is taken back; once Options has
+  // closed, the toast is all there is and stays. Only an error this execution published counts: one already in the
+  // snapshot belongs to some other command.
+  const runThemeCommand = commands ? (id: 'preferences.createTheme' | 'preferences.openThemesFolder') => {
+    setError(''); setAppliedNotice(false); setConfirmClose(false)
+    const before = commands.getSnapshot()
+    void commands.execute(id, undefined, 'api').then(ran => {
+      if (ran || !mounted.current) return
+      const after = commands.getSnapshot(), failure = after === before ? '' : after.error
+      if (failure) commands.clearError(failure)
+      setError(failure || 'This action is not available right now.')
+    })
+  } : undefined
 
   const pendingParts: string[] = []
   if (pendingSettings) pendingParts.push(`${pendingSettings} ${pendingSettings === 1 ? 'setting' : 'settings'}`)

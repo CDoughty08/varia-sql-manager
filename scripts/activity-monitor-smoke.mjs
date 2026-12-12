@@ -376,7 +376,8 @@ try {
   await columnHeader('Database').hover()
   await columnHeader('Database').locator(gridPart.funnelButton).click()
   await expect(funnel.getByRole('option', { name: 'BillingDb (0)', exact: true })).toBeChecked()
-  await monitor().getByText(/^0 sessions · 2 filters on/).click()
+  // At the line's left end: the popover covers its middle.
+  await monitor().getByText(/^0 sessions · 2 filters on/).click({ position: { x: 4, y: 4 } })
   await expect(funnel).toHaveCount(0)
   await filters.getByRole('button', { name: 'Clear filters', exact: true }).click()
   await expect(monitor().getByText(/^3 sessions/)).toBeVisible()
